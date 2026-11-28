@@ -807,3 +807,91 @@ because the parity check didn't ask for it. Promoting it later is a key-list cha
 - Against the producer, the public snapshot differs only in the known held-back keys of earlier waves. No
   entry the two share changed.
 - No desktop source changed. The outbound guard results are in the commit.
+
+## Waves 4i + 4j + dark own bubble, assembled (29 Nov)
+
+Branch `feat/mobile-export-wave4ij-bubble`, from desktop main `da76ac34` (waves 4g + 4h merged as #135). It
+carries three reviewed branches so the phone can repin once:
+
+- `feat/dark-own-bubble` (`3676012e`): owner Decision 2. In dark, the own bubble is near-white with ink text,
+  and the in-bubble ink roles apply in light too. Record: `docs/dark-own-bubble-1128.md`.
+- `feat/mobile-export-wave4i` (`491ea8e8`): the 37 keys and the `Funnel` glyph above.
+- `feat/mobile-export-w4w-readiness` (`adcf8ab3`): wave 4j, `mobileScreensCopy.connections.needsRenew`
+  ("Connect again" / "Cần kết nối lại"). Record: `docs/mobile-export-w4w-readiness.md`.
+
+The bubble and 4i merged without conflicts, and all 44 hashes still matched. Wave 4j conflicted on
+`manifest.json`, and git also text-merged the catalog and contract. None of that was resolved by hand. Every
+dist file kept the 4i + bubble version, and the 4j key was spliced in with the producer. The producer inputs
+are on atum-app `chore/mobile-export-wave4ij-keys` (`b7802ebc`, local), which starts from wave 4i's
+`0e98878e`. The record is in `wave4ij/README.md` there.
+
+### What desktop main changed under the export
+
+Main's agent card revamp (`59ab1bba`, #168/#169) landed after wave 4i's producer run. Wave 4i's producer
+stopped on it, so the assembly needed two more input changes:
+
+- **Retired keys, kept public.** Desktop dropped `assistantCardCopies.petChoose` ("Choose"), `purposeLabel`
+  ("What does %1$@ help you with?") and `setupRow` ("Status"), so the producer can't emit them anymore. The
+  phone still reads all three (`AssistantCard.swift`, `ConversationCopy.swift`). The producer records them as
+  deprecated, with no replacement, and drops `purposeLabel` from its chat-key list. The splice removes
+  nothing, so the public catalog keeps their last exported values, byte for byte as on main. Follow-up: the
+  phone drops them, then a later wave removes them from the catalog.
+- **One refresh.** `assistantCardCopies.routineCount.count=0` reads "None yet" in place of "No routines"
+  (en only). This is desktop's own wording, and the contract is unchanged. The splice's staleness guard
+  requires the refresh, because every entry the snapshot shares with the producer must match it.
+- **Glyphs.** Main added four aliases the producer can't map yet: `CalendarCheck`, `Camera`,
+  `CircleArrowDown` and `PuzzlePiece`. With the eight older ones, that makes twelve throwaway `circle`
+  entries, for this run only. `glyphs.json` is not spliced, and every public alias (`Funnel` included) maps
+  exactly as the producer maps it.
+
+### Counts
+
+- Catalog 4187 (main) → 4225: +37 (wave 4i) +1 (wave 4j), 1 refreshed, 0 removed. `copy-contract.json`
+  gains the same 38 entries.
+- Inventory: the producer's (`71e8e5df…`), unchanged from wave 4i. Glyphs 245 → 246 (`Funnel`). Copy map
+  unchanged.
+- The splice (`wave4/splice4.mjs` with `wave4ij/spec.json`) printed
+  `{"added":1,"refreshed":1,"removed":0,"strings":4225}`. A trial run into a copy came out byte-identical.
+
+### Own bubble tokens
+
+`dist/atum-kit-tokens.json` equals `packages/atum-kit/dist/atum-kit-tokens.json`, and also the producer's
+own output from this tree's `packages/atum-kit/tokens.json`. Its bubble values equal the source:
+
+| Theme | `bubble-own` | `bubble-own-hover` | `on-bubble-own` |
+|---|---|---|---|
+| light | `#1b1d22` | `#2c2f36` | `#ffffff` |
+| dark | `#ecedf0` | `#d6d8dd` | `#17181c` |
+
+Measured WCAG contrast from the token values:
+
+| Theme | Bubble vs ground / surface / chrome / raised / sunk | Text on bubble / on hover |
+|---|---|---|
+| light | 15.46 / 16.86 / 14.51 / 16.86 / 14.38 | 16.86 / 13.40 |
+| dark | 15.15 / 13.89 / 16.00 / 12.73 / 12.05 | 15.15 / 12.44 |
+
+Every value clears both floors: 3:1 for the bubble against its background and 4.5:1 for text on the bubble.
+
+### For the phone repin
+
+- **Manifest SHA-256: `9cad63984f16550400f3477ec99399f4f581b2b695f4d46f53d0216ffc275c3e`** (main is
+  `726ec4a924e886e4e18a616608492d61097e54637c33b62856bd531d57a5fb75`). It supersedes both `814833c4…`
+  (4i alone) and `84ef91aa…` (4j alone).
+- `Localizable.xcstrings`: `fee24175f475f40912a0505181461a306c4c0c1d6f2b236ad21339147c89ed6e`
+- `copy-contract.json`: `62775118483847c06bad871ed3303ec2a41a7f9276f2b83c461cd21be93af8a9`
+- `copy-inventory.json`: `71e8e5dff0d0e01b4d2928fa9d3dde53500d392b68307ab6b6d363ef45e1d8bc`
+- `glyphs.json`: `ac5709f14a28384e33fb47889090f90389b35609657b95764449793cd1d5574f`
+- `atum-kit-tokens.json`: `71aaba3863620a2e758cad6e6981fd5fa164691679e25c768f0b983f9f6edc50`
+- `schemaVersion` 1, 44 members, all hashes match. No rekeys or removals. The phone gains 38 keys, one
+  glyph alias and the new bubble tokens, and one value is reworded ("None yet").
+
+### Checks
+
+- Producer, in a scratch root (this tree's `apps/desktop` and `packages/atum-kit` with 4j's `mobile-copy.ts`,
+  and desktop's lockfile versions of the run dependencies): `export.mjs` 0, `--check` 0, tests 49/49.
+- Desktop: `npm ci --ignore-scripts` with npm 11.17.0 on Node 24 (the engine pin excludes the local npm
+  11.16, and npm 10 reports the lock out of sync). `tsc -p . --noEmit` in `apps/desktop` exits 0. It needs
+  `NODE_OPTIONS=--max-old-space-size=8192`, because the default heap runs out. Vitest: the copy, notification,
+  readiness, Vietnamese-guard and DM-bubble files, 10 files and 148 tests, all pass.
+  `packages/atum-kit`: `build.mjs --check` 0, vitest 3 files and 19 tests pass.
+- The outbound guard results are in the commit message.
