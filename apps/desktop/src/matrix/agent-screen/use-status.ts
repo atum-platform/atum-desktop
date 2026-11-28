@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { MatrixMessage } from '../../../shared/matrix'
 
 import { type AgentScreenBinding, AgentScreenError, type AgentScreenStatus, type AgentScreenTransport } from './transport'
 
 const CLOUD_STATUS_POLL_MS = 3_000
+const CLOUD_STATUS_MAX_BACKOFF_MS = 60_000
 
 /** One authenticated probe per room on entry, then follow display.status while a turn works. */
 function watchAgentScreenStatus(
@@ -15,22 +16,25 @@ function watchAgentScreenStatus(
 ): () => void {
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  let delay = CLOUD_STATUS_POLL_MS
 
   const probe = async () => {
-    let running = false
     try {
       const status = await transport.status(binding)
       if (stopped) {return}
-      running = status.running
+      delay = CLOUD_STATUS_POLL_MS
       receive(status)
+      if (status.running) {return}
     } catch (error) {
       if (stopped) {return}
       const refused = error instanceof AgentScreenError && error.reason === 'forbidden'
       receive(null, refused)
+      if (refused) {return}
+      delay = Math.min(delay * 2, CLOUD_STATUS_MAX_BACKOFF_MS)
     }
 
-    if (follow && !running) {
-      timer = setTimeout(() => void probe(), CLOUD_STATUS_POLL_MS)
+    if (follow) {
+      timer = setTimeout(() => void probe(), delay)
     }
   }
 
@@ -57,17 +61,21 @@ export function useAgentScreenStatus(
   run: string | undefined
 ): { available: boolean; running: boolean } {
   const [probe, setProbe] = useState<ScreenProbe | null>(null)
+  const refusedScope = useRef<string | undefined>(undefined)
 
   useEffect(() => {
     if (!transport || !scope || !roomId || !agentPrincipal) {return}
+    if (refusedScope.current === scope) {return}
+    refusedScope.current = undefined
 
     return watchAgentScreenStatus(transport, { roomId, agentPrincipal }, run !== undefined, (status, refused) => {
-      setProbe(previous => ({
+      if (refused) {refusedScope.current = scope}
+      setProbe({
         scope,
         run,
-        available: Boolean(status || (!refused && previous?.scope === scope && previous.available)),
+        available: status !== null,
         running: status?.running === true
-      }))
+      })
     })
   }, [transport, scope, roomId, agentPrincipal, run])
 

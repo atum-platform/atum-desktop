@@ -44,6 +44,45 @@ describe('cloud screen signal', () => {
     expect(result.current).toEqual({ available: false, running: false })
   })
 
+  it('stops after a forbidden response for the current room, including on the next turn', async () => {
+    vi.useFakeTimers()
+    const transport = mockAgentScreenTransport()
+    const status = vi.spyOn(transport, 'status').mockRejectedValueOnce(new AgentScreenError('forbidden'))
+    const { result, rerender } = renderHook(({ scope, run }) =>
+      useAgentScreenStatus(transport, scope, '!private:example.test', 'agent', run),
+    { initialProps: { scope: 'first-room', run: 'first-turn' } })
+
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    rerender({ scope: 'first-room', run: 'next-turn' })
+    expect(status).toHaveBeenCalledTimes(1)
+    expect(result.current.available).toBe(false)
+    rerender({ scope: 'second-room', run: 'next-turn' })
+    await act(async () => {})
+    expect(status).toHaveBeenCalledTimes(2)
+    expect(result.current.available).toBe(true)
+  })
+
+  it('backs off on unavailable and resets the delay after a successful probe', async () => {
+    vi.useFakeTimers()
+    const transport = mockAgentScreenTransport({ running: false })
+    const status = vi.spyOn(transport, 'status')
+      .mockRejectedValueOnce(new AgentScreenError('unavailable'))
+      .mockRejectedValueOnce(new AgentScreenError('unavailable'))
+    const { result } = renderHook(() =>
+      useAgentScreenStatus(transport, 'owner-room', '!private:example.test', 'agent', 'busy'))
+
+    await act(async () => vi.advanceTimersByTimeAsync(5_999))
+    expect(status).toHaveBeenCalledTimes(1)
+    await act(async () => vi.advanceTimersByTimeAsync(1))
+    expect(status).toHaveBeenCalledTimes(2)
+    await act(async () => vi.advanceTimersByTimeAsync(11_999))
+    expect(status).toHaveBeenCalledTimes(2)
+    await act(async () => vi.advanceTimersByTimeAsync(1))
+    expect(result.current.available).toBe(true)
+    await act(async () => vi.advanceTimersByTimeAsync(3_000))
+    expect(status).toHaveBeenCalledTimes(4)
+  })
+
   it('discards a late response after changing owner or room', async () => {
     const transport = mockAgentScreenTransport({ running: false })
     let resolveFirst!: (status: AgentScreenStatus) => void

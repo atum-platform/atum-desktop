@@ -43,3 +43,8 @@ The window probes `status` when an eligible chat opens and polls every three sec
 
 Merged current public main, carrying both Screen continuation and Work
 learning dispatch, and preserving both standalone playground fixtures.
+
+Status discovery stops on an owner refusal for the selected binding. Temporary
+unavailability hides Screen and Watch and uses exponential retry delays while
+an agent is working. The latest public main and the merged branch both passed
+the previously failing routing profile case locally.
