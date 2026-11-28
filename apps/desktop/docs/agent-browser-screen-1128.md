@@ -50,3 +50,11 @@ an agent is working. Discovery and the open pane poll at least 12 seconds
 apart to leave room for controls in the hub's shared upgrade budget. The latest
 public main and the merged branch both passed the previously failing routing
 profile case locally.
+
+Local verification on macOS passed typecheck, lint with zero errors, the
+branding and license tests, and the public guard. The Python E2E job passed
+576 cases, including all 20 routing cases, and skipped 294. The four Gemini
+files failed on the loopback fixture's TLS trust, the command approval file
+failed one GNU-specific CLI case, and three Vertex files timed out in setup.
+The same nine-file comparison on public main reproduced all eight affected
+files and passed the 20 routing cases again.
