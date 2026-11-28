@@ -40,14 +40,13 @@ import {
   AgentScreenError,
   type AgentScreenTransport
 } from './transport'
+import { AGENT_SCREEN_STATUS_POLL_MS, agentScreenStatusBackoff } from './use-status'
 
 const ReconnectIcon = phosphorIcon('arrows-clockwise')
 const MonitorIcon = phosphorIcon('monitor')
 
 /** The native RFB filter closes the socket on a ClientCutText over this; never send one. */
 const MAX_PASTE_CUT_TEXT = 256 * 1024
-/** The plan's lease status poll while the panel is open (S3). */
-export const AGENT_SCREEN_STATUS_POLL_MS = 2_000
 
 function problemOf(error: unknown): AgentScreenProblem {
   if (error instanceof AgentScreenError) {
@@ -84,6 +83,7 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
   const pasteCleanup = useRef<(() => void) | null>(null)
   const generation = useRef(0)
   const polling = useRef<Promise<void> | null>(null)
+  const nextPoll = useRef({ at: 0, delay: AGENT_SCREEN_STATUS_POLL_MS })
   const operating = useRef(false)
   const { agentPrincipal, roomId } = binding
 
@@ -115,6 +115,7 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
           // A controller restart can retire the session while the owner still has access.
           status = await transport.status(target)
           if (current === generation.current && !operating.current) {
+            nextPoll.current = { at: 0, delay: AGENT_SCREEN_STATUS_POLL_MS }
             detach()
             dispatch({ type: 'session_expired', status })
           }
@@ -122,12 +123,18 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
           return
         }
 
-        if (current === generation.current) {dispatch({ type: 'status', status })}
+        if (current === generation.current) {
+          nextPoll.current = { at: 0, delay: AGENT_SCREEN_STATUS_POLL_MS }
+          dispatch({ type: 'status', status })
+        }
       } catch (error) {
         if (current !== generation.current) {return}
+        const problem = problemOf(error)
+        const delay = agentScreenStatusBackoff(nextPoll.current.delay)
+        nextPoll.current = { at: problem === 'owner_only' ? Infinity : Date.now() + delay, delay }
         // A concurrent caller can temporarily occupy the controller. Keep the last good screen.
-        if (!stateRef.current.status || problemOf(error) === 'owner_only') {
-          dispatch({ type: 'failed', problem: problemOf(error) })
+        if (!stateRef.current.status || problem === 'owner_only') {
+          dispatch({ type: 'failed', problem })
         }
       }
     }
@@ -211,8 +218,11 @@ export function MatrixAgentScreenPane({ active, askEventId, binding, name, trans
   useEffect(() => {
     if (!active) {return}
 
+    nextPoll.current = { at: 0, delay: AGENT_SCREEN_STATUS_POLL_MS }
     refresh()
-    const timer = window.setInterval(refresh, AGENT_SCREEN_STATUS_POLL_MS)
+    const timer = window.setInterval(() => {
+      if (Date.now() >= nextPoll.current.at) {refresh()}
+    }, AGENT_SCREEN_STATUS_POLL_MS)
 
     return () => window.clearInterval(timer)
   }, [active, refresh])

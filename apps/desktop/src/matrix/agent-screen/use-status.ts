@@ -4,8 +4,12 @@ import type { MatrixMessage } from '../../../shared/matrix'
 
 import { type AgentScreenBinding, AgentScreenError, type AgentScreenStatus, type AgentScreenTransport } from './transport'
 
-const CLOUD_STATUS_POLL_MS = 3_000
-const CLOUD_STATUS_MAX_BACKOFF_MS = 60_000
+// The hub shares ten upgrades per minute with other requests from this IP.
+export const AGENT_SCREEN_STATUS_POLL_MS = 12_000
+
+export function agentScreenStatusBackoff(delay: number): number {
+  return Math.min(delay * 2, 60_000)
+}
 
 /** One authenticated probe per room on entry, then follow display.status while a turn works. */
 function watchAgentScreenStatus(
@@ -16,13 +20,13 @@ function watchAgentScreenStatus(
 ): () => void {
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
-  let delay = CLOUD_STATUS_POLL_MS
+  let delay = AGENT_SCREEN_STATUS_POLL_MS
 
   const probe = async () => {
     try {
       const status = await transport.status(binding)
       if (stopped) {return}
-      delay = CLOUD_STATUS_POLL_MS
+      delay = AGENT_SCREEN_STATUS_POLL_MS
       receive(status)
       if (status.running) {return}
     } catch (error) {
@@ -30,7 +34,7 @@ function watchAgentScreenStatus(
       const refused = error instanceof AgentScreenError && error.reason === 'forbidden'
       receive(null, refused)
       if (refused) {return}
-      delay = Math.min(delay * 2, CLOUD_STATUS_MAX_BACKOFF_MS)
+      delay = agentScreenStatusBackoff(delay)
     }
 
     if (follow) {

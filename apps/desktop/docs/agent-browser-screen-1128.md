@@ -46,5 +46,7 @@ learning dispatch, and preserving both standalone playground fixtures.
 
 Status discovery stops on an owner refusal for the selected binding. Temporary
 unavailability hides Screen and Watch and uses exponential retry delays while
-an agent is working. The latest public main and the merged branch both passed
-the previously failing routing profile case locally.
+an agent is working. Discovery and the open pane poll at least 12 seconds
+apart to leave room for controls in the hub's shared upgrade budget. The latest
+public main and the merged branch both passed the previously failing routing
+profile case locally.

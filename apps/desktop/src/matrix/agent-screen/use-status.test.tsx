@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { mockAgentScreenTransport } from './mock-transport'
 import { AgentScreenError, type AgentScreenStatus } from './transport'
-import { useAgentScreenStatus } from './use-status'
+import { AGENT_SCREEN_STATUS_POLL_MS, useAgentScreenStatus } from './use-status'
 
 const notRunning: AgentScreenStatus = { running: false, holder: 'agent', controlRevision: 0, viewerHasControl: false }
 
@@ -29,10 +29,10 @@ describe('cloud screen signal', () => {
     await act(async () => {})
     expect(result.current.running).toBe(false)
     transport.setRunning(true)
-    await act(async () => vi.advanceTimersByTimeAsync(3_000))
+    await act(async () => vi.advanceTimersByTimeAsync(AGENT_SCREEN_STATUS_POLL_MS))
     expect(result.current).toEqual({ available: true, running: true })
     expect(status).toHaveBeenLastCalledWith({ roomId: '!private:example.test', agentPrincipal: 'agent' })
-    await act(async () => vi.advanceTimersByTimeAsync(6_000))
+    await act(async () => vi.advanceTimersByTimeAsync(2 * AGENT_SCREEN_STATUS_POLL_MS))
     expect(status).toHaveBeenCalledTimes(3)
   })
 
@@ -71,15 +71,15 @@ describe('cloud screen signal', () => {
     const { result } = renderHook(() =>
       useAgentScreenStatus(transport, 'owner-room', '!private:example.test', 'agent', 'busy'))
 
-    await act(async () => vi.advanceTimersByTimeAsync(5_999))
+    await act(async () => vi.advanceTimersByTimeAsync(2 * AGENT_SCREEN_STATUS_POLL_MS - 1))
     expect(status).toHaveBeenCalledTimes(1)
     await act(async () => vi.advanceTimersByTimeAsync(1))
     expect(status).toHaveBeenCalledTimes(2)
-    await act(async () => vi.advanceTimersByTimeAsync(11_999))
+    await act(async () => vi.advanceTimersByTimeAsync(4 * AGENT_SCREEN_STATUS_POLL_MS - 1))
     expect(status).toHaveBeenCalledTimes(2)
     await act(async () => vi.advanceTimersByTimeAsync(1))
     expect(result.current.available).toBe(true)
-    await act(async () => vi.advanceTimersByTimeAsync(3_000))
+    await act(async () => vi.advanceTimersByTimeAsync(AGENT_SCREEN_STATUS_POLL_MS))
     expect(status).toHaveBeenCalledTimes(4)
   })
 

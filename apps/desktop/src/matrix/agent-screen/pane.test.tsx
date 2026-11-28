@@ -8,11 +8,15 @@ import { matrixAgentScreenText } from '../../../shared/matrix-agent-screen-copy'
 import { mockAgentScreenTransport } from './mock-transport'
 import { MatrixAgentScreenPane } from './pane'
 import { AgentScreenError, type AgentScreenTransport } from './transport'
+import { AGENT_SCREEN_STATUS_POLL_MS } from './use-status'
 
 const copy = matrixAgentScreenText('en')
 const binding = { agentPrincipal: 'agent-luna', roomId: '!luna:test' }
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 
 function show(transport: AgentScreenTransport, askEventId?: string) {
   render(
@@ -118,6 +122,21 @@ describe('agent screen pane', () => {
   it('shows a refusal to non-owners', async () => {
     show(mockAgentScreenTransport({ owner: false }))
     expect(await screen.findByText(copy.ownerOnly)).toBeTruthy()
+  })
+
+  it('backs off after unavailability and stops polling after owner refusal', async () => {
+    vi.useFakeTimers()
+    const transport = mockAgentScreenTransport({ running: false })
+    const status = vi.spyOn(transport, 'status')
+      .mockRejectedValueOnce(new AgentScreenError('unavailable'))
+      .mockRejectedValueOnce(new AgentScreenError('forbidden'))
+    show(transport)
+    await act(async () => vi.advanceTimersByTimeAsync(AGENT_SCREEN_STATUS_POLL_MS))
+    expect(status).toHaveBeenCalledOnce()
+    await act(async () => vi.advanceTimersByTimeAsync(AGENT_SCREEN_STATUS_POLL_MS))
+    expect(status).toHaveBeenCalledTimes(2)
+    await act(async () => vi.advanceTimersByTimeAsync(120_000))
+    expect(status).toHaveBeenCalledTimes(2)
   })
 
   it('waits for the agent to start using its screen', async () => {
