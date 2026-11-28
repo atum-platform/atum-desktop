@@ -894,4 +894,8 @@ Every value clears both floors: 3:1 for the bubble against its background and 4.
   `NODE_OPTIONS=--max-old-space-size=8192`, because the default heap runs out. Vitest: the copy, notification,
   readiness, Vietnamese-guard and DM-bubble files, 10 files and 148 tests, all pass.
   `packages/atum-kit`: `build.mjs --check` 0, vitest 3 files and 19 tests pass.
-- The outbound guard results are in the commit message.
+- Outbound guard: `python3 scripts/public_guard.py --base origin/main --head HEAD` exits 0 (9 new commits:
+  raw paths/modes, ancestry, identifiers, secrets, metadata). That needs `4ae03dc3`, a policy-only commit. It
+  approves the exact own-bubble manifest blob from `d99a067e`, which gitleaks flags as `generic-api-key`; the
+  flagged value is the SHA-256 of `atum-kit-tokens.json` (see `docs/ci-parity.md`). `feat/dark-own-bubble` alone
+  fails the guard the same way, so this policy change lands first, as its own PR.
