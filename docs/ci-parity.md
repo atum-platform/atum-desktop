@@ -378,3 +378,5 @@ Verification for the repair checkpoint:
   suites passed together in isolation (73 tests). No timeout or revocation
   invariant was weakened. The full aggregate is explicitly not green;
   coordinator CI must supply final current-head evidence.
+
+2026-11-29: `reviewed_secret_blobs` gains `packages/mobile-design-exports/dist/manifest.json` at `5bda1840…` (the dark own bubble's `d99a067e`). gitleaks' `generic-api-key` rule reads its line 8, `"atum-kit-tokens.json": "<sha256>"`, as a key because the file name contains "tokens". The value is that commit's SHA-256 of `atum-kit-tokens.json`, and every manifest value is a matching file digest, so it is not a secret. Only that exact blob is approved. A later manifest whose `atum-kit-tokens.json` hash changes is flagged again and needs its own approval. Land this policy-only change before `feat/dark-own-bubble` or `feat/mobile-export-wave4ij-bubble`.
