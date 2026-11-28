@@ -899,3 +899,35 @@ Every value clears both floors: 3:1 for the bubble against its background and 4.
   approves the exact own-bubble manifest blob from `d99a067e`, which gitleaks flags as `generic-api-key`; the
   flagged value is the SHA-256 of `atum-kit-tokens.json` (see `docs/ci-parity.md`). `feat/dark-own-bubble` alone
   fails the guard the same way, so this policy change lands first, as its own PR.
+
+## Wave 4k: where the agent works (#182)
+
+Branch `feat/mobile-export-agent-place`, from desktop main `c013e691`. That commit already holds #184
+(waves 4i + 4j and the dark own bubble) and #182, the "where the agent works" icon beside an assistant's
+name in the roster, the chat title bar and the card. Producer inputs are on atum-app
+`chore/mobile-export-wave4k-keys`, which starts from wave 4ij's `b7802ebc`. The record is in
+`wave4k/README.md` there. The UI port record covers the states, accessibility, glyphs, tokens and
+placement. It is in `docs/mobile-export-wave4k-agent-place.md`.
+
+### Counts
+
+- **Added: 4 keys.** Refreshed 0, removed 0. Catalog 4225 → 4229. The keys are
+  `src.matrix.agent-place-copy.COPY.{cloud,mac,macOff,aMac}`. `mac` and `macOff` take one string (the
+  Mac's name, `%1$@`). Desktop writes all four in all five locales.
+- **Inventory:** +1 source row, `apps/desktop/src/matrix/agent-place-copy.ts` (`COPY`).
+- **Glyphs: 246 → 247.** `Laptop` → `laptopcomputer`, the MacBook place icon. This alias had been
+  unmapped since wave 4e. Copy map unchanged.
+- The staleness guard passed. No entry the public catalog shares with the producer changed under #182.
+  #182's model-picker focus refresh adds no words. It is behaviour only: on the phone, re-read on
+  `scenePhase == .active`.
+
+### For the phone repin
+
+- **Manifest SHA-256: `ce15ade70cddafe5fea8f98d75088802d5f8940393022602f88cb7c3e0698a37`** (was
+  `9cad63984f16550400f3477ec99399f4f581b2b695f4d46f53d0216ffc275c3e`).
+- `Localizable.xcstrings`: `3c42523aa6310063522a515438969179454be0e639c177e2854007b32bd3e4ef`
+- `copy-contract.json`: `dd03dab5c410a8415c263f094e1ee47ab6405c0a94ffd0aefcee2ec9c64ef4ec`
+- `copy-inventory.json`: `1ac981d471093a72f53f0a8726ce20226cf62019dbcce71e2154bc4920cf83d1`
+- `glyphs.json`: `3f97e2f47462e215ffc6573ece5df0ff51c765142c36e7add999e9a6177b0702`
+- `atum-kit-tokens.json` is unchanged. `schemaVersion` 1, 44 members, and all hashes match. No rekeys
+  or removals.
