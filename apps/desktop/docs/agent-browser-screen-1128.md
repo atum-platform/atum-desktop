@@ -39,3 +39,7 @@ The window probes `status` when an eligible chat opens and polls every three sec
 - Controller and transport tests cover exact fixture frames, native credential selection, controller refusal mapping, same-device single-use redemption, typed RFB stream routing, confirmed handback and Matrix transaction reuse.
 - Screen tests cover connected-control input, loss and eviction, ordinary and force release, handback retry, feature availability and cloud auto-open without native tool names.
 - Desktop typecheck, lint with zero errors, brand tests and the public-repository guard are the local gates. An opted-in live controller and browser remain the rollout verification.
+# 29 November review follow-up
+
+Merged current public main, carrying both Screen continuation and Work
+learning dispatch, and preserving both standalone playground fixtures.
