@@ -931,3 +931,23 @@ placement. It is in `docs/mobile-export-wave4k-agent-place.md`.
 - `glyphs.json`: `3f97e2f47462e215ffc6573ece5df0ff51c765142c36e7add999e9a6177b0702`
 - `atum-kit-tokens.json` is unchanged. `schemaVersion` 1, 44 members, and all hashes match. No rekeys
   or removals.
+
+### Checks
+
+- Producer, in a scratch root (this tree's `apps/desktop` and `packages/atum-kit`, and desktop's lockfile
+  versions of the run dependencies, on Node 22.23.1): `export.mjs` 0, `--check` 0, tests 50/50 (49 plus
+  the new wave 4k test). Splice 4/0/0 (4229 strings) and the glyph splice (`Laptop`, 247 aliases). A trial
+  run into a copy came out byte-identical, and all 44 manifest hashes match.
+- The phone's own importer (`atum-mobile-client` `scripts/import-design-exports` `validate`) accepts this
+  dist: manifest, hashes, membership and catalog.
+- Desktop: `npm ci --ignore-scripts` with npm 11.17.0 on Node 24.18.0.
+  - `npm run typecheck` in `apps/desktop` exits 0 (with `NODE_OPTIONS=--max-old-space-size=8192`).
+  - `npm run lint` exits 0, with 0 errors and the existing warnings.
+  - Vitest: `agent-place`, `agent-place-icon`, `agent-title-place`, `mobile-copy`,
+    `vietnamese-copy-guard`, `brand-copy` and `no-meta-notice-copy`. That is 7 files and 71 tests, and
+    all pass.
+  - `packages/atum-kit` `build.mjs --check` exits 0.
+- Outbound guard: `python3 scripts/public_guard.py --base origin/main --head HEAD` exits 0. It passes raw
+  paths and modes, ancestry, identifiers, secrets (gitleaks, no leaks) and metadata. No policy change is
+  needed. The manifest's `atum-kit-tokens.json` line is unchanged (the #183 approval named that value),
+  and no export file gains a new identifier.
