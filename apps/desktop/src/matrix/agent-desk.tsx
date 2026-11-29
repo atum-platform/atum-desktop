@@ -27,12 +27,14 @@ import {
 import { useAssistantCardCopy } from './assistant-card/copy'
 import { ModelDestinationsRow } from './assistant-card/model-destinations-row'
 import { openAssistantCard } from './assistant-card/store'
+import { openMatrixYourMacs } from './connections-request'
 import { formatDriveSize } from './drive'
 import { HermesPrompt } from './hermes-prompts'
 import { matrixMacRowLine, MatrixMacState, useMatrixReachMacs } from './mac-reach-rows'
 import { MatrixPersonAvatar } from './member-avatar'
 import { roomAgentActivity } from './room-agent'
 import { matrixRosterAgentName } from './roster-model'
+import { settingsIndexCopy } from './settings-index-copy'
 import { runMatrixCommand } from './text-document-actions'
 import type { MatrixCloudStop } from './use-cloud-stop'
 import { useMatrixWorkbenchCopy } from './workbench-copy'
@@ -405,6 +407,18 @@ function DevicesSection({
           usingNow={copy.usingNow}
         />
       ))}
+      {/* Live status and Stop stay here; changing what a Mac allows happens in Settings › Devices & Macs. */}
+      <button
+        className="ak-row atum-desk-link"
+        data-agent-desk-devices-settings
+        onClick={openMatrixYourMacs}
+        role="listitem"
+        type="button"
+      >
+        <span className="ak-row-main">
+          <span className="truncate text-(--ak-ink-3)">{settingsIndexCopy(locale).sections.devices}</span>
+        </span>
+      </button>
     </Fold>
   )
 }

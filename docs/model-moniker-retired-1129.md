@@ -132,6 +132,24 @@ fails), and so is every other string. See `scripts/renderer-brand.test.mjs`.
   `shared/matrix-models.test.ts`, `cloud-model-choice.test.ts` and
   `agent-home-placement/view.test.ts`.
 
+## Merge with main (#190, `222288e6`)
+
+Main retired the monikers on its own (`3d9aef42`, `9dedfce7`) with built-in names:
+"GPT-6 Luna", "GPT-6.1 Terra", and an announced "Sonnet 5.5" flagship row. This branch
+keeps its own mechanism, served names from `providerModel` with no built-in name and no
+announced row. The vendored policy map serves `nhat-thuc` as `openai/gpt-6.1-sol`, so
+"GPT-6.1 Terra" would be a guess. Main's other behaviour is kept:
+
+- **`chipUnknown`** (`a3b27bb8`, owner 2026-11-29): until Work's providers answer and the
+  agent's plan read lands, the chip and the card's cloud row show a pulse and name nothing.
+  When it holds it wins. Otherwise this branch's pending, failed and confirmed states apply.
+  A label is never kept as "last confirmed" while it holds.
+- **Placement labels:** main's warning that another Mac's older build may still send a
+  moniker as `modelLabel` is applied. A placement label is shown only when
+  `matrixShowableModelName` accepts it.
+- **Kept as main had them:** the accent-folding test names in `model-picker-sections.test.ts`
+  and the `binh-minh` de-duplication in `atum-model-menu.tsx`.
+
 ## Verification
 
 See the PR body for the exact commands and exit codes: the typecheck (boundary, three

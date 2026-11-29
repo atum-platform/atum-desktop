@@ -2,17 +2,22 @@ import { useStore } from '@nanostores/react'
 import { useState } from 'react'
 
 import { useI18n } from '@/i18n'
+import { ChevronRight } from '@/lib/icons'
 import { Check } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
+import { settingsIndexCopy } from '@/matrix/settings-index-copy'
+import { requestMatrixSettings } from '@/matrix/settings-requests'
 import { SubscriptionConnectDialog } from '@/matrix/subscriptions'
 
+import type { AccountConnectionsView } from '../../../shared/account-connections'
 import type { FirstRunLabels } from '../../../shared/first-run-labels'
 import { type FirstRunProvider, firstRunTier } from '../../../shared/first-run-pick'
 
 import { FIRST_RUN_PROVIDER_NAMES, firstRunConnectionsCopy, type FirstRunConnectionsWords } from './first-run-copy'
 import { $firstRunJustReady, $firstRunLabels, $firstRunOpenCodeGo, requestFirstRunRepick } from './first-run-store'
-import { $accountConnectProgress, type AccountConnectProgress, continueAccountConnect } from './store'
+import { $accountConnections, $accountConnectProgress, type AccountConnectProgress, continueAccountConnect } from './store'
+import { accountPlanRow, accountPlanUse } from './view'
 
 /** The owner's order (2026-11-27): ChatGPT, Claude, Antigravity, OpenCode. Ready rows rise to the top, as in T3's Agents list. */
 const ROW_ORDER: readonly FirstRunProvider[] = ['codex', 'claude', 'antigravity', 'opencode']
@@ -31,16 +36,22 @@ export interface FirstRunRow {
   line?: string
 }
 
-/** Pure: this Mac's facts to the four rows, Ready first. */
+/**
+ * Pure: the four rows, Ready first. Plans read the one account projection Settings uses (`accountPlanUse`, view.ts): the
+ * account registry, plus this Mac's own native status. A plan saved on another Mac is Ready here too.
+ */
 export function firstRunRows(
   labels: FirstRunLabels | undefined,
   opencodeGo: boolean,
   progress: AccountConnectProgress | null,
-  copy: FirstRunConnectionsWords
+  copy: FirstRunConnectionsWords,
+  account?: AccountConnectionsView | null
 ): FirstRunRow[] {
   const rows = ROW_ORDER.map((provider): FirstRunRow => {
     const fact = labels?.[provider]
-    const ready = fact?.state === 'ready' || (provider === 'opencode' && opencodeGo)
+
+    const ready =
+      provider === 'opencode' ? opencodeGo || fact?.state === 'ready' : accountPlanUse(accountPlanRow(account, provider), fact) === 'ready'
 
     if (ready) {
       const label = provider === 'opencode' && opencodeGo ? 'OpenCode Go' : fact?.label
@@ -69,10 +80,13 @@ export function firstRunRows(
  */
 export function FirstRunConnections({
   className,
-  connect = request => void continueAccountConnect(request)
+  connect = request => void continueAccountConnect(request),
+  onOpenSettings
 }: {
   className?: string
   connect?: (request: { plan: 'codex' | 'claude' | 'antigravity'; mode: 'connect' }) => void
+  /** "Manage in Settings": Settings › Connections, at AI plans (the default asks the window for it). */
+  onOpenSettings?: () => void
 }) {
   const { locale } = useI18n()
   const copy = firstRunConnectionsCopy(locale)
@@ -80,8 +94,10 @@ export function FirstRunConnections({
   const opencodeGo = useStore($firstRunOpenCodeGo)
   const progress = useStore($accountConnectProgress)
   const justReady = useStore($firstRunJustReady)
+  const account = useStore($accountConnections)
   const [keySheet, setKeySheet] = useState(false)
-  const rows = firstRunRows(labels, opencodeGo, progress, copy)
+  const rows = firstRunRows(labels, opencodeGo, progress, copy, account)
+  const settingsWords = settingsIndexCopy(locale)
 
   const onConnect = (provider: FirstRunProvider) => {
     if (provider === 'opencode') {
@@ -141,6 +157,18 @@ export function FirstRunConnections({
             )}
           </li>
         ))}
+        {/* The one short link to where the same rows live for good (plan, "Discovery"). */}
+        <li className="flex justify-end px-2 pt-1">
+          <button
+            className="inline-flex items-center gap-0.5 text-[0.8125rem] leading-5 text-(--atum-ink-muted) hover:text-(--atum-ink)"
+            data-atum-first-run-settings
+            onClick={() => (onOpenSettings ?? (() => requestMatrixSettings('aiPlans')))()}
+            type="button"
+          >
+            {settingsWords.manageInSettings}
+            <ChevronRight aria-hidden className="size-3.5" />
+          </button>
+        </li>
       </ul>
       {keySheet && (
         <SubscriptionConnectDialog

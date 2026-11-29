@@ -66,7 +66,7 @@ export function matrixNoticeSources(
  */
 export function MatrixMacSourcesNotice({
   bridge = window.atumMatrix?.agentSources,
-  onSettings = openMatrixConnections,
+  onSettings = () => openMatrixConnections('knowledgeSources'),
   scope
 }: {
   bridge?: MatrixAgentSourcesBridge

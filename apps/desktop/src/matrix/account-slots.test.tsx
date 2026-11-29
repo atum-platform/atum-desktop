@@ -136,18 +136,18 @@ describe('Settings', () => {
     return { onClose, onPaneChange }
   }
 
-  it('keeps Protons in How Atum answers with honest provider and empty states', () => {
+  it('opens Protons on Billing & Protons with honest provider and empty states', () => {
     const { onPaneChange } = sheet('protons', { protons: { data: wallet, onLoadMore: () => {} } })
 
-    expect(screen.getByRole('heading', { name: 'Account' })).toBeTruthy()
-    expect(screen.getByText('1,200 left · used for Atum’s built-in models and the Store')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Billing & Protons' })).toBeTruthy()
+    expect(screen.getByText('Available to spend')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: /General/ }))
     expect(onPaneChange).toHaveBeenCalledWith('general')
     cleanup()
 
     sheet('protons')
     // The destination is stable; without a provider it says why no balance is shown.
-    expect(within(screen.getByRole('navigation')).getByRole('button', { name: 'Account' }).getAttribute('aria-current')).toBe('page')
+    expect(within(screen.getByRole('navigation')).getByRole('button', { name: 'Billing & Protons' }).getAttribute('aria-current')).toBe('page')
     expect(window.document.querySelector('[data-matrix-settings-section="protons"]')).toBeNull()
     expect(screen.getByText('Proton balance and activity will appear here when the wallet is available.')).toBeTruthy()
     expect(screen.queryByText('Available to spend')).toBeNull()

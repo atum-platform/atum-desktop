@@ -228,7 +228,7 @@ describe('AtumNavSwitchSurface', () => {
     expect(onDestinationChange).toHaveBeenCalledWith('workplace')
   })
 
-  it('orders the rail Home, Discover, Drive, then Workplace on its own below the divider', () => {
+  it('orders the rail Home, Drive, Discover, then Workplace on its own below the divider', () => {
     const { container } = render(
       <AtumNavSwitchSurface
         ariaLabel="Navigation"
@@ -248,7 +248,7 @@ describe('AtumNavSwitchSurface', () => {
       node.classList.contains('atum-nav-divider') ? '|' : node.getAttribute('aria-label')
     )
 
-    expect(sequence).toEqual(['Assistant', 'Discover', 'Atum Drive', '|', 'Workplace'])
+    expect(sequence).toEqual(['Assistant', 'Atum Drive', 'Discover', '|', 'Workplace'])
   })
 
   it('draws no dead end: an unavailable Workplace without a coming-soon label is not on the rail', () => {
@@ -269,8 +269,8 @@ describe('AtumNavSwitchSurface', () => {
     expect(container.querySelector('.atum-nav-divider')).toBeNull()
     expect(screen.getAllByRole('button').map(button => button.getAttribute('aria-label'))).toEqual([
       'Assistant',
-      'Discover',
-      'Atum Drive'
+      'Atum Drive',
+      'Discover'
     ])
   })
 

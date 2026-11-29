@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { $work, workPlansSettled } from '@/app/work/store'
 import { Button } from '@/components/ui/button'
 import { useReducedMotion } from '@/hooks/use-reduced-motion'
 import { useI18n } from '@/i18n'
@@ -230,8 +231,18 @@ export function matrixLaunchPreparation(snapshot: MatrixSnapshot): MatrixLaunchP
  * assistant's own row keeps showing that it is starting. */
 export const MATRIX_LAUNCH_START_WAIT_MS = 20_000
 
-/** `waitedMs`: how long this launch screen has been up (omitted means just shown). */
-export function matrixStartupBlocking(snapshot: MatrixSnapshot, waitedMs = 0): boolean {
+/**
+ * The longest the launch waits, once the chats are ready, for Work's providers (owner 2026-11-29:
+ * "keep Work loading behind loading screen in the beginning until it's up"). Work can start late on
+ * a busy Mac, so after this the window opens and its model chips stay neutral until Work answers.
+ */
+export const MATRIX_LAUNCH_WORK_WAIT_MS = 15_000
+
+/**
+ * `waitedMs`: how long this launch screen has been up (omitted means just shown). `workPlansReady`:
+ * Work's providers have answered, or there is nothing to wait for (`workPlansSettled`).
+ */
+export function matrixStartupBlocking(snapshot: MatrixSnapshot, waitedMs = 0, workPlansReady = true): boolean {
   if (!snapshot.identity || snapshot.state === 'signed_out' || snapshot.state === 'signing_in') {
     return false
   }
@@ -247,7 +258,8 @@ export function matrixStartupBlocking(snapshot: MatrixSnapshot, waitedMs = 0): b
       !matrixChatReady(snapshot) ||
       matrixLaunchAccountStep(snapshot) !== null ||
       (snapshot.agentRoster?.state !== 'ready' && waitedMs < MATRIX_LAUNCH_START_WAIT_MS) ||
-      (Boolean(matrixLaunchPreparation(snapshot)) && waitedMs < MATRIX_LAUNCH_START_WAIT_MS)
+      (Boolean(matrixLaunchPreparation(snapshot)) && waitedMs < MATRIX_LAUNCH_START_WAIT_MS) ||
+      (!workPlansReady && waitedMs < MATRIX_LAUNCH_WORK_WAIT_MS)
     )
   }
 
@@ -372,7 +384,8 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
   // When this launch screen first showed; the brief assistant wait is measured from here.
   const [shownAt] = useState(() => Date.now())
   const [clock, setClock] = useState(() => Date.now())
-  const blocking = matrixStartupBlocking(snapshot, clock - shownAt)
+  const workPlansReady = workPlansSettled(useStore($work))
+  const blocking = matrixStartupBlocking(snapshot, clock - shownAt, workPlansReady)
   const chatReady = matrixChatReady(snapshot)
   const unreachable = matrixLaunchUnreachable(snapshot)
   const preparation = matrixLaunchPreparation(snapshot)
@@ -398,7 +411,8 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
 
   // Nothing to wait for when the window first draws (a reload mid-session): open straight
   // to the chat. Every sign-in and cold start begins connecting, so it is shown.
-  const [shown] = useState(blocking)
+  // Work alone never brings the launch back over a window that is already open (a reload).
+  const [shown] = useState(() => matrixStartupBlocking(snapshot, 0))
   const blocked = readiness?.phase === 'blocked' || readiness?.phase === 'degraded' ? readiness : undefined
   const recoveryRequired = readiness?.code === 'recovery_required'
   // Without an assistant (no readiness) only the old setup steps apply.

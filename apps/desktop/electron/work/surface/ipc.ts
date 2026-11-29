@@ -18,6 +18,7 @@ export function registerMatrixWorkIpc(
     | 'selectRelay'
     | 'open'
     | 'openPlanConnect'
+    | 'openSettingsPage'
     | 'read'
     | 'readConnections'
     | 'readPlanLabels'
@@ -69,6 +70,9 @@ export function registerMatrixWorkIpc(
 
       case 'openPlanConnect':
         return surface.openPlanConnect(request.plan)
+
+      case 'openSettings':
+        return surface.openSettingsPage(request.page)
 
       case 'readConnections':
         return surface.readConnections()

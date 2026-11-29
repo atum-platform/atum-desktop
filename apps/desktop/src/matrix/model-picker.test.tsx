@@ -455,8 +455,10 @@ describe('no default model before the real one is known (owner 2026-11-28)', () 
       bridge: { agentHome: homeBridge(), work: { readAgentPlans, selectRelay: vi.fn() } } as unknown as Partial<MatrixUiBridge>
     })
 
-    expect(screen.getByRole('button', { name: 'Model: Loading model…' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /GPT-6 Luna/ })).toBeNull()
+    // The plan read is pending: main's pulse names nothing, the placement's fallback included.
+    const chip = screen.getByRole('button', { name: 'Model' })
+    expect(chip.querySelector('[data-matrix-model-loading]')).toBeTruthy()
+    expect(chip.textContent).not.toMatch(/GPT-6 Luna/u)
     await act(async () => answer(null))
     expect(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
   })
@@ -538,7 +540,10 @@ describe('no default model before the real one is known (owner 2026-11-28)', () 
       bridge: { work: { readAgentPlans, selectRelay: vi.fn() } } as unknown as Partial<MatrixUiBridge>
     })
 
-    expect(screen.getByRole('button', { name: 'Model: Loading model…' })).toBeTruthy()
+    // Until the plan read lands the chip names nothing (main's pulse, owner 2026-11-29).
+    const chip = screen.getByRole('button', { name: 'Model' })
+    expect(chip.querySelector('[data-matrix-model-loading]')).toBeTruthy()
+    expect(chip.textContent).not.toMatch(/GPT-6 Luna/u)
     await act(async () => answer(null))
     expect(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
   })
@@ -1804,6 +1809,8 @@ describe('account subscriptions in the model picker', () => {
         selectRelay
       } as unknown as NonNullable<MatrixUiBridge['work']> }
     })
+    // The chip names nothing until the plan read lands (owner 2026-11-29).
+    await screen.findByRole('button', { name: /Model:/ })
     const card = await open(/Model:/)
     await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
     fireEvent.click(rail(card, 'openai-codex'))
@@ -1812,6 +1819,40 @@ describe('account subscriptions in the model picker', () => {
     expect(card.textContent).toContain(note)
     fireEvent.click(row(card, SOL_ROUTE))
     expect(selectRelay).not.toHaveBeenCalled()
+  })
+
+  it('names no model and warns of nothing while Work is still starting, then names the plan (owner 2026-11-29)', async () => {
+    // Work's view is up but its providers have not answered: a read now says every plan is off.
+    $work.set({ view: 'starting', plansReady: false, protons: 'ok' })
+    const readAgentPlans = vi.fn(async () => ({
+      published: false, plans: {}, selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', revision: 2 }
+    }) as WorkAgentPlans)
+    picker(ROOM, {
+      cloud: true, here: 'cloud', agentPrincipal: nativePlanAgent,
+      cloudChoice: { offered: ['default'], current: 'default', revision: 7 },
+      bridge: { work: { readAgentPlans, selectRelay: vi.fn() } as unknown as NonNullable<MatrixUiBridge['work']> }
+    })
+
+    await waitFor(() => expect(readAgentPlans).toHaveBeenCalled())
+    const chip = screen.getByRole('button', { name: 'Model' })
+
+    expect(chip.querySelector('[data-matrix-model-loading]')).toBeTruthy()
+    expect(chip.hasAttribute('data-matrix-model-unavailable')).toBe(false)
+    expect(chip.querySelector('[data-matrix-model-warning]')).toBeNull()
+    expect(chip.textContent).not.toMatch(/GPT-6 Luna|Nguy/u)
+
+    // Work's providers answer: the plan facts arrive and the chip names the selected plan model.
+    readAgentPlans.mockResolvedValue({
+      published: true,
+      plans: { codex: { state: 'connected', models: [{ id: 'gpt-6-sol', displayName: 'GPT-6 Sol' }] } },
+      selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', revision: 2 }
+    } as WorkAgentPlans)
+    act(() => { $work.set({ view: 'ready', plansReady: true, planStatusRevision: 1, protons: 'ok' }) })
+
+    const named = await screen.findByRole('button', { name: /^Model: GPT-6 Sol/ })
+
+    expect(named.querySelector('[data-matrix-model-loading]')).toBeNull()
+    expect(named.hasAttribute('data-matrix-model-unavailable')).toBe(false)
   })
 
   it.each([ROOM.id, 'assistant-card:agent:cloud'])('restores the saved Claude model and switches to native ChatGPT (%s)', async id => {

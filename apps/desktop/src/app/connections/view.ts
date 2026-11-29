@@ -5,6 +5,7 @@ import {
   type AccountPlan,
   type AccountPlanConnection
 } from '../../../shared/account-connections'
+import type { FirstRunLabel } from '../../../shared/first-run-labels'
 import { WORK_RELAY_PLANS } from '../../../shared/matrix-work-relay'
 
 /**
@@ -84,6 +85,28 @@ export function accountPlanRows(view: AccountConnectionsView | null | undefined)
 
 export function accountPlanRow(view: AccountConnectionsView | null | undefined, plan: AccountPlan): AccountPlanRow {
   return accountPlanRows(view).find(row => row.plan === plan) ?? planRow(undefined, plan)
+}
+
+/**
+ * One account projection (settings plan, slice 2): what the first chat's row and Settings › Connections › AI plans both say
+ * about a plan. The account registry (`$accountConnections`, which the picker reads too) is the source: connected or last seen
+ * anywhere is Ready. This Mac's own native status (`label`) also counts, so a plan signed in here never reads "Connect" while
+ * the registry read is still on its way; a plan that needs attention keeps its fix. A sign-in in flight reads `signing_in`
+ * everywhere. Pure.
+ */
+export type AccountPlanUse = 'ready' | 'signing_in' | 'connect'
+
+export function accountPlanUse(
+  row: Pick<AccountPlanRow, 'plan' | 'state'>,
+  label?: Pick<FirstRunLabel, 'state'>,
+  progress?: { plan: string; phase: string } | null
+): AccountPlanUse {
+  // A plan that needs attention keeps its real state and its recovery action, whatever this Mac reports.
+  if (row.state === 'connected' || row.state === 'stale' || (row.state === 'not_connected' && label?.state === 'ready')) {
+    return 'ready'
+  }
+
+  return progress?.plan === row.plan && progress.phase === 'signing_in' ? 'signing_in' : 'connect'
 }
 
 /** The Mac names a plan row reads, "this Mac" for this one, joined with commas. */
