@@ -327,6 +327,12 @@
       ]
     },
     {
+      "source": "apps/desktop/src/matrix/settings-index-copy.ts",
+      "tables": [
+        "copies"
+      ]
+    },
+    {
       "source": "apps/desktop/src/matrix/sign-in-copy.ts",
       "tables": [
         "copies"
@@ -454,6 +460,12 @@
       "source": "apps/desktop/shared/matrix-agent-desk-copy.ts",
       "tables": [
         "matrixAgentDeskCopy"
+      ]
+    },
+    {
+      "source": "apps/desktop/shared/matrix-agent-screen-copy.ts",
+      "tables": [
+        "copy"
       ]
     },
     {
