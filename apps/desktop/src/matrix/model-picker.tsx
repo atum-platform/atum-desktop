@@ -5,7 +5,7 @@ import { AccountPlanConnectState } from '@/app/connections/connect-sheet'
 import { ACCOUNT_PLAN_NAMES, connectionsCopy } from '@/app/connections/copy'
 import { noteManualModelPick } from '@/app/connections/first-run-store'
 import { $accountConnections, loadAccountConnections, openAccountConnect } from '@/app/connections/store'
-import { ACCOUNT_PLAN_PICKER_PROVIDER, accountPickerPlans, accountPlanOfPickerProvider } from '@/app/connections/view'
+import { ACCOUNT_PLAN_PICKER_PROVIDER, accountPickerPlans, accountPlanOfPickerProvider, accountPlanRows } from '@/app/connections/view'
 import { workRelayServedByName } from '@/app/work/relay-chrome'
 import { WORK_RELAY_PLAN_NAMES, workRelayChipText, workRelayCopy } from '@/app/work/relay-copy'
 import { workRelayFallbackReason, workRelayPickerView } from '@/app/work/relay-view'
@@ -1227,7 +1227,30 @@ export function MatrixModelPicker({
     }))
   })
 
-  const accountPlanSources: PickerFilterSource[] = accountPicks.map(pick => ({
+  // The rail lists the plans this account has linked, as T3's rail lists only enabled instances (owner 2026-11-29: "only
+  // those enabled/auto detected"). A plan never connected anywhere has no entry: the rail's Connect adds it. A linked plan
+  // that needs a new sign-in keeps its entry (T3's Not ready), and so does the plan this assistant is set to.
+  const linkedPlans = new Set(
+    accountPlanRows(accountConnections)
+      .filter(row => row.state !== 'not_connected')
+      .map(row => row.plan)
+  )
+
+  const selectedPlanProviders = new Set<string>([
+    ...(cloudSubscription && cloudSubscription.source !== 'openrouter_free'
+      ? [matrixCloudPlanProvider(cloudSubscription.source)]
+      : []),
+    ...(selectedRelay ? [WORK_RELAY_PROVIDER[selectedRelay.view.plan].picker] : [])
+  ])
+
+  const railPicks = accountPicks.filter(
+    pick =>
+      pick.kind !== 'connect' ||
+      linkedPlans.has(pick.plan) ||
+      selectedPlanProviders.has(ACCOUNT_PLAN_PICKER_PROVIDER[pick.plan])
+  )
+
+  const accountPlanSources: PickerFilterSource[] = railPicks.map(pick => ({
     id: ACCOUNT_PLAN_PICKER_PROVIDER[pick.plan],
     label: ACCOUNT_PLAN_NAMES[pick.plan],
     ready: pick.kind !== 'connect'

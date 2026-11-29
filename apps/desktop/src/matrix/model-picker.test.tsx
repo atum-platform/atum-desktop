@@ -721,8 +721,8 @@ describe('the T3-layout conversation model picker', () => {
     })
     const card = await open('Model: GPT-6 Luna')
 
-    // The account's plans always have a rail entry; with none connected each mark is hollow and nothing of this Mac is listed.
-    expect(rail(card, 'openai-codex').dataset.matrixModelRailSignedOut).toBe('true')
+    // A plan this account never linked has no rail entry (the rail's Connect adds one), and nothing of this Mac is listed.
+    expect(rail(card, 'openai-codex')).toBeNull()
     expect(rowIds(card)).toEqual([NGUYET_THUC_ROUTE, NHAT_THUC_ROUTE, THAI_CUC_ROUTE])
     expect(selected(card)).toHaveLength(1)
     fireEvent.click(row(card, NHAT_THUC_ROUTE))
@@ -748,7 +748,7 @@ describe('the T3-layout conversation model picker', () => {
 
     const card = await open('Model: GPT-6 Luna')
 
-    expect(rail(card, 'openai-codex').dataset.matrixModelRailSignedOut).toBe('true')
+    expect(rail(card, 'openai-codex')).toBeNull()
     expect(selected(card)).toHaveLength(1)
     fireEvent.click(row(card, NHAT_THUC_ROUTE))
     expect(model).toHaveBeenCalledWith('agent-luna', expect.objectContaining({ model: 'nhat-thuc' }))
@@ -868,23 +868,36 @@ describe('the T3-layout conversation model picker', () => {
       }
     )
 
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna · Thorough')
+    const card = await open('Model: ChatGPT · GPT-5.6 Luna · High')
 
     const levels = await waitFor(() => within(card).getByRole('radiogroup', { name: /^Thinking: / }))
     const radios = within(levels).getAllByRole('radio')
     expect(radios.map(each => each.getAttribute('data-matrix-model-effort-level'))).toEqual(['low', 'medium', 'high'])
-    expect(within(levels).getByRole('radio', { checked: true }).textContent).toContain('Thorough')
+    expect(within(levels).getByRole('radio', { checked: true }).textContent).toContain('High')
     // The model's default carries its word when it is not the saved one.
-    expect(within(levels).getByRole('radio', { name: /Balanced/ }).textContent).toContain('Default')
+    expect(within(levels).getByRole('radio', { name: /Medium/ }).textContent).toContain('Default')
     expect(card.querySelector('[data-matrix-model-search]')).toBeTruthy()
 
-    fireEvent.click(within(levels).getByRole('radio', { name: /Quick/ }))
+    fireEvent.click(within(levels).getByRole('radio', { name: /Low/ }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'setModel', roomId: ROOM.id, effort: 'low' }))
+  })
+
+  it('names the levels by the provider’s own words, as Work does, in every language', async () => {
+    picker({ ...ROOM, effort: 'high' }, { managed: false, connected: CHATGPT, bridge: plan(), locale: 'vi' })
+    const card = await open('Mô hình: ChatGPT · GPT-5.6 Luna · High')
+
+    const levels = await waitFor(() => within(card).getByRole('radiogroup', { name: /^Mức suy nghĩ: / }))
+    expect(
+      within(levels)
+        .getAllByRole('radio')
+        .map(each => each.textContent?.replace(/Mặc định$/u, ''))
+    ).toEqual(['Low', 'Medium', 'High'])
+    expect(card.textContent ?? '').not.toMatch(/Nhanh|Cân bằng|Quick|Balanced|Thorough/u)
   })
 
   it('moves between the list and the thinking column with the arrow keys', async () => {
     picker({ ...ROOM, effort: 'high' }, { managed: false, connected: CHATGPT, bridge: plan() })
-    const card = await open('Model: ChatGPT · GPT-5.6 Luna · Thorough')
+    const card = await open('Model: ChatGPT · GPT-5.6 Luna · High')
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
     row(card, GPT6_ROUTE).focus()
@@ -1583,11 +1596,11 @@ describe('account subscriptions in the model picker', () => {
     picker(ROOM, { cloud: true, here: 'cloud', local: true, managed: true, cloudChoice: { offered: ['default'], current: 'default' } })
     const card = await open('Model: GPT-6 Luna')
 
-    // Atum first, connected plans next, the plan to connect last; its mark is hollow.
+    // Favorites, then Atum, then the connected plans; a plan never linked (Antigravity) has no rail entry.
     const items = [...card.querySelectorAll('[data-matrix-model-rail-item]')].map(item => item.getAttribute('data-matrix-model-rail-item'))
-    expect(items.indexOf('atum')).toBeLessThan(items.indexOf('claude-plan'))
-    expect(items.indexOf('claude-plan')).toBeLessThan(items.indexOf('antigravity'))
-    expect(rail(card, 'antigravity').dataset.matrixModelRailSignedOut).toBe('true')
+    expect(items.slice(0, 2)).toEqual(['favorites', 'atum'])
+    expect(items).toContain('claude-plan')
+    expect(items).not.toContain('antigravity')
 
     fireEvent.click(rail(card, 'claude-plan'))
     const claude = card.querySelector<HTMLButtonElement>('[data-matrix-model-route="claude-plan:claude-sonnet-5-5"]')!
@@ -1596,13 +1609,55 @@ describe('account subscriptions in the model picker', () => {
     expect(card.textContent).not.toContain('Loading models…')
     expect(card.textContent).not.toContain('Works in Work for now')
 
-    fireEvent.click(rail(card, 'antigravity'))
-    const connect = card.querySelector('[data-atum-picker-connect="antigravity"]')!
-    expect(connect.textContent).toContain('Use your Antigravity plan')
-    fireEvent.click(within(connect as HTMLElement).getByRole('button', { name: 'Connect' }))
-    expect($accountConnect.get()).toEqual({ plan: 'antigravity', mode: 'connect' })
     // No price, limit, relay or Mac text in the picker.
     expect(card.textContent ?? '').not.toMatch(/relay|offline|Protons|% used/iu)
+  })
+
+  it('keeps a linked plan that needs a new sign-in in the rail, hollow, and Atum’s entry carries no badge', async () => {
+    $accountConnections.set({
+      ...ACCOUNT_CONNECTIONS_FIXTURE,
+      connections: ACCOUNT_CONNECTIONS_FIXTURE.connections.map(each =>
+        each.id === 'antigravity' ? { ...each, status: 'needs_attention' as const } : each
+      )
+    })
+    picker(ROOM, {
+      cloud: true,
+      here: 'cloud',
+      local: true,
+      managed: true,
+      cloudChoice: { offered: ['default'], current: 'default' }
+    })
+    const card = await open('Model: GPT-6 Luna')
+
+    expect(rail(card, 'antigravity').dataset.matrixModelRailSignedOut).toBe('true')
+    // Atum draws its own mark: no initials beside it, as Work's rail after T3's badge fix.
+    expect(rail(card, 'atum').textContent).toBe('')
+  })
+
+  it('keeps the plan this assistant is set to in the rail after the account unlinks it', async () => {
+    const unlinked = {
+      ...ACCOUNT_CONNECTIONS_FIXTURE,
+      connections: ACCOUNT_CONNECTIONS_FIXTURE.connections.map(each =>
+        each.id === 'codex' ? { ...each, status: 'not_connected' as const, devices: [] } : each
+      )
+    }
+
+    $accountConnections.set(unlinked)
+    picker(ROOM, {
+      cloud: true,
+      here: 'cloud',
+      local: true,
+      managed: true,
+      cloudChoice: {
+        offered: ['default'],
+        current: 'default',
+        subscription: { source: 'chatgpt_plan', model: 'gpt-6', effort: 'medium', displayName: 'GPT-6' }
+      }
+    })
+    const card = await open(/Model:/)
+
+    expect(rail(card, 'openai-codex')).toBeTruthy()
+    expect(rail(card, 'antigravity')).toBeNull()
   })
 
   const nativePlanAgent = '00000000-0000-4000-8000-bd7662a5eeb4'
@@ -2304,16 +2359,16 @@ describe('account subscriptions in the model picker', () => {
     await waitFor(() => expect(row(card, SOL_ROUTE)).toBeTruthy())
 
     const levels = await waitFor(() => within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Sol' }))
-    expect(within(levels).getByRole('radio', { checked: true }).textContent).toContain('Balanced')
+    expect(within(levels).getByRole('radio', { checked: true }).textContent).toContain('Medium')
 
-    fireEvent.click(within(levels).getByRole('radio', { name: /Thorough/ }))
+    fireEvent.click(within(levels).getByRole('radio', { name: /High/ }))
     await waitFor(() =>
       expect(writeSubscription).toHaveBeenCalledWith(agentPrincipal, 'chatgpt_plan', 'gpt-6-sol', 'high')
     )
     // The level is the plan's, not a conversation setting.
     expect(command).not.toHaveBeenCalled()
     await waitFor(() =>
-      expect(within(levels).getByRole('radio', { checked: true }).textContent).toContain('Thorough')
+      expect(within(levels).getByRole('radio', { checked: true }).textContent).toContain('High')
     )
 
     // The column belongs to the current model's own list: Atum's list must not show GPT-6 Sol's levels.
@@ -2429,7 +2484,7 @@ describe('a plan that cannot answer now (owner 2026-11-11)', () => {
     const levels = await waitFor(() => within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Sol' }))
     const radios = within(levels).getAllByRole('radio') as HTMLButtonElement[]
     expect(radios.every(each => each.disabled)).toBe(true)
-    fireEvent.click(within(levels).getByRole('radio', { name: /Thorough/ }))
+    fireEvent.click(within(levels).getByRole('radio', { name: /High/ }))
     expect(modelDestinations.writeSubscription).not.toHaveBeenCalled()
   })
 
@@ -2797,7 +2852,7 @@ it('undoes a refused managed cloud effort write', async () => {
     cloudChoice: { offered: ['nguyet-thuc'], current: 'nguyet-thuc', effort: 'low',
       models: [{ alias: 'nguyet-thuc', efforts: ['low', 'high'] }] } })
   // The saved level is not the model's default, so the chip names it after the model (T3's trigger).
-  const card = await open('Model: GPT-6 Luna · Quick')
+  const card = await open('Model: GPT-6 Luna · Low')
   fireEvent.click(card.querySelector<HTMLElement>('[data-matrix-model-effort-level="high"]')!)
   await waitFor(() => expect(command).toHaveBeenCalled())
   await waitFor(() => expect(card.querySelector('[data-matrix-model-effort-level="low"]')?.getAttribute('aria-checked')).toBe('true'))
@@ -3025,7 +3080,7 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     }))
 
     // T3's trigger: a level other than the default follows the model's name.
-    const chip = await screen.findByRole('button', { name: 'Model: GPT-6 Sol · Quick' })
+    const chip = await screen.findByRole('button', { name: 'Model: GPT-6 Sol · Low' })
     const card = await openOn(chip)
     const column = card.querySelector<HTMLElement>('[data-matrix-model-effort-column]')!
 
@@ -3054,12 +3109,12 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
 
     const cardRow = await waitFor(() => {
       const found = window.document.querySelector<HTMLElement>('[data-card-model-row]')!
-      expect(found.textContent).toBe('GPT-6 Sol · Thorough')
+      expect(found.textContent).toBe('GPT-6 Sol · High')
 
       return found
     })
 
-    expect(screen.getByRole('button', { name: 'Model: GPT-6 Sol · Thorough' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Sol · High' })).toBeTruthy()
 
     const card = await openOn(cardRow)
     expect(icons(card, SOL)).toEqual([{ kind: 'laptop', online: 'true' }, { kind: 'mac-mini', online: 'false' }])
