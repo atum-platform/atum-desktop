@@ -13,9 +13,16 @@ describe('model-status-label', () => {
     expect(displayModelName('openai/gpt-5.5-fast')).toBe('GPT-5.5')
     expect(displayModelName('deepseek/deepseek-v4-pro-thinking')).toBe('Deepseek V4 Pro')
     expect(displayModelName('openai/gpt-5.5')).toBe('GPT-5.5')
-    expect(displayModelName('binh-minh')).toBe('Gemini')
+    expect(displayModelName('binh-minh')).toBe('GPT-6 Luna')
     expect(displayModelName('nguyet-thuc')).toBe('GPT-6 Luna')
     expect(displayModelName('nhat-thuc')).toBe('GPT-6.1 Sol')
+  })
+
+  it('r3 P3: names the retired binh-minh alias as the everyday model it runs as, never Gemini', () => {
+    expect(displayModelName('binh-minh')).toBe(displayModelName('nguyet-thuc'))
+    expect(displayModelName('atum-managed/binh-minh')).toBe('GPT-6 Luna')
+    expect(formatModelStatusLabel('binh-minh', { reasoningEffort: 'high' })).toBe('GPT-6 Luna · High')
+    expect(displayModelName('binh-minh')).not.toMatch(/Gemini|Bình Minh|binh/iu)
   })
 
   it('strips trailing date-pin snapshots from the display name', () => {

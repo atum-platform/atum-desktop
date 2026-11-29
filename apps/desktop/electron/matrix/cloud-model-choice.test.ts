@@ -187,6 +187,25 @@ describe('the OpenRouter shelf in the offer', () => {
     expect(view.shelf?.map(each => each.alias)).toEqual(['glm'])
   })
 
+  it('r3 P1: names an eligible shelf row by its plain name when its display name is a retired moniker', () => {
+    const raw = shelfSnapshot(true)
+
+    const models = [
+      ...raw.models,
+      shelfRow('gemini', 'Google: Nhật Thực 1.1', 'google/gemini-3-flash', ['0.3', '2.5'], true),
+      shelfRow('kimi', 'Moonshot AI: NGUYET_THUC', 'moonshotai/nhat-thuc', ['0.5', '2'], true)
+    ]
+
+    const view = matrixCloudModelView(parseMatrixCloudModelOffer({ ...raw, models }, PRINCIPAL)!)
+
+    expect(view.shelf?.map(each => [each.alias, each.name, each.maker.label])).toEqual([
+      ['opus', 'Claude Opus 5.5', 'Anthropic'],
+      ['glm', 'GLM 5.3 Flash', 'Z.ai'],
+      ['gemini', 'Gemini 3 Flash', 'Google']
+    ])
+    expect(JSON.stringify(view.shelf)).not.toMatch(/Nhật Thực|NGUYET_THUC|nhat-thuc/u)
+  })
+
   it('writes a shelf pick through the same fenced 1.1 body, with the model’s own level', () => {
     const offer = parseMatrixCloudModelOffer(shelfSnapshot(true), PRINCIPAL)!
 

@@ -1,6 +1,6 @@
 import { normalize } from '@/lib/text'
 
-import { MATRIX_MODEL_NAME_PENDING, matrixModelName, parseMatrixModel } from '../../shared/matrix-models'
+import { MATRIX_DEFAULT_MODEL, MATRIX_MODEL_NAME_PENDING, matrixModelName, parseMatrixModel } from '../../shared/matrix-models'
 
 const REASONING_LABELS: Record<string, string> = {
   none: 'Off',
@@ -16,20 +16,15 @@ const REASONING_LABELS: Record<string, string> = {
 /**
  * Atum's managed aliases are named by the plain name of the model the server serves for each
  * (learned from the model-choice offer), else the neutral "Atum": the model monikers are retired.
- * `binh-minh` is the protected Google route, which this shell names by its model family.
+ * The retired `binh-minh` alias runs as the everyday model (the policy map serves it as that model),
+ * so an ordinary session names it as the everyday model. Only the explicitly Google-protected
+ * workspace reads "Gemini", and its pill and menu say so themselves (r3 P3).
  */
 function atumManagedModelLabel(base: string): string | undefined {
-  if (base === 'binh-minh') {
-    return ATUM_PROTECTED_MODEL_LABEL
-  }
-
-  const model = parseMatrixModel(base)
+  const model = base === 'binh-minh' ? MATRIX_DEFAULT_MODEL : parseMatrixModel(base)
 
   return model ? (matrixModelName(model) ?? MATRIX_MODEL_NAME_PENDING) : undefined
 }
-
-/** The protected Google route's plain name in the legacy shell (its pill, menu and banner). */
-export const ATUM_PROTECTED_MODEL_LABEL = 'Gemini'
 
 export function reasoningEffortLabel(effort: string): string {
   const key = normalize(effort)

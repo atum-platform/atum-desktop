@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
 
-import { hasLegacyBrand, scanRendererScript, verifyRendererBrand, withoutAssetHash } from './renderer-brand.mjs'
+import { hasLegacyBrand, htmlWithoutAssetHashes, scanRendererScript, verifyRendererBrand, withoutAssetHash } from './renderer-brand.mjs'
 
 describe('desktop release branding', () => {
   it('normalizes rendered encodings and matches names alongside non-Latin text', () => {
@@ -43,6 +43,30 @@ describe('desktop release branding', () => {
       assert.doesNotThrow(() => verifyRendererBrand(dir, dir, ['matrix.html'], {}))
       writeFileSync(join(dir, 'matrix.html'), '<link href="./assets/t3-shell-AbCd1234.css">')
       assert.throws(() => verifyRendererBrand(dir, dir, ['matrix.html'], {}), /matrix\.html/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('r3 P5: drops a hash only from a src or href asset path, never from visible HTML text', () => {
+    // Visible text that happens to look like a hashed asset path is scanned untouched.
+    assert.equal(htmlWithoutAssetHashes('<p>./example-hermes-x.js </p>'), '<p>./example-hermes-x.js </p>')
+    assert.equal(hasLegacyBrand(htmlWithoutAssetHashes('<p>./example-hermes-x.js </p>')), true)
+    // So is a non-asset attribute, and a src value that is not exactly an asset path.
+    assert.equal(htmlWithoutAssetHashes('<img alt="./example-hermes-x.js">'), '<img alt="./example-hermes-x.js">')
+    assert.equal(htmlWithoutAssetHashes('<img data-src="./a-hermes-x.js">'), '<img data-src="./a-hermes-x.js">')
+    assert.equal(htmlWithoutAssetHashes('<a href="see ./a-hermes-x.js">'), '<a href="see ./a-hermes-x.js">')
+    // Only an exact asset path inside src/href loses its hash, single- or double-quoted.
+    assert.equal(
+      htmlWithoutAssetHashes(`<script src="./assets/a-DlgPT-T3.js"></script><link href='./b-OFNG_T3x.css'>`),
+      `<script src="./assets/a.js"></script><link href='./b.css'>`
+    )
+    const dir = mkdtempSync(join(tmpdir(), 'atum-renderer-brand-'))
+    try {
+      writeFileSync(join(dir, 'matrix.html'), '<link href="./assets/a-DlgPT-T3.css"><p>./example-hermes-x.js </p>')
+      assert.throws(() => verifyRendererBrand(dir, dir, ['matrix.html'], {}), /matrix\.html: legacy brand in HTML/)
+      writeFileSync(join(dir, 'matrix.html'), '<link href="./assets/a-DlgPT-T3.css"><p>Atum</p>')
+      assert.doesNotThrow(() => verifyRendererBrand(dir, dir, ['matrix.html'], {}))
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

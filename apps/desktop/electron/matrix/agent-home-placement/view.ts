@@ -122,7 +122,8 @@ function destinationModelLabel(
 ): string {
   const managed = source === 'atum' ? parseMatrixModel(model.model) : undefined
 
-  return managed ? atumModelLabel(managed) : model.modelLabel || externalModelLabel(model.model)
+  // Another Mac's older build may still send a moniker as its label: only a plain name is kept.
+  return managed ? atumModelLabel(managed) : (matrixShowableModelName(model.modelLabel) ?? externalModelLabel(model.model))
 }
 
 function choiceLabel(choice: PlacementModelChoiceV25): string {

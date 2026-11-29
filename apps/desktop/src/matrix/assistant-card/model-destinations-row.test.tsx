@@ -13,7 +13,7 @@ import type {
 import { forgetMatrixModelNames, matrixModelRouteId } from '../../../shared/matrix-models'
 import { matrixShelfModelView } from '../../../shared/matrix-shelf-models'
 import type { MatrixSubscriptionsStatus } from '../../../shared/matrix-subscriptions'
-import { learnAgentModelNames } from '../model-names'
+import { bindModelNamesAccount, keepAgentModelLabel, lastAgentModelLabel, learnAgentModelNames } from '../model-names'
 import { writeMatrixModelPickerPreferences } from '../model-picker-preferences'
 
 import { AssistantCardSheet } from './assistant-card'
@@ -41,6 +41,8 @@ function choice(overrides: Partial<MatrixModelDestinationView> = {}): MatrixMode
     kind: 'cloud',
     current: 'nguyet-thuc',
     recommended: true,
+    // A snapshot row with a saved choice, as main marks it; `saved` absent is a synthesized default.
+    saved: true,
     models: ['nguyet-thuc', 'nhat-thuc'],
     unavailable: [],
     ...overrides
@@ -62,7 +64,7 @@ function view(
     })
   ]
 ): MatrixModelDestinationsView {
-  return { recommended: 'nguyet-thuc', here: 'nhat-thuc', choices }
+  return { recommended: 'nguyet-thuc', here: 'nhat-thuc', hereSaved: true, choices }
 }
 
 function macHome(
@@ -722,8 +724,7 @@ describe('the card’s cloud row before the real model is known (r2)', () => {
     }
   }
 
-  function renderAgent(extra: Partial<MatrixAgentView>) {
-    const value = view([choice()])
+  function renderAgent(extra: Partial<MatrixAgentView>, value = view([choice()])) {
     bridge(value)
 
     return render(
@@ -753,6 +754,28 @@ describe('the card’s cloud row before the real model is known (r2)', () => {
     const cloud = destinationButton('cloud')
     expect(cloud.textContent).toContain('Atum')
     expect(cloud.textContent).not.toContain('Đang tải')
+  })
+
+  it('r3 P2: an unsaved destination default with no offer held never names the cloud row', () => {
+    // `choices: []` in the snapshot: main projects the recommendation as `current`, unsaved. The
+    // account cache knows "GPT-6 Luna" (seeded), but nothing confirms this agent runs it.
+    const unsaved = { ...view([choice({ saved: undefined })]), hereSaved: undefined }
+    renderAgent({}, unsaved)
+
+    const cloud = destinationButton('cloud')
+    expect(cloud.textContent).toContain('Atum')
+    expect(cloud.textContent).not.toContain('GPT-6 Luna')
+  })
+
+  it('r3 P2: an unsaved default keeps the agent’s last confirmed label, and never overwrites it', () => {
+    bindModelNamesAccount('@minh:atum.chat')
+    keepAgentModelLabel(agent.principal, 'GPT-6.1 Sol')
+    const unsaved = { ...view([choice({ saved: undefined })]), hereSaved: undefined }
+    renderAgent({}, unsaved)
+
+    expect(destinationButton('cloud').textContent).toContain('GPT-6.1 Sol')
+    expect(destinationButton('cloud').textContent).not.toContain('GPT-6 Luna')
+    expect(lastAgentModelLabel(agent.principal)).toBe('GPT-6.1 Sol')
   })
 
   it('P5: names the row from this agent’s own offer, not another agent’s older name', () => {

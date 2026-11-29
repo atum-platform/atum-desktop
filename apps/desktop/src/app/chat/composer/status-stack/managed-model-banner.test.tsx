@@ -26,10 +26,21 @@ afterEach(() => {
 
 function Location() { return <output data-testid="location">{useLocation().search}</output> }
 
-function ManagedModelHarness({ accessAlias = 'binh-minh' }: { accessAlias?: ManagedModelAccessAlias | null }) {
+function ManagedModelHarness({
+  accessAlias = 'binh-minh',
+  workspaceProtected
+}: {
+  accessAlias?: ManagedModelAccessAlias | null
+  workspaceProtected?: boolean
+}) {
   useManagedModelAccessLifecycle(accessAlias)
 
-  return <MemoryRouter><Location />{accessAlias ? <ManagedModelBanner accessAlias={accessAlias} /> : null}</MemoryRouter>
+  return (
+    <MemoryRouter>
+      <Location />
+      {accessAlias ? <ManagedModelBanner accessAlias={accessAlias} workspaceProtected={workspaceProtected} /> : null}
+    </MemoryRouter>
+  )
 }
 
 describe('ManagedModelBanner', () => {
@@ -58,6 +69,29 @@ describe('ManagedModelBanner', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Add Protons' }))
     expect(screen.getByTestId('location').textContent).toBe('?tab=atum:protons')
     expect(screen.getByDisplayValue('my task')).toBeTruthy()
+  })
+
+  it('r3 P3: names binh-minh as the everyday model in an ordinary session, and Gemini only when protected', async () => {
+    const access = vi.fn(async () => ({ state: 'insufficient_funds', access_alias: 'binh-minh', billing_currency: 'protons' }) as never)
+    vi.stubGlobal('window', Object.assign(window, { hermesDesktop: { managedModel: { access } } }))
+    const view = render(<ManagedModelHarness />)
+
+    const label = await waitFor(() => {
+      const node = view.container.querySelector('[data-managed-access-alias="binh-minh"]')
+
+      expect(node).toBeTruthy()
+
+      return node!
+    })
+
+    expect(label.textContent).toBe('GPT-6 Luna')
+    view.unmount()
+    resetManagedModelAccess()
+
+    const shielded = render(<ManagedModelHarness workspaceProtected />)
+    await waitFor(() =>
+      expect(shielded.container.querySelector('[data-managed-access-alias="binh-minh"]')?.textContent).toBe('Gemini')
+    )
   })
 
   it('does not query when the lifecycle is inactive', () => {

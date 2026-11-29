@@ -328,6 +328,22 @@ describe('this Mac as a place to move to', () => {
     ])
   })
 
+  it('sweep: never passes on an older Mac’s moniker model label; the model id names it instead', () => {
+    const catalog = aCatalog([
+      {
+        connectionRef: 'conn-chatgpt',
+        source: 'chatgpt_plan',
+        providerLabel: 'ChatGPT',
+        state: 'available',
+        models: [{ model: 'gpt-5.6-luna', modelLabel: 'Nhat Thuc 1.1', efforts: ['medium'], defaultEffort: 'medium' }]
+      }
+    ])
+
+    expect(here(owner({ eligibility: 'ready' }, { catalogs: { [ME]: catalog } })).models).toEqual([
+      expect.objectContaining({ model: 'gpt-5.6-luna', modelLabel: 'GPT-5.6 Luna' })
+    ])
+  })
+
   it('offers nothing for a Mac that is ready, or that is not the one the window is on', () => {
     expect(here(owner({ eligibility: 'ready' })).setUp).toBeUndefined()
 

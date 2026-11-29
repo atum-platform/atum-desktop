@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { matrixModelDisplayName } from './matrix-model-display-name'
+import { isRetiredModelMoniker, matrixModelDisplayName } from './matrix-model-display-name'
 
 describe('a model’s readable name', () => {
   it('derives a clean name from an identifier', () => {
@@ -19,5 +19,17 @@ describe('a model’s readable name', () => {
     // The catalog repeating the id is not a display name.
     expect(matrixModelDisplayName('gpt-5.6-luna', 'gpt-5.6-luna')).toBe('GPT-5.6 Luna')
     expect(matrixModelDisplayName('kimi-k3', '  ')).toBe('Kimi K3')
+  })
+
+  it('sweep: never returns a retired moniker, from a display name or from an alias id', () => {
+    expect(matrixModelDisplayName('gemini-3-flash', 'Nhật Thực 1.1')).toBe('Gemini 3 Flash')
+    expect(matrixModelDisplayName('gpt-5.6-luna', 'NGUYET_THUC')).toBe('GPT-5.6 Luna')
+
+    for (const id of ['nguyet-thuc', 'nhat-thuc', 'binh-minh', 'thai-cuc', 'atum/nguyet_thuc']) {
+      expect(matrixModelDisplayName(id)).toBe('Atum')
+      expect(isRetiredModelMoniker(matrixModelDisplayName(id, id))).toBe(false)
+    }
+
+    expect(matrixModelDisplayName('nguyet-thuc', 'Bình Minh 1.1')).toBe('Atum')
   })
 })

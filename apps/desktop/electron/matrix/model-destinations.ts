@@ -573,7 +573,12 @@ export function matrixModelDestinationsView(
 
   const current = (
     destination: string
-  ): { model: MatrixModelId; shelf?: MatrixShelfModelId; external?: MatrixModelDestinationView['external'] } => {
+  ): {
+    model: MatrixModelId
+    shelf?: MatrixShelfModelId
+    external?: MatrixModelDestinationView['external']
+    saved: boolean
+  } => {
     const choice = snapshot.choices.find(each => each.destination === destination)
     const chosen = choice ? matrixCloudModelAlias(choice.model) : undefined
     const mac = destination !== 'cloud'
@@ -586,6 +591,8 @@ export function matrixModelDestinationsView(
 
     return {
       model: allowed ?? fallback,
+      // Only a saved choice is confirmed; the recommendation standing in for none is a default.
+      saved: Boolean(shelf || allowed || (choice && choice.source !== 'atum')),
       ...(shelf ? { shelf } : {}),
       ...(choice && choice.source !== 'atum'
         ? {
@@ -633,6 +640,7 @@ export function matrixModelDestinationsView(
       current: reference.model,
       ...(reference.external ? { external: reference.external } : {}),
       recommended: reference.model === recommended,
+      ...(reference.saved ? { saved: true } : {}),
       models: [...MAC_MANAGED_MODELS],
       unavailable: []
     }
@@ -646,19 +654,25 @@ export function matrixModelDestinationsView(
       ...(cloud.shelf ? { shelf: cloud.shelf } : {}),
       ...(cloud.external ? { external: cloud.external } : {}),
       recommended: !cloud.shelf && cloud.model === recommended,
+      ...(cloud.saved ? { saved: true } : {}),
       models: cloudModels,
       unavailable: MATRIX_MODELS.filter(model => !cloudModels.includes(model))
     },
     ...macs
   ]
 
+  const hereMac =
+    options.here === 'mac' && options.thisDevice ? macs.find(choice => choice.id === `mac:${options.thisDevice}`) : undefined
+
   const hereCurrent =
     options.here === 'cloud'
       ? cloud.model
       : options.here === 'mac'
-        ? ((options.thisDevice ? macs.find(choice => choice.id === `mac:${options.thisDevice}`)?.current : undefined) ??
-          recommended)
+        ? (hereMac?.current ?? recommended)
         : undefined
+
+  // `here` without a saved choice is the recommendation: a fallback, never a confirmed model.
+  const hereSaved = options.here === 'cloud' ? cloud.saved : options.here === 'mac' ? hereMac?.saved === true : false
 
   return {
     recommended,
@@ -673,7 +687,8 @@ export function matrixModelDestinationsView(
         notice: snapshot.spend.notice
       }
     },
-    ...(hereCurrent ? { here: hereCurrent } : {})
+    ...(hereCurrent ? { here: hereCurrent } : {}),
+    ...(hereCurrent && hereSaved ? { hereSaved: true } : {})
   }
 }
 

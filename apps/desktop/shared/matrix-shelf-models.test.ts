@@ -91,6 +91,31 @@ describe('the OpenRouter shelf', () => {
     })
   })
 
+  it('r3 P1: never names a shelf row or its maker with a retired moniker, in any spelling', () => {
+    // The display name carries a moniker: the provider model's plain name stands in.
+    expect(
+      matrixShelfModelView(row({ alias: 'gemini', providerModel: 'google/gemini-3-flash', displayName: 'Google: Nhật Thực 1.1' }))
+    ).toMatchObject({ name: 'Gemini 3 Flash', maker: { id: 'google', label: 'Google' } })
+
+    for (const displayName of ['NHAT_THUC', 'Google: nguyet-thuc', 'Google: Binh   Minh', 'Thái Cực 2']) {
+      expect(matrixShelfModelView(row({ alias: 'gemini', providerModel: 'google/gemini-3-flash', displayName }))?.name).toBe(
+        'Gemini 3 Flash'
+      )
+    }
+
+    // A maker prefix that carries one falls back to the client's word for the maker.
+    expect(
+      matrixShelfModelView(row({ alias: 'gemini', providerModel: 'google/gemini-3-flash', displayName: 'Bình Minh: Gemini 3 Flash' }))
+        ?.maker
+    ).toEqual({ id: 'google', label: 'Google' })
+
+    // With no plain name to stand in, the row is not drawn at all.
+    expect(
+      matrixShelfModelView(row({ alias: 'gemini', providerModel: 'google/nhat-thuc-1.1', displayName: 'Google: Nhật Thực 1.1' }))
+    ).toBeUndefined()
+    expect(matrixShelfModelView(row({ providerModel: 'nguyet-thuc/x-1', displayName: 'X 1' }))).toBeUndefined()
+  })
+
   it('groups whole Protons the reader’s way', () => {
     expect(matrixShelfProtonsLabel(810_000, 'en')).toBe('810,000')
     expect(matrixShelfProtonsLabel(1356.75, 'vi')).toBe('1.357')

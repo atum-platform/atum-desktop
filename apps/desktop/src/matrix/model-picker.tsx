@@ -319,6 +319,7 @@ export function MatrixModelPicker({
   cloudChoicePending,
   cloudChoiceFailed,
   destinationDefault,
+  destinationDefaultConfirmed,
   connected,
   capability,
   preferenceScope,
@@ -357,6 +358,12 @@ export function MatrixModelPicker({
   cloudChoiceFailed?: boolean
   /** The default for the destination that answers here (`atum.model-choice/1.3`); a room pick wins. */
   destinationDefault?: MatrixModelId
+  /**
+   * `destinationDefault` is the destination's SAVED choice (or the card's agent has its offer held).
+   * Otherwise it is a synthesized default (the recommendation): with no offer held a cloud chip never
+   * names it as the agent's model nor keeps it as the last confirmed label (r3 P2).
+   */
+  destinationDefaultConfirmed?: boolean
   /** The model the person connected for this agent, when it answers with one. */
   connected?: MatrixConnectedModel
   /** Descriptor from main’s offer; unknown capabilities offer no levels. */
@@ -722,6 +729,20 @@ export function MatrixModelPicker({
     return options
   })()
 
+  // A placed home's model by the one name this agent resolves for it, the same everywhere it is
+  // drawn (its row, the thinking column): one of Atum's aliases by this agent's own offer, then its
+  // own last one, before any account-wide or placement label (r3 P4). Every other label is shown
+  // only when it is a plain name, since another Mac's older build may still send a moniker.
+  const homeOptionName = (option: MatrixAgentHomeModelOption): string => {
+    const atum = option.source === 'atum' ? parseMatrixModel(option.model) : undefined
+
+    return atum
+      ? atumModelName(atum, option.modelLabel)
+      : (matrixShowableModelName(matrixModelDisplayName(option.model, option.modelLabel)) ??
+          matrixShowableModelName(matrixModelDisplayName(option.model)) ??
+          MATRIX_MODEL_NAME_PENDING)
+  }
+
   const homeRouteFor = (option: MatrixAgentHomeModelOption): MatrixModelRoute => {
     const provider = homeProvider(option)
 
@@ -729,7 +750,7 @@ export function MatrixModelPicker({
       id: homeRouteId(option),
       provider: provider.id,
       model: option.model,
-      name: matrixModelDisplayName(option.model, option.modelLabel),
+      name: homeOptionName(option),
       providerLabel: provider.label,
       accountLabel: provider.label,
       connection:
@@ -1499,7 +1520,7 @@ export function MatrixModelPicker({
         : localEffortChoice
           ? { model: offered?.displayName ?? '', choice: localEffortChoice }
           : homeEffortChoice && currentHomeOption
-            ? { model: currentHomeOption.modelLabel, choice: homeEffortChoice, home: true as const }
+            ? { model: homeOptionName(currentHomeOption), choice: homeEffortChoice, home: true as const }
             : undefined
 
   const displayRoute = localRows ? (pendingConnected?.route ?? exactRoute) : undefined
@@ -2721,7 +2742,17 @@ export function MatrixModelPicker({
   // guess, so it keeps the last confirmed name, else the neutral word. A plan or connection that
   // is known still names itself.
   const atumNamed = !connectedHere && !shownPlanName && (!homeDisplayRoute || homeDisplayRoute.provider === 'atum')
-  const choiceUnconfirmed = Boolean(cloudAnswersHere && !macAnswers && !switching && !choiceLoading && cloudChoiceFailed && atumNamed)
+  // The chip would name the destination default, no offer is held, and that default is not a saved
+  // choice: it is the recommendation standing in for none, a guess. It is never shown as confirmed,
+  // nor kept (r3 P2). A placed home names its placement's own current model instead.
+
+  const defaultUnconfirmed = Boolean(
+    !homeMode && !cloudChoice && destinationDefault !== undefined && !destinationDefaultConfirmed
+  )
+
+  const choiceUnconfirmed = Boolean(
+    cloudAnswersHere && !macAnswers && !switching && !choiceLoading && (cloudChoiceFailed || defaultUnconfirmed) && atumNamed
+  )
 
   const chipLabel = choiceLoading
     ? (lastAgentModelLabel(agentPrincipal) ?? words.modelLoading)

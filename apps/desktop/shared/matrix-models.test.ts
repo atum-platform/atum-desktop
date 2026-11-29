@@ -258,6 +258,19 @@ describe('connected model', () => {
     expect(matrixConnectedModelLabel({ provider: 'constructor', model: 'm' })).toBe('M')
   })
 
+  it('sweep: names a connection on one of Atum’s aliases by the served model, never by the alias id', () => {
+    rememberMatrixModelNames([
+      { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
+      { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' }
+    ])
+    expect(matrixConnectedModelLabel({ provider: 'atum-managed', model: 'nguyet-thuc' })).toBe('GPT-6 Luna')
+    expect(matrixConnectedModelLabel({ provider: 'atum-gateway', model: 'nhat-thuc' })).toBe('GPT-6.1 Sol')
+    // The retired alias runs as the everyday model.
+    expect(matrixConnectedModelLabel({ provider: 'atum-managed', model: 'binh-minh' })).toBe('GPT-6 Luna')
+    forgetMatrixModelNames()
+    expect(matrixConnectedModelLabel({ provider: 'atum-managed', model: 'nguyet-thuc' })).toBe('Atum')
+  })
+
   it('parses only plain names', () => {
     expect(parseMatrixConnectedModel({ provider: 'openai-codex', model: 'gpt-5.5', reasoning: true })).toEqual({
       provider: 'openai-codex',

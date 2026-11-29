@@ -30,7 +30,7 @@ import {
 } from '../../../shared/matrix-subscriptions'
 import { executionDeviceRealName } from '../execution-device-name'
 import { executionMachinesCopy } from '../execution-machines-copy'
-import { agentModelName } from '../model-names'
+import { agentModelName, lastAgentModelLabel } from '../model-names'
 import { MatrixModelPicker } from '../model-picker'
 import { useModelPickerCopy } from '../model-picker-copy'
 
@@ -172,7 +172,8 @@ export function ModelDestinationsRow({
                     ? (({ external: _external, ...rest }) => ({
                         ...rest,
                         current: model,
-                        recommended: model === current.recommended
+                        recommended: model === current.recommended,
+                        saved: true
                       }))(each)
                     : each
                 )
@@ -203,6 +204,7 @@ export function ModelDestinationsRow({
                   each.id === choice.id
                     ? {
                         ...each,
+                        saved: true,
                         external: {
                           source,
                           providerLabel: option.providerLabel,
@@ -242,6 +244,7 @@ export function ModelDestinationsRow({
                 each.id === choice.id
                   ? {
                       ...each,
+                      saved: true,
                       external: {
                         source,
                         providerLabel: option.providerLabel,
@@ -364,11 +367,16 @@ export function ModelDestinationsRow({
               ?.models.find(model => model.source === 'atum' && model.model === choice.shelf)
           : undefined
 
+        // A cloud row without a saved choice carries a synthesized default (the recommendation). With
+        // no offer held either, nothing confirms it: the row keeps the agent's last confirmed label,
+        // else loads or reads neutral, and never names the default as the agent's model (r3 P2).
+        const cloudConfirmed = choice.kind !== 'cloud' || choice.saved === true || Boolean(agent.cloudModel)
+
         const label = choice.external
           ? `${choice.external.providerLabel} · ${choice.external.modelLabel}`
           : choice.shelf
             ? `${shelfModel?.providerLabel ?? MATRIX_SHELF_PROVIDER.label} · ${shelfModel?.modelLabel ?? choice.shelf}`
-            : (cloudAtumName(choice.current) ??
+            : ((cloudConfirmed ? cloudAtumName(choice.current) : lastAgentModelLabel(agent.principal)) ??
               (choice.kind === 'cloud' && cloudPending ? pickerWords.modelLoading : MATRIX_MODEL_NAME_PENDING))
 
         const local = choice.kind === 'mac' && choice.thisMac === true && currentHome === choice.id
@@ -378,6 +386,7 @@ export function ModelDestinationsRow({
             agentHome={cardHome(choice)}
             agentPrincipal={agent.principal}
             cloud={choice.kind === 'cloud'}
+            cloudChoiceFailed={choice.kind === 'cloud' && !cloudPending && !cloudConfirmed}
             cloudChoicePending={choice.kind === 'cloud' && cloudPending}
             connected={
               choice.external
@@ -392,6 +401,7 @@ export function ModelDestinationsRow({
             }
             contentClassName="z-[150] w-[27rem]"
             destinationDefault={choice.external ? undefined : choice.current}
+            destinationDefaultConfirmed={cloudConfirmed}
             disabled={false}
             fail={() => undefined}
             home={homeFor(choice)}

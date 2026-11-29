@@ -7,6 +7,7 @@ import {
   managedModelAccessAliasForExplicitSelection,
   managedModelAccessAliasForSelection,
   managedModelAccessFailure,
+  managedModelAccessLabel,
   parseManagedModelAccessAuthority,
   parseManagedModelUsageHistory,
   parseManagedModelUsageTurn
@@ -93,6 +94,15 @@ const settledTurn = {
   started_at: '2026-09-02T12:58:00+00:00',
   settled_at: '2026-09-02T13:00:00+00:00'
 }
+
+describe('the managed model banner name (r3 P3)', () => {
+  it('names binh-minh as the everyday model it runs as; Gemini only in the protected workspace', () => {
+    expect(managedModelAccessLabel('binh-minh')).toBe('GPT-6 Luna')
+    expect(managedModelAccessLabel('binh-minh', false)).toBe(managedModelAccessLabel('nguyet-thuc'))
+    expect(managedModelAccessLabel('binh-minh', true)).toBe('Gemini')
+    expect(managedModelAccessLabel('nhat-thuc', true)).toBe('GPT-6.1 Sol')
+  })
+})
 
 describe('managed model usage boundary (0076)', () => {
   it('parses the usage history body and drops anything malformed', () => {

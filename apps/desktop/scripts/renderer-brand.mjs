@@ -20,11 +20,24 @@ const NON_RENDERER_OUTPUT = new Set([
 // ("./highlighted-body-OFNGDK62-DlgPT-T3.js"). The hash is random, so it can spell a brand
 // token by chance; only the hash is dropped, and the path's own name is still checked.
 const ASSET_HASH = /^((?:\.{1,2}\/|\/)?(?:[\w.-]+\/)*[\w.]+(?:-[\w.]+)*)-[A-Za-z0-9_-]{8}(\.(?:m?js|css)(?:\.map)?)$/u
-const HTML_ASSET_HASH = /((?:\.{1,2}\/|\/)?(?:[\w.-]+\/)*[\w.]+(?:-[\w.]+)*)-[A-Za-z0-9_-]{8}(\.(?:m?js|css)(?:\.map)?)(?=["'\s>?#]|$)/gu
+// One HTML start tag, and inside it one quoted `src` or `href` attribute value.
+const HTML_TAG = /<[A-Za-z][^<>]*>/gu
+const HTML_ASSET_ATTRIBUTE = /(\s(?:src|href)\s*=\s*)(["'])([^"'<>]*)\2/giu
 
 /** A literal that is exactly a hashed asset path, without its hash; any other value unchanged. */
 export function withoutAssetHash(value) {
   return value.replace(ASSET_HASH, '$1$2')
+}
+
+/**
+ * The HTML with a hash dropped only where a `src` or `href` attribute's whole value is a hashed
+ * asset path. Visible text, other attributes and any other value are scanned untouched, so
+ * `<p>./example-hermes-x.js </p>` still fails.
+ */
+export function htmlWithoutAssetHashes(html) {
+  return html.replace(HTML_TAG, tag =>
+    tag.replace(HTML_ASSET_ATTRIBUTE, (_attribute, lead, quote, value) => lead + quote + withoutAssetHash(value) + quote)
+  )
 }
 
 export function hasLegacyBrand(value) {
@@ -97,7 +110,7 @@ export function verifyRendererBrand(directory, root, entries, allowlist) {
     const file = join(directory, name)
     const code = readFileSync(file, 'utf8')
     if (name.endsWith('.html')) {
-      if (hasLegacyBrand(code.replace(HTML_ASSET_HASH, '$1$2'))) problems.add(name + ': legacy brand in HTML')
+      if (hasLegacyBrand(htmlWithoutAssetHashes(code))) problems.add(name + ': legacy brand in HTML')
       continue
     }
 

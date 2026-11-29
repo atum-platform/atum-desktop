@@ -13,7 +13,7 @@ import {
   readMatrixModelChoice,
   writeMatrixModelChoice
 } from './matrix-model-choice'
-import { matrixModelDisplayName } from './matrix-model-display-name'
+import { isRetiredModelMoniker, MATRIX_MODEL_NAME_PENDING, matrixModelDisplayName } from './matrix-model-display-name'
 import type { MatrixShelfModelId, MatrixShelfModelView } from './matrix-shelf-models'
 
 export const MATRIX_MODELS = ['nguyet-thuc', 'nhat-thuc'] as const
@@ -33,32 +33,7 @@ export const MATRIX_MODEL_LINEUP: readonly MatrixModelLineupRow[] = [
   { id: 'nhat-thuc', tagline: 'hard' }
 ]
 
-/**
- * The retired moniker family (owner 2026-11-28), compared after folding case, diacritics and
- * separators: "Nguyệt Thực 1.3", "nguyet_thuc" and "NHAT-THUC" all match. No text that matches
- * may ever be shown as a model name, whichever source carried it.
- */
-const RETIRED_MONIKERS = ['nguyetthuc', 'nhatthuc', 'binhminh', 'thaicuc'] as const
-
-function foldModelText(text: string): string {
-  return text
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '')
-    .replace(/đ/giu, 'd')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, '')
-}
-
-/** True when a name or model reference carries one of the retired monikers in any spelling. */
-export function isRetiredModelMoniker(text: unknown): boolean {
-  if (typeof text !== 'string') {
-    return false
-  }
-
-  const folded = foldModelText(text)
-
-  return RETIRED_MONIKERS.some(moniker => folded.includes(moniker))
-}
+export { isRetiredModelMoniker, MATRIX_MODEL_NAME_PENDING } from './matrix-model-display-name'
 
 /** One segment of a model reference: starts with a letter or digit, then plain id characters. */
 const MODEL_REFERENCE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u
@@ -169,8 +144,6 @@ export function matrixModelName(model: MatrixModelId): string | undefined {
   return KNOWN_MODEL_NAMES.get(model)
 }
 
-/** The neutral word for one of Atum's models whose name is not known yet. */
-export const MATRIX_MODEL_NAME_PENDING = 'Atum'
 
 /**
  * The frozen agent-home catalog's label grammar is ASCII only, so the wire carries a
@@ -267,6 +240,12 @@ export interface MatrixModelDestinationView {
   }
   /** True when the reference model is the server's recommended default ("Đề xuất"). */
   recommended: boolean
+  /**
+   * True only when `current` (or `shelf`/`external`) is this destination's SAVED choice. Without a
+   * saved choice `current` is a synthesized default (the recommendation): a fallback to offer, never
+   * a confirmed model a chip may name as the agent's own or keep as its last confirmed label.
+   */
+  saved?: boolean
   /** The line-up models this destination can take, in line-up order. */
   models: readonly MatrixModelId[]
   /** The line-up models it cannot take now (a cloud alias dispatch does not offer). */
@@ -299,6 +278,8 @@ export interface MatrixModelDestinationsView {
   choices: readonly MatrixModelDestinationView[]
   /** The default for the destination that answers a turn here (composer fallback). */
   here?: MatrixModelId
+  /** True only when `here` is that destination's saved choice, not a synthesized default. */
+  hereSaved?: boolean
   /** The server's daily cap and today's spend; absent for an older main or a bare view. */
   dailyCap?: MatrixModelDailyCapView
 }
@@ -641,7 +622,10 @@ export function matrixConnectedModelLabel(choice: MatrixConnectedModel): string 
     ? CONNECTED_SERVICE_NAME[choice.provider]
     : undefined
 
-  const model = matrixModelDisplayName(choice.model)
+  // One of Atum's aliases (a retired one runs as the everyday model) is named by the served model's
+  // plain name, never by its id: `nguyet-thuc` would read as the retired moniker.
+  const atum = isAtumModelName(choice.model) ? (parseMatrixModel(choice.model) ?? MATRIX_DEFAULT_MODEL) : undefined
+  const model = atum ? (matrixModelName(atum) ?? MATRIX_MODEL_NAME_PENDING) : matrixModelDisplayName(choice.model)
 
   return service ? `${service} · ${model}` : model
 }

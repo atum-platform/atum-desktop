@@ -10,7 +10,7 @@
  * so nothing appears before the platform activates the shelf. Cloud only: the gateway refuses these
  * aliases from a Mac, so no Mac path in this client accepts one.
  */
-import type { MatrixEffort } from './matrix-models'
+import { isRetiredModelMoniker, type MatrixEffort, matrixPlainModelName, matrixShowableModelName } from './matrix-models'
 
 export const MATRIX_SHELF_MODELS = [
   'gemini',
@@ -111,11 +111,16 @@ function makerOf(providerModel: string, displayName: string): MatrixShelfMaker |
     return undefined
   }
 
+  if (isRetiredModelMoniker(id)) {
+    return undefined
+  }
+
   // OpenRouter's own names carry the maker as a prefix ("Anthropic: Claude Opus 5.5"); the server's
-  // word wins over this client's list, which only covers a name without one.
+  // word wins over this client's list, which only covers a name without one. A prefix that carries a
+  // retired moniker is never shown (owner 2026-11-28): the list's word, or the plain id, stands in.
   const prefix = displayName.includes(': ') ? displayName.slice(0, displayName.indexOf(': ')).trim() : ''
 
-  return { id, label: prefix || MAKERS[id] || id }
+  return { id, label: matrixShowableModelName(prefix) || MAKERS[id] || id }
 }
 
 /** "Anthropic: Claude Opus 5.5" is listed under OpenRouter as "Claude Opus 5.5". */
@@ -124,6 +129,16 @@ function modelName(displayName: string): string {
   const name = separator > 0 ? displayName.slice(separator + 2).trim() : displayName.trim()
 
   return name || displayName.trim()
+}
+
+/**
+ * The shelf row's name, held to the same rule as Atum's own rows (owner 2026-11-28): a display
+ * name that carries a retired moniker in any spelling ("Google: Nhật Thực 1.1", "NHAT_THUC") is
+ * never shown. The plain name of the provider model stands in ("google/gemini-3-flash" →
+ * "Gemini 3 Flash"); with neither, the row has no name and is not drawn.
+ */
+function shelfModelName(displayName: string, providerModel: string): string | undefined {
+  return matrixShowableModelName(modelName(displayName)) ?? matrixPlainModelName(providerModel)
 }
 
 /**
@@ -145,8 +160,9 @@ export function matrixShelfModelView(row: {
   const outputProtonsPerMtok = matrixShelfProtons(row.outputUsdPerMtok)
   const displayName = row.displayName?.trim()
   const maker = displayName && row.providerModel ? makerOf(row.providerModel, displayName) : undefined
+  const name = displayName && row.providerModel ? shelfModelName(displayName, row.providerModel) : undefined
 
-  if (!alias || !displayName || !maker || inputProtonsPerMtok === undefined || outputProtonsPerMtok === undefined) {
+  if (!alias || !name || !maker || inputProtonsPerMtok === undefined || outputProtonsPerMtok === undefined) {
     return undefined
   }
 
@@ -159,7 +175,7 @@ export function matrixShelfModelView(row: {
 
   return {
     alias,
-    name: modelName(displayName),
+    name,
     maker,
     inputProtonsPerMtok,
     outputProtonsPerMtok,

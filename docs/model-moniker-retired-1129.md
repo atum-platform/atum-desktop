@@ -33,7 +33,14 @@ playground export fixture are unchanged.
   So does any reference or name that carries a retired moniker after folding case,
   diacritics and separators (`atum-managed/nguyet-thuc`, `NHAT_THUC`, "Bình Minh 1.1").
   The same check guards every name learned from an offer, restored from storage, or kept as
-  a chip label. A valid but unfamiliar provider keeps the normal display form
+  a chip label. Since r3 it also guards an OpenRouter shelf row's name and maker
+  (`matrixShelfModelView`: a moniker display name falls back to the plain name of its
+  `providerModel`, else the row is not drawn), every readable name `matrixModelDisplayName`
+  derives (a moniker display name is ignored; an alias id like `nguyet-thuc` reads "Atum"), a
+  connection on an Atum alias (`matrixConnectedModelLabel`), this Mac's external model labels
+  (`externalModelLabel`, checked before and after its ASCII grammar) and another Mac's
+  destination labels in the placement view. The fold lives in
+  `shared/matrix-model-display-name.ts` and is re-exported from `matrix-models.ts`. A valid but unfamiliar provider keeps the normal display form
   (`acme/zeta-3.5-pro` → "Zeta 3.5 Pro").
 - **Names belong to one account.** `bindMatrixModelNamesAccount` clears the process-wide
   registry when the account changes or signs out. Main calls it from
@@ -44,10 +51,15 @@ playground export fixture are unchanged.
 - **The announced flagship row ("Thái Cực") is removed.** It had no served model and so no
   plain name. It was never selectable, so selection behaviour doesn't change.
 - **The legacy shell** (`model-status-label.ts`, `atum-managed-model-access.ts`, the
-  protected-workspace pill and menu) uses the same learned names. `binh-minh`, the
-  protected Google route, reads "Gemini".
+  protected-workspace pill and menu) uses the same learned names. The retired `binh-minh`
+  alias runs as the everyday model (policy map → GPT-6 Luna), so an ordinary session names it
+  as the everyday model. Only the explicitly Google-protected workspace reads "Gemini": its pill
+  and menu say so themselves, and the managed-model banner takes `workspaceProtected` from the
+  status stack (r3 P3).
 - **The ACP inventory** (`acp_adapter/model_labels.py`) reads no live offer. It names the
-  two aliases as the vendored policy map serves them ("GPT-6 Luna", "GPT-6.1 Sol").
+  two aliases as the vendored policy map serves them ("GPT-6 Luna", "GPT-6.1 Sol"). The
+  retired `binh-minh` reads as the everyday model ("GPT-6 Luna"), and no fallback label that
+  carries a moniker is ever returned (`is_retired_moniker`, "Atum" instead).
   `shared/work-model-labels.test.ts` pins those names to
   `packages/device-protocol/fixtures/model-choice-v1.5/fixtures/policy-map.json`.
 
@@ -75,8 +87,13 @@ Now:
     plan or connection that is known still names itself.
     The failed state applies only while the cloud answers. An agent that this Mac answers
     for (`here: 'this_mac'`, an answering `macRole`) names its own model.
-  - **Confirmed:** an offer is held, or the destination snapshot names the alias. Only now
-    is the chip's label kept as the last confirmed one. A loading word, the neutral word and
+  - **Confirmed:** an offer is held, or the destination snapshot holds a SAVED choice for the
+    answering destination. Main marks those rows `saved: true` and the view `hereSaved: true`;
+    a snapshot with no saved choice (`choices: []`) still projects the recommendation as
+    `current`/`here`, but that synthesized default confirms nothing (r3 P2): the composer treats
+    it as failed, the card's cloud row keeps the last confirmed label or reads neutral, and the
+    picker never keeps it (`destinationDefaultConfirmed`). Only when confirmed is the chip's
+    label kept as the last confirmed one. A loading word, the neutral word and
     a placeholder are never kept.
 - A list row whose name isn't known reads "Loading model…" only while the deciding reads
   are pending. After that it reads "Atum". The card's cloud row works the same way: its
@@ -120,8 +137,9 @@ Now:
 `scripts/renderer-brand.mjs` used to flag a Vite chunk whose random 8-character content
 hash happened to spell a brand token (`./highlighted-body-OFNGDK62-DlgPT-T3.js` failed
 hosted CI on #186). A literal that is exactly a hashed asset path (`.js`, `.mjs`, `.css`,
-or the `.map` of one), and such a path inside an HTML `src` or `href`, is now checked
-without its hash. The asset's own name is still checked (`./hermes-chat-AbCd1234.js` still
+or the `.map` of one), and an HTML `src` or `href` attribute whose whole quoted value is
+such a path (inside a start tag), is now checked without its hash. Visible HTML text and
+every other attribute are scanned untouched (r3 P5: `<p>./example-hermes-x.js </p>` fails). The asset's own name is still checked (`./hermes-chat-AbCd1234.js` still
 fails), and so is every other string. See `scripts/renderer-brand.test.mjs`.
 
 ## Review rounds
@@ -133,6 +151,20 @@ fails), and so is every other string. See `scripts/renderer-brand.test.mjs`.
   `model-picker.test.tsx`, `model-destinations-row.test.tsx`, `model-names.test.ts`,
   `shared/matrix-models.test.ts`, `cloud-model-choice.test.ts` and
   `agent-home-placement/view.test.ts`.
+
+- r2 targeted review (HOLD): P1 shelf names bypassed moniker validation; P2 a synthesized
+  destination default could pass as confirmed and be saved over the last label; P3 `binh-minh`
+  read "Gemini" in ordinary shell sessions; P4 the thinking column printed the raw placement
+  label instead of the agent's resolved name; P5 the branding guard stripped hash-shaped text
+  from visible HTML. All five are fixed in r3, each with a regression test named `r3 P<n>`
+  (`shared/matrix-shelf-models.test.ts`, `cloud-model-choice.test.ts`,
+  `model-destinations.test.ts`, `model-picker.test.tsx`, `model-destinations-row.test.tsx`,
+  `model-status-label.test.ts`, `atum-managed-model-access.test.ts`,
+  `managed-model-banner.test.tsx`, `renderer-brand.test.mjs`,
+  `tests/acp_adapter/test_atum_model_lineup.py`). The r3 sweep's extra guards (above) carry
+  tests named `sweep:`. The thinking column and a placed home's rows now share one name
+  (`homeOptionName` in `model-picker.tsx`): one of Atum's aliases by this agent's own offer or
+  own last name first, any other label only when it is a plain name.
 
 ## Merge with main (#190, `222288e6`)
 

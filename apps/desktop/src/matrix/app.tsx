@@ -4083,17 +4083,19 @@ function MatrixComposer({
                     cloud={cloudAnswering}
                     cloudChoice={cloudAnswering ? roomAgent?.cloudModel : undefined}
                     cloudChoiceFailed={
-                      // Settled without an offer, and no destination snapshot names the alias either.
+                      // Settled without an offer, and no destination snapshot holds a SAVED choice either:
+                      // a synthesized default (`here` without `hereSaved`) confirms nothing (r3 P2).
                       cloudAnswering &&
                       !pickerLocal &&
                       roomAgent?.cloudModelPending !== true &&
                       !roomAgent?.cloudModel &&
-                      !roomAgent?.modelDestinations?.here
+                      roomAgent?.modelDestinations?.hereSaved !== true
                     }
                     cloudChoicePending={cloudAnswering && roomAgent?.cloudModelPending === true}
                     cloudOnly={cloudOnly}
                     connected={pickerConnectedModel}
                     destinationDefault={roomAgent?.modelDestinations?.here}
+                    destinationDefaultConfirmed={roomAgent?.modelDestinations?.hereSaved === true}
                     disabled={room.membership !== 'join' || snapshot.state !== 'ready'}
                     fail={fail}
                     here={pickerHere}

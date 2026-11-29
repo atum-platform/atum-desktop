@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { forgetMatrixModelNames, type MatrixModelCatalog, rememberMatrixModelNames } from '../../../shared/matrix-models'
 
 import type { PlacementConnectionAuth } from './connection-auth'
-import { AgentHomeConnectionParticipant, catalogBinding } from './connection-participant'
+import { AgentHomeConnectionParticipant, catalogBinding, externalModelLabel } from './connection-participant'
 import type { PlacementConnectionPlatform } from './connection-platform'
 import type { HomeMove, HomePlacement } from './contract'
 import type { ModelApplicationProjectionV25 } from './contract-v25'
@@ -1184,5 +1184,16 @@ describe('keeping a Mac that holds an assistant without running it answerable', 
     }
 
     expect(f.keepExecutor).not.toHaveBeenCalled()
+  })
+})
+
+describe('sweep: an external model label never carries a retired moniker', () => {
+  it('reads the neutral word for a model id or name that spells one, and plain labels otherwise', () => {
+    expect(externalModelLabel('gpt-5.6-luna')).toBe('GPT-5.6 Luna')
+    expect(externalModelLabel('claude-opus-5.5')).toBe('Claude Opus 5.5')
+
+    for (const model of ['nguyet-thuc', 'NHAT_THUC', 'Bình Minh 1.1', 'atum/thai-cuc']) {
+      expect(externalModelLabel(model)).toBe('Atum')
+    }
   })
 })
