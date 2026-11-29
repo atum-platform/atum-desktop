@@ -951,3 +951,68 @@ placement. It is in `docs/mobile-export-wave4k-agent-place.md`.
   paths and modes, ancestry, identifiers, secrets (gitleaks, no leaks) and metadata. No policy change is
   needed. The manifest's `atum-kit-tokens.json` line is unchanged (the #183 approval named that value),
   and no export file gains a new identifier.
+
+## Wave 4l: chat parity words (phone #119)
+
+Branch `feat/mobile-export-wave4l-chat-parity`, from desktop main `a2f13858` (#185). Producer inputs are on
+atum-app `chore/mobile-export-wave4l-keys`, which starts from wave 4k's `8bc04fd3`. Both are local only. The
+UI port record, with each phone key's source and the phone renames, is in
+`docs/mobile-export-wave4l-chat-parity.md`.
+
+### Counts
+
+- **Added: 43 keys.** Refreshed 0, removed 0. Catalog 4229 → 4272.
+  - `shared.matrix-notification-copy.copy.{notifications,failed}` (#155's menu title and save failure).
+  - 19 `src.matrix.roster-message-results-copy.copy.*` keys. Message search's table moved out of
+    `roster-message-results.tsx` into a copy module, so its keys gain `-copy`. They include the phone's
+    device-index coverage words under `phone.*`. Desktop's `loaded` and `privatePlaceholder` stay home.
+  - 22 `shared.matrix-phone-trust-copy.copy.*` keys, from the new iPhone-only
+    `shared/matrix-phone-trust-copy.ts`.
+- 13 of the phone's 65 missing keys were already on main (waves 4g–4k). Another 13 phone trust keys now
+  read existing `security-copy` and `approval-copy` keys.
+- **Inventory:** +2 rows (`roster-message-results-copy.ts`, `matrix-phone-trust-copy.ts`). Glyphs, copy map
+  and `atum-kit-tokens.json` are unchanged.
+
+### For the phone repin
+
+- **Manifest SHA-256: `e15408b4941d434509994db6205f7e2247c98673dfa62d5ac314001a2e353984`** after the merge with
+  main #190 (first 4l export `e6fa4a19c16224cb3477715670dbbf07761ad89063e1ec23501251c61a41528d`; main before 4l was
+  `ce15ade70cddafe5fea8f98d75088802d5f8940393022602f88cb7c3e0698a37`).
+- `Localizable.xcstrings`: `ca4edb8a37d876bf9d72683c30512f94f55d7a29c8514386e9131dd3d0010729`
+- `copy-contract.json`: `4f569a9ab53742ac41b30a820f7bc963d2001008cb042ec27411a574ffff2789`
+- `copy-inventory.json`: `66d44bbfc941c13328273de40240bd18891e8d13558bb6092a1e13f25dd72f03` (+2 rows from main's
+  `settings-index-copy.ts` and `matrix-agent-screen-copy.ts`; was `89bb490a…`)
+
+### Checks
+
+- Producer, in a scratch root (this tree's `apps/desktop` and `packages/atum-kit`, and desktop's lockfile
+  versions of the run dependencies, on Node 22.23.1): `export.mjs` 0, `--check` 0, tests 51/51 (50 plus the
+  new wave 4l test). Splice 43/0/0 (4272 strings). A trial run into a copy came out byte-identical, and all
+  44 manifest hashes match.
+- The phone's importer accepts this dist. `scripts/import-design-exports <8cf5a7d1> --source <this
+  checkout>` exits 0, run in a throwaway detached copy of `feat/chat-parity-phone` (`ba875638`). There,
+  `tests.test_copy_keys_in_pin` first reports 43 of the 111 literals still missing. Those are exactly the
+  renames and route (a) keys. After the renames in the port record are applied, the copy-key test passes.
+  The one remaining failure is `test_catalog_matches_the_copy_pin`, the revision and digest pin, which
+  the separate phone repin lane updates.
+- Desktop, scoped. A full `npm ci` (npm 11.17.0, Node 24.18.0) could not finish on this machine: the
+  external build volume stalled at 885 packages and hit the 2-hour cap, and the internal disk ran under
+  1.5 GB free. So these ran instead:
+  - Vitest 4.1.12, with a minimal config (`@` alias, node environment):
+    `matrix-phone-trust-copy`, `roster-message-results-copy` and `matrix-notification-copy`. That is 3 files
+    and 4 tests, and all pass.
+  - TypeScript 6.0.3, `strict` and `noUnused*`, on the touched copy modules and their tests: 0 errors in
+    those files.
+  - **Not run:** the whole-project `npm run typecheck`, `npm run lint`, and the `brand-copy`,
+    `no-meta-notice-copy`, `vietnamese-copy-guard` and `mobile-copy` suites (they need the full
+    dependency tree). Run them before the PR.
+- Outbound guard: `python3 scripts/public_guard.py --base origin/main --head HEAD` exits 0.
+
+### Merge with main (#190)
+
+Merged `222288e6` (merge commit `bf40b40f`). Main's `searchIn` label moved into
+`roster-message-results-copy.ts` with its five desktop translations. It isn't exported. Key count is
+unchanged (4272). Only `copy-inventory.json` (+2 rows main added) and the manifest change. Main's dist is stale
+for 4 Store → Discover keys from #190, so the re-splice used `wave4l/splice4-drift.mjs`, which allows
+exactly those 4 and leaves them unrefreshed. They need a later refresh wave. The full check table is in
+`docs/mobile-export-wave4l-chat-parity.md` ("Merge with main (#190)").
