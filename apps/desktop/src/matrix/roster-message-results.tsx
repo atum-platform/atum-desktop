@@ -1,5 +1,5 @@
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
-import { type Locale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
 import { Lock } from '@/lib/icons'
 
 import type { MatrixRoom } from '../../shared/matrix'
@@ -7,55 +7,11 @@ import type { MatrixRosterMessageHit, MatrixRosterSearchScope } from '../../shar
 
 import { foldSearchChar, foldSearchQuery } from './chat-search-matches'
 import type { MatrixRosterGlobalEvent } from './roster-global-search'
+import { rosterSearchCopy } from './roster-message-results-copy'
 import { matrixLocalpart } from './roster-model'
 
-const english = {
-  searchIn: 'Search in',
-  plain: 'Plain chats',
-  device: 'Private · This device',
-  privatePlaceholder: 'Search loaded private messages',
-  latest: 'Back to latest',
-  company: 'Company',
-  searched: (count: number) => `Searched ${count} ${count === 1 ? 'chat' : 'chats'}`,
-  skipped: (count: number) => `${count} private not searched`,
-  loaded: (messages: number, rooms: number, eligible: number) => `Loaded history only · ${messages} messages in ${rooms} of ${eligible} private chats`,
-  partial: 'Partial results'
-}
-
-const copy: Record<Locale, typeof english> = {
-  en: english,
-  vi: {
-    searchIn: 'Tìm trong', plain: 'Trò chuyện thường', device: 'Riêng tư · Thiết bị này',
-    privatePlaceholder: 'Tìm tin nhắn riêng tư đã tải', latest: 'Về tin nhắn mới nhất', company: 'Công ty',
-    searched: count => `Đã tìm trong ${count} cuộc trò chuyện`, skipped: count => `Bỏ qua ${count} cuộc trò chuyện riêng tư`,
-    loaded: (messages, rooms, eligible) => `Chỉ lịch sử đã tải · ${messages} tin nhắn trong ${rooms}/${eligible} cuộc trò chuyện riêng tư`,
-    partial: 'Kết quả một phần'
-  },
-  ja: {
-    searchIn: '検索対象', plain: '通常のチャット', device: 'プライベート · この端末',
-    privatePlaceholder: '読み込み済みのプライベートメッセージを検索', latest: '最新に戻る', company: '会社',
-    searched: count => `${count}件のチャットを検索済み`, skipped: count => `プライベート${count}件は対象外`,
-    loaded: (messages, rooms, eligible) => `読み込み済みのみ · プライベート${eligible}件中${rooms}件の${messages}メッセージ`,
-    partial: '一部の結果'
-  },
-  zh: {
-    searchIn: '搜索范围', plain: '普通聊天', device: '私密 · 此设备',
-    privatePlaceholder: '搜索已加载的私密消息', latest: '返回最新消息', company: '公司',
-    searched: count => `已搜索 ${count} 个聊天`, skipped: count => `${count} 个私密聊天未搜索`,
-    loaded: (messages, rooms, eligible) => `仅已加载的历史 · ${eligible} 个私密聊天中 ${rooms} 个的 ${messages} 条消息`,
-    partial: '部分结果'
-  },
-  'zh-hant': {
-    searchIn: '搜尋範圍', plain: '一般聊天', device: '私密 · 此裝置',
-    privatePlaceholder: '搜尋已載入的私密訊息', latest: '返回最新訊息', company: '公司',
-    searched: count => `已搜尋 ${count} 個聊天`, skipped: count => `${count} 個私密聊天未搜尋`,
-    loaded: (messages, rooms, eligible) => `僅已載入的歷史 · ${eligible} 個私密聊天中 ${rooms} 個的 ${messages} 則訊息`,
-    partial: '部分結果'
-  }
-}
-
 export function useRosterSearchCopy() {
-  return copy[useI18n().locale]
+  return rosterSearchCopy(useI18n().locale)
 }
 
 export type MatrixRosterHit = MatrixRosterMessageHit | MatrixRosterGlobalEvent
@@ -110,7 +66,7 @@ export function MatrixRosterMessageResults({
     if (!room) {return null}
 
     const companyId = room.companyChannel?.companyId ?? room.companyConversation?.companyId
-    const companyName = companyId ? companyNames.get(companyId) ?? copy[locale].company : undefined
+    const companyName = companyId ? companyNames.get(companyId) ?? rosterSearchCopy(locale).company : undefined
     const name = room.title || room.name
 
     return (
@@ -142,7 +98,7 @@ export function MatrixRosterMessageResults({
                 <span className="truncate">{sender}</span>
                 <span aria-hidden>·</span>
                 <span className="shrink-0">{time}</span>
-                {scope === 'device' && <Lock aria-label={copy[locale].device} className="size-3 shrink-0" />}
+                {scope === 'device' && <Lock aria-label={rosterSearchCopy(locale).device} className="size-3 shrink-0" />}
               </span>
             </button>
           )
