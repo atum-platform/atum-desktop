@@ -1,7 +1,6 @@
 import type { Locale } from '@/i18n'
 
 import type { MatrixAgentRoutine, MatrixAgentRoutineSchedule } from '../../../shared/agent-routines'
-import type { MatrixAgentView } from '../../../shared/matrix'
 
 import type { AssistantCardCopy } from './copy'
 
@@ -59,25 +58,6 @@ interface WallParts {
  * same `HH:MM` the contract stores, whatever the device's region, so the two cannot disagree. */
 export function matrixRoutineClock(hour: number, minute: number): string {
   return `${hour}:${String(minute).padStart(2, '0')}`
-}
-
-/**
- * Whether the platform routines can fire now. They run under the cloud controller's lease
- * (`packages/cloud-controller/src/controller/runtime.ts` ticks schedules only while it takes
- * a term; the lease refuses `local_answering` as terminal, `provider/lease.ts`), so a Mac
- * that answers holds the term away from the cloud. A standby Mac does not: the cloud keeps
- * the term. The saved policy's current destination is the honest answer when it is known.
- */
-export function matrixRoutineRunsInCloud(
-  agent: Pick<MatrixAgentView, 'answering' | 'macRole' | 'executionPolicy'>
-): boolean {
-  const current = agent.executionPolicy?.status?.current
-
-  if (current !== undefined) {
-    return current === 'cloud'
-  }
-
-  return agent.answering === 'cloud' && agent.macRole !== 'answering'
 }
 
 export function matrixRoutineTimeInput(hour: number, minute: number): string {

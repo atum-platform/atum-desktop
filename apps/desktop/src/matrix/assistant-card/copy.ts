@@ -67,7 +67,6 @@ export interface AssistantCardCopy {
   routineDialogSubtitle: string
   routineRunsOn: string
   routineCloudPlace: string
-  routineThisMac: string
   routineSave: string
   routinePreparing: string
   routineDailyWords(time: string): string
@@ -261,7 +260,6 @@ const en: AssistantCardCopy = {
   routineDialogSubtitle: 'Your assistant does this on schedule, then messages you the result.',
   routineRunsOn: 'Runs on',
   routineCloudPlace: 'Cloud',
-  routineThisMac: 'This Mac',
   routineSave: 'Save',
   routinePreparing: 'Getting ready…',
   routineDailyWords: time => `Every day at ${time}`,
@@ -430,7 +428,6 @@ const vi: AssistantCardCopy = {
   routineDialogSubtitle: 'Trợ lý tự làm việc này theo lịch, rồi nhắn kết quả cho bạn.',
   routineRunsOn: 'Chạy trên',
   routineCloudPlace: 'Đám mây',
-  routineThisMac: 'Máy này',
   routineSave: 'Lưu',
   routinePreparing: 'Đang chuẩn bị…',
   routineDailyWords: time => `Hằng ngày lúc ${time}`,
@@ -599,7 +596,6 @@ const ja: AssistantCardCopy = {
   routineDialogSubtitle: 'アシスタントがこの作業をスケジュールどおりに行い、結果をメッセージで知らせます。',
   routineRunsOn: '実行する場所',
   routineCloudPlace: 'クラウド',
-  routineThisMac: 'このMac',
   routineSave: '保存',
   routinePreparing: '準備中…',
   routineDailyWords: time => `毎日 ${time}`,
@@ -768,7 +764,6 @@ const zh: AssistantCardCopy = {
   routineDialogSubtitle: '助手会按计划完成这件事，然后把结果发给你。',
   routineRunsOn: '运行于',
   routineCloudPlace: '云端',
-  routineThisMac: '这台 Mac',
   routineSave: '保存',
   routinePreparing: '正在准备…',
   routineDailyWords: time => `每天 ${time}`,
@@ -937,7 +932,6 @@ const zhHant: AssistantCardCopy = {
   routineDialogSubtitle: '助理會按排程完成這件事，然後把結果傳給你。',
   routineRunsOn: '執行於',
   routineCloudPlace: '雲端',
-  routineThisMac: '這台 Mac',
   routineSave: '儲存',
   routinePreparing: '正在準備…',
   routineDailyWords: time => `每天 ${time}`,

@@ -53,6 +53,43 @@ const agent: MatrixAgentView = {
   answering: 'cloud'
 }
 
+const macHome = {
+  lives: { kind: 'mac', name: 'MacBook Air', thisMac: true },
+  move: null,
+  targets: [],
+  issue: null
+} as const satisfies NonNullable<MatrixAgentView['home']>
+
+const macPolicy = {
+  policy: {
+    profile: 'atum.execution-policy/1',
+    agentPrincipal: PRINCIPAL,
+    revision: 1,
+    source: 'saved',
+    order: ['cloud', 'mac:00000000-0000-4000-8000-b454f82c5857'],
+    disabled: []
+  },
+  status: {
+    profile: 'atum.execution-status/1',
+    agentPrincipal: PRINCIPAL,
+    policyRevision: 1,
+    asOf: Date.now(),
+    state: 'working',
+    current: 'mac:00000000-0000-4000-8000-b454f82c5857',
+    desired: 'mac:00000000-0000-4000-8000-b454f82c5857',
+    order: ['cloud', 'mac:00000000-0000-4000-8000-b454f82c5857'],
+    disabled: [],
+    destinations: {
+      cloud: { state: 'ready', observedAt: Date.now() },
+      'mac:00000000-0000-4000-8000-b454f82c5857': { state: 'working', observedAt: Date.now() }
+    }
+  },
+  stale: false,
+  deviceNames: {
+    '00000000-0000-4000-8000-b454f82c5857': { displayName: "Example's MacBook Air", thisMac: true }
+  }
+} as unknown as MatrixAgentView['executionPolicy']
+
 let routines: {
   read: ReturnType<typeof vi.fn>
   create: ReturnType<typeof vi.fn>
@@ -520,7 +557,7 @@ describe('the coordinator’s round-2 review', () => {
 
   it('says routines only run while the assistant answers in the cloud, with a way there', async () => {
     const onMoveToCloud = vi.fn()
-    renderRow('vi', { agent: { ...agent, macRole: 'answering' }, onMoveToCloud })
+    renderRow('vi', { agent: { ...agent, home: macHome }, onMoveToCloud })
     await waitFor(() => expect(screen.getByText('1 việc')).toBeTruthy())
     await openPanel()
 
@@ -533,12 +570,50 @@ describe('the coordinator’s round-2 review', () => {
     expect(onMoveToCloud).toHaveBeenCalledOnce()
   })
 
-  it('says nothing about the cloud while the cloud answers', async () => {
-    renderRow('vi', { onMoveToCloud: vi.fn() })
+  it.each([
+    undefined,
+    { ...macHome, lives: { kind: 'cloud' as const } },
+    {
+      ...macHome,
+      placement: {
+        profile: 'atum.agent-home/2.5' as const,
+        current: 'cloud',
+        reachability: 'reachable' as const,
+        moveAvailable: false,
+        destinations: [{
+          id: 'cloud',
+          kind: 'cloud' as const,
+          name: '',
+          thisMac: false,
+          eligibility: 'ready' as const,
+          catalogRevision: 0,
+          models: []
+        }],
+        currentModel: {
+          connectionRef: 'chatgpt_plan:gpt-6.2-sol',
+          source: 'chatgpt_plan' as const,
+          providerLabel: 'ChatGPT',
+          model: 'gpt-6.2-sol',
+          modelLabel: 'GPT-6.2 Sol',
+          effort: 'high' as const,
+          efforts: ['high'] as const,
+          available: true
+        }
+      }
+    }
+  ])('does not offer a move for a Mac reply route without a confirmed Mac home (%#)', async home => {
+    renderRow('vi', {
+      agent: { ...agent, home, macRole: 'answering', executionPolicy: macPolicy },
+      onMoveToCloud: vi.fn()
+    })
     await waitFor(() => expect(screen.getByText('1 việc')).toBeTruthy())
     await openPanel()
 
-    expect(document.querySelector('[data-routines-cloud]')).toBeNull()
+    expect(window.document.querySelector('[data-routines-cloud]')).toBeNull()
+    fireEvent.click(screen.getByText('Thêm lịch'))
+    expect(screen.getByRole('combobox', { name: 'Chạy trên' })).toHaveProperty('value', 'Đám mây')
+    expect(window.document.querySelector('[data-routine-cloud-note]')).toBeNull()
+    expect(screen.queryByText('Chuyển lên đám mây')).toBeNull()
   })
 })
 
@@ -595,35 +670,6 @@ describe('the coordinator’s round-3 review', () => {
 })
 
 describe('the coordinator’s round-4 review', () => {
-  const macPolicy = {
-    policy: {
-      profile: 'atum.execution-policy/1',
-      agentPrincipal: PRINCIPAL,
-      revision: 1,
-      source: 'saved',
-      order: ['cloud', 'mac:00000000-0000-4000-8000-b454f82c5857'],
-      disabled: []
-    },
-    status: {
-      profile: 'atum.execution-status/1',
-      agentPrincipal: PRINCIPAL,
-      policyRevision: 1,
-      asOf: Date.now(),
-      state: 'working',
-      current: 'mac:00000000-0000-4000-8000-b454f82c5857',
-      desired: 'mac:00000000-0000-4000-8000-b454f82c5857',
-      order: ['cloud', 'mac:00000000-0000-4000-8000-b454f82c5857'],
-      disabled: [],
-      destinations: {
-        cloud: { state: 'ready', observedAt: Date.now() },
-        'mac:00000000-0000-4000-8000-b454f82c5857': { state: 'working', observedAt: Date.now() }
-      }
-    },
-    stale: false,
-    deviceNames: {
-      '00000000-0000-4000-8000-b454f82c5857': { displayName: "Example's MacBook Air", thisMac: true }
-    }
-  } as unknown as MatrixAgentView['executionPolicy']
 
   it('opens the edit dialog from a row and the add dialog from Thêm lịch', async () => {
     renderRow()
@@ -695,7 +741,7 @@ describe('the coordinator’s round-4 review', () => {
   it('names the Mac it runs on and offers the way to the cloud', async () => {
     const onMoveToCloud = vi.fn()
     renderRow('vi', {
-      agent: { ...agent, macRole: 'answering', executionPolicy: macPolicy },
+      agent: { ...agent, home: macHome },
       onMoveToCloud
     })
     await waitFor(() => expect(screen.getByText('1 việc')).toBeTruthy())
@@ -705,7 +751,7 @@ describe('the coordinator’s round-4 review', () => {
     const runsOn = document.querySelector('[data-routine-runs-on]') as HTMLSelectElement
 
     expect(runsOn.value).toContain('MacBook Air')
-    expect(runsOn.value).toContain('(máy này)')
+    expect(runsOn.value).toContain('máy này')
     expect(document.querySelector('[data-routine-cloud-note]')?.textContent).toContain(
       'Lịch chỉ chạy khi trợ lý trả lời trên đám mây.'
     )

@@ -44,6 +44,10 @@ identity row in Settings › Advanced.
   (`workplaceDeveloperPages`). Routines, Atum Drive and Store stay. Old direct
   links get one short sentence: the assistant lives in the cloud, so choose its
   model from its card.
+- **Routines.** The card and the editor show the move-to-cloud notice only for
+  an assistant whose recorded home is a Mac. The current home comes from the
+  platform placement when available, with the legacy home view as a fallback.
+  Cloud assistants using a Mac plan see Cloud in the routine editor.
 - **Copy.** ChatGPT and OpenCode Go setup lines talk about all the owner's
   assistants, and none of them says the assistant runs on this Mac. The five
   locales change together.
