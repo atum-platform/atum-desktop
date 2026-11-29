@@ -327,6 +327,12 @@
       ]
     },
     {
+      "source": "apps/desktop/src/matrix/settings-index-copy.ts",
+      "tables": [
+        "copies"
+      ]
+    },
+    {
       "source": "apps/desktop/src/matrix/sign-in-copy.ts",
       "tables": [
         "copies"

@@ -1051,6 +1051,15 @@ export const mobileChatCopy: Record<Locale, typeof phoneChatEn> = {
 const phoneScreensEn = {
   // The short label of the Team space tab in the phone's tab bar.
   teamTab: 'Team',
+  // The roster filter's search scope (Search in: Plain chats, or Private · This device), copied exactly
+  // from roster-message-results.tsx (`searchIn`, `plain`, `device`), which the export cannot read. The
+  // funnel's name is roster-create-copy `filterMenu`, then ': ' and the selected scope's words, as desktop
+  // joins them (roster-filter-button.tsx).
+  search: {
+    searchIn: 'Search in',
+    plain: 'Plain chats',
+    device: 'Private · This device'
+  },
   store: {
     // The Store's first shelf, chosen from what the assistant has learned.
     pickedForYou: 'Picked for you',
@@ -1060,7 +1069,7 @@ const phoneScreensEn = {
     // The current Store's words, copied exactly from store/store-copy.ts (the export cannot read
     // its per-locale constants). Section names: store-copy `title`, `discover`, `featured`,
     // `agents` (here `assistants`), `skills`, `pets`, `apps`, `purchased`.
-    title: 'Store',
+    title: 'Discover',
     discover: 'Discover',
     featured: 'Featured',
     assistants: 'Assistants',
@@ -1363,11 +1372,16 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
   en: phoneScreensEn,
   vi: {
     teamTab: 'Nhóm',
+    search: {
+      searchIn: 'Tìm trong',
+      plain: 'Trò chuyện thường',
+      device: 'Riêng tư · Thiết bị này'
+    },
     store: {
       pickedForYou: 'Chọn cho bạn',
       popularSkills: 'Kỹ năng phổ biến',
       getFor: (amount: string) => `Nhận với ${amount} Proton`,
-      title: 'Cửa hàng',
+      title: 'Khám phá',
       discover: 'Cửa hàng',
       featured: 'Nổi bật',
       assistants: 'Trợ lý',
@@ -1601,11 +1615,16 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
   },
   ja: {
     teamTab: 'チーム',
+    search: {
+      searchIn: '検索対象',
+      plain: '通常のチャット',
+      device: 'プライベート · この端末'
+    },
     store: {
       pickedForYou: 'あなたへのおすすめ',
       popularSkills: '人気のスキル',
       getFor: (amount: string) => `${amount} Proton で入手`,
-      title: 'ストア',
+      title: '見つける',
       discover: '見つける',
       featured: 'おすすめ',
       assistants: 'アシスタント',
@@ -1839,11 +1858,16 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
   },
   zh: {
     teamTab: '团队',
+    search: {
+      searchIn: '搜索范围',
+      plain: '普通聊天',
+      device: '私密 · 此设备'
+    },
     store: {
       pickedForYou: '为你精选',
       popularSkills: '热门技能',
       getFor: (amount: string) => `用 ${amount} Proton 获取`,
-      title: '商店',
+      title: '发现',
       discover: '发现',
       featured: '精选',
       assistants: '助手',
@@ -2077,11 +2101,16 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
   },
   'zh-hant': {
     teamTab: '團隊',
+    search: {
+      searchIn: '搜尋範圍',
+      plain: '一般聊天',
+      device: '私密 · 此裝置'
+    },
     store: {
       pickedForYou: '為你精選',
       popularSkills: '熱門技能',
       getFor: (amount: string) => `用 ${amount} Proton 取得`,
-      title: '商店',
+      title: '探索',
       discover: '探索',
       featured: '精選',
       assistants: '助理',
