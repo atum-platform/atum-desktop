@@ -217,6 +217,7 @@ export function parseMatrixDestinationChoice(value: unknown): MatrixDestinationC
     const model = value.source === 'openrouter_free'
       ? typeof value.model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}:free$/u.test(value.model) ? value.model : undefined
       : modelRef(value.model)
+
     const effort = managedEffort(value.effort)
 
     if (destination !== 'cloud' || !model || !effort || !exact(value, ['destination', 'source', 'model', 'effort'])) {
@@ -572,7 +573,12 @@ export function matrixModelDestinationsView(
 
   const current = (
     destination: string
-  ): { model: MatrixModelId; shelf?: MatrixShelfModelId; external?: MatrixModelDestinationView['external'] } => {
+  ): {
+    model: MatrixModelId
+    shelf?: MatrixShelfModelId
+    external?: MatrixModelDestinationView['external']
+    saved: boolean
+  } => {
     const choice = snapshot.choices.find(each => each.destination === destination)
     const chosen = choice ? matrixCloudModelAlias(choice.model) : undefined
     const mac = destination !== 'cloud'
@@ -585,6 +591,8 @@ export function matrixModelDestinationsView(
 
     return {
       model: allowed ?? fallback,
+      // Only a saved choice is confirmed; the recommendation standing in for none is a default.
+      saved: Boolean(shelf || allowed || (choice && choice.source !== 'atum')),
       ...(shelf ? { shelf } : {}),
       ...(choice && choice.source !== 'atum'
         ? {
@@ -632,6 +640,7 @@ export function matrixModelDestinationsView(
       current: reference.model,
       ...(reference.external ? { external: reference.external } : {}),
       recommended: reference.model === recommended,
+      ...(reference.saved ? { saved: true } : {}),
       models: [...MAC_MANAGED_MODELS],
       unavailable: []
     }
@@ -645,19 +654,25 @@ export function matrixModelDestinationsView(
       ...(cloud.shelf ? { shelf: cloud.shelf } : {}),
       ...(cloud.external ? { external: cloud.external } : {}),
       recommended: !cloud.shelf && cloud.model === recommended,
+      ...(cloud.saved ? { saved: true } : {}),
       models: cloudModels,
       unavailable: MATRIX_MODELS.filter(model => !cloudModels.includes(model))
     },
     ...macs
   ]
 
+  const hereMac =
+    options.here === 'mac' && options.thisDevice ? macs.find(choice => choice.id === `mac:${options.thisDevice}`) : undefined
+
   const hereCurrent =
     options.here === 'cloud'
       ? cloud.model
       : options.here === 'mac'
-        ? ((options.thisDevice ? macs.find(choice => choice.id === `mac:${options.thisDevice}`)?.current : undefined) ??
-          recommended)
+        ? (hereMac?.current ?? recommended)
         : undefined
+
+  // `here` without a saved choice is the recommendation: a fallback, never a confirmed model.
+  const hereSaved = options.here === 'cloud' ? cloud.saved : options.here === 'mac' ? hereMac?.saved === true : false
 
   return {
     recommended,
@@ -672,7 +687,8 @@ export function matrixModelDestinationsView(
         notice: snapshot.spend.notice
       }
     },
-    ...(hereCurrent ? { here: hereCurrent } : {})
+    ...(hereCurrent ? { here: hereCurrent } : {}),
+    ...(hereCurrent && hereSaved ? { hereSaved: true } : {})
   }
 }
 
@@ -758,7 +774,7 @@ export interface MatrixModelDestinationsOptions {
   deviceNames(): Promise<Record<string, ExecutionDeviceName> | undefined>
   /** Older exact-name enrollments hidden by the registry-name projection. */
   supersededDeviceIds?(): readonly string[]
-  /** The composer's cloud offer (`GET /models`); absent leaves the cloud row on GPT-6 Luna. */
+  /** The composer's cloud offer (`GET /models`); absent leaves the cloud row on the everyday model. */
   offer(agentPrincipal: string): MatrixModelDestinationOffer | undefined
   /** Which destination answers here now: the cloud, or this Mac. */
   here(agentPrincipal: string): 'cloud' | 'mac'
@@ -866,7 +882,7 @@ export class MatrixModelDestinations {
 
     // The cloud eligibility is the composer's live offer, which can widen without a new
     // destination snapshot (a dispatch change); the Mac rows never depend on it. No offer
-    // is the composer's no-offer state: GPT-6 Luna only.
+    // is the composer's no-offer state: the everyday model only.
     const offer = this.options.offer(agentPrincipal) ?? { offered: [] }
 
     const offered = new Set(

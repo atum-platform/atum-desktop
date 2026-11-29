@@ -4,15 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
-import type { MatrixAgentHomeView, MatrixAgentView, MatrixUiBridge } from '../../../shared/matrix'
+import type { MatrixAgentHomeModelOption, MatrixAgentHomeView, MatrixAgentView, MatrixUiBridge } from '../../../shared/matrix'
 import type {
   MatrixModelDestinationsView,
   MatrixModelDestinationView,
   MatrixModelId
 } from '../../../shared/matrix-models'
-import { matrixModelRouteId } from '../../../shared/matrix-models'
+import { forgetMatrixModelNames, matrixModelRouteId } from '../../../shared/matrix-models'
 import { matrixShelfModelView } from '../../../shared/matrix-shelf-models'
 import type { MatrixSubscriptionsStatus } from '../../../shared/matrix-subscriptions'
+import { bindModelNamesAccount, keepAgentModelLabel, lastAgentModelLabel, learnAgentModelNames } from '../model-names'
 import { writeMatrixModelPickerPreferences } from '../model-picker-preferences'
 
 import { AssistantCardSheet } from './assistant-card'
@@ -40,6 +41,8 @@ function choice(overrides: Partial<MatrixModelDestinationView> = {}): MatrixMode
     kind: 'cloud',
     current: 'nguyet-thuc',
     recommended: true,
+    // A snapshot row with a saved choice, as main marks it; `saved` absent is a synthesized default.
+    saved: true,
     models: ['nguyet-thuc', 'nhat-thuc'],
     unavailable: [],
     ...overrides
@@ -61,7 +64,7 @@ function view(
     })
   ]
 ): MatrixModelDestinationsView {
-  return { recommended: 'nguyet-thuc', here: 'nhat-thuc', choices }
+  return { recommended: 'nguyet-thuc', here: 'nhat-thuc', hereSaved: true, choices }
 }
 
 function macHome(
@@ -350,7 +353,7 @@ describe('the assistant card’s model rows', () => {
 
     const rows = screen.getAllByRole('button', { name: /^Mô hình/ })
     expect(rows).toHaveLength(1)
-    expect(within(rows[0]).getByText('GPT-6.1 Terra')).toBeTruthy()
+    expect(within(rows[0]).getByText('GPT-6.1 Sol')).toBeTruthy()
     expect(screen.queryByText('GPT-6 Luna')).toBeNull()
   })
 
@@ -366,10 +369,11 @@ describe('the assistant card’s model rows', () => {
       [...card.querySelectorAll('[data-matrix-model-route]')].filter(row =>
         row.getAttribute('data-matrix-model-route')?.startsWith('atum:')
       )
-    ).toHaveLength(3)
+    ).toHaveLength(2)
     expect(modelRow(card, NGUYET).textContent).toMatch(/GPT-6 Luna.*Phù hợp tác vụ hàng ngày/)
-    expect(modelRow(card, NHAT).textContent).toMatch(/GPT-6\.1 Terra.*Phù hợp với tác vụ khó khăn/)
-    expect(modelRow(card, THAI).textContent).toMatch(/Sonnet 5.5.*Mô hình quyền năng nhất.*Sắp có/)
+    expect(modelRow(card, NHAT).textContent).toMatch(/GPT-6\.1 Sol.*Phù hợp với tác vụ khó khăn/)
+    // The retired flagship moniker has no row.
+    expect(card.querySelector(`[data-matrix-model-route="${THAI}"]`)).toBeNull()
     expect(card.textContent).not.toMatch(/20×/u)
 
     fireEvent.click(modelRow(card, NHAT))
@@ -382,6 +386,7 @@ describe('the assistant card’s model rows', () => {
       model: 'private/model', modelLabel: 'Private Model', effort: 'high' as const, efforts: ['high'] as const,
       available: true
     }
+
     const home: MatrixAgentHomeView = {
       lives: { kind: 'cloud' }, move: null, targets: [], issue: null,
       placement: {
@@ -432,6 +437,7 @@ describe('the assistant card’s model rows', () => {
     const star = card
       .querySelector<HTMLButtonElement>(`[data-matrix-model-route="${NGUYET}"]`)!
       .parentElement!.querySelector<HTMLButtonElement>('[data-matrix-model-favorite]')!
+
     fireEvent.pointerDown(star)
     fireEvent.click(star)
     expect(await dialog()).toBe(card)
@@ -459,7 +465,7 @@ describe('the assistant card’s model rows', () => {
     expect(screen.getByRole('dialog', { name: 'Mô hình' })).toBe(card)
   })
 
-  it('keeps the cloud to what the server offers: GPT-6.1 Terra is “Sắp có” until dispatch serves it', async () => {
+  it('keeps the cloud to what the server offers: GPT-6.1 Sol is “Sắp có” until dispatch serves it', async () => {
     renderRow(view([choice({ models: ['nguyet-thuc'], unavailable: ['nhat-thuc'] })]))
     fireEvent.click(screen.getByRole('button', { name: /^Mô hình/ }))
     const card = await dialog()
@@ -517,12 +523,14 @@ describe('the assistant card’s model rows', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^Mô hình/ }))
     let card = await dialog()
+
     const chatGptRail = await waitFor(() => {
       const button = card.querySelector<HTMLButtonElement>('[data-matrix-model-rail-item="openai-codex"]')
       expect(button).toBeTruthy()
 
       return button!
     })
+
     fireEvent.click(chatGptRail)
     await waitFor(() =>
       expect(modelRow(card, matrixModelRouteId('openai-codex', 'gpt-5.6-luna')).textContent).toContain('GPT-5.6 Luna')
@@ -552,6 +560,7 @@ describe('the assistant card’s model rows', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: /^Mô hình/ }))
     card = await dialog()
+
     // Providers are separated: the card opens on Atum; ChatGPT's models are under its own icon.
     const cloudChatGpt = await waitFor(() => {
       const button = card.querySelector<HTMLButtonElement>('[data-matrix-model-rail-item="openai-codex"]')
@@ -559,6 +568,7 @@ describe('the assistant card’s model rows', () => {
 
       return button!
     })
+
     expect(card.querySelector(`[data-matrix-model-route="${matrixModelRouteId('openai-codex', 'gpt-5.6-luna')}"]`)).toBeNull()
     fireEvent.click(cloudChatGpt)
     await waitFor(() => expect(modelRow(card, matrixModelRouteId('openai-codex', 'gpt-5.6-luna'))).toBeTruthy())
@@ -593,7 +603,7 @@ describe('the assistant card’s model rows', () => {
 
     await waitFor(() => expect(write).toHaveBeenCalled())
     expect(
-      within(destinationButton('mac')).getByText('GPT-6.1 Terra')
+      within(destinationButton('mac')).getByText('GPT-6.1 Sol')
     ).toBeTruthy()
   })
 
@@ -603,7 +613,7 @@ describe('the assistant card’s model rows', () => {
     await dialog()
 
     const mac = destinationButton('mac')
-    expect(within(mac).getByText('GPT-6.1 Terra')).toBeTruthy()
+    expect(within(mac).getByText('GPT-6.1 Sol')).toBeTruthy()
   })
 
   it('keeps the server’s daily cap off the assistant card', () => {
@@ -680,7 +690,105 @@ describe('the assistant card’s model rows', () => {
     renderRow(view(), { fresh: view([choice({ current: 'nhat-thuc', recommended: false })]) })
 
     await waitFor(() =>
-      expect(within(screen.getByRole('button', { name: /^Mô hình/ })).getByText('GPT-6.1 Terra')).toBeTruthy()
+      expect(within(screen.getByRole('button', { name: /^Mô hình/ })).getByText('GPT-6.1 Sol')).toBeTruthy()
     )
+  })
+})
+
+describe('the card’s cloud row before the real model is known (r2)', () => {
+  const luna: MatrixAgentHomeModelOption = {
+    connectionRef: 'atum',
+    source: 'atum',
+    providerLabel: 'Atum',
+    model: 'nguyet-thuc',
+    modelLabel: 'GPT-6 Luna',
+    effort: 'medium',
+    efforts: ['medium'],
+    available: true
+  }
+
+  const cloudHome: MatrixAgentHomeView = {
+    lives: { kind: 'cloud' },
+    move: null,
+    targets: [],
+    issue: null,
+    placement: {
+      profile: 'atum.agent-home/2.5',
+      moveAvailable: true,
+      current: 'cloud',
+      reachability: 'reachable',
+      currentModel: luna,
+      destinations: [
+        { id: 'cloud', kind: 'cloud', name: '', thisMac: false, eligibility: 'ready', catalogRevision: 0, models: [luna] }
+      ]
+    }
+  }
+
+  function renderAgent(extra: Partial<MatrixAgentView>, value = view([choice()])) {
+    bridge(value)
+
+    return render(
+      <I18nProvider configClient={null} initialLocale="vi">
+        <div className="atum-settings-group">
+          <ModelDestinationsRow
+            agent={{ ...agent, modelDestinations: value, home: cloudHome, ...extra }}
+            preferenceScope="account:@minh:atum.chat"
+          />
+        </div>
+      </I18nProvider>
+    )
+  }
+
+  it('P1: a placement and destination row that arrive before the offer read do not name GPT-6 Luna', () => {
+    renderAgent({ cloudModelPending: true })
+
+    const cloud = destinationButton('cloud')
+    expect(cloud.textContent).toContain('Đang tải mô hình…')
+    expect(cloud.textContent).not.toContain('GPT-6 Luna')
+  })
+
+  it('P2: a failed offer read with no name known shows the neutral word, never an endless load', () => {
+    forgetMatrixModelNames()
+    renderAgent({})
+
+    const cloud = destinationButton('cloud')
+    expect(cloud.textContent).toContain('Atum')
+    expect(cloud.textContent).not.toContain('Đang tải')
+  })
+
+  it('r3 P2: an unsaved destination default with no offer held never names the cloud row', () => {
+    // `choices: []` in the snapshot: main projects the recommendation as `current`, unsaved. The
+    // account cache knows "GPT-6 Luna" (seeded), but nothing confirms this agent runs it.
+    const unsaved = { ...view([choice({ saved: undefined })]), hereSaved: undefined }
+    renderAgent({}, unsaved)
+
+    const cloud = destinationButton('cloud')
+    expect(cloud.textContent).toContain('Atum')
+    expect(cloud.textContent).not.toContain('GPT-6 Luna')
+  })
+
+  it('r3 P2: an unsaved default keeps the agent’s last confirmed label, and never overwrites it', () => {
+    bindModelNamesAccount('@minh:atum.chat')
+    keepAgentModelLabel(agent.principal, 'GPT-6.1 Sol')
+    const unsaved = { ...view([choice({ saved: undefined })]), hereSaved: undefined }
+    renderAgent({}, unsaved)
+
+    expect(destinationButton('cloud').textContent).toContain('GPT-6.1 Sol')
+    expect(destinationButton('cloud').textContent).not.toContain('GPT-6 Luna')
+    expect(lastAgentModelLabel(agent.principal)).toBe('GPT-6.1 Sol')
+  })
+
+  it('P5: names the row from this agent’s own offer, not another agent’s older name', () => {
+    learnAgentModelNames('agent-older', [{ alias: 'nguyet-thuc', name: 'GPT-6 Luna' }])
+    renderAgent({
+      cloudModel: {
+        offered: ['default'],
+        current: 'default',
+        models: [{ alias: 'nguyet-thuc', efforts: ['medium'], name: 'GPT-6.2 Luna' }]
+      }
+    })
+
+    expect(destinationButton('cloud').textContent).toContain('GPT-6.2 Luna')
+    expect(destinationButton('cloud').textContent).not.toMatch(/GPT-6 Luna/)
   })
 })

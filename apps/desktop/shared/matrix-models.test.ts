@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  bindMatrixModelNamesAccount,
+  forgetMatrixModelNames,
   isAtumModelName,
+  isRetiredModelMoniker,
+  knownMatrixModelNames,
   MATRIX_ATUM_PROVIDER,
   MATRIX_CONNECTED_MODEL_ERRORS,
   MATRIX_DEFAULT_EFFORT,
@@ -9,6 +13,7 @@ import {
   MATRIX_EFFORTS,
   MATRIX_MODEL_EFFORTS,
   MATRIX_MODEL_LINEUP,
+  MATRIX_MODEL_NAME_PENDING,
   MATRIX_MODELS,
   matrixConnectedModelEfforts,
   matrixConnectedModelLabel,
@@ -16,41 +21,121 @@ import {
   matrixManagedModelLabel,
   matrixModelChoiceContent,
   matrixModelName,
+  matrixPlainModelName,
   matrixRequestEffort,
   matrixRequestModel,
   matrixSessionModelSwitch,
+  matrixShowableModelName,
   matrixTurnEffort,
   matrixTurnModel,
   parseMatrixConnectedModel,
   parseMatrixEffort,
-  parseMatrixModel
+  parseMatrixModel,
+  rememberMatrixModelNames
 } from './matrix-models'
 
 describe("Atum's model lineup", () => {
-  it('offers every served model exactly once, starting with the default, and announces the rest', () => {
-    const selectable = MATRIX_MODEL_LINEUP.flatMap(row => (row.id ? [row.id] : []))
-    expect([...selectable].sort()).toEqual([...MATRIX_MODELS].sort())
-    expect(MATRIX_MODEL_LINEUP[0].id).toBe(MATRIX_DEFAULT_MODEL)
-    expect(new Set(MATRIX_MODEL_LINEUP.map(row => row.name)).size).toBe(MATRIX_MODEL_LINEUP.length)
-  })
+  afterEach(() => forgetMatrixModelNames())
 
-  it('shows real model names, never a retired moniker (owner 2026-11-27)', () => {
-    const retired = /nguy[eệ]t|nh[aậ]t th|th[aá]i c[uự]c|b[iì]nh minh/iu
+  it('offers every served model exactly once, starting with the default, with no built-in name', () => {
+    expect(MATRIX_MODEL_LINEUP.map(row => row.id).sort()).toEqual([...MATRIX_MODELS].sort())
+    expect(MATRIX_MODEL_LINEUP[0].id).toBe(MATRIX_DEFAULT_MODEL)
 
     for (const row of MATRIX_MODEL_LINEUP) {
-      expect(row.name).not.toMatch(retired)
+      expect(Object.keys(row).sort()).toEqual(['id', 'tagline'])
     }
+  })
 
+  it('names nothing until an offer names it: the retired monikers never come back as a fallback', () => {
     for (const model of MATRIX_MODELS) {
-      expect(matrixModelName(model)).not.toMatch(retired)
-      expect(matrixManagedModelLabel(model)).not.toMatch(retired)
+      expect(matrixModelName(model)).toBeUndefined()
+      expect(matrixManagedModelLabel(model)).toBe(MATRIX_MODEL_NAME_PENDING)
     }
+  })
+
+  it('learns the plain name of what each alias serves, and keeps it when a later row has none', () => {
+    expect(matrixPlainModelName('openai/gpt-6-luna')).toBe('GPT-6 Luna')
+    expect(matrixPlainModelName('openai/gpt-6.1-sol')).toBe('GPT-6.1 Sol')
+    expect(matrixPlainModelName(' ')).toBeUndefined()
+    expect(matrixPlainModelName(undefined)).toBeUndefined()
+
+    expect(rememberMatrixModelNames([
+      { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
+      { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' },
+      { alias: 'default', name: 'Not a line-up alias' },
+      { alias: 'opus', name: 'A shelf row' }
+    ])).toBe(true)
+    expect(rememberMatrixModelNames([{ alias: 'nguyet-thuc', name: 'GPT-6 Luna' }])).toBe(false)
+    expect(rememberMatrixModelNames([{ alias: 'nhat-thuc' }, { alias: 'nhat-thuc', name: ' ' }])).toBe(false)
 
     expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
-    expect(matrixModelName('nhat-thuc')).toBe('GPT-6.1 Terra')
+    expect(matrixModelName('nhat-thuc')).toBe('GPT-6.1 Sol')
+    expect(knownMatrixModelNames()).toEqual([
+      { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
+      { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' }
+    ])
+  })
+
+  it('r2 P3: rejects a malformed or retired model reference; an unfamiliar provider keeps the normal form', () => {
+    for (const bad of [
+      'atum-managed/nguyet-thuc',
+      'openai/---',
+      'openai/-gpt-6',
+      'openai/',
+      '/gpt-6',
+      'openai//gpt-6',
+      'openai/gpt 6',
+      'openai/Nguyệt-Thực-1.3',
+      'x/NGUYET_THUC',
+      'x/nhat.thuc',
+      'x/binh-minh-1.1',
+      'x/Bình Minh',
+      'thai-cuc',
+      'a/b/c/d/e',
+      'x/' + 'a'.repeat(200)
+    ]) {
+      expect(matrixPlainModelName(bad), bad).toBeUndefined()
+    }
+
+    expect(matrixPlainModelName('acme/zeta-3.5-pro')).toBe('Zeta 3.5 Pro')
+    expect(matrixPlainModelName('mistral/Mistral-Large-2')).toBe('Mistral Large 2')
+    expect(matrixPlainModelName('deepseek/deepseek-v4')).toBe('DeepSeek V4')
+  })
+
+  it('r2 P3: folds case, diacritics and separators when it finds a retired moniker', () => {
+    for (const text of ['Nguyệt Thực 1.3', 'NGUYET_THUC', 'nhat-thuc', 'Nhật Thực', 'Bình Minh 1.1', 'binhminh', 'THÁI CỰC', 'thai.cuc']) {
+      expect(isRetiredModelMoniker(text), text).toBe(true)
+      expect(matrixShowableModelName(text), text).toBeUndefined()
+    }
+
+    for (const text of ['GPT-6 Luna', 'GPT-6.1 Sol', 'Claude Opus 5.5', 'Atum']) {
+      expect(isRetiredModelMoniker(text), text).toBe(false)
+    }
+
+    expect(rememberMatrixModelNames([{ alias: 'nguyet-thuc', name: 'Nguyệt Thực 1.3' }])).toBe(false)
+    expect(matrixModelName('nguyet-thuc')).toBeUndefined()
+  })
+
+  it('r2 P4: forgets every learned name when the bound account changes or signs out', () => {
+    expect(bindMatrixModelNamesAccount('account-a')).toBe(true)
+    rememberMatrixModelNames([{ alias: 'nguyet-thuc', name: 'GPT-6 Luna' }])
+    expect(bindMatrixModelNamesAccount('account-a')).toBe(false)
+    expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
+
+    expect(bindMatrixModelNamesAccount('account-b')).toBe(true)
+    expect(matrixModelName('nguyet-thuc')).toBeUndefined()
+
+    rememberMatrixModelNames([{ alias: 'nguyet-thuc', name: 'GPT-6 Luna' }])
+    expect(bindMatrixModelNamesAccount(null)).toBe(true)
+    expect(matrixModelName('nguyet-thuc')).toBeUndefined()
   })
 
   it('gives every managed model a label the frozen catalog grammar accepts', () => {
+    rememberMatrixModelNames([
+      { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
+      { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' }
+    ])
+
     for (const model of MATRIX_MODELS) {
       const label = matrixManagedModelLabel(model)
 
@@ -59,21 +144,9 @@ describe("Atum's model lineup", () => {
     }
   })
 
-  it('announces its flagship with no id, and never accepts it as a choice', () => {
-    const announced = MATRIX_MODEL_LINEUP.find(row => row.tagline === 'flagship')
-
-    expect(announced).toMatchObject({ id: null, name: 'Sonnet 5.5' })
-    expect(announced?.version).toBeUndefined()
-
-    for (const value of ['thai-cuc', announced?.name]) {
+  it('never accepts the retired flagship moniker as a choice', () => {
+    for (const value of ['thai-cuc', 'Thái Cực']) {
       expect(parseMatrixModel(value)).toBeUndefined()
-    }
-
-    for (const row of MATRIX_MODEL_LINEUP) {
-      if (row.id) {
-        expect(MATRIX_MODELS).toContain(row.id)
-        expect(matrixModelName(row.id)).toBe(row.version ? `${row.name} ${row.version}` : row.name)
-      }
     }
   })
 
@@ -183,6 +256,19 @@ describe('connected model', () => {
     expect(matrixConnectedModelLabel({ provider: 'openai-codex', model: 'gpt-5.5' })).toBe('ChatGPT · GPT-5.5')
     expect(matrixConnectedModelLabel({ provider: 'atum-provider-1', model: 'llama3.2' })).toBe('Llama3.2')
     expect(matrixConnectedModelLabel({ provider: 'constructor', model: 'm' })).toBe('M')
+  })
+
+  it('sweep: names a connection on one of Atum’s aliases by the served model, never by the alias id', () => {
+    rememberMatrixModelNames([
+      { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
+      { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' }
+    ])
+    expect(matrixConnectedModelLabel({ provider: 'atum-managed', model: 'nguyet-thuc' })).toBe('GPT-6 Luna')
+    expect(matrixConnectedModelLabel({ provider: 'atum-gateway', model: 'nhat-thuc' })).toBe('GPT-6.1 Sol')
+    // The retired alias runs as the everyday model.
+    expect(matrixConnectedModelLabel({ provider: 'atum-managed', model: 'binh-minh' })).toBe('GPT-6 Luna')
+    forgetMatrixModelNames()
+    expect(matrixConnectedModelLabel({ provider: 'atum-managed', model: 'nguyet-thuc' })).toBe('Atum')
   })
 
   it('parses only plain names', () => {

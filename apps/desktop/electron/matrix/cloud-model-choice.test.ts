@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { forgetMatrixModelNames, matrixModelName } from '../../shared/matrix-models'
+
 import {
   matrixCloudManagedSelection,
   MatrixCloudModelChoices,
@@ -27,7 +29,7 @@ function snapshot(overrides: { offered?: readonly string[]; current?: string; re
     models: [
       {
         alias: 'nguyet-thuc',
-        displayName: 'GPT-6 Luna',
+        displayName: 'Server moniker 1.3',
         providerModel: 'openai/gpt-6-luna',
         contextBudget: 1000000,
         outputBudget: 16384,
@@ -40,7 +42,7 @@ function snapshot(overrides: { offered?: readonly string[]; current?: string; re
       },
       {
         alias: 'nhat-thuc',
-        displayName: 'GPT-6.1 Terra',
+        displayName: 'Server moniker 1.1',
         providerModel: 'openai/gpt-6.1-sol',
         contextBudget: 120000,
         outputBudget: 16384,
@@ -59,7 +61,10 @@ function snapshot(overrides: { offered?: readonly string[]; current?: string; re
   }
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  forgetMatrixModelNames()
+})
 
 describe('the cloud model-choice offer', () => {
   it('reads the eligible aliases and the choice the server holds, and nothing from a foreign agent', () => {
@@ -71,6 +76,32 @@ describe('the cloud model-choice offer', () => {
       current: 'nguyet-thuc'
     })
     expect(parseMatrixCloudModelOffer(snapshot(), '00000000-0000-4000-8000-b454f82c5857')).toBeNull()
+  })
+
+  it('names Atum’s aliases by the plain name of the model they serve, never the offer’s display name', () => {
+    const offer = parseMatrixCloudModelOffer(snapshot(), PRINCIPAL)!
+
+    expect(offer.models.map(row => [row.alias, row.name])).toEqual([
+      ['nguyet-thuc', 'GPT-6 Luna'],
+      ['nhat-thuc', 'GPT-6.1 Sol']
+    ])
+    expect(matrixCloudModelView(offer).models?.map(row => row.name)).toEqual(['GPT-6 Luna', 'GPT-6.1 Sol'])
+    expect(JSON.stringify(matrixCloudModelView(offer))).not.toContain('moniker')
+  })
+
+  it('r2 P3: names no row whose providerModel is malformed or a retired moniker', () => {
+    const value = snapshot()
+    const rows = value.models as Record<string, unknown>[]
+
+    for (const providerModel of ['atum-managed/nguyet-thuc', 'openai/---', 'openai/Nhật Thực 1.3', 'acme/NHAT_THUC', 'openai//gpt']) {
+      rows[0]!.providerModel = providerModel
+      rows[1]!.providerModel = 'acme/zeta-3.5-pro'
+
+      const offer = parseMatrixCloudModelOffer(value, PRINCIPAL)!
+
+      expect(offer.models.map(row => row.name), providerModel).toEqual([undefined, 'Zeta 3.5 Pro'])
+      expect(matrixCloudModelView(offer).models?.map(row => row.name), providerModel).toEqual([undefined, 'Zeta 3.5 Pro'])
+    }
   })
 
   it('leaves an ineligible alias out of the offer, so its row stays "Sắp có"', () => {
@@ -156,6 +187,25 @@ describe('the OpenRouter shelf in the offer', () => {
     expect(view.shelf?.map(each => each.alias)).toEqual(['glm'])
   })
 
+  it('r3 P1: names an eligible shelf row by its plain name when its display name is a retired moniker', () => {
+    const raw = shelfSnapshot(true)
+
+    const models = [
+      ...raw.models,
+      shelfRow('gemini', 'Google: Nhật Thực 1.1', 'google/gemini-3-flash', ['0.3', '2.5'], true),
+      shelfRow('kimi', 'Moonshot AI: NGUYET_THUC', 'moonshotai/nhat-thuc', ['0.5', '2'], true)
+    ]
+
+    const view = matrixCloudModelView(parseMatrixCloudModelOffer({ ...raw, models }, PRINCIPAL)!)
+
+    expect(view.shelf?.map(each => [each.alias, each.name, each.maker.label])).toEqual([
+      ['opus', 'Claude Opus 5.5', 'Anthropic'],
+      ['glm', 'GLM 5.3 Flash', 'Z.ai'],
+      ['gemini', 'Gemini 3 Flash', 'Google']
+    ])
+    expect(JSON.stringify(view.shelf)).not.toMatch(/Nhật Thực|NGUYET_THUC|nhat-thuc/u)
+  })
+
   it('writes a shelf pick through the same fenced 1.1 body, with the model’s own level', () => {
     const offer = parseMatrixCloudModelOffer(shelfSnapshot(true), PRINCIPAL)!
 
@@ -236,6 +286,33 @@ describe('the cached offer', () => {
     return model
   }
 
+  it('r2 P4: forgets the names account A’s offers taught when account B signs in', async () => {
+    let scope = { accountKey: 'account-a', generation: 1 }
+
+    const model = new MatrixCloudModelChoices({
+      scope: () => scope,
+      call: async () => ({ status: 200, value: snapshot() }),
+      changed: () => {}
+    })
+
+    model.activate(scope)
+    model.refresh(PRINCIPAL)
+    await settled(model)
+    expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
+
+    scope = { accountKey: 'account-b', generation: 2 }
+    model.activate(scope)
+    expect(model.view(PRINCIPAL)).toBeUndefined()
+    expect(matrixModelName('nguyet-thuc')).toBeUndefined()
+
+    // Signing out forgets them too.
+    model.refresh(PRINCIPAL)
+    await settled(model)
+    expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
+    model.activate(null)
+    expect(matrixModelName('nguyet-thuc')).toBeUndefined()
+  })
+
   it('offers only what a reachable read returns, and nothing when the route is absent', async () => {
     const reachable = choices(async () => ({ status: 200, value: snapshot({ offered: ['nguyet-thuc'] }) }))
     reachable.refresh(PRINCIPAL)
@@ -278,6 +355,50 @@ describe('the cached offer', () => {
     await settled(model)
     expect(model.view(PRINCIPAL)).toBeUndefined()
     expect(await model.write(PRINCIPAL, 'nhat-thuc')).toBe(false)
+  })
+
+  it('says when a read has answered, so the window loads instead of guessing, and learns the names', async () => {
+    const changed = vi.fn()
+
+    const model = new MatrixCloudModelChoices({
+      scope: () => ({ accountKey: 'account', generation: 1 }),
+      call: async () => ({ status: 200, value: snapshot() }),
+      changed
+    })
+
+    model.activate({ accountKey: 'account', generation: 1 })
+    expect(model.answered(PRINCIPAL)).toBe(false)
+    model.refresh(PRINCIPAL)
+    expect(model.answered(PRINCIPAL)).toBe(false)
+    await settled(model)
+    expect(model.answered(PRINCIPAL)).toBe(true)
+    expect(changed).toHaveBeenCalled()
+    expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
+    expect(matrixModelName('nhat-thuc')).toBe('GPT-6.1 Sol')
+
+    const offline = choices(async () => {
+      throw new Error('offline')
+    })
+
+    offline.refresh(PRINCIPAL)
+    await settled(offline)
+    expect(offline.answered(PRINCIPAL)).toBe(true)
+  })
+
+  it('republishes once when the first read finds no offer, so the loading state ends', async () => {
+    const changed = vi.fn()
+
+    const model = new MatrixCloudModelChoices({
+      scope: () => ({ accountKey: 'account', generation: 1 }),
+      call: async () => ({ status: 404, value: null }),
+      changed
+    })
+
+    model.activate({ accountKey: 'account', generation: 1 })
+    model.refresh(PRINCIPAL)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(model.answered(PRINCIPAL)).toBe(true)
+    expect(changed).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -455,12 +576,15 @@ describe('a pick racing the periodic offer read (owner 2026-11-11: “it keeps s
 describe('managed cloud effort', () => {
   it.each(['nguyet-thuc', 'nhat-thuc'] as const)('projects and persists the exact selected level for %s', async model => {
     let stored = snapshot({ current: model })
+
     const call = vi.fn(async (_agent, action, _signal, body) => {
       if (action === 'write') {
         stored = { ...stored, revision: stored.revision + 1, choice: body.choice }
       }
+
       return { status: 200, value: stored }
     })
+
     const scope = { accountKey: 'owner', generation: 1 }
     const cache = new MatrixCloudModelChoices({ scope: () => scope, call, changed: vi.fn() })
     cache.activate(scope)

@@ -25,7 +25,7 @@ Reads started before an adopted write remain fenced by the existing write count.
 
 Standard Matrix conversation picks now project eligible per-alias levels and
 saved effort from the cloud offer, through main’s subscription-enriched
-cloudModelView projection. Nguyệt Thực and Nhật Thực expose only the
+cloudModelView projection. the everyday and hard-task aliases (GPT-6 Luna, GPT-6.1 Sol) expose only the
 advertised conversation levels (low/medium/high). No offer, one level, or no
 levels keeps the compact card. The Mac fallback remains medium-only; no
 max/xhigh support is invented.

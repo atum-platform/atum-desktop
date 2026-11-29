@@ -17,13 +17,40 @@ configure({ asyncUtilTimeout: 5000 })
 if (typeof window !== 'undefined') {
   const { afterEach } = await import('vitest')
 
-  const [{ $companyDirectories }, { $companyChannels }, { resetMatrixHandleContactsForTest }, { resetAgentPlansForTests }] = await Promise.all([
+  const [
+    { $companyDirectories },
+    { $companyChannels },
+    { resetMatrixHandleContactsForTest },
+    { resetAgentPlansForTests },
+    { forgetMatrixModelNames, rememberMatrixModelNames },
+    { resetModelNamesForTests }
+  ] = await Promise.all([
     import('./src/matrix/team-space/directory-store'),
     import('./src/matrix/team-space/channels-store'),
     import('./src/matrix/person-handle-contacts'),
-    import('./src/matrix/agent-plans-store')
+    import('./src/matrix/agent-plans-store'),
+    import('./shared/matrix-models'),
+    import('./src/matrix/model-names')
   ])
+
+  // Atum's aliases have no built-in names: a running window learns them from the cloud offer.
+  // Window tests start as if an offer had named them as the vendored policy map serves them;
+  // a test of the not-yet-known state forgets them, and the next test starts named again.
+  const seedModelNames = () => {
+    resetModelNamesForTests()
+    forgetMatrixModelNames()
+    rememberMatrixModelNames([
+      { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
+      { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' }
+    ])
+  }
+
+  seedModelNames()
   afterEach(() => {
+    seedModelNames()
+    const names = typeof window === 'undefined' ? undefined : window.localStorage
+    names?.removeItem('atum.matrix.model-names.v2')
+    names?.removeItem('atum.matrix.agent-model-labels.v2')
     // Some suites delete or stub `window` mid-test; only touch storage that is still there.
     const storage = typeof window === 'undefined' ? undefined : window.localStorage
     for (const key of storage ? Object.keys(storage) : []) {

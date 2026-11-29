@@ -131,6 +131,59 @@ describe('the destination snapshot', () => {
   })
 })
 
+describe('a synthesized destination default (r3 P2)', () => {
+  it('never marks the recommendation standing in for no saved choice as saved', () => {
+    const empty = { ...snapshot(), choices: [] }
+
+    const cloud = matrixModelDestinationsView(empty, { here: 'cloud' })
+    expect(cloud.here).toBe('nguyet-thuc')
+    expect(cloud.hereSaved).toBeUndefined()
+    expect(cloud.choices.find(choice => choice.id === 'cloud')).toMatchObject({ current: 'nguyet-thuc' })
+    expect(cloud.choices.find(choice => choice.id === 'cloud')?.saved).toBeUndefined()
+
+    const mac = matrixModelDestinationsView(empty, { here: 'mac', thisDevice: 'book-a' })
+    expect(mac.hereSaved).toBeUndefined()
+  })
+
+  it('marks a saved choice as saved, for the cloud, a Mac and a shelf model', () => {
+    const saved = (choices: MatrixModelDestinationSnapshot['choices']) => ({ ...snapshot(), choices })
+
+    const atum = matrixModelDestinationsView(
+      saved([
+        { destination: 'cloud', source: 'atum', model: 'nhat-thuc', effort: 'medium' },
+        { destination: 'mac:book-a', source: 'atum', model: 'nguyet-thuc', effort: 'low' }
+      ] as MatrixModelDestinationSnapshot['choices']),
+      { here: 'cloud' }
+    )
+
+    expect(atum).toMatchObject({ here: 'nhat-thuc', hereSaved: true })
+    expect(atum.choices.map(choice => [choice.id, choice.saved])).toEqual([
+      ['cloud', true],
+      ['mac:book-a', true]
+    ])
+    expect(
+      matrixModelDestinationsView(
+        saved([{ destination: 'mac:book-a', source: 'atum', model: 'nguyet-thuc', effort: 'low' }] as MatrixModelDestinationSnapshot['choices']),
+        { here: 'mac', thisDevice: 'book-a' }
+      ).hereSaved
+    ).toBe(true)
+
+    const shelf = parseMatrixModelDestinationSnapshot(
+      {
+        ...(fixture('destination.snapshot.json') as Record<string, unknown>),
+        choices: [{ destination: 'cloud', source: 'atum', model: 'opus', effort: 'high' }]
+      },
+      PRINCIPAL
+    )!
+
+    expect(matrixModelDestinationsView(shelf, { here: 'cloud' })).toMatchObject({ hereSaved: true })
+    expect(matrixModelDestinationsView(shelf).choices.find(choice => choice.id === 'cloud')).toMatchObject({
+      shelf: 'opus',
+      saved: true
+    })
+  })
+})
+
 describe('the daily cap on the card', () => {
   it('carries the cap, the server’s spend and the revision a write is fenced by', () => {
     const view = matrixModelDestinationsView(snapshot())
@@ -978,7 +1031,7 @@ describe('a pick racing the periodic read (owner 2026-11-11: “it keeps switchi
     await subject.read(PRINCIPAL)
     expect(subject.cloudChoice(PRINCIPAL)).toMatchObject({ source: 'chatgpt_plan' })
 
-    // The minute's refresh is on the wire when the owner clicks GPT-6.1 Terra.
+    // The minute's refresh is on the wire when the owner clicks GPT-6.1 Sol.
     const refresh = subject.read(PRINCIPAL)
     expect(await subject.write(PRINCIPAL, 'cloud', 'nhat-thuc')).toBe(true)
     late.resolve({ status: 200, value: before })

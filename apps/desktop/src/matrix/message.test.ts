@@ -111,6 +111,7 @@ function companyRoom() {
 function privateCosRoom() {
   const client = createClient({ baseUrl: 'https://matrix.test', userId: '@member:atum.example' })
   const room = new Room('!room:test', client, '@member:atum.example')
+
   const state = (type: string, content: object) => new MatrixEvent({
     type,
     state_key: '',
@@ -141,6 +142,7 @@ it('projects the frozen greeting agent pill as a safe link instead of raw HTML',
     formatted_body: 'Welcome! Ask <a href="https://matrix.to/#/@private-cos:atum.example">@Chief of Staff</a> here.<br><br><a href="https://atumplatform.com/#atum-board/00000000-0000-4000-8000-540eb3b6436f/00000000-0000-4000-8000-7b0cac15d6b0">Open company board</a>',
     'm.mentions': { user_ids: ['@member:atum.example'] }
   }
+
   const message = matrixMessage(
     event(content, '@private-cos:atum.example'),
     '@member:atum.example',
@@ -638,6 +640,7 @@ it('projects the agent’s progress line for a render hook, never marked edited,
 
   const content = { msgtype: 'm.notice', body: 'Mình sẽ đọc lịch.', 'io.atum.progress': marker(0) }
   const root = event(content, '@assistant:test')
+
   const edit = event({
     msgtype: 'm.notice',
     body: '* Sắp xong.',
@@ -666,6 +669,7 @@ it('projects the agent’s progress line for a render hook, never marked edited,
 
 it('retains the native schedule identity across progress edits without allowing an edit to replace it', () => {
   const schedule = { job: 'same-job', execution: 'existing-fire' }
+
   const content = {
     msgtype: 'm.notice',
     body: 'Working',
@@ -674,18 +678,22 @@ it('retains the native schedule identity across progress edits without allowing 
       trigger: 'cron', schedule
     }
   }
+
   const root = event(content, '@assistant:test')
   const progress = () => matrixMessage(root, '@owner:test', new Set())?.progress
   expect(progress()).toMatchObject({ schedule })
+
   function replace(execution: string, revision: number) {
     const inner = { ...content, 'io.atum.progress': {
       ...content['io.atum.progress'], revision, schedule: { ...schedule, execution }
     } }
+
     root.makeReplaced(event({
       ...inner, 'm.new_content': inner,
       'm.relates_to': { rel_type: 'm.replace', event_id: '$event' }
     }, '@assistant:test'))
   }
+
   replace(schedule.execution, 1)
   expect(progress()).toMatchObject({ schedule, revision: 1 })
   replace('other-fire', 2)
@@ -708,6 +716,7 @@ it('projects the agent\u2019s interim remark as a real message that is not the a
 })
 
 const botUser = '@app-moon:atumplatform.com'
+
 const botMetadata = {
   version: 'io.atum.bot_api/1',
   bot_id: '00000000-0000-4000-8000-f6222a1106ee',
@@ -752,6 +761,7 @@ it('never trusts bot-api metadata from a person or from the owner’s own event'
 
 it('projects bounded native URL keyboard metadata from the official bot', () => {
   const keyboard = [[{ label: 'Sign in', kind: 'url' as const, url: 'https://moon.example' }]]
+
   const message = matrixMessage(
     event(
       {
@@ -1183,6 +1193,7 @@ it('projects the agent’s fallback notice (agent-turns/1.7) and never a strange
     },
     'm.relates_to': { 'm.in_reply_to': { event_id: '$answer' } }
   }
+
   const notice = matrixMessage(event(content, '@assistant:test'), '@owner:test', new Set())!
   expect(notice).toMatchObject({
     notice: true,

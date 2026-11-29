@@ -10,7 +10,13 @@ import type {
   MatrixAgentHomeModelOption,
   MatrixAgentHomeView
 } from '../../../shared/matrix'
-import { type MatrixModelId, matrixModelName, parseMatrixModel } from '../../../shared/matrix-models'
+import {
+  MATRIX_MODEL_NAME_PENDING,
+  type MatrixModelId,
+  matrixModelName,
+  matrixShowableModelName,
+  parseMatrixModel
+} from '../../../shared/matrix-models'
 import { MATRIX_SHELF_PROVIDER, type MatrixShelfModelId, parseMatrixShelfModel } from '../../../shared/matrix-shelf-models'
 
 import { externalModelLabel } from './connection-participant'
@@ -109,20 +115,40 @@ function option(
   }
 }
 
-/** The wire label is ASCII; Atum's own rows show the product name in the owner's app. */
+/** The wire label is ASCII; Atum's own rows show the served model's plain name in the owner's app. */
 function destinationModelLabel(
   model: SanitizedMacConnectionV25['models'][number],
   source: SanitizedMacConnectionV25['source']
 ): string {
   const managed = source === 'atum' ? parseMatrixModel(model.model) : undefined
 
-  return managed ? matrixModelName(managed) : model.modelLabel || externalModelLabel(model.model)
+  // Another Mac's older build may still send a moniker as its label: only a plain name is kept.
+  return managed ? atumModelLabel(managed) : (matrixShowableModelName(model.modelLabel) ?? externalModelLabel(model.model))
 }
 
 function choiceLabel(choice: PlacementModelChoiceV25): string {
   const managed = choice.source === 'atum' ? parseMatrixModel(choice.model) : undefined
 
-  return managed ? matrixModelName(managed) : externalModelLabel(choice.model)
+  return managed ? atumModelLabel(managed) : externalModelLabel(choice.model)
+}
+
+/** One of Atum's models by its plain name once an offer named it; the neutral word before. */
+function atumModelLabel(model: MatrixModelId): string {
+  return matrixModelName(model) ?? MATRIX_MODEL_NAME_PENDING
+}
+
+/**
+ * A cloud row of Atum's by the name this agent's own offer gives it; only without one, the last
+ * name any offer in this account gave. Another agent's older offer never outranks this agent's own.
+ */
+function cloudAtumModelLabel(offers: readonly CloudHomeOffer[] | undefined, model: string): string {
+  const managed = parseMatrixModel(model)
+
+  return (
+    matrixShowableModelName(offers?.find(each => each.alias === model)?.name) ??
+    (managed ? matrixModelName(managed) : undefined) ??
+    MATRIX_MODEL_NAME_PENDING
+  )
 }
 
 function cloudDestination(offers?: readonly CloudHomeOffer[]): MatrixAgentHomeDestinationView {
@@ -148,7 +174,7 @@ function cloudDestination(offers?: readonly CloudHomeOffer[]): MatrixAgentHomeDe
       const row = option(
         choice,
         shelf ? MATRIX_SHELF_PROVIDER.label : 'Atum',
-        shelf ? shelf.name : matrixModelName(choice.model as MatrixModelId),
+        shelf ? shelf.name : cloudAtumModelLabel(offers, choice.model),
         offerEfforts(offers, choice),
         available
       )
@@ -163,6 +189,7 @@ function offerEfforts(
   choice: PlacementModelChoiceV25
 ): MatrixAgentHomeModelOption['efforts'] {
   const row = offers?.find(each => each.alias === choice.model)
+
   const efforts = (row?.efforts ?? []).filter((each): each is 'low' | 'medium' | 'high' =>
     each === 'low' || each === 'medium' || each === 'high'
   )
@@ -194,6 +221,7 @@ export function ownerHomeViewFor(
   const snapshot = state.snapshot
   const location = snapshot.placement.location
   const superseded = new Set(supersededDeviceIds)
+
   const devices = snapshot.eligibleDevices.filter(
     device =>
       !superseded.has(device.deviceServiceId) ||
@@ -234,6 +262,7 @@ export function ownerHomeViewFor(
     const catalog = state.catalogs[device.deviceServiceId]
     const fresh = catalog?.freshness === 'fresh'
     const connections = (Array.isArray(catalog?.connections) ? catalog.connections : []) as SanitizedMacConnectionV25[]
+
     // Set-up is for the Mac the window is on, while the assistant lives elsewhere and no move is going: a Mac with no fresh
     // catalog is not set up (or its set-up lapsed); one with a fresh catalog and nothing in it only lacks a connected model.
     const setUp: MatrixAgentHomeDestinationView['setUp'] =
@@ -246,6 +275,7 @@ export function ownerHomeViewFor(
           ? 'connect'
           : 'needed'
         : undefined
+
     const models = connections.flatMap(connection =>
       connection.models.map(model =>
         option(
@@ -282,17 +312,22 @@ export function ownerHomeViewFor(
       models
     }
   })
+
   const cloud = cloudDestination(cloudOffers)
+
   if (typeof cloudModel === 'object' && cloudModel.source === 'atum') {
     cloud.models = cloud.models.map(row => {
       const saved = row.efforts.find(level => level === cloudModel.effort)
+
       return row.model === cloudModel.model && saved ? { ...row, effort: saved } : row
     })
   }
+
   const destinations: MatrixAgentHomeDestinationView[] = [cloud, ...macs]
   const current = snapshot.placement.location.kind === 'cloud' ? 'cloud' : snapshot.placement.location.deviceServiceId
   const projection = state.modelApplication
   const currentDestination = destinations.find(destination => destination.id === current)
+
   const cloudChoice: MatrixAgentHomeModelOption | undefined =
     typeof cloudModel === 'string' || cloudModel?.source === 'atum'
       ? cloud.models.find(model => model.model === (typeof cloudModel === 'string' ? cloudModel : cloudModel.model))
@@ -308,6 +343,7 @@ export function ownerHomeViewFor(
             available: true
           }
         : undefined
+
   const currentModel = projection
     ? currentDestination?.models.find(
         model =>

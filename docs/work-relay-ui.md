@@ -31,7 +31,7 @@ Authorization: the owner asked for the session-handoff relay on 2026-11-22 and m
 | A greyed row shows the one fixing action: **Connect** when no Mac has the plan, **Allow** when consent does not name this assistant on a connected Mac. O1 (holds Google) and O9 (encrypted) show one line and no action | `workRelayPickerView` (`fix`), picker note action | both test files |
 | One picker everywhere | `MatrixModelPicker` extended with a prop. A pick calls `workRelay.select(model)` (`work_selection_set`) and never the 1.4 plan write | `model-picker.test.tsx` |
 | Never show the fallback cost. Use the red composer warning where it already exists | `workRelayChip` → the existing chip glyph and tooltip. Words are checked for no Proton, `$`, relay, token or cost | `relay-view.test.ts` ("the words…"), `model-picker.test.tsx` (chip) |
-| The fallback is Nguyệt Thực. Its line appears only when the Atum model really answered | `workRelayTurnChrome`: a fallback comes only from the cloud's reason or a **refused** receipt. `ambiguous`, `none`, `failed` and `revoked` never produce one | `relay-view.test.ts` ("never reads a fallback from anything but a refused receipt") |
+| The fallback is Atum's everyday model (named by its plain model name). Its line appears only when the Atum model really answered | `workRelayTurnChrome`: a fallback comes only from the cloud's reason or a **refused** receipt. `ambiguous`, `none`, `failed` and `revoked` never produce one | `relay-view.test.ts` ("never reads a fallback from anything but a refused receipt") |
 | No chip warning for a held run (O4) | `workRelayChip` ignores held kinds | `relay-view.test.ts` |
 | Airy: one line and at most one action. Status is UI chrome, never an agent message | `WorkRelayTurnLine` (one `<p>`, at most one button). Every line is 64 characters or fewer | `relay-chrome.test.tsx`, `relay-view.test.ts` |
 
@@ -40,7 +40,7 @@ Authorization: the owner asked for the session-handoff relay on 2026-11-22 and m
 | State | Line | Where | Action |
 |---|---|---|---|
 | Answered on the plan | none | none | none |
-| Fallback | "Nguyệt Thực answered · your Mac was off" / "ChatGPT wasn't allowed" / "ChatGPT is off on your Mac" / "ChatGPT limit reached" / "ChatGPT couldn't answer" | under the reply | none |
+| Fallback | "GPT-6 Luna answered · your Mac was off" / "ChatGPT wasn't allowed" / "ChatGPT is off on your Mac" / "ChatGPT limit reached" / "ChatGPT couldn't answer" | under the reply | none |
 | Waiting on the Mac (a hold, or running past the 10-minute UI wait, or an ambiguous receipt) | "Waiting for your Mac" | under the owner's message | Stop |
 | Needs an OK (approval; R1 treats a question the same way) | "Needs your OK on your Mac" | owner's message | Stop, or Open Work when the owner is on the bound Mac |
 | Held at the plan limit | "ChatGPT limit reached · continues at 5:36 PM" | owner's message | Stop |

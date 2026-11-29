@@ -163,7 +163,7 @@ export function ComposerStatusStack({ busy, onRetryLast, queue, sessionId }: Com
   const managedVisible = managedModelStatusVisible(managedAlias, managedAccess)
 
   if (managedVisible) {
-    sections.push({ key: 'managed-model', node: <ManagedModelBanner accessAlias={managedAlias!} /> })
+    sections.push({ key: 'managed-model', node: <ManagedModelBanner accessAlias={managedAlias!} workspaceProtected={workspaceProtected} /> })
   }
 
   // Billing wall sits at the very top of the stack — it's the most important

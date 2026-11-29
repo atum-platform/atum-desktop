@@ -61,6 +61,7 @@ function sections(overrides: Partial<PickerSectionsInput> = {}) {
 }
 
 const ids = (list: ReturnType<typeof sections>) => list.map(each => each.id)
+
 const models = (list: ReturnType<typeof sections>, id: string) =>
   list.find(each => each.id === id)?.rows.map(each => each.route.model)
 
@@ -103,6 +104,7 @@ describe('the model card’s sections', () => {
 
   it('draws a starred subscription route once even when the home catalog also carries it', () => {
     const luna = { ...LUNA, subscription: true }
+
     const list = sections({
       atum: [NGUYET],
       connected: [LUNA, GPT6],
@@ -265,6 +267,7 @@ describe('the model card’s sections', () => {
       atum: [NGUYET, NHAT],
       isCurrent: each => each.provider === 'atum' && each.model === 'nhat-thuc'
     })
+
     expect(both.filter(each => each.current).map(each => each.id)).toEqual([PICKER_DEFAULTS_SECTION])
   })
 

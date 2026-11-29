@@ -72,11 +72,11 @@ export async function matrixHermesReadiness(
 export const MATRIX_MANAGED_ENDPOINT = { id: 'atum-gateway', name: 'Atum' } as const
 
 /** Atum's default model's catalogue budget, declared so Hermes does not probe the
- * gateway for it each time it builds an agent. GPT-6 Luna (`nguyet-thuc`) carries
+ * gateway for it each time it builds an agent. the everyday alias (GPT-6 Luna) carries
  * 1,000,000 tokens in the model-choice policy map (
  * §3.2) and the plan's limits audit sets the Mac's declared window to the catalogue's
  * `context_tokens` for the default alias, 1M (2026-10-17-reliability-first-program.md
- * §6.1 A). GPT-6.1 Terra's catalogue budget is smaller (120,000) but no human edge
+ * §6.1 A). The hard-task alias's catalogue budget is smaller (120,000) but no human edge
  * enforces it (line-up §1.2 item 3), so one number is declared for both. This is not
  * the old app's 75,000 (atum-managed-model-proxy.ts MANAGED_CONTEXT_LENGTH), which
  * advertised a smaller window to fit that proxy's 400 KB body cap. */

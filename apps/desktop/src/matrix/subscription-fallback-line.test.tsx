@@ -80,8 +80,8 @@ describe('the Google switch line (S2)', () => {
     expect(shown.className).toContain('text-xs')
     expect(shown.className).toContain('--atum-ink-faint')
     expect(shown.querySelector('button, a')).toBeNull()
-    // Never a cost (the model's own name carries digits now: GPT-6 Luna).
-    expect(shown.textContent).not.toMatch(/Proton/u)
+    // Never a cost: no Protons and no price (the model's own name may carry its version).
+    expect(shown.textContent).not.toMatch(/Proton|[$₫]|\d+[.,]\d{2}\b/u)
   })
 
   it('names the protected Google route GPT-6 Luna', () => {

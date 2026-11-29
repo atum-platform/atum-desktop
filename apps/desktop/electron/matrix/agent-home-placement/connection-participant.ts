@@ -15,7 +15,9 @@
 import { randomBytes } from 'node:crypto'
 
 import {
+  isRetiredModelMoniker,
   MATRIX_MODEL_EFFORTS,
+  MATRIX_MODEL_NAME_PENDING,
   matrixManagedModelLabel,
   type MatrixModelCatalog,
   type MatrixModelConnection,
@@ -202,8 +204,18 @@ function connectionIdentity(route: MatrixModelRoute): { source: SanitizedMacConn
   }
 }
 
-/** A safe display label for the frozen model-label grammar. */
+/**
+ * A safe display label for the frozen model-label grammar. It never carries a retired model
+ * moniker (owner 2026-11-28): a model whose id or name spells one reads as the neutral "Atum".
+ */
 export function externalModelLabel(model: string): string {
+  const label = externalModelLabelText(model)
+
+  // Checked before and after the ASCII grammar: stripping "ì" from "Bình Minh" must not hide one.
+  return isRetiredModelMoniker(model) || isRetiredModelMoniker(label) ? MATRIX_MODEL_NAME_PENDING : label
+}
+
+function externalModelLabelText(model: string): string {
   const gpt = /^gpt-([0-9]+(?:[.][0-9]+)*)(?:-|$)(.*)$/iu.exec(model)
   if (gpt) {
     const suffix = gpt[2]
@@ -447,7 +459,8 @@ export class AgentHomeConnectionParticipant {
 
       const model: SanitizedMacModelV25 = {
         model: route.model,
-        modelLabel: externalModelLabel(route.name || route.model),
+        // A route name that spells a retired moniker is not a label; the model id stands in.
+        modelLabel: externalModelLabel(route.name && !isRetiredModelMoniker(route.name) ? route.name : route.model),
         efforts,
         defaultEffort: efforts.includes('medium') ? 'medium' : efforts[0]!
       }

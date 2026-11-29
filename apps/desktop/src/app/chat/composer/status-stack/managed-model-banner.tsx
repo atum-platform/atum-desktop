@@ -61,7 +61,14 @@ export function managedModelPresentation(access: ManagedModelAccessSnapshot): {
   return { action: access.state === 'service_paused' ? 'retry' : null, messageKey: access.state }
 }
 
-export function ManagedModelBanner({ accessAlias }: { accessAlias: ManagedModelAccessAlias }) {
+export function ManagedModelBanner({
+  accessAlias,
+  workspaceProtected = false
+}: {
+  accessAlias: ManagedModelAccessAlias
+  /** The explicitly Google-protected workspace: only there does `binh-minh` read "Gemini". */
+  workspaceProtected?: boolean
+}) {
   const accessView = useStore($managedModelAccess)
   const { t } = useI18n()
   const navigate = useNavigate()
@@ -117,7 +124,7 @@ export function ManagedModelBanner({ accessAlias }: { accessAlias: ManagedModelA
       trailingVisible={Boolean(action)}
     >
       <span className="min-w-0 truncate text-[0.73rem] leading-4 text-foreground/92">
-        <span data-managed-access-alias={accessAlias}>{managedModelAccessLabel(accessAlias)}</span>: {message}
+        <span data-managed-access-alias={accessAlias}>{managedModelAccessLabel(accessAlias, workspaceProtected)}</span>: {message}
       </span>
     </StatusRow>
   )

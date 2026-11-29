@@ -1,3 +1,5 @@
+import { MATRIX_DEFAULT_MODEL, MATRIX_MODEL_NAME_PENDING, matrixModelName } from '../../shared/matrix-models'
+
 export const MANAGED_MODEL_AUTHORITY_STATES = [
   'ready',
   'insufficient_funds',
@@ -56,12 +58,20 @@ export function managedModelTierLabel(
         : null
 }
 
-export function managedModelAccessLabel(accessAlias: ManagedModelAccessAlias): string {
-  return {
-    'binh-minh': 'GPT-6 Luna',
-    'nguyet-thuc': 'GPT-6 Luna',
-    'nhat-thuc': 'GPT-6.1 Terra'
-  }[accessAlias]
+/**
+ * The banner's name for a managed alias: the plain name of the model the server serves for it
+ * once an offer named it, else the neutral "Atum". The retired model monikers are never shown.
+ * `binh-minh` reads "Gemini" only in the explicitly Google-protected workspace; anywhere else it
+ * runs as the everyday model and is named as that model (r3 P3).
+ */
+export function managedModelAccessLabel(accessAlias: ManagedModelAccessAlias, workspaceProtected = false): string {
+  if (accessAlias === 'binh-minh' && workspaceProtected) {
+    return 'Gemini'
+  }
+
+  const model = accessAlias === 'binh-minh' ? MATRIX_DEFAULT_MODEL : accessAlias
+
+  return matrixModelName(model) ?? MATRIX_MODEL_NAME_PENDING
 }
 
 /** A funding/eligibility display, never permission to spend. Dispatch checks the wallet again. */

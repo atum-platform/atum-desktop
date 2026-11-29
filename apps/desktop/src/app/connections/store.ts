@@ -88,15 +88,17 @@ export function closeAccountConnect(): void {
  * Q1 (owner 11-23): connecting a plan is the consent for every assistant of the account, through this Mac. The platform's record
  * still names assistants and Macs (C5 makes "all" a value), so this names every assistant Work knows and this Mac, scheduled work
  * included (Q2). Best effort: a failure here never blocks the plan, which still works in Work, and
- * a cloud turn that cannot use it answers on GPT-6 Luna.
+ * a cloud turn that cannot use it answers on Atum's everyday model.
  */
 export async function grantAccountPlanUse(bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'>, plan: AccountPlan): Promise<boolean> {
   try {
     const consent = await bridge.readPlanConsent(plan)
+
     // Reader-first rollout: retain the server's all-owner scope without sending "all" yet.
     if (consent.state === 'on' && consent.allOwnerAgents) {
       return true
     }
+
     const thisMac = consent.macs.find(mac => mac.thisMac)
     const agents = [...new Set([...(consent.state === 'on' ? consent.agents : []), ...consent.eligible])]
 
@@ -107,6 +109,7 @@ export async function grantAccountPlanUse(bridge: Pick<ConnectionsBridge, 'readP
     const macs = [...new Set([...(consent.state === 'on' ? consent.macs.filter(mac => mac.named).map(mac => mac.id) : []), thisMac.id])]
 
     await bridge.setPlanConsent({ agents, macs, alsoWhenScheduled: true }, plan)
+
     return true
   } catch {
     return false
