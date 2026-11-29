@@ -28,8 +28,11 @@ describe('assistant persona', () => {
 
   it('changes only the edited section and keeps every other section byte for byte', () => {
     const soul = `${TEMPLATE}\n\n## Rules\n\n- Never  book   Fridays.\n- Ask first.\n`
-    const next = renderPersona(parsePersona(soul), { name: 'Lan', who: 'Vui vẻ.' })
+    const parsed = parsePersona(soul)
+    const next = renderPersona(parsed, { name: 'Lan', who: 'Vui vẻ.' })
 
+    expect(parsed.kind).toBe('custom')
+    expect(parsed.instructions).toContain('## Rules\n\n- Never  book   Fridays.')
     expect(next).toContain('## Who you are\n\nVui vẻ.\n\n## What you do')
     expect(next).toContain('## Rules\n\n- Never  book   Fridays.\n- Ask first.')
     expect(next.startsWith('# Lan\n\n## Who you are')).toBe(true)
@@ -53,14 +56,34 @@ describe('assistant persona', () => {
     expect(renderPersona(parsePersona(fresh), { name: 'Mai', what: '' })).toBe('')
   })
 
-  it('keeps an inherited persona’s text above the fields (the primary’s own)', () => {
+  it('keeps nonstandard inherited prose editable', () => {
     const base = '# Atum\n\nYou are Atum, the person’s own assistant.'
     const parsed = parsePersona(base, { inherited: true })
 
-    expect(parsed).toMatchObject({ kind: 'template', who: '', what: '' })
-    expect(renderPersona(parsed, { name: 'Atum', what: 'Plan my week.' })).toBe(
-      `${base}\n\n## What you do\n\nPlan my week.`
-    )
+    expect(parsed).toMatchObject({ kind: 'custom', instructions: 'You are Atum, the person’s own assistant.' })
+    expect(renderPersona(parsed, { name: 'Atum' })).toBe(base)
+  })
+
+  it('exposes a legacy preamble and keeps both card sections when the preamble is removed', () => {
+    const preamble = 'You are Researcher, a fact-checker.\n\nThese are your instructions.'
+    const purpose = '## What you do\n\nLo lịch họp.'
+    const personality = '## Who you are\n\nĐiềm tĩnh.'
+    const document = ['# Lan', preamble, purpose, personality].join('\n\n')
+    const parsed = parsePersona(document)
+
+    expect(parsed).toMatchObject({
+      kind: 'custom',
+      instructions: [preamble, purpose].join('\n\n'),
+      who: 'Điềm tĩnh.',
+      what: 'Lo lịch họp.'
+    })
+    expect(renderPersona(parsed, { name: 'Lan' })).toBe(document)
+    expect(renderPersona(parsed, { name: 'Lan', who: 'Trực tiếp.' })).toBe(document.replace('Điềm tĩnh.', 'Trực tiếp.'))
+
+    const cleaned = renderPersona(parsed, { name: 'Lan', instructions: purpose })
+
+    expect(cleaned).toBe(['# Lan', purpose, personality].join('\n\n'))
+    expect(parsePersona(cleaned)).toMatchObject({ kind: 'template', what: 'Lo lịch họp.', who: 'Điềm tĩnh.' })
   })
 
   it('keeps custom instructions and gives them back unchanged', () => {
@@ -177,6 +200,18 @@ describe('assistant persona', () => {
       instructions: 'My own words.\n\n## Rules\n\nShort answers.'
     })
     expect(parsePersona('Be brief.', { primary: true }).kind).toBe('custom')
+  })
+
+  it('exposes a stored primary name line when it disagrees with the card name', () => {
+    const line =
+      'You are Former Name, the person’s own assistant in the Atum app. If they give you another name, use it from then on and remember it.'
+
+    expect(parsePersona(line, { primary: true, displayName: 'Lan' })).toMatchObject({
+      kind: 'custom',
+      instructions: line
+    })
+    expect(parsePersona('# Former Name\n\n## What you do\n\nSchedules meetings.', { displayName: 'Lan' }))
+      .toMatchObject({ kind: 'custom', instructions: '# Former Name\n\n## What you do\n\nSchedules meetings.' })
   })
 
   it.each([
