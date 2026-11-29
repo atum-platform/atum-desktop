@@ -1159,6 +1159,108 @@ it('keeps what was typed when the card closes with the field still open', async 
   expect(assistants.save.mock.calls[0]![0].soul).toContain('## What you do\n\nLo lịch họp và email.')
 })
 
+describe('the About editor with long instructions', () => {
+  const LONG = [
+    'Nghiên cứu và phân tích cho nhà đầu tư.',
+    '',
+    '## Research',
+    '',
+    ...Array.from({ length: 40 }, (_, index) => `- Bullet ${index + 1}: desk research, models, memos and sources.`),
+    '',
+    '## How to work',
+    '',
+    '- Lead with the answer.',
+    '  - Then the evidence, indented as typed.'
+  ].join('\n')
+
+  it('keeps a long multi-section text exactly as typed, whole, and saves it on Done', async () => {
+    const field = await openWhatItDoes()
+    fireEvent.change(field, { target: { value: LONG } })
+
+    // Nothing cut, nothing reflowed: headings, bullets, blank lines and indentation stay.
+    expect(field.value).toBe(LONG)
+    expect(field.maxLength).toBe(-1)
+
+    fireEvent.click(within(aboutEditor()!).getByRole('button', { name: 'Xong' }))
+    await waitFor(() => expect(assistants.save).toHaveBeenCalledOnce())
+    const soul = assistants.save.mock.calls[0]![0].soul!
+    expect(soul).toContain('- Bullet 40: desk research, models, memos and sources.')
+    expect(soul).toContain('  - Then the evidence, indented as typed.')
+    await waitFor(() => expect(aboutEditor()).toBeNull())
+
+    // Reopened, the saved text reads back exactly as it was typed (its headings stay inside the field).
+    expect((await purposeField()).value).toBe(LONG)
+  })
+
+  it('gives the personality several lines, wrapping one paragraph, and keeps it whole', async () => {
+    await openLan()
+    await aboutReady()
+    fireEvent.click(screen.getByRole('button', { name: 'Tính cách, Điềm tĩnh.' }))
+    const field = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Tính cách' })
+    const paragraph = 'Sắc sảo, hoài nghi và thẳng thắn. '.repeat(12).trim()
+
+    expect(field.rows).toBeGreaterThanOrEqual(3)
+    fireEvent.change(field, { target: { value: paragraph } })
+    expect(field.value).toBe(paragraph)
+
+    fireEvent.click(within(aboutEditor()!).getByRole('button', { name: 'Xong' }))
+    await waitFor(() => expect(assistants.save).toHaveBeenCalledOnce())
+    expect(assistants.save.mock.calls[0]![0].soul).toContain(`## Who you are\n\n${paragraph}`)
+  })
+
+  it('reopened before the save lands, shows the saved text once it does, and the next edit saves over it', async () => {
+    // Each save answers only when the test says so.
+    const saves: Array<() => void> = []
+
+    assistants.save.mockImplementation(
+      (change: Parameters<MatrixAssistantCardsBridge['save']>[0]) =>
+        new Promise(resolve =>
+          saves.push(() =>
+            resolve({
+              ok: true,
+              card: card(change.principal, { soul: change.soul ?? SOUL, definitionRevision: 3, identityRevision: 2 })
+            })
+          )
+        )
+    )
+
+    const field = await openWhatItDoes()
+    fireEvent.change(field, { target: { value: 'Lo lịch họp và email.' } })
+    fireEvent.click(within(aboutEditor()!).getByRole('button', { name: 'Xong' }))
+    await waitFor(() => expect(aboutEditor()).toBeNull())
+
+    // Reopened at once: the field is focused, the save is still on its way.
+    const again = await purposeField()
+    await waitFor(() => expect(window.document.activeElement).toBe(again))
+    expect(saves).toHaveLength(1)
+    await act(async () => saves[0]!())
+    await waitFor(() => expect(again.value).toBe('Lo lịch họp và email.'))
+
+    fireEvent.change(again, { target: { value: 'Lo lịch họp, email và hoá đơn.' } })
+    act(() => again.blur())
+    await waitFor(() => expect(saves).toHaveLength(2))
+    await act(async () => saves[1]!())
+
+    await waitFor(() => expect(assistants.save).toHaveBeenCalledTimes(2))
+    expect(assistants.save.mock.calls[1]![0].soul).toContain('## What you do\n\nLo lịch họp, email và hoá đơn.')
+    expect(screen.queryByText('Mục này đã thay đổi trong lúc bạn chỉnh sửa. Đang hiển thị bản mới nhất.')).toBeNull()
+  })
+
+  it('keeps typing that is not saved yet when a newer saved value arrives', async () => {
+    const field = await openWhatItDoes()
+    fireEvent.change(field, { target: { value: 'Đang gõ dở' } })
+
+    // Another field's save brings a new card while this one still holds typing.
+    const personality = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Tính cách' })
+    act(() => personality.focus())
+    fireEvent.change(personality, { target: { value: 'Vui vẻ.' } })
+    fireEvent.keyDown(personality, { key: 'Enter' })
+    await screen.findByText('Đã lưu')
+
+    expect(field.value).toBe('Đang gõ dở')
+  })
+})
+
 it('keeps an open personality draft when the card closes', async () => {
   await openLan()
   await aboutReady()
