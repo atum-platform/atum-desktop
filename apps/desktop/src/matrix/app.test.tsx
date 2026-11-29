@@ -6638,7 +6638,7 @@ describe('isolated Matrix composition', () => {
     expect(destinations).toEqual([...SETTINGS_APP_SECTIONS, ...SETTINGS_SCREEN_SECTIONS])
     expect(within(nav).getAllByRole('group')).toHaveLength(2)
 
-    for (const name of ['General', 'Account', 'Connections', 'Devices & Macs', 'Billing & Protons', 'Chat', 'Work', 'Store']) {
+    for (const name of ['General', 'Account', 'Connections', 'Devices & Macs', 'Billing & Protons', 'Chat', 'Work', 'Discover']) {
       expect(within(nav).getByRole('button', { name })).toBeTruthy()
     }
 

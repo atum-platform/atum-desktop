@@ -21,11 +21,13 @@ import {
   setMatrixDriveGroupBy,
   setMatrixDriveLayout
 } from './drive-finder'
-import type { SettingsSectionId } from './settings-index'
+import type { MatrixSettingsPane, SettingsSectionId } from './settings-index'
 import { useSettingsIndexCopy } from './settings-index-copy'
 import { $teamSpaceSettingsSummary, requestTeamSpaceSettings, type TeamSpaceSettingsTab } from './settings-requests'
 import { SettingsLinkRow, SettingsRow, SettingsSection } from './settings-row'
 import { $matrixStoreShelfRequest } from './store/top-up'
+import { writeLastCompanyId } from './team-space/company-switcher'
+import { $companyDirectories, companyDirectoryCache } from './team-space/directory-store'
 import { runMatrixCommand } from './text-document-actions'
 
 /**
@@ -202,9 +204,22 @@ export function WorkSettingsSection({
   )
 }
 
+/** This member's role beside a company's name ("Owner", mockup st-12). */
+function RoleChip({ role }: { role?: 'owner' | 'admin' | 'member' }) {
+  const copy = useSettingsIndexCopy()
+
+  return role ? (
+    <span className="atum-settings-chip" data-matrix-settings-company-role={role}>
+      {copy.companyRoles[role]}
+    </span>
+  ) : null
+}
+
 /**
- * Team Space: the selected company and the settings tabs this member may open; each opens that company's own
- * settings in Team Space. No company: one state, and a way into Team Space.
+ * Team Space: the selected company, this member's role and the settings tabs that role may open; each opens that company's
+ * own settings in Team Space, which re-reads authority on entry. The gear and the avatar show the same summary (it outlives
+ * the Team Space screen, slice 3). Nothing selected yet: the memberships this account already has (the navigation-only
+ * directory cache), each opening Team Space on that company. No membership: one state, and a way into Team Space.
  */
 export function TeamSpaceSettingsSection({
   accountKey,
@@ -217,13 +232,46 @@ export function TeamSpaceSettingsSection({
 }) {
   const copy = useSettingsIndexCopy()
   const published = useStore($teamSpaceSettingsSummary)
+  const directories = useStore($companyDirectories)
   // Another account's company never shows after a hand-off.
   const summary = published?.accountKey === accountKey ? published : null
+  const memberships = summary ? [] : ((directories[accountKey] ?? companyDirectoryCache.get(accountKey))?.companies ?? [])
 
   const open = (tab: TeamSpaceSettingsTab) => {
     onClose()
     onOpenTeamSpace?.()
     requestTeamSpaceSettings(tab)
+  }
+
+  if (!summary && memberships.length && onOpenTeamSpace) {
+    return (
+      <div data-matrix-settings-destination="teamSpace">
+        <SettingsControl id="company-settings">
+          <SettingsSection title={copy.yourTeamSpaces}>
+            {memberships.map(company => (
+              <SettingsLinkRow
+                data-matrix-settings-membership={company.id}
+                key={company.id}
+                onClick={() => {
+                  // Team Space opens on the company it last showed on this Mac: make that this one.
+                  writeLastCompanyId(accountKey, company.id)
+                  onClose()
+                  onOpenTeamSpace()
+                }}
+                trailing={
+                  <>
+                    <RoleChip role={company.role} />
+                    <ChevronRight aria-hidden className="atum-settings-chevron" />
+                  </>
+                }
+              >
+                {company.displayName}
+              </SettingsLinkRow>
+            ))}
+          </SettingsSection>
+        </SettingsControl>
+      </div>
+    )
   }
 
   if (!summary || !summary.tabs.length) {
@@ -232,7 +280,7 @@ export function TeamSpaceSettingsSection({
         <SettingsControl id="company-settings">
           <SettingsSection>
             {summary ? (
-              <SettingsRow role="status" title={summary.companyName} />
+              <SettingsRow control={<RoleChip role={summary.role} />} role="status" title={summary.companyName} />
             ) : (
               <SettingsRow className="atum-settings-row-quiet" role="status" title={copy.noTeamSpace} />
             )}
@@ -257,7 +305,7 @@ export function TeamSpaceSettingsSection({
     <div data-matrix-settings-destination="teamSpace">
       <SettingsControl id="company-settings">
         <SettingsSection>
-          <SettingsRow data-matrix-settings-company title={summary.companyName} />
+          <SettingsRow control={<RoleChip role={summary.role} />} data-matrix-settings-company title={summary.companyName} />
         </SettingsSection>
         <SettingsSection title={copy.companySettings}>
           {summary.tabs.map(tab => (
@@ -271,8 +319,12 @@ export function TeamSpaceSettingsSection({
   )
 }
 
-/** Drive: the two Mac-local choices the Drive toolbar makes, the same atoms. Sorting stays in Drive. */
-export function DriveSettingsSection() {
+/**
+ * Drive: the two Mac-local choices the Drive toolbar makes, the same atoms, so a change here is what Drive shows and what
+ * reopening Settings shows. Sorting stays in Drive. Then one link to the Google Drive source in Connections › Google (the
+ * link slice 2 deferred): access to Google files is a connection, separate from Atum Drive's own sync.
+ */
+export function DriveSettingsSection({ onSelect }: { onSelect?(pane: MatrixSettingsPane): void }) {
   const copy = useSettingsIndexCopy()
   const { locale } = useI18n()
   const drive = matrixDriveCopy[locale] ?? matrixDriveCopy.en
@@ -330,6 +382,18 @@ export function DriveSettingsSection() {
           />
         </SettingsControl>
       </SettingsSection>
+      {onSelect && (
+        <SettingsControl id="drive-google">
+          <SettingsSection>
+            <LinkRowWithHelp
+              data-matrix-settings-link="google"
+              help={copy.googleDriveHelp}
+              onClick={() => onSelect('google')}
+              title={copy.googleDrive}
+            />
+          </SettingsSection>
+        </SettingsControl>
+      )}
     </div>
   )
 }

@@ -18,6 +18,19 @@ export function requestMatrixSettings(pane: MatrixSettingsPane): void {
   $matrixSettingsRequest.set({ pane, serial: ($matrixSettingsRequest.get()?.serial ?? 0) + 1 })
 }
 
+/**
+ * The assistant a link into Settings is about (plan, "Migration and acceptance": a destination may carry an already-authorized
+ * subject). An assistant card's "Advanced settings" opens Settings › Advanced with its own runtime pages chosen, the same
+ * controls the avatar reaches by picking that assistant there. The window takes each request once, by serial; a subject that
+ * is not (or no longer) one of this account's assistants is ignored, never swapped for another.
+ */
+export const $settingsAssistantSubject = atom<{ principal: string; serial: number } | null>(null)
+
+export function requestAssistantSettings(principal: string): void {
+  $settingsAssistantSubject.set({ principal, serial: ($settingsAssistantSubject.get()?.serial ?? 0) + 1 })
+  requestMatrixSettings('advanced')
+}
+
 /** A company's own settings tabs, in Team Space's order. */
 export type TeamSpaceSettingsTab = 'people' | 'workspace' | 'ai' | 'billing'
 
@@ -28,6 +41,8 @@ export type TeamSpaceSettingsTab = 'people' | 'workspace' | 'ai' | 'billing'
 export interface TeamSpaceSettingsSummary {
   accountKey: string
   companyName: string
+  /** This member's role in the company (the chip beside its name); absent until Team Space has read it. */
+  role?: 'owner' | 'admin' | 'member'
   tabs: readonly TeamSpaceSettingsTab[]
 }
 

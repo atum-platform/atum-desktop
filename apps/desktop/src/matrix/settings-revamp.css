@@ -185,3 +185,16 @@
 .atum-settings-section {
   scroll-margin-top: 1rem;
 }
+
+/* A member's role beside a company (Settings › Team Space, mockup st-12): quiet words on a soft tile. */
+.atum-settings-revamp .atum-settings-chip {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  padding: 0.125rem 0.5rem;
+  border-radius: 0.375rem;
+  background: var(--atum-hover);
+  color: var(--atum-ink);
+  font-size: 0.8125rem;
+  white-space: nowrap;
+}

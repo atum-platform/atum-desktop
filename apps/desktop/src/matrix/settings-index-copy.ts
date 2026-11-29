@@ -36,6 +36,14 @@ export interface SettingsIndexCopy {
   macPermissions: string
   /** The one short link from the first chat's plan rows to Settings › Connections. */
   manageInSettings: string
+  /** Settings › Team Space (slice 3): this member's role beside the company, and the memberships offered when none is open. */
+  companyRoles: { owner: string; admin: string; member: string }
+  yourTeamSpaces: string
+  /** Settings › Drive (slice 3): the Google Drive source lives in Connections › Google; one link, one line. */
+  googleDrive: string
+  googleDriveHelp: string
+  /** Settings › Advanced (slice 3, mockup st-16): the runtime pages always name the assistant they belong to. */
+  toolsFor(name: string): string
 }
 
 const copies: Record<Locale, SettingsIndexCopy> = {
@@ -57,7 +65,7 @@ const copies: Record<Locale, SettingsIndexCopy> = {
       work: 'Work',
       teamSpace: 'Team Space',
       drive: 'Drive',
-      store: 'Store'
+      store: 'Discover'
     },
     language: 'Language',
     appLanguage: 'App language',
@@ -81,7 +89,12 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     reporting: 'Reporting',
     permissions: 'Permissions',
     macPermissions: 'macOS permissions',
-    manageInSettings: 'Manage in Settings'
+    manageInSettings: 'Manage in Settings',
+    companyRoles: { owner: 'Owner', admin: 'Admin', member: 'Member' },
+    yourTeamSpaces: 'Your team spaces',
+    googleDrive: 'Google Drive',
+    googleDriveHelp: 'Your Google files, in Connections.',
+    toolsFor: name => `${name}’s pages`
   },
   vi: {
     title: 'Cài đặt',
@@ -101,7 +114,7 @@ const copies: Record<Locale, SettingsIndexCopy> = {
       work: 'Work',
       teamSpace: 'Không gian nhóm',
       drive: 'Drive',
-      store: 'Cửa hàng'
+      store: 'Khám phá'
     },
     language: 'Ngôn ngữ',
     appLanguage: 'Ngôn ngữ ứng dụng',
@@ -125,7 +138,12 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     reporting: 'Báo cáo',
     permissions: 'Quyền',
     macPermissions: 'Quyền macOS',
-    manageInSettings: 'Quản lý trong Cài đặt'
+    manageInSettings: 'Quản lý trong Cài đặt',
+    companyRoles: { owner: 'Chủ sở hữu', admin: 'Quản trị viên', member: 'Thành viên' },
+    yourTeamSpaces: 'Không gian nhóm của bạn',
+    googleDrive: 'Google Drive',
+    googleDriveHelp: 'Tệp Google của bạn, trong Kết nối.',
+    toolsFor: name => `Các trang của ${name}`
   },
   ja: {
     title: '設定',
@@ -145,7 +163,7 @@ const copies: Record<Locale, SettingsIndexCopy> = {
       work: 'Work',
       teamSpace: 'チームスペース',
       drive: 'Drive',
-      store: 'ストア'
+      store: '見つける'
     },
     language: '言語',
     appLanguage: 'アプリの言語',
@@ -169,7 +187,12 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     reporting: 'レポート',
     permissions: 'アクセス権',
     macPermissions: 'macOS のアクセス権',
-    manageInSettings: '設定で管理'
+    manageInSettings: '設定で管理',
+    companyRoles: { owner: 'オーナー', admin: '管理者', member: 'メンバー' },
+    yourTeamSpaces: 'あなたのチームスペース',
+    googleDrive: 'Google ドライブ',
+    googleDriveHelp: 'Google のファイルは「接続」にあります。',
+    toolsFor: name => `${name} のページ`
   },
   zh: {
     title: '设置',
@@ -189,7 +212,7 @@ const copies: Record<Locale, SettingsIndexCopy> = {
       work: 'Work',
       teamSpace: '团队空间',
       drive: 'Drive',
-      store: '商店'
+      store: '发现'
     },
     language: '语言',
     appLanguage: '应用语言',
@@ -213,7 +236,12 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     reporting: '报告',
     permissions: '权限',
     macPermissions: 'macOS 权限',
-    manageInSettings: '在设置中管理'
+    manageInSettings: '在设置中管理',
+    companyRoles: { owner: '所有者', admin: '管理员', member: '成员' },
+    yourTeamSpaces: '你的团队空间',
+    googleDrive: 'Google 云端硬盘',
+    googleDriveHelp: '你的 Google 文件，在“连接”中。',
+    toolsFor: name => `${name} 的页面`
   },
   'zh-hant': {
     title: '設定',
@@ -233,7 +261,7 @@ const copies: Record<Locale, SettingsIndexCopy> = {
       work: 'Work',
       teamSpace: '團隊空間',
       drive: 'Drive',
-      store: '商店'
+      store: '探索'
     },
     language: '語言',
     appLanguage: '應用程式語言',
@@ -257,7 +285,12 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     reporting: '報告',
     permissions: '權限',
     macPermissions: 'macOS 權限',
-    manageInSettings: '在設定中管理'
+    manageInSettings: '在設定中管理',
+    companyRoles: { owner: '擁有者', admin: '管理員', member: '成員' },
+    yourTeamSpaces: '你的團隊空間',
+    googleDrive: 'Google 雲端硬碟',
+    googleDriveHelp: '你的 Google 檔案，在「連接」中。',
+    toolsFor: name => `${name} 的頁面`
   }
 }
 
