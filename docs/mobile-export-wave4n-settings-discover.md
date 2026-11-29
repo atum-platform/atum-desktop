@@ -228,7 +228,7 @@ contains no Proton paid/bonus split and no VND rate.
 | manifest hashes (44 members) | this dist | all match |
 | `node packages/atum-kit/scripts/build.mjs --check` | scratch root (this tree's atum-kit) | 0 |
 | phone importer `validate` (`atum-mobile-client` `scripts/import-design-exports`, main `ab2a7aa6`, and the local checkout `ba875638`) | scratch | 0 for each, 45 files accepted |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | this branch | PUBLIC_GUARD_RESULT |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | this branch | 0. PASS on `4107d75c` (4 new commits): raw paths and modes, ancestry, identifiers, secrets (gitleaks, no leaks) and metadata. The renderer branding gate is a Vitest suite, so it runs with the CI checks below. |
 | desktop `npm run typecheck`, `npm run lint`, focused Vitest | this worktree | **not run**. They run in hosted CI. |
 
 **Desktop npm checks run in hosted CI.** `npm install` isn't run on this host. It timed out at 60 minutes in
