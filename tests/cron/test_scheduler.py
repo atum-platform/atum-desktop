@@ -2689,6 +2689,61 @@ class TestCronContinuableSurfaceInChannel:
         # Anchored on the delivered message id (the router's SendResult).
         assert thread_seed_mock.call_args.args[4] == "msg_1"
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("room_type", ["dm", "group"])
+async def test_matrix_cron_origin_without_chat_type_uses_inbound_session(tmp_path, monkeypatch, room_type):
+    from gateway.config import GatewayConfig, Platform, PlatformConfig
+    from gateway.platforms.base import SendResult
+    from gateway.session import SessionStore
+    from plugins.platforms.matrix.adapter import MatrixAdapter
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    room_id = "!owner:example.org"
+    owner = "@owner:example.org"
+    matrix = PlatformConfig(enabled=True, extra={
+        "homeserver": "https://matrix.example.org", "user_id": "@bot:example.org",
+        "cron_continuable_surface": "in_channel", "require_mention": False,
+    })
+    config = GatewayConfig(platforms={Platform.MATRIX: matrix})
+    adapter = MatrixAdapter(matrix)
+    adapter._session_store = store = SessionStore(tmp_path / "sessions", config)
+    adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="$sweep"))
+    adapter._resolve_room_identity = AsyncMock(return_value=SimpleNamespace(
+        display_name="Project room", room_topic=None, server_name="example.org", chat_type=room_type,
+    ))
+    owner_turn = await adapter._build_inbound_event(room_id, owner, "$previous", "Hello", {}, {})
+    owner_chat = store.get_or_create_session(owner_turn.source)
+    store.append_to_transcript(owner_chat.session_id, {"role": "assistant", "content": "Earlier answer"})
+    job = {
+        "id": "sweep", "name": "followup-sweep", "attach_to_session": True,
+        "deliver": "origin", "origin": {"platform": "matrix", "chat_id": room_id},
+    }
+
+    with patch("gateway.config.load_gateway_config", return_value=config), \
+         patch("cron.scheduler.load_config", return_value={"cron": {"wrap_response": False}}):
+        assert await asyncio.to_thread(
+            _deliver_result, job, "The market brief is overdue.",
+            adapters={Platform.MATRIX: adapter}, loop=asyncio.get_running_loop(),
+        ) is None
+
+    adapter.send.assert_awaited_once()
+    reply = await adapter._build_inbound_event(room_id, owner, "$next", "Can you check?", {}, {})
+    reply_chat = store.get_or_create_session(reply.source)
+    assert reply_chat.session_id == owner_chat.session_id
+    history = [(m["role"], m["content"]) for m in store.load_transcript(reply_chat.session_id)]
+    if room_type == "dm":
+        assert history == [
+            ("assistant", "Earlier answer"),
+            ("user", "[Cron delivery: followup-sweep]\nThe market brief is overdue."),
+        ]
+        assert all(entry.origin.chat_type == "dm" for entry in store._entries.values())
+    else:
+        # The job has no scheduling member, so a group mirror cannot pick a user.
+        assert history == [("assistant", "Earlier answer")]
+        assert set(store._entries) == {owner_chat.session_key}
+
+
 class TestMultiTargetDeliveryContinuesOnFailure:
     """When delivery to one target fails inside the standalone thread-pool
     fallback, the loop must continue to the remaining targets (#47163).

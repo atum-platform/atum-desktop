@@ -1019,37 +1019,30 @@ def _confirm_adapter_delivery(
     return True
 
 
-def _is_channel_dm_topic(runtime_adapter: Any, chat_id: Any, loop: Any, job_id: str) -> bool:
-    """Is an ambiguous ``telegram:<positive_chat_id>:<numeric_thread_id>`` target a channel
-    Direct-Messages topic (``direct_messages_topic_id``) rather than a private-chat forum topic
-    (``message_thread_id``)? Shape cannot decide; signal is ``get_chat_info`` type == ``channel``.
-    Fails SAFE to False (thread routing) without a probe or on any probe error/timeout.
-
-    Callers gate this on the ambiguous shape first (``telegram:<positive_chat_id>:<numeric_thread_id>``) —
-    that shape is identical for both cases, so shape alone cannot decide (this was the #52060 regression).
-    Probe the live adapter's ``get_chat_info`` once and only return True when the chat is a channel.
-    See #22773.
-    """
+def _live_chat_type(runtime_adapter: Any, chat_id: Any, loop: Any, job_id: str) -> Optional[str]:
+    """Resolve a destination whose address does not identify the chat type."""
     # Resolve on the CLASS, not the instance: a MagicMock instance auto-creates a truthy
     # ``get_chat_info``, so an instance-level probe would misclassify test doubles.
     get_chat_info = getattr(type(runtime_adapter), "get_chat_info", None)
     if not callable(get_chat_info):
-        return False
+        return None
     try:
         from agent.async_utils import safe_schedule_threadsafe
         coro = get_chat_info(runtime_adapter, str(chat_id))
         future = safe_schedule_threadsafe(coro, loop)  # type: ignore[arg-type]
         if future is None:
-            return False
+            return None
         # Metadata-only call, so a shorter bound than the send waits is intentional.
         info = future.result(timeout=10)
     except Exception:
-        logger.debug(
-            "Job '%s': get_chat_info probe failed for chat=%s — "
-            "defaulting to message_thread_id routing",
-            job_id, chat_id, exc_info=True)
-        return False
-    is_channel = isinstance(info, dict) and str(info.get("type") or "").lower() == "channel"
+        logger.debug("Job '%s': get_chat_info probe failed for chat=%s", job_id, chat_id, exc_info=True)
+        return None
+    return (str(info.get("type") or "").lower() or None) if isinstance(info, dict) else None
+
+
+def _is_channel_dm_topic(runtime_adapter: Any, chat_id: Any, loop: Any, job_id: str) -> bool:
+    """Distinguish Telegram channel DM topics from private forum topics (#52060, #22773)."""
+    is_channel = _live_chat_type(runtime_adapter, chat_id, loop, job_id) == "channel"
     if is_channel:
         logger.info(
             "Job '%s': chat=%s is a channel — routing via direct_messages_topic_id",
@@ -1741,6 +1734,17 @@ def _prepare_target_delivery(
             "Job '%s': cron_continuable_surface=in_channel not supported on %s, using thread",
             job.get("id", "?"), platform_name)
         in_channel_surface = False
+    if (in_channel_surface and live_adapter_ready and platform_name == "matrix"
+            and origin_target and not origin_chat_type):
+        # Provisioned and older jobs can store just the room ID. Matrix uses
+        # the same ID shape for groups and DMs, and the inbound adapter's
+        # classification determines which session key the owner's reply uses.
+        chat_type = _live_chat_type(runtime_adapter, chat_id, loop, job["id"])
+        is_dm_target = chat_type == "dm"
+        inchannel_continuable = is_dm_target or (chat_type == "group" and bool(origin_user_id))
+        if not inchannel_continuable:
+            # The loose mirror lookup must not guess a participant's session.
+            mirror_this_target = False
     if in_channel_surface and inchannel_continuable and live_adapter_ready:
         # Force flat (D2): an inherited thread_id would never match the flat seed (None). Gated
         # on `inchannel_continuable` (SAME gate as the seed) AND `live_adapter_ready` (fallback
