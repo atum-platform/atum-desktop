@@ -680,6 +680,42 @@
       "key": "src.matrix.roster-create-copy.copies.rateLimited.seconds=1",
       "value": 1
     },
+    "src.matrix.roster-message-results-copy.copy.phone.deviceChats": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "src.matrix.roster-message-results-copy.copy.phone.deviceChats.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "src.matrix.roster-message-results-copy.copy.phone.deviceChats.count=1",
+      "value": 1
+    },
+    "src.matrix.roster-message-results-copy.copy.searched": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "src.matrix.roster-message-results-copy.copy.searched.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "src.matrix.roster-message-results-copy.copy.searched.count=1",
+      "value": 1
+    },
+    "src.matrix.roster-message-results-copy.copy.skipped": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "src.matrix.roster-message-results-copy.copy.skipped.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "src.matrix.roster-message-results-copy.copy.skipped.count=1",
+      "value": 1
+    },
     "src.matrix.team-space.revamp-copy.copy.showAllActivity": {
       "alternatives": [
         {
@@ -3678,6 +3714,8 @@
     "shared.matrix-notification-copy.copy.accountLevel": [],
     "shared.matrix-notification-copy.copy.accountLevelHelp": [],
     "shared.matrix-notification-copy.copy.encryptedMentionsHelp": [],
+    "shared.matrix-notification-copy.copy.failed": [],
+    "shared.matrix-notification-copy.copy.notifications": [],
     "shared.matrix-notification-copy.copy.roomModeHelp.all": [],
     "shared.matrix-notification-copy.copy.roomModeHelp.mentions": [],
     "shared.matrix-notification-copy.copy.roomModeHelp.nothing": [],
@@ -3738,6 +3776,38 @@
     ],
     "shared.matrix-pages-copy.updateCopy.title": [],
     "shared.matrix-pages-copy.updateCopy.update": [],
+    "shared.matrix-phone-trust-copy.copy.compareBody": [],
+    "shared.matrix-phone-trust-copy.copy.compareTitle": [],
+    "shared.matrix-phone-trust-copy.copy.confirmStartBody": [],
+    "shared.matrix-phone-trust-copy.copy.confirmTitle": [],
+    "shared.matrix-phone-trust-copy.copy.existingBody": [],
+    "shared.matrix-phone-trust-copy.copy.incomingBody": [
+      {
+        "kind": "string",
+        "nullable": true
+      }
+    ],
+    "shared.matrix-phone-trust-copy.copy.incomingBody.device=null": [
+      {
+        "kind": "string",
+        "nullable": true
+      }
+    ],
+    "shared.matrix-phone-trust-copy.copy.keyBody": [],
+    "shared.matrix-phone-trust-copy.copy.keySavedToast": [],
+    "shared.matrix-phone-trust-copy.copy.mismatchBody": [],
+    "shared.matrix-phone-trust-copy.copy.private": [],
+    "shared.matrix-phone-trust-copy.copy.privateHelp": [],
+    "shared.matrix-phone-trust-copy.copy.privateNotReady": [],
+    "shared.matrix-phone-trust-copy.copy.privateOneWay": [],
+    "shared.matrix-phone-trust-copy.copy.privatePeopleOnly": [],
+    "shared.matrix-phone-trust-copy.copy.retryBusy": [],
+    "shared.matrix-phone-trust-copy.copy.retryStorage": [],
+    "shared.matrix-phone-trust-copy.copy.saveToPasswords": [],
+    "shared.matrix-phone-trust-copy.copy.securityLead": [],
+    "shared.matrix-phone-trust-copy.copy.securityTitle": [],
+    "shared.matrix-phone-trust-copy.copy.setUpElsewhereBody": [],
+    "shared.matrix-phone-trust-copy.copy.thisIPhone": [],
     "shared.matrix-runtime-copy.words.apply": [],
     "shared.matrix-runtime-copy.words.builtin": [],
     "shared.matrix-runtime-copy.words.cancel": [],
@@ -7677,6 +7747,75 @@
     "src.matrix.roster-create-copy.copies.startTitle": [],
     "src.matrix.roster-create-copy.copies.you": [],
     "src.matrix.roster-create-copy.copies.yourAssistant": [],
+    "src.matrix.roster-message-results-copy.copy.company": [],
+    "src.matrix.roster-message-results-copy.copy.device": [],
+    "src.matrix.roster-message-results-copy.copy.latest": [],
+    "src.matrix.roster-message-results-copy.copy.partial": [],
+    "src.matrix.roster-message-results-copy.copy.phone.deviceChats": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.phone.deviceChats.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.phone.deviceChats.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.phone.deviceUnavailable": [],
+    "src.matrix.roster-message-results-copy.copy.phone.earliestMatch": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.phone.historyIncomplete": [],
+    "src.matrix.roster-message-results-copy.copy.phone.plainFailed": [],
+    "src.matrix.roster-message-results-copy.copy.phone.privatePlaceholder": [],
+    "src.matrix.roster-message-results-copy.copy.plain": [],
+    "src.matrix.roster-message-results-copy.copy.searched": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.searched.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.searched.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.skipped": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.skipped.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "src.matrix.roster-message-results-copy.copy.skipped.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
     "src.matrix.security-copy.copies.accept": [],
     "src.matrix.security-copy.copies.agentRecoveryHelp": [],
     "src.matrix.security-copy.copies.agentRecoveryTitle": [],

@@ -951,3 +951,32 @@ placement. It is in `docs/mobile-export-wave4k-agent-place.md`.
   paths and modes, ancestry, identifiers, secrets (gitleaks, no leaks) and metadata. No policy change is
   needed. The manifest's `atum-kit-tokens.json` line is unchanged (the #183 approval named that value),
   and no export file gains a new identifier.
+
+## Wave 4l: chat parity words (phone #119)
+
+Branch `feat/mobile-export-wave4l-chat-parity`, from desktop main `a2f13858` (#185). Producer inputs are on
+atum-app `chore/mobile-export-wave4l-keys`, which starts from wave 4k's `8bc04fd3`. Both are local only. The
+UI port record, with each phone key's source and the phone renames, is in
+`docs/mobile-export-wave4l-chat-parity.md`.
+
+### Counts
+
+- **Added: 43 keys.** Refreshed 0, removed 0. Catalog 4229 → 4272.
+  - `shared.matrix-notification-copy.copy.{notifications,failed}` (#155's menu title and save failure).
+  - 19 `src.matrix.roster-message-results-copy.copy.*` keys. Message search's table moved out of
+    `roster-message-results.tsx` into a copy module, so its keys gain `-copy`. They include the phone's
+    device-index coverage words under `phone.*`. Desktop's `loaded` and `privatePlaceholder` stay home.
+  - 22 `shared.matrix-phone-trust-copy.copy.*` keys, from the new iPhone-only
+    `shared/matrix-phone-trust-copy.ts`.
+- 13 of the phone's 65 missing keys were already on main (waves 4g–4k). Another 13 phone trust keys now
+  read existing `security-copy` and `approval-copy` keys.
+- **Inventory:** +2 rows (`roster-message-results-copy.ts`, `matrix-phone-trust-copy.ts`). Glyphs, copy map
+  and `atum-kit-tokens.json` are unchanged.
+
+### For the phone repin
+
+- **Manifest SHA-256: `e6fa4a19c16224cb3477715670dbbf07761ad89063e1ec23501251c61a41528d`** (was
+  `ce15ade70cddafe5fea8f98d75088802d5f8940393022602f88cb7c3e0698a37`).
+- `Localizable.xcstrings`: `ca4edb8a37d876bf9d72683c30512f94f55d7a29c8514386e9131dd3d0010729`
+- `copy-contract.json`: `4f569a9ab53742ac41b30a820f7bc963d2001008cb042ec27411a574ffff2789`
+- `copy-inventory.json`: `89bb490a7d7ea9e25bfcaa576b2f7b2153794cace806e39dd266db929c4b61d8`
