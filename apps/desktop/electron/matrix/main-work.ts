@@ -857,7 +857,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         }
       }, options, undefined, async () => {
         await refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
-      }),
+      }, () => deps.deviceServiceId()),
       async eligiblePlanAgents() {
         const agents = await deps.eligiblePlanAgents()
         const active = account()

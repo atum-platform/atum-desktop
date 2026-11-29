@@ -71,3 +71,23 @@ then plan error marks.
 - **Tests.** `src/app/work/store.test.ts` (`workPlansSettled`), `electron/work/surface/surface.test.ts`
   (`plansReady` and its republish), `startup-screen.test.tsx` (the hold and its cap),
   `model-picker.test.tsx` (no name, mark or warning while Work starts; the plan's name once it answers).
+
+## 3. Every agent shows where it works
+
+Owner: "some agents showing 'working from where' icons, some not". Raymond, Alfred and Axe showed none.
+
+- **Cause.** `agent-place.ts` answered "unknown" (no icon) when two or more Macs that serve the
+  selected plan were on, because the cloud picks one per turn and no relay receipt or turn event the
+  desktop receives names the Mac (checked: `WorkRelayTurnChrome`, the relay receipt and
+  `work_selection_read` carry no machine; docs/agent-place-icon-1128.md lists the server field that
+  would). It was also unknown when the plan came with no Mac list.
+- **Fix.** Main marks this Mac's own row in the plan's Mac list (`WorkRelayMachine.thisMac`, from
+  `createOwnerRelay`'s new `thisDevice`). With several serving Macs on, the icon is this Mac when it
+  is one of them; otherwise a new `macs` place, T3's generic Mac glyph with "Working on your Macs"
+  ("…which are off" and dimmed when every one is off), translated into vi, ja, zh, zh-Hant. A plan
+  with no Mac list is "your Macs" too. Cloud agents keep the cloud. The "Mac that served the latest
+  turn" step is not built: the desktop receives no such fact today.
+- **Tests.** `agent-place.test.ts` (this Mac among two; neither; all off; no Mac list; the words),
+  `agent-place-icon.test.tsx` (the generic Mac and its label after the read; nothing after a failed
+  read), `agent-title-place.test.tsx` (this Mac; your Macs), `relay.test.ts` (`thisMac`). The dev
+  fixture (`agent-place-entry.tsx`) gained the two two-Mac assistants for the screenshots.
