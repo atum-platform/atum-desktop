@@ -166,7 +166,7 @@ try {
         })
       }
 
-      await page.getByRole('button', { name: 'Show side panel' }).click()
+      await page.locator('[data-matrix-app-functions]').click()
       await page.waitForSelector('[data-atum-workspace]:not([hidden])')
       assertCover(await lookState(page), `${colorScheme} ${width}px split side panel`)
 

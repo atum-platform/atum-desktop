@@ -109,8 +109,8 @@ The desktop applies the declared bubble colours as supplied in either ground
 tone (owner, 2026-11-29). The publisher owns the readability of those colours.
 Radius names use Kit tokens, with `xl-tail-start` and `xl-tail-end` reducing
 the respective logical bottom corner to the Kit's extra-small radius. A pack
-without bubble tokens uses Atum's opaque quiet fill and standard 18 px radius
-for incoming bubbles. The composer uses `.ak-glass` over the ground.
+without bubble tokens uses Atum's opaque quiet fill, Kit ink and standard
+18 px radius for incoming bubbles. The composer uses `.ak-glass` over the ground.
 
 **Where the ground goes** (boards, 2026-10-30): only inside the main card, with
 the card's radius and a 0.5 px edge. The title bar, the roster and the rail stay

@@ -1783,9 +1783,9 @@ export function scenarioSnapshot(scenario: PlaygroundScenario): MatrixSnapshot {
 
     case 'chat-andy-app':
       return appChatSnapshot('andy')
-
     case 'chat-andy-background-only': {
       const snapshot = appChatSnapshot('andy')
+
       const backgroundOnlyLook = {
         ...PLAYGROUND_ANDY_LOOK,
         chat: { ...PLAYGROUND_ANDY_LOOK.chat, tokens: null }

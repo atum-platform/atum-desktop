@@ -81,8 +81,10 @@
 }
 
 .atum-shell :is([data-atum-look='pack'], [data-atum-look-tokens]) .matrix-chat-bubble {
+  --atum-ink: var(--look-bubble-ink, var(--ak-ink));
+
   background: var(--look-app-bubble, var(--ak-sunk));
-  color: var(--look-bubble-ink, var(--ak-ink));
+  color: var(--atum-ink);
 }
 
 .atum-shell [data-atum-look-tokens] .matrix-chat-bubble {
@@ -90,7 +92,6 @@
      affordances) reads the ordinary Atum ramp. Re-scope the whole ramp to the
      opaque bubble, otherwise a dark ground's white ink becomes white-on-white
      inside the bubble while still reserving its layout. */
-  --atum-ink: var(--look-bubble-ink);
   --atum-ink-soft: color-mix(in srgb, var(--look-bubble-ink) 82%, transparent);
   --atum-ink-muted: color-mix(in srgb, var(--look-bubble-ink) 68%, transparent);
   --atum-ink-faint: color-mix(in srgb, var(--look-bubble-ink) 52%, transparent);
@@ -144,7 +145,7 @@
   .matrix-chat-bubble
   .aui-md
   :where(p, li, blockquote, strong, h1, h2, h3, h4, a) {
-  color: var(--look-bubble-ink, var(--ak-ink));
+  color: var(--atum-ink);
 }
 
 /* Start-card band: only avatar and >=18px white display name sit here. */
