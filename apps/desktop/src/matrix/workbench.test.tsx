@@ -203,7 +203,7 @@ it('uses the scoped document picker and matrix app commands from the launcher', 
   expect(screen.queryByRole('button', { name: 'Moon' })).toBeNull()
   fireEvent.click(within(openMoreApps()).getByRole('button', { name: 'Moon' }))
   await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'selectApp', appId: app.app_id }))
-  fireEvent.click(within(openMoreApps()).getByRole('button', { name: 'Store' }))
+  fireEvent.click(within(openMoreApps()).getByRole('button', { name: 'Discover' }))
   await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
 })
 

@@ -7889,7 +7889,7 @@ describe('isolated Matrix composition', () => {
       apps: { state: 'ready', apps: [], connections: {} }
     })
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Store' }).getAttribute('aria-current')).toBe('page'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Discover' }).getAttribute('aria-current')).toBe('page'))
     expect(screen.getByRole('button', { name: 'Chats' }).getAttribute('aria-current')).toBeNull()
   })
 
@@ -14361,12 +14361,12 @@ describe('the rail goes where it is clicked, the first time', () => {
   it('opens the Store on the first click after a launch that restored a chat', async () => {
     const { command } = await launch()
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
     await settle()
 
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'select' }))
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
     expect(place('Chats')).toBeNull()
     expect(screen.queryByRole('textbox', { name: COMPOSER })).toBeNull()
 
@@ -14388,7 +14388,7 @@ describe('the rail goes where it is clicked, the first time', () => {
 
     act(() => $work.set({ view: 'off', protons: 'ok' }))
 
-    const places = ['Chats', 'Store', 'Team space', 'Atum Drive', 'Work']
+    const places = ['Chats', 'Atum Drive', 'Discover', 'Team space', 'Work']
 
     const click = async (name: string) => {
       fireEvent.click(within(rail()).getByRole('button', { name }))
@@ -14398,7 +14398,7 @@ describe('the rail goes where it is clicked, the first time', () => {
     try {
       for (const from of places) {
         for (const to of places) {
-          await click('Store')
+          await click('Discover')
           await click(from)
           command.mockClear()
           await click(to)
@@ -14441,7 +14441,7 @@ describe('the rail goes where it is clicked, the first time', () => {
       expect(selected(issued)).toEqual([personalRoom.id])
       expect(screen.getByRole('textbox', { name: COMPOSER })).toBeTruthy()
 
-      fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+      fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
       await settle()
       command.mockClear()
       fireEvent.click(within(rail()).getByRole('button', { name: 'Chats' }))
@@ -14499,10 +14499,10 @@ describe('the rail goes where it is clicked, the first time', () => {
   it('opens Drive on the first click from the Store and keeps it there as snapshots arrive', async () => {
     const { command, sync } = await launch({ drive: readyDrive() })
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
     await settle()
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
 
     fireEvent.click(await within(rail()).findByRole('button', { name: 'Atum Drive' }))
     await settle()
@@ -14512,13 +14512,13 @@ describe('the rail goes where it is clicked, the first time', () => {
     await settle()
 
     expect(place('Atum Drive')).toBe('page')
-    expect(place('Store')).toBeNull()
+    expect(place('Discover')).toBeNull()
     expect(window.document.querySelector('[data-matrix-drive]')).toBeTruthy()
 
     // The Store is one click back, and shows again.
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await settle()
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
     expect(window.document.querySelector('[data-matrix-drive]')).toBeNull()
   })
 
@@ -14529,10 +14529,10 @@ describe('the rail goes where it is clicked, the first time', () => {
       snapshot: { companyWorkspaceEnabled: true }
     })
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
     await settle()
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
 
     fireEvent.click(within(rail()).getByRole('button', { name: 'Team space' }))
     await settle()
@@ -14549,7 +14549,7 @@ describe('the rail goes where it is clicked, the first time', () => {
     let answer!: () => void
     const { command } = await launch({ drive: readyDrive(), busy: new Promise(resolve => (answer = resolve)) })
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     fireEvent.click(await within(rail()).findByRole('button', { name: 'Atum Drive' }))
     await act(async () => answer())
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
@@ -14563,7 +14563,7 @@ describe('the rail goes where it is clicked, the first time', () => {
     const pages = workplacePages()
     const { command, sync } = await launch({ pages })
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
     await settle()
 
@@ -14575,7 +14575,7 @@ describe('the rail goes where it is clicked, the first time', () => {
     expect(pages.close).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Back to the Store' }))
     await waitFor(() => expect(pages.close).toHaveBeenCalled())
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
     $matrixStoreShelfRequest.set(null)
   })
 
@@ -14585,7 +14585,7 @@ describe('the rail goes where it is clicked, the first time', () => {
   ])('still brings the Store to the front over Drive when %s asks for it', async (_, shelf) => {
     const { sync } = await launch({ drive: readyDrive() })
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await settle()
     fireEvent.click(await within(rail()).findByRole('button', { name: 'Atum Drive' }))
     await settle()
@@ -14597,7 +14597,7 @@ describe('the rail goes where it is clicked, the first time', () => {
     sync()
     await settle()
 
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
     expect(window.document.querySelector('[data-matrix-drive]')).toBeNull()
     $matrixStoreShelfRequest.set(null)
   })

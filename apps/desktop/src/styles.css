@@ -4461,8 +4461,7 @@ body:has(.atum-shell) .notice-band:focus-visible {
 }
 
 .atum-rail-foot .atum-rail-account[data-state='open'] {
-  outline: 2px solid color-mix(in srgb, var(--atum-ink) 22%, transparent);
-  outline-offset: 2px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--atum-ink) 22%, transparent);
 }
 
 /* An assistant's status dot (8px, its centre 2px inside the face's corner) sits in the

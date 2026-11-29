@@ -197,3 +197,7 @@ new dependency, lock integrity checked) so that the brand build could resolve it
 ## 6. Rail foot (owner, 11-29: "the avatar exactly the same size as the round buttons above it", like ChatGPT)
 
 The account avatar is now a plain 36px circle, the same width as a destination's selected tile, with no square frame; the open account menu shows a soft ring instead. Every control in the rail's foot (the update button) becomes a visible 36px circle of the same size. Destinations above keep their tiles. Screenshots: [light](test-build-1129-polish/rail-foot-light.png), [dark](test-build-1129-polish/rail-foot-dark.png).
+
+## 7. Rail order and the Discover name (owner, 11-29: "move Drive above Discover (Store should really be called Discover)")
+
+The rail now reads Chats, Atum Drive, Discover, then Team space below the divider. "Store" is "Discover" everywhere on the desktop: the rail, the page title, the launcher's See all, Workplace and the unavailable message (vi Khám phá, ja 見つける, zh 发现, zh-Hant 探索). The Vietnamese glossary no longer forbids "Khám phá". Phone copy (`mobile-copy.ts`) still says Store and follows in the phone lane.
