@@ -1,3 +1,5 @@
+import { expect, it } from 'vitest'
+
 import { rosterSearchCopy } from './roster-message-results-copy'
 
 const LOCALES = ['en', 'vi', 'ja', 'zh', 'zh-hant'] as const

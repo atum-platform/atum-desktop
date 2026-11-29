@@ -1,3 +1,5 @@
+import { expect, it } from 'vitest'
+
 import { DESKTOP_LOCALES } from './desktop-locale'
 import { matrixPhoneTrustCopy } from './matrix-phone-trust-copy'
 

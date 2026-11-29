@@ -240,3 +240,7 @@ were read-checked. The `.tsx` is 4l's file unchanged, and `searchIn` is typed th
 ## Checks
 
 The checks and their exit codes are recorded in `docs/ports/mobile-export-wave4-copy.md` ("Wave 4l").
+
+## CI fix (29 Nov)
+
+The first hosted `client` run on PR #196 failed the client typecheck boundary: `roster-message-results-copy.test.ts` used vitest globals (`it`, `expect`) that the client tsconfig does not declare. Both new copy tests (`shared/matrix-phone-trust-copy.test.ts`, `src/matrix/roster-message-results-copy.test.ts`) now import `expect` and `it` from `vitest`, like their siblings. No copy or export change.
