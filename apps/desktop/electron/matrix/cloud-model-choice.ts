@@ -29,7 +29,7 @@ import { readDomainJson } from './domain'
  * The offer is presentation data only. The server re-checks eligibility on every write and
  * on every cloud turn, so a stale row can never spend Protons by itself. No offer (the
  * feature flag is off, the route is absent, the read failed) means no cloud choice: the
- * picker falls back to Nguyệt Thực alone.
+ * picker falls back to GPT-6 Luna alone.
  */
 
 export const MATRIX_CLOUD_MODEL_PROFILE = 'atum.model-choice/1.1' as const
@@ -363,7 +363,7 @@ export function matrixModelChoiceFenceConflict(response: { status: number; value
 
 /**
  * Account-generation-fenced cache of each cloud agent's model-choice offer. A missing or
- * failed read leaves no view, which the picker treats as "Nguyệt Thực only": the old
+ * failed read leaves no view, which the picker treats as "GPT-6 Luna only": the old
  * behaviour, never an error band. A successful write replaces the cached offer with the
  * server's own answer, so a row that the server refused goes back without a local guess.
  */
@@ -585,7 +585,7 @@ export class MatrixCloudModelChoices {
 
   /**
    * No offer this minute (the flag is off, the route is absent, a read failed). The row goes
-   * back to Nguyệt Thực only, and the next read waits for the normal interval so a missing
+   * back to GPT-6 Luna only, and the next read waits for the normal interval so a missing
    * route is never polled once per publish.
    */
   private fallback(agentPrincipal: string): void {

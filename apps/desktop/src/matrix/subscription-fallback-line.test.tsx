@@ -66,11 +66,11 @@ describe('the Google switch line (S2)', () => {
   }
 
   it.each([
-    ['en', 'Switched to Nguyệt Thực for this conversation because it now includes Google data'],
-    ['vi', 'Đã chuyển sang Nguyệt Thực cho cuộc trò chuyện này vì giờ có dữ liệu Google'],
-    ['ja', 'Google のデータが含まれるようになったため、この会話は Nguyệt Thực に切り替えました'],
-    ['zh', '此对话现已包含 Google 数据，已切换为 Nguyệt Thực'],
-    ['zh-hant', '此對話現已包含 Google 資料，已切換為 Nguyệt Thực']
+    ['en', 'Switched to GPT-6 Luna for this conversation because it now includes Google data'],
+    ['vi', 'Đã chuyển sang GPT-6 Luna cho cuộc trò chuyện này vì giờ có dữ liệu Google'],
+    ['ja', 'Google のデータが含まれるようになったため、この会話は GPT-6 Luna に切り替えました'],
+    ['zh', '此对话现已包含 Google 数据，已切换为 GPT-6 Luna'],
+    ['zh-hant', '此對話現已包含 Google 資料，已切換為 GPT-6 Luna']
   ] as const)('is one quiet centred line in %s, naming the Atum model', (locale, words) => {
     const shown = line('nguyet-thuc', locale)
 
@@ -80,13 +80,14 @@ describe('the Google switch line (S2)', () => {
     expect(shown.className).toContain('text-xs')
     expect(shown.className).toContain('--atum-ink-faint')
     expect(shown.querySelector('button, a')).toBeNull()
-    expect(shown.textContent).not.toMatch(/Proton|\d/u)
+    // Never a cost (the model's own name carries digits now: GPT-6 Luna).
+    expect(shown.textContent).not.toMatch(/Proton/u)
   })
 
-  it('names the protected Google route Nguyệt Thực', () => {
+  it('names the protected Google route GPT-6 Luna', () => {
     const shown = line('google-protected', 'en')
 
-    expect(shown.textContent).toBe('Switched to Nguyệt Thực for this conversation because it now includes Google data')
+    expect(shown.textContent).toBe('Switched to GPT-6 Luna for this conversation because it now includes Google data')
     expect(shown.dataset.matrixGoogleSwitch).toBe('nguyet-thuc')
   })
 })

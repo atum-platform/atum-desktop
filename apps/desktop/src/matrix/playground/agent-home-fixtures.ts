@@ -10,7 +10,7 @@ const ATUM_MODEL: MatrixAgentHomeModelOption = {
   source: 'atum',
   providerLabel: 'Atum',
   model: 'nguyet-thuc',
-  modelLabel: 'Nguyệt Thực 1.3',
+  modelLabel: 'GPT-6 Luna',
   effort: 'medium',
   efforts: ['low', 'medium', 'high'],
   available: true

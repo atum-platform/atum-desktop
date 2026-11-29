@@ -85,6 +85,12 @@ export interface MatrixWorkProjection {
   guest?: MatrixWorkGuest
   /** Changes when native plan facts or cloud publication become available. */
   planStatusRevision?: number
+  /**
+   * Work's providers have answered on this Mac, so its plan facts (and a plan read) are current.
+   * False while Work is still starting: the window names no plan model and shows no plan warning
+   * until then (owner 2026-11-29, the launch blip). Absent from an older main.
+   */
+  plansReady?: boolean
   planLimits?: readonly WorkRelayLimit[]
   view: MatrixWorkViewState
   /** The Atum provider's balance read (lane S). No figure ever crosses. */
@@ -154,6 +160,10 @@ export function parseWorkAttention(value: unknown): WorkAttentionSnapshot | null
 export const WORK_BAND_COMMANDS = ['sidebar.toggle', 'chat.new', 'chat.newWorktree', 'project.add', 'history.back', 'history.forward', 'rightPanel.toggle'] as const
 export type WorkBandCommand = (typeof WORK_BAND_COMMANDS)[number]
 
+/** Work's own Settings pages Atum's Settings may open (T3 routes `/settings/<page>`). Only these names cross; never a URL. */
+export const WORK_SETTINGS_PAGES = ['general', 'chat', 'appearance', 'keybindings'] as const
+export type WorkSettingsPage = (typeof WORK_SETTINGS_PAGES)[number]
+
 import { isWorkLocalPlan, isWorkLocalPlanAction, type WorkLocalPlan, type WorkLocalPlanAction, type WorkLocalPlanStates } from './work-local-plans'
 
 export type MatrixWorkRequest =
@@ -169,6 +179,8 @@ export type MatrixWorkRequest =
   | { kind: 'retry' }
   /** Gate 4a: open T3's own Codex connect screen inside Work. Atum never sees the login. */
   | { kind: 'openPlanConnect'; plan?: WorkRelayPlan }
+  /** Settings › Work: open one of T3's own Settings pages inside Work (the caller shows the Work page). */
+  | { kind: 'openSettings'; page: WorkSettingsPage }
   | { kind: 'readPlanConsent'; plan?: WorkRelayPlan }
   | { kind: 'setPlanConsent'; consent: MatrixWorkPlanConsentInput; plan?: WorkRelayPlan }
   | { kind: 'revokePlanConsent'; plan?: WorkRelayPlan }
@@ -202,6 +214,8 @@ export interface MatrixWorkBridge {
   retry(): Promise<void>
   /** Open T3's own Codex connect screen in Work's view (the caller shows the Work page). */
   openPlanConnect(plan?: WorkRelayPlan): Promise<void>
+  /** Open one of T3's own Settings pages in Work's view (the caller shows the Work page). Absent on older hosts. */
+  openSettings?(page: WorkSettingsPage): Promise<void>
   readPlanConsent(plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent>
   setPlanConsent(consent: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent>
   readConnections?(): Promise<AccountConnectionsView | null>
@@ -299,6 +313,12 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
     case 'readLocalPlans':
     case 'readPlanLabels':
       return keys.length === 1 ? { kind: row.kind } : null
+
+    case 'openSettings': {
+      const page = WORK_SETTINGS_PAGES.find(each => each === row.page)
+
+      return keys.length === 2 && page ? { kind: 'openSettings', page } : null
+    }
 
     case 'readPlanConsent':
 

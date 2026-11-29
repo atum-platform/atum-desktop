@@ -1,8 +1,9 @@
 /**
  * Atum's models (the owner's lineup, 2026-09-26; the three-row picker, 2026-10-17). The ids
- * are the gateway's aliases (atum-platform services/gateway/config.yaml); names and versions
- * are the product's own display strings, matching the server's `displayName`, and never name
- * the provider. Thái Cực, the flagship, is announced and not served yet.
+ * are the gateway's aliases (atum-platform services/gateway/config.yaml), kept for stored
+ * selections. The names are the models' real names (owner 2026-11-27, RETIRE-BRANDED-MODEL-NAMES:
+ * the branded monikers are retired everywhere): `nguyet-thuc` serves GPT-6 Luna and `nhat-thuc`
+ * GPT-6.1 Terra. The flagship row, Sonnet 5.5, is announced and not served yet.
  */
 import {
   type MatrixModelCapabilities,
@@ -24,19 +25,19 @@ export const MATRIX_DEFAULT_MODEL: MatrixModelId = 'nguyet-thuc'
 export interface MatrixModelLineupRow {
   id: MatrixModelId | null
   name: string
-  /** The display string the server's `displayName` also carries; absent for an announced row. */
+  /** A version shown after the name; the real names carry their own, so no row sets one now. */
   version?: string
   tagline: 'everyday' | 'hard' | 'flagship'
 }
 
 /** The picker's rows, in order. `id: null` is announced, not selectable. */
 export const MATRIX_MODEL_LINEUP: readonly MatrixModelLineupRow[] = [
-  { id: 'nguyet-thuc', name: 'Nguyệt Thực', version: '1.3', tagline: 'everyday' },
-  { id: 'nhat-thuc', name: 'Nhật Thực', version: '1.1', tagline: 'hard' },
-  { id: null, name: 'Thái Cực', tagline: 'flagship' }
+  { id: 'nguyet-thuc', name: 'GPT-6 Luna', tagline: 'everyday' },
+  { id: 'nhat-thuc', name: 'GPT-6.1 Terra', tagline: 'hard' },
+  { id: null, name: 'Sonnet 5.5', tagline: 'flagship' }
 ]
 
-/** One of Atum's models as the product names it: "Nguyệt Thực 1.3". Never translated. */
+/** One of Atum's models by its real name: "GPT-6 Luna". Never translated. */
 export function matrixModelName(model: MatrixModelId): string {
   const row = MATRIX_MODEL_LINEUP.find(each => each.id === model)
 
@@ -60,7 +61,7 @@ export function matrixManagedModelLabel(model: MatrixModelId): string {
 /**
  * The cloud's model-choice offer for one agent, as main read it from the platform's
  * `atum.model-choice/1.1GET /agents/{principal}/models` route. Absent when no offer was
- * reachable (the flag is off, or the read failed): the picker then offers Nguyệt Thực only,
+ * reachable (the flag is off, or the read failed): the picker then offers GPT-6 Luna only,
  * exactly as it did before the offer existed. Nothing here is authority: the server refuses
  * an ineligible alias when the choice is written.
  */
@@ -98,7 +99,7 @@ export interface MatrixCloudSubscriptionModel {
   defaultEffort: MatrixEffort
 }
 
-/** A server alias as one of the picker's own models; `default` is Nguyệt Thực. */
+/** A server alias as one of the picker's own models; `default` is GPT-6 Luna (`nguyet-thuc`). */
 export function matrixCloudModelAlias(alias: unknown): MatrixModelId | undefined {
   return alias === 'default' || alias === 'google-protected' ? MATRIX_DEFAULT_MODEL : parseMatrixModel(alias)
 }

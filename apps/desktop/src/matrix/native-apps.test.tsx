@@ -194,7 +194,7 @@ it('searches Atum apps with the Mac apps, says when nothing matches, and opens A
   expect(atumApps.onOpen).toHaveBeenCalledWith(moon)
   expect(screen.queryByRole('dialog', { name: 'More apps' })).toBeNull()
   more = openMore()
-  fireEvent.click(within(more).getByRole('button', { name: 'Store' }))
+  fireEvent.click(within(more).getByRole('button', { name: 'Discover' }))
   expect(atumApps.onStore).toHaveBeenCalledOnce()
 })
 it('keeps "More" without Mac apps: Atum apps, their catalog state, and the Store', () => {
@@ -204,7 +204,7 @@ it('keeps "More" without Mac apps: Atum apps, their catalog state, and the Store
   const more = openMore()
   expect(within(more).getByText('Loading apps…')).toBeTruthy()
   expect(within(more).queryByRole('textbox')).toBeNull()
-  expect((within(more).getByRole('button', { name: 'Store' }) as HTMLButtonElement).disabled).toBe(true)
+  expect((within(more).getByRole('button', { name: 'Discover' }) as HTMLButtonElement).disabled).toBe(true)
 })
 it('features the Office apps in suite order, else only the Mac apps this person opened from Atum', () => {
   const tile = (app: { id: string; name: string; bundleId: string }) => ({ id: `app:${app.id}`, app }) as never

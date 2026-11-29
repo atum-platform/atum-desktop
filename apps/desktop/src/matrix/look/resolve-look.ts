@@ -7,6 +7,7 @@ import {
   type LookPackDerivedGround,
   type LookPackGround,
   type LookPackPublished,
+  type LookPackRadius,
   type LookRoomAccountData,
   preferredLookVariant
 } from '../../../shared/look-pack'
@@ -95,26 +96,43 @@ export function groundStyle(
   return style
 }
 
-/**
- * Frozen v1 packs may still carry fonts, radii and composer presentation.
- * They remain decoded for wire compatibility, but only identity colours cross
- * into the renderer. Atum owns every shape, type role and material.
- */
-function identityColorStyle(tokens: LookPackChatTokens | null, accent: string | null): LookCssProperties {
+const BUBBLE_RADII: Record<LookPackRadius, string> = {
+  none: '0px',
+  sm: 'var(--ak-r-sm)',
+  md: 'var(--ak-r-md)',
+  lg: 'var(--ak-r-lg)',
+  xl: 'var(--ak-r-xl)',
+  pill: 'var(--ak-r-full)',
+  'xl-tail-start': 'var(--ak-r-xl)',
+  'xl-tail-end': 'var(--ak-r-xl)'
+}
+
+/** Project the pack's chat bubble styles and send accent into the renderer. */
+function identityStyle(tokens: LookPackChatTokens | null, accent: string | null): LookCssProperties {
   const style: LookCssProperties = {}
 
   if (tokens) {
-    const ownerHover = `color-mix(in srgb, ${tokens.colors.owner_bubble} 88%, ${tokens.colors.bubble_foreground})`
-
     style['--ak-bubble-own'] = tokens.colors.owner_bubble
-    style['--ak-bubble-own-hover'] = ownerHover
+    style['--ak-bubble-own-hover'] = tokens.colors.owner_bubble
     style['--ak-on-bubble-own'] = tokens.colors.bubble_foreground
     style['--atum-user-bubble'] = tokens.colors.owner_bubble
-    style['--atum-user-bubble-hover'] = ownerHover
+    style['--atum-user-bubble-hover'] = tokens.colors.owner_bubble
     style['--atum-user-bubble-ink'] = tokens.colors.bubble_foreground
     style['--look-app-bubble'] = tokens.colors.app_bubble
     style['--look-bubble-ink'] = tokens.colors.bubble_foreground
     style['--look-bubble-border'] = tokens.colors.border
+
+    for (const role of ['owner', 'app'] as const) {
+      const radius = tokens.radii[`${role}_bubble`]
+
+      style[`--look-${role}-radius`] = BUBBLE_RADII[radius]
+
+      if (radius === 'xl-tail-start') {
+        style[`--look-${role}-radius-start`] = 'var(--ak-r-xs)'
+      } else if (radius === 'xl-tail-end') {
+        style[`--look-${role}-radius-end`] = 'var(--ak-r-xs)'
+      }
+    }
   }
 
   if (accent) {
@@ -200,7 +218,7 @@ export function resolveConversationLook({
     hasIdentityColors: Boolean(tokens || accent),
     style: {
       ...(ground ? groundStyle(ground, appearanceDerived(pack!, appearance)) : {}),
-      ...identityColorStyle(tokens, accent)
+      ...identityStyle(tokens, accent)
     },
     selection: accountData
   }

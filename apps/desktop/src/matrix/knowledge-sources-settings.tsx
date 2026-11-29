@@ -127,8 +127,11 @@ export function MatrixKnowledgeSourcesSettings({
   bridge = window.atumMatrix?.agentSources,
   folderAccess = window.atumMatrix?.folderAccess,
   permissions = window.atumMatrix?.permissions,
-  onRetry = () => void window.atumMatrix?.retry?.().catch(() => undefined)
+  onRetry = () => void window.atumMatrix?.retry?.().catch(() => undefined),
+  withMacs = true
 }: {
+  /** Settings draws "Your Macs" in Devices & Macs (slice 2); false leaves it out here. */
+  withMacs?: boolean
   bridge?: MatrixAgentSourcesBridge
   folderAccess?: MatrixFolderAccessBridge
   permissions?: MatrixPermissionsBridge
@@ -422,7 +425,7 @@ export function MatrixKnowledgeSourcesSettings({
         })
       )}
     </SettingsSection>
-    {view && <MatrixYourMacsSection macs={macs} onRetry={onRetry} permissions={permissions} />}
+    {view && withMacs && <MatrixYourMacsSection macs={macs} onRetry={onRetry} permissions={permissions} />}
     </>
   )
 }

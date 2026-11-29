@@ -370,3 +370,34 @@ export function useMatrixReachMacs(
 
   return macs
 }
+
+/**
+ * Settings › Devices & Macs › Your Macs (plan slice 2): the same rows Connections drew, now beside this Mac. Machine
+ * availability serves every authorized assistant, so it lives with the devices; the knowledge-source switches stay in
+ * Connections. Reads the account sources view itself and re-reads when it changes.
+ */
+export function MatrixYourMacsSettings({
+  bridge = window.atumMatrix?.agentSources,
+  nativeMac,
+  now,
+  onRetry,
+  permissions = window.atumMatrix?.permissions
+}: {
+  bridge?: MatrixAgentSourcesBridge
+  nativeMac?: MatrixNativeMacBridge
+  now?: number
+  onRetry?: () => void
+  permissions?: MatrixPermissionsBridge
+}) {
+  const macs = useMatrixReachMacs(true, bridge)
+
+  return macs?.length ? (
+    <MatrixYourMacsSection
+      macs={macs}
+      now={now}
+      permissions={permissions}
+      {...(nativeMac ? { nativeMac } : {})}
+      {...(onRetry ? { onRetry } : {})}
+    />
+  ) : null
+}

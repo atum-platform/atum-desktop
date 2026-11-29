@@ -203,7 +203,7 @@ describe('the Founder chat in the Matrix window', () => {
 
     await screen.findByRole('button', { name: 'Account: owner' })
     fireEvent.keyDown(window, { key: ',', code: 'Comma', metaKey: true })
-    const account = await screen.findByRole('dialog', { name: 'Account' })
+    const account = await screen.findByRole('dialog', { name: 'General' })
     fireEvent.click(within(within(account).getByRole('navigation')).getByRole('button', { name: 'Help' }))
     const settings = await screen.findByRole('dialog', { name: 'Help' })
     const contact = settings.querySelector<HTMLElement>('[data-founder-contact]')!
