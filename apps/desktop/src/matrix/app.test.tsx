@@ -4802,7 +4802,7 @@ describe('isolated Matrix composition', () => {
     const { emit, bridge, view } = fixture(async () => ({ ...state, roomId: '!main:test' }), 'en', workplacePages())
     await screen.findByText('What can I do for you today?')
     expect(view.container.querySelector('[data-matrix-greeting] [data-atum-eclipse-face]')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
     emit({ ...state, roomId: '!old:test' })
     // The header names the assistant the chat is with (its card's name), then the chat.
     expect(
@@ -4824,8 +4824,8 @@ describe('isolated Matrix composition', () => {
       agents: state.agents!.map(agent => (agent.principal === 'old-root' ? { ...agent, atumModel: true } : agent)),
       rooms: state.rooms.map(each => (each.id === '!old:test' ? { ...each, model: 'nhat-thuc' as const } : each))
     })
-    expect(screen.getByRole('button', { name: 'Model: Nhật Thực 1.1' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Terra' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Model: GPT-6 Luna' })).toBeNull()
     // A background platform-role refresh does not replace the explicitly selected old chat.
     emit({ ...state, roomId: '!old:test', agents: state.agents!.map(agent => ({ ...agent })) })
     expect((screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe(
@@ -4862,9 +4862,9 @@ describe('isolated Matrix composition', () => {
     emit({ ...controlsState, rooms: [room] })
     expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
     emit({ ...controlsState, rooms: [room], atumModel: true })
-    expect(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
     emit({ ...controlsState, atumModel: true, rooms: [{ ...room, model: 'nhat-thuc' }] })
-    expect(screen.getByRole('button', { name: 'Model: Nhật Thực 1.1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Terra' })).toBeTruthy()
     await act(async () => {})
   })
 
@@ -4884,7 +4884,7 @@ describe('isolated Matrix composition', () => {
 
     // Never chosen (what every account starts with): the chip shows, and the box still writes.
     emit(withChoice())
-    expect(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
     expect(screen.getByRole('textbox', { name: COMPOSER })).toBeTruthy()
     emit({ ...withChoice(), hermes: 'running' })
     expect(screen.getByRole('textbox', { name: COMPOSER }).getAttribute('placeholder')).toBe('Tell Atum what to change…')
@@ -4923,7 +4923,7 @@ describe('isolated Matrix composition', () => {
 
     fixture(async () => state, 'en', pages, undefined, undefined, companyWorkspace())
     // The chip opens the kit's plain model menu, whose subscription entry is a button.
-    fireEvent.click(await screen.findByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' }))
     const modelCard = within(await screen.findByRole('dialog', { name: 'Model' }))
     fireEvent.click(modelCard.getByRole('button', { name: CONNECTIONS }))
     await waitFor(() => expect(settingsSheet().hidden).toBe(false))
@@ -4968,7 +4968,7 @@ describe('isolated Matrix composition', () => {
     }
 
     fixture(async () => state, 'en', pages)
-    fireEvent.click(await screen.findByRole('button', { name: managed ? 'Model: Nguyệt Thực 1.3' : 'Model' }))
+    fireEvent.click(await screen.findByRole('button', { name: managed ? 'Model: GPT-6 Luna' : 'Model' }))
     const modelCard = within(await screen.findByRole('dialog', { name: 'Model' }))
     fireEvent.click(modelCard.getByRole('button', { name: CONNECTIONS }))
     await waitFor(() => expect(settingsSheet().hidden).toBe(false))
@@ -5020,9 +5020,9 @@ describe('isolated Matrix composition', () => {
     }
 
     fixture(async () => state, 'en', pages)
-    fireEvent.click(await screen.findByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' }))
     const card = await screen.findByRole('dialog', { name: 'Model' })
-    // The server runs Nguyệt Thực; Nhật Thực waits for R3 and Thái Cực is announced.
+    // The server runs GPT-6 Luna; GPT-6.1 Terra waits for R3 and Sonnet 5.5 is announced.
     const rows = Array.from(card.querySelectorAll<HTMLButtonElement>('[data-matrix-model-route]'))
     expect(rows.map(row => row.getAttribute('aria-current'))).toEqual(['true', null, null])
     // Announced rows are aria-disabled (focusable, never chosen).
@@ -5073,7 +5073,7 @@ describe('isolated Matrix composition', () => {
       }
 
       fixture(async () => state, 'en', pages)
-      fireEvent.click(await screen.findByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' }))
       const card = await screen.findByRole('dialog', { name: 'Model' })
       expect(within(card).getByRole('button', { name: CONNECTIONS })).toBeTruthy()
     }
@@ -10436,7 +10436,7 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     fireEvent.click(await screen.findByRole('button', { name: /^Out of Protons/ }))
     await waitFor(() => expect(bridge.openTopUp).toHaveBeenCalledOnce())
     // A model of their own stays one step away, in the message box's model menu.
-    fireEvent.click(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Model: GPT-6 Luna' }))
     const modelCard = within(await screen.findByRole('dialog', { name: 'Model' }))
     fireEvent.click(modelCard.getByRole('button', { name: CONNECTIONS }))
     const settings = () => window.document.querySelector<HTMLElement>('[data-matrix-settings]')!

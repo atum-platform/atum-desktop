@@ -748,7 +748,8 @@ export function MatrixModelPicker({
             id: homeOption ? homeRouteId(homeOption) : matrixModelRouteId('atum', model ?? 'thai-cuc'),
             provider: 'atum',
             model: model ?? 'thai-cuc',
-            name: homeOption?.modelLabel ?? name,
+            // Atum's rows always carry the real name: another Mac's older build may still send a moniker.
+            name,
             providerLabel: atumProvider,
             accountLabel: atumProvider,
             connection: 'local',

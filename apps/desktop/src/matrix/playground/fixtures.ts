@@ -140,7 +140,7 @@ export const PLAYGROUND_SCENARIO_LABELS: Record<PlaygroundScenario, string> = {
   'chat-model-picker': 'Chat: cloud Atum plus this Mac’s model connections',
   'chat-plan-unavailable': 'Chat: chosen ChatGPT model while its Mac is offline, and a fallback answer',
   'chat-plan-fell-back': 'Chat (S2): chosen ChatGPT model, carried to the cloud, whose last turn fell back',
-  'chat-google-switch': 'Chat (S2): the once-only line when Google data moved the chat to Nguyệt Thực',
+  'chat-google-switch': 'Chat (S2): the once-only line when Google data moved the chat to GPT-6 Luna',
   'chat-moon-app': 'Chat: linked Moon app, history and actions',
   'chat-andy-app': 'Chat: Andy app with a declared light look (side panel proof)',
   'chat-demoza-app': 'Chat: Demoza app, colour-only look, not connected yet',
@@ -1640,7 +1640,7 @@ export function scenarioSnapshot(scenario: PlaygroundScenario): MatrixSnapshot {
 
     case 'chat-google-switch': {
       // S2 variants: the plan is carried to the cloud and answers; one turn fell back, or Google
-      // data moved the chat to Nguyệt Thực (pair with `&subscriptions=carried`).
+      // data moved the chat to GPT-6 Luna (pair with `&subscriptions=carried`).
       const s2 = scenario !== 'chat-plan-unavailable'
 
       const planOption = {
@@ -1671,7 +1671,7 @@ export function scenarioSnapshot(scenario: PlaygroundScenario): MatrixSnapshot {
             ? [
                 ...ready.messages,
                 // The host's own body is for older clients; this client draws its own quiet line.
-                message('$google-switch', false, 'I’m continuing with Nguyệt Thực for your Google information.', 2, {
+                message('$google-switch', false, 'I’m continuing with GPT-6 Luna for your Google information.', 2, {
                   notice: true,
                   googleSwitch: { servedBy: 'nguyet-thuc' }
                 }),
@@ -1680,7 +1680,7 @@ export function scenarioSnapshot(scenario: PlaygroundScenario): MatrixSnapshot {
                   resultFor: '$q2'
                 }),
                 // A repeat (a retry, a restart) never shows a second line.
-                message('$google-switch-again', false, 'I’m continuing with Nguyệt Thực for your Google information.', 1, {
+                message('$google-switch-again', false, 'I’m continuing with GPT-6 Luna for your Google information.', 1, {
                   notice: true,
                   googleSwitch: { servedBy: 'nguyet-thuc' }
                 })
@@ -1737,8 +1737,8 @@ export function scenarioSnapshot(scenario: PlaygroundScenario): MatrixSnapshot {
                         eligibility: 'ready' as const,
                         catalogRevision: 0,
                         models: [
-                          { ...atumOption, model: 'nguyet-thuc', modelLabel: 'Nguyệt Thực 1.3' },
-                          { ...atumOption, model: 'nhat-thuc', modelLabel: 'Nhật Thực 1.1' },
+                          { ...atumOption, model: 'nguyet-thuc', modelLabel: 'GPT-6 Luna' },
+                          { ...atumOption, model: 'nhat-thuc', modelLabel: 'GPT-6.1 Terra' },
                           planOption
                         ]
                       }

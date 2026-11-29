@@ -91,9 +91,9 @@ describe('Atum compact model menu', () => {
     // The everyday view is the slider alone — no competing radio list.
     expect(content.queryAllByRole('menuitemradio').length).toBe(0)
     await openModelList(content)
-    expect(content.getAllByText('Bình Minh 1.1').length).toBeGreaterThan(0)
-    expect(content.getAllByText('Nguyệt Thực 1.0').length).toBeGreaterThan(0)
-    expect(content.getAllByText('Nhật Thực 1.0').length).toBeGreaterThan(0)
+    expect(content.getAllByText('GPT-6 Luna').length).toBeGreaterThan(0)
+    expect(content.getAllByText('GPT-6 Luna').length).toBeGreaterThan(0)
+    expect(content.getAllByText('GPT-6.1 Terra').length).toBeGreaterThan(0)
     expect(content.queryByText('Deepseek V4 Pro')).toBeNull()
     expect(content.queryByRole('textbox', { name: 'Search models' })).toBeNull()
     expect(content.queryAllByRole('menuitem').length).toBeLessThanOrEqual(8)
@@ -127,11 +127,11 @@ describe('Atum compact model menu', () => {
     }] })
     const { content, onSelectModel } = renderPanel()
     await openModelList(content)
-    await act(async () => { fireEvent.click(await content.findByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' })) })
+    await act(async () => { fireEvent.click(await content.findByRole('menuitemradio', { name: 'GPT-6 Luna' })) })
     // Picking a model returns to the slider; reopen the list to read its state.
     await openModelList(content)
     await waitFor(() =>
-      expect(content.getByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' }).getAttribute('aria-checked')).toBe('true')
+      expect(content.getByRole('menuitemradio', { name: 'GPT-6 Luna' }).getAttribute('aria-checked')).toBe('true')
     )
     expect(onSelectModel).toHaveBeenLastCalledWith({ model: 'nguyet-thuc', provider: 'atum-managed', effort: 'low', sessionId: 'runtime-1' })
     onSelectModel.mockClear()
@@ -145,7 +145,7 @@ describe('Atum compact model menu', () => {
     await act(async () => { fireEvent.click(content.getByRole('menuitemradio', { name: 'Default' })) })
     await openModelList(content)
     await waitFor(() =>
-      expect(content.getByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' }).getAttribute('aria-checked')).toBe('false')
+      expect(content.getByRole('menuitemradio', { name: 'GPT-6 Luna' }).getAttribute('aria-checked')).toBe('false')
     )
     await act(async () => { fireEvent.click(content.getByTestId('atum-model-menu-back')) })
     await act(async () => { fireEvent.change(content.getByRole('slider'), { target: { value: '1' } }) })
@@ -156,9 +156,9 @@ describe('Atum compact model menu', () => {
     $atumShellEnabled.set(true)
     const first = renderPanel()
     await openModelList(first.content)
-    await act(async () => { fireEvent.click(await first.content.findByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' })) })
+    await act(async () => { fireEvent.click(await first.content.findByRole('menuitemradio', { name: 'GPT-6 Luna' })) })
     await openModelList(first.content)
-    expect(first.content.getByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' }).getAttribute('aria-checked')).toBe('true')
+    expect(first.content.getByRole('menuitemradio', { name: 'GPT-6 Luna' }).getAttribute('aria-checked')).toBe('true')
     first.content.unmount()
 
     $currentModel.set('nguyet-thuc')
@@ -175,20 +175,20 @@ describe('Atum compact model menu', () => {
     const onSelect = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
     const { content } = renderPanel(onSelect)
     await openModelList(content)
-    fireEvent.click(await content.findByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' }))
+    fireEvent.click(await content.findByRole('menuitemradio', { name: 'GPT-6 Luna' }))
 
     // In flight: the list stays put — leaving it would show the slider under
     // the old model — and every row is disabled so a second pick cannot race
     // the first.
     expect(content.getByRole('menuitemradio', { name: 'Default' }).getAttribute('aria-disabled')).toBe('true')
-    fireEvent.click(content.getByRole('menuitemradio', { name: 'Bình Minh 1.1' }))
+    fireEvent.click(content.getByRole('menuitemradio', { name: 'GPT-6 Luna' }))
     expect(onSelect).toHaveBeenCalledTimes(1)
 
     // Landing returns to the slider, so the pick is read back from the list.
     await act(async () => finish(true))
     expect(content.queryAllByRole('menuitemradio').length).toBe(0)
     await openModelList(content)
-    expect(content.getByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' }).getAttribute('aria-checked')).toBe('true')
+    expect(content.getByRole('menuitemradio', { name: 'GPT-6 Luna' }).getAttribute('aria-checked')).toBe('true')
   })
 
   it('will not leave the model list while a pick is still in flight', async () => {
@@ -197,7 +197,7 @@ describe('Atum compact model menu', () => {
     const onSelect = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
     const { content } = renderPanel(onSelect)
     await openModelList(content)
-    fireEvent.click(await content.findByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' }))
+    fireEvent.click(await content.findByRole('menuitemradio', { name: 'GPT-6 Luna' }))
 
     // Back is locked with the rows: leaving here would show the slider under
     // the model the switch is in the middle of replacing.
@@ -216,7 +216,7 @@ describe('Atum compact model menu', () => {
     const onSelect = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve }))
     const { content } = renderPanel(onSelect)
     await openModelList(content)
-    fireEvent.click(await content.findByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' }))
+    fireEvent.click(await content.findByRole('menuitemradio', { name: 'GPT-6 Luna' }))
 
     content.unmount()
     // The switch still lands; its continuations must not touch a gone tree.
@@ -228,7 +228,7 @@ describe('Atum compact model menu', () => {
     $atumShellEnabled.set(true)
     const { content } = renderPanel(vi.fn(async () => false))
     await openModelList(content)
-    await act(async () => { fireEvent.click(await content.findByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' })) })
+    await act(async () => { fireEvent.click(await content.findByRole('menuitemradio', { name: 'GPT-6 Luna' })) })
     expect(await content.findByText('Model option update failed')).toBeTruthy()
     expect(content.getByRole('menuitemradio', { name: 'Default' }).getAttribute('aria-checked')).toBe('true')
     await act(async () => { fireEvent.click(content.getByTestId('atum-model-menu-back')) })
@@ -259,11 +259,11 @@ describe('Atum compact model menu', () => {
     const onSelectModel = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
     const { content } = renderPanel(onSelectModel)
     await openModelList(content)
-    await act(async () => { fireEvent.click(await content.findByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' })) })
+    await act(async () => { fireEvent.click(await content.findByRole('menuitemradio', { name: 'GPT-6 Luna' })) })
     await act(async () => { fireEvent.change(content.getByRole('slider'), { target: { value: '2' } }) })
     expect(content.getByText('Model option update failed')).toBeTruthy()
     await openModelList(content)
-    expect(content.getByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' }).getAttribute('aria-checked')).toBe('true')
+    expect(content.getByRole('menuitemradio', { name: 'GPT-6 Luna' }).getAttribute('aria-checked')).toBe('true')
   })
 
   it('omits stale effort labels for a non-reasoning current model', async () => {
@@ -276,10 +276,10 @@ describe('Atum compact model menu', () => {
     }] })
     const { content } = renderPanel()
     await content.findByRole('slider')
-    expect(content.queryByText('Bình Minh 1.1 · High')).toBeNull()
+    expect(content.queryByText('GPT-6 Luna · High')).toBeNull()
   })
 
-  it('does not select the temporarily unavailable Nhật Thực stop', async () => {
+  it('does not select the temporarily unavailable GPT-6.1 Terra stop', async () => {
     $atumShellEnabled.set(true)
     const onSelectModel = vi.fn()
     const { content } = renderPanel(onSelectModel)
@@ -290,7 +290,7 @@ describe('Atum compact model menu', () => {
     expect(onSelectModel).not.toHaveBeenCalled()
     expect(await content.findByText('This model is temporarily unavailable.')).toBeTruthy()
     await openModelList(content)
-    await act(async () => { fireEvent.click(content.getByRole('menuitemradio', { name: 'Nguyệt Thực 1.0' })) })
+    await act(async () => { fireEvent.click(content.getByRole('menuitemradio', { name: 'GPT-6 Luna' })) })
     expect(content.queryByText('This model is temporarily unavailable.')).toBeNull()
   })
 
@@ -315,7 +315,7 @@ describe('Atum compact model menu', () => {
     })
     const { content } = renderPanel()
 
-    expect(await content.findByText('Nguyệt Thực 1.0 · Medium')).toBeTruthy()
+    expect(await content.findByText('GPT-6 Luna · Medium')).toBeTruthy()
   })
   it('selects the catalog-advertised model and effort together', async () => {
     $atumShellEnabled.set(true)
@@ -351,11 +351,11 @@ describe('Atum compact model menu', () => {
 })
 
 describe('Atum advanced model menu', () => {
-  it('keeps Nhật Thực visible but disabled', async () => {
+  it('keeps GPT-6.1 Terra visible but disabled', async () => {
     $atumShellEnabled.set(false)
     const { content } = renderPanel()
 
-    const nhatThuc = await content.findByText('Nhật Thực 1.0')
+    const nhatThuc = await content.findByText('GPT-6.1 Terra')
 
     expect(nhatThuc.closest('[role="menuitem"]')?.getAttribute('data-disabled')).not.toBeNull()
   })

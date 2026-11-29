@@ -58,9 +58,9 @@ export function managedModelTierLabel(
 
 export function managedModelAccessLabel(accessAlias: ManagedModelAccessAlias): string {
   return {
-    'binh-minh': 'Bình Minh',
-    'nguyet-thuc': 'Nguyệt Thực',
-    'nhat-thuc': 'Nhật Thực'
+    'binh-minh': 'GPT-6 Luna',
+    'nguyet-thuc': 'GPT-6 Luna',
+    'nhat-thuc': 'GPT-6.1 Terra'
   }[accessAlias]
 }
 

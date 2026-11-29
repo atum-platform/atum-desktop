@@ -11,10 +11,12 @@ const REASONING_LABELS: Record<string, string> = {
   ultra: 'Ultra'
 }
 
+// Atum's gateway aliases by the models' real names (owner 2026-11-27: the branded monikers are
+// retired). `binh-minh` is a retired alias the gateway still serves as GPT-6 Luna.
 const ATUM_MANAGED_MODEL_LABELS: Record<string, string> = {
-  'binh-minh': 'Bình Minh 1.1',
-  'nguyet-thuc': 'Nguyệt Thực 1.0',
-  'nhat-thuc': 'Nhật Thực 1.0'
+  'binh-minh': 'GPT-6 Luna',
+  'nguyet-thuc': 'GPT-6 Luna',
+  'nhat-thuc': 'GPT-6.1 Terra'
 }
 
 export function reasoningEffortLabel(effort: string): string {
