@@ -342,7 +342,7 @@ export function MatrixModelPicker({
   managed?: boolean
   /** This agent answers in the cloud: its model is the platform's choice. */
   cloud?: boolean
-  /** The platform's offer for this cloud agent; absent falls back to Nguyệt Thực only. */
+  /** The platform's offer for this cloud agent; absent falls back to GPT-6 Luna only. */
   cloudChoice?: MatrixCloudModelChoiceView
   /** The default for the destination that answers here (`atum.model-choice/1.3`); a room pick wins. */
   destinationDefault?: MatrixModelId
@@ -520,7 +520,7 @@ export function MatrixModelPicker({
       : cloudSubscription.displayName
     : undefined
 
-  // Only aliases the server lists as eligible now; with no offer, Nguyệt Thực alone.
+  // Only aliases the server lists as eligible now; with no offer, GPT-6 Luna alone.
   const cloudOffered = cloud
     ? new Set<MatrixModelId>([
         MATRIX_DEFAULT_MODEL,

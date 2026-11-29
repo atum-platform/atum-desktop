@@ -34,7 +34,9 @@ the models' real names).
   gateway serves it as Luna). The aliases stay as ids, for stored selections. The picker's Atum rows
   always use the window's own name, never another Mac's wire label. The older compact menu lists
   `binh-minh` once (as GPT-6 Luna) when `nguyet-thuc` is listed too, so it never shows two "GPT-6 Luna"
-  rows. i18n never held the names (checked).
+  rows. i18n never held the names (checked). The older Hermes composer's Google-protected route label
+  ("Bình Minh · Gemini", `model-pill.tsx` and `model-menu-panel.tsx`) reads "Gemini". Code comments
+  that named the monikers now use the real names, so the next search finds none.
 - **Tests.** `shared/matrix-models.test.ts` (no lineup name, product name or wire label matches a
   retired moniker; the two real names), and the existing suites updated to the real names:
   model picker, sections, shelf, popover, preferences, card Model row, agent home, relay chrome and

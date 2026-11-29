@@ -2453,7 +2453,7 @@ function MatrixComposer({
   // composer enforces), so a cloud assistant's chat offers the attach entry like any other.
   const cloudAssistant = Boolean(cloudRoomAgent(snapshot, room))
   // This room's agent answers in the cloud: its model is the server's choice, read from the
-  // platform's model-choice offer (`cloudModel`). No offer leaves Nguyệt Thực, as before.
+  // platform's model-choice offer (`cloudModel`). No offer leaves GPT-6 Luna, as before.
   const roomAgent = snapshot.agents?.find(agent => agent.principal === room.agentPrincipal)
   const cloudAnswering = roomAgent?.answering === 'cloud'
   // The selected room's own assistant, not the default one: an agent's model catalog is its own.
