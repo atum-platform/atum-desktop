@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { projectPlanCapabilities } from './plan-capabilities'
 
@@ -49,5 +49,41 @@ describe('projecting T3 plan capabilities', () => {
       null
     ])).toEqual({ claude: { state: 'connected' } })
     expect(projectPlanCapabilities(undefined)).toEqual({})
+  })
+
+  it('reports a safe diagnostic for each built-in plan without publishing a failed native probe', () => {
+    const log = vi.fn()
+
+    expect(projectPlanCapabilities([
+      { ...provider('antigravity', 'oauth-personal'), status: 'error' },
+      { ...provider('claudeAgent', 'pro'), auth: { status: 'unauthenticated' } }
+    ], log)).toEqual({ claude: { state: 'disconnected' } })
+    expect(log.mock.calls).toEqual([
+      ['codex', 'unknown', 'native_status_missing'],
+      ['claude', 'disconnected', 'signed_out'],
+      ['antigravity', 'unknown', 'probe_error']
+    ])
+  })
+})
+
+describe('projectPlanLabels (first run)', () => {
+  it('reads the four connections and T3 plan names, never an address', async () => {
+    const { projectPlanLabels } = await import('./plan-capabilities')
+    const provider = (instanceId: string, extra: Record<string, unknown>) => ({
+      instanceId, driver: instanceId, enabled: true, installed: true, status: 'ready', models: [], auth: { status: 'authenticated' }, ...extra
+    })
+
+    expect(projectPlanLabels([
+      provider('claudeAgent', { auth: { status: 'authenticated', type: 'claude.ai', label: 'Claude Pro' } }),
+      provider('codex', { auth: { status: 'authenticated', type: 'chatgpt', label: ['owner', 'mail.test'].join(String.fromCharCode(64)) } }),
+      provider('antigravity', { installed: false }),
+      provider('opencode', { auth: { status: 'unauthenticated' } }),
+      provider('cursor', {})
+    ])).toEqual({
+      claude: { state: 'ready', label: 'Claude Pro' },
+      codex: { state: 'ready' },
+      antigravity: { state: 'not_installed' },
+      opencode: { state: 'signed_out' }
+    })
   })
 })

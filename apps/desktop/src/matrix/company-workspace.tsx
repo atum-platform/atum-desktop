@@ -84,6 +84,7 @@ import {
 } from './company-space-store'
 import { CompanySpaceTabs } from './company-space-tabs'
 import { CompanyWalletDrawer } from './company-wallet'
+import { MatrixPanelSearch } from './panel-search'
 import { MatrixPlusMenu, type MatrixPlusMenuItem, usePlusMenuCopy } from './plus-menu'
 import { $matrixRightPanel, setMatrixRightPanel } from './right-panel'
 import { RosterBadge } from './roster-badge'
@@ -96,7 +97,7 @@ import { $companyAdmin, clearCompanyAdmin, loadCompanyAdmin } from './team-space
 import { type SendingStanding, sendVerdict } from './team-space/authorize'
 import { $companyBoardLinkRequest, clearCompanyBoardLink } from './team-space/board-links'
 import { type ChannelDialog, ChannelDialogs } from './team-space/channel-dialogs'
-import { TeamSpaceChannelOverview } from './team-space/channel-overview'
+import { type TeamSpaceChannelFacts, TeamSpaceChannelOverview } from './team-space/channel-overview'
 import { ChannelSections } from './team-space/channel-sections'
 import {
   $companyChannels,
@@ -228,6 +229,10 @@ export interface MatrixCompanyWorkspaceProps {
   convergenceAttempts?: number
   /** The selected company channel transcript. The company sidebar stays mounted beside it. */
   channelContent?: ReactNode
+  /** The open room's members and pinned messages, from the Matrix snapshot, for the channel overview. */
+  channelFacts?: TeamSpaceChannelFacts
+  /** Jumps to a pinned message in the open room (its thread when it has one). */
+  onOpenPinned?(roomId: string, eventId: string, threadRootId?: string): void
   /** The window's notice bands: shown at the top of the main column, never above the sidebar. */
   notices?: ReactNode
   /** Reports whether the bound transcript is actually painted and readable. */
@@ -364,11 +369,11 @@ function CompanyOverviewFrame({ children, overlay }: { children: ReactNode; over
  */
 export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syncedActivity = [], bridge, fundingEnabled = false, projectSourcesEnabled = false,
     projectReaderEnabled = false, projectsEnabled = false, rooms = [], searchEnabled = false,
-    overviewFallback = false, channelContent, notices, drafts = { records: [], writable: false }, notesSelf, notesSelfAvatar,
+    overviewFallback = false, channelContent, channelFacts, notices, drafts = { records: [], writable: false }, notesSelf, notesSelfAvatar,
     onOpenNotesSelf, savedMessages = { records: [], writable: false }, citationSenderName,
     convergenceDelayMs = 1_500, convergenceAttempts = 8,
     onAcceptPrivateCosInvite, onChannelVisibilityChange, onFollowCompanyThread, onOpenActivityItem, onOpenChannel,
-    onOpenCompanyDraft, onOpenCompanyThread,
+    onOpenCompanyDraft, onOpenCompanyThread, onOpenPinned,
     onOpenSavedMessage, onOpenSearchResult, onOpenThread, onPurgeCompanyDraft, onReadCompanyThread,
     onRejectPrivateCosRoom, preferredCompanyId,
     threads = [] }: MatrixCompanyWorkspaceProps) {
@@ -3047,27 +3052,21 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         }
         hidden={compact && compactPane === 'content'} label={copy.channels} resizeLabel={copy.resizeSidebar}
         scope={accountKey}>
-        <div className="grid gap-(--ak-s1) px-(--ak-s2)" data-matrix-company-sidebar-search>
+        {/* Zone D on the same gutter and in the same field as every screen (owner 2026-11-27). */}
+        <div className="grid gap-(--ak-s1)" data-matrix-company-sidebar-search>
           <div className="flex min-w-0 items-center gap-1.5">
-          <label className="ak-field ak-field--search min-w-0 flex-1">
-            <SearchIcon aria-hidden className="ak-icon ak-icon--sm" />
-            <input
-              aria-label={teamCopy.sidebarSearch(companyTitle)}
-              onChange={event => setSidebarQuery(event.currentTarget.value)}
-              onKeyDown={event => {
-                // The header box filters the sidebar as you type; Enter searches the company's messages.
-                if (event.key === 'Enter' && messageSearchReady && [...sidebarQuery.trim()].length >= 2) {
-                  event.preventDefault()
-                  openSearchPane(sidebarQuery.trim())
-                } else if (event.key === 'Escape' && sidebarQuery) {
-                  event.preventDefault()
-                  setSidebarQuery('')
-                }
-              }}
-              placeholder={teamCopy.sidebarSearch(companyTitle)}
-              value={sidebarQuery}
-            />
-          </label>
+          <MatrixPanelSearch
+            label={teamCopy.sidebarSearch(companyTitle)}
+            onKeyDown={event => {
+              // The header box filters the sidebar as you type; Enter searches the company's messages.
+              if (event.key === 'Enter' && messageSearchReady && [...sidebarQuery.trim()].length >= 2) {
+                event.preventDefault()
+                openSearchPane(sidebarQuery.trim())
+              }
+            }}
+            onValueChange={setSidebarQuery}
+            value={sidebarQuery}
+          />
           {/* New, as a plus menu (layout r2 §4): only what this person can make here. */}
           <MatrixPlusMenu
             disabled={mutationPending}
@@ -3644,10 +3643,14 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
           <TeamSpaceChannelOverview
             channel={neutralChannel}
             chief={sharedChief?.enabled ? { name: boardCopy.chiefOfStaff } : undefined}
+            facts={channelFacts?.roomId === neutralChannel.room.roomId ? channelFacts : undefined}
             onAddPeople={neutralChannel.wire === '1.4' ? () => setDialog({ kind: 'members', channelId: neutralChannel.id }) : (menuAllowed.invite ? openInvite : undefined)}
             onAskChief={privateCosState ? () => void openPrivateCos() : undefined}
             onClose={() => setMatrixRightPanel('workplace', false)}
             onOpenBoard={() => patchCompanySpacePreferences(activeCompanyScope, { tab: 'board' })}
+            onOpenPinned={onOpenPinned && channelFacts
+              ? (eventId, threadRootId) => onOpenPinned(channelFacts.roomId, eventId, threadRootId)
+              : undefined}
           />
         )}
         {activeCompanyTab === 'board' && selectedCompanyId && visibleSnapshot && (

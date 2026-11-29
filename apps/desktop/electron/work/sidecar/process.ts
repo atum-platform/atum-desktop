@@ -1,25 +1,25 @@
-import { type ChildProcessByStdio, spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { type ChildProcessByStdio, execFile, spawn } from 'node:child_process'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import type { Readable, Writable } from 'node:stream'
+import type { Duplex, Readable, Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
-
-import semver from 'semver'
+import { promisify } from 'node:util'
 
 import { MATRIX_DEFAULT_MODEL } from '../../../shared/matrix-models'
-import { PLAN_PROVIDER_DEFAULTS } from '../plan-providers'
+import { LOCAL_PLAN_PROVIDER_DEFAULTS, PLAN_PROVIDER_DEFAULTS } from '../plan-providers'
 import type { TrialContext, TrialHandle } from '../session/update'
 
+import type { WorkDeliverableReply } from './deliverable-contract'
+import { bindWorkDesktopControl, type WorkDesktopUpdateHandler } from './desktop-control'
 import { loginShellPath } from './shell-environment'
 
 export const ATUM_WORK_PROVIDER = 'atum-managed'
 export const ATUM_WORK_DEFAULT_ALIAS = MATRIX_DEFAULT_MODEL
 export const ATUM_WORK_MODEL = `${ATUM_WORK_PROVIDER}:${ATUM_WORK_DEFAULT_ALIAS}`
-export const ATUM_WORK_DELEGATED_PROVIDER = 'atum-managed-delegated'
 
 interface WorkAccount {
   key: string
@@ -29,12 +29,15 @@ interface WorkAccount {
 
 interface WorkProcessOptions {
   log?(phase: string, ms: number): void
+  ready?(): void
+  desktopUpdate?: WorkDesktopUpdateHandler
   prepare?(signal: AbortSignal): Promise<void>
   account: WorkAccount
   resources: string
   gatewayEnvironment: () => Record<string, string>
   revokeCredentials: () => void
   current: () => boolean
+  deliverableMessage?(message: unknown, current: () => boolean, signal: AbortSignal): Promise<WorkDeliverableReply | undefined>
 }
 
 export interface WorkIncarnation {
@@ -46,7 +49,6 @@ export interface WorkIncarnation {
   pid: number
   exited: Promise<void>
   unexpectedExit?: Promise<boolean>
-  relayRuntimeReady?: boolean
   trial?: TrialHandle
   takePairingUrl(): string | undefined
 }
@@ -57,32 +59,9 @@ export interface WorkStartOptions {
   trial?: TrialContext
 }
 
-/**
- * Server settings the assistants' route cannot work without. T3 refuses to register a peer-link OAuth client
- * (HTTP 400 at `/oauth/mcp/register`) unless linked environments are on, so a fresh install would never get an
- * agent session. Written before the server opens the home (supervisor.py merges `settings` first).
- */
-/**
- * Gate 4a-2 (plan §10.2): this build ships the maker's own Codex client, unmodified, as an enabled T3 instance. False while the
- * instance below is disabled (`/usr/bin/false`): the Connect step and row stay hidden for every account. The Connect lane flips
- * both together, after 4a-2, 4a-4 and 4a-6 are proven on the pin.
- */
-export function workRelayRuntimeReady(resources: string): boolean {
-  try {
-    const pin = JSON.parse(readFileSync(join(resources, 'work-runtime', 'pin.json'), 'utf8')) as { version?: string }
+const WORK_REQUIRED_SERVER_SETTINGS = { linkedEnvironmentsEnabled: true } as const
 
-    return Boolean(pin.version && semver.valid(pin.version) && semver.gte(pin.version, '0.1.12'))
-  } catch {
-    return false
-  }
-}
-
-export const WORK_REQUIRED_SERVER_SETTINGS = { linkedEnvironmentsEnabled: true } as const
-
-const BROKER_PROFILES = [
-  { instance: ATUM_WORK_PROVIDER, directory: 'owner', label: 'Atum', showInPicker: true },
-  { instance: ATUM_WORK_DELEGATED_PROVIDER, directory: 'delegated', label: 'Atum (delegated)', showInPicker: false }
-]
+const WORK_THREAD_MCP_ORIGINS = ['https://modeb-ta.atumplatform.com'] as const
 
 export function workPairingOrigin(url: string): string | undefined {
   const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/pair#token=[A-Za-z0-9_-]{1,512}$/u.exec(url)
@@ -92,37 +71,24 @@ export function workPairingOrigin(url: string): string | undefined {
   }
 }
 
-export function workProvider(python: string, home: string, label: string, showInPicker: boolean, delegated = false) {
+export function workProvider(python: string, home: string) {
   return {
     driver: 'acpRegistry',
-    displayName: label,
+    displayName: 'Atum',
     enabled: true,
-    showInPicker,
+    showInPicker: true,
     config: {
       source: 'local',
       commandPath: python,
-      commandArgs: ['-P', '-B', '-X', 'utf8', '-m', 'acp_adapter.managed']
+      commandArgs: ['-P', '-B', '-X', 'utf8', '-m', 'acp_adapter.managed', '--wait-for-gateway']
     },
-    environment: [
-      { name: 'HERMES_HOME', value: home, sensitive: false },
-      ...(delegated ? Object.entries(workDelegatedEnvironment(home)).map(([name, value]) => ({ name, value, sensitive: false })) : [])
-    ]
-  }
-}
-
-// Cloud-initiated tools retain their account home, including explicit config roots.
-export function workDelegatedEnvironment(home: string): Record<string, string> {
-  return {
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, '.config'),
-    XDG_CACHE_HOME: join(home, '.cache'),
-    XDG_DATA_HOME: join(home, '.local', 'share'),
-    CODEX_HOME: join(home, '.codex'),
-    CLAUDE_CONFIG_DIR: join(home, '.claude')
+    environment: [{ name: 'HERMES_HOME', value: home, sensitive: false }]
   }
 }
 
 export function workRuntimeEnvironment(root: string, resources: string, shellPath = ''): Record<string, string> {
+  const macPath = process.platform === 'darwin' ? [join(homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'] : []
+
   return {
     HOME: homedir(),
     TMPDIR: tmpdir(),
@@ -130,14 +96,26 @@ export function workRuntimeEnvironment(root: string, resources: string, shellPat
     ...(process.env.LOGNAME ? { LOGNAME: process.env.LOGNAME } : {}),
     ...(process.env.SHELL ? { SHELL: process.env.SHELL } : {}),
     ...Object.fromEntries(['XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'].flatMap(name => process.env[name] ? [[name, process.env[name]!]] : [])),
-    PATH: [join(resources, 'work-runtime'), shellPath, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].filter(Boolean).join(':'),
+    PATH: [...new Set([join(resources, 'work-runtime'), ...shellPath.split(':'), ...macPath, join(homedir(), '.local', 'bin'), join(root, 'server', 'tools', 'kiro-free'), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].filter(Boolean))].join(':'),
     PYTHONPATH: join(resources, 'runtime', 'hermes-agent'),
     LANG: 'en_US.UTF-8',
     NO_PROXY: 'localhost,127.0.0.1,::1',
     T3CODE_HOME: join(root, 'server'),
+    ATUM_WORK_KIRO_SETUP: '1',
     T3CODE_TELEMETRY_ENABLED: 'false',
     OTEL_SDK_DISABLED: 'true'
   }
+}
+
+export function workThreadMcpEnvironment(origins: readonly string[]): Record<string, string> {
+  const allowed = origins.filter(origin => {
+    const url = URL.parse(origin)
+
+    return url?.protocol === 'https:' && url.origin === origin && !url.port &&
+      /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+atumplatform\.com$/u.test(url.hostname)
+  })
+
+  return allowed.length ? { T3CODE_THREAD_MCP_ORIGIN: allowed.join(',') } : {}
 }
 
 type Supervisor = ChildProcessByStdio<Writable, Readable, null>
@@ -151,8 +129,8 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
   const python = join(resources, 'runtime', 'python', 'bin', 'python3.14')
   const profileSource = join(source, 'acp_adapter', 'profiles')
 
-  const profiles = BROKER_PROFILES.map(({ directory }) => join(root, directory))
-  await Promise.all([join(home, 'userdata'), cwd, ...profiles].map(directory =>
+  const profile = join(root, 'owner')
+  await Promise.all([join(home, 'userdata'), cwd, profile].map(directory =>
     mkdir(directory, { recursive: true, mode: 0o700 })
   ))
 
@@ -161,21 +139,28 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
   options.log?.('shell', Date.now() - shellStarted)
   const managedModel = { instanceId: ATUM_WORK_PROVIDER, model: ATUM_WORK_MODEL }
 
-  const providerInstances = Object.fromEntries(BROKER_PROFILES.map(({ directory, instance, label, showInPicker }) => [
-    instance, workProvider(python, join(root, directory), label, showInPicker, instance === ATUM_WORK_DELEGATED_PROVIDER)
-  ]))
-
   if (signal.aborted || !options.current()) {
     throw new Error('work_account_changed')
   }
 
   const credentials = options.gatewayEnvironment()
+  const secret = options.desktopUpdate ? randomBytes(32).toString('base64url') : undefined
+  const desktop = secret ? {
+    mode: 'desktop', noBrowser: true, host: '127.0.0.1', t3Home: home, shellEnvironmentPrepared: true,
+    tailscaleServeEnabled: false, tailscaleServePort: 443,
+    desktopBootstrapSecret: secret, desktopBootstrapToken: desktopToken(secret),
+    desktopTelemetryFd: 4, desktopTelemetryControlFd: 5, desktopAppUpdate: false
+  } : undefined
+  // Keep Node IPC in slot 3 so the desktop control pipes remain on fds 4 and 5.
+  const nodeIpc = trial || options.deliverableMessage ? 'ipc' : 'ignore'
+  const designSkill = join(resources, 'runtime', 'work-authoring', 'work-design', 'SKILL.md')
 
   const child = spawn(python, ['-P', '-B', '-X', 'utf8', join(resources, 'work-runtime', 'supervisor.py')], {
     env: environment,
     cwd,
     detached: true,
-    stdio: trial ? ['pipe', 'pipe', 'ignore', 'ipc'] : ['pipe', 'pipe', 'ignore']
+    stdio: desktop ? ['pipe', 'pipe', 'ignore', nodeIpc, 'pipe', 'pipe']
+      : nodeIpc === 'ipc' ? ['pipe', 'pipe', 'ignore', 'ipc'] : ['pipe', 'pipe', 'ignore']
   }) as Supervisor
 
   const exited = new Promise<void>(resolve => {
@@ -196,32 +181,35 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
     settingsPath: join(home, 'userdata', 'settings.json'),
     settings: {
       ...WORK_REQUIRED_SERVER_SETTINGS,
-      continueThreadsAfterServerUpdate: continuation,
       defaultModelSelection: managedModel,
       // ACP has no text-generation runner. Keep the selection on Atum so
       // titles keep their local fallback instead of invoking a subscription.
       textGenerationModelSelection: managedModel,
-      providerInstances
+      providerInstances: { [ATUM_WORK_PROVIDER]: workProvider(python, profile) }
     },
-    planProviderDefaults: PLAN_PROVIDER_DEFAULTS,
+    planProviderDefaults: { ...PLAN_PROVIDER_DEFAULTS, ...LOCAL_PLAN_PROVIDER_DEFAULTS, opencode: { driver: 'opencode', enabled: true } },
     trial,
+    continuation,
+    desktop,
     profileSource,
     managedModelAlias: ATUM_WORK_DEFAULT_ALIAS,
     managedProvider: ATUM_WORK_PROVIDER,
-    gateways: profiles.map((profile, index) => ({
+    gateway: {
       ...environment,
-      ...(index === 1 ? workDelegatedEnvironment(profile) : {}),
       ...Object.fromEntries(Object.entries(credentials).filter(([key]) => !key.startsWith('ATUM_WORK_'))),
       ATUM_MANAGED_MODEL_DEFAULT: ATUM_WORK_DEFAULT_ALIAS,
       HERMES_HOME: profile
-    })),
+    },
     connectorToken: credentials.ATUM_WORK_CONNECTOR_TOKEN,
     executable: join(resources, 'work-runtime', 't3'),
     environment: {
       ...environment,
-      ...Object.fromEntries(Object.entries(credentials).filter(([key]) => [
-        'ATUM_WORK_MAC_ID', 'ATUM_WORK_FORWARD_GRANTS_FILE', 'ATUM_WORK_BINDINGS_FILE', 'ATUM_WORK_TOOLS_CONNECTOR_URL'
-      ].includes(key))),
+      ...workThreadMcpEnvironment(WORK_THREAD_MCP_ORIGINS),
+      ...(options.deliverableMessage ? {
+        ATUM_WORK_MEMO_PYTHON: python,
+        ATUM_WORK_MEMO_SCRIPT: join(resources, 'runtime', 'work-authoring', 'memo.py'),
+        ...(existsSync(designSkill) ? { ATUM_WORK_DESIGN_SKILL: designSkill } : {})
+      } : {}),
       ...(credentials.ATUM_WORK_CONNECTOR_URL
       ? { ATUM_WORK_CONNECTOR_URL: credentials.ATUM_WORK_CONNECTOR_URL }
       : {}),
@@ -231,7 +219,13 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
   }) + '\n')
   void exited.then(() => signal.removeEventListener('abort', stop))
 
-  return { child, stop, exited, home }
+  return { child, stop, exited, home, secret }
+}
+
+function desktopToken(secret: string): string {
+  const window = Math.floor(Date.now() / (12 * 60 * 60 * 1000))
+
+  return createHmac('sha256', secret).update(`t3-desktop-bootstrap:${window}`).digest('hex')
 }
 
 function startupEvent<T>() {
@@ -345,21 +339,22 @@ function nativeTrial(
   }
 }
 
-async function verifyListener(home: string, pid: number, origin: string, signal: AbortSignal): Promise<void> {
+async function verifyListener(home: string, pid: number, expected: string | undefined, signal: AbortSignal): Promise<string> {
   for (let attempt = 0; attempt < 30; attempt++) {
     signal.throwIfAborted()
 
     const runtime = await readFile(join(home, 'userdata', 'server-runtime.json'), 'utf8')
       .then(value => JSON.parse(value), () => undefined)
 
-    if (runtime?.pid === pid && runtime.origin === origin) {
+    const origin = typeof runtime?.origin === 'string' && workPairingOrigin(`${runtime.origin}/pair#token=probe`)
+    if (origin && runtime.pid === pid && (!expected || expected === origin)) {
       const listener = await fetch(origin, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(600)]) })
         .catch(() => undefined)
 
       if (listener?.ok) {
         await listener.body?.cancel()
 
-        return
+        return origin
       }
     }
 
@@ -367,6 +362,23 @@ async function verifyListener(home: string, pid: number, origin: string, signal:
   }
 
   throw new Error('work_listener_unavailable')
+}
+
+/** Node PTY gives its live local shell a controlling terminal. A detached process
+ * without a controlling terminal can reconnect through its own persistence. */
+export async function workHasAttachedTerminal(serverPid: number): Promise<boolean> {
+  const { stdout } = await promisify(execFile)('/bin/ps', ['-axo', 'pid=,ppid=,tty='], { timeout: 2_000 })
+  const rows = stdout.trim().split('\n').map(row => row.trim().split(/\s+/u))
+  const descendants = new Set([serverPid])
+  for (let prior = 0; descendants.size !== prior;) {
+    prior = descendants.size
+    for (const [pid, parent] of rows) {
+      if (descendants.has(Number(parent))) {descendants.add(Number(pid))}
+    }
+  }
+
+  return rows.some(([pid, , terminal]) => Number(pid) !== serverPid && descendants.has(Number(pid)) &&
+    typeof terminal === 'string' && !/^\?+$/u.test(terminal) && terminal !== '-')
 }
 
 export class WorkSidecar {
@@ -382,6 +394,10 @@ export class WorkSidecar {
 
   current(): WorkIncarnation | undefined {
     return this.options.current() ? this.live : undefined
+  }
+
+  pendingStart(): boolean {
+    return Boolean(this.starting && !this.live)
   }
 
   start(input: WorkStartOptions): Promise<WorkIncarnation> {
@@ -422,28 +438,38 @@ export class WorkSidecar {
     try {
       await this.options.prepare?.(signal)
       signal.throwIfAborted()
-      const { child, exited, home, stop } = await startProcess(this.options, input, signal)
+      const { child, exited, home, stop, secret } = await startProcess(this.options, input, signal)
       this.teardown = exited
       const startup = readStartup(child, exited, signal)
       let origin: string | undefined
-      let grant: string | undefined
+      let grant: (() => string) | undefined
+      const pipes: readonly (Readable | Writable | null | undefined)[] = child.stdio
+      const control = secret && this.options.desktopUpdate && bindWorkDesktopControl({
+        reports: pipes[4] as Duplex,
+        controls: pipes[5] as Duplex,
+        signal,
+        exited,
+        handler: this.options.desktopUpdate,
+        current: () => this.current() === incarnation
+      })
 
       const activate = async () => {
-        const paired = await startup.pairing
-        await verifyListener(home, incarnation.pid, paired.origin, signal)
+        const paired = control ? await control.ready.then(() => undefined) : await startup.pairing
+        const verifiedOrigin = await verifyListener(home, incarnation.pid, paired?.origin, signal)
 
         if (signal.aborted || !this.options.current()) {
           await stop()
           throw new Error('work_identity_changed')
         }
 
-        origin = paired.origin
-        grant = paired.url
+        origin = verifiedOrigin
+        grant = secret ? () => `${verifiedOrigin}/pair#token=${desktopToken(secret)}` : () => paired!.url
         this.options.log?.('ready', Date.now() - startedAt)
         this.live = incarnation
         this.readyAt = Date.now()
         // A committed trial recovers as an ordinary run, never replays a trial.
         this.desired = { continuation: false, resources: input.resources }
+        this.options.ready?.()
       }
 
       const trial = input.trial ? nativeTrial(child, input.trial.update.id, exited, () => !signal.aborted && this.options.current(), activate) : undefined
@@ -461,16 +487,38 @@ export class WorkSidecar {
         },
         home,
         pid: await startup.pid,
-        relayRuntimeReady: workRelayRuntimeReady(input.resources ?? this.options.resources),
         exited,
         unexpectedExit: exited.then(() => !signal.aborted && this.options.current()),
         trial,
         takePairingUrl: () => {
-          const url = this.current() === incarnation ? grant : undefined
+          const url = this.current() === incarnation ? grant?.() : undefined
           grant = undefined
 
           return url
         }
+      }
+
+      const deliverableMessage = this.options.deliverableMessage
+
+      if (deliverableMessage) {
+        const lifetime = new AbortController()
+        const current = () => !lifetime.signal.aborted && child.connected && this.live === incarnation && this.options.current()
+        const receive = (message: unknown) => {
+          if (!current()) {return}
+
+          void deliverableMessage(message, current, lifetime.signal).then(reply => {
+            if (reply && current()) {child.send(reply, () => {})}
+          }).catch(() => undefined)
+        }
+        const close = () => {
+          lifetime.abort()
+          child.off('message', receive)
+          signal.removeEventListener('abort', close)
+        }
+
+        signal.addEventListener('abort', close, { once: true })
+        child.on('message', receive)
+        void exited.then(close)
       }
 
       if (!trial) {

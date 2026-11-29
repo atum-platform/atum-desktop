@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react'
 import { openAccountConnect } from '@/app/connections/store'
 import type { WorkRelayPickerView } from '@/app/work/relay-view'
 import { $work } from '@/app/work/store'
-import { WorkScreen } from '@/app/work/work-screen'
 import { MatrixWorkSettings } from '@/app/work/work-settings'
 
 import type { MatrixRoom } from '../../../shared/matrix'
@@ -19,9 +18,9 @@ export const PLAYGROUND_RELAY_GALLERY = [
   'picker-connect',
   'picker-allow',
   'picker-google',
+  'picker-macs',
   'chip-limit',
   'chip-fallback',
-  'work-disclosure',
   'settings-usage',
   'consent-chats'
 ] as const
@@ -29,6 +28,7 @@ type GalleryState = (typeof PLAYGROUND_RELAY_GALLERY)[number]
 
 const AGENT = '00000000-0000-4000-8000-00000000c0de'
 const MAC = '00000000-0000-4000-8000-0000000000a1'
+const MINI = '00000000-0000-4000-8000-0000000000a2'
 
 const ROOM: MatrixRoom = { id: '!rin:atum.invalid', name: 'Rin', membership: 'join', encrypted: false, assistant: true }
 
@@ -37,6 +37,8 @@ const PICKER_VIEWS: Record<Extract<GalleryState, `picker-${string}` | `chip-${st
   'picker-connect': { plan: 'codex', rows: 'greyed', greyed: 'connect', fix: 'connect' },
   'picker-allow': { plan: 'codex', rows: 'greyed', greyed: 'allow', fix: 'allow' },
   'picker-google': { plan: 'codex', rows: 'greyed', greyed: 'google' },
+  // Two of the owner's Macs serve the plan, one of them off; the plan keeps a thinking level.
+  'picker-macs': { plan: 'codex', rows: 'selectable', currentModel: 'gpt-6.1-sol' },
   'chip-limit': { plan: 'codex', rows: 'selectable', currentModel: 'gpt-6.1-sol', chip: { kind: 'limit', resetsAt: Date.now() + 95 * 60_000 } },
   'chip-fallback': { plan: 'codex', rows: 'selectable', currentModel: 'gpt-6.1-sol', chip: { kind: 'fallback', reason: 'mac_off' } }
 }
@@ -51,12 +53,9 @@ const CONSENT_OFF: MatrixWorkPlanConsent = {
 
 const workBridge = {
   read: async () => null,
-  place: async () => {},
-  hide: async () => {},
+  open: async () => {},
   retry: async () => {},
   setWork: async () => {},
-  setAssistants: async () => {},
-  setPlan: async () => {},
   openPlanConnect: async () => {},
   readPlanConsent: async () => CONSENT_OFF,
   setPlanConsent: async () => CONSENT_OFF,
@@ -103,7 +102,17 @@ function RelayPicker({ state }: { state: keyof typeof PICKER_VIEWS }) {
     models: [
       { id: 'gpt-6.1-sol', displayName: 'GPT-6.1 Sol' },
       { id: 'gpt-6-luna', displayName: 'GPT-6 Luna' }
-    ]
+    ],
+    ...(state === 'picker-macs'
+      ? {
+          machines: [
+            { id: MAC, name: 'MacBook Air', kind: 'laptop' as const, online: true },
+            { id: MINI, name: 'Mac mini', kind: 'mac-mini' as const, online: false }
+          ],
+          efforts: ['low', 'medium', 'high'] as const,
+          effort: 'high' as const
+        }
+      : {})
   }
 
   return ready ? (
@@ -132,11 +141,7 @@ export function PlaygroundRelay() {
   useEffect(() => {
     $work.set({
       view: 'ready',
-      assistants: 'on',
-      agents: [],
-      protons: 'ok',
-      planConnect: 'connected',
-      plan: 'off'
+      protons: 'ok'
     })
 
     if (state === 'consent-chats') {
@@ -146,19 +151,6 @@ export function PlaygroundRelay() {
 
   if (state in PICKER_VIEWS) {
     return <RelayPicker state={state as keyof typeof PICKER_VIEWS} />
-  }
-
-  if (state === 'work-disclosure') {
-    return (
-      <WorkScreen
-        agentName={principal => (principal === AGENT ? 'Rin' : undefined)}
-        bridge={workBridge}
-        obstructed={false}
-        onAddProtons={() => {}}
-        projection={{ view: 'ready', assistants: 'on', agents: [{ principal: AGENT, running: 1, stopping: false }], protons: 'ok' }}
-        relayChats={[AGENT]}
-      />
-    )
   }
 
   return (

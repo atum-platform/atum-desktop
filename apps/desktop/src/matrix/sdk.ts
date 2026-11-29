@@ -1,11 +1,13 @@
 import { Attachment } from '@matrix-org/matrix-sdk-crypto-wasm'
 import {
   ClientEvent,
+  ContentHelpers,
   createClient,
   Direction,
   EventStatus,
   EventType,
   IndexedDBStore,
+  LocationAssetType,
   type MatrixClient,
   MatrixEvent,
   MatrixEventEvent,
@@ -71,6 +73,7 @@ import { MATRIX_GOOGLE_PROVENANCE_KEY } from '../../shared/matrix-google-tools'
 import { MATRIX_GROUP_AGENT_LIMIT } from '../../shared/matrix-group-room'
 import { MATRIX_MODEL_ACCOUNT_DATA, matrixModelChoiceContent, parseMatrixModel } from '../../shared/matrix-models'
 import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
+import { isMatrixOggOpus, MATRIX_VOICE_MIME, MATRIX_VOICE_TRANSCRIPTION_PROFILE, matrixGeoPoint, matrixVoiceNote } from '../../shared/matrix-rich-content'
 import { createMatrixSyncHealth, matrixSyncTokenRefused } from '../../shared/matrix-sync-health'
 import { MATRIX_TASK_FILES_KEY, parseMatrixTaskFilesPromise } from '../../shared/matrix-task-files'
 import type { MatrixUndecryptableObservation } from '../../shared/matrix-undecryptable'
@@ -175,7 +178,8 @@ import {
   joinedConversation,
   MATRIX_TITLE_ACCOUNT_DATA,
   personalGroupStateAllowed,
-  rememberDirectConversation
+  rememberDirectConversation,
+  requireAgentPostRoom
 } from './conversations'
 import { initializeMatrixDeviceIsolation } from './device-isolation'
 import { matrixDisplayPreferences } from './display-preferences'
@@ -216,9 +220,17 @@ import {
 import { ownerRecoveryCarrier } from './owner-recovery-carrier'
 import { requireMatrixRoomPeerTrust } from './peer-identity'
 import { readPeoplePrivacy, searchMatrixPeople, writePeoplePrivacy } from './people-search-sdk'
+import {
+  rosterSearchEventTimeline,
+  rosterSearchRoom,
+  rosterSearchWindowEnd,
+  searchLoadedPrivateMessages,
+  searchPersonalMessages
+} from './personal-message-search'
 import { createPetLiveEvents } from './pet/live-events'
 import { changeMatrixMessagePin, matrixPinnedMessages } from './pinned-events'
 import { confirmedPlainRoom, plainRoomAnswer, withJoinedWireType } from './plain-room'
+import { matrixPollCommand } from './poll/model'
 import { matrixPresence } from './presence'
 import { matrixProfile } from './profile'
 import { prepareMatrixResult, publishMatrixGroupNotice, publishMatrixNotice, publishMatrixResult } from './publish-result'
@@ -227,16 +239,20 @@ import { matrixReadReceipts } from './read-receipts'
 import { readMatrixResult } from './read-result'
 import { publicReaders } from './read-state'
 import { readMatrixReplyQuote } from './reply-quote'
+import { matrixRichMedia } from './rich-media'
 import { roomSelection } from './room-navigation'
+import { writeRoomNotificationMode } from './room-notification-mode'
 import { matrixRoomPolicy } from './room-policy'
 import { readMatrixRoomShared, readMatrixRoomSharedThumbnail } from './room-shared'
+import { joinRoomSuccessor, replacedRoomIds } from './room-upgrade'
 import { matrixSavedMessages } from './saved-messages'
 import { appBotPinnedShield, type MatrixAppBotEvent } from './sdk-app-bot'
 import { loadDeviceForVerification } from './sdk-device-verification'
 import { matrixSecurity, recoveryKeyCache } from './security'
 import { matrixStarterOnboarding } from './starter-onboarding'
 import { matrixStoreRuns } from './store-runs'
-import { MATRIX_COMPANY_THREADS_MAX, matrixCompanyThreads, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
+import { matrixThreadRoomKind } from './thread-room'
+import { MATRIX_COMPANY_THREADS_MAX, MATRIX_THREAD_REPLIES_MAX, matrixCompanyThreads, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
 import {
   MATRIX_TIMELINE_EVENT_BOUND,
   MATRIX_TIMELINE_INITIAL_EVENTS,
@@ -248,6 +264,7 @@ import {
 import { matrixTimelineKeyRetry } from './timeline-key-retry'
 import { findMatrixTurn, prepareMatrixCron, publishMatrixCron, sendMatrixTurn, sendWithTransaction } from './turn'
 import { observeMatrixUndecryptable } from './undecryptable'
+import { matrixVoiceConsent } from './voice-note/consent'
 import { readWorkHistory } from './work-history'
 import { readWorkAnswer, sendWorkQuestion } from './work-question'
 
@@ -706,6 +723,7 @@ export async function startMatrixSdk(
 
   const client = createClient({
     ...configuration,
+    timelineSupport: !appBotMode,
     store,
     logger: quietLogger,
     cryptoCallbacks: recoveryKeys.callbacks,
@@ -826,10 +844,24 @@ export async function startMatrixSdk(
   let dirtyTimer: ReturnType<typeof setTimeout> | undefined
   let draftPruneTimer: ReturnType<typeof setTimeout> | undefined
   const timelineWindows = new Map<string, { timeline: ReturnType<Room['getLiveTimeline']>; limit: number }>()
+  let searchFocus: {
+    revision: number
+    room: Room
+    timeline: ReturnType<Room['getLiveTimeline']>
+    eventId: string
+    limit: number
+    threadRootId?: string
+  } | undefined
+  let rosterPrivateHistoryRevision = 0
 
   // A limited sync replaces a room's live timeline. Keep the projection bound attached to
   // the timeline it counted so a previously capped room can page the replacement normally.
   const timelineWindow = (room: Room) => {
+    if (searchFocus?.room === room && searchFocus.revision === selectionRevision &&
+      room.getMyMembership() === 'join' && !searchFocus.threadRootId) {
+      return searchFocus
+    }
+
     const timeline = room.getLiveTimeline()
     const previous = timelineWindows.get(room.roomId)
 
@@ -848,6 +880,7 @@ export async function startMatrixSdk(
   const systemLanguage = desktopLocaleFor(globalThis.navigator?.languages) ?? DEFAULT_DESKTOP_LOCALE
   const displayPreferences = matrixDisplayPreferences(client, configuration, () => !stopped, systemLanguage)
   const notificationPolicy = matrixNotificationPolicy(client, configuration, () => !stopped && state === 'ready')
+  const changingNotificationModes = new Set<string>()
   let privateCosNotificationRoomIds = initialPrivateCosNotificationRoomIds
 
   const receipts = matrixReadReceipts(client, {
@@ -987,14 +1020,15 @@ export async function startMatrixSdk(
     return known === true
   }
 
-  const message = (event: MatrixEvent, ignored: ReadonlySet<string>, room: Room): MatrixMessage | null =>
+  const message = (event: MatrixEvent, ignored: ReadonlySet<string>, room: Room, groupThreads = false): MatrixMessage | null =>
     matrixMessage(
       keyRetry.project(event),
       client.getUserId(),
       ignored,
       room,
       petLive.has(event, room.roomId),
-      plainConfirmed(room)
+      plainConfirmed(room),
+      groupThreads
     )
 
   // Company inbox room caches keep one stable projector across publishes. The explicit revision
@@ -1015,8 +1049,7 @@ export async function startMatrixSdk(
   }
 
   const ensureThreadList = (room: Room) => {
-    if (![MATRIX_COMPANY_CHANNEL_TYPE, MATRIX_COMPANY_CONVERSATION_TYPE].includes(room.getType() ?? '') ||
-      threadRooms.has(room)) {
+    if (threadRooms.has(room)) {
       return
     }
 
@@ -1068,26 +1101,38 @@ export async function startMatrixSdk(
     petLive.loaded(room?.roomId ?? null)
 
     const history = room ? timelineWindow(room) : null
+    const focus = searchFocus?.room === room && searchFocus.revision === selectionRevision &&
+      room?.getMyMembership() === 'join' ? searchFocus : undefined
+    const historyEvents = history?.timeline.getEvents() ?? []
+    const historyEnd = rosterSearchWindowEnd(historyEvents, focus?.threadRootId ? undefined : focus?.eventId)
+    const visibleHistory = history ? historyEvents.slice(Math.max(0, historyEnd - history.limit), historyEnd) : []
+    const threadEvents = focus?.threadRootId ? focus.timeline.getEvents() : []
+    const threadEnd = rosterSearchWindowEnd(threadEvents, focus?.eventId)
     const ignoredUsers = client.getIgnoredUsers()
     const ignored = new Set(ignoredUsers)
     activityIgnored = ignored
 
+    const threadKind = room?.getMyMembership() === 'join' ? matrixThreadRoomKind(room) : undefined
+    const showThreads = threadKind === 'team' || threadKind === 'group'
+
     for (const threaded of threadRooms) {
-      if (threaded !== room || threaded.getMyMembership() !== 'join') {
+      if (threaded !== room || !showThreads) {
         forgetThreadRoom(threaded)
       }
     }
 
-    if (room?.getMyMembership() === 'join') {
+    if (room && showThreads) {
       ensureThreadList(room)
     }
 
     // Moon's and Andy's chats: the roster draws each inside its bot's row, once.
     const appBots = appBotDmRooms(client)
 
+    const replaced = replacedRoomIds(client)
+
     const projectedRooms = client
       .getRooms()
-      .filter(r => r.roomId === roomId || ['join', 'invite'].includes(r.getMyMembership()))
+      .filter(r => r.roomId === roomId || (!replaced.has(r.roomId) && ['join', 'invite'].includes(r.getMyMembership())))
       .filter(r => !ignoredInvitation(client, r))
       .map(r => {
         const appBot = appBots.get(r.roomId)
@@ -1152,6 +1197,8 @@ export async function startMatrixSdk(
       appShortcuts: shortcuts.snapshot(appIds ?? [], state === 'ready'),
       members: room ? conversationMembers(room, configuration.userId) : [],
       ignoredUsers,
+      rosterPrivateHistoryRevision,
+      ...(focus ? { historyFocused: true as const } : {}),
       canSend: room?.maySendMessage() ?? false,
       typing: room ? typingIn(room, ignored) : [],
       messages:
@@ -1159,14 +1206,11 @@ export async function startMatrixSdk(
           ? matrixRoomTimelineEvents(
               room,
               history.timeline,
-              // Cut the room timeline first: ordinary-room thread events may fill gaps inside
-              // this window, but never move its boundary or displace a pending local echo.
-              history.timeline.getEvents().slice(-history.limit)
+              // Cut the room window first. Compatibility replies may only fill gaps inside it.
+              visibleHistory
             )
-              .map(event => message(event, ignored, room))
+              .map(event => message(event, ignored, room, threadKind === 'group'))
               .filter((m): m is MatrixMessage => m !== null)
-              // Team Space replies remain panel rows. Ordinary-room SDK threads were flattened
-              // above and project as normal rich replies because those rooms have no panel.
               .filter(value => value.thread !== true)
               .map(value => {
                 const event = value.own ? room.findEventById(value.id) : undefined
@@ -1175,19 +1219,24 @@ export async function startMatrixSdk(
               })
           : [],
       ...(readMarkerEventId ? { readMarkerEventId } : {}),
-      ...(room?.getMyMembership() === 'join' &&
-      [MATRIX_COMPANY_CHANNEL_TYPE, MATRIX_COMPANY_CONVERSATION_TYPE].includes(room.getType() ?? '')
-        ? { pinnedMessages: matrixPinnedMessages(room, configuration.userId, event => message(event, ignored, room)) }
+      ...(room && threadKind
+        ? { pinnedMessages: matrixPinnedMessages(room, configuration.userId, event => message(event, ignored, room, threadKind === 'group')) }
         : {}),
-      threads:
-        room?.getMyMembership() === 'join' &&
-        [MATRIX_COMPANY_CHANNEL_TYPE, MATRIX_COMPANY_CONVERSATION_TYPE].includes(room.getType() ?? '')
-          ? matrixThreads(room, configuration.userId, event => message(event, ignored, room))
-          : [],
+      ...(room && showThreads
+        ? { threads: matrixThreads(
+            room,
+            configuration.userId,
+            event => message(event, ignored, room, threadKind === 'group'),
+            focus?.threadRootId ? {
+              rootId: focus.threadRootId,
+              events: threadEvents.slice(Math.max(0, threadEnd - MATRIX_THREAD_REPLIES_MAX), threadEnd)
+            } : undefined
+          ) }
+        : {}),
       // Who came in and who is no longer in, from the channel's own membership events (the same
       // bound as the messages). Only a Team Space channel room has them.
       ...(room && history && room.getType() === MATRIX_COMPANY_CHANNEL_TYPE
-        ? { membershipLines: matrixMembershipLines(room, history.timeline.getEvents().slice(-history.limit), ignored) }
+        ? { membershipLines: matrixMembershipLines(room, visibleHistory, ignored) }
         : {}),
       // A channel's intro opens its history only once nothing older is left to load (Slack's and
       // Mattermost's "start of the channel"), never above a window that still has pages behind it.
@@ -1227,6 +1276,7 @@ export async function startMatrixSdk(
 
   const activityContentChanged = () => {
     activityProjectionRevision++
+    rosterPrivateHistoryRevision++
     changed()
   }
 
@@ -1300,6 +1350,7 @@ export async function startMatrixSdk(
 
   client.on(ClientEvent.Room, roomChanged)
   client.on(RoomEvent.Timeline, (event, room, toStart, removed, data) => {
+    if (room?.hasEncryptionStateEvent()) {rosterPrivateHistoryRevision++}
     if (!stopped && !appBotMode && state === 'ready') {
       petLive.observed(event, room?.roomId ?? '', Boolean(toStart), Boolean(removed), data?.liveEvent === true)
     }
@@ -1309,6 +1360,12 @@ export async function startMatrixSdk(
     }
 
     changed()
+  })
+  client.on(RoomEvent.TimelineReset, room => {
+    if (room?.hasEncryptionStateEvent()) {
+      rosterPrivateHistoryRevision++
+      changed()
+    }
   })
   client.on(RoomEvent.MyMembership, roomChanged)
   client.on(RoomEvent.LocalEchoUpdated, changed)
@@ -2899,6 +2956,13 @@ export async function startMatrixSdk(
       case 'prepareResult':
         return prepareMatrixResult(client, command, configuration.deviceIsolation)
 
+      case 'sendAgentScreenContinuation':
+        await requireAgentPostRoom(client, joinedRoom(command.roomId))
+        await requireMatrixRoomPeerTrust(client, command.roomId, configuration.deviceIsolation, () => !stopped && state === 'ready')
+        return sendWithTransaction(client, command.roomId, command.transactionId, () =>
+          client.sendEvent(command.roomId, EventType.RoomMessage, { msgtype: MsgType.Text, body: command.body }, command.transactionId)
+        )
+
       case 'sendTurn':
         return sendMatrixTurn(client, command)
 
@@ -2959,11 +3023,46 @@ export async function startMatrixSdk(
         await shortcuts.change(command.appId, command.visibility)
 
         return null
+      case 'selectSearchEvent':
       case 'select': {
         const selected = client.getRoom(command.roomId)
 
         if (!selected || ignoredInvitation(client, selected)) {
           throw new Error('matrix_room_missing')
+        }
+
+        let targetThread: string | undefined
+
+        if (command.kind === 'selectSearchEvent') {
+          const revision = selectionRevision
+          const active = () => !stopped && state === 'ready' && selectionRevision === revision &&
+            rosterSearchRoom(client, command.roomId) === selected
+
+          if (!active() || (command.scope === 'device'
+            ? !selected.hasEncryptionStateEvent()
+            : !await confirmedPlainRoom(client, selected))) {
+            throw new Error('matrix_roster_search_result_unavailable')
+          }
+
+          const { timeline, event } = await rosterSearchEventTimeline(client, selected, command.eventId, command.scope, command.threadRootId)
+
+          if (!active() || selected.hasEncryptionStateEvent() !== (command.scope === 'device') ||
+            event.isRedacted() || event.localRedactionEvent()) {
+            throw new Error('matrix_roster_search_result_unavailable')
+          }
+
+          const threadKind = matrixThreadRoomKind(selected)
+          targetThread = command.threadRootId && message(event, new Set(client.getIgnoredUsers()), selected, threadKind === 'group')?.thread
+            ? command.threadRootId
+            : undefined
+          const tail = timeline.getEvents().slice(-MATRIX_TIMELINE_INITIAL_EVENTS)
+
+          searchFocus = (targetThread || timeline !== selected.getLiveTimeline() || !tail.includes(event))
+            ? { revision: revision + 1, room: selected, timeline, eventId: command.eventId,
+                limit: MATRIX_TIMELINE_INITIAL_EVENTS, ...(targetThread ? { threadRootId: targetThread } : {}) }
+            : undefined
+        } else {
+          searchFocus = undefined
         }
 
         roomId = command.roomId
@@ -2973,7 +3072,7 @@ export async function startMatrixSdk(
         conversationNotice = null
         snapshot()
 
-        return null
+        return targetThread ?? null
       }
 
       case 'notesSelfOpen': {
@@ -3007,9 +3106,11 @@ export async function startMatrixSdk(
         const history = timelineWindow(selected)
         const timeline = history.timeline
         const timelineEvents = timeline.getEvents()
+        const focusEventId = history === searchFocus ? searchFocus?.eventId : undefined
+        const end = rosterSearchWindowEnd(timelineEvents, focusEventId)
         const current = history.limit
-        const visible = Math.min(timelineEvents.length, current)
-        const cached = timelineEvents.length > current
+        const visible = Math.min(end, current)
+        const cached = end > current
 
         if (
           current >= MATRIX_TIMELINE_EVENT_BOUND ||
@@ -3027,7 +3128,11 @@ export async function startMatrixSdk(
         const before = timelineEvents.length
 
         if (!cached) {
-          await client.scrollback(selected, MATRIX_TIMELINE_PAGE_EVENTS)
+          if (focusEventId && timeline !== selected.getLiveTimeline()) {
+            await client.paginateEventTimeline(timeline, { backwards: true, limit: MATRIX_TIMELINE_PAGE_EVENTS })
+          } else {
+            await client.scrollback(selected, MATRIX_TIMELINE_PAGE_EVENTS)
+          }
         }
 
         if (stopped || state !== 'ready' || roomId !== command.roomId) {
@@ -3039,26 +3144,27 @@ export async function startMatrixSdk(
         const nextTimeline = nextHistory.timeline
         const nextEvents = nextTimeline.getEvents()
         const after = nextEvents.length
+        const nextEnd = rosterSearchWindowEnd(nextEvents, focusEventId)
         const nextCurrent = nextTimeline === timeline ? current : nextHistory.limit
         const limit = nextTimelineEventLimit(nextCurrent)
 
         // Matrix scrollback can resolve before the page has finished decrypting. Decrypt both
         // newly learned events and the cached window this step newly admits; the snapshot sent
         // before the command result then contains every readable message in the page.
-        const admittedStart = Math.max(0, after - limit)
-        const previousStart = Math.max(0, after - nextCurrent)
+        const admittedStart = Math.max(0, nextEnd - limit)
+        const previousStart = Math.max(0, nextEnd - nextCurrent)
 
         const learned =
           nextTimeline === timeline
             ? nextEvents.filter(event => !beforeEvents.has(event))
-            : nextEvents.slice(admittedStart)
+            : nextEvents.slice(admittedStart, nextEnd)
 
         const decrypt = new Set([...learned, ...nextEvents.slice(admittedStart, previousStart)])
         await Promise.allSettled(
           [...decrypt].filter(event => event.isEncrypted()).map(event => client.decryptEventIfNeeded(event))
         )
 
-        if (stopped || state !== 'ready' || roomId !== command.roomId || selected.getLiveTimeline() !== nextTimeline) {
+        if (stopped || state !== 'ready' || roomId !== command.roomId || timelineWindow(selected).timeline !== nextTimeline) {
           throw new Error('matrix_timeline_unavailable')
         }
 
@@ -3068,12 +3174,21 @@ export async function startMatrixSdk(
 
         return {
           loaded: Math.max(0, after - before),
-          visible: Math.min(after, limit),
+          visible: Math.min(nextEnd, limit),
           hasMore:
             !capped &&
-            (nextEvents.length > limit || nextTimeline.getPaginationToken(Direction.Backward) !== null),
+            (nextEnd > limit || nextTimeline.getPaginationToken(Direction.Backward) !== null),
           capped
         } satisfies MatrixTimelinePage
+      }
+
+      case 'rosterMessageSearch': {
+        const active = () => !stopped && state === 'ready'
+
+        if (!active() || appBotMode) {throw new Error('matrix_roster_search_unavailable')}
+
+        return command.scope === 'device' ? searchLoadedPrivateMessages(client, command.roomIds, command.query) :
+          searchPersonalMessages(client, command.roomIds, command.query, active)
       }
 
       case 'companyMessageSearch':
@@ -3668,6 +3783,23 @@ export async function startMatrixSdk(
         return null
       }
 
+      case 'joinSuccessor': {
+        const revision = selectionRevision
+        const successorId = await joinRoomSuccessor(client, command.roomId, () => !stopped)
+
+        // The person asked to go there, unless they have since opened another chat.
+        if (!stopped && selectionRevision === revision) {
+          roomId = successorId
+          destination = null
+          selection.write(roomId)
+          selectionRevision++
+        }
+
+        snapshot()
+
+        return null
+      }
+
       case 'invite':
 
       case 'removeMember':
@@ -3753,16 +3885,37 @@ export async function startMatrixSdk(
         return null
       }
 
+      case 'roomNotificationMode':
       case 'mute': {
-        const room = client.getRoom(command.roomId)
+        const targetRoomId = command.roomId
 
-        if (state !== 'ready' || !room || room.getMyMembership() !== 'join') {
+        const active = () => !stopped && state === 'ready' &&
+          client.getRoom(targetRoomId)?.getMyMembership() === 'join'
+
+        if (!active() || changingNotificationModes.has(targetRoomId)) {
           throw new Error('matrix_mute_unavailable')
         }
 
-        // The SDK's own muting rule; the projection follows the synced push rules.
-        await client.setRoomMutePushRule('global', command.roomId, command.muted)
-        snapshot()
+        const mode = command.kind === 'roomNotificationMode'
+          ? command.mode
+          : command.muted ? 'nothing' : 'inherit'
+
+        changingNotificationModes.add(targetRoomId)
+
+        try {
+          await writeRoomNotificationMode(client, targetRoomId, mode, active)
+
+          if (notificationPolicy.snapshot(true).channelOverrides[targetRoomId] !== undefined) {
+            await notificationPolicy.change({
+              identity: configuration, scope: 'channel', roomId: targetRoomId, level: 'inherit'
+            })
+          }
+
+          await client.getPushRules()
+        } finally {
+          changingNotificationModes.delete(targetRoomId)
+          snapshot()
+        }
 
         return null
       }
@@ -3851,12 +4004,7 @@ export async function startMatrixSdk(
       case 'threadFollow': {
         const room = client.getRoom(command.roomId)
 
-        if (
-          state !== 'ready' ||
-          !room ||
-          room.getMyMembership() !== 'join' ||
-          ![MATRIX_COMPANY_CHANNEL_TYPE, MATRIX_COMPANY_CONVERSATION_TYPE].includes(room.getType() ?? '')
-        ) {
+        if (state !== 'ready' || !room) {
           throw new Error('matrix_thread_unavailable')
         }
 
@@ -3876,12 +4024,7 @@ export async function startMatrixSdk(
       case 'threadRead': {
         const room = client.getRoom(command.roomId)
 
-        if (
-          state !== 'ready' ||
-          !room ||
-          room.getMyMembership() !== 'join' ||
-          ![MATRIX_COMPANY_CHANNEL_TYPE, MATRIX_COMPANY_CONVERSATION_TYPE].includes(room.getType() ?? '')
-        ) {
+        if (state !== 'ready' || !room) {
           throw new Error('matrix_thread_unavailable')
         }
 
@@ -3918,11 +4061,18 @@ export async function startMatrixSdk(
 
         return null
 
-      case 'pinMessage':
-        await changeMatrixMessagePin(client, joinedRoom(command.roomId), command.eventId, command.pinned)
+      case 'pinMessage': {
+        const room = joinedRoom(command.roomId)
+
+        if (!matrixThreadRoomKind(room)) {
+          throw new Error('matrix_pin_forbidden')
+        }
+
+        await changeMatrixMessagePin(client, room, command.eventId, command.pinned)
         snapshot()
 
         return null
+      }
 
       case 'react':
         await reactToMatrixMessage(
@@ -4972,6 +5122,35 @@ export async function startMatrixSdk(
         )
       }
 
+      case 'pollRead':
+        return matrixPollCommand(client, joinedRoom(command.roomId), configuration.userId, command, changed)
+
+      case 'pollCreate':
+      case 'pollVote':
+      case 'pollEnd':
+      case 'locationSend': {
+        const room = joinedRoom(command.roomId)
+        if (room.getType() === MATRIX_NOTES_SELF_ROOM_TYPE) {
+          notesSelfAssertSend(command.roomId)
+        }
+        await requireMatrixRoomPeerTrust(client, command.roomId, configuration.deviceIsolation, () => !stopped && state === 'ready')
+        await founderChat.beforeSend(command.roomId)
+
+        if (command.kind !== 'locationSend') {
+          return matrixPollCommand(client, room, configuration.userId, command, changed)
+        }
+
+        const geoUri = matrixGeoPoint(command.geoUri)
+        if (!geoUri) {
+          throw new Error('matrix_command_invalid')
+        }
+        const content = ContentHelpers.makeLocationContent(
+          `Location: ${geoUri.slice(4)}`, geoUri, undefined, undefined, LocationAssetType.Pin
+        )
+
+        return client.sendEvent(command.roomId, EventType.RoomMessage, { ...content, msgtype: MsgType.Location, info: {} })
+      }
+
       case 'attach': {
         if (client.getRoom(command.roomId)?.getType() === MATRIX_NOTES_SELF_ROOM_TYPE) {
           notesSelfAssertSend(command.roomId)
@@ -4991,7 +5170,42 @@ export async function startMatrixSdk(
           throw new Error('matrix_command_invalid')
         }
 
-        const info = { mimetype: 'application/octet-stream', size: command.bytes.byteLength }
+        const voice = matrixVoiceNote(command.voiceNote)
+
+        if (command.voiceNote !== undefined && (!voice || !isMatrixOggOpus(command.bytes))) {
+          throw new Error('matrix_file_invalid')
+        }
+
+        let transcriptionProvider
+
+        if (voice && 'voiceNoteAssistant' in command) {
+          const active = () => !stopped && state === 'ready'
+
+          await readAssistantRoom(client, {
+            roomId: command.roomId, ownerId: configuration.userId, agentId: command.voiceNoteAssistant, forTurn: true
+          }, active)
+
+          const consent = await matrixVoiceConsent(client, command.voiceNoteAssistant, command.transcriptionProvider)
+
+          if (consent.kind !== 'transcriptionAllowed') {
+            return consent
+          }
+
+          if (!active()) {
+            throw new Error('matrix_not_ready')
+          }
+
+          transcriptionProvider = consent.provider
+        }
+
+        const info = voice
+          ? { mimetype: MATRIX_VOICE_MIME, size: command.bytes.byteLength, duration: voice.duration }
+          : { mimetype: 'application/octet-stream', size: command.bytes.byteLength }
+        const media = voice
+          ? { msgtype: MsgType.Audio as const, body: command.name, info,
+              'org.matrix.msc3245.voice': {}, 'org.matrix.msc1767.audio': voice,
+              ...(transcriptionProvider ? { [MATRIX_VOICE_TRANSCRIPTION_PROFILE]: transcriptionProvider } : {}) }
+          : { msgtype: MsgType.File as const, body: command.name, info }
 
         // A room without encryption (every 0.20 chat): the bytes as they are and a plain mxc URL,
         // the form phones and Element X send and show there. A room with encryption keeps the
@@ -5007,7 +5221,7 @@ export async function startMatrixSdk(
           return client.sendEvent(
             command.roomId,
             EventType.RoomMessage,
-            { msgtype: MsgType.File, body: command.name, filename: command.name, url: upload.content_uri, info },
+            { ...media, filename: command.name, url: upload.content_uri },
             command.matrixTransactionId
           )
         }
@@ -5031,10 +5245,8 @@ export async function startMatrixSdk(
               command.roomId,
               EventType.RoomMessage,
               {
-                msgtype: MsgType.File,
-                body: command.name,
-                file: { ...JSON.parse(encrypted.mediaEncryptionInfo!), url: upload.content_uri },
-                info
+                ...media,
+                file: { ...JSON.parse(encrypted.mediaEncryptionInfo!), url: upload.content_uri }
               },
               command.matrixTransactionId
             )
@@ -5064,7 +5276,17 @@ export async function startMatrixSdk(
           throw new Error('matrix_file_unavailable')
         }
 
-        return downloadMatrixAttachment(client, event.getContent(), { plain })
+        const content = event.getContent()
+        const media = matrixRichMedia(event.getType(), content)
+
+        if (command.inline && (Object.hasOwn(content, MATRIX_COMPANY_FILE) ||
+          (media?.kind !== 'voice' && media?.kind !== 'sticker'))) {
+          throw new Error('matrix_file_unavailable')
+        }
+
+        return downloadMatrixAttachment(client, media?.kind === 'sticker'
+          ? { ...content, msgtype: MsgType.Image }
+          : content, { plain })
       }
 
       case 'roomShared': {

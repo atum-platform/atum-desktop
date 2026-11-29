@@ -1,7 +1,8 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
-import { setWorkActive } from '@/app/work/store'
+import { $work, setWorkActive } from '@/app/work/store'
+import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { Home, Messages } from '@/lib/icons'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
@@ -13,9 +14,21 @@ import {
   useMatrixSubscriptions
 } from '@/matrix/subscriptions'
 
+import type { MatrixWorkBridge } from '../../../shared/matrix-work'
+import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
+
 import { AccountPlanMark } from './connect-sheet'
 import { ACCOUNT_PLAN_NAMES, connectionsCopy, type ConnectionsWords } from './copy'
-import { $accountConnections, $nativeRenewal, type ConnectionsBridge, loadAccountConnections, openAccountConnect, refreshNativeRenewal } from './store'
+import { firstRunConnectionsCopy } from './first-run-copy'
+import {
+  $firstRunAutoEnabled,
+  $firstRunLabels,
+  loadFirstRunLabels,
+  requestFirstRunRepick,
+  setFirstRunAutoEnabled
+} from './first-run-store'
+import { LocalPlanRows } from './local-plan-rows'
+import { $accountConnections, type ConnectionsBridge, loadAccountConnections, openAccountConnect } from './store'
 import {
   accountPlanMacNames,
   type AccountPlanRow,
@@ -41,17 +54,44 @@ export function accountPlanLine(row: AccountPlanRow, copy: ConnectionsWords): st
   }
 }
 
-function useAccountConnections() {
+/** Which plans the owner's assistants may use now (the account consent), re-read on focus and after Stop using. */
+function usePlansInUse(bridge: Partial<Pick<ConnectionsBridge, 'readPlanConsent'>> | undefined) {
+  const [inUse, setInUse] = useState<ReadonlySet<WorkRelayPlan>>(new Set())
+
+  const refresh = useCallback(() => {
+    if (!bridge?.readPlanConsent) {
+      return
+    }
+
+    const read = bridge.readPlanConsent
+    const plans: WorkRelayPlan[] = ['codex', 'claude', 'antigravity']
+
+    void Promise.all(plans.map(plan => Promise.resolve().then(() => read(plan)).then(consent => (consent?.state === 'on' ? plan : null), () => null))).then(on =>
+      setInUse(new Set(on.filter((plan): plan is WorkRelayPlan => plan !== null)))
+    )
+  }, [bridge])
+
+  useEffect(() => {
+    refresh()
+    window.addEventListener('focus', refresh)
+
+    return () => window.removeEventListener('focus', refresh)
+  }, [refresh])
+
+  return { inUse, refresh }
+}
+
+function useAccountConnections(planStatusRevision?: number) {
   const view = useStore($accountConnections)
 
   useEffect(() => {
-    const refresh = () => { void loadAccountConnections(); void refreshNativeRenewal() }
+    const refresh = () => void loadAccountConnections()
 
     refresh()
     window.addEventListener('focus', refresh)
 
     return () => window.removeEventListener('focus', refresh)
-  }, [])
+  }, [planStatusRevision])
 
   return view
 }
@@ -66,19 +106,59 @@ export function AccountSubscriptionsSection({
   onLeave,
   scopeKey
 }: {
-  bridge?: Pick<ConnectionsBridge, 'openPlanConnect'>
+  bridge?: Pick<ConnectionsBridge, 'openPlanConnect'> &
+    Partial<Pick<MatrixWorkBridge, 'readPlanConsent' | 'revokePlanConsent' | 'readPlanLabels' | 'readLocalPlans' | 'localPlanAction' | 'subscribe'>>
   /** Closes Settings so the owner lands on Work. */
   onLeave?: () => void
   scopeKey?: string
 }) {
   const { locale } = useI18n()
   const copy = connectionsCopy(locale)
-  const view = useAccountConnections()
-  const renewal = useStore($nativeRenewal)
+  const planStatusRevision = useStore($work)?.planStatusRevision
+  const view = useAccountConnections(planStatusRevision)
   const rows = accountPlanRows(view)
   const opencode = useMatrixSubscriptions(scopeKey)
   const opencodeConnected = subscriptionProviderStatus(opencode.status, 'opencode-go')?.connected === true
+  const free = opencode.status?.atumFree
+  const [freeBusy, setFreeBusy] = useState(false)
+  const [freeError, setFreeError] = useState(false)
   const [keyDialog, setKeyDialog] = useState<'connect' | 'manage' | null>(null)
+  const firstRun = firstRunConnectionsCopy(locale)
+  const labels = useStore($firstRunLabels)
+  const automatic = useStore($firstRunAutoEnabled)
+  const { inUse, refresh: refreshInUse } = usePlansInUse(bridge)
+
+  useEffect(() => {
+    void loadFirstRunLabels(bridge)
+  }, [bridge, planStatusRevision])
+
+  const disconnectFree = async () => {
+    setFreeBusy(true)
+    setFreeError(false)
+
+    try {
+      if (await opencode.bridge?.disconnectAtumFree?.()) {
+        await opencode.reload()
+      } else {
+        setFreeError(true)
+      }
+    } catch {
+      setFreeError(true)
+    } finally {
+      setFreeBusy(false)
+    }
+  }
+
+  // Stop using: the account consent for this plan is revoked on every Mac (it stays off; the automatic pick never re-grants a
+  // revoked plan) and the assistants move to the next best plan, or Atum's model.
+  const stopUsing = (plan: WorkRelayPlan) => {
+    void bridge?.revokePlanConsent?.(plan)
+      .catch(() => undefined)
+      .then(() => {
+        refreshInUse()
+        requestFirstRunRepick()
+      })
+  }
 
   const manage = (row: AccountPlanRow) => {
     onLeave?.()
@@ -88,15 +168,19 @@ export function AccountSubscriptionsSection({
 
   return (
     <SettingsSection data-matrix-settings-section="subscriptions" title={copy.subscriptions}>
-      {renewal && (
-        <SettingsRow control={
-          <button className="ak-btn ak-btn--sm" onClick={() => openAccountConnect(renewal, 'renew')} type="button">{copy.renew}</button>
-        } data-atum-native-renewal title={copy.renewal} />
-      )}
       {rows.map(row => (
         <SettingsRow
           control={
-            row.state === 'not_connected' || row.state === 'needs_attention' ? (
+            row.state === 'connected' && inUse.has(row.plan) && bridge?.revokePlanConsent ? (
+              <button
+                className="ak-btn ak-btn--sm"
+                data-atum-connection-action="stop-using"
+                onClick={() => stopUsing(row.plan)}
+                type="button"
+              >
+                {firstRun.stopUsing}
+              </button>
+            ) : row.state === 'not_connected' || row.state === 'needs_attention' ? (
               <button
                 className="ak-btn ak-btn--sm"
                 data-atum-connection-action="connect"
@@ -113,7 +197,11 @@ export function AccountSubscriptionsSection({
           }
           data-atum-connection={row.plan}
           data-atum-connection-state={row.state}
-          help={accountPlanLine(row, copy)}
+          help={
+            row.state === 'connected' && inUse.has(row.plan)
+              ? firstRun.inUse(labels?.[row.plan]?.label ?? ACCOUNT_PLAN_NAMES[row.plan])
+              : accountPlanLine(row, copy)
+          }
           key={row.plan}
           lead={<AccountPlanMark plan={row.plan} size="sm" />}
           title={ACCOUNT_PLAN_NAMES[row.plan]}
@@ -137,6 +225,53 @@ export function AccountSubscriptionsSection({
         lead={<ProviderMark provider={{ id: 'opencode-go', label: 'OpenCode Go' }} size="sm" />}
         title="OpenCode Go"
       />
+      {free && (
+        <SettingsRow
+          control={
+            <div className="flex gap-2">
+              {free.keyHash && (
+                <button className="ak-btn ak-btn--sm ak-btn--plain"
+                  onClick={() => void window.atumMatrix.openLink(`https://openrouter.ai/keys/${free.keyHash}`)}
+                  type="button">
+                  Manage key in OpenRouter
+                </button>
+              )}
+              {free.state === 'connected' && (
+                <button className="ak-btn ak-btn--sm ak-btn--plain" disabled={freeBusy}
+                  onClick={() => void disconnectFree()} type="button">
+                  Disconnect OpenRouter
+                </button>
+              )}
+            </div>
+          }
+          data-atum-connection="openrouter_free"
+          data-atum-connection-state={free.state}
+          help={freeError ? 'Could not disconnect OpenRouter. Try again.'
+            : free.state === 'connected' ? 'Uses your OpenRouter account' : 'Connect from a cloud agent’s model picker'}
+          lead={<ProviderMark provider={{ id: 'openrouter', label: 'OpenRouter' }} size="sm" />}
+          title="Atum Free"
+        />
+      )}
+      <SettingsRow
+        control={
+          <Switch
+            aria-label={firstRun.autoTitle}
+            checked={automatic}
+            data-atum-first-run-auto
+            onCheckedChange={on => {
+              setFirstRunAutoEnabled(on)
+
+              if (on) {
+                requestFirstRunRepick()
+              }
+            }}
+          />
+        }
+        data-atum-connection-preference="automatic"
+        help={firstRun.autoLine}
+        title={firstRun.autoTitle}
+      />
+      <LocalPlanRows bridge={bridge} key={scopeKey} manageLabel={copy.manage} onLeave={onLeave} />
       {keyDialog === 'connect' && (
         <SubscriptionConnectDialog
           onClose={() => setKeyDialog(null)}

@@ -419,6 +419,8 @@ export class MatrixDrive {
         owner?: { issuer: string; subject: string }
       ): Promise<{ accessToken: string; expiresAt?: number } | null>
       openPath(file: string): Promise<string>
+      /** The folder panel's Share: the system share menu over a folder main resolved (never a window path). */
+      shareFolder?(folder: string): void
       /** Native PDF views are main-owned and must end with their Drive lease. */
       closeNativePreview?(token: string): void
       changed(view: MatrixDriveView): void
@@ -1837,6 +1839,19 @@ export class MatrixDrive {
       const root = this.requiredLocalBrowseRoot()
 
       return { root, dev: this.binding.dev, ino: this.binding.ino, ownerKey: this.key + ':' + this.owner.generation }
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Distinguish the durable enrollment from the account generation, which restarts with main. */
+  workDeliverableTarget() {
+    const target = this.importTarget()
+
+    if (!target || !this.binding || !this.owner) {return undefined}
+
+    try {
+      return { ...target, bindingKey: JSON.stringify([this.key, this.bindingSpace(this.binding, this.owner)]) }
     } catch {
       return undefined
     }
@@ -3573,6 +3588,23 @@ export class MatrixDrive {
     }
   }
 
+  /** Main-only. Resolve a revalidated Work receipt using the same opaque row and native opener. */
+  async openWorkDeliverable(relativePath: string, identity: { dev: number; ino: number }): Promise<void> {
+    this.activate()
+    const root = this.requiredLocalBrowseRoot()
+    const file = path.join(root, relativePath)
+    const id = randomUUID()
+    const row: Row = { path: file, kind: 'file', dev: identity.dev, ino: identity.ino }
+
+    this.rows.set(id, this.recheck(row, root))
+
+    try {
+      await this.open(id)
+    } finally {
+      this.rows.delete(id)
+    }
+  }
+
   /** Open one bounded read-only snapshot for an opaque native row. The renderer receives no path. */
   preview(id: string): MatrixDrivePreview {
     this.activate()
@@ -3764,6 +3796,17 @@ export class MatrixDrive {
     }
 
     return this.read()
+  }
+
+  /** Share from Drive's folder panel: the open folder, resolved here, handed to the system share menu. */
+  async share(): Promise<void> {
+    this.activate()
+
+    if (!this.options.shareFolder) {
+      throw new Error('matrix_drive_request_invalid')
+    }
+
+    this.options.shareFolder(await this.openFolderPath())
   }
 
   async reveal(): Promise<void> {

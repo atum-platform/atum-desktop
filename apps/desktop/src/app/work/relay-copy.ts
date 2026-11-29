@@ -31,10 +31,7 @@ export interface WorkRelayWords {
   /** The plan's usage line in Settings. Never blocking, never a cost. */
   usageUsed(percent: number, at?: string): string
   usageLimit(at?: string): string
-  usageScheduled(runs: number): string
   usageUnknown: string
-  /** O14: one line in Work for the assistants whose chat runs in a thread there. */
-  sharedContext(names: readonly string[]): string
   /** The consent sheet when the plan also answers the assistants' chats (§6). */
   consentChatsLine: string
   consentScheduled: string
@@ -42,6 +39,7 @@ export interface WorkRelayWords {
 
 const en: WorkRelayWords = {
   greyed: {
+    unavailable: () => 'Plan unavailable. Connect this Mac to Atum Work.',
     connect: () => 'Not connected on any of your Macs',
     allow: () => 'Not allowed for this assistant yet',
     google: () => 'Not yet for assistants that use Google',
@@ -69,6 +67,7 @@ const en: WorkRelayWords = {
   openWork: 'Open Work',
   chipLimit: (plan, at) => (at ? `${plan} limit reached · back at ${at}` : `${plan} limit reached`),
   chipGreyed: {
+    unavailable: plan => `${plan} unavailable`,
     connect: plan => `${plan} isn’t connected on any of your Macs`,
     allow: plan => `${plan} isn’t allowed for this assistant`,
     google: plan => `${plan} isn’t available yet for assistants that use Google`,
@@ -76,18 +75,14 @@ const en: WorkRelayWords = {
   },
   usageUsed: (percent, at) => (at ? `${percent}% used · resets ${at}` : `${percent}% used`),
   usageLimit: at => (at ? `Limit reached · resets ${at}` : 'Limit reached'),
-  usageScheduled: runs => `${runs} scheduled runs`,
   usageUnknown: 'Usage not reported',
-  sharedContext: names =>
-    names.length === 1
-      ? `What you type in ${names[0]}’s chat here can show up in its replies.`
-      : 'What you type in your assistants’ chats here can show up in their replies.',
   consentChatsLine: 'Your chats with them run on your Mac with this plan. Stop it anytime.',
   consentScheduled: 'Also for scheduled work'
 }
 
 const vi: WorkRelayWords = {
   greyed: {
+    unavailable: () => 'Gói chưa khả dụng. Hãy kết nối máy Mac này với Atum Work.',
     connect: () => 'Chưa kết nối trên máy Mac nào',
     allow: () => 'Chưa cho phép trợ lý này',
     google: () => 'Chưa dùng được cho trợ lý có Google',
@@ -115,6 +110,7 @@ const vi: WorkRelayWords = {
   openWork: 'Mở Work',
   chipLimit: (plan, at) => (at ? `${plan} hết lượt · có lại lúc ${at}` : `${plan} hết lượt`),
   chipGreyed: {
+    unavailable: plan => `${plan} chưa khả dụng`,
     connect: plan => `${plan} chưa kết nối trên máy Mac nào`,
     allow: plan => `${plan} chưa được cho phép với trợ lý này`,
     google: plan => `${plan} chưa dùng được cho trợ lý có Google`,
@@ -122,12 +118,7 @@ const vi: WorkRelayWords = {
   },
   usageUsed: (percent, at) => (at ? `Đã dùng ${percent}% · làm mới ${at}` : `Đã dùng ${percent}%`),
   usageLimit: at => (at ? `Hết lượt · làm mới ${at}` : 'Hết lượt'),
-  usageScheduled: runs => `${runs} lượt chạy theo lịch`,
   usageUnknown: 'Chưa có số liệu sử dụng',
-  sharedContext: names =>
-    names.length === 1
-      ? `Những gì bạn nhập vào cuộc trò chuyện của ${names[0]} ở đây có thể xuất hiện trong câu trả lời của trợ lý.`
-      : 'Những gì bạn nhập vào cuộc trò chuyện của các trợ lý ở đây có thể xuất hiện trong câu trả lời của họ.',
   consentChatsLine: 'Cuộc trò chuyện của bạn với họ chạy trên máy Mac bằng gói này. Dừng bất cứ lúc nào.',
   consentScheduled: 'Cả việc theo lịch'
 }

@@ -25,6 +25,7 @@ import {
   type MatrixSnapshot,
   type MatrixUiBridge
 } from '../../shared/matrix'
+import { type AgentScreenStreamEvent, MATRIX_AGENT_SCREEN_IPC } from '../../shared/matrix-agent-screen'
 import { MATRIX_AGENT_SOURCES_IPC } from '../../shared/matrix-agent-sources'
 import { MATRIX_CLIPBOARD_IPC } from '../../shared/matrix-clipboard'
 import type { MatrixCompanyDesktopRequest } from '../../shared/matrix-company-desktop'
@@ -61,6 +62,21 @@ import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkAttentionSnapshot 
 const invoke = (kind: string) => ipcRenderer.invoke(channel.ui, { kind })
 
 const bridge: MatrixUiBridge = {
+  agentScreen: {
+    request: input => ipcRenderer.invoke(MATRIX_AGENT_SCREEN_IPC.request, input),
+    connect: (ticket, id) => ipcRenderer.invoke(MATRIX_AGENT_SCREEN_IPC.stream, ticket, id),
+    send: (id, bytes) => ipcRenderer.send(MATRIX_AGENT_SCREEN_IPC.data, id, 'send', bytes),
+    acknowledge: (id, sequence) => ipcRenderer.send(MATRIX_AGENT_SCREEN_IPC.data, id, 'ack', sequence),
+    disconnect: (id, clean) => ipcRenderer.send(MATRIX_AGENT_SCREEN_IPC.data, id, 'close', clean),
+    subscribe: (id, receive) => {
+      const listener = (_event: Electron.IpcRendererEvent, streamId: string, value: AgentScreenStreamEvent) => {
+        if (streamId === id) {receive(value)}
+      }
+
+      ipcRenderer.on(MATRIX_AGENT_SCREEN_IPC.data, listener)
+      return () => ipcRenderer.removeListener(MATRIX_AGENT_SCREEN_IPC.data, listener)
+    }
+  },
   // Fire and forget: main validates the three closed fields before writing main.log.
   windowFailureDiagnostic: value => {
     void Promise.resolve(ipcRenderer.invoke(channel.ui, { kind: 'windowFailureDiagnostic', value })).catch(() => {})
@@ -69,6 +85,7 @@ const bridge: MatrixUiBridge = {
     read: () => invoke('awarenessRead'),
     change: (identity, roomId, action) => ipcRenderer.invoke(channel.ui, {kind:'awarenessChange', identity, roomId, action})
   },
+  betaFeatures: () => invoke('betaFeaturesRead'),
   ownerLocation: {
     read: () => invoke('ownerLocationRead'),
     setEnabled: enabled => ipcRenderer.invoke(channel.ui, { kind: 'ownerLocationSetEnabled', enabled })
@@ -87,6 +104,7 @@ const bridge: MatrixUiBridge = {
     closePreview: token => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'closePreview', token }),
     open: id => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'open', id }),
     reveal: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'reveal' }),
+    share: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'share' }),
     create: (entry, name) => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'create', entry, name }),
     upload: entry => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'upload', entry }),
     taskStatus: roomId => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'taskStatus', roomId }),
@@ -126,19 +144,16 @@ const bridge: MatrixUiBridge = {
       return () => { ipcRenderer.removeListener(MATRIX_WORK_IPC.sidebarChanged, receive) }
     },
     read: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'read' }),
-    show: rect => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'show', rect }),
-    hide: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'hide' }),
+    open: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'open' }),
     retry: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'retry' }),
-    allowAssistants: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'allowAssistants' }),
-    setAssistants: on => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setAssistants', on }),
-    setPlan: on => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setPlan', on }),
     setWork: on => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setWork', on }),
-    reconnectAssistants: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'reconnectAssistants' }),
     openPlanConnect: plan => ipcRenderer.invoke(MATRIX_WORK_IPC.request, plan ? { kind: 'openPlanConnect', plan } : { kind: 'openPlanConnect' }),
     readConnections: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readConnections' }),
-    readRelay: (principal, roomId) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readRelay', principal, roomId }),
-    selectRelay: (principal, expectedRevision, model, plan) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'selectRelay', principal, expectedRevision, model, ...(plan ? { plan } : {}) }),
-    stopRelay: (roomId, eventId) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'stopRelay', roomId, eventId }),
+    readLocalPlans: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readLocalPlans' }),
+    localPlanAction: (plan, action) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'localPlanAction', plan, action }),
+    readPlanLabels: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readPlanLabels' }),
+    readAgentPlans: principal => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readAgentPlans', principal }),
+    selectRelay: (principal, model, plan, effort) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'selectRelay', principal, model, ...(plan ? { plan } : {}), ...(effort ? { effort } : {}) }),
     readPlanConsent: plan => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readPlanConsent', ...(plan ? { plan } : {}) }),
     setPlanConsent: (consent, plan) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setPlanConsent', consent, ...(plan ? { plan } : {}) }),
     revokePlanConsent: plan => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'revokePlanConsent', ...(plan ? { plan } : {}) }),
@@ -254,6 +269,9 @@ const bridge: MatrixUiBridge = {
       ipcRenderer.invoke(channel.ui, { kind: 'videoConsentAllow' }) as Promise<MatrixVideoConsentAllowResult>,
     revokeVideoConsent: () =>
       ipcRenderer.invoke(channel.ui, { kind: 'videoConsentRevoke' }) as Promise<MatrixVideoConsentRevokeResult>,
+    connectAtumFree: () => ipcRenderer.invoke(channel.ui, { kind: 'subscriptionAtumFreeConnect' }),
+    cancelAtumFree: () => ipcRenderer.invoke(channel.ui, { kind: 'subscriptionAtumFreeCancel' }),
+    disconnectAtumFree: () => ipcRenderer.invoke(channel.ui, { kind: 'subscriptionAtumFreeDisconnect' }),
     connectOpenCode: value =>
       ipcRenderer.invoke(channel.ui, { kind: 'subscriptionOpenCodeSave', value }) as Promise<MatrixSubscriptionKeyResult>,
     disconnectOpenCode: async () => {
@@ -337,7 +355,7 @@ const bridge: MatrixUiBridge = {
     history: before => ipcRenderer.invoke(channel.ui, { kind: 'walletHistory', before })
   },
   voice: {
-    microphone: roomId => ipcRenderer.invoke(MATRIX_VOICE_IPC.microphone, roomId),
+    microphone: (roomId, mode) => ipcRenderer.invoke(MATRIX_VOICE_IPC.microphone, roomId, mode),
     settings: roomId => ipcRenderer.invoke(MATRIX_VOICE_IPC.request, { kind: 'settings', roomId }),
     transcribe: (roomId, dataUrl, mimeType) =>
       ipcRenderer.invoke(MATRIX_VOICE_IPC.request, { kind: 'transcribe', roomId, dataUrl, mimeType }),
@@ -501,13 +519,13 @@ const bridge: MatrixUiBridge = {
   },
   windowFacts: () => ipcRenderer.invoke(MATRIX_WINDOW_CHANNELS.facts),
   onDocumentClose: prepare => {
-    const receive = (_event: Electron.IpcRendererEvent, id: unknown) => {
+    const receive = (_event: Electron.IpcRendererEvent, id: unknown, updating: unknown) => {
       if (typeof id !== 'string') {
         return
       }
 
       void Promise.resolve()
-        .then(prepare)
+        .then(() => prepare(updating === true))
         .then(
           () => ipcRenderer.send(MATRIX_WINDOW_CHANNELS.documentCloseReady, id, true),
           () => ipcRenderer.send(MATRIX_WINDOW_CHANNELS.documentCloseReady, id, false)
@@ -629,6 +647,7 @@ const bridge: MatrixUiBridge = {
         kind: 'agentDesk',
         agentPrincipal,
         read: request.read,
+        ...(request.read === 'schedule' && request.summary ? { summary: true } : {}),
         ...(request.read === 'files' && request.path !== undefined ? { path: request.path } : {})
       })
   },

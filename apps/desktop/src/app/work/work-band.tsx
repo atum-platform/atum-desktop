@@ -1,36 +1,48 @@
 import { useEffect, useState } from 'react'
 
-import { FolderPlus, GitBranch, MessagePlus } from '@/lib/icons'
-import { MatrixPlusMenu } from '@/matrix/plus-menu'
+import { Tip } from '@/components/ui/tooltip'
+import { LayoutSidebarRight } from '@/lib/icons'
+import { setMatrixNavLocal } from '@/matrix/navigation-history'
+import { rightPanelToggleCopy } from '@/matrix/right-panel'
 
-import type { MatrixWorkBridge, WorkBandCommand, WorkSidebarSnapshot, WorkSurfaceModeSnapshot } from '../../../shared/matrix-work'
+import type { MatrixWorkBridge, WorkSidebarSnapshot, WorkSurfaceModeSnapshot } from '../../../shared/matrix-work'
 
 import type { WorkWords } from './copy'
 
 /**
- * New, as the plus menu every screen has (layout r2 §4, owner 2026-11-24): T3's own pencil mapped
- * through the host chrome. New thread ⌘N, New thread in a worktree, then Add project; each runs T3's
- * own command in the owner view. Absent bridge: no button.
+ * The open thread's right panel, toggled from the title bar's right as every screen's panel is (owner
+ * 2026-11-25): the same button Chat, Team Space and Drive wear, running T3's own rightPanel.toggle.
+ * Absent while the view offers no panel (no thread open, or an older view that does not report one).
  */
-export function WorkRosterControls({ bridge, copy }: { bridge: Pick<MatrixWorkBridge, 'runCommand'>; copy: WorkWords }) {
-  if (!bridge.runCommand) {
+export function WorkRightPanelToggle({
+  bridge,
+  locale,
+  state
+}: {
+  bridge: Pick<MatrixWorkBridge, 'runCommand'>
+  locale: Parameters<typeof rightPanelToggleCopy>[0]
+  state: WorkSidebarSnapshot['rightPanel']
+}) {
+  if (!state || !bridge.runCommand) {
     return null
   }
 
-  const run = (command: WorkBandCommand) => void bridge.runCommand?.(command).catch(() => false)
+  const open = state === 'open'
+  const label = open ? rightPanelToggleCopy(locale).hide : rightPanelToggleCopy(locale).show
 
   return (
-    <div className="flex shrink-0 items-center [-webkit-app-region:no-drag]" data-atum-work-roster-controls>
-      <MatrixPlusMenu
-        items={[
-          { id: 'thread', label: copy.band.newThread, icon: <MessagePlus aria-hidden />, shortcut: '⌘N', onSelect: () => run('chat.new') },
-          { id: 'worktree', label: copy.band.newWorktreeThread, icon: <GitBranch aria-hidden />, onSelect: () => run('chat.newWorktree') },
-          { id: 'project', label: copy.band.addProject, icon: <FolderPlus aria-hidden />, separated: true, onSelect: () => run('project.add') }
-        ]}
-        label={copy.band.newMenu}
-        screen="work"
-      />
-    </div>
+    <Tip label={label}>
+      <button
+        aria-label={label}
+        aria-pressed={open}
+        className="atum-icon-btn relative size-7"
+        data-atum-work-right-panel-toggle
+        onClick={() => void bridge.runCommand?.('rightPanel.toggle').catch(() => false)}
+        type="button"
+      >
+        <LayoutSidebarRight aria-hidden className="size-[1.0625rem]" strokeWidth={1.6} />
+      </button>
+    </Tip>
   )
 }
 
@@ -94,13 +106,38 @@ export function useWorkSidebar(bridge: Pick<MatrixWorkBridge, 'getSidebar' | 'on
 }
 
 /**
- * The page's name and its mode in one place (owner 2026-11-23: a "Work" title on the left and a
- * Work/Code switch on the right said the same thing twice). With a project open the name IS the
- * switch, "Work · Code", at the left of the band where a page's name sits; the mode is remembered
- * per project by the view's own project settings. With no project open there is nothing to
- * switch, so the band shows the plain name.
+ * The window's ← → step T3's own history first while Work is on screen (layout r2 §1), as they step
+ * Drive's folders, then the window's places. The view says whether its history can step (in its
+ * sidebar report); a step is T3's own history.back / history.forward through the band.
  */
-export function WorkTitle({
+export function useWorkHistoryArrows(bridge: Pick<MatrixWorkBridge, 'runCommand'>, sidebar: WorkSidebarSnapshot | null) {
+  const back = Boolean(bridge.runCommand && sidebar?.back)
+  const forward = Boolean(bridge.runCommand && sidebar?.forward)
+
+  useEffect(() => {
+    setMatrixNavLocal({
+      back,
+      forward,
+      step: delta => void bridge.runCommand?.(delta < 0 ? 'history.back' : 'history.forward').catch(() => false)
+    })
+  }, [back, bridge, forward])
+
+  useEffect(() => () => setMatrixNavLocal(null), [])
+}
+
+/** The page's name in B (layout r1 B). Its mode switch is in C, beside the panel toggle. */
+export function WorkTitle({ copy }: { copy: WorkWords }) {
+  return <h1 className="truncate [font:var(--ak-t-headline)]">{copy.title}</h1>
+}
+
+/**
+ * Work · Code in the title bar's right cluster, just left of the panel toggle, as every screen with modes
+ * wears its switch (layout r1 C and the r2 `work-neutral` board; owner 2026-11-27 "I thought our mock up
+ * was to put it on the right side on the titlebar"). It supersedes the 11-23 name-is-the-switch layout.
+ * The mode is remembered per project by the view's own project settings. With no project open there is
+ * nothing to switch, so there is no switch.
+ */
+export function WorkModeSwitch({
   bridge,
   copy,
   ready
@@ -112,7 +149,7 @@ export function WorkTitle({
   const [snapshot, setSnapshot] = useWorkSurfaceMode(bridge, ready)
 
   if (!snapshot) {
-    return <h1 className="truncate [font:var(--ak-t-headline)]">{copy.title}</h1>
+    return null
   }
 
   const choose = (mode: 'work' | 'code') => {
@@ -127,22 +164,18 @@ export function WorkTitle({
   }
 
   return (
-    <>
-      {/* The page keeps its name for assistive tech; the switch is what the eye reads. */}
-      <h1 className="sr-only">{copy.title}</h1>
-      <div aria-label={copy.band.mode} className="ak-seg shrink-0 [-webkit-app-region:no-drag]" data-atum-work-mode-switch role="group">
-        {(['work', 'code'] as const).map(mode => (
-          <button
-            aria-pressed={snapshot.mode === mode}
-            className={snapshot.mode === mode ? 'is-selected' : undefined}
-            key={mode}
-            onClick={() => choose(mode)}
-            type="button"
-          >
-            {copy.band[mode]}
-          </button>
-        ))}
-      </div>
-    </>
+    <div aria-label={copy.band.mode} className="ak-seg shrink-0 [-webkit-app-region:no-drag]" data-atum-work-mode-switch role="group">
+      {(['work', 'code'] as const).map(mode => (
+        <button
+          aria-pressed={snapshot.mode === mode}
+          className={snapshot.mode === mode ? 'is-selected' : undefined}
+          key={mode}
+          onClick={() => choose(mode)}
+          type="button"
+        >
+          {copy.band[mode]}
+        </button>
+      ))}
+    </div>
   )
 }

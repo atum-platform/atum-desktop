@@ -24,6 +24,7 @@ import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import { accountVerificationTier, appVerificationTier } from '../../shared/verification'
 
 import { matrixAgentAttention, useMatrixAttentionNow } from './agent-attention'
+import { AgentPlaceFor } from './agent-place-icon'
 import { agentStatus } from './agent-roster'
 import { useAppCopy } from './app-copy'
 import { useChatCopy } from './chat-copy'
@@ -50,6 +51,7 @@ import { RosterBadge } from './roster-badge'
 import { MatrixComingSoonRow } from './roster-coming-soon'
 import { RosterAgentMenu, RosterAppMenu, RosterMenuHost, RosterRoomMenu } from './roster-context-menu'
 import { useRosterCopy } from './roster-copy'
+import { filterMatrixRosterByKind, type MatrixRosterFilter } from './roster-filter'
 import {
   filterMatrixRoster,
   isAppBotRoom,
@@ -77,6 +79,8 @@ interface MatrixRosterConversationsProps {
   cloudOnly?: boolean
   /** Names only; the account-scoped shell owns this window's query. */
   query?: string
+  /** The filter beside the search (roster-filter.ts); `all` when absent. */
+  filter?: MatrixRosterFilter
   /** Results rendered by the account shell above this local roster (people, company rooms/messages). */
   externalResultCount?: number
   /** Suppresses the final empty state while those external sources are still answering. */
@@ -886,6 +890,7 @@ export function MatrixRosterConversations({
   externalResultCount = 0,
   externalSearching = false,
   fail,
+  filter = 'all',
   onAppInfo,
   onEditAgent,
   onOpen,
@@ -924,8 +929,10 @@ export function MatrixRosterConversations({
     projectionAll.groups.some(({ agent }) => agent.answering === 'cloud' && agent.macRole !== 'answering')
   )
 
+  const filtered = filter !== 'all'
+
   const projection = filterMatrixRoster(
-    projectionAll,
+    filterMatrixRosterByKind(projectionAll, filter, snapshot.identity?.userId),
     query,
     t.matrixShell.assistantName,
     [founderCopy.name, founderCopy.subtitle, ...(founderHandle ? [founderHandle] : [])],
@@ -1111,6 +1118,8 @@ export function MatrixRosterConversations({
           // A named agent with no chat yet starts one: its row is never a dead end.
           const reachable = ready && !assistantOpening && (agent.isDefault || Boolean(target) || Boolean(agent.userId))
           const statusId = status || accessEnded ? `matrix-agent-status-${agent.principal}` : undefined
+          // Where it is working (the cloud or a Mac), beside its name; nothing while that is unknown.
+          const placeId = `${ids}-${agent.principal}-place`
 
           const badgeId = badge ? `matrix-agent-unread-${agent.principal}` : undefined
 
@@ -1140,7 +1149,7 @@ export function MatrixRosterConversations({
                     aria-busy={assistantOpening || undefined}
                     aria-current={here ? 'page' : undefined}
                     aria-describedby={
-                      [dotId, statusId, workingId, previewId, badgeId].filter(Boolean).join(' ') || undefined
+                      [dotId, statusId, workingId, previewId, badgeId, placeId].filter(Boolean).join(' ') || undefined
                     }
                     aria-label={name}
                     className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-[inherit] ps-2 pe-2 text-left"
@@ -1184,6 +1193,7 @@ export function MatrixRosterConversations({
                       )}
                     </span>
                     <RosterLines
+                      adornment={<AgentPlaceFor accountUserId={snapshot.identity?.userId} agent={agent} labelId={placeId} />}
                       badge={badge}
                       badgeId={badgeId}
                       preview={searchHandle ?? pausedHire?.[0] ?? statusLine ?? preview ?? agent.title}
@@ -1221,11 +1231,11 @@ export function MatrixRosterConversations({
             </section>
           )
         })}
-        {!searching && agentActions}
+        {!searching && !filtered && agentActions}
         {(founder ||
           projection.founderDraft ||
           chatEntries.length > 0 ||
-          (!searching && children)) && (
+          (!searching && !filtered && children)) && (
           <h2 className="px-2 pt-3 pb-1 text-(length:--atum-t-label) font-medium tracking-wide text-(--atum-ink-muted)">
             {t.atum.roster.specialists}
           </h2>
@@ -1319,7 +1329,7 @@ export function MatrixRosterConversations({
             />
           )
         })}
-        {!searching && children}
+        {!searching && !filtered && children}
       </RosterMenuHost>
     </nav>
   )

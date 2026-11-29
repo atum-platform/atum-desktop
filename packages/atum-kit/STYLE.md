@@ -71,7 +71,7 @@ cheap"). Ink carries everything.
 | Ink           | `--ak-ink`, `--ak-ink-2`, `--ak-ink-3`                                   | text, strongest to quietest. `--ak-ink-3` is the lowest text tone |
 | Icon-only ink | `--ak-ink-4`                                                             | icons and strokes, **never text**                                 |
 | On ink        | `--ak-on-ink`                                                            | text on an ink fill (primary button, badge, tooltip)              |
-| Your bubble   | `--ak-bubble-own`, `-hover`, `--ak-on-bubble-own`                        | your own chat bubble: ink in light, a raised grey in dark         |
+| Your bubble   | `--ak-bubble-own`, `-hover`, `--ak-on-bubble-own`                        | your own chat bubble: ink in light, near-white with ink in dark   |
 | Lines         | `--ak-line`, `--ak-line-2`                                               | one hairline; the strong one only where a field needs an edge     |
 | Fills         | `--ak-fill-quiet`, `-hover`, `-press`, `-selected`                       | quiet surfaces, states                                            |
 | Danger        | `--ak-danger`, `-fill`, `-hover`                                         | destructive actions, errors, the mention badge                    |
@@ -265,9 +265,14 @@ exceptions.
   after the one before. A new day, the unread line and the typing row break
   it.
 - **Your own messages** are the one strong bubble on the right
-  (`--ak-bubble-own` with `--ak-on-bubble-own`): ink in light; a raised grey
-  (#3d3f47) with near-white text in dark, because inverted ink glares there
-  (2026-10-28). While being edited, a turn returns to the quiet field.
+  (`--ak-bubble-own` with `--ak-on-bubble-own`): ink with white text in light;
+  near-white (#ecedf0) with ink text (#17181c) in dark (owner 2026-11-28,
+  replacing the 2026-10-28 raised grey, which read as "mine" by alignment
+  alone). Targets: at least 3:1 between your bubble and the quiet one, and
+  4.5:1 for everything drawn on yours. In both themes, what sits on your bubble (a
+  reply quote, "in thread", a file chip, a code fence) takes the bubble's own
+  ink, quietened, never the window's ink tones (owner 2026-11-28). While being edited, a
+  turn returns to the quiet field.
 - **Team space channels read like Slack** (owner, 2026-10-25, reconfirmed
   2026-10-28): flat runs, edge to edge, for people and assistants alike. A
   36 px round face, the bold name and the time open a run; later lines show
@@ -493,6 +498,16 @@ permission missing) uses these patterns; the canvas's States board lists them.
   sections, no explanatory text. The panel never opens by itself; the
   chat's working line has a plain **Watch** that opens it on the agent's
   tab.
+  (2026-11-28, agent card revamp) The agent's tab is its card, shaped like
+  a profile: face 64 px, name in Title, @handle in Body ink-3, a "…" menu
+  for photo, rename, handle, pet and Delete (danger ink, after a
+  separator). Now, then one state notice (`.ak-notice`) at most, then
+  About (three plain lines, Edit opens the editor), then **On its own**,
+  **In this chat** and **Can use** as `.ak-section` labels over grouped
+  rows with an 18 px Phosphor Light glyph in ink-2 and the hairline from
+  the label, then **Files** (newest three, Show all files). 24 px sides,
+  24 px between sections. No balances, no placement words, no
+  explanatory paragraphs.
 - **Connections sources**: one row per source, its glyph in a small sunk tile
   before the name (body-strong) and one line, the switch at the end
   (2026-10-31). Documents read as a page, never as

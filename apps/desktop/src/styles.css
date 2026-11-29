@@ -2727,6 +2727,14 @@ html[data-atum-vibrancy] [data-atum-main][data-atum-team-roster] [data-matrix-co
   padding-inline-end: calc(var(--atum-panel-gap) + 0.75rem);
 }
 
+/* Work: the view paints its own two cards, the thread list and the thread, on a transparent ground
+   (atum-work's `panels` sidebar), so the frame shows between them as it does between every screen's
+   left panel and main card. The joined main card under the whole view would fill that gap. While the
+   view is away the host draws the quiet state on its own card (work-screen.tsx). */
+[data-atum-main]:has([data-atum-work])::before {
+  content: none;
+}
+
 /* Work: the bell ends one header inset inside the view's thread list, as the chat roster's does. The
    header's own start inset and that end inset come off the list's reported edge. */
 [data-atum-work][data-atum-work-roster] > [data-atum-main-header] > :first-child {
@@ -2913,6 +2921,13 @@ article.company-board-card:hover {
 
 .atum-icon-btn:active {
   background: var(--atum-pressed);
+  color: var(--atum-ink);
+}
+
+/* A toggle that is on (the right-panel toggle while its panel is open, layout r1 C) reads pressed,
+   the same on every screen. */
+.atum-icon-btn[aria-pressed='true'] {
+  background: var(--atum-hover);
   color: var(--atum-ink);
 }
 
@@ -3606,9 +3621,9 @@ body:has(.atum-shell) [data-slot='sheet-overlay'] {
   padding-right: 1.625rem;
 }
 
-/* Your own turn is the one strong bubble (Atum Kit 0.1, mock 1a): ink in light, a raised grey in
-   dark so it never glares; everyone else's is the quiet bubble, so yours are found at a glance
-   without any colour. */
+/* Your own turn is the one strong bubble (Atum Kit 0.1, mock 1a): ink with white text in light,
+   near-white with ink text in dark (owner 2026-11-28); everyone else's is the quiet bubble, so
+   yours are found at a glance without any colour. */
 .atum-shell .composer-human-message,
 .atum-pet-chat .composer-human-message {
   border-color: transparent;
@@ -3629,6 +3644,22 @@ body:has(.atum-shell) [data-slot='sheet-overlay'] {
 .atum-shell .composer-human-message a {
   color: inherit;
   text-decoration: underline;
+}
+
+/* Your bubble inverts the window (ink in light, near-white in dark), so the window's own ink tones
+   would vanish on it (a light reply quote was 1.6:1). In both themes (owner 2026-11-28) the ink
+   roles inside it (a reply quote, its "in thread", a file chip, a code fence's hairline, the
+   quote's hover) take the bubble's own ink, quietened, at least 4.5:1. A bubble being edited is
+   back on the quiet field and keeps the window's inks. */
+:is(.atum-shell, .atum-pet-chat) .composer-human-message:not([data-slot='aui_edit-composer-root'] *) {
+  --atum-ink: var(--ak-on-bubble-own);
+  --atum-ink-soft: color-mix(in srgb, var(--ak-on-bubble-own) 84%, var(--ak-bubble-own));
+  --atum-ink-muted: color-mix(in srgb, var(--ak-on-bubble-own) 68%, var(--ak-bubble-own));
+  --atum-ink-faint: color-mix(in srgb, var(--ak-on-bubble-own) 66%, var(--ak-bubble-own));
+  --dt-muted-foreground: var(--atum-ink-muted);
+  --atum-line: color-mix(in srgb, var(--ak-on-bubble-own) 18%, transparent);
+  --dt-border: var(--atum-line);
+  --atum-hover: color-mix(in srgb, var(--ak-on-bubble-own) 7%, transparent);
 }
 
 /* An edit happens in the box itself, so the bubble being edited goes back to the quiet field. */
@@ -6235,6 +6266,12 @@ body:has(.atum-shell) .notice-band:focus-visible {
   align-self: flex-end;
 }
 
+/* A hire or skill that is "Coming soon" (owner, 2026-11-25): greyed, still readable and openable. */
+.atum-store-card--soon .atum-store-art,
+.atum-store-card--soon .ak-btn {
+  opacity: 0.55;
+}
+
 .atum-store-art {
   display: grid;
   flex-shrink: 0;
@@ -7636,6 +7673,16 @@ body:has(.atum-shell) .atum-assistant-card-compact[data-slot='dialog-content'] {
   padding-bottom: 1.25rem;
 }
 
+/* The side panel beside the agent's chat: 24 px sides, the header with room for its "…" (revamp). */
+.atum-card-body[data-placement='panel'] {
+  padding-inline: 1.5rem;
+  padding-top: 1.5rem;
+}
+
+.atum-card-body .atum-card-header {
+  position: relative;
+}
+
 .atum-card-header {
   display: flex;
   flex-direction: column;
@@ -7828,6 +7875,61 @@ body:has(.atum-shell) .atum-assistant-card-compact[data-slot='dialog-content'] {
   margin-top: 0;
 }
 
+/* Agent card revamp (2026-11-28): a row's 18 px Phosphor Light glyph in ink-2 before its label, and
+   the hairline above such a row starts at the label, not the glyph (Atum Kit STYLE §13). */
+.atum-card-row-glyph {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+  color: var(--ak-ink-2);
+}
+
+.atum-card-section .atum-settings-row:has(> .atum-card-row-glyph)::before {
+  left: 2.75rem;
+}
+
+/* The one state notice under the header (paused, not set up): the kit notice at full width. */
+.atum-card-notice {
+  text-align: start;
+}
+
+/* About: the summary reads as prose, three lines at most; the full text lives in its editor. */
+.atum-card-about {
+  display: -webkit-box;
+  overflow: hidden;
+  /* Margins, not padding: a clamped box clips at its padding edge, so padding would show a 4th line. */
+  margin: 0.6875rem 0.875rem;
+  color: var(--atum-ink);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+}
+
+.atum-card-about[data-empty] {
+  color: var(--atum-ink-faint);
+}
+
+/* The About editor's lines sit flush with its fields. */
+[data-assistant-card-about-editor] .atum-settings-section-foot {
+  padding-inline: 0;
+}
+
+/* The handle under the name: Body in ink-3, a tooltip says what it is for. */
+.atum-card-handle {
+  margin-top: 0.125rem;
+  color: var(--ak-ink-3);
+  font-size: var(--atum-t-ui);
+}
+
+/* The header's "…": top right of the card body, quiet until hovered. */
+.atum-card-more {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+
 .atum-settings-row.atum-card-field-row {
   flex-direction: column;
   align-items: stretch;
@@ -7850,7 +7952,7 @@ textarea.atum-input.atum-card-field {
   resize: none;
 }
 
-body:has(.atum-shell) .atum-assistant-card textarea.atum-input.atum-card-field:focus {
+body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-editor]) textarea.atum-input.atum-card-field:focus {
   box-shadow: var(--atum-glass-edge);
 }
 
@@ -8443,4 +8545,11 @@ body:has(.atum-shell) [data-slot='notification-region'] [data-slot='alert'][data
   border: thin solid var(--atum-panel-line);
   border-radius: var(--control-radius);
   background: var(--atum-main-bg);
+}
+
+/* Zone D's one search field (matrix/panel-search.tsx): its own × clears it, so no native cancel glyph. */
+[data-atum-panel-search] input::-webkit-search-cancel-button,
+[data-atum-panel-search] input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  display: none;
 }

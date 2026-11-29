@@ -37,13 +37,11 @@ import {
 } from '@/app/atum/shell-surface'
 import { ComposerSurface } from '@/app/chat/composer/composer-surface'
 import { AccountConnectSheet } from '@/app/connections/connect-sheet'
-import { openAccountConnect } from '@/app/connections/store'
+import { FirstRunConnections } from '@/app/connections/first-run-connections'
+import { useFirstRunAutoPick } from '@/app/connections/use-first-run-auto-pick'
 import { workCopy } from '@/app/work/copy'
 import { WorkRelayMessageLine } from '@/app/work/relay-chrome'
-import { workRelayFallbackReason, workRelayPickerView, workRelayTurnChrome } from '@/app/work/relay-view'
-import { $work, $workActive, connectWorkBridge, loadWorkEnrollmentDeferred, setWorkActive, workOnRail } from '@/app/work/store'
-import { $workRelayRooms } from '@/app/work/store'
-import { useWorkRelayRoom } from '@/app/work/use-relay'
+import { $work, $workActive, connectWorkBridge, setWorkActive, workOnRail } from '@/app/work/store'
 import { WorkScreen } from '@/app/work/work-screen'
 import { MarkdownContent } from '@/components/assistant-ui/markdown-surface'
 import { Button } from '@/components/ui/button'
@@ -59,10 +57,9 @@ import {
 import { EmptyState } from '@/components/ui/empty-state'
 import { NoticeBand } from '@/components/ui/error-state'
 import { Loader } from '@/components/ui/loader'
-import { SearchField } from '@/components/ui/search-field'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Switch } from '@/components/ui/switch'
-import { Tip } from '@/components/ui/tooltip'
+import { Tip, TipNative } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
 import { appSurfaceIcon } from '@/lib/atum-app-surface-icons'
@@ -136,7 +133,6 @@ import {
   type MatrixCompanyPresentationBinding
 } from '../../shared/matrix-company-presentation'
 import { isCompanyPrivateCosClaim } from '../../shared/matrix-company-private-cos'
-import type { MatrixCompanyMessageSearchResult } from '../../shared/matrix-company-search'
 import { matrixMessageBackupAvailable, matrixMessageDecryptionReason } from '../../shared/matrix-decryption-reason'
 import { matrixDisplayMode } from '../../shared/matrix-display-preferences'
 import { type MatrixDraftTarget, matrixDraftText } from '../../shared/matrix-drafts'
@@ -148,6 +144,8 @@ import {
 } from '../../shared/matrix-notes-self'
 import type { MatrixPageId } from '../../shared/matrix-pages'
 import type { MatrixProfileTarget } from '../../shared/matrix-profile'
+import { matrixHumanVoiceRoom } from '../../shared/matrix-rich-content'
+import type { MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
 import type { MatrixSavedMessagesSnapshot } from '../../shared/matrix-saved-messages'
 import { isMatrixVerificationPending } from '../../shared/matrix-security'
 import { matrixFoldSubscriptionFallbacks, matrixLatestAnswerFallback } from '../../shared/matrix-subscription-fallback'
@@ -155,12 +153,13 @@ import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
 import {
   isMatrixTransientLine,
   matrixHideEndedTransientLines,
-  matrixLiveWorkingLine
+  matrixLiveWorkingLine,
+  matrixWorkingLine
 } from '../../shared/matrix-transient-lines'
 import { matrixTurnQuote } from '../../shared/matrix-turn-intake'
 import type { MatrixWindowFacts } from '../../shared/matrix-window'
 import type { MatrixWindowFailureSource } from '../../shared/matrix-window-failure'
-import { WORK_RELAY_PLANS, workRelayNoticePlan } from '../../shared/matrix-work-relay'
+import { workRelayNoticePlan } from '../../shared/matrix-work-relay'
 import { DAILY_TURNS_DEFAULT, effectiveMode, roomBudget } from '../../shared/room-participation'
 
 import { MATRIX_SNAPSHOT_UNAVAILABLE, MatrixAccountUnavailable, matrixAccountUnavailable } from './account-unavailable'
@@ -172,7 +171,12 @@ import {
 } from './agent-attention'
 import { matrixAgentDeskAgent, matrixAgentDeskSteers } from './agent-desk-model'
 import { useMatrixAgentHandleBackfill } from './agent-handle-backfill'
-import { agentHomeTitleIconShown, MatrixAgentHomeRow } from './agent-home-control'
+import { agentTitleHomeControlShown, MatrixAgentTitlePlace } from './agent-home-control'
+import { bindAgentPlansAccount } from './agent-plans-store'
+import { NewAssistantButton } from './agent-roster'
+import { agentScreenAutoOpen, agentScreenNativeRunning } from './agent-screen/auto-open'
+import { agentScreenTransport } from './agent-screen/transport'
+import { useAgentScreenStatus } from './agent-screen/use-status'
 import { authorizedBotApi, botApiAppForMessage, isBotApiRoom } from './app-bots/bot-api'
 import { MatrixBotApiKeyboard, MatrixBotApiText } from './app-bots/bot-api-text'
 import { MatrixBotApiPhotoView } from './app-bots/bot-photo'
@@ -209,6 +213,7 @@ import {
   withAssistantNames
 } from './assistant-card'
 import { useAssistantCardCopy } from './assistant-card/copy'
+import { MatrixAssistantInfoPanel, matrixAssistantPanelRoom } from './assistant-info-panel'
 import { matrixComposerHint, useAttentionCopy } from './attention-copy'
 import {
   MatrixAttentionAnnouncer,
@@ -216,6 +221,7 @@ import {
   useMatrixApprovalSheet,
   useMatrixAttentionSummary
 } from './attention-indicator'
+import { checkpointBrowserForUpdate } from './browser-update-checkpoint'
 import { useChatCopy } from './chat-copy'
 import {
   aboutAppBot,
@@ -298,7 +304,7 @@ import { MatrixChatMenu } from './conversation-menu'
 import { ConversationRetryLine } from './conversation-recovery'
 import { useMatrixCopy } from './copy'
 import { MatrixUpdateFooter } from './desktop-settings'
-import { $matrixDestinationRequests } from './destination-requests'
+import { $matrixComposerAsk, $matrixDestinationRequests } from './destination-requests'
 import { MatrixApprovalSheet } from './device-approval'
 import { matrixDeviceHealthCopy, MatrixDeviceHealthNotice } from './device-health-notice'
 import { focusDialogField, MatrixDialogHeader } from './dialog-header'
@@ -325,6 +331,8 @@ import {
   matrixFirstRunPlace,
   MatrixFolderAccessRecovery
 } from './first-run-card'
+import { firstRunGreetingSeed, firstRunGreetingSent, withoutFirstRunGreetingSeed } from './first-run-greeting'
+import { FirstRunGreetingSender } from './first-run-greeting-sender'
 import { MatrixForwardDialog } from './forward-dialog'
 import {
   matrixForwardNeedsLocalInvocation,
@@ -337,7 +345,7 @@ import { $founderDraftOpen, closeFounderDraft, useFounderChatRequests } from './
 import { FounderHeaderIdentity } from './founder/header-identity'
 import { FounderIntroCard } from './founder/intro-card'
 import { isFounderRoom } from './founder/roster-founder'
-import { MatrixGoogleConnectNudge } from './google-connection-settings'
+import { accountUsesAtumFree, MatrixGoogleConnectNudge } from './google-connection-settings'
 import { MatrixGoogleWriteProposals } from './google-write-card'
 import { AssistantGreeting } from './greeting'
 import {
@@ -349,6 +357,7 @@ import {
 import { MatrixGroupHeaderTopic } from './group-details'
 import { groupRecipientChoice, useGroupRoomPolicy } from './group-room-policy'
 import { groupRoomCopy, GroupRoomSettings } from './group-room-settings'
+import { GroupThreadPreview } from './group-thread-preview'
 import { HermesPrompts } from './hermes-prompts'
 import {
   $matrixHistoryReveal,
@@ -357,6 +366,7 @@ import {
   companyHistoryRevealProjected,
   revealMatrixHistoryMessage
 } from './history-search'
+import { registerInAppBrowser } from './in-app-links'
 import { invocationCopy, invocationNoticeVisible } from './invocation-notice'
 import { MatrixLanguageProvider } from './language'
 import { matrixChatRoomToOpen, matrixRememberedChat, rememberMatrixLastChat } from './last-chat'
@@ -420,14 +430,13 @@ import {
   mergeOutgoingEchoes,
   settleOutgoingEcho
 } from './outgoing-echo'
+import { MatrixPanelSearch, MatrixPanelSearchRow } from './panel-search'
 import { MatrixPeerIdentityPanel } from './peer-identity-panel'
 import { directRoomWith } from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
 import { PersonHandleLine } from './person-handle-line'
 import {
-  bindMatrixHandleOwner,
   bindMatrixHandleOwnerFromSnapshot,
-  rememberMatrixHandle,
   useMatrixChatPeople,
   useMatrixHandles,
   useMatrixPeople
@@ -458,6 +467,8 @@ import { useMatrixReadAttention } from './read-attention'
 import { matrixFirstUnreadMessageId } from './read-marker'
 import { matrixReadinessCopy, matrixSetupCooldown } from './readiness-copy'
 import { ResultRecoveryOutcome, useResultRecovery } from './result-recovery'
+import { MatrixRichContentDialog } from './rich-content-dialog'
+import { MatrixRichRow } from './rich-row'
 import {
   $matrixRightPanel,
   MATRIX_RIGHT_PANEL_MIN_WINDOW,
@@ -465,13 +476,22 @@ import {
   rightPanelToggleCopy,
   setMatrixRightPanel
 } from './right-panel'
-import { anyAgentPrompts, assistantTarget, primaryAgent, snapshotForRoom } from './room-agent'
+import { anyAgentPrompts, assistantTarget, primaryAgent, roomAgentActivity, snapshotForRoom } from './room-agent'
+import { RoomUpgradeBand } from './room-upgrade-band'
 import { MatrixRosterConversations } from './roster-conversations'
 import { useRosterCopy } from './roster-copy'
-import { MatrixRosterCreate, type MatrixRosterCreation } from './roster-create'
+import { matrixCanCreateAssistant, MatrixRosterCreate, type MatrixRosterCreation } from './roster-create'
 import { useRosterCreateCopy } from './roster-create-copy'
-import { matrixRosterGlobalSearchPending, useMatrixRosterGlobalSearch } from './roster-global-search'
-import { matrixPrimaryAgentName, matrixRosterAgentName, normalizeMatrixRosterQuery, projectMatrixRoster } from './roster-model'
+import {
+  $matrixRosterFilterByAccount,
+  availableMatrixRosterFilters,
+  effectiveMatrixRosterFilter,
+  matrixRememberedRosterFilter,
+  rememberMatrixRosterFilter
+} from './roster-filter'
+import { MatrixRosterFilterButton } from './roster-filter-button'
+import { type MatrixRosterHit, MatrixRosterMessageResults, useRosterSearchCopy } from './roster-message-results'
+import { matrixPrimaryAgentName, matrixRosterAgentName, projectMatrixRoster } from './roster-model'
 import { matrixAgentConversationRoom } from './roster-preview'
 import { $matrixDeviceToShow, VerificationPrompt } from './security-panel'
 import { MatrixSendState } from './send-state'
@@ -555,10 +575,12 @@ import { MatrixTurnHandoffActions } from './turn-handoff'
 import { MatrixAgentWorking } from './typing-indicator'
 import { MatrixUndecryptableMessage } from './undecryptable-message'
 import { useMatrixCloudStop } from './use-cloud-stop'
+import { useRosterSearch } from './use-roster-search'
 import { useShellShortcuts } from './use-shell-shortcuts'
 import { useVideoConsentAsk } from './video-consent-ask'
 import { VideoConsentCard } from './video-consent-card'
 import { MatrixVoiceDictation, useMatrixReadAloud } from './voice'
+import { MatrixVoiceLedge, MatrixVoiceStart, useMatrixVoiceNote } from './voice-note/composer'
 import { matrixWalletCopy } from './wallet-copy'
 import { useMatrixWalletHistory } from './wallet-ui'
 import { MatrixWebPreviewOfferCard } from './web-preview-offer'
@@ -579,9 +601,6 @@ declare global {
     atumMatrix: MatrixUiBridge
   }
 }
-
-/** The working line's Watch stays hidden until a cloud agent's screen can be watched (owner 2026-11-21). */
-const DESK_WATCH_SHOWN: boolean = false
 
 const initial: MatrixSnapshot = {
   state: 'signed_out',
@@ -641,6 +660,8 @@ const ConversationActions = createContext<{
   composer?: MatrixComposerActions | null
   /** The newest answer keeps its action row in sight. */
   latestAnswerId?: string
+  /** The assistant's first-run greeting: the Connections block stays right under it in the chat's history. */
+  firstRunGreetingReplyId?: string
   /** Your newest message: nothing under it says "Sent" any more, but the composer keeps its
    * starter prompts only until you have written once. */
   latestOwnId?: string
@@ -816,24 +837,7 @@ function MatrixEventMessageBubble() {
   const privateCosState = privateCosRecords[privateCosKey]
   // Senders, replies, receipts and mentions in a message: names only, never a public @handle.
   const people = useMatrixChatPeople(action?.members, action?.ownerUserId)
-  const sourceMessage = useAuiState(state => state.message.metadata.custom?.matrix) as MatrixMessage
-  const relayRooms = useStore($workRelayRooms)
-  const relayView = action?.room.id ? relayRooms[action.room.id] : undefined
-  const eventId = sourceMessage?.own ? sourceMessage.id : sourceMessage?.replyTo
-  const relayTurn = relayView?.turns.find(each => each.eventId === eventId)
-  const receipt = relayTurn?.receipt
-  const operation = relayView?.status?.openOperation
-
-  const openTurn = relayView?.turns.find(each => each.eventId === operation?.eventId)
-
-  const chrome = workRelayTurnChrome({ receipt,
-    queued: Boolean(sourceMessage?.own && !sourceMessage.pending && !sourceMessage.failed && !receipt && operation && openTurn && sourceMessage.timestamp > openTurn.sentAt),
-    operation: operation?.eventId === eventId ? operation : undefined,
-    fallback: relayView && sourceMessage?.answeredByFallback && workRelayNoticePlan(sourceMessage.answeredByFallback.plan) ? workRelayFallbackReason(sourceMessage.answeredByFallback.reason) : undefined,
-    sentAt: sourceMessage?.own ? sourceMessage.timestamp : relayTurn?.sentAt, now: Date.now(),
-    limit: relayView?.status?.limits.find(each => each.plan === (operation?.plan ?? relayView.status?.selection?.plan)), onBoundMac: true })
-
-  const message = sourceMessage && { ...sourceMessage, relayTurn: chrome.kind !== 'none' && chrome.at === (sourceMessage.own ? 'message' : 'reply') ? chrome : sourceMessage.relayTurn }
+  const message = useAuiState(state => state.message.metadata.custom?.matrix) as MatrixMessage
   const local = useAuiState(state => state.message.metadata.custom?.local) as MatrixTranscriptEntry['local']
   const reply = useAuiState(state => state.message.metadata.custom?.reply) as MatrixMessage | undefined
   const consecutiveReply = useAuiState(state => state.message.metadata.custom?.consecutiveReply) as boolean
@@ -1456,6 +1460,16 @@ function MatrixEventMessageBubble() {
               <MatrixBotApiKeyboard keyboard={botApi.keyboard} />
               {bubbleMeta && <div className="flex justify-end" data-matrix-meta-after>{bubbleMeta}</div>}
             </>
+          ) : message.rich && settled && action ? (
+            <>
+              <MatrixRichRow
+                key={`${action.room.id}:${message.id}`}
+                message={message}
+                room={action.room}
+                save={message.attachment ? () => eventCommand('download') : undefined}
+              />
+              {bubbleMeta && <div className="flex justify-end" data-matrix-meta-after>{bubbleMeta}</div>}
+            </>
           ) : message.attachment && !message.decryptionFailed ? (
             <MatrixFileCard
               action={
@@ -1667,7 +1681,10 @@ function MatrixEventMessageBubble() {
         <SubscriptionFallbackLine className={underText} fallback={message.answeredByFallback} />
       )}
       {message.relayTurn && message.relayTurn.kind !== 'none' && !message.redacted && (
-        <WorkRelayMessageLine chrome={message.relayTurn} className={underText} eventId={message.id} plan={workRelayNoticePlan(message.answeredByFallback?.plan) ?? relayTurn?.plan ?? operation?.plan} roomId={action?.room.id} />
+        <WorkRelayMessageLine chrome={message.relayTurn} className={underText} plan={workRelayNoticePlan(message.answeredByFallback?.plan)} />
+      )}
+      {action?.firstRunGreetingReplyId === message.id && !message.own && (
+        <FirstRunConnections className="mt-(--ak-s2) max-w-[32.5rem]" />
       )}
       {savedScope && saved && (
         <Tip label={savedCopy.marker}>
@@ -1704,20 +1721,17 @@ function MatrixEventMessageBubble() {
           unread={threadSummary.unread}
         />
       )}
-      {threadSummary && !message.thread && action?.openThread && !flat && (
-        <Button
-          className={underText}
-          data-matrix-thread-summary={message.id}
-          onClick={() => action.openThread?.(message.id)}
-          size="sm"
-          variant="text"
-        >
-          <Messages aria-hidden className="size-4" />
-          {threadCopy.replies(threadSummary.replyCount)}
-          {threadSummary.unread && (
-            <span aria-label={threadCopy.unread} className="size-1.5 rounded-full bg-(--atum-accent)" />
-          )}
-        </Button>
+      {!flat && !message.redacted && threadSummary && !message.thread && action?.openThread && (
+        <div className={`w-fit max-w-full ${underText}`}>
+          <TeamSpaceThreadSummary
+            faces={threadSummaryFaces}
+            lastReplyAt={threadSummary.lastActivityAt}
+            messageId={message.id}
+            onOpen={() => action.openThread?.(message.id)}
+            replyCount={threadSummary.replyCount}
+            unread={threadSummary.unread}
+          />
+        </div>
       )}
       {reported && (
         <span className={`text-xs text-(--atum-ink-muted) ${underText}`} role="status">
@@ -2443,8 +2457,6 @@ function MatrixComposer({
   // This room's agent answers in the cloud: its model is the server's choice, read from the
   // platform's model-choice offer (`cloudModel`). No offer leaves Nguyệt Thực, as before.
   const roomAgent = snapshot.agents?.find(agent => agent.principal === room.agentPrincipal)
-  const relayRoom = useWorkRelayRoom(roomAgent?.principal, room.id, snapshot.identity?.userId, fail)
-  const relayFallback = matrixLatestAnswerFallback(contextMessages ?? snapshot.messages, roomAgent?.userId ?? snapshot.assistant?.userId)
   const cloudAnswering = roomAgent?.answering === 'cloud'
   // The selected room's own assistant, not the default one: an agent's model catalog is its own.
   const pickerAgent = roomAgent && !roomAgent.isDefault ? roomAgent : undefined
@@ -2553,7 +2565,14 @@ function MatrixComposer({
   // room without one (a company channel, a chat with people) keeps just the two attach entries.
   const composerAgentPrincipal = room.agentPrincipal ?? (room.assistant ? primaryAgent(snapshot)?.principal : undefined)
 
+  const [richDialog, setRichDialog] = useState<'poll' | 'location'>()
+
+  const richAvailable = !attachClosed && !teamSpaceBox && !recipient && !botApiRoom && !threadRootId &&
+    !privateCos && !room.appBot && !room.assistant && !notesSelfRoom
+
   const plusAvailability: ComposerPlusAvailability = {
+    poll: richAvailable,
+    location: richAvailable,
     photos: !attachClosed && !recipient,
     files: !attachClosed && !recipient,
     routines: Boolean(composerAgentPrincipal && window.atumMatrix.routines),
@@ -2571,6 +2590,13 @@ function MatrixComposer({
 
       case 'files':
         fileInput.current?.click()
+
+        return
+
+      case 'poll':
+
+      case 'location':
+        setRichDialog(kind)
 
         return
 
@@ -3066,6 +3092,14 @@ function MatrixComposer({
 
   // Notes-to-self integration seam: a former winner or changed audience remains readable but
   // cannot receive another Atum send. The SDK repeats this check at the authority boundary.
+  const voiceNote = useMatrixVoiceNote(room.id, onSent)
+
+  const humanVoiceRoom = matrixHumanVoiceRoom(room, [
+    snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(agent => agent.userId)
+  ])
+
+  const voiceRoom = humanVoiceRoom || cloudAssistant
+
   const disabled = channelArchived || channelUnknown || closedForRoom ||
     (room.roomType === MATRIX_NOTES_SELF_ROOM_TYPE && !notesSelfRoom)
 
@@ -3230,7 +3264,9 @@ function MatrixComposer({
     // A bot-api room's addressed message is an ordinary Matrix message the app's host reads;
     // the old turn API would dispatch it twice. Legacy rooms keep the existing route.
     const routedBotTarget =
-      !botApiRoom && addressedBotTarget?.ready && appBridge && !addressedBotProblem ? addressedBotTarget : undefined
+      !threadRootId && !botApiRoom && addressedBotTarget?.ready && appBridge && !addressedBotProblem
+        ? addressedBotTarget
+        : undefined
 
     // Your words show at once, as in any messaging app, on the two paths that post them as
     // your own message: your assistant's chat (here or in the cloud), and a plain room message.
@@ -3955,6 +3991,9 @@ function MatrixComposer({
           {cloudStop.stopped ? matrixAgentStatusText('stopped', locale) : t.cloud.stopRefused}
         </NoticeBand>
       )}
+      {richDialog && richAvailable && !disabled && (
+        <MatrixRichContentDialog close={() => setRichDialog(undefined)} kind={richDialog} roomId={room.id} sent={onSent} />
+      )}
       <ComposerPrimitive.Root
         className="group/composer relative z-30 mx-auto w-[min(var(--composer-width),calc(100%-2rem))] max-w-full shrink-0 rounded-[1rem] pt-2 pb-[var(--composer-shell-pad-block-end)]"
         data-composer-recipe="t3"
@@ -4027,6 +4066,9 @@ function MatrixComposer({
             )}
           </div>
         )}
+        {voiceNote.state.kind !== 'idle' && (
+          <ComposerSurface input={<MatrixVoiceLedge disabled={Boolean(disabled || paused || !voiceRoom)} voice={voiceNote} />} recipe="t3" />
+        )}
         <ComposerSurface
           actions={
             <>
@@ -4057,30 +4099,6 @@ function MatrixComposer({
                     onSubscriptions={onSubscriptions}
                     preferenceScope={`account:${snapshot.identity?.userId ?? 'signed-out'}`}
                     room={room}
-                    workRelay={roomAgent && relayRoom && window.atumMatrix.work?.selectRelay ? WORK_RELAY_PLANS.map(plan => ({
-                      view: workRelayPickerView({ plan, agentPrincipal: roomAgent.principal,
-                        account: relayRoom.account, selection: relayRoom.status?.selection ?? null,
-                        encrypted: room.encrypted, holdsGoogle: snapshot.googleAssistant?.state === 'ready',
-                        limit: relayRoom.status?.limits.find(each => each.plan === plan),
-                        lastTurn: relayFallback && workRelayNoticePlan(relayFallback.plan) === plan ? workRelayTurnChrome({ fallback: workRelayFallbackReason(relayFallback.reason) }) : undefined }),
-                      models: (() => {
-                        const ids = [...new Set(relayRoom.account.facts.filter(fact => fact.provider === plan && fact.status !== 'disconnected')
-                          .flatMap(fact => fact.models ?? []))]
-
-                        return ids.length ? ids.map(id => ({ id, displayName: id })) : undefined
-                      })(),
-                      select: async model => {
-                        const revision = relayRoom.status?.selection?.revision ?? roomAgent.cloudModel?.revision
-
-                        if (revision === undefined) {return { status: 'unavailable' }}
-                        const selection = await window.atumMatrix.work!.selectRelay!(roomAgent.principal, revision, model, plan)
-
-                        if (relayRoom.status) {$workRelayRooms.set({ ...$workRelayRooms.get(), [room.id]: { ...relayRoom, status: { ...relayRoom.status, selection } } })}
-
-                        return { status: 'saved' }
-                      },
-                      fix: fix => openAccountConnect(plan, fix === 'allow' ? 'allow' : 'connect')
-                    })) : undefined}
                   />
                 )}
               {room.assistant && window.atumMatrix.voice && (
@@ -4118,6 +4136,10 @@ function MatrixComposer({
                 >
                   <span aria-hidden className="block size-2.5 rounded-[0.1875rem] bg-current" />
                 </button>
+              ) : !disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
+                !threadRootId && !recipient && !directBotId && !mode && !staged && !draftText.trim() &&
+                voiceRoom && window.atumMatrix.voice ? (
+                <MatrixVoiceStart start={() => void voiceNote.start()} />
               ) : (
                 <MatrixSendButton
                   disabled={disabled || paused || sending}
@@ -4129,6 +4151,7 @@ function MatrixComposer({
               )}
             </>
           }
+          className={voiceNote.state.kind !== 'idle' ? 'hidden' : undefined}
           input={
             <ComposerPrimitive.Input
               aria-describedby={fileTooLarge ? `matrix-file-too-large-${room.id}` : undefined}
@@ -4619,7 +4642,7 @@ function MatrixThreadDetail({
   // The header names the place as the channel's own header does ("#chung"), never the raw room name.
   const placeTitle = useChannelTitle(teamSpaceAccountKey(snapshot.identity), room, (room.name ?? '').trim().replace(/^#/, ''))
   const conversationTitle = useConversationTitle(teamSpaceAccountKey(snapshot.identity), room, room.name?.trim() ?? '')
-  const place = room.companyConversation ? conversationTitle : `#${placeTitle.replace(/^#/, '')}`
+  const place = room.roomType === MATRIX_COMPANY_CHANNEL_TYPE ? `#${placeTitle.replace(/^#/, '')}` : conversationTitle
 
   // The channel's own Chief of Staff: its agent-turns/1.6 working line and interim remarks in this
   // thread are drawn as a personal agent's are in its chat (one live line under the transcript). The
@@ -4828,6 +4851,7 @@ function MatrixThreadDetail({
                 .reverse()
                 .find(message => (message.metadata.custom.matrix as MatrixMessage).own)?.id,
               forward: forwarding.open,
+              pinnedMessages: isTeamSpaceRoom(room) ? undefined : snapshot.pinnedMessages,
               threadRootId: rootId
             }}
           >
@@ -4847,7 +4871,7 @@ function MatrixThreadDetail({
                   ) : undefined
                 }
                 revealMessageId={
-                  historyReveal?.owner === 'company' &&
+                  historyReveal?.owner &&
                   historyReveal.roomId === room.id &&
                   historyReveal.threadRootId === rootId &&
                   historyReveal.accountKey === accountKey
@@ -4941,7 +4965,9 @@ function MatrixThreadPanel({
     requestAnimationFrame(() => {
       const target = opener.current?.isConnected
         ? opener.current
-        : document.querySelector<HTMLElement>('[data-matrix-threads-button], [data-matrix-chat-menu="company"]')
+        : document.querySelector<HTMLElement>(
+            '[data-matrix-threads-button], [data-matrix-chat-menu="company"], [data-matrix-side-panel-opens="info"]'
+          )
 
       target?.focus({ preventScroll: true })
     })
@@ -4963,7 +4989,7 @@ function MatrixThreadPanel({
     window.addEventListener('keydown', escape)
 
     return () => window.removeEventListener('keydown', escape)
-  }, [back, close, view.rootId])
+  }, [back, close, view.fromList, view.rootId])
 
   return (
     <aside
@@ -5260,6 +5286,7 @@ function Conversation({
   const selectedRoomId = room?.id
   const historyReveal = useStore($matrixHistoryReveal)
   const forwarding = useMatrixForwarding(snapshot)
+  const rosterSearchCopy = useRosterSearchCopy()
   const accountKey = snapshot.identity ? `${snapshot.identity.userId}:${snapshot.identity.deviceId}` : 'signed-out'
   const historyMessagesRef = useRef(snapshot.messages)
   const historyThreadsRef = useRef(snapshot.threads ?? [])
@@ -5290,11 +5317,11 @@ function Conversation({
   // renderer window. Room scrollback feeds both the channel and thread projections, so one
   // bounded path can reveal either without a second transcript.
   useEffect(() => {
-    if (historyReveal?.owner !== 'company' && historyReveal?.owner !== 'pinned') {
+    if (!historyReveal?.owner) {
       return
     }
 
-    if (historyReveal.owner === 'company' && historyReveal.accountKey !== accountKey) {
+    if (historyReveal.accountKey !== accountKey) {
       clearExactMatrixHistoryReveal(historyReveal)
 
       return
@@ -5319,8 +5346,8 @@ function Conversation({
 
       clearExactMatrixHistoryReveal(historyReveal)
 
-      if (failed) {failRef.current(new Error(historyReveal.owner === 'company'
-        ? 'matrix_company_search_result_unavailable' : 'matrix_pinned_message_unavailable'))}
+      if (failed) {failRef.current(new Error(historyReveal.owner === 'pinned'
+        ? 'matrix_pinned_message_unavailable' : 'matrix_company_search_result_unavailable'))}
     }
 
     const reveal = () => {
@@ -5356,6 +5383,17 @@ function Conversation({
     }
 
     if (projected()) {
+      reveal()
+
+      return () => {
+        cancelled = true
+        cancelAnimationFrame(jumpFrame)
+      }
+    }
+
+    if (historyReveal.owner === 'roster') {
+      // Selection has already populated the SDK context. Give the renderer its normal
+      // projection/jump window without starting a second, text-independent history walk.
       reveal()
 
       return () => {
@@ -5404,6 +5442,17 @@ function Conversation({
     composerRef.current = next
     setComposerState(next)
   }, [])
+
+  // Words another screen asked for in this chat's box (Drive's "Ask Atum about it"): taken once, here.
+  const composerAsk = useStore($matrixComposerAsk)
+
+  useEffect(() => {
+    if (composerAsk && composer?.ready && composerAsk.roomId === selectedRoomId) {
+      $matrixComposerAsk.set(null)
+      const typed = composer.draft().trim()
+      composer.edit(typed ? `${typed} ${composerAsk.text}` : composerAsk.text)
+    }
+  }, [composer, composerAsk, selectedRoomId])
 
   // One conversation per agent: a chat of the agent's that is no longer its main (0.20's move to
   // a plain room, or a change made on another device) gives way to the main, with what was typed
@@ -5658,8 +5707,18 @@ function Conversation({
       working
     )
 
+  // The first run: the assistant's generated greeting sits inside the welcome card (with Connections under it), not in the
+  // transcript, until the person writes.
+  const greetingReplyId = snapshot.firstRunGreetingReplyId
+
+  const greetingInCard = Boolean(
+    room && greetingReplyId && messages.length === 1 && messages[0]?.id === greetingReplyId && matrixFirstRunPlace(snapshot, room.id)
+  )
+
+  const transcriptMessages = greetingInCard ? [] : messages
+
   const transcript = useExternalStoreRuntime({
-    messages,
+    messages: transcriptMessages,
     convertMessage: (message: (typeof messages)[number]) => message,
     isRunning: false,
     isDisabled: true,
@@ -5699,12 +5758,26 @@ function Conversation({
   const defaultAssistantChat = Boolean(settled && assistantEligible && conversationAgent?.isDefault)
 
   // The new account's first chat: the assistant's welcome opens it, wherever the assistant answers.
+  // The hidden greeting intent and the assistant's answer to it start the room's dialogue, but not the person's: the
+  // welcome (now with the generated greeting) stays until they write (first-run-greeting.ts).
+  const greetingSeedSent = firstRunGreetingSent(room.id)
+
   const firstRunHere = Boolean(
     room.assistant &&
     assistantEligible &&
-    room.dialogue !== 'started' &&
-    messages.length === 0 &&
+    (room.dialogue !== 'started' || greetingSeedSent) &&
+    (messages.length === 0 || greetingInCard) &&
     matrixFirstRunPlace(snapshot, room.id)
+  )
+
+  const greetingReply = greetingInCard ? snapshot.messages.find(message => message.id === greetingReplyId) : undefined
+
+  // The hidden opening intent goes once, through the route the composer uses for this room: the local turn on this Mac,
+  // else the ordinary Matrix send to the cloud-placed assistant (<FirstRunGreetingSender>, below).
+  const greetingSend = firstRunHere && !greetingSeedSent && messages.length === 0 ? room.id : null
+
+  const greetingLocal = Boolean(
+    room.assistant && snapshot.assistantPath !== 'server' && snapshot.readiness && !snapshot.linkedDocument && !cloudRoomAgent(snapshot, room)
   )
 
   const firstRunSkippedHere = Boolean(
@@ -5751,7 +5824,9 @@ function Conversation({
   const notesCopy = matrixTeamSpaceCopy(locale)
   const sidePanelOpen = Boolean(threadView || pinsOpen)
 
-  const openThread = teamSpaceRoom
+  const showThreads = room.membership === 'join' && (teamSpaceRoom || snapshot.threads !== undefined)
+
+  const openThread = showThreads
     ? (rootId: string) => onThreadViewChange({ roomId: room.id, filter: threadView?.filter ?? 'recent', rootId })
     : undefined
 
@@ -5781,6 +5856,9 @@ function Conversation({
             />
           )}
           {room.membership !== 'join' && <ConversationMembership room={room} snapshot={snapshot} />}
+          {room.membership === 'join' && !notesSelfKnownRoom && (room.successor || room.predecessor) && (
+            <RoomUpgradeBand key={room.id} room={room} snapshot={snapshot} />
+          )}
           {snapshot.agentRoster?.state === 'ready' && room.assistant && room.membership === 'join' && !assistantEligible && (
             <NoticeBand tone="notice">{t.matrixShell.assistantHistoryOnly}</NoticeBand>
           )}
@@ -5826,7 +5904,7 @@ function Conversation({
               members: snapshot.members,
               agents: snapshot.agents,
               appBots: snapshot.apps?.apps,
-              threads: teamSpaceRoom ? snapshot.threads : undefined,
+              threads: showThreads ? snapshot.threads : undefined,
               savedMessages: snapshot.savedMessages,
               pinnedMessages: snapshot.pinnedMessages,
               openThread,
@@ -5852,6 +5930,7 @@ function Conversation({
               },
               composer,
               latestAnswerId,
+              firstRunGreetingReplyId: defaultAssistantChat ? snapshot.firstRunGreetingReplyId : undefined,
               latestOwnId,
               firstUnreadId,
               forward: forwarding.open,
@@ -5861,6 +5940,23 @@ function Conversation({
             }}
           >
             <div className="relative min-h-0 flex-1" data-matrix-channel-transcript ref={followTranscriptEnd}>
+              {snapshot.historyFocused && (
+                <Button className="absolute top-2 right-4 z-10" onClick={() => void runMatrixCommand({ kind: 'select', roomId: room.id }).catch(fail)}
+                  size="sm" variant="outline">
+                  {rosterSearchCopy.latest}
+                </Button>
+              )}
+              {greetingSend && (
+                <FirstRunGreetingSender
+                  roomId={greetingSend}
+                  seed={firstRunGreetingSeed(locale, snapshot.ownProfile?.displayName)}
+                  send={body =>
+                    greetingLocal
+                      ? window.atumMatrix.sendTurn(greetingSend, body)
+                      : runMatrixCommand({ kind: 'send', roomId: greetingSend, body })
+                  }
+                />
+              )}
               {appHistory.loading && appHistory.entries.length === 0 && (
                 <p className="px-4 py-2 text-xs text-(--atum-ink-muted)" role="status">
                   {appCopy.loading}
@@ -5886,6 +5982,8 @@ function Conversation({
                   ) : firstRunHere || firstRunSkippedHere ? (
                     <MatrixFirstRunCard
                       assistantName={assistantName}
+                      greeting={greetingReply?.body}
+                      greetingPending={firstRunHere && greetingSeedSent && !greetingReply}
                       key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
                       roomId={room.id}
                       skipped={firstRunSkippedHere}
@@ -5924,13 +6022,16 @@ function Conversation({
                 leading={
                   companyChannel && snapshot.historyStart && snapshot.roomId === room.id ? (
                     <ChannelIntroFor accountKey={teamSpaceAccountKey(snapshot.identity)} room={room} />
+                  ) : defaultAssistantChat && snapshot.historyStart && snapshot.roomId === room.id && !snapshot.firstRunGreetingReplyId ? (
+                    // The primary assistant's Connections stay at the start of its chat once it has messages (owner 11-27).
+                    <FirstRunConnections />
                   ) : undefined
                 }
                 loadEarlier={loadEarlier}
                 loadingIndicator={withVideoConsent(
                   firstLearningProgress ? (
                     <MatrixFirstLearningTiles progress={firstLearningProgress} />
-                  ) : agentTyping || workingLine ? (
+                  ) : (agentTyping || workingLine) && !firstRunHere ? (
                     <MatrixAgentWorking
                       agent={companyPresentation ? undefined : conversationAgent}
                       avatarMxc={
@@ -5998,7 +6099,11 @@ function Conversation({
               )}
               {(defaultAssistantChat || firstRunHere) && <MatrixFolderAccessRecovery snapshot={snapshot} />}
               {defaultAssistantChat && snapshot.firstRunWelcome === 'dismissed' && !firstRunSkippedHere && (
-                <MatrixGoogleConnectNudge access={snapshot.googleAssistant} scope={snapshot.identity?.userId} />
+                <MatrixGoogleConnectNudge
+                  access={snapshot.googleAssistant}
+                  scope={snapshot.identity?.userId}
+                  usesAtumFree={accountUsesAtumFree(snapshot.agents)}
+                />
               )}
               {/* The owner's pending Google writes for this agent chat, read from Shell's list (never
                 from the room) and refreshed on this chat's activity. */}
@@ -6022,7 +6127,7 @@ function Conversation({
                 cloudOnly={cloudOnly}
                 draftTarget={teamSpaceRoom || notesSelfRoom ? { roomId: room.id } : undefined}
                 fail={fail}
-                key={`${snapshot.identity?.userId ?? ''}:${room.id}`}
+                key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
                 notice={
                   latestOwnId ? undefined : (
                     <MatrixStarterNotice defaultAssistantChat={defaultAssistantChat} locale={locale} snapshot={snapshot} />
@@ -6040,7 +6145,7 @@ function Conversation({
           )}
         </ComposerDock>
       </div>
-      {teamSpaceRoom && threadView && (
+      {showThreads && threadView && (
         <MatrixThreadPanel
           assistantName={assistantName}
           blocked={blocked}
@@ -6055,7 +6160,7 @@ function Conversation({
           view={threadView}
         />
       )}
-      {(companyChannel || companyConversation) && pinsOpen && (
+      {snapshot.pinnedMessages && pinsOpen && (
         <PinnedMessagesPanel
           compact={compact}
           nameOf={userId => userId === snapshot.identity?.userId
@@ -6072,9 +6177,9 @@ function Conversation({
 
             onClosePins()
 
-            revealMatrixHistoryMessage(room.id, eventId, 'pinned', threadRootId)
+            revealMatrixHistoryMessage(room.id, eventId, 'pinned', threadRootId, accountKey)
           }}
-          pinned={snapshot.pinnedMessages ?? { canChange: false, entries: [] }}
+          pinned={snapshot.pinnedMessages}
         />
       )}
     </div>
@@ -6292,7 +6397,7 @@ function ConversationHeaderActions({
       {/* The header's right is the page's (Atum Kit): pins show while something is pinned (an
           open panel keeps its button), and threads while one has unread replies (they are always
           in "…" too). */}
-      {(companyChannel || companyConversation || privateCos) && onPins &&
+      {onPins &&
         ((snapshot.pinnedMessages?.entries.length ?? 0) > 0 || pinsOpen) && (
         <PinnedMessagesButton
           count={snapshot.pinnedMessages?.entries.length ?? 0}
@@ -6522,6 +6627,7 @@ function MatrixRoster({
   onEditAgent,
   onNavigate,
   onOpenSettings,
+  onSearchThread,
   onToggle,
   newMessageRef,
   openRef,
@@ -6546,6 +6652,7 @@ function MatrixRoster({
   onNavigate(): void
   /** The foot's gear (layout r2 E: Chat = Add friends + ⚙). */
   onOpenSettings?(): void
+  onSearchThread(roomId: string, threadRootId: string): void
   onToggle: () => void
   /** The roster's own way to open (or start) an assistant's chat, for ⌘N and the palette. */
   openRef?: MutableRefObject<((fresh?: boolean, agentId?: string, roomId?: string) => Promise<void>) | null>
@@ -6560,6 +6667,22 @@ function MatrixRoster({
   // MatrixAccountView is keyed by identity: presentation state never survives
   // sign-out or an account switch, and typing never writes Matrix navigation.
   const [query, setQuery] = useState('')
+  const [searchScope, setSearchScope] = useState<MatrixRosterSearchScope>('plain')
+  const searchCopy = useRosterSearchCopy()
+
+  // The filter beside the search, kept per account (roster-filter.ts). One with nothing left to
+  // show reads as All, so the roster never goes blank under it.
+  const rosterFilters = useMemo(
+    () => availableMatrixRosterFilters(projectMatrixRoster(snapshot), snapshot.identity?.userId),
+    [snapshot]
+  )
+
+  const savedRosterFilters = useStore($matrixRosterFilterByAccount)
+
+  const rosterFilter = effectiveMatrixRosterFilter(
+    matrixRememberedRosterFilter(snapshot.identity?.userId, savedRosterFilters),
+    rosterFilters
+  )
 
   const knownHandles = useMatrixHandles(snapshot.identity?.userId)
   const [creating, setCreating] = useState<MatrixRosterCreation | null>(null)
@@ -6575,68 +6698,21 @@ function MatrixRoster({
   const localSetupRequired = snapshot.agentRoster?.state === 'ready' &&
     (!primaryAgent || matrixAgentNeedsLocalSetup(primaryAgent, cloudOnly))
 
-  const globalCompanyIds = useMemo(() => [...new Set(snapshot.rooms.flatMap(value => {
-    const companyId = value.companyChannel?.companyId ?? value.companyConversation?.companyId
+  const { activeSearch, companyNames, coverage, files, globalPeople, globalSearching, hits, matchingChats,
+    resetSearch, searchableRooms, visibleHit } = useRosterSearch(snapshot, query, searchScope)
 
-    return companyId ? [companyId] : []
-  }))], [snapshot.rooms])
+  const changeSearchScope = (scope: MatrixRosterSearchScope) => {
+    if (scope === searchScope) {return}
 
-  const globalSearchState = useMatrixRosterGlobalSearch({
-    people: window.atumMatrix.people,
-    companies: window.atumMatrix.companies
-  }, { query, ready: snapshot.state === 'ready', companyIds: globalCompanyIds })
+    resetSearch(scope)
+    setSearchScope(scope)
+    setQuery('')
+  }
 
-  const currentGlobalSearch = globalSearchState.query === query.trim()
-
-  useEffect(() => {
-    const owner = snapshot.identity?.userId
-
-    if (!owner) {
-      return
-    }
-
-    bindMatrixHandleOwner(owner)
-
-    if (currentGlobalSearch) {
-      for (const person of globalSearchState.people.results) {
-        if (person.handle) {
-          rememberMatrixHandle(person.userId, person.handle)
-        }
-      }
-    }
-  }, [currentGlobalSearch, globalSearchState.people.results, snapshot.identity?.userId])
-
-  const globalPeople = useMemo(() => {
-    if (!currentGlobalSearch) {
-      return []
-    }
-
-    const excluded = new Set([
-      snapshot.identity?.userId,
-      ...(snapshot.agents ?? []).map(agent => agent.userId)
-    ].filter((id): id is string => Boolean(id)))
-
-    return globalSearchState.people.results.filter(person =>
-      !excluded.has(person.userId) && !directRoomWith(snapshot, person.userId))
-  }, [currentGlobalSearch, globalSearchState.people.results, snapshot])
-
-  const globalEvents = currentGlobalSearch ? {
-    messages: globalSearchState.messages.results,
-    files: globalSearchState.files.results
-  } : { messages: [], files: [] }
-
-  const globalSearching = [...query.trim()].length >= 2 &&
-    (!currentGlobalSearch || matrixRosterGlobalSearchPending(globalSearchState))
-
-  const globalChannels = useMemo(() => {
-    const text = normalizeMatrixRosterQuery(query)
-
-    return text ? snapshot.rooms.filter(value => isTeamSpaceRoom(value) && !isCompanyPrivateCosClaim(value) &&
-      normalizeMatrixRosterQuery(value.name).includes(text)) : []
-  }, [query, snapshot.rooms])
-
-  const externalSearchResultCount =
-    globalPeople.length + globalChannels.length + globalEvents.messages.length + globalEvents.files.length
+  const clearQuery = () => {
+    resetSearch(searchScope)
+    setQuery('')
+  }
 
   const eligibleRooms = snapshot.rooms.filter(room =>
     isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId)
@@ -6679,21 +6755,36 @@ function MatrixRoster({
     closeDrawer()
   }
 
-  const openGlobalEvent = async (result: MatrixCompanyMessageSearchResult & { companyId: string }) => {
-    const opened = await window.atumMatrix.companies?.open?.({
-      companyId: result.companyId,
-      channelId: result.channelId,
-      roomId: result.roomId,
-      eventId: result.eventId,
-      ...(result.threadRootId ? { threadRootId: result.threadRootId } : {})
-    })
+  const openGlobalEvent = async (result: MatrixRosterHit) => {
+    const room = searchableRooms.get(result.roomId)
 
-    if (!opened?.ok) {
-      throw new Error('matrix_company_search_unavailable')
+    if (!room || !visibleHit(result) || !snapshot.identity) {
+      throw new Error('matrix_roster_search_result_unavailable')
     }
 
-    revealMatrixHistoryMessage(result.roomId, result.eventId, 'company', result.threadRootId)
-    await runMatrixCommand({ kind: 'select', roomId: result.roomId })
+    if ('companyId' in result) {
+      const opened = await window.atumMatrix.companies?.open?.({
+        companyId: result.companyId, channelId: result.channelId, roomId: result.roomId, eventId: result.eventId,
+        ...(result.threadRootId ? { threadRootId: result.threadRootId } : {})
+      })
+
+      if (!opened?.ok) {throw new Error('matrix_company_search_unavailable')}
+    }
+
+    const isFile = 'file' in result && result.file
+
+    const threadRootId = isFile
+      ? (isTeamSpaceRoom(room) ? result.threadRootId : undefined)
+      : await runMatrixCommand({ kind: 'selectSearchEvent', scope: searchScope,
+        roomId: result.roomId, eventId: result.eventId, threadRootId: result.threadRootId })
+
+    const targetThread = typeof threadRootId === 'string' ? threadRootId : undefined
+
+    if (targetThread) {onSearchThread(result.roomId, targetThread)}
+
+    revealMatrixHistoryMessage(result.roomId, result.eventId, isFile ? 'company' : 'roster',
+      targetThread, teamSpaceAccountKey(snapshot.identity))
+    clearQuery()
     onNavigate()
     closeDrawer()
   }
@@ -6867,21 +6958,36 @@ function MatrixRoster({
         <span className="flex-1" />
         {titleBarAction}
       </div>
-      <div className="flex shrink-0 items-center gap-1.5 px-2 pt-1 pb-2" data-atum-search-actions>
-        <SearchField
-          aria-label={t.atum.roster.search}
-          containerClassName="h-[2.125rem] min-w-0 flex-1 rounded-(--control-radius) border-none bg-(--atum-sunk) px-3 text-[0.8125rem] !opacity-100 transition-colors focus-within:bg-(--atum-hover)"
-          inputClassName="min-w-0 flex-1 text-(--atum-ink) placeholder:text-(--atum-ink-faint)"
-          onChange={setQuery}
-          placeholder={t.atum.roster.searchPlaceholder}
+      <MatrixPanelSearchRow data-atum-search-actions>
+        <MatrixPanelSearch
+          label={t.atum.roster.search}
+          onValueChange={setQuery}
+          placeholder={searchScope === 'device' ? searchCopy.privatePlaceholder : t.atum.roster.searchPlaceholder}
           value={query}
         />
+        <MatrixRosterFilterButton
+          available={rosterFilters}
+          onValueChange={filter => {
+            if (snapshot.identity?.userId) {
+              rememberMatrixRosterFilter(snapshot.identity.userId, filter)
+            }
+          }}
+          value={rosterFilter}
+        />
         <MatrixStartChatButton
-          canCreateAssistant={Boolean(snapshot.assistant && snapshot.agentCreation)}
           canFindPeople={Boolean(snapshot.domainEnabled && window.atumMatrix?.aliases)}
           disabled={snapshot.state !== 'ready'}
           onCreate={kind => setCreating({ kind })}
         />
+      </MatrixPanelSearchRow>
+      <div aria-label={t.atum.roster.search} className="flex gap-1 px-3 pb-1.5" role="group">
+        {(['plain', 'device'] as const).map(scope => (
+          <button aria-pressed={scope === searchScope}
+            className="rounded-full px-2 py-0.5 text-xs text-(--atum-ink-muted) aria-pressed:bg-(--atum-fill-soft) aria-pressed:text-(--atum-ink)"
+            key={scope} onClick={() => changeSearchScope(scope)} type="button">
+            {searchCopy[scope]}
+          </button>
+        ))}
       </div>
       <MatrixRosterCreate
         creating={creating}
@@ -6902,9 +7008,11 @@ function MatrixRoster({
         snapshot={snapshot}
       />
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        {query.trim().length >= 2 && (
+        {(activeSearch || searchScope === 'device') && (
           <div className="grid gap-1 pb-2" data-matrix-global-search-results>
             {globalSearching && <p className="px-2 py-1 text-xs text-(--atum-ink-muted)" role="status">{t.atum.roster.searching}</p>}
+            <MatrixRosterMessageResults companyNames={companyNames} hits={hits}
+              onOpen={hit => void openGlobalEvent(hit).catch(fail)} query={query.trim()} rooms={searchableRooms} scope={searchScope} />
             {globalPeople.length > 0 && <section aria-label={t.atum.roster.people}>
               <h3 className="ak-section px-2 pt-2">{t.atum.roster.people}</h3>
               {globalPeople.map(person => <button aria-label={person.name}
@@ -6917,37 +7025,46 @@ function MatrixRoster({
                 </span>
               </button>)}
             </section>}
-            {globalChannels.length > 0 && <section aria-label={t.atum.roster.channels}>
+            {matchingChats.length > 0 && <section aria-label={t.atum.roster.channels}>
               <h3 className="ak-section px-2 pt-2">{t.atum.roster.channels}</h3>
-              {globalChannels.map(channel => <button className="atum-row flex min-h-10 w-full items-center gap-2.5 px-2 text-left"
+              {matchingChats.map(channel => <button className="atum-row flex min-h-10 w-full items-center gap-2.5 px-2 text-left"
                 key={channel.id} onClick={() => { void runMatrixCommand({ kind: 'select', roomId: channel.id }).then(() => {onNavigate(); closeDrawer()}, fail) }} type="button">
-                <Hash className="size-4 text-(--atum-ink-muted)" /><span className="truncate text-(--atum-ink)">{channel.name}</span>
+                <AtumAssistantAvatar className="size-5 rounded-full text-[9px]" id={channel.id} name={channel.name} />
+                <span className="truncate text-(--atum-ink)">{channel.title || channel.name}</span>
               </button>)}
             </section>}
-            {(['messages', 'files'] as const).map(kind => globalEvents[kind].length > 0 ? <section aria-label={t.atum.roster[kind]} key={kind}>
-              <h3 className="ak-section px-2 pt-2">{t.atum.roster[kind]}</h3>
-              {globalEvents[kind].map(result => <button className="atum-row flex min-h-11 w-full items-start gap-2.5 px-2 py-1.5 text-left"
-                key={`${kind}:${result.eventId}`} onClick={() => void openGlobalEvent(result).catch(fail)} type="button">
-                {kind === 'files' ? <Files className="mt-0.5 size-4 text-(--atum-ink-muted)" /> : <Messages className="mt-0.5 size-4 text-(--atum-ink-muted)" />}
+            {files.length > 0 && <section aria-label={t.atum.roster.files}>
+              <h3 className="ak-section px-2 pt-2">{t.atum.roster.files}</h3>
+              {files.map(result => <button className="atum-row flex min-h-11 w-full items-start gap-2.5 px-2 py-1.5 text-left"
+                key={result.eventId} onClick={() => void openGlobalEvent(result).catch(fail)} type="button">
+                <Files className="mt-0.5 size-4 text-(--atum-ink-muted)" />
                 <span className="min-w-0"><span className="block truncate text-xs text-(--atum-ink-muted)">{result.channelName}</span>
                   <span className="line-clamp-2 block text-sm text-(--atum-ink)">{result.file?.name ?? result.snippet}</span></span>
               </button>)}
-            </section> : null)}
+            </section>}
+            {searchScope === 'device' && activeSearch && !globalSearching && !hits.length && (
+              <EmptyState className="min-h-32 px-3 text-(--atum-ink)" description={t.atum.roster.emptySearchHint}
+                title={t.atum.roster.emptySearch} />
+            )}
           </div>
         )}
-        {localSetupRequired &&
+        {!activeSearch && localSetupRequired &&
           (!snapshot.assistant ||
             snapshot.assistantSetup === 'failed' ||
             snapshot.assistantSetup === 'action_required') &&
           snapshot.domainEnabled &&
           snapshot.state === 'ready' && <AssistantSetupCard state={snapshot.assistantSetup} />}
-        <MatrixRosterConversations
-          // New assistant lives in the New chat sheet's footer, not as a row here (Atum Kit mockups).
+        {(searchScope === 'plain' || !activeSearch) && <MatrixRosterConversations
+          // New assistant is the last row of the Assistants (owner, 2026-11-27).
+          agentActions={matrixCanCreateAssistant(snapshot) ? (
+            <NewAssistantButton disabled={snapshot.state !== 'ready'} onClick={() => setCreating({ kind: 'assistant' })} />
+          ) : undefined}
           assistantOpening={Boolean(assistantOpening)}
           cloudOnly={cloudOnly}
-          externalResultCount={externalSearchResultCount}
+          externalResultCount={hits.length + files.length + globalPeople.length + matchingChats.length}
           externalSearching={globalSearching}
           fail={fail}
+          filter={rosterFilter}
           onAppInfo={onAppInfo}
           onEditAgent={onEditAgent}
           onOpen={() => {
@@ -6962,9 +7079,12 @@ function MatrixRoster({
           openAgentChat={agent => openAssistant(false, agent.userId)}
           openAssistant={(fresh, roomId) => openAssistant(fresh, undefined, roomId)}
           openingApp={openingApp}
-          query={query}
+          query={searchScope === 'plain' ? query : ''}
           snapshot={snapshot}
-        />
+        />}
+        {activeSearch && !globalSearching && <p aria-live="polite" className="px-2 py-1 text-xs text-(--atum-ink-muted)">
+          {coverage.filter(Boolean).join(' · ')}
+        </p>}
       </div>
       {/* The left panel's foot (layout r2 E, owner 2026-11-24): Add friends, then the gear. */}
       <div className="atum-panel-foot" data-atum-roster-foot>
@@ -7077,6 +7197,15 @@ export function MatrixApp({
           activateTeamSpaceCacheAccount(next.identity ? teamSpaceAccountKey(next.identity) : null)
         }
 
+        // Mac-plan views belong to one signed-in session: a new account, signing out, or signing in
+        // again (even as the same person) empties them and retires every read and write still in
+        // flight (agent-plans-store.ts).
+        if (next.identity) {
+          bindAgentPlansAccount(next.identity.userId)
+        } else if (next.state === 'signed_out' || next.state === 'signing_in') {
+          bindAgentPlansAccount(null)
+        }
+
         // Handles (and the contacts reads filling them) belong to this account; signing out
         // tears them down before anything renders for the next one.
         bindMatrixHandleOwnerFromSnapshot(next)
@@ -7095,6 +7224,13 @@ export function MatrixApp({
           }
 
           bindMatrixHandleOwnerFromSnapshot(next)
+
+          // As the subscription does: the first rows' plan reads then belong to this account's session.
+          if (next.identity) {
+            bindAgentPlansAccount(next.identity.userId)
+          } else if (next.state === 'signed_out' || next.state === 'signing_in') {
+            bindAgentPlansAccount(null)
+          }
 
           setSnapshot(next)
           setReceivedSnapshot(true)
@@ -7182,11 +7318,7 @@ function MatrixAccountView({
   const workActive = useStore($workActive)
 
   // Work's projection from main: the rail shows Work only while there is one for this account.
-  useEffect(() => {
-    loadWorkEnrollmentDeferred()
-
-    return connectWorkBridge(window.atumMatrix.work)
-  }, [])
+  useEffect(() => connectWorkBridge(window.atumMatrix.work), [])
 
   const copy = useMatrixCopy()
   const launch = useLaunchCopy()
@@ -7233,7 +7365,8 @@ function MatrixAccountView({
       return next
     })
 
-    return changed ? { ...projectedSnapshot, rooms } : projectedSnapshot
+    // The hidden first-run greeting intent never shows (first-run-greeting.ts).
+    return withoutFirstRunGreetingSeed(changed ? { ...projectedSnapshot, rooms } : projectedSnapshot)
   }, [privateCosRecords, projectedSnapshot])
 
   const compact = useCompact()
@@ -7278,6 +7411,7 @@ function MatrixAccountView({
     }
   }, [compact])
   const [workspaceScope, setWorkspaceScope] = useState<string | null>(null)
+  const restoreBrowserWorkspace = useCallback((scope: string) => setWorkspaceScope(scope), [])
   // What the side panel holds: the workbench, or a chat with people's conversation info.
   const [workspaceKind, setWorkspaceKind] = useState<'workbench' | 'info'>('workbench')
   const [threadView, setThreadView] = useState<MatrixThreadView | null>(null)
@@ -7287,7 +7421,10 @@ function MatrixAccountView({
   const [workspaceTabs, setWorkspaceTabs] = useState({ scope: '', count: 0 })
   const [documentRequest, setDocumentRequest] = useState(0)
   const [deskRequest, setDeskRequest] = useState(0)
+  const [screenRequest, setScreenRequest] = useState(0)
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
+  // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
+  useFirstRunAutoPick(snapshot)
   const [terminalRequest, setTerminalRequest] = useState<{ id: string; scope: string; serial: number }>()
   const [appRouteRequest, setAppRouteRequest] = useState<AppBotRouteRequest>()
   const [workspaceExpanded, setWorkspaceExpanded] = useState(false)
@@ -7339,8 +7476,14 @@ function MatrixAccountView({
     profileTarget && snapshot.state === 'ready' && snapshot.identity && profileTarget.kind === 'human'
   )
 
-  // The assistant card (assistant-card/): an assistant's own page, opened from anywhere.
-  const assistantCardOpen = Boolean(useStore($assistantCard))
+  // The assistant card (assistant-card/): an assistant's own page, opened from anywhere. One with a
+  // chat of its own opens as the panel beside that chat (below); only one with none is a sheet.
+  const assistantCardTarget = useStore($assistantCard)
+
+  const cardPanelRoom =
+    assistantCardTarget?.kind === 'agent' ? matrixAssistantPanelRoom(snapshot, assistantCardTarget.principal) : undefined
+
+  const assistantCardOpen = Boolean(assistantCardTarget) && !cardPanelRoom
 
   const mobileCopy = useMobileCopy()
   // The profile editor names the person as the window does: never their raw Matrix ID.
@@ -7646,7 +7789,11 @@ function MatrixAccountView({
     paletteVisible
 
   const signedIn = Boolean(snapshot.identity)
-  useEffect(() => window.atumMatrix.onDocumentClose?.(prepareMatrixDocumentClose), [])
+  useEffect(() => window.atumMatrix.onDocumentClose?.(async updating => {
+    await prepareMatrixDocumentClose()
+
+    if (updating) {checkpointBrowserForUpdate()}
+  }), [])
   useEffect(() => {
     if (paletteBlocked) {
       setPaletteOpen(false)
@@ -7760,9 +7907,12 @@ function MatrixAccountView({
     }
   }, [snapshot.roomId])
 
-  const currentThreadView = room && threadView?.roomId === room.id ? threadView : null
+  const threadRoom = room?.membership === 'join' &&
+    (room.roomType === MATRIX_COMPANY_CHANNEL_TYPE || isCompanyConversationRoom(room) || snapshot.threads !== undefined)
 
-  const pinsOpen = Boolean(room && pinnedRoomId === room.id)
+  const currentThreadView = threadRoom && threadView?.roomId === room.id ? threadView : null
+
+  const pinsOpen = Boolean(room && snapshot.pinnedMessages && pinnedRoomId === room.id)
 
   // A channel or a company conversation: Team Space's room, shown in the company workspace and in no Personal list.
   const companyChannelBound = isTeamSpaceRoom(room)
@@ -7780,7 +7930,16 @@ function MatrixAccountView({
   // occupies the same transcript pane. Its company identity comes from immutable create content.
   const notesSelfBound = Boolean(room && matrixNotesSelfRoom(snapshot.notesSelf, room.id))
 
-  const teamSpaceChannelOpen = Boolean(workplaceActive && !settingsTrip && (companyChannelBound || notesSelfBound))
+  // Local facts and the profile cache are projected once; the rail only selects states.
+  const surfaces = useMatrixSurfaces(snapshot)
+  // Team Space for an account without beta features (owner, 2026-11-25): its place reads "Coming soon"
+  // and no company room opens a transcript, even from a link or a notification.
+  const teamSpaceSoon = railSurfaceState('teamSpace', surfaces) === 'coming_soon'
+
+  const teamSpaceChannelOpen = Boolean(
+    workplaceActive && !settingsTrip && !teamSpaceSoon && (companyChannelBound || notesSelfBound)
+  )
+
   const conversationShellVisible = (!workplaceActive && !companyChannelBound) || teamSpaceChannelOpen
 
   const roomBot = directAppBot(snapshot)
@@ -7949,20 +8108,56 @@ function MatrixAccountView({
     }
   }
 
+  // Links clicked inside Atum open in the workbench's browser tab (in-app-links.ts). Refs keep the host stable.
+  const inAppBrowserOpen = useRef(openWorkspace)
+  const inAppBrowserScope = useRef(currentWorkbenchScope)
+  inAppBrowserOpen.current = openWorkspace
+  inAppBrowserScope.current = currentWorkbenchScope
+  useEffect(
+    () =>
+      registerInAppBrowser(url => {
+        setBrowserRequest({ id: `link-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, url, scope: inAppBrowserScope.current })
+        inAppBrowserOpen.current()
+      }),
+    []
+  )
+
   // Preserve user-visible identity, state and recovery behavior across connection changes.
   // or a document still opens the workbench, which stays mounted behind the info panel.
   const conversationInfo =
     !founderDraftShown && !driveActive && !appDestination ? matrixConversationInfo(room, snapshot) : null
 
+  // An assistant's own chat: its neutral panel is the assistant's card (layout r2 §2). What the
+  // chat opened (a document, the desk) still lives in the workbench, which the toggle reopens
+  // while it holds tabs; `conversationInfo` stays null so the desk keeps working as before.
+  const assistantInfo =
+    !conversationInfo && !founderDraftShown && !driveActive && !appDestination
+      ? matrixAgentDeskAgent(snapshot, room)
+      : undefined
+
+  const panelOpensInfo = Boolean(conversationInfo || (assistantInfo && workspaceTabCount === 0))
+
   const openSidePanel = () => {
-    if (conversationInfo) {
+    if (panelOpensInfo) {
       setMatrixRightPanel('chat', true)
     }
 
-    openWorkspace(conversationInfo ? 'info' : 'workbench')
+    openWorkspace(panelOpensInfo ? 'info' : 'workbench')
   }
 
-  const infoShown = Boolean(workspaceOpen && workspaceKind === 'info' && conversationInfo && room)
+  const infoShown = Boolean(
+    workspaceOpen && workspaceKind === 'info' && (conversationInfo || assistantInfo) && room
+  )
+
+  // A card panel belongs to its chat: on Drive, Store or Team Space (no card to show) it goes rather
+  // than leave the chat's workbench standing beside that screen. Coming back opens it again (below).
+  const infoOrphaned = workspaceOpen && workspaceKind === 'info' && !conversationInfo && !assistantInfo
+
+  useEffect(() => {
+    if (infoOrphaned) {
+      setWorkspaceScope(null)
+    }
+  }, [infoOrphaned])
 
   // Chat's right panel is open by default and remembered (layout r2 §2): each conversation opens with
   // the person's or assistant's card beside it, unless the person closed it or the window is narrow.
@@ -7970,7 +8165,10 @@ function MatrixAccountView({
   const chatPanelScope = useRef<string | null>(null)
 
   useEffect(() => {
-    const scope = conversationInfo && room && !workplaceActive && !driveActive && !workActive ? currentWorkspaceScope : null
+    const scope =
+      (conversationInfo || assistantInfo) && room && !workplaceActive && !driveActive && !workActive
+        ? currentWorkspaceScope
+        : null
 
     if (scope === chatPanelScope.current) {
       return
@@ -7984,23 +8182,162 @@ function MatrixAccountView({
       setWorkspaceExpanded(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a new conversation is the only trigger.
-  }, [currentWorkspaceScope, Boolean(conversationInfo), workplaceActive, driveActive, workActive])
+  }, [currentWorkspaceScope, Boolean(conversationInfo || assistantInfo), workplaceActive, driveActive, workActive])
+
+  // One card place (owner 2026-11-26): the agent's name or face, its roster Info, Settings › its row and
+  // "Add routines" open its panel beside its own chat, not a sheet with the same rows. The chat is
+  // selected first when another is open; the panel opens once that chat is on screen.
+  //
+  // The request belongs to one navigation attempt (review P2-3): a refused selection (the document-save
+  // preflight, a failed select) or a move to some other chat retires it, and nothing (the chat panel
+  // preference, the view, the rename focus) changes until the requested chat is the one on screen.
+  const panelAttempt = useRef(0)
+
+  const [panelRequest, setPanelRequest] = useState<{
+    attempt: number
+    principal: string
+    roomId: string
+    fromRoomId?: string
+    focus?: 'name' | 'routines'
+  }>()
+
+  const [panelFocus, setPanelFocus] = useState<{ principal: string; focus: 'name' | 'routines' }>()
+
+  useEffect(() => {
+    if (assistantCardTarget?.kind !== 'agent' || !cardPanelRoom) {
+      return
+    }
+
+    const { focus, principal } = assistantCardTarget
+    const attempt = ++panelAttempt.current
+    closeAssistantCard()
+    setPanelRequest({
+      attempt,
+      principal,
+      roomId: cardPanelRoom.id,
+      ...(snapshot.roomId ? { fromRoomId: snapshot.roomId } : {}),
+      ...(focus ? { focus } : {})
+    })
+
+    // Selecting also leaves a Store, Team Space or app destination for the chat (Drive, Workplace and
+    // Work are this window's own views; the request leaves them once the chat is the selected room).
+    if (cardPanelRoom.id !== snapshot.roomId || (snapshot.destination && snapshot.destination.kind !== 'room')) {
+      void runMatrixCommand({ kind: 'select', roomId: cardPanelRoom.id }).catch(error => {
+        setPanelRequest(current => (current?.attempt === attempt ? undefined : current))
+        fail(error)
+      })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a card request is the only trigger.
+  }, [assistantCardTarget, cardPanelRoom?.id])
+
+  useEffect(() => {
+    if (!panelRequest) {
+      return
+    }
+
+    // Superseded: the window went to a chat that is neither the one asked for nor the one it left.
+    if (room?.id && room.id !== panelRequest.roomId && room.id !== panelRequest.fromRoomId) {
+      setPanelRequest(undefined)
+
+      return
+    }
+
+    // The selected room's own agent, read directly: `assistantInfo` is withheld while Drive (or another
+    // view) is in front, and waiting on it would leave the request queued there (review 2026-11-26).
+    if (room?.id !== panelRequest.roomId || (room && matrixAgentDeskAgent(snapshot, room))?.principal !== panelRequest.principal) {
+      return
+    }
+
+    setPanelRequest(undefined)
+    setDriveActive(false)
+    setWorkplaceActive(false)
+    setWorkActive(false)
+    setDrawerOpen(false)
+    setMatrixRightPanel('chat', true)
+    setPanelFocus(panelRequest.focus ? { principal: panelRequest.principal, focus: panelRequest.focus } : undefined)
+    openWorkspace('info')
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- opens once the requested chat is on screen.
+  }, [panelRequest, room?.id, snapshot.agents])
+
+  // Drive's folder panel "Ask Atum about it": the primary assistant's own chat, with the folder's place
+  // in its box for the person to finish. Nothing is sent and no path leaves the window.
+  const askAgent = primaryAgent(snapshot)
+
+  const askAtumRoom = askAgent
+    ? snapshot.rooms
+        .filter(each => each.agentPrincipal === askAgent.principal && each.membership === 'join' && !each.appBot)
+        .sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0))[0]
+    : undefined
+
+  const askAtumAbout = (text: string) => {
+    if (!askAtumRoom) {
+      return
+    }
+
+    $matrixComposerAsk.set({ roomId: askAtumRoom.id, text })
+    setDriveActive(false)
+    setWorkplaceActive(false)
+
+    if (askAtumRoom.id !== snapshot.roomId) {
+      void runMatrixCommand({ kind: 'select', roomId: askAtumRoom.id }).catch(fail)
+    }
+  }
 
   const revealDocument = () => {
     openWorkspace()
     setDocumentRequest(value => value + 1)
   }
 
-  // Watch on the working line of an agent's own chat: the panel opens on its desk, never by itself.
-  const deskEligible = Boolean(room && !conversationInfo && matrixAgentDeskAgent(snapshot, room))
+  // Watch on the working line of an agent's own chat (cloud or relay mode alike).
+  const screenAgent = !conversationInfo ? matrixAgentDeskAgent(snapshot, room) : undefined
+  const deskEligible = Boolean(screenAgent)
+
+  const screenTransport = agentScreenTransport()
+  const screenActivity = room && deskEligible ? roomAgentActivity(snapshot, room.id) : undefined
+  const screenOwner = snapshot.identity
+  const screenScope = room && screenAgent && screenOwner
+    ? JSON.stringify([screenOwner.userId, screenOwner.deviceId, room.id, screenAgent.principal])
+    : undefined
+  const screenWorkingLine = screenAgent && matrixWorkingLine(snapshot.messages, new Set([screenAgent.userId]), screenAgent.userId)
+  const screenWorking = room && screenAgent && matrixAgentTyping({
+    roomId: room.id,
+    agentId: screenAgent.userId,
+    typing: snapshot.typing,
+    turns: snapshot.localTurns,
+    running: screenActivity?.state === 'running'
+  })
+  const screenBusy = Boolean(screenWorking || screenWorkingLine)
+  const screenExchange = screenBusy
+    ? snapshot.messages.findLast(message => message.own && !message.redacted && !message.pending && !message.failed)?.id
+    : undefined
+  const screenRun = screenBusy ? screenActivity?.invocationId ?? screenExchange ?? 'busy' : undefined
+  const screenStatus = useAgentScreenStatus(screenTransport, screenScope, room?.id, screenAgent?.principal, screenRun)
+  const screenShown = screenStatus.available
+  const screenRunning = screenStatus.running || agentScreenNativeRunning(screenActivity)
+  const screenOpened = useRef(new Map<string, string>())
 
   const watchDesk = () => {
+    if (screenScope && screenRun) {screenOpened.current.set(screenScope, screenRun)}
     openWorkspace('workbench')
-    setDeskRequest(value => value + 1)
+    setScreenRequest(value => value + 1)
   }
 
+  useEffect(() => {
+    if (!screenScope) {return}
+    const lastOpened = screenOpened.current.get(screenScope)
+    if (!screenRun) {
+      if (lastOpened === 'busy') {screenOpened.current.delete(screenScope)}
+      return
+    }
+
+    if (agentScreenAutoOpen({ run: screenRun, lastOpened, available: screenShown, compact, running: screenRunning })) {
+      watchDesk()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- watchDesk uses the current workbench state.
+  }, [compact, screenRun, screenScope, screenShown, screenRunning])
+
   const openThreads = (rootId?: string) => {
-    if (!room || !isTeamSpaceRoom(room)) {
+    if (!room || !threadRoom) {
       return
     }
 
@@ -8013,7 +8350,7 @@ function MatrixAccountView({
   }
 
   const togglePinnedMessages = () => {
-    if (!room || !isTeamSpaceRoom(room)) {return}
+    if (!room || !snapshot.pinnedMessages) {return}
 
     if (pinsOpen) {
       setPinnedRoomId(null)
@@ -8105,8 +8442,6 @@ function MatrixAccountView({
     }
   }
 
-  // Local facts and the profile cache are projected once; the rail only selects states.
-  const surfaces = useMatrixSurfaces(snapshot)
   const workplaceOnRail = railSurfaceState('teamSpace', surfaces) === 'on'
   // Workplace as the rail's place (not a page opened from Settings, which is a side trip).
   const workplaceOnScreen = workplaceActive && workplaceOnRail && !settingsTrip
@@ -8149,6 +8484,24 @@ function MatrixAccountView({
   const teamSpaceChannelHeaded = workplaceOnScreen
     ? teamSpaceChannelOpen && teamSpaceTranscriptVisible
     : conversationShellVisible
+
+  // The title bar names an assistant's own chat: the cloud or Mac icon follows its name, one icon
+  // (agent-home-control.tsx MatrixAgentTitlePlace). It is the D1 popover's trigger while a Mac home or
+  // a move needs it, and otherwise a plain icon the name's button is described by.
+  const titlePlaceShown = Boolean(
+    profileAgent &&
+      room &&
+      conversationShellVisible &&
+      !workplaceOnScreen &&
+      !driveActive &&
+      !appDestination &&
+      !notesSelfBound &&
+      !roomBot
+  )
+  const titlePlaceDescribes =
+    titlePlaceShown &&
+    Boolean(profileAgent) &&
+    !agentTitleHomeControlShown(profileAgent!, window.atumMatrix.agentHome, cloudOnly)
 
   // The workspace's selected company and its authoritative channel directory scope ⌘K and the shortcuts.
   const activeCompanyId = useStore($companyChannelCompanyId)
@@ -8633,6 +8986,7 @@ function MatrixAccountView({
         setDriveActive(false)
       }}
       onOpenSettings={() => setSettingsOpen(true)}
+      onSearchThread={(roomId, rootId) => setThreadView({ roomId, rootId, filter: 'recent' })}
       onToggle={toggle}
       openRef={rosterOpen}
       snapshot={snapshot}
@@ -8761,9 +9115,10 @@ function MatrixAccountView({
             closeWorkspace()
           }
 
+          setPinnedRoomId(null)
           setThreadView(next)
         }}
-        onWatchDesk={DESK_WATCH_SHOWN && deskEligible && !workspaceOpen ? watchDesk : undefined}
+        onWatchDesk={screenShown && deskEligible && !(workspaceOpen && workspaceKind === 'workbench') ? watchDesk : undefined}
         pinsOpen={pinsOpen}
         settled={settled}
         snapshot={roomView}
@@ -8952,25 +9307,16 @@ function MatrixAccountView({
         />
         <AtumShellFrame
           compact={compact}
-          main={() =>
-            workOnScreen && work && window.atumMatrix.work ? (
+          main={() => [
+            (workOnScreen || work?.guest) && work && window.atumMatrix.work ? (
               <WorkScreen
-                agentName={principal => {
-                  const agent = snapshot.agents?.find(each => each.principal === principal)
-
-                  return agent ? matrixRosterAgentName(agent, shell.assistantName) : undefined
-                }}
+                active={workOnScreen}
                 bridge={window.atumMatrix.work}
+                key="work"
                 leadsRow={titleBarLeads}
-                obstructed={
-                  overlaid ||
-                  drawerOpen ||
-                  anyAgentPrompts(snapshot) ||
-                  isMatrixVerificationPending(snapshot.security?.verification)
-                }
                 onAddProtons={openTopUp}
+                owner={snapshot.identity?.userId}
                 projection={work}
-                relayChats={work.relayChats}
                 reserveOverlay={facts.overlayWidth > 0}
                 windowControls={
                   // Every page's title bar leads the same way: the lights, the hide-left-panel
@@ -8988,8 +9334,8 @@ function MatrixAccountView({
                   </div>
                 }
               />
-            ) : (
-            <section
+            ) : null,
+            workOnScreen ? null : <section
               // On an app's ground the content card takes the kit theme of the ground's tone
               // (FlowAppLook: a dark ground gets the kit's dark glass and controls); the title band
               // keeps the window's own theme below.
@@ -9003,26 +9349,12 @@ function MatrixAccountView({
               data-atum-look-tokens={conversationLook?.tokens ? true : undefined}
               data-atum-look-tone={conversationLook?.tone}
               inert={workspaceOverFrame || undefined}
+              key="conversation"
               style={conversationLook?.style}
             >
               <AtumMainHeaderSurface
                 actions={
                   <>
-                    {!workplaceActive &&
-                      !driveActive &&
-                      !appDestination &&
-                      profileAgent?.home &&
-                      window.atumMatrix.agentHome &&
-                      agentHomeTitleIconShown(profileAgent.home, cloudOnly) && (
-                        <MatrixAgentHomeRow
-                          agentName={profileAgent.name}
-                          agentPrincipal={profileAgent.principal}
-                          bridge={window.atumMatrix.agentHome}
-                          cloudOnly={cloudOnly}
-                          display="icon"
-                          view={profileAgent.home}
-                        />
-                      )}
                     {!workplaceActive &&
                       !driveActive &&
                       !appDestination &&
@@ -9047,10 +9379,10 @@ function MatrixAccountView({
                         fail={fail}
                         key={`conversation:${room.id}`}
                         onLookPreview={look => setLookPreview({ roomId: room.id, look })}
-                        onPins={isTeamSpaceRoom(room) ? togglePinnedMessages : undefined}
+                        onPins={snapshot.pinnedMessages ? togglePinnedMessages : undefined}
                         onPreview={revealDocument}
                         onThreads={
-                          isTeamSpaceRoom(room)
+                          companyChannelBound && threadRoom
                             ? () => (currentThreadView ? setThreadView(null) : openThreads())
                             : undefined
                         }
@@ -9069,6 +9401,9 @@ function MatrixAccountView({
                         threadsOpen={Boolean(currentThreadView)}
                       />
                     )}
+                    {/* C's mode switch, just left of the panel toggle (layout r1 C; Team Space's Chat ·
+                        Board portals here: company-space-tabs.tsx). */}
+                    <div className="flex items-center empty:hidden" data-atum-page-mode />
                     {neutralPanelScreen && !workspaceOpen ? (
                       // Team Space, Store and Drive: the C toggle shows or hides the screen's neutral panel,
                       // remembered per screen (layout r2 §2).
@@ -9087,12 +9422,12 @@ function MatrixAccountView({
                       </Tip>
                     ) : !workspaceOpen ? (
                       // The glyph that closes the panel opens it; a boxed plus read as "new chat".
-                      <Tip label={conversationInfo ? personInfoCopy.showInfo : workbenchCopy.showPanel}>
+                      <Tip label={conversationInfo ? personInfoCopy.showInfo : panelOpensInfo ? rightPanelToggleCopy(locale).show : workbenchCopy.showPanel}>
                         <button
                           aria-expanded={false}
-                          aria-label={conversationInfo ? personInfoCopy.showInfo : workbenchCopy.showPanel}
+                          aria-label={conversationInfo ? personInfoCopy.showInfo : panelOpensInfo ? rightPanelToggleCopy(locale).show : workbenchCopy.showPanel}
                           className="atum-icon-btn relative size-7"
-                          data-matrix-side-panel-opens={conversationInfo ? 'info' : 'workbench'}
+                          data-matrix-side-panel-opens={panelOpensInfo ? 'info' : 'workbench'}
                           data-workspace-tab-count={workspaceTabCount}
                           onClick={openSidePanel}
                           ref={workspaceOpener}
@@ -9148,6 +9483,16 @@ function MatrixAccountView({
                     <FounderHeaderIdentity />
                   ) : (
                     (() => {
+                      // An assistant's chat: the name's button opens its card; the place icon and
+                      // its title follow outside it, so the move-era icon can be its own button.
+                      const agentHeaded = Boolean(
+                        !roomBot && profileAgent && conversationShellVisible && !driveActive && !appDestination
+                      )
+                      const agentTitle = profileAgent?.title ? (
+                        <span className="truncate text-[0.8125rem] text-(--atum-ink-faint)" data-matrix-agent-title>
+                          {profileAgent.title}
+                        </span>
+                      ) : null
                       const identity = (
                         <>
                           {teamSpaceChannelHeaded && !driveActive && !appDestination && room && (
@@ -9304,11 +9649,7 @@ function MatrixAccountView({
                               copy.title
                             )}
                           </span>
-                          {profileAgent?.title && (
-                            <span className="truncate text-[0.8125rem] text-(--atum-ink-faint)" data-matrix-agent-title>
-                              {profileAgent.title}
-                            </span>
-                          )}
+                          {!agentHeaded && agentTitle}
                           {room?.companyChannel && !driveActive && !appDestination && teamSpaceChannelHeaded && (
                             <ChannelHeaderMetaFor accountKey={teamSpaceAccountKey(snapshot.identity)} room={room} />
                           )}
@@ -9328,18 +9669,36 @@ function MatrixAccountView({
                         >
                           {identity}
                         </button>
-                      ) : profileAgent && conversationShellVisible && !driveActive && !appDestination ? (
-                        <button
-                          aria-label={assistantCardCopy.sheetLabel(
-                            matrixRosterAgentName(profileAgent, shell.assistantName)
+                      ) : agentHeaded && profileAgent ? (
+                        <>
+                          <button
+                            aria-describedby={titlePlaceDescribes ? 'matrix-header-agent-place' : undefined}
+                            aria-label={assistantCardCopy.sheetLabel(
+                              matrixRosterAgentName(profileAgent, shell.assistantName)
+                            )}
+                            className="atum-header-identity -ms-1.5 flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-0.5"
+                            data-matrix-header-card
+                            onClick={() => openAssistantCard({ kind: 'agent', principal: profileAgent.principal })}
+                            type="button"
+                          >
+                            {identity}
+                          </button>
+                          {titlePlaceShown && (
+                            // Where it is working, the cloud or a Mac, as its roster row shows it (agent-place.ts).
+                            <span
+                              className="-ms-2.5 flex shrink-0 items-center empty:hidden [-webkit-app-region:no-drag]"
+                              data-matrix-title-place
+                            >
+                              <MatrixAgentTitlePlace
+                                accountUserId={snapshot.identity?.userId}
+                                agent={profileAgent}
+                                cloudOnly={cloudOnly}
+                                labelId="matrix-header-agent-place"
+                              />
+                            </span>
                           )}
-                          className="atum-header-identity -ms-1.5 flex min-w-0 items-center gap-2.5 rounded-lg px-1.5 py-0.5"
-                          data-matrix-header-card
-                          onClick={() => openAssistantCard({ kind: 'agent', principal: profileAgent.principal })}
-                          type="button"
-                        >
-                          {identity}
-                        </button>
+                          {agentTitle}
+                        </>
                       ) : (
                         identity
                       )
@@ -9396,6 +9755,7 @@ function MatrixAccountView({
                 <MatrixDrive
                   bridge={window.atumMatrix.drive}
                   destination={driveDestination}
+                  onAskAbout={askAtumRoom ? askAtumAbout : undefined}
                   onDestinationChange={setDriveDestination}
                   onPreview={row => {
                     setDrivePreviewRequest(current => ({
@@ -9419,6 +9779,7 @@ function MatrixAccountView({
                 <MatrixWorkspace
                   channelContent={companyChannelContentAuthorized || notesSelfBound ? conversationContent : undefined}
                   cloudOnly={cloudOnly}
+                  comingSoon={teamSpaceSoon && !settingsTrip}
                   exitTo={
                     settingsTrip?.from === 'store'
                       ? 'store'
@@ -9508,9 +9869,10 @@ function MatrixAccountView({
                 conversationContent
               )}
             </section>
-          )}
+          ]}
           navigation={
-            <>
+            // Beside the Work view the rail's tips are the system tooltip: the view paints over any DOM tip.
+            <TipNative native={workOnScreen && work?.view === 'ready'}>
               <AtumNavSwitchSurface
                 ariaLabel={shell.navigation}
                 badges={railBadges}
@@ -9533,12 +9895,7 @@ function MatrixAccountView({
               />
               <div className="atum-rail-foot" data-matrix-rail-foot>
                 <MatrixAttentionAnnouncer agentName={attentionAgentName} snapshot={snapshot} />
-                <MatrixUpdateFooter
-                  onOpenUpdates={() => {
-                    setSettingsPane('help')
-                    setSettingsOpen(true)
-                  }}
-                />
+                <MatrixUpdateFooter />
                 <MatrixRailAccount
                   attention={attentionSection}
                   attentionLabel={attentionSummary.label}
@@ -9562,7 +9919,7 @@ function MatrixAccountView({
                   snapshot={snapshot}
                 />
               </div>
-            </>
+            </TipNative>
           }
           onCloseRosterDrawer={() => setDrawerOpen(false)}
           roster={driveActive ? driveRoster : roster}
@@ -9574,6 +9931,34 @@ function MatrixAccountView({
           sidebarShowing={sidebarShowing && !workplaceOnScreen && !workOnScreen}
           workspace={motion => (
             <>
+              {infoShown && assistantInfo && !conversationInfo && room && (
+                <MatrixAssistantInfoPanel
+                  agent={assistantInfo}
+                  compact={compact}
+                  expanded={workspaceExpanded}
+                  {...(panelFocus?.principal === assistantInfo.principal ? { focus: panelFocus.focus } : {})}
+                  motion={motion}
+                  onClose={() => {
+                    setPanelFocus(undefined)
+                    setMatrixRightPanel('chat', false)
+                    closeWorkspace()
+                  }}
+                  onExpand={setWorkspaceExpanded}
+                  onPercentChange={setWorkspacePercent}
+                  percent={workspacePercent}
+                  room={room}
+                  snapshot={roomView}
+                  windowControls={
+                    compact || !sidebarShowing ? (
+                      <AtumWindowControlsSurface
+                        onToggleSidebar={toggle}
+                        reserveLights={!facts.isFullscreen && Boolean(facts.windowButtonPosition)}
+                        sidebarLabel={sidebarToggleLabel}
+                      />
+                    ) : null
+                  }
+                />
+              )}
               {infoShown && conversationInfo && room && (
                 <MatrixPersonInfoPanel
                   compact={compact}
@@ -9591,6 +9976,9 @@ function MatrixAccountView({
                   percent={workspacePercent}
                   room={room}
                   snapshot={snapshot}
+                  threadPreview={conversationInfo.kind === 'group' && snapshot.threads
+                    ? <GroupThreadPreview onOpen={openThreads} threads={snapshot.threads} />
+                    : undefined}
                   windowControls={
                     compact || !sidebarShowing ? (
                       <AtumWindowControlsSurface
@@ -9629,6 +10017,7 @@ function MatrixAccountView({
                     }
                   : undefined
               }
+              onBrowserUpdateRestored={restoreBrowserWorkspace}
               onClose={closeWorkspace}
               onDriveRequestClose={() => setDrivePreviewRequest(undefined)}
               onExpand={setWorkspaceExpanded}
@@ -9645,6 +10034,8 @@ function MatrixAccountView({
               onPercentChange={setWorkspacePercent}
               onTabCountChange={reportWorkspaceTabs}
               percent={workspacePercent}
+              screenRequest={screenRequest}
+              screenTransport={screenShown ? screenTransport ?? undefined : undefined}
               snapshot={snapshot}
               terminalRequest={terminalRequest}
               windowControls={
@@ -9759,7 +10150,12 @@ function MatrixAccountView({
           target={profileEditor.target}
         />
       )}
-      <AssistantCardHost compact={compact} openChat={rosterOpen.current} snapshot={snapshot} />
+      <AssistantCardHost
+        compact={compact}
+        inPanel={principal => Boolean(matrixAssistantPanelRoom(snapshot, principal))}
+        openChat={rosterOpen.current}
+        snapshot={snapshot}
+      />
       <MatrixMobileSetup onOpenChange={setMobileOpen} open={mobileOpen} snapshot={snapshot} />
     </>
   )

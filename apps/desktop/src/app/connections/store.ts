@@ -17,26 +17,10 @@ export const $accountConnections = atom<AccountConnectionsView | null | undefine
  */
 export interface AccountConnectRequest {
   plan: AccountPlan
-  mode?: 'connect' | 'allow' | 'renew'
+  mode?: 'connect' | 'allow'
 }
 
 export const $accountConnect = atom<AccountConnectRequest | null>(null)
-export const $nativeRenewal = atom<AccountPlan | null>(null)
-
-export async function refreshNativeRenewal(bridge = workBridge()): Promise<void> {
-  if (!bridge) {return}
-  for (const plan of ['codex', 'claude', 'antigravity'] as const) {
-    try {
-      const consent = await bridge.readPlanConsent(plan)
-      if (consent.state === 'on' && ['soon', 'needed'].includes(consent.nativeRenewal ?? '')) {
-        $nativeRenewal.set(plan)
-        return
-      }
-    } catch { /* Keep the rest of Connections usable while Work is offline. */ }
-  }
-  $nativeRenewal.set(null)
-}
-
 /** After Continue: what the Work title band says until the plan is connected on this Mac. */
 export interface AccountConnectProgress {
   plan: AccountPlan
@@ -45,7 +29,7 @@ export interface AccountConnectProgress {
 
 export const $accountConnectProgress = atom<AccountConnectProgress | null>(null)
 
-export type ConnectionsBridge = Pick<MatrixWorkBridge, 'openPlanConnect' | 'readPlanConsent' | 'setPlan' | 'setPlanConsent'> &
+export type ConnectionsBridge = Pick<MatrixWorkBridge, 'openPlanConnect' | 'readPlanConsent' | 'setPlanConsent'> &
   Partial<Pick<MatrixWorkBridge, 'readConnections'>>
 
 function workBridge(): ConnectionsBridge | undefined {
@@ -103,12 +87,16 @@ export function closeAccountConnect(): void {
 /**
  * Q1 (owner 11-23): connecting a plan is the consent for every assistant of the account, through this Mac. The platform's record
  * still names assistants and Macs (C5 makes "all" a value), so this names every assistant Work knows and this Mac, scheduled work
- * included (Q2), then turns this Mac's switch on. Best effort: a failure here never blocks the plan, which still works in Work, and
+ * included (Q2). Best effort: a failure here never blocks the plan, which still works in Work, and
  * a cloud turn that cannot use it answers on Nguyệt Thực.
  */
-export async function grantAccountPlanUse(bridge: ConnectionsBridge, plan: AccountPlan): Promise<boolean> {
+export async function grantAccountPlanUse(bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'>, plan: AccountPlan): Promise<boolean> {
   try {
     const consent = await bridge.readPlanConsent(plan)
+    // Reader-first rollout: retain the server's all-owner scope without sending "all" yet.
+    if (consent.state === 'on' && consent.allOwnerAgents) {
+      return true
+    }
     const thisMac = consent.macs.find(mac => mac.thisMac)
     const agents = [...new Set([...(consent.state === 'on' ? consent.agents : []), ...consent.eligible])]
 
@@ -119,10 +107,8 @@ export async function grantAccountPlanUse(bridge: ConnectionsBridge, plan: Accou
     const macs = [...new Set([...(consent.state === 'on' ? consent.macs.filter(mac => mac.named).map(mac => mac.id) : []), thisMac.id])]
 
     await bridge.setPlanConsent({ agents, macs, alsoWhenScheduled: true }, plan)
-    await bridge.setPlan(true)
     return true
   } catch {
-    // The per-Mac switch in Connections still turns it on by hand.
     return false
   }
 }
@@ -152,9 +138,8 @@ export async function continueAccountConnect(
     return
   }
 
-  if (request.mode === 'allow' || request.mode === 'renew') {
+  if (request.mode === 'allow') {
     const granted = await grantAccountPlanUse(bridge, request.plan)
-    await refreshNativeRenewal(bridge)
     finish(request.plan, granted ? 'done' : 'failed')
 
     return

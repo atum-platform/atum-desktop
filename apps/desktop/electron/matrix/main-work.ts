@@ -1,66 +1,58 @@
-import { randomBytes } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { availableParallelism, loadavg } from 'node:os'
 import { join } from 'node:path'
 
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, Session } from 'electron'
+import semver from 'semver'
 
 import type { WorkAttentionSnapshot, WorkSidebarSnapshot, WorkSurfaceModeSnapshot } from "../../shared/matrix-work"
 import { MATRIX_WORK_IPC, type MatrixWorkProjection } from '../../shared/matrix-work'
+import type { StagedWorkUpdate } from '../atum-staged-swap/state'
 import type { SafeStorageLike } from '../encrypted-store'
 import { admitConnector } from '../work/connector/admission'
 import { ConnectorHttp } from '../work/connector/http'
-import { matrixConnector } from '../work/connector/matrix'
-import { NativeConnector, type NativePath } from '../work/connector/native'
-import { approveNativeAgent } from '../work/connector/native-oauth'
+import { submitWorkLearning } from '../work/connector/learning'
+import { matrixConnector, type OwnerSdkHost } from '../work/connector/matrix'
 import { ConnectorService } from '../work/connector/service'
-import {
-  createDeviceServicePlatform,
-  createWorkConsentClient,
-  type GateEvent,
-  GateLedger,
-  type OwnerEventVerifier,
-  workGatePaths,
-  type WorkGateService
-} from '../work/gate'
-import {
-  createOwnerEventVerifier,
-  createSdkOwnerEventSource,
-  createWorkGateService,
-  type OwnerSdkHost,
-  WorkMount,
-  type WorkMountAccount
-} from '../work/mount'
-import { createWorkHistory } from '../work/mount/history'
-import { homeRunningFromRuntimeFile, partitionFor, type PinRef, type UpdateOutcome, WorkSession, workSessionPaths } from '../work/session'
+import type { ShellMcpOptions } from '../work/connector/shell-mcp'
+import { partitionFor, type PinRef, WorkSession, workSessionPaths } from '../work/session'
+import { removeDurably } from '../work/session/files'
+import { workAccountRoot } from '../work/session/paths'
+import { createT3AuthCli } from '../work/session/t3-auth'
+import { verifyPinDigest, type WorkUpdateSelection } from '../work/session/update'
+import type { WorkDesktopUpdateHandler } from '../work/sidecar/desktop-control'
 import { type WorkAccess, WorkHost } from '../work/sidecar/host'
-import { workRelayRuntimeReady } from '../work/sidecar/process'
+import { workHasAttachedTerminal } from '../work/sidecar/process'
+import { createKeychainSecretStore } from '../work/sidecar/secret-store'
+import { T3McpWithdrawalError, WorkT3McpPublication } from '../work/sidecar/t3-mcp'
+import { createT3PairingCodes } from '../work/sidecar/t3-mcp-session'
 import {
-  createWorkViewFactory,
-  type GateSurfaceState,
+  createWorkGuestHost,
   registerMatrixWorkIpc,
   WorkSurface,
   type WorkSurfaceParts
 } from '../work/surface'
 import { readAccountConnections } from '../work/surface/account-connections'
-import { readConnectMcpUrl } from '../work/surface/connect-endpoint'
-import { projectPlanCapabilities } from '../work/surface/plan-capabilities'
+import { readLocalPlanStates, setupWorkLocalPlan } from '../work/surface/local-plans'
+import { watchWorkModelDefault } from '../work/surface/model-default'
+import { projectPlanCapabilities, projectPlanLabels } from '../work/surface/plan-capabilities'
+import { type PlanCapabilities, WorkPlanFacts } from '../work/surface/plan-facts'
 import { readPlanUsage } from '../work/surface/plan-usage'
+import { createWorkConsentClient, deviceServiceCall } from '../work/surface/platform'
 import { readWorkProviders } from '../work/surface/provider-config'
 import { createOwnerRelay } from '../work/surface/relay'
 
-import type { MatrixAgentDefinitionSnapshot } from './agent-definition'
-import { MatrixWorkLifecycle, workAccountFor } from './work-lifecycle'
-
-/** Atum's panel radius (`--atum-r-panel`, styles.css): Work's native view is rounded to it. */
-export const WORK_VIEW_RADIUS = 14
+import type { WorkDeliverables } from './work-deliverable'
+import { WorkDeliverableHost } from './work-deliverable-host'
+import { MatrixWorkLifecycle, type WorkAccount, workAccountFor } from './work-lifecycle'
 
 // The Matrix composition's Work (self-work slice A, lane W). Everything Work needs from the Matrix window is a port
-// here, so this file holds no account logic of its own: it builds the app-wide objects once (host, session, mount,
+// here, so this file holds no account logic of its own: it builds the app-wide objects once (host, session,
 // surface, IPC) and gives `MatrixWorkLifecycle` the account to bind them to.
 //
-// The model path is the Matrix managed-model loopback (`managed-model.ts`), not the retired desktop proxy: Work's
-// Hermes gateways present a key this module mints, the proxy adds the person's domain bearer and the gateway holds
+// The model path is the Matrix managed-model loopback (`managed-model.ts`): Work’s
+// Hermes gateway presents a key this module mints, the proxy adds the person's domain bearer and the gateway holds
 // and settles Protons as it does for every assistant. No broker environment is passed: the broker belongs to the
 // retired composition, and Hermes runs without the filesystem-capability guard exactly as the assistants' do.
 
@@ -82,6 +74,7 @@ export interface MatrixWorkWalletPort {
 }
 
 export interface MatrixWorkDeps {
+  deliverables?: WorkDeliverables
   userData: string
   home: string
   /** `process.resourcesPath` of the app (the staged `work-runtime` and the Hermes runtime live under it). */
@@ -93,7 +86,6 @@ export interface MatrixWorkDeps {
   ipcMain: Pick<IpcMain, 'handle'>
   /** Main's own check that a request comes from the Matrix UI frame. */
   requireUi(event: IpcMainInvokeEvent): void
-  zoomFactor(): number
   sessionFromPartition(partition: string): Session
   model: MatrixWorkModelPort
   /** The owner's balance. `GET /v1/models` through the proxy proves catalog access, not that Protons exist. */
@@ -103,10 +95,14 @@ export interface MatrixWorkDeps {
   /* Verified account identity (/me), independent of any agent executor. */
   ownerPrincipal(): string | undefined | Promise<string | undefined>
   deviceServiceId(): string | undefined
+  deviceEnrollmentEpoch(): number | undefined
+  /** The local enrollment ID remains readable after its state is set to revoked. */
+  localDeviceServiceId(): string | undefined
   /** The platform's `device-services` endpoint: `${resource}/device-services`. */
   deviceServicesEndpoint(): string | undefined
   /** The signed-in owner's current domain bearer. */
   bearer(): Promise<string>
+  shellMcp: Omit<ShellMcpOptions, 'current' | 'signal'>
   connectAssertion?(): Promise<string>
   /** Retire the legacy cloud login before opening native Codex setup. */
   prepareChatGptConnect(): Promise<void>
@@ -114,27 +110,29 @@ export interface MatrixWorkDeps {
   ownerHost(): OwnerSdkHost | undefined
   /** The Matrix user of the active agent with this principal (`account.agents()`), or null. */
   agentMatrixUser(principal: string): Promise<string | null>
-  /** The account's own name for an agent, for "Started by …". */
-  agentName(principal: string): string | undefined
-  /** The existing account agent-record/definition reader, fenced to the signed-in account. */
-  agentDefinition?(principal: string): Promise<MatrixAgentDefinitionSnapshot>
-  nativeAgents?(): Promise<string[]>
-  nativeRequest?(agent: string, path: NativePath, method: 'GET' | 'POST', body?: unknown): Promise<unknown>
+  primaryWorkAssistant?(): string | undefined
+  /** The signed-in owner’s active assistants, from the account roster. */
+  eligiblePlanAgents(): Promise<string[]>
   /** The owner's top-up page (what `openTopUp` opens). */
   openProtons(): Promise<void>
   publish(channel: string, payload: MatrixWorkProjection | WorkSurfaceModeSnapshot | WorkSidebarSnapshot | WorkAttentionSnapshot | null): void
+  desktopUpdate?(): WorkDesktopUpdateHandler | undefined
+  plannedUpdate?: { work: StagedWorkUpdate | null; selection?: WorkUpdateSelection }
   /** Main's `closing`: nothing starts while the app quits. */
   closing(): boolean
   log(line: string): void
 }
 
 export interface MatrixWork {
-  /** Main-owned update of the pinned Work server (snapshot, trial, commit or rollback). Refused while a stop is owed. */
-  update(target: PinRef): Promise<UpdateOutcome>
+  allowGuestAttach: ReturnType<typeof createWorkGuestHost>['allowAttach']
+  prepareUpdate(resources: string): Promise<StagedWorkUpdate | null>
+  cancelPreparedUpdate(): void
+  resumeUpdate(): Promise<void>
   /** The window may have become ready, or the account may have changed. Idempotent. */
   activate(): Promise<void>
   /** Sign-out, a session the server ended, an account switch: tear everything of this account down. */
-  retire(): Promise<void>
+  retire(deviceServiceId?: string): Promise<void>
+  revokeT3Mcp(deviceServiceId: string): Promise<void>
   /** Withdraw or resume publication of this Mac's token-free plan facts. */
   setMacPlanFactsEnabled(deviceServiceId: string, enabled: boolean): Promise<void>
   /** App quit: not a revocation. */
@@ -142,69 +140,6 @@ export interface MatrixWork {
   /** The local keys Work's gateways present to the model proxy, in `MatrixManagedModel`'s `keys()` shape. */
   modelKeys(): [key: string, role: string][]
   modelRoute(): 'open' | 'refused'
-}
-
-// What the page sees of a gate that has not started: nothing enrolled, so no Work entry for assistants.
-const NO_GATE: GateSurfaceState = {
-  phase: 'closed',
-  workGrantAccepted: false,
-  switchOn: true,
-  enrolled: false,
-  socket: 'unbound',
-  agents: []
-}
-
-/**
- * The surface's gate door over a gate that is built later (the mount starts it after the session and the enrollment),
- * and rebuilt after a retire. State and events follow whichever service the mount holds now.
- */
-export function createGateDoor(
-  mount: Pick<WorkMount, 'acceptWorkGrant' | 'onChange' | 'service' | 'setPlanSwitch' | 'setSwitch'>
-): NonNullable<WorkSurfaceParts['gate']> {
-  return {
-    state: () => {
-      const service = mount.service()
-
-      return service ? service.state() : NO_GATE
-    },
-    on(listener: (event: GateEvent) => void) {
-      let followed: WorkGateService | undefined
-      let unfollow: (() => void) | undefined
-
-      const follow = () => {
-        const service = mount.service()
-
-        if (service === followed) {
-          return
-        }
-
-        unfollow?.()
-        followed = service
-        unfollow = service?.on(listener)
-      }
-
-      follow()
-
-      const stop = mount.onChange(() => {
-        follow()
-        listener({ type: 'change' })
-      })
-
-      return () => {
-        stop()
-        unfollow?.()
-      }
-    },
-    acceptWorkGrant: () => mount.acceptWorkGrant(),
-    setSwitch: on => mount.setSwitch(on),
-    setPlanSwitch: on => mount.setPlanSwitch(on),
-    async openRoute() {
-      await mount.service()?.openRoute()
-    },
-    async closeRoute() {
-      await mount.service()?.closeRoute()
-    }
-  }
 }
 
 /**
@@ -330,17 +265,44 @@ export function readShippedPin(resources: string): PinRef {
 }
 
 export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
+  const deliverables = new WorkDeliverableHost(deps.deliverables, deps.eligiblePlanAgents)
+
   const modelKeys = new WorkModelKeys({
     scope: () => deps.scope(),
     closing: () => deps.closing(),
     abort: role => deps.model.abortRole?.(role)
   })
 
-  const rootFor = (accountKey: string) => join(deps.userData, 'work-accounts', accountKey.slice(0, 32))
+  const accountsDir = join(deps.userData, 'work-accounts')
+  const rootFor = (accountKey: string) => workAccountRoot(deps.userData, accountKey)
+
+  const removeLegacyMcpManifest = (root: string) => {
+    try {
+      const file = join(workSessionPaths({ root }).userdata, 'managed-mcp-servers.json')
+      removeDurably(file)
+      removeDurably(`${file}.next`)
+    } catch {
+      deps.log('[atum-work] legacy_mcp_manifest_cleanup_failed')
+    }
+  }
+
+  try {
+    for (const entry of readdirSync(accountsDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^[0-9a-f]{32}$/u.test(entry.name)) {
+        removeLegacyMcpManifest(join(accountsDir, entry.name))
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      deps.log('[atum-work] legacy_mcp_manifest_cleanup_failed')
+    }
+  }
 
   // Resolve once per signed-in generation. A late /me answer cannot bind another account's Work.
   let owner: { accountKey: string; generation: number; principal: string } | undefined
   let resolving: Promise<void> | undefined
+  let resumed = false
+  let updatePrepared = false
 
   const sameScope = (scope: { accountKey: string; generation: number } | null) =>
     Boolean(scope && owner?.accountKey === scope.accountKey && owner.generation === scope.generation)
@@ -358,8 +320,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   }
 
-  const account = (): WorkMountAccount | undefined =>
-    deps.closing()
+  let startingUpdate = Boolean(deps.plannedUpdate)
+  const account = (): WorkAccount | undefined =>
+    deps.closing() || (startingUpdate && deps.scope()?.accountKey !== deps.plannedUpdate?.work?.accountKey)
       ? undefined
       : workAccountFor({
           scope: deps.scope(),
@@ -369,12 +332,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         })
 
   let connector: ConnectorHttp | undefined
-  let nativeConnector: NativeConnector | undefined
+  let connectorLifetime: AbortController | undefined
   let connectorEnvironment: Record<string, string> = {}
 
   const closeConnector = () => {
-    nativeConnector?.revoke()
-    nativeConnector = undefined
+    connectorLifetime?.abort()
+    connectorLifetime = undefined
     const old = connector
     connector = undefined
     connectorEnvironment = {}
@@ -386,11 +349,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
     if (bound) {
       closeConnector()
+      removeLegacyMcpManifest(bound.root)
+      const lifetime = new AbortController()
+      connectorLifetime = lifetime
+      const connectorSignal = AbortSignal.any([signal, lifetime.signal])
 
       const current = () => {
         const active = account()
 
-        return !signal.aborted && active?.key === bound.key && active.generation === bound.generation
+        return !connectorSignal.aborted && active?.key === bound.key && active.generation === bound.generation
       }
 
       const secret = randomBytes(32).toString('base64url')
@@ -411,28 +378,182 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         })
       )
 
-      const native = deps.nativeAgents && deps.nativeRequest && deps.deviceServiceId()
-        ? new NativeConnector(join(bound.root, 'work'), deps.deviceServiceId()!, {
-          current, enabled: () => mount.service()?.state().planSwitchOn ?? false,
-          agents: () => deps.nativeAgents!(), request: (...args) => deps.nativeRequest!(...args)
-        }) : undefined
+      const candidate = new ConnectorHttp(service, secret, { ...deps.shellMcp, current, signal: connectorSignal })
+      let endpoint: string
 
-      if (native) {await native.consent()}
-      const candidate = new ConnectorHttp(service, secret, native)
-      const endpoint = await candidate.start()
+      try {
+        endpoint = await candidate.start()
+      } catch {
+        const stillCurrent = current()
+
+        lifetime.abort()
+        await candidate.close()
+
+        if (!stillCurrent || signal.aborted) {
+          throw new Error('work_account_changed')
+        }
+
+        deps.log('[atum-work] connector_unavailable')
+
+        return
+      }
 
       if (!current()) {
+        lifetime.abort()
         await candidate.close()
         throw new Error('work_account_changed')
       }
 
       connector = candidate
-      nativeConnector = native
-      connectorEnvironment = { ATUM_WORK_CONNECTOR_URL: endpoint, ATUM_WORK_CONNECTOR_TOKEN: secret, ...native?.environment(endpoint) }
+      connectorEnvironment = { ATUM_WORK_CONNECTOR_URL: endpoint, ATUM_WORK_CONNECTOR_TOKEN: secret }
     }
   }
 
+  const t3Mcp = new WorkT3McpPublication()
+  let mcpTimer: ReturnType<typeof setInterval> | undefined
+  const revokedDevices = new Map<string, Promise<void>>()
+  let workStopping = false
+  let facts: { key: string; reporter: WorkPlanFacts } | undefined
+  let nativePlans: {
+    incarnation: NonNullable<ReturnType<WorkHost['current']>>
+    capabilities: PlanCapabilities
+    labels: ReturnType<typeof projectPlanLabels>
+  } | undefined
+  let nativeRefresh: { incarnation: NonNullable<ReturnType<WorkHost['current']>>; at: number } | undefined
+  let nativeOwner: NonNullable<ReturnType<WorkHost['current']>> | undefined
+
+  const stopT3Mcp = () => {
+    clearInterval(mcpTimer)
+    mcpTimer = undefined
+    nativePlans = undefined
+    nativeRefresh = undefined
+    nativeOwner = undefined
+    t3Mcp.stop()
+  }
+
+  const deviceOptions = (endpoint: string, scope: NonNullable<ReturnType<MatrixWorkDeps['scope']>>, current?: () => boolean) =>
+    ({
+      endpoint,
+      bearer: async () => {
+        const bearer = await deps.bearer()
+        const active = deps.scope()
+
+        if (active?.accountKey !== scope.accountKey || active.generation !== scope.generation || current?.() === false) {
+          throw new Error('work_account_changed')
+        }
+
+        return bearer
+      }
+    })
+
+  const deviceCall = (...args: Parameters<typeof deviceOptions>) => deviceServiceCall(deviceOptions(...args))
+
+  const planFactTarget = (bound: WorkAccount, deviceServiceId: string, current?: () => boolean) => {
+    const endpoint = deps.deviceServicesEndpoint()
+
+    if (!endpoint) {throw new Error('work_plan_fact_unavailable')}
+    const key = JSON.stringify([bound.key, bound.generation, deviceServiceId])
+
+    if (facts?.key !== key) {facts = { key, reporter: new WorkPlanFacts(bound.root, deps.log) }}
+
+    const enrollmentEpoch = deps.deviceServiceId() === deviceServiceId ? deps.deviceEnrollmentEpoch() : undefined
+    const eligible = () => current?.() !== false &&
+      (enrollmentEpoch === undefined || (deps.deviceServiceId() === deviceServiceId && deps.deviceEnrollmentEpoch() === enrollmentEpoch))
+
+    return {
+      reporter: facts.reporter,
+      target: {
+        account: bound, deviceServiceId, enrollmentEpoch, home: deps.home,
+        platform: deviceOptions(endpoint, { accountKey: bound.key, generation: bound.generation }, eligible)
+      }
+    }
+  }
+
+  const mcpStore = (bound: { root: string }) => createKeychainSecretStore({
+    account: bound, safeStorage: deps.safeStorage,
+    onFailure: () => {throw new Error('t3_mcp_store_unavailable')}
+  })
+
+  const logMcpFailure = (error: unknown, fallback: string) => {
+    const failures = error instanceof T3McpWithdrawalError ? error.failures : [fallback]
+
+    for (const code of failures) {deps.log(`[atum-work] ${code}`)}
+  }
+
+  const mcpCustody = (bound: { key: string; root: string }) => {
+    const paths = workSessionPaths(bound)
+    const cli = { ...host.authTools(paths), home: paths.home }
+
+    return {
+      accountKey: bound.key,
+      store: mcpStore(bound),
+      auth: createT3AuthCli(cli),
+      pairing: createT3PairingCodes(cli)
+    }
+  }
+
+  const clearT3Mcp = async (
+    bound: { key: string; root: string; generation: number },
+    deviceServiceId?: string,
+    revokedDeviceServiceId?: string,
+    strict = false
+  ) => {
+    const scope = deps.scope()
+    const endpoint = deps.deviceServicesEndpoint()
+    const call = scope?.accountKey === bound.key && scope.generation === bound.generation && endpoint
+      ? deviceCall(endpoint, scope, () => !deviceServiceId || !revokedDevices.has(deviceServiceId))
+      : undefined
+
+    await t3Mcp.clear(mcpCustody(bound), {
+      revokedDeviceServiceId,
+      shell: deviceServiceId && call ? { deviceServiceId, call } : undefined
+    }).catch(error => {
+      logMcpFailure(error, 't3_mcp_clear_failed')
+      if (strict) {throw error}
+    })
+  }
+
+  const refreshT3Mcp = () => {
+    const running = host.current()
+    const active = account()
+    const scope = deps.scope()
+    const deviceServiceId = deps.deviceServiceId()
+    const endpoint = deps.deviceServicesEndpoint()
+
+    if (!running || !active || !scope || !deviceServiceId || !endpoint || workStopping || !host.enabled() || revokedDevices.has(deviceServiceId) ||
+        running.accountKey !== scope.accountKey || running.generation !== scope.generation) {return}
+
+    const current = () => {
+      const present = deps.scope()
+
+      return Boolean(mcpTimer) && !deps.closing() && host.current() === running &&
+        present?.accountKey === scope.accountKey && present.generation === scope.generation &&
+        deps.deviceServiceId() === deviceServiceId && !revokedDevices.has(deviceServiceId)
+    }
+    if (!planFactTarget(active, deviceServiceId).reporter.enabled()) {return}
+    const ownerPartition = deps.sessionFromPartition(partitionFor(active.key))
+
+    const store = mcpStore(active)
+    const wasPublished = t3Mcp.isPublished(store, deviceServiceId)
+    void t3Mcp.refresh({
+      ...mcpCustody(active),
+      deviceServiceId, workOrigin: running.origin, current,
+      call: deviceCall(endpoint, scope, current),
+      ownerFetch: ownerPartition.fetch.bind(ownerPartition),
+      assertion: () => deps.connectAssertion?.() ?? Promise.reject(new Error('work_connect_unavailable'))
+    }).then(() => {
+      if (current() && t3Mcp.isPublished(store, deviceServiceId) !== wasPublished) {surface.planStatusChanged()}
+    }).catch(error => logMcpFailure(error, 't3_mcp_refresh_failed'))
+  }
+
   const host = new WorkHost({
+    canStart: () => !updatePrepared,
+    desktopUpdate: deps.desktopUpdate,
+    ready: () => {
+      if (workStopping || deps.closing()) {return}
+      mcpTimer ??= setInterval(refreshWorkPublication, 60_000).unref()
+      refreshWorkPublication()
+    },
     connectAssertion: () => deps.connectAssertion ? deps.connectAssertion() : Promise.reject(new Error('work_unavailable')),
     log: (phase, ms) => deps.log(`[atum-work] startup phase=${phase} ms=${ms} at=${Date.now()}`),
     surfaceModeChanged: snapshot => deps.publish(MATRIX_WORK_IPC.surfaceModeChanged, snapshot),
@@ -460,15 +581,114 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       modelKeys.forget()
       closeConnector()
     },
-    // The one place the gate and the owner view read Work's balance: a free probe through the proxy.
+    // The owner view reads Work’s balance through the model proxy.
     readAccess: () => readWorkAccess(deps.model, deps.wallet),
-    openProtons: deps.openProtons
+    openProtons: deps.openProtons,
+    submitLearning: (owner, value, current) => submitWorkLearning(value, {
+      owner: deps.ownerHost,
+      primary: () => deps.primaryWorkAssistant?.(),
+      agent: deps.agentMatrixUser,
+      server: () => {
+        const deviceId = deps.deviceServiceId()
+        const bound = account()
+        if (deviceId && bound?.key === owner.key && !workStopping &&
+            !revokedDevices.has(deviceId) && t3Mcp.isPublished(mcpStore(bound), deviceId)) {
+          return 'work-' + deviceId.slice(0, 8).toLowerCase()
+        }
+      },
+      document: value => deliverables.learningDocument(owner, value),
+      current: () => !deps.closing() && current()
+    }),
+    deliverableMessage: (owner, message, current, signal) => deliverables.message(owner, message, current, signal),
+    deliverableStatus: (owner, identity) => deliverables.status(owner, identity),
+    openDeliverable: (owner, identity, current) => deliverables.open(owner, identity, current)
   })
+
+  const currentNativePlans = (bound: WorkAccount) => {
+    const running = host.current()
+    const active = account()
+
+    if (!running || nativePlans?.incarnation !== running || workStopping || !host.enabled() ||
+        running.accountKey !== bound.key || running.generation !== bound.generation ||
+        active?.key !== bound.key || active.generation !== bound.generation) {return undefined}
+
+    return nativePlans
+  }
+
+  const observeNativePlans = (running: NonNullable<ReturnType<WorkHost['current']>>, providers: unknown) => {
+    const active = account()
+
+    if (!active || host.current() !== running || !host.enabled() || workStopping ||
+        active.key !== running.accountKey || active.generation !== running.generation) {return}
+
+    const capabilities = projectPlanCapabilities(providers, (plan, state, reason) => {
+      deps.log(`[atum-work] plan=${plan} state=${state} reason=${reason}`)
+    })
+
+    if (!Array.isArray(providers)) {return}
+    const labels = projectPlanLabels(providers)
+    const previous = currentNativePlans(active)
+
+    if (previous && JSON.stringify([previous.capabilities, previous.labels]) === JSON.stringify([capabilities, labels])) {return}
+    nativePlans = { incarnation: running, capabilities, labels }
+    surface.planStatusChanged()
+    void refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
+  }
+
+  const refreshPlanFacts = async () => {
+    const running = host.current()
+    const active = account()
+    const deviceServiceId = deps.deviceServiceId()
+
+    if (!running || !active || !deviceServiceId || !host.enabled() || workStopping || revokedDevices.has(deviceServiceId)) {return}
+
+    const current = () => !workStopping && host.enabled() && host.current() === running &&
+      deps.deviceServiceId() === deviceServiceId && !revokedDevices.has(deviceServiceId)
+    const { reporter, target } = planFactTarget(active, deviceServiceId, current)
+
+    await reporter.refresh(target, async () => currentNativePlans(active)?.capabilities ?? {})
+  }
+
+  const refreshWorkPublication = () => {
+    const running = host.current()
+
+    if (running && nativeOwner === running && host.enabled() && !workStopping &&
+        (nativeRefresh?.incarnation !== running || Date.now() - nativeRefresh.at >= 5 * 60_000)) {
+      nativeRefresh = { incarnation: running, at: Date.now() }
+      // Refresh the actual CLI probes (and the login shell PATH) through T3. The stream also
+      // delivers in-app sign-ins immediately. The reply covers a dropped stream.
+      void readWorkProviders(running.origin, deps.sessionFromPartition(partitionFor(running.accountKey)), true)
+        .then(providers => {
+          if (!Array.isArray(providers) && nativeRefresh?.incarnation === running) {nativeRefresh = undefined}
+          observeNativePlans(running, providers)
+        })
+    }
+
+    void refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
+
+    try {
+      refreshT3Mcp()
+    } catch {
+      deps.log('[atum-work] t3_mcp_refresh_failed')
+    }
+  }
+
+  const withdrawPlanFacts = async (bound: WorkAccount, deviceServiceId?: string) => {
+    if (!deviceServiceId || revokedDevices.has(deviceServiceId) || !existsSync(workSessionPaths(bound).home)) {return}
+
+    try {
+      const { reporter, target } = planFactTarget(bound, deviceServiceId)
+      await reporter.withdraw(target)
+    } catch {
+      deps.log('[atum-work] plan_fact_withdraw_failed')
+    }
+  }
 
   host.registerOwnerPreload()
 
   const session = new WorkSession({
     account,
+    plannedUpdate: active => !resumed && active.key === deps.plannedUpdate?.work?.accountKey ? deps.plannedUpdate.selection : undefined,
     host: host.forResources(deps.resources),
     authTools: paths => host.authTools(paths),
     clearPartition: async partition => {
@@ -483,147 +703,26 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     update: {
       currentPin: () => readShippedPin(deps.resources),
       hostFor: pin => host.forResources(pin.resources),
-      // An update does not start while any stop is owed: the running gate's, or (no gate this run, or none yet) the durable stop
-      // ledger's. A stop owed only blocks the update while a server could still be holding the work: a home no server runs
-      // (the app was quit and replaced) has nothing to protect, and the stop settles when the gate starts on the updated pin.
-      stopsOwed: () => {
-        if ((mount?.service()?.ledger.owedRows().length ?? 0) > 0) {
-          return true
-        }
-
-        const current = account()
-
-        if (!current || GateLedger.owedCountAt(workGatePaths(current).ledger) === 0) {
-          return false
-        }
-
-        return host.current() !== undefined || homeRunningFromRuntimeFile(workSessionPaths(current))()
-      },
       log: event => deps.log(`[atum-work] update ${event}`)
     }
   })
 
-  // The gate's `restartWhenIdle`, the mount that builds the gate and the surface that holds the view need each other.
-  let mount!: WorkMount
-  let surface!: WorkSurface
-  let planUsage: { incarnation: string; reports: Awaited<ReturnType<typeof readPlanUsage>> } | undefined
-
-  const restartWhenIdle = async (): Promise<'restarted' | 'declined'> => {
-    const gate = mount.service()?.gate
-
-    if (!gate || !(await gate.ownerRunsIdle())) {
-      return 'declined'
-    }
-
-    try {
-      // Stop, reset auth, start: the one sanctioned restart. The page's view closes first and comes back after it.
-      await surface.suspend(() => session.restart('pairing-failed'))
-
-      return 'restarted'
-    } catch {
-      return 'declined'
-    }
-  }
-
-  const ownerSource = createSdkOwnerEventSource({
-    owner: () => deps.ownerHost(),
-    agentMatrixUser: principal => deps.agentMatrixUser(principal)
+  const guestHost = createWorkGuestHost({
+    contents: () => deps.ui()?.webContents,
+    preload: deps.workPreload,
+    sessionFromPartition: deps.sessionFromPartition,
+    log: (phase, ms) => deps.log(`[atum-work] startup phase=${phase} ms=${ms} at=${Date.now()}`),
+    onBlocked: (kind, origin) => deps.log(`[atum-work] view_blocked ${kind} ${origin}`)
   })
 
-  const verifier: OwnerEventVerifier = createOwnerEventVerifier(ownerSource)
-  const relayHistory = createWorkHistory(ownerSource, () => deps.ownerHost())
-
-  mount = new WorkMount({
-    account,
-    session,
-    host,
-    homeExists: current => existsSync(workSessionPaths(current).home),
-    createGate: (current): WorkGateService | undefined => {
-      const deviceServiceId = deps.deviceServiceId()
-      const endpoint = deps.deviceServicesEndpoint()
-
-      // No device enrollment or no platform: Work still opens for the owner; the assistants' route does not exist.
-      if (!deviceServiceId || !endpoint) {
-        return undefined
-      }
-
-      return createWorkGateService({
-        account: current,
-        deviceServiceId,
-        platform: createDeviceServicePlatform({ endpoint, bearer: () => deps.bearer() }),
-        async readPlanCapabilities() {
-          const running = host.current()
-
-          if (!running || running.accountKey !== current.key) {return {}}
-
-          const providers = await readWorkProviders(running.origin, deps.sessionFromPartition(partitionFor(current.key)))
-          const active = account()
-
-          if (host.current()?.id !== running.id || active?.key !== current.key || active.generation !== current.generation) {return {}}
-
-          return projectPlanCapabilities(providers)
-        },
-        owner: verifier,
-        relayHistory,
-        relayAssistant: deps.agentDefinition
-          ? {
-              assistantsRoot: join(deps.home, 'Atum', 'Assistants'),
-              definition: async principal => {
-                const snapshot = await deps.agentDefinition!(principal)
-                const active = account()
-
-                if (
-                  !active ||
-                  active.key !== current.key ||
-                  active.generation !== current.generation ||
-                  deps.closing()
-                ) {
-                  throw new Error('relay_account_changed')
-                }
-
-                return snapshot
-              }
-            }
-          : undefined,
-        incarnation: () => host.current(),
-        relayRuntimeReady: () => host.current()?.relayRuntimeReady === true,
-        relayLimit: plan => {
-          const usage = planUsage
-          const report = usage?.incarnation === host.current()?.id && usage?.reports.find(each => each.plan === plan)
-
-          return report && (report.resetsAt === undefined || report.resetsAt > Date.now())
-            ? { state: report.state, resetAt: report.resetsAt }
-            : { state: 'unknown' }
-        },
-        authTools: paths => host.authTools(paths),
-        safeStorage: deps.safeStorage,
-        modelAccess: incarnation => host.readModelAccess(incarnation),
-        held: () => session.held(),
-        agentName: principal => deps.agentName(principal) ?? 'Assistant',
-        socketBase: join(deps.home, '.atum', 'w'),
-        restartWhenIdle,
-        log: (event, fields) => deps.log(`[atum-work] gate ${event} ${JSON.stringify(fields ?? {})}`)
-      })
-    },
-    log: (event, fields) => deps.log(`[atum-work] ${event} ${JSON.stringify(fields ?? {})}`)
-  })
-
-  surface = new WorkSurface({
-    canPrewarm: () => loadavg()[0] < availableParallelism(),
+  const surface = new WorkSurface({
+    canPrewarm: () => (!deps.plannedUpdate || Boolean(deps.plannedUpdate.work)) && loadavg()[0] < availableParallelism(),
     getSurfaceMode: () => host.getSurfaceMode(),
     getSidebar: () => host.sidebar(),
     getAttention: () => host.attention(),
     runCommand: command => host.runCommand(command),
     setSurfaceMode: (projectId, mode) => host.setSurfaceMode(projectId, mode),
-    createView: createWorkViewFactory({
-      window: () => deps.ui() ?? null,
-      preload: deps.workPreload,
-      zoomFactor: deps.zoomFactor,
-      log: (phase, ms) => deps.log(`[atum-work] startup phase=${phase} ms=${ms} at=${Date.now()}`),
-      // The panel radius (--atum-r-panel): the view sits in the shared panel frame like every screen.
-      radius: WORK_VIEW_RADIUS,
-      onBlocked: (kind, origin) => deps.log(`[atum-work] view_blocked ${kind} ${origin}`)
-    }),
+    createView: guestHost.createView,
     publish: projection => {
       const window = deps.ui()
 
@@ -634,103 +733,146 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     log: line => deps.log(line),
     setWork: async on => {
       if (on) {
-        await mount.workOn()
+        const bound = account()
+
+        if (bound && !host.enabled()) {t3Mcp.allowConnectLink(bound.key, mcpStore(bound))}
+        await host.setEnabled(true)
       } else {
-        await mount.workOff()
+        const bound = account()
+        const deviceServiceId = deps.deviceServiceId()
+        workStopping = true
+        stopT3Mcp()
+
+        const stopping = host.setEnabled(false)
+
+        try {
+          await Promise.all([
+            stopping,
+            bound && clearT3Mcp(bound, deviceServiceId),
+            bound && withdrawPlanFacts(bound, deviceServiceId)
+          ])
+        } finally {
+          workStopping = false
+        }
       }
     }
   })
 
   registerMatrixWorkIpc(deps.ipcMain, surface, deps.requireUi)
 
-  const door = createGateDoor(mount)
+  const parts = (bound: WorkAccount): WorkSurfaceParts => {
+    let modelDefault: { incarnation: string; ready: Promise<void> } | undefined
 
-  // The endpoint is read on every call (it follows the signed-in account), like the gate's own platform client.
-  const consentFor = () => {
-    const endpoint = deps.deviceServicesEndpoint()
+    const options = () => {
+      const endpoint = deps.deviceServicesEndpoint()
 
-    if (!endpoint) {
-      throw Object.assign(new Error('work_consent_unavailable'), { code: 'work_consent_unavailable' })
+      if (!endpoint) {throw new Error('work_device_services_unavailable')}
+
+      return deviceOptions(endpoint, { accountKey: bound.key, generation: bound.generation })
     }
+    const consentFor = () => createWorkConsentClient(options())
 
-    return createWorkConsentClient({ endpoint, bearer: () => deps.bearer() })
-  }
+    return {
+      session: {
+        async openOwnerView(createView, signal) {
+          const outcome = await session.openOwnerView(createView, signal)
 
-  const consentClient: NonNullable<WorkSurfaceParts['consent']> = {
-    read: plan => consentFor().read(plan),
-    set: input => consentFor().set(input),
-    revoke: plan => consentFor().revoke(plan)
-  }
+          // First launch needs the freshly paired owner cookie; the server-ready tick may have preceded it.
+          if (outcome.state !== 'failed') {
+            const running = outcome.incarnation
+            // The initial server-ready tick can precede the owner cookie on a fresh install.
+            nativeOwner = running
+            refreshWorkPublication()
 
-  const parts = (): WorkSurfaceParts => ({
-    session,
-    enabled: () => host.enabled(),
-    gate: door,
-    readAccess: () => readWorkAccess(deps.model, deps.wallet),
-    async readPlanUsage() {
-      const running = host.current()
-      const service = mount.service()
+            if (modelDefault?.incarnation !== running.id) {
+              const scope = new AbortController()
+              void running.exited.then(() => scope.abort())
+              modelDefault = {
+                incarnation: running.id,
+                ready: watchWorkModelDefault(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), scope.signal,
+                  () => !deps.closing() && host.current() === running && host.enabled(),
+                  providers => observeNativePlans(running, providers))
+              }
+            }
 
-      if (!running || !host.enabled()) {return []}
+            await modelDefault.ready
+          }
 
-      const reports = await readPlanUsage(running.origin, deps.sessionFromPartition(partitionFor(running.accountKey)))
-
-      if (host.current()?.id !== running.id || mount.service() !== service) {return []}
-
-      planUsage = { incarnation: running.id, reports }
-
-      return reports.map(({ windowStart, ...limit }) => ({
-        ...limit,
-        ...(service && windowStart !== undefined
-          ? { scheduledRuns: service.ledger.scheduledRuns(windowStart, limit.resetsAt, limit.plan) }
-          : {})
-      }))
-    },
-    wantServer: () => mount.wantServer(),
-    prepareChatGptConnect: () => deps.prepareChatGptConnect(),
-    readConnections: () => readAccountConnections({
-      endpoint: () => deps.deviceServicesEndpoint(),
-      bearer: () => deps.bearer(),
-      thisDevice: () => deps.deviceServiceId(),
-      async localCapabilities() {
-        const running = host.current()
-
-        if (!running || !host.enabled()) {return {}}
-
-        const providers = await readWorkProviders(running.origin, deps.sessionFromPartition(partitionFor(running.accountKey)))
-
-        return host.current()?.id === running.id ? projectPlanCapabilities(providers) : {}
-      }
-    }),
-    // Work's own provider view owns the login. The staged T3 pin must enforce own-thread MCP scope.
-    planConnectOpen: () => host.current()?.relayRuntimeReady ?? workRelayRuntimeReady(deps.resources),
-    deviceServiceId: () => deps.deviceServiceId(),
-    relay: createOwnerRelay(mount, consentClient, () => ({
-      endpoint: deps.deviceServicesEndpoint() ?? '',
-      bearer: () => deps.bearer()
-    })),
-    nativeConsent: {
-      renewal: () => nativeConnector?.renewal(),
-      async approve(input, plan) {
-        const mac = deps.deviceServiceId()
-
-        if (!nativeConnector || !mac || !input.macs.includes(mac)) {return}
-        const running = host.current()
-
-        if (!running) {throw new Error('native_work_unavailable')}
-        const connectUrl = await readConnectMcpUrl(running.origin, deps.sessionFromPartition(partitionFor(running.accountKey)))
-        const bound = account()
-        await Promise.all(input.agents.map(agent => approveNativeAgent({
-          connector: nativeConnector!, owner: deps.sessionFromPartition(partitionFor(running.accountKey)), origin: running.origin,
-          agent, request: { mac, plan: plan ?? 'codex', alsoWhenScheduled: input.alsoWhenScheduled, connectUrl },
-          current: () => account()?.key === bound?.key && account()?.generation === bound?.generation && host.current()?.id === running.id
-        })))
-        await nativeConnector.consent()
+          return outcome
+        }
       },
-      revoke: () => nativeConnector?.revoke()
-    },
-    consent: consentClient
-  })
+      enabled: () => !workStopping && host.enabled(),
+      readAccess: () => readWorkAccess(deps.model, deps.wallet),
+      async readPlanUsage() {
+        const running = host.current()
+
+        if (!running || !host.enabled()) {return []}
+
+        const reports = await readPlanUsage(running.origin, deps.sessionFromPartition(partitionFor(running.accountKey)))
+
+        return host.current() === running ? reports : []
+      },
+      prepareChatGptConnect: () => deps.prepareChatGptConnect(),
+      readConnections: () => readAccountConnections({
+        endpoint: () => deps.deviceServicesEndpoint(),
+        bearer: () => options().bearer(),
+        thisDevice: () => deps.deviceServiceId(),
+        localCapabilities: async () => currentNativePlans(bound)?.capabilities ?? {}
+      }),
+      // First run: the four connections and T3's plan names. Local to this Mac; never reported to the account.
+      readPlanLabels: async () => currentNativePlans(bound)?.labels ?? {},
+      readLocalPlans: () => readLocalPlanStates(
+        host.current(), bound, deps.sessionFromPartition(partitionFor(bound.key)), () => host.current()
+      ),
+      async setupLocalPlan(plan, action) {
+        const running = host.current()
+
+        if (!running || !host.enabled() || running.accountKey !== bound.key || running.generation !== bound.generation) {
+          throw new Error('work_setup_unavailable')
+        }
+
+        const scope = new AbortController()
+        void running.exited.then(() => scope.abort())
+        return setupWorkLocalPlan(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), plan, action, scope.signal)
+      },
+      deviceServiceId: () => deps.deviceServiceId(),
+      relay: createOwnerRelay(async () => {
+        const deviceServiceId = deps.deviceServiceId()
+
+        if (!deviceServiceId || revokedDevices.has(deviceServiceId)) {return null}
+
+        const active = account()
+
+        if (active?.key !== bound.key || active.generation !== bound.generation ||
+            deps.deviceServiceId() !== deviceServiceId || revokedDevices.has(deviceServiceId)) {return null}
+
+        const store = mcpStore(bound)
+
+        return {
+          published: host.enabled() && !workStopping && planFactTarget(bound, deviceServiceId).reporter.enabled() &&
+            t3Mcp.isPublished(store, deviceServiceId),
+          plans: currentNativePlans(bound)?.capabilities ?? {}
+        }
+      }, options, undefined, async () => {
+        await refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
+      }),
+      async eligiblePlanAgents() {
+        const agents = await deps.eligiblePlanAgents()
+        const active = account()
+
+        return active?.key === bound.key && active.generation === bound.generation ? agents : []
+      },
+      consent: {
+        read: plan => consentFor().read(plan),
+        async set(input) {
+          await refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
+
+          return consentFor().set(input)
+        },
+        revoke: plan => consentFor().revoke(plan)
+      }
+    }
+  }
 
   const lifecycle = new MatrixWorkLifecycle({
     account,
@@ -740,29 +882,33 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       if (!existsSync(join(deps.resources, 'work-runtime', 't3')) || !existsSync(deps.workPreload)) {
         throw new Error('work_not_in_this_build')
       }
+      if (host.enabled() && session.held()) {
+        await session.start().catch(() => deps.log('[atum-work] recovery_pending'))
+      }
     },
     // Retirement and quit drop the model key (and cancel its forwards) synchronously, before any await.
-    mount: {
-      setSurface: value => mount.setSurface(value),
-      reconcile: () => mount.reconcile(),
-      retire: account => {
-        modelKeys.forget()
+    async retire(bound, deviceServiceId = deps.deviceServiceId()) {
+      stopT3Mcp()
+      modelKeys.forget()
 
-        return mount.retire(account)
-      },
-      quit: () => {
-        modelKeys.forget()
-
-        return mount.quit()
-      },
-      state: () => mount.state()
+      await Promise.all([
+        clearT3Mcp(bound, deviceServiceId && !revokedDevices.has(deviceServiceId) ? deviceServiceId : undefined),
+        withdrawPlanFacts(bound, deviceServiceId)
+      ])
+      if (existsSync(workSessionPaths(bound).home)) {
+        await session.retire(bound, 'sign-out')
+      } else {
+        await host.stop()
+      }
     },
+    quit: () => host.stop(),
     attach: value => surface.attach(value),
     parts,
     log: line => deps.log(line)
   })
 
   return {
+    allowGuestAttach: guestHost.allowAttach,
     activate: async () => {
       // keys() drops a key whose account or generation is no longer the signed-in one, and cancels its forwards
       modelKeys.keys()
@@ -776,19 +922,93 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       // WorkSurface preloads one hidden view after launch, through WorkSession's recovery door.
     },
-    retire: async () => {
+    retire: async (deviceServiceId = deps.deviceServiceId()) => {
+      stopT3Mcp()
       modelKeys.forget()
       closeConnector()
-      await lifecycle.retire()
+      const scope = deps.scope() ?? owner
+
+      if (!(await lifecycle.retire(deviceServiceId)) && scope) {
+        await clearT3Mcp(
+          { key: scope.accountKey, generation: scope.generation, root: rootFor(scope.accountKey) },
+          deviceServiceId && !revokedDevices.has(deviceServiceId) ? deviceServiceId : undefined
+        )
+      }
+    },
+    revokeT3Mcp(deviceServiceId) {
+      if (deviceServiceId !== deps.localDeviceServiceId()) {return Promise.resolve()}
+
+      const pending = revokedDevices.get(deviceServiceId)
+
+      if (pending) {return pending}
+      const scope = deps.scope() ?? owner
+      const bound = lifecycle.boundAccount() ?? (scope && {
+        key: scope.accountKey, generation: scope.generation, root: rootFor(scope.accountKey)
+      })
+      const revoke = Promise.resolve().then(() => bound ? clearT3Mcp(bound, undefined, deviceServiceId) : undefined)
+      revokedDevices.set(deviceServiceId, revoke)
+
+      return revoke
     },
     quit: () => {
+      stopT3Mcp()
       closeConnector()
       modelKeys.forget()
 
       return lifecycle.quit()
     },
-    setMacPlanFactsEnabled: (deviceServiceId, enabled) => mount.setMacPlanFactsEnabled(deviceServiceId, enabled),
-    update: target => session.update(target),
+    async setMacPlanFactsEnabled(deviceServiceId, enabled) {
+      const bound = account()
+
+      if (!bound || deviceServiceId !== deps.deviceServiceId()) {return}
+
+      const { reporter, target } = planFactTarget(bound, deviceServiceId, () => deps.deviceServiceId() === deviceServiceId)
+      reporter.setEnabled(enabled)
+
+      if (enabled) {
+        refreshWorkPublication()
+      } else if (existsSync(workSessionPaths(bound).home)) {
+        t3Mcp.stop()
+        await Promise.all([reporter.withdraw(target), clearT3Mcp(bound, deviceServiceId, undefined, true)])
+      }
+    },
+    async prepareUpdate(resources) {
+      const live = host.current()
+      if (host.pendingStart() || session.held()) {throw new Error('work_update_owner_busy')}
+      if (!live) {
+        updatePrepared = true
+        return null
+      }
+      const current = readShippedPin(deps.resources)
+      const target = readShippedPin(resources)
+      if (semver.lt(target.version, current.version) ||
+          (target.version === current.version && current.sha256 !== target.sha256)) {
+        throw new Error('work_update_pin_incompatible')
+      }
+      const [, terminal] = await Promise.all([verifyPinDigest(target), workHasAttachedTerminal(live.pid)])
+      if (terminal) {throw new Error('work_update_terminal_active')}
+      if (host.current() !== live || session.held()) {throw new Error('work_update_owner_changed')}
+
+      updatePrepared = true
+
+      return { id: randomUUID(), accountKey: live.accountKey, pin: target.version }
+    },
+    cancelPreparedUpdate() {updatePrepared = false},
+    async resumeUpdate() {
+      const expected = deps.plannedUpdate?.work
+      if (!expected || resumed) {
+        startingUpdate = false
+        return
+      }
+      await resolveOwner()
+      if (account()?.key !== expected.accountKey || !host.enabled() || readShippedPin(deps.resources).version !== expected.pin) {
+        throw new Error('work_update_owner_unavailable')
+      }
+      const live = host.current() ?? await session.start()
+      if (live.accountKey !== expected.accountKey) {throw new Error('work_update_owner_changed')}
+      resumed = true
+      startingUpdate = false
+    },
     modelKeys: () => modelKeys.keys(),
     modelRoute: () => account() ? 'open' : 'refused'
   }

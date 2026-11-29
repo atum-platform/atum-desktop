@@ -14,23 +14,20 @@ export function registerMatrixWorkIpc(
     | 'getAttention'
     | 'runCommand'
     | 'setSurfaceMode'
-    | 'allowAssistants'
-    | 'readRelay'
+    | 'readAgentPlans'
     | 'selectRelay'
-    | 'stopRelay'
-    | 'hide'
+    | 'open'
     | 'openPlanConnect'
     | 'read'
     | 'readConnections'
+    | 'readPlanLabels'
+    | 'readLocalPlans'
+    | 'localPlanAction'
     | 'readPlanConsent'
-    | 'reconnectAssistants'
     | 'retry'
     | 'revokePlanConsent'
-    | 'setAssistants'
-    | 'setPlan'
     | 'setPlanConsent'
     | 'setWork'
-    | 'show'
   >,
   requireUi: (event: IpcMainInvokeEvent) => void
 ): void {
@@ -53,44 +50,37 @@ export function registerMatrixWorkIpc(
 
       case 'setSurfaceMode': return surface.setSurfaceMode(request.projectId, request.mode)
 
-      case 'readRelay': return surface.readRelay(request.principal, request.roomId)
+      case 'readAgentPlans': return surface.readAgentPlans(request.principal)
 
-      case 'selectRelay': return surface.selectRelay(request.principal, request.expectedRevision, request.model, request.plan)
+      case 'selectRelay': return surface.selectRelay(request.principal, request.model, request.plan, request.effort)
 
-      case 'stopRelay': return surface.stopRelay(request.roomId, request.eventId)
 
       case 'read':
         return surface.read()
 
-      case 'show':
-        return surface.show(request.rect)
-
-      case 'hide':
-        return surface.hide()
+      case 'open':
+        return surface.open()
 
       case 'retry':
         return surface.retry()
 
-      case 'allowAssistants':
-        return surface.allowAssistants()
-
-      case 'setAssistants':
-        return surface.setAssistants(request.on)
-
-      case 'setPlan':
-        return surface.setPlan(request.on)
-
       case 'setWork':
         return surface.setWork(request.on)
-
-      case 'reconnectAssistants':
-        return surface.reconnectAssistants()
 
       case 'openPlanConnect':
         return surface.openPlanConnect(request.plan)
 
       case 'readConnections':
         return surface.readConnections()
+
+      case 'readPlanLabels':
+        return surface.readPlanLabels()
+
+      case 'readLocalPlans':
+        return surface.readLocalPlans()
+
+      case 'localPlanAction':
+        return surface.localPlanAction(request.plan, request.action)
 
       case 'readPlanConsent':
         return request.plan ? surface.readPlanConsent(request.plan) : surface.readPlanConsent()

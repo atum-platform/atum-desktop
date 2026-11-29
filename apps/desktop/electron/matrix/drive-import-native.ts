@@ -4,6 +4,7 @@ import type { MatrixDriveImportSkip } from '../../shared/matrix-drive'
 import { ownedBackgroundChildren } from '../owned-background-children'
 
 import type { MatrixDriveImportPattern } from './drive-exclusions'
+import { nativeWorkPlacement } from './work-deliverable-native'
 
 export interface NativeDriveImportTarget {
   root: string
@@ -13,8 +14,24 @@ export interface NativeDriveImportTarget {
   ownerKey: string
 }
 
+export interface NativeWorkDriveTarget extends NativeDriveImportTarget {
+  bindingKey: string
+}
+
+export type WorkDesignRenderer = (
+  source: Buffer, format: 'html' | 'svg', width: number, height: number, signal?: AbortSignal
+) => Promise<Buffer | null>
+
+export interface NativeWorkPlacement {
+  name: string
+  sha256: string
+  size: number
+  dev: number
+  ino: number
+}
+
 export interface NativeDriveImportInput {
-  mode: 'plan' | 'run' | 'cleanup'
+  mode: 'plan' | 'run' | 'cleanup' | 'work-place' | 'work-probe'
   home: string
   target?: NativeDriveImportTarget
   sources?: readonly string[]
@@ -26,6 +43,17 @@ export interface NativeDriveImportInput {
   remaining?: number
   /** Test-only native seam, never renderer input. */
   testCancelAfterCopy?: number
+  work?: {
+    id: string
+    bindingKey: string
+    folder: string[]
+    folderIdentity: number[]
+    outputRoot: string
+    outputIdentity: number[]
+    path: string[]
+    design?: 'html' | 'svg'
+  }
+  workRecovery?: boolean
 }
 
 export interface NativeDriveImportReply {
@@ -47,6 +75,8 @@ export interface NativeDriveImportReply {
   used?: number
   fingerprint?: string
   added: number
+  placement?: NativeWorkPlacement
+  previewPlacement?: NativeWorkPlacement
 }
 
 /** Owned stdlib process; no renderer paths, credentials, inherited environment or stderr logs. */
@@ -54,7 +84,8 @@ export function executeNativeDriveImport(
   python: string,
   input: NativeDriveImportInput,
   signal?: AbortSignal,
-  targetStillCurrent?: () => boolean
+  targetStillCurrent?: () => boolean,
+  renderDesign?: WorkDesignRenderer
 ): Promise<NativeDriveImportReply> {
   if (signal?.aborted) {
     return Promise.resolve({ state: 'cancelled', added: 0 })
@@ -96,7 +127,8 @@ export function executeNativeDriveImport(
     child.stdout.on('data', chunk => {
       output += String(chunk)
 
-      if (output.length > 16_384) {
+      // The only large native message is a bounded base64 design snapshot.
+      if (output.length > (renderDesign ? 720_000 : 16_384)) {
         stop()
       }
 
@@ -117,6 +149,18 @@ export function executeNativeDriveImport(
             }
 
             child.stdin.write(JSON.stringify({ place }) + '\n')
+          } else if (typeof message.renderWorkDesign === 'string') {
+            const { format, width, height } = message
+            if (!renderDesign || format !== input.work?.design || (format !== 'html' && format !== 'svg') ||
+                ![width, height].every(side => Number.isInteger(side) && side > 0 && side <= 2048)) {
+              stop()
+              continue
+            }
+
+            void renderDesign(Buffer.from(message.renderWorkDesign, 'base64'), format, width, height, signal)
+              .then(png => ({ png: png?.toString('base64') }))
+              .catch(() => ({ unavailable: true }))
+              .then(response => { if (!settled) {child.stdin.write(JSON.stringify(response) + '\n')} })
           } else {
             reply = message
           }
@@ -513,13 +557,19 @@ def run(cfg, drive, data, reply):
                 os.fsync(parent)
         os.close(parent)
 
+${nativeWorkPlacement}
+
 reply = {'state':'unavailable','added':0}
 drive = None
+cfg = {}
 try:
     cfg = json.loads(sys.stdin.readline())
     if cfg['mode'] == 'cleanup':
         cleanup(cfg)
         reply['state'] = 'completed'
+    elif cfg['mode'] in ('work-place', 'work-probe'):
+        drive = bound_target(cfg)
+        work_placement(cfg, drive, reply)
     else:
         drive = bound_target(cfg)
         data = inventory(cfg)
@@ -532,7 +582,10 @@ except Cancelled: reply['state'] = 'cancelled'
 except Changed: reply['state'] = 'changed'
 except Refused as error: reply.update({'state':'refused','reason':error.reason})
 except OSError as error:
-    reply['state'] = 'no_room' if error.errno in (errno.ENOSPC,errno.EDQUOT) else 'unavailable'
+    if error.errno in (errno.ENOSPC,errno.EDQUOT): reply['state'] = 'no_room'
+    elif cfg.get('mode') in ('work-place', 'work-probe') and error.errno in (errno.ELOOP,errno.ENOTDIR):
+        reply['state'] = 'refused'
+    else: reply['state'] = 'unavailable'
 except: reply['state'] = 'unavailable'
 finally:
     if drive is not None: os.close(drive)

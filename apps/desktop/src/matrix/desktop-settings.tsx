@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { writeClipboardText } from '@/components/ui/copy-button'
@@ -16,7 +16,8 @@ import { ATUM_LINKS } from './atum-links'
 import { $matrixDesktopServices, useMatrixDesktopServicesCopy } from './desktop-services'
 import { useMatrixSettingsCopy } from './settings-copy'
 import { SettingsLinkRow, SettingsRow, SettingsSection } from './settings-row'
-import { SoftwareUpdate, UpdateAffordance } from './updates/presentation'
+import { SoftwareUpdate } from './updates/presentation'
+import { SidebarUpdatePill, UPDATE_RELEASE_HISTORY } from './updates/sidebar-pill'
 
 /** The feedback sheet: opened from the account menu or Settings, mounted once by the rail. */
 export const $matrixFeedbackOpen = atom(false)
@@ -89,14 +90,12 @@ export function MatrixUsageSharing() {
 }
 
 /**
- * Settings › Help: "Updates" (the software update with the version) and "Help improve Atum"
- * (sharing, and the way to send feedback). Feedback opens its own sheet, so Settings steps
- * aside. Start at login lives in Settings › General.
+ * Settings › General › Updates: the version and its software update (owner 2026-11-28: "versions and
+ * updates should probably be in General"). The same updater the rail's update button runs.
  */
-export function MatrixDesktopSettings({ onOpenFeedback }: { onOpenFeedback(): void }) {
-  const copy = useMatrixDesktopServicesCopy()
+export function MatrixUpdateSettings() {
   const settings = useMatrixSettingsCopy()
-  const { failed, set, status, writing } = useUsageSharing()
+  const status = useStore($matrixDesktopServices)
   const { locale } = useI18n()
 
   if (!status || !window.atumDesktopServices) {
@@ -104,20 +103,36 @@ export function MatrixDesktopSettings({ onOpenFeedback }: { onOpenFeedback(): vo
   }
 
   return (
-    <>
-      <SettingsSection data-matrix-desktop-services title={settings.updates}>
-        <SoftwareUpdate
-          busy={status.busy}
-          checkNow={() => window.atumDesktopServices!.checkUpdates()}
-          currentVersion={status.version}
-          locale={locale}
-          openDownload={() => window.atumMatrix.openLink(ATUM_LINKS.download).then(() => true)}
-          restart={() => window.atumDesktopServices!.restart()}
-          setChannel={channel => window.atumDesktopServices!.setUpdateChannel(channel)}
-          status={status.update}
-        />
-      </SettingsSection>
+    <SettingsSection data-matrix-desktop-services title={settings.updates}>
+      <SoftwareUpdate
+        busy={status.busy}
+        checkNow={() => window.atumDesktopServices!.checkUpdates()}
+        currentVersion={status.version}
+        locale={locale}
+        openDownload={() => window.atumMatrix.openLink(ATUM_LINKS.download).then(() => true)}
+        restart={() => window.atumDesktopServices!.restart(status.update.version ?? undefined)}
+        setChannel={channel => window.atumDesktopServices!.setUpdateChannel(channel)}
+        status={status.update}
+      />
+    </SettingsSection>
+  )
+}
 
+/**
+ * Settings › Help: "Help improve Atum" (sharing, and the way to send feedback). Feedback opens its
+ * own sheet, so Settings steps aside. The version and its update live in Settings › General.
+ */
+export function MatrixDesktopSettings({ onOpenFeedback }: { onOpenFeedback(): void }) {
+  const copy = useMatrixDesktopServicesCopy()
+  const settings = useMatrixSettingsCopy()
+  const { failed, set, status, writing } = useUsageSharing()
+
+  if (!status || !window.atumDesktopServices) {
+    return null
+  }
+
+  return (
+    <>
       <SettingsSection title={settings.improve}>
         <div className="atum-settings-item">
           <SettingsRow
@@ -294,23 +309,24 @@ export function MatrixFeedbackDialog() {
 }
 
 /** One native-authoritative update control at the rail foot. */
-export function MatrixUpdateFooter({ onOpenUpdates }: { onOpenUpdates(): void }) {
+export function MatrixUpdateFooter() {
   const status = useStore($matrixDesktopServices)
   const { locale } = useI18n()
+  const bridge = window.atumDesktopServices
 
-  if (!status || !window.atumDesktopServices) {
-    return null
-  }
+  const actions = useMemo(() => bridge?.downloadUpdate ? {
+    checkUpdates: bridge.checkUpdates, downloadUpdate: bridge.downloadUpdate, restart: bridge.restart
+  } : null, [bridge])
+
+  if (!status?.desktopUpdate || !actions) {return null}
 
   return (
-    <UpdateAffordance
+    <SidebarUpdatePill
+      bridge={actions}
       busy={status.busy}
-      checkNow={() => window.atumDesktopServices!.checkUpdates()}
       locale={locale}
-      openDownload={() => window.atumMatrix.openLink(ATUM_LINKS.download).then(() => true)}
-      openUpdates={onOpenUpdates}
-      restart={() => window.atumDesktopServices!.restart()}
-      status={status.update}
+      openReleaseHistory={() => void window.atumMatrix.openLink(UPDATE_RELEASE_HISTORY)}
+      state={status.desktopUpdate}
     />
   )
 }

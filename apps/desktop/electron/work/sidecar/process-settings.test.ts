@@ -23,7 +23,7 @@ function systemPython() {
 const python = systemPython()
 
 describe.skipIf(!python || process.platform === 'win32')('Work startup settings', () => {
-  it('migrates the disabled stubs and keeps native setup across Work restarts', async () => {
+  it('seeds native defaults and preserves account settings across Work restarts', async () => {
     const root = await mkdtemp(join(tmpdir(), 'work-settings-'))
     const resources = join(root, 'resources')
     const paths = workSessionPaths({ root })
@@ -42,6 +42,7 @@ describe.skipIf(!python || process.platform === 'win32')('Work startup settings'
     })
 
     vi.stubEnv('CODEX_HOME', join(root, 'fixture-codex'))
+
     try {
       await Promise.all([pythonBin, workRuntime, profiles, paths.userdata].map(directory => mkdir(directory, { recursive: true })))
       // A symlink relocates a venv interpreter away from pyvenv.cfg and loses
@@ -50,10 +51,7 @@ describe.skipIf(!python || process.platform === 'win32')('Work startup settings'
       await writeFile(join(pythonBin, 'python3.14'), `#!/bin/sh\nexec ${quotedPython} "$@"\n`, { mode: 0o700 })
       await copyFile(join(__dirname, 'supervisor.py'), join(workRuntime, 'actual_supervisor.py'))
 
-      for (const profile of ['self-work.yaml', 'delegated.yaml']) {
-        await copyFile(resolve(__dirname, '../../../../../acp_adapter/profiles', profile), join(profiles, profile))
-      }
-
+      await copyFile(resolve(__dirname, '../../../../../acp_adapter/profiles/self-work.yaml'), join(profiles, 'self-work.yaml'))
       await writeFile(join(paths.userdata, '.atum-theme-installed'), '')
       // Execute the real supervisor up to provider launch. The fixture only publishes
       // a loopback listener and inspects the gateway profiles in the temporary home.
@@ -71,11 +69,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
 def run(spec, children, channel):
-    environments = spec["gateways"]
-    Path(${JSON.stringify(observed)}).write_text(json.dumps([
-        [env["ATUM_MANAGED_MODEL_DEFAULT"], yaml.safe_load((Path(env["HERMES_HOME"]) / "config.yaml").read_text())["model"], env["HOME"]]
-        for env in environments
-    ]))
+    env = spec["gateway"]
+    Path(${JSON.stringify(observed)}).write_text(json.dumps({
+        "gatewayProfile": [env["ATUM_MANAGED_MODEL_DEFAULT"], yaml.safe_load((Path(env["HERMES_HOME"]) / "config.yaml").read_text())["model"], env["HOME"]],
+        "workThreadMcpOrigin": spec["environment"].get("T3CODE_THREAD_MCP_ORIGIN"),
+        "gatewayThreadMcpOrigin": env.get("T3CODE_THREAD_MCP_ORIGIN"),
+    }))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         origin = f"http://127.0.0.1:{server.server_port}"
         Path(spec["settingsPath"]).with_name("server-runtime.json").write_text(json.dumps({"pid": os.getpid(), "origin": origin}))
@@ -88,7 +87,8 @@ actual.run = run
 actual.Children.stop = lambda self: None
 actual.main()
 `)
-      const blocked = (driver: string) => ({ driver, enabled: false, config: { binaryPath: '/usr/bin/false' } })
+      // A stub the person re-enabled in Settings still points at /usr/bin/false.
+      const blocked = (driver: string) => ({ driver, enabled: true, config: { binaryPath: '/usr/bin/false' } })
       await writeFile(settingsPath, JSON.stringify({
         providerInstances: { codex: { driver: 'codex', enabled: true, config: { setupMode: 'managed' } }, claudeAgent: blocked('claudeAgent') }
       }))
@@ -98,27 +98,55 @@ actual.main()
       expect(settings.defaultModelSelection).toEqual({ instanceId: 'atum-managed', model: 'atum-managed:nguyet-thuc' })
       expect(settings.textGenerationModelSelection).toEqual(settings.defaultModelSelection)
       const defaultProfile = ['nguyet-thuc', { provider: 'atum-managed', default: 'nguyet-thuc' }]
-      expect(JSON.parse(await readFile(observed, 'utf8'))).toEqual([[...defaultProfile, homedir()], [...defaultProfile, join(root, 'work', 'delegated')]])
+      expect(JSON.parse(await readFile(observed, 'utf8'))).toEqual({
+        gatewayProfile: [...defaultProfile, homedir()],
+        workThreadMcpOrigin: 'https://modeb-ta.atumplatform.com',
+        gatewayThreadMcpOrigin: null
+      })
       expect(settings.providerInstances.codex).toEqual({ driver: 'codex', enabled: true, config: { setupMode: 'existing' } })
       expect(settings.providerInstances.claudeAgent).toEqual({ driver: 'claudeAgent', enabled: true })
       expect(settings.providerInstances.antigravity).toEqual({ driver: 'antigravity', enabled: true })
-      expect(settings.providerInstances['atum-managed-delegated']).toMatchObject({ enabled: true, showInPicker: false })
-      expect(settings.providerInstances['atum-managed-delegated'].environment).toContainEqual({
-        name: 'HOME', value: join(root, 'work', 'delegated'), sensitive: false
+      expect(settings.providerInstances.opencode).toEqual({
+        driver: 'opencode', enabled: true
       })
+      expect(settings.providerInstances.copilot).toMatchObject({
+        driver: 'acpRegistry', enabled: true, config: { source: 'local', commandPath: 'copilot', commandArgs: ['--acp'] }
+      })
+      expect(settings.providerInstances.kiro).toEqual({ driver: 'kiro', enabled: true })
+      expect(settings.providerInstances['openrouter-free']).toMatchObject({ driver: 'opencode', enabled: true })
+      expect(settings.providerInstances['atum-managed-delegated']).toBeUndefined()
+      expect(settings.providerInstances['atum-relay-codex']).toBeUndefined()
       expect(settings.providerInstances['atum-managed'].environment.some((entry: { name: string }) => entry.name === 'HOME')).toBe(false)
 
       await sidecar.stop()
+
+      const custom = {
+        driver: 'opencode', displayName: 'Custom OpenCode', enabled: true, showInPicker: false,
+        config: { binaryPath: '/opt/example/bin/opencode' }
+      }
+
+      const disabledOpenCode = { driver: 'opencode', enabled: false, config: { binaryPath: '/usr/bin/false' } }
+      const disabledOptional = { driver: 'cursor', config: { enabled: false } }
+      settings.providerInstances['custom-opencode'] = custom
+      settings.providerInstances.cursor = disabledOptional
+      settings.providerInstances.opencode = disabledOpenCode
       settings.providerInstances.claudeAgent.config = { binaryPath: '/opt/example/bin/claude' }
       settings.providerInstances.antigravity.enabled = false
-      settings.providerInstances['atum-managed-delegated'].showInPicker = true
+      settings.providerInstances.codex = { driver: 'pi', displayName: 'Custom Pi', enabled: false }
+      settings.providerInstances['atum-managed-delegated'] = { driver: 'acpRegistry', enabled: true, showInPicker: true }
+      settings.providerInstances['atum-relay-codex'] = { driver: 'opencode', enabled: true, showInPicker: true }
       await writeFile(settingsPath, JSON.stringify(settings))
 
       await sidecar.start({ continuation: false })
       const restarted = JSON.parse(await readFile(settingsPath, 'utf8'))
+      expect(restarted.providerInstances['custom-opencode']).toEqual(custom)
+      expect(restarted.providerInstances.cursor).toEqual(disabledOptional)
+      expect(restarted.providerInstances.opencode).toEqual(disabledOpenCode)
+      expect(restarted.providerInstances.codex).toEqual(settings.providerInstances.codex)
       expect(restarted.providerInstances.claudeAgent.config).toEqual(settings.providerInstances.claudeAgent.config)
       expect(restarted.providerInstances.antigravity.enabled).toBe(false)
-      expect(restarted.providerInstances['atum-managed-delegated'].showInPicker).toBe(false)
+      expect(restarted.providerInstances['atum-managed-delegated']).toBeUndefined()
+      expect(restarted.providerInstances['atum-relay-codex']).toBeUndefined()
     } finally {
       await sidecar.stop()
       vi.unstubAllEnvs()

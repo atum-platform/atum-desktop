@@ -52,6 +52,8 @@ export interface MatrixAgentDeskCopy {
   moreControls: string
   /** Its routines, as the host reads its native schedule. */
   routines: string
+  refresh: string
+  moreRoutines: (remaining?: number) => string
   /** A paused routine's state word. */
   paused: string
   /** A routine's next run: "Next: Fri 08:00". */
@@ -66,6 +68,16 @@ export interface MatrixAgentDeskCopy {
   controlFailed: string
   /** One quiet line when its runtime is stopped (409): nothing was changed. */
   computerOff: string
+  /** Pause's line while it has no routine to pause (the row stays, owner 2026-11-27). */
+  nothingScheduled: string
+  /** Pause's line when its schedule could not be read. */
+  scheduleUnavailable: string
+  /** Files' line while it has none, sent here or on its computer. */
+  noFiles: string
+  /** Files' line when its computer's files could not be read. */
+  filesUnavailable: string
+  /** Read again after one of the two lines above. */
+  tryAgain: string
   /** On the chat's working line: open the side panel on the agent's own tab. */
   watch: string
 }
@@ -99,6 +111,8 @@ export const matrixAgentDeskCopy: Record<DesktopLocale, MatrixAgentDeskCopy> = {
     notifications: 'Thông báo',
     moreControls: 'Thêm',
     routines: 'Việc định kỳ',
+    refresh: 'Làm mới',
+    moreRoutines: n => n ? `+thêm ${n} việc` : 'Còn việc định kỳ khác',
     paused: 'Tạm dừng',
     nextRun: when => `Lần tới: ${when}`,
     allSettings: 'Tất cả cài đặt',
@@ -106,6 +120,11 @@ export const matrixAgentDeskCopy: Record<DesktopLocale, MatrixAgentDeskCopy> = {
     pauseHint: 'Vẫn trả lời bạn. Không tự bắt đầu việc gì.',
     controlFailed: 'Chưa đổi được.',
     computerOff: 'Máy của nó đang tắt.',
+    nothingScheduled: 'Chưa có việc nào được lên lịch.',
+    scheduleUnavailable: 'Chưa kiểm tra được lịch của nó.',
+    noFiles: 'Chưa có tệp nào.',
+    filesUnavailable: 'Chưa tải được tệp của nó.',
+    tryAgain: 'Thử lại',
     watch: 'Xem'
   },
   en: {
@@ -136,6 +155,8 @@ export const matrixAgentDeskCopy: Record<DesktopLocale, MatrixAgentDeskCopy> = {
     notifications: 'Notifications',
     moreControls: 'More',
     routines: 'Routines',
+    refresh: 'Refresh',
+    moreRoutines: n => n ? `+${n} more` : 'More routines available',
     paused: 'Paused',
     nextRun: when => `Next: ${when}`,
     allSettings: 'All settings',
@@ -143,6 +164,11 @@ export const matrixAgentDeskCopy: Record<DesktopLocale, MatrixAgentDeskCopy> = {
     pauseHint: 'Still answers you. Starts nothing on its own.',
     controlFailed: 'Couldn’t change that.',
     computerOff: 'Its computer is off right now.',
+    nothingScheduled: 'Nothing scheduled yet.',
+    scheduleUnavailable: 'Couldn’t check its schedule.',
+    noFiles: 'No files yet.',
+    filesUnavailable: 'Couldn’t load its files.',
+    tryAgain: 'Try again',
     watch: 'Watch'
   },
   ja: {
@@ -173,6 +199,8 @@ export const matrixAgentDeskCopy: Record<DesktopLocale, MatrixAgentDeskCopy> = {
     notifications: '通知',
     moreControls: 'その他',
     routines: '定期タスク',
+    refresh: '更新',
+    moreRoutines: n => n ? `+ほか ${n} 件` : 'ほかにも定期タスクがあります',
     paused: '一時停止中',
     nextRun: when => `次回: ${when}`,
     allSettings: 'すべての設定',
@@ -180,6 +208,11 @@ export const matrixAgentDeskCopy: Record<DesktopLocale, MatrixAgentDeskCopy> = {
     pauseHint: '返信は続けます。自分から作業は始めません。',
     controlFailed: '変更できませんでした。',
     computerOff: 'エージェントのコンピュータは停止中です。',
+    nothingScheduled: 'まだ予定はありません。',
+    scheduleUnavailable: 'スケジュールを確認できませんでした。',
+    noFiles: 'まだファイルはありません。',
+    filesUnavailable: 'ファイルを読み込めませんでした。',
+    tryAgain: 'もう一度',
     watch: '見る'
   },
   zh: {
@@ -210,6 +243,8 @@ export const matrixAgentDeskCopy: Record<DesktopLocale, MatrixAgentDeskCopy> = {
     notifications: '通知',
     moreControls: '更多设置',
     routines: '例行任务',
+    refresh: '刷新',
+    moreRoutines: n => n ? `+${n} 项` : '还有更多例行任务',
     paused: '已暂停',
     nextRun: when => `下次：${when}`,
     allSettings: '全部设置',
@@ -217,6 +252,11 @@ export const matrixAgentDeskCopy: Record<DesktopLocale, MatrixAgentDeskCopy> = {
     pauseHint: '仍会回复你，但不会自行开始任何事。',
     controlFailed: '未能更改。',
     computerOff: '它的电脑目前已关闭。',
+    nothingScheduled: '还没有安排任何事。',
+    scheduleUnavailable: '无法查看它的日程。',
+    noFiles: '还没有文件。',
+    filesUnavailable: '无法加载它的文件。',
+    tryAgain: '重试',
     watch: '查看'
   },
   'zh-hant': {
@@ -247,6 +287,8 @@ export const matrixAgentDeskCopy: Record<DesktopLocale, MatrixAgentDeskCopy> = {
     notifications: '通知',
     moreControls: '更多設定',
     routines: '例行任務',
+    refresh: '重新整理',
+    moreRoutines: n => n ? `+${n} 項` : '還有更多例行任務',
     paused: '已暫停',
     nextRun: when => `下次：${when}`,
     allSettings: '全部設定',
@@ -254,6 +296,11 @@ export const matrixAgentDeskCopy: Record<DesktopLocale, MatrixAgentDeskCopy> = {
     pauseHint: '仍會回覆你，但不會自行開始任何事。',
     controlFailed: '未能變更。',
     computerOff: '它的電腦目前已關閉。',
+    nothingScheduled: '還沒有安排任何事。',
+    scheduleUnavailable: '無法查看它的日程。',
+    noFiles: '還沒有檔案。',
+    filesUnavailable: '無法載入它的檔案。',
+    tryAgain: '重試',
     watch: '查看'
   }
 }

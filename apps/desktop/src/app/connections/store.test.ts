@@ -43,9 +43,26 @@ function bridge(reads: AccountConnectionsView[]) {
     openPlanConnect: vi.fn(async () => {}),
     readPlanConsent: vi.fn(async () => CONSENT),
     setPlanConsent: vi.fn(async () => ({ ...CONSENT, state: 'on' as const })),
-    setPlan: vi.fn(async () => {})
   }
 }
+
+it('keeps an all-owner grant intact during automatic Connect consent', async () => {
+  const b = bridge([])
+  b.readPlanConsent.mockResolvedValue({ ...CONSENT, state: 'on', allOwnerAgents: true })
+  await expect(grantAccountPlanUse(b, 'codex')).resolves.toBe(true)
+  expect(b.setPlanConsent).not.toHaveBeenCalled()
+})
+
+it('finishes Allow with an existing all-owner grant', async () => {
+  const b = bridge([])
+  b.readPlanConsent.mockResolvedValue({ ...CONSENT, state: 'on', allOwnerAgents: true })
+
+  await continueAccountConnect({ plan: 'codex', mode: 'allow' }, b)
+
+  expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'done' })
+  expect(b.setPlanConsent).not.toHaveBeenCalled()
+})
+
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -73,7 +90,6 @@ describe('the one connect flow', () => {
     expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'done' })
     // Q1: the connect sentence is the consent: every assistant Work knows, this Mac, scheduled work too; this Mac's switch on.
     expect(port.setPlanConsent).toHaveBeenCalledWith({ agents: [RIN, LUNA], macs: [THIS_MAC], alsoWhenScheduled: true }, 'codex')
-    expect(port.setPlan).toHaveBeenCalledWith(true)
 
     await vi.advanceTimersByTimeAsync(3_000)
     expect($accountConnectProgress.get()).toBeNull()

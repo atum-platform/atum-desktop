@@ -1,7 +1,10 @@
 import { z } from 'zod'
 
-import type { PlanCapabilities } from '../gate/plan-fact'
-import { PLAN_PROVIDER_BY_INSTANCE } from '../plan-providers'
+import type { FirstRunLabels } from '../../../shared/first-run-labels'
+import { firstRunPick, type FirstRunProvider } from '../../../shared/first-run-pick'
+import { ACCOUNT_PLAN_PROVIDERS, type AccountPlanProvider, PLAN_PROVIDER_BY_INSTANCE } from '../plan-providers'
+
+import type { PlanCapabilities } from './plan-facts'
 
 const modelId = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/u
 const modelLabel = /^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,119}$/u
@@ -20,30 +23,35 @@ const nativeProvider = z.object({
 })
 
 /** Project T3's native status into device capabilities. Only built-in model names cross the account boundary. */
-export function projectPlanCapabilities(providers: unknown): PlanCapabilities {
+export function projectPlanCapabilities(
+  providers: unknown,
+  log?: (plan: AccountPlanProvider, state: 'connected' | 'disconnected' | 'unknown', reason: string) => void
+): PlanCapabilities {
   const result: PlanCapabilities = {}
+  const reasons: Partial<Record<AccountPlanProvider, string>> = {}
 
-  if (!Array.isArray(providers)) {return result}
-
-  for (const value of providers) {
+  for (const value of Array.isArray(providers) ? providers : []) {
     const parsed = nativeProvider.safeParse(value)
 
     if (!parsed.success) {continue}
-
     const { instanceId, driver, enabled, installed, status, auth, models } = parsed.data
 
     if (instanceId !== driver || !Object.hasOwn(PLAN_PROVIDER_BY_INSTANCE, instanceId)) {continue}
-
     const provider = PLAN_PROVIDER_BY_INSTANCE[instanceId as keyof typeof PLAN_PROVIDER_BY_INSTANCE]
 
     if (!enabled || status === 'disabled' || auth.status === 'unauthenticated') {
       result[provider] = { state: 'disconnected' }
+      reasons[provider] = !enabled || status === 'disabled' ? 'disabled' : 'signed_out'
 
       continue
     }
 
-    // A pending or failed probe gives no new auth evidence. Keep the previous fact until it expires.
-    if (!installed || auth.status !== 'authenticated') {continue}
+    // An incomplete native probe is not evidence of sign-out.
+    if (!installed || auth.status !== 'authenticated' || status === 'error') {
+      reasons[provider] = status === 'error' ? 'probe_error' : !installed ? 'client_missing_or_pending' : 'auth_unknown'
+
+      continue
+    }
 
     const planLogin = {
       codex: auth.type === 'chatgpt' || (auth.type === undefined && auth.subscriptionSharing === true),
@@ -53,6 +61,7 @@ export function projectPlanCapabilities(providers: unknown): PlanCapabilities {
 
     if (!planLogin) {
       result[provider] = { state: 'disconnected' }
+      reasons[provider] = 'different_login_type'
 
       continue
     }
@@ -77,7 +86,101 @@ export function projectPlanCapabilities(providers: unknown): PlanCapabilities {
       state: 'connected',
       ...(catalog.size ? { models: [...catalog].map(([id, displayName]) => ({ id, displayName })) } : {})
     }
+    reasons[provider] = catalog.size ? 'native_authenticated' : 'catalog_pending'
+  }
+
+  for (const plan of ACCOUNT_PLAN_PROVIDERS) {
+    log?.(plan, result[plan]?.state ?? 'unknown', reasons[plan] ?? (Array.isArray(providers) ? 'native_status_missing' : 'native_rpc_unavailable'))
   }
 
   return result
+}
+
+/** T3's built-in instances for the four first-run connections (OpenCode is T3's own `opencode` driver). */
+const FIRST_RUN_INSTANCE = {
+  claudeAgent: 'claude',
+  codex: 'codex',
+  antigravity: 'antigravity',
+  opencode: 'opencode'
+} as const satisfies Record<string, FirstRunProvider>
+
+// A plan name only: letters, digits and simple punctuation, never an address (no "@"), at most 60 characters.
+const planLabel = /^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,59}$/u
+
+/**
+ * This Mac's four connections as T3 reports them, for the first chat's Connections rows and the automatic pick. Local only:
+ * it stays on this Mac (main → its own window). The account email T3 also holds is never read.
+ * - `ready`: installed and signed in (any login kind; the pick decides what may be used);
+ * - `signed_out`: installed or configured, not signed in;
+ * - `not_installed`: T3 cannot find the client.
+ * A provider T3 does not list, or whose probe has not answered, is left out (the row reads Connect).
+ */
+export function projectPlanLabels(providers: unknown): FirstRunLabels {
+  const result: FirstRunLabels = {}
+
+  if (!Array.isArray(providers)) {return result}
+
+  for (const value of providers) {
+    const parsed = nativeProvider.extend({ auth: nativeProvider.shape.auth.extend({ label: z.string().optional() }) }).safeParse(value)
+
+    if (!parsed.success) {continue}
+
+    const { instanceId, driver, enabled, installed, status, auth } = parsed.data
+
+    if (instanceId !== driver || !Object.hasOwn(FIRST_RUN_INSTANCE, instanceId)) {continue}
+
+    const provider = FIRST_RUN_INSTANCE[instanceId as keyof typeof FIRST_RUN_INSTANCE]
+
+    if (!installed) {
+      result[provider] = { state: 'not_installed' }
+    } else if (!enabled || status === 'disabled' || auth.status === 'unauthenticated') {
+      result[provider] = { state: 'signed_out' }
+    } else if (auth.status === 'authenticated') {
+      const label = auth.label?.trim()
+
+      result[provider] = { state: 'ready', ...(label && planLabel.test(label) ? { label } : {}) }
+    }
+  }
+
+  return result
+}
+
+/** Work uses the same pick table with the plans that its own server can run. */
+export function pickWorkSubscription(providers: unknown[]) {
+  const usable = providers.flatMap(value => {
+    const provider = nativeProvider.safeParse(value)
+
+    return provider.success && provider.data.status !== 'error' ? [{ value, provider: provider.data }] : []
+  })
+
+  const values = usable.map(({ value }) => value)
+  const capabilities = projectPlanCapabilities(values)
+  const labels = projectPlanLabels(values)
+
+  const plans = Object.fromEntries(Object.values(PLAN_PROVIDER_BY_INSTANCE).map(plan => [plan, {
+    connected: capabilities[plan]?.state === 'connected',
+    label: labels[plan]?.label,
+    models: capabilities[plan]?.models ?? []
+  }]))
+
+  const openCode = usable.find(({ provider }) => provider.instanceId === 'opencode' && provider.driver === 'opencode')
+
+  const openCodeModels = labels.opencode?.state === 'ready'
+    ? (openCode?.provider.models ?? []).flatMap(value => {
+      const model = nativeModel.safeParse(value)
+
+      return model.success && !model.data.isCustom && model.data.slug.startsWith('opencode-go/')
+        ? [{ id: model.data.slug, displayName: model.data.name }] : []
+    }) : []
+
+  // Local sessions already have direct access to these plans and need no relay publication.
+  const pick = firstRunPick({ published: true, plans, opencodeGo: { connected: openCodeModels.length > 0, models: openCodeModels } })
+
+  if (pick.kind === 'atum') {return undefined}
+
+  if (pick.kind === 'opencode_go') {return { instanceId: 'opencode', model: pick.model }}
+
+  const instance = Object.entries(PLAN_PROVIDER_BY_INSTANCE).find(([, plan]) => plan === pick.plan)
+
+  return instance && { instanceId: instance[0], model: pick.model }
 }

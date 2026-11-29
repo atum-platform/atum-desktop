@@ -41,3 +41,9 @@ outbox, all on the Team Space invitation keys and SES sender. Details: `docs/ope
 `npm run typecheck` exit 0, plus vitest on the touched suites (roster-create, contact-invites, aliases,
 people, person-search, security-panel, app, team-space). Evidence comes from `scripts/add-contacts-evidence.mjs`,
 which shoots the real window on playground fixtures.
+
+## Main integration, 2026-11-29
+
+The Start a chat footer opens Add contacts. New assistant stays at the foot of
+the roster's Assistants section, including for cloud-only primary assistants.
+The roster-create suite covers both entry points and the email invitation states.

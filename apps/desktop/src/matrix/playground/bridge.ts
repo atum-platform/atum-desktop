@@ -645,6 +645,8 @@ export function playgroundBridge(store: PlaygroundStore): MatrixUiBridge {
     closeDocumentPreview: noop,
     pdf: { show: async () => ({ shown: true }), hide: noop, close: noop },
     readDomain: async () => ({ issuer: 'https://id.atum.chat/', subject: 'minh', principal: 'principal' }),
+    // The playground shows every place; `?beta=0` shows what an account without beta features sees.
+    betaFeatures: async () => new URLSearchParams(location.search).get('beta') !== '0',
     cancelDomain: noop,
     enrollment: async () => ({ state: 'absent' as const, identity: null }),
     enrollHermes: async () => ({ state: 'ready' as const, identity: null }),
@@ -854,8 +856,12 @@ export function playgroundBridge(store: PlaygroundStore): MatrixUiBridge {
         store.updateRoom(command.roomId, { look: command.look })
       }
 
-      if (command.kind === 'mute') {
-        store.updateRoom(command.roomId, { muted: command.muted })
+      if (command.kind === 'mute' || command.kind === 'roomNotificationMode') {
+        const mode = command.kind === 'roomNotificationMode'
+          ? command.mode
+          : command.muted ? 'nothing' : 'inherit'
+
+        store.updateRoom(command.roomId, { muted: mode === 'nothing', notificationMode: { mode, defaultLevel: 'all' } })
       }
 
       if (command.kind === 'favourite') {

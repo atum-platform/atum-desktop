@@ -1,117 +1,166 @@
-import { WORK_RELAY_PLANS, workRelayPlan, type WorkRelayPlan, type WorkRelayReceipt, type WorkRelayRoomView, type WorkRelayStatus } from '../../../shared/matrix-work-relay'
-import { WorkRelaySelectionSchema } from '../gate/contract'
-import { deviceServiceCall, type DeviceServicePlatformOptions, type WorkConsentClient } from '../gate/platform'
-import type { WorkMount } from '../mount/mount'
+import { z } from 'zod'
 
-/** Owner-only adapter on the existing Work IPC. No cloud grant or T3 token crosses. */
-export function createOwnerRelay(mount: WorkMount, consent: Pick<WorkConsentClient, 'read'> & Partial<Pick<WorkConsentClient, 'set'>>, platform: () => DeviceServicePlatformOptions) {
-  const service = () => {
-    const value = mount.service()
+import type { WorkAgentPlans } from '../../../shared/matrix-work'
+import {
+  WORK_RELAY_EFFORTS,
+  WORK_RELAY_PLANS,
+  type WorkRelayEffort,
+  type WorkRelayMachine,
+  workRelayMachineKind,
+  type WorkRelayPlan
+} from '../../../shared/matrix-work-relay'
 
-    if (!value) {throw new Error('work_relay_unavailable')}
+import { WorkRelaySelectionSchema, type WorkSubscriptionState, WorkSubscriptionStateSchema } from './plan-contract'
+import { deviceServiceCall, type DeviceServicePlatformOptions } from './platform'
 
-    return value
+/**
+ * The selection read. `efforts` (the levels the platform keeps with a plan selection) is read when
+ * the platform sends it, so the picker offers a thinking column for plan models only once a level
+ * can be saved; until then the reply carries no such field and the column stays away.
+ */
+const selectionSnapshot = z.object({
+  revision: z.number().int().nonnegative(),
+  selection: WorkRelaySelectionSchema.omit({ revision: true }).nullable(),
+  efforts: z.array(z.enum(WORK_RELAY_EFFORTS)).max(WORK_RELAY_EFFORTS.length).optional()
+}).strict()
+
+/**
+ * A Mac's plan fact is re-sent at least hourly while its Work runs (plan-facts.ts REFRESH_MS, checked
+ * every minute). Silence for longer than this means the Mac is asleep, quit or off the network.
+ */
+export const WORK_RELAY_MACHINE_FRESH_MS = 90 * 60_000
+
+/** The owner's Macs that report one plan, as the picker shows them: non-secret identity and state only. */
+export function workRelayMachines(state: WorkSubscriptionState, now: number): WorkRelayMachine[] {
+  const consent = state.consent
+  // Once the owner chose which Macs may answer with the plan, only those serve it.
+  const allowed = consent.state === 'on' && consent.devices.length ? new Set(consent.devices) : undefined
+
+  return state.facts
+    .filter(fact => !allowed || allowed.has(fact.deviceServiceId))
+    .map(fact => ({
+      id: fact.deviceServiceId,
+      name: fact.displayName ?? '',
+      kind: workRelayMachineKind(fact.displayName),
+      online: fact.status === 'connected' && (fact.observedAt === undefined || now - fact.observedAt <= WORK_RELAY_MACHINE_FRESH_MS),
+      ...(fact.models ? { models: fact.models.map(model => model.id) } : {})
+    }))
+}
+
+/** The native plan catalog and the existing owner-scoped selection protocol. */
+export function createOwnerRelay(
+  readCatalog: () => Promise<Omit<WorkAgentPlans, 'selection'> | null>,
+  platform: () => DeviceServicePlatformOptions,
+  now: () => number = Date.now,
+  beforeSelect?: () => Promise<void>
+) {
+  async function readSelection(call: ReturnType<typeof deviceServiceCall>, principal: string) {
+    return selectionSnapshot.parse(await call('work_selection_read', { agentPrincipal: principal }))
   }
 
-  const context = (principal: string) => {
-    const s = service(), agent = s.ledger.agent(principal)
+  /** Each plan's account read. A plan whose read fails shows no Macs; nothing else changes. */
+  async function readAccountPlans(call: ReturnType<typeof deviceServiceCall>) {
+    const rows = await Promise.all(WORK_RELAY_PLANS.map(async plan => {
+      try {
+        const state = WorkSubscriptionStateSchema.parse(await call('work_subscription_read', { provider: plan }))
 
-    if (!agent?.entitled) {throw new Error('work_relay_not_entitled')}
+        return state.consent.provider === plan && state.facts.every(fact => fact.provider === plan)
+          ? [plan, state] as const
+          : undefined
+      } catch {
+        return undefined
+      }
+    }))
 
-    return { principal, routeEpoch: s.ledger.routeEpoch(), generation: agent.generation }
+    return new Map(rows.filter(row => row !== undefined))
   }
 
   return {
-    async read(principal: string, roomId: string): Promise<WorkRelayRoomView> {
-      const s = mount.service()
+    async readPlans(principal: string): Promise<WorkAgentPlans | null> {
+      const catalog = await readCatalog()
 
-      const states = await Promise.all(WORK_RELAY_PLANS.map(async plan => {
-        let timer: ReturnType<typeof setTimeout> | undefined
-        try {
-          return await Promise.race([
-            consent.read(plan).catch(error => {
-              if (plan === 'codex' && [400, 404].includes((error as { status?: number }).status ?? 0)) {return consent.read()}
-              throw error
-            }),
-            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('work_relay_catalog_timeout')), 4_000) })
-          ])
-        } catch { return null } finally { clearTimeout(timer) }
-      }))
-      const available = states.filter(state => state !== null)
-      const first = available[0]
-      const account = first ? { ...first, facts: available.flatMap(state => state.facts) } : null
+      if (!catalog) {return null}
 
-      if (!account) {throw new Error('work_relay_account_unavailable')}
-      if (mount.service() !== s) {throw new Error('work_relay_account_changed')}
-      // C5 bridge: extend active UUID-scoped grants as Work learns owner agents.
-      // Never revive a revoked grant or re-enable the local switch here.
-      const eligible = s?.gate.state().agents.filter(agent => agent.entitled).map(agent => agent.principal) ?? []
+      const call = deviceServiceCall(platform())
+      const [{ revision, selection, efforts }, account] = await Promise.all([readSelection(call, principal), readAccountPlans(call)])
+      const at = now()
+      const machines: NonNullable<WorkAgentPlans['machines']> = {}
 
-      for (const state of available) {
-        if (!state || state.consent.state !== 'on' || !consent.set) {continue}
-        const agents = [...new Set([...state.consent.agents, ...eligible])]
+      for (const [plan, state] of account) {
+        const rows = workRelayMachines(state, at)
 
-        if (agents.length === state.consent.agents.length) {continue}
-
-        try {
-          state.consent = await consent.set({ provider: state.consent.provider, agents,
-            devices: [...state.consent.devices], alsoWhenScheduled: state.consent.alsoWhenScheduled })
-        } catch { /* Keep availability readable; the next read retries consent sync. */ }
-      }
-      account.consent = first!.consent
-
-      // Account-wide model availability does not depend on this Mac enrolling this agent.
-      if (!s || !s.ledger.agent(principal)?.entitled) {return { account, status: null, turns: [] }}
-      const ctx = context(principal)
-      // Account availability is useful even while this room's local gate reconnects.
-      const status = await s.gate.relay.status(ctx, roomId).catch(() => null) as unknown as WorkRelayStatus | null
-      if (!status) {return { account, status: null, turns: [] }}
-      // Display keeps the last synced selection even when admission is fenced/offline.
-      const selections = JSON.parse(s.ledger.meta('relay_selections') ?? '[]') as { agentPrincipal: string; selection: unknown }[]
-      const selected = WorkRelaySelectionSchema.safeParse(selections.find(each => each.agentPrincipal === principal)?.selection)
-
-      if (selected.success) {status.selection = selected.data}
-      const turns = []
-
-      for (const row of s.ledger.receipts('principal = ? AND relay_json IS NOT NULL', principal)) {
-        const frozen = JSON.parse(row.relayJson!)
-
-        if (frozen.input.room_id !== roomId) {continue}
-        turns.push({ eventId: frozen.input.event_id as string, plan: workRelayPlan(frozen.selection.instanceId), sentAt: row.createdAt, receipt: await s.gate.relay.request(ctx, row.requestId) as unknown as WorkRelayReceipt })
+        if (rows.length) {machines[plan] = rows}
       }
 
-      if (mount.service() !== s) {throw new Error('work_relay_account_changed')}
-
-      return { account, status, turns }
-    },
-    async select(principal: string, expectedRevision: number, model: string, plan: WorkRelayPlan = 'codex') {
-      const saved = WorkRelaySelectionSchema.parse(await deviceServiceCall(platform())('work_selection_set', {
-        agentPrincipal: principal, expectedRevision, selection: { provider: 'atum-work', plan, model }
-      }))
-
-      return saved
-    },
-    async stop(roomId: string, eventId: string) {
-      const s = service()
-      const rows = s.ledger.receipts('event_id = ? AND relay_json IS NOT NULL', eventId)
-
-      for (const row of rows) {
-        const frozen = JSON.parse(row.relayJson!)
-
-        if (frozen.input.room_id !== roomId) {continue}
-        const ctx = context(row.principal)
-        const status = await s.gate.relay.status(ctx, roomId) as unknown as WorkRelayStatus
-
-        if (status.openOperation?.eventId !== eventId) {continue}
-        await s.gate.relay.stop(ctx, roomId, eventId)
-
-        return
+      return {
+        ...withAccountModels(catalog, account, machines),
+        selection: selection && { ...selection, revision },
+        ...(machines && Object.keys(machines).length ? { machines } : {}),
+        ...(efforts && efforts.length > 1 ? { efforts } : {})
       }
-
-      throw new Error('work_relay_stop_target_unavailable')
     },
-    chats(): string[] {
-      return [...new Set((mount.service()?.ledger.receipts('relay_json IS NOT NULL') ?? []).filter(row => Boolean(row.threadId)).map(row => row.principal))]
+    async select(principal: string, model: string, plan: WorkRelayPlan = 'codex', effort?: WorkRelayEffort) {
+      await beforeSelect?.()
+      const options = platform()
+      // The read, write and possible retry all belong to the same signed-in owner.
+      const bearer = await options.bearer()
+      const call = deviceServiceCall({ ...options, bearer: async () => bearer })
+
+      const write = async (expectedRevision: number) => WorkRelaySelectionSchema.parse(
+        await call('work_selection_set', {
+          agentPrincipal: principal, expectedRevision, selection: { provider: 'atum-work', plan, model, ...(effort ? { effort } : {}) }
+        })
+      )
+
+      const { revision } = await readSelection(call, principal)
+
+      try {
+        return await write(revision)
+      } catch (error) {
+        // The selection write's only 409 is a revision conflict. A concurrent pick can win again.
+        if (!(error instanceof Error && 'status' in error && error.status === 409)) {
+          throw error
+        }
+
+        const latest = await readSelection(call, principal)
+
+        if (latest.revision === revision) {
+          throw error
+        }
+
+        return write(latest.revision)
+      }
     }
   }
+}
+
+/**
+ * A plan another of the owner's Macs serves is a real choice even when this Mac lacks it: the
+ * platform checks the pick against every Mac's facts (0540 `work_selection_set`). This Mac's own
+ * catalog wins; another Mac's signed-in plan fills in what this Mac does not list.
+ */
+function withAccountModels(
+  catalog: Omit<WorkAgentPlans, 'selection'>,
+  account: ReadonlyMap<WorkRelayPlan, WorkSubscriptionState>,
+  machines: NonNullable<WorkAgentPlans['machines']>
+): Omit<WorkAgentPlans, 'selection'> {
+  const plans = { ...catalog.plans }
+
+  for (const plan of WORK_RELAY_PLANS) {
+    const own = plans[plan]
+    const online = new Set(machines[plan]?.filter(machine => machine.online).map(machine => machine.id))
+
+    if ((own?.state === 'connected' && own.models?.length) || !online.size) {continue}
+
+    const models = (account.get(plan)?.facts ?? [])
+      .filter(fact => online.has(fact.deviceServiceId))
+      .flatMap(fact => fact.models ?? [])
+      .filter((model, index, all) => all.findIndex(each => each.id === model.id) === index)
+
+    if (models.length) {
+      plans[plan] = { state: 'connected', models }
+    }
+  }
+
+  return { ...catalog, plans }
 }

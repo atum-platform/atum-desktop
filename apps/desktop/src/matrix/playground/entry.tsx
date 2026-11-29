@@ -3,7 +3,7 @@ import '../../styles.css'
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
-import { $workRelayStop } from '@/app/work/store'
+import { WorkPreviewContext } from '@/app/work/work-preview'
 import { I18nProvider } from '@/i18n'
 
 import { matrixModelDisplayName } from '../../../shared/matrix-model-display-name'
@@ -13,6 +13,7 @@ import { openAssistantCard } from '../assistant-card'
 import { MatrixDesktopServicesBootstrap } from '../desktop-services'
 
 import { playgroundAgentHome, withPlaygroundHome } from './agent-home-fixtures'
+import { playgroundAgentPlaceMode, playgroundAgentPlaceWork, withPlaygroundAgentPlace } from './agent-place-fixtures'
 import { playgroundAssistants } from './assistant-fixtures'
 import { playgroundBridge, playgroundDesktopServices, PlaygroundStore } from './bridge'
 import { PlaygroundCheckIns, playgroundCheckInsMode } from './check-ins-fixtures'
@@ -30,7 +31,8 @@ import { isPlaygroundView, PlaygroundGallery } from './gallery'
 import { playgroundLinkPreviewMode, playgroundLinkPreviews, withPlaygroundLinkPreviews } from './link-preview-fixtures'
 import { playgroundDocumentPreview, playgroundPlaceBridges, playgroundPlaces, withPlaygroundPlaces } from './places-fixtures'
 import { playgroundRelayMode, withPlaygroundRelay } from './relay-fixtures'
-import { playgroundRoutines, playgroundRoutinesMode } from './routine-fixtures'
+import { playgroundBackgroundSweep, playgroundRoutines, playgroundRoutinesMode } from './routine-fixtures'
+import { playgroundAgentScreen } from './screen-fixtures'
 import {
   playgroundGoogleConnections,
   playgroundLoginStartup,
@@ -79,7 +81,9 @@ prepareStory(initial)
 const store = new PlaygroundStore(initial, initialLocale)
 // Optional places (Drive, company, Mac apps, a document, offers) come from the URL.
 const places = playgroundPlaces(params)
-const emitSnapshot = store.emit.bind(store)
+const emitStore = store.emit.bind(store)
+// Outermost, so the open assistant's place (?agentPlace=) holds over every other decoration.
+const emitSnapshot: typeof emitStore = snapshot => emitStore(withPlaygroundAgentPlace(snapshot, agentPlaceMode))
 // The wallet, the Store and the checkout a signed-in window has (?balance=, ?order=, ?store=).
 const commerce = new PlaygroundCommerce(playgroundCommerceOptions(params))
 // Settings' native pieces and account states (?recovery=, ?ignored=, ?model=, ?google=, ?login=).
@@ -95,11 +99,9 @@ const bridge = playgroundBridge(store)
 const linkPreviews = playgroundLinkPreviewMode(params)
 // Relay R1's line on a short exchange in the open chat (?relay=waiting|needs-ok|fallback-mac|late|…).
 const relayMode = playgroundRelayMode(params)
+// Where the open assistant is working, for the place icon beside its name (?agentPlace=cloud|mini|laptop|off).
+const agentPlaceMode = playgroundAgentPlaceMode(params)
 
-// The held lines' Stop, as the coordinator's wiring will give it (the playground only logs it).
-if (relayMode) {
-  $workRelayStop.set((roomId, eventId) => console.info('relay stop', roomId, eventId))
-}
 // The account's ChatGPT states in Settings › Connections and the model picker (?subscriptions=).
 const subscriptionsMode = playgroundSubscriptionsMode(params)
 // The agent's desk in the side panel (?desk=free|working|waiting|device), on the open assistant chat.
@@ -135,13 +137,16 @@ if (linkPreviews) {
   store.emit(store.current)
 }
 
+// The agent Screen in-memory lease is enabled only for the standalone playground.
+playgroundAgentScreen(params)
+
 window.atumMatrix = {
   ...bridge,
   command: checkIns.wrap(bridge.command),
   agentHome: playgroundAgentHome(() => store.current),
   ...playgroundPlaceBridges(places, () => store.current),
   // Self-work slice A: `?work=<state>` opens the Work page (work-fixtures.ts).
-  ...playgroundWork(params),
+  ...playgroundAgentPlaceWork(agentPlaceMode, playgroundWork(params).work),
   ...(places.doc ? { previewDocument: async () => playgroundDocumentPreview(places) } : {}),
   // The title-bar failover control reads and saves against the fixture (§9.4), never a network.
   executionPolicy: playgroundPolicyBridge(policyMode),
@@ -172,6 +177,8 @@ window.atumMatrix = {
   }),
   // Every card's scheduled tasks (?routines=empty|conflict|legacy|unknown).
   routines: playgroundRoutines(playgroundRoutinesMode(params)),
+  // The built-in follow-up sweep, on, first in each card's Routines list (agent card revamp).
+  backgroundSweep: playgroundBackgroundSweep(),
   ...(googleConnections ? { googleConnections } : {}),
   ...(subscriptionsMode ? { subscriptions: playgroundSubscriptions(subscriptionsMode) } : {}),
   // The assistant card's per-destination model rows read the fixture's offer; picks save locally.
@@ -327,7 +334,9 @@ function Playground() {
             <PlaygroundGallery view={view} />
           </main>
         ) : (
-          <MatrixApp />
+          <WorkPreviewContext.Provider value={workPreview}>
+            <MatrixApp />
+          </WorkPreviewContext.Provider>
         )}
       </I18nProvider>
       <div
@@ -380,6 +389,15 @@ function Playground() {
     </>
   )
 }
+
+const workView = params.get('workView')
+const workShot = params.get('workShot')
+
+const workPreview = workView ? (
+  <iframe className="absolute inset-0 h-full w-full border-0" src={workView} title="Work" />
+) : workShot ? (
+  <img alt="" className="pointer-events-none absolute inset-0 h-full w-full object-cover object-left-top" src={workShot} />
+) : null
 
 applyMatrixMaterial()
 store.set(initial)

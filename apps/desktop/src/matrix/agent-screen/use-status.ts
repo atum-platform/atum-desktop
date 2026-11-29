@@ -1,0 +1,103 @@
+import { useEffect, useRef, useState } from 'react'
+
+import type { MatrixMessage } from '../../../shared/matrix'
+
+import { type AgentScreenBinding, AgentScreenError, type AgentScreenStatus, type AgentScreenTransport } from './transport'
+
+// The hub shares ten upgrades per minute with other requests from this IP.
+export const AGENT_SCREEN_STATUS_POLL_MS = 12_000
+
+export function agentScreenStatusBackoff(delay: number): number {
+  return Math.min(delay * 2, 60_000)
+}
+
+/** One authenticated probe per room on entry, then follow display.status while a turn works. */
+function watchAgentScreenStatus(
+  transport: AgentScreenTransport,
+  binding: AgentScreenBinding,
+  follow: boolean,
+  receive: (status: AgentScreenStatus | null, refused?: boolean) => void
+): () => void {
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let delay = AGENT_SCREEN_STATUS_POLL_MS
+
+  const probe = async () => {
+    try {
+      const status = await transport.status(binding)
+      if (stopped) {return}
+      delay = AGENT_SCREEN_STATUS_POLL_MS
+      receive(status)
+      if (status.running) {return}
+    } catch (error) {
+      if (stopped) {return}
+      const refused = error instanceof AgentScreenError && error.reason === 'forbidden'
+      receive(null, refused)
+      if (refused) {return}
+      delay = agentScreenStatusBackoff(delay)
+    }
+
+    if (follow) {
+      timer = setTimeout(() => void probe(), delay)
+    }
+  }
+
+  void probe()
+
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+  }
+}
+
+interface ScreenProbe {
+  scope: string
+  run: string | undefined
+  available: boolean
+  running: boolean
+}
+
+export function useAgentScreenStatus(
+  transport: AgentScreenTransport | null,
+  scope: string | undefined,
+  roomId: string | undefined,
+  agentPrincipal: string | undefined,
+  run: string | undefined
+): { available: boolean; running: boolean } {
+  const [probe, setProbe] = useState<ScreenProbe | null>(null)
+  const refusedScope = useRef<string | undefined>(undefined)
+
+  useEffect(() => {
+    if (!transport || !scope || !roomId || !agentPrincipal) {return}
+    if (refusedScope.current === scope) {return}
+    refusedScope.current = undefined
+
+    return watchAgentScreenStatus(transport, { roomId, agentPrincipal }, run !== undefined, (status, refused) => {
+      if (refused) {refusedScope.current = scope}
+      setProbe({
+        scope,
+        run,
+        available: status !== null,
+        running: status?.running === true
+      })
+    })
+  }, [transport, scope, roomId, agentPrincipal, run])
+
+  if (probe?.scope !== scope || !transport) {return { available: false, running: false }}
+
+  return { available: probe?.available === true, running: Boolean(run && probe?.run === run && probe.running) }
+}
+
+/** The controller verifies the event in the bound room. Use a visible agent message or waiting
+ * line from the current exchange. A missing ask still permits handing back control. */
+export function agentScreenAskEvent(messages: MatrixMessage[], agentId: string): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+    if (message.redacted || message.decryptionFailed || message.pending || message.failed) {continue}
+    if (message.own) {return undefined}
+    if (message.sender === agentId && /^\$[^\s]{1,511}$/u.test(message.id) &&
+        (message.progress ? message.progress.phase === 'waiting' : !message.notice)) {
+      return message.id
+    }
+  }
+}

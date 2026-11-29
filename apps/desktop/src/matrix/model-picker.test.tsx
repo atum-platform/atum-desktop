@@ -7,6 +7,7 @@ import { I18nProvider } from '@/i18n'
 
 import ownerSnapshotFixture from '../../contracts/atum-agent-home-v2.5/fixtures/owner.placement.snapshot.json'
 import { ownerHomeViewFor } from '../../electron/matrix/agent-home-placement/view'
+import { createOwnerRelay } from '../../electron/work/surface/relay'
 import { ACCOUNT_CONNECTIONS_FIXTURE } from '../../shared/account-connections'
 import type {
   MatrixAgentHomeBridge,
@@ -27,7 +28,7 @@ import {
 } from '../../shared/matrix-models'
 import type { MatrixSubscriptionFallback } from '../../shared/matrix-subscription-fallback'
 import type { MatrixChatGptTrainingStatus } from '../../shared/matrix-subscriptions'
-import type { WorkRelayRoomView } from '../../shared/matrix-work-relay'
+import type { WorkAgentPlans } from '../../shared/matrix-work'
 
 import { MatrixModelPicker, type MatrixModelPickerRelay } from './model-picker'
 import { readMatrixModelPickerPreferences, writeMatrixModelPickerPreferences } from './model-picker-preferences'
@@ -780,7 +781,7 @@ describe('the T3-layout conversation model picker', () => {
     fireEvent.click(rail(card, 'openrouter'))
     fireEvent.click(row(card, OPENROUTER_ROUTE))
     expect(model).toHaveBeenCalledWith('agent-luna', expect.objectContaining({ model: 'other/model' }))
-    expect(screen.getByRole('button', { name: 'Model: Other Model' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^Model: Other Model( · .+)?$/u })).toBeTruthy()
     expect(selected(card)).toHaveLength(1)
   })
 
@@ -922,7 +923,9 @@ describe('the T3-layout conversation model picker', () => {
     expect(card.querySelector('[data-matrix-model-connect]')).toBeTruthy()
   })
 
-  it('retires an in-flight local pick when the card closes', async () => {
+  it('keeps naming an in-flight local pick after the card closes, never the previous model', async () => {
+    // Owner 2026-11-27: closing the card retired the pick, so the chip flashed the previous model
+    // until the projection caught up, although the write went through.
     const selectedRoute = deferred<MatrixModelRouteSelection>()
     const selectModelRoute = vi.fn(() => selectedRoute.promise)
     picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan({ select: selectModelRoute }) })
@@ -931,10 +934,24 @@ describe('the T3-layout conversation model picker', () => {
     fireEvent.click(row(card, GPT6_ROUTE))
     fireEvent.keyDown(window.document, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Model: ChatGPT · GPT-5.6 Luna' })).toBeNull()
 
     await act(async () => selectedRoute.resolve({ status: 'applied', current: GPT6_ROUTE }))
+    expect(screen.getByRole('button', { name: 'Model: ChatGPT · GPT-6 Luna' })).toBeTruthy()
+    expect(readMatrixModelPickerPreferences(window.localStorage, ROOM.id).recent).toEqual([GPT6_ROUTE])
+  })
+
+  it('goes back to the running model when an in-flight local pick fails after the card closed', async () => {
+    const selectedRoute = deferred<MatrixModelRouteSelection>()
+    picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan({ select: vi.fn(() => selectedRoute.promise) }) })
+    const card = await open('Model: ChatGPT · GPT-5.6 Luna')
+    await waitFor(() => expect(rows(card)).toHaveLength(3))
+    fireEvent.click(row(card, GPT6_ROUTE))
+    fireEvent.keyDown(window.document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    await act(async () => selectedRoute.reject(new Error('matrix_model_route_failed')))
     expect(screen.getByRole('button', { name: 'Model: ChatGPT · GPT-5.6 Luna' })).toBeTruthy()
-    expect(readMatrixModelPickerPreferences(window.localStorage, ROOM.id).recent).toEqual([])
   })
 
   it('starts each open on the current model’s rail and clears the old search', async () => {
@@ -1303,6 +1320,48 @@ describe('account subscriptions in the model picker', () => {
     expect(rows(card).some(each => each.textContent?.includes('OpenCode Go'))).toBe(false)
   })
 
+  it.each([true, false])('offers the Free cloud pick only when the agent is eligible (%s)', async eligible => {
+    const agentPrincipal = '00000000-0000-4000-8000-bd7662a5eeb4'
+    const model = 'nvidia/nemotron-3-ultra-550b-a55b:free'
+    const connectAtumFree = vi.fn(async () => true)
+    const writeSubscription = vi.fn(async () => ({ status: 'saved' as const }))
+    const subscriptions = {
+      ...subscriptionsBridge({}),
+      connectAtumFree,
+      status: vi.fn(async () => ({
+        scope: 'account' as const,
+        providers: [],
+        atumFree: {
+          state: 'disconnected' as const,
+          eligibleAgents: eligible ? [agentPrincipal] : [],
+          models: [{ id: model, displayName: 'Nemotron Ultra', efforts: [], defaultEffort: 'medium' as const }]
+        }
+      }))
+    }
+    picker(ROOM, { agentPrincipal, cloud: true, managed: true, bridge: {
+      subscriptions,
+      modelDestinations: {
+        read: vi.fn(async () => undefined),
+        write: vi.fn(async () => ({ status: 'saved' as const })),
+        writeSubscription,
+        cap: vi.fn(async () => ({ status: 'saved' as const }))
+      }
+    } })
+    const card = await open('Model: Nguyệt Thực 1.3')
+    await waitFor(() => expect(rail(card, 'atum-free')).toBeTruthy())
+    fireEvent.click(rail(card, 'atum-free'))
+    const option = row(card, matrixModelRouteId('atum-free', model))
+    expect(option.disabled).toBe(!eligible)
+    if (eligible) {
+      fireEvent.click(option)
+      fireEvent.click(within(card).getByRole('button', { name: 'Connect OpenRouter' }))
+      await waitFor(() => expect(writeSubscription).toHaveBeenCalledWith(agentPrincipal, 'openrouter_free', model, 'medium'))
+    } else {
+      expect(option.textContent).toContain('Atum Free works only on accounts without Google connected.')
+      expect(connectAtumFree).not.toHaveBeenCalled()
+    }
+  })
+
   it('writes a cloud agent’s ChatGPT pick from ChatGPT’s own list', async () => {
     const subscriptions = subscriptionsBridge({ chatgpt: ['gpt-5.6-luna'] })
     const writeSubscription = vi.fn(async () => ({ status: 'saved' as const }))
@@ -1546,82 +1605,458 @@ describe('account subscriptions in the model picker', () => {
     expect(card.textContent ?? '').not.toMatch(/relay|offline|Protons|% used/iu)
   })
 
-  it.each(['error', 'empty'] as const)('settles a %s relay response to greyed models without an endless loading label', async mode => {
-    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
-    picker({ ...ROOM, id: 'assistant-card:raymond:cloud' }, {
-      cloud: true, here: 'cloud', agentPrincipal: 'raymond', preferenceScope: 'account:test',
-      cloudChoice: { offered: ['default'], current: 'default' },
-      bridge: { work: { readRelay: async () => {
-        if (mode === 'error') {throw new Error('offline')}
-        return null
-      }, selectRelay: vi.fn() } as unknown as NonNullable<MatrixUiBridge['work']> }
+  const nativePlanAgent = '00000000-0000-4000-8000-bd7662a5eeb4'
+
+  it('refreshes a closed picker on focus after another Mac saves a plan model', async () => {
+    let revision = 5
+    let selection = { provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-astra' }
+
+    const deviceServices = vi.fn<typeof fetch>(async (_url, init) => {
+      const request = JSON.parse(String(init?.body))
+
+      if (request.operation === 'work_selection_read' && request.agentPrincipal === nativePlanAgent) {
+        return Response.json({ revision, selection })
+      }
+
+      if (request.operation === 'work_selection_set' && request.agentPrincipal === nativePlanAgent) {
+        if (request.expectedRevision !== revision) {return new Response(null, { status: 409 })}
+
+        selection = request.selection
+        revision += 1
+
+        return Response.json({ ...selection, revision })
+      }
+
+      return new Response(null, { status: 404 })
     })
-    const card = await open(/Model:/)
-    fireEvent.click(rail(card, 'claude-plan'))
-    await waitFor(() => expect(card.textContent).not.toContain('Loading models…'))
-    expect(card.textContent).toContain(mode === 'error' ? 'Couldn’t load this connection’s models.' : 'Couldn’t reach this assistant’s connections.')
-    expect(card.querySelector<HTMLButtonElement>('[data-matrix-model-route="claude-plan:claude-sonnet-5-5"]')?.disabled).toBe(true)
+
+    const mac = () => createOwnerRelay(async () => ({
+      published: true,
+      plans: {
+        codex: { state: 'connected', models: [
+          { id: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra' },
+          { id: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' }
+        ] }
+      }
+    }), () => ({ endpoint: 'https://example.test/device-services', bearer: async () => 'fixture', fetch: deviceServices }))
+
+    const macA = mac()
+    const macB = mac()
+    picker(ROOM, {
+      cloud: true, here: 'cloud', agentPrincipal: nativePlanAgent, preferenceScope: 'device-b',
+      cloudChoice: { offered: ['default'], current: 'default' },
+      bridge: { work: { readAgentPlans: macB.readPlans, selectRelay: macB.select } as NonNullable<MatrixUiBridge['work']> }
+    })
+
+    await screen.findByRole('button', { name: 'Model: GPT-6.2 Astra' })
+    await expect(macA.select(nativePlanAgent, 'gpt-6.2-sol')).resolves.toMatchObject({ model: 'gpt-6.2-sol', revision: 6 })
+    expect(screen.getByRole('button', { name: 'Model: GPT-6.2 Astra' })).toBeTruthy()
+
+    fireEvent.focus(window)
+
+    expect(await screen.findByRole('button', { name: 'Model: GPT-6.2 Sol' })).toBeTruthy()
   })
 
-  it.each(['off', 'needed', 'current'] as const)('checks native %s consent before selecting a plan', async state => {
-    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+  it.each([
+    [false, 'connected', 'Plan unavailable. Connect this Mac to Atum Work.'],
+    [true, 'disconnected', 'Not connected on any of your Macs']
+  ] as const)('disables a plan when publication is %s and Codex is %s', async (published, state, note) => {
     const selectRelay = vi.fn()
-    picker({ ...ROOM, id: 'assistant-card:raymond:cloud' }, {
-      cloud: true, here: 'cloud', agentPrincipal: 'raymond', preferenceScope: 'account:test',
-      cloudChoice: { offered: ['default'], current: 'default' },
+    picker(ROOM, {
+      cloud: true, here: 'cloud', agentPrincipal: nativePlanAgent,
+      cloudChoice: { offered: ['default'], current: 'default', revision: 7 },
       bridge: { work: {
-        readRelay: async () => ({ account: { consent: { provider: 'claude', state: 'on', agents: ['raymond'], devices: ['mac'], alsoWhenScheduled: true, revision: 1 },
-          facts: [{ provider: 'claude', deviceServiceId: 'mac', status: 'connected', models: ['claude-sonnet-5-5'] }] }, status: null, turns: [] }),
-        readPlanConsent: async () => ({ state: state === 'off' ? 'off' : 'on', agents: ['raymond'], macs: [{ named: true }], nativeRenewal: state === 'needed' ? 'needed' : 'current' }),
+        readAgentPlans: async () => ({
+          published, plans: { codex: { state, models: [{ id: 'gpt-6-sol', displayName: 'GPT-6 Sol' }] } }, selection: null
+        }),
         selectRelay
       } as unknown as NonNullable<MatrixUiBridge['work']> }
     })
     const card = await open(/Model:/)
-    fireEvent.click(rail(card, 'claude-plan'))
-    const model = await waitFor(() => {
-      const model = card.querySelector<HTMLButtonElement>('[data-matrix-model-route="claude-plan:claude-sonnet-5-5"]')!
-      expect(model.disabled).toBe(false)
-      return model
-    })
-    fireEvent.click(model)
-    if (state === 'current') {
-      await waitFor(() => expect(selectRelay).toHaveBeenCalledWith('raymond', 0, 'claude-sonnet-5-5', 'claude'))
-      expect($accountConnect.get()).toBeNull()
-      return
-    }
-    await waitFor(() => expect($accountConnect.get()).toEqual({ plan: 'claude', mode: state === 'needed' ? 'renew' : 'allow' }))
+    await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
+    fireEvent.click(rail(card, 'openai-codex'))
+
+    expect(row(card, SOL_ROUTE).disabled).toBe(true)
+    expect(card.textContent).toContain(note)
+    fireEvent.click(row(card, SOL_ROUTE))
     expect(selectRelay).not.toHaveBeenCalled()
   })
 
-  it('loads the assistant-card relay automatically and selects Claude through its native plan route', async () => {
+  it.each([ROOM.id, 'assistant-card:agent:cloud'])('restores the saved Claude model and switches to native ChatGPT (%s)', async id => {
     $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
-    const read = deferred<WorkRelayRoomView>()
-    const selectRelay = vi.fn(async () => ({ provider: 'atum-work' as const, plan: 'claude' as const, model: 'claude-sonnet-5-5', revision: 1 }))
-    picker({ ...ROOM, id: 'assistant-card:raymond:cloud' }, {
-      cloud: true, here: 'cloud', agentPrincipal: 'raymond', preferenceScope: 'account:test',
-      cloudChoice: { offered: ['default'], current: 'default' },
-      bridge: { work: { readRelay: vi.fn(() => read.promise), selectRelay } as unknown as NonNullable<MatrixUiBridge['work']> }
+    const read = deferred<WorkAgentPlans>()
+    const refresh = deferred<WorkAgentPlans>()
+    const readAgentPlans = vi.fn(() => refresh.promise).mockReturnValueOnce(read.promise)
+    const selectRelay = vi.fn(async () => ({ provider: 'atum-work' as const, plan: 'codex' as const, model: 'gpt-6.2-astra', revision: 3 }))
+    const writeSubscription = vi.fn()
+    picker({ ...ROOM, id }, {
+      cloud: true, here: 'cloud', agentPrincipal: nativePlanAgent, preferenceScope: 'account:test',
+      cloudChoice: { offered: ['default'], current: 'default', revision: 1 },
+      bridge: {
+        modelDestinations: { writeSubscription } as unknown as NonNullable<MatrixUiBridge['modelDestinations']>,
+        work: { readAgentPlans, selectRelay } as unknown as NonNullable<MatrixUiBridge['work']>
+      }
     })
-    const card = await open(/Model:/)
-    fireEvent.click(rail(card, 'claude-plan'))
-    expect(card.textContent).toContain('Loading models…')
-    expect(card.textContent).not.toContain('Works in Work for now')
-    await act(async () => read.resolve({
-      account: { consent: { provider: 'claude', state: 'on', agents: [], devices: [], alsoWhenScheduled: true, revision: 1 },
-        facts: [{ provider: 'claude', deviceServiceId: 'mac', status: 'stale', models: ['claude-sonnet-5-5'] }] },
-      status: null, turns: []
-    }))
 
-    const model = await waitFor(() => {
-      const model = card.querySelector<HTMLButtonElement>('[data-matrix-model-route="claude-plan:claude-sonnet-5-5"]')!
-      expect(model.disabled).toBe(false)
+    const snapshot: WorkAgentPlans = {
+      published: true,
+      plans: {
+        codex: { state: 'connected', models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra' }] },
+        claude: { state: 'connected', models: [{ id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' }] }
+      },
+      selection: { provider: 'atum-work', plan: 'claude', model: 'claude-opus-5-5', revision: 2 }
+    }
 
-      return model
-    })
+    await act(async () => read.resolve(snapshot))
+    expect(screen.getByRole('button', { name: /Model: Claude Opus 5\.5/ })).toBeTruthy()
+    const card = await open(/Model: Claude Opus 5\.5/)
+    fireEvent.click(rail(card, 'openai-codex'))
+
+    const astra = 'openai-codex:gpt-6.2-astra'
+    const model = row(card, astra)
+    expect(rowIds(card)).toEqual([astra])
+    expect(model.disabled).toBe(false)
 
     fireEvent.click(model)
-    await waitFor(() => expect(selectRelay).toHaveBeenCalledWith('raymond', 0, 'claude-sonnet-5-5', 'claude'))
+    await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(nativePlanAgent, 'gpt-6.2-astra', 'codex'))
+    expect(writeSubscription).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByRole('button', { name: /Model: GPT-6\.2-Astra/ })).toBeTruthy())
+    await act(async () => refresh.resolve(snapshot))
+    expect(screen.getByRole('button', { name: /Model: GPT-6\.2-Astra/ })).toBeTruthy()
   })
+
+  it('names the Mac plan on a placed cloud home, checks its row, and switches back to Atum through the home', async () => {
+    // Owner 2026-11-26 (Raymond): the server held Claude Opus 5.5, the chip said Nguyệt Thực and clicks did nothing.
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+    const model = vi.fn(async () => ({ status: 'saved' as const }))
+    const selectRelay = vi.fn()
+
+    const plans: WorkAgentPlans = {
+      published: true,
+      plans: {
+        codex: { state: 'connected', models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra' }] },
+        claude: { state: 'connected', models: [{ id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' }] }
+      },
+      selection: { provider: 'atum-work', plan: 'claude', model: 'claude-opus-5-5', revision: 2 }
+    }
+
+    picker(ROOM, {
+      cloud: true, here: 'cloud', local: true, managed: true, agentPrincipal: nativePlanAgent, preferenceScope: 'account:test',
+      home: cloudHome(),
+      bridge: {
+        agentHome: homeBridge(model),
+        work: { readAgentPlans: async () => plans, selectRelay } as unknown as NonNullable<MatrixUiBridge['work']>
+      }
+    })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /Model: Claude Opus 5\.5/ })).toBeTruthy())
+    const card = await open(/Model: Claude Opus 5\.5/)
+    expect(selected(card)).toHaveLength(1)
+    expect(row(card, 'claude-plan:claude-opus-5-5').getAttribute('aria-current')).toBe('true')
+
+    // Nguyệt Thực is the home's stored model, but the plan answers: picking it is a real switch.
+    fireEvent.click(rail(card, 'atum'))
+    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-current')).not.toBe('true')
+    fireEvent.click(row(card, NGUYET_THUC_ROUTE))
+    await waitFor(() => expect(model).toHaveBeenCalledWith(nativePlanAgent, expect.objectContaining({ model: 'nguyet-thuc' })))
+    expect(selectRelay).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeTruthy())
+    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(selected(card)).toHaveLength(1)
+  })
+
+  it('clears the plan in both pickers when an Atum switch is acknowledged after its picker closed', async () => {
+    // Re-check 2026-11-26: closing re-read Opus before the save landed, and the save's acknowledgement
+    // was skipped because closing retired the picker's own selection, so both kept naming Opus.
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+
+    let server: WorkAgentPlans = {
+      published: true,
+      plans: {
+        codex: { state: 'connected', models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra' }] },
+        claude: { state: 'connected', models: [{ id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' }] }
+      },
+      selection: { provider: 'atum-work', plan: 'claude', model: 'claude-opus-5-5', revision: 2 }
+    }
+
+    const readAgentPlans = vi.fn(async () => server)
+    const save = deferred<null>()
+
+    const command = vi.fn(async (value: Parameters<MatrixUiBridge['command']>[0]) =>
+      value.kind === 'setModel' ? save.promise : null
+    )
+
+    window.atumMatrix = {
+      command,
+      work: { readAgentPlans, selectRelay: vi.fn() } as unknown as NonNullable<MatrixUiBridge['work']>
+    } as unknown as MatrixUiBridge
+
+    const shared = {
+      agentPrincipal: nativePlanAgent,
+      cloud: true,
+      cloudChoice: { offered: ['default' as const], current: 'default' as const, revision: 1 },
+      disabled: false,
+      fail: vi.fn(),
+      here: 'cloud' as const,
+      preferenceScope: 'account:test'
+    }
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <div data-surface="composer"><MatrixModelPicker {...shared} room={ROOM} /></div>
+        <div data-surface="panel"><MatrixModelPicker {...shared} room={{ ...ROOM, id: 'assistant-card:agent:cloud' }} /></div>
+      </I18nProvider>
+    )
+
+    const chip = (surface: 'composer' | 'panel') =>
+      within(window.document.querySelector<HTMLElement>(`[data-surface="${surface}"]`)!).getByRole('button', { name: /^Model:/ })
+
+    await waitFor(() => expect(chip('panel').getAttribute('aria-label')).toMatch(/Claude Opus 5\.5/))
+
+    fireEvent.click(chip('composer'))
+    const card = await screen.findByRole('dialog', { name: 'Model' })
+    fireEvent.click(rail(card, 'atum'))
+    fireEvent.click(row(card, NGUYET_THUC_ROUTE))
+    await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'setModel', model: 'nguyet-thuc' })))
+
+    // Close while the save is pending: the re-read it triggers still answers Opus.
+    const readsBefore = readAgentPlans.mock.calls.length
+    fireEvent.keyDown(card, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull())
+    await waitFor(() => expect(readAgentPlans.mock.calls.length).toBeGreaterThan(readsBefore))
+    await act(async () => { await Promise.resolve() })
+
+    // The save lands; the server's trigger cleared the plan.
+    server = { ...server, selection: null }
+    await act(async () => save.resolve(null))
+
+    await waitFor(() => expect(chip('panel').getAttribute('aria-label')).not.toMatch(/Claude Opus/))
+    expect(chip('composer').getAttribute('aria-label')).not.toMatch(/Claude Opus/)
+  })
+
+  it('keeps the composer and panel pickers on one Mac-plan selection, and retires reads begun before a write', async () => {
+    // Review P1-1 (2026-11-26): each picker held its own copy, so a switch in one left the other stale.
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+
+    const models = {
+      codex: { state: 'connected' as const, models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra' }] },
+      claude: { state: 'connected' as const, models: [{ id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' }] }
+    }
+
+    const opus = { provider: 'atum-work' as const, plan: 'claude' as const, model: 'claude-opus-5-5', revision: 2 }
+    let server: WorkAgentPlans = { published: true, plans: models, selection: opus }
+    const stale = deferred<WorkAgentPlans>()
+    let reads = 0
+
+    const readAgentPlans = vi.fn(async () => {
+      reads += 1
+
+      // The third read (the composer opening) is in flight across the write and answers with the old selection.
+      return reads === 3 ? stale.promise : server
+    })
+
+    const selectRelay = vi.fn(async (_agent: string, model: string, plan: 'codex' | 'claude') => {
+      const saved = { provider: 'atum-work' as const, plan, model, revision: (server.selection?.revision ?? 0) + 1 }
+      server = { ...server, selection: saved }
+
+      return saved
+    })
+
+    window.atumMatrix = {
+      command: vi.fn(async () => null),
+      work: { readAgentPlans, selectRelay } as unknown as NonNullable<MatrixUiBridge['work']>
+    } as unknown as MatrixUiBridge
+
+    const shared = {
+      agentPrincipal: nativePlanAgent,
+      cloud: true,
+      cloudChoice: { offered: ['default' as const], current: 'default' as const, revision: 1 },
+      disabled: false,
+      fail: vi.fn(),
+      here: 'cloud' as const,
+      preferenceScope: 'account:test'
+    }
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <div data-surface="composer"><MatrixModelPicker {...shared} room={ROOM} /></div>
+        <div data-surface="panel"><MatrixModelPicker {...shared} room={{ ...ROOM, id: 'assistant-card:agent:cloud' }} /></div>
+      </I18nProvider>
+    )
+
+    const chip = (surface: 'composer' | 'panel') =>
+      within(window.document.querySelector<HTMLElement>(`[data-surface="${surface}"]`)!).getByRole('button', { name: /^Model:/ })
+
+    await waitFor(() => expect(chip('composer').getAttribute('aria-label') ?? chip('composer').textContent).toMatch(/Claude Opus 5\.5/))
+    expect(chip('panel').getAttribute('aria-label') ?? chip('panel').textContent).toMatch(/Claude Opus 5\.5/)
+
+    // Switch from the composer.
+    fireEvent.click(chip('composer'))
+    let card = await screen.findByRole('dialog', { name: 'Model' })
+    fireEvent.click(rail(card, 'openai-codex'))
+    fireEvent.click(row(card, 'openai-codex:gpt-6.2-astra'))
+    await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(nativePlanAgent, 'gpt-6.2-astra', 'codex'))
+
+    // The panel names the new plan at once, with no read of its own.
+    await waitFor(() => expect(chip('panel').getAttribute('aria-label') ?? chip('panel').textContent).toMatch(/GPT-6\.2-Astra/))
+    const readsAfterWrite = readAgentPlans.mock.calls.length
+
+    // The read begun before the write comes back with Opus: it is retired, never shown.
+    await act(async () => stale.resolve({ published: true, plans: models, selection: opus }))
+    expect(chip('panel').getAttribute('aria-label') ?? chip('panel').textContent).toMatch(/GPT-6\.2-Astra/)
+    expect(chip('composer').getAttribute('aria-label') ?? chip('composer').textContent).toMatch(/GPT-6\.2-Astra/)
+    expect(readAgentPlans.mock.calls.length).toBe(readsAfterWrite)
+
+    fireEvent.keyDown(card, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull())
+
+    // Picking Opus back from the panel is a real switch, not "already current".
+    fireEvent.click(chip('panel'))
+    card = await screen.findByRole('dialog', { name: 'Model' })
+    fireEvent.click(rail(card, 'claude-plan'))
+    expect(row(card, 'claude-plan:claude-opus-5-5').getAttribute('aria-current')).not.toBe('true')
+    fireEvent.click(row(card, 'claude-plan:claude-opus-5-5'))
+    await waitFor(() => expect(selectRelay).toHaveBeenLastCalledWith(nativePlanAgent, 'claude-opus-5-5', 'claude'))
+    await waitFor(() => expect(chip('composer').getAttribute('aria-label') ?? chip('composer').textContent).toMatch(/Claude Opus 5\.5/))
+  })
+
+  it.each(['acknowledged', 'refused'] as const)(
+    'never paints the previous model when the picker closes while a plan pick is in flight and the close-read answers first (%s)',
+    async outcome => {
+      // Owner 2026-11-27: pick a plan model, click out, and the chip flashed Nguyệt Thực before the pick.
+      $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+
+      const models = {
+        codex: { state: 'connected' as const, models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra' }] },
+        claude: { state: 'connected' as const, models: [{ id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' }] }
+      }
+
+      const before: WorkAgentPlans = { published: true, plans: models, selection: null }
+      const closeRead = deferred<WorkAgentPlans>()
+      const write = deferred<{ provider: 'atum-work'; plan: 'claude'; model: string; revision: number }>()
+      let reads = 0
+
+      // The first read settles at once; the read the close triggers is held until we release it.
+      const readAgentPlans = vi.fn(async () => {
+        reads += 1
+
+        return reads === 1 ? before : closeRead.promise
+      })
+
+      const selectRelay = vi.fn(() => write.promise)
+
+      window.atumMatrix = {
+        command: vi.fn(async () => null),
+        work: { readAgentPlans, selectRelay } as unknown as NonNullable<MatrixUiBridge['work']>
+      } as unknown as MatrixUiBridge
+
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <MatrixModelPicker
+            agentPrincipal={nativePlanAgent}
+            cloud
+            cloudChoice={{ offered: ['default'], current: 'default', revision: 1 }}
+            disabled={false}
+            fail={vi.fn()}
+            here="cloud"
+            preferenceScope="account:test"
+            room={ROOM}
+          />
+        </I18nProvider>
+      )
+
+      const chipText = () => {
+        const chip = screen.getByRole('button', { name: /^Model:/ })
+
+        return chip.getAttribute('aria-label') ?? chip.textContent ?? ''
+      }
+
+      await waitFor(() => expect(chipText()).toMatch(/Nguyệt Thực/))
+      fireEvent.click(screen.getByRole('button', { name: /^Model:/ }))
+      const card = await screen.findByRole('dialog', { name: 'Model' })
+      fireEvent.click(rail(card, 'claude-plan'))
+      fireEvent.click(row(card, 'claude-plan:claude-opus-5-5'))
+      await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(nativePlanAgent, 'claude-opus-5-5', 'claude'))
+      expect(chipText()).toMatch(/Claude Opus 5\.5/)
+
+      // Click out: the close re-reads; that read answers with the state from before the write.
+      fireEvent.keyDown(card, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull())
+      expect(chipText()).toMatch(/Claude Opus 5\.5/)
+      await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2))
+      await act(async () => closeRead.resolve(before))
+      expect(chipText()).toMatch(/Claude Opus 5\.5/)
+      expect(chipText()).not.toMatch(/Nguyệt Thực/)
+
+      if (outcome === 'acknowledged') {
+        await act(async () => write.resolve({ provider: 'atum-work', plan: 'claude', model: 'claude-opus-5-5', revision: 1 }))
+        expect(chipText()).toMatch(/Claude Opus 5\.5/)
+      } else {
+        await act(async () => write.reject(new Error('work_relay_refused')))
+        await waitFor(() => expect(chipText()).toMatch(/Nguyệt Thực/))
+      }
+    }
+  )
+
+  it.each(['accepted', 'refused'] as const)(
+    'names the same plan on a row trigger as on the chip while a plan pick is in flight, then %s',
+    async outcome => {
+      // Review P2-4 (2026-11-26): the panel's Model row showed the Atum fallback while the chip named the pick.
+      $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+      const write = deferred<{ provider: 'atum-work'; plan: 'codex'; model: string; revision: number }>()
+      const selectRelay = vi.fn(() => write.promise)
+
+      const plans: WorkAgentPlans = {
+        published: true,
+        plans: {
+          codex: { state: 'connected', models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2-Astra' }] },
+          claude: { state: 'connected', models: [{ id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' }] }
+        },
+        selection: { provider: 'atum-work', plan: 'claude', model: 'claude-opus-5-5', revision: 2 }
+      }
+
+      window.atumMatrix = {
+        command: vi.fn(async () => null),
+        work: { readAgentPlans: async () => plans, selectRelay } as unknown as NonNullable<MatrixUiBridge['work']>
+      } as unknown as MatrixUiBridge
+
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <MatrixModelPicker
+            agentPrincipal={nativePlanAgent}
+            cloud
+            cloudChoice={{ offered: ['default'], current: 'default', revision: 1 }}
+            disabled={false}
+            fail={vi.fn()}
+            here="cloud"
+            preferenceScope="account:test"
+            room={{ ...ROOM, id: 'assistant-card:agent:cloud' }}
+            trigger={answering => <button data-row-trigger type="button">{answering.plan ?? 'Nguyệt Thực'}</button>}
+          />
+        </I18nProvider>
+      )
+
+      const shown = () => window.document.querySelector('[data-row-trigger]')!.textContent
+
+      await waitFor(() => expect(shown()).toBe('Claude Opus 5.5'))
+      fireEvent.click(window.document.querySelector('[data-row-trigger]')!)
+      const card = await screen.findByRole('dialog', { name: 'Model' })
+      fireEvent.click(rail(card, 'openai-codex'))
+      fireEvent.click(row(card, 'openai-codex:gpt-6.2-astra'))
+      await waitFor(() => expect(selectRelay).toHaveBeenCalled())
+
+      // In flight: the row names the pick, as the chip does, never the Atum fallback.
+      expect(shown()).toBe('GPT-6.2-Astra')
+
+      if (outcome === 'accepted') {
+        await act(async () => write.resolve({ provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-astra', revision: 3 }))
+        expect(shown()).toBe('GPT-6.2-Astra')
+      } else {
+        await act(async () => write.reject(new Error('refused')))
+        await waitFor(() => expect(shown()).toBe('Claude Opus 5.5'))
+      }
+    }
+  )
 
   it('labels a cloud current-model fallback as Cloud, never This Mac', async () => {
     picker(ROOM, { cloud: true, connected: CHATGPT, managed: false, onSubscriptions: null })
@@ -1979,7 +2414,7 @@ describe('a plan that cannot answer now (owner 2026-11-11)', () => {
     ['en', 'none', 'Your plan works in Work on your Mac', 'Open Work']
   ] as const)('greys ChatGPT for an assistant (%s, Mac %s) with one line and one action, Open Work (D6)', async (locale, presence, line, action) => {
     resetWorkStoreForTests()
-    $work.set({ view: 'ready', assistants: 'on', agents: [], protons: 'ok' })
+    $work.set({ view: 'ready', protons: 'ok' })
 
     try {
       const { modelDestinations } = cloudPicker(presence, { locale })
@@ -2325,7 +2760,8 @@ it('undoes a refused managed cloud effort write', async () => {
   picker(ROOM, { managed: true, cloud: true, here: 'cloud', bridge: { command },
     cloudChoice: { offered: ['nguyet-thuc'], current: 'nguyet-thuc', effort: 'low',
       models: [{ alias: 'nguyet-thuc', efforts: ['low', 'high'] }] } })
-  const card = await open('Model: Nguyệt Thực 1.3')
+  // The saved level is not the model's default, so the chip names it after the model (T3's trigger).
+  const card = await open('Model: Nguyệt Thực 1.3 · Quick')
   fireEvent.click(card.querySelector<HTMLElement>('[data-matrix-model-effort-level="high"]')!)
   await waitFor(() => expect(command).toHaveBeenCalled())
   await waitFor(() => expect(card.querySelector('[data-matrix-model-effort-level="low"]')?.getAttribute('aria-checked')).toBe('true'))
@@ -2440,5 +2876,157 @@ describe('relay R1: plan rows from the relay view-model (lane U1)', () => {
     relayPicker({ plan: 'codex', rows: 'selectable', currentModel: 'gpt-6-sol' })
     const chip = screen.getByRole('button', { name: 'Model: GPT-6 Sol' })
     expect(chip.querySelector('[data-matrix-model-warning]')).toBeNull()
+  })
+})
+
+describe('the agent picker as Work’s: Macs on plan rows and the plan’s thinking level', () => {
+  const AGENT = '00000000-0000-4000-8000-bd7662a5ee01'
+  const SOL = 'openai-codex:gpt-6-sol'
+  const laptop = { id: '00000000-0000-4000-8000-0000000000a1', name: 'MacBook Air', kind: 'laptop' as const, online: true }
+  const mini = { id: '00000000-0000-4000-8000-0000000000a2', name: 'Mac mini', kind: 'mac-mini' as const, online: false }
+  let scopeCount = 0
+
+  const plansWith = (extra: Partial<WorkAgentPlans> = {}): WorkAgentPlans => ({
+    published: true,
+    plans: { codex: { state: 'connected', models: [{ id: 'gpt-6-sol', displayName: 'GPT-6 Sol' }] } },
+    selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', revision: 2 },
+    ...extra
+  })
+
+  const mount = (plans: WorkAgentPlans, surfaces: readonly ('composer' | 'card')[] = ['composer']) => {
+    const selectRelay = vi.fn(async (_agent: string, model: string, plan: 'codex', effort?: 'low' | 'medium' | 'high') =>
+      ({ provider: 'atum-work' as const, plan, model, ...(effort ? { effort } : {}), revision: 3 }))
+
+    window.atumMatrix = {
+      command: vi.fn(async () => null),
+      work: { readAgentPlans: vi.fn(async () => plans), selectRelay } as unknown as NonNullable<MatrixUiBridge['work']>
+    } as unknown as MatrixUiBridge
+
+    const shared = {
+      agentPrincipal: AGENT,
+      cloud: true,
+      cloudChoice: { offered: ['default' as const], current: 'default' as const, revision: 1 },
+      disabled: false,
+      fail: vi.fn(),
+      here: 'cloud' as const,
+      // One store entry per test: the shared plan view is keyed by account scope and agent.
+      preferenceScope: `account:machines-${++scopeCount}`
+    }
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        {surfaces.map(surface =>
+          surface === 'composer' ? (
+            <div data-surface="composer" key={surface}><MatrixModelPicker {...shared} room={ROOM} /></div>
+          ) : (
+            // The assistant card's Model row: the same picker behind the card's own row.
+            <div data-surface="card" key={surface}>
+              <MatrixModelPicker
+                {...shared}
+                room={{ ...ROOM, id: 'assistant-card:agent:cloud' }}
+                trigger={answering => (
+                  <button data-card-model-row type="button">
+                    {[answering.plan, answering.effort].filter(Boolean).join(' · ') || 'Model'}
+                  </button>
+                )}
+              />
+            </div>
+          )
+        )}
+      </I18nProvider>
+    )
+
+    return { selectRelay }
+  }
+
+  const openOn = async (trigger: HTMLElement) => {
+    fireEvent.click(trigger)
+    const card = await screen.findByRole('dialog', { name: 'Model' })
+    await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
+    fireEvent.click(rail(card, 'openai-codex'))
+
+    return card
+  }
+
+  const icons = (card: HTMLElement, id: string) =>
+    Array.from(row(card, id).querySelectorAll<SVGElement>('[data-matrix-model-machine]')).map(icon => ({
+      kind: icon.dataset.matrixModelMachineKind,
+      online: icon.dataset.matrixModelMachineOnline
+    }))
+
+  it('marks a plan model with one icon per Mac that serves it, the Mac that is off dimmed, and says so in words', async () => {
+    mount(plansWith({ machines: { codex: [laptop, mini] } }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Model: GPT-6 Sol/ })).toBeTruthy())
+    const card = await openOn(screen.getByRole('button', { name: /^Model: GPT-6 Sol/ }))
+
+    expect(icons(card, SOL)).toEqual([{ kind: 'laptop', online: 'true' }, { kind: 'mac-mini', online: 'false' }])
+    expect(row(card, SOL).querySelector('[data-matrix-model-machine-online="false"]')?.getAttribute('class')).toContain('opacity-40')
+    expect(row(card, SOL).getAttribute('aria-label')).toContain('MacBook Air is on · Mac mini is off')
+    // Any Mac that is on can answer, so the row stays a choice.
+    expect(row(card, SOL).disabled).toBe(false)
+  })
+
+  it('greys a plan model when every Mac that serves it is off, with one short line', async () => {
+    mount(plansWith({ selection: null, machines: { codex: [{ ...laptop, online: false }, mini] } }))
+    const card = await openOn(await screen.findByRole('button', { name: /^Model:/ }))
+
+    expect(row(card, SOL).disabled).toBe(true)
+    expect(within(card).getAllByText('Your Macs are off')).toHaveLength(1)
+    expect(icons(card, SOL).map(icon => icon.online)).toEqual(['false', 'false'])
+  })
+
+  it('shows only the Macs that list the model', async () => {
+    mount(plansWith({ machines: { codex: [{ ...laptop, models: ['gpt-6-sol'] }, { ...mini, online: true, models: ['other-model'] }] } }))
+    const card = await openOn(await screen.findByRole('button', { name: /^Model: GPT-6 Sol/ }))
+
+    expect(icons(card, SOL)).toEqual([{ kind: 'laptop', online: 'true' }])
+  })
+
+  it('offers the plan model’s thinking levels once the platform keeps one, and saves a level with the same model', async () => {
+    const { selectRelay } = mount(plansWith({
+      efforts: ['low', 'medium', 'high'],
+      selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', effort: 'low', revision: 2 }
+    }))
+
+    // T3's trigger: a level other than the default follows the model's name.
+    const chip = await screen.findByRole('button', { name: 'Model: GPT-6 Sol · Quick' })
+    const card = await openOn(chip)
+    const column = card.querySelector<HTMLElement>('[data-matrix-model-effort-column]')!
+
+    expect(column.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('GPT-6 Sol')
+    expect(column.querySelector('[data-matrix-model-effort-level="low"]')?.getAttribute('aria-checked')).toBe('true')
+
+    fireEvent.click(column.querySelector<HTMLElement>('[data-matrix-model-effort-level="high"]')!)
+    await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(AGENT, 'gpt-6-sol', 'codex', 'high'))
+    await waitFor(() =>
+      expect(column.querySelector('[data-matrix-model-effort-level="high"]')?.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('offers no thinking column for a plan model while the platform keeps no level', async () => {
+    mount(plansWith())
+    const card = await openOn(await screen.findByRole('button', { name: 'Model: GPT-6 Sol' }))
+
+    expect(card.querySelector('[data-matrix-model-effort-column]')).toBeNull()
+  })
+
+  it('is one picker for the composer chip and the assistant card’s Model row: same name, level and Macs', async () => {
+    mount(plansWith({
+      efforts: ['low', 'medium', 'high'],
+      machines: { codex: [laptop, mini] },
+      selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', effort: 'high', revision: 2 }
+    }), ['composer', 'card'])
+
+    const cardRow = await waitFor(() => {
+      const found = window.document.querySelector<HTMLElement>('[data-card-model-row]')!
+      expect(found.textContent).toBe('GPT-6 Sol · Thorough')
+
+      return found
+    })
+
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Sol · Thorough' })).toBeTruthy()
+
+    const card = await openOn(cardRow)
+    expect(icons(card, SOL)).toEqual([{ kind: 'laptop', online: 'true' }, { kind: 'mac-mini', online: 'false' }])
+    expect(card.querySelector('[data-matrix-model-effort-level="high"]')?.getAttribute('aria-checked')).toBe('true')
   })
 })

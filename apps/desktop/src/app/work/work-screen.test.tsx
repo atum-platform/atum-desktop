@@ -1,29 +1,13 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider, type Locale } from '@/i18n'
+import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
 
 import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
 
-import { $workEnrollmentDeferred, loadWorkEnrollmentDeferred, resetWorkStoreForTests } from './store'
+import { resetWorkStoreForTests } from './store'
 import { WorkScreen } from './work-screen'
-
-beforeAll(() => {
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-  )
-  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-    callback(0)
-
-    return 1
-  })
-  vi.stubGlobal('cancelAnimationFrame', () => {})
-})
 
 beforeEach(() => {
   resetWorkStoreForTests()
@@ -41,13 +25,8 @@ function bridge(): MatrixWorkBridge & { [K in keyof MatrixWorkBridge]: ReturnTyp
     onSurfaceModeChanged: vi.fn(() => () => {}),
     runCommand: vi.fn(async () => true),
     read: vi.fn(async () => null),
-    show: vi.fn(async () => {}),
-    hide: vi.fn(async () => {}),
+    open: vi.fn(async () => {}),
     retry: vi.fn(async () => {}),
-    allowAssistants: vi.fn(async () => {}),
-    setAssistants: vi.fn(async () => {}),
-    setPlan: vi.fn(async () => {}),
-    reconnectAssistants: vi.fn(async () => {}),
     openPlanConnect: vi.fn(async () => {}),
     readPlanConsent: vi.fn(async () => ({ state: 'off' as const, agents: [], eligible: [], macs: [], alsoWhenScheduled: false })),
     setPlanConsent: vi.fn(async () => ({ state: 'off' as const, agents: [], eligible: [], macs: [], alsoWhenScheduled: false })),
@@ -57,26 +36,26 @@ function bridge(): MatrixWorkBridge & { [K in keyof MatrixWorkBridge]: ReturnTyp
   }
 }
 
-const READY: MatrixWorkProjection = { view: 'ready', assistants: 'on', agents: [], protons: 'ok' }
+const READY: MatrixWorkProjection = { view: 'ready', protons: 'ok' }
 
 const NAMES: Record<string, string> = { '@luna:example.invalid': 'Luna', '@nova:example.invalid': 'Nova' }
 
 function show(
   projection: Partial<MatrixWorkProjection> = {},
-  options: { locale?: Locale; obstructed?: boolean; work?: ReturnType<typeof bridge>; onAddProtons?: () => void } = {}
+  options: { locale?: Locale; work?: ReturnType<typeof bridge>; onAddProtons?: () => void } = {}
 ) {
   const work = options.work ?? bridge()
   const onAddProtons = options.onAddProtons ?? vi.fn()
 
-  const element = (next: Partial<MatrixWorkProjection>, obstructed = options.obstructed ?? false) => (
+  const element = (next: Partial<MatrixWorkProjection>, overlay = false, active = true) => (
     <I18nProvider configClient={null} initialLocale={options.locale ?? 'en'}>
       <WorkScreen
-        agentName={principal => NAMES[principal]}
+        active={active}
         bridge={work}
-        obstructed={obstructed}
         onAddProtons={onAddProtons}
         projection={{ ...READY, ...next }}
       />
+      {overlay && <div role="dialog"><AppViewOverlayHold />Account</div>}
     </I18nProvider>
   )
 
@@ -85,47 +64,61 @@ function show(
   return {
     work,
     onAddProtons,
-    rerender: (next: Partial<MatrixWorkProjection>, obstructed?: boolean) =>
-      rendered.rerender(element({ ...projection, ...next }, obstructed))
+    host: () => rendered.container.querySelector('[data-atum-work-host]')!,
+    rerender: (next: Partial<MatrixWorkProjection>, overlay?: boolean, active?: boolean) =>
+      rendered.rerender(element({ ...projection, ...next }, overlay, active))
   }
 }
 
 describe('WorkScreen: the owner view', () => {
-  it('asks main to paint the view over its host region and takes it off when it goes', () => {
-    const { work } = show({ view: 'starting' })
+  it('starts Work on demand and mounts the requested guest before pairing completes', () => {
+    const { host, rerender, work } = show({ view: 'starting' })
 
     expect(screen.getByRole('status').textContent).toContain('Opening Work…')
-    expect(work.show).toHaveBeenCalledTimes(1)
-    expect(Object.keys(work.show.mock.calls[0][0]).sort()).toEqual(['height', 'width', 'x', 'y'])
-
-    cleanup()
-    expect(work.hide).toHaveBeenCalled()
+    expect(work.open).toHaveBeenCalledOnce()
+    const guest = { src: 'about:blank#mount', partition: 'persist:atum-work-test' }
+    rerender({ guest })
+    const embedded = host().querySelector('webview')
+    expect(embedded?.getAttribute('src')).toBe(guest.src)
+    expect(embedded?.getAttribute('partition')).toBe(guest.partition)
+    rerender({ guest, view: 'ready' })
+    expect(host().querySelector('webview')).toBe(embedded)
+    expect(screen.queryByRole('status')).toBeNull()
   })
 
-  it('leaves the window while something covers it, and comes back after', () => {
-    const { rerender, work } = show({}, { obstructed: false })
+  it('keeps the guest mounted and visible under shell overlays and preserves it across destinations', () => {
+    const guest = { src: 'about:blank#mount', partition: 'persist:atum-work-test' }
+    const { host, rerender, work } = show({ guest })
+    const embedded = host().querySelector('webview')!
+    const section = host().closest('section')!
+    const visible = () => !section.hasAttribute('inert') && !embedded.classList.contains('invisible')
 
-    expect(work.show).toHaveBeenCalledTimes(1)
     rerender({}, true)
-    expect(work.hide).toHaveBeenCalled()
-    rerender({}, false)
-    expect(work.show).toHaveBeenCalledTimes(2)
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(host().querySelector('webview')).toBe(embedded)
+    expect(visible()).toBe(true)
+    rerender({}, false, false)
+    expect(section.hasAttribute('inert')).toBe(true)
+    rerender({})
+    expect(host().querySelector('webview')).toBe(embedded)
+    expect(visible()).toBe(true)
+    expect(work.open).not.toHaveBeenCalled()
   })
 
   it('says it could not open, in one line, and tries again on request', async () => {
     const { work } = show({ view: 'unavailable' })
 
     expect(screen.getByText('Work couldn’t open just now.')).toBeTruthy()
-    expect(work.show).not.toHaveBeenCalled()
+    expect(work.open).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(work.retry).toHaveBeenCalledTimes(1))
   })
 
   it('shows Work off quietly and paints nothing', () => {
-    const { work } = show({ view: 'off', assistants: 'off' })
+    const { work } = show({ view: 'off' })
 
     expect(screen.getByText('Work is off on this Mac.')).toBeTruthy()
-    expect(work.show).not.toHaveBeenCalled()
+    expect(work.open).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
   })
 
@@ -148,127 +141,8 @@ describe('WorkScreen: the owner view', () => {
   })
 })
 
-describe('WorkScreen: assistants can start work here', () => {
-  it('draws nothing for assistants on a Mac without a Work route', () => {
-    show({ assistants: 'not_enrolled' })
-
-    expect(window.document.querySelector('[data-atum-work-assistants]')).toBeNull()
-    expect(window.document.querySelector('[data-atum-work-band]')).toBeNull()
-  })
-
-  it('shows the enrollment text once, naming what it grants, before anything is on (T13)', async () => {
-    const { work } = show({ assistants: 'needs_grant' })
-    const ask = window.document.querySelector('[data-atum-work-enrollment]')!
-
-    expect(ask.textContent).toContain('Let your assistants work on this Mac?')
-
-    // Starting, reading and stopping work, in every Work folder; every conversation, at any time; Protons;
-    // Cloudflare on Atum's account; how to turn it off.
-    for (const fact of ['start, read and stop work', 'every folder you add to Work', 'any Work conversation here at any time', 'Protons', 'Cloudflare on Atum’s account', 'turn this off']) {
-      expect(ask.textContent).toContain(fact)
-    }
-
-    expect(work.allowAssistants).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: 'Allow' }))
-    await waitFor(() => expect(work.allowAssistants).toHaveBeenCalledTimes(1))
-    expect(work.setAssistants).not.toHaveBeenCalled()
-  })
-
-  it('keeps "Not now" on this Mac; the pill brings the text back', () => {
-    show({ assistants: 'needs_grant' })
-
-    fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
-    expect(window.document.querySelector('[data-atum-work-enrollment]')).toBeNull()
-    expect($workEnrollmentDeferred.get()).toBe(true)
-
-    resetWorkStoreForTests()
-    loadWorkEnrollmentDeferred()
-    expect($workEnrollmentDeferred.get()).toBe(true)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Let assistants work here' }))
-    expect(window.document.querySelector('[data-atum-work-enrollment]')).toBeTruthy()
-  })
-
-  it.each([
-    ['on', 'Assistants on', 'What they start shows here with their name. You can step in or stop it anytime.', true],
-    ['off', 'Assistants off', 'Your own work here isn’t affected.', false],
-    ['holding', 'Assistants paused', 'Paused for a moment while Work finishes an update.', true],
-    ['stale', 'Reconnecting', 'Atum is catching up. Assistants can start work again in a moment.', true],
-    ['unreachable', 'Assistants can’t reach this Mac', 'Assistants can’t reach this Mac right now.', true]
-  ] as const)('reads %s as one quiet state with its switch', (assistants, pill, line, checked) => {
-    show({ assistants })
-
-    expect(window.document.querySelector('[data-atum-work-band]')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: pill }))
-    expect(screen.getByText(line)).toBeTruthy()
-    expect(screen.getByRole('switch', { name: 'Assistants can start work here' }).getAttribute('aria-checked')).toBe(
-      String(checked)
-    )
-  })
-
-  it('turns assistants off and on from the switch', async () => {
-    const { rerender, work } = show({ assistants: 'on' })
-
-    fireEvent.click(screen.getByRole('button', { name: 'Assistants on' }))
-    fireEvent.click(screen.getByRole('switch', { name: 'Assistants can start work here' }))
-    await waitFor(() => expect(work.setAssistants).toHaveBeenLastCalledWith(false))
-    rerender({ assistants: 'off' })
-    fireEvent.click(screen.getByRole('switch', { name: 'Assistants can start work here' }))
-    await waitFor(() => expect(work.setAssistants).toHaveBeenLastCalledWith(true))
-  })
-
-  it('reconnects an unreachable route on request', async () => {
-    const { work } = show({ assistants: 'unreachable' })
-
-    fireEvent.click(screen.getByRole('button', { name: 'Assistants can’t reach this Mac' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
-    await waitFor(() => expect(work.reconnectAssistants).toHaveBeenCalledTimes(1))
-  })
-
-  it('names who is working from the account record, never from the agent, and falls back', () => {
-    show({
-      agents: [
-        { principal: '@luna:example.invalid', running: 1, stopping: false },
-        { principal: '@ghost:example.invalid', running: 2, stopping: false },
-        { principal: '@nova:example.invalid', running: 0, stopping: true }
-      ]
-    })
-
-    const pill = screen.getByRole('button', { name: '2 assistants working' })
-    fireEvent.click(pill)
-    expect(screen.getByText('Luna is working on 1 task')).toBeTruthy()
-    expect(screen.getByText('An assistant is working on 2 tasks')).toBeTruthy()
-    expect(screen.getByText('Stopping Nova’s work…')).toBeTruthy()
-  })
-
-  it('shows one agent by name on the pill', () => {
-    show({ agents: [{ principal: '@luna:example.invalid', running: 1, stopping: false }] })
-
-    expect(screen.getByRole('button', { name: 'Luna is working' })).toBeTruthy()
-  })
-
-  it('closes the band with Escape and its close button', () => {
-    show()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Assistants on' }))
-    fireEvent.keyDown(window.document.querySelector('[data-atum-work-band]')!, { key: 'Escape' })
-    expect(window.document.querySelector('[data-atum-work-band]')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Assistants on' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
-    expect(window.document.querySelector('[data-atum-work-band]')).toBeNull()
-  })
-
-  it('speaks Vietnamese', () => {
-    show({ assistants: 'needs_grant' }, { locale: 'vi' })
-
-    expect(screen.getByText('Cho trợ lý làm việc trên máy Mac này?')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Cho phép' })).toBeTruthy()
-    expect(window.document.querySelector('[data-atum-work-enrollment]')!.textContent).toContain('Cloudflare')
-  })
-})
-
 describe('WorkScreen: the title band (spec §1.4, §8.2)', () => {
-  it('titles the page with the Work · Code switch, switches the open project, and puts the switch back when the view refuses', async () => {
+  it('keeps the page name in B and puts Work · Code in C before the panel toggle, switches the open project, and puts the switch back when the view refuses', async () => {
     const work = bridge()
     let report: ((snapshot: { projectId: string; mode: 'work' | 'code' } | null) => void) | undefined
 
@@ -282,8 +156,14 @@ describe('WorkScreen: the title band (spec §1.4, §8.2)', () => {
 
     const code = await screen.findByRole('button', { name: 'Code' })
 
-    // One place for the name and the mode: the switch is the band's visible title.
-    expect(screen.getByRole('heading', { name: 'Work' }).className).toContain('sr-only')
+    // Layout r1 B and C (owner 2026-11-27): the name stays visible at the left, the switch sits in the
+    // band's right cluster, where every screen with modes wears its switch.
+    const heading = screen.getByRole('heading', { name: 'Work' })
+    expect(heading.className).not.toContain('sr-only')
+    const header = heading.closest('[data-atum-main-header]')!
+    const right = header.lastElementChild!
+    expect(right.contains(screen.getByRole('group', { name: 'Mode' }))).toBe(true)
+    expect(heading.compareDocumentPosition(screen.getByRole('group', { name: 'Mode' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Work' }).getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(code)
     expect(work.setSurfaceMode).toHaveBeenCalledWith('p1', 'code')
@@ -299,18 +179,56 @@ describe('WorkScreen: the title band (spec §1.4, §8.2)', () => {
     expect(screen.getByRole('heading', { name: 'Work' }).className).not.toContain('sr-only')
   })
 
-  // T3's pencil is the plus menu every screen has (layout r2 §4): New thread, in a worktree, Add project.
-  it('runs the view\'s own New thread from the plus menu, and not before the view is ready', async () => {
+  // Owner 2026-11-28: the band's plus opened the same menu as the view list's own plus. New lives on
+  // the list (and the home composer), so the band keeps history, the title, the mode and the panel.
+  it('draws no plus in the title band, before or after the view is ready', () => {
     const work = bridge()
     const { rerender } = show({ view: 'starting' }, { work })
 
     expect(screen.queryByRole('button', { name: 'New…' })).toBeNull()
     rerender({ view: 'ready' })
-    const plus = screen.getByRole('button', { name: 'New…' })
-    fireEvent.pointerDown(plus, { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    expect(screen.getByRole('menuitem', { name: /^New thread⌘N$/ })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /Add project/ })).toBeTruthy()
-    fireEvent.click(await screen.findByRole('menuitem', { name: /New thread in a worktree/ }))
-    expect(work.runCommand?.mock.calls).toEqual([['chat.newWorktree']])
+    expect(screen.queryByRole('button', { name: 'New…' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Work' })).toBeTruthy()
+    expect(work.runCommand).not.toHaveBeenCalled()
+  })
+})
+
+describe('Work page Google write card', () => {
+  afterEach(() => {
+    delete (window as { atumMatrix?: unknown }).atumMatrix
+  })
+
+  it('shows a Work request above the view for the account on screen, and nothing without an account', async () => {
+    const { googleWorkEntry, GOOGLE_WORK_OWNER } = await import('../../../shared/matrix-google-write-proposal.test-support')
+    const { parseMatrixGoogleWorkProposalList } = await import('../../../shared/matrix-google-write-proposal')
+    const entry = await googleWorkEntry()
+
+    const writeProposals = vi.fn(async () => ({
+      state: 'ok' as const,
+      proposals: [],
+      work: parseMatrixGoogleWorkProposalList({ proposals: [entry] }) ?? [],
+      owner: GOOGLE_WORK_OWNER
+    }))
+
+    ;(window as { atumMatrix?: unknown }).atumMatrix = { googleConnections: { writeProposals, writeProposalAction: vi.fn() } }
+
+    const work = bridge()
+
+    const page = (owner?: string) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkScreen active bridge={work} onAddProtons={vi.fn()} owner={owner} projection={READY} />
+      </I18nProvider>
+    )
+
+    const view = render(page(GOOGLE_WORK_OWNER))
+    const region = await screen.findByRole('region', { name: 'Send this email?' })
+    const host = view.container.querySelector('[data-atum-work-host]')!
+
+    // Above the host, never inside it: main paints the view natively over the host region.
+    expect(host.contains(region)).toBe(false)
+    expect(region.compareDocumentPosition(host) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    view.rerender(page(undefined))
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Send this email?' })).toBeNull())
   })
 })

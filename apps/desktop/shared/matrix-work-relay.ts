@@ -1,48 +1,14 @@
-/**
- * The renderer's input for the session-handoff relay (relay slice R1, lane U1): plain mirrors of the fields of
- * `atum.work-route/1.3` the owner's screens read. The contract's strict readers stay in the gate (main) and the cloud; the
- * coordinator parses there and hands the renderer these shapes. Nothing here carries text, a token, a login or a cost.
- *
- * Source of truth: atum-platform `spec/work-route/v1.3/README.md` and `packages/protocol/src/work-relay.ts`.
- */
-
-export interface WorkRelayRoomView {
-  account: { consent: WorkRelayConsent; facts: readonly WorkRelayFact[] }
-  status: WorkRelayStatus | null
-  turns: { eventId: string; plan?: WorkRelayPlan; sentAt: number; receipt: WorkRelayReceipt }[]
-}
-
-/** Plan IDs shared by the Work route and renderer. */
+/** Plans available to the cloud relay. Copilot and Kiro are interactive Work only. */
 export const WORK_RELAY_PLANS = ['codex', 'claude', 'antigravity'] as const
 export type WorkRelayPlan = (typeof WORK_RELAY_PLANS)[number]
-export const WORK_RELAY_ENABLED_PLANS = WORK_RELAY_PLANS
-/** Wire plan IDs map only to these built-in native instances. */
 export const WORK_RELAY_PROVIDER = {
-  codex: { instanceId: 'atum-relay-codex', picker: 'openai-codex', notice: 'chatgpt', usage: true, mode: {} },
-  claude: { instanceId: 'claudeAgent', picker: 'claude-plan', notice: 'claude', usage: true, mode: {} },
-  antigravity: { instanceId: 'antigravity', picker: 'antigravity', notice: 'antigravity', usage: false,
-    mode: { 'auto-accept-edits': 'approval-required' } }
-} as const satisfies Record<WorkRelayPlan, {
-  instanceId: string
-  picker: string
-  notice: string
-  usage: boolean
-  mode: Partial<Record<string, string>>
-}>
-
-export function workRelayPlan(instanceId: string): WorkRelayPlan | undefined {
-  return WORK_RELAY_PLANS.find(plan => WORK_RELAY_PROVIDER[plan].instanceId === instanceId)
-}
+  codex: { picker: 'openai-codex', notice: 'chatgpt' },
+  claude: { picker: 'claude-plan', notice: 'claude' },
+  antigravity: { picker: 'antigravity', notice: 'antigravity' }
+} as const
 
 export function workRelayNoticePlan(notice: string | undefined): WorkRelayPlan | undefined {
   return WORK_RELAY_PLANS.find(plan => WORK_RELAY_PROVIDER[plan].notice === notice)
-}
-
-export function workRelayModeLimit(plan: WorkRelayPlan, modeLimit: string): string {
-  const [runtime, interaction] = modeLimit.split('/')
-  const modes: Partial<Record<string, string>> = WORK_RELAY_PROVIDER[plan].mode
-
-  return `${modes[runtime] ?? runtime}/${interaction}`
 }
 
 /** `status.selection`: the agent's revisioned model selection. Null when the agent is on an Atum model. */
@@ -50,7 +16,51 @@ export interface WorkRelaySelection {
   provider: 'atum-work'
   plan: WorkRelayPlan
   model: string
+  /**
+   * How hard the plan model thinks, when the platform keeps a level for plan selections. Absent is
+   * the model's own default. Only set once the read advertises levels (`WorkAgentPlans.efforts`).
+   */
+  effort?: WorkRelayEffort
   revision: number
+}
+
+/** The conversation levels a plan selection can carry (the same three every Atum picker saves). */
+export const WORK_RELAY_EFFORTS = ['low', 'medium', 'high'] as const
+export type WorkRelayEffort = (typeof WORK_RELAY_EFFORTS)[number]
+
+/**
+ * T3's machine kinds (packages/contracts EnvironmentMachineKind), as the picker draws them. A Mac's
+ * kind comes from its owner-visible model name ("MacBook Air" is a laptop, "Mac mini" a mini).
+ */
+export type WorkRelayMachineKind = 'laptop' | 'mac-mini' | 'mac-studio' | 'desktop'
+
+/**
+ * One of the owner's Macs that reports a plan (`work_subscription_read` facts): the plan answers
+ * through any of them that is online. Only non-secret identity and state cross to the window.
+ */
+export interface WorkRelayMachine {
+  /** The Mac's device service id. */
+  id: string
+  /** Its owner-visible name ("MacBook Air"); the model, never the Computer Name. */
+  name: string
+  kind: WorkRelayMachineKind
+  /** The plan is signed in there and the Mac reported recently. */
+  online: boolean
+  /** The plan models that Mac lists, when it reported them; absent means every model of the plan. */
+  models?: readonly string[]
+}
+
+/** The kind of Mac a model name names; an unknown name reads as a desktop, T3's generic machine. */
+export function workRelayMachineKind(name: string | undefined): WorkRelayMachineKind {
+  if (!name) {return 'desktop'}
+
+  if (/\bMacBook\b/iu.test(name)) {return 'laptop'}
+
+  if (/\bMac\s?mini\b/iu.test(name)) {return 'mac-mini'}
+
+  if (/\bMac\s?(?:Studio|Pro)\b/iu.test(name)) {return 'mac-studio'}
+
+  return 'desktop'
 }
 
 export type WorkRelayPhase = 'admitted' | 'running' | 'held' | 'answered' | 'stopped' | 'failed' | 'empty' | 'cut'
@@ -78,44 +88,6 @@ export interface WorkRelayLimit {
   observedAt: number
   resetsAt?: number
   usedPercent?: number
-  scheduledRuns?: number
-}
-
-/** The account's scoped consent for one plan (the 1.2 record; `provider` names the plan). Default off. */
-export interface WorkRelayConsent {
-  provider: WorkRelayPlan
-  state: 'on' | 'off'
-  /** Assistant principals named. */
-  agents: readonly string[]
-  /** Mac (device-service) ids named. */
-  devices: readonly string[]
-  alsoWhenScheduled: boolean
-  revision: number
-  grantedAt?: number
-  revokedAt?: number
-}
-
-/** One Mac's plan fact (`work_subscription_read`). `stale` is the last known state of a Mac that has not reported lately. */
-export interface WorkRelayFact {
-  deviceServiceId: string
-  provider: WorkRelayPlan
-  status: 'connected' | 'disconnected' | 'stale'
-  observedAt?: number
-  models?: readonly string[]
-  displayName?: string
-}
-
-/** `status` for one room on one Mac's gate, as 1.3 returns it. */
-export interface WorkRelayStatus {
-  scheduledUsage?: { runs: number; windowStart: number; resetsAt?: number }
-  selection: WorkRelaySelection | null
-  openOperation: WorkRelayOperation | null
-  limits: readonly WorkRelayLimit[]
-  consent: WorkRelayConsent
-  /** The plan is connected on this Mac (T3's own provider status). */
-  connected: boolean
-  /** "Agents may use my ChatGPT plan here" on this Mac. */
-  localSwitch: boolean
 }
 
 /** The receipt classes of 1.3. Only the fields the screens read are kept. */

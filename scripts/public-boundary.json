@@ -123,6 +123,7 @@
     "(?:^|/)scripts/releases/(?!versioning\\.py$|commit_build\\.py$)"
   ],
   "reviewed_secret_blobs": {
+    "packages/mobile-design-exports/dist/manifest.json": "5bda184081252102dc8a396018095ad6a9839ac9cfe20997aa7619ec63e9ff1c",
     "packages/device-protocol/fixtures/device-service-v1.2/fixtures/device-service-leaks-key.response.json": "df793a8f8df6bf50b35979fd88ab058b9fccc7db6a756fa59be3f92116dc4e8c",
     "packages/device-protocol/fixtures/device-service-v1.2/fixtures/devices.list.response.json": "1ea2abd0c478595298a36cb59c4beb28bd0a9eff3ac39feca2edcdbcaf832a6e",
     "packages/device-protocol/fixtures/device-service-v1.2/fixtures/enroll-bad-identity-signature.case.json": "eff7ff9863b393ff31816fa8faae0635cfe4e77b7642f58aa6178817f929951f",

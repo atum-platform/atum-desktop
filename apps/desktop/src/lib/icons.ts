@@ -41,6 +41,8 @@ const Bug = phosphorIcon('bug')
 const Building = phosphorIcon('buildings')
 const Bulb = phosphorIcon('lightbulb')
 const Calendar = phosphorIcon('calendar-blank')
+const CalendarCheck = phosphorIcon('calendar-check')
+const Camera = phosphorIcon('camera')
 const ChartLine = phosphorIcon('chart-line')
 const Check = phosphorIcon('check')
 const CheckCircle2 = phosphorIcon('check-circle')
@@ -56,6 +58,7 @@ const ChevronLeftIcon = phosphorIcon('caret-left')
 const ChevronRight = phosphorIcon('caret-right')
 const ChevronRightIcon = phosphorIcon('caret-right')
 const ChevronUp = phosphorIcon('caret-up')
+const CircleArrowDown = phosphorIcon('arrow-circle-down')
 const CircleArrowDownFilled = phosphorIcon('arrow-circle-down', { weight: 'fill' })
 const CircleIcon = phosphorIcon('circle')
 const CircleLetterA = phosphorIcon('text-aa')
@@ -112,6 +115,7 @@ const Folders = phosphorIcon('folders')
 const FolderShare = phosphorIcon('folder-simple-user')
 // The forward arrow every chat app uses.
 const Forward = phosphorIcon('share-fat')
+const Funnel = phosphorIcon('funnel-simple')
 const Gift = phosphorIcon('gift')
 const GitBranch = phosphorIcon('git-branch')
 const GitBranchIcon = phosphorIcon('git-branch')
@@ -180,6 +184,7 @@ const PanelBottom = phosphorIcon('rows')
 const PanelLeftIcon = phosphorIcon('sidebar-simple')
 const Paperclip = phosphorIcon('paperclip')
 const Pause = phosphorIcon('pause')
+const PuzzlePiece = phosphorIcon('puzzle-piece')
 const PawPrint = phosphorIcon('paw-print')
 const Pencil = phosphorIcon('pencil-simple')
 const PencilIcon = phosphorIcon('pencil-simple')
@@ -298,6 +303,8 @@ export {
   Building,
   Bulb,
   Calendar,
+  CalendarCheck,
+  Camera,
   ChartLine,
   Check,
   CheckCircle2,
@@ -312,6 +319,7 @@ export {
   ChevronRightIcon,
   ChevronUp,
   ChevronUpDown,
+  CircleArrowDown,
   CircleArrowDownFilled,
   CircleIcon,
   CircleLetterA,
@@ -367,6 +375,7 @@ export {
   Folders,
   FolderShare,
   Forward,
+  Funnel,
   Gift,
   GitBranch,
   GitBranchIcon,
@@ -449,6 +458,7 @@ export {
   Plug,
   Plus,
   Presentation,
+  PuzzlePiece,
   Refresh,
   RefreshCw,
   RefreshCwIcon,
