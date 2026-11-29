@@ -141,3 +141,22 @@ reads, then the pet, with no focus event; nothing scheduled after success), `pet
 `grep "pet read" "~/Library/Logs/Atum Matrix Candidate/main.log"` shows `outcome=shown`, followed by
 a `pet agent=… event=start` line. If the outcome is anything else, that code names the remaining
 gate.
+
+## 5. The send arrow is the default button again
+
+Owner: "i don't like that the default send button is now the squiggly voice line - change it back".
+
+- **Cause.** Chat parity S6 (#157) put `MatrixVoiceStart` (the waveform, styled as the round ink
+  `atum-composer-send`) *in place of* `MatrixSendButton` whenever the composer was empty in a chat
+  that takes voice notes.
+- **Fix.** `app.tsx` always draws `MatrixSendButton`. When a voice note is possible (an empty
+  composer, as before), `MatrixVoiceStart` sits beside it as a quiet ghost icon button with a tooltip,
+  the same style as dictation. It is no longer the ink send circle. Recording and review are
+  unchanged (`MatrixVoiceLedge`).
+- **Work and the other composer.** Work's composer is the T3 guest page; the desktop does not render
+  it, so there is nothing to change there. The older Hermes chat composer
+  (`src/app/chat/composer/controls.tsx`) has had upstream's voice-conversation primary since the
+  public snapshot. It is not the Atum chat surface, so it is left native.
+- **Tests.** `app.test.tsx` voice-note test: the Send button keeps `atum-composer-send`, the voice
+  note button is separate and not styled as send, and it hides while there is a draft;
+  `voice-note/composer.test.tsx`.

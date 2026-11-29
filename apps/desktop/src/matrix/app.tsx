@@ -4134,18 +4134,22 @@ function MatrixComposer({
                 >
                   <span aria-hidden className="block size-2.5 rounded-[0.1875rem] bg-current" />
                 </button>
-              ) : !disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
-                !threadRootId && !recipient && !directBotId && !mode && !staged && !draftText.trim() &&
-                voiceRoom && window.atumMatrix.voice ? (
-                <MatrixVoiceStart start={() => void voiceNote.start()} />
               ) : (
-                <MatrixSendButton
-                  disabled={disabled || paused || sending}
-                  editing={mode?.kind === 'edit'}
-                  file={Boolean(staged) && mode?.kind !== 'edit'}
-                  label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
-                  onSendFile={() => void sendMessage('', staged).catch(() => {})}
-                />
+                <>
+                  {/* Voice notes sit beside Send, never in its place (owner 2026-11-29). */}
+                  {!disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
+                    !threadRootId && !recipient && !directBotId && !mode && !staged && !draftText.trim() &&
+                    voiceRoom && window.atumMatrix.voice && (
+                    <MatrixVoiceStart start={() => void voiceNote.start()} />
+                  )}
+                  <MatrixSendButton
+                    disabled={disabled || paused || sending}
+                    editing={mode?.kind === 'edit'}
+                    file={Boolean(staged) && mode?.kind !== 'edit'}
+                    label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
+                    onSendFile={() => void sendMessage('', staged).catch(() => {})}
+                  />
+                </>
               )}
             </>
           }

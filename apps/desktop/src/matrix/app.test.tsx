@@ -2451,7 +2451,12 @@ describe('isolated Matrix composition', () => {
     emit(state)
 
     const composer = await screen.findByRole('textbox', { name: COMPOSER })
-    await screen.findByRole('button', { name: 'Record voice note' })
+    const voiceStart = await screen.findByRole('button', { name: 'Record voice note' })
+    // The default button stays the send arrow; voice notes are a quiet control beside it (owner 2026-11-29).
+    const send = screen.getByRole('button', { name: 'Send' })
+    expect(send.className).toContain('atum-composer-send')
+    expect(voiceStart.className).not.toContain('atum-composer-send')
+    expect(voiceStart.hasAttribute('data-matrix-voice-note-start')).toBe(true)
     fireEvent.change(composer, { target: { value: 'Draft' } })
     expect(await screen.findByRole('button', { name: 'Send' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull()
