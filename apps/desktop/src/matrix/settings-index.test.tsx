@@ -452,4 +452,3 @@ describe('screen sections', () => {
     expect(heading()).toBe('Billing & Protons')
   })
 })
-
