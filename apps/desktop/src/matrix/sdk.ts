@@ -251,6 +251,7 @@ import { joinRoomSuccessor, replacedRoomIds } from './room-upgrade'
 import { matrixSavedMessages } from './saved-messages'
 import { appBotPinnedShield, type MatrixAppBotEvent } from './sdk-app-bot'
 import { loadDeviceForVerification } from './sdk-device-verification'
+import { MatrixSdkSendError } from './sdk-error-code'
 import { matrixSecurity, recoveryKeyCache } from './security'
 import { matrixStarterOnboarding } from './starter-onboarding'
 import { matrixStoreRuns } from './store-runs'
@@ -3902,7 +3903,11 @@ export async function startMatrixSdk(
         const room = joinedRoom(command.roomId)
 
         if (command.kind === 'resend' && state !== 'ready') {
-          throw new Error(state === 'offline' ? 'matrix_offline' : 'matrix_not_ready')
+          if (state === 'offline') {
+            throw new Error('matrix_offline')
+          }
+
+          throw new MatrixSdkSendError('matrix_not_ready')
         }
 
         // A limited /sync may replace the live timeline. The SDK owns the transaction
@@ -5096,7 +5101,7 @@ export async function startMatrixSdk(
 
           if (event && event.status === EventStatus.NOT_SENT && room.getPendingEvent(event.getId() ?? '')) {
             snapshot()
-            throw new Error('matrix_send_failed_pending', { cause: error })
+            throw new MatrixSdkSendError('matrix_send_failed_pending', { cause: error })
           }
 
           throw error
@@ -5274,7 +5279,7 @@ export async function startMatrixSdk(
           }
 
           if (!active()) {
-            throw new Error('matrix_not_ready')
+            throw new MatrixSdkSendError('matrix_not_ready')
           }
 
           transcriptionProvider = consent.provider

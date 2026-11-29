@@ -98,7 +98,6 @@ const CLOSED = new Set([
   'matrix_notes_self_offline',
   'matrix_notes_self_company_invalid',
   'matrix_notes_self_unavailable',
-  'matrix_not_ready',
   'matrix_official_accounts_invalid',
   'matrix_official_accounts_profile',
   'matrix_offline',
@@ -131,7 +130,6 @@ const CLOSED = new Set([
   'matrix_sdk_stopped',
   'matrix_security_stopped',
   'matrix_send_failed',
-  'matrix_send_failed_pending',
   'matrix_send_pending',
   'matrix_signed_out',
   'matrix_starter_readonly',
@@ -173,7 +171,24 @@ export function privateCosJoinFailure(error: unknown): Error {
     `matrix_private_cos_join_request_failed:http=${status}:errcode=unknown`)
 }
 
+type MatrixSdkSendFailureCode = 'matrix_not_ready' | 'matrix_send_failed_pending'
+
+function isMatrixSdkSendFailureCode(value: unknown): value is MatrixSdkSendFailureCode {
+  return value === 'matrix_not_ready' || value === 'matrix_send_failed_pending'
+}
+
+/** A send outcome established by Atum before the failure crosses the SDK seam. */
+export class MatrixSdkSendError extends Error {
+  constructor(readonly code: MatrixSdkSendFailureCode, options?: ErrorOptions) {
+    super(code, options)
+  }
+}
+
 export function matrixSdkErrorCode(value: unknown): string {
+  if (value instanceof MatrixSdkSendError && isMatrixSdkSendFailureCode(value.code)) {
+    return value.code
+  }
+
   const text = value instanceof Error ? value.message : value
 
   return typeof text === 'string' && (CLOSED.has(text) || CANCELLED.test(text) || isPrivateCosJoinFailureCode(text)) ? text : MATRIX_SDK_FAILED
@@ -206,9 +221,14 @@ export function matrixSdkErrorPayload(value: unknown): string | EarlierConversat
   return matrixSdkErrorCode(value)
 }
 
+/** Validate a host result whose SDK has already encoded its failure. */
+export function matrixSdkWireErrorPayload(value: unknown): string | EarlierConversationPayload {
+  return isMatrixSdkSendFailureCode(value) ? value : matrixSdkErrorPayload(value)
+}
+
 /** Rehydrate declared errors after either structured clone or process IPC. */
 export function matrixSdkCommandError(value: unknown): Error {
-  const payload = matrixSdkErrorPayload(value)
+  const payload = matrixSdkWireErrorPayload(value)
 
   if (typeof payload !== 'string') {
     return new EarlierConversationError(payload.roomId, payload.main)

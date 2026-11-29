@@ -11,3 +11,11 @@ The SDK stores pending events in the account's existing desktop partition and ke
 The regression tests reproduced failed lookups after a timeline reset and a restart before the fix. The new tests use the real Matrix room, pending serializer and resend operation with a stubbed send response. They also cover an unavailable retry target, a failed retry returning to the bubble, and a composer send that hands off to the SDK.
 
 Verification passed for the nine focused regressions, the broader chat suites, the Matrix IPC and SDK error suites, and the renderer, Electron and consumer-browser TypeScript projects. Lint completed with zero errors.
+
+## Release train SDK error boundary
+
+The retry change put `matrix_not_ready` and `matrix_send_failed_pending` in the SDK seam's shared error-message allowlist. A plain error with matching text could then pass through the Founder chat's send command and select the wrong recovery path. The train keeps the Founder chat's two refusal codes and maps raw errors matching the retry codes to `matrix_operation_failed`.
+
+The SDK declares retry outcomes with `MatrixSdkSendError` after checking readiness or confirming that the failed event is in the pending list. A voice send that loses SDK readiness during consent uses the same readiness outcome. The serializer passes only the closed code to the desktop IPC and same-process hosts. The composer still hands a retained failure to its bubble, and Try now still resends the existing pending event with its original transaction.
+
+On Node 24, the full renderer Matrix suite passed all 6,992 tests. The Electron Matrix chat, SDK and assistant send suites passed all 140 tests. Desktop typecheck passed the client boundary and all three TypeScript projects.
