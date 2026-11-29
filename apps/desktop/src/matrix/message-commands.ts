@@ -19,6 +19,15 @@ export const MATRIX_MARKED_UNREAD_UNSTABLE = 'com.famedly.marked_unread'
 /** How long the server shows "typing" after one notification, unless it is renewed. */
 export const MATRIX_TYPING_TIMEOUT_MS = 30_000
 
+/** Chronological SDK rooms already include their local echoes in the timeline. */
+export function matrixPendingEvents(room: Room): MatrixEvent[] | undefined {
+  try {
+    return room.getPendingEvents()
+  } catch {
+    return undefined
+  }
+}
+
 declare module 'matrix-js-sdk' {
   interface RoomAccountDataEvents {
     'm.marked_unread': { unread: boolean }
@@ -63,7 +72,8 @@ export async function sendMatrixReply(
   body: string,
   replyTo: string,
   mentions?: readonly string[],
-  roomMention = false
+  roomMention = false,
+  ...transactionId: [transactionId?: string]
 ) {
   serverMessage(room, replyTo)
 
@@ -73,7 +83,7 @@ export async function sendMatrixReply(
       body,
       'm.relates_to': { 'm.in_reply_to': { event_id: replyTo } },
       ...matrixMentions(mentions, roomMention)
-    })
+    }, ...transactionId)
   )
 }
 
@@ -91,14 +101,15 @@ export async function sendMatrixText(
   room: Room,
   body: string,
   mentions?: readonly string[],
-  roomMention = false
+  roomMention = false,
+  ...transactionId: [transactionId?: string]
 ) {
   return eventId(
     await client.sendEvent(room.roomId, EventType.RoomMessage, {
       msgtype: MsgType.Text,
       body,
       ...matrixMentions(mentions, roomMention)
-    })
+    }, ...transactionId)
   )
 }
 
