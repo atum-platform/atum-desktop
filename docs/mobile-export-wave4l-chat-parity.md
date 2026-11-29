@@ -130,7 +130,7 @@ These keep their phone names, so the phone's only change is the
 
 ## Export
 
-- Catalog 4229 → 4272 (+43 added, 0 refreshed, 0 removed). `copy-contract.json` gains 43 parameter
+- Catalog 4229 → 4272 (+43 added, 0 refreshed, 0 removed) on the first export; 4317 → 4360 on main #197 (r3). `copy-contract.json` gains 43 parameter
   entries and 3 exact-value selectors (`searched`, `skipped`, `phone.deviceChats`, each `count=1` with a
   `count=0` alternative).
 - Inventory: two new rows, `apps/desktop/src/matrix/roster-message-results-copy.ts` (`copy`) and
@@ -140,14 +140,16 @@ These keep their phone names, so the phone's only change is the
 
 ### For the phone repin
 
-- **Manifest SHA-256: `e15408b4941d434509994db6205f7e2247c98673dfa62d5ac314001a2e353984`**, after the
-  merge with main #190 (see "Merge with main (#190)"). The first 4l export was `e6fa4a19…`. Main, after
-  #185, is `ce15ade70cddafe5fea8f98d75088802d5f8940393022602f88cb7c3e0698a37`).
-- `Localizable.xcstrings`: `ca4edb8a37d876bf9d72683c30512f94f55d7a29c8514386e9131dd3d0010729`
-- `copy-contract.json`: `4f569a9ab53742ac41b30a820f7bc963d2001008cb042ec27411a574ffff2789`
-- `copy-inventory.json`: `66d44bbfc941c13328273de40240bd18891e8d13558bb6092a1e13f25dd72f03` (was
-  `89bb490a…` before the merge)
+- **Manifest SHA-256: `3c52af7932f3923bbcda294c176c3417bc5259a3d8777ebd3a2ae208adab94c0`**, after the
+  r3 merge with main #197 (waves 4m and 4n; see "Merge with main (#197, r3)"). Earlier 4l values were
+  `e6fa4a19…` (first export) and `e15408b4…` (r2, on #190). Main `4f29e772` is
+  `6500037e03667da6a8ae08ab9376736cf1d3682b57b4eb03796c85f5354444de`.
+- `Localizable.xcstrings`: `13cb4f215febd374ad2ef7a7d8819e56d1608868f445f603d08cf646cf351312`
+- `copy-contract.json`: `3076142f0b334cf160ce9910ef49cc5f88939cda2e3e145e3364f2da4324963e`
+- `copy-inventory.json`: `66d44bbfc941c13328273de40240bd18891e8d13558bb6092a1e13f25dd72f03` (unchanged
+  since r2)
 - `glyphs.json` (unchanged): `3f97e2f47462e215ffc6573ece5df0ff51c765142c36e7add999e9a6177b0702`
+- `phone-copy-map.json` (unchanged): `291f16ba278615663348a55f14a1df86b7fde5981807898fa3d4c89b88c31c32`
 - No removals on desktop. On the phone, the renames above (the search prefix, `searched`/`deviceChats`
   plurals, `incomingBody.device=null`) and the 13 route (a) keys replace the phone's pending keys. The
   revision to pin is this PR's merge commit on main.
@@ -236,6 +238,54 @@ Scratch root: `git archive bf40b40f apps/desktop packages/atum-kit`, the produce
 Not run: vitest proper, whole-project `npm run typecheck` and lint, and the `.tsx` type check (they need the
 full install, which can't finish on this host). `roster-message-results.tsx` and `roster-filter-button.tsx`
 were read-checked. The `.tsx` is 4l's file unchanged, and `searchIn` is typed through `RosterSearchCopy`.
+
+## Merge with main (#197, r3)
+
+Desktop main moved from `222288e6` to `4f29e772`: wave 4m (#192, agent Screen, +20 keys) and wave 4n (#197,
+Settings, Discover and Connections, +68 keys and 7 refreshes). Merge commit `e652729b`, no rebase.
+
+- **The one conflict, `dist/manifest.json`.** The other three generated files (`Localizable.xcstrings`,
+  `copy-contract.json`, `copy-inventory.json`) auto-merged, but none of the four was trusted as merged. All
+  four are the splice's output: wave 4l's unchanged `wave4l/spec.json` applied to main's dist. The worktree's
+  dist is byte-identical to that output (`diff -r`; `dist/README.md` is `export-ignore` and equal to main's).
+- **Producer brought up to 4n.** atum-app `chore/mobile-export-wave4l-keys` merged
+  `chore/mobile-export-wave4n-keys` (`f7974f0ccd`, which carries 4m's `46193b5c4e`) as `b989a01a2a`, then
+  recorded the run in `wave4l/README.md` (`6d792b17bc`). Both conflicts were additive:
+  `phone-export-keys.json` keeps 4l's 43 keys and appends 4m's and 4n's (4364 promoted, no duplicates), and the
+  test file keeps all three wave tests. Still local only, not pushed.
+- **The #190 drift is gone.** 4n refreshed the four Discover keys that r2 left stale, so plain `splice4.mjs`
+  passes its staleness guard again (0 stale). `wave4l/splice4-drift.mjs` is no longer used.
+- **Key counts.** Main (after 4n): 4317. 4l adds 43 (2 notification, 19 search, 22 trust), 0 refreshed, 0
+  removed. Total 4360. No key from main is lost, and none of main's entries changes (checked key by key). All
+  of r2's 4272 keys are present; the only values that differ from r2 are 4n's 7 Discover refreshes.
+  `copy-contract.json` keeps main's entries and gains 4l's 43 parameter entries and 3 exact-value selectors.
+  The xcstrings change against main is +1528 lines, 0 deleted (histogram diff).
+- The same 23 public keys the producer no longer emits remain (see r2). They are left for a removal wave.
+
+### Re-run on the merged tree
+
+Scratch root: the merged tree's `apps/desktop` and `packages/atum-kit`, the producer branch's package without
+`dist`, r2's run dependencies (copied node_modules, same versions), Node 22.23.1, and the same eleven throwaway
+`circle` glyph aliases. No `npm install`.
+
+| Check | Result | Exit |
+|---|---|---|
+| `node scripts/export.mjs` | wrote dist | 0 |
+| `node scripts/export.mjs --check` | clean | 0 |
+| `node --test --test-concurrency=1 test/*.test.mjs` | 53/53 (4l, 4m and 4n tests included) | 0 |
+| `wave4/splice4.mjs` against main's dist (`4f29e772`), run twice from fresh copies | `{"added":43,"refreshed":0,"removed":0,"strings":4360}` each, staleness guard clean | 0 |
+| The two splice outputs, and the worktree dist, `diff -r` | byte-identical | 0 |
+| Key check against main's catalog | 0 lost, 0 changed, 43 added | 0 |
+| Manifest hashes | `schemaVersion` 1, 44 members, all match | 0 |
+| `packages/atum-kit` `node scripts/build.mjs --check` | clean | 0 |
+| Phone importer `validate` (atum-mobile-client `scripts/import-design-exports` at `ba875638`, read-only) on this dist | ok, 45 files | 0 |
+| Both 4l copy tests (`roster-message-results-copy.test.ts`, `matrix-phone-trust-copy.test.ts`), bundled with esbuild, `vitest` aliased to a node:assert shim | 3/3 cases | 0 each |
+| TypeScript 6.0.3, strict + `noUnused*`, on the two 4l copy modules and their tests | 0 errors in those files. All 139 are in `@/i18n`'s app graph with no installed deps | 2 overall |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` on `e652729b` | PASS, 6 new commits | 0 |
+
+Not run: vitest proper (not in node_modules), whole-project `npm run typecheck` and lint, and the `.tsx` type
+check. They need the full install, which can't finish on this host, and run in hosted CI. The merge changed no
+4l TypeScript; main's edits to `mobile-copy.ts` and `mobile-device-copy.ts` came in without conflict.
 
 ## Checks
 
