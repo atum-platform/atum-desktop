@@ -416,9 +416,16 @@ export function ModelDestinationsRow({
                 <span className="atum-settings-row-title shrink-0">
                   {cloudOnly ? (rowLabel ?? copy.modelPicker) : destinationName(locale, choice)}
                 </span>
-                <span className="atum-card-row-value ms-auto" title={shown}>
-                  {shown}
-                </span>
+                {/* Before Work's plans are known a cloud row names nothing, never a guess (owner 2026-11-29). */}
+                {choice.kind === 'cloud' && answering.loading ? (
+                  <span aria-hidden className="atum-card-row-value ms-auto" data-assistant-card-model-loading>
+                    <span className="inline-block h-2.5 w-16 animate-pulse rounded-sm bg-current/20" />
+                  </span>
+                ) : (
+                  <span className="atum-card-row-value ms-auto" title={shown}>
+                    {shown}
+                  </span>
+                )}
                 {!cloudOnly && !choice.external && !choice.shelf && choice.current === view.recommended && (
                   <span className={BADGE} data-assistant-card-model-recommended>
                     {copy.modelRecommended}

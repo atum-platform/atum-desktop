@@ -836,6 +836,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         return setupWorkLocalPlan(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), plan, action, scope.signal)
       },
       deviceServiceId: () => deps.deviceServiceId(),
+      // The first provider read for this server sets nativePlans and publishes (planStatusChanged).
+      plansReady: () => Boolean(currentNativePlans(bound)),
       relay: createOwnerRelay(async () => {
         const deviceServiceId = deps.deviceServiceId()
 

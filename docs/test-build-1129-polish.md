@@ -41,3 +41,33 @@ the models' real names).
   view, subscription fallback line, managed model banner, compact menu, placement view and
   participant, cloud model choice, model destinations, `tests/acp_adapter/test_atum_model_lineup.py`.
   The device-protocol contract fixtures are the server's contract and stay as they are.
+
+## 2b. The launch holds for Work; no plan name or warning until Work's providers answer
+
+Owner: "shouldn't we keep Work loading behind loading screen in the beginning until it's up so users
+don't get this confusing kind of blip?" The test build showed the old default name for a few seconds,
+then plan error marks.
+
+- **Cause.** The installed log shows the window's readiness gate passing at 01:43:24, Work's view
+  starting at 01:43:53 (its prewarm waits until the load drops, `main-work.ts` `canPrewarm`) and
+  `providers-ready` at 01:44:03. Until Work's providers answer, `main-work.ts` has no native plans,
+  so `relay.readPlans` answers `published: false, plans: {}`: the chip fell back to the Atum default
+  name and greyed the selected plan (the red mark, "plan unavailable"). Nothing in the window knew
+  Work was still starting; `providers-ready` was only logged.
+- **Fix.**
+  - Main: `MatrixWorkProjection.plansReady` (shared/matrix-work.ts), from a new
+    `WorkSurfaceParts.plansReady()` that is true once the running server's providers were read
+    (`currentNativePlans`). That first read already republishes (`planStatusChanged`).
+  - Renderer: `workPlansSettled()` / `useWorkPlansSettled()` in `src/app/work/store.ts`. Only a Work
+    known to be starting holds anything back (no Work, off, unavailable, or an unread projection
+    settle at once), with a 60 s grace so a chip never stays blank.
+  - The model chip (`model-picker.tsx` `chipUnknown`) shows a neutral pulse, no name, no mark and no
+    warning until Work's plans are settled and the agent's plan read has landed; a pick in flight
+    still names itself, and a failed read falls back as before. The card's cloud Model row does the
+    same (`trigger({ loading: true })`).
+  - The launch screen (`startup-screen.tsx`) also waits for a starting Work, at most
+    `MATRIX_LAUNCH_WORK_WAIT_MS` (15 s) once the chats are ready. A reload over an open window never
+    brings the launch back for Work alone.
+- **Tests.** `src/app/work/store.test.ts` (`workPlansSettled`), `electron/work/surface/surface.test.ts`
+  (`plansReady` and its republish), `startup-screen.test.tsx` (the hold and its cap),
+  `model-picker.test.tsx` (no name, mark or warning while Work starts; the plan's name once it answers).

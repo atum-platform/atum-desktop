@@ -367,6 +367,20 @@ describe('WorkSurface', () => {
     expect(last()?.view).toBe('ready')
   })
 
+  it('says whether Work’s providers have answered, and republishes when they do (owner 2026-11-29)', async () => {
+    const ready = { value: false }
+    const { last, parts, surface } = harness({ plansReady: () => ready.value })
+
+    surface.attach(parts)
+    await surface.open()
+    expect(last()?.view).toBe('ready')
+    expect(last()?.plansReady).toBe(false)
+
+    ready.value = true
+    surface.planStatusChanged()
+    expect(last()?.plansReady).toBe(true)
+  })
+
   it('starts nothing while Work is off on this Mac', async () => {
     const { last, parts, session, surface } = harness({ enabled: () => false })
 

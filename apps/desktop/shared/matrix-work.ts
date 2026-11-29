@@ -85,6 +85,12 @@ export interface MatrixWorkProjection {
   guest?: MatrixWorkGuest
   /** Changes when native plan facts or cloud publication become available. */
   planStatusRevision?: number
+  /**
+   * Work's providers have answered on this Mac, so its plan facts (and a plan read) are current.
+   * False while Work is still starting: the window names no plan model and shows no plan warning
+   * until then (owner 2026-11-29, the launch blip). Absent from an older main.
+   */
+  plansReady?: boolean
   planLimits?: readonly WorkRelayLimit[]
   view: MatrixWorkViewState
   /** The Atum provider's balance read (lane S). No figure ever crosses. */

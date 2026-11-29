@@ -1,4 +1,6 @@
+import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
+import { useEffect } from 'react'
 
 import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
 
@@ -56,7 +58,52 @@ export function workOnRail(projection: MatrixWorkProjection | null | undefined):
   return Boolean(projection)
 }
 
+/**
+ * The longest the window waits for Work's providers before it names plan models anyway. Work may
+ * start late on a busy Mac (its prewarm waits for the load to drop), and a chip must not stay blank.
+ */
+export const WORK_PLANS_GRACE_MS = 60_000
+
+/**
+ * Work's plan facts can be shown: there is no Work here, it is off or could not start, or its
+ * providers have answered. Only a Work known to be starting holds them back: before its providers
+ * answer, a plan read carries no plans, so a chip would name the Atum fallback and warn that the
+ * plan cannot answer (owner 2026-11-29: the launch blip). An unread projection (`undefined`) is
+ * answered within milliseconds and holds nothing. An older main without `plansReady` settles when
+ * the view is ready.
+ */
+export function workPlansSettled(projection: MatrixWorkProjection | null | undefined): boolean {
+  if (!projection || projection.view === 'off' || projection.view === 'unavailable') {
+    return true
+  }
+
+  return projection.plansReady ?? projection.view === 'ready'
+}
+
+/** Set once the grace has run out for this window, so every surface stops waiting together. */
+const $workPlansGraceOver = atom(false)
+let graceTimer: ReturnType<typeof setTimeout> | undefined
+
+/** `workPlansSettled`, or the grace (from the first surface that asks) has run out. */
+export function useWorkPlansSettled(): boolean {
+  const settled = workPlansSettled(useStore($work))
+  const graceOver = useStore($workPlansGraceOver)
+
+  useEffect(() => {
+    if (settled || graceOver || graceTimer) {
+      return
+    }
+
+    graceTimer = setTimeout(() => $workPlansGraceOver.set(true), WORK_PLANS_GRACE_MS)
+  }, [graceOver, settled])
+
+  return settled || graceOver
+}
+
 export function resetWorkStoreForTests(): void {
   $work.set(undefined)
   $workActive.set(false)
+  $workPlansGraceOver.set(false)
+  clearTimeout(graceTimer)
+  graceTimer = undefined
 }
