@@ -48,6 +48,7 @@ import {
   MATRIX_NOTIFICATION_POLICY_ACCOUNT_DATA
 } from '../../shared/matrix-notification-policy'
 import { MATRIX_SYNC_GRACE_MS } from '../../shared/matrix-sync-health'
+import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient-lines'
 import { DEFAULT_CONTEXT_LIMITS } from '../../shared/room-participation'
 import type { GroupRecentTarget } from '../../shared/room-participation/recent'
 
@@ -2787,6 +2788,67 @@ it('keeps receipt projection to the shown messages', async () => {
   expect(latest().messages.filter(message => message.readBy?.includes(bob)).map(message => message.id)).toEqual([
     '$long399'
   ])
+})
+
+it('backfills a selected assistant chat whose sync tail contains only cleared working lines', async () => {
+  const f = await fixture()
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+
+  const selected = holdAssistantRoom(f.client, '!assistant:test', {
+    creator: alice, ownerId: alice, agentId: bob, ownerMembership: 'join', agentMembership: 'join'
+  })
+
+  const event = (id: string, type: EventType, content: IContent, timestamp: number) => ({
+    type, event_id: id, room_id: selected.roomId, sender: bob, origin_server_ts: timestamp, content
+  })
+
+  const status = event('$status', EventType.RoomMessage, {}, 5)
+  const clear = event('$clear', EventType.RoomRedaction, { reason: MATRIX_TRANSIENT_REDACTION_REASON }, 6)
+  await selected.addLiveEvents([
+    new MatrixEvent(status),
+    new MatrixEvent({ ...clear, redacts: status.event_id })
+  ], { addToState: true })
+  selected.getLiveTimeline().setPaginationToken('before-status', Direction.Backward)
+
+  const oldAnswer = event('$old-answer', EventType.RoomMessage, { msgtype: 'm.text', body: 'Earlier answer' }, 2)
+
+  const messages = vi.spyOn(f.client, 'createMessagesRequest')
+    .mockResolvedValueOnce({
+      chunk: [event('$older-state', EventType.RoomTopic, { topic: 'Older state' }, 4)],
+      start: 'before-status', end: 'before-state'
+    })
+    .mockResolvedValueOnce({ chunk: [oldAnswer], start: 'before-state', end: 'before-answer' })
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  expect(messages).not.toHaveBeenCalled()
+  await f.sdk.command({ kind: 'select', roomId: selected.roomId })
+
+  await vi.waitFor(() => {
+    expect(f.latest().roomId).toBe(selected.roomId)
+    expect(f.latest().messages).toContainEqual(expect.objectContaining({ id: '$old-answer', body: 'Earlier answer' }))
+    expect(f.latest().rooms.find(room => room.id === selected.roomId)?.preview?.text).toBe('Earlier answer')
+  })
+  expect(messages.mock.calls.map(([id, token]) => [id, token])).toEqual([
+    [selected.roomId, 'before-status'], [selected.roomId, 'before-state']
+  ])
+  // The server still has another token; finding a visible message is enough.
+  expect(selected.getLiveTimeline().getPaginationToken(Direction.Backward)).toBe('before-answer')
+})
+
+it('does not request scrollback when a new assistant chat already reaches room creation', async () => {
+  const f = await fixture()
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  const shape = { creator: alice, ownerId: alice, agentId: bob, ownerMembership: 'join', agentMembership: 'join' } as const
+  const room = holdAssistantRoom(f.client, '!new-assistant:test', shape)
+  await room.addLiveEvents(assistantRoomState(room.roomId, shape).map(event => new MatrixEvent(event)), { addToState: true })
+  room.getLiveTimeline().setPaginationToken('at-creation', Direction.Backward)
+  const messages = vi.spyOn(f.client, 'createMessagesRequest')
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await f.sdk.command({ kind: 'select', roomId: room.roomId })
+
+  expect(f.latest().messages).toEqual([])
+  expect(messages).not.toHaveBeenCalled()
 })
 
 it('waits for real encrypted scrollback before exposing the room-start search target', async () => {
