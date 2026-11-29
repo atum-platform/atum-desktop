@@ -47,3 +47,64 @@ the rail, Atum first under Favorites, and no custom "Quick / Balanced" labels. T
 - The phone export (`packages/mobile-design-exports`) is a reviewed snapshot. It keeps the old words
   until its next pin bump.
 - Step 2 (one shared picker component from atum-work) is below.
+
+## Step 2: one picker component from Work (plan; not built in this run)
+
+The audit's path B (picker-parity-1129, "shared leaf components") was to have atum-work expose T3's
+`ModelPickerSidebar`, `ModelListRow`, `ProviderInstanceIcon` and the effort column as one package,
+unchanged, with the desktop mapping its data onto them. Measured at atum-work `fix/picker-parity-1129`
+(7cf9a8c6c9), the four pieces are not leaves, so "unchanged" doesn't hold:
+
+| Piece | Lines | What it pulls in |
+|---|---|---|
+| `ModelPickerSidebar` | 234 | `gt-react`, `@base-ui/react/toolbar`, `providerInstances` (readiness and badge rule), `i18n/messages`, tooltip |
+| `ModelListRow` | 154 | renders a base-ui `ComboboxItem`, so it only works inside T3's `Combobox` root (`ui/combobox`, 287); `gt-react`, badge, button, kbd |
+| `ProviderInstanceIcon` | 198 | `Icons` (544), `AcpRegistryIcon`, `providerDriverMeta`, `ProviderPackageIcon` (every provider package's client icon), client-runtime |
+| `ComposerEffortColumn` | part of `ComposerModelEffort` (739) | `useTraitsSelection` (TraitsPicker, app state), `DockedPickerContext` (ProviderModelPicker), `ComposerFooterControls`; only `ColumnRow`, `EffortRows` and `moveBetweenRows` are presentational |
+
+There are three more gaps. T3's GT locales (`apps/web/gt.config.json`) have no `vi` or `zh-hant`, so the
+shared chrome ("Favorites", "Search models", "Default", the readiness lines) would be English for
+Vietnamese users. The desktop's rows carry things T3's row has no slot for: the Proton price line on
+OpenRouter shelf models, Mac icons on plan models, Atum's tagline, a disabled reason, a note with one
+action, and the in-list Connect state. And the desktop doesn't depend on `@base-ui/react`, `gt-react` or
+effect today.
+
+What this run did instead: step 1 (behaviour parity) and the shared labels file synced byte for byte in
+atum-work (`feat/picker-package-1129`). No package code was written. Work's checkout here has no usable
+install, so Work-side component code couldn't be tested, and an untested half-package would only add
+code nothing uses.
+
+### Slices for the rest (each mergeable on its own)
+
+1. **W1, Work: a presentational effort column.** Move `ColumnRow`, `EffortRows`' rendering and
+   `moveBetweenRows` into `ComposerEffortColumnView` with plain props (heading, model, levels with
+   label and isDefault, selected, onSelect, locked). `ComposerEffortColumn` stays the stateful wrapper,
+   so Work's behaviour and its browser tests are unchanged. Offer it upstream to pingdotgg/t3code so the
+   fork patch doesn't grow.
+2. **W2, Work: row slots.** `ModelListRow` gains optional `subtitle` and `trailing` slots (the price
+   line, Mac icons, a reason). This is an upstream-shaped change too.
+3. **W3, Work: `picker-kit` build.** One entry exporting `ModelPickerSidebar`, the `Combobox`
+   root/list/input, `ModelListRow`, `ProviderInstanceIcon` and `ComposerEffortColumnView`. Vite library
+   mode, `react`/`react-dom` as peers, base-ui, `gt-react`, lucide and the icons bundled, and one CSS file
+   compiled through Work's Kit theme (`atum-work/theme`) inside a CSS layer so it can't collide with the
+   desktop's Tailwind. A browser test renders every export in a bare React root from fixtures.
+4. **W4, Work: picker words in `vi` and `zh-hant`.** Hand-written entries for the roughly 25 picker
+   strings, or a `messages` prop the desktop fills from its own copy. Generating them with GT's translate
+   service would be paid, so that needs an owner yes.
+5. **D1, desktop: pin the kit.** It ships as a built artifact pinned to a Work commit: a tarball URL
+   with an integrity hash, or a committed `dist` on a pinned SHA, per the dependency pinning policy.
+   Add the T3 MIT notice (already in `third-party/licenses/app/t3code-LICENSE.txt`).
+6. **D2, desktop: the adapter.** `model-picker-t3-adapter.ts` maps `PickerFilterSource` to rail
+   entries (Atum keeps its own mark through the icon slot; plan providers map to `codex` /
+   `claudeAgent` / `antigravity` driver kinds), `PickerRoute` to row props plus slots, and
+   `PickerEffortChoice` to the effort view. `model-picker.tsx`'s data logic stays. This deletes
+   `model-picker-panel`, `-list`, `-filter`, `-effort-column` and `-provider-mark` (about 980 lines and
+   their style tests), and slims `model-picker-spec.json` to the desktop-only card measures.
+   `model-picker-labels.json` keeps only Atum's taglines, or moves into the desktop copy.
+
+Size: W1–W4 about 1.5 days, D1–D2 about 2 days, then one cross-family review. Risks: renderer
+bundle size (base-ui and `gt-react` enter the desktop renderer), a second React copy if the peer
+setup is wrong, and Tailwind class collisions (hence the CSS layer).
+
+Decisions for the coordinator: hand translations or paid GT for `vi`/`zh-hant` (W4); upstream PRs
+first or fork patches for W1/W2; tarball or committed `dist` for D1.
