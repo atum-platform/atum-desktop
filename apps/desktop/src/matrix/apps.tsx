@@ -4,13 +4,12 @@ import { useEffect, useRef, useState } from 'react'
 import { AppCatalogIdentity } from '@/app/atum/app-catalog-presentation'
 import { AtumAppView } from '@/app/atum/app-view'
 import { Button } from '@/components/ui/button'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { EmptyState } from '@/components/ui/empty-state'
 import { NoticeBand } from '@/components/ui/error-state'
-import { Tip } from '@/components/ui/tooltip'
+import { Switch } from '@/components/ui/switch'
 import { type Locale, useI18n } from '@/i18n'
 import { appSurfaceIcon } from '@/lib/atum-app-surface-icons'
-import { MoreHorizontal, Spinner } from '@/lib/icons'
+import { Spinner } from '@/lib/icons'
 
 import { type AppDescriptor, appLocalizedCopy } from '../../shared/app-catalog'
 import type { MatrixAppMenu, MatrixSnapshot } from '../../shared/matrix'
@@ -22,6 +21,9 @@ import { AppChat, AppGroupDialog, useAppChatActions } from './app-chat'
 import { useAppCopy } from './app-copy'
 import { appRoster } from './app-roster'
 import { $matrixRightPanel, setMatrixRightPanel } from './right-panel'
+import { SettingsLinkRow, SettingsRow } from './settings-row'
+import { discoverCopy } from './store/discover-copy'
+import { discoverAppInYourChats } from './store/discover-sections'
 import { MatrixDiscoverView } from './store/discover-view'
 import { type MatrixStoreNavigation, MatrixStoreSidebar } from './store/store-sidebar'
 import { matrixStoreHatchAction, matrixStoreTryAction } from './store/store-try'
@@ -37,12 +39,12 @@ function readAssistantSkills(principal: string): Promise<readonly string[] | nul
   )
 }
 
-const pageCopy: Record<Locale, { more: (app: string) => string; noScreens: string; back: string }> = {
-  en: { more: app => `More for ${app}`, noScreens: 'This app has no screens yet.', back: 'Back to the Store' },
-  vi: { more: app => `Thêm cho ${app}`, noScreens: 'Ứng dụng này chưa có màn hình nào.', back: 'Quay lại Cửa hàng' },
-  ja: { more: app => `${app} のその他`, noScreens: 'このアプリにはまだ画面がありません。', back: 'ストアに戻る' },
-  zh: { more: app => `${app} 的更多操作`, noScreens: '此应用还没有任何界面。', back: '返回商店' },
-  'zh-hant': { more: app => `${app} 的更多操作`, noScreens: '此應用程式還沒有任何畫面。', back: '返回商店' }
+const pageCopy: Record<Locale, { noScreens: string; back: string }> = {
+  en: { noScreens: 'This app has no screens yet.', back: 'Back to the Store' },
+  vi: { noScreens: 'Ứng dụng này chưa có màn hình nào.', back: 'Quay lại Cửa hàng' },
+  ja: { noScreens: 'このアプリにはまだ画面がありません。', back: 'ストアに戻る' },
+  zh: { noScreens: '此应用还没有任何界面。', back: '返回商店' },
+  'zh-hant': { noScreens: '此應用程式還沒有任何畫面。', back: '返回商店' }
 }
 
 /**
@@ -104,112 +106,91 @@ export function AppShortcut({ app, snapshot }: { app: AppDescriptor; snapshot: M
   )
 }
 
-/** A Discover card's actions: one Open, and everything else in a "…" menu. */
-function AppCardActions({
-  app,
-  fail,
-  onFailed,
-  snapshot
-}: {
-  app: AppDescriptor
-  /** The window's failure band (app.tsx `fail`): why an official bot's chat did not open, by its
-   * name, with the Retry that opens it again. */
-  fail(cause?: unknown): void
-  /** An app page that could not be shown: the catalog notice. */
-  onFailed(): void
-  snapshot: MatrixSnapshot
-}) {
+/**
+ * Opens an app from Discover, the same way its sidebar row does. An official bot (Moon, Andy) is a
+ * chat first: Open (or Add, for one not in the person's chats yet) lands in its conversation, where
+ * its setup, "+" menu and panel live. A chat that does not open says why in the window's failure
+ * band, naming the bot, with its Retry. Any other app opens its screen.
+ */
+function openDiscoverApp(
+  app: AppDescriptor,
+  snapshot: MatrixSnapshot,
+  locale: string,
+  fail: (cause?: unknown) => void,
+  onFailed: () => void
+): Promise<void> {
+  if (app.bot) {
+    return openAppBotChat(snapshot, app.app_id, locale, fail)
+  }
+
+  return runMatrixCommand({ kind: 'selectApp', appId: app.app_id }).then(
+    () => undefined,
+    () => onFailed()
+  )
+}
+
+/**
+ * An app's own choices, in its Discover sheet (mockup a-05): the sidebar switch, a new chat or
+ * shared conversation and removal, which used to sit behind the row's "…".
+ */
+function AppSheetOptions({ app, snapshot }: { app: AppDescriptor; snapshot: MatrixSnapshot }) {
   const { locale } = useI18n()
-  // A bot's chat can take a few seconds to open (its room has to sync): the card says so, as the
-  // sidebar row does, rather than inviting a second ask, which main would refuse as busy.
-  const [opening, setOpening] = useState(false)
+  const words = discoverCopy(locale)
   const copy = useAppCopy()
   const chatCopy = appChatCopy(locale)
-  const more = pageCopy[locale].more(appLocalizedCopy(app.name, locale, app.app))
   const shortcut = useAppShortcut(app, snapshot)
   const chat = useAppChatActions(app, snapshot)
-  // The menu's close must not pull focus back to "…" over the dialog it just opened.
-  const openingDialog = useRef(false)
 
-  const openDisabled =
-    opening ||
-    app.availability !== 'available' ||
-    (!app.has_surface && app.matrix_room_context !== 'addressed_only' && app.link.state === 'never_linked')
+  // The switch's own state, in its one line, only when there is something to say.
+  const shortcutLine =
+    shortcut.status === 'saving'
+      ? copy.savePending
+      : shortcut.failed || shortcut.status === 'failed' || shortcut.status === 'unconfirmed'
+        ? copy.saveUnconfirmed
+        : shortcut.status === 'readonly'
+          ? copy.readonly
+          : null
 
   return (
     <>
-      <Button
-        disabled={openDisabled}
-        onClick={() => {
-          // An official bot (Moon, Andy) is a chat first: Open lands in its conversation, where its
-          // setup, "+" menu and panel live, as its sidebar row does. The app page below has no
-          // chat, and for a linked bot only offered a Connect that had nothing left to do. A chat
-          // that does not open says why in the window's failure band, as from the sidebar row.
-          if (app.bot) {
-            setOpening(true)
-            void openAppBotChat(snapshot, app.app_id, locale, fail).finally(() => setOpening(false))
-
-            return
-          }
-
-          void runMatrixCommand({ kind: 'selectApp', appId: app.app_id }).catch(onFailed)
-        }}
-        size="sm"
-        variant="secondary"
-      >
-        {opening ? copy.openingChat : app.has_surface ? copy.menu : copy.show}
-      </Button>
-      <DropdownMenu>
-        <Tip label={more}>
-          <DropdownMenuTrigger asChild>
-            <button aria-label={more} className="atum-icon-btn size-7" data-icon-only type="button">
-              <MoreHorizontal aria-hidden className="size-4" />
-            </button>
-          </DropdownMenuTrigger>
-        </Tip>
-        <DropdownMenuContent
-          align="start"
-          onCloseAutoFocus={event => {
-            if (openingDialog.current) {
-              event.preventDefault()
-              openingDialog.current = false
-            }
-          }}
+      <SettingsRow
+        as="label"
+        control={
+          <Switch
+            aria-label={words.showInSidebar}
+            checked={shortcut.shown}
+            data-discover-app-sidebar
+            disabled={shortcut.disabled}
+            onCheckedChange={shortcut.toggle}
+          />
+        }
+        help={shortcutLine && <span role="status">{shortcutLine}</span>}
+        title={words.showInSidebar}
+      />
+      {chat.bridge && chat.chatCapable && (
+        <SettingsLinkRow data-discover-app-new-chat disabled={!chat.available || chat.pending} onClick={() => void chat.run()}>
+          {chatCopy.newChat}
+        </SettingsLinkRow>
+      )}
+      {chat.bridge && chat.chatCapable && chat.groupCapable && (
+        <SettingsLinkRow
+          data-discover-app-new-group
+          disabled={!chat.available || chat.pending}
+          onClick={() => chat.setGroupOpen(true)}
         >
-          <DropdownMenuItem disabled={shortcut.disabled} onSelect={shortcut.toggle}>
-            {shortcut.shown ? copy.hideShortcut : copy.addShortcut}
-          </DropdownMenuItem>
-          {chat.bridge && chat.chatCapable && (
-            <>
-              <DropdownMenuItem disabled={!chat.available || chat.pending} onSelect={() => void chat.run()}>
-                {chatCopy.newChat}
-              </DropdownMenuItem>
-              {chat.groupCapable && (
-                <DropdownMenuItem
-                  disabled={!chat.available || chat.pending}
-                  onSelect={() => {
-                    openingDialog.current = true
-                    chat.setGroupOpen(true)
-                  }}
-                >
-                  {chatCopy.newGroup}
-                </DropdownMenuItem>
-              )}
-            </>
-          )}
-          {chat.bridge && chat.withdrawable && (
-            <DropdownMenuItem disabled={chat.pending} onSelect={() => void chat.run('withdraw')}>
-              {chatCopy.withdraw}
-            </DropdownMenuItem>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+          {chatCopy.newGroup}
+        </SettingsLinkRow>
+      )}
+      {chat.bridge && chat.withdrawable && (
+        <SettingsLinkRow data-discover-app-withdraw disabled={chat.pending} onClick={() => void chat.run('withdraw')}>
+          {chatCopy.withdraw}
+        </SettingsLinkRow>
+      )}
       {chat.bridge && chat.chatCapable && <AppGroupDialog actions={chat} />}
-      <AppShortcutStatus shortcut={shortcut} />
       {chat.failed && !chat.groupOpen && (
-        <span className="text-xs" role="status">
+        <p className="px-3.5 pb-2 text-xs text-(--atum-ink-muted)" role="status">
           {chat.failureText}
-        </span>
+        </p>
       )}
     </>
   )
@@ -221,12 +202,15 @@ export function MatrixApps({
   snapshot,
   obstructed,
   fail,
+  shelfChips = false,
   storeNavigation
 }: {
   snapshot: MatrixSnapshot
   obstructed: boolean
   /** Where a failed action goes: the window's failure band, which names the bot and offers Retry. */
   fail(cause?: unknown): void
+  /** The store sidebar is folded away (narrow window or hidden sidebar): Discover shows shelf chips. */
+  shelfChips?: boolean
   storeNavigation?: MatrixStoreNavigation
 }) {
   const { locale } = useI18n()
@@ -395,9 +379,14 @@ export function MatrixApps({
           <div className="flex min-h-0 flex-1 overflow-hidden" data-matrix-store-row>
           <MatrixDiscoverView
             agents={snapshot.agents ?? []}
+            appControls={{
+              open: app => openDiscoverApp(app, snapshot, locale, fail, () => setMenuFailed(true)),
+              options: app => <AppSheetOptions app={app} key={app.app_id + app.app_version_id} snapshot={snapshot} />
+            }}
             apps={{
               state: available ? 'ready' : apps?.state === 'loading' ? 'loading' : 'unavailable',
               items: apps?.apps ?? [],
+              inChats: app => discoverAppInYourChats(app, snapshot),
               onRetry: () =>
                 void bridge
                   ?.refresh()
@@ -423,15 +412,7 @@ export function MatrixApps({
             onTopUpPage={() => void window.atumMatrix.openTopUp().catch(() => {})}
             preferredAssistantId={snapshot.agents?.find(agent => agent.isDefault)?.assistantId}
             readSkills={readAssistantSkills}
-            renderAppActions={app => (
-              <AppCardActions
-                app={app}
-                fail={fail}
-                key={app.app_id + app.app_version_id}
-                onFailed={() => setMenuFailed(true)}
-                snapshot={snapshot}
-              />
-            )}
+            shelfChips={shelfChips}
             {...navigation}
             store={{
               snapshot: storeSnapshot,

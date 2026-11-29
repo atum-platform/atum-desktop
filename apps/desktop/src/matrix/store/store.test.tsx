@@ -19,12 +19,13 @@ import type { MatrixStoreItem, MatrixStoreSnapshot } from '../../../shared/matri
 import type { MatrixWalletState } from '../../../shared/matrix-wallet'
 
 import type { DiscoverCheckout } from './checkout'
-import { type DiscoverStore, MatrixDiscoverView, ownedForItem } from './discover-view'
+import { discoverCopy } from './discover-copy'
+import { type DiscoverAppControls, type DiscoverStore, MatrixDiscoverView, ownedForItem } from './discover-view'
 import { localizedStoreText, StorePrice, storePriceText } from './store-card'
 import { matrixStoreCopy, storeRequirements } from './store-copy'
 import type { StoreAcquireOutcome, StoreReadSkills, StoreTryItem } from './store-detail'
 import { MatrixStoreSidebar, useMatrixStoreNavigation } from './store-sidebar'
-import { $matrixStoreHubRequest, $matrixStoreListingRequest, $matrixStoreShelfRequest } from './top-up'
+import { $matrixStoreHubRequest, $matrixStoreListingRequest, $matrixStoreShelfRequest, type DiscoverShelf } from './top-up'
 
 // The Store's full shelves are what a beta account sees; `without beta features` below covers the rest.
 beforeEach(() => $betaFeatures.set({ profile: 'store-test', granted: true }))
@@ -197,7 +198,10 @@ interface RenderOptions {
   locale?: 'en' | 'vi' | 'ja' | 'zh' | 'zh-hant'
   agents?: MatrixAgentView[]
   readSkills?: StoreReadSkills
-  renderAppActions?: React.ComponentProps<typeof MatrixDiscoverView>['renderAppActions']
+  appControls?: DiscoverAppControls
+  shelfChips?: boolean
+  /** The shelf to arrive on, as another surface asks for one. */
+  shelf?: DiscoverShelf
 }
 
 function renderStore(options: RenderOptions = {}) {
@@ -228,6 +232,10 @@ function renderStore(options: RenderOptions = {}) {
 
   const apps = options.apps ?? { state: 'ready' as const, items: [] }
 
+  if (options.shelf) {
+    $matrixStoreShelfRequest.set(options.shelf)
+  }
+
   function StoreHarness({ next, nextWallet }: { next: DiscoverStore; nextWallet?: MatrixWalletState }) {
     const navigation = useMatrixStoreNavigation({
       active: true,
@@ -241,11 +249,12 @@ function renderStore(options: RenderOptions = {}) {
         <MatrixStoreSidebar {...navigation} />
         <MatrixDiscoverView
           agents={options.agents ?? agents}
+          appControls={options.appControls}
           apps={apps}
           checkout={options.checkout}
           onTopUpPage={options.onTopUpPage}
           readSkills={options.readSkills}
-          renderAppActions={options.renderAppActions}
+          shelfChips={options.shelfChips}
           {...navigation}
           store={next}
           tryItem={options.tryItem}
@@ -398,7 +407,7 @@ describe('Matrix Store', () => {
     expect(window.document.querySelector('[data-store-agents-soon]')).toBeNull()
   })
 
-  it('lists each app once, on Apps only, beside a full catalog', () => {
+  it('lists each app once, on Apps and the Discover home only, beside a full catalog', () => {
     renderStore({
       locale: 'vi',
       store: { snapshot: snapshot([item('skill'), ...launchAssistants]) },
@@ -407,18 +416,19 @@ describe('Matrix Store', () => {
 
     const copy = matrixStoreCopy('vi')
 
-    for (const shelf of [copy.discover, copy.agents, copy.skills, copy.pets, copy.purchased]) {
+    const shown = () =>
+      Array.from(window.document.querySelectorAll('[data-store-app]')).map(node => node.getAttribute('data-store-app'))
+
+    // The home's Apps section is a short list of the same rows.
+    expect(shown().sort()).toEqual([moon.app_id, andy.app_id].sort())
+
+    for (const shelf of [copy.agents, copy.skills, copy.pets, discoverCopy('vi').yours]) {
       fireEvent.click(screen.getByRole('button', { name: shelf }))
       expect(window.document.querySelector('[data-store-app]')).toBeNull()
     }
 
     fireEvent.click(screen.getByRole('button', { name: copy.apps }))
-
-    const shown = Array.from(window.document.querySelectorAll('[data-store-app]')).map(node =>
-      node.getAttribute('data-store-app')
-    )
-
-    expect(shown).toEqual([moon.app_id, andy.app_id])
+    expect(shown().sort()).toEqual([moon.app_id, andy.app_id].sort())
     expect(screen.queryByText('Nhà nghiên cứu')).toBeNull()
   })
 
@@ -427,7 +437,7 @@ describe('Matrix Store', () => {
     renderStore({
       store: { snapshot: snapshot([item('skill'), ...launchAssistants]) },
       apps: { state: 'ready', items: [moon, andy] },
-      renderAppActions: app => <button type="button">Open {app.app}</button>
+      appControls: { open: vi.fn(async () => {}) }
     })
 
     const rowsOf = (selector: string) => Array.from(window.document.querySelectorAll<HTMLElement>(selector))
@@ -470,8 +480,7 @@ describe('Matrix Store', () => {
     expect(window.document.querySelector('[data-store-item] .atum-store-art')?.hasAttribute('data-face')).toBe(false)
   })
 
-  it('says in one line why an app is dimmed, and dims none that works', () => {
-    const copy = matrixStoreCopy('en')
+  describe('the Apps shelf sorts by state (owner 2026-11-29, "A for Discover")', () => {
     const soon: AppDescriptor = {
       ...moon,
       app: 'lumen',
@@ -480,21 +489,103 @@ describe('Matrix Store', () => {
       subtitle: { en: 'Photo journal' },
       availability: 'unavailable',
       roster_state: 'coming_soon',
+      roster_order: 0,
       bot: null
     }
-    const paused: AppDescriptor = { ...soon, app: 'quill', app_id: '00000000-0000-4000-8000-6e0b3c1d27aa', name: { en: 'Quill' }, roster_state: undefined }
 
-    renderStore({ apps: { state: 'ready', items: [moon, soon, paused] } })
-    fireEvent.click(screen.getByRole('button', { name: copy.apps }))
+    const linked: AppDescriptor = {
+      ...andy,
+      roster_order: 3,
+      link: { mode: 'external_account', state: 'linked' }
+    }
 
-    const row = (app: AppDescriptor) => window.document.querySelector<HTMLElement>(`[data-store-app="${app.app_id}"]`)!
-    expect(row(moon).hasAttribute('data-store-app-dimmed')).toBe(false)
-    expect(row(moon).querySelector('[data-store-app-reason]')).toBeNull()
-    expect(row(soon).hasAttribute('data-store-app-dimmed')).toBe(true)
-    expect(row(soon).querySelector('[data-store-app-reason]')?.textContent).toBe(en.surfaces.comingSoon)
-    // The reason takes the subtitle's place: one line, never two.
-    expect(row(soon).textContent).not.toContain('Photo journal')
-    expect(row(paused).querySelector('[data-store-app-reason]')?.textContent).toBe(copy.unavailable)
+    const fresh: AppDescriptor = {
+      ...moon,
+      app: 'skinexa',
+      app_id: '00000000-0000-4000-8000-6e0b3c1d27aa',
+      name: { en: 'Skinexa' },
+      subtitle: { en: 'Skincare routines' },
+      roster_order: 2,
+      bot: { ...moon.bot!, user_id: '@app-skinexa:atumplatform.com', handle: 'skinexa_bot', display_name: 'Skinexa' }
+    }
+
+    const sections = () =>
+      Array.from(window.document.querySelectorAll<HTMLElement>('[data-discover-app-section]')).map(section => ({
+        state: section.getAttribute('data-discover-app-section'),
+        label: section.querySelector('h3')?.textContent,
+        apps: Array.from(section.querySelectorAll('[data-store-app]')).map(row => row.getAttribute('data-store-app'))
+      }))
+
+    it('puts each app under the section its state names: In your chats, Add to Atum, Coming soon', () => {
+      const words = discoverCopy('en')
+      // Moon is in the person's chats by the window's answer; Andy by its linked account.
+      renderStore({
+        apps: { state: 'ready', items: [soon, fresh, linked, moon], inChats: app => app.app_id === moon.app_id || app.link.state === 'linked' },
+        appControls: { open: vi.fn(async () => {}) }
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Apps' }))
+
+      expect(sections()).toEqual([
+        { state: 'in_chats', label: words.appSection.in_chats, apps: [moon.app_id, linked.app_id] },
+        { state: 'add', label: words.appSection.add, apps: [fresh.app_id] },
+        { state: 'coming_soon', label: words.appSection.coming_soon, apps: [soon.app_id] }
+      ])
+    })
+
+    it('gives each row at most one action, Open, Add or none, and dims nothing', () => {
+      const open = vi.fn(async () => {})
+      renderStore({ apps: { state: 'ready', items: [soon, fresh, linked] }, appControls: { open } })
+      fireEvent.click(screen.getByRole('button', { name: 'Apps' }))
+
+      const row = (app: AppDescriptor) => window.document.querySelector<HTMLElement>(`[data-store-app="${app.app_id}"]`)!
+      const actions = (app: AppDescriptor) => row(app).querySelectorAll('[data-store-row-action]')
+
+      expect(actions(linked)).toHaveLength(1)
+      expect(actions(linked)[0]!.textContent).toBe('Open')
+      expect(actions(fresh)).toHaveLength(1)
+      expect(actions(fresh)[0]!.textContent).toBe(discoverCopy('en').add)
+      // Coming soon has no button: its section label is the reason. Its line stays its own.
+      expect(actions(soon)).toHaveLength(0)
+      expect(within(row(soon)).queryByRole('button')).toBeNull()
+      expect(row(soon).textContent).toContain('Photo journal')
+      // No "…" menu on any row, and no dim marker anywhere.
+      expect(window.document.querySelector('[data-store-app-dimmed]')).toBeNull()
+      expect(screen.queryByRole('button', { name: /^More for/u })).toBeNull()
+
+      fireEvent.click(actions(fresh)[0]!)
+      expect(open).toHaveBeenCalledWith(fresh)
+    })
+
+    it('opens an app’s sheet from its row, with one primary button and the choices that were behind "…"', () => {
+      const open = vi.fn(async () => {})
+      const options = vi.fn(() => <div data-test-app-options>Show in sidebar</div>)
+      renderStore({
+        apps: { state: 'ready', items: [{ ...linked, description: { en: 'Plans your day and week' } }, soon] },
+        appControls: { open, options }
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Apps' }))
+
+      fireEvent.click(screen.getByText('Andy'))
+      const sheet = screen.getByRole('dialog')
+      const words = discoverCopy('en')
+      expect(within(sheet).getByText(words.whatItDoes('Andy'))).toBeTruthy()
+      // Every fact row comes from catalog data.
+      expect(within(sheet).getByText('Plans your day and week')).toBeTruthy()
+      expect(within(sheet).getByText(words.answersInGroups)).toBeTruthy()
+      expect(within(sheet).getByText(words.seesOnlySent)).toBeTruthy()
+      expect(sheet.querySelector('[data-test-app-options]')).toBeTruthy()
+      expect(within(sheet).getByText(words.madeByAtum)).toBeTruthy()
+
+      fireEvent.click(within(sheet).getByRole('button', { name: words.openChat }))
+      expect(open).toHaveBeenCalledOnce()
+      expect(screen.queryByRole('dialog')).toBeNull()
+
+      // A coming-soon app's sheet says so, with no button to press.
+      fireEvent.click(screen.getByText('Lumen'))
+      const soonSheet = screen.getByRole('dialog')
+      expect(soonSheet.querySelector('[data-discover-app-open]')).toBeNull()
+      expect(soonSheet.querySelector('[data-discover-app-state-line]')?.textContent).toBe(en.surfaces.comingSoon)
+    })
   })
 
   it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)(
@@ -523,6 +614,7 @@ describe('Matrix Store', () => {
 
       renderStore({
         locale,
+        shelf: 'pets',
         store: {
           snapshot: snapshot([gift, bought], {
             entitlements: [
@@ -536,7 +628,7 @@ describe('Matrix Store', () => {
       expect(within(card).getByRole('button', { name: copy.itemAction(copy.open, 'Gigi') })).toBeTruthy()
       expect(within(card).queryByText(copy.gift)).toBeNull()
       expect(card.querySelector('[data-kind="protons"]')).toBeNull()
-      fireEvent.click(screen.getByRole('button', { name: copy.purchased }))
+      fireEvent.click(screen.getByRole('button', { name: discoverCopy(locale).yours }))
       const gifts = document.querySelector('[data-store-gifts]') as HTMLElement
       expect(within(gifts).getByRole('heading', { name: copy.gifts })).toBeTruthy()
       expect(within(gifts).getByText('Gigi')).toBeTruthy()
@@ -552,7 +644,7 @@ describe('Matrix Store', () => {
       ownership: { state: 'owned', source: 'gift', assistantIds: [], until: null }
     })
 
-    renderStore({ store: { snapshot: snapshot([gift]) } })
+    renderStore({ shelf: 'pets', store: { snapshot: snapshot([gift]) } })
     fireEvent.click(screen.getByText('Gigi'))
     const dialog = screen.getByRole('dialog')
     expect((within(dialog).getByRole('button', { name: 'Gift' }) as HTMLButtonElement).disabled).toBe(true)
@@ -570,6 +662,7 @@ describe('Matrix Store', () => {
     })
 
     const { store } = renderStore({
+      shelf: 'pets',
       store: {
         snapshot: snapshot([pet], {
           entitlements: [
@@ -893,6 +986,7 @@ describe('Matrix Store', () => {
 
     renderStore({
       onTopUpPage,
+      shelf: 'pets',
       store: {
         snapshot: snapshot([item('pet', { itemId: 'pet/miu', title: { en: 'Miu' } })]),
         onAcquire: vi.fn(
@@ -983,9 +1077,9 @@ describe('Matrix Store', () => {
       }
     })
 
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Search the store' }), { target: { value: 'focus' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: matrixStoreCopy('en').search }), { target: { value: 'focus' } })
     expect(screen.getByText('Focus skill')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Purchased' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Yours' }))
     const pending = window.document.querySelector('[data-store-pending]')!
     expect(pending.textContent).toContain('Focus skill')
     expect(pending.textContent).toContain(matrixStoreCopy('en').purchaseInProgress)
@@ -1020,7 +1114,7 @@ describe('Matrix Store', () => {
       tryItem
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Purchased' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Yours' }))
     const row = window.document.querySelector(`[data-store-entitlement="${ENTITLEMENT}"]`) as HTMLElement
     expect(row.textContent).toContain('Owned · Ben')
     fireEvent.click(within(row).getByRole('button', { name: 'Open' }))
@@ -1079,7 +1173,7 @@ describe('Matrix Store', () => {
       }
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Purchased' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Yours' }))
     fireEvent.click(screen.getByRole('button', { name: 'Cancel monthly hire' }))
     expect(cancel).toHaveBeenCalledWith(ENTITLEMENT)
   })
@@ -1104,17 +1198,78 @@ describe('Matrix Store', () => {
     expect(appRetry).toHaveBeenCalledOnce()
   })
 
-  it('puts the kind at the start of each Discover summary without an uppercase overline', () => {
-    renderStore()
+  it('opens on a short home: Apps, Assistants and Skills, at most three rows each, with See all', () => {
+    const words = discoverCopy('en')
 
-    const copy = matrixStoreCopy('en')
+    const skills = [1, 2, 3, 4].map(index =>
+      item('skill', { itemId: `skill/s${index}`, title: { en: `Skill ${index}` }, sortOrder: index })
+    )
+
+    renderStore({
+      store: { snapshot: snapshot([...skills, item('agent', { itemId: 'agent/mentor', title: { en: 'Mentor' } })]) },
+      apps: { state: 'ready', items: [moon, andy] }
+    })
+
+    const home = Array.from(window.document.querySelectorAll<HTMLElement>('[data-discover-home-section]'))
+    expect(home.map(section => section.getAttribute('data-discover-home-section'))).toEqual(['apps', 'agents', 'skills'])
+    expect(home.map(section => section.querySelector('h3')?.textContent)).toEqual(['Apps', 'Assistants', 'Skills'])
+
+    for (const section of home) {
+      expect(section.querySelectorAll('[data-store-item], [data-store-app]').length).toBeLessThanOrEqual(3)
+    }
+
+    // No kind prefix on a row's line: the section label says the kind.
     expect(window.document.querySelector('.atum-store-eyebrow')).toBeNull()
-    expect(screen.getByText(copy.discoverLine(copy.kind.agent, 'Keep work on track'))).toBeTruthy()
-    expect(screen.getByText(copy.discoverLine(copy.kind.skill, 'Keep work on track'))).toBeTruthy()
+    expect(screen.queryByText(matrixStoreCopy('en').discoverLine('Assistant', 'Keep work on track'))).toBeNull()
+
+    fireEvent.click(within(home[2]!).getByRole('button', { name: words.seeAllOf('Skills') }))
+    expect(screen.getByRole('heading', { level: 2, name: 'Skills' })).toBeTruthy()
+    expect(window.document.querySelectorAll('[data-store-item^="skill/"]')).toHaveLength(4)
+  })
+
+  it('shows shelf chips under the title when the store sidebar is folded away', () => {
+    renderStore({ shelfChips: true, apps: { state: 'ready', items: [moon] } })
+
+    const chips = window.document.querySelector<HTMLElement>('[data-discover-chips]')!
+    expect(Array.from(chips.querySelectorAll('button')).map(chip => chip.textContent)).toEqual([
+      'Discover',
+      'Apps',
+      'Assistants',
+      'Skills',
+      'Pets',
+      'Yours'
+    ])
+    fireEvent.click(within(chips).getByRole('button', { name: 'Apps' }))
+    expect(within(chips).getByRole('button', { name: 'Apps' }).getAttribute('aria-current')).toBe('page')
+    expect(window.document.querySelector('[data-discover-app-section]')).toBeTruthy()
+  })
+
+  it('shows prices only on buttons and no balance on any browse shelf', () => {
+    renderStore({
+      store: { snapshot: snapshot([item('skill'), item('agent', { itemId: 'agent/mentor', title: { en: 'Mentor' } })]) },
+      apps: { state: 'ready', items: [moon] },
+      wallet: wallet(25_400)
+    })
+
+    for (const shelf of ['featured', 'apps', 'agents', 'skills', 'pets', 'purchased']) {
+      fireEvent.click(window.document.querySelector(`[data-store-shelf="${shelf}"]`)!)
+      expect(window.document.querySelector('[data-store-balance]'), shelf).toBeNull()
+      expect(window.document.body.textContent, shelf).not.toContain('25,400')
+
+      for (const mark of window.document.querySelectorAll('[data-matrix-discover] [data-proton-mark]')) {
+        expect(mark.closest('[data-store-row-action]'), shelf).not.toBeNull()
+      }
+    }
+
+    // A monthly hire says so on its button.
+    fireEvent.click(window.document.querySelector('[data-store-shelf="agents"]')!)
+    const hire = window.document.querySelector<HTMLElement>('[data-store-item="agent/mentor"] [data-store-row-action]')!
+    expect(visibleText(hire)).toContain(discoverCopy('en').perMonth)
   })
 
   it('shows a house dog as its voxel portrait, on the card and in the detail, and keeps the glyph otherwise', () => {
     renderStore({
+      shelf: 'pets',
       store: {
         snapshot: snapshot([
           item('pet', { itemId: 'pet/gigi', title: { en: 'Gigi' }, glyph: '🐾', sortOrder: 1 }),
@@ -1344,7 +1499,7 @@ describe('the Store sheet with a short balance, and what a purchase outcome says
       }
     })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Đã mua' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Của bạn' }))
     fireEvent.click(screen.getByRole('button', { name: 'Kiểm tra' }))
     expect(await screen.findByText('Chưa thuê được. Bạn không bị trừ Proton nào. Hãy thử lại sau.')).toBeTruthy()
     expect(resume).toHaveBeenCalledWith(ENTITLEMENT)
@@ -1377,12 +1532,12 @@ describe('free official Hub skills in the Store', () => {
       for (const listing of listings) {
         const card = window.document.querySelector(`[data-store-item="${listing.itemId}"]`)!
         expect(within(card as HTMLElement).getByRole('button').textContent).toBe(copy.get)
-        expect(card.querySelector('[data-store-hub-hint]')?.textContent).toBe(copy.installFromHub)
+        // One line per row: the listing's summary.
+        expect(card.querySelectorAll('.atum-discover-line')).toHaveLength(1)
       }
 
-      // A paid skill beside them keeps only the numeric price and has no Hub hint.
+      // A paid skill beside them keeps only the numeric price.
       const paid = window.document.querySelector('[data-store-item="skill/focus"]')!
-      expect(paid.querySelector('[data-store-hub-hint]')).toBeNull()
       // The number is drawn with the Proton mark; the word is there only for screen readers.
       const paidAction = within(paid as HTMLElement).getByRole('button')
       expect(paidAction.querySelector('svg[data-proton-mark]')).toBeTruthy()
@@ -1392,14 +1547,21 @@ describe('free official Hub skills in the Store', () => {
     }
   )
 
-  it('features the Hub skills the catalog features', () => {
+  it('puts the Hub skills the catalog features first on the home, three at most', () => {
     renderStore({ store: hubStore(listings) })
 
-    const featured = Array.from(window.document.querySelectorAll('[data-store-item]')).map(node =>
-      node.getAttribute('data-store-item')
+    const featured = Array.from(window.document.querySelectorAll('[data-discover-home-section="skills"] [data-store-item]')).map(
+      node => node.getAttribute('data-store-item')
     )
 
-    expect(featured).toEqual(listings.filter(listing => listing.featured).map(listing => listing.itemId))
+    const expected = [
+      ...listings.filter(listing => listing.featured),
+      ...listings.filter(listing => !listing.featured)
+    ]
+      .slice(0, 3)
+      .map(listing => listing.itemId)
+
+    expect(featured).toEqual(expected)
   })
 
   it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)(
@@ -1463,7 +1625,7 @@ describe('free official Hub skills in the Store', () => {
     fireEvent.click(window.document.querySelector('[data-store-shelf="skills"]')!)
 
     expect(window.document.querySelector('[data-store-item="skill/retired"]')).toBeNull()
-    expect(window.document.querySelectorAll('[data-store-hub-hint]')).toHaveLength(listings.length)
+    expect(window.document.querySelectorAll('[data-store-item^="skill/official/"]')).toHaveLength(listings.length)
   })
 })
 
@@ -1473,15 +1635,22 @@ describe('without beta features (owner, 2026-11-25)', () => {
   const mentor = item('agent', { itemId: 'agent/mentor', title: { en: 'Mentor' } })
   const gigi = item('pet', { itemId: 'pet/gigi', title: { en: 'Gigi' } })
 
-  it('greys hires and skills as "Coming soon" and keeps pets for sale', () => {
+  it('files hires and skills under "Coming soon" with no button and nothing greyed, and keeps pets for sale', () => {
     renderStore({ store: { snapshot: snapshot([item('skill'), mentor, gigi]) } })
 
-    for (const id of ['skill/focus', 'agent/mentor']) {
+    for (const [shelf, id] of [
+      ['skills', 'skill/focus'],
+      ['agents', 'agent/mentor']
+    ] as const) {
+      fireEvent.click(window.document.querySelector(`[data-store-shelf="${shelf}"]`)!)
       const card = window.document.querySelector(`[data-store-item="${id}"]`)!
       expect(card.hasAttribute('data-store-coming-soon'), id).toBe(true)
-      expect(within(card as HTMLElement).getByRole('button').textContent).toBe('Coming soon')
+      expect(card.closest('[data-discover-item-section]')?.getAttribute('data-discover-item-section')).toBe('coming_soon')
+      expect(within(card as HTMLElement).queryByRole('button'), id).toBeNull()
+      expect(card.classList.contains('atum-store-card--soon')).toBe(false)
     }
 
+    fireEvent.click(window.document.querySelector('[data-store-shelf="pets"]')!)
     const pet = window.document.querySelector('[data-store-item="pet/gigi"]')!
     expect(pet.hasAttribute('data-store-coming-soon')).toBe(false)
     expect(within(pet as HTMLElement).getByRole('button').textContent).not.toBe('Coming soon')
@@ -1511,7 +1680,7 @@ describe('without beta features (owner, 2026-11-25)', () => {
   })
 
   it('a pet can still be bought', () => {
-    const { store } = renderStore({ store: { snapshot: snapshot([gigi]) } })
+    const { store } = renderStore({ shelf: 'pets', store: { snapshot: snapshot([gigi]) } })
 
     fireEvent.click(screen.getByText('Gigi'))
     const dialog = screen.getByRole('dialog')
