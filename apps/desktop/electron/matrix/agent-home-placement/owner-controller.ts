@@ -62,6 +62,8 @@ export interface CloudHomeOffer {
   efforts: readonly string[]
   defaultEffort?: string
   eligible: boolean
+  /** One of Atum's own aliases by the plain name this agent's own offer gives it. */
+  name?: string
   /** An OpenRouter shelf row's name and Proton price, when the offer carries them. */
   shelf?: MatrixShelfModelView
 }

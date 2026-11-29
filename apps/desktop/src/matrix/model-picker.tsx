@@ -48,6 +48,7 @@ import {
   type MatrixModelRoute,
   matrixModelRouteId,
   matrixRouteIdOfChoice,
+  matrixShowableModelName,
   parseMatrixEffort,
   parseMatrixModel
 } from '../../shared/matrix-models'
@@ -94,7 +95,7 @@ import {
   settleAgentPlansRead
 } from './agent-plans-store'
 import { ChatGptTrainingConfirm } from './chatgpt-training-confirm'
-import { keepAgentModelLabel, lastAgentModelLabel } from './model-names'
+import { agentModelName, keepAgentModelLabel, lastAgentModelLabel } from './model-names'
 import { useModelPickerCopy } from './model-picker-copy'
 import { ModelPickerEffortColumn, pickerEffortChoice } from './model-picker-effort-column'
 import { type PickerFilterSource } from './model-picker-filter'
@@ -316,6 +317,7 @@ export function MatrixModelPicker({
   cloud = false,
   cloudChoice,
   cloudChoicePending,
+  cloudChoiceFailed,
   destinationDefault,
   connected,
   capability,
@@ -350,6 +352,9 @@ export function MatrixModelPicker({
   cloudChoice?: MatrixCloudModelChoiceView
   /** No read of that offer has answered yet: the chip names the agent's last known model, or loads. */
   cloudChoicePending?: boolean
+  /** The offer read answered without an offer (it failed, or the route is off): nothing confirms the
+   * model, so the chip keeps its last confirmed name, else the neutral "Atum"; it never guesses. */
+  cloudChoiceFailed?: boolean
   /** The default for the destination that answers here (`atum.model-choice/1.3`); a room pick wins. */
   destinationDefault?: MatrixModelId
   /** The model the person connected for this agent, when it answers with one. */
@@ -537,13 +542,20 @@ export function MatrixModelPicker({
       ])
     : undefined
 
-  // Atum's models by the plain name of what the server serves for each alias: this agent's offer
-  // first, else the last name any offer gave. There is no built-in name to fall back to.
+  // Atum's models by the plain name of what the server serves for each alias: this agent's own offer
+  // first, then the name this agent's own last offer gave, and only then the last name any offer in
+  // this account gave (an agent on this Mac has no offer of its own). Another agent's older offer
+  // never outranks this agent's own. There is no built-in name to fall back to.
   const knownAtumName = (model: MatrixModelId) =>
-    cloudChoice?.models?.find(row => row.alias === model)?.name ?? matrixModelName(model)
+    matrixShowableModelName(cloudChoice?.models?.find(row => row.alias === model)?.name) ??
+    agentModelName(agentPrincipal, model) ??
+    matrixModelName(model)
 
+  // A name not known yet reads "Loading model…" only while the reads that decide it are pending;
+  // once they settled (a failed read included) it is the neutral "Atum", never an endless load.
   const atumModelName = (model: MatrixModelId, homeLabel?: string) =>
-    knownAtumName(model) ?? (homeLabel && homeLabel !== MATRIX_MODEL_NAME_PENDING ? homeLabel : words.modelLoading)
+    knownAtumName(model) ??
+    (homeLabel && homeLabel !== MATRIX_MODEL_NAME_PENDING ? homeLabel : choiceReadsPending ? words.modelLoading : MATRIX_MODEL_NAME_PENDING)
 
   // A cloud Atum pick is held until the snapshot shows it SAVED: the alias the 1.1 row carries
   // under a plan choice is not a saved Atum choice, so it never settles the pick early.
@@ -630,6 +642,13 @@ export function MatrixModelPicker({
   // and a Mac home never shows a second cloud selection.
   const macAnswers = homeMode ? currentDestination?.kind === 'mac' : !cloud || here === 'this_mac'
   const cloudSubscriptions = cloud && !macAnswers
+
+  // The reads that decide what a cloud agent runs: its offer, and its Mac-plan selection. Until both
+  // settle, nothing the chip could name is confirmed, whatever a placement or destination row says.
+  const planReadPending = Boolean(cloudSubscriptions && readAgentPlans && agentPlans === undefined)
+  // A placed home answering from a Mac names that Mac's model, which neither read decides.
+  const cloudAnswersHere = cloud && (!homeMode || currentDestination?.kind === 'cloud')
+  const choiceReadsPending = Boolean(cloudAnswersHere && (cloudChoicePending || planReadPending))
 
   const legacyListable =
     !homeMode &&
@@ -2684,13 +2703,31 @@ export function MatrixModelPicker({
 
   // Until this cloud agent's real model is known (its offer, or its Mac plan selection, is still
   // being read), the chip names the model it last showed, or a loading word: never the everyday
-  // model as a guess that then switches (owner 2026-11-28). A pick in flight names itself.
-  const planReadPending = Boolean(cloudSubscriptions && readAgentPlans && agentPlans === undefined)
-  const choiceLoading = Boolean(cloud && !switching && !homeDisplayRoute && (cloudChoicePending || planReadPending))
-  const chipLabel = choiceLoading ? (lastAgentModelLabel(agentPrincipal) ?? words.modelLoading) : knownChipLabel
-  const chipNameKnown = !choiceLoading && !chipLabel.startsWith(words.modelLoading)
+  // model as a guess that then switches (owner 2026-11-28). A placement or destination row that
+  // arrives first does not end the wait: its Atum label is a fallback, not the selection. A pick
+  // in flight names itself.
+  const choiceLoading = Boolean(!switching && choiceReadsPending)
+  // The reads settled without an offer: the Atum name on the chip would be the everyday model's
+  // guess, so it keeps the last confirmed name, else the neutral word. A plan or connection that
+  // is known still names itself.
+  const atumNamed = !connectedHere && !shownPlanName && (!homeDisplayRoute || homeDisplayRoute.provider === 'atum')
+  const choiceUnconfirmed = Boolean(cloudAnswersHere && !switching && !choiceLoading && cloudChoiceFailed && atumNamed)
+
+  const chipLabel = choiceLoading
+    ? (lastAgentModelLabel(agentPrincipal) ?? words.modelLoading)
+    : choiceUnconfirmed
+      ? (lastAgentModelLabel(agentPrincipal) ?? MATRIX_MODEL_NAME_PENDING)
+      : knownChipLabel
+
+  const chipPlaceholder = choiceLoading || choiceUnconfirmed
+  const chipNameKnown =
+    !chipPlaceholder &&
+    !chipLabel.startsWith(words.modelLoading) &&
+    chipLabel !== MATRIX_MODEL_NAME_PENDING &&
+    !chipLabel.startsWith(`${MATRIX_MODEL_NAME_PENDING} · `)
 
   // Kept after this render commits (the effect sits above the early return, hooks keep their order).
+  // Only a confirmed name is kept: never a loading word, the neutral word, or a placeholder.
   shownChipLabel.current = cloud && chipNameKnown && !switching ? chipLabel : undefined
 
   // The chip's mark names the same connection as its name: the current row's, else the saved plan's,
@@ -2732,7 +2769,7 @@ export function MatrixModelPicker({
           ? trigger({
               ...(shownPlanName ? { plan: shownPlanName } : {}),
               ...(answeringEffort ? { effort: answeringEffort } : {}),
-              ...(choiceLoading ? { pending: chipLabel } : {})
+              ...(chipPlaceholder ? { pending: chipLabel } : {})
             })
           : trigger}</PopoverTrigger>
       ) : (
@@ -2741,7 +2778,7 @@ export function MatrixModelPicker({
             <button
               aria-label={
                 named
-                  ? `${copy.modelPicker}: ${choiceLoading ? chipLabel : label}${chipWarning && chipDown !== 'reconnect' ? ` · ${chipWarning}` : ''}`
+                  ? `${copy.modelPicker}: ${chipPlaceholder ? chipLabel : label}${chipWarning && chipDown !== 'reconnect' ? ` · ${chipWarning}` : ''}`
                   : copy.modelPicker
               }
               className={PICKER_TRIGGER}

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import {
+  bindMatrixModelNamesAccount,
   matrixCloudModelAlias,
   type MatrixCloudModelChoiceView,
   type MatrixEffort,
@@ -408,6 +409,9 @@ export class MatrixCloudModelChoices {
     this.intents.clear()
     this.entries.clear()
     this.writes.clear()
+    // The plain names the previous account's offers taught go with its offers: account B never
+    // labels a row with a name only account A's offer carried.
+    bindMatrixModelNamesAccount(owner?.accountKey ?? null)
   }
 
   /** Keep every continuation tied to the account/cache generation that started it. */

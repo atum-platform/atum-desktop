@@ -20,10 +20,27 @@ playground export fixture are unchanged.
   ASCII catalog label `matrixManagedModelLabel`) use the learned name, or the neutral
   `"Atum"` until one is known.
 - **The window** learns the names from every snapshot (`learnSnapshotModelNames` in
-  `src/matrix/model-names.ts`) and keeps them in `localStorage`
-  (`atum.matrix.model-names.v1`), so a cold start shows the last real names. The picker
-  prefers this agent's own offer row, then the learned name, then "Loading model…"
-  (`modelLoading`, five locales).
+  `src/matrix/model-names.ts`), each one with the agent whose own offer gave it, and keeps
+  them in `localStorage` (`atum.matrix.model-names.v2`, keyed by account, then agent), so a
+  cold start shows the last real names. The picker, the assistant card and main's cloud
+  placement rows resolve a name in this order: the agent's own offer row, then the name
+  the agent's own last offer gave, then the last name any offer in this account gave, then a
+  neutral word. Another agent's older offer never outranks the agent's own.
+- **Names are validated** (`matrixPlainModelName`, `matrixShowableModelName`,
+  `isRetiredModelMoniker` in `shared/matrix-models.ts`). A `providerModel` reference must be
+  1–4 `/`-separated segments, each starting with a letter or digit, followed only by id
+  characters. A malformed reference (`openai/---`, an empty segment, a space) gets no name.
+  So does any reference or name that carries a retired moniker after folding case,
+  diacritics and separators (`atum-managed/nguyet-thuc`, `NHAT_THUC`, "Bình Minh 1.1").
+  The same check guards every name learned from an offer, restored from storage, or kept as
+  a chip label. A valid but unfamiliar provider keeps the normal display form
+  (`acme/zeta-3.5-pro` → "Zeta 3.5 Pro").
+- **Names belong to one account.** `bindMatrixModelNamesAccount` clears the process-wide
+  registry when the account changes or signs out. Main calls it from
+  `MatrixCloudModelChoices.activate`, where the offer cache already clears. The window
+  calls it through `bindModelNamesAccount`, beside `bindAgentPlansAccount`, with the
+  snapshot's identity. Nothing is read or written before an account is bound. The unscoped
+  v1 keys are deleted on the first bind and never read.
 - **The announced flagship row ("Thái Cực") is removed.** It had no served model and so no
   plain name. It was never selectable, so selection behaviour doesn't change.
 - **The legacy shell** (`model-status-label.ts`, `atum-managed-model-access.ts`, the
@@ -43,14 +60,32 @@ Now:
 - Main sends `cloudModelPending: true` on a cloud agent until its first offer read
   answers, with an offer or without one (`MatrixCloudModelChoices.answered`). A first
   read that finds no offer republishes too, so the loading state always ends.
-- While the offer or the Mac-plan selection read is pending, and no pick is in flight, the
-  chip and the assistant card's Model row show the agent's last known model. That's the
-  chip label kept per agent in `atum.matrix.agent-model-labels.v1`. Without one, they show
-  "Loading model…". They never show the everyday model as a guess.
+- The chip has three states: **pending**, **failed** and **confirmed**.
+  - **Pending:** the offer read (`cloudModelPending`) or the Mac-plan selection read is
+    still outstanding and no pick is in flight. The chip and the assistant card's Model row
+    show the agent's last confirmed model. That's the chip label kept per account and agent
+    in `atum.matrix.agent-model-labels.v2`. Without one, they show "Loading model…". This
+    holds even when the placement (`agent-home/2.5`) or the destination snapshot arrives
+    first. Their Atum row is a fallback (main lists the line-up aliases before an offer is
+    read), not the selection, so it never ends the wait (r2 P1).
+  - **Failed:** the read answered without an offer (`cloudModelPending` cleared, no
+    `cloudModel`) and no destination snapshot names the alias (`cloudChoiceFailed`). The
+    chip keeps the last confirmed label, or else shows the neutral "Atum". It never stays on
+    "Loading model…" and never guesses the everyday model from a warm name cache (r2 P2). A
+    plan or connection that is known still names itself.
+  - **Confirmed:** an offer is held, or the destination snapshot names the alias. Only now
+    is the chip's label kept as the last confirmed one. A loading word, the neutral word and
+    a placeholder are never kept.
+- A list row whose name isn't known reads "Loading model…" only while the deciding reads
+  are pending. After that it reads "Atum". The card's cloud row works the same way: its
+  alias comes from its own destination snapshot, so a failed offer read leaves it named or
+  neutral, never loading.
 
 ## Copy
 
-- New key `model-picker-copy.modelLoading` (en, vi, ja, zh, zh-hant).
+- New key `model-picker-copy.modelLoading` (en, vi, ja, zh, zh-hant). Round 2 adds no key.
+  The neutral word is the existing untranslated product name `MATRIX_MODEL_NAME_PENDING`
+  ("Atum").
 - `shelfCostlyDetail` no longer names a moniker. It now says "Uses more Protons than
   Atum's own models", with the equivalent in each locale.
 - `code-switch.json` drops the "Bình Minh 1.1" term.
@@ -71,9 +106,31 @@ Now:
 
 ## Known limits
 
-- A Mac-only person who has never had a cloud offer read sees "Atum" or "Loading model…"
-  for Atum's rows until one is read. Main keeps names in memory only. The window's copy
-  survives a restart.
+- A Mac-only person who has never had a cloud offer read sees "Atum" for Atum's rows until
+  one is read. Main keeps names in memory only. The window's copy survives a restart.
+- Main's registry is account-scoped but not agent-scoped. Main-side labels without an
+  agent (the frozen ASCII catalog label, a Mac destination's Atum row, the legacy shell)
+  use the last name any offer in the account gave. Cloud placement rows use the agent's own
+  offer first.
+
+## Renderer branding guard
+
+`scripts/renderer-brand.mjs` used to flag a Vite chunk whose random 8-character content
+hash happened to spell a brand token (`./highlighted-body-OFNGDK62-DlgPT-T3.js` failed
+hosted CI on #186). A literal that is exactly a hashed asset path (`.js`, `.mjs`, `.css`,
+or the `.map` of one), and such a path inside an HTML `src` or `href`, is now checked
+without its hash. The asset's own name is still checked (`./hermes-chat-AbCd1234.js` still
+fails), and so is every other string. See `scripts/renderer-brand.test.mjs`.
+
+## Review rounds
+
+- r1 (cross-family, HOLD): P1 placement bypassed the loading guard; P2 a failed first read
+  could load forever or guess; P3 `providerModel` could carry a retired name; P4 learned
+  names survived an account switch; P5 an older agent offer could overwrite a fresh name.
+  All five are fixed in r2, each with a regression test named `r2 P<n>` in
+  `model-picker.test.tsx`, `model-destinations-row.test.tsx`, `model-names.test.ts`,
+  `shared/matrix-models.test.ts`, `cloud-model-choice.test.ts` and
+  `agent-home-placement/view.test.ts`.
 
 ## Verification
 

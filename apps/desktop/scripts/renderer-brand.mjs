@@ -16,6 +16,17 @@ const NON_RENDERER_OUTPUT = new Set([
   'matrix-work-preload.js'
 ])
 
+// A bundler-generated asset path ends in an 8-character base64url content hash
+// ("./highlighted-body-OFNGDK62-DlgPT-T3.js"). The hash is random, so it can spell a brand
+// token by chance; only the hash is dropped, and the path's own name is still checked.
+const ASSET_HASH = /^((?:\.{1,2}\/|\/)?(?:[\w.-]+\/)*[\w.]+(?:-[\w.]+)*)-[A-Za-z0-9_-]{8}(\.(?:m?js|css)(?:\.map)?)$/u
+const HTML_ASSET_HASH = /((?:\.{1,2}\/|\/)?(?:[\w.-]+\/)*[\w.]+(?:-[\w.]+)*)-[A-Za-z0-9_-]{8}(\.(?:m?js|css)(?:\.map)?)(?=["'\s>?#]|$)/gu
+
+/** A literal that is exactly a hashed asset path, without its hash; any other value unchanged. */
+export function withoutAssetHash(value) {
+  return value.replace(ASSET_HASH, '$1$2')
+}
+
 export function hasLegacyBrand(value) {
   const decoded = value
     .replace(/&#(x[\da-f]+|\d+);?/gi, (entity, point) => {
@@ -55,7 +66,7 @@ export function scanRendererScript(code, sourceFor, allowlist) {
   function visit(node) {
     const value = staticText(node)
     if (value !== undefined) {
-      if (hasLegacyBrand(value)) {
+      if (hasLegacyBrand(withoutAssetHash(value))) {
         const { line, character } = ast.getLineAndCharacterOfPosition(node.getStart(ast))
         const source = sourceFor(line, character)
         // Dependency runtime strings are outside this first-party copy check.
@@ -86,7 +97,7 @@ export function verifyRendererBrand(directory, root, entries, allowlist) {
     const file = join(directory, name)
     const code = readFileSync(file, 'utf8')
     if (name.endsWith('.html')) {
-      if (hasLegacyBrand(code)) problems.add(name + ': legacy brand in HTML')
+      if (hasLegacyBrand(code.replace(HTML_ASSET_HASH, '$1$2'))) problems.add(name + ': legacy brand in HTML')
       continue
     }
 

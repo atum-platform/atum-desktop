@@ -31,6 +31,7 @@ import type { MatrixSubscriptionFallback } from '../../shared/matrix-subscriptio
 import type { MatrixChatGptTrainingStatus } from '../../shared/matrix-subscriptions'
 import type { WorkAgentPlans } from '../../shared/matrix-work'
 
+import { bindModelNamesAccount, learnAgentModelNames } from './model-names'
 import { MatrixModelPicker, type MatrixModelPickerRelay } from './model-picker'
 import { readMatrixModelPickerPreferences, writeMatrixModelPickerPreferences } from './model-picker-preferences'
 
@@ -317,6 +318,7 @@ interface PickerOptions {
   cloud?: boolean
   cloudChoice?: MatrixCloudModelChoiceView
   cloudChoicePending?: boolean
+  cloudChoiceFailed?: boolean
   destinationDefault?: 'nguyet-thuc' | 'nhat-thuc'
   connected?: MatrixConnectedModel
   capability?: unknown
@@ -344,6 +346,7 @@ function picker(room: MatrixRoom, options: PickerOptions = {}) {
         capability={current.capability}
         cloud={current.cloud ?? false}
         cloudChoice={current.cloudChoice}
+        cloudChoiceFailed={current.cloudChoiceFailed}
         cloudChoicePending={current.cloudChoicePending}
         cloudOnly={current.cloudOnly}
         connected={current.connected}
@@ -418,6 +421,91 @@ const favorites = () => readMatrixModelPickerPreferences(window.localStorage, RO
 
 describe('no default model before the real one is known (owner 2026-11-28)', () => {
   const cloudAgent = { managed: true, cloud: true, here: 'cloud' as const, agentPrincipal: 'agent-blip' }
+
+  // The chip's last confirmed label is kept per signed-in account.
+  beforeEach(() => bindModelNamesAccount('@owner:atum.test'))
+
+  it('r2 P1: a placement that arrives before the offer read does not name the fallback model', async () => {
+    const view = picker(ROOM, {
+      ...cloudAgent,
+      home: cloudHome(),
+      cloudChoicePending: true,
+      bridge: { agentHome: homeBridge() }
+    })
+
+    expect(screen.getByRole('button', { name: 'Model: Loading model…' }).textContent).toBe('Loading model…')
+    expect(screen.queryByRole('button', { name: /GPT-6 Luna/ })).toBeNull()
+
+    view.rerender(ROOM, {
+      cloudChoicePending: false,
+      cloudChoice: { offered: ['default', 'nhat-thuc'], current: 'nhat-thuc' },
+      home: cloudHome(CLOUD_NHAT)
+    })
+    expect(await screen.findByRole('button', { name: 'Model: GPT-6.1 Sol' })).toBeTruthy()
+  })
+
+  it('r2 P1: a placement does not end the wait for the agent’s Mac-plan selection either', async () => {
+    let answer: (value: null) => void = () => undefined
+    const readAgentPlans = vi.fn(() => new Promise<null>(resolve => (answer = resolve)))
+
+    picker(ROOM, {
+      ...cloudAgent,
+      home: cloudHome(),
+      cloudChoice: { offered: ['default', 'nhat-thuc'], current: 'default' },
+      bridge: { agentHome: homeBridge(), work: { readAgentPlans, selectRelay: vi.fn() } } as unknown as Partial<MatrixUiBridge>
+    })
+
+    expect(screen.getByRole('button', { name: 'Model: Loading model…' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /GPT-6 Luna/ })).toBeNull()
+    await act(async () => answer(null))
+    expect(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
+  })
+
+  it('r2 P2: a failed first read with no name known ends in the neutral word, never an endless load', () => {
+    forgetMatrixModelNames()
+    const view = picker(ROOM, { ...cloudAgent, cloudChoicePending: true })
+    expect(screen.getByRole('button', { name: 'Model: Loading model…' })).toBeTruthy()
+
+    view.rerender(ROOM, { cloudChoicePending: false, cloudChoiceFailed: true })
+    expect(screen.getByRole('button', { name: 'Model: Atum' }).textContent).toBe('Atum')
+    expect(screen.queryByRole('button', { name: /Loading/ })).toBeNull()
+  })
+
+  it('r2 P2: a failed read with a warm name cache never guesses the everyday model', () => {
+    // The seeded cache knows "GPT-6 Luna" for the everyday alias; nothing confirms this agent runs it.
+    picker(ROOM, { ...cloudAgent, cloudChoiceFailed: true })
+
+    expect(screen.getByRole('button', { name: 'Model: Atum' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /GPT-6 Luna|Loading/ })).toBeNull()
+  })
+
+  it('r2 P2: a failed read keeps the last confirmed name', async () => {
+    picker(ROOM, { ...cloudAgent, cloudChoice: { offered: ['default', 'nhat-thuc'], current: 'nhat-thuc' } })
+    expect(await screen.findByRole('button', { name: 'Model: GPT-6.1 Sol' })).toBeTruthy()
+    cleanup()
+
+    picker(ROOM, { ...cloudAgent, cloudChoiceFailed: true })
+    expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Sol' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /GPT-6 Luna|Atum|Loading/ })).toBeNull()
+  })
+
+  it('r2 P2: the neutral word and a placeholder are never kept as a confirmed name', async () => {
+    forgetMatrixModelNames()
+    picker(ROOM, { ...cloudAgent, cloudChoiceFailed: true })
+    expect(screen.getByRole('button', { name: 'Model: Atum' })).toBeTruthy()
+    cleanup()
+
+    picker(ROOM, { ...cloudAgent, cloudChoicePending: true })
+    expect(screen.getByRole('button', { name: 'Model: Loading model…' })).toBeTruthy()
+  })
+
+  it('r2 P5: this agent’s own offer names the chip, not another agent’s older one', async () => {
+    learnAgentModelNames('agent-blip', [{ alias: 'nguyet-thuc', name: 'GPT-6.2 Luna' }])
+    learnAgentModelNames('agent-older', [{ alias: 'nguyet-thuc', name: 'GPT-6 Luna' }])
+
+    picker(ROOM, { ...cloudAgent, cloudChoice: { offered: ['default'], current: 'default' } })
+    expect(await screen.findByRole('button', { name: 'Model: GPT-6.2 Luna' })).toBeTruthy()
+  })
 
   it('shows a loading word, never the everyday model, until the cloud offer answers', async () => {
     const view = picker(ROOM, { ...cloudAgent, cloudChoicePending: true })
@@ -593,12 +681,13 @@ describe('the T3-layout conversation model picker', () => {
     expect(rowIds(card)).toEqual([GPT6_ROUTE])
   })
 
-  it('names Atum’s models by a loading word until an offer names them, never by a retired moniker', async () => {
+  it('names Atum’s models by the neutral word until an offer names them, never by a retired moniker', async () => {
+    // A Mac agent has no offer read to wait for: an unknown name is "Atum", never an endless load.
     forgetMatrixModelNames()
     picker(ROOM)
-    const card = await open('Model: Loading model…')
+    const card = await open('Model: Atum')
 
-    expect(row(card, NGUYET_THUC_ROUTE).textContent).toMatch(/Loading model….*Suggested · Good for everyday tasks/)
+    expect(row(card, NGUYET_THUC_ROUTE).textContent).toMatch(/Atum.*Suggested · Good for everyday tasks/)
     expect(card.textContent).not.toMatch(/Nguy|Nhật|Thái|Thuc/)
   })
 

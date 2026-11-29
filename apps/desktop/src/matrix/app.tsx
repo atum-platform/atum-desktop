@@ -404,7 +404,7 @@ import { matrixRoomShowsSenders, matrixRunBreak } from './message-runs'
 import { matrixClock, matrixDateTime, matrixFullTime, matrixNewDay } from './message-time'
 import { mobileChatCopy, useMobileCopy } from './mobile-copy'
 import { MatrixMobileSetup } from './mobile-setup'
-import { learnSnapshotModelNames } from './model-names'
+import { bindModelNamesAccount, learnSnapshotModelNames } from './model-names'
 import { MatrixModelPicker } from './model-picker'
 import { matrixNativeApproval, MatrixNativeApprovalCard } from './native-command-approval'
 import { MatrixNavArrows } from './nav-arrows'
@@ -4079,6 +4079,13 @@ function MatrixComposer({
                     capability={pickerConnectedModel?.capability}
                     cloud={cloudAnswering}
                     cloudChoice={cloudAnswering ? roomAgent?.cloudModel : undefined}
+                    cloudChoiceFailed={
+                      // Settled without an offer, and no destination snapshot names the alias either.
+                      cloudAnswering &&
+                      roomAgent?.cloudModelPending !== true &&
+                      !roomAgent?.cloudModel &&
+                      !roomAgent?.modelDestinations?.here
+                    }
                     cloudChoicePending={cloudAnswering && roomAgent?.cloudModelPending === true}
                     cloudOnly={cloudOnly}
                     connected={pickerConnectedModel}
@@ -7201,8 +7208,10 @@ export function MatrixApp({
         // flight (agent-plans-store.ts).
         if (next.identity) {
           bindAgentPlansAccount(next.identity.userId)
+          bindModelNamesAccount(next.identity.userId)
         } else if (next.state === 'signed_out' || next.state === 'signing_in') {
           bindAgentPlansAccount(null)
+          bindModelNamesAccount(null)
         }
 
         // Handles (and the contacts reads filling them) belong to this account; signing out
@@ -7229,8 +7238,10 @@ export function MatrixApp({
           // As the subscription does: the first rows' plan reads then belong to this account's session.
           if (next.identity) {
             bindAgentPlansAccount(next.identity.userId)
+            bindModelNamesAccount(next.identity.userId)
           } else if (next.state === 'signed_out' || next.state === 'signing_in') {
             bindAgentPlansAccount(null)
+            bindModelNamesAccount(null)
           }
 
           learnSnapshotModelNames(next)

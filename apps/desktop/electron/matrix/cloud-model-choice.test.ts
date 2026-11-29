@@ -89,6 +89,21 @@ describe('the cloud model-choice offer', () => {
     expect(JSON.stringify(matrixCloudModelView(offer))).not.toContain('moniker')
   })
 
+  it('r2 P3: names no row whose providerModel is malformed or a retired moniker', () => {
+    const value = snapshot()
+    const rows = value.models as Record<string, unknown>[]
+
+    for (const providerModel of ['atum-managed/nguyet-thuc', 'openai/---', 'openai/Nhật Thực 1.3', 'acme/NHAT_THUC', 'openai//gpt']) {
+      rows[0]!.providerModel = providerModel
+      rows[1]!.providerModel = 'acme/zeta-3.5-pro'
+
+      const offer = parseMatrixCloudModelOffer(value, PRINCIPAL)!
+
+      expect(offer.models.map(row => row.name), providerModel).toEqual([undefined, 'Zeta 3.5 Pro'])
+      expect(matrixCloudModelView(offer).models?.map(row => row.name), providerModel).toEqual([undefined, 'Zeta 3.5 Pro'])
+    }
+  })
+
   it('leaves an ineligible alias out of the offer, so its row stays "Sắp có"', () => {
     const offer = parseMatrixCloudModelOffer(snapshot({ offered: ['nguyet-thuc'] }), PRINCIPAL)
 
@@ -251,6 +266,33 @@ describe('the cached offer', () => {
 
     return model
   }
+
+  it('r2 P4: forgets the names account A’s offers taught when account B signs in', async () => {
+    let scope = { accountKey: 'account-a', generation: 1 }
+
+    const model = new MatrixCloudModelChoices({
+      scope: () => scope,
+      call: async () => ({ status: 200, value: snapshot() }),
+      changed: () => {}
+    })
+
+    model.activate(scope)
+    model.refresh(PRINCIPAL)
+    await settled(model)
+    expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
+
+    scope = { accountKey: 'account-b', generation: 2 }
+    model.activate(scope)
+    expect(model.view(PRINCIPAL)).toBeUndefined()
+    expect(matrixModelName('nguyet-thuc')).toBeUndefined()
+
+    // Signing out forgets them too.
+    model.refresh(PRINCIPAL)
+    await settled(model)
+    expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
+    model.activate(null)
+    expect(matrixModelName('nguyet-thuc')).toBeUndefined()
+  })
 
   it('offers only what a reachable read returns, and nothing when the route is absent', async () => {
     const reachable = choices(async () => ({ status: 200, value: snapshot({ offered: ['nguyet-thuc'] }) }))

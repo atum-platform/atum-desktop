@@ -10,7 +10,13 @@ import type {
   MatrixAgentHomeModelOption,
   MatrixAgentHomeView
 } from '../../../shared/matrix'
-import { MATRIX_MODEL_NAME_PENDING, type MatrixModelId, matrixModelName, parseMatrixModel } from '../../../shared/matrix-models'
+import {
+  MATRIX_MODEL_NAME_PENDING,
+  type MatrixModelId,
+  matrixModelName,
+  matrixShowableModelName,
+  parseMatrixModel
+} from '../../../shared/matrix-models'
 import { MATRIX_SHELF_PROVIDER, type MatrixShelfModelId, parseMatrixShelfModel } from '../../../shared/matrix-shelf-models'
 
 import { externalModelLabel } from './connection-participant'
@@ -130,6 +136,20 @@ function atumModelLabel(model: MatrixModelId): string {
   return matrixModelName(model) ?? MATRIX_MODEL_NAME_PENDING
 }
 
+/**
+ * A cloud row of Atum's by the name this agent's own offer gives it; only without one, the last
+ * name any offer in this account gave. Another agent's older offer never outranks this agent's own.
+ */
+function cloudAtumModelLabel(offers: readonly CloudHomeOffer[] | undefined, model: string): string {
+  const managed = parseMatrixModel(model)
+
+  return (
+    matrixShowableModelName(offers?.find(each => each.alias === model)?.name) ??
+    (managed ? matrixModelName(managed) : undefined) ??
+    MATRIX_MODEL_NAME_PENDING
+  )
+}
+
 function cloudDestination(offers?: readonly CloudHomeOffer[]): MatrixAgentHomeDestinationView {
   return {
     id: 'cloud',
@@ -153,7 +173,7 @@ function cloudDestination(offers?: readonly CloudHomeOffer[]): MatrixAgentHomeDe
       const row = option(
         choice,
         shelf ? MATRIX_SHELF_PROVIDER.label : 'Atum',
-        shelf ? shelf.name : atumModelLabel(choice.model as MatrixModelId),
+        shelf ? shelf.name : cloudAtumModelLabel(offers, choice.model),
         offerEfforts(offers, choice),
         available
       )

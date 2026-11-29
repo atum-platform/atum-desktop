@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  bindMatrixModelNamesAccount,
   forgetMatrixModelNames,
   isAtumModelName,
+  isRetiredModelMoniker,
   knownMatrixModelNames,
   MATRIX_ATUM_PROVIDER,
   MATRIX_CONNECTED_MODEL_ERRORS,
@@ -23,6 +25,7 @@ import {
   matrixRequestEffort,
   matrixRequestModel,
   matrixSessionModelSwitch,
+  matrixShowableModelName,
   matrixTurnEffort,
   matrixTurnModel,
   parseMatrixConnectedModel,
@@ -71,6 +74,60 @@ describe("Atum's model lineup", () => {
       { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
       { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' }
     ])
+  })
+
+  it('r2 P3: rejects a malformed or retired model reference; an unfamiliar provider keeps the normal form', () => {
+    for (const bad of [
+      'atum-managed/nguyet-thuc',
+      'openai/---',
+      'openai/-gpt-6',
+      'openai/',
+      '/gpt-6',
+      'openai//gpt-6',
+      'openai/gpt 6',
+      'openai/Nguyệt-Thực-1.3',
+      'x/NGUYET_THUC',
+      'x/nhat.thuc',
+      'x/binh-minh-1.1',
+      'x/Bình Minh',
+      'thai-cuc',
+      'a/b/c/d/e',
+      'x/' + 'a'.repeat(200)
+    ]) {
+      expect(matrixPlainModelName(bad), bad).toBeUndefined()
+    }
+
+    expect(matrixPlainModelName('acme/zeta-3.5-pro')).toBe('Zeta 3.5 Pro')
+    expect(matrixPlainModelName('mistral/Mistral-Large-2')).toBe('Mistral Large 2')
+    expect(matrixPlainModelName('deepseek/deepseek-v4')).toBe('DeepSeek V4')
+  })
+
+  it('r2 P3: folds case, diacritics and separators when it finds a retired moniker', () => {
+    for (const text of ['Nguyệt Thực 1.3', 'NGUYET_THUC', 'nhat-thuc', 'Nhật Thực', 'Bình Minh 1.1', 'binhminh', 'THÁI CỰC', 'thai.cuc']) {
+      expect(isRetiredModelMoniker(text), text).toBe(true)
+      expect(matrixShowableModelName(text), text).toBeUndefined()
+    }
+
+    for (const text of ['GPT-6 Luna', 'GPT-6.1 Sol', 'Claude Opus 5.5', 'Atum']) {
+      expect(isRetiredModelMoniker(text), text).toBe(false)
+    }
+
+    expect(rememberMatrixModelNames([{ alias: 'nguyet-thuc', name: 'Nguyệt Thực 1.3' }])).toBe(false)
+    expect(matrixModelName('nguyet-thuc')).toBeUndefined()
+  })
+
+  it('r2 P4: forgets every learned name when the bound account changes or signs out', () => {
+    expect(bindMatrixModelNamesAccount('account-a')).toBe(true)
+    rememberMatrixModelNames([{ alias: 'nguyet-thuc', name: 'GPT-6 Luna' }])
+    expect(bindMatrixModelNamesAccount('account-a')).toBe(false)
+    expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
+
+    expect(bindMatrixModelNamesAccount('account-b')).toBe(true)
+    expect(matrixModelName('nguyet-thuc')).toBeUndefined()
+
+    rememberMatrixModelNames([{ alias: 'nguyet-thuc', name: 'GPT-6 Luna' }])
+    expect(bindMatrixModelNamesAccount(null)).toBe(true)
+    expect(matrixModelName('nguyet-thuc')).toBeUndefined()
   })
 
   it('gives every managed model a label the frozen catalog grammar accepts', () => {

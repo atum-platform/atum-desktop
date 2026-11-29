@@ -127,6 +127,21 @@ describe('the cloud models the sheet offers', () => {
     expect(models.every(model => model.connectionRef === 'conn_atummanaged000001' && model.source === 'atum')).toBe(true)
   })
 
+  it('r2 P5: names a cloud row from this agent’s own offer before any name another offer taught', () => {
+    const models = cloudModels([
+      { alias: 'nguyet-thuc', efforts: ['medium'], defaultEffort: 'medium', eligible: true, name: 'GPT-6.2 Luna' },
+      { alias: 'nhat-thuc', efforts: ['medium'], defaultEffort: 'medium', eligible: true, name: 'Nhật Thực 1.1' }
+    ])
+
+    // Its own offer's name wins; a retired moniker in it is never shown (the account's last name is).
+    expect(models.map(model => [model.model, model.modelLabel])).toEqual([
+      ['nguyet-thuc', 'GPT-6.2 Luna'],
+      ['nhat-thuc', 'GPT-6.1 Sol']
+    ])
+    forgetMatrixModelNames()
+    expect(cloudModels([{ alias: 'nhat-thuc', efforts: ['medium'], eligible: true }])[0]?.modelLabel).toBe('Atum')
+  })
+
   it('projects saved effort into the selected cloud row without losing its advertised levels', () => {
     const view = ownerHomeViewFor(base, state(), names, ME, { source: 'atum', model: 'nguyet-thuc', effort: 'high' },
       [{ alias: 'nguyet-thuc', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', eligible: true }])

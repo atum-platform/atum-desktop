@@ -34,35 +34,113 @@ export const MATRIX_MODEL_LINEUP: readonly MatrixModelLineupRow[] = [
 ]
 
 /**
+ * The retired moniker family (owner 2026-11-28), compared after folding case, diacritics and
+ * separators: "Nguyệt Thực 1.3", "nguyet_thuc" and "NHAT-THUC" all match. No text that matches
+ * may ever be shown as a model name, whichever source carried it.
+ */
+const RETIRED_MONIKERS = ['nguyetthuc', 'nhatthuc', 'binhminh', 'thaicuc'] as const
+
+function foldModelText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/đ/giu, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '')
+}
+
+/** True when a name or model reference carries one of the retired monikers in any spelling. */
+export function isRetiredModelMoniker(text: unknown): boolean {
+  if (typeof text !== 'string') {
+    return false
+  }
+
+  const folded = foldModelText(text)
+
+  return RETIRED_MONIKERS.some(moniker => folded.includes(moniker))
+}
+
+/** One segment of a model reference: starts with a letter or digit, then plain id characters. */
+const MODEL_REFERENCE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u
+
+/** A name fit to show: not empty, bounded, no control characters, no retired moniker. */
+export function matrixShowableModelName(name: unknown): string | undefined {
+  const text = typeof name === 'string' ? name.trim() : ''
+
+  return text && text.length <= 120 && !/\p{Cc}/u.test(text) && /[\p{L}\p{N}]/u.test(text) && !isRetiredModelMoniker(text)
+    ? text
+    : undefined
+}
+
+/**
  * A served model's plain name from the offer's `providerModel`: "openai/gpt-6-luna" →
- * "GPT-6 Luna". The maker prefix is dropped; the model's own words are kept.
+ * "GPT-6 Luna". The maker prefix is dropped; the model's own words are kept. A malformed
+ * reference (`openai/---`, an empty segment, a space) or one that names a retired moniker
+ * (`atum-managed/nguyet-thuc`) has no name: the caller shows its neutral word instead.
  */
 export function matrixPlainModelName(providerModel: unknown): string | undefined {
   if (typeof providerModel !== 'string') {
     return undefined
   }
 
-  const model = providerModel.trim().split('/').at(-1)?.trim()
+  const reference = providerModel.trim()
+  const segments = reference.split('/')
 
-  return model ? matrixModelDisplayName(model) : undefined
+  if (
+    !reference ||
+    reference.length > 200 ||
+    segments.length > 4 ||
+    !segments.every(segment => MODEL_REFERENCE_SEGMENT.test(segment)) ||
+    isRetiredModelMoniker(reference)
+  ) {
+    return undefined
+  }
+
+  return matrixShowableModelName(matrixModelDisplayName(segments.at(-1)!))
 }
 
 /** The last real model name seen for each alias in this process (main and window each keep one). */
 const KNOWN_MODEL_NAMES = new Map<MatrixModelId, string>()
 
 /**
+ * The account the learned names belong to. `undefined` until a caller first binds one, so a
+ * process's start (and a test's seed) is not cleared by the first sign-in.
+ */
+let knownNamesAccount: string | null | undefined
+
+/**
+ * Bind the learned names to one signed-in account (main: the offer cache's scope; the window:
+ * the snapshot's identity). Moving to another account, or signing out, forgets every name the
+ * previous account's offers taught, so account B never sees account A's model names.
+ */
+export function bindMatrixModelNamesAccount(account: string | null): boolean {
+  if (account === knownNamesAccount) {
+    return false
+  }
+
+  const previous = knownNamesAccount
+  knownNamesAccount = account
+
+  if (previous !== undefined) {
+    KNOWN_MODEL_NAMES.clear()
+  }
+
+  return true
+}
+
+/**
  * Learn the plain names an offer carries. Returns true when a name was new or changed, so a
  * caller that persists the names writes only then. Rows without a name are ignored: a missing
- * name never clears a known one.
+ * name never clears a known one. A retired moniker is never learned.
  */
 export function rememberMatrixModelNames(rows: readonly { alias: string; name?: string }[] | undefined): boolean {
   let changed = false
 
   for (const row of rows ?? []) {
     const model = parseMatrixModel(row.alias)
-    const name = typeof row.name === 'string' ? row.name.trim() : ''
+    const name = matrixShowableModelName(row.name)
 
-    if (model && name && name.length <= 120 && KNOWN_MODEL_NAMES.get(model) !== name) {
+    if (model && name && KNOWN_MODEL_NAMES.get(model) !== name) {
       KNOWN_MODEL_NAMES.set(model, name)
       changed = true
     }
@@ -76,9 +154,10 @@ export function knownMatrixModelNames(): { alias: MatrixModelId; name: string }[
   return [...KNOWN_MODEL_NAMES].map(([alias, name]) => ({ alias, name }))
 }
 
-/** Tests only: forget every learned name. */
+/** Tests only: forget every learned name and the account binding. */
 export function forgetMatrixModelNames(): void {
   KNOWN_MODEL_NAMES.clear()
+  knownNamesAccount = undefined
 }
 
 /**

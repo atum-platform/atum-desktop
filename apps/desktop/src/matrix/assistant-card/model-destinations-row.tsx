@@ -18,6 +18,7 @@ import {
   type MatrixModelDestinationView,
   type MatrixModelId,
   matrixModelName,
+  matrixShowableModelName,
   parseMatrixModel
 } from '../../../shared/matrix-models'
 import { MATRIX_SHELF_PROVIDER } from '../../../shared/matrix-shelf-models'
@@ -29,6 +30,7 @@ import {
 } from '../../../shared/matrix-subscriptions'
 import { executionDeviceRealName } from '../execution-device-name'
 import { executionMachinesCopy } from '../execution-machines-copy'
+import { agentModelName } from '../model-names'
 import { MatrixModelPicker } from '../model-picker'
 import { useModelPickerCopy } from '../model-picker-copy'
 
@@ -62,6 +64,10 @@ export function ModelDestinationsRow({
   const { locale, t } = useI18n()
   const copy = t.matrixShell
   const pickerWords = useModelPickerCopy()
+  // Pending until the cloud agent's first offer read answers. A row's own destination snapshot
+  // (`atum.model-choice/1.3`) confirms its alias, so a failed offer read leaves the row named by
+  // that alias (or the neutral word), never by an endless load.
+  const cloudPending = matrixAgentAnswersInCloud(agent) && agent.cloudModelPending === true
   const bridge = window.atumMatrix?.modelDestinations
   const [view, setView] = useState<MatrixModelDestinationsView | undefined>(agent.modelDestinations)
   const [homeView, setHomeView] = useState<MatrixAgentHomeView | undefined>(agent.home)
@@ -345,6 +351,13 @@ export function ModelDestinationsRow({
         </div>
       )}
       {choices.map(choice => {
+        // An Atum row's name comes from this agent's own offer, then its own last one, and only then
+        // the last name any offer in this account gave: another agent's older offer never outranks it.
+        const cloudAtumName = (model: MatrixModelId) =>
+          matrixShowableModelName(agent.cloudModel?.models?.find(row => row.alias === model)?.name) ??
+          agentModelName(agent.principal, model) ??
+          matrixModelName(model)
+
         const shelfModel = choice.shelf
           ? homeView?.placement?.destinations
               .find(destination => destination.id === choice.id)
@@ -355,7 +368,8 @@ export function ModelDestinationsRow({
           ? `${choice.external.providerLabel} · ${choice.external.modelLabel}`
           : choice.shelf
             ? `${shelfModel?.providerLabel ?? MATRIX_SHELF_PROVIDER.label} · ${shelfModel?.modelLabel ?? choice.shelf}`
-            : (matrixModelName(choice.current) ?? pickerWords.modelLoading)
+            : (cloudAtumName(choice.current) ??
+              (choice.kind === 'cloud' && cloudPending ? pickerWords.modelLoading : MATRIX_MODEL_NAME_PENDING))
 
         const local = choice.kind === 'mac' && choice.thisMac === true && currentHome === choice.id
 
@@ -364,6 +378,7 @@ export function ModelDestinationsRow({
             agentHome={cardHome(choice)}
             agentPrincipal={agent.principal}
             cloud={choice.kind === 'cloud'}
+            cloudChoicePending={choice.kind === 'cloud' && cloudPending}
             connected={
               choice.external
                 ? {
@@ -482,7 +497,9 @@ function destinationModels(
   }
 
   for (const model of choice.models) {
-    add(atumOption(model, !choice.unavailable.includes(model)))
+    // A cloud row's name is the picker's to resolve from this agent's own offer first; a Mac row's
+    // is the last name known here.
+    add(atumOption(model, !choice.unavailable.includes(model), choice.kind === 'cloud' ? undefined : matrixModelName(model)))
   }
 
   if (picked) {
@@ -509,13 +526,13 @@ function destinationModels(
   })
 }
 
-function atumOption(model: MatrixModelId, available: boolean): MatrixAgentHomeModelOption {
+function atumOption(model: MatrixModelId, available: boolean, name: string | undefined): MatrixAgentHomeModelOption {
   return {
     connectionRef: 'atum',
     source: 'atum',
     providerLabel: 'Atum',
     model,
-    modelLabel: matrixModelName(model) ?? MATRIX_MODEL_NAME_PENDING,
+    modelLabel: name ?? MATRIX_MODEL_NAME_PENDING,
     effort: 'medium',
     efforts: ['low', 'medium', 'high'],
     available
