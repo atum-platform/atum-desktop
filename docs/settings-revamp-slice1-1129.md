@@ -83,6 +83,35 @@ The Work section names a page from a closed list: `general`, `chat`, `appearance
 | Settings search aliases ("Subscriptions", "Your Macs", "Protons", "About") | 2 | No Settings search exists in the Matrix window yet. |
 | Migration rehearsal across renderers and Vietnamese and narrow layout sign-off | 5 | Runs after the sections settle. |
 
-## Verification
+## Screenshots
 
-See "Local checks" below.
+The lane's evidence folder (kept outside the repo, `settings-revamp-built-1129/`) holds the built UI in the design playground, opened through its
+real entrances (avatar, Chat gear, Team Space gear, Drive gear, Store gear). Frames are 1440 × 900 @2x, light and dark,
+named after the mockup frames: st-01 (avatar → General), st-02 (narrow index), st-03, st-05, st-06, st-08, st-09 (Chat
+gear), st-10 (Work on, and Work off), st-12 (Team Space gear), st-13 (Drive gear), st-14 (Store gear) and st-15 (face →
+controls). `shoot.mjs` in that folder reproduces them against the playground. Run
+`npx vite --host 127.0.0.1 --port 5175` from `apps/desktop` first. The playground's Work fixture gained
+`openSettings` so the Work section draws its rows.
+
+## Local checks
+
+On 11-29 at 08:20 the shared local `node_modules` that every desktop worktree links to
+was deleted outside this lane. Checks before that ran on the real deps. Later checks ran with this worktree's links
+pointed at another intact local dependency set. Nothing was installed. That set lacks `@audio/encode-opus`
+(voice notes), so the playground, brand-gate builds and app suite used a scratch-only stub for it, plus the known
+`node:net` playground alias. The links were then put back to the main checkout.
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` (boundary, renderer, consumer-browser, electron), real deps | Passed, rc 0 |
+| Same, after the final small edits (borrowed deps) | Only `@audio/encode-opus` and `effect/Schema` missing-module errors, in files this slice does not touch |
+| `eslint src/ electron/ 'scripts/**/*.ts'` | 0 errors, 4,289 warnings (the same count as the 11-29 train) |
+| Renderer brand gate: the three renderer builds from `build-matrix-candidate.mjs` with its forbidden-root checks, then `scripts/renderer-brand.mjs` | "Atum branding verified in all three desktop renderers", rc 0 |
+| `settings-index.test.tsx` (new): index contract, entrance routing, face → card, old route → section, the full "no setting lost" inventory, and each screen section | 23 passed |
+| `settings-revamp.test.tsx` (updated) | 31 passed |
+| `app.test.tsx`: the real window; the new test covers the Chat gear, avatar after a gear, the Team Space request and ⌘, | 480 passed |
+| Focused suites: design contract, account slots, Vietnamese copy guard, legal, Work surface and IPC (`openSettings` routed, path and URL refused), `src/app/work`, company workspace, Team Space, Drive, Store | 1,881 passed across 82 files |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS, rc 0 |
+
+The full desktop suite was started on the real deps, but the wipe interrupted it mid-run. Its partial failures were in
+Python-environment and Mac-job suites this slice does not touch. It was not rerun.
