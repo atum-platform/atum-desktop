@@ -4,7 +4,7 @@ import type { AtumPetBinding } from '../../shared/atum-account-preferences'
 import type { MatrixPetCatalog, MatrixPetSnapshot } from '../../shared/matrix-pet'
 
 import { MatrixAgentDefinitionError } from './agent-definition'
-import { matrixPetScopeOwner, MatrixPets, type MatrixPetScope } from './pets'
+import { MatrixPets, type MatrixPetScope, matrixPetScopeOwner } from './pets'
 
 const pet: AtumPetBinding = { ref: { kind: 'bundled', slug: 'gigi' }, enabled: true, scale: 0.33 }
 const target = { scope: 'account:1', agent: 'agent-a' }

@@ -885,7 +885,6 @@ import {
 } from './pet-assets'
 import { MatrixPetChatError, parsePetChatHistoryIpcInput, parsePetChatIpcInput } from './pet-chat-client'
 import { MatrixPetDiagnosticLog } from './pet-diagnostic-log'
-import { MatrixPetReadLog, matrixPetReadOutcome } from './pet-read-log'
 import {
   matrixPetHatchScale,
   matrixPetPublicationNeedsAttention,
@@ -900,7 +899,8 @@ import {
 import { readMatrixPetIntentSurface } from './pet-intent-surface'
 import { MatrixPetDisplay } from './pet-overlay-preferences'
 import { MatrixPetOverlayService } from './pet-overlay-service'
-import { matrixPetScopeOwner, MatrixPets } from './pets'
+import { MatrixPetReadLog, matrixPetReadOutcome } from './pet-read-log'
+import { MatrixPets, matrixPetScopeOwner } from './pets'
 import { readMatrixPlanAcknowledgment, saveMatrixPlanAcknowledgment } from './plan-acknowledgment'
 import { createMatrixPresenceLifecycle } from './presence-lifecycle'
 import { MatrixProfiles } from './profile'

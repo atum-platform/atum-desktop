@@ -11,12 +11,12 @@ import { $matrixDesktopServices } from './desktop-services'
 import {
   MATRIX_LAUNCH_HOLD_MS,
   MATRIX_LAUNCH_START_WAIT_MS,
+  MATRIX_LAUNCH_WORK_WAIT_MS,
   matrixChatReady,
   matrixLaunchAccountStep,
   matrixLaunchAgentReadiness,
   matrixLaunchAgents,
   matrixLaunchUnreachable,
-  MATRIX_LAUNCH_WORK_WAIT_MS,
   matrixStartupBlocking,
   MatrixStartupScreen
 } from './startup-screen'

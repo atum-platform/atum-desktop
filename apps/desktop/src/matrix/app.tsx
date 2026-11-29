@@ -6969,12 +6969,12 @@ function MatrixRoster({
         />
         <MatrixRosterFilterButton
           available={rosterFilters}
+          onSearchScopeChange={changeSearchScope}
           onValueChange={filter => {
             if (snapshot.identity?.userId) {
               rememberMatrixRosterFilter(snapshot.identity.userId, filter)
             }
           }}
-          onSearchScopeChange={changeSearchScope}
           searchScope={searchScope}
           value={rosterFilter}
         />
