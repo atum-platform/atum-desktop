@@ -129,7 +129,7 @@ const row = (card: HTMLElement, id: string) =>
 describe('the OpenRouter shelf in the model picker', () => {
   it('has no OpenRouter rail or row while the platform offers no active shelf model (prod today)', async () => {
     picker({ cloudChoice: offer('default', []) })
-    const card = await open('Model: Nguyệt Thực 1.3')
+    const card = await open('Model: GPT-6 Luna')
 
     expect(rail(card, RAIL)).toBeNull()
     expect(rowIds(card).some(id => id?.startsWith(`${RAIL}:`))).toBe(false)
@@ -138,7 +138,7 @@ describe('the OpenRouter shelf in the model picker', () => {
 
   it('lists only the active shelf models under their own rail, each with its Proton price', async () => {
     picker({ cloudChoice: offer() })
-    const card = await open('Model: Nguyệt Thực 1.3')
+    const card = await open('Model: GPT-6 Luna')
 
     // The card opens on Atum's own list: shelf models never mix into it.
     expect(rowIds(card).every(id => id?.startsWith('atum:'))).toBe(true)
@@ -154,9 +154,9 @@ describe('the OpenRouter shelf in the model picker', () => {
     expect(row(card, GLM_ROUTE).querySelector('[data-matrix-model-shelf-price]')?.textContent).toBe('1,357 / 3,362 Protons')
   })
 
-  it('labels a model that costs more than Nhật Thực, with no confirmation step', async () => {
+  it('labels a model that costs more than GPT-6.1 Terra, with no confirmation step', async () => {
     const { command } = picker({ cloudChoice: offer() })
-    const card = await open('Model: Nguyệt Thực 1.3')
+    const card = await open('Model: GPT-6 Luna')
 
     fireEvent.click(rail(card, RAIL)!)
     expect(row(card, OPUS_ROUTE).querySelector('[data-matrix-model-shelf-costly]')?.textContent).toBe('Costs more')
@@ -171,7 +171,7 @@ describe('the OpenRouter shelf in the model picker', () => {
 
   it('writes a pick through the cloud’s own model choice and names it on the chip', async () => {
     const { command, rerender } = picker({ cloudChoice: offer() })
-    const card = await open('Model: Nguyệt Thực 1.3')
+    const card = await open('Model: GPT-6 Luna')
 
     fireEvent.click(rail(card, RAIL)!)
     fireEvent.click(row(card, GLM_ROUTE))
@@ -206,7 +206,7 @@ describe('the OpenRouter shelf in the model picker', () => {
 
   it('says the price the Vietnamese way', async () => {
     picker({ cloudChoice: offer(), locale: 'vi' })
-    const card = await open(/^Mô hình: Nguyệt Thực/)
+    const card = await open(/^Mô hình: GPT-6 Luna/)
 
     fireEvent.click(rail(card, RAIL)!)
     expect(row(card, OPUS_ROUTE).querySelector('[data-matrix-model-shelf-price]')?.textContent).toBe('162.000 / 810.000 Proton')
@@ -220,7 +220,7 @@ describe('the OpenRouter shelf on a cloud home (atum.agent-home/2.5)', () => {
     source: 'atum',
     providerLabel: 'Atum',
     model: 'nguyet-thuc',
-    modelLabel: 'Nguyệt Thực 1.3',
+    modelLabel: 'GPT-6 Luna',
     effort: 'medium',
     efforts: ['medium'],
     available: true
@@ -265,7 +265,7 @@ describe('the OpenRouter shelf on a cloud home (atum.agent-home/2.5)', () => {
 
   it('has no OpenRouter rail when the home lists no shelf model', async () => {
     picker({ home: home([atum]), agentHome: bridge(vi.fn(async () => ({ status: 'saved' as const }))) })
-    const card = await open('Model: Nguyệt Thực 1.3')
+    const card = await open('Model: GPT-6 Luna')
 
     expect(rail(card, RAIL)).toBeNull()
   })
@@ -273,7 +273,7 @@ describe('the OpenRouter shelf on a cloud home (atum.agent-home/2.5)', () => {
   it('chooses a shelf model through the same current-home write as Atum’s line-up', async () => {
     const model = vi.fn(async () => ({ status: 'saved' as const }))
     const { command } = picker({ home: home([atum, opus]), agentHome: bridge(model) })
-    const card = await open('Model: Nguyệt Thực 1.3')
+    const card = await open('Model: GPT-6 Luna')
 
     fireEvent.click(rail(card, RAIL)!)
     expect(rowIds(card)).toEqual([OPUS_ROUTE])

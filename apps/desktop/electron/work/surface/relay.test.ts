@@ -33,7 +33,12 @@ function accountRead(
  * The device-services endpoint: selection reads and writes answer in order; the account's plan
  * reads answer by plan (absent is a 404, as for an account that reports no plans).
  */
-function ownerRelay(replies: Response[], account: Partial<Record<string, unknown>> = {}, catalogValue: typeof catalog | Record<string, unknown> = catalog) {
+function ownerRelay(
+  replies: Response[],
+  account: Partial<Record<string, unknown>> = {},
+  catalogValue: typeof catalog | Record<string, unknown> = catalog,
+  thisDevice?: string
+) {
   const queue = [...replies]
 
   const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
@@ -50,7 +55,7 @@ function ownerRelay(replies: Response[], account: Partial<Record<string, unknown
 
   const relay = createOwnerRelay(async () => catalogValue as typeof catalog, () => ({
     endpoint: 'https://example.test/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher
-  }), () => NOW)
+  }), () => NOW, undefined, () => thisDevice)
 
   return {
     relay,
@@ -128,6 +133,19 @@ describe('the owner\u2019s Macs on each plan', () => {
       { id: mini, name: 'Mac mini', kind: 'mac-mini', online: false, models: [sol.id] }
     ])
     expect(plans?.machines?.claude).toBeUndefined()
+  })
+
+  it('marks the Mac the window runs on, so the place icon can prefer it (owner 2026-11-29)', async () => {
+    const { relay } = ownerRelay([Response.json({ revision: 1, selection: null })], {
+      codex: accountRead('codex', [
+        { deviceServiceId: laptop, status: 'connected', observedAt: NOW, displayName: 'MacBook Air' },
+        { deviceServiceId: mini, status: 'connected', observedAt: NOW, displayName: 'Mac mini' }
+      ])
+    }, catalog, laptop)
+
+    const plans = await relay.readPlans(principal)
+
+    expect(plans?.machines?.codex?.map(machine => [machine.id, machine.thisMac])).toEqual([[laptop, true], [mini, undefined]])
   })
 
   it('shows only the Macs the owner allowed once a plan is allowed on some', async () => {

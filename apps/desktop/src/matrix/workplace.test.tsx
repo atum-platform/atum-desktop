@@ -375,7 +375,7 @@ describe('Matrix Workplace for a person, not an operator', () => {
       )
     ).toEqual(['routines', 'drive', 'store'])
 
-    for (const name of ['Routines', 'Atum Drive', 'Store']) {
+    for (const name of ['Routines', 'Atum Drive', 'Discover']) {
       expect(within(everyday).getByRole('button', { name })).toBeTruthy()
     }
 
@@ -421,7 +421,7 @@ describe('Matrix Workplace for a person, not an operator', () => {
     const first = renderWorkplace(props)
     expect(screen.getByRole('button', { name: 'Routines' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Atum Drive' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Store' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Discover' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'For developers' })).toBeNull()
     for (const name of ['Model & Memory', 'Providers', 'Connections', 'MCP servers']) {
       expect(screen.queryByRole('button', { name })).toBeNull()
@@ -450,7 +450,7 @@ describe('Matrix Workplace for a person, not an operator', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Atum Drive' }))
     expect(onOpenDrive).toHaveBeenCalledOnce()
-    fireEvent.click(screen.getByRole('button', { name: 'Store' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discover' }))
     expect(onOpenStore).toHaveBeenCalledOnce()
     fireEvent.click(screen.getByRole('button', { name: 'Routines' }))
     expect(onOpenRoutines).toHaveBeenLastCalledWith('agent-1')
@@ -484,7 +484,7 @@ describe('Matrix Workplace for a person, not an operator', () => {
     const everyday = window.document.querySelector('[data-matrix-workplace-everyday]') as HTMLElement
     expect(within(everyday).getAllByRole('button').map(card => card.getAttribute('data-matrix-workplace-surface'))).toEqual(['drive'])
     expect(within(everyday).queryByRole('button', { name: 'Routines' })).toBeNull()
-    expect(within(everyday).queryByRole('button', { name: 'Store' })).toBeNull()
+    expect(within(everyday).queryByRole('button', { name: 'Discover' })).toBeNull()
   })
 
   it('frames a page with a breadcrumb that names it and returns to the list with For developers still open', async () => {
@@ -593,7 +593,7 @@ describe('Matrix Workplace for a person, not an operator', () => {
       name: 'Back to the Store'
     })
 
-    expect(back.textContent).toBe('Store')
+    expect(back.textContent).toBe('Discover')
     fireEvent.click(back)
     expect(onExit).toHaveBeenCalledOnce()
   })

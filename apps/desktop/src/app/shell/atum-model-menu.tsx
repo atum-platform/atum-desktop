@@ -74,6 +74,11 @@ export function AtumModelMenu({
     }
   }, [])
   const recommended = atumModelSliderOptions(providers)
+  // The retired `binh-minh` alias is served as GPT-6 Luna, the same model as `nguyet-thuc`: with the
+  // monikers retired (owner 2026-11-27) both read "GPT-6 Luna", so the list names it once.
+  const listed = recommended.some(option => option.model === 'nguyet-thuc')
+    ? recommended.filter(option => option.model !== 'binh-minh')
+    : recommended
   const options = fixedModel ? atumThinkingSliderOptions(providers, fixedModel) : recommended
 
   const select = async (option: AtumModelSliderOption, nextMode?: string | null) => {
@@ -190,7 +195,7 @@ export function AtumModelMenu({
               <span className="mt-0.5 block text-xs text-(--atum-ink-muted)">{copy.modelDefaultDescription}</span>
             </span>
           </DropdownMenuRadioItem>
-          {recommended.map(option => (
+          {listed.map(option => (
             <DropdownMenuRadioItem
               className="mx-1 px-2 py-2 text-[13px]"
               disabled={pending || option.unavailable}

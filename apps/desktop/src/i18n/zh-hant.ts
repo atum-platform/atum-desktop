@@ -235,7 +235,7 @@ export const zhHant = defineLocale({
       purchaseUncertain:
         '商店暫時沒有回應，目前還不知道你的 Proton 是否已被扣除。再次購買前請點「檢查狀態」：成功了會顯示出來，沒成功則不會扣費。',
       checkPurchase: '檢查狀態',
-      title: '商店',
+      title: '探索',
       subtitle: '可以加入 Atum 的應用程式、技能和聯絡人。',
       peopleHint: '用完整的 @名稱 尋找。Atum 不會列出使用者。',
       placeholder: '輸入完整的 @名稱',
@@ -289,7 +289,7 @@ export const zhHant = defineLocale({
     nav: {
       aria: '主導覽',
       relaunchUpdate: '重新啟動以更新',
-      discover: '商店',
+      discover: '探索',
       settings: '設定',
       account: '帳戶',
       usage: '用量',
@@ -4329,8 +4329,8 @@ export const zhHant = defineLocale({
     agentCancel: '取消',
     navigation: '主要導覽',
     home: '聊天',
-    discover: '商店',
-    discoverUnavailable: '商店目前無法使用',
+    discover: '探索',
+    discoverUnavailable: '「探索」目前無法使用',
     workplace: '團隊空間',
     drive: 'Atum Drive',
     account: '帳號',

@@ -114,7 +114,7 @@ describe('Vietnamese-first P0 copy', () => {
       relaunchUpdate: 'Khởi động lại để cập nhật',
       launcher: 'Điều hướng',
       home: 'Trang chính',
-      discover: 'Cửa hàng',
+      discover: 'Khám phá',
       workplaceSoon: 'Nơi làm việc · Sắp có',
       settings: 'Cài đặt',
       account: 'Tài khoản',

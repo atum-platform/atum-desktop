@@ -7,7 +7,7 @@
 // It exercises Moon's declared look pack without app-specific renderer knowledge. The assertions
 // cover the ordinary chat, split side panel, expanded/full-frame panel, the full-width card after
 // closing a previously mounted panel, system light/dark modes, and the supported wide-window
-// widths. They use Chromium's computed pseudo-element paint, which jsdom cannot provide.
+// widths. They also check the computed paint of declared and default bubbles.
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright-core'
 
@@ -99,9 +99,55 @@ async function lookState(page) {
   })
 }
 
+async function assertBubbles(page, selector, expected) {
+  const bubbles = page.locator(`[data-atum-chat] ${selector}:visible`)
+  await bubbles.first().waitFor()
+  const paints = await bubbles.evaluateAll(elements =>
+    elements.map(bubble => {
+      const style = getComputedStyle(bubble)
+      const text = bubble.querySelector('.aui-md p') ?? bubble
+
+      return {
+        fill: style.backgroundColor,
+        ink: getComputedStyle(text).color,
+        border: style.borderTop,
+        radii: [
+          style.borderTopLeftRadius,
+          style.borderTopRightRadius,
+          style.borderBottomRightRadius,
+          style.borderBottomLeftRadius
+        ],
+        backdrop: style.backdropFilter,
+        opacity: style.opacity,
+        blend: style.mixBlendMode
+      }
+    })
+  )
+
+  for (const paint of paints) {
+    assert.deepEqual(paint, { ...expected, backdrop: 'none', opacity: '1', blend: 'normal' }, page.url())
+  }
+}
+
+const moonBubble = {
+  fill: 'rgb(255, 255, 255)',
+  ink: 'rgb(21, 21, 21)',
+  border: '1px solid rgb(221, 223, 231)',
+  radii: ['20px', '20px', '20px', '6px']
+}
+
 try {
   for (const colorScheme of ['light', 'dark']) {
     const context = await browser.newContext({ colorScheme, viewport: { width: widths[0], height: 900 } })
+
+    // The playground loads the browser policy through Workbench. Vite's browser-only Node stub
+    // cannot expose isIP, and these fixtures never validate a browser destination.
+    await context.route(/__vite-browser-external:node:net/u, route =>
+      route.fulfill({
+        contentType: 'text/javascript',
+        body: 'export const isIP = () => 0; export default { isIP };'
+      })
+    )
 
     for (const width of widths) {
       const page = await context.newPage()
@@ -111,7 +157,16 @@ try {
 
       assertCover(await lookState(page), `${colorScheme} ${width}px full chat`)
 
-      await page.getByRole('button', { name: 'Show side panel' }).click()
+      if (width === widths[0]) {
+        await assertBubbles(page, '.matrix-chat-bubble', moonBubble)
+        await assertBubbles(page, '.composer-human-message', {
+          ...moonBubble,
+          fill: 'rgb(247, 246, 242)',
+          radii: ['20px', '20px', '6px', '20px']
+        })
+      }
+
+      await page.locator('[data-matrix-app-functions]').click()
       await page.waitForSelector('[data-atum-workspace]:not([hidden])')
       assertCover(await lookState(page), `${colorScheme} ${width}px split side panel`)
 
@@ -127,6 +182,27 @@ try {
 
       await page.close()
     }
+
+    const page = await context.newPage()
+    await page.goto(`${base}/matrix-playground.html?scenario=chat-andy-app&lang=en&evidence=1`)
+    await assertBubbles(page, '.matrix-chat-bubble', {
+      fill: 'rgb(255, 255, 255)',
+      ink: 'rgb(21, 26, 34)',
+      border: '1px solid rgb(213, 219, 227)',
+      radii: Array(4).fill('20px')
+    })
+
+    await page.goto(`${base}/matrix-playground.html?scenario=chat-andy-background-only&lang=en&evidence=1`)
+    const chat = page.locator('[data-atum-chat][data-atum-look="pack"]')
+    await chat.waitFor()
+    assert.equal(await chat.getAttribute('data-atum-look-tokens'), null)
+    const dark = (await chat.getAttribute('data-atum-look-tone')) === 'dark'
+    await assertBubbles(page, '.matrix-chat-bubble', {
+      fill: dark ? 'rgb(42, 43, 49)' : 'rgb(235, 237, 240)',
+      ink: dark ? 'rgb(236, 237, 240)' : 'rgb(27, 29, 34)',
+      border: '0px solid rgba(0, 0, 0, 0)',
+      radii: Array(4).fill('18px')
+    })
 
     await context.close()
   }

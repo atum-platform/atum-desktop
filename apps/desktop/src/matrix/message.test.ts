@@ -1198,7 +1198,7 @@ it('projects the agent’s fallback notice (agent-turns/1.7) and never a strange
 it('projects the agent’s Google switch line (S2) and never yours or a malformed one', () => {
   const content = {
     msgtype: 'm.notice',
-    body: 'I’m continuing with Nguyệt Thực for your Google information.',
+    body: 'I’m continuing with GPT-6 Luna for your Google information.',
     'io.atum.presentation': { version: 1, code: 'google_route_switched', args: { servedBy: 'nguyet-thuc' } }
   }
 

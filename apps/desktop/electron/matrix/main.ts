@@ -899,7 +899,8 @@ import {
 import { readMatrixPetIntentSurface } from './pet-intent-surface'
 import { MatrixPetDisplay } from './pet-overlay-preferences'
 import { MatrixPetOverlayService } from './pet-overlay-service'
-import { MatrixPets } from './pets'
+import { MatrixPetReadLog, matrixPetReadOutcome } from './pet-read-log'
+import { MatrixPets, matrixPetScopeOwner } from './pets'
 import { readMatrixPlanAcknowledgment, saveMatrixPlanAcknowledgment } from './plan-acknowledgment'
 import { createMatrixPresenceLifecycle } from './presence-lifecycle'
 import { MatrixProfiles } from './profile'
@@ -1960,6 +1961,7 @@ const googleFenceLog = new MatrixGoogleFenceLog(line => console.warn(line))
 const undecryptableLog = new MatrixUndecryptableLog(line => console.warn(line))
 /** The chat companion's restarts and what she is doing, already rate-limited by the window. */
 const petDiagnosticLog = new MatrixPetDiagnosticLog(line => console.warn(line))
+const petReadLog = new MatrixPetReadLog(line => console.warn(line))
 /** One line per assistant when what the window offers for it changes (Q4, agent-actions-log.ts). */
 const agentActionsLog = new MatrixAgentActionsLog(line => console.warn(line))
 /** A controller invite and its already-joined main can repeat on every sync; retain only a closed,
@@ -4189,6 +4191,38 @@ function petScopeToken() {
   const scope = account?.appScope()
 
   return scope ? `${scope.accountKey}:${scope.generation}` : undefined
+}
+
+/**
+ * The signed-in person's platform principal (`/me`), kept per pet scope. A pet read is portable
+ * (account.ts `agentPet`: no executor enrollment needed), but its scope took the owner from this
+ * Mac's executor enrollment for the agent, so a Mac without a matching one (a cloud agent made on
+ * another Mac, a replaced executor) never showed a pet (owner 2026-11-29, the MacBook). Read once,
+ * in the background, the first time a pet scope needs it.
+ */
+let petOwner: { scope: string; principal: string } | undefined
+let petOwnerReading: Promise<void> | undefined
+
+function petOwnerPrincipal(scope: string): string | undefined {
+  if (petOwner?.scope === scope) {
+    return petOwner.principal
+  }
+
+  if (!petOwnerReading && account) {
+    petOwnerReading = account
+      .readDomain(false)
+      .then(identity => {
+        if (petScopeToken() === scope && typeof identity.principal === 'string' && identity.principal) {
+          petOwner = { scope, principal: identity.principal }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        petOwnerReading = undefined
+      })
+  }
+
+  return undefined
 }
 
 async function privatePetIntentSurface(
@@ -18238,12 +18272,15 @@ async function start() {
 
       const agent = allAgents().find(each => !each.closed && each.agentPrincipal === target.agent)
       const identity = agent && enrollmentOf(agent).identity
+      const owner = agent?.assistantId
+        ? matrixPetScopeOwner(identity, target.agent, () => petOwnerPrincipal(target.scope))
+        : undefined
 
-      return agent?.assistantId && identity?.agentPrincipal === target.agent
+      return agent?.assistantId && owner
         ? {
             key: scope.accountKey,
             generation: scope.generation,
-            owner: identity.principal,
+            owner,
             agent: target.agent,
             assistantId: agent.assistantId,
             isDefault: agent === productAgent()
@@ -22371,7 +22408,19 @@ async function start() {
         }
 
         if (request.kind === 'petRead') {
-          return pets.read(request.target)
+          const agent = typeof request.target.agent === 'string' ? request.target.agent : ''
+
+          return pets.read(request.target).then(
+            view => {
+              petReadLog.observe(agent, matrixPetReadOutcome(view))
+
+              return view
+            },
+            (error: unknown) => {
+              petReadLog.observe(agent, matrixPetReadOutcome(undefined, error))
+              throw error
+            }
+          )
         }
 
         if (request.kind === 'petCatalog') {

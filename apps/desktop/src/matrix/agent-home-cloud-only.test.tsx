@@ -27,7 +27,7 @@ const MODEL = {
   source: 'atum' as const,
   providerLabel: 'Atum',
   model: 'nguyet-thuc',
-  modelLabel: 'Nguyệt Thực 1.3',
+  modelLabel: 'GPT-6 Luna',
   effort: 'medium' as const,
   efforts: ['low', 'medium', 'high'] as const,
   available: true

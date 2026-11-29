@@ -3960,7 +3960,7 @@ export interface Translations {
     /** The conversation's model picker: the default model (never named until Atum serves its own),
      * its line, a legacy pick's line, and the way to the agent's Model & Memory settings. */
     modelPicker: string
-    /** The line-up's one-line descriptors: Nguyệt Thực, Nhật Thực and Thái Cực. */
+    /** The line-up's one-line descriptors: GPT-6 Luna, GPT-6.1 Terra and Sonnet 5.5. */
     modelHard: string
     modelFlagship: string
     modelDefaultName: string

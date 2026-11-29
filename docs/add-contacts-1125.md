@@ -25,7 +25,7 @@ invites an email with no account to sign up. Accepting the invitation connects t
 
 ## Platform (atum-platform `feat/add-contacts-invite-1125`)
 
-Migration 0550, the `/aliases/invite` and `/aliases/accept` routes, the `/j` `contact` landing and the contact
+Migration 0558, the `/aliases/invite` and `/aliases/accept` routes, the `/j` `contact` landing and the contact
 outbox, all on the Team Space invitation keys and SES sender. Details: `docs/operations/team-space-invite-mail.md`
 ("Personal contact invitations") there.
 
@@ -47,3 +47,9 @@ which shoots the real window on playground fixtures.
 The Start a chat footer opens Add contacts. New assistant stays at the foot of
 the roster's Assistants section, including for cloud-only primary assistants.
 The roster-create suite covers both entry points and the email invitation states.
+
+## Settings train integration, 2026-11-29
+
+Merged `train/desktop-1129b` after main. The account view keeps the Settings
+train's navigation and uses the contact invite hook before sending an
+unrecognized join link to Team Space. Platform now allocates migration 0558.

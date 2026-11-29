@@ -24,6 +24,7 @@ import {
   matrixAgentDeskSentFiles,
   matrixAgentDeskSteers
 } from './agent-desk-model'
+import { $matrixSettingsRequest } from './settings-requests'
 import { MatrixAgentWorking } from './typing-indicator'
 import { MatrixWorkbench } from './workbench'
 
@@ -408,6 +409,11 @@ describe('the agent tab', () => {
     expect(rows[0]).toBe(inUse)
     expect(rows[1]?.textContent).toContain('Mac Studio')
     expect(within(desk).getAllByText(en.devices)).toHaveLength(1)
+
+    // One short link to where a Mac's authority changes (Settings › Devices & Macs › Your Macs); Stop stays here.
+    $matrixSettingsRequest.set(null)
+    fireEvent.click(sections[1]!.querySelector<HTMLElement>('[data-agent-desk-devices-settings]')!)
+    expect($matrixSettingsRequest.get()?.pane).toBe('yourMacs')
 
     await act(async () => {
       fireEvent.click(within(inUse).getByRole('button', { name: en.stop }))

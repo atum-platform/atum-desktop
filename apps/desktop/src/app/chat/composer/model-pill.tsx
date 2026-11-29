@@ -74,7 +74,7 @@ export function ModelPill({
       {currentModel.trim() ? (
         <span className="truncate">
           {atumShellEnabled
-            ? (workspaceProtected ? 'Bình Minh · Gemini' : displayModelName(currentModel))
+            ? (workspaceProtected ? 'Gemini' : displayModelName(currentModel))
             : formatModelStatusLabel(currentModel, { fastMode, reasoningEffort })}
         </span>
       ) : (
