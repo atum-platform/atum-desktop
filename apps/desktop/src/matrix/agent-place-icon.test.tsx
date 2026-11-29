@@ -78,15 +78,27 @@ describe('AgentPlaceFor', () => {
     expect(view.container.querySelector('#place')?.textContent).toBe('Works on Mac mini, which is off')
   })
 
-  it('draws nothing while unknown: before the read, after a failed read, with two Macs on', async () => {
+  it('draws nothing before the read, then a generic Mac for two Macs on (owner 2026-11-29: every agent)', async () => {
     let settle: (value: WorkAgentPlans | null) => void = () => undefined
     bridge(() => new Promise(resolve => (settle = resolve)))
-    const view = render(wrap(<AgentPlaceFor accountUserId={owner} agent={agent('moon')} />))
+    const view = render(wrap(<AgentPlaceFor accountUserId={owner} agent={agent('moon')} labelId="place" />))
 
     expect(view.container.querySelector('[data-agent-place]')).toBeNull()
     await act(async () => settle(plansFor(onPlan('opus'), [mini, air])))
+
+    const icon = view.container.querySelector<HTMLElement>('[data-agent-place]')
+
+    expect(icon?.dataset.agentPlace).toBe('macs')
+    expect(icon?.dataset.agentPlaceMachine).toBe('desktop')
+    expect(view.container.querySelector('#place')?.textContent).toBe('Working on your Macs')
+  })
+
+  it('draws nothing after a failed read', async () => {
+    bridge(async () => null)
+    const view = render(wrap(<AgentPlaceFor accountUserId={owner} agent={agent('moon')} />))
+
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
     expect(view.container.querySelector('[data-agent-place]')).toBeNull()
-    expect(view.container.textContent).toBe('')
   })
 
   it('reuses the pickers’ shared entry and reads once for many surfaces', async () => {

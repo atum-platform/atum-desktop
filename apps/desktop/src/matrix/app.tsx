@@ -2455,7 +2455,7 @@ function MatrixComposer({
   // composer enforces), so a cloud assistant's chat offers the attach entry like any other.
   const cloudAssistant = Boolean(cloudRoomAgent(snapshot, room))
   // This room's agent answers in the cloud: its model is the server's choice, read from the
-  // platform's model-choice offer (`cloudModel`). No offer leaves Nguyệt Thực, as before.
+  // platform's model-choice offer (`cloudModel`). No offer leaves GPT-6 Luna, as before.
   const roomAgent = snapshot.agents?.find(agent => agent.principal === room.agentPrincipal)
   const cloudAnswering = roomAgent?.answering === 'cloud'
   // The selected room's own assistant, not the default one: an agent's model catalog is its own.
@@ -4136,18 +4136,22 @@ function MatrixComposer({
                 >
                   <span aria-hidden className="block size-2.5 rounded-[0.1875rem] bg-current" />
                 </button>
-              ) : !disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
-                !threadRootId && !recipient && !directBotId && !mode && !staged && !draftText.trim() &&
-                voiceRoom && window.atumMatrix.voice ? (
-                <MatrixVoiceStart start={() => void voiceNote.start()} />
               ) : (
-                <MatrixSendButton
-                  disabled={disabled || paused || sending}
-                  editing={mode?.kind === 'edit'}
-                  file={Boolean(staged) && mode?.kind !== 'edit'}
-                  label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
-                  onSendFile={() => void sendMessage('', staged).catch(() => {})}
-                />
+                <>
+                  {/* Voice notes sit beside Send, never in its place (owner 2026-11-29). */}
+                  {!disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
+                    !threadRootId && !recipient && !directBotId && !mode && !staged && !draftText.trim() &&
+                    voiceRoom && window.atumMatrix.voice && (
+                    <MatrixVoiceStart start={() => void voiceNote.start()} />
+                  )}
+                  <MatrixSendButton
+                    disabled={disabled || paused || sending}
+                    editing={mode?.kind === 'edit'}
+                    file={Boolean(staged) && mode?.kind !== 'edit'}
+                    label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
+                    onSendFile={() => void sendMessage('', staged).catch(() => {})}
+                  />
+                </>
               )}
             </>
           }
@@ -6967,11 +6971,13 @@ function MatrixRoster({
         />
         <MatrixRosterFilterButton
           available={rosterFilters}
+          onSearchScopeChange={changeSearchScope}
           onValueChange={filter => {
             if (snapshot.identity?.userId) {
               rememberMatrixRosterFilter(snapshot.identity.userId, filter)
             }
           }}
+          searchScope={searchScope}
           value={rosterFilter}
         />
         <MatrixStartChatButton
@@ -6980,15 +6986,6 @@ function MatrixRoster({
           onCreate={kind => setCreating({ kind })}
         />
       </MatrixPanelSearchRow>
-      <div aria-label={t.atum.roster.search} className="flex gap-1 px-3 pb-1.5" role="group">
-        {(['plain', 'device'] as const).map(scope => (
-          <button aria-pressed={scope === searchScope}
-            className="rounded-full px-2 py-0.5 text-xs text-(--atum-ink-muted) aria-pressed:bg-(--atum-fill-soft) aria-pressed:text-(--atum-ink)"
-            key={scope} onClick={() => changeSearchScope(scope)} type="button">
-            {searchCopy[scope]}
-          </button>
-        ))}
-      </div>
       <MatrixRosterCreate
         creating={creating}
         onConversationCreated={onConversationCreated}

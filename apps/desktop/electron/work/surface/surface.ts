@@ -33,6 +33,8 @@ export interface WorkSurfaceParts {
   session: { openOwnerView(createView: (incarnation: WorkIncarnation) => Promise<OwnerViewPort>, signal: AbortSignal): Promise<OpenOwnerView> }
   /** S's per-account Work off marker (§8.5). Off: nothing starts, the page says so. */
   enabled(): boolean
+  /** Work's providers answered for the running server (its native plans are known). */
+  plansReady?(): boolean
   /** S's balance read for the Atum provider (`readModelAccess`). */
   readAccess?(): Promise<WorkAccess>
   readPlanUsage?(): Promise<MatrixWorkProjection['planLimits']>
@@ -144,6 +146,7 @@ export class WorkSurface {
       ...(this.guest ? { guest: this.guest } : {}),
       ...(this.planLimits?.length ? { planLimits: this.planLimits } : {}),
       ...(this.planStatusRevision ? { planStatusRevision: this.planStatusRevision } : {}),
+      ...(parts.plansReady ? { plansReady: parts.plansReady() } : {}),
       view: this.viewState(parts),
       protons: this.protons
     }

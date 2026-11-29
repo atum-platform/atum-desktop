@@ -227,10 +227,10 @@ export function ModelMenuPanel({ gateway, onSelectModel, profile = 'default', re
 
   if (atumShellEnabled && workspaceProtected) {
     return <div className="p-3 text-xs" data-testid="protected-model-menu">
-      <p className="text-sm font-medium">Bình Minh · Gemini</p>
+      <p className="text-sm font-medium">Gemini</p>
       <p className="mt-2 leading-relaxed text-(--atum-ink-muted)">{UTILITY_COPY[locale].workspaceProtectedNote}</p>
       <DropdownMenuItem className="mt-2" onSelect={() => void onSelectModel({ model: 'binh-minh', provider: 'atum-managed', sessionId: activeSessionId || undefined })}>
-        Bình Minh · Gemini
+        Gemini
       </DropdownMenuItem>
     </div>
   }

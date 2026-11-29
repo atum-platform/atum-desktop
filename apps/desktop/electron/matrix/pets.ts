@@ -21,6 +21,20 @@ export interface MatrixPetScope {
   isDefault: boolean
 }
 
+/**
+ * Whose pet choice a read asks for: this Mac's executor enrollment names the owner when it is this
+ * agent's; otherwise the platform's principal for the signed-in person (`/me`). A pet read needs no
+ * executor (account.ts `agentPet`), so a Mac without a matching enrollment still shows pets (owner
+ * 2026-11-29: none on the MacBook). Undefined while neither is known; `platformOwner` starts its read.
+ */
+export function matrixPetScopeOwner(
+  identity: { agentPrincipal?: string; principal: string } | null | undefined,
+  agent: string,
+  platformOwner: () => string | undefined
+): string | undefined {
+  return identity?.agentPrincipal === agent ? identity.principal : platformOwner()
+}
+
 /** The pet a default agent with no saved pet shows, at the size the platform seeds for
  * new accounts and the picker saves on a first choice. */
 const STAND_IN = { slug: 'gigi', scale: MATRIX_PET_DEFAULT_SCALE } as const

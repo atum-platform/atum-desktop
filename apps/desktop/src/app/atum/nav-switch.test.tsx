@@ -34,13 +34,13 @@ afterEach(() => {
 })
 
 describe('AtumNavSwitch', () => {
-  it('is one navigation with Home current, the Store, a divider and a disabled Workplace', () => {
+  it('is one navigation with Home current, Discover, a divider and a disabled Workplace', () => {
     renderSwitch()
 
     const nav = screen.getByRole('navigation', { name: 'Main navigation' })
     expect(nav.querySelector('.atum-nav-divider')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Home' }).getAttribute('aria-current')).toBe('page')
-    expect(screen.getByRole('button', { name: 'Store' }).getAttribute('aria-current')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Discover' }).getAttribute('aria-current')).toBeNull()
 
     const workplace = screen.getByRole('button', { name: 'Workplace · Coming soon' })
     expect(workplace.getAttribute('aria-disabled')).toBe('true')
@@ -51,9 +51,9 @@ describe('AtumNavSwitch', () => {
   it('switches the destination and moves the current mark', () => {
     renderSwitch()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Store' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Discover' }))
     expect($railDestination.get()).toBe('discover')
-    expect(screen.getByRole('button', { name: 'Store' }).getAttribute('aria-current')).toBe('page')
+    expect(screen.getByRole('button', { name: 'Discover' }).getAttribute('aria-current')).toBe('page')
     expect(screen.getByRole('button', { name: 'Home' }).getAttribute('aria-current')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Home' }))
@@ -65,7 +65,7 @@ describe('AtumNavSwitch', () => {
 
     expect(screen.getByRole('navigation', { name: 'Điều hướng chính' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Trang chính' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Cửa hàng' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Khám phá' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Nơi làm việc · Sắp có' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Nơi làm việc · Sắp có' }))
     expect(screen.getByRole('dialog').textContent).toContain('Chỗ này chưa sẵn sàng.')

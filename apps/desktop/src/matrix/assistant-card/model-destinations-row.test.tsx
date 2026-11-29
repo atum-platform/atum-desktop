@@ -271,7 +271,7 @@ describe('the assistant card’s model rows', () => {
     )
 
     expect(screen.getByText('ChatGPT · GPT-5.6 Luna')).toBeTruthy()
-    expect(screen.queryByText('Nguyệt Thực 1.3')).toBeNull()
+    expect(screen.queryByText('GPT-6 Luna')).toBeNull()
   })
 
   it('names a saved OpenRouter shelf model on the cloud row, never Atum’s fallback or “Đề xuất”', async () => {
@@ -328,7 +328,7 @@ describe('the assistant card’s model rows', () => {
 
     const rows = screen.getAllByRole('button', { name: /^Mô hình/ })
     expect(rows).toHaveLength(1)
-    expect(within(rows[0]).getByText('Nguyệt Thực 1.3')).toBeTruthy()
+    expect(within(rows[0]).getByText('GPT-6 Luna')).toBeTruthy()
     expect(rows[0].textContent).not.toContain('Đề xuất')
     expect(screen.queryByText(/MacBook Air/)).toBeNull()
     await waitFor(() => expect(read).toHaveBeenCalledWith(AGENT))
@@ -350,8 +350,8 @@ describe('the assistant card’s model rows', () => {
 
     const rows = screen.getAllByRole('button', { name: /^Mô hình/ })
     expect(rows).toHaveLength(1)
-    expect(within(rows[0]).getByText('Nhật Thực 1.1')).toBeTruthy()
-    expect(screen.queryByText('Nguyệt Thực 1.3')).toBeNull()
+    expect(within(rows[0]).getByText('GPT-6.1 Terra')).toBeTruthy()
+    expect(screen.queryByText('GPT-6 Luna')).toBeNull()
   })
 
   it('opens the composer’s same picker for the cloud host, with the line-up descriptors and no cost line', async () => {
@@ -367,9 +367,9 @@ describe('the assistant card’s model rows', () => {
         row.getAttribute('data-matrix-model-route')?.startsWith('atum:')
       )
     ).toHaveLength(3)
-    expect(modelRow(card, NGUYET).textContent).toMatch(/Nguyệt Thực 1\.3.*Phù hợp tác vụ hàng ngày/)
-    expect(modelRow(card, NHAT).textContent).toMatch(/Nhật Thực 1\.1.*Phù hợp với tác vụ khó khăn/)
-    expect(modelRow(card, THAI).textContent).toMatch(/Thái Cực.*Mô hình quyền năng nhất.*Sắp có/)
+    expect(modelRow(card, NGUYET).textContent).toMatch(/GPT-6 Luna.*Phù hợp tác vụ hàng ngày/)
+    expect(modelRow(card, NHAT).textContent).toMatch(/GPT-6\.1 Terra.*Phù hợp với tác vụ khó khăn/)
+    expect(modelRow(card, THAI).textContent).toMatch(/Sonnet 5.5.*Mô hình quyền năng nhất.*Sắp có/)
     expect(card.textContent).not.toMatch(/20×/u)
 
     fireEvent.click(modelRow(card, NHAT))
@@ -412,7 +412,7 @@ describe('the assistant card’s model rows', () => {
     await waitFor(() => expect(write).toHaveBeenCalledWith(AGENT, MAC, 'nguyet-thuc'))
     await waitFor(() =>
       expect(
-        within(destinationButton('mac')).getByText('Nguyệt Thực 1.3')
+        within(destinationButton('mac')).getByText('GPT-6 Luna')
       ).toBeTruthy()
     )
   })
@@ -459,7 +459,7 @@ describe('the assistant card’s model rows', () => {
     expect(screen.getByRole('dialog', { name: 'Mô hình' })).toBe(card)
   })
 
-  it('keeps the cloud to what the server offers: Nhật Thực is “Sắp có” until dispatch serves it', async () => {
+  it('keeps the cloud to what the server offers: GPT-6.1 Terra is “Sắp có” until dispatch serves it', async () => {
     renderRow(view([choice({ models: ['nguyet-thuc'], unavailable: ['nhat-thuc'] })]))
     fireEvent.click(screen.getByRole('button', { name: /^Mô hình/ }))
     const card = await dialog()
@@ -497,7 +497,7 @@ describe('the assistant card’s model rows', () => {
       source: 'atum' as const,
       providerLabel: 'Atum',
       model: 'nguyet-thuc',
-      modelLabel: 'Nguyệt Thực 1.3',
+      modelLabel: 'GPT-6 Luna',
       effort: 'medium' as const,
       efforts: ['low', 'medium', 'high'] as const,
       available: true
@@ -593,7 +593,7 @@ describe('the assistant card’s model rows', () => {
 
     await waitFor(() => expect(write).toHaveBeenCalled())
     expect(
-      within(destinationButton('mac')).getByText('Nhật Thực 1.1')
+      within(destinationButton('mac')).getByText('GPT-6.1 Terra')
     ).toBeTruthy()
   })
 
@@ -603,7 +603,7 @@ describe('the assistant card’s model rows', () => {
     await dialog()
 
     const mac = destinationButton('mac')
-    expect(within(mac).getByText('Nhật Thực 1.1')).toBeTruthy()
+    expect(within(mac).getByText('GPT-6.1 Terra')).toBeTruthy()
   })
 
   it('keeps the server’s daily cap off the assistant card', () => {
@@ -680,7 +680,7 @@ describe('the assistant card’s model rows', () => {
     renderRow(view(), { fresh: view([choice({ current: 'nhat-thuc', recommended: false })]) })
 
     await waitFor(() =>
-      expect(within(screen.getByRole('button', { name: /^Mô hình/ })).getByText('Nhật Thực 1.1')).toBeTruthy()
+      expect(within(screen.getByRole('button', { name: /^Mô hình/ })).getByText('GPT-6.1 Terra')).toBeTruthy()
     )
   })
 })

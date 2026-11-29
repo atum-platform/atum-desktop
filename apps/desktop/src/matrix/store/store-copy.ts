@@ -179,7 +179,7 @@ const ZH_HANT_NOT_DONE: NotDone = {
 }
 
 const en: MatrixStoreCopy = {
-  title: 'Store',
+  title: 'Discover',
   discover: 'Discover',
   subtitle: 'Skills, assistants and apps that give Atum new abilities.',
   search: 'Search the store',
@@ -297,7 +297,7 @@ const en: MatrixStoreCopy = {
 }
 
 const vi: MatrixStoreCopy = {
-  title: 'Cửa hàng',
+  title: 'Khám phá',
   discover: 'Cửa hàng',
   subtitle: 'Kỹ năng, trợ lý và ứng dụng giúp Atum có thêm khả năng.',
   search: 'Tìm trong cửa hàng',
@@ -415,7 +415,7 @@ const vi: MatrixStoreCopy = {
 }
 
 const ja: MatrixStoreCopy = {
-  title: 'ストア',
+  title: '見つける',
   discover: '見つける',
   subtitle: 'Atum に新しい機能を加えるスキル、アシスタント、アプリ。',
   search: 'ストアを検索',
@@ -533,7 +533,7 @@ const ja: MatrixStoreCopy = {
 }
 
 const zh: MatrixStoreCopy = {
-  title: '商店',
+  title: '发现',
   discover: '发现',
   subtitle: '为 Atum 增添新能力的技能、助手和应用。',
   search: '搜索商店',
@@ -649,7 +649,7 @@ const zh: MatrixStoreCopy = {
 }
 
 const zhHant: MatrixStoreCopy = {
-  title: '商店',
+  title: '探索',
   discover: '探索',
   subtitle: '為 Atum 增添新能力的技能、助理和應用程式。',
   search: '搜尋商店',
