@@ -32,7 +32,7 @@ describe('the OpenRouter shelf', () => {
     }
   })
 
-  it('names the model without its maker, keeps the maker apart, and labels one that costs more than Nhật Thực', () => {
+  it('names the model without its maker, keeps the maker apart, and labels one that costs more than GPT-6.1 Terra', () => {
     expect(matrixShelfModelView(row())).toEqual({
       alias: 'opus',
       name: 'Claude Opus 5.5',
@@ -44,11 +44,11 @@ describe('the OpenRouter shelf', () => {
       defaultEffort: 'high'
     })
 
-    // Nhật Thực's own price (2 / 10 USD) is not "more".
+    // GPT-6.1 Terra's own price (2 / 10 USD) is not "more".
     expect(matrixShelfModelView(row({ alias: 'sonnet', inputUsdPerMtok: '2', outputUsdPerMtok: '10' }))?.costly).toBe(
       false
     )
-    // Either figure above Nhật Thực is enough.
+    // Either figure above GPT-6.1 Terra is enough.
     expect(matrixShelfModelView(row({ alias: 'gemini-pro', inputUsdPerMtok: '2', outputUsdPerMtok: '12' }))?.costly).toBe(
       true
     )

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { Button } from '@/components/ui/button'
+import { Tip } from '@/components/ui/tooltip'
 import { ArrowUp, AudioLines, Square, Trash2 } from '@/lib/icons'
 
 import {
@@ -163,11 +165,18 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void) {
   return { state, start, stop, cancel, send, peaks, dismissConsent }
 }
 
+/**
+ * Voice notes are a secondary control beside the send arrow, never in its place (owner 2026-11-29:
+ * "i don't like that the default send button is now the squiggly voice line - change it back"):
+ * the same quiet ghost icon button as dictation, so the round ink button is always Send.
+ */
 export function MatrixVoiceStart({ start }: { start(): void }) {
   return (
-    <button aria-label="Record voice note" className="atum-composer-send" onClick={start} type="button">
-      <AudioLines aria-hidden className="size-4" />
-    </button>
+    <Tip label="Record voice note">
+      <Button aria-label="Record voice note" data-matrix-voice-note-start onClick={start} size="icon" type="button" variant="ghost">
+        <AudioLines aria-hidden />
+      </Button>
+    </Tip>
   )
 }
 

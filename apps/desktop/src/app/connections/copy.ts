@@ -14,6 +14,8 @@ const MAKERS: Record<AccountPlan, string> = { codex: 'OpenAI', claude: 'Anthropi
 export interface ConnectionsWords {
   /** Settings › Connections section titles. */
   subscriptions: string
+  /** Settings › Connections' first heading (mockup st-03). */
+  aiPlans: string
   dataAndTools: string
   /** One row's one line. */
   onMacs(names: string): string
@@ -55,7 +57,8 @@ export interface ConnectionsWords {
 
 const en: ConnectionsWords = {
   subscriptions: 'Subscriptions',
-  dataAndTools: 'Data and tools',
+  aiPlans: 'AI plans',
+  dataAndTools: 'Apps & data',
   onMacs: names => `On ${names}`,
   lastSeen: names => `Last seen on ${names}`,
   notConnected: 'Not connected',
@@ -95,7 +98,8 @@ const en: ConnectionsWords = {
 
 const vi: ConnectionsWords = {
   subscriptions: 'Gói đăng ký',
-  dataAndTools: 'Dữ liệu và công cụ',
+  aiPlans: 'Gói AI',
+  dataAndTools: 'Ứng dụng và dữ liệu',
   onMacs: names => `Trên ${names}`,
   lastSeen: names => `Lần cuối trên ${names}`,
   notConnected: 'Chưa kết nối',

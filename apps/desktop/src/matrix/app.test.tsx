@@ -64,7 +64,9 @@ import { $outgoingEchoes } from './outgoing-echo'
 import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
 import { setMatrixRightPanel } from './right-panel'
-import { normalizeMatrixSettingsPane, settingsPageOf } from './settings-revamp'
+import { SETTINGS_APP_SECTIONS, SETTINGS_SCREEN_SECTIONS } from './settings-index'
+import { requestMatrixSettings } from './settings-requests'
+import { normalizeMatrixSettingsPane } from './settings-revamp'
 import { MATRIX_LAUNCH_HOLD_MS } from './startup-screen'
 import { hubSkillRequest } from './store/hub-skill'
 import { $matrixStoreDraft } from './store/store-try'
@@ -2275,11 +2277,11 @@ describe('isolated Matrix composition', () => {
     fireEvent.keyDown(account, { key: 'k', code: 'KeyK', metaKey: true })
     const palette = await screen.findByRole('dialog', { name: 'Command palette' })
     fireEvent.click(within(palette).getByRole('option', { name: /Settings/ }))
-    const settings = await screen.findByRole('dialog', { name: 'Account' })
+    const settings = await screen.findByRole('dialog', { name: 'General' })
     await waitFor(() => expect(settings.contains(window.document.activeElement)).toBe(true))
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull()
-    // The Account page lists your devices (Atum Kit Settings), so its one read is the device list.
-    expect(vi.mocked(bridge.command).mock.calls).toEqual([[{ kind: 'devices', userId: '@owner:test' }]])
+    // General reads nothing through the account command channel; the device list waits for Privacy & security.
+    expect(vi.mocked(bridge.command).mock.calls).toEqual([])
     expect(bridge.signIn).not.toHaveBeenCalled()
   })
 
@@ -2290,7 +2292,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.keyDown(window, { key: ',', code: 'Comma', metaKey: true })
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.keyDown(window, { key: 'S', code: 'KeyS', metaKey: true, shiftKey: true })
-    expect(await screen.findByRole('dialog', { name: 'Account' })).toBeTruthy()
+    expect(await screen.findByRole('dialog', { name: 'General' })).toBeTruthy()
     expect($bindings.get()['nav.settings']).toEqual(['mod+shift+s'])
   })
 
@@ -2374,7 +2376,7 @@ describe('isolated Matrix composition', () => {
       expect(window.document.querySelector('[data-matrix-shell-layer]')?.hasAttribute('inert')).toBe(false)
     )
     fireEvent.keyDown(window, { key: ',', code: 'Comma', metaKey: true })
-    await screen.findByRole('dialog', { name: 'Account' })
+    await screen.findByRole('dialog', { name: 'General' })
     fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true })
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull()
   })
@@ -2451,7 +2453,12 @@ describe('isolated Matrix composition', () => {
     emit(state)
 
     const composer = await screen.findByRole('textbox', { name: COMPOSER })
-    await screen.findByRole('button', { name: 'Record voice note' })
+    const voiceStart = await screen.findByRole('button', { name: 'Record voice note' })
+    // The default button stays the send arrow; voice notes are a quiet control beside it (owner 2026-11-29).
+    const send = screen.getByRole('button', { name: 'Send' })
+    expect(send.className).toContain('atum-composer-send')
+    expect(voiceStart.className).not.toContain('atum-composer-send')
+    expect(voiceStart.hasAttribute('data-matrix-voice-note-start')).toBe(true)
     fireEvent.change(composer, { target: { value: 'Draft' } })
     expect(await screen.findByRole('button', { name: 'Send' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Record voice note' })).toBeNull()
@@ -2498,7 +2505,7 @@ describe('isolated Matrix composition', () => {
     emit(signedOut)
     await waitFor(() => expect(bridge.setWindowAppearance).toHaveBeenLastCalledWith('system'))
   })
-  it('keeps reporting out of sign-in and available in Help, with staged updates on the persistent rail', async () => {
+  it('keeps reporting out of sign-in and available in Privacy, with staged updates on the persistent rail', async () => {
     const status: MatrixDesktopServicesStatus = {
       reporting: { configured: true, diagnosticId: 'assembly-diagnostic', enabled: true },
       update: {
@@ -2543,7 +2550,7 @@ describe('isolated Matrix composition', () => {
     const { emit } = fixture()
     await screen.findByRole('button', { name: 'Continue with Google' })
     // Before sign-in: only the approved ways in, legal copy and language. Updates wait in
-    // Settings › General; reporting and feedback in Settings › Help.
+    // Settings › General; reporting in Privacy & security; feedback in Settings › Help.
     const auth = window.document.querySelector<HTMLElement>('[data-atum-auth]')!
     expect(auth.querySelector('details')).toBeNull()
     expect(within(auth).queryByRole('button', { name: 'Check for updates' })).toBeNull()
@@ -2577,11 +2584,15 @@ describe('isolated Matrix composition', () => {
     showSettingsPane('general')
     const general = screen.getByRole('dialog', { name: 'General' })
     expect(within(general).getByRole('button', { name: 'Restart to update' })).toBeTruthy()
+    // Reporting is a privacy choice (settings plan slice 2): Privacy & security › Reporting.
+    showSettingsPane('privacy')
+    const privacy = screen.getByRole('dialog', { name: 'Privacy & security' })
+    fireEvent.click(within(privacy).getByRole('switch', { name: 'Share usage data' }))
+    await waitFor(() => expect(services.setEnabled).toHaveBeenCalledWith(false))
     showSettingsPane('help')
     const help = screen.getByRole('dialog', { name: 'Help' })
     expect(within(help).queryByRole('button', { name: 'Restart to update' })).toBeNull()
-    fireEvent.click(within(help).getByRole('switch', { name: 'Share usage data' }))
-    await waitFor(() => expect(services.setEnabled).toHaveBeenCalledWith(false))
+    expect(within(help).queryByRole('switch', { name: 'Share usage data' })).toBeNull()
 
     // Feedback has a sheet of its own: Settings steps aside, and a closed draft is gone.
     fireEvent.click(within(help).getByRole('button', { name: 'Send feedback…' }))
@@ -2826,9 +2837,9 @@ describe('isolated Matrix composition', () => {
     expect(settingsSheet().hidden).toBe(true)
   }
 
-  function showSettingsPane(pane: 'account' | 'general' | 'privacy' | 'cloud' | 'assistant' | 'advanced' | 'help') {
-    // Atum Kit Settings folds Privacy into Account and This Mac into What Atum knows: open the page.
-    const destination = settingsPageOf(normalizeMatrixSettingsPane(pane))
+  function showSettingsPane(pane: Parameters<typeof normalizeMatrixSettingsPane>[0]) {
+    // One Settings window: each old pane id opens its new section (settings-index.ts).
+    const destination = normalizeMatrixSettingsPane(pane)
     fireEvent.click(settingsSheet().querySelector(`[data-matrix-settings-pane="${destination}"]`)!)
   }
 
@@ -2857,8 +2868,8 @@ describe('isolated Matrix composition', () => {
     emit(controlsState)
     openAccountSettings()
     showSettingsPane('cloud')
-    expect(within(settingsSheet()).queryByRole('heading', { name: 'This Mac', level: 3 })).toBeNull()
-    expect(settingsSheet().querySelector('[data-matrix-cloud-device-settings]')).toBeNull()
+    // Devices & Macs (plan 2026-11-27): this Mac's status, Stop and standing grants have a mounted home again.
+    expect(settingsSheet().querySelector('[data-matrix-settings-destination="devices"] [data-matrix-cloud-device-settings]')).toBeTruthy()
     expect(within(settingsSheet()).queryByRole('heading', { name: 'Your devices', level: 3 })).toBeNull()
     showSettingsPane('privacy')
     expect(within(settingsSheet()).getByRole('heading', { name: 'Your devices', level: 3 })).toBeTruthy()
@@ -3378,8 +3389,7 @@ describe('isolated Matrix composition', () => {
 
     openAccountSettings()
     showSettingsPane('cloud')
-    expect(within(settingsSheet()).queryByRole('heading', { name: 'Máy Mac này', level: 3 })).toBeNull()
-    expect(settingsSheet().querySelector('[data-matrix-cloud-device-settings]')).toBeNull()
+    expect(settingsSheet().querySelector('[data-matrix-settings-destination="devices"]')).toBeTruthy()
     // The chat asked only the account's access fact; nothing was stopped, moved or enrolled
     // on the person's behalf from this screen.
     expect(bridge.cloudAgent).toHaveBeenCalledWith({ action: 'cloudAccess' })
@@ -3470,7 +3480,8 @@ describe('isolated Matrix composition', () => {
       row.getAttribute('data-matrix-settings-pane')
     )
 
-    expect(panes.at(-1)).toBe('advanced')
+    // Advanced closes the App group; the Screens follow it.
+    expect(panes[panes.indexOf('chat') - 1]).toBe('advanced')
     fireEvent.click(within(nav).getByRole('button', { name: 'Advanced' }))
     const advanced = within(settingsSheet()).getByRole('dialog', { name: 'Advanced' })
     fireEvent.click(within(advanced).getByText('For developers'))
@@ -3513,6 +3524,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: /^Scheduled tasks/ }))
     await waitFor(() => expect(pages.open).toHaveBeenCalledWith(expect.objectContaining({ page: 'scheduled' })))
     openAccountSettings()
+    showSettingsPane('advanced')
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: /^Providers/ }))
     await waitFor(() => expect(pages.open).toHaveBeenCalledWith(expect.objectContaining({ page: 'providers' })))
     await waitFor(() => expect(pages.close).toHaveBeenCalledWith('scheduled-page'))
@@ -4802,7 +4814,7 @@ describe('isolated Matrix composition', () => {
     const { emit, bridge, view } = fixture(async () => ({ ...state, roomId: '!main:test' }), 'en', workplacePages())
     await screen.findByText('What can I do for you today?')
     expect(view.container.querySelector('[data-matrix-greeting] [data-atum-eclipse-face]')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
     emit({ ...state, roomId: '!old:test' })
     // The header names the assistant the chat is with (its card's name), then the chat.
     expect(
@@ -4824,8 +4836,8 @@ describe('isolated Matrix composition', () => {
       agents: state.agents!.map(agent => (agent.principal === 'old-root' ? { ...agent, atumModel: true } : agent)),
       rooms: state.rooms.map(each => (each.id === '!old:test' ? { ...each, model: 'nhat-thuc' as const } : each))
     })
-    expect(screen.getByRole('button', { name: 'Model: Nhật Thực 1.1' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Terra' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Model: GPT-6 Luna' })).toBeNull()
     // A background platform-role refresh does not replace the explicitly selected old chat.
     emit({ ...state, roomId: '!old:test', agents: state.agents!.map(agent => ({ ...agent })) })
     expect((screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe(
@@ -4862,9 +4874,9 @@ describe('isolated Matrix composition', () => {
     emit({ ...controlsState, rooms: [room] })
     expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
     emit({ ...controlsState, rooms: [room], atumModel: true })
-    expect(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
     emit({ ...controlsState, atumModel: true, rooms: [{ ...room, model: 'nhat-thuc' }] })
-    expect(screen.getByRole('button', { name: 'Model: Nhật Thực 1.1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Terra' })).toBeTruthy()
     await act(async () => {})
   })
 
@@ -4884,7 +4896,7 @@ describe('isolated Matrix composition', () => {
 
     // Never chosen (what every account starts with): the chip shows, and the box still writes.
     emit(withChoice())
-    expect(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
     expect(screen.getByRole('textbox', { name: COMPOSER })).toBeTruthy()
     emit({ ...withChoice(), hermes: 'running' })
     expect(screen.getByRole('textbox', { name: COMPOSER }).getAttribute('placeholder')).toBe('Tell Atum what to change…')
@@ -4923,7 +4935,7 @@ describe('isolated Matrix composition', () => {
 
     fixture(async () => state, 'en', pages, undefined, undefined, companyWorkspace())
     // The chip opens the kit's plain model menu, whose subscription entry is a button.
-    fireEvent.click(await screen.findByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' }))
     const modelCard = within(await screen.findByRole('dialog', { name: 'Model' }))
     fireEvent.click(modelCard.getByRole('button', { name: CONNECTIONS }))
     await waitFor(() => expect(settingsSheet().hidden).toBe(false))
@@ -4968,7 +4980,7 @@ describe('isolated Matrix composition', () => {
     }
 
     fixture(async () => state, 'en', pages)
-    fireEvent.click(await screen.findByRole('button', { name: managed ? 'Model: Nguyệt Thực 1.3' : 'Model' }))
+    fireEvent.click(await screen.findByRole('button', { name: managed ? 'Model: GPT-6 Luna' : 'Model' }))
     const modelCard = within(await screen.findByRole('dialog', { name: 'Model' }))
     fireEvent.click(modelCard.getByRole('button', { name: CONNECTIONS }))
     await waitFor(() => expect(settingsSheet().hidden).toBe(false))
@@ -5020,9 +5032,9 @@ describe('isolated Matrix composition', () => {
     }
 
     fixture(async () => state, 'en', pages)
-    fireEvent.click(await screen.findByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' }))
     const card = await screen.findByRole('dialog', { name: 'Model' })
-    // The server runs Nguyệt Thực; Nhật Thực waits for R3 and Thái Cực is announced.
+    // The server runs GPT-6 Luna; GPT-6.1 Terra waits for R3 and Sonnet 5.5 is announced.
     const rows = Array.from(card.querySelectorAll<HTMLButtonElement>('[data-matrix-model-route]'))
     expect(rows.map(row => row.getAttribute('aria-current'))).toEqual(['true', null, null])
     // Announced rows are aria-disabled (focusable, never chosen).
@@ -5073,7 +5085,7 @@ describe('isolated Matrix composition', () => {
       }
 
       fixture(async () => state, 'en', pages)
-      fireEvent.click(await screen.findByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' }))
       const card = await screen.findByRole('dialog', { name: 'Model' })
       expect(within(card).getByRole('button', { name: CONNECTIONS })).toBeTruthy()
     }
@@ -5744,7 +5756,9 @@ describe('isolated Matrix composition', () => {
       expect(key.value).toBe('')
       vi.stubGlobal('innerWidth', compact ? 1220 : 700)
       fireEvent(window, new Event('resize'))
+      // ⌘, opens General like the avatar (plan 2026-11-27); the setup kept its state in Advanced.
       openAccountSettings()
+      showSettingsPane('advanced')
       expect(screen.getByLabelText('Model name')).toBe(model)
       expect(model.value).toBe('retained-model')
       fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
@@ -5752,6 +5766,7 @@ describe('isolated Matrix composition', () => {
       closeAccountSettings()
       await act(async () => finish({ state: 'ready' }))
       openAccountSettings()
+      showSettingsPane('advanced')
       expect(screen.getByText(/^Saved\. Your assistant now answers/)).toBeTruthy()
       expect(bridge.configureHermes).toHaveBeenCalledOnce()
       // The account's registration is read each time its pane is shown, not on each render.
@@ -5779,12 +5794,14 @@ describe('isolated Matrix composition', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Connect assistant' }))
     closeAccountSettings()
     openAccountSettings()
+    showSettingsPane('advanced')
     expect((screen.getByRole('button', { name: 'Connect assistant' }) as HTMLButtonElement).disabled).toBe(true)
     expect(bridge.enrollment).toHaveBeenCalledOnce()
     closeAccountSettings()
     vi.mocked(bridge.enrollment).mockResolvedValue({ state: 'ready', identity: null })
     await act(async () => finish({ state: 'ready', identity: null }))
     openAccountSettings()
+    showSettingsPane('advanced')
     expect(screen.getByText('Connected on this Mac')).toBeTruthy()
     expect(bridge.enrollHermes).toHaveBeenCalledOnce()
     expect(bridge.enrollment).toHaveBeenCalledTimes(2)
@@ -5798,6 +5815,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check your Atum account' }))
     closeAccountSettings()
     openAccountSettings()
+    showSettingsPane('advanced')
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: 'Cancel' }))
     expect(bridge.cancelDomain).toHaveBeenCalledOnce()
     await act(async () => finishRead({ issuer: 'https://id.test/', subject: 'owner', principal: 'discarded' }))
@@ -6092,7 +6110,11 @@ describe('isolated Matrix composition', () => {
     const roster = within(query.closest<HTMLElement>('[data-atum-roster]')!)
 
     fireEvent.change(query, { target: { value: 'scheduled plain' } })
-    fireEvent.click(roster.getByRole('button', { name: 'Private · This device' }))
+    // The scope lives in the filter menu, never as a raw row on the roster (owner 2026-11-29).
+    expect(roster.queryByRole('button', { name: 'Private · This device' })).toBeNull()
+    expect(roster.queryByText('Plain chats')).toBeNull()
+    fireEvent.pointerDown(roster.getByRole('button', { name: 'Filter' }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Private · This device' }))
     expect(query.value).toBe('')
     fireEvent.change(query, { target: { value: term } })
 
@@ -6539,7 +6561,7 @@ describe('isolated Matrix composition', () => {
 
     fireEvent.pointerDown(account, { button: 0 })
     fireEvent.click(await screen.findByRole('menuitem', { name: /Settings/ }))
-    const dialog = screen.getByRole('dialog', { name: 'Account' })
+    const dialog = screen.getByRole('dialog', { name: 'General' })
     expect(dialog.getAttribute('aria-modal')).toBe('true')
     expect(shell.hasAttribute('inert')).toBe(true)
     // Focus is on the sheet itself: no row draws a ring until the keyboard moves.
@@ -6612,16 +6634,16 @@ describe('isolated Matrix composition', () => {
       row.getAttribute('data-matrix-settings-pane')
     )
 
-    // Atum Kit Settings: six pages; Protons, Privacy and This Mac are sections of their pages.
-    expect(destinations).toEqual(['account', 'assistants', 'connections', 'general', 'help', 'advanced'])
-    expect(within(nav).getAllByRole('group')).toHaveLength(3)
+    // One Settings window (plan 2026-11-27): the full index, App then Screens.
+    expect(destinations).toEqual([...SETTINGS_APP_SECTIONS, ...SETTINGS_SCREEN_SECTIONS])
+    expect(within(nav).getAllByRole('group')).toHaveLength(2)
 
-    for (const name of ['Account', 'Assistants', 'Connections', 'General', 'Help', 'Advanced']) {
+    for (const name of ['General', 'Account', 'Connections', 'Devices & Macs', 'Billing & Protons', 'Chat', 'Work', 'Store']) {
       expect(within(nav).getByRole('button', { name })).toBeTruthy()
     }
 
-    // Main's source controls and account subscriptions share the one Connections page.
-    showSettingsPane('cloud')
+    // Main's source controls and account subscriptions share the one Connections section.
+    showSettingsPane('connections')
     const knowledge = screen.getByRole('dialog', { name: 'Connections' })
     const sourceControls = await within(knowledge).findByRole('region', { name: 'What Atum can read' })
     expect(
@@ -6656,14 +6678,40 @@ describe('isolated Matrix composition', () => {
     expect(within(knowledge).queryByText(/this assistant/i)).toBeNull()
 
     // Each setting is a row in the section it belongs to, never a loose paragraph.
-    showSettingsPane('general')
-    const general = screen.getByRole('dialog', { name: 'General' })
-    const display = within(general).getByRole('region', { name: 'Look' })
+    showSettingsPane('appearance')
+    const appearance = screen.getByRole('dialog', { name: 'Appearance' })
+    const display = within(appearance).getByRole('region', { name: 'Look' })
     expect(within(display).getByRole('radiogroup', { name: 'Text size' })).toBeTruthy()
-    const notifications = within(general).getByRole('region', { name: 'Notifications' })
+    showSettingsPane('notifications')
+    const notifications = within(screen.getByRole('dialog', { name: 'Notifications' })).getByRole('region', { name: 'Notifications' })
     expect(within(notifications).getByRole('switch', { name: 'Notifications' })).toBeTruthy()
     expect(within(notifications).getByRole('switch', { name: 'Sounds' })).toBeTruthy()
-    expect(within(display).queryByRole('switch')).toBeNull()
+  })
+
+  it('opens each screen’s gear on its own section and the avatar on General (plan 2026-11-27)', async () => {
+    const { emit } = fixture()
+    emit({ ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'D' } })
+    const account = await screen.findByRole('button', { name: 'Account: owner' })
+
+    // The Chat gear: Settings › Screens › Chat, never the last remembered section.
+    fireEvent.click(window.document.querySelector<HTMLElement>('[data-atum-roster-settings]')!)
+    expect(within(settingsSheet()).getByRole('heading', { name: 'Chat', level: 2 })).toBeTruthy()
+    closeAccountSettings()
+
+    // The avatar after a gear: General, with the full index.
+    fireEvent.pointerDown(account, { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Settings/ }))
+    expect(within(settingsSheet()).getByRole('heading', { name: 'General', level: 2 })).toBeTruthy()
+    closeAccountSettings()
+
+    // A gear drawn outside the window (Team Space's) asks by request.
+    act(() => requestMatrixSettings('teamSpace'))
+    expect(within(settingsSheet()).getByRole('heading', { name: 'Team Space', level: 2 })).toBeTruthy()
+    closeAccountSettings()
+
+    // ⌘, opens like the avatar.
+    openAccountSettings()
+    expect(within(settingsSheet()).getByRole('heading', { name: 'General', level: 2 })).toBeTruthy()
   })
 
   it('does not open Settings while signed out', async () => {
@@ -6685,6 +6733,7 @@ describe('isolated Matrix composition', () => {
     emit({ ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'D' } })
     await screen.findByRole('button', { name: 'Account: owner' })
     openAccountSettings()
+    showSettingsPane('account')
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: 'Edit profile' }))
     const editor = await screen.findByRole('dialog', { name: 'Edit profile' })
     expect(editor.className).toContain('atum-sheet')
@@ -6698,6 +6747,7 @@ describe('isolated Matrix composition', () => {
       expect(window.document.activeElement).toBe(screen.getByRole('button', { name: 'Account: owner' }))
     )
     openAccountSettings()
+    showSettingsPane('account')
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: 'Edit profile' }))
     await screen.findByRole('dialog', { name: 'Edit profile' })
     await waitFor(() => expect(bridge.profiles!.open).toHaveBeenCalledTimes(2))
@@ -6769,6 +6819,7 @@ describe('isolated Matrix composition', () => {
 
     await screen.findByRole('button', { name: 'Account: owner' })
     openAccountSettings()
+    showSettingsPane('account')
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: 'Sign out' }))
     const confirm = await screen.findByRole('dialog', { name: 'Sign out of Atum on this Mac?' })
     expect(settingsSheet().hidden).toBe(true)
@@ -6943,8 +6994,10 @@ describe('isolated Matrix composition', () => {
     fireEvent.pointerDown(account, { button: 0 })
     fireEvent.click(await screen.findByRole('menuitem', { name: /Settings/ }))
     expect(settingsSheet().hidden).toBe(false)
-    expect(within(settingsSheet()).getByRole('heading', { name: 'Account' })).toBeTruthy()
-    expect(within(settingsSheet()).getByRole('button', { name: 'Sign out' })).toBeTruthy()
+    // The avatar opens General; on a narrow window that is the full index itself.
+    expect(within(settingsSheet()).getByRole('heading', { name: 'General' })).toBeTruthy()
+    expect(settingsSheet().querySelector('.atum-settings-revamp')?.hasAttribute('data-narrow-detail')).toBe(false)
+    expect(within(settingsSheet()).getByRole('button', { name: 'Account' })).toBeTruthy()
     closeAccountSettings()
     fireEvent.click(screen.getByRole('button', { name: 'Show sidebar' }))
     expect(view.container.querySelector('[data-atum-roster]')?.getAttribute('data-atum-drawer')).toBe('true')
@@ -7880,7 +7933,7 @@ describe('isolated Matrix composition', () => {
       apps: { state: 'ready', apps: [], connections: {} }
     })
 
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Store' }).getAttribute('aria-current')).toBe('page'))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Discover' }).getAttribute('aria-current')).toBe('page'))
     expect(screen.getByRole('button', { name: 'Chats' }).getAttribute('aria-current')).toBeNull()
   })
 
@@ -10432,7 +10485,7 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     fireEvent.click(await screen.findByRole('button', { name: /^Out of Protons/ }))
     await waitFor(() => expect(bridge.openTopUp).toHaveBeenCalledOnce())
     // A model of their own stays one step away, in the message box's model menu.
-    fireEvent.click(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Model: GPT-6 Luna' }))
     const modelCard = within(await screen.findByRole('dialog', { name: 'Model' }))
     fireEvent.click(modelCard.getByRole('button', { name: CONNECTIONS }))
     const settings = () => window.document.querySelector<HTMLElement>('[data-matrix-settings]')!
@@ -12588,8 +12641,8 @@ describe("Home's chat (launch night, second wave)", () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restore messages' }))
     const settings = window.document.querySelector<HTMLElement>('[data-matrix-settings]')!
     await waitFor(() => expect(settings.hidden).toBe(false))
-    // Privacy is a section of the Account page (Atum Kit Settings); the link lands on it.
-    expect(settings.querySelector('[data-matrix-settings-pane="account"]')?.getAttribute('aria-current')).toBe('page')
+    // The link lands on Privacy & security, its own section in the one Settings window.
+    expect(settings.querySelector('[data-matrix-settings-pane="privacy"]')?.getAttribute('aria-current')).toBe('page')
     expect(settings.querySelector('[data-matrix-settings-section="privacy"]')).toBeTruthy()
   })
 
@@ -14352,12 +14405,12 @@ describe('the rail goes where it is clicked, the first time', () => {
   it('opens the Store on the first click after a launch that restored a chat', async () => {
     const { command } = await launch()
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
     await settle()
 
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'select' }))
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
     expect(place('Chats')).toBeNull()
     expect(screen.queryByRole('textbox', { name: COMPOSER })).toBeNull()
 
@@ -14379,7 +14432,7 @@ describe('the rail goes where it is clicked, the first time', () => {
 
     act(() => $work.set({ view: 'off', protons: 'ok' }))
 
-    const places = ['Chats', 'Store', 'Team space', 'Atum Drive', 'Work']
+    const places = ['Chats', 'Atum Drive', 'Discover', 'Team space', 'Work']
 
     const click = async (name: string) => {
       fireEvent.click(within(rail()).getByRole('button', { name }))
@@ -14389,7 +14442,7 @@ describe('the rail goes where it is clicked, the first time', () => {
     try {
       for (const from of places) {
         for (const to of places) {
-          await click('Store')
+          await click('Discover')
           await click(from)
           command.mockClear()
           await click(to)
@@ -14432,7 +14485,7 @@ describe('the rail goes where it is clicked, the first time', () => {
       expect(selected(issued)).toEqual([personalRoom.id])
       expect(screen.getByRole('textbox', { name: COMPOSER })).toBeTruthy()
 
-      fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+      fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
       await settle()
       command.mockClear()
       fireEvent.click(within(rail()).getByRole('button', { name: 'Chats' }))
@@ -14490,10 +14543,10 @@ describe('the rail goes where it is clicked, the first time', () => {
   it('opens Drive on the first click from the Store and keeps it there as snapshots arrive', async () => {
     const { command, sync } = await launch({ drive: readyDrive() })
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
     await settle()
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
 
     fireEvent.click(await within(rail()).findByRole('button', { name: 'Atum Drive' }))
     await settle()
@@ -14503,13 +14556,13 @@ describe('the rail goes where it is clicked, the first time', () => {
     await settle()
 
     expect(place('Atum Drive')).toBe('page')
-    expect(place('Store')).toBeNull()
+    expect(place('Discover')).toBeNull()
     expect(window.document.querySelector('[data-matrix-drive]')).toBeTruthy()
 
     // The Store is one click back, and shows again.
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await settle()
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
     expect(window.document.querySelector('[data-matrix-drive]')).toBeNull()
   })
 
@@ -14520,10 +14573,10 @@ describe('the rail goes where it is clicked, the first time', () => {
       snapshot: { companyWorkspaceEnabled: true }
     })
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
     await settle()
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
 
     fireEvent.click(within(rail()).getByRole('button', { name: 'Team space' }))
     await settle()
@@ -14540,7 +14593,7 @@ describe('the rail goes where it is clicked, the first time', () => {
     let answer!: () => void
     const { command } = await launch({ drive: readyDrive(), busy: new Promise(resolve => (answer = resolve)) })
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     fireEvent.click(await within(rail()).findByRole('button', { name: 'Atum Drive' }))
     await act(async () => answer())
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
@@ -14554,7 +14607,7 @@ describe('the rail goes where it is clicked, the first time', () => {
     const pages = workplacePages()
     const { command, sync } = await launch({ pages })
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'discoverApps' }))
     await settle()
 
@@ -14566,7 +14619,7 @@ describe('the rail goes where it is clicked, the first time', () => {
     expect(pages.close).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Back to the Store' }))
     await waitFor(() => expect(pages.close).toHaveBeenCalled())
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
     $matrixStoreShelfRequest.set(null)
   })
 
@@ -14576,7 +14629,7 @@ describe('the rail goes where it is clicked, the first time', () => {
   ])('still brings the Store to the front over Drive when %s asks for it', async (_, shelf) => {
     const { sync } = await launch({ drive: readyDrive() })
 
-    fireEvent.click(within(rail()).getByRole('button', { name: 'Store' }))
+    fireEvent.click(within(rail()).getByRole('button', { name: 'Discover' }))
     await settle()
     fireEvent.click(await within(rail()).findByRole('button', { name: 'Atum Drive' }))
     await settle()
@@ -14588,7 +14641,7 @@ describe('the rail goes where it is clicked, the first time', () => {
     sync()
     await settle()
 
-    expect(place('Store')).toBe('page')
+    expect(place('Discover')).toBe('page')
     expect(window.document.querySelector('[data-matrix-drive]')).toBeNull()
     $matrixStoreShelfRequest.set(null)
   })

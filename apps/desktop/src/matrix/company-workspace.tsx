@@ -88,6 +88,7 @@ import { MatrixPanelSearch } from './panel-search'
 import { MatrixPlusMenu, type MatrixPlusMenuItem, usePlusMenuCopy } from './plus-menu'
 import { $matrixRightPanel, setMatrixRightPanel } from './right-panel'
 import { RosterBadge } from './roster-badge'
+import { $teamSpaceSettingsOpen, $teamSpaceSettingsSummary, requestMatrixSettings } from './settings-requests'
 import { TeamSpaceSidebar, TeamSpaceSidebarRow, TeamSpaceSidebarSection } from './team-space-sidebar'
 import { companyAbilities, memberAbilities, teamSpaceProfile } from './team-space/abilities'
 import { authorizedCompanyActivity, type CompanyActivityRoomLabel, CompanyActivityView } from './team-space/activity'
@@ -2874,6 +2875,37 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     ? settingsSection
     : settingsSections[0]?.[0] ?? 'ai'
 
+  // Settings › Team Space (plan 2026-11-27): the gear opens that section; it lists this company's tabs and each
+  // opens the company's own settings here. Published for the selected company only, cleared on leaving.
+  const settingsTabsKey = settingsSections.map(([id]) => id).join(',')
+  useEffect(() => {
+    if (!selectedCompanyId || companyUnavailable) {
+      $teamSpaceSettingsSummary.set(null)
+
+      return
+    }
+
+    $teamSpaceSettingsSummary.set({
+      accountKey,
+      companyName: companyTitle,
+      tabs: settingsTabsKey ? (settingsTabsKey.split(',') as CompanySettingsSection[]) : []
+    })
+  }, [accountKey, companyTitle, companyUnavailable, selectedCompanyId, settingsTabsKey])
+  useEffect(() => () => $teamSpaceSettingsSummary.set(null), [])
+  const settingsOpenRequest = useStore($teamSpaceSettingsOpen)
+  const seenSettingsOpen = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (!settingsOpenRequest || settingsOpenRequest.serial === seenSettingsOpen.current || !selectedCompanyId) {
+      return
+    }
+
+    seenSettingsOpen.current = settingsOpenRequest.serial
+    openOverview(settingsOpenRequest.tab === 'people' ? 'members' : 'settings')
+    setSettingsSection(settingsOpenRequest.tab)
+    // openOverview reads the live selection; the request is the only trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingsOpenRequest, selectedCompanyId])
+
   // Outside the overview sheet (the legacy inline fallback) every section stays in one column.
   const settingsShows = (section: CompanySettingsSection) => !showingOverview || currentSettingsSection === section
   const hiringAvailable = companySpaceTabIds(companyMarketplaces[activeCompanyScope]).includes('marketplace')
@@ -3043,7 +3075,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
             {selectedCompanyId && (
               <Tip label={plusCopy.settings}>
                 <button aria-label={plusCopy.settings} className="ak-iconbtn ak-iconbtn--sm" data-team-space-settings
-                  onClick={() => openOverview(menuAllowed.settings ? 'settings' : undefined)} type="button">
+                  onClick={() => requestMatrixSettings('teamSpace')} type="button">
                   <Settings aria-hidden className="ak-icon" />
                 </button>
               </Tip>

@@ -162,13 +162,29 @@ describe('the title bar place icon', () => {
     expect(document.getElementById('matrix-header-agent-place')?.textContent).toMatch(/Mac mini, which is off/)
   })
 
-  it('draws nothing while the place is unknown', async () => {
-    const read = plans(onPlan([mini, air]))
+  it('draws nothing while the place is unknown (the plan read failed)', async () => {
+    const read = plans(null)
     titleBar(agent())
 
     await waitFor(() => expect(read).toHaveBeenCalled())
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(slot().childElementCount).toBe(0)
+  })
+
+  it('shows this Mac when it is one of two serving Macs that are on', async () => {
+    plans(onPlan([mini, { ...air, thisMac: true }]))
+    titleBar(agent())
+
+    await waitFor(() => expect(slot().querySelector('[data-agent-place-machine="laptop"]')).toBeTruthy())
+    expect(document.getElementById('matrix-header-agent-place')?.textContent).toBe('Working on MacBook Air')
+  })
+
+  it('shows a generic Mac, "Working on your Macs", when two serving Macs are on and neither is this one', async () => {
+    plans(onPlan([mini, air]))
+    titleBar(agent())
+
+    await waitFor(() => expect(slot().querySelector('[data-agent-place="macs"]')).toBeTruthy())
+    expect(document.getElementById('matrix-header-agent-place')?.textContent).toBe('Working on your Macs')
   })
 
   it('is the move-era popover trigger for a Mac home, still one icon, with the Mac’s own glyph', async () => {

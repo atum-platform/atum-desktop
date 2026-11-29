@@ -92,7 +92,7 @@ export const workplaceCopy: Record<Locale, WorkplaceCopy> = {
     backToChat: 'Back to the chat',
     settings: 'Settings',
     backToSettings: 'Back to Settings',
-    store: 'Store',
+    store: 'Discover',
     backToStore: 'Back to the Store'
   },
   vi: {
@@ -132,7 +132,7 @@ export const workplaceCopy: Record<Locale, WorkplaceCopy> = {
     backToChat: 'Quay lại cuộc trò chuyện',
     settings: 'Cài đặt',
     backToSettings: 'Quay lại Cài đặt',
-    store: 'Cửa hàng',
+    store: 'Khám phá',
     backToStore: 'Quay lại Cửa hàng'
   },
   ja: {
@@ -172,7 +172,7 @@ export const workplaceCopy: Record<Locale, WorkplaceCopy> = {
     backToChat: 'チャットに戻る',
     settings: '設定',
     backToSettings: '設定に戻る',
-    store: 'ストア',
+    store: '見つける',
     backToStore: 'ストアに戻る'
   },
   zh: {
@@ -212,7 +212,7 @@ export const workplaceCopy: Record<Locale, WorkplaceCopy> = {
     backToChat: '返回对话',
     settings: '设置',
     backToSettings: '返回设置',
-    store: '商店',
+    store: '发现',
     backToStore: '返回商店'
   },
   'zh-hant': {
@@ -252,7 +252,7 @@ export const workplaceCopy: Record<Locale, WorkplaceCopy> = {
     backToChat: '返回對話',
     settings: '設定',
     backToSettings: '返回設定',
-    store: '商店',
+    store: '探索',
     backToStore: '返回商店'
   }
 }

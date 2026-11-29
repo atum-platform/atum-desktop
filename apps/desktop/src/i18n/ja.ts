@@ -243,7 +243,7 @@ export const ja = defineLocale({
       purchaseUncertain:
         'ストアからまだ応答がなく、Proton が使われたかどうかは分かりません。再度購入する前に「状態を確認」を押してください。購入できていれば反映され、できていなければ請求されません。',
       checkPurchase: '状態を確認',
-      title: 'ストア',
+      title: '見つける',
       subtitle: 'Atum に追加できるアプリ、スキル、人。',
       peopleHint: '正確な @名前 で人を探せます。Atum はユーザーの一覧を公開しません。',
       placeholder: '正確な @名前 を入力',
@@ -297,7 +297,7 @@ export const ja = defineLocale({
     nav: {
       aria: 'メインナビゲーション',
       relaunchUpdate: '再起動してアップデート',
-      discover: 'ストア',
+      discover: '見つける',
       settings: '設定',
       account: 'アカウント',
       usage: '使用量',
@@ -4498,8 +4498,8 @@ export const ja = defineLocale({
     agentCancel: 'キャンセル',
     navigation: 'メインナビゲーション',
     home: 'チャット',
-    discover: 'ストア',
-    discoverUnavailable: 'ストアは現在利用できません',
+    discover: '見つける',
+    discoverUnavailable: '「見つける」は現在利用できません',
     workplace: 'チームスペース',
     drive: 'Atum Drive',
     account: 'アカウント',

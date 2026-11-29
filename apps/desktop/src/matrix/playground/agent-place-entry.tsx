@@ -16,9 +16,10 @@ import { MatrixRosterConversations } from '../roster-conversations'
 
 /**
  * The place icon beside assistant names (agent-place.ts), dev only, on fixture data: the real roster
- * and the real header layout leaf with four cloud assistants, one on an Atum model (the cloud), one
+ * and the real header layout leaf with six cloud assistants, one on an Atum model (the cloud), one
  * on a Claude plan through the Mac mini, one through a MacBook Air, one whose only Mac (a Mac Studio)
- * is off. The full playground cannot load in a
+ * is off, and two whose plan two Macs serve: one with this Mac among them (this Mac), one without
+ * (a generic Mac, "Working on your Macs"). The full playground cannot load in a
  * plain browser (relay-entry.tsx says why), so the screenshots come from here (agent-place-fixture.html).
  */
 const OWNER = '@owner:atum.invalid'
@@ -41,7 +42,10 @@ const AGENTS = [
   agent('sky', 'Sky', 'Research'),
   agent('rin', 'Rin', 'Engineering'),
   agent('lan', 'Lan', 'Writing'),
-  agent('kai', 'Kai', 'Design')
+  agent('kai', 'Kai', 'Design'),
+  // Two serving Macs on (owner 2026-11-29: these showed no icon): this Mac among them, then neither.
+  agent('ray', 'Ray', 'Operations'),
+  agent('axe', 'Axe', 'Sales')
 ]
 
 const PLANS: Record<string, WorkAgentPlans> = {
@@ -64,6 +68,18 @@ const PLANS: Record<string, WorkAgentPlans> = {
     plans: { antigravity: { state: 'connected' } },
     selection: { provider: 'atum-work', plan: 'antigravity', model: 'gemini', revision: 1 },
     machines: { antigravity: [{ id: 'svc-studio', name: 'Mac Studio', kind: 'mac-studio', online: false }] }
+  },
+  ray: {
+    published: true,
+    plans: { claude: { state: 'connected' } },
+    selection: { provider: 'atum-work', plan: 'claude', model: 'claude-opus', revision: 1 },
+    machines: { claude: [MINI, { ...AIR, name: 'MacBook Pro', thisMac: true }] }
+  },
+  axe: {
+    published: true,
+    plans: { codex: { state: 'connected' } },
+    selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-sol', revision: 1 },
+    machines: { codex: [MINI, AIR] }
   }
 }
 
@@ -88,7 +104,7 @@ const SNAPSHOT = {
   identity: { userId: OWNER, deviceId: 'OWNER' },
   ownProfile: { userId: OWNER, displayName: 'Owner', avatarMxc: null },
   agents: AGENTS,
-  rooms: [room(AGENTS[0]!, 3, 'Three sources agree on the date.'), room(AGENTS[1]!, 2, 'The tests pass on the branch.'), room(AGENTS[2]!, 1, 'Draft two is in Drive.'), room(AGENTS[3]!, 0, 'Two layouts to compare.')],
+  rooms: [room(AGENTS[0]!, 3, 'Three sources agree on the date.'), room(AGENTS[1]!, 2, 'The tests pass on the branch.'), room(AGENTS[2]!, 1, 'Draft two is in Drive.'), room(AGENTS[3]!, 0, 'Two layouts to compare.'), room(AGENTS[4]!, -1, 'The runbook is updated.'), room(AGENTS[5]!, -2, 'Three leads to follow up.')],
   roomId: '!rin:atum.invalid'
 } as unknown as MatrixSnapshot
 

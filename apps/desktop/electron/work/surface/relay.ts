@@ -31,7 +31,7 @@ const selectionSnapshot = z.object({
 export const WORK_RELAY_MACHINE_FRESH_MS = 90 * 60_000
 
 /** The owner's Macs that report one plan, as the picker shows them: non-secret identity and state only. */
-export function workRelayMachines(state: WorkSubscriptionState, now: number): WorkRelayMachine[] {
+export function workRelayMachines(state: WorkSubscriptionState, now: number, thisDevice?: string): WorkRelayMachine[] {
   const consent = state.consent
   // Once the owner chose which Macs may answer with the plan, only those serve it.
   const allowed = consent.state === 'on' && consent.devices.length ? new Set(consent.devices) : undefined
@@ -43,7 +43,8 @@ export function workRelayMachines(state: WorkSubscriptionState, now: number): Wo
       name: fact.displayName ?? '',
       kind: workRelayMachineKind(fact.displayName),
       online: fact.status === 'connected' && (fact.observedAt === undefined || now - fact.observedAt <= WORK_RELAY_MACHINE_FRESH_MS),
-      ...(fact.models ? { models: fact.models.map(model => model.id) } : {})
+      ...(fact.models ? { models: fact.models.map(model => model.id) } : {}),
+      ...(thisDevice && fact.deviceServiceId === thisDevice ? { thisMac: true as const } : {})
     }))
 }
 
@@ -52,7 +53,9 @@ export function createOwnerRelay(
   readCatalog: () => Promise<Omit<WorkAgentPlans, 'selection'> | null>,
   platform: () => DeviceServicePlatformOptions,
   now: () => number = Date.now,
-  beforeSelect?: () => Promise<void>
+  beforeSelect?: () => Promise<void>,
+  /** This Mac's device service id, so its own row can be told apart (the place icon). */
+  thisDevice?: () => string | undefined
 ) {
   async function readSelection(call: ReturnType<typeof deviceServiceCall>, principal: string) {
     return selectionSnapshot.parse(await call('work_selection_read', { agentPrincipal: principal }))
@@ -84,10 +87,11 @@ export function createOwnerRelay(
       const call = deviceServiceCall(platform())
       const [{ revision, selection, efforts }, account] = await Promise.all([readSelection(call, principal), readAccountPlans(call)])
       const at = now()
+      const device = thisDevice?.()
       const machines: NonNullable<WorkAgentPlans['machines']> = {}
 
       for (const [plan, state] of account) {
-        const rows = workRelayMachines(state, at)
+        const rows = workRelayMachines(state, at, device)
 
         if (rows.length) {machines[plan] = rows}
       }

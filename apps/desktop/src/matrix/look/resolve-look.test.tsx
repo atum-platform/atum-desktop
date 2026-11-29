@@ -93,7 +93,7 @@ const snapshot = (apps: AppDescriptor[]): Pick<MatrixSnapshot, 'apps' | 'identit
   apps: { state: 'ready', apps, connections: {} }
 })
 
-it('keeps a published v1 pack loading while projecting only its allowed colours', () => {
+it('projects a published v1 pack’s bubble colours and radii', () => {
   const resolved = resolveConversationLook({
     snapshot: snapshot([app('luna', moon)]),
     room: directRoom('luna'),
@@ -111,6 +111,12 @@ it('keeps a published v1 pack loading while projecting only its allowed colours'
     '--look-l1-opacity': 0.38,
     '--ak-bubble-own': '#F7F6F2',
     '--look-app-bubble': '#FFFFFF',
+    '--look-bubble-ink': '#151515',
+    '--look-bubble-border': '#DDDFE7',
+    '--look-owner-radius': 'var(--ak-r-xl)',
+    '--look-owner-radius-end': 'var(--ak-r-xs)',
+    '--look-app-radius': 'var(--ak-r-xl)',
+    '--look-app-radius-start': 'var(--ak-r-xs)',
     '--look-accent': '#D8612F'
   })
   expect(resolved.tokens).toMatchObject({
@@ -120,11 +126,26 @@ it('keeps a published v1 pack loading while projecting only its allowed colours'
   })
   expect(resolved.style['--look-font-ui']).toBeUndefined()
   expect(resolved.style['--look-font-body']).toBeUndefined()
-  expect(resolved.style['--look-owner-radius']).toBeUndefined()
-  expect(resolved.style['--look-app-radius']).toBeUndefined()
   expect(resolved.style['--look-composer-radius']).toBeUndefined()
   expect(resolved.style['--look-composer-fill']).toBeUndefined()
   expect(resolved.style['--look-composer-ink']).toBeUndefined()
+})
+
+it('leaves bubble styling to Atum when the app only declares a background', () => {
+  const acme = publishedAcme()
+  const look = { ...acme, chat: { background: acme.chat!.background, tokens: null } }
+
+  const resolved = resolveConversationLook({
+    snapshot: snapshot([app('acme', look)]),
+    room: directRoom('acme'),
+    appearance: 'dark'
+  })
+
+  expect(resolved.ground).toBe(look.chat.background?.dark)
+  expect(resolved.tokens).toBeNull()
+  expect(resolved.style['--look-app-bubble']).toBeUndefined()
+  expect(resolved.style['--look-app-radius']).toBeUndefined()
+  expect(resolved.style['--ak-bubble-own']).toBeUndefined()
 })
 
 it('lets a background travel to an assistant chat without its app identity tokens', () => {

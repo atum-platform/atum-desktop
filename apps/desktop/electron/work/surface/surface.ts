@@ -9,9 +9,11 @@ import type {
   WorkAgentPlans,
   WorkAttentionSnapshot,
   WorkBandCommand,
+  WorkSettingsPage,
   WorkSidebarSnapshot,
   WorkSurfaceModeSnapshot
 } from '../../../shared/matrix-work'
+import { WORK_SETTINGS_PAGES } from '../../../shared/matrix-work'
 import type { WorkRelayEffort, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 import type { WorkLocalPlan, WorkLocalPlanAction, WorkLocalPlanAuthAction, WorkLocalPlanStates } from '../../../shared/work-local-plans'
 import type { OwnerViewPort } from '../session/pairing'
@@ -31,6 +33,8 @@ export interface WorkSurfaceParts {
   session: { openOwnerView(createView: (incarnation: WorkIncarnation) => Promise<OwnerViewPort>, signal: AbortSignal): Promise<OpenOwnerView> }
   /** S's per-account Work off marker (§8.5). Off: nothing starts, the page says so. */
   enabled(): boolean
+  /** Work's providers answered for the running server (its native plans are known). */
+  plansReady?(): boolean
   /** S's balance read for the Atum provider (`readModelAccess`). */
   readAccess?(): Promise<WorkAccess>
   readPlanUsage?(): Promise<MatrixWorkProjection['planLimits']>
@@ -142,6 +146,7 @@ export class WorkSurface {
       ...(this.guest ? { guest: this.guest } : {}),
       ...(this.planLimits?.length ? { planLimits: this.planLimits } : {}),
       ...(this.planStatusRevision ? { planStatusRevision: this.planStatusRevision } : {}),
+      ...(parts.plansReady ? { plansReady: parts.plansReady() } : {}),
       view: this.viewState(parts),
       protons: this.protons
     }
@@ -222,6 +227,24 @@ export class WorkSurface {
     }
 
     this.pendingPath = workPlanConnectPath(plan)
+
+    if (this.phase === 'ready') {
+      await this.followPendingPath()
+    }
+  }
+
+  /**
+   * Settings › Work: one of T3's own Settings pages, by name. The path is built here from a closed list, so the
+   * renderer never names a URL; T3 keeps its own history, so its Back returns to where the view was.
+   */
+  async openSettingsPage(page: WorkSettingsPage): Promise<void> {
+    const parts = this.parts
+
+    if (!parts?.enabled() || !(WORK_SETTINGS_PAGES as readonly string[]).includes(page)) {
+      return
+    }
+
+    this.pendingPath = `/settings/${page}`
 
     if (this.phase === 'ready') {
       await this.followPendingPath()

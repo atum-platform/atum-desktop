@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
 
-import { $work, $workActive, connectWorkBridge, resetWorkStoreForTests, setWorkActive, workOnRail } from './store'
+import { $work, $workActive, connectWorkBridge, resetWorkStoreForTests, setWorkActive, workOnRail, workPlansSettled } from './store'
 
 const READY: MatrixWorkProjection = { view: 'ready', protons: 'ok' }
 
@@ -57,5 +57,22 @@ describe('the Work store', () => {
     setWorkActive(false)
 
     expect($workActive.get()).toBe(false)
+  })
+
+  it('holds plan facts back only while a Work known to be starting has not heard from its providers', () => {
+    const at = (view: MatrixWorkProjection['view'], plansReady?: boolean): MatrixWorkProjection => ({
+      view, protons: 'ok', ...(plansReady === undefined ? {} : { plansReady })
+    })
+
+    expect(workPlansSettled(undefined)).toBe(true)
+    expect(workPlansSettled(null)).toBe(true)
+    expect(workPlansSettled(at('starting', false))).toBe(false)
+    expect(workPlansSettled(at('ready', false))).toBe(false)
+    expect(workPlansSettled(at('ready', true))).toBe(true)
+    expect(workPlansSettled(at('off', false))).toBe(true)
+    expect(workPlansSettled(at('unavailable', false))).toBe(true)
+    // An older main without the field: the ready view settles it.
+    expect(workPlansSettled(at('starting'))).toBe(false)
+    expect(workPlansSettled(at('ready'))).toBe(true)
   })
 })
