@@ -163,7 +163,9 @@ function operationChrome(operation: WorkRelayOperation, input: WorkRelayTurnInpu
       }
 
       if (operation.hold === 'approval') {
-        return { kind: 'needs_ok', at: 'message', action: input.onBoundMac ? 'open_work' : 'stop' }
+        return input.onBoundMac && operation.runId
+          ? { kind: 'needs_ok', at: 'message', action: 'open_work', target: { threadId: operation.threadId, runId: operation.runId } }
+          : { kind: 'needs_ok', at: 'message', action: 'stop' }
       }
 
       if (operation.hold === 'plan_limit') {

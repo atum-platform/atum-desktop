@@ -13,6 +13,7 @@ export function registerMatrixWorkIpc(
     | 'getSidebar'
     | 'getAttention'
     | 'runCommand'
+    | 'openRelayApproval'
     | 'setSurfaceMode'
     | 'readAgentPlans'
     | 'selectRelay'
@@ -48,6 +49,8 @@ export function registerMatrixWorkIpc(
       case 'getAttention': return surface.getAttention()
 
       case 'runCommand': return surface.runCommand(request.command)
+
+      case 'openRelayApproval': return surface.openRelayApproval({ threadId: request.threadId, runId: request.runId })
 
       case 'setSurfaceMode': return surface.setSurfaceMode(request.projectId, request.mode)
 

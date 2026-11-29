@@ -2,7 +2,7 @@ import { type AccountConnectionsView } from './account-connections'
 import type { FirstRunLabels } from './first-run-labels'
 import { WORK_RELAY_PLANS, type WorkRelayPlan } from './matrix-work-relay'
 import { WORK_RELAY_EFFORTS } from './matrix-work-relay'
-import type { WorkRelayEffort, WorkRelayLimit, WorkRelayMachine, WorkRelaySelection } from './matrix-work-relay'
+import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayLimit, WorkRelayMachine, WorkRelaySelection } from './matrix-work-relay'
 
 /**
  * The Work surface (self-work slice A, lane DW): what the Matrix window may know about Work on this Mac.
@@ -171,6 +171,7 @@ export type MatrixWorkRequest =
   | { kind: 'getSidebar' }
   | { kind: 'getAttention' }
   | { kind: 'runCommand'; command: WorkBandCommand }
+  | ({ kind: 'openRelayApproval' } & WorkRelayApprovalTarget)
   | { kind: 'setSurfaceMode'; projectId: string; mode: 'work' | 'code' }
   | { kind: 'readAgentPlans'; principal: string }
   | { kind: 'selectRelay'; principal: string; model: string; plan?: WorkRelayPlan; effort?: WorkRelayEffort }
@@ -196,6 +197,7 @@ export interface MatrixWorkBridge {
   getSurfaceMode(): Promise<WorkSurfaceModeSnapshot | null>
   /** Runs one of T3's own commands in the owner view; false when the view did not take it. */
   runCommand?(command: WorkBandCommand): Promise<boolean>
+  openRelayApproval?(target: WorkRelayApprovalTarget): Promise<boolean>
   setSurfaceMode(projectId: string, mode: 'work' | 'code'): Promise<void>
   onSurfaceModeChanged(listener: (snapshot: WorkSurfaceModeSnapshot | null) => void): () => void
   /** The view's thread list as it last reported it; null before a report. */
@@ -231,6 +233,7 @@ export interface MatrixWorkBridge {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+const WORK_ENTITY_ID = /^[A-Za-z0-9:_-]{1,255}$/u
 
 function uuidList(value: unknown, max: number): string[] | null {
   if (!Array.isArray(value) || value.length < 1 || value.length > max) {
@@ -283,6 +286,9 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
 
       return keys.length === 2 && command ? { kind: 'runCommand', command } : null
     }
+    case 'openRelayApproval':
+      return keys.length === 3 && typeof row.threadId === 'string' && WORK_ENTITY_ID.test(row.threadId) && typeof row.runId === 'string' && WORK_ENTITY_ID.test(row.runId)
+        ? { kind: 'openRelayApproval', threadId: row.threadId, runId: row.runId } : null
 
     case 'setSurfaceMode':
       return keys.length === 3 && typeof row.projectId === 'string' && row.projectId.length > 0 && row.projectId.length <= 255 && (row.mode === 'work' || row.mode === 'code')

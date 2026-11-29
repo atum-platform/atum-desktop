@@ -14,7 +14,7 @@ import type {
   WorkSurfaceModeSnapshot
 } from '../../../shared/matrix-work'
 import { WORK_SETTINGS_PAGES } from '../../../shared/matrix-work'
-import type { WorkRelayEffort, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
+import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 import type { WorkLocalPlan, WorkLocalPlanAction, WorkLocalPlanAuthAction, WorkLocalPlanStates } from '../../../shared/work-local-plans'
 import type { OwnerViewPort } from '../session/pairing'
 import type { OpenOwnerView } from '../session/session'
@@ -59,6 +59,7 @@ export interface WorkSurfaceOptions {
   getSidebar?(): WorkSidebarSnapshot | null
   getAttention?(): WorkAttentionSnapshot | null
   runCommand?(command: WorkBandCommand): Promise<boolean>
+  openRelayApproval?(target: WorkRelayApprovalTarget): Promise<boolean>
   setSurfaceMode?(projectId: string, mode: 'work' | 'code'): Promise<void>
   createView(incarnation: WorkIncarnation, signal: AbortSignal, publishGuest: (guest: MatrixWorkGuest) => void): Promise<OwnerViewPort>
   publish(projection: MatrixWorkProjection | null): void
@@ -202,6 +203,15 @@ export class WorkSurface {
 
   async runCommand(command: WorkBandCommand): Promise<boolean> {
     return (await this.options.runCommand?.(command)) ?? false
+  }
+
+  async openRelayApproval(target: WorkRelayApprovalTarget): Promise<boolean> {
+    const generation = this.generation
+    await this.open()
+
+    if (generation !== this.generation || this.phase !== 'ready') {return false}
+
+    return (await this.options.openRelayApproval?.(target)) ?? false
   }
 
   setSurfaceMode(projectId: string, mode: 'work' | 'code') {

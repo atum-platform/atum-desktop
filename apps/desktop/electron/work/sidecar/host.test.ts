@@ -265,6 +265,23 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     await host.stop()
   })
 
+  it('opens an exact relay approval only in the current owner guest', async () => {
+    const { host } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const executeJavaScript = vi.fn(async () => true)
+    const contents = Object.assign(sender(), { executeJavaScript }) as unknown as WebContents
+    const target = { threadId: 'mcp:launch:relay', runId: 'run-1' }
+
+    expect(await host.openRelayApproval(target)).toBe(false)
+    host.bindOwnerView(incarnation, contents)
+    expect(await host.openRelayApproval(target)).toBe(true)
+    expect(executeJavaScript).toHaveBeenCalledExactlyOnceWith(
+      'window.atumWorkCommands?.openRelayApproval?.("mcp:launch:relay", "run-1") ?? false'
+    )
+    await host.stop()
+    expect(await host.openRelayApproval(target)).toBe(false)
+  })
+
   it('selects resources for each pin while keeping a single owner IPC registration', async () => {
     const { host } = lab()
     const ownerHandlers = new Map(handlers)
