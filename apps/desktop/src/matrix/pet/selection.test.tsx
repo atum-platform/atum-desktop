@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AtumPetBinding } from '../../../shared/atum-account-preferences'
 import type { MatrixPetBridge, MatrixPetView } from '../../../shared/matrix-pet'
 
-import { usePetSelection } from './selection'
+import { PET_READ_RETRY_MS, usePetSelection } from './selection'
 
 const original: AtumPetBinding = { ref: { kind: 'bundled', slug: 'gigi' }, enabled: true, scale: 1 }
 const changed: AtumPetBinding = { ref: { kind: 'bundled', slug: 'mochi' }, enabled: true, scale: 1.2 }
@@ -82,5 +82,33 @@ describe('pet selection write reconciliation', () => {
     expect(write).toHaveBeenCalledOnce()
     expect(read).toHaveBeenCalledTimes(2)
     expect(hook.result.current.error).toBe('unavailable')
+  })
+})
+
+describe('a failed pet read (owner 2026-11-29: no pets on the MacBook)', () => {
+  it('tries again by itself, without waiting for a focus, and shows the pet once a read answers', async () => {
+    const retryMs = [20, 40] as const
+    const read = vi
+      .fn<MatrixPetBridge['read']>()
+      .mockRejectedValueOnce(new Error('matrix_pet_cancelled'))
+      .mockRejectedValueOnce(new Error('matrix_pet_cancelled'))
+      .mockResolvedValue({ ...view(1, original), sprite: { slug: 'gigi' } as never })
+
+    const petBridge = bridge(read, vi.fn())
+    const { result } = renderHook(() => usePetSelection({ bridge: petBridge, scope: 's', agent: 'a', retryMs }))
+
+    // Two failures in a row, then the pet: no focus or reconnect event is ever sent.
+    await waitFor(() => expect(result.current.view?.sprite).toBeTruthy())
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(result.current.error).toBeUndefined()
+
+    // A read that answered schedules nothing more.
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(read).toHaveBeenCalledTimes(3)
+  })
+
+  it('backs off to its longest delay, starting at a short one', () => {
+    expect(PET_READ_RETRY_MS[0]).toBeLessThanOrEqual(5_000)
+    expect([...PET_READ_RETRY_MS]).toEqual([...PET_READ_RETRY_MS].sort((left, right) => left - right))
   })
 })

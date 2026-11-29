@@ -10,11 +10,13 @@ import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
 import type { MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixPageId } from '../../shared/matrix-pages'
 
+import { settingsRowOf } from './settings-index'
 import {
   type MatrixSettingsPane,
   type MatrixSettingsProtons,
   normalizeMatrixSettingsPane,
   SettingsRevampBack,
+  SettingsRevampCrumb,
   SettingsRevampNavigation,
   SettingsRevampPane,
   SettingsRevampTitle
@@ -23,8 +25,9 @@ import {
 export type { MatrixSettingsPane, MatrixSettingsProtons } from './settings-revamp'
 
 /**
- * Settings keeps the existing overlay, focus return and always-mounted provider setup
- * lifecycle. The revamp changes only the information architecture inside that boundary.
+ * The one Settings window (plan 2026-11-27). It keeps the existing overlay, focus return and always-mounted
+ * provider setup lifecycle. The avatar opens General with the full index beside it; a screen's gear opens that
+ * screen's section. On a narrow window General starts on the index and every other entrance on its detail.
  */
 export function MatrixSettingsSheet({
   cloudOnly,
@@ -32,6 +35,7 @@ export function MatrixSettingsSheet({
   onClose,
   onEditProfile,
   onOpenAdvancedPage,
+  onOpenTeamSpace,
   onPaneChange,
   open,
   pane,
@@ -44,6 +48,8 @@ export function MatrixSettingsSheet({
   onEditProfile?(): void
   /** Settings › Advanced: open one of an assistant's own pages in the window (a side trip). */
   onOpenAdvancedPage?(page: MatrixPageId, agentPrincipal: string): void
+  /** Settings › Team Space: bring Team Space forward (its company then opens its own settings). */
+  onOpenTeamSpace?(): void
   onPaneChange(pane: MatrixSettingsPane): void
   open: boolean
   pane: MatrixSettingsPane
@@ -53,6 +59,7 @@ export function MatrixSettingsSheet({
 }) {
   const { t } = useI18n()
   const current = normalizeMatrixSettingsPane(pane)
+  const row = settingsRowOf(pane)
   const titleId = useId()
   const sheet = useRef<HTMLElement>(null)
   const returnFocus = useRef<HTMLElement | null>(null)
@@ -70,10 +77,10 @@ export function MatrixSettingsSheet({
       return
     }
 
-    // A direct destination (recovery, Protons, Help, Advanced) opens its detail on a narrow
-    // window. The ordinary Settings entry starts on the destination list with Account
-    // selected, then uses Back rather than compressing two columns.
-    setNarrowDetail(current !== 'account')
+    // A direct destination (a gear, recovery, Protons, Advanced) opens its detail on a narrow
+    // window. The avatar's entry starts on the full index with General selected, then uses
+    // Back rather than compressing two columns.
+    setNarrowDetail(current !== 'general')
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     sheet.current?.focus({ preventScroll: true })
 
@@ -110,10 +117,27 @@ export function MatrixSettingsSheet({
     if (open && previous !== identity) {
       // A sheet that survives an account hand-off cannot keep another account's pane or
       // draft in front. Keyed recovery/provider children clear their own sensitive state.
-      onPaneChange('account')
+      onPaneChange('general')
       setNarrowDetail(false)
     }
   }, [identity, onPaneChange, open])
+
+  // A row-precise link (recovery, signed-in devices, your Macs, AI plans…) lands on its row, not the top of the section.
+  useEffect(() => {
+    if (!open || !row) {
+      return
+    }
+
+    const frame = requestAnimationFrame(() => {
+      const marker = sheet.current?.querySelector<HTMLElement>(`[data-settings-control="${row}"]`)
+      // The marker draws no box of its own (display: contents); its first child does.
+      const target = marker?.firstElementChild instanceof HTMLElement ? marker.firstElementChild : marker
+
+      target?.scrollIntoView?.({ block: 'start' })
+    })
+
+    return () => cancelAnimationFrame(frame)
+  }, [open, pane, row])
 
   const select = (destination: Parameters<typeof onPaneChange>[0]) => {
     onPaneChange(destination)
@@ -143,13 +167,16 @@ export function MatrixSettingsSheet({
         role="dialog"
         tabIndex={-1}
       >
-        <SettingsRevampNavigation current={current} onSelect={select} snapshot={snapshot} />
+        <SettingsRevampNavigation current={current} onSelect={select} />
         <div className="atum-settings-detail flex min-w-0 flex-1 flex-col">
-          <header className="atum-settings-header flex h-12 shrink-0 items-center gap-3 ps-6 pe-3">
+          <header className="atum-settings-header flex shrink-0 items-start gap-3 ps-6 pe-3">
             <SettingsRevampBack onClick={back} />
-            <h2 className="min-w-0 flex-1 truncate [font:var(--ak-t-title)] text-(--ak-ink)" id={titleId}>
-              <SettingsRevampTitle destination={current} />
-            </h2>
+            <div className="atum-settings-heading min-w-0 flex-1">
+              <SettingsRevampCrumb section={current} />
+              <h2 className="atum-settings-title truncate [font:var(--ak-t-display)] text-(--ak-ink)" id={titleId}>
+                <SettingsRevampTitle section={current} />
+              </h2>
+            </div>
             <Tip label={t.common.close}>
               <button aria-label={t.common.close} className="atum-icon-btn size-7" onClick={onClose} type="button">
                 <X aria-hidden className="size-4" />
@@ -164,8 +191,11 @@ export function MatrixSettingsSheet({
               onClose={onClose}
               onEditProfile={onEditProfile}
               onOpenAdvancedPage={onOpenAdvancedPage}
+              onOpenTeamSpace={onOpenTeamSpace}
+              onSelect={select}
               open={open}
               protons={protons}
+              row={row}
               snapshot={snapshot}
             />
           </div>

@@ -10,6 +10,7 @@ import {
   $matrixFeedbackOpen,
   MatrixDesktopSettings,
   MatrixFeedbackDialog,
+  MatrixReportingSettings,
   MatrixUpdateFooter,
   MatrixUpdateSettings
 } from './desktop-settings'
@@ -74,6 +75,7 @@ function fixture(status: MatrixDesktopServicesStatus = idle) {
     ...render(
       <I18nProvider configClient={null} initialLocale="en">
         <MatrixUpdateSettings />
+        <MatrixReportingSettings />
         <MatrixDesktopSettings onOpenFeedback={onOpenFeedback} />
         <MatrixUpdateFooter />
         <MatrixFeedbackDialog />
@@ -96,7 +98,7 @@ it('names the version beside the honest never-checked update status', () => {
   expect(screen.getByText('Atum 1.0.0 · Not checked yet')).toBeTruthy()
 })
 
-it('keeps the version and its update out of Help, which holds sharing and feedback only', () => {
+it('keeps the version and sharing out of Help, which holds feedback only', () => {
   fixture()
   cleanup()
   render(
@@ -105,7 +107,20 @@ it('keeps the version and its update out of Help, which holds sharing and feedba
     </I18nProvider>
   )
   expect(screen.queryByText('Atum 1.0.0 · Not checked yet')).toBeNull()
-  expect(screen.getByRole('switch', { name: 'Share usage data' })).toBeTruthy()
+  expect(screen.queryByRole('switch', { name: 'Share usage data' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Send feedback…' })).toBeTruthy()
+})
+
+it('shows an opted-out install as off under Reporting, and turning it on writes once', async () => {
+  const { bridge } = fixture({ ...idle, reporting: { ...idle.reporting, enabled: false } })
+  const reporting = screen.getByRole('switch', { name: 'Share usage data' })
+
+  expect(reporting.closest('[data-matrix-reporting]')).toBeTruthy()
+  expect(reporting.getAttribute('aria-checked')).toBe('false')
+  fireEvent.click(reporting)
+  await waitFor(() => expect(bridge.setEnabled).toHaveBeenCalledWith(true))
+  expect(bridge.setEnabled).toHaveBeenCalledOnce()
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Share usage data' }).getAttribute('aria-checked')).toBe('true'))
 })
 
 it('sends feedback from its own sheet, with the diagnostic ID one copy away, and forgets a closed draft', async () => {

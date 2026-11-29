@@ -105,6 +105,7 @@ export function playgroundWork(params: URLSearchParams): { work?: MatrixWorkBrid
       retry: async () => emit({ view: 'ready' }),
       setWork: async on => emit({ view: on ? 'ready' : 'off' }),
       openPlanConnect: async () => emit({ view: 'ready' }),
+      openSettings: async () => {},
       readPlanLabels: async () => firstRunLabels,
       readPlanConsent: async () => consent,
       setPlanConsent: async input => {

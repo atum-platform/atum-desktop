@@ -123,7 +123,7 @@ interface ModelPickerCopy {
   shelfPrice(input: string, output: string): string
   /** The same price in full, in the row's tooltip. */
   shelfPriceDetail(input: string, output: string): string
-  /** Beside a shelf model that costs more than Nhật Thực: a label, never a confirmation. */
+  /** Beside a shelf model that costs more than GPT-6.1 Terra: a label, never a confirmation. */
   shelfCostly: string
   shelfCostlyDetail: string
   /** What the provider keeps, in the tooltip. Training is never allowed. */
@@ -246,7 +246,7 @@ const en: ModelPickerCopy = {
   shelfPriceDetail: (input, output) =>
     `Per million tokens: ${input} Protons to read, ${output} Protons to write.`,
   shelfCostly: 'Costs more',
-  shelfCostlyDetail: 'Uses more Protons than Nhật Thực.',
+  shelfCostlyDetail: 'Uses more Protons than GPT-6.1 Terra.',
   shelfRetention: {
     zero_data_retention: 'Not stored and never used for training.',
     safety_retention: 'Never used for training; kept briefly for safety checks.',
@@ -349,7 +349,7 @@ const vi: ModelPickerCopy = {
   shelfPrice: (input, output) => `${input} / ${output} Proton`,
   shelfPriceDetail: (input, output) => `Mỗi triệu token: đọc ${input} Proton, viết ${output} Proton.`,
   shelfCostly: 'Giá cao',
-  shelfCostlyDetail: 'Tốn nhiều Proton hơn Nhật Thực.',
+  shelfCostlyDetail: 'Tốn nhiều Proton hơn GPT-6.1 Terra.',
   shelfRetention: {
     zero_data_retention: 'Không lưu lại và không dùng để huấn luyện.',
     safety_retention: 'Không dùng để huấn luyện; lưu ngắn hạn để kiểm tra an toàn.',
@@ -453,7 +453,7 @@ const ja: ModelPickerCopy = {
   shelfPriceDetail: (input, output) =>
     `100万トークンあたり：読み取り ${input} Proton、書き出し ${output} Proton。`,
   shelfCostly: '高価格',
-  shelfCostlyDetail: 'Nhật Thực より多くの Proton を使います。',
+  shelfCostlyDetail: 'GPT-6.1 Terra より多くの Proton を使います。',
   shelfRetention: {
     zero_data_retention: '保存されず、学習にも使われません。',
     safety_retention: '学習には使われません。安全確認のため短期間だけ保存されます。',
@@ -555,7 +555,7 @@ const zh: ModelPickerCopy = {
   shelfPrice: (input, output) => `${input} / ${output} Proton`,
   shelfPriceDetail: (input, output) => `每百万 token：读取 ${input} Proton，写出 ${output} Proton。`,
   shelfCostly: '价格较高',
-  shelfCostlyDetail: '比 Nhật Thực 用更多 Proton。',
+  shelfCostlyDetail: '比 GPT-6.1 Terra 用更多 Proton。',
   shelfRetention: {
     zero_data_retention: '不保存，也绝不用于训练。',
     safety_retention: '绝不用于训练；为安全检查短期保存。',
@@ -657,7 +657,7 @@ const zhHant: ModelPickerCopy = {
   shelfPrice: (input, output) => `${input} / ${output} Proton`,
   shelfPriceDetail: (input, output) => `每百萬 token：讀取 ${input} Proton，寫出 ${output} Proton。`,
   shelfCostly: '價格較高',
-  shelfCostlyDetail: '比 Nhật Thực 用更多 Proton。',
+  shelfCostlyDetail: '比 GPT-6.1 Terra 用更多 Proton。',
   shelfRetention: {
     zero_data_retention: '不保存，也絕不用於訓練。',
     safety_retention: '絕不用於訓練；為安全檢查短期保存。',

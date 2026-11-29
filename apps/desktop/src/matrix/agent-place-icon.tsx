@@ -76,12 +76,12 @@ export function useAgentPlace(
  * the same: muted ink, an offline Mac dimmed to 40%. Nothing at all while the place is unknown.
  */
 export function AgentPlaceGlyph({ className, place }: { className?: string; place: AgentPlace }) {
-  const shared = cn('size-3.5 shrink-0 text-(--atum-ink-muted)', place.kind === 'mac' && !place.online && 'opacity-40', className)
+  const shared = cn('size-3.5 shrink-0 text-(--atum-ink-muted)', place.kind !== 'cloud' && !place.online && 'opacity-40', className)
 
   return place.kind === 'cloud' ? (
     <CloudIcon aria-hidden className={shared} strokeWidth={1.75} />
   ) : (
-    <MachineIcon aria-hidden className={shared} kind={place.machine} strokeWidth={1.75} />
+    <MachineIcon aria-hidden className={shared} kind={place.kind === 'mac' ? place.machine : 'desktop'} strokeWidth={1.75} />
   )
 }
 
@@ -111,8 +111,8 @@ export function AgentPlaceIcon({
         <span
           className={cn('inline-flex shrink-0 items-center', className)}
           data-agent-place={place.kind}
-          data-agent-place-machine={place.kind === 'mac' ? place.machine : undefined}
-          data-agent-place-online={place.kind === 'mac' ? (place.online ? 'true' : 'false') : undefined}
+          data-agent-place-machine={place.kind === 'mac' ? place.machine : place.kind === 'macs' ? 'desktop' : undefined}
+          data-agent-place-online={place.kind === 'cloud' ? undefined : place.online ? 'true' : 'false'}
         >
           <AgentPlaceGlyph place={place} />
         </span>

@@ -48,6 +48,8 @@ export interface WorkRelayMachine {
   online: boolean
   /** The plan models that Mac lists, when it reported them; absent means every model of the plan. */
   models?: readonly string[]
+  /** This is the Mac the window runs on (main compares the fact's id with its own device service id). */
+  thisMac?: true
 }
 
 /** The kind of Mac a model name names; an unknown name reads as a desktop, T3's generic machine. */

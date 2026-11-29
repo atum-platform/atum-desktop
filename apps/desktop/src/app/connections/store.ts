@@ -88,7 +88,7 @@ export function closeAccountConnect(): void {
  * Q1 (owner 11-23): connecting a plan is the consent for every assistant of the account, through this Mac. The platform's record
  * still names assistants and Macs (C5 makes "all" a value), so this names every assistant Work knows and this Mac, scheduled work
  * included (Q2). Best effort: a failure here never blocks the plan, which still works in Work, and
- * a cloud turn that cannot use it answers on Nguyệt Thực.
+ * a cloud turn that cannot use it answers on GPT-6 Luna.
  */
 export async function grantAccountPlanUse(bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'>, plan: AccountPlan): Promise<boolean> {
   try {

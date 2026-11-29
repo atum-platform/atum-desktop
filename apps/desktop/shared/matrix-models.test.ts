@@ -34,19 +34,35 @@ describe("Atum's model lineup", () => {
     expect(new Set(MATRIX_MODEL_LINEUP.map(row => row.name)).size).toBe(MATRIX_MODEL_LINEUP.length)
   })
 
+  it('shows real model names, never a retired moniker (owner 2026-11-27)', () => {
+    const retired = /nguy[eệ]t|nh[aậ]t th|th[aá]i c[uự]c|b[iì]nh minh/iu
+
+    for (const row of MATRIX_MODEL_LINEUP) {
+      expect(row.name).not.toMatch(retired)
+    }
+
+    for (const model of MATRIX_MODELS) {
+      expect(matrixModelName(model)).not.toMatch(retired)
+      expect(matrixManagedModelLabel(model)).not.toMatch(retired)
+    }
+
+    expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
+    expect(matrixModelName('nhat-thuc')).toBe('GPT-6.1 Terra')
+  })
+
   it('gives every managed model a label the frozen catalog grammar accepts', () => {
     for (const model of MATRIX_MODELS) {
       const label = matrixManagedModelLabel(model)
 
       expect(label, model).toMatch(/^[A-Za-z0-9][A-Za-z0-9 ._+/-]{0,119}$/u)
-      expect(label, model).toContain('Thuc')
+      expect(label, model).toBe(matrixModelName(model))
     }
   })
 
   it('announces its flagship with no id, and never accepts it as a choice', () => {
     const announced = MATRIX_MODEL_LINEUP.find(row => row.tagline === 'flagship')
 
-    expect(announced).toMatchObject({ id: null, name: 'Thái Cực' })
+    expect(announced).toMatchObject({ id: null, name: 'Sonnet 5.5' })
     expect(announced?.version).toBeUndefined()
 
     for (const value of ['thai-cuc', announced?.name]) {
@@ -56,7 +72,7 @@ describe("Atum's model lineup", () => {
     for (const row of MATRIX_MODEL_LINEUP) {
       if (row.id) {
         expect(MATRIX_MODELS).toContain(row.id)
-        expect(matrixModelName(row.id)).toBe(`${row.name} ${row.version}`)
+        expect(matrixModelName(row.id)).toBe(row.version ? `${row.name} ${row.version}` : row.name)
       }
     }
   })

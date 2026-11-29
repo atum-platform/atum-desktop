@@ -16,13 +16,13 @@ const errors = []
 
 try {
   for (const colorScheme of ['light', 'dark']) {
-    const context = await browser.newContext({ viewport: { width: 1000, height: 420 }, deviceScaleFactor: 2, colorScheme })
+    const context = await browser.newContext({ viewport: { width: 1000, height: 560 }, deviceScaleFactor: 2, colorScheme })
     const page = await context.newPage()
     page.on('pageerror', error => errors.push(`${colorScheme}: ${error.message}`))
 
     await page.goto(`${base}/agent-place-fixture.html?theme=${colorScheme}`)
-    // Every assistant's place has been read: four icons in the roster and four in the headers.
-    await page.waitForFunction(() => document.querySelectorAll('[data-agent-place]').length >= 8, null, { timeout: 30_000 })
+    // Every assistant's place has been read: six icons in the roster and six in the headers.
+    await page.waitForFunction(() => document.querySelectorAll('[data-agent-place]').length >= 12, null, { timeout: 30_000 })
     await page.waitForTimeout(300)
     const file = path.join(out, `agent-place-${colorScheme}.png`)
     await page.screenshot({ path: file })

@@ -11,6 +11,7 @@ import { $matrixDesktopServices } from './desktop-services'
 import {
   MATRIX_LAUNCH_HOLD_MS,
   MATRIX_LAUNCH_START_WAIT_MS,
+  MATRIX_LAUNCH_WORK_WAIT_MS,
   matrixChatReady,
   matrixLaunchAccountStep,
   matrixLaunchAgentReadiness,
@@ -95,6 +96,17 @@ describe('cold-start scope during an enrollment cooldown', () => {
     }
 
     expect($appViewOverlayCount.get()).toBe(0)
+  })
+
+  it('holds the launch for a starting Work until its providers answer, at most briefly (owner 2026-11-29)', () => {
+    const ready = { ...base, readiness: { phase: 'ready' as const, since: 1 } }
+
+    expect(matrixStartupBlocking(ready, 0, false)).toBe(true)
+    expect(matrixStartupBlocking(ready, MATRIX_LAUNCH_WORK_WAIT_MS - 1, false)).toBe(true)
+    // Work that never answers in time never keeps the window closed.
+    expect(matrixStartupBlocking(ready, MATRIX_LAUNCH_WORK_WAIT_MS, false)).toBe(false)
+    expect(matrixStartupBlocking(ready, 0, true)).toBe(false)
+    expect(matrixStartupBlocking(ready)).toBe(false)
   })
 
   it('keeps only a normal assistant start as the brief wait once chats are ready', () => {
