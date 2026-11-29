@@ -19,6 +19,7 @@ export function registerMatrixWorkIpc(
     | 'open'
     | 'openPlanConnect'
     | 'openSettingsPage'
+    | 'leaveSettings'
     | 'read'
     | 'readConnections'
     | 'readPlanLabels'
@@ -73,6 +74,9 @@ export function registerMatrixWorkIpc(
 
       case 'openSettings':
         return surface.openSettingsPage(request.page)
+
+      case 'leaveSettings':
+        return surface.leaveSettings()
 
       case 'readConnections':
         return surface.readConnections()

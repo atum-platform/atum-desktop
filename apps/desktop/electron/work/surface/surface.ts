@@ -18,7 +18,7 @@ import type { WorkRelayEffort, WorkRelayPlan, WorkRelaySelection } from '../../.
 import type { WorkLocalPlan, WorkLocalPlanAction, WorkLocalPlanAuthAction, WorkLocalPlanStates } from '../../../shared/work-local-plans'
 import type { OwnerViewPort } from '../session/pairing'
 import type { OpenOwnerView } from '../session/session'
-import type { WorkAccess } from '../sidecar/host'
+import type { WorkAccess, WorkSettingsRouting } from '../sidecar/host'
 import type { WorkIncarnation } from '../sidecar/process'
 
 import type { WorkConsentClient } from './platform'
@@ -60,6 +60,10 @@ export interface WorkSurfaceOptions {
   getAttention?(): WorkAttentionSnapshot | null
   runCommand?(command: WorkBandCommand): Promise<boolean>
   setSurfaceMode?(projectId: string, mode: 'work' | 'code'): Promise<void>
+  /** Settings › Work in place: the entry the view was on, and whether T3's router took the page (no reload). */
+  routeSettings?(page: WorkSettingsPage): Promise<WorkSettingsRouting | null>
+  /** The Settings trip's Back: the view returns to that entry inside T3's history. */
+  returnToEntry?(entry: string): Promise<boolean>
   createView(incarnation: WorkIncarnation, signal: AbortSignal, publishGuest: (guest: MatrixWorkGuest) => void): Promise<OwnerViewPort>
   publish(projection: MatrixWorkProjection | null): void
   /** Stable codes only: never a URL, a token or a path. */
@@ -99,6 +103,12 @@ export class WorkSurface {
   private planStatusRevision = 0
   /** T3’s own provider setup screen, opened once the view is painted. */
   private pendingPath: string | undefined
+  /** Settings › Work: one of T3's own Settings pages, opened once the view is painted. */
+  private pendingSettings: WorkSettingsPage | undefined
+  /** The open Settings trip: the view it routed and the entry that view was on before its first page. */
+  private settingsTrip: { view: OwnerViewPort; entry: string | null } | undefined
+  /** The view shows one of Work's own Settings routes (its navigations say so). */
+  private settingsRoute = false
 
   constructor(private readonly options: WorkSurfaceOptions) {}
 
@@ -111,6 +121,7 @@ export class WorkSurface {
     this.closeView()
     this.parts = parts
     this.pendingPath = undefined
+    this.pendingSettings = undefined
     this.phase = 'idle'
     this.protons = 'unknown'
     this.publish()
@@ -147,6 +158,7 @@ export class WorkSurface {
       ...(this.planLimits?.length ? { planLimits: this.planLimits } : {}),
       ...(this.planStatusRevision ? { planStatusRevision: this.planStatusRevision } : {}),
       ...(parts.plansReady ? { plansReady: parts.plansReady() } : {}),
+      ...(this.settingsRoute && this.view ? { settingsRoute: true as const } : {}),
       view: this.viewState(parts),
       protons: this.protons
     }
@@ -234,8 +246,10 @@ export class WorkSurface {
   }
 
   /**
-   * Settings › Work: one of T3's own Settings pages, by name. The path is built here from a closed list, so the
-   * renderer never names a URL; T3 keeps its own history, so its Back returns to where the view was.
+   * Settings › Work: one of T3's own Settings pages, by name, in the one live view. The path is built from a closed
+   * list, so the renderer never names a URL. T3's router takes it in place, so the open thread stays loaded behind the
+   * page and no second view, sign-in or listener appears; a view that is not Atum's Work shell (an older runtime) loads
+   * the route instead, as before. The trip remembers the entry the view was on, so `leaveSettings` returns to it.
    */
   async openSettingsPage(page: WorkSettingsPage): Promise<void> {
     const parts = this.parts
@@ -244,10 +258,48 @@ export class WorkSurface {
       return
     }
 
-    this.pendingPath = `/settings/${page}`
+    // The latest request wins: a Settings page asked for after a connect screen replaces it.
+    this.pendingPath = undefined
+    this.pendingSettings = page
 
     if (this.phase === 'ready') {
-      await this.followPendingPath()
+      await this.followPendingSettings()
+    }
+  }
+
+  /**
+   * The Settings trip's Back. The view steps back to the entry it showed before the trip's first page (the thread, with
+   * its draft and scroll when T3 routed in place). False when no trip is open, the view changed, or T3's history no
+   * longer holds that entry; the trip ends either way.
+   */
+  async leaveSettings(): Promise<boolean> {
+    const trip = this.settingsTrip
+    this.settingsTrip = undefined
+
+    if (!trip?.entry || trip.view !== this.view || this.phase !== 'ready' || !this.options.returnToEntry) {
+      return false
+    }
+
+    try {
+      return await this.options.returnToEntry(trip.entry)
+    } catch {
+      this.options.log?.('[work-surface] settings_return_failed')
+
+      return false
+    }
+  }
+
+  /** The view's own navigations: on one of its Settings routes, off them, or gone (null). Off ends the trip. */
+  settingsRouteChanged(onSettings: boolean | null): void {
+    const next = onSettings === true
+
+    if (!next) {
+      this.settingsTrip = undefined
+    }
+
+    if (next !== this.settingsRoute) {
+      this.settingsRoute = next
+      this.publish()
     }
   }
 
@@ -358,6 +410,44 @@ export class WorkSurface {
     }
 
     return consent
+  }
+
+  private async followPendingSettings(): Promise<void> {
+    const page = this.pendingSettings
+    const port = this.view
+
+    if (!page || !port) {
+      return
+    }
+
+    this.pendingSettings = undefined
+
+    let routing: WorkSettingsRouting | null = null
+
+    try {
+      routing = (await this.options.routeSettings?.(page)) ?? null
+    } catch {
+      this.options.log?.('[work-surface] settings_route_failed')
+    }
+
+    if (this.view !== port) {
+      return
+    }
+
+    // A second page in the same trip keeps the first entry, so Back still returns to the thread the trip left.
+    if (this.settingsTrip?.view !== port) {
+      this.settingsTrip = { view: port, entry: routing?.entry ?? null }
+    }
+
+    if (routing?.routed) {
+      return
+    }
+
+    try {
+      await port.load(`${new URL(port.currentUrl()).origin}/settings/${page}`)
+    } catch {
+      this.options.log?.('[work-surface] settings_open_failed')
+    }
   }
 
   private async followPendingPath(): Promise<void> {
@@ -492,6 +582,7 @@ export class WorkSurface {
     this.publish()
     void this.refreshProtons().then(() => {if (generation === this.generation) {this.publish()}})
     await this.followPendingPath()
+    await this.followPendingSettings()
   }
 
   private cancelRecovery(): void {
@@ -514,6 +605,8 @@ export class WorkSurface {
     const view = this.view
     this.view = undefined
     this.guest = undefined
+    this.settingsTrip = undefined
+    this.settingsRoute = false
     this.openingGuest?.abort()
     this.openingGuest = undefined
     this.opening = undefined

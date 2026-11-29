@@ -10,6 +10,7 @@ import type { MatrixWorkBridge, MatrixWorkProjection, MatrixWorkViewState } from
 import { workCopy, type WorkWords } from './copy'
 import { useWorkHistoryArrows, useWorkSidebar, WorkModeSwitch, WorkRightPanelToggle, WorkTitle } from './work-band'
 import { WorkPreviewContext } from './work-preview'
+import { useWorkSettingsTrip, WorkSettingsBack } from './work-settings-trip'
 
 export interface WorkScreenProps {
   bridge: MatrixWorkBridge
@@ -87,6 +88,7 @@ export function WorkScreen({
   }, [active, bridge, view])
 
   const sidebar = useWorkSidebar(bridge, active && view === 'ready')
+  const settingsTrip = useWorkSettingsTrip(bridge, projection, active)
   // The view fills this section from its left edge, so the list's edge in the view is its edge here.
   const roster = sidebar?.open && sidebar.edge > 0 ? sidebar.edge : undefined
 
@@ -149,10 +151,17 @@ export function WorkScreen({
         }
         data-atum-work-host
       >
+        {settingsTrip.shown && <WorkSettingsBack onBack={settingsTrip.back} />}
         {guest && (
+          // The same element throughout (keyed by its one-use mount): the trip's Back only moves its top edge, so the
+          // view never remounts, signs in again or registers its listeners twice.
           <webview
             aria-label={copy.title}
-            className={view === 'ready' ? 'absolute inset-0 h-full w-full' : 'invisible absolute inset-0 h-full w-full'}
+            className={[
+              'absolute inset-x-0 bottom-0 w-full',
+              settingsTrip.shown ? 'top-11' : 'top-0',
+              view === 'ready' ? '' : 'invisible'
+            ].join(' ').trim()}
             key={guest.src}
             partition={guest.partition}
             src={guest.src}

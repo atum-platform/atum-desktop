@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import type { ComponentProps, ReactNode } from 'react'
 
-import { $work, setWorkActive } from '@/app/work/store'
+import { $work, $workActive, setWorkActive } from '@/app/work/store'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useI18n } from '@/i18n'
 import { BellOff, ChevronRight } from '@/lib/icons'
@@ -23,7 +23,7 @@ import {
 } from './drive-finder'
 import type { MatrixSettingsPane, SettingsSectionId } from './settings-index'
 import { useSettingsIndexCopy } from './settings-index-copy'
-import { $teamSpaceSettingsSummary, requestTeamSpaceSettings, type TeamSpaceSettingsTab } from './settings-requests'
+import { $teamSpaceSettingsSummary, requestTeamSpaceSettings, startWorkSettingsTrip, type TeamSpaceSettingsTab } from './settings-requests'
 import { SettingsLinkRow, SettingsRow, SettingsSection } from './settings-row'
 import { $matrixStoreShelfRequest } from './store/top-up'
 import { writeLastCompanyId } from './team-space/company-switcher'
@@ -125,9 +125,11 @@ export function ChatSettingsSection({
 }
 
 /**
- * Work: everyday Work preferences, each opening T3's own page inside Work (Atum never re-implements them), then the
- * full native index. Work off on this Mac: one row pointing at Devices & Macs, where its switch lives. No Work
- * here: one quiet row, no dead links.
+ * Work: everyday Work preferences, each opening T3's own page inside the one live Work view (Atum never re-implements
+ * them), then the full native index. Colors and text size are App › Appearance's, shared with Chat, so that row links
+ * back there instead of offering a second choice. Opening a Work page starts a Settings trip: the Work page's Back
+ * returns to this section, and Close from there returns to the screen Settings was opened over. Work off on this Mac:
+ * one row pointing at Devices & Macs, where its switch lives. No Work here: one quiet row, no dead links.
  */
 export function WorkSettingsSection({
   bridge = window.atumMatrix?.work,
@@ -147,8 +149,11 @@ export function WorkSettingsSection({
       return
     }
 
+    const workBefore = $workActive.get()
+
     onClose()
     setWorkActive(true)
+    startWorkSettingsTrip(workBefore)
     void open(page).catch(() => undefined)
   }
 
@@ -185,6 +190,12 @@ export function WorkSettingsSection({
     <div data-matrix-settings-destination="work">
       <SettingsControl id="work-native">
         <SettingsSection title={copy.workPreferences}>
+          <LinkRowWithHelp
+            data-matrix-settings-link="appearance"
+            help={copy.workAppearanceHelp}
+            onClick={() => onSelect('appearance')}
+            title={copy.workAppearance}
+          />
           {(['chat', 'appearance', 'keybindings'] as const).map(page => (
             <SettingsLinkRow data-matrix-settings-work-page={page} key={page} onClick={() => go(page)}>
               {copy.workPages[page]}

@@ -7,7 +7,7 @@ import type { WorkIncarnation } from '../sidecar/process'
 
 import { registerMatrixWorkIpc } from './ipc'
 import { projectWorkConsent } from './projection'
-import { WorkSurface, type WorkSurfaceParts } from './surface'
+import { WorkSurface, type WorkSurfaceOptions, type WorkSurfaceParts } from './surface'
 
 describe('Work consent projection', () => {
   const MAC = '00000000-0000-4000-8000-00000000a001'
@@ -75,7 +75,13 @@ describe('Work consent projection', () => {
 
 const INCARNATION = { id: 'i1', accountKey: 'acct', origin: 'http://127.0.0.1:1' } as WorkIncarnation
 
-function harness(overrides: Partial<WorkSurfaceParts> = {}, open?: () => Promise<OpenOwnerView>, canPrewarm?: () => boolean, viewOverrides?: Partial<OwnerViewPort>) {
+function harness(
+  overrides: Partial<WorkSurfaceParts> = {},
+  open?: () => Promise<OpenOwnerView>,
+  canPrewarm?: () => boolean,
+  viewOverrides?: Partial<OwnerViewPort>,
+  surfaceOptions: Partial<WorkSurfaceOptions> = {}
+) {
   const published: (MatrixWorkProjection | null)[] = []
   const closed: string[] = []
   const calls: string[] = []
@@ -127,7 +133,8 @@ function harness(overrides: Partial<WorkSurfaceParts> = {}, open?: () => Promise
     setWork: async on => {
       calls.push(`work:${on}`)
       enabledNow.value = on
-    }
+    },
+    ...surfaceOptions
   })
 
   return {
@@ -525,6 +532,107 @@ describe('WorkSurface: native Connect and account consent', () => {
     expect(loads).toEqual(['http://127.0.0.1:61275/settings/chat', 'http://127.0.0.1:61275/settings/keybindings'])
   })
 
+  function routed(answers: { entry: string | null; routed: boolean }[] | (() => never)) {
+    const routeSettings = vi.fn(async () => (typeof answers === 'function' ? answers() : answers.shift() ?? null))
+    const returnToEntry = vi.fn(async () => true)
+    const loads: string[] = []
+
+    const h = harness({}, undefined, undefined, {
+      currentUrl: () => 'http://127.0.0.1:61275/thread/abc',
+      load: async (url: string) => void loads.push(url)
+    }, { routeSettings, returnToEntry })
+
+    return { ...h, loads, routeSettings, returnToEntry }
+  }
+
+  it('Settings › Work routes in place in the one live view: no reload, no second view; Back returns to the first entry', async () => {
+    const { loads, parts, published, returnToEntry, routeSettings, session, surface } = routed([
+      { entry: 'thread-1', routed: true },
+      { entry: 'settings-chat', routed: true }
+    ])
+
+    surface.attach(parts)
+    await surface.open()
+    const guest = surface.projection()?.guest
+    await surface.openSettingsPage('chat')
+    surface.settingsRouteChanged(true)
+    expect(surface.projection()?.settingsRoute).toBe(true)
+    // A second page in the same trip.
+    await surface.openSettingsPage('appearance')
+
+    expect(routeSettings.mock.calls).toEqual([['chat'], ['appearance']])
+    expect(loads).toEqual([])
+    expect(session.openOwnerView).toHaveBeenCalledOnce()
+    expect(published.every(each => !each?.guest || each.guest === guest)).toBe(true)
+
+    expect(await surface.leaveSettings()).toBe(true)
+    expect(returnToEntry).toHaveBeenCalledWith('thread-1')
+    // One Back per trip.
+    expect(await surface.leaveSettings()).toBe(false)
+    expect(returnToEntry).toHaveBeenCalledOnce()
+    surface.settingsRouteChanged(false)
+    expect(surface.projection()?.settingsRoute).toBeUndefined()
+  })
+
+  it('an older Work runtime (no Atum shell in the page) loads the page instead, and Back still returns', async () => {
+    const { loads, parts, returnToEntry, surface } = routed([{ entry: 'thread-1', routed: false }])
+
+    surface.attach(parts)
+    await surface.openSettingsPage('keybindings')
+    expect(loads).toEqual([])
+    await surface.open()
+    expect(loads).toEqual(['http://127.0.0.1:61275/settings/keybindings'])
+    expect(await surface.leaveSettings()).toBe(true)
+    expect(returnToEntry).toHaveBeenCalledWith('thread-1')
+  })
+
+  it('a view that cannot be routed (offline, gone mid-call) falls back to loading the page; Back then has nothing to return to', async () => {
+    const { loads, log, parts, returnToEntry, surface } = routed(() => {
+      throw new Error('view_gone')
+    })
+
+    surface.attach(parts)
+    await surface.open()
+    await surface.openSettingsPage('chat')
+    expect(log).toHaveBeenCalledWith('[work-surface] settings_route_failed')
+    expect(loads).toEqual(['http://127.0.0.1:61275/settings/chat'])
+    expect(await surface.leaveSettings()).toBe(false)
+    expect(returnToEntry).not.toHaveBeenCalled()
+  })
+
+  it('leaving Work\'s Settings pages in the view, or the view closing, ends the trip', async () => {
+    const { closed, parts, returnToEntry, surface } = routed([
+      { entry: 'thread-1', routed: true },
+      { entry: 'thread-2', routed: true }
+    ])
+
+    surface.attach(parts)
+    await surface.open()
+    await surface.openSettingsPage('chat')
+    surface.settingsRouteChanged(true)
+    surface.settingsRouteChanged(false)
+    expect(await surface.leaveSettings()).toBe(false)
+
+    await surface.openSettingsPage('chat')
+    surface.settingsRouteChanged(true)
+    await surface.setWork(false)
+    expect(closed).toEqual(['v1'])
+    expect(surface.projection()?.settingsRoute).toBeUndefined()
+    expect(await surface.leaveSettings()).toBe(false)
+    expect(returnToEntry).not.toHaveBeenCalled()
+  })
+
+  it('Work off on this Mac: Settings › Work opens nothing', async () => {
+    const { loads, parts, routeSettings, surface } = routed([{ entry: 'thread-1', routed: true }])
+
+    surface.attach(parts)
+    await surface.open()
+    await surface.setWork(false)
+    await surface.openSettingsPage('chat')
+    expect(routeSettings).not.toHaveBeenCalled()
+    expect(loads).toEqual([])
+  })
+
   it('opens each plan\'s own built-in screen; only ChatGPT waits for its old cloud copy to retire', async () => {
     const { loads, parts, surface } = navigable()
     const prepareChatGptConnect = vi.fn(async () => undefined)
@@ -614,6 +722,7 @@ describe('registerMatrixWorkIpc', () => {
       setWork: vi.fn(async () => {}),
       openPlanConnect: vi.fn(async () => {}),
       openSettingsPage: vi.fn(async () => {}),
+      leaveSettings: vi.fn(async () => true),
       readConnections: vi.fn(async () => null),
       readLocalPlans: vi.fn(async () => ({})),
       localPlanAction: vi.fn(async () => {}),
@@ -664,6 +773,8 @@ describe('registerMatrixWorkIpc', () => {
     // Settings › Work names one of T3's own Settings pages; never a path or URL.
     await call({ kind: 'openSettings', page: 'keybindings' })
     expect(surface.openSettingsPage).toHaveBeenCalledWith('keybindings')
+    expect(await call({ kind: 'leaveSettings' })).toBe(true)
+    expect(surface.leaveSettings).toHaveBeenCalledOnce()
     await call({ kind: 'runCommand', command: 'chat.new' })
     expect(surface.runCommand).toHaveBeenCalledWith('chat.new')
 
@@ -674,6 +785,7 @@ describe('registerMatrixWorkIpc', () => {
       { kind: 'openSettings', page: '../providers?instanceId=x' },
       { kind: 'openSettings', page: 'chat', path: '/settings/chat' },
       { kind: 'openSettings' },
+      { kind: 'leaveSettings', entry: 'thread-1' },
       { kind: 'openPlanConnect', plan: 'gemini' },
       { kind: 'readConnections', owner: 'someone' },
       { kind: 'setPlanConsent' },

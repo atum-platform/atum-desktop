@@ -54,3 +54,24 @@ export const $teamSpaceSettingsOpen = atom<{ tab: TeamSpaceSettingsTab; serial: 
 export function requestTeamSpaceSettings(tab: TeamSpaceSettingsTab): void {
   $teamSpaceSettingsOpen.set({ tab, serial: ($teamSpaceSettingsOpen.get()?.serial ?? 0) + 1 })
 }
+
+/**
+ * A trip from Settings › Work into one of Work's own Settings pages (plan slice 4, mockup st-11). The window yields to the
+ * one live Work view; the Work page's "Work settings" Back returns here. `workBefore` says whether Work was already the
+ * screen under Settings: Back then reopens Settings over Work, otherwise over the screen the person came from (its chat,
+ * with the draft as they left it). Leaving Work any other way ends the trip.
+ */
+export interface WorkSettingsTrip {
+  workBefore: boolean
+  serial: number
+}
+
+export const $workSettingsTrip = atom<WorkSettingsTrip | null>(null)
+
+export function startWorkSettingsTrip(workBefore: boolean): void {
+  $workSettingsTrip.set({ workBefore, serial: ($workSettingsTrip.get()?.serial ?? 0) + 1 })
+}
+
+export function endWorkSettingsTrip(): void {
+  $workSettingsTrip.set(null)
+}
