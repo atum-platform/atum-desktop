@@ -11,7 +11,7 @@
 // about 4.5 KB) and a several-sentence personality, then checks:
 //   - the editor uses most of the window's height (the whole window when narrow);
 //   - neither field hides text inside itself: each grows to its content and the sheet's body scrolls;
-//   - the personality field shows several lines, not one;
+//   - the personality field shows several lines, not one, even when short;
 //   - the text keeps its line breaks, headings and bullets exactly as typed;
 //   - Done saves both fields, and closing with Esc while still typing keeps the edit.
 // Writes a capture per scenario and exits non-zero on a miss.
@@ -132,6 +132,9 @@ for (const scenario of scenarios) {
   await openEditor(page)
   const main = page.locator('[data-assistant-card-about-editor] [data-assistant-card-field]')
   const who = page.locator('[data-assistant-card-about-editor] [data-assistant-card-personality-field]')
+  // A short personality still gets several lines of room.
+  const short = await who.evaluate(field => field.clientHeight / parseFloat(getComputedStyle(field).lineHeight))
+  check(short >= 3, `${name}: a short personality gets ${short.toFixed(1)} lines`)
   await main.fill(WHAT)
   await who.fill(WHO)
   await main.focus()

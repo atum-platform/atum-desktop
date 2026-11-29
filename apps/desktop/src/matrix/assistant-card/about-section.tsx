@@ -253,8 +253,6 @@ function EditorField({
   const id = useId()
   const [draft, setDraft] = useState(value)
   const focused = useRef(false)
-  // Typed in this visit and not saved yet: only then does a newer saved value wait.
-  const touched = useRef(false)
   const committed = useRef(value)
   // Esc reverts; the blur that follows must not save what was reverted.
   const cancelled = useRef(false)
@@ -263,17 +261,17 @@ function EditorField({
   latest.current = { draft, onSave }
 
   // A newer saved value (another device, an Undo, the save of an edit made just before the editor was
-  // reopened) shows unless the person has typed since. Focus alone is not typing: the editor opens with
-  // a field focused, and holding back the save that is still arriving would show the old text.
+  // reopened) shows unless the field holds typing not saved yet. Focus alone is not typing: the editor
+  // opens with a field focused, and holding back the save that is still arriving would show the old text.
   useEffect(() => {
-    if (!focused.current || !touched.current) {
+    if (!focused.current || latest.current.draft === committed.current) {
       committed.current = value
       setDraft(value)
     }
   }, [value])
 
   useEffect(() => {
-    if (rejected && (!focused.current || !touched.current)) {
+    if (rejected && (!focused.current || latest.current.draft === committed.current)) {
       committed.current = value
       setDraft(value)
     }
@@ -295,7 +293,6 @@ function EditorField({
 
   const commit = (text: string) => {
     const before = committed.current
-    touched.current = false
 
     if (text.trim() !== before.trim()) {
       committed.current = text
@@ -309,10 +306,8 @@ function EditorField({
         {label}
       </label>
       <textarea
-        className={cn(
-          'atum-input atum-card-field field-sizing-content',
-          fill ? 'min-h-[min(18rem,40vh)] flex-[1_0_auto]' : 'min-h-[6.5rem]'
-        )}
+        // Minimum heights live in styles.css, beside the card field's own rule.
+        className={cn('atum-input atum-card-field field-sizing-content', fill && 'flex-[1_0_auto]')}
         data-assistant-card-field={singleLine ? undefined : label}
         data-assistant-card-personality-field={singleLine ? true : undefined}
         id={id}
@@ -327,10 +322,7 @@ function EditorField({
 
           commit(draft)
         }}
-        onChange={event => {
-          touched.current = true
-          setDraft(singleLine ? event.target.value.replace(/[\r\n]+/g, ' ') : event.target.value)
-        }}
+        onChange={event => setDraft(singleLine ? event.target.value.replace(/[\r\n]+/g, ' ') : event.target.value)}
         onFocus={() => {
           focused.current = true
           cancelled.current = false
@@ -347,7 +339,6 @@ function EditorField({
             // One step back: the field, never the sheet.
             event.stopPropagation()
             cancelled.current = true
-            touched.current = false
             committed.current = value
             setDraft(value)
             latest.current = { draft: value, onSave }
