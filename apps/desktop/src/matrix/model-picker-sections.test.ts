@@ -191,7 +191,7 @@ describe('the model card’s sections', () => {
     const list = sections({ atum: [NGUYET, NHAT], favorites: [SOL.route.id], query: 'GPT-6' })
 
     expect(ids(list)).toEqual([PICKER_DEFAULTS_SECTION, pickerProviderSectionId('openai-codex')])
-    expect(models(list, PICKER_DEFAULTS_SECTION)).toEqual(['nguyet-thuc', 'nhat-thuc', 'gpt-6-sol'])
+    expect(models(list, PICKER_DEFAULTS_SECTION)).toEqual(['gpt-6-sol'])
     expect(models(list, pickerProviderSectionId('openai-codex'))).toEqual(['gpt-6-luna'])
 
     // Accented names, and more than one word narrows.

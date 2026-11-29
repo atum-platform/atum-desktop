@@ -2721,7 +2721,7 @@ export function MatrixModelPicker({
   // guess, so it keeps the last confirmed name, else the neutral word. A plan or connection that
   // is known still names itself.
   const atumNamed = !connectedHere && !shownPlanName && (!homeDisplayRoute || homeDisplayRoute.provider === 'atum')
-  const choiceUnconfirmed = Boolean(cloudAnswersHere && !switching && !choiceLoading && cloudChoiceFailed && atumNamed)
+  const choiceUnconfirmed = Boolean(cloudAnswersHere && !macAnswers && !switching && !choiceLoading && cloudChoiceFailed && atumNamed)
 
   const chipLabel = choiceLoading
     ? (lastAgentModelLabel(agentPrincipal) ?? words.modelLoading)

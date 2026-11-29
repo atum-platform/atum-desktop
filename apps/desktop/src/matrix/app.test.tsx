@@ -5037,9 +5037,11 @@ describe('isolated Matrix composition', () => {
     }
 
     fixture(async () => state, 'en', pages)
-    fireEvent.click(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' }))
+    // No offer was read and nothing else names this cloud agent's model: the chip says the neutral
+    // "Atum", never the everyday model as a guess (r2 P2).
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: Atum' }))
     const card = await screen.findByRole('dialog', { name: 'Model' })
-    // The server runs GPT-6 Luna; GPT-6.1 Sol waits for R3.
+    // The everyday row is current; GPT-6.1 Sol waits for R3.
     const rows = Array.from(card.querySelectorAll<HTMLButtonElement>('[data-matrix-model-route]'))
     expect(rows.map(row => row.getAttribute('aria-current'))).toEqual(['true', null])
     // A row the server does not offer yet is aria-disabled (focusable, never chosen).
@@ -5089,7 +5091,9 @@ describe('isolated Matrix composition', () => {
       }
 
       fixture(async () => state, 'en', pages)
-      fireEvent.click(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' }))
+      // An answering Mac names its own model. A standby Mac is inert under cloud-only, so the cloud
+      // answers, and with no offer read the chip says the neutral "Atum", never a guess (r2 P2).
+      fireEvent.click(await screen.findByRole('button', { name: macRole === 'answering' ? 'Model: GPT-6 Luna' : 'Model: Atum' }))
       const card = await screen.findByRole('dialog', { name: 'Model' })
       expect(within(card).getByRole('button', { name: CONNECTIONS })).toBeTruthy()
     }

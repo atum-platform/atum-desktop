@@ -73,6 +73,8 @@ Now:
     chip keeps the last confirmed label, or else shows the neutral "Atum". It never stays on
     "Loading model…" and never guesses the everyday model from a warm name cache (r2 P2). A
     plan or connection that is known still names itself.
+    The failed state applies only while the cloud answers. An agent that this Mac answers
+    for (`here: 'this_mac'`, an answering `macRole`) names its own model.
   - **Confirmed:** an offer is held, or the destination snapshot names the alias. Only now
     is the chip's label kept as the last confirmed one. A loading word, the neutral word and
     a placeholder are never kept.

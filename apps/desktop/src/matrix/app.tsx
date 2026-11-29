@@ -4085,6 +4085,7 @@ function MatrixComposer({
                     cloudChoiceFailed={
                       // Settled without an offer, and no destination snapshot names the alias either.
                       cloudAnswering &&
+                      !pickerLocal &&
                       roomAgent?.cloudModelPending !== true &&
                       !roomAgent?.cloudModel &&
                       !roomAgent?.modelDestinations?.here

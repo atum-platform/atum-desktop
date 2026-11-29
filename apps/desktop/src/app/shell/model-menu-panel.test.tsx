@@ -91,7 +91,8 @@ describe('Atum compact model menu', () => {
     // The everyday view is the slider alone — no competing radio list.
     expect(content.queryAllByRole('menuitemradio').length).toBe(0)
     await openModelList(content)
-    expect(content.getAllByText('Gemini').length).toBeGreaterThan(0)
+    // The retired `binh-minh` row is listed once with the everyday model (main's de-duplication).
+    expect(content.queryByRole('menuitemradio', { name: 'Gemini' })).toBeNull()
     expect(content.getAllByText('GPT-6 Luna').length).toBeGreaterThan(0)
     expect(content.getAllByText('GPT-6.1 Sol').length).toBeGreaterThan(0)
     expect(content.queryByText('Deepseek V4 Pro')).toBeNull()
@@ -181,7 +182,7 @@ describe('Atum compact model menu', () => {
     // the old model — and every row is disabled so a second pick cannot race
     // the first.
     expect(content.getByRole('menuitemradio', { name: 'Default' }).getAttribute('aria-disabled')).toBe('true')
-    fireEvent.click(content.getByRole('menuitemradio', { name: 'Gemini' }))
+    fireEvent.click(content.getByRole('menuitemradio', { name: 'GPT-6 Luna' }))
     expect(onSelect).toHaveBeenCalledTimes(1)
 
     // Landing returns to the slider, so the pick is read back from the list.
