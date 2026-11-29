@@ -189,7 +189,7 @@ each one still says what desktop `59e8b581` says in all five locales.
 | manifest hashes (44 members) | this dist | all match |
 | `node packages/atum-kit/scripts/build.mjs --check` | scratch root (this tree's atum-kit) | 0 |
 | phone importer `validate` (`atum-mobile-client` `scripts/import-design-exports`) on this dist | scratch | 0, 45 files accepted |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | this branch | PUBLIC_GUARD_RESULT |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | this branch | 0. It passes raw paths and modes, ancestry, identifiers, secrets (gitleaks, no leaks) and metadata on `e74c5fbd`. The renderer branding gate is a Vitest suite, so it falls under the blocker below. |
 | desktop `npm run typecheck`, `npm run lint`, focused Vitest | this worktree | **not run**. See below. |
 
 **Desktop npm checks are blocked on this host.** `npm install --ignore-scripts --no-audit --no-fund
