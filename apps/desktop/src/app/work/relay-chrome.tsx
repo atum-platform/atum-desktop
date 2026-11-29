@@ -1,18 +1,21 @@
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
-import { MATRIX_DEFAULT_MODEL, MATRIX_MODEL_LINEUP, matrixCloudModelAlias } from '../../../shared/matrix-models'
+import { MATRIX_DEFAULT_MODEL, MATRIX_MODEL_NAME_PENDING, matrixCloudModelAlias, matrixModelName } from '../../../shared/matrix-models'
 import type { WorkRelayLimit, WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
 import { WORK_RELAY_PLAN_NAMES, workRelayCopy, workRelayTurnText, workRelayUsageText } from './relay-copy'
 import { type WorkRelayTurnChrome, workRelayUsage } from './relay-view'
 import { setWorkActive } from './store'
 
-/** The Atum model that answered instead, by its product name; Nguyệt Thực when the notice named none. */
+/**
+ * The Atum model that answered instead, by the plain name of what the server serves for it (the
+ * everyday model when the notice named none), or the neutral "Atum" before an offer named it.
+ */
 export function workRelayServedByName(servedBy?: string): string {
   const alias = (servedBy ? matrixCloudModelAlias(servedBy) : undefined) ?? MATRIX_DEFAULT_MODEL
 
-  return MATRIX_MODEL_LINEUP.find(row => row.id === alias)?.name ?? 'Nguyệt Thực'
+  return matrixModelName(alias) ?? MATRIX_MODEL_NAME_PENDING
 }
 
 /** Held states draw a soft dot, so a waiting message reads as alive, not broken. */

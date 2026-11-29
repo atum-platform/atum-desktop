@@ -5,7 +5,7 @@ import type { WorkRelayChip, WorkRelayFix, WorkRelayGreyed, WorkRelayTurnChrome,
 /**
  * The relay's words (relay slice R1, lane U1). One line, plain words, never a cost, a balance, a relay or a token. English and
  * Vietnamese, as Work's own copy; other languages read English until they are written. `plan` is the plan's product name
- * ("ChatGPT"), `model` the Atum model that answered instead ("Nguyệt Thực").
+ * ("ChatGPT"), `model` the Atum model that answered instead ("GPT-6 Luna", by the plain name of what it serves).
  */
 export interface WorkRelayWords {
   /** The picker note under a plan's greyed rows, and its one action. */

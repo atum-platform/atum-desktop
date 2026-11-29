@@ -153,7 +153,7 @@ export const MATRIX_CHECK_IN_LIMITS = {
 
 /**
  * The inputs of the cost Settings shows. A check-in is one call on the everyday model
- * (Nguyệt Thực) with no tools, a context capped at 6,000 characters and an answer capped
+ * (the everyday alias) with no tools, a context capped at 6,000 characters and an answer capped
  * at 1,000 tokens (cron/check_ins.py); this Mac's proxy forwards one call per claimed check
  * (managed-model.ts) and the ledger allows 20 claims a day, so a day can be bounded. Prices
  * mirror the gateway's pinned list prices (atum-platform services/gateway/atum-models.yaml)

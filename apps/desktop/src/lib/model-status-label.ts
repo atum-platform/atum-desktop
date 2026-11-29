@@ -1,5 +1,7 @@
 import { normalize } from '@/lib/text'
 
+import { MATRIX_MODEL_NAME_PENDING, matrixModelName, parseMatrixModel } from '../../shared/matrix-models'
+
 const REASONING_LABELS: Record<string, string> = {
   none: 'Off',
   minimal: 'Min',
@@ -11,11 +13,23 @@ const REASONING_LABELS: Record<string, string> = {
   ultra: 'Ultra'
 }
 
-const ATUM_MANAGED_MODEL_LABELS: Record<string, string> = {
-  'binh-minh': 'Bình Minh 1.1',
-  'nguyet-thuc': 'Nguyệt Thực 1.0',
-  'nhat-thuc': 'Nhật Thực 1.0'
+/**
+ * Atum's managed aliases are named by the plain name of the model the server serves for each
+ * (learned from the model-choice offer), else the neutral "Atum": the model monikers are retired.
+ * `binh-minh` is the protected Google route, which this shell names by its model family.
+ */
+function atumManagedModelLabel(base: string): string | undefined {
+  if (base === 'binh-minh') {
+    return ATUM_PROTECTED_MODEL_LABEL
+  }
+
+  const model = parseMatrixModel(base)
+
+  return model ? (matrixModelName(model) ?? MATRIX_MODEL_NAME_PENDING) : undefined
 }
+
+/** The protected Google route's plain name in the legacy shell (its pill, menu and banner). */
+export const ATUM_PROTECTED_MODEL_LABEL = 'Gemini'
 
 export function reasoningEffortLabel(effort: string): string {
   const key = normalize(effort)
@@ -85,8 +99,10 @@ export function modelDisplayParts(model: string): { name: string; tag: string } 
   let base = modelBaseId(model)
   let tag = ''
 
-  if (ATUM_MANAGED_MODEL_LABELS[base]) {
-    return { name: ATUM_MANAGED_MODEL_LABELS[base], tag }
+  const atum = atumManagedModelLabel(base)
+
+  if (atum) {
+    return { name: atum, tag }
   }
 
   for (const [pattern, label] of VARIANT_TAGS) {

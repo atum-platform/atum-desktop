@@ -1,3 +1,5 @@
+import { MATRIX_MODEL_NAME_PENDING, matrixModelName } from '../../shared/matrix-models'
+
 export const MANAGED_MODEL_AUTHORITY_STATES = [
   'ready',
   'insufficient_funds',
@@ -56,12 +58,13 @@ export function managedModelTierLabel(
         : null
 }
 
+/**
+ * The banner's name for a managed alias: the plain name of the model the server serves for it
+ * once an offer named it, else the neutral "Atum". The retired model monikers are never shown;
+ * `binh-minh` is the protected Google route, named by its model family.
+ */
 export function managedModelAccessLabel(accessAlias: ManagedModelAccessAlias): string {
-  return {
-    'binh-minh': 'Bình Minh',
-    'nguyet-thuc': 'Nguyệt Thực',
-    'nhat-thuc': 'Nhật Thực'
-  }[accessAlias]
+  return accessAlias === 'binh-minh' ? 'Gemini' : (matrixModelName(accessAlias) ?? MATRIX_MODEL_NAME_PENDING)
 }
 
 /** A funding/eligibility display, never permission to spend. Dispatch checks the wallet again. */

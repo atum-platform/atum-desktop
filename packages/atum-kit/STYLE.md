@@ -324,15 +324,21 @@ exceptions.
 
 ## 12. Models
 
-- The chip shows the model's name without its version.
-- The picker is one plain menu headed "Answers with": Nguyệt Thực (suggested,
-  good for everyday tasks), Nhật Thực (good for hard tasks; owner,
-  2026-10-28 later: no multiplier line), Thái Cực (the most powerful model,
-  coming soon, disabled), then "Use a subscription you pay for". People who
-  connected another provider get the two-column picker.
+- The model moniker line is retired (owner, 2026-11-28). Atum's own models show
+  the plain name of the model the server serves for each alias ("GPT-6 Luna",
+  "GPT-6.1 Sol"), read from the model-choice offer, never a built-in name.
+  Until a name is known the chip says "Loading model…" (or the agent's last
+  known model), never the everyday model as a guess
+  (`docs/model-moniker-retired-1129.md`).
+- The picker is one plain menu headed "Answers with": the everyday model
+  (suggested, good for everyday tasks), the hard-task model (good for hard
+  tasks; owner, 2026-10-28 later: no multiplier line), then "Use a
+  subscription you pay for". The announced flagship row is gone with the
+  moniker line. People who connected another provider get the two-column
+  picker.
 - In the two-column picker, Atum's own models carry the same lines as the
-  simple menu ("Suggested · Good for everyday tasks", "Good for hard tasks",
-  "The most powerful model · Coming soon"), never route words such as Cloud or
+  simple menu ("Suggested · Good for everyday tasks", "Good for hard tasks"),
+  never route words such as Cloud or
   Default. Rows are one line, T3 Code's shape (owner, 2026-11-18): the
   provider's mark before the name instead of a provider line under it, the
   description after the name, muted, and the ⌘1–⌘9 hint on the row. A

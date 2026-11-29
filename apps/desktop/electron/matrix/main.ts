@@ -7453,7 +7453,8 @@ function agentViews(): MatrixAgentView[] {
               ? {
                   answering: 'cloud' as const,
                   ...(hostRuntimeAgents.has(principal) ? { runtime: 'hermes' as const } : {}),
-                  ...(cloudModel ? { cloudModel } : {})
+                  ...(cloudModel ? { cloudModel } : {}),
+                  ...(cloudModelChoices && !cloudModelChoices.answered(principal) ? { cloudModelPending: true as const } : {})
                 }
               : {}),
             ...(destinations ? { modelDestinations: destinations } : {}),
@@ -24076,14 +24077,17 @@ async function start() {
 
         const controller = new AbortController()
         atumFreeAuthorization = controller
+
         try {
           if (!await atumFreeConnection.refresh()) {
             return false
           }
+
           const key = await authorizeOpenRouterFree({
             openExternal: url => shell.openExternal(url),
             signal: controller.signal
           })
+
           const current = account?.appScope()
 
           return !controller.signal.aborted && !closing && current?.accountKey === scope.accountKey &&

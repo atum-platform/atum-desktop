@@ -132,7 +132,7 @@ function PickerRowView({
             )}
             {shelf ? (
               // The list is already OpenRouter's and the mark names the maker: the price follows the
-              // name, and a model that costs more than Nhật Thực says so (a label, never a confirmation).
+              // name, and a model that costs more than Atum's own models says so (a label, never a confirmation).
               <>
                 <span
                   className="shrink-0 text-(length:--atum-t-caption) text-(--atum-ink-muted)"

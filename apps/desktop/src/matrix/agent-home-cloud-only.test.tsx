@@ -22,12 +22,13 @@ import { MatrixExecutionPolicyEditor } from './execution-policy-editor'
 const AGENT = '11111111-1111-4111-8111-111111111111'
 const MINI = '22222222-2222-4222-8222-222222222222'
 const HERE = '33333333-3333-4333-8333-333333333333'
+
 const MODEL = {
   connectionRef: 'conn_atummanaged000001',
   source: 'atum' as const,
   providerLabel: 'Atum',
   model: 'nguyet-thuc',
-  modelLabel: 'Nguyệt Thực 1.3',
+  modelLabel: 'GPT-6 Luna',
   effort: 'medium' as const,
   efforts: ['low', 'medium', 'high'] as const,
   available: true
@@ -179,6 +180,7 @@ describe('cloud-only S0, the legacy priority list (F1)', () => {
     )
 
     const rows = [...document.querySelectorAll<HTMLElement>('li[data-destination-kind]')]
+
     const locked = rows.map(each => {
       const toggle = within(each).getByRole('switch')
 
@@ -211,6 +213,7 @@ describe('cloud-only U1: the home popover lists the Macs it can use, read-only',
       })),
       set: vi.fn()
     }
+
     const bridge = { read: vi.fn(async () => view('cloud')) } as unknown as MatrixAgentHomeBridge
 
     render(
@@ -229,7 +232,9 @@ describe('cloud-only U1: the home popover lists the Macs it can use, read-only',
       { id: 'air', name: 'MacBook Air', thisMac: true, state: 'needs_permission' },
       { id: 'imac', name: 'iMac', thisMac: false, state: 'older' }
     ])
+
     const shown = await popover()
+
     const list = await waitFor(() => {
       const found = shown.querySelector<HTMLElement>('[data-agent-home-can-use]')
       expect(found).toBeTruthy()

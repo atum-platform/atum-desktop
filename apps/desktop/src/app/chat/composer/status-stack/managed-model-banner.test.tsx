@@ -39,7 +39,7 @@ describe('ManagedModelBanner', () => {
     render(<ManagedModelHarness />)
     await waitFor(() => expect(access).toHaveBeenCalledOnce())
     await refreshManagedModelAccess()
-    expect(screen.queryByText('Bình Minh')).toBeNull()
+    expect(screen.queryByText('Gemini')).toBeNull()
     expect(screen.queryByRole('button')).toBeNull()
   })
 
@@ -93,7 +93,7 @@ describe('ManagedModelBanner', () => {
     await waitFor(() => expect(access).toHaveBeenCalledOnce())
     expect(access).toHaveBeenCalledWith('nguyet-thuc')
     expect(access.mock.calls[0]).toHaveLength(1)
-    expect(screen.getByText('Nguyệt Thực').getAttribute('data-managed-access-alias')).toBe('nguyet-thuc')
+    expect(screen.getByText('GPT-6 Luna').getAttribute('data-managed-access-alias')).toBe('nguyet-thuc')
   })
 
   it('only opens the stack for fresh actionable answers about its alias', () => {

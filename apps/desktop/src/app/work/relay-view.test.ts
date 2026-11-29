@@ -259,7 +259,7 @@ describe('the words (airy: one line, no cost, no relay, no token)', () => {
   ]
 
   it.each(['en', 'vi'])('words every state in one short line (%s)', locale => {
-    const context = { words: workRelayCopy(locale), plan: WORK_RELAY_PLAN_NAMES.codex, model: 'Nguyệt Thực', now: Date.UTC(2026, 10, 22, 8), locale }
+    const context = { words: workRelayCopy(locale), plan: WORK_RELAY_PLAN_NAMES.codex, model: 'GPT-6 Luna', now: Date.UTC(2026, 10, 22, 8), locale }
 
     for (const chrome of chromes) {
       const line = workRelayTurnText(chrome, context)
@@ -269,14 +269,14 @@ describe('the words (airy: one line, no cost, no relay, no token)', () => {
     }
 
     expect(workRelayTurnText({ kind: 'none' }, context)).toBeNull()
-    expect(workRelayTurnText(chromes[0]!, context)!.text).toContain('Nguyệt Thực')
+    expect(workRelayTurnText(chromes[0]!, context)!.text).toContain('GPT-6 Luna')
   })
 
   it('words the chip and the usage line', () => {
-    const context = { words: workRelayCopy('en'), plan: 'ChatGPT', model: 'Nguyệt Thực', now: Date.UTC(2026, 10, 22, 8), locale: 'en' }
+    const context = { words: workRelayCopy('en'), plan: 'ChatGPT', model: 'GPT-6 Luna', now: Date.UTC(2026, 10, 22, 8), locale: 'en' }
     expect(workRelayChipText(undefined, context)).toBeUndefined()
     expect(workRelayChipText({ kind: 'limit' }, context)).toBe('ChatGPT limit reached')
-    expect(workRelayChipText({ kind: 'fallback', reason: 'mac_off' }, context)).toBe('Nguyệt Thực answered · your Mac was off')
+    expect(workRelayChipText({ kind: 'fallback', reason: 'mac_off' }, context)).toBe('GPT-6 Luna answered · your Mac was off')
     expect(workRelayChipText({ kind: 'greyed', greyed: 'connect' }, context)).toBe('ChatGPT isn’t connected on any of your Macs')
     expect(workRelayUsageText({ kind: 'used', percent: 42 }, { words: context.words, now: 0, locale: 'en' })).toBe('42% used')
     const weeklyReset = Date.UTC(2026, 10, 29, 8, 14)

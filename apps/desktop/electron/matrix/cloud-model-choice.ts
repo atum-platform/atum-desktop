@@ -5,7 +5,10 @@ import {
   type MatrixCloudModelChoiceView,
   type MatrixEffort,
   type MatrixModelId,
-  parseMatrixEffort
+  matrixPlainModelName,
+  parseMatrixEffort,
+  parseMatrixModel,
+  rememberMatrixModelNames
 } from '../../shared/matrix-models'
 import {
   type MatrixShelfModelId,
@@ -29,7 +32,7 @@ import { readDomainJson } from './domain'
  * The offer is presentation data only. The server re-checks eligibility on every write and
  * on every cloud turn, so a stale row can never spend Protons by itself. No offer (the
  * feature flag is off, the route is absent, the read failed) means no cloud choice: the
- * picker falls back to Nguyệt Thực alone.
+ * picker falls back to the everyday model alone.
  */
 
 export const MATRIX_CLOUD_MODEL_PROFILE = 'atum.model-choice/1.1' as const
@@ -65,6 +68,11 @@ export interface MatrixCloudModelRow {
   defaultEffort?: string
   /** `ready` in the offer's closed eligibility vocabulary; every other state is unavailable. */
   eligible: boolean
+  /**
+   * One of Atum's own aliases by the plain name of the model it serves (`providerModel`,
+   * "GPT-6 Luna"). The offer's `displayName` for these rows is a retired moniker and never shown.
+   */
+  name?: string
   /**
    * An OpenRouter shelf row with its name and Proton price, read from the same row. Absent for
    * Atum's own models, and for a shelf row missing any fact the picker needs to draw it.
@@ -172,12 +180,14 @@ export function parseMatrixCloudModelOffer(value: unknown, agentPrincipal: strin
     }
 
     const shelf = shelfRow(row, rowAlias, efforts, defaultEffort)
+    const name = parseMatrixModel(rowAlias) ? matrixPlainModelName(displayText(row.providerModel, 200)) : undefined
 
     models.push({
       alias: rowAlias,
       efforts,
       ...(defaultEffort ? { defaultEffort } : {}),
       eligible: isEligible(row.eligibility),
+      ...(name ? { name } : {}),
       ...(shelf ? { shelf } : {})
     })
   }
@@ -215,7 +225,8 @@ export function matrixCloudModelView(offer: MatrixCloudModelOffer): MatrixCloudM
     models: offer.models.filter(row => row.eligible).map(row => ({
       alias: row.alias,
       efforts: row.efforts.flatMap(level => parseMatrixEffort(level) ? [parseMatrixEffort(level)!] : []),
-      ...(parseMatrixEffort(row.defaultEffort) ? { defaultEffort: parseMatrixEffort(row.defaultEffort) } : {})
+      ...(parseMatrixEffort(row.defaultEffort) ? { defaultEffort: parseMatrixEffort(row.defaultEffort) } : {}),
+      ...(row.name ? { name: row.name } : {})
     })),
     ...(shelf.length ? { shelf } : {})
   }
@@ -340,6 +351,15 @@ interface Entry {
   view?: MatrixCloudModelChoiceView
   refreshedAt: number
   refreshing: boolean
+  /** A read has answered for this agent (an offer, or none): until then the window shows a loading state. */
+  answered?: true
+}
+
+/** Adopt one offer: the view the window shows, and the plain model names it carries. */
+function adopted(offer: MatrixCloudModelOffer): Entry {
+  rememberMatrixModelNames(offer.models)
+
+  return { offer, view: matrixCloudModelView(offer), refreshedAt: Date.now(), refreshing: false, answered: true }
 }
 
 function sameScope(left: MatrixCloudModelChoiceScope | null, right: MatrixCloudModelChoiceScope | null): boolean {
@@ -363,7 +383,7 @@ export function matrixModelChoiceFenceConflict(response: { status: number; value
 
 /**
  * Account-generation-fenced cache of each cloud agent's model-choice offer. A missing or
- * failed read leaves no view, which the picker treats as "Nguyệt Thực only": the old
+ * failed read leaves no view, which the picker treats as "the everyday model only": the old
  * behaviour, never an error band. A successful write replaces the cached offer with the
  * server's own answer, so a row that the server refused goes back without a local guess.
  */
@@ -407,6 +427,11 @@ export class MatrixCloudModelChoices {
     return this.entries.get(agentPrincipal)?.offer
   }
 
+  /** True once a read for this agent answered, with an offer or without one. */
+  answered(agentPrincipal: string): boolean {
+    return this.entries.get(agentPrincipal)?.answered === true
+  }
+
   /** Re-read at once: another route (the v1.3 destination choice) changed the same cloud row. */
   async reload(agentPrincipal: string): Promise<void> {
     await this.read(agentPrincipal)
@@ -428,6 +453,7 @@ export class MatrixCloudModelChoices {
     this.entries.set(agentPrincipal, {
       ...(entry?.offer ? { offer: entry.offer } : {}),
       ...(entry?.view ? { view: entry.view } : {}),
+      ...(entry?.answered ? { answered: true as const } : {}),
       refreshedAt: now,
       refreshing: true
     })
@@ -532,7 +558,7 @@ export class MatrixCloudModelChoices {
     }
 
     this.writes.set(agentPrincipal, (this.writes.get(agentPrincipal) ?? 0) + 1)
-    this.entries.set(agentPrincipal, { offer: next, view: matrixCloudModelView(next), refreshedAt: Date.now(), refreshing: false })
+    this.entries.set(agentPrincipal, adopted(next))
     this.options.changed()
 
     return true
@@ -579,13 +605,13 @@ export class MatrixCloudModelChoices {
       return
     }
 
-    this.entries.set(agentPrincipal, { offer, view: matrixCloudModelView(offer), refreshedAt: Date.now(), refreshing: false })
+    this.entries.set(agentPrincipal, adopted(offer))
     this.options.changed()
   }
 
   /**
    * No offer this minute (the flag is off, the route is absent, a read failed). The row goes
-   * back to Nguyệt Thực only, and the next read waits for the normal interval so a missing
+   * back to the everyday model only, and the next read waits for the normal interval so a missing
    * route is never polled once per publish.
    */
   private fallback(agentPrincipal: string): void {
@@ -595,9 +621,10 @@ export class MatrixCloudModelChoices {
 
     const previous = this.entries.get(agentPrincipal)
 
-    this.entries.set(agentPrincipal, { refreshedAt: Date.now(), refreshing: false })
+    this.entries.set(agentPrincipal, { refreshedAt: Date.now(), refreshing: false, answered: true })
 
-    if (previous?.view) {
+    // A first answer also ends the window's loading state, even with nothing to show.
+    if (previous?.view || !previous?.answered) {
       this.options.changed()
     }
   }

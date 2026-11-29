@@ -217,6 +217,7 @@ export function parseMatrixDestinationChoice(value: unknown): MatrixDestinationC
     const model = value.source === 'openrouter_free'
       ? typeof value.model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}:free$/u.test(value.model) ? value.model : undefined
       : modelRef(value.model)
+
     const effort = managedEffort(value.effort)
 
     if (destination !== 'cloud' || !model || !effort || !exact(value, ['destination', 'source', 'model', 'effort'])) {
@@ -758,7 +759,7 @@ export interface MatrixModelDestinationsOptions {
   deviceNames(): Promise<Record<string, ExecutionDeviceName> | undefined>
   /** Older exact-name enrollments hidden by the registry-name projection. */
   supersededDeviceIds?(): readonly string[]
-  /** The composer's cloud offer (`GET /models`); absent leaves the cloud row on Nguyệt Thực. */
+  /** The composer's cloud offer (`GET /models`); absent leaves the cloud row on the everyday model. */
   offer(agentPrincipal: string): MatrixModelDestinationOffer | undefined
   /** Which destination answers here now: the cloud, or this Mac. */
   here(agentPrincipal: string): 'cloud' | 'mac'
@@ -866,7 +867,7 @@ export class MatrixModelDestinations {
 
     // The cloud eligibility is the composer's live offer, which can widen without a new
     // destination snapshot (a dispatch change); the Mac rows never depend on it. No offer
-    // is the composer's no-offer state: Nguyệt Thực only.
+    // is the composer's no-offer state: the everyday model only.
     const offer = this.options.offer(agentPrincipal) ?? { offered: [] }
 
     const offered = new Set(

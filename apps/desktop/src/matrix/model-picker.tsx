@@ -32,6 +32,7 @@ import {
   MATRIX_DEFAULT_EFFORT,
   MATRIX_DEFAULT_MODEL,
   MATRIX_MODEL_LINEUP,
+  MATRIX_MODEL_NAME_PENDING,
   matrixCloudModelAlias,
   type MatrixCloudModelChoiceView,
   type MatrixConnectedModel,
@@ -47,7 +48,8 @@ import {
   type MatrixModelRoute,
   matrixModelRouteId,
   matrixRouteIdOfChoice,
-  parseMatrixEffort
+  parseMatrixEffort,
+  parseMatrixModel
 } from '../../shared/matrix-models'
 import {
   MATRIX_SHELF_PROVIDER,
@@ -92,6 +94,7 @@ import {
   settleAgentPlansRead
 } from './agent-plans-store'
 import { ChatGptTrainingConfirm } from './chatgpt-training-confirm'
+import { keepAgentModelLabel, lastAgentModelLabel } from './model-names'
 import { useModelPickerCopy } from './model-picker-copy'
 import { ModelPickerEffortColumn, pickerEffortChoice } from './model-picker-effort-column'
 import { type PickerFilterSource } from './model-picker-filter'
@@ -312,6 +315,7 @@ export function MatrixModelPicker({
   managed = true,
   cloud = false,
   cloudChoice,
+  cloudChoicePending,
   destinationDefault,
   connected,
   capability,
@@ -342,8 +346,10 @@ export function MatrixModelPicker({
   managed?: boolean
   /** This agent answers in the cloud: its model is the platform's choice. */
   cloud?: boolean
-  /** The platform's offer for this cloud agent; absent falls back to Nguyệt Thực only. */
+  /** The platform's offer for this cloud agent; absent falls back to the everyday model only. */
   cloudChoice?: MatrixCloudModelChoiceView
+  /** No read of that offer has answered yet: the chip names the agent's last known model, or loads. */
+  cloudChoicePending?: boolean
   /** The default for the destination that answers here (`atum.model-choice/1.3`); a room pick wins. */
   destinationDefault?: MatrixModelId
   /** The model the person connected for this agent, when it answers with one. */
@@ -378,7 +384,7 @@ export function MatrixModelPicker({
    * A row that opens this picker, replacing the composer's model pill. As a function it learns the
    * Mac plan's model when one answers (the chip's own name), so the row and the chip never disagree.
    */
-  trigger?: ReactNode | ((answering: { plan?: string; effort?: string }) => ReactNode)
+  trigger?: ReactNode | ((answering: { plan?: string; effort?: string; pending?: string }) => ReactNode)
   /** Controlled open state, for a surface whose row owns it. */
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -519,7 +525,7 @@ export function MatrixModelPicker({
       : cloudSubscription.displayName
     : undefined
 
-  // Only aliases the server lists as eligible now; with no offer, Nguyệt Thực alone.
+  // Only aliases the server lists as eligible now; with no offer, the everyday model alone.
   const cloudOffered = cloud
     ? new Set<MatrixModelId>([
         MATRIX_DEFAULT_MODEL,
@@ -530,6 +536,14 @@ export function MatrixModelPicker({
         })
       ])
     : undefined
+
+  // Atum's models by the plain name of what the server serves for each alias: this agent's offer
+  // first, else the last name any offer gave. There is no built-in name to fall back to.
+  const knownAtumName = (model: MatrixModelId) =>
+    cloudChoice?.models?.find(row => row.alias === model)?.name ?? matrixModelName(model)
+
+  const atumModelName = (model: MatrixModelId, homeLabel?: string) =>
+    knownAtumName(model) ?? (homeLabel && homeLabel !== MATRIX_MODEL_NAME_PENDING ? homeLabel : words.modelLoading)
 
   // A cloud Atum pick is held until the snapshot shows it SAVED: the alias the 1.1 row carries
   // under a plan choice is not a saved Atum choice, so it never settles the pick early.
@@ -732,23 +746,18 @@ export function MatrixModelPicker({
   const atumRoutes: PickerRoute[] = atumVisible
     ? MATRIX_MODEL_LINEUP.map(row => {
         const model = row.id
-
-        const homeOption = model
-          ? homeOptions.find(option => option.source === 'atum' && option.model === model)
-          : undefined
+        const homeOption = homeOptions.find(option => option.source === 'atum' && option.model === model)
 
         const available = homeMode
           ? Boolean(homeOption?.available)
-          : model !== null && Boolean(!cloud || cloudOffered?.has(model))
-
-        const name = row.version ? `${row.name} ${row.version}` : row.name
+          : Boolean(!cloud || cloudOffered?.has(model))
 
         return {
           route: {
-            id: homeOption ? homeRouteId(homeOption) : matrixModelRouteId('atum', model ?? 'thai-cuc'),
+            id: homeOption ? homeRouteId(homeOption) : matrixModelRouteId('atum', model),
             provider: 'atum',
-            model: model ?? 'thai-cuc',
-            name: homeOption?.modelLabel ?? name,
+            model,
+            name: atumModelName(model, homeOption?.modelLabel),
             providerLabel: atumProvider,
             accountLabel: atumProvider,
             connection: 'local',
@@ -772,7 +781,7 @@ export function MatrixModelPicker({
               : model === managedCurrent,
             ready: available
           },
-          note: !available || row.tagline === 'flagship' ? 'soon' : row.tagline === 'everyday' ? 'default' : undefined,
+          note: !available ? 'soon' : row.tagline === 'everyday' ? 'default' : undefined,
           tagline: row.tagline,
           disabled: !available,
           ...(available && model === atumDefault ? { badges: ['default' as const] } : {})
@@ -821,7 +830,7 @@ export function MatrixModelPicker({
   const managedName = (model: ManagedPick) =>
     parseMatrixShelfModel(model)
       ? (shelfRoutes.find(({ route }) => route.model === model)?.route.name ?? model)
-      : matrixModelName(model as MatrixModelId)
+      : atumModelName(model as MatrixModelId)
 
   const localRows = legacyListable
   // The connected model is still this destination's model when this build cannot read the
@@ -1075,9 +1084,11 @@ export function MatrixModelPicker({
   const [freeConnecting, setFreeConnecting] = useState(false)
   const [freeError, setFreeError] = useState(false)
   const freeEligible = Boolean(agentPrincipal && free?.eligibleAgents?.includes(agentPrincipal))
+
   const lastFreeModel = cloudSubscription?.source === 'openrouter_free'
     ? free?.models.find(model => model.id === cloudSubscription.model)
     : undefined
+
   const disconnectedFreeModels = lastFreeModel ? [lastFreeModel] : (free?.models.slice(0, 1) ?? [])
 
   const freeRoutes: PickerRoute[] = free && agentPrincipal
@@ -1562,10 +1573,12 @@ export function MatrixModelPicker({
       setCatalog({ status: 'idle' })
       setSubscriptions({ status: 'idle' })
       setAccountSubscriptions(null)
+
       if (freeSignIn) {
         void subscriptionsService?.cancelAtumFree?.()
         setFreeSignIn(null)
       }
+
       trainingRead.current += 1
       setTraining(null)
       setConfirming(null)
@@ -2569,7 +2582,16 @@ export function MatrixModelPicker({
   const named = choosesModel || Boolean(connected) || Boolean(displayRoute) || Boolean(homeDisplayRoute)
   const targetName = readyCatalog?.agentName ?? words.thisAssistant
 
+  // The chip's name once this cloud agent's real model is known, kept for its next cold start.
+  const shownChipLabel = useRef<string | undefined>(undefined)
+
+  useEffect(() => {
+    keepAgentModelLabel(agentPrincipal, shownChipLabel.current)
+  })
+
   if (!choosesModel && !listable && !efforts.length && !onAdvanced && !onSubscriptions && !backToAtum) {
+    shownChipLabel.current = undefined
+
     return null
   }
 
@@ -2648,9 +2670,10 @@ export function MatrixModelPicker({
         ? words.fallbackWhy[MATRIX_FALLBACK_WHY[fellBack.reason]](matrixSubscriptionProviderLabel(chipPlanProvider))
         : undefined)
 
-  const atumChipName = MATRIX_MODEL_LINEUP.find(row => row.id === (cloud ? cloudCurrent : managedCurrent))?.name
+  const atumChipModel = parseMatrixModel(cloud ? cloudCurrent : managedCurrent)
+  const atumChipName = atumChipModel ? knownAtumName(atumChipModel) : undefined
 
-  const chipLabel =
+  const knownChipLabel =
     !connectedHere && !shownPlanName && (!homeDisplayRoute || homeDisplayRoute.provider === 'atum')
       ? atumChipName
         ? answeringEffort
@@ -2658,6 +2681,17 @@ export function MatrixModelPicker({
           : atumChipName
         : label
       : label
+
+  // Until this cloud agent's real model is known (its offer, or its Mac plan selection, is still
+  // being read), the chip names the model it last showed, or a loading word: never the everyday
+  // model as a guess that then switches (owner 2026-11-28). A pick in flight names itself.
+  const planReadPending = Boolean(cloudSubscriptions && readAgentPlans && agentPlans === undefined)
+  const choiceLoading = Boolean(cloud && !switching && !homeDisplayRoute && (cloudChoicePending || planReadPending))
+  const chipLabel = choiceLoading ? (lastAgentModelLabel(agentPrincipal) ?? words.modelLoading) : knownChipLabel
+  const chipNameKnown = !choiceLoading && !chipLabel.startsWith(words.modelLoading)
+
+  // Kept after this render commits (the effect sits above the early return, hooks keep their order).
+  shownChipLabel.current = cloud && chipNameKnown && !switching ? chipLabel : undefined
 
   // The chip's mark names the same connection as its name: the current row's, else the saved plan's,
   // else Atum's own line-up.
@@ -2695,7 +2729,11 @@ export function MatrixModelPicker({
     <Popover onOpenChange={changeOpen} open={open}>
       {trigger ? (
         <PopoverTrigger asChild>{typeof trigger === 'function'
-          ? trigger({ ...(shownPlanName ? { plan: shownPlanName } : {}), ...(answeringEffort ? { effort: answeringEffort } : {}) })
+          ? trigger({
+              ...(shownPlanName ? { plan: shownPlanName } : {}),
+              ...(answeringEffort ? { effort: answeringEffort } : {}),
+              ...(choiceLoading ? { pending: chipLabel } : {})
+            })
           : trigger}</PopoverTrigger>
       ) : (
         <Tip label={chipWarning ?? copy.modelPicker}>
@@ -2703,7 +2741,7 @@ export function MatrixModelPicker({
             <button
               aria-label={
                 named
-                  ? `${copy.modelPicker}: ${label}${chipWarning && chipDown !== 'reconnect' ? ` · ${chipWarning}` : ''}`
+                  ? `${copy.modelPicker}: ${choiceLoading ? chipLabel : label}${chipWarning && chipDown !== 'reconnect' ? ` · ${chipWarning}` : ''}`
                   : copy.modelPicker
               }
               className={PICKER_TRIGGER}

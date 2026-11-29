@@ -1,6 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { MatrixModelCatalog } from '../../../shared/matrix-models'
+import { forgetMatrixModelNames, type MatrixModelCatalog, rememberMatrixModelNames } from '../../../shared/matrix-models'
 
 import type { PlacementConnectionAuth } from './connection-auth'
 import { AgentHomeConnectionParticipant, catalogBinding } from './connection-participant'
@@ -12,6 +12,16 @@ import { AgentHomeJournal } from './journal'
 import type { AgentHomeOwnerController } from './owner-controller'
 import { readPackV25Json } from './pack-v25.fixture'
 import { readPackJson } from './pack.fixture'
+
+// Atum's aliases are named by what the cloud offer says they serve; these tests start as if an offer had.
+beforeEach(() =>
+  rememberMatrixModelNames([
+    { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
+    { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' }
+  ])
+)
+afterEach(() => forgetMatrixModelNames())
+
 
 const AGENT = '00000000-0000-4000-8000-bd7662a5eeb4'
 const MINI = '00000000-0000-4000-8000-b454f82c5857'
@@ -52,10 +62,12 @@ const catalog: MatrixModelCatalog = {
 }
 
 const cloudHome = () => readPackJson<HomePlacement>('fixtures/placement.record.cloud.json')
+
 const macHome = (deviceServiceId = MINI): HomePlacement => ({
   ...readPackJson<HomePlacement>('fixtures/placement.record.mac.json'),
   location: { kind: 'mac', deviceServiceId }
 })
+
 const moving = (placement: HomePlacement, status: HomeMove['status'], target: HomeMove['target']): HomePlacement => ({
   ...placement,
   activeMove: {
@@ -157,9 +169,11 @@ function fixture(
     calls += 1
     bodies.push(body)
     const custom = options.publish?.(body, calls)
+
     if (custom) {return custom}
     const changed = content !== body.contentSha256
     const previous = revision
+
     if (changed) {revision += 1}
     content = body.contentSha256 as string
     receipts.push({ catalogRevision: revision, contentChanged: changed })
@@ -182,6 +196,7 @@ function fixture(
       }
     }
   })
+
   const readModelApplication = vi.fn(async () => {
     const projection = options.projection?.()
 
@@ -191,6 +206,7 @@ function fixture(
         ? { ok: false, kind: 'unavailable', status: 503 }
         : { ok: false, kind: 'unsupported', status: 404 }
   })
+
   const reportModelApplication = vi.fn(
     async (_agent: string, body: { storedChoice: unknown; reportedStatus: { status: string; reason?: string } }) => ({
       ok: true,
@@ -221,22 +237,27 @@ function fixture(
             }
     })
   )
+
   const platform = { publishCatalog, readModelApplication, reportModelApplication }
   const follow = vi.fn(async () => undefined)
   // The participant never asks the owner controller to refresh: there is deliberately no `refresh` here.
   const owner = { follow } as unknown as AgentHomeOwnerController
+
   const materialize = vi.fn(async () => {
     await options.materialize?.()
     custody.value = true
   })
+
   const keepExecutor = vi.fn(async (_agent: string, _signal: AbortSignal, _force: boolean) => {
     await options.keepExecutor?.()
   })
+
   const apply = vi.fn(async (_agent: string, route: { provider: string; model: string }) => ({
     status: 'applied' as const,
     provider: route.provider,
     model: route.model
   }))
+
   const resume = vi.fn()
   const catalogReads = vi.fn(async () => catalog)
 
@@ -262,6 +283,7 @@ function fixture(
     now: () => clock.now,
     uuid: (() => {
       let next = 0
+
       return () => `66666666-6666-4666-8666-${String((next += 1)).padStart(12, '0')}`
     })()
   })
@@ -480,10 +502,12 @@ describe('publishing the Mac catalog', () => {
 describe('backing off', () => {
   it('waits before asking again after a failure, and longer after each one', async () => {
     let fail = true
+
     const f = fixture({
       custody: true,
       publish: () => (fail ? { ok: false, kind: 'unavailable', status: 503 } : undefined)
     })
+
     const placement = cloudHome()
 
     await f.participant.reconcile(AGENT, placement, signal())
@@ -542,10 +566,12 @@ describe('backing off', () => {
 describe('a retry is the same operation', () => {
   it('sends the same ids and the same signed bytes again while they are valid', async () => {
     let call = 0
+
     const f = fixture({
       custody: true,
       publish: () => (call++ === 0 ? { ok: false, kind: 'unavailable', status: 0 } : undefined)
     })
+
     const placement = cloudHome()
 
     await f.participant.reconcile(AGENT, placement, signal())
@@ -564,10 +590,12 @@ describe('a retry is the same operation', () => {
 
   it('keeps the request id and the idempotency key when the bytes have to be signed again', async () => {
     let call = 0
+
     const f = fixture({
       custody: true,
       publish: () => (call++ === 0 ? { ok: false, kind: 'unavailable', status: 503 } : undefined)
     })
+
     const placement = cloudHome()
 
     await f.participant.reconcile(AGENT, placement, signal())
@@ -601,6 +629,7 @@ describe('a retry is the same operation', () => {
 describe('the saved home default', () => {
   const homeAt = (f: Fixture) => {
     void f
+
     return macHome(MINI)
   }
 
@@ -667,23 +696,28 @@ describe('the saved home default', () => {
 
   it('reads the saved choice slowly when it is applied and quickly while turns wait for it', async () => {
     let ref = ''
+
     const f = fixture({
       custody: true,
       projection: () => {
         const base = pending(() => ref)()
+
         return ref === 'applied'
           ? ({ ...readPackV25Json<ModelApplicationProjectionV25>('fixtures/model-choice.projection.applied.json') } as ModelApplicationProjectionV25)
           : base
       }
     })
+
     const placement = homeAt(f)
 
     ref = 'applied'
     await f.participant.reconcile(AGENT, placement, signal())
+
     for (let second = 4; second <= 48; second += 4) {
       f.clock.now = T0 + second * 1_000
       await f.participant.reconcile(AGENT, placement, signal())
     }
+
     expect(f.platform.readModelApplication).toHaveBeenCalledTimes(1)
 
     f.clock.now = T0 + 70_000
@@ -696,6 +730,7 @@ describe('the saved home default', () => {
       custody: true,
       projection: () => {
         const base = readPackV25Json<ModelApplicationProjectionV25>('fixtures/model-choice.projection.pending-turn.json')
+
         return { ...base, activeMoveId: null, choice: { ...base.choice, source: 'atum' } } as ModelApplicationProjectionV25
       }
     })
@@ -790,6 +825,7 @@ describe('before the target Mac answers', () => {
       custody: true,
       projection: () => {
         const base = readPackV25Json<ModelApplicationProjectionV25>('fixtures/model-choice.projection.pending-turn.json')
+
         return { ...base, activeMoveId: null, choice: { ...base.choice, source: 'atum' } } as ModelApplicationProjectionV25
       }
     })
@@ -837,7 +873,19 @@ describe('setting this Mac up for an assistant', () => {
       source: 'atum',
       providerLabel: 'Atum',
       state: 'available',
-      models: [{ model: 'nguyet-thuc', modelLabel: 'Nguyet Thuc 1.3', efforts: ['medium'], defaultEffort: 'medium' }]
+      models: [{ model: 'nguyet-thuc', modelLabel: 'GPT-6 Luna', efforts: ['medium'], defaultEffort: 'medium' }]
+    })
+  })
+
+  it('publishes the neutral "Atum" label before any offer named the model, never a retired moniker', async () => {
+    forgetMatrixModelNames()
+    const f = fixture({ custody: false })
+    f.catalogReads.mockResolvedValueOnce({ ...catalog, routes: [], accounts: [], managed: ['nguyet-thuc'] })
+
+    await expect(f.participant.prepare(AGENT, cloudHome(), signal())).resolves.toEqual({ ok: true, connections: 1 })
+
+    expect((f.published()[0]!.connections as unknown[])[0]).toMatchObject({
+      models: [{ model: 'nguyet-thuc', modelLabel: 'Atum' }]
     })
   })
 
@@ -1058,6 +1106,7 @@ describe('keeping a Mac that holds an assistant without running it answerable', 
       f.clock.now = T0 + minute * 70_000
       await f.participant.reconcile(AGENT, placement, signal())
     }
+
     expect(f.keepExecutor).toHaveBeenCalledTimes(5)
 
     // Cancelled: nothing prepared this Mac, so nothing keeps it.
@@ -1073,6 +1122,7 @@ describe('keeping a Mac that holds an assistant without running it answerable', 
         throw new Error('matrix_enrollment_pending')
       }
     })
+
     const placement = moving(cloudHome(), 'requested', { kind: 'mac', deviceServiceId: MINI })
 
     await f.participant.reconcile(AGENT, placement, signal())

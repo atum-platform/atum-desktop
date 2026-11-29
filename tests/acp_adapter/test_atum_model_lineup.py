@@ -5,13 +5,13 @@ from unittest.mock import patch
 from acp_adapter.model_catalog import build_model_state
 
 
-def test_atum_session_lists_only_the_lineup_by_product_name():
+def test_atum_session_lists_only_the_lineup_by_plain_model_name():
     with patch("hermes_cli.inventory.build_models_payload") as inventory:
         state = build_model_state("nguyet-thuc", "atum-managed", "")
     inventory.assert_not_called()
     assert [(m.model_id, m.name) for m in state.available_models] == [
-        ("atum-managed:nguyet-thuc", "Nguyệt Thực 1.3"),
-        ("atum-managed:nhat-thuc", "Nhật Thực 1.1"),
+        ("atum-managed:nguyet-thuc", "GPT-6 Luna"),
+        ("atum-managed:nhat-thuc", "GPT-6.1 Sol"),
     ]
     assert state.current_model_id == "atum-managed:nguyet-thuc"
 

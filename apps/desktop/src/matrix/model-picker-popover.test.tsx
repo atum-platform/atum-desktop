@@ -25,8 +25,8 @@ afterEach(async () => {
 })
 
 const ROUTES = [
-  pickerRouteOf({ provider: 'atum', providerLabel: 'Atum', model: 'nguyet-thuc', name: 'Nguyệt Thực 1.3' }),
-  pickerRouteOf({ provider: 'atum', providerLabel: 'Atum', model: 'nhat-thuc', name: 'Nhật Thực 1.1' }),
+  pickerRouteOf({ provider: 'atum', providerLabel: 'Atum', model: 'nguyet-thuc', name: 'GPT-6 Luna' }),
+  pickerRouteOf({ provider: 'atum', providerLabel: 'Atum', model: 'nhat-thuc', name: 'GPT-6.1 Sol' }),
   pickerRouteOf({ provider: 'openai-codex', providerLabel: 'ChatGPT', model: 'gpt-6-luna', name: 'GPT-6 Luna' }),
   pickerRouteOf({ provider: 'openai-codex', providerLabel: 'ChatGPT', model: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' })
 ]

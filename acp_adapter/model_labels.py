@@ -3,7 +3,11 @@
 ATUM_PROVIDERS = frozenset({"atum-managed", "atum-gateway"})
 
 # Atum's served line-up, in picker order (apps/desktop/shared/matrix-models.ts MATRIX_MODEL_LINEUP).
-ATUM_LINEUP = (("nguyet-thuc", "Nguyệt Thực 1.3"), ("nhat-thuc", "Nhật Thực 1.1"))
+# The aliases stay on the wire; each row shows the plain name of the model the alias serves, as the
+# managed-model policy map states it (model-choice v1.5 policy-map.json `providerModel`). The
+# product's model monikers are retired (owner, 2026-11-28). This inventory reads no live offer, so
+# the names follow that policy; the desktop window names them from each live offer instead.
+ATUM_LINEUP = (("nguyet-thuc", "GPT-6 Luna"), ("nhat-thuc", "GPT-6.1 Sol"))
 
 # Names a profile may still hold from before the line-up; they run as the everyday model.
 ATUM_RETIRED = {"binh-minh": "nguyet-thuc"}

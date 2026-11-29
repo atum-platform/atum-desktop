@@ -13,6 +13,7 @@ import type {
 } from '../../../shared/matrix'
 import { matrixAgentAnswersInCloud } from '../../../shared/matrix-agent-actions'
 import {
+  MATRIX_MODEL_NAME_PENDING,
   type MatrixModelDestinationsView,
   type MatrixModelDestinationView,
   type MatrixModelId,
@@ -29,6 +30,7 @@ import {
 import { executionDeviceRealName } from '../execution-device-name'
 import { executionMachinesCopy } from '../execution-machines-copy'
 import { MatrixModelPicker } from '../model-picker'
+import { useModelPickerCopy } from '../model-picker-copy'
 
 import { ModelDailyCapRow } from './model-daily-cap-row'
 
@@ -59,6 +61,7 @@ export function ModelDestinationsRow({
 }) {
   const { locale, t } = useI18n()
   const copy = t.matrixShell
+  const pickerWords = useModelPickerCopy()
   const bridge = window.atumMatrix?.modelDestinations
   const [view, setView] = useState<MatrixModelDestinationsView | undefined>(agent.modelDestinations)
   const [homeView, setHomeView] = useState<MatrixAgentHomeView | undefined>(agent.home)
@@ -352,7 +355,7 @@ export function ModelDestinationsRow({
           ? `${choice.external.providerLabel} · ${choice.external.modelLabel}`
           : choice.shelf
             ? `${shelfModel?.providerLabel ?? MATRIX_SHELF_PROVIDER.label} · ${shelfModel?.modelLabel ?? choice.shelf}`
-            : matrixModelName(choice.current)
+            : (matrixModelName(choice.current) ?? pickerWords.modelLoading)
 
         const local = choice.kind === 'mac' && choice.thisMac === true && currentHome === choice.id
 
@@ -401,7 +404,11 @@ export function ModelDestinationsRow({
             trigger={answering => {
               // A cloud row names what answers now, as the composer's chip does: a Mac plan's
               // model while one is selected, else this choice's own model.
-              const named = choice.kind === 'cloud' && answering.plan ? answering.plan : label
+              // Until the agent's real model is known, the chip's own placeholder (its last known model, or loading).
+              const named = choice.kind === 'cloud' && answering.pending
+                ? answering.pending
+                : choice.kind === 'cloud' && answering.plan ? answering.plan : label
+
               // The level other than the model's default, as the chip says it (T3's trigger).
               const shown = choice.kind === 'cloud' && answering.effort ? `${named} · ${answering.effort}` : named
 
@@ -449,6 +456,7 @@ export function cardModelChoice(
   }
 
   const currentMac = view.choices.find(choice => choice.kind === 'mac' && choice.id === currentHomeId)
+
   const localWithoutPlacement =
     currentHomeId === undefined && !matrixAgentAnswersInCloud(agent)
       ? view.choices.find(choice => choice.kind === 'mac' && choice.thisMac === true)
@@ -507,7 +515,7 @@ function atumOption(model: MatrixModelId, available: boolean): MatrixAgentHomeMo
     source: 'atum',
     providerLabel: 'Atum',
     model,
-    modelLabel: matrixModelName(model),
+    modelLabel: matrixModelName(model) ?? MATRIX_MODEL_NAME_PENDING,
     effort: 'medium',
     efforts: ['low', 'medium', 'high'],
     available

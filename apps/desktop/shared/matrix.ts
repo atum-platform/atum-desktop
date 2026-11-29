@@ -1012,6 +1012,9 @@ export interface MatrixAgentView {
   /** The platform's model-choice offer for this cloud agent (`atum.model-choice/1.1`), absent
    * when no offer was reachable. Presentation only: the server refuses an ineligible write. */
   cloudModel?: MatrixCloudModelChoiceView
+  /** No read of that offer has answered yet: the chip shows a loading state (or the agent's last
+   * known model), never the everyday model as a guess. */
+  cloudModelPending?: true
   /** The owner's default model for each destination this agent answers from
    * (`atum.model-choice/1.3`); absent when the route is off or unreachable. */
   modelDestinations?: MatrixModelDestinationsView

@@ -404,6 +404,7 @@ import { matrixRoomShowsSenders, matrixRunBreak } from './message-runs'
 import { matrixClock, matrixDateTime, matrixFullTime, matrixNewDay } from './message-time'
 import { mobileChatCopy, useMobileCopy } from './mobile-copy'
 import { MatrixMobileSetup } from './mobile-setup'
+import { learnSnapshotModelNames } from './model-names'
 import { MatrixModelPicker } from './model-picker'
 import { matrixNativeApproval, MatrixNativeApprovalCard } from './native-command-approval'
 import { MatrixNavArrows } from './nav-arrows'
@@ -2452,7 +2453,7 @@ function MatrixComposer({
   // composer enforces), so a cloud assistant's chat offers the attach entry like any other.
   const cloudAssistant = Boolean(cloudRoomAgent(snapshot, room))
   // This room's agent answers in the cloud: its model is the server's choice, read from the
-  // platform's model-choice offer (`cloudModel`). No offer leaves Nguyệt Thực, as before.
+  // platform's model-choice offer (`cloudModel`). No offer leaves the everyday model, as before.
   const roomAgent = snapshot.agents?.find(agent => agent.principal === room.agentPrincipal)
   const cloudAnswering = roomAgent?.answering === 'cloud'
   // The selected room's own assistant, not the default one: an agent's model catalog is its own.
@@ -4078,6 +4079,7 @@ function MatrixComposer({
                     capability={pickerConnectedModel?.capability}
                     cloud={cloudAnswering}
                     cloudChoice={cloudAnswering ? roomAgent?.cloudModel : undefined}
+                    cloudChoicePending={cloudAnswering && roomAgent?.cloudModelPending === true}
                     cloudOnly={cloudOnly}
                     connected={pickerConnectedModel}
                     destinationDefault={roomAgent?.modelDestinations?.here}
@@ -7206,6 +7208,8 @@ export function MatrixApp({
         // Handles (and the contacts reads filling them) belong to this account; signing out
         // tears them down before anything renders for the next one.
         bindMatrixHandleOwnerFromSnapshot(next)
+        // Atum's models are named by what the offer says they serve, never by a built-in name.
+        learnSnapshotModelNames(next)
 
         setSnapshot(next)
         setReceivedSnapshot(true)
@@ -7229,6 +7233,7 @@ export function MatrixApp({
             bindAgentPlansAccount(null)
           }
 
+          learnSnapshotModelNames(next)
           setSnapshot(next)
           setReceivedSnapshot(true)
         }
@@ -8436,6 +8441,7 @@ function MatrixAccountView({
       !notesSelfBound &&
       !roomBot
   )
+
   const titlePlaceDescribes =
     titlePlaceShown &&
     Boolean(profileAgent) &&
@@ -9426,11 +9432,13 @@ function MatrixAccountView({
                       const agentHeaded = Boolean(
                         !roomBot && profileAgent && conversationShellVisible && !driveActive && !appDestination
                       )
+
                       const agentTitle = profileAgent?.title ? (
                         <span className="truncate text-[0.8125rem] text-(--atum-ink-faint)" data-matrix-agent-title>
                           {profileAgent.title}
                         </span>
                       ) : null
+
                       const identity = (
                         <>
                           {teamSpaceChannelHeaded && !driveActive && !appDestination && room && (

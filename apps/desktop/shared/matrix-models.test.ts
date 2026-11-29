@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  forgetMatrixModelNames,
   isAtumModelName,
+  knownMatrixModelNames,
   MATRIX_ATUM_PROVIDER,
   MATRIX_CONNECTED_MODEL_ERRORS,
   MATRIX_DEFAULT_EFFORT,
@@ -9,6 +11,7 @@ import {
   MATRIX_EFFORTS,
   MATRIX_MODEL_EFFORTS,
   MATRIX_MODEL_LINEUP,
+  MATRIX_MODEL_NAME_PENDING,
   MATRIX_MODELS,
   matrixConnectedModelEfforts,
   matrixConnectedModelLabel,
@@ -16,6 +19,7 @@ import {
   matrixManagedModelLabel,
   matrixModelChoiceContent,
   matrixModelName,
+  matrixPlainModelName,
   matrixRequestEffort,
   matrixRequestModel,
   matrixSessionModelSwitch,
@@ -23,41 +27,69 @@ import {
   matrixTurnModel,
   parseMatrixConnectedModel,
   parseMatrixEffort,
-  parseMatrixModel
+  parseMatrixModel,
+  rememberMatrixModelNames
 } from './matrix-models'
 
 describe("Atum's model lineup", () => {
-  it('offers every served model exactly once, starting with the default, and announces the rest', () => {
-    const selectable = MATRIX_MODEL_LINEUP.flatMap(row => (row.id ? [row.id] : []))
-    expect([...selectable].sort()).toEqual([...MATRIX_MODELS].sort())
+  afterEach(() => forgetMatrixModelNames())
+
+  it('offers every served model exactly once, starting with the default, with no built-in name', () => {
+    expect(MATRIX_MODEL_LINEUP.map(row => row.id).sort()).toEqual([...MATRIX_MODELS].sort())
     expect(MATRIX_MODEL_LINEUP[0].id).toBe(MATRIX_DEFAULT_MODEL)
-    expect(new Set(MATRIX_MODEL_LINEUP.map(row => row.name)).size).toBe(MATRIX_MODEL_LINEUP.length)
+
+    for (const row of MATRIX_MODEL_LINEUP) {
+      expect(Object.keys(row).sort()).toEqual(['id', 'tagline'])
+    }
+  })
+
+  it('names nothing until an offer names it: the retired monikers never come back as a fallback', () => {
+    for (const model of MATRIX_MODELS) {
+      expect(matrixModelName(model)).toBeUndefined()
+      expect(matrixManagedModelLabel(model)).toBe(MATRIX_MODEL_NAME_PENDING)
+    }
+  })
+
+  it('learns the plain name of what each alias serves, and keeps it when a later row has none', () => {
+    expect(matrixPlainModelName('openai/gpt-6-luna')).toBe('GPT-6 Luna')
+    expect(matrixPlainModelName('openai/gpt-6.1-sol')).toBe('GPT-6.1 Sol')
+    expect(matrixPlainModelName(' ')).toBeUndefined()
+    expect(matrixPlainModelName(undefined)).toBeUndefined()
+
+    expect(rememberMatrixModelNames([
+      { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
+      { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' },
+      { alias: 'default', name: 'Not a line-up alias' },
+      { alias: 'opus', name: 'A shelf row' }
+    ])).toBe(true)
+    expect(rememberMatrixModelNames([{ alias: 'nguyet-thuc', name: 'GPT-6 Luna' }])).toBe(false)
+    expect(rememberMatrixModelNames([{ alias: 'nhat-thuc' }, { alias: 'nhat-thuc', name: ' ' }])).toBe(false)
+
+    expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
+    expect(matrixModelName('nhat-thuc')).toBe('GPT-6.1 Sol')
+    expect(knownMatrixModelNames()).toEqual([
+      { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
+      { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' }
+    ])
   })
 
   it('gives every managed model a label the frozen catalog grammar accepts', () => {
+    rememberMatrixModelNames([
+      { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
+      { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' }
+    ])
+
     for (const model of MATRIX_MODELS) {
       const label = matrixManagedModelLabel(model)
 
       expect(label, model).toMatch(/^[A-Za-z0-9][A-Za-z0-9 ._+/-]{0,119}$/u)
-      expect(label, model).toContain('Thuc')
+      expect(label, model).toBe(matrixModelName(model))
     }
   })
 
-  it('announces its flagship with no id, and never accepts it as a choice', () => {
-    const announced = MATRIX_MODEL_LINEUP.find(row => row.tagline === 'flagship')
-
-    expect(announced).toMatchObject({ id: null, name: 'Thái Cực' })
-    expect(announced?.version).toBeUndefined()
-
-    for (const value of ['thai-cuc', announced?.name]) {
+  it('never accepts the retired flagship moniker as a choice', () => {
+    for (const value of ['thai-cuc', 'Thái Cực']) {
       expect(parseMatrixModel(value)).toBeUndefined()
-    }
-
-    for (const row of MATRIX_MODEL_LINEUP) {
-      if (row.id) {
-        expect(MATRIX_MODELS).toContain(row.id)
-        expect(matrixModelName(row.id)).toBe(`${row.name} ${row.version}`)
-      }
     }
   })
 

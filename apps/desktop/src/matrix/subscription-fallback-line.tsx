@@ -3,7 +3,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
-import { MATRIX_MODEL_LINEUP, matrixCloudModelAlias } from '../../shared/matrix-models'
+import { matrixCloudModelAlias, matrixModelName } from '../../shared/matrix-models'
 import type { MatrixGoogleRouteSwitch, MatrixSubscriptionFallback } from '../../shared/matrix-subscription-fallback'
 import { matrixSubscriptionProviderLabel } from '../../shared/matrix-subscriptions'
 import { workRelayNoticePlan } from '../../shared/matrix-work-relay'
@@ -60,7 +60,8 @@ export function GoogleSwitchLine({ switched, timestamp }: { switched: MatrixGoog
   const words = useModelPickerCopy()
   const { locale } = useI18n()
   const model = matrixCloudModelAlias(switched.servedBy)
-  const name = model ? MATRIX_MODEL_LINEUP.find(row => row.id === model)?.name : undefined
+  // The plain name of what answers now, once an offer named it; else the copy's neutral "Atum's model".
+  const name = model ? matrixModelName(model) : undefined
 
   const time =
     timestamp !== undefined && Number.isFinite(timestamp)

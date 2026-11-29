@@ -2555,14 +2555,17 @@ describe('isolated Matrix composition', () => {
     await screen.findByRole('button', { name: 'Account: owner' })
     expect(services.ready).toHaveBeenCalledOnce()
     expect(window.document.querySelector('[data-matrix-account-settings]')).toBeNull()
+
     function railUpdate() {
       const button = screen.getByRole('button', { name: 'Update ready — restart to install' })
       const avatar = screen.getByRole('button', { name: 'Account: owner' })
       const foot = button.closest('[data-matrix-rail-foot]')!
       expect(foot.contains(avatar)).toBe(true)
       expect(button.closest('[data-atum-update-pill]')?.nextElementSibling?.contains(avatar)).toBe(true)
+
       return button
     }
+
     railUpdate()
     fireEvent.click(window.document.querySelector('[data-atum-roster] [data-atum-sidebar-toggle]')!)
     const update = railUpdate()
@@ -3582,9 +3585,11 @@ describe('isolated Matrix composition', () => {
   it('without beta features greys Team space as "Coming soon" and never opens a company channel', async () => {
     const command = vi.fn(async () => null)
     const companies = companyWorkspaceWithChannel('!launch:test')
+
     const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies, undefined, {
       betaFeatures: vi.fn(async () => false)
     })
+
     const assistant = controlsState.rooms[0]!
     const rail = () => screen.getByRole('navigation', { name: 'Main navigation' })
 
@@ -4802,7 +4807,7 @@ describe('isolated Matrix composition', () => {
     const { emit, bridge, view } = fixture(async () => ({ ...state, roomId: '!main:test' }), 'en', workplacePages())
     await screen.findByText('What can I do for you today?')
     expect(view.container.querySelector('[data-matrix-greeting] [data-atum-eclipse-face]')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
     emit({ ...state, roomId: '!old:test' })
     // The header names the assistant the chat is with (its card's name), then the chat.
     expect(
@@ -4824,8 +4829,8 @@ describe('isolated Matrix composition', () => {
       agents: state.agents!.map(agent => (agent.principal === 'old-root' ? { ...agent, atumModel: true } : agent)),
       rooms: state.rooms.map(each => (each.id === '!old:test' ? { ...each, model: 'nhat-thuc' as const } : each))
     })
-    expect(screen.getByRole('button', { name: 'Model: Nhật Thực 1.1' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Sol' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Model: GPT-6 Luna' })).toBeNull()
     // A background platform-role refresh does not replace the explicitly selected old chat.
     emit({ ...state, roomId: '!old:test', agents: state.agents!.map(agent => ({ ...agent })) })
     expect((screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement).value).toBe(
@@ -4862,9 +4867,9 @@ describe('isolated Matrix composition', () => {
     emit({ ...controlsState, rooms: [room] })
     expect(screen.queryByRole('button', { name: /^Model:/ })).toBeNull()
     emit({ ...controlsState, rooms: [room], atumModel: true })
-    expect(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
     emit({ ...controlsState, atumModel: true, rooms: [{ ...room, model: 'nhat-thuc' }] })
-    expect(screen.getByRole('button', { name: 'Model: Nhật Thực 1.1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Sol' })).toBeTruthy()
     await act(async () => {})
   })
 
@@ -4884,7 +4889,7 @@ describe('isolated Matrix composition', () => {
 
     // Never chosen (what every account starts with): the chip shows, and the box still writes.
     emit(withChoice())
-    expect(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
     expect(screen.getByRole('textbox', { name: COMPOSER })).toBeTruthy()
     emit({ ...withChoice(), hermes: 'running' })
     expect(screen.getByRole('textbox', { name: COMPOSER }).getAttribute('placeholder')).toBe('Tell Atum what to change…')
@@ -4923,7 +4928,7 @@ describe('isolated Matrix composition', () => {
 
     fixture(async () => state, 'en', pages, undefined, undefined, companyWorkspace())
     // The chip opens the kit's plain model menu, whose subscription entry is a button.
-    fireEvent.click(await screen.findByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' }))
     const modelCard = within(await screen.findByRole('dialog', { name: 'Model' }))
     fireEvent.click(modelCard.getByRole('button', { name: CONNECTIONS }))
     await waitFor(() => expect(settingsSheet().hidden).toBe(false))
@@ -4968,7 +4973,7 @@ describe('isolated Matrix composition', () => {
     }
 
     fixture(async () => state, 'en', pages)
-    fireEvent.click(await screen.findByRole('button', { name: managed ? 'Model: Nguyệt Thực 1.3' : 'Model' }))
+    fireEvent.click(await screen.findByRole('button', { name: managed ? 'Model: GPT-6 Luna' : 'Model' }))
     const modelCard = within(await screen.findByRole('dialog', { name: 'Model' }))
     fireEvent.click(modelCard.getByRole('button', { name: CONNECTIONS }))
     await waitFor(() => expect(settingsSheet().hidden).toBe(false))
@@ -5020,15 +5025,14 @@ describe('isolated Matrix composition', () => {
     }
 
     fixture(async () => state, 'en', pages)
-    fireEvent.click(await screen.findByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' }))
     const card = await screen.findByRole('dialog', { name: 'Model' })
-    // The server runs Nguyệt Thực; Nhật Thực waits for R3 and Thái Cực is announced.
+    // The server runs GPT-6 Luna; GPT-6.1 Sol waits for R3.
     const rows = Array.from(card.querySelectorAll<HTMLButtonElement>('[data-matrix-model-route]'))
-    expect(rows.map(row => row.getAttribute('aria-current'))).toEqual(['true', null, null])
-    // Announced rows are aria-disabled (focusable, never chosen).
+    expect(rows.map(row => row.getAttribute('aria-current'))).toEqual(['true', null])
+    // A row the server does not offer yet is aria-disabled (focusable, never chosen).
     expect(rows[1].getAttribute('aria-disabled')).toBe('true')
     expect(rows[1].textContent).toMatch(/Coming soon/)
-    expect(rows[2].getAttribute('aria-disabled')).toBe('true')
     const subscription = within(card).getByRole('button', { name: CONNECTIONS })
     fireEvent.click(subscription)
     await waitFor(() => expect(settingsSheet().hidden).toBe(false))
@@ -5073,7 +5077,7 @@ describe('isolated Matrix composition', () => {
       }
 
       fixture(async () => state, 'en', pages)
-      fireEvent.click(await screen.findByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Model: GPT-6 Luna' }))
       const card = await screen.findByRole('dialog', { name: 'Model' })
       expect(within(card).getByRole('button', { name: CONNECTIONS })).toBeTruthy()
     }
@@ -6010,6 +6014,7 @@ describe('isolated Matrix composition', () => {
     const groupId = '!group:example.test'
     const companyRoomId = '!company:example.test'
     const channelId = '00000000-0000-4000-8000-676a3a34ff0f'
+
     const state: MatrixSnapshot = {
       ...signedOut,
       state: 'ready',
@@ -6021,13 +6026,16 @@ describe('isolated Matrix composition', () => {
           roomType: MATRIX_COMPANY_CHANNEL_TYPE, companyChannel: { companyId: 'company-a', channelId } }
       ]
     }
+
     const hit = (roomId: string, eventId: string) => ({
       roomId, eventId, sender: '@sender:example.test', snippet: 'invoice 1042', at: 100
     })
+
     const command = vi.fn<MatrixUiBridge['command']>(async input => input.kind === 'rosterMessageSearch' ? {
       coverage: { eligibleRooms: input.roomIds.length, searchedRooms: input.roomIds.length, truncated: false },
       results: [hit(assistantId, '$assistant'), hit(groupId, '$group')]
     } : null)
+
     const companies = {
       ...companyWorkspaceWithChannel(companyRoomId),
       search: vi.fn<NonNullable<MatrixCompanyBridge['search']>>(async input => ({
@@ -6041,6 +6049,7 @@ describe('isolated Matrix composition', () => {
         }
       }))
     }
+
     const { emit } = fixture(async () => state, 'en', undefined, command, undefined, companies)
     const query = await screen.findByRole('textbox', { name: 'Search everything' })
     const roster = within(query.closest<HTMLElement>('[data-atum-roster]')!)
@@ -6066,6 +6075,7 @@ describe('isolated Matrix composition', () => {
     const duplicate = { ...controlsState.messages[0]!, id: '$duplicate', body: term }
     const match = { ...duplicate, id: eventId }
     const root = { ...duplicate, id: '$thread-root', body: 'Thread root' }
+
     const state: MatrixSnapshot = {
       ...signedOut,
       state: 'ready',
@@ -6078,12 +6088,15 @@ describe('isolated Matrix composition', () => {
         lastActivityAt: match.timestamp, unread: false, highlights: 0, followed: false
       }] } : {})
     }
+
     const peopleSearch = vi.fn()
     const companySearch = vi.fn()
+
     const command = vi.fn<MatrixUiBridge['command']>(async input => input.kind === 'rosterMessageSearch' ? {
       coverage: { eligibleRooms: 1, searchedRooms: 1, loadedMessages: 2, truncated: false, source: 'loaded_history' },
       results: [{ roomId, eventId, sender: '@sender:example.test', snippet: term, at: 100, threadRootId }]
     } : input.kind === 'selectSearchEvent' ? threadRootId ?? null : null)
+
     const { view } = fixture(async () => state, 'en', undefined, command, undefined,
       { ...companyWorkspaceWithChannel(roomId), search: companySearch }, undefined,
       { people: { search: peopleSearch, privacy: vi.fn(), setPrivacy: vi.fn() } })
@@ -10432,7 +10445,7 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     fireEvent.click(await screen.findByRole('button', { name: /^Out of Protons/ }))
     await waitFor(() => expect(bridge.openTopUp).toHaveBeenCalledOnce())
     // A model of their own stays one step away, in the message box's model menu.
-    fireEvent.click(screen.getByRole('button', { name: 'Model: Nguyệt Thực 1.3' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Model: GPT-6 Luna' }))
     const modelCard = within(await screen.findByRole('dialog', { name: 'Model' }))
     fireEvent.click(modelCard.getByRole('button', { name: CONNECTIONS }))
     const settings = () => window.document.querySelector<HTMLElement>('[data-matrix-settings]')!
@@ -11477,11 +11490,14 @@ describe("the person's other agents (per-agent runtime plan §2.8)", () => {
       assistantPath: 'server',
       agents: ready.agents!.map(agent => ({ ...agent, answering: 'cloud' as const, title: 'Chief of staff' }))
     }
+
     const readAgentPlans = vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+
     const harness = fixture(async () => cloud, 'en', undefined, undefined, undefined, undefined, undefined, {
       // No Work page for this account (read: null); only the plan read the place icon shares.
       work: { subscribe: () => () => {}, read: async () => null, readAgentPlans } as unknown as NonNullable<MatrixUiBridge['work']>
     })
+
     await waitFor(() => expect(plate()).toBeNull(), LAUNCH_OPENS)
     harness.emit(cloud)
 
@@ -12843,6 +12859,7 @@ describe("Home's chat (launch night, second wave)", () => {
       act(() => $firstRunPick.set({ kind: 'atum' }))
 
       const seed = 'io.atum.first-run.greeting/1 en Minh'
+
       const sentSeeds = () => [
         ...vi.mocked(bridge.sendTurn).mock.calls.filter(call => call[1] === seed),
         ...vi.mocked(bridge.command).mock.calls.filter(call => (call[0] as { body?: string }).body === seed)
@@ -14417,6 +14434,7 @@ describe('the rail goes where it is clicked, the first time', () => {
   // should show last convo." The last Chat outlives the window; with none, the primary agent's.
   describe('Chat never opens empty', () => {
     const personalRoom = { id: '!friend:test', name: 'Friend', membership: 'join' as const, direct: true, encrypted: true }
+
     const selected = (issued: Parameters<MatrixUiBridge['command']>[0][]) =>
       // Both launch paths may ask for the same room; what matters is that no other room is asked for.
       [...new Set(issued.flatMap(input => (input.kind === 'select' ? [input.roomId] : [])))]

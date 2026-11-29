@@ -38,7 +38,7 @@ export const MATRIX_SHELF_PROVIDER = { id: 'atum-openrouter', label: 'OpenRouter
 export const MATRIX_PROTONS_PER_USD = 40_500
 
 /**
- * Nhật Thực's price in Protons per million tokens (2.00 / 10.00 USD). A shelf model above either
+ * The hard-task alias's price in Protons per million tokens (2.00 / 10.00 USD). A shelf model above either
  * figure costs more than Atum's own top model, and its row says so.
  */
 const COSTLY_INPUT_PROTONS = 81_000
@@ -64,7 +64,7 @@ export interface MatrixShelfModelView {
   /** Protons per million tokens read and written, on Atum's basis. */
   inputProtonsPerMtok: number
   outputProtonsPerMtok: number
-  /** Costs more than Nhật Thực; the row carries a label, nothing more. */
+  /** Costs more than Atum's own models; the row carries a label, nothing more. */
   costly: boolean
   efforts: readonly MatrixEffort[]
   defaultEffort?: MatrixEffort

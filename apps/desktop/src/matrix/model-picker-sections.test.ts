@@ -32,8 +32,8 @@ function route(provider: string, model: string, options: Partial<MatrixModelRout
   }
 }
 
-const NGUYET = route('atum', 'nguyet-thuc', { name: 'Nguyệt Thực 1.3', providerLabel: 'Atum' })
-const NHAT = route('atum', 'nhat-thuc', { name: 'Nhật Thực 1.1', providerLabel: 'Atum' })
+const NGUYET = route('atum', 'nguyet-thuc', { name: 'GPT-6 Luna', providerLabel: 'Atum' })
+const NHAT = route('atum', 'nhat-thuc', { name: 'GPT-6.1 Sol', providerLabel: 'Atum' })
 const LUNA = route('openai-codex', 'gpt-5.6-luna', { current: true })
 const GPT6 = route('openai-codex', 'gpt-6-luna')
 const SOL = route('openai-codex', 'gpt-6-sol')
@@ -60,6 +60,7 @@ function sections(overrides: Partial<PickerSectionsInput> = {}) {
 }
 
 const ids = (list: ReturnType<typeof sections>) => list.map(each => each.id)
+
 const models = (list: ReturnType<typeof sections>, id: string) =>
   list.find(each => each.id === id)?.rows.map(each => each.route.model)
 
@@ -102,6 +103,7 @@ describe('the model card’s sections', () => {
 
   it('draws a starred subscription route once even when the home catalog also carries it', () => {
     const luna = { ...LUNA, subscription: true }
+
     const list = sections({
       atum: [NGUYET],
       connected: [LUNA, GPT6],
@@ -188,11 +190,11 @@ describe('the model card’s sections', () => {
     const list = sections({ atum: [NGUYET, NHAT], favorites: [SOL.route.id], query: 'GPT-6' })
 
     expect(ids(list)).toEqual([PICKER_DEFAULTS_SECTION, pickerProviderSectionId('openai-codex')])
-    expect(models(list, PICKER_DEFAULTS_SECTION)).toEqual(['gpt-6-sol'])
+    expect(models(list, PICKER_DEFAULTS_SECTION)).toEqual(['nguyet-thuc', 'nhat-thuc', 'gpt-6-sol'])
     expect(models(list, pickerProviderSectionId('openai-codex'))).toEqual(['gpt-6-luna'])
 
-    // Atum's own models, by their accented names, and more than one word narrows.
-    expect(models(sections({ atum: [NGUYET, NHAT], query: 'nhat thuc' }), PICKER_DEFAULTS_SECTION)).toEqual([
+    // Atum's own models, by their plain names, and more than one word narrows.
+    expect(models(sections({ atum: [NGUYET, NHAT], query: 'gpt 6.1 sol' }), PICKER_DEFAULTS_SECTION)).toEqual([
       'nhat-thuc'
     ])
 
@@ -264,6 +266,7 @@ describe('the model card’s sections', () => {
       atum: [NGUYET, NHAT],
       isCurrent: each => each.provider === 'atum' && each.model === 'nhat-thuc'
     })
+
     expect(both.filter(each => each.current).map(each => each.id)).toEqual([PICKER_DEFAULTS_SECTION])
   })
 

@@ -1,11 +1,21 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { forgetMatrixModelNames, rememberMatrixModelNames } from '../../../shared/matrix-models'
 import { matrixShelfModelView } from '../../../shared/matrix-shelf-models'
 
 import type { AgentHomeView } from './controller'
 import type { AgentHomeOwnerState } from './owner-controller'
 import { readPackV25Json } from './pack-v25.fixture'
 import { homeViewFor, type MacNames, ownerHomeReadFallback, ownerHomeViewFor } from './view'
+// Atum's aliases are named by what the cloud offer says they serve; these tests start as if an offer had.
+beforeEach(() =>
+  rememberMatrixModelNames([
+    { alias: 'nguyet-thuc', name: 'GPT-6 Luna' },
+    { alias: 'nhat-thuc', name: 'GPT-6.1 Sol' }
+  ])
+)
+afterEach(() => forgetMatrixModelNames())
+
 
 const ME = '00000000-0000-4000-8000-bd7662a5eeb4'
 const MINI = '00000000-0000-4000-8000-b454f82c5857'
@@ -95,10 +105,12 @@ describe('what the agent settings show', () => {
 
 describe('the cloud models the sheet offers', () => {
   const base = homeViewFor({ ...settled, lives: { kind: 'cloud' }, canMove: true }, names, ME)!
+
   const state = (): AgentHomeOwnerState => ({
     snapshot: readPackV25Json<AgentHomeOwnerState['snapshot']>('fixtures/owner.placement.snapshot.json'),
     catalogs: {}
   })
+
   const cloudModels = (offers?: Parameters<typeof ownerHomeViewFor>[5]) =>
     ownerHomeViewFor(base, state(), names, ME, undefined, offers).placement!.destinations.find(each => each.id === 'cloud')!.models
 
@@ -118,6 +130,7 @@ describe('the cloud models the sheet offers', () => {
   it('projects saved effort into the selected cloud row without losing its advertised levels', () => {
     const view = ownerHomeViewFor(base, state(), names, ME, { source: 'atum', model: 'nguyet-thuc', effort: 'high' },
       [{ alias: 'nguyet-thuc', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', eligible: true }])
+
     const placement = view.placement!
     expect(placement.currentModel).toEqual(placement.destinations[0]!.models[0])
     expect(placement.currentModel).toMatchObject({ effort: 'high', efforts: ['low', 'medium', 'high'] })
@@ -145,6 +158,7 @@ describe('the cloud models the sheet offers', () => {
       ['nhat-thuc', true]
     ])
   })
+
   const opus = matrixShelfModelView({
     alias: 'opus',
     displayName: 'Anthropic: Claude Opus 5.5',
@@ -165,7 +179,7 @@ describe('the cloud models the sheet offers', () => {
     ])
 
     expect(models.map(model => [model.model, model.providerLabel, model.modelLabel, model.effort])).toEqual([
-      ['nguyet-thuc', 'Atum', 'Nguyệt Thực 1.3', 'medium'],
+      ['nguyet-thuc', 'Atum', 'GPT-6 Luna', 'medium'],
       ['opus', 'OpenRouter', 'Claude Opus 5.5', 'high']
     ])
     expect(models[1]?.shelf).toEqual(opus)
@@ -188,6 +202,7 @@ describe('the cloud models the sheet offers', () => {
 describe('this Mac as a place to move to', () => {
   const base = homeViewFor({ ...settled, lives: { kind: 'cloud' }, canMove: true }, names, ME)!
   const snapshot = () => readPackV25Json<AgentHomeOwnerState['snapshot']>('fixtures/owner.placement.snapshot.json')
+
   /** The platform's view: the cloud home, this Mac (ME) and the mini on the owner's list, this Mac as the platform says. */
   const owner = (me: Record<string, unknown>, extra: Partial<AgentHomeOwnerState> = {}, over: Record<string, unknown> = {}): AgentHomeOwnerState => ({
     snapshot: {
@@ -201,9 +216,12 @@ describe('this Mac as a place to move to', () => {
     catalogs: {},
     ...extra
   })
+
   const here = (state: AgentHomeOwnerState) =>
     ownerHomeViewFor(base, state, names, ME).placement!.destinations.find(each => each.id === ME)!
+
   const notSetUp = { eligibility: 'unavailable', reason: 'catalog_unavailable' }
+
   const aCatalog = (connections: unknown[], freshness: 'fresh' | 'stale' = 'fresh') =>
     ({
       ...readPackV25Json<Record<string, unknown>>('fixtures/mac.connection-catalog.fresh.json'),
@@ -233,6 +251,7 @@ describe('this Mac as a place to move to', () => {
 
   it('omits a superseded same-machine enrollment from placement destinations', () => {
     const stale = '00000000-0000-4000-8000-f1d11edf5c5c'
+
     const state = owner(notSetUp, {}, {
       eligibleDevices: [
         { deviceServiceId: stale, displayName: 'MacBook', eligibility: 'unavailable', reason: 'catalog_unavailable' },
@@ -258,13 +277,16 @@ describe('this Mac as a place to move to', () => {
   it('retains all catalog levels after a non-default Mac effort is applied', () => {
     const applied = readPackV25Json<NonNullable<AgentHomeOwnerState['modelApplication']>>('fixtures/model-choice.projection.applied.json')
     applied.choice.effort = 'high'
+
     const catalog = aCatalog([{
       connectionRef: applied.choice.connectionRef, source: applied.choice.source, providerLabel: 'ChatGPT',
       state: 'available', models: [{ model: applied.choice.model, modelLabel: 'Test model',
         efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }]
     }])
+
     const state = owner({ eligibility: 'ready' }, { catalogs: { [MINI]: catalog }, modelApplication: applied },
       { placement: { ...snapshot().placement, location: { kind: 'mac', deviceServiceId: MINI } } })
+
     const placement = ownerHomeViewFor(base, state, names, ME).placement!
     expect(placement.currentModel).toEqual(placement.destinations.find(row => row.id === MINI)!.models[0])
     expect(placement.currentModel).toMatchObject({ effort: 'high', efforts: ['low', 'medium', 'high'] })
@@ -277,14 +299,14 @@ describe('this Mac as a place to move to', () => {
         source: 'atum',
         providerLabel: 'Atum',
         state: 'available',
-        models: [{ model: 'nguyet-thuc', modelLabel: 'Nguyet Thuc 1.3', efforts: ['medium'], defaultEffort: 'medium' }]
+        models: [{ model: 'nguyet-thuc', modelLabel: 'GPT-6 Luna', efforts: ['medium'], defaultEffort: 'medium' }]
       }
     ])
 
     expect(here(owner({ eligibility: 'ready' }, { catalogs: { [ME]: catalog } })).models).toEqual([
       expect.objectContaining({
         model: 'nguyet-thuc',
-        modelLabel: 'Nguyệt Thực 1.3',
+        modelLabel: 'GPT-6 Luna',
         providerLabel: 'Atum',
         source: 'atum'
       })
@@ -299,6 +321,7 @@ describe('this Mac as a place to move to', () => {
         { deviceServiceId: MINI, displayName: 'Mac mini', eligibility: 'unavailable', reason: 'catalog_unavailable' }
       ]
     }), names, ME)
+
     expect(view.placement!.destinations.find(each => each.id === MINI)!.setUp).toBeUndefined()
   })
 
@@ -311,6 +334,7 @@ describe('this Mac as a place to move to', () => {
         activeMove: { moveId: '00000000-0000-4000-8000-f2da1f9533d4', status: 'draining', source: { kind: 'cloud' }, target: { kind: 'mac', deviceServiceId: MINI } }
       }
     })
+
     expect(here(moving).setUp).toBeUndefined()
 
     const home = ownerHomeViewFor(
@@ -319,12 +343,14 @@ describe('this Mac as a place to move to', () => {
       names,
       ME
     )
+
     expect(home.placement!.destinations.find(each => each.id === ME)!.setUp).toBeUndefined()
   })
 })
 
 describe('a home Mac that is not answering', () => {
   const base = homeViewFor(settled, names, ME)!
+
   const waiting = (reason: 'platform_not_ready' | 'client_update_required', where: 'mac' | 'cloud' = 'mac'): AgentHomeOwnerState => ({
     snapshot: {
       ...readPackV25Json<AgentHomeOwnerState['snapshot']>('fixtures/owner.placement.snapshot.json'),

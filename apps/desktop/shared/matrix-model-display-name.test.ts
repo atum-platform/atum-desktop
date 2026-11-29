@@ -15,7 +15,7 @@ describe('a model’s readable name', () => {
 
   it('keeps the catalog’s display name when it has one', () => {
     expect(matrixModelDisplayName('gpt-5.6-luna', 'GPT-5.6 Luna')).toBe('GPT-5.6 Luna')
-    expect(matrixModelDisplayName('nguyet-thuc', 'Nguyệt Thực 1.3')).toBe('Nguyệt Thực 1.3')
+    expect(matrixModelDisplayName('nguyet-thuc', 'GPT-6 Luna')).toBe('GPT-6 Luna')
     // The catalog repeating the id is not a display name.
     expect(matrixModelDisplayName('gpt-5.6-luna', 'gpt-5.6-luna')).toBe('GPT-5.6 Luna')
     expect(matrixModelDisplayName('kimi-k3', '  ')).toBe('Kimi K3')

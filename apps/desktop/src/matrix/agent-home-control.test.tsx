@@ -17,6 +17,7 @@ vi.mock('../../shared/agent-home-cloud-only', async original => ({
 
 const AGENT = '00000000-0000-4000-8000-bd7662a5eeb4'
 const MINI = '00000000-0000-4000-8000-b454f82c5857'
+
 const CHATGPT = {
   connectionRef: 'conn_codexplan00000001',
   source: 'chatgpt_plan' as const,
@@ -27,12 +28,13 @@ const CHATGPT = {
   efforts: ['low', 'medium', 'high', 'max'] as const,
   available: true
 }
+
 const ATUM = {
   connectionRef: 'conn_atummanaged000001',
   source: 'atum' as const,
   providerLabel: 'Atum',
   model: 'nguyet-thuc',
-  modelLabel: 'Nguyệt Thực 1.3',
+  modelLabel: 'GPT-6 Luna',
   effort: 'medium' as const,
   efforts: ['low', 'medium', 'high'] as const,
   available: true
@@ -104,6 +106,7 @@ function row(
     prepare: vi.fn(async () => ({ ok: true })),
     ...options.bridge
   }
+
   const element = (next: MatrixAgentHomeView | null) => (
     <I18nProvider configClient={null} initialLocale={options.locale ?? 'en'}>
       <MatrixAgentHomeRow
@@ -115,6 +118,7 @@ function row(
       />
     </I18nProvider>
   )
+
   const { rerender } = render(element(view))
 
   return { bridge, show: (next: MatrixAgentHomeView | null) => rerender(element(next)) }
@@ -125,9 +129,11 @@ const page = (view: MatrixAgentHomeView | null = settled(), options: Parameters<
 
 const openPopover = async () => {
   fireEvent.click(document.querySelector('[data-assistant-card-home]')!)
+
   return (await waitFor(() => {
     const found = document.querySelector<HTMLElement>('[data-agent-home-popover]')
     expect(found).toBeTruthy()
+
     return found!
   }))!
 }
@@ -162,7 +168,9 @@ it('lets the owner pick the chosen Mac’s own model before confirming the move'
     efforts: ['low', 'medium', 'high', 'max'] as const,
     available: true
   }
+
   const view = settled()
+
   const bridge = page(
     {
       ...view,
@@ -175,6 +183,7 @@ it('lets the owner pick the chosen Mac’s own model before confirming the move'
       }
     }
   )
+
   const popover = await openPopover()
 
   // Choosing the Mac only chooses it: its catalog fills the model row, and nothing moves yet.
@@ -207,6 +216,7 @@ it('asks only when the move would lose work since the last checkpoint', async ()
     lastCheckpointAtPlatform: 1_799_998_200_000,
     checkpointLossRequired: true
   }
+
   const bridge = page(settled(), { bridge: { preflight: vi.fn(async () => FORCED) } })
   const popover = await openPopover()
   fireEvent.click(within(popover).getByRole('button', { name: 'Move to Mac mini' }))
@@ -215,14 +225,17 @@ it('asks only when the move would lose work since the last checkpoint', async ()
   const losses = await waitFor(() => {
     const found = popover.querySelector<HTMLElement>('[data-agent-home-losses]')
     expect(found).toBeTruthy()
+
     return found!
   })
+
   expect(bridge.move).not.toHaveBeenCalled()
   expect(within(losses).getByText(agentHomeCopy('en').actualLosses)).toBeTruthy()
 
   const expected = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(
     new Date(FORCED.lastCheckpointAtPlatform)
   )
+
   const info = within(losses).getAllByRole('button', { name: 'More info' })
   fireEvent.pointerMove(info[1]!)
   expect((await screen.findByRole('tooltip')).textContent).toBe(`Last checkpoint: ${expected}`)
@@ -258,17 +271,21 @@ it('does not carry an acceptance over to the next review', async () => {
       lastCheckpointAtPlatform: null,
       checkpointLossRequired: true
     })
+
   page(settled(), { bridge: { preflight } })
   const popover = await openPopover()
   fireEvent.click(within(popover).getByRole('button', { name: 'Move to Mac mini' }))
   const target = () => within(popover).getByRole('button', { name: 'Review move' })
 
   fireEvent.click(target())
+
   const accept = await waitFor(() => {
     const found = popover.querySelector('[data-agent-home-accept-checkpoint-loss]')
     expect(found).toBeTruthy()
+
     return found!
   })
+
   fireEvent.click(accept)
   await waitFor(() => expect(accept.getAttribute('aria-checked')).toBe('true'))
 
@@ -300,8 +317,10 @@ it('lists only what will really not move, with no generic line about what stays 
   const losses = await waitFor(() => {
     const found = popover.querySelector<HTMLElement>('[data-agent-home-losses]')
     expect(found).toBeTruthy()
+
     return found!
   })
+
   expect(popover.textContent).not.toMatch(/Sign-ins, browser data|workspace stay/i)
   expect(losses.querySelectorAll('li')).toHaveLength(0)
   fireEvent.pointerMove(within(losses).getAllByRole('button', { name: 'More info' })[0]!)
@@ -336,6 +355,7 @@ it('says in plain words why a move was refused', async () => {
   const bridge = page(settled(), {
     bridge: { move: vi.fn(async () => ({ ok: false as const, reason: 'preflight_expired' })) }
   })
+
   const popover = await openPopover()
   fireEvent.click(within(popover).getByRole('button', { name: 'Move to Mac mini' }))
   fireEvent.click(within(popover).getByRole('button', { name: 'Review move' }))
@@ -343,8 +363,10 @@ it('says in plain words why a move was refused', async () => {
   const alert = await waitFor(() => {
     const found = popover.querySelector<HTMLElement>('[data-agent-home-failure]')
     expect(found).toBeTruthy()
+
     return found!
   })
+
   expect(alert.textContent).toBe(agentHomeCopy('en').refusals.preflight_expired)
   expect(bridge.move).toHaveBeenCalledTimes(1)
   // The place rows come back, so the move can be tried again.
@@ -357,19 +379,24 @@ it('says why a cancel did not work, and falls back to the usual words for a reas
     ...settled(),
     move: { step: 'saving', to: { kind: 'mac', name: 'Mac mini', thisMac: false }, role: 'other' }
   }
+
   const cancel = vi
     .fn()
     .mockResolvedValueOnce({ ok: false, reason: 'committed_epoch_preserved' })
     .mockResolvedValueOnce({ ok: false, reason: 'something_new' })
+
   page(moving, { bridge: { cancel } })
   const popover = await openPopover()
 
   fireEvent.click(within(popover).getByRole('button', { name: 'Cancel move' }))
+
   let alert = await waitFor(() => {
     const found = popover.querySelector<HTMLElement>('[data-agent-home-failure]')
     expect(found).toBeTruthy()
+
     return found!
   })
+
   expect(alert.textContent).toBe(agentHomeCopy('en').refusals.committed_epoch_preserved)
 
   fireEvent.click(within(popover).getByRole('button', { name: 'Cancel move' }))
@@ -404,10 +431,12 @@ it('uses five-locale copy and keeps the forced-loss disclosure explicit', () => 
   expect(agentHomeCopy('zh-hant').losses.changes_since_last_checkpoint_lost).toContain('檢查點')
   expect(agentHomeCopy('vi').livesWhere).toBe('Đang ở trên')
   expect(agentHomeCopy('vi').homeLine).toBe('Nơi chính · chuyển thủ công')
+
   for (const locale of ['vi', 'ja', 'zh', 'zh-hant'] as const) {
     const words = agentHomeCopy(locale)
     expect(words.homeLine, locale).not.toBe(agentHomeCopy('en').homeLine)
     expect(words.moveSection, locale).not.toBe(agentHomeCopy('en').moveSection)
+
     for (const reason of Object.keys(agentHomeCopy('en').unavailableReasons) as Array<keyof typeof words.unavailableReasons>) {
       expect(words.unavailableReasons[reason], `${locale} ${reason}`).toBeTruthy()
     }
@@ -467,6 +496,7 @@ it('sets this Mac up as soon as it is chosen, fills its model row from its own c
       ]
     }
   }
+
   const read = vi.fn().mockResolvedValueOnce(unprepared()).mockResolvedValue(ready)
   let release!: (result: { ok: true }) => void
   const prepare = vi.fn(() => new Promise<{ ok: true }>(resolve => (release = resolve)))
@@ -502,8 +532,10 @@ it.each([
   const alert = await waitFor(() => {
     const found = popover.querySelector<HTMLElement>('[data-agent-home-failure]')
     expect(found).toBeTruthy()
+
     return found!
   })
+
   expect(alert.textContent).toBe(words)
   expect(bridge.prepare).toHaveBeenCalledTimes(1)
   // Review is still there to finish the set-up and try the move again.
@@ -635,11 +667,14 @@ it('waits for a Mac that is not answering: says so and offers only the disclosed
 
   fireEvent.click(options[0]!)
   await waitFor(() => expect(bridge.preflight).toHaveBeenCalledWith(AGENT, 'cloud', ATUM))
+
   const losses = await waitFor(() => {
     const found = popover.querySelector<HTMLElement>('[data-agent-home-losses]')
     expect(found).toBeTruthy()
+
     return found!
   })
+
   fireEvent.click(losses.querySelector('[data-agent-home-accept-checkpoint-loss]')!)
   await waitFor(() =>
     expect((within(losses).getByRole('button', { name: 'Move Luna' }) as HTMLButtonElement).disabled).toBe(false)
@@ -659,6 +694,7 @@ const FORCED = {
 
 it('moves the offered places back to none when the home Mac stops answering', async () => {
   const base = settled()
+
   const three: MatrixAgentHomeView = {
     ...base,
     placement: {
@@ -669,6 +705,7 @@ it('moves the offered places back to none when the home Mac stops answering', as
       ]
     }
   }
+
   const { show } = row(three)
   const popover = await openPopover()
   expect(within(popover).getByRole('button', { name: 'Move to this Mac (MacBook)' })).toBeTruthy()
@@ -686,6 +723,7 @@ it('keeps Cancel reachable for a move under way while the Mac is not answering',
     ...waiting({ progress: { state: 'finishing_current_work', sequence: 2, reason: null } }),
     move: { step: 'saving', to: { kind: 'cloud' }, role: 'other' }
   }
+
   const bridge = page(moving)
   const popover = await openPopover()
 
@@ -741,6 +779,7 @@ describe('the title bar icon', () => {
       lives: { kind: 'mac', name: 'Mac mini', thisMac: false },
       placement: { ...settled().placement!, current: MINI, currentModel: CHATGPT }
     }
+
     const { show } = row(onMac, { display: 'icon' })
 
     expect(trigger().getAttribute('data-agent-home-place')).toBe('mac')
@@ -774,8 +813,10 @@ describe('the title bar icon', () => {
     const popover = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-agent-home-popover]')
       expect(found).toBeTruthy()
+
       return found!
     })
+
     expect(popover.querySelector('[data-agent-home-here] .atum-icon-cloud')).toBeTruthy()
     expect(within(popover).getByRole('button', { name: 'Move to Mac mini' })).toBeTruthy()
   })

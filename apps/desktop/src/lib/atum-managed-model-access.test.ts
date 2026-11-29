@@ -71,7 +71,7 @@ describe('managed model access boundary', () => {
     expect(managedModelAccessAliasForSelection('openai', 'gpt-5')).toBeNull()
   })
 
-  it('keeps Nhật Thực visible but unavailable until its hosted credential is ready', () => {
+  it('keeps GPT-6.1 Sol visible but unavailable until its hosted credential is ready', () => {
     expect(isManagedModelTemporarilyUnavailable('atum-managed', 'nhat-thuc')).toBe(true)
     expect(isManagedModelTemporarilyUnavailable('atum-managed', 'binh-minh')).toBe(false)
     expect(isManagedModelTemporarilyUnavailable('atum-managed', 'nguyet-thuc')).toBe(false)
@@ -82,7 +82,7 @@ describe('managed model access boundary', () => {
 const settledTurn = {
   reservation_id: '00000000-0000-4000-8000-760ea72ca9df',
   access_alias: 'binh-minh',
-  display_name: 'Bình Minh',
+  display_name: 'Gemini',
   status: 'settled',
   actual_microcredits: 1_176,
   quoted_microcredits: 6_774,
