@@ -12,9 +12,8 @@
  *
  *   …
  *
- * The card shows those two sections as two fields. Everything else in the text — anything
- * before the first section, any other section — is kept byte for byte, so an imported or
- * hand-written persona never loses what the card does not show.
+ * A document with other prose or sections uses the full Instructions field alongside
+ * Personality. An imported preamble can otherwise keep defining a persona unseen.
  */
 
 export const PERSONA_WHO = 'Who you are'
@@ -40,7 +39,7 @@ export interface ParsedPersona {
   nameLine?: string
   who: string
   what: string
-  /** Custom only: the whole text after the heading line, except `Who you are` sections. */
+  /** Custom only: the whole text after the name heading, except the editable personality section. */
   instructions: string
   /** Everything before the first section (the heading line included), exactly as written. */
   head: string
@@ -53,12 +52,21 @@ const HEADING = /^# (.+)$/m
 const FIELD_HEADING = '<!-- atum:persona-heading -->'
 const H2 = /^(?:(<!-- atum:persona-heading -->)(?:\r?\n<!-- atum:persona-heading -->)*\r?\n)?## ([^\r\n]+)/gm
 
-function markFieldHeadings(body: string, customMain = false): string {
-  return body.replace(H2, (heading, marker: string | undefined, title: string) =>
-    marker || !customMain || title.trim() === PERSONA_WHO || title.trim() === PERSONA_WHAT
+function markFieldHeadings(body: string, customMain = false, keepPurpose = false): string {
+  return body.replace(H2, (heading, marker: string | undefined, title: string) => {
+    const label = title.trim()
+
+    // An existing purpose section stays a section when edited in the full document.
+    if (!marker && keepPurpose && label === PERSONA_WHAT) {
+      keepPurpose = false
+
+      return heading
+    }
+
+    return marker || !customMain || label === PERSONA_WHO || label === PERSONA_WHAT
       ? `${FIELD_HEADING}\n${heading}`
       : heading
-  )
+  })
 }
 
 function fieldBody(raw: string): string {
@@ -69,7 +77,7 @@ function fieldBody(raw: string): string {
  * writes it; this only has to recognize it so the card shows the same two fields as any other
  * assistant). A hand-written persona that happens to start this way is still the owner's text. */
 const PRIMARY_NAME_LINE =
-  /^You are [^\n]{1,80}, the person’s own assistant in the Atum app\. (?:If they give you another name, use it from then on and remember it\.|If they want to call you something else, tell them they can change your picture and how you work from your card, and that your name stays [^\n]{1,80}\.)$/
+  /^You are ([^\n]{1,80}), the person’s own assistant in the Atum app\. (?:If they give you another name, use it from then on and remember it\.|If they want to call you something else, tell them they can change your picture and how you work from your card, and that your name stays \1\.)$/
 
 /** The primary's built-in shape: an optional `# Name` line, the name line, then its body (and,
  * once the owner adds one, a `## Who you are` section). Its "what" is the body, which the card
@@ -77,12 +85,15 @@ const PRIMARY_NAME_LINE =
 function primaryParts(
   soul: string,
   heading: string | undefined,
-  sections: PersonaSection[]
+  sections: PersonaSection[],
+  displayName: string | undefined
 ): { nameLine: string; what: string } | undefined {
   const rest = heading !== undefined ? soul.replace(/^\s*# [^\r\n]*(?:\r?\n|$)/, '') : soul
   const line = rest.trimStart().split(/\r?\n/, 1)[0] ?? ''
 
-  if (!PRIMARY_NAME_LINE.test(line)) {
+  const declaredName = PRIMARY_NAME_LINE.exec(line)?.[1]
+
+  if (!declaredName || (displayName && declaredName !== displayName)) {
     return undefined
   }
 
@@ -114,7 +125,7 @@ function withoutHeading(soul: string, heading: string | undefined): string {
 /** Splits a persona into its head and its sections, without changing a byte of either. */
 export function parsePersona(
   soul: string,
-  options: { inherited?: boolean; primary?: boolean } = {}
+  options: { displayName?: string; inherited?: boolean; primary?: boolean } = {}
 ): ParsedPersona {
   const starts = [...soul.matchAll(H2)]
     .filter(match => !match[1])
@@ -128,23 +139,27 @@ export function parsePersona(
   }))
 
   const headingMatch = soul.trimStart().startsWith('# ') ? HEADING.exec(soul) : null
-  const heading = headingMatch?.[1]?.trim()
+  const title = headingMatch?.[1]?.trim()
+  const heading = !options.displayName || title === options.displayName ? title : undefined
   const find = (title: string) => sections.find(section => section.title === title)
+  const personality = find(PERSONA_WHO)
+  const purpose = find(PERSONA_WHAT)
+  const hasOtherSections = sections.some(section => section !== personality && section !== purpose)
 
   // The primary's own persona is the same kind of tool as any other assistant's: two fields, a
   // "what" and a personality. It carries no `##` sections and starts with the name line instead,
   // so it is recognized here and offered as the template. A custom persona the person wrote keeps
   // its own text shape; only the built-in primary shape (and the platform's seed of it) becomes
   // primary.
-  if (options.primary && !find(PERSONA_WHAT)) {
-    const primary = primaryParts(soul, heading, sections)
+  if ((options.primary || options.inherited) && !purpose && !hasOtherSections) {
+    const primary = primaryParts(soul, heading, sections, options.displayName ?? heading)
 
     if (primary) {
       return {
         kind: 'primary',
         ...(heading !== undefined ? { heading } : {}),
         nameLine: primary.nameLine,
-        who: find(PERSONA_WHO) ? sectionBody(find(PERSONA_WHO)!) : '',
+        who: personality ? sectionBody(personality) : '',
         what: primary.what,
         instructions: '',
         head,
@@ -153,28 +168,21 @@ export function parsePersona(
     }
   }
 
-  // A `Who you are` section can also be added to an otherwise hand-written persona by the card.
-  // Keep that persona custom: the template is identified by its `What you do` section, or by the
-  // Preserve user-visible identity, state and recovery behavior across connection changes.
-  // sections must never become the template merely because it gains a personality.
-  const headAfterHeading = withoutHeading(head, heading)
-
+  // Use the short fields only when they cover all the authored text.
   const template =
     !soul.trim() ||
-    options.inherited ||
-    (heading !== undefined && Boolean(find(PERSONA_WHAT))) ||
-    (heading !== undefined && !headAfterHeading && sections[0]?.title === PERSONA_WHO)
+    (heading !== undefined && !withoutHeading(head, heading) && !hasOtherSections)
 
   const customText = `${head}${sections
-    .filter(each => each.title !== PERSONA_WHO)
+    .filter(each => each !== personality)
     .map(each => each.raw)
     .join('')}`
 
   return {
     kind: template ? 'template' : 'custom',
     ...(heading !== undefined ? { heading } : {}),
-    who: find(PERSONA_WHO) ? sectionBody(find(PERSONA_WHO)!) : '',
-    what: find(PERSONA_WHAT) ? sectionBody(find(PERSONA_WHAT)!) : '',
+    who: personality ? sectionBody(personality) : '',
+    what: purpose ? sectionBody(purpose) : '',
     instructions: template ? '' : fieldBody(withoutHeading(customText, heading)),
     head,
     sections
@@ -201,13 +209,9 @@ function renderCustomWho(parsed: ParsedPersona, who: string): string {
   let soul = parsed.head
 
   for (const each of parsed.sections) {
-    if (each.title !== PERSONA_WHO) {
+    if (found || each.title !== PERSONA_WHO) {
       soul += each.raw
 
-      continue
-    }
-
-    if (found) {
       continue
     }
 
@@ -286,19 +290,16 @@ export function renderPersona(
       return renderCustomWho(parsed, who)
     }
 
-    let soul = renderCustomMain(parsed, markFieldHeadings(instructions, true))
+    const hasPurpose = parsed.sections.some(each => each.title === PERSONA_WHAT)
+    const soul = renderCustomMain(parsed, markFieldHeadings(instructions, true, hasPurpose))
 
     if (whoChanged) {
       return who ? appendSection(soul, section(PERSONA_WHO, who)) : soul
     }
 
-    for (const each of parsed.sections) {
-      if (each.title === PERSONA_WHO) {
-        soul = appendSection(soul, each.raw)
-      }
-    }
+    const personality = parsed.sections.find(each => each.title === PERSONA_WHO)
 
-    return soul
+    return personality ? appendSection(soul, personality.raw) : soul
   }
 
   const who = (change.who ?? parsed.who).trim()

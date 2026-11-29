@@ -44,7 +44,7 @@ const agent = (principal: string, name: string, extra: Partial<MatrixAgentView> 
   ...extra
 })
 
-const SOUL = '# Lan\n\n## Who you are\n\nĐiềm tĩnh.\n\n## What you do\n\nLo lịch họp.\n\n## Rules\n\nNo Fridays.'
+const SOUL = '# Lan\n\n## Who you are\n\nĐiềm tĩnh.\n\n## What you do\n\nLo lịch họp.'
 
 const CUSTOM_SOUL =
   "# Lan\n\nYou are Lan, Minh's research partner.\n\n## Rules\n\nKeep citations exact.\n\n## Who you are\n\nWarm and candid.\n\n## Memory\n\nRemember durable decisions.\n"
@@ -619,7 +619,6 @@ it('saves "what it does" as part of the persona, keeping the sections the card d
   const soul = assistants.save.mock.calls[0]![0].soul as string
   expect(soul).toContain('## What you do\n\nLo lịch họp và email.')
   expect(soul).toContain('## Who you are\n\nĐiềm tĩnh.')
-  expect(soul).toContain('## Rules\n\nNo Fridays.')
 })
 
 function pendingCardSave() {
@@ -821,6 +820,34 @@ it('replaces custom main text while preserving its personality section', async (
   expect(assistants.save.mock.calls[0]![0].soul).toBe(
     '# Lan\n\nA new brief.\n\n## Boundaries\n\nAsk before sending.\n\n## Who you are\n\nWarm and candid.\n\n'
   )
+})
+
+it('lets the owner remove a preamble even when both persona sections already exist', async () => {
+  const oldIntro = 'You are Researcher, a fact-checker.'
+  const purpose = '## What you do\n\nLo lịch họp.'
+  const personality = '## Who you are\n\nĐiềm tĩnh.'
+  const stored = ['# Lan', oldIntro, purpose, personality].join('\n\n')
+  assistants.read.mockResolvedValueOnce({ ok: true, card: card(LAN, { soul: stored }) })
+  await openLan()
+  await aboutReady()
+
+  expect(window.document.querySelector('[data-assistant-card-about]')?.textContent).toBe('Lo lịch họp.')
+  const main = await purposeField('Hướng dẫn')
+  expect(main.value).toBe([oldIntro, purpose].join('\n\n'))
+  expect(await screen.findByRole('textbox', { name: 'Tính cách' })).toHaveProperty('value', 'Điềm tĩnh.')
+
+  fireEvent.change(main, { target: { value: purpose } })
+  fireEvent.keyDown(main, { key: 'Enter', metaKey: true })
+
+  await screen.findByText('Đã lưu')
+  expect(assistants.save.mock.calls[0]![0].soul).toBe(['# Lan', purpose, personality].join('\n\n'))
+  const shortField = await screen.findByRole('textbox', { name: 'Lan giúp bạn việc gì' })
+  await waitFor(() => expect(shortField).toHaveProperty('value', 'Lo lịch họp.'))
+  fireEvent.blur(shortField)
+  expect(assistants.save).toHaveBeenCalledOnce()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Hoàn tác' }))
+  await waitFor(() => expect(assistants.save.mock.calls[1]?.[0].soul).toBe(stored))
 })
 
 it('renames the primary as owner decision D1 says, keeping the Atum mark and no Delete', async () => {
@@ -1701,6 +1728,8 @@ describe('one assistant card, the primary included', () => {
     assistants.read.mockImplementation(async principal => ({
       ok: true,
       card: card(principal, {
+        ...(principal === 'agent-mai' ? { displayName: 'Mai' } : {}),
+        inherited: false,
         soul: principal === ATUM
           ? '# Atum\n\nYou are Atum, the person’s own assistant in the Atum app. If they give you another name, use it from then on and remember it.\n\nBe warm and brief.'
           : principal === 'agent-mai'

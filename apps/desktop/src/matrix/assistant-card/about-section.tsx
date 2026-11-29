@@ -241,7 +241,7 @@ function EditorField({
 
   // A newer saved value (another device, an Undo) shows unless the person is typing.
   useEffect(() => {
-    if (!focused.current) {
+    if (!focused.current || latest.current.draft === committed.current) {
       committed.current = value
       setDraft(value)
     }
