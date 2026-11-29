@@ -7,7 +7,8 @@ import type {
   MatrixMcpOperationStatus,
   MatrixMcpResult,
   MatrixMcpServer,
-  MatrixMcpSnapshot
+  MatrixMcpSnapshot,
+  MatrixMcpTool
 } from '../../shared/matrix-mcp-settings'
 import type { MatrixPagesRequest } from '../../shared/matrix-pages'
 
@@ -66,7 +67,7 @@ function exact(value: unknown, fields: string[], optional: string[] = []): Recor
   return value
 }
 
-function environment(value: unknown): Record<string, string> {
+export function environment(value: unknown): Record<string, string> {
   if (!record(value) || Object.keys(value).length > 32) {
     denied()
   }
@@ -102,7 +103,7 @@ function connectionUrl(value: unknown): string {
   }
 }
 
-function addInput(value: unknown): MatrixMcpAddInput {
+export function addInput(value: unknown): MatrixMcpAddInput {
   if (!record(value) || !name(value.name)) {
     denied()
   }
@@ -149,7 +150,7 @@ function addInput(value: unknown): MatrixMcpAddInput {
   }
 }
 
-function serverRows(value: unknown): MatrixMcpServer[] {
+export function serverRows(value: unknown): MatrixMcpServer[] {
   if (!record(value) || !Array.isArray(value.servers) || value.servers.length > 512) {
     invalid()
   }
@@ -172,7 +173,7 @@ function serverRows(value: unknown): MatrixMcpServer[] {
   })
 }
 
-function catalogRows(value: unknown): MatrixMcpCatalogEntry[] {
+export function catalogRows(value: unknown): MatrixMcpCatalogEntry[] {
   if (!record(value) || !Array.isArray(value.entries) || value.entries.length > 1024) {
     invalid()
   }
@@ -211,6 +212,25 @@ function catalogRows(value: unknown): MatrixMcpCatalogEntry[] {
       } as MatrixMcpCatalogEntry
     ]
   })
+}
+
+/** A discovered tool name: plain text, never a filter pattern. */
+export function toolName(value: unknown): value is string {
+  return text(value, 256) && !/[*?[]/.test(value)
+}
+
+/** One readable line of a probe's (already redacted) failure. */
+export function oneLine(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/[\p{Cc}\s]+/gu, ' ').trim().slice(0, 300) : ''
+}
+
+/** The probe's tools, each with whether the agent registers it; an older runtime omits the switch. */
+export function probeTools(value: unknown): MatrixMcpTool[] {
+  return Array.isArray(value)
+    ? value.slice(0, 512).flatMap(each =>
+        record(each) && toolName(each.name) ? [{ name: each.name, enabled: each.enabled !== false }] : []
+      )
+    : []
 }
 
 function count(value: unknown): number {

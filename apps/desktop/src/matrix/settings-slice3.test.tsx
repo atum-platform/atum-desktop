@@ -3,6 +3,7 @@ import { atom } from 'nanostores'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $work } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 
 import type { MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
@@ -14,6 +15,7 @@ import { type MatrixSettingsPane, SETTINGS_SEARCH_ALIASES } from './settings-ind
 import { settingsIndexCopy } from './settings-index-copy'
 import {
   $matrixSettingsRequest,
+  $settingsAssistantMcp,
   $settingsAssistantSubject,
   $teamSpaceSettingsOpen,
   $teamSpaceSettingsSummary,
@@ -384,5 +386,73 @@ describe('Discover', () => {
       expect(dialog().querySelector('[aria-current="page"]')?.getAttribute('data-matrix-settings-pane')).toBe(id)
       unmount()
     }
+  })
+})
+
+describe('MCP servers for a cloud assistant (Work parity, P1 gap 3)', () => {
+  const lan = snapshot.agents!.find(agent => !agent.isDefault)!
+
+  const hosted: MatrixSnapshot = {
+    ...snapshot,
+    agents: snapshot.agents!.map(agent => (agent.principal === lan.principal ? { ...agent, runtime: 'hermes' as const } : agent))
+  }
+
+  const mcp = () => {
+    const request = vi.fn(async (_principal: string, request: { kind: string }) =>
+      request.kind === 'snapshot'
+        ? { servers: [{ name: 'docs', transport: 'stdio', auth: 'none', enabled: true }], catalog: [] }
+        : { status: 'applied' }
+    )
+
+    ;(window.atumMatrix as unknown as Record<string, unknown>).agentMcp = { request }
+
+    return request
+  }
+
+  afterEach(() => {
+    $settingsAssistantMcp.set(null)
+    $work.set(undefined)
+  })
+
+  it('Advanced lists MCP servers for an assistant whose Hermes runs in the cloud and opens its page there', async () => {
+    const request = mcp()
+    view(<Harness initial="advanced" state={hosted} />)
+    fireEvent.click(screen.getByRole('combobox', { name: 'Assistants' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Lan' }))
+    expect(dialog().querySelector('[data-matrix-advanced-mcp]')!.textContent).toContain(english.toolsFor('Lan'))
+    // The Mac page of the same name is not listed twice for it.
+    expect(dialog().querySelectorAll('[data-matrix-advanced-page="mcp"]')).toHaveLength(1)
+
+    fireEvent.click(dialog().querySelector<HTMLElement>('[data-matrix-advanced-page="mcp"]')!)
+    await waitFor(() => expect(screen.getByText('docs')).toBeTruthy())
+    expect(dialog().querySelector(`[data-matrix-assistant-mcp="${lan.principal}"]`)).toBeTruthy()
+    expect(request).toHaveBeenCalledWith(lan.principal, { kind: 'snapshot' })
+
+    fireEvent.click(dialog().querySelector<HTMLElement>('[data-matrix-assistant-mcp-back]')!)
+    expect(dialog().querySelector('[data-matrix-advanced-mcp]')).toBeTruthy()
+  })
+
+  it('an assistant without a cloud Hermes gets no MCP row, and nothing is asked of main', () => {
+    const request = mcp()
+    view(<Harness initial="advanced" state={snapshot} />)
+    expect(dialog().querySelector('[data-matrix-advanced-mcp]')).toBeNull()
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it('Settings › Work links to the assistant’s MCP servers, which open straight away', async () => {
+    const request = mcp()
+    window.atumMatrix!.work = { openSettings: vi.fn(async () => undefined) } as never
+    $work.set({ view: 'ready', protons: 'ok' } as never)
+    view(<Harness initial="work" state={hosted} />)
+    const link = dialog().querySelector<HTMLElement>('[data-matrix-settings-link="assistant-mcp"]')!
+    expect(link.textContent).toContain(english.workMcpHelp('Lan'))
+
+    fireEvent.click(link)
+    expect($settingsAssistantMcp.get()?.principal).toBe(lan.principal)
+    expect($matrixSettingsRequest.get()?.pane).toBe('advanced')
+    // The app's window takes the request (app.tsx) by setting the pane; the harness does it by the same pane.
+    openFromAvatar('advanced')
+    await waitFor(() => expect(dialog().querySelector(`[data-matrix-assistant-mcp="${lan.principal}"]`)).toBeTruthy())
+    expect(request).toHaveBeenCalledWith(lan.principal, { kind: 'snapshot' })
   })
 })

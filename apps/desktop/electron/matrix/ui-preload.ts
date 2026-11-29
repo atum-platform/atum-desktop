@@ -378,6 +378,9 @@ const bridge: MatrixUiBridge = {
     save: change => ipcRenderer.invoke('matrix:assistants:save', change),
     avatar: change => ipcRenderer.invoke('matrix:assistants:avatar', change)
   },
+  agentMcp: {
+    request: (principal, request) => ipcRenderer.invoke('matrix:agent-mcp:request', principal, request)
+  },
   routines: {
     read: principal => ipcRenderer.invoke('matrix:routines:read', principal),
     create: input => ipcRenderer.invoke('matrix:routines:create', input),

@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse
 
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_mcp import _mcp_oauth_flows, _mcp_server_summary, _normalize_mcp_server_create
-from hermes_cli.web_models import MCPCatalogInstall, MCPEnabledToggle, MCPServerCreate, MCPServersReplace
+from hermes_cli.web_models import MCPCatalogInstall, MCPEnabledToggle, MCPServerCreate, MCPServersReplace, MCPToolToggle
 from hermes_cli.web_routers._common import (
     _profile_cli_args, _profile_scope, _spawn_hermes_action, config_write_scope, http_failure,
     log as _log, scoped_to_thread,
@@ -236,12 +236,17 @@ async def test_mcp_server(name: str, profile: Optional[str] = None):
     # Optional per-tool schema size (chars) for the desktop's cost overlay;
     # failed probes simply omit it.
     schema_chars = details.get("schema_chars") or {}
+    from tools.mcp_tool_registration import _make_tool_filter
+
+    registers = _make_tool_filter(name, servers[name])
     return {
         "ok": True,
         "tools": [
             {
                 "name": t,
                 "description": d,
+                # Whether the agent registers it: the server's tools.include/exclude (same predicate as discovery).
+                "enabled": bool(registers(t)),
                 **({"schema_chars": schema_chars[t]} if isinstance(schema_chars.get(t), int) else {}),
             }
             for t, d in tools
@@ -391,6 +396,69 @@ async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Opt
             servers[name]["enabled"] = bool(body.enabled)
             save_config(cfg)
         return {"ok": True, "name": name, "enabled": bool(body.enabled)}
+
+    return await asyncio.to_thread(_run)
+
+
+def toggle_tool_filter(server: dict, tool: str, enabled: bool) -> dict:
+    """``server`` with one tool switched on or off in its ``tools`` filter, the
+    ``hermes mcp configure`` way: an include list stays an include list, otherwise
+    literal excludes are added or dropped; glob entries are kept (they keep
+    matching future tools), so a tool a glob still decides raises ValueError."""
+    from tools.mcp_tool_schema import matches_name_filter
+
+    tools = dict(server["tools"]) if isinstance(server.get("tools"), dict) else {}
+    if "include" in tools and not isinstance(tools["include"], list):
+        raise ValueError("tools.include is not a list")
+    key = "include" if isinstance(tools.get("include"), list) else "exclude"
+    names = [str(p) for p in tools.get(key) or [] if str(p) != tool] if isinstance(tools.get(key), list) else []
+    if (key == "include") == enabled:
+        names.append(tool)
+    matched = matches_name_filter(tool, set(names))
+    if (matched if key == "include" else not matched) != enabled:
+        raise ValueError(f"'{tool}' is matched by a pattern in tools.{key}")
+    if names or key == "include":
+        tools[key] = names
+    else:
+        tools.pop(key, None)
+    next_server = dict(server)
+    if tools:
+        next_server["tools"] = tools
+    else:
+        next_server.pop("tools", None)
+    return next_server
+
+
+@router.put("/api/mcp/servers/{name}/tools")
+async def set_mcp_server_tool(name: str, body: MCPToolToggle, profile: Optional[str] = None):
+    """Switch one discovered tool on or off for a server (``tools.include`` /
+    ``tools.exclude``), the per-tool control of ``hermes mcp configure``. Takes
+    effect on the next MCP reload, like every other server change."""
+    tool = body.tool.strip()
+    if not tool or len(tool) > 256 or any(c in tool for c in "*?[") or any(ord(c) < 32 for c in tool):
+        raise HTTPException(status_code=400, detail="Invalid tool name")
+
+    def _run():
+        with config_write_scope(body.profile or profile):
+            cfg = load_config()
+            from tui_gateway.mcp_rpc_helpers import server_configs_with_sources
+
+            _servers, plugins = server_configs_with_sources(cfg.get("mcp_servers") or {})
+            if plugin := plugins.get(name):
+                raise HTTPException(
+                    status_code=409, detail=f"Server '{name}' is provided by plugin '{plugin}' and cannot be modified",
+                )
+            servers = cfg.get("mcp_servers")
+            if not isinstance(servers, dict) or name not in servers:
+                raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
+            if not isinstance(servers[name], dict):
+                raise HTTPException(status_code=400, detail="Malformed server config")
+            try:
+                servers[name] = toggle_tool_filter(servers[name], tool, bool(body.enabled))
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            save_config(cfg)
+        return {"ok": True, "name": name, "tool": tool, "enabled": bool(body.enabled)}
 
     return await asyncio.to_thread(_run)
 

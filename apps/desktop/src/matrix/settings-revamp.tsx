@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { AccountSubscriptionsSection, AccountToolsSection } from '@/app/connections/connections-section'
 import { MatrixWorkSettings } from '@/app/work/work-settings'
@@ -39,6 +39,7 @@ import { matrixStoreHoldsCloudItems } from '../../shared/matrix-store-schedules'
 import { agentStatus } from './agent-roster'
 import { AppBotSettings } from './app-bots/settings'
 import { openAssistantCard } from './assistant-card/store'
+import { AssistantMcpSettings } from './assistant-mcp-settings'
 import { MatrixBrowserImportSettings } from './browser-import-settings'
 import { MatrixCloudDeviceSettings } from './cloud-device-settings'
 import { useMatrixCopy } from './copy'
@@ -71,7 +72,7 @@ import {
   type SettingsSectionId
 } from './settings-index'
 import { useSettingsIndexCopy } from './settings-index-copy'
-import { $settingsAssistantSubject } from './settings-requests'
+import { $settingsAssistantMcp, $settingsAssistantSubject } from './settings-requests'
 import { SettingsRow, SettingsSection, SettingsStatus } from './settings-row'
 import {
   ChatSettingsSection,
@@ -915,12 +916,47 @@ function AdvancedTools({
   const index = useSettingsIndexCopy()
   const { locale, t } = useI18n()
   const agents = snapshot.agents ?? []
-  const pageAgents = agents.filter(agent => workplaceDeveloperPages(agent, cloudOnly).length > 0)
+  // A cloud assistant's own Hermes (S2 host runtime) has its MCP servers managed here, through main (agent-mcp.ts).
+  const mcpBridge = window.atumMatrix?.agentMcp
+
+  const mcpAgents = useMemo(
+    () => (mcpBridge ? (snapshot.agents ?? []).filter(agent => agent.runtime === 'hermes') : []),
+    [mcpBridge, snapshot.agents]
+  )
+
+  const pageAgents = agents.filter(
+    agent => workplaceDeveloperPages(agent, cloudOnly).length > 0 || mcpAgents.includes(agent)
+  )
+
   const fallback = primaryAgent(snapshot)?.principal ?? agents[0]?.principal
   const [chosen, setChosen] = useState<string | undefined>(fallback)
-  const principal = pageAgents.some(agent => agent.principal === chosen) ? chosen : pageAgents[0]?.principal
+
+  const principal = pageAgents.some(agent => agent.principal === chosen)
+    ? chosen
+    : (pageAgents.find(agent => agent.principal === fallback) ?? pageAgents[0])?.principal
+
   const developerPages = workplaceDeveloperPages(agents.find(agent => agent.principal === principal), cloudOnly)
   const chosenAgent = agents.find(agent => agent.principal === principal)
+  const mcpShown = Boolean(chosenAgent && mcpAgents.includes(chosenAgent))
+  const [mcpOpen, setMcpOpen] = useState(false)
+
+  // Work's settings (and any other link) can open this assistant's MCP servers straight away. Taken once per request.
+  const mcpRequest = useStore($settingsAssistantMcp)
+  const seenMcpRequest = useRef(mcpRequest?.serial)
+
+  useEffect(() => {
+    if (!mcpRequest || mcpRequest.serial === seenMcpRequest.current) {
+      return
+    }
+
+    seenMcpRequest.current = mcpRequest.serial
+    const target = mcpRequest.principal ?? fallback
+
+    if (mcpAgents.some(agent => agent.principal === target)) {
+      setChosen(target)
+      setMcpOpen(true)
+    }
+  }, [fallback, mcpAgents, mcpRequest])
 
   // An assistant card's "Advanced settings" (slice 3) names its assistant: the same pages the chooser reaches. Taken once
   // per request; a principal that is not one of this account's assistants with pages changes nothing.
@@ -945,8 +981,22 @@ function AdvancedTools({
     }
   }, [chosen, principal])
 
-  const anyPages = pageAgents.length > 0 && Boolean(onOpenPage && window.atumMatrix?.pages)
-  const pages = Boolean(anyPages && principal && developerPages.length)
+  const anyPages = mcpAgents.length > 0 || (pageAgents.length > 0 && Boolean(onOpenPage && window.atumMatrix?.pages))
+  const pages = Boolean(anyPages && principal && developerPages.length && onOpenPage && window.atumMatrix?.pages)
+  const mcpWords = workplacePageText('mcp', locale)
+
+  if (mcpOpen && mcpShown && principal && chosenAgent) {
+    return (
+      <div data-matrix-advanced-settings>
+        <AssistantMcpSettings
+          agentName={matrixRosterAgentName(chosenAgent, t.matrixShell.assistantName)}
+          backLabel={copy.destinations.advanced}
+          onBack={() => setMcpOpen(false)}
+          principal={principal}
+        />
+      </div>
+    )
+  }
 
   const pageRow = (page: MatrixPageId) => {
     const words = workplacePageText(page, locale)
@@ -996,6 +1046,26 @@ function AdvancedTools({
         </SettingsSection>
       )}
       {children}
+      {mcpShown && chosenAgent && (
+        <SettingsSection
+          data-matrix-advanced-mcp
+          help={index.toolsFor(matrixRosterAgentName(chosenAgent, t.matrixShell.assistantName))}
+          title={copy.expertTools}
+        >
+          <button
+            className="atum-settings-row atum-settings-link"
+            data-matrix-advanced-page="mcp"
+            onClick={() => setMcpOpen(true)}
+            type="button"
+          >
+            <span className="atum-settings-row-text">
+              <span className="atum-settings-row-title">{mcpWords.title}</span>
+              <span className="atum-settings-row-help">{mcpWords.help}</span>
+            </span>
+            <ChevronRight aria-hidden className="atum-settings-chevron" />
+          </button>
+        </SettingsSection>
+      )}
       {pages && (
         <SettingsSection
           data-matrix-advanced-pages
@@ -1003,11 +1073,28 @@ function AdvancedTools({
           help={chosenAgent ? index.toolsFor(matrixRosterAgentName(chosenAgent, t.matrixShell.assistantName)) : undefined}
           title={copy.expertTools}
         >
-          {developerPages.map(pageRow)}
+          {developerPages.filter(page => !(mcpShown && page === 'mcp')).map(pageRow)}
         </SettingsSection>
       )}
     </div>
   )
+}
+
+/** The assistant Settings › Work links to for MCP servers: the primary, else the first whose own Hermes is in the cloud. */
+export function workMcpAssistant(
+  snapshot: MatrixSnapshot,
+  fallbackName: string,
+  bridge = window.atumMatrix?.agentMcp
+): { principal: string; name: string } | undefined {
+  if (!bridge) {
+    return undefined
+  }
+
+  const hosted = (snapshot.agents ?? []).filter(agent => agent.runtime === 'hermes')
+  const primary = primaryAgent(snapshot)
+  const agent = hosted.find(each => each.principal === primary?.principal) ?? hosted[0]
+
+  return agent ? { principal: agent.principal, name: matrixRosterAgentName(agent, fallbackName) } : undefined
 }
 
 /** The expert corner: which model answers, repair, technical checks, developer pages. */
@@ -1095,6 +1182,7 @@ export function SettingsRevampPane({
   snapshot: MatrixSnapshot
 }) {
   const accountKey = teamSpaceAccountKey(snapshot.identity)
+  const { t } = useI18n()
 
   const body = () => {
     switch (current) {
@@ -1141,7 +1229,7 @@ export function SettingsRevampPane({
         )
 
       case 'work':
-        return <WorkSettingsSection onClose={onClose} onSelect={onSelect} />
+        return <WorkSettingsSection mcpAssistant={workMcpAssistant(snapshot, t.matrixShell.assistantName)} onClose={onClose} onSelect={onSelect} />
 
       case 'teamSpace':
         return <TeamSpaceSettingsSection accountKey={accountKey} onClose={onClose} onOpenTeamSpace={onOpenTeamSpace} />

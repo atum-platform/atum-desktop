@@ -30,6 +30,12 @@ export interface McpSettingsCopy {
   token: string
   invalid: string
   inputOnly: string
+  /** A cloud assistant's own Hermes, managed from Settings. */
+  cloudScope: (agent: string) => string
+  cloudApply: string
+  lastLog: string
+  toolSwitch: (tool: string) => string
+  toolFailed: string
 }
 
 export const mcpSettingsCopy: Record<Locale, McpSettingsCopy> = {
@@ -65,7 +71,12 @@ export const mcpSettingsCopy: Record<Locale, McpSettingsCopy> = {
     token: 'New bearer token',
     invalid:
       'Check the name and provisioning inputs. Arguments must be a JSON string array and environment inputs a JSON string object.',
-    inputOnly: 'Enter only new values. Existing values are not loaded.'
+    inputOnly: 'Enter only new values. Existing values are not loaded.',
+    cloudScope: agent => `Cloud · ${agent}`,
+    cloudApply: 'Changes apply after a reload: send /reload-mcp in its chat.',
+    lastLog: 'Last log',
+    toolSwitch: tool => `Use ${tool}`,
+    toolFailed: 'That tool did not change. A pattern in its settings may decide it, or the assistant needs an update.'
   },
   vi: {
     title: 'Máy chủ MCP',
@@ -98,7 +109,12 @@ export const mcpSettingsCopy: Record<Locale, McpSettingsCopy> = {
     token: 'Token Bearer mới',
     invalid:
       'Kiểm tra tên và giá trị thiết lập. Đối số phải là mảng chuỗi JSON và giá trị môi trường là đối tượng chuỗi JSON.',
-    inputOnly: 'Chỉ nhập giá trị mới. Giá trị đã lưu không được tải.'
+    inputOnly: 'Chỉ nhập giá trị mới. Giá trị đã lưu không được tải.',
+    cloudScope: agent => `Đám mây · ${agent}`,
+    cloudApply: 'Thay đổi có hiệu lực sau khi tải lại: gửi /reload-mcp trong cuộc trò chuyện với trợ lý.',
+    lastLog: 'Nhật ký gần nhất',
+    toolSwitch: tool => `Dùng ${tool}`,
+    toolFailed: 'Công cụ này chưa đổi. Có thể một mẫu trong cài đặt đang quyết định nó, hoặc trợ lý cần được cập nhật.'
   },
   ja: {
     title: 'MCP サーバー',
@@ -131,7 +147,12 @@ export const mcpSettingsCopy: Record<Locale, McpSettingsCopy> = {
     token: '新しい Bearer トークン',
     invalid:
       '名前と設定入力を確認してください。引数は JSON 文字列配列、環境変数は JSON 文字列オブジェクトにする必要があります。',
-    inputOnly: '新しい値のみ入力してください。保存済みの値は読み込まれません。'
+    inputOnly: '新しい値のみ入力してください。保存済みの値は読み込まれません。',
+    cloudScope: agent => `クラウド · ${agent}`,
+    cloudApply: '変更は再読み込み後に反映されます。チャットで /reload-mcp を送ってください。',
+    lastLog: '最新のログ',
+    toolSwitch: tool => `${tool} を使う`,
+    toolFailed: 'このツールは変更されませんでした。設定のパターンで決まっているか、アシスタントの更新が必要です。'
   },
   zh: {
     title: 'MCP 服务器',
@@ -162,7 +183,12 @@ export const mcpSettingsCopy: Record<Locale, McpSettingsCopy> = {
     url: '服务器 URL',
     token: '新的 Bearer 令牌',
     invalid: '请检查名称和配置输入。参数必须是 JSON 字符串数组，环境输入必须是 JSON 字符串对象。',
-    inputOnly: '仅输入新值。不加载已保存的值。'
+    inputOnly: '仅输入新值。不加载已保存的值。',
+    cloudScope: agent => `云端 · ${agent}`,
+    cloudApply: '重新加载后生效：在与助理的聊天中发送 /reload-mcp。',
+    lastLog: '最新日志',
+    toolSwitch: tool => `使用 ${tool}`,
+    toolFailed: '此工具未更改。可能由设置中的匹配规则决定，或助理需要更新。'
   },
   'zh-hant': {
     title: 'MCP 伺服器',
@@ -193,6 +219,11 @@ export const mcpSettingsCopy: Record<Locale, McpSettingsCopy> = {
     url: '伺服器 URL',
     token: '新的 Bearer 權杖',
     invalid: '請檢查名稱和設定輸入。參數必須是 JSON 字串陣列，環境輸入必須是 JSON 字串物件。',
-    inputOnly: '僅輸入新值。不載入已儲存的值。'
+    inputOnly: '僅輸入新值。不載入已儲存的值。',
+    cloudScope: agent => `雲端 · ${agent}`,
+    cloudApply: '重新載入後生效：在與助理的聊天中傳送 /reload-mcp。',
+    lastLog: '最新日誌',
+    toolSwitch: tool => `使用 ${tool}`,
+    toolFailed: '此工具未變更。可能由設定中的比對規則決定，或助理需要更新。'
   }
 }

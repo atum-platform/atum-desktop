@@ -77,6 +77,7 @@ import type { MatrixHermesActivitySnapshot } from './matrix-hermes-activity'
 import type { MatrixInviteLinkBridge } from './matrix-invite-link'
 import type { MatrixLinkPreviewBridge } from './matrix-link-preview'
 import type { MatrixMacSourcesBridge } from './matrix-mac-sources'
+import type { MatrixAgentMcpBridge } from './matrix-mcp-settings'
 import type { MatrixMessageLinkBridge } from './matrix-message-link'
 import type { MatrixModelChoice } from './matrix-model-choice'
 import type {
@@ -2205,6 +2206,8 @@ export interface MatrixUiBridge {
   assistants?: MatrixAssistantCardsBridge
   /** The assistant card's scheduled tasks (agent-routines.ts); every agent has them. */
   routines?: MatrixRoutinesBridge
+  /** A cloud assistant's MCP servers, through its own Hermes (agent-mcp.ts). */
+  agentMcp?: MatrixAgentMcpBridge
   /** The platform-owned per-agent background follow-up setting. */
   backgroundSweep?: MatrixBackgroundSweepBridge
   nativeApps?: MatrixNativeAppsBridge
