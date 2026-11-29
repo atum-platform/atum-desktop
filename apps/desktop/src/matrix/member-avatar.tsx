@@ -5,20 +5,27 @@ import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 
 import type { MatrixAgentView } from '../../shared/matrix'
 
+import type { AvatarFace } from './avatar-face'
 import { $matrixMemberAvatars, loadMatrixMemberAvatar } from './member-avatars'
 import { type MatrixTeammateIdentity, useMatrixTeammatePresence } from './presence-store'
 import { MatrixPresenceFace } from './presence-view'
 
 /** A person's real Matrix profile photo, or their initial until it arrives. */
 export function MatrixMemberAvatar({
+  accent,
   avatarMxc,
   className,
+  face,
   id,
   name,
   presence
 }: {
+  /** With `face`: the app's catalog accent, the ground under round artwork. */
+  accent?: string | null
   avatarMxc?: string | null
   className: string
+  /** `app` from a caller that knows this member is an app's chat identity (avatar-face.ts). */
+  face?: AvatarFace
   id: string
   name: string
   /** False where a presence dot is noise (message rows, stacks, chat rows). */
@@ -34,7 +41,7 @@ export function MatrixMemberAvatar({
   }, [id, mxc])
 
   return (
-    <MatrixPresenceFace className={className} presence={presence} userId={id}>
+    <MatrixPresenceFace accent={accent} className={className} face={face} presence={presence} userId={id}>
       <AtumAssistantAvatar
         avatarUrl={mxc && known?.mxc === mxc ? known.avatarUrl : null}
         className="size-full text-[inherit] leading-[inherit]"

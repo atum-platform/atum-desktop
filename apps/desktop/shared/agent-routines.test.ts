@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest'
 import {
   matrixRoutineActionInput,
   matrixRoutineCreateInput,
+  matrixRoutineIsBuiltInFollowup,
   matrixRoutineTitle,
   matrixRoutineUpdateInput,
+  parseMatrixAgentRoutine,
   parseMatrixAgentRoutineMutation,
   parseMatrixAgentRoutineRunsSnapshot,
   parseMatrixAgentRoutinesSnapshot,
@@ -191,5 +193,28 @@ describe('the routine title', () => {
     expect(matrixRoutineTitle('Một hai ba bốn năm sáu bảy tám chín mười')).toBe('Một hai ba bốn năm sáu bảy tám')
     expect(matrixRoutineTitle('   ')).toBe('')
     expect(Array.from(matrixRoutineTitle('a '.repeat(200))).length).toBeLessThanOrEqual(120)
+  })
+})
+
+describe('seeded native jobs', () => {
+  it('keeps a native seed key, refuses a malformed one, and never accepts one on a platform routine', () => {
+    expect(parseMatrixAgentRoutine(routine({ id: 'a1b2c3d4e5f6', seedKey: 'sweep-triage' }), true)).toMatchObject({
+      native: true,
+      seedKey: 'sweep-triage'
+    })
+    expect(parseMatrixAgentRoutine(routine({ id: 'a1b2c3d4e5f6' }), true)).not.toHaveProperty('seedKey')
+    expect(parseMatrixAgentRoutine(routine({ id: 'a1b2c3d4e5f6', seedKey: 'Not A Key' }), true)).toBeNull()
+    expect(parseMatrixAgentRoutine(routine({ id: 'a1b2c3d4e5f6', seedKey: 7 }), true)).toBeNull()
+    expect(parseMatrixAgentRoutine(routine({ seedKey: 'followup-sweep' }))).toBeNull()
+  })
+
+  it('marks only the follow-up sweep family as built in, by seed key and never by name', () => {
+    for (const seedKey of ['followup-sweep', 'sweep-triage', 'sweep-triage-warmup-hour-5', 'warmup-hour-5']) {
+      expect(matrixRoutineIsBuiltInFollowup({ seedKey })).toBe(true)
+    }
+
+    for (const seedKey of [undefined, 'morning-brief', 'first-learning', 'warmup-nudge-1', 'followup-sweep-2']) {
+      expect(matrixRoutineIsBuiltInFollowup({ seedKey })).toBe(false)
+    }
   })
 })

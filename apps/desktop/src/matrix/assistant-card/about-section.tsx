@@ -111,9 +111,12 @@ export function AboutSection({
 }
 
 /**
- * The About editor: a sheet titled "About {name}" with what it helps with (or, for a hand-written
- * persona, its whole Instructions) and its personality. The rules are the card's: leaving a field or
- * ⌘Return saves; Esc in a field puts back what was saved (the next Esc closes the sheet); closing,
+ * The About editor: a tall sheet titled "About {name}" with what it helps with (or, for a hand-written
+ * persona, its whole Instructions) and its personality. Long text reads like a document, as ChatGPT's
+ * custom instructions and Claude's project instructions do: the sheet takes most of the window (all of it
+ * when the window is narrow), both fields grow to their whole text in the app's own type, Markdown kept as
+ * typed, and the body scrolls between a fixed title and a fixed footer. The rules are the card's: leaving a
+ * field or ⌘Return saves; Esc in a field puts back what was saved (the next Esc closes the sheet); closing,
  * by Done or otherwise, keeps what was typed.
  */
 function AboutEditor({
@@ -142,7 +145,11 @@ function AboutEditor({
   return (
     <Dialog onOpenChange={open => !open && onClose()} open>
       <DialogContent
-        className={cn('z-[150] flex max-w-lg flex-col gap-4 p-6', custom && 'h-[78vh] max-w-2xl')}
+        className={cn(
+          'z-[150] flex h-[min(88vh,64rem)] max-h-none max-w-2xl flex-col gap-0 overflow-hidden',
+          // A narrow window: the whole window, as a panel (its square corners are in styles.css).
+          'max-sm:inset-0 max-sm:h-full max-sm:max-w-none max-sm:translate-x-0 max-sm:translate-y-0'
+        )}
         data-assistant-card-about-editor={persona.kind}
         onEscapeKeyDown={event => {
           // Esc steps back one level: a field first (it puts back what was saved), then the sheet.
@@ -151,47 +158,62 @@ function AboutEditor({
           }
         }}
         onOpenAutoFocus={event => {
-          // The field it was opened for (Edit: what it helps with; the Personality row: personality).
+          // The field it was opened for. Edit opens on what it helps with at its top, as a document opens;
+          // the Personality row opens on the personality, scrolled into view, ready to add to.
           const target = (event.currentTarget as HTMLElement | null)?.querySelector<HTMLTextAreaElement>(
             focus === 'who' ? '[data-assistant-card-personality-field]' : '[data-assistant-card-field]'
           )
 
           if (target) {
             event.preventDefault()
-            target.focus()
-            target.setSelectionRange(target.value.length, target.value.length)
+            target.focus({ preventScroll: true })
+            const at = focus === 'who' ? target.value.length : 0
+            target.setSelectionRange(at, at)
+
+            if (focus === 'who') {
+              target.scrollIntoView?.({ block: 'nearest' })
+            }
           }
         }}
         overlayClassName="z-[140]"
         showCloseButton={false}
       >
-        <DialogTitle>{copy.editorTitle(name)}</DialogTitle>
-        <EditorField
-          grow={custom}
-          label={custom ? copy.instructions : copy.editorWhat(name)}
-          note={note?.field === mainField ? note.node : undefined}
-          onSave={(before, after) => onSave({ field: mainField, before, after })}
-          placeholder={copy.purposePlaceholder}
-          rejected={rejected?.field === mainField ? rejected : undefined}
-          rows={custom ? 12 : 5}
-          value={custom ? persona.instructions : persona.what}
-        />
-        {longPersona && (
-          <p className="atum-settings-section-foot" role="status">
-            {copy.longPersona}
-          </p>
-        )}
-        <EditorField
-          label={copy.personality}
-          note={note?.field === 'who' ? note.node : undefined}
-          onSave={(before, after) => onSave({ field: 'who', before, after })}
-          placeholder={copy.personalityPlaceholder}
-          rejected={rejected?.field === 'who' ? rejected : undefined}
-          singleLine
-          value={persona.who}
-        />
-        <p className="atum-settings-section-foot">{copy.footnote}</p>
-        <div className="flex justify-end">
+        <DialogTitle className="shrink-0 pb-4">{copy.editorTitle(name)}</DialogTitle>
+        <div
+          // The inline inset keeps a focused field's edge from being clipped by the scroller.
+          className="-mx-1 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-1 pb-5"
+          data-assistant-card-about-body
+        >
+          <EditorField
+            fill
+            label={custom ? copy.instructions : copy.editorWhat(name)}
+            note={
+              <>
+                {note?.field === mainField && note.node}
+                {longPersona && (
+                  <p className="atum-settings-section-foot" role="status">
+                    {copy.longPersona}
+                  </p>
+                )}
+              </>
+            }
+            onSave={(before, after) => onSave({ field: mainField, before, after })}
+            placeholder={copy.purposePlaceholder}
+            rejected={rejected?.field === mainField ? rejected : undefined}
+            value={custom ? persona.instructions : persona.what}
+          />
+          <EditorField
+            label={copy.personality}
+            note={note?.field === 'who' ? note.node : undefined}
+            onSave={(before, after) => onSave({ field: 'who', before, after })}
+            placeholder={copy.personalityPlaceholder}
+            rejected={rejected?.field === 'who' ? rejected : undefined}
+            singleLine
+            value={persona.who}
+          />
+        </div>
+        <div className="atum-card-about-foot flex shrink-0 items-center justify-between gap-4 pt-4">
+          <p className="atum-settings-section-foot">{copy.footnote}</p>
           <Button data-assistant-card-about-done onClick={onClose} type="button">
             {copy.done}
           </Button>
@@ -202,30 +224,29 @@ function AboutEditor({
 }
 
 /**
- * One field of the editor. It saves once per visit — on leaving it or on ⌘Return (Return alone for
- * the one-line personality) — so one edit is one write and one Undo, never a write per pause in
- * typing. Esc puts back what was saved and leaves the field without saving. Closing the editor with
- * the field still holding typing keeps it.
+ * One field of the editor. It grows to its whole text (the sheet's body scrolls, never the field), so
+ * nothing is hidden inside a small box. It saves once per visit — on leaving it or on ⌘Return (Return
+ * alone for the personality, one paragraph) — so one edit is one write and one Undo, never a write per
+ * pause in typing. Esc puts back what was saved and leaves the field without saving. Closing the editor
+ * with the field still holding typing keeps it.
  */
 function EditorField({
-  grow,
+  fill,
   label,
   note,
   onSave,
   placeholder,
   rejected,
-  rows,
   singleLine,
   value
 }: {
-  /** Fill the sheet's height (a hand-written persona's whole text). */
-  grow?: boolean
+  /** Take the sheet's free height when the text is short (what it helps with / Instructions). */
+  fill?: boolean
   label: string
   note?: ReactNode
   onSave(before: string, after: string): void
   placeholder?: string
   rejected?: object
-  rows?: number
   singleLine?: boolean
   value: string
 }) {
@@ -239,16 +260,18 @@ function EditorField({
 
   latest.current = { draft, onSave }
 
-  // A newer saved value (another device, an Undo) shows unless the person is typing.
+  // A newer saved value (another device, an Undo, the save of an edit made just before the editor was
+  // reopened) shows unless the field holds typing not saved yet. Focus alone is not typing: the editor
+  // opens with a field focused, and holding back the save that is still arriving would show the old text.
   useEffect(() => {
-    if (!focused.current) {
+    if (!focused.current || latest.current.draft === committed.current) {
       committed.current = value
       setDraft(value)
     }
   }, [value])
 
   useEffect(() => {
-    if (rejected && !focused.current) {
+    if (rejected && (!focused.current || latest.current.draft === committed.current)) {
       committed.current = value
       setDraft(value)
     }
@@ -278,12 +301,13 @@ function EditorField({
   }
 
   return (
-    <div className={cn('flex flex-col gap-1.5', grow && 'min-h-0 flex-1')}>
+    <div className={cn('flex flex-col gap-1.5', fill ? 'flex-[1_0_auto]' : 'shrink-0')}>
       <label className="atum-card-field-label" htmlFor={id}>
         {label}
       </label>
       <textarea
-        className={cn('atum-input atum-card-field', grow && 'min-h-0 flex-1 resize-none')}
+        // Minimum heights live in styles.css, beside the card field's own rule.
+        className={cn('atum-input atum-card-field field-sizing-content', fill && 'flex-[1_0_auto]')}
         data-assistant-card-field={singleLine ? undefined : label}
         data-assistant-card-personality-field={singleLine ? true : undefined}
         id={id}
@@ -322,7 +346,7 @@ function EditorField({
           }
         }}
         placeholder={placeholder}
-        rows={singleLine ? 1 : rows}
+        rows={singleLine ? 4 : 12}
         value={draft}
       />
       {note}

@@ -159,7 +159,12 @@ page with one group takes none. Settings is a sheet, so its page titles use
   size, every surface.
 - **Apps are squircles**: 22.5% corner radius with `corner-shape: squircle`
   (phone: `appIconCornerRatio`). That difference is how a list says "this row is
-  an app" at a glance. Store items are app tiles too.
+  an app" at a glance. Store items are app tiles too. On desktop an app's face is a
+  squircle on every surface: its catalog icon, its bot's Matrix photo in a chat row,
+  title bar, info panel, members list or search result. One attribute draws it
+  (`data-face="app"`), and `apps/desktop/src/matrix/avatar-face.ts` decides it from
+  kind data only (catalog bot identities, bot-chat markers), never from an app's name.
+  Round artwork with clear corners sits on the app's accent (owner, 2026-11-29).
 - **Controls are T3's 8 px rounded rectangles** (owner 2026-11-24, option B, replacing
   capsules): buttons, icon buttons, segmented controls, search fields and the model chip use
   `--ak-r-sm`, which equals T3's `--control-radius`. Still round: the composer's send, badges,
@@ -426,10 +431,14 @@ permission missing) uses these patterns; the canvas's States board lists them.
   wording on either (2026-10-29, placement updated by owner 2026-10-31).
 - **Store**: one calm list per shelf. Each row has a neutral app tile, the name
   and line, and one price at the end. An item opens one sheet with one Get
-  button.
-- A Store tile is a squircle showing: for skills and assistants, a neutral tile
+  button. Every shelf (items, Apps, Purchased) uses the same row: one hairline from
+  the words, and the action as the row's last cell, so Open, Get and prices end on
+  one right edge. An app that cannot open dims only its tile and says why in its one
+  line ("Coming soon", "Unavailable"); a working app is never dimmed (2026-11-29).
+- A Store tile is a squircle showing: for skills, a neutral tile
   with the item's Phosphor glyph; for apps, the app's icon; for pets, the pet's
-  portrait. No emoji or stock art. The catalog names glyphs as emoji; the tile
+  portrait. An assistant you hire wears the same glyph on a round tile: assistants are
+  circles (2026-11-29). No emoji or stock art. The catalog names glyphs as emoji; the tile
   draws the Phosphor counterpart from one table in `store-card.tsx`, and the
   kind's glyph when the table has none (2026-10-30). A row's one button reads the price as a
   number ("4,000"), "Get" when free, "Open" when owned; the balance sits once,

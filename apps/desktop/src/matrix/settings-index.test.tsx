@@ -3,7 +3,7 @@ import { atom } from 'nanostores'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $work, resetWorkStoreForTests } from '@/app/work/store'
+import { $work, $workActive, resetWorkStoreForTests, setWorkActive } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 
 import type { MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
@@ -31,6 +31,8 @@ import {
   $matrixSettingsRequest,
   $teamSpaceSettingsOpen,
   $teamSpaceSettingsSummary,
+  $workSettingsTrip,
+  endWorkSettingsTrip,
   requestMatrixSettings
 } from './settings-requests'
 import { MatrixSettingsSheet } from './settings-sheet'
@@ -353,6 +355,37 @@ describe('screen sections', () => {
     expect(parseMatrixWorkRequest({ kind: 'openSettings', page: 'chat', path: '/x' })).toBeNull()
   })
 
+  it('Work: colors and text size are Appearance’s, shared with Chat; one link there, no second choice', () => {
+    $work.set({ view: 'ready' } as never)
+    window.atumMatrix = { ...window.atumMatrix, work: { openSettings: vi.fn(async () => {}) } } as unknown as MatrixUiBridge
+    view(<Harness initial="work" />)
+
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(english.workAppearance, 'u') }))
+    expect(heading()).toBe('Appearance')
+  })
+
+  it('Work: a Work page starts a Settings trip that remembers the screen Settings was opened over', () => {
+    const openSettings = vi.fn(async () => {})
+    $work.set({ view: 'ready' } as never)
+    window.atumMatrix = { ...window.atumMatrix, work: { openSettings } } as unknown as MatrixUiBridge
+    endWorkSettingsTrip()
+
+    for (const workBefore of [false, true]) {
+      setWorkActive(workBefore)
+      const onClosed = vi.fn()
+      const { unmount } = view(<Harness initial="work" onClosed={onClosed} />)
+
+      fireEvent.click(screen.getByRole('button', { name: english.workPages.appearance }))
+      expect(onClosed).toHaveBeenCalledOnce()
+      expect($workActive.get()).toBe(true)
+      expect($workSettingsTrip.get()?.workBefore).toBe(workBefore)
+      unmount()
+    }
+
+    expect(openSettings.mock.calls).toEqual([['appearance'], ['appearance']])
+    endWorkSettingsTrip()
+  })
+
   it('Work: off on this Mac points at Devices & Macs, where its switch is', () => {
     $work.set({ view: 'off' } as never)
     window.atumMatrix = { ...window.atumMatrix, work: { openSettings: vi.fn(async () => {}) } } as unknown as MatrixUiBridge
@@ -419,4 +452,3 @@ describe('screen sections', () => {
     expect(heading()).toBe('Billing & Protons')
   })
 })
-

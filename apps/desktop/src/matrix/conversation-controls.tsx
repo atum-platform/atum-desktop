@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
@@ -17,6 +18,7 @@ import { accountVerificationTier } from '../../shared/verification'
 
 import { MatrixAddMembers } from './add-members'
 import { useAppCopy } from './app-copy'
+import { $matrixAppFaceUsers, matrixAvatarFace } from './avatar-face'
 import { useChatCopy } from './chat-copy'
 import { matrixChatTitle } from './chat-title'
 import { useConversationCopy } from './conversation-copy'
@@ -249,6 +251,7 @@ export function MatrixMembers({
   const ready = snapshot.state === 'ready' && !action.pending
   const joined = room.membership === 'join'
   const members: readonly MatrixMember[] = snapshot.members ?? []
+  const appUsers = useStore($matrixAppFaceUsers)
   const owner = snapshot.identity?.userId
   const people = { handles: useMatrixHandles(owner), members, ownerUserId: owner, unnamed: copy.unnamed }
   // The members sheet is a list of people: each one's @handle on the line under their name.
@@ -357,6 +360,7 @@ export function MatrixMembers({
                 >
                   <AtumAssistantAvatar
                     className="size-6 shrink-0 rounded-(--atum-r-avatar-sm,6px) text-[0.6875rem] leading-none"
+                    face={matrixAvatarFace(member.userId, appUsers)}
                     id={member.userId}
                     name={label.name}
                   />
@@ -548,6 +552,7 @@ export function MatrixMembersButton({ onOpen, snapshot }: { onOpen(): void; snap
   const people = (snapshot.members ?? []).filter(member => member.membership === 'join' && member.userId !== owner)
   const visible = people.slice(0, 3)
   const extra = Math.max(0, people.length - visible.length)
+  const appUsers = useStore($matrixAppFaceUsers)
 
   return (
     <Tip label={label}>
@@ -563,6 +568,7 @@ export function MatrixMembersButton({ onOpen, snapshot }: { onOpen(): void; snap
             {visible.map(member => (
               <AtumAssistantAvatar
                 className="size-5 shrink-0 rounded-full text-[0.5625rem]"
+                face={matrixAvatarFace(member.userId, appUsers)}
                 id={member.userId}
                 key={member.userId}
                 name={member.name}

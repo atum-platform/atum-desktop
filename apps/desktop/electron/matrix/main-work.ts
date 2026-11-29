@@ -559,6 +559,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     surfaceModeChanged: snapshot => deps.publish(MATRIX_WORK_IPC.surfaceModeChanged, snapshot),
     sidebarChanged: snapshot => deps.publish(MATRIX_WORK_IPC.sidebarChanged, snapshot),
     attentionChanged: snapshot => deps.publish(MATRIX_WORK_IPC.attentionChanged, snapshot),
+    settingsRouteChanged: onSettings => surface.settingsRouteChanged(onSettings),
     prepare: prepareConnector,
     resources: deps.resources,
     account,
@@ -722,6 +723,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     getAttention: () => host.attention(),
     runCommand: command => host.runCommand(command),
     setSurfaceMode: (projectId, mode) => host.setSurfaceMode(projectId, mode),
+    routeSettings: page => host.routeSettings(page),
+    returnToEntry: entry => host.returnToEntry(entry),
     createView: guestHost.createView,
     publish: projection => {
       const window = deps.ui()

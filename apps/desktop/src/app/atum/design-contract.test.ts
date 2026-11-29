@@ -382,7 +382,7 @@ describe('Atum chat — adjudicated everyday-message contracts', () => {
   const undecryptable = readFileSync(resolve(ATUM_DIR, '../../matrix/undecryptable-message.tsx'), 'utf8')
 
   it('keeps failure, working and greeting states on kit anatomy', () => {
-    expect(actions).toContain('copy.notSentOffline')
+    expect(actions).toContain('copy.notSent')
     expect(actions).toContain('ak-btn ak-btn--plain ak-btn--sm')
     expect(undecryptable).not.toMatch(/\bLock\b/u)
     expect(working).toContain('<AtumAtom className="ak-icon text-(--ak-ink-2)" data-working />')

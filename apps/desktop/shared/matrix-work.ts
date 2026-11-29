@@ -95,6 +95,12 @@ export interface MatrixWorkProjection {
   view: MatrixWorkViewState
   /** The Atum provider's balance read (lane S). No figure ever crosses. */
   protons: 'ok' | 'empty' | 'unknown'
+  /**
+   * True while the view is on one of Work's own Settings routes (`/settings/...`), as its navigations report; absent
+   * otherwise. A host that offers `leaveSettings` reports it, so a Settings trip's "Work settings" Back stays only while
+   * it holds. An older host reports nothing: the trip then keeps its Back until the person uses it or leaves Work.
+   */
+  settingsRoute?: true
 }
 
 /** A one-use mount descriptor for an inert guest. WorkSession navigates it from main. */
@@ -181,6 +187,8 @@ export type MatrixWorkRequest =
   | { kind: 'openPlanConnect'; plan?: WorkRelayPlan }
   /** Settings › Work: open one of T3's own Settings pages inside Work (the caller shows the Work page). */
   | { kind: 'openSettings'; page: WorkSettingsPage }
+  /** The trip's Back: return the view to the entry it was on before Settings opened a page. True when it stepped. */
+  | { kind: 'leaveSettings' }
   | { kind: 'readPlanConsent'; plan?: WorkRelayPlan }
   | { kind: 'setPlanConsent'; consent: MatrixWorkPlanConsentInput; plan?: WorkRelayPlan }
   | { kind: 'revokePlanConsent'; plan?: WorkRelayPlan }
@@ -216,6 +224,11 @@ export interface MatrixWorkBridge {
   openPlanConnect(plan?: WorkRelayPlan): Promise<void>
   /** Open one of T3's own Settings pages in Work's view (the caller shows the Work page). Absent on older hosts. */
   openSettings?(page: WorkSettingsPage): Promise<void>
+  /**
+   * The Settings trip's Back: the view returns to the thread it showed before `openSettings`, inside T3's own history
+   * (no reload when the view routed in place). False when there is nothing to return to. Absent on older hosts.
+   */
+  leaveSettings?(): Promise<boolean>
   readPlanConsent(plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent>
   setPlanConsent(consent: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent>
   readConnections?(): Promise<AccountConnectionsView | null>
@@ -309,6 +322,8 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
     case 'retry':
 
     case 'readConnections':
+
+    case 'leaveSettings':
 
     case 'readLocalPlans':
     case 'readPlanLabels':

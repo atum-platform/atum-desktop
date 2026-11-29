@@ -67,7 +67,6 @@ export interface AssistantCardCopy {
   routineDialogSubtitle: string
   routineRunsOn: string
   routineCloudPlace: string
-  routineThisMac: string
   routineSave: string
   routinePreparing: string
   routineDailyWords(time: string): string
@@ -144,6 +143,8 @@ export interface AssistantCardCopy {
   menuPhoto: string
   menuChangeHandle: string
   menuPetChoose: string
+  /** The card's "…": this assistant's runtime pages in Settings › Advanced (settings revamp slice 3). */
+  menuAdvanced: string
   menuPetChange: string
   sectionAbout: string
   aboutEdit: string
@@ -261,7 +262,6 @@ const en: AssistantCardCopy = {
   routineDialogSubtitle: 'Your assistant does this on schedule, then messages you the result.',
   routineRunsOn: 'Runs on',
   routineCloudPlace: 'Cloud',
-  routineThisMac: 'This Mac',
   routineSave: 'Save',
   routinePreparing: 'Getting ready…',
   routineDailyWords: time => `Every day at ${time}`,
@@ -335,6 +335,7 @@ const en: AssistantCardCopy = {
   menuPhoto: 'Change photo',
   menuChangeHandle: 'Change @handle…',
   menuPetChoose: 'Choose a pet…',
+  menuAdvanced: 'Advanced settings',
   menuPetChange: 'Change pet…',
   sectionAbout: 'About',
   aboutEdit: 'Edit',
@@ -430,7 +431,6 @@ const vi: AssistantCardCopy = {
   routineDialogSubtitle: 'Trợ lý tự làm việc này theo lịch, rồi nhắn kết quả cho bạn.',
   routineRunsOn: 'Chạy trên',
   routineCloudPlace: 'Đám mây',
-  routineThisMac: 'Máy này',
   routineSave: 'Lưu',
   routinePreparing: 'Đang chuẩn bị…',
   routineDailyWords: time => `Hằng ngày lúc ${time}`,
@@ -504,6 +504,7 @@ const vi: AssistantCardCopy = {
   menuPhoto: 'Đổi ảnh',
   menuChangeHandle: 'Đổi @tên…',
   menuPetChoose: 'Chọn thú cưng…',
+  menuAdvanced: 'Cài đặt nâng cao',
   menuPetChange: 'Đổi thú cưng…',
   sectionAbout: 'Giới thiệu',
   aboutEdit: 'Sửa',
@@ -599,7 +600,6 @@ const ja: AssistantCardCopy = {
   routineDialogSubtitle: 'アシスタントがこの作業をスケジュールどおりに行い、結果をメッセージで知らせます。',
   routineRunsOn: '実行する場所',
   routineCloudPlace: 'クラウド',
-  routineThisMac: 'このMac',
   routineSave: '保存',
   routinePreparing: '準備中…',
   routineDailyWords: time => `毎日 ${time}`,
@@ -673,6 +673,7 @@ const ja: AssistantCardCopy = {
   menuPhoto: '写真を変更',
   menuChangeHandle: '@ハンドルを変更…',
   menuPetChoose: 'ペットを選ぶ…',
+  menuAdvanced: '詳細設定',
   menuPetChange: 'ペットを変更…',
   sectionAbout: '紹介',
   aboutEdit: '編集',
@@ -768,7 +769,6 @@ const zh: AssistantCardCopy = {
   routineDialogSubtitle: '助手会按计划完成这件事，然后把结果发给你。',
   routineRunsOn: '运行于',
   routineCloudPlace: '云端',
-  routineThisMac: '这台 Mac',
   routineSave: '保存',
   routinePreparing: '正在准备…',
   routineDailyWords: time => `每天 ${time}`,
@@ -842,6 +842,7 @@ const zh: AssistantCardCopy = {
   menuPhoto: '更换照片',
   menuChangeHandle: '更改 @用户名…',
   menuPetChoose: '选择宠物…',
+  menuAdvanced: '高级设置',
   menuPetChange: '更换宠物…',
   sectionAbout: '简介',
   aboutEdit: '编辑',
@@ -937,7 +938,6 @@ const zhHant: AssistantCardCopy = {
   routineDialogSubtitle: '助理會按排程完成這件事，然後把結果傳給你。',
   routineRunsOn: '執行於',
   routineCloudPlace: '雲端',
-  routineThisMac: '這台 Mac',
   routineSave: '儲存',
   routinePreparing: '正在準備…',
   routineDailyWords: time => `每天 ${time}`,
@@ -1011,6 +1011,7 @@ const zhHant: AssistantCardCopy = {
   menuPhoto: '更換照片',
   menuChangeHandle: '更改 @使用者名稱…',
   menuPetChoose: '選擇寵物…',
+  menuAdvanced: '進階設定',
   menuPetChange: '更換寵物…',
   sectionAbout: '簡介',
   aboutEdit: '編輯',

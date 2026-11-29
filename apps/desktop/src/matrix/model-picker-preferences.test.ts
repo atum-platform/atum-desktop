@@ -107,7 +107,7 @@ describe('model-picker presentation preferences', () => {
     expect(matrixModelRouteMatches(item, '  ')).toBe(true)
   })
 
-  it('reconciles an unsupported saved effort visibly, preferring Balanced', () => {
+  it('reconciles an unsupported saved effort visibly, preferring Medium', () => {
     expect(matrixModelEffortReconciliation(['low'], undefined)).toEqual({ supported: true })
     expect(matrixModelEffortReconciliation(['low', 'medium', 'high'], 'high')).toEqual({ supported: true })
     expect(matrixModelEffortReconciliation(['low', 'high'], 'medium')).toEqual({

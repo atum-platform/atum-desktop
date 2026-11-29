@@ -11,6 +11,7 @@ import type { MatrixUndecryptableObservation } from '../../shared/matrix-undecry
 
 import { APP_BOT_ROOM_WAIT_MS } from './app-bot-room-wait'
 import type { MatrixAppBotEvent } from './sdk-app-bot'
+import { MatrixSdkSendError } from './sdk-error-code'
 import type { MatrixSdkHostPort } from './sdk-host-port'
 import {
   connectMatrixSdk,
@@ -351,12 +352,34 @@ describe('an SDK hosted in the same process (G8-36)', () => {
       await expect(queue.command({ kind: 'send', roomId: '!founder:test', body: 'hi' })).rejects.toThrow(code)
     }
 
-    // A code-shaped message that is not on the list, or a code inside other words, stays generic.
-    for (const raw of ['matrix_not_ready', 'matrix_founder_unready: device ABC', 'private detail']) {
-      fake.sdk.command.mockRejectedValueOnce(new Error(raw))
+    // Raw failures can contain an exact retry code or a refusal with private detail.
+    for (const raw of [
+      new Error('matrix_not_ready'),
+      new Error('matrix_send_failed_pending'),
+      'matrix_not_ready',
+      'matrix_send_failed_pending',
+      new Error('matrix_founder_unready: device ABC'),
+      new Error('private detail')
+    ]) {
+      fake.sdk.command.mockRejectedValueOnce(raw)
       const failed = queue.command({ kind: 'send', roomId: '!founder:test', body: 'hi' })
-      await expect(failed).rejects.toThrow('matrix_operation_failed')
-      await expect(failed).rejects.not.toThrow(raw)
+      await expect(failed).rejects.toHaveProperty('message', 'matrix_operation_failed')
+    }
+  })
+
+  it('delivers declared send recovery codes through the queue without their causes', async () => {
+    const { port, queue } = connectMatrixSdk(localHost())
+    const fake = engine()
+    await serveMatrixSdk(port, fake.start).started
+
+    for (const [command, code] of [
+      [{ kind: 'send', roomId: '!room:test', body: 'hi' }, 'matrix_send_failed_pending'],
+      [{ kind: 'resend', roomId: '!room:test', eventId: '~local' }, 'matrix_not_ready']
+    ] as const) {
+      fake.sdk.command.mockRejectedValueOnce(new MatrixSdkSendError(code, { cause: new Error('private detail') }))
+      const failed = queue.command(command)
+      await expect(failed).rejects.toHaveProperty('message', code)
+      await expect(failed).rejects.not.toHaveProperty('cause')
     }
   })
 

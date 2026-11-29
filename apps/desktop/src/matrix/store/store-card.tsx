@@ -93,11 +93,12 @@ export function storeGlyphIcon(item: Pick<MatrixStoreItem, 'kind'> & { glyph?: s
 
 /** R13: pets keep their portrait; skills and assistants use neutral tiles with their own Phosphor glyph. */
 export function StoreArt({
-  face = false,
+  face,
   item,
   size
 }: {
-  /** An assistant you hire wears a face, so it is round like every assistant (STYLE.md §5). */
+  /** An assistant you hire wears a face, so its tile is round like every assistant's (STYLE.md §5);
+   * by default every assistant tile is. Skills and pets keep the squircle. */
   face?: boolean
   item: Pick<MatrixStoreItem, 'kind'> & { glyph?: string; itemId?: string }
   size: 'tile' | 'panel'
@@ -112,7 +113,7 @@ export function StoreArt({
       aria-hidden
       className="atum-store-art"
       data-art={showPreview ? 'pet' : item.kind}
-      data-face={face || undefined}
+      data-face={(face ?? (size === 'tile' && item.kind === 'agent')) || undefined}
       data-size={size}
     >
       {showPreview ? (
@@ -344,6 +345,7 @@ export function StoreCard({
       <button
         aria-label={copy.itemAction(action, title)}
         className="ak-btn ak-btn--sm"
+        data-store-row-action
         onClick={onOpen}
         type="button"
       >

@@ -11,7 +11,7 @@ import {
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { AtSign, Camera, Copy, MoreHorizontal, PawPrint, Pencil, Photo, Trash2 } from '@/lib/icons'
+import { AtSign, Camera, Copy, MoreHorizontal, PawPrint, Pencil, Photo, Trash2, Wrench } from '@/lib/icons'
 
 import type { MatrixAgentView, MatrixSnapshot } from '../../../shared/matrix'
 import { matrixAliasCopy } from '../../../shared/matrix-alias-copy'
@@ -72,6 +72,7 @@ export function CardMenu({
   agent,
   handle,
   name,
+  onAdvanced,
   onDelete,
   onHandleChanged,
   onPet,
@@ -84,6 +85,8 @@ export function CardMenu({
   agent: MatrixAgentView
   handle: { editable: boolean; value?: string }
   name: string
+  /** Opens Settings › Advanced on this assistant's own runtime pages; absent when it has none here. */
+  onAdvanced?(): void
   /** Absent for the primary, which cannot be deleted. */
   onDelete?(): void
   onHandleChanged(handle: string): void
@@ -107,7 +110,7 @@ export function CardMenu({
   const afterClose = useRef<(() => void) | undefined>(undefined)
   const bridge = window.atumMatrix?.aliases
 
-  const hasItems = Boolean(photo || onRename || handle.value || handle.editable || onPet || onDelete)
+  const hasItems = Boolean(photo || onRename || handle.value || handle.editable || onPet || onAdvanced || onDelete)
 
   if (!hasItems) {
     return null
@@ -192,6 +195,19 @@ export function CardMenu({
                 <DropdownMenuItem data-assistant-card-menu-pet onSelect={onPet}>
                   <PawPrint aria-hidden />
                   {pet ? copy.menuPetChange : copy.menuPetChoose}
+                </DropdownMenuItem>
+              )}
+              {onAdvanced && (
+                <DropdownMenuItem
+                  data-assistant-card-menu-advanced
+                  onSelect={() => {
+                    // Settings takes focus; the menu must not hand it back to the closing card.
+                    opening.current = true
+                    onAdvanced()
+                  }}
+                >
+                  <Wrench aria-hidden />
+                  {copy.menuAdvanced}
                 </DropdownMenuItem>
               )}
               {onDelete && (

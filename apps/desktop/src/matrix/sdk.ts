@@ -13,6 +13,8 @@ import {
   MatrixEventEvent,
   Method,
   MsgType,
+  PendingEventOrdering,
+  RelationType,
   type Room,
   RoomEvent,
   RoomMemberEvent,
@@ -204,6 +206,7 @@ import {
   editMatrixMessage,
   markMatrixRoomUnread,
   matrixMarkedUnread,
+  matrixPendingEvents,
   matrixTyping,
   reactToMatrixMessage,
   redactMatrixMessage,
@@ -248,6 +251,7 @@ import { joinRoomSuccessor, replacedRoomIds } from './room-upgrade'
 import { matrixSavedMessages } from './saved-messages'
 import { appBotPinnedShield, type MatrixAppBotEvent } from './sdk-app-bot'
 import { loadDeviceForVerification } from './sdk-device-verification'
+import { MatrixSdkSendError } from './sdk-error-code'
 import { matrixSecurity, recoveryKeyCache } from './security'
 import { matrixStarterOnboarding } from './starter-onboarding'
 import { matrixStoreRuns } from './store-runs'
@@ -686,6 +690,19 @@ class AppBotIndexedDBStore extends IndexedDBStore {
   }
 }
 
+class DesktopIndexedDBStore extends IndexedDBStore {
+  override async setPendingEvents(roomId: string, events: Parameters<IndexedDBStore['setPendingEvents']>[1]) {
+    try {
+      // The SDK restores every stored event as failed. An event with a server ID
+      // was already acknowledged and only waits for its echo in sync.
+      await super.setPendingEvents(roomId, events.filter(event => event.event_id?.startsWith('~')))
+    } catch {
+      // Room does not await this write. Its in-memory pending event is still retryable.
+      console.warn('[Matrix] pending event storage write failed')
+    }
+  }
+}
+
 export async function startMatrixSdk(
   configuration: MatrixSdkConfiguration,
   refresh: (handle: string) => Promise<MatrixRefreshResult>,
@@ -697,6 +714,7 @@ export async function startMatrixSdk(
   offerUndecryptable: (observation: MatrixUndecryptableObservation) => void = () => {}
 ) {
   const appBotMode = configuration.mode === 'app-bot'
+  const detachedPendingEvents = !appBotMode && configuration.threadSupport === true
 
   const initialPrivateCosNotificationRoomIds = matrixCompanyPrivateCosNotificationRoomIds(
     configuration.companyPrivateCosNotificationRoomIds ?? []
@@ -708,7 +726,9 @@ export async function startMatrixSdk(
 
   const store = appBotMode
     ? new AppBotIndexedDBStore({ indexedDB, localStorage, dbName: `sync-${configuration.deviceId}` })
-    : new IndexedDBStore({ indexedDB, localStorage, dbName: `sync-${configuration.deviceId}` })
+    : detachedPendingEvents
+      ? new DesktopIndexedDBStore({ indexedDB, localStorage, dbName: `sync-${configuration.deviceId}` })
+      : new IndexedDBStore({ indexedDB, localStorage, dbName: `sync-${configuration.deviceId}` })
 
   const recoveryKeys = recoveryKeyCache()
   let security: ReturnType<typeof matrixSecurity> | undefined
@@ -1106,6 +1126,11 @@ export async function startMatrixSdk(
     const historyEvents = history?.timeline.getEvents() ?? []
     const historyEnd = rosterSearchWindowEnd(historyEvents, focus?.threadRootId ? undefined : focus?.eventId)
     const visibleHistory = history ? historyEvents.slice(Math.max(0, historyEnd - history.limit), historyEnd) : []
+
+    const pending = room && detachedPendingEvents
+      ? matrixPendingEvents(room)?.filter(event => !room.findEventById(event.getId() ?? '')) ?? []
+      : []
+
     const threadEvents = focus?.threadRootId ? focus.timeline.getEvents() : []
     const threadEnd = rosterSearchWindowEnd(threadEvents, focus?.eventId)
     const ignoredUsers = client.getIgnoredUsers()
@@ -1208,7 +1233,7 @@ export async function startMatrixSdk(
               history.timeline,
               // Cut the room window first. Compatibility replies may only fill gaps inside it.
               visibleHistory
-            )
+            ).concat(focus ? [] : pending)
               .map(event => message(event, ignored, room, threadKind === 'group'))
               .filter((m): m is MatrixMessage => m !== null)
               .filter(value => value.thread !== true)
@@ -1230,7 +1255,8 @@ export async function startMatrixSdk(
             focus?.threadRootId ? {
               rootId: focus.threadRootId,
               events: threadEvents.slice(Math.max(0, threadEnd - MATRIX_THREAD_REPLIES_MAX), threadEnd)
-            } : undefined
+            } : undefined,
+            pending
           ) }
         : {}),
       // Who came in and who is no longer in, from the channel's own membership events (the same
@@ -1368,7 +1394,21 @@ export async function startMatrixSdk(
     }
   })
   client.on(RoomEvent.MyMembership, roomChanged)
-  client.on(RoomEvent.LocalEchoUpdated, changed)
+  client.on(RoomEvent.LocalEchoUpdated, event => {
+    // Failed edits and reactions have no message bubble to retry from. Leaving one in
+    // the detached queue would block every subsequent send to that room.
+    if (detachedPendingEvents && event.status === EventStatus.NOT_SENT &&
+      (event.isRelation(RelationType.Replace) ||
+        event.getType() === EventType.Reaction || event.getType() === EventType.RoomRedaction)) {
+      queueMicrotask(() => {
+        if (event.status === EventStatus.NOT_SENT) {
+          client.cancelPendingEvent(event)
+        }
+      })
+    }
+
+    changed()
+  })
   client.on(RoomEvent.Name, changed)
   client.on(RoomEvent.Receipt, changed)
   client.on(RoomEvent.AccountData, changed)
@@ -1478,9 +1518,13 @@ export async function startMatrixSdk(
   const agentIdentity = agentIdentityCarrier(client)
   const ownerRecovery = ownerRecoveryCarrier(client)
   initializeMatrixDeviceIsolation(crypto, configuration.deviceIsolation, configuration.keySharing)
-  // Standard replies are projected from SDK threads only in the person's desktop window.
-  // Hidden agent/app/controller engines keep the SDK default so room-timeline intake is stable.
-  await client.startClient({ initialSyncLimit: 50, ...(configuration.threadSupport ? { threadSupport: true } : {}) })
+  // The person's desktop projects SDK threads and durable local echoes. Hidden
+  // agent/app/controller engines keep their chronological room-timeline intake.
+  await client.startClient({
+    initialSyncLimit: 50,
+    ...(configuration.threadSupport ? { threadSupport: true } : {}),
+    ...(detachedPendingEvents ? { pendingEventOrdering: PendingEventOrdering.Detached } : {})
+  })
   snapshot()
 
   /** Delete chat: the server forgets only a room you are no longer in, so leave it first;
@@ -3858,14 +3902,20 @@ export async function startMatrixSdk(
       case 'discard': {
         const room = joinedRoom(command.roomId)
 
-        // Only this account's own message that the server never took: its local echo.
-        const event = room
-          .getLiveTimeline()
-          .getEvents()
-          .find(value => value.getId() === command.eventId)
+        if (command.kind === 'resend' && state !== 'ready') {
+          if (state === 'offline') {
+            throw new Error('matrix_offline')
+          }
+
+          throw new MatrixSdkSendError('matrix_not_ready')
+        }
+
+        // A limited /sync may replace the live timeline. The SDK owns the transaction
+        // and retry state in its pending list, including events restored from storage.
+        const event = room.getPendingEvent(command.eventId) ?? room.findEventById(command.eventId)
 
         if (
-          state !== 'ready' ||
+          !command.eventId.startsWith('~') ||
           !event ||
           event.status !== EventStatus.NOT_SENT ||
           event.getSender() !== client.getSafeUserId() ||
@@ -3875,11 +3925,29 @@ export async function startMatrixSdk(
         }
 
         if (command.kind === 'resend') {
-          await client.resendEvent(event, room)
-        } else {
-          client.cancelPendingEvent(event)
+          if (room.getType() === MATRIX_NOTES_SELF_ROOM_TYPE) {
+            notesSelfAssertSend(room.roomId)
+          }
+
+          await requireMatrixRoomPeerTrust(client, room.roomId, configuration.deviceIsolation, () => !stopped && state === 'ready')
+          await founderChat.beforeSend(room.roomId)
+
+          if (stopped || state !== 'ready' || client.getRoom(room.roomId) !== room || room.getMyMembership() !== 'join' ||
+            event.status !== EventStatus.NOT_SENT) {
+            throw new Error('matrix_unsent_message_changed')
+          }
+
+          const resend = client.resendEvent(event, room)
+          snapshot()
+
+          try {
+            return (await resend).event_id
+          } finally {
+            snapshot()
+          }
         }
 
+        client.cancelPendingEvent(event)
         snapshot()
 
         return null
@@ -5004,7 +5072,11 @@ export async function startMatrixSdk(
 
         // A reply is a standard rich reply to a message of the same room. Who it names (an
         // assistant in a group) goes as standard intentional mentions.
-        return command.threadRootId
+        const transaction: [transactionId?: string] = detachedPendingEvents && matrixPendingEvents(room)
+          ? [client.makeTxnId()]
+          : []
+
+        const sent = command.threadRootId
           ? sendMatrixThreadReply(
               client,
               room,
@@ -5012,13 +5084,28 @@ export async function startMatrixSdk(
               command.threadRootId,
               command.replyTo,
               mentions,
-              roomMention
+              roomMention,
+              ...transaction
             )
           : command.replyTo
-            ? sendMatrixReply(client, room, command.body, command.replyTo, mentions, roomMention)
+            ? sendMatrixReply(client, room, command.body, command.replyTo, mentions, roomMention, ...transaction)
             : mentions.length || roomMention
-              ? sendMatrixText(client, room, command.body, mentions, roomMention)
-              : (await client.sendTextMessage(command.roomId, command.body)).event_id
+              ? sendMatrixText(client, room, command.body, mentions, roomMention, ...transaction)
+              : client.sendTextMessage(command.roomId, command.body, ...transaction).then(result => result.event_id)
+
+        try {
+          return await sent
+        } catch (error) {
+          const [transactionId] = transaction
+          const event = transactionId && room.getEventForTxnId(transactionId)
+
+          if (event && event.status === EventStatus.NOT_SENT && room.getPendingEvent(event.getId() ?? '')) {
+            snapshot()
+            throw new MatrixSdkSendError('matrix_send_failed_pending', { cause: error })
+          }
+
+          throw error
+        }
       }
 
       case 'forward': {
@@ -5192,7 +5279,7 @@ export async function startMatrixSdk(
           }
 
           if (!active()) {
-            throw new Error('matrix_not_ready')
+            throw new MatrixSdkSendError('matrix_not_ready')
           }
 
           transcriptionProvider = consent.provider

@@ -197,6 +197,7 @@ interface RenderOptions {
   locale?: 'en' | 'vi' | 'ja' | 'zh' | 'zh-hant'
   agents?: MatrixAgentView[]
   readSkills?: StoreReadSkills
+  renderAppActions?: React.ComponentProps<typeof MatrixDiscoverView>['renderAppActions']
 }
 
 function renderStore(options: RenderOptions = {}) {
@@ -244,6 +245,7 @@ function renderStore(options: RenderOptions = {}) {
           checkout={options.checkout}
           onTopUpPage={options.onTopUpPage}
           readSkills={options.readSkills}
+          renderAppActions={options.renderAppActions}
           {...navigation}
           store={next}
           tryItem={options.tryItem}
@@ -418,6 +420,81 @@ describe('Matrix Store', () => {
 
     expect(shown).toEqual([moon.app_id, andy.app_id])
     expect(screen.queryByText('Nhà nghiên cứu')).toBeNull()
+  })
+
+  it('ends every row on every shelf with its action, as the row’s last cell', () => {
+    const copy = matrixStoreCopy('en')
+    renderStore({
+      store: { snapshot: snapshot([item('skill'), ...launchAssistants]) },
+      apps: { state: 'ready', items: [moon, andy] },
+      renderAppActions: app => <button type="button">Open {app.app}</button>
+    })
+
+    const rowsOf = (selector: string) => Array.from(window.document.querySelectorAll<HTMLElement>(selector))
+
+    for (const [shelf, selector] of [
+      [copy.apps, '[data-store-app]'],
+      [copy.skills, '[data-store-item]'],
+      [copy.agents, '[data-store-item]']
+    ] as const) {
+      fireEvent.click(screen.getByRole('button', { name: shelf }))
+      const rows = rowsOf(selector)
+      expect(rows.length).toBeGreaterThan(0)
+
+      for (const row of rows) {
+        // One action cell per row, last, after the words: the shared right-hand column.
+        expect(row.querySelectorAll(':scope > [data-store-row-action]')).toHaveLength(1)
+        expect(row.lastElementChild?.hasAttribute('data-store-row-action')).toBe(true)
+      }
+    }
+  })
+
+  it('draws apps as squircles and hireable assistants as round faces, skills as tiles', () => {
+    const copy = matrixStoreCopy('en')
+    renderStore({
+      store: { snapshot: snapshot([item('skill'), ...launchAssistants]) },
+      apps: { state: 'ready', items: [moon, andy] }
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: copy.apps }))
+    const appFaces = Array.from(window.document.querySelectorAll('[data-store-app] [data-app-catalog-avatar]'))
+    expect(appFaces).toHaveLength(2)
+    expect(appFaces.every(face => face.getAttribute('data-face') === 'app')).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: copy.agents }))
+    const hires = Array.from(window.document.querySelectorAll('[data-store-item] .atum-store-art'))
+    expect(hires.length).toBeGreaterThan(0)
+    expect(hires.every(face => face.hasAttribute('data-face'))).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: copy.skills }))
+    expect(window.document.querySelector('[data-store-item] .atum-store-art')?.hasAttribute('data-face')).toBe(false)
+  })
+
+  it('says in one line why an app is dimmed, and dims none that works', () => {
+    const copy = matrixStoreCopy('en')
+    const soon: AppDescriptor = {
+      ...moon,
+      app: 'lumen',
+      app_id: '00000000-0000-4000-8000-2f7c0a4f19d1',
+      name: { en: 'Lumen' },
+      subtitle: { en: 'Photo journal' },
+      availability: 'unavailable',
+      roster_state: 'coming_soon',
+      bot: null
+    }
+    const paused: AppDescriptor = { ...soon, app: 'quill', app_id: '00000000-0000-4000-8000-6e0b3c1d27aa', name: { en: 'Quill' }, roster_state: undefined }
+
+    renderStore({ apps: { state: 'ready', items: [moon, soon, paused] } })
+    fireEvent.click(screen.getByRole('button', { name: copy.apps }))
+
+    const row = (app: AppDescriptor) => window.document.querySelector<HTMLElement>(`[data-store-app="${app.app_id}"]`)!
+    expect(row(moon).hasAttribute('data-store-app-dimmed')).toBe(false)
+    expect(row(moon).querySelector('[data-store-app-reason]')).toBeNull()
+    expect(row(soon).hasAttribute('data-store-app-dimmed')).toBe(true)
+    expect(row(soon).querySelector('[data-store-app-reason]')?.textContent).toBe(en.surfaces.comingSoon)
+    // The reason takes the subtitle's place: one line, never two.
+    expect(row(soon).textContent).not.toContain('Photo journal')
+    expect(row(paused).querySelector('[data-store-app-reason]')?.textContent).toBe(copy.unavailable)
   })
 
   it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)(

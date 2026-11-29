@@ -60,6 +60,9 @@ export function AppCatalogAvatar({
         data-face="app"
         onError={() => setFailedUrl(imageUrl)}
         src={imageUrl}
+        // As an app's face: artwork drawn round or with clear corners sits on its accent, so the
+        // face still reads as the app's squircle (STYLE.md §5).
+        style={app.accent ? { backgroundColor: app.accent } : undefined}
       />
     )
   }

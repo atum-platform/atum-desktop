@@ -25,3 +25,23 @@ The archive checksum and staging results are in the [Work pin notes](work-runtim
 | `python3 scripts/public_guard.py --base origin/main --head HEAD` | Passed. |
 
 The coordinator owns the push and desktop test build.
+
+## Follow-up train (#195)
+
+The first-sign-in provisioning test passed on `origin/main` (`222288e6`)
+and the Add contacts branch (#128). It failed on the owner-language branch (#167) and
+the assembled `train/desktop-1129c` head with the same argument mismatch
+reported by the hosted client job. Commit `073e28cd` added the pending browser
+language as the third argument to `ensureDomainAssistant` while the enrollment
+test still expected a two-argument call.
+
+The regression test now checks both a saved Vietnamese sign-in preference and
+an older account record with no saved preference. Both cases still require one
+provisioning call before the first enrollment request.
+
+On Node 24, both provisioning cases passed and desktop typecheck passed all
+three projects. The full Electron Matrix run passed 9,560 tests, skipped 34,
+and had four local integration failures. Each failing case passed in a
+single-worker rerun covering agent content, Work preview, or Mac job startup.
+The full renderer Matrix run passed 6,975 tests and had one pet-stroll timeout.
+All 20 pet-stroll tests passed in a single-worker rerun.

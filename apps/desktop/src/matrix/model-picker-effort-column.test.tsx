@@ -19,7 +19,7 @@ describe('which thinking levels the picker offers for a model', () => {
     expect(pickerEffortChoice({ efforts: ['low', 'high', 'max', 'xhigh'] })?.levels).toEqual(['low', 'high'])
   })
 
-  it('marks the model’s own default, else Balanced when offered', () => {
+  it('marks the model’s own default, else Medium when offered', () => {
     expect(pickerEffortChoice({ efforts: ['low', 'medium', 'high'], defaultEffort: 'high' })?.defaultLevel).toBe('high')
     expect(pickerEffortChoice({ efforts: ['low', 'medium', 'high'] })?.defaultLevel).toBe('medium')
     expect(pickerEffortChoice({ efforts: ['low', 'high'] })?.defaultLevel).toBeUndefined()

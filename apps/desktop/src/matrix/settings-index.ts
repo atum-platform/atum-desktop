@@ -56,6 +56,8 @@ export type MatrixSettingsPane =
 export const SETTINGS_ROW_ROUTES = {
   aiPlans: { section: 'connections', row: 'plans' },
   knowledgeSources: { section: 'connections', row: 'knowledge-sources' },
+  // Settings › Drive's Google Drive link (slice 3): the Google source switch and its repair live in Connections › Google.
+  google: { section: 'connections', row: 'google' },
   yourMacs: { section: 'devices', row: 'your-macs' },
   macPermissions: { section: 'devices', row: 'mac-permissions' },
   recovery: { section: 'privacy', row: 'recovery-key' },
@@ -189,6 +191,7 @@ export const SETTINGS_INVENTORY: readonly { control: string; section: SettingsSe
   { control: 'company-settings', section: 'teamSpace' },
   { control: 'drive-view', section: 'drive' },
   { control: 'drive-group', section: 'drive' },
+  { control: 'drive-google', section: 'drive' },
   { control: 'store-purchased', section: 'store' },
   { control: 'store-billing', section: 'store' }
 ]
@@ -208,5 +211,9 @@ export const SETTINGS_SEARCH_ALIASES: Partial<Record<SettingsSectionId, { pane: 
   devices: { pane: 'yourMacs', keywords: ['Your Macs', 'Device', 'This Mac', 'Mac permissions', 'Keep awake'] },
   privacy: { pane: 'privacy', keywords: ['Recovery key', 'Reporting', 'Blocked people', 'Location'] },
   billing: { pane: 'billing', keywords: ['Protons', 'Wallet', 'Top up', 'Billing'] },
-  chat: { pane: 'chat', keywords: ['Muted chats', 'Archived chats', 'Assistants'] }
+  chat: { pane: 'chat', keywords: ['Muted chats', 'Archived chats', 'Assistants'] },
+  // Slice 3: the screen sections by what they hold, and Discover by its old name.
+  teamSpace: { pane: 'teamSpace', keywords: ['Company settings', 'Company', 'Team'] },
+  drive: { pane: 'drive', keywords: ['Drive view', 'Group by', 'Google Drive'] },
+  store: { pane: 'store', keywords: ['Store', 'Purchased items', 'Purchases'] }
 }

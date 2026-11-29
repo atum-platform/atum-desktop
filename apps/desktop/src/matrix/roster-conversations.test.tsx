@@ -21,6 +21,7 @@ import { MATRIX_COMPANY_CHANNEL_TYPE } from '../../shared/matrix-company-channel
 import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
 
 import { matrixAppCopy } from './app-copy'
+import { bindMatrixAppFacesFromSnapshot } from './avatar-face'
 import { type ConversationRoomProjection, resolveProjectedConversation } from './conversation-marker'
 import { $founderDraftOpen, closeFounderDraft } from './founder/founder-store'
 import { $matrixMemberAvatars } from './member-avatars'
@@ -1982,6 +1983,39 @@ describe('an official bot in the roster', () => {
     const row = moonRow()
     await waitFor(() => expect(row?.querySelector('img')?.getAttribute('src')).toBe(NATIVE_AVATAR))
     expect(member).toHaveBeenCalledWith(moonBot)
+  })
+
+  it('draws the app’s face as a squircle, and assistants and people as circles', async () => {
+    $matrixMemberAvatars.set({})
+    const member = vi.fn(async (userId: string) => ({ userId, avatarUrl: NATIVE_AVATAR }))
+    const snapshot = moonSnapshot(moonChat({ peerAvatarMxc: 'mxc://matrix.test/moon-shape' }))
+    renderRoster(snapshot, { profiles: { member } })
+
+    // With its native photo (a member face) and with its catalog tile, the app is `app`.
+    await waitFor(() => expect(moonRow()?.querySelector('img')).toBeTruthy())
+    expect(moonRow()?.querySelector('[data-person-avatar]')?.getAttribute('data-face')).toBe('app')
+    cleanup()
+    renderRoster(moonSnapshot(moonChat()))
+    expect(moonRow()?.querySelector('[data-app-catalog-avatar]')?.getAttribute('data-face')).toBe('app')
+
+    // The assistant and a person keep the circle: nothing marks them as apps.
+    const assistant = window.document.querySelector('[data-matrix-agent="default"]')
+    const person = window.document.querySelector('[data-matrix-room="!people:test"]')
+    for (const row of [assistant, person]) {
+      expect(row?.querySelector('.atum-avatar')).toBeTruthy()
+      expect(row?.querySelector('[data-face="app"]')).toBeNull()
+    }
+  })
+
+  it('draws a plain one-to-one chat with an app’s chat identity as the app', () => {
+    bindMatrixAppFacesFromSnapshot(moonSnapshot(null))
+    const plain = moonChat({ id: '!moon-plain:test', appBot: undefined })
+    renderRoster(moonSnapshot(null, { rooms: [...readySnapshot().rooms, plain] }))
+
+    const row = window.document.querySelector('[data-matrix-room="!moon-plain:test"]')
+    expect(row?.querySelector('.atum-avatar')?.getAttribute('data-face')).toBe('app')
+    expect(window.document.querySelector('[data-matrix-room="!people:test"] [data-face="app"]')).toBeNull()
+    bindMatrixAppFacesFromSnapshot({ rooms: [] })
   })
 
   it('keeps the row, without the deleted chat’s message or count, after Delete chat', () => {

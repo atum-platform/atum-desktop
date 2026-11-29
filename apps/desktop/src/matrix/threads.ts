@@ -222,7 +222,8 @@ export async function sendMatrixThreadReply(
   rootId: string,
   replyTo?: string,
   mentions?: readonly string[],
-  roomMention = false
+  roomMention = false,
+  ...transactionId: [transactionId?: string]
 ): Promise<string> {
   if (!body.trim()) {
     throw new Error('matrix_command_invalid')
@@ -246,7 +247,7 @@ export async function sendMatrixThreadReply(
       body,
       ...(relation ? { 'm.relates_to': relation } : {}),
       ...matrixMentions(mentions, roomMention)
-    })
+    }, ...transactionId)
   )
 }
 
@@ -381,10 +382,11 @@ function projectMatrixThreads(
   room: Room,
   userId: string,
   project: (event: MatrixEvent) => MatrixMessage | null,
-  sdkThreads: readonly MatrixSdkThread[],
+  sdkThreads: readonly Pick<MatrixSdkThread, 'events' | 'hasCurrentUserParticipated' | 'id' | 'length' | 'replyToEvent' | 'rootEvent'>[],
   attention: ThreadAttention,
   group = false,
-  focus?: FocusedThread
+  focus?: FocusedThread,
+  pendingByRoot?: ReadonlyMap<string, readonly MatrixEvent[]>
 ): MatrixThread[] {
   const threads = sdkThreads
     .flatMap(thread => {
@@ -395,6 +397,7 @@ function projectMatrixThreads(
         return []
       }
 
+      const pending = pendingByRoot?.get(root.id) ?? []
       const children = thread.events
         .filter(event => event.getId() !== root.id)
       const events = (group ? children.filter(event => !legacyAssistantReply(event)) : children)
@@ -402,10 +405,11 @@ function projectMatrixThreads(
       const replyCount = thread.length - (children.length - events.length)
       const focused = focus?.rootId === root.id ? focus.events : undefined
 
-      if (group && replyCount <= 0 && !events.length && !focused) {
+      if (group && replyCount <= 0 && !events.length && !focused && !pending.length) {
         return []
       }
       const replies = (focused ? focused.filter(event => event.getId() !== root.id) : events.slice(-MATRIX_THREAD_REPLIES_MAX))
+        .concat(pending)
         .map(event => {
           const message = project(event)
 
@@ -431,7 +435,7 @@ function projectMatrixThreads(
       const participantIds = [...new Set([root.sender, ...replies.map(reply => reply.sender)])].slice(0, 100)
 
       return [
-        { root, replies, participantIds, replyCount: Math.max(replyCount, focused ? replies.length : 0),
+        { root, replies, participantIds, replyCount: Math.max(replyCount, focused || pending.length ? replies.length : 0),
           lastActivityAt, unread, highlights, followed }
       ]
     })
@@ -449,11 +453,34 @@ export function matrixThreads(
   room: Room,
   userId: string,
   project: (event: MatrixEvent) => MatrixMessage | null,
-  focus?: FocusedThread
+  focus?: FocusedThread,
+  pending: readonly MatrixEvent[] = []
 ): MatrixThread[] {
   const attention = matrixThreadAttention(room)
+  const sdkThreads = room.getThreads()
+  const pendingByRoot = new Map<string, MatrixEvent[]>()
 
-  return projectMatrixThreads(room, userId, project, room.getThreads(), attention, matrixThreadRoomKind(room) === 'group', focus)
+  for (const event of pending) {
+    const related = relation(event)
+    const rootId = related?.rel_type === RelationType.Thread && related.event_id
+
+    if (typeof rootId === 'string' && !legacyAssistantReply(event)) {
+      const events = pendingByRoot.get(rootId) ?? []
+      events.push(event)
+      pendingByRoot.set(rootId, events)
+    }
+  }
+
+  // The first reply in a thread has no server thread until its send succeeds.
+  const pendingOnly = [...pendingByRoot.keys()]
+    .filter(id => !room.getThread(id))
+    .map(id => ({
+      id, events: [], length: 0, hasCurrentUserParticipated: false,
+      rootEvent: room.findEventById(id), replyToEvent: null
+    }))
+
+  return projectMatrixThreads(room, userId, project, [...sdkThreads, ...pendingOnly], attention,
+    matrixThreadRoomKind(room) === 'group', focus, pendingByRoot)
 }
 
 function cachedCompanyRoomThreads(
