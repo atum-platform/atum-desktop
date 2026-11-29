@@ -6092,7 +6092,11 @@ describe('isolated Matrix composition', () => {
     const roster = within(query.closest<HTMLElement>('[data-atum-roster]')!)
 
     fireEvent.change(query, { target: { value: 'scheduled plain' } })
-    fireEvent.click(roster.getByRole('button', { name: 'Private · This device' }))
+    // The scope lives in the filter menu, never as a raw row on the roster (owner 2026-11-29).
+    expect(roster.queryByRole('button', { name: 'Private · This device' })).toBeNull()
+    expect(roster.queryByText('Plain chats')).toBeNull()
+    fireEvent.pointerDown(roster.getByRole('button', { name: 'Filter' }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Private · This device' }))
     expect(query.value).toBe('')
     fireEvent.change(query, { target: { value: term } })
 

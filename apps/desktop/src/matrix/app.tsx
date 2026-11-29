@@ -6970,6 +6970,8 @@ function MatrixRoster({
               rememberMatrixRosterFilter(snapshot.identity.userId, filter)
             }
           }}
+          onSearchScopeChange={changeSearchScope}
+          searchScope={searchScope}
           value={rosterFilter}
         />
         <MatrixStartChatButton
@@ -6978,15 +6980,6 @@ function MatrixRoster({
           onCreate={kind => setCreating({ kind })}
         />
       </MatrixPanelSearchRow>
-      <div aria-label={t.atum.roster.search} className="flex gap-1 px-3 pb-1.5" role="group">
-        {(['plain', 'device'] as const).map(scope => (
-          <button aria-pressed={scope === searchScope}
-            className="rounded-full px-2 py-0.5 text-xs text-(--atum-ink-muted) aria-pressed:bg-(--atum-fill-soft) aria-pressed:text-(--atum-ink)"
-            key={scope} onClick={() => changeSearchScope(scope)} type="button">
-            {searchCopy[scope]}
-          </button>
-        ))}
-      </div>
       <MatrixRosterCreate
         creating={creating}
         onConversationCreated={onConversationCreated}
