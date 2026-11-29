@@ -162,3 +162,34 @@ Owner: "i don't like that the default send button is now the squiggly voice line
 - **Tests.** `app.test.tsx` voice-note test: the Send button keeps `atum-composer-send`, the voice
   note button is separate and not styled as send, and it hides while there is a draft;
   `voice-note/composer.test.tsx`.
+
+## Screenshots
+
+These come from the dev playground (`apps/desktop/scripts/test-build-1129-shots.mjs`) and the
+place-icon fixture (`scripts/agent-place-shots.mjs`), served with `npx vite --port 5198`.
+
+- Roster filter menu open, with "Search in" inside it and no raw row:
+  [light](test-build-1129-polish/roster-filter-light.png), [dark](test-build-1129-polish/roster-filter-dark.png)
+- Startup while Work is starting: the chip shows a neutral pulse, with no model name and no red mark:
+  [light](test-build-1129-polish/startup-work-starting-light.png), [dark](test-build-1129-polish/startup-work-starting-dark.png)
+- Once Work's providers answer, the chip shows the real model name:
+  [light](test-build-1129-polish/startup-work-ready-light.png), [dark](test-build-1129-polish/startup-work-ready-dark.png)
+- An icon on every agent. Six assistants: cloud; Mac mini; MacBook Air; a Mac Studio that is off;
+  two Macs with this one among them (this Mac); two Macs with neither being this one (a generic Mac).
+  [light](test-build-1129-polish/agent-place-light.png), [dark](test-build-1129-polish/agent-place-dark.png),
+  tooltip [light](test-build-1129-polish/agent-place-tooltip-light.png), [dark](test-build-1129-polish/agent-place-tooltip-dark.png)
+
+## Verification
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run src/matrix shared src/app/work src/app/shell src/lib electron/work` plus the touched electron suites | 712 files, 10,308 passed, 1 failed. The failure is `shared/setup-methods.test.ts`, which is environmental: no local Python has the gateway's deps (`dotenv`, `ruamel`), and it is untouched here |
+| `tests/acp_adapter/test_atum_model_lineup.py` via `scripts/run_tests.sh` | 2 passed |
+| `npm run typecheck` (boundary, renderer, consumer-browser, electron) | rc 0 |
+| `npx eslint --quiet` on every changed ts/tsx file | 0 errors |
+| Renderer brand gate: the three renderer Vite builds as in `build-matrix-candidate.mjs`, then `renderer-brand.mjs` | "Atum branding verified in all three desktop renderers", rc 0 |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | rc 0, PASS |
+
+This is a public repo with free CI, so only a quick local sanity pass was run. The branch is
+rebased on `origin/main` 59e8b581 (#181). The shared deps worktree got `@novnc/novnc@1.7.0` (#181's
+new dependency, lock integrity checked) so that the brand build could resolve it.
