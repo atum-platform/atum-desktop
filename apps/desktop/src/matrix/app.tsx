@@ -9354,33 +9354,6 @@ function MatrixAccountView({
         <AtumShellFrame
           compact={compact}
           main={() => [
-            (workOnScreen || work?.guest) && work && window.atumMatrix.work ? (
-              <WorkScreen
-                active={workOnScreen}
-                bridge={window.atumMatrix.work}
-                key="work"
-                leadsRow={titleBarLeads}
-                onAddProtons={openTopUp}
-                owner={snapshot.identity?.userId}
-                projection={work}
-                reserveOverlay={facts.overlayWidth > 0}
-                windowControls={
-                  // Every page's title bar leads the same way: the lights, the hide-left-panel
-                  // button, then ← → at the left panel's far edge. Here the panel is the
-                  // view's own thread list, whose edge the view reports (styles.css).
-                  <div className="flex flex-1 items-center gap-2" data-atum-leading-cluster>
-                    <AtumWindowControlsSurface
-                      onToggleSidebar={() => void window.atumMatrix.work?.runCommand?.('sidebar.toggle').catch(() => false)}
-                      reserveLights={!facts.isFullscreen && Boolean(facts.windowButtonPosition)}
-                      showSidebarToggle={work.view === 'ready' && Boolean(window.atumMatrix.work.runCommand)}
-                      sidebarLabel={workBand.toggleSidebar}
-                    />
-                    <span className="flex-1" />
-                    <MatrixNavArrows />
-                  </div>
-                }
-              />
-            ) : null,
             workOnScreen ? null : <section
               // On an app's ground the content card takes the kit theme of the ground's tone
               // (FlowAppLook: a dark ground gets the kit's dark glass and controls); the title band
@@ -9914,7 +9887,37 @@ function MatrixAccountView({
               ) : (
                 conversationContent
               )}
-            </section>
+            </section>,
+            // The retained Work guest comes after the chat: hidden, it is out of flow, and the split's first
+            // child must be the visible pane, whose card and column the split's rules give it (styles.css).
+            // Before the chat it took the first column and wrapped the side panel under it (owner 2026-11-29).
+            (workOnScreen || work?.guest) && work && window.atumMatrix.work ? (
+              <WorkScreen
+                active={workOnScreen}
+                bridge={window.atumMatrix.work}
+                key="work"
+                leadsRow={titleBarLeads}
+                onAddProtons={openTopUp}
+                owner={snapshot.identity?.userId}
+                projection={work}
+                reserveOverlay={facts.overlayWidth > 0}
+                windowControls={
+                  // Every page's title bar leads the same way: the lights, the hide-left-panel
+                  // button, then ← → at the left panel's far edge. Here the panel is the
+                  // view's own thread list, whose edge the view reports (styles.css).
+                  <div className="flex flex-1 items-center gap-2" data-atum-leading-cluster>
+                    <AtumWindowControlsSurface
+                      onToggleSidebar={() => void window.atumMatrix.work?.runCommand?.('sidebar.toggle').catch(() => false)}
+                      reserveLights={!facts.isFullscreen && Boolean(facts.windowButtonPosition)}
+                      showSidebarToggle={work.view === 'ready' && Boolean(window.atumMatrix.work.runCommand)}
+                      sidebarLabel={workBand.toggleSidebar}
+                    />
+                    <span className="flex-1" />
+                    <MatrixNavArrows />
+                  </div>
+                }
+              />
+            ) : null
           ]}
           navigation={
             // Beside the Work view the rail's tips are the system tooltip: the view paints over any DOM tip.
