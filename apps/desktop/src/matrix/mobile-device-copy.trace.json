@@ -3112,8 +3112,8 @@
         "vi": "Cửa hàng"
       },
       "effectiveSource": {
-        "en": "Store",
-        "vi": "Cửa hàng"
+        "en": "Discover",
+        "vi": "Khám phá"
       }
     },
     "storeStatesStaleText": {
@@ -3963,8 +3963,8 @@
         "vi": "Cửa hàng"
       },
       "effectiveSource": {
-        "en": "Store",
-        "vi": "Cửa hàng"
+        "en": "Discover",
+        "vi": "Khám phá"
       }
     },
     "uiFeatured": {
@@ -5061,7 +5061,9 @@
     "deletionRows0Label": "Pre-request disclosure: en Deleted corrected to To be deleted; other languages retain future consequence.",
     "chatStatesLowProtonsText": "zh/zh-Hant revised from insufficient to low balance; this does not assert zero or deny sending.",
     "priceUnavailable": "ja explicit unavailable wording instead of absence of price; never implies free.",
-    "terminology": "ja recovery uses 復旧; zh-Hant recovery key uses 復原金鑰; Chinese second-person uses 你 consistently."
+    "terminology": "ja recovery uses 復旧; zh-Hant recovery key uses 復原金鑰; Chinese second-person uses 你 consistently.",
+    "uiStore": "Store renamed Discover in every locale, as desktop says it since #190 (2ca2b07d): en Discover, vi Khám phá, ja 見つける, zh 发现, zh-Hant 探索. StoreKit and App Store wording is unchanged.",
+    "storeTitle": "Store renamed Discover in every locale, as desktop says it since #190 (2ca2b07d): en Discover, vi Khám phá, ja 見つける, zh 发现, zh-Hant 探索. StoreKit and App Store wording is unchanged."
   },
   "consultations": [
     "00000000-0000-4000-8000-000000000901",
