@@ -12,6 +12,7 @@ import {
   readMatrixNotesSelfPointer
 } from '../../shared/matrix-notes-self'
 
+import { matrixPendingEvents } from './message-commands'
 import { tombstoneReplacement } from './room-upgrade'
 
 declare module 'matrix-js-sdk' {
@@ -49,21 +50,11 @@ function tombstone(room: Room) {
   return event && !Array.isArray(event) ? event : undefined
 }
 
-function pendingEvents(room: Room): ReturnType<Room['getPendingEvents']> {
-  try {
-    return room.getPendingEvents()
-  } catch {
-    return []
-  }
-}
-
 function roomContent(room: Room): NotesContent {
   const events = room.getLiveTimeline().getEvents()
-  // The client runs with chronological pending-event ordering, where local echoes already sit in
-  // the live timeline and Room.getPendingEvents() throws. That throw escaped startup inspection and
-  // stopped the person's sync for good once a notes room existed. Read pending events only when the
-  // client keeps a detached pending list.
-  const pending = pendingEvents(room)
+  // A chronological client already includes local echoes in its live timeline. A detached
+  // desktop client includes its own messages in the SDK's separate pending list.
+  const pending = matrixPendingEvents(room) ?? []
 
   if (
     events.some(event => event.getType() === EventType.RoomMessage && !event.isRedacted()) ||

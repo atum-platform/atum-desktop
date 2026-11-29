@@ -57,7 +57,7 @@ export function addOutgoingEcho(
 
 /** The send returned: remember what stands in for the echo, and let it go if that never shows. */
 export function settleOutgoingEcho(id: string, found: { turnId?: string; eventId?: string } = {}) {
-  update(id, echo => ({ ...echo, ...found }))
+  update(id, echo => ({ ...echo, ...found, failed: false }))
   setTimeout(() => dropOutgoingEchoes([id]), SETTLED_ECHO_MS)
 }
 
