@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $firstRunPick, resetFirstRunForTests } from '@/app/connections/first-run-store'
 import { resetAccountConnectionsForTest } from '@/app/connections/store'
-import { $work, resetWorkStoreForTests } from '@/app/work/store'
+import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
 import { $appViewOverlayCount } from '@/store/app-view-overlay'
 import { $bindings, resetAllBindings, setBinding } from '@/store/keybinds'
 
@@ -40,6 +40,7 @@ import { type MatrixModelCatalog, matrixModelRouteId } from '../../shared/matrix
 import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
 import type { MatrixPagesBridge } from '../../shared/matrix-pages'
 import type { MatrixPermissionsSnapshot } from '../../shared/matrix-permissions'
+import type { MatrixWorkProjection } from '../../shared/matrix-work'
 
 import { $agentPlans, agentPlansKey, beginAgentPlansRead, settleAgentPlansRead } from './agent-plans-store'
 import { MatrixApp } from './app'
@@ -52,6 +53,7 @@ import { $companyChannelOrder } from './company-chrome'
 import type { CompanyAIView } from './company-desktop-adapter'
 import { $companyAIStatuses, $companySpacePreferences, companySpacePreferences } from './company-space-store'
 import { companyTurnMemory } from './company-turn-memory'
+import { clearLocalMatrixDrafts } from './composer-draft'
 import { resolveProjectedConversation } from './conversation-marker'
 import { conversationRoom } from './conversations'
 import { $matrixDesktopServices } from './desktop-services'
@@ -65,7 +67,7 @@ import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } 
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
 import { setMatrixRightPanel } from './right-panel'
 import { SETTINGS_APP_SECTIONS, SETTINGS_SCREEN_SECTIONS } from './settings-index'
-import { requestMatrixSettings } from './settings-requests'
+import { endWorkSettingsTrip, requestMatrixSettings } from './settings-requests'
 import { normalizeMatrixSettingsPane } from './settings-revamp'
 import { MATRIX_LAUNCH_HOLD_MS } from './startup-screen'
 import { hubSkillRequest } from './store/hub-skill'
@@ -997,6 +999,8 @@ afterEach(() => {
   $matrixLastChatByAccount.set({})
   setMatrixDriveTaskScope(null, null)
   $outgoingEchoes.set([])
+  // The window keeps closed boxes' drafts in memory; each test is a fresh window.
+  clearLocalMatrixDrafts()
   vi.restoreAllMocks()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -2133,6 +2137,16 @@ describe('isolated Matrix composition', () => {
     }
 
     f.emit(state)
+
+    // An app's chat wears the app's squircle in the title bar and its roster row (STYLE.md §5).
+    const titleFace = await waitFor(() => {
+      const found = window.document.querySelector('[data-matrix-header-identity] [data-app-catalog-avatar]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+    expect(titleFace.getAttribute('data-face')).toBe('app')
+    expect(window.document.querySelector(`[data-matrix-app-bot="${moon.app_id}"] .atum-avatar`)?.getAttribute('data-face')).toBe('app')
 
     expect(screen.queryByText('continue')).toBeNull()
     expect(f.view.container.querySelector('[data-app-bot-setup]')).toBeNull()
@@ -4640,6 +4654,56 @@ describe('isolated Matrix composition', () => {
     expect(JSON.parse(window.localStorage.getItem('io.atum.rightPanel') ?? '{}').chat).toBe(true)
   })
 
+  // Owner report (2026-11-29, 0.20.55): "weird broken layout for panels". With Work started, its retained
+  // guest took the split's first column; the chat moved right and the assistant's panel wrapped under it.
+  it('keeps the chat in the first column and the panel in the second while Work’s guest stays mounted', async () => {
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => ({
+        view: 'ready' as const,
+        protons: 'ok' as const,
+        guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+      })),
+      subscribe: vi.fn(() => () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+
+    const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, { work })
+
+    try {
+      emit({
+        ...controlsState,
+        rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'main-a' })),
+        agents: [
+          { principal: 'main-a', userId: '@atum:test', ready: true, isDefault: true, atumModel: true, hermes: 'ready', answering: 'cloud' }
+        ]
+      } as MatrixSnapshot)
+      act(() => openAssistantCard({ kind: 'agent', principal: 'main-a' }))
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-assistant-info="main-a"]')).toBeTruthy())
+      // Work's guest is mounted, hidden, beside the chat (its session stays live).
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+
+      const split = window.document.querySelector<HTMLElement>('[data-atum-main-split]')!
+      const panel = window.document.querySelector('[data-matrix-assistant-info="main-a"]')!.closest('[data-atum-workspace]')!
+      const retained = window.document.querySelector('[data-atum-work-host]')!.closest('section')!
+      // The split's columns are its in-flow children: the hidden Work view sits out of flow.
+      const columns = [...split.children].filter(child => !(child as HTMLElement).hidden && child !== retained)
+
+      expect(panel.getAttribute('data-atum-drawer')).toBe('false')
+      expect(retained.hasAttribute('inert')).toBe(true)
+      expect(retained.classList.contains('absolute')).toBe(true)
+      // The split's card and column rules belong to its first child: the chat, never the hidden Work view.
+      expect(split.firstElementChild?.hasAttribute('data-atum-chat')).toBe(true)
+      expect(columns.slice(0, 2)).toEqual([split.querySelector(':scope > [data-atum-chat]'), panel])
+    } finally {
+      act(() => resetWorkStoreForTests())
+    }
+  })
+
   it('opens conversation info from the titlebar in a chat with a person, and the workbench in an assistant chat', async () => {
     const command = vi.fn(async (value: Parameters<MatrixUiBridge['command']>[0]) =>
       value.kind === 'roomShared' ? { section: value.section, items: [], source: 'device', unreadable: 0 } : null
@@ -6655,7 +6719,7 @@ describe('isolated Matrix composition', () => {
     expect(destinations).toEqual([...SETTINGS_APP_SECTIONS, ...SETTINGS_SCREEN_SECTIONS])
     expect(within(nav).getAllByRole('group')).toHaveLength(2)
 
-    for (const name of ['General', 'Account', 'Connections', 'Devices & Macs', 'Billing & Protons', 'Chat', 'Work', 'Store']) {
+    for (const name of ['General', 'Account', 'Connections', 'Devices & Macs', 'Billing & Protons', 'Chat', 'Work', 'Discover']) {
       expect(within(nav).getByRole('button', { name })).toBeTruthy()
     }
 
@@ -6729,6 +6793,77 @@ describe('isolated Matrix composition', () => {
     // ⌘, opens like the avatar.
     openAccountSettings()
     expect(within(settingsSheet()).getByRole('heading', { name: 'General', level: 2 })).toBeTruthy()
+  })
+
+  it('hands Settings › Work to Work’s own page and comes back to the same chat draft (plan slice 4, mockup st-11)', async () => {
+    const ready: MatrixWorkProjection = { view: 'ready', protons: 'ok' }
+    const listeners = new Set<(projection: MatrixWorkProjection | null) => void>()
+    const push = (projection: MatrixWorkProjection) => act(() => listeners.forEach(listener => listener(projection)))
+
+    const work = {
+      subscribe: vi.fn((listener: (projection: MatrixWorkProjection | null) => void) => {
+        listeners.add(listener)
+
+        return () => void listeners.delete(listener)
+      }),
+      read: vi.fn(async () => ready),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      getSurfaceMode: vi.fn(async () => null),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      setSurfaceMode: vi.fn(async () => {}),
+      openPlanConnect: vi.fn(async () => {}),
+      setWork: vi.fn(async () => {}),
+      openSettings: vi.fn(async () => {}),
+      leaveSettings: vi.fn(async () => true)
+    }
+
+    const state: MatrixSnapshot = {
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'DEVICE' },
+      roomId: '!human:test',
+      rooms: [{ id: '!human:test', name: 'Morgan', membership: 'join', encrypted: true, direct: true }]
+    }
+
+    fixture(async () => state, 'en', undefined, undefined, undefined, undefined, undefined, {
+      work: work as unknown as NonNullable<MatrixUiBridge['work']>
+    })
+
+    try {
+      const composer = (await screen.findByRole('textbox', { name: COMPOSER })) as HTMLTextAreaElement
+      fireEvent.change(composer, { target: { value: 'Keep this draft' } })
+
+      // From the avatar's Settings, over the chat: Screens › Work › one of Work's own pages.
+      openAccountSettings()
+      showSettingsPane('work')
+      fireEvent.click(within(settingsSheet()).getByRole('button', { name: 'Threads & composer' }))
+      expect(work.openSettings).toHaveBeenCalledWith('chat')
+      expect(settingsSheet().hidden).toBe(true)
+      expect($workActive.get()).toBe(true)
+
+      // The view routed to its page: the Work page offers the way back, once.
+      push({ ...ready, settingsRoute: true })
+      const back = await screen.findByRole('button', { name: 'Back to Work settings' })
+      expect(screen.getAllByRole('button', { name: 'Back to Work settings' })).toHaveLength(1)
+
+      fireEvent.click(back)
+      expect(work.leaveSettings).toHaveBeenCalledOnce()
+      await waitFor(() => expect(settingsSheet().hidden).toBe(false))
+      expect(within(settingsSheet()).getByRole('heading', { name: 'Work', level: 2 })).toBeTruthy()
+      expect($workActive.get()).toBe(false)
+
+      // Close returns to the chat Settings was opened over, with the draft as it was left.
+      closeAccountSettings()
+      const restored = (await screen.findByRole('textbox', { name: COMPOSER })) as HTMLTextAreaElement
+      expect(restored.value).toBe('Keep this draft')
+      expect(work.openSettings).toHaveBeenCalledOnce()
+    } finally {
+      act(() => {
+        endWorkSettingsTrip()
+        resetWorkStoreForTests()
+      })
+    }
   })
 
   it('does not open Settings while signed out', async () => {
@@ -12631,7 +12766,7 @@ describe("Home's chat (launch night, second wave)", () => {
     )
 
     const failed = window.document.querySelector<HTMLElement>('[data-matrix-send-failed]')!
-    expect(failed.textContent).toContain("Not sent. Sending when you're back online.")
+    expect(within(failed).getByText('Not sent')).toBeTruthy()
     expect(within(failed).queryByRole('button', { name: 'Delete' })).toBeNull()
     // A message that didn't go keeps its one line and its retry, and carries no read marker.
     const failedRoot = failed.closest<HTMLElement>('[data-matrix-message-id]')!
@@ -12648,6 +12783,86 @@ describe("Home's chat (launch night, second wave)", () => {
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith({ kind: 'discard', roomId: group.id, eventId: '~!group:test:m1' })
     )
+  })
+
+  it('shows a reason beside Try now when the SDK no longer has the restored send', async () => {
+    const command = vi.fn<MatrixUiBridge['command']>(async input => {
+      if (input.kind === 'resend') {
+        throw new Error("Error invoking remote method 'matrix:ui': Error: matrix_unsent_message_changed")
+      }
+
+      return null
+    })
+
+    await openChat({
+      ...ready,
+      roomId: group.id,
+      messages: [message('~!group:test:restored', { failed: true, body: 'Still here' })]
+    }, command)
+
+    const failed = window.document.querySelector<HTMLElement>('[data-matrix-send-failed]')!
+    fireEvent.click(within(failed).getByRole('button', { name: 'Try now' }))
+    expect(await within(failed).findByText('This message is no longer available to retry.')).toBeTruthy()
+    expect(screen.getByText('Still here')).toBeTruthy()
+  })
+
+  it('keeps the retry reason when an attempted resend goes from sending back to failed', async () => {
+    const event = message('~!group:test:m1', { failed: true, body: 'Still here' })
+    const snapshot = { ...ready, roomId: group.id, messages: [event] }
+    let rejectRetry!: (error: Error) => void
+
+    const command = vi.fn<MatrixUiBridge['command']>(async input =>
+      input.kind === 'resend' ? new Promise((_, reject) => { rejectRetry = reject }) : null
+    )
+
+    const { emit } = await openChat(snapshot, command)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try now' }))
+    emit({ ...snapshot, messages: [{ ...event, failed: false, pending: true }] })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try now' })).toBeNull())
+
+    emit(snapshot)
+    await act(async () => rejectRetry(new Error('matrix_operation_failed')))
+    const retry = await screen.findByRole('button', { name: 'Try now' })
+    expect(within(retry.parentElement!).getByText('That didn’t work. Try again.')).toBeTruthy()
+  })
+
+  it('lets the SDK retain a failed send and retries its original event without refilling the composer', async () => {
+    const pendingId = '~!group:test:storage-failure'
+    const body = 'One copy only'
+    const snapshot = { ...ready, roomId: group.id, messages: [] }
+    let emit!: (snapshot: MatrixSnapshot) => void
+
+    const command = vi.fn<MatrixUiBridge['command']>(async input => {
+      if (input.kind === 'send') {
+        emit({ ...snapshot, messages: [message(pendingId, { body, failed: true, timestamp: Date.now() })] })
+        throw new Error('matrix_send_failed_pending')
+      }
+
+      if (input.kind === 'resend') {
+        emit({ ...snapshot, messages: [message('$sent', { body, sent: true })] })
+
+        return '$sent'
+      }
+
+      return null
+    })
+
+    const chat = await openChat(snapshot, command)
+    emit = chat.emit
+
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: COMPOSER })
+    fireEvent.change(box, { target: { value: body } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    const retry = await screen.findByRole('button', { name: 'Try now' })
+    expect(box.value).toBe('')
+    expect(screen.getAllByText(body)).toHaveLength(1)
+    fireEvent.click(retry)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try now' })).toBeNull())
+    expect(command).toHaveBeenCalledWith({ kind: 'resend', roomId: group.id, eventId: pendingId })
+    expect(command.mock.calls.filter(([input]) => input.kind === 'send')).toHaveLength(1)
+    expect(screen.getAllByText(body)).toHaveLength(1)
   })
 
   it("says a message can't be read on this Mac, and Restore messages opens recovery in Settings", async () => {
@@ -12961,6 +13176,21 @@ describe("Home's chat (launch night, second wave)", () => {
       emit({ ...cloudFresh })
       await new Promise(resolve => setTimeout(resolve, 50))
       expect(sentSeeds()).toHaveLength(1)
+    })
+
+    it('uses the account language for the greeting even when the desktop UI is English', async () => {
+      const fresh: MatrixSnapshot = { ...cloudFresh, ownerLanguage: 'vi' }
+      const { bridge, emit } = fixture(async () => fresh, 'en')
+      bridge.googleConnections = google
+      emit(fresh)
+      await waitFor(() => expect(welcome()).not.toBeNull())
+      act(() => $firstRunPick.set({ kind: 'atum' }))
+
+      const seed = 'io.atum.first-run.greeting/1 vi Minh'
+      await waitFor(() => expect([
+        ...vi.mocked(bridge.sendTurn).mock.calls.filter(call => call[1] === seed),
+        ...vi.mocked(bridge.command).mock.calls.filter(call => (call[0] as { body?: string }).body === seed)
+      ]).toHaveLength(1))
     })
 
     it('lets the greeting give way to the conversation after the person replies', async () => {

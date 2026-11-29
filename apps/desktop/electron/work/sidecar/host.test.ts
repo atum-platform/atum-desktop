@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
 
 import type { IpcMainInvokeEvent, WebContents } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,7 +11,14 @@ import { MATRIX_WORK_IPC } from '../../../shared/matrix-work'
 import { workSessionPaths } from '../session/paths'
 
 import { WORK_DELIVERABLE_OPEN_CHANNEL, WORK_DELIVERABLE_STATUS_CHANNEL } from './deliverable-contract'
-import { WORK_ASSERTION_CHANNEL, WORK_OPEN_PROTONS_CHANNEL, WorkHost } from './host'
+import {
+  isWorkSettingsUrl,
+  WORK_ASSERTION_CHANNEL,
+  WORK_OPEN_PROTONS_CHANNEL,
+  workEntryReturnScript,
+  WorkHost,
+  workSettingsRouteScript
+} from './host'
 import type * as WorkProcess from './process'
 
 const { handlers, starts } = vi.hoisted(() => ({
@@ -76,6 +84,7 @@ function lab() {
 
   const surfaceModeChanged = vi.fn()
   const sidebarChanged = vi.fn()
+  const settingsRouteChanged = vi.fn()
   const deliverableStatus = vi.fn(deliverablePorts.deliverableStatus)
   const openDeliverable = vi.fn(deliverablePorts.openDeliverable)
 
@@ -90,6 +99,7 @@ function lab() {
     log,
     surfaceModeChanged,
     sidebarChanged,
+    settingsRouteChanged,
     resources: '/bundled',
     account: () => active,
     openProtons,
@@ -101,7 +111,7 @@ function lab() {
   host.registerOwnerPreload()
 
   return {
-    host, log, openProtons, sidebarChanged, surfaceModeChanged, connectAssertion, deliverableStatus, openDeliverable,
+    host, log, openProtons, sidebarChanged, surfaceModeChanged, settingsRouteChanged, connectAssertion, deliverableStatus, openDeliverable,
     changeGeneration: () => { active = { ...account, generation: 2 } }
   }
 }
@@ -265,6 +275,36 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     await host.stop()
   })
 
+  it('routes Settings › Work in place inside the bound view, and follows the view onto and off its Settings pages', async () => {
+    const { host, settingsRouteChanged } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const page = workPage({ shell: true })
+
+    const contents = Object.assign(sender(), {
+      executeJavaScript: vi.fn(async (script: string) => runInNewContext(script, { window: page.window }))
+    }) as unknown as WebContents & EventEmitter
+
+    host.bindOwnerView(incarnation, contents)
+
+    expect(await host.routeSettings('appearance')).toEqual({ entry: 'thread-1', routed: true })
+    expect(page.pushed).toEqual(['/settings/appearance'])
+    expect(await host.routeSettings('../providers' as never)).toBeNull()
+    expect(page.pushed).toHaveLength(1)
+
+    contents.emit('did-navigate-in-page', {}, 'http://127.0.0.1:12345/settings/appearance')
+    contents.emit('did-navigate-in-page', {}, 'http://127.0.0.1:12345/thread/abc')
+    contents.emit('did-navigate', {}, 'http://example.invalid/settings/appearance')
+    expect(settingsRouteChanged.mock.calls).toEqual([[true], [false], [false]])
+
+    expect(await host.returnToEntry('thread-1')).toBe(true)
+    expect(page.traversed).toEqual(['thread-1'])
+
+    contents.emit('destroyed')
+    expect(settingsRouteChanged).toHaveBeenLastCalledWith(null)
+    expect(await host.routeSettings('chat')).toBeNull()
+    await host.stop()
+  })
+
   it('selects resources for each pin while keeping a single owner IPC registration', async () => {
     const { host } = lab()
     const ownerHandlers = new Map(handlers)
@@ -326,5 +366,78 @@ describe('Work off marker', () => {
 
   it('is off with no signed-in account', () => {
     expect(hostFor(undefined).enabled()).toBe(false)
+  })
+})
+
+/** A stand-in for the Work page's window: T3's history (`__TSR_index` state), the Navigation API and, for Atum's shell, its commands. */
+function workPage({ shell }: { shell: boolean }) {
+  const pushed: string[] = []
+  const traversed: string[] = []
+  const entries = [{ key: 'home' }, { key: 'thread-1' }]
+  let current = entries[1]!
+
+  const window = {
+    ...(shell ? { atumWorkCommands: { run: () => true } } : {}),
+    history: {
+      state: { __TSR_index: 3, key: 'k3', __TSR_key: 'k3' } as Record<string, unknown>,
+      pushState(state: Record<string, unknown>, _title: string, path: string) {
+        window.history.state = state
+        pushed.push(path)
+        current = { key: `pushed-${pushed.length}` }
+        entries.push(current)
+      }
+    },
+    navigation: {
+      get currentEntry() { return current },
+      entries: () => entries,
+      traverseTo(key: string) {
+        traversed.push(key)
+        current = entries.find(each => each.key === key)!
+      }
+    }
+  }
+
+  return { window, pushed, traversed }
+}
+
+describe('Settings › Work routing scripts (they run in the Work page)', () => {
+  it('routes in place through T3’s history in Atum’s Work shell, after the entry it leaves', () => {
+    const page = workPage({ shell: true })
+
+    expect(runInNewContext(workSettingsRouteScript('/settings/chat'), { window: page.window })).toEqual({ entry: 'thread-1', routed: true })
+    expect(page.pushed).toEqual(['/settings/chat'])
+    // The next index in T3's own history, so T3's Back reads it as one step.
+    expect(page.window.history.state.__TSR_index).toBe(4)
+  })
+
+  it('leaves an older or foreign page alone, so the host loads the route instead', () => {
+    const page = workPage({ shell: false })
+
+    expect(runInNewContext(workSettingsRouteScript('/settings/chat'), { window: page.window })).toEqual({ entry: 'thread-1', routed: false })
+    expect(page.pushed).toEqual([])
+  })
+
+  it('returns to the entry while T3’s history still holds it, and only then', () => {
+    const page = workPage({ shell: true })
+    runInNewContext(workSettingsRouteScript('/settings/chat'), { window: page.window })
+
+    expect(runInNewContext(workEntryReturnScript('thread-1'), { window: page.window })).toBe(true)
+    expect(page.traversed).toEqual(['thread-1'])
+    // Already there: nothing more to step.
+    expect(runInNewContext(workEntryReturnScript('thread-1'), { window: page.window })).toBe(true)
+    expect(page.traversed).toEqual(['thread-1'])
+    expect(runInNewContext(workEntryReturnScript('gone'), { window: page.window })).toBe(false)
+    expect(runInNewContext(workEntryReturnScript('thread-1'), { window: {} })).toBe(false)
+  })
+
+  it('counts only the view’s own origin’s Settings routes', () => {
+    const origin = 'http://127.0.0.1:12345'
+
+    expect(isWorkSettingsUrl(`${origin}/settings`, origin)).toBe(true)
+    expect(isWorkSettingsUrl(`${origin}/settings/keybindings?x=1`, origin)).toBe(true)
+    expect(isWorkSettingsUrl(`${origin}/settingsx`, origin)).toBe(false)
+    expect(isWorkSettingsUrl(`${origin}/thread/settings`, origin)).toBe(false)
+    expect(isWorkSettingsUrl('http://127.0.0.1:9/settings', origin)).toBe(false)
+    expect(isWorkSettingsUrl('not a url', origin)).toBe(false)
   })
 })

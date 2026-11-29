@@ -221,6 +221,12 @@ import {
   useMatrixApprovalSheet,
   useMatrixAttentionSummary
 } from './attention-indicator'
+import {
+  $matrixAppFaceUsers,
+  bindMatrixAppFacesFromSnapshot,
+  matrixAvatarFace,
+  matrixRoomAvatarFace
+} from './avatar-face'
 import { checkpointBrowserForUpdate } from './browser-update-checkpoint'
 import { useChatCopy } from './chat-copy'
 import {
@@ -235,7 +241,8 @@ import {
   matrixFailureSubject,
   MatrixSendFailure,
   matrixSendFailure,
-  matrixSendFailureRetryable
+  matrixSendFailureRetryable,
+  matrixSendHasPendingEvent
 } from './chat-error'
 import { MatrixChatSearch } from './chat-search'
 import { useChatSearchCopy } from './chat-search-copy'
@@ -295,6 +302,7 @@ import {
   composerPlusKinds,
   ComposerPlusMenu
 } from './composer-plus'
+import { useContactInviteAccept } from './contact-invites'
 import { ConversationMembership, MatrixMembers, MatrixMembersButton } from './conversation-controls'
 import { useConversationCopy } from './conversation-copy'
 import { conversationMainInstead, resolveProjectedConversation } from './conversation-marker'
@@ -538,6 +546,7 @@ import {
 } from './team-space/invite-inbox'
 import {
   $matrixInviteJoinRequest,
+  clearMatrixInviteJoinRequest,
   useMatrixInviteLinkBridge
 } from './team-space/invite-join'
 import { teamSpaceAccountKey, teamSpaceKey } from './team-space/keys'
@@ -644,6 +653,7 @@ const ConversationActions = createContext<{
   openThread?: (rootId: string) => void
   /** Present inside the panel so a thread reply never creates a nested thread. */
   threadRootId?: string
+  offline?: boolean
   fail: (cause?: unknown) => void
   /** Opens an official bot's chat; a refusal names the bot (app-bots/open.ts). */
   openAppBot(appId: string): Promise<void>
@@ -1038,20 +1048,36 @@ function MatrixEventMessageBubble() {
         ? (action.assistantName ?? matrixPersonLine(userId, people))
         : matrixPersonLine(userId, people)
 
-  const eventCommand = (kind: 'download' | 'resend' | 'discard') =>
+  const eventCommand = (kind: 'download') =>
     action &&
     void window.atumMatrix
-      .command(
-        kind === 'download'
-          ? {
-              kind,
-              roomId: action.room.id,
-              eventId: message.id,
-              ...(message.companyFile ? { companyFile: true as const } : {})
-            }
-          : { kind, roomId: action.room.id, eventId: message.id }
-      )
+      .command({
+        kind,
+        roomId: action.room.id,
+        eventId: message.id,
+        ...(message.companyFile ? { companyFile: true as const } : {})
+      })
       .catch(action.fail)
+
+  const retryFailed = async () => {
+    if (!action) {
+      throw new Error('matrix_unsent_message_changed')
+    }
+
+    if (!isOutgoingEcho(message.id)) {
+      await runMatrixCommand({ kind: 'resend', roomId: action.room.id, eventId: message.id })
+
+      return
+    }
+
+    if (!action.composer?.ready) {
+      throw new Error(action.offline ? 'matrix_offline' : MATRIX_ASSISTANT_NOT_READY)
+    }
+
+    if (!(await action.composer.send(message.body, { echoId: message.id, reply }))) {
+      throw new Error('matrix_send_failed')
+    }
+  }
 
   const react = (key: string, reacted: boolean) =>
     action &&
@@ -1818,16 +1844,8 @@ function MatrixEventMessageBubble() {
           <Clock aria-hidden className="size-3" />
         </span>
       )}
-      {message.failed && !local && isOutgoingEcho(message.id) && (
-        <MatrixFailedSend
-          onRetry={() => {
-            dropOutgoingEchoes([message.id])
-            action?.composer?.resend(message.body)
-          }}
-        />
-      )}
-      {message.failed && !local && !isOutgoingEcho(message.id) && (
-        <MatrixFailedSend onRetry={() => eventCommand('resend')} />
+      {(message.failed || message.pending) && !local && (
+        <MatrixFailedSend failed={message.failed} offline={action?.offline} onRetry={retryFailed} />
       )}
       {local && <LocalTurnStatus local={local} />}
       {message.own && !local && settled && !message.redacted && (
@@ -2139,7 +2157,7 @@ interface MatrixComposerActions {
   /** Replies go out on this chat's send path: a chat with people, or your assistant's chat on
    * this Mac (its reply reaches the assistant with the quoted message as context). */
   replies: boolean
-  send(body: string): Promise<boolean>
+  send(body: string, retry?: { echoId: string; reply?: MatrixMessage }): Promise<boolean>
   resend(body: string): void
   edit(body: string): void
   reply(message: MatrixMessage): void
@@ -2503,12 +2521,18 @@ function MatrixComposer({
   // Answering one message or changing one of yours (launch night): a bar above the input.
   const [mode, setMode] = useState<MatrixComposerMode | null>(null)
 
+  // The window keeps every box's draft in memory while the box is closed (another screen in front, a Work settings
+  // page opened from Settings), so coming back finds it as it was left. Only a `draftTarget` box also syncs it to
+  // account data; other chats' drafts never leave this window.
+  const localTarget = useMemo<MatrixDraftTarget>(
+    () => draftTarget ?? { roomId: room.id, ...(threadRootId ? { threadRootId } : {}) },
+    [draftTarget, room.id, threadRootId]
+  )
+
   // Account data seeds this mount once. Later remote writes never replace local composition,
   // caret or selection in an open box; reopening the room/root restores the newest sync value.
   const initialDraft = useRef(
-    draftTarget
-      ? localMatrixDraft(snapshot.identity, draftTarget) ?? matrixDraftText(snapshot.drafts, draftTarget)
-      : ''
+    localMatrixDraft(snapshot.identity, localTarget) ?? (draftTarget ? matrixDraftText(snapshot.drafts, draftTarget) : '')
   ).current
 
   const [draftText, setDraftText] = useState(initialDraft)
@@ -2632,22 +2656,22 @@ function MatrixComposer({
     (text: string, persist = true, sync = persist) => {
       setDraftText(text)
 
-      if (persist && draftTarget) {
-        setLocalMatrixDraft(snapshot.identity, draftTarget, text)
+      if (persist) {
+        setLocalMatrixDraft(snapshot.identity, localTarget, text)
       }
 
       if (sync) {
         draftWriter?.schedule(text)
       }
     },
-    [draftTarget, draftWriter, snapshot.identity]
+    [draftWriter, localTarget, snapshot.identity]
   )
 
   const clearDraftText = useCallback(() => {
     setDraftText('')
-    setLocalMatrixDraft(snapshot.identity, draftTarget, '')
+    setLocalMatrixDraft(snapshot.identity, localTarget, '')
     void draftWriter?.clear().catch(() => {})
-  }, [draftTarget, draftWriter, snapshot.identity])
+  }, [draftWriter, localTarget, snapshot.identity])
 
   const mentionMatch = teamSpaceBox ? matrixMentionMatch(draftText, mentionCursor) : null
 
@@ -3149,7 +3173,7 @@ function MatrixComposer({
   const sendMessage = async (
     body: string,
     file: File | null,
-    { task = true, reply }: { task?: boolean; reply?: MatrixMessage } = {}
+    { task = true, reply, echoId }: { task?: boolean; reply?: MatrixMessage; echoId?: string } = {}
   ): Promise<boolean> => {
     if (!body.trim() && !file) {
       return false
@@ -3282,7 +3306,7 @@ function MatrixComposer({
       ...new Set([...humanMentionIds, ...companyAIMentionUserIds(body, companyAI)])
     ]
 
-    const echo =
+    const echo = echoId ?? (
       !threadRootId && !file && body.trim() && !(task && hasTaskFiles) && (localPath || plainSend)
         ? addOutgoingEcho(room.id, body, {
             replyTo: echoReplyTo,
@@ -3290,7 +3314,7 @@ function MatrixComposer({
               ? { mentions: { userIds: echoMentions, room: roomMention } }
               : {})
           })
-        : null
+        : null)
 
     // The words went back in the box: the echo goes, so they never show twice.
     const restore = () => {
@@ -3492,6 +3516,16 @@ function MatrixComposer({
 
       return true
     } catch (error) {
+      if (matrixSendHasPendingEvent(error)) {
+        if (echo) {
+          dropOutgoingEchoes([echo])
+        }
+
+        reportMatrixWindowFailure('chat.send', error, snapshot.state !== 'offline', true)
+
+        return false
+      }
+
       if (task && hasTaskFiles && taskSendStarted) {
         clearMatrixDriveTaskSelectionsIfCurrent(driveSelection)
         setTaskNotice('delivery_unknown')
@@ -3511,7 +3545,9 @@ function MatrixComposer({
       // in the box, exactly as it was, and its echo goes; a staged file stays staged (it is
       // cleared only once it went). A retry from the chat never overwrites another draft: then
       // its echo stays instead, marked not sent, with its own Retry.
-      if (!composer.current?.getState().text.trim()) {
+      if (echoId) {
+        failOutgoingEcho(echoId)
+      } else if (!composer.current?.getState().text.trim()) {
         restore()
       } else if (echo) {
         failOutgoingEcho(echo)
@@ -3758,7 +3794,7 @@ function MatrixComposer({
     bind?.({
       ready,
       replies,
-      send: body => sendRef.current(body, null, { task: false }),
+      send: (body, retry) => sendRef.current(body, null, { task: false, ...retry }),
       resend: body => void sendRef.current(body, null, { task: false }).catch(() => {}),
       edit: body => {
         composer.current?.setText(body)
@@ -4835,6 +4871,7 @@ function MatrixThreadDetail({
           <ConversationActions.Provider
             value={{
               room,
+              offline: snapshot.state === 'offline',
               accountKey,
               captureCard,
               cloud: false,
@@ -5911,6 +5948,7 @@ function Conversation({
           <ConversationActions.Provider
             value={{
               room,
+              offline: snapshot.state === 'offline',
               accountKey: teamSpaceAccountKey(snapshot.identity),
               captureCard,
               cloud: Boolean(cloudAgent),
@@ -5965,7 +6003,7 @@ function Conversation({
               {greetingSend && (
                 <FirstRunGreetingSender
                   roomId={greetingSend}
-                  seed={firstRunGreetingSeed(locale, snapshot.ownProfile?.displayName)}
+                  seed={firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName)}
                   send={body =>
                     greetingLocal
                       ? window.atumMatrix.sendTurn(greetingSend, body)
@@ -6694,6 +6732,7 @@ function MatrixRoster({
   )
 
   const savedRosterFilters = useStore($matrixRosterFilterByAccount)
+  const appFaceUsers = useStore($matrixAppFaceUsers)
 
   const rosterFilter = effectiveMatrixRosterFilter(
     matrixRememberedRosterFilter(snapshot.identity?.userId, savedRosterFilters),
@@ -7027,7 +7066,7 @@ function MatrixRoster({
               {globalPeople.map(person => <button aria-label={person.name}
                 className="atum-row flex min-h-11 w-full items-center gap-2.5 px-2 py-1 text-left"
                 key={person.userId} onClick={() => void openGlobalPerson(person.userId).catch(fail)} type="button">
-                <AtumAssistantAvatar className="size-(--atum-avatar-md) rounded-full text-xs" id={person.userId} name={person.name} />
+                <AtumAssistantAvatar className="size-(--atum-avatar-md) rounded-full text-xs" face={matrixAvatarFace(person.userId, appFaceUsers)} id={person.userId} name={person.name} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-(length:--atum-t-control) text-(--atum-ink)">{person.name}</span>
                   <PersonHandleLine handle={person.handle ?? knownHandles[person.userId]} name={person.name} />
@@ -7220,6 +7259,7 @@ export function MatrixApp({
         // Handles (and the contacts reads filling them) belong to this account; signing out
         // tears them down before anything renders for the next one.
         bindMatrixHandleOwnerFromSnapshot(next)
+        bindMatrixAppFacesFromSnapshot(next)
         // Atum's models are named by what the offer says they serve, never by a built-in name.
         learnSnapshotModelNames(next)
 
@@ -7237,6 +7277,7 @@ export function MatrixApp({
           }
 
           bindMatrixHandleOwnerFromSnapshot(next)
+          bindMatrixAppFacesFromSnapshot(next)
 
           // As the subscription does: the first rows' plan reads then belong to this account's session.
           if (next.identity) {
@@ -7332,6 +7373,7 @@ function MatrixAccountView({
 }) {
   const work = useStore($work)
   const workActive = useStore($workActive)
+  const appFaceUsers = useStore($matrixAppFaceUsers)
 
   // Work's projection from main: the rail shows Work only while there is one for this account.
   useEffect(() => connectWorkBridge(window.atumMatrix.work), [])
@@ -7538,8 +7580,27 @@ function MatrixAccountView({
   const messageLinkRequest = useStore($matrixMessageLinkRequest)
   const inviteJoinRequest = useStore($matrixInviteJoinRequest)
   const pendingCompanyInvites = usePendingCompanyInvites(snapshot)
+  const readyAccountKey = snapshot.state === 'ready' && snapshot.identity ? teamSpaceAccountKey(snapshot.identity) : undefined
+  // An opened join link may be a person's "join Atum" invitation (contact-invites.ts): it is
+  // offered there first, and opens the chat with whoever invited this person. Team Space waits.
+  const contactInvite = useContactInviteAccept({
+    bridge: window.atumMatrix?.aliases,
+    onAccepted: (inviter, roomId) => {
+      const request = $matrixInviteJoinRequest.get()
+      if (request) {clearMatrixInviteJoinRequest(request)}
+      setSettingsOpen(false)
+      setDriveActive(false)
+      setWorkplaceActive(false)
+      void runMatrixCommand(roomId ? { kind: 'select', roomId } : { kind: 'create', name: '', invite: [inviter], direct: true })
+        .catch(fail)
+    },
+    ready: Boolean(readyAccountKey),
+    request: inviteJoinRequest,
+    snapshot
+  })
+  const teamInviteJoinRequest = contactInvite === 'settled' ? inviteJoinRequest : null
   useEffect(() => {
-    if (!messageLinkRequest && !inviteJoinRequest) {return}
+    if (!messageLinkRequest && !teamInviteJoinRequest) {return}
 
     setSettingsOpen(false)
     setAccountMenuOpen(false)
@@ -7548,13 +7609,12 @@ function MatrixAccountView({
     setSettingsTrip(undefined)
     setWorkplacePage(undefined)
     setWorkplaceActive(true)
-  }, [inviteJoinRequest, messageLinkRequest])
+  }, [teamInviteJoinRequest, messageLinkRequest])
 
   // A link opened while signed out waits in memory (`invite-join.ts`), never in storage. Once an account is ready the
   // join preview needs Team space on screen: bring it forward then, for that account. A request already previewed
   // by another account still opens, and its dialog refuses to join it under this one (`wrong_account`).
-  const readyAccountKey = snapshot.state === 'ready' && snapshot.identity ? teamSpaceAccountKey(snapshot.identity) : undefined
-  const inviteJoinSerial = inviteJoinRequest?.serial
+  const inviteJoinSerial = teamInviteJoinRequest?.serial
 
   useEffect(() => {
     if (!readyAccountKey || inviteJoinSerial === undefined) {return}
@@ -8915,6 +8975,7 @@ function MatrixAccountView({
           icon: (
             <AtumAssistantAvatar
               className="size-5 shrink-0 rounded-md text-[0.625rem] leading-none"
+              face={matrixRoomAvatarFace(value, appFaceUsers)}
               id={value.id}
               name={title}
             />
@@ -9337,33 +9398,6 @@ function MatrixAccountView({
         <AtumShellFrame
           compact={compact}
           main={() => [
-            (workOnScreen || work?.guest) && work && window.atumMatrix.work ? (
-              <WorkScreen
-                active={workOnScreen}
-                bridge={window.atumMatrix.work}
-                key="work"
-                leadsRow={titleBarLeads}
-                onAddProtons={openTopUp}
-                owner={snapshot.identity?.userId}
-                projection={work}
-                reserveOverlay={facts.overlayWidth > 0}
-                windowControls={
-                  // Every page's title bar leads the same way: the lights, the hide-left-panel
-                  // button, then ← → at the left panel's far edge. Here the panel is the
-                  // view's own thread list, whose edge the view reports (styles.css).
-                  <div className="flex flex-1 items-center gap-2" data-atum-leading-cluster>
-                    <AtumWindowControlsSurface
-                      onToggleSidebar={() => void window.atumMatrix.work?.runCommand?.('sidebar.toggle').catch(() => false)}
-                      reserveLights={!facts.isFullscreen && Boolean(facts.windowButtonPosition)}
-                      showSidebarToggle={work.view === 'ready' && Boolean(window.atumMatrix.work.runCommand)}
-                      sidebarLabel={workBand.toggleSidebar}
-                    />
-                    <span className="flex-1" />
-                    <MatrixNavArrows />
-                  </div>
-                }
-              />
-            ) : null,
             workOnScreen ? null : <section
               // On an app's ground the content card takes the kit theme of the ground's tone
               // (FlowAppLook: a dark ground gets the kit's dark glass and controls); the title band
@@ -9899,7 +9933,37 @@ function MatrixAccountView({
               ) : (
                 conversationContent
               )}
-            </section>
+            </section>,
+            // The retained Work guest comes after the chat: hidden, it is out of flow, and the split's first
+            // child must be the visible pane, whose card and column the split's rules give it (styles.css).
+            // Before the chat it took the first column and wrapped the side panel under it (owner 2026-11-29).
+            (workOnScreen || work?.guest) && work && window.atumMatrix.work ? (
+              <WorkScreen
+                active={workOnScreen}
+                bridge={window.atumMatrix.work}
+                key="work"
+                leadsRow={titleBarLeads}
+                onAddProtons={openTopUp}
+                owner={snapshot.identity?.userId}
+                projection={work}
+                reserveOverlay={facts.overlayWidth > 0}
+                windowControls={
+                  // Every page's title bar leads the same way: the lights, the hide-left-panel
+                  // button, then ← → at the left panel's far edge. Here the panel is the
+                  // view's own thread list, whose edge the view reports (styles.css).
+                  <div className="flex flex-1 items-center gap-2" data-atum-leading-cluster>
+                    <AtumWindowControlsSurface
+                      onToggleSidebar={() => void window.atumMatrix.work?.runCommand?.('sidebar.toggle').catch(() => false)}
+                      reserveLights={!facts.isFullscreen && Boolean(facts.windowButtonPosition)}
+                      showSidebarToggle={work.view === 'ready' && Boolean(window.atumMatrix.work.runCommand)}
+                      sidebarLabel={workBand.toggleSidebar}
+                    />
+                    <span className="flex-1" />
+                    <MatrixNavArrows />
+                  </div>
+                }
+              />
+            ) : null
           ]}
           navigation={
             // Beside the Work view the rail's tips are the system tooltip: the view paints over any DOM tip.

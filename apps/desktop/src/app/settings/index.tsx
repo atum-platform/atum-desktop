@@ -50,6 +50,7 @@ import { NotificationsSettings } from './notifications-settings'
 import { PluginsSettings } from './plugins-settings'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './providers-settings'
 import { SessionsSettings } from './sessions-settings'
+import { ProfileScopeLine, UnavailableSettingsPage } from './settings-scope'
 import type { SettingsPageProps, SettingsView as SettingsViewId } from './types'
 
 // Exported so the tab-link guard test (atum/settings-tab-links.test.tsx) can
@@ -68,8 +69,9 @@ export const LEGACY_SETTINGS_VIEWS: readonly SettingsViewId[] = [
   'about'
 ]
 
-// Account and Protons are durable destinations; retain the old Usage deep link.
-export const ATUM_CONSUMER_SETTINGS_VIEWS: readonly SettingsViewId[] = ['atum:general', 'atum:advanced', 'atum:account', 'notifications', 'atum:protons', 'atum:usage', 'about']
+// Account and Protons are durable destinations; retain the old Usage deep link. Archived chats are an everyday
+// destination too (settings revamp slice 3: "Chat › Archived chats"), never behind Advanced.
+export const ATUM_CONSUMER_SETTINGS_VIEWS: readonly SettingsViewId[] = ['atum:general', 'atum:advanced', 'atum:account', 'notifications', 'sessions', 'atum:protons', 'atum:usage', 'about']
 export const ATUM_ADVANCED_SETTINGS_VIEWS: readonly SettingsViewId[] = LEGACY_SETTINGS_VIEWS.filter(view => view !== 'about')
 
 /** Legacy-only destinations disclose the full navigation under Advanced.
@@ -102,10 +104,19 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
     }
   }, [navigate, search])
 
-  const [activeView, setActiveView] = useRouteEnumParam(
-    'tab',
-    atumShell ? [...ATUM_CONSUMER_SETTINGS_VIEWS, ...ATUM_ADVANCED_SETTINGS_VIEWS] : LEGACY_SETTINGS_VIEWS,
-    (atumShell ? 'atum:general' : 'config:model') as SettingsViewId
+  const allowedViews: readonly SettingsViewId[] = atumShell
+    ? [...ATUM_CONSUMER_SETTINGS_VIEWS, ...ATUM_ADVANCED_SETTINGS_VIEWS]
+    : LEGACY_SETTINGS_VIEWS
+
+  const defaultView = (atumShell ? 'atum:general' : 'config:model') as SettingsViewId
+  const [activeView, setActiveView] = useRouteEnumParam('tab', allowedViews, defaultView)
+
+  // A deep link to an editor this renderer does not have (an old or newer tab) names that state instead of silently
+  // showing the default page as if it were the destination. `mcp` has its own redirect above.
+  const requestedTab = new URLSearchParams(search).get('tab')
+
+  const unavailableTab = Boolean(
+    requestedTab && requestedTab !== 'mcp' && !(allowedViews as readonly string[]).includes(requestedTab)
   )
 
   // Providers subnav (Accounts vs API keys) lives in its own param so each
@@ -312,6 +323,13 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
           onSelect: () => setActiveView('notifications')
         },
         {
+          active: activeView === 'sessions',
+          icon: Archive,
+          id: 'sessions',
+          label: t.settings.nav.archivedChats,
+          onSelect: () => setActiveView('sessions')
+        },
+        {
           active: activeView === 'atum:protons' || activeView === 'atum:usage',
           icon: ProtonMark,
           id: 'atum:protons',
@@ -329,7 +347,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
           active: advancedActive,
           children: advancedEnabled
             ? legacyNavGroups
-                .filter(group => group.id !== 'notifications' && group.id !== 'about')
+                .filter(group => group.id !== 'notifications' && group.id !== 'about' && group.id !== 'sessions')
                 .flatMap(group => [
                   {
                     active: group.active && !group.children?.some(child => child.active),
@@ -391,7 +409,10 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged }: Set
         />
 
         <OverlayMain className="px-0 pb-0 pt-[calc(var(--titlebar-height)+1rem)]">
-          {activeView === 'atum:general' ? (
+          {!unavailableTab && <ProfileScopeLine view={activeView} />}
+          {unavailableTab ? (
+            <UnavailableSettingsPage onOpenSettings={() => setActiveView(defaultView)} />
+          ) : activeView === 'atum:general' ? (
             <AtumConsumerSettings />
           ) : activeView === 'atum:advanced' ? (
             <AtumAdvancedSettings onOpen={setActiveView} />

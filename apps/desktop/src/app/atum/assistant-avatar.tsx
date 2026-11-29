@@ -42,6 +42,7 @@ export function AtumAssistantAvatar({
   avatarUrl,
   brand = false,
   className,
+  face,
   id,
   inset = false,
   mark,
@@ -53,6 +54,8 @@ export function AtumAssistantAvatar({
   /** The master assistant: falls back to the Atum mark, never to an initial. */
   brand?: boolean
   className: string
+  /** `app` for an app's chat identity: a squircle, never a person's circle (src/matrix/avatar-face.ts). */
+  face?: 'app'
   id: string
   /** The mark drawn inside its tile, as an avatar (the chat list's rows). */
   inset?: boolean
@@ -72,6 +75,7 @@ export function AtumAssistantAvatar({
         alt=""
         className={cn('ak-avatar atum-avatar', className, 'object-cover')}
         data-atum-assistant-avatar={rosterAvatar || undefined}
+        data-face={face}
         data-testid={testId}
         onError={() => setFailedUrl(avatarUrl)}
         src={avatarUrl}
@@ -109,6 +113,7 @@ export function AtumAssistantAvatar({
         aria-hidden
         className={cn('ak-avatar atum-avatar', className, 'grid place-items-center bg-(--ak-fill-quiet)')}
         data-atum-assistant-avatar={rosterAvatar || undefined}
+        data-face={face}
         data-testid={testId}
       >
         <span
@@ -129,6 +134,7 @@ export function AtumAssistantAvatar({
         'grid place-items-center bg-(--ak-fill-quiet) font-semibold text-(--ak-ink-2)'
       )}
       data-atum-assistant-avatar={rosterAvatar || undefined}
+      data-face={face}
       data-testid={testId}
     >
       {atumAvatarInitial(name).toLocaleUpperCase()}

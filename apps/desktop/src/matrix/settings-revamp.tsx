@@ -1,4 +1,5 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { AccountSubscriptionsSection, AccountToolsSection } from '@/app/connections/connections-section'
 import { MatrixWorkSettings } from '@/app/work/work-settings'
@@ -70,6 +71,7 @@ import {
   type SettingsSectionId
 } from './settings-index'
 import { useSettingsIndexCopy } from './settings-index-copy'
+import { $settingsAssistantSubject } from './settings-requests'
 import { SettingsRow, SettingsSection, SettingsStatus } from './settings-row'
 import {
   ChatSettingsSection,
@@ -910,6 +912,7 @@ function AdvancedTools({
   snapshot: MatrixSnapshot
 }) {
   const copy = useMatrixSettingsCopy()
+  const index = useSettingsIndexCopy()
   const { locale, t } = useI18n()
   const agents = snapshot.agents ?? []
   const pageAgents = agents.filter(agent => workplaceDeveloperPages(agent, cloudOnly).length > 0)
@@ -917,6 +920,24 @@ function AdvancedTools({
   const [chosen, setChosen] = useState<string | undefined>(fallback)
   const principal = pageAgents.some(agent => agent.principal === chosen) ? chosen : pageAgents[0]?.principal
   const developerPages = workplaceDeveloperPages(agents.find(agent => agent.principal === principal), cloudOnly)
+  const chosenAgent = agents.find(agent => agent.principal === principal)
+
+  // An assistant card's "Advanced settings" (slice 3) names its assistant: the same pages the chooser reaches. Taken once
+  // per request; a principal that is not one of this account's assistants with pages changes nothing.
+  const subject = useStore($settingsAssistantSubject)
+  const seenSubject = useRef(subject?.serial)
+
+  useEffect(() => {
+    if (!subject || subject.serial === seenSubject.current) {
+      return
+    }
+
+    seenSubject.current = subject.serial
+
+    if (pageAgents.some(agent => agent.principal === subject.principal)) {
+      setChosen(subject.principal)
+    }
+  }, [pageAgents, subject])
 
   useEffect(() => {
     if (chosen !== principal) {
@@ -976,7 +997,12 @@ function AdvancedTools({
       )}
       {children}
       {pages && (
-        <SettingsSection data-matrix-advanced-pages title={copy.expertTools}>
+        <SettingsSection
+          data-matrix-advanced-pages
+          // These pages act on one assistant's runtime: say whose before anything opens (plan, scoped pages; mockup st-16).
+          help={chosenAgent ? index.toolsFor(matrixRosterAgentName(chosenAgent, t.matrixShell.assistantName)) : undefined}
+          title={copy.expertTools}
+        >
           {developerPages.map(pageRow)}
         </SettingsSection>
       )}
@@ -1061,7 +1087,7 @@ export function SettingsRevampPane({
   onOpenAdvancedPage?(page: MatrixPageId, agentPrincipal: string): void
   /** Settings › Team Space links: show Team Space (the company opens its own settings there). */
   onOpenTeamSpace?(): void
-  onSelect(section: SettingsSectionId): void
+  onSelect(pane: MatrixSettingsPane): void
   open: boolean
   protons?: MatrixSettingsProtons
   /** The row a row-precise link named (settings-index.ts `SETTINGS_ROW_ROUTES`). */
@@ -1121,7 +1147,7 @@ export function SettingsRevampPane({
         return <TeamSpaceSettingsSection accountKey={accountKey} onClose={onClose} onOpenTeamSpace={onOpenTeamSpace} />
 
       case 'drive':
-        return <DriveSettingsSection />
+        return <DriveSettingsSection onSelect={onSelect} />
 
       case 'store':
         return <StoreSettingsSection onClose={onClose} onSelect={onSelect} />

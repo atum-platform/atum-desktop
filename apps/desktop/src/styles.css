@@ -3759,10 +3759,19 @@ body:has(.atum-shell) [data-slot='sheet-overlay'] {
   margin-inline-start: -0.375rem;
 }
 
-/* An app's icon: a true squircle where the platform supports it, a rounded rectangle elsewhere. */
-.atum-avatar[data-face='app'] {
+/* An app's face: a true squircle where the platform supports it, a rounded rectangle elsewhere.
+   The one shape rule (STYLE.md §5; src/matrix/avatar-face.ts): `data-face="app"` on any face, or
+   on the frame around it, makes it an app; people and assistants stay round. */
+.atum-avatar[data-face='app'],
+.atum-avatar[data-face='app'] .atum-avatar {
   border-radius: 22.5%;
   corner-shape: squircle;
+}
+
+/* Inside an app's frame, its photo lets the frame's ground (the app's accent) show through clear
+   corners, so round artwork still reads as the app's squircle. */
+.atum-avatar[data-face='app'][style*='background'] img.atum-avatar {
+  background: transparent;
 }
 
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
@@ -6242,7 +6251,9 @@ body:has(.atum-shell) .notice-band:focus-visible {
   grid-template-columns: minmax(0, 1fr);
 }
 
-.atum-store-card {
+.atum-store-card,
+.atum-store-app,
+.atum-store-owned {
   position: relative;
   display: flex;
   align-items: center;
@@ -6255,7 +6266,12 @@ body:has(.atum-shell) .notice-band:focus-visible {
   transition: background-color var(--atum-dur-fast) ease-out;
 }
 
-.atum-store-card + .atum-store-card::before {
+/* One hairline between rows on every shelf (items, apps, Purchased): it starts at the words and
+   steps aside under a hovered row. The action is the row's last cell, so every row's Open, Get or
+   price ends on the same right edge. */
+.atum-store-card + .atum-store-card::before,
+.atum-store-app + .atum-store-app::before,
+.atum-store-owned + .atum-store-owned::before {
   position: absolute;
   inset-inline: 4.5rem 0.625rem;
   top: 0;
@@ -6264,12 +6280,18 @@ body:has(.atum-shell) .notice-band:focus-visible {
   content: '';
 }
 
-.atum-store-card:hover {
+.atum-store-card:hover,
+.atum-store-app:hover,
+.atum-store-owned:hover {
   background: var(--ak-fill-quiet, var(--atum-hover));
 }
 
 .atum-store-card:hover::before,
-.atum-store-card:hover + .atum-store-card::before {
+.atum-store-card:hover + .atum-store-card::before,
+.atum-store-app:hover::before,
+.atum-store-app:hover + .atum-store-app::before,
+.atum-store-owned:hover::before,
+.atum-store-owned:hover + .atum-store-owned::before {
   opacity: 0;
 }
 
@@ -6284,9 +6306,11 @@ body:has(.atum-shell) .notice-band:focus-visible {
   align-self: flex-end;
 }
 
-/* A hire or skill that is "Coming soon" (owner, 2026-11-25): greyed, still readable and openable. */
+/* A hire or skill that is "Coming soon" (owner, 2026-11-25): greyed, still readable and openable.
+   An app that cannot open dims only its tile; its line says why. */
 .atum-store-card--soon .atum-store-art,
-.atum-store-card--soon .ak-btn {
+.atum-store-card--soon .ak-btn,
+.atum-store-app[data-store-app-dimmed] [data-app-catalog-avatar] {
   opacity: 0.55;
 }
 
@@ -6442,28 +6466,13 @@ body:has(.atum-shell) .notice-band:focus-visible {
   }
 }
 
-.atum-store-app {
-  display: flex;
-  align-items: center;
-  gap: var(--ak-s3);
-  min-width: 0;
-  padding: var(--ak-s3) var(--ak-s2);
-  border-radius: var(--ak-r-lg);
-  background: transparent;
-}
-
-.atum-store-app + .atum-store-app {
-  border-top: 1px solid var(--ak-line);
-}
-
-.atum-store-app:hover {
-  background: var(--ak-fill-quiet);
-}
-
-.atum-store-app [data-app-catalog-tile] {
+/* An app's icon is the same raised squircle tile as an item's (Atum Kit Store board): artwork
+   drawn round or with clear corners sits on the tile, so every app reads as an app. */
+.atum-store-app [data-app-catalog-avatar] {
+  background-color: var(--ak-surface, var(--atum-card));
   box-shadow:
-    inset 0 0.5px 0 rgba(255, 255, 255, 0.35),
-    0 6px 14px -8px rgba(23, 25, 31, 0.3);
+    0 0 0 0.5px var(--ak-line, var(--atum-line)),
+    var(--ak-shadow-1);
 }
 
 .atum-store-app-actions {
@@ -6474,25 +6483,8 @@ body:has(.atum-shell) .notice-band:focus-visible {
   gap: var(--ak-s1);
 }
 
-/* Purchased (and purchases in progress): a row each — the tile, the name and its state,
-   then what can be done with it. */
-.atum-store-owned {
-  display: flex;
-  align-items: center;
-  gap: 0.875rem;
-  min-width: 0;
-  padding: 0.75rem 0.875rem;
-  border-radius: var(--atum-r-group);
-  background: var(--atum-card);
-  box-shadow: var(--atum-glass-edge);
-}
-
-.atum-store-owned .atum-store-art {
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: 0.75rem;
-  font-size: 1.125rem;
-}
+/* Purchased (and purchases in progress) is the same calm list: the tile, the name and its state,
+   then what can be done with it (the row rules above). */
 
 .atum-store-owned-actions {
   display: flex;
@@ -7968,6 +7960,30 @@ textarea.atum-input.atum-card-field {
   font-size: var(--atum-t-ui);
   line-height: 1.45;
   resize: none;
+}
+
+/* The About editor holds long instructions: a little more air per line, and a hairline over its footer
+   while the body scrolls under it. */
+[data-assistant-card-about-editor] textarea.atum-input.atum-card-field {
+  min-height: min(18rem, 40vh);
+  padding: 0.75rem 0.875rem;
+  line-height: 1.55;
+}
+
+/* Personality: about four lines even when short or empty. */
+[data-assistant-card-about-editor] textarea.atum-input.atum-card-field[data-assistant-card-personality-field] {
+  min-height: calc(4lh + 1.5rem);
+}
+
+.atum-card-about-foot {
+  box-shadow: inset 0 0.5px 0 var(--ak-line);
+}
+
+/* A narrow window: the editor is the whole window, so no rounded corners. */
+@media (max-width: 639px) {
+  body:has(.atum-shell) [data-slot='dialog-content'][data-assistant-card-about-editor] {
+    border-radius: 0;
+  }
 }
 
 body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-editor]) textarea.atum-input.atum-card-field:focus {

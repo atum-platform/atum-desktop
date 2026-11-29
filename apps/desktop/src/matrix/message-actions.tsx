@@ -54,9 +54,12 @@ import { cn } from '@/lib/utils'
 import type { MatrixReaction } from '../../shared/matrix'
 
 import { useChatCopy } from './chat-copy'
+import { type MatrixChatFailure, matrixChatFailureCopy } from './chat-error'
+import { useMatrixCopy } from './copy'
 import { MatrixReportDialog } from './report-dialog'
 import { useMessageLinkCopy } from './team-space/message-link-copy'
 import { usePinnedMessagesCopy } from './team-space/pinned-copy'
+import { reportMatrixWindowFailure } from './window-failure'
 
 /**
  * The quiet controls around a message (launch night): the floating toolbar every message shows
@@ -673,8 +676,40 @@ export function MatrixDeletedMessage() {
 }
 
 /** A message that didn't send: one quiet line and one immediate retry. Delete stays in "…". */
-export function MatrixFailedSend({ disabled, onRetry }: { disabled?: boolean; onRetry(): void }) {
+export function MatrixFailedSend({ failed, offline, onRetry }: {
+  failed: boolean
+  offline?: boolean
+  onRetry(): Promise<void>
+}) {
   const copy = useChatCopy()
+  const { pending } = useMatrixCopy()
+  const { locale } = useI18n()
+  const [retrying, setRetrying] = useState(false)
+  const [failure, setFailure] = useState<MatrixChatFailure>()
+
+  const retry = async () => {
+    setRetrying(true)
+    setFailure(undefined)
+
+    try {
+      await onRetry()
+    } catch (error) {
+      setFailure(reportMatrixWindowFailure('chat.send', error, !offline, true))
+    } finally {
+      setRetrying(false)
+    }
+  }
+
+  // A retry projects as pending until the SDK gets an answer. Keep the state of
+  // the clicked retry while the sending clock supplies that intermediate status.
+  if (!failed) {
+    return null
+  }
+
+  const reason = retrying ? pending
+    : offline ? copy.errorOffline
+    : failure ? matrixChatFailureCopy(failure, copy, locale)
+    : copy.notSent
 
   return (
     <div
@@ -683,8 +718,8 @@ export function MatrixFailedSend({ disabled, onRetry }: { disabled?: boolean; on
       role="status"
     >
       <Info aria-hidden className="ak-icon ak-icon--sm text-(--ak-ink-4)" />
-      <span>{copy.notSentOffline}</span>
-      <button className="ak-btn ak-btn--plain ak-btn--sm" disabled={disabled} onClick={onRetry} type="button">
+      <span>{reason}</span>
+      <button className="ak-btn ak-btn--plain ak-btn--sm" disabled={retrying} onClick={() => void retry()} type="button">
         {copy.tryNow}
       </button>
     </div>

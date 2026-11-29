@@ -184,7 +184,14 @@ announced row. The vendored policy map serves `nhat-thuc` as `openai/gpt-6.1-sol
 - **Kept as main had them:** the accent-folding test names in `model-picker-sections.test.ts`
   and the `binh-minh` de-duplication in `atum-model-menu.tsx`.
 
+The #195 merge (`a8c4f0c4`) keeps main’s rule that an unlinked plan has no rail entry and
+lists only the two served Atum models. The snapshot handler binds app faces and learns
+model names before rendering.
+
 ## Verification
 
 See the PR body for the exact commands and exit codes: the typecheck (boundary, three
 tsconfigs), lint, the affected vitest files, the ACP pytest and `public_guard.py`.
+
+For the #195 merge, all 505 focused Vitest tests passed. The supplemental Matrix app
+test failure and the ESLint import-type error also reproduced on `origin/main`.

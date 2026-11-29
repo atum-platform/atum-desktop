@@ -25,7 +25,7 @@ export interface PickerEffortChoice {
 /**
  * What the column shows for a model, or nothing. A model that takes one level (or none) has no
  * choice to make, so it gets no column: never a control that does nothing. The default is the
- * model's own when it advertises one, else Cân bằng when offered. Absent means the model's own
+ * model's own when it advertises one, else Medium when offered. Absent means the model's own
  * default, so the default level reads as selected. Only the levels a choice can be saved with
  * (low/medium/high) are offered: no backend takes Extra High, and `max` is not a conversation level.
  */

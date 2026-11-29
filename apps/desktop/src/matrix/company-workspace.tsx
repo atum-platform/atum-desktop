@@ -2876,7 +2876,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     : settingsSections[0]?.[0] ?? 'ai'
 
   // Settings › Team Space (plan 2026-11-27): the gear opens that section; it lists this company's tabs and each
-  // opens the company's own settings here. Published for the selected company only, cleared on leaving.
+  // opens the company's own settings here. Published for the selected company only, cleared on leaving it. Slice 3: the
+  // summary outlives this screen (navigation only, like the directory cache), so the avatar's Settings › Team Space shows
+  // the same company and tabs as the gear. Team Space re-reads authority when a tab opens it; the account key fences it.
   const settingsTabsKey = settingsSections.map(([id]) => id).join(',')
   useEffect(() => {
     if (!selectedCompanyId || companyUnavailable) {
@@ -2888,10 +2890,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     $teamSpaceSettingsSummary.set({
       accountKey,
       companyName: companyTitle,
+      ...(viewerRole ? { role: viewerRole } : {}),
       tabs: settingsTabsKey ? (settingsTabsKey.split(',') as CompanySettingsSection[]) : []
     })
-  }, [accountKey, companyTitle, companyUnavailable, selectedCompanyId, settingsTabsKey])
-  useEffect(() => () => $teamSpaceSettingsSummary.set(null), [])
+  }, [accountKey, companyTitle, companyUnavailable, selectedCompanyId, settingsTabsKey, viewerRole])
   const settingsOpenRequest = useStore($teamSpaceSettingsOpen)
   const seenSettingsOpen = useRef<number | undefined>(undefined)
   useEffect(() => {

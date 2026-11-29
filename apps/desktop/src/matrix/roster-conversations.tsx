@@ -27,6 +27,7 @@ import { matrixAgentAttention, useMatrixAttentionNow } from './agent-attention'
 import { AgentPlaceFor } from './agent-place-icon'
 import { agentStatus } from './agent-roster'
 import { useAppCopy } from './app-copy'
+import { $matrixAppFaceUsers, matrixRoomAvatarFace } from './avatar-face'
 import { useChatCopy } from './chat-copy'
 import { matrixChatTitle } from './chat-title'
 import { matrixAgentAccessEnded, useMatrixCloudAccess } from './cloud-access'
@@ -260,12 +261,13 @@ function RosterLines({
  * group's own initial. One-to-one chats and an assistant's histories keep one face: it says who,
  * the title says what it is about. */
 function RoomFace({ room, title }: { room: MatrixRoom; title: string }) {
+  const face = matrixRoomAvatarFace(room, useStore($matrixAppFaceUsers))
   const joined = room.participants?.filter(member => member.membership === 'join').length ?? 0
   const speaker = room.preview && !room.preview.own ? room.preview.sender?.trim() : undefined
   const name = room.assistant && room.name.trim() ? room.name : title
 
   if (room.direct || room.assistant || joined < 3 || !speaker) {
-    return <AtumAssistantAvatar className={AVATAR} id={room.id} name={name} />
+    return <AtumAssistantAvatar className={AVATAR} face={face} id={room.id} name={name} />
   }
 
   return (
@@ -514,8 +516,10 @@ function MatrixAppBotRow({
             // The bot's own Matrix profile photo is the face it actually chats with. The
             // catalog URL stays a fallback: the renderer cannot paint remote images.
             <MatrixMemberAvatar
+              accent={app.accent}
               avatarMxc={room.peerAvatarMxc}
               className={AVATAR}
+              face="app"
               id={app.bot.user_id}
               name={app.bot.display_name}
               presence={false}

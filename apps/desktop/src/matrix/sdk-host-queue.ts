@@ -8,7 +8,7 @@ import type {
 
 import { APP_BOT_ROOM_WAIT_MS } from './app-bot-room-wait'
 import type { MatrixAppBotEvent } from './sdk-app-bot'
-import { MATRIX_SDK_FAILED, matrixSdkCommandError, matrixSdkErrorPayload } from './sdk-error-code'
+import { MATRIX_SDK_FAILED, matrixSdkCommandError, matrixSdkWireErrorPayload } from './sdk-error-code'
 import type { MatrixSdkHostCommand, MatrixSdkHostPort } from './sdk-host-port'
 
 export const MATRIX_SDK_COMMAND_TIMEOUT_MS = 30_000
@@ -217,7 +217,7 @@ export function connectMatrixSdk(
     result: (id, ok, value) => {
       // Copy only declared closed-code/identifier failure data, as process IPC does.
       if (!ok) {
-        queue.result(id, false, structuredClone(matrixSdkErrorPayload(value)))
+        queue.result(id, false, structuredClone(matrixSdkWireErrorPayload(value)))
 
         return
       }

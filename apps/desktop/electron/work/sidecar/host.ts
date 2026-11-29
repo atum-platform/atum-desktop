@@ -8,8 +8,10 @@ import {
   parseWorkAttention,
   parseWorkSidebar,
   WORK_BAND_COMMANDS,
+  WORK_SETTINGS_PAGES,
   type WorkAttentionSnapshot,
   type WorkBandCommand,
+  type WorkSettingsPage,
   type WorkSidebarSnapshot,
   type WorkSurfaceModeSnapshot
 } from '../../../shared/matrix-work'
@@ -45,6 +47,8 @@ interface WorkHostOptions {
   surfaceModeChanged?(snapshot: WorkSurfaceModeSnapshot | null): void
   sidebarChanged?(snapshot: WorkSidebarSnapshot | null): void
   attentionChanged?(snapshot: WorkAttentionSnapshot | null): void
+  /** The live view moved onto (true) or off (false) one of Work's own Settings routes; null when the view went away. */
+  settingsRouteChanged?(onSettings: boolean | null): void
   ready?(): void
   desktopUpdate?: () => WorkDesktopUpdateHandler | undefined
   canStart?(): boolean
@@ -69,6 +73,59 @@ interface WorkBinding {
 
 function sameAccount(a: Account, b?: Account): boolean {
   return a.key === b?.key && a.generation === b.generation && a.root === b.root
+}
+
+/** A Work Settings route (`/settings` or `/settings/...`) on the view's own origin. */
+export function isWorkSettingsUrl(url: string, origin: string): boolean {
+  try {
+    const parsed = new URL(url)
+
+    return parsed.origin === origin && /^\/settings(\/|$)/u.test(parsed.pathname)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Settings › Work, in place: the entry the view is on (its Navigation API key), then T3's own Settings page through
+ * the History API. T3's router (TanStack's browser history) wraps `history.pushState` and routes on it, so the open
+ * thread, its composer and the signed-in page stay as they are; nothing reloads. `routed` is false when the page is not
+ * Atum's Work shell (an older or a foreign page has no `atumWorkCommands`): the caller then loads the route instead.
+ * The path comes from a closed list, so no caller text reaches the page.
+ */
+export function workSettingsRouteScript(path: string): string {
+  return `(() => {
+  const entry = window.navigation?.currentEntry?.key ?? null
+  if (!window.atumWorkCommands) return { entry, routed: false }
+  const state = window.history.state
+  const index = state && typeof state.__TSR_index === 'number' ? state.__TSR_index + 1 : 1
+  const key = Math.random().toString(36).slice(2, 10)
+  window.history.pushState({ __TSR_index: index, key, __TSR_key: key }, '', ${JSON.stringify(path)})
+  return { entry, routed: true }
+})()`
+}
+
+/** Back to the entry the view was on, if T3's history still holds it. True when the view is there (or on its way). */
+export function workEntryReturnScript(entry: string): string {
+  return `(() => {
+  const navigation = window.navigation
+  const key = ${JSON.stringify(entry)}
+  if (!navigation || !navigation.entries().some(each => each.key === key)) return false
+  if (navigation.currentEntry?.key !== key) navigation.traverseTo(key)
+  return true
+})()`
+}
+
+export interface WorkSettingsRouting { entry: string | null; routed: boolean }
+
+function parseRouting(value: unknown): WorkSettingsRouting | null {
+  if (!value || typeof value !== 'object') {return null}
+
+  const row = value as Record<string, unknown>
+
+  return typeof row.routed === 'boolean' && (row.entry === null || (typeof row.entry === 'string' && row.entry.length > 0 && row.entry.length <= 200))
+    ? { entry: row.entry as string | null, routed: row.routed }
+    : null
 }
 
 export class WorkHost {
@@ -223,12 +280,26 @@ export class WorkHost {
     this.viewStartedAt = Date.now()
     this.startupPhases.clear()
 
+    // Whether the view shows one of Work's own Settings pages, from its own navigations (in place or a load).
+    const routed = (_event: unknown, url: string) => {
+      if (this.view === view) {
+        this.options.settingsRouteChanged?.(isWorkSettingsUrl(url, incarnation.origin))
+      }
+    }
+
+    contents.on('did-navigate', routed)
+    contents.on('did-navigate-in-page', routed)
+
     const detach = () => {
+      contents.removeListener('did-navigate', routed)
+      contents.removeListener('did-navigate-in-page', routed)
+
       if (this.view === view) {
         this.view = undefined
         this.options.surfaceModeChanged?.(null)
         this.options.sidebarChanged?.(null)
         this.options.attentionChanged?.(null)
+        this.options.settingsRouteChanged?.(null)
       }
     }
 
@@ -312,6 +383,42 @@ export class WorkHost {
     const ran: unknown = await view.contents.executeJavaScript(`window.atumWorkCommands?.run(${JSON.stringify(command)}) ?? false`)
 
     return this.view === view && ran === true
+  }
+
+  /** The live owner view of the signed-in account, or undefined. */
+  private ownedView(): NonNullable<WorkHost['view']> | undefined {
+    const view = this.view
+
+    return view && this.current() === view.incarnation && !view.contents.isDestroyed() &&
+      this.binding && sameAccount(this.binding.account, this.options.account())
+      ? view
+      : undefined
+  }
+
+  /** Settings › Work: route the live view to one of T3's own Settings pages in place (see `workSettingsRouteScript`). */
+  async routeSettings(page: WorkSettingsPage): Promise<WorkSettingsRouting | null> {
+    const view = this.ownedView()
+
+    if (!view || !(WORK_SETTINGS_PAGES as readonly string[]).includes(page)) {
+      return null
+    }
+
+    const value: unknown = await view.contents.executeJavaScript(workSettingsRouteScript(`/settings/${page}`))
+
+    return this.view === view ? parseRouting(value) : null
+  }
+
+  /** The Settings trip's Back: the view returns to the entry it was on (see `workEntryReturnScript`). */
+  async returnToEntry(entry: string): Promise<boolean> {
+    const view = this.ownedView()
+
+    if (!view || !entry || entry.length > 200) {
+      return false
+    }
+
+    const stepped: unknown = await view.contents.executeJavaScript(workEntryReturnScript(entry))
+
+    return this.view === view && stepped === true
   }
 
   async setSurfaceMode(projectId: string, mode: 'work' | 'code'): Promise<void> {

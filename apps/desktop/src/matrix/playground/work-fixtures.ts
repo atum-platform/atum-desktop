@@ -58,7 +58,14 @@ export function playgroundWork(params: URLSearchParams): { work?: MatrixWorkBrid
     return {}
   }
 
-  let projection = { ...READY, ...STATES[state] }
+  // `workGuest` stands in for main's guest once Work has started: the window keeps it mounted, hidden, while
+  // another page (a chat) is open, as the installed app does.
+  let projection: MatrixWorkProjection = {
+    ...READY,
+    ...STATES[state],
+    ...(params.has('workGuest') ? { guest: { src: 'about:blank#playground-work', partition: 'playground-work' } } : {})
+  }
+
   let consent = consentFixture(params.get('consent'))
   const listeners = new Set<(projection: MatrixWorkProjection | null) => void>()
   const sidebarEdge = Number(params.get('workSidebar') ?? 0)
@@ -105,7 +112,13 @@ export function playgroundWork(params: URLSearchParams): { work?: MatrixWorkBrid
       retry: async () => emit({ view: 'ready' }),
       setWork: async on => emit({ view: on ? 'ready' : 'off' }),
       openPlanConnect: async () => emit({ view: 'ready' }),
-      openSettings: async () => {},
+      // Settings › Work: the view routes to its own page, then the trip's Back returns it to the thread.
+      openSettings: async () => emit({ settingsRoute: true }),
+      leaveSettings: async () => {
+        emit({ settingsRoute: undefined })
+
+        return true
+      },
       readPlanLabels: async () => firstRunLabels,
       readPlanConsent: async () => consent,
       setPlanConsent: async input => {

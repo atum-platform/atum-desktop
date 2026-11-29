@@ -10,6 +10,7 @@ import {
   MatrixError,
   MatrixEvent,
   NotificationCountType,
+  type PendingEventOrdering,
   Room,
   RoomEvent,
   RoomStateEvent,
@@ -55,7 +56,7 @@ vi.mock('matrix-js-sdk', async importOriginal => {
   return {
     ...actual,
     createClient: vi.fn(),
-    IndexedDBStore: class extends actual.MemoryStore {
+    IndexedDBStore: class extends actual.IndexedDBStore {
       async startup() {}
       async save() {}
     }
@@ -84,6 +85,7 @@ afterEach(async () => {
 })
 
 interface RoomOptions {
+  pendingEventOrdering?: PendingEventOrdering
   membership?: string
   inviter?: string
   encrypted?: boolean
@@ -99,7 +101,7 @@ interface RoomOptions {
 function holdRoom(client: MatrixClient, id: string, options: RoomOptions = {}) {
   const userId = client.getSafeUserId()
   const membership = options.membership ?? 'join'
-  const room = new Room(id, client, userId)
+  const room = new Room(id, client, userId, { pendingEventOrdering: options.pendingEventOrdering })
   room.currentState.setStateEvents([
     new MatrixEvent({
       type: EventType.RoomCreate,
@@ -143,11 +145,22 @@ function holdRoom(client: MatrixClient, id: string, options: RoomOptions = {}) {
   return room
 }
 
-async function sdkFor(userId: string, prepare: (client: MatrixClient) => void = () => {}, mode?: 'app-bot') {
+async function sdkFor(
+  userId: string,
+  prepare: (client: MatrixClient) => void = () => {},
+  mode?: 'app-bot',
+  useConfiguredStore = false
+) {
   const actual = await vi.importActual<typeof MatrixSdk>('matrix-js-sdk')
   const client = actual.createClient({ baseUrl: 'https://matrix.test', userId, deviceId: 'DEVICE' })
 
-  vi.mocked(createClient).mockReturnValue(client)
+  vi.mocked(createClient).mockImplementation(options => {
+    if (useConfiguredStore && options.store) {
+      client.store = options.store
+    }
+
+    return client
+  })
   vi.stubGlobal('indexedDB', {})
   vi.spyOn(client, 'initRustCrypto').mockResolvedValue(undefined)
   vi.spyOn(client, 'getCrypto').mockReturnValue({
@@ -189,6 +202,111 @@ async function sdkFor(userId: string, prepare: (client: MatrixClient) => void = 
 
   return { client, sdk, join, offerAppBotEvent, latest: () => snapshots.at(-1)! }
 }
+
+describe('retrying a failed send', () => {
+  it.each([
+    'timeline reset', 'SDK restart', 'discard after restart', 'full local storage', 'thread restart'
+  ] as const)('recovers a failed send through %s', async recovery => {
+    const { IndexedDBStore } = await vi.importActual<typeof MatrixSdk>('matrix-js-sdk')
+    const roomId = `!${recovery.replaceAll(' ', '-')}:test`
+    const body = 'Keep the original message'
+    const threadRootId = recovery === 'thread restart' ? '$root' : undefined
+
+    const start = async (failOnce = false) => {
+      const f = await sdkFor(owner, undefined, undefined, true)
+      // Use the SDK's real pending-event serialization over the same storage on both starts.
+      const options = vi.mocked(f.client.startClient).mock.calls[0]?.[0]
+      const room = holdRoom(f.client, roomId, { pendingEventOrdering: options?.pendingEventOrdering })
+      f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+
+      if (threadRootId) {
+        await room.addLiveEvents([new MatrixEvent({
+          type: EventType.RoomMessage, room_id: roomId, event_id: threadRootId, sender: owner,
+          content: { msgtype: 'm.text', body: 'Original thread' }
+        })], { addToState: false })
+      }
+
+      const request = vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+        if (path.includes('/send/')) {
+          if (failOnce) {
+            failOnce = false
+            throw new MatrixError({ errcode: 'M_RESOURCE_LIMIT_EXCEEDED', error: 'ENOSPC: storage operation failed' }, 400)
+          }
+
+          return { event_id: '$sent' }
+        }
+
+        return {}
+      })
+
+      await f.sdk.command({ kind: 'select', roomId })
+
+      return { ...f, room, request }
+    }
+
+    const messages = (snapshot: MatrixSnapshot) => threadRootId
+      ? snapshot.threads?.find(thread => thread.root.id === threadRootId)?.replies
+      : snapshot.messages
+
+    try {
+      const first = await start(true)
+      const stored = Storage.prototype.setItem
+
+      const storage = recovery === 'full local storage'
+        ? vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
+            if (key === `mx_pending_events_${roomId}`) {
+              throw new DOMException('The disk is full', 'QuotaExceededError')
+            }
+
+            stored.call(this, key, value)
+          })
+        : undefined
+
+      await expect(first.sdk.command({ kind: 'send', roomId, body, threadRootId })).rejects.toMatchObject({
+        message: 'matrix_send_failed_pending',
+        cause: expect.objectContaining({ message: expect.stringContaining('ENOSPC') })
+      })
+      await vi.waitFor(() => expect(messages(first.latest())).toEqual([
+        expect.objectContaining({ body, failed: true })
+      ]))
+      storage?.mockRestore()
+
+      const eventId = messages(first.latest())![0]!.id
+      const failedPath = first.request.mock.calls.find(([, path]) => path.includes('/send/'))?.[1]
+      expect(failedPath).toBeDefined()
+
+      let current = first
+
+      if (recovery === 'SDK restart' || recovery === 'discard after restart' || recovery === 'thread restart') {
+        await first.sdk.stop()
+        stops.pop()
+        current = await start()
+      } else {
+        first.room.resetLiveTimeline()
+      }
+
+      await vi.waitFor(() => expect(messages(current.latest())).toEqual([
+        expect.objectContaining({ id: eventId, body, failed: true })
+      ]))
+
+      if (recovery === 'discard after restart') {
+        await expect(current.sdk.command({ kind: 'discard', roomId, eventId })).resolves.toBeNull()
+        expect(current.latest().messages).toEqual([])
+        expect(current.request.mock.calls.some(([, path]) => path.includes('/send/'))).toBe(false)
+        await expect(current.client.store.getPendingEvents(roomId)).resolves.toEqual([])
+
+        return
+      }
+
+      await expect(current.sdk.command({ kind: 'resend', roomId, eventId })).resolves.toBe('$sent')
+      expect(current.request.mock.calls.filter(([, path]) => path.includes('/send/')).at(-1)?.[1]).toBe(failedPath)
+      expect(messages(current.latest())).toEqual([expect.objectContaining({ id: '$sent', body, failed: false })])
+      await expect(current.client.store.getPendingEvents(roomId)).resolves.toEqual([])
+    } finally {
+      await new IndexedDBStore({ indexedDB, localStorage }).setPendingEvents(roomId, [])
+    }
+  })
+})
 
 describe('joining', () => {
   it('accepts a person’s invitation to a plain chat, and still refuses an ignored inviter', async () => {

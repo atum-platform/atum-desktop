@@ -3,7 +3,7 @@ import { type Locale, useI18n } from '@/i18n'
 import type { MatrixConnectedModelProblem, MatrixEffort } from '../../shared/matrix-models'
 import type { MatrixShelfRetention } from '../../shared/matrix-shelf-models'
 
-import { taglines, thinking } from './model-picker-labels.json'
+import { taglines } from './model-picker-labels.json'
 
 /**
  * The model picker's words. Vietnamese first: short, warm, no "reasoning", "provider" or
@@ -17,8 +17,8 @@ interface ModelPickerCopy {
   taglines: Record<'everyday' | 'hard' | 'flagship', string>
   effort: string
   /**
-   * Every thinking level's label from model-picker-labels.json. This picker draws `low`, `medium` and
-   * `high` (MATRIX_EFFORTS); the others are Work's, and the phone export reads them here.
+   * Every thinking level's label, by the provider's own word (PROVIDER_EFFORT_LABELS). This picker draws
+   * `low`, `medium` and `high` (MATRIX_EFFORTS); the others are Work's, and the phone export reads them here.
    */
   efforts: Record<MatrixEffort | 'none' | 'minimal' | 'xhigh' | 'max', string>
   effortHelp: Record<MatrixEffort, string>
@@ -133,21 +133,37 @@ interface ModelPickerCopy {
 }
 
 /**
- * The words both pickers share (model-picker-labels.json): the thinking heading and levels, and Atum's
- * line-up taglines. Work's picker (atum-work) reads a byte-identical copy of the same file.
+ * The thinking levels by the provider's own words, exactly as Work's picker (T3 Code) shows them: the
+ * descriptor labels Codex, Claude and ACP agents send (Off, Minimal, Low, Medium, High, Extra High,
+ * Max). Owner 2026-11-29: no Atum relabel ("Quick / Balanced") in either picker. They are product
+ * words, not translated, as in Work; only the column heading follows the app's language.
+ */
+const PROVIDER_EFFORT_LABELS: ModelPickerCopy['efforts'] = {
+  none: 'Off',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra High',
+  max: 'Max'
+}
+
+const THINKING_HEADING: Record<Locale, string> = {
+  en: 'Thinking',
+  vi: 'Mức suy nghĩ',
+  ja: '思考の深さ',
+  zh: '思考深度',
+  'zh-hant': '思考深度'
+}
+
+/**
+ * The words both pickers share: the thinking heading and levels, and Atum's line-up taglines
+ * (model-picker-labels.json, which Work keeps a byte-identical copy of).
  */
 function pickerLabels(locale: Locale): Pick<ModelPickerCopy, 'effort' | 'efforts' | 'taglines'> {
   return {
-    effort: thinking.heading[locale],
-    efforts: {
-      none: thinking.levels.none[locale],
-      minimal: thinking.levels.minimal[locale],
-      low: thinking.levels.low[locale],
-      medium: thinking.levels.medium[locale],
-      high: thinking.levels.high[locale],
-      xhigh: thinking.levels.xhigh[locale],
-      max: thinking.levels.max[locale]
-    },
+    effort: THINKING_HEADING[locale],
+    efforts: PROVIDER_EFFORT_LABELS,
     taglines: { everyday: taglines.everyday[locale], hard: taglines.hard[locale], flagship: taglines.flagship[locale] }
   }
 }
