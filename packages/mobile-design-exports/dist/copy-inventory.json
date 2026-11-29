@@ -457,6 +457,12 @@
       ]
     },
     {
+      "source": "apps/desktop/shared/matrix-agent-screen-copy.ts",
+      "tables": [
+        "copy"
+      ]
+    },
+    {
       "source": "apps/desktop/shared/matrix-agent-status-copy.ts",
       "tables": [
         "matrixAgentStatusCopy",
