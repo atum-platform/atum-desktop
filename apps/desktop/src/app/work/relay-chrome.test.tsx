@@ -28,7 +28,7 @@ describe('WorkRelayTurnLine: one line, at most one action, UI chrome only', () =
     line({ kind: 'fallback', at: 'reply', reason: 'mac_off' })
     const shown = screen.getByRole('note')
 
-    expect(shown.textContent).toBe('Nguyệt Thực answered · your Mac was off')
+    expect(shown.textContent).toBe('GPT-6 Luna answered · your Mac was off')
     expect(shown.querySelector('button')).toBeNull()
     expect(shown.dataset.workRelayLine).toBe('fallback')
   })

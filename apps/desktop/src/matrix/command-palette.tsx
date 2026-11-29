@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { type ReactNode, useCallback, useRef } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import { HUD_ITEM } from '@/app/floating-hud'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
@@ -28,6 +28,8 @@ export interface MatrixPaletteAction {
   icon?: ReactNode
   /** A role/verification mark drawn directly after the visible label. */
   adornment?: ReactNode
+  /** Listed only once something is typed (Settings sections found by their old labels), never on the empty palette. */
+  searchOnly?: boolean
   run(): void
 }
 
@@ -90,6 +92,15 @@ export function MatrixCommandPalette({ actions, onCloseAutoFocus, onOpenChange, 
   if (open && !previousOpenPropRef.current) {
     selectingRef.current = false
   }
+
+  const [search, setSearch] = useState('')
+
+  // Each opening starts empty, so the search-only entries are hidden again.
+  useEffect(() => {
+    if (open) {
+      setSearch('')
+    }
+  }, [open])
 
   actionsRef.current = actions
   previousOpenPropRef.current = open
@@ -156,8 +167,9 @@ export function MatrixCommandPalette({ actions, onCloseAutoFocus, onOpenChange, 
     )
   }
 
+  const shown = search.trim() ? actions : actions.filter(action => !action.searchOnly)
   // One group, as before, when the caller lists only actions.
-  const grouped = actions.some(action => action.group && action.group !== 'actions')
+  const grouped = shown.some(action => action.group && action.group !== 'actions')
 
   return (
     <DialogPrimitive.Root onOpenChange={changeOpen} open={open}>
@@ -181,13 +193,14 @@ export function MatrixCommandPalette({ actions, onCloseAutoFocus, onOpenChange, 
             <CommandInput
               aria-label={t.commandCenter.paletteTitle}
               className="text-(length:--atum-t-ui) text-(--atum-ink) placeholder:text-(--atum-ink-faint)"
+              onValueChange={setSearch}
               placeholder={grouped ? chat.paletteSearch : t.commandCenter.searchPlaceholder}
             />
             <CommandList className="dt-portal-scrollbar max-h-[min(24rem,60vh)] p-1.5" label={t.commandCenter.commands}>
               <CommandEmpty>{t.commandCenter.noResults}</CommandEmpty>
               {grouped
                 ? GROUPS.map(group => {
-                    const entries = actions.filter(action => (action.group ?? 'actions') === group)
+                    const entries = shown.filter(action => (action.group ?? 'actions') === group)
 
                     return entries.length > 0 ? (
                       <CommandGroup
@@ -199,7 +212,7 @@ export function MatrixCommandPalette({ actions, onCloseAutoFocus, onOpenChange, 
                       </CommandGroup>
                     ) : null
                   })
-                : actions.map(item)}
+                : shown.map(item)}
             </CommandList>
           </Command>
         </DialogPrimitive.Content>

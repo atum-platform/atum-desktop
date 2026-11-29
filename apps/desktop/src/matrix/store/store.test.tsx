@@ -538,11 +538,11 @@ describe('Matrix Store', () => {
   })
 
   it.each([
-    ['en', 'Store', en],
-    ['vi', 'Cửa hàng', viLocale],
-    ['ja', 'ストア', ja],
-    ['zh', '商店', zh],
-    ['zh-hant', '商店', zhHant]
+    ['en', 'Discover', en],
+    ['vi', 'Khám phá', viLocale],
+    ['ja', '見つける', ja],
+    ['zh', '发现', zh],
+    ['zh-hant', '探索', zhHant]
   ] as const)('calls the place one name, on the rail and on the page, in %s', (locale, title, strings) => {
     const copy = matrixStoreCopy(locale)
     expect(copy.title).toBe(title)

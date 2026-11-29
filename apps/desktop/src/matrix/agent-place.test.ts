@@ -53,15 +53,31 @@ describe('agentPlace', () => {
     })
   })
 
-  it('is unknown, never a guess, when two serving Macs are on (the cloud picks one per turn)', () => {
-    expect(agentPlace({ agent: cloudAgent, plans: plans([mini, air]), selection: onClaude })).toBeUndefined()
+  it('is this Mac when it is one of two serving Macs that are on (owner 2026-11-29: an icon on every agent)', () => {
+    const place = agentPlace({ agent: cloudAgent, plans: plans([mini, { ...air, thisMac: true }]), selection: onClaude })
+
+    expect(place).toEqual({ kind: 'mac', name: 'MacBook Air', machine: 'laptop', online: true })
   })
 
-  it('is unknown when no Mac reports the selected plan, or the account read carried no Macs', () => {
-    expect(agentPlace({ agent: cloudAgent, plans: plans([mini], 'codex'), selection: onClaude })).toBeUndefined()
+  it('is "your Macs" when two serving Macs are on and neither is this one (no receipt names the Mac)', () => {
+    expect(agentPlace({ agent: cloudAgent, plans: plans([mini, air]), selection: onClaude })).toEqual({ kind: 'macs', online: true })
+    // This Mac off does not win over a Mac that is on.
+    expect(
+      agentPlace({ agent: cloudAgent, plans: plans([mini, air, { ...air, id: 'svc-pro', thisMac: true, online: false }]), selection: onClaude })
+    ).toEqual({ kind: 'macs', online: true })
+  })
+
+  it('is "your Macs", dimmed, when every one of several serving Macs is off', () => {
+    const off = [{ ...mini, online: false }, { ...air, online: false }]
+
+    expect(agentPlace({ agent: cloudAgent, plans: plans(off), selection: onClaude })).toEqual({ kind: 'macs', online: false })
+  })
+
+  it('is "your Macs" when no Mac list came with the plan (a plan always answers on a Mac)', () => {
+    expect(agentPlace({ agent: cloudAgent, plans: plans([mini], 'codex'), selection: onClaude })).toEqual({ kind: 'macs', online: true })
     expect(
       agentPlace({ agent: cloudAgent, plans: { published: true, plans: {}, selection: onClaude }, selection: onClaude })
-    ).toBeUndefined()
+    ).toEqual({ kind: 'macs', online: true })
   })
 
   it('is unknown before the plan read settles and when it failed', () => {
@@ -100,5 +116,10 @@ describe('agentPlaceLabel', () => {
     )
     expect(agentPlaceLabel({ kind: 'mac', name: '', machine: 'desktop', online: true }, 'en')).toBe('Working on a Mac')
     expect(agentPlaceLabel({ kind: 'cloud' }, 'vi')).toBe('Đang làm việc trên đám mây')
+    expect(agentPlaceLabel({ kind: 'macs', online: true }, 'en')).toBe('Working on your Macs')
+    expect(agentPlaceLabel({ kind: 'macs', online: false }, 'en')).toBe('Works on your Macs, which are off')
+    for (const locale of ['vi', 'ja', 'zh', 'zh-hant'] as const) {
+      expect(agentPlaceLabel({ kind: 'macs', online: true }, locale)).not.toBe('Working on your Macs')
+    }
   })
 })

@@ -758,7 +758,7 @@ export interface MatrixModelDestinationsOptions {
   deviceNames(): Promise<Record<string, ExecutionDeviceName> | undefined>
   /** Older exact-name enrollments hidden by the registry-name projection. */
   supersededDeviceIds?(): readonly string[]
-  /** The composer's cloud offer (`GET /models`); absent leaves the cloud row on Nguyệt Thực. */
+  /** The composer's cloud offer (`GET /models`); absent leaves the cloud row on GPT-6 Luna. */
   offer(agentPrincipal: string): MatrixModelDestinationOffer | undefined
   /** Which destination answers here now: the cloud, or this Mac. */
   here(agentPrincipal: string): 'cloud' | 'mac'
@@ -866,7 +866,7 @@ export class MatrixModelDestinations {
 
     // The cloud eligibility is the composer's live offer, which can widen without a new
     // destination snapshot (a dispatch change); the Mac rows never depend on it. No offer
-    // is the composer's no-offer state: Nguyệt Thực only.
+    // is the composer's no-offer state: GPT-6 Luna only.
     const offer = this.options.offer(agentPrincipal) ?? { offered: [] }
 
     const offered = new Set(

@@ -10,7 +10,7 @@ import { workRelayServedByName } from '@/app/work/relay-chrome'
 import { WORK_RELAY_PLAN_NAMES, workRelayChipText, workRelayCopy } from '@/app/work/relay-copy'
 import { workRelayFallbackReason, workRelayPickerView } from '@/app/work/relay-view'
 import type { WorkRelayFix, WorkRelayPickerView } from '@/app/work/relay-view'
-import { $work, setWorkActive } from '@/app/work/store'
+import { $work, setWorkActive, useWorkPlansSettled } from '@/app/work/store'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
@@ -342,7 +342,7 @@ export function MatrixModelPicker({
   managed?: boolean
   /** This agent answers in the cloud: its model is the platform's choice. */
   cloud?: boolean
-  /** The platform's offer for this cloud agent; absent falls back to Nguyệt Thực only. */
+  /** The platform's offer for this cloud agent; absent falls back to GPT-6 Luna only. */
   cloudChoice?: MatrixCloudModelChoiceView
   /** The default for the destination that answers here (`atum.model-choice/1.3`); a room pick wins. */
   destinationDefault?: MatrixModelId
@@ -378,7 +378,7 @@ export function MatrixModelPicker({
    * A row that opens this picker, replacing the composer's model pill. As a function it learns the
    * Mac plan's model when one answers (the chip's own name), so the row and the chip never disagree.
    */
-  trigger?: ReactNode | ((answering: { plan?: string; effort?: string }) => ReactNode)
+  trigger?: ReactNode | ((answering: { plan?: string; effort?: string; loading?: boolean }) => ReactNode)
   /** Controlled open state, for a surface whose row owns it. */
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -394,6 +394,7 @@ export function MatrixModelPicker({
   const copy = t.matrixShell
   const words = useModelPickerCopy()
   const work = useStore($work)
+  const workPlansReady = useWorkPlansSettled()
   const workHere = Boolean(work)
   const accountConnections = useStore($accountConnections)
   const planStatusRevision = work?.planStatusRevision
@@ -519,7 +520,7 @@ export function MatrixModelPicker({
       : cloudSubscription.displayName
     : undefined
 
-  // Only aliases the server lists as eligible now; with no offer, Nguyệt Thực alone.
+  // Only aliases the server lists as eligible now; with no offer, GPT-6 Luna alone.
   const cloudOffered = cloud
     ? new Set<MatrixModelId>([
         MATRIX_DEFAULT_MODEL,
@@ -748,7 +749,8 @@ export function MatrixModelPicker({
             id: homeOption ? homeRouteId(homeOption) : matrixModelRouteId('atum', model ?? 'thai-cuc'),
             provider: 'atum',
             model: model ?? 'thai-cuc',
-            name: homeOption?.modelLabel ?? name,
+            // Atum's rows always carry the real name: another Mac's older build may still send a moniker.
+            name,
             providerLabel: atumProvider,
             accountLabel: atumProvider,
             connection: 'local',
@@ -2593,6 +2595,13 @@ export function MatrixModelPicker({
   }
 
 
+  // Until Work's providers answer and this agent's plan read lands, the chip names nothing and warns
+  // of nothing: any name would be a guess, and a plan read made before Work is up says every plan is
+  // off (owner 2026-11-29: the launch showed the old default and then plan errors). A pick in flight
+  // still names itself; a failed read (null) falls back as before.
+  const chipUnknown = Boolean(readAgentPlans) && !pendingCloudSubscription && !pendingModel && !pendingHome &&
+    (!workPlansReady || agentPlans === undefined)
+
   // The saved plan cannot answer now: the chip carries one danger glyph and says why. The account
   // read (while the card is open) is fresher than the snapshot; both go through the adapter.
   // Only while the chip names that plan: a home whose current model is another one answers.
@@ -2628,7 +2637,7 @@ export function MatrixModelPicker({
 
   // Relay R1: the selected plan's own warning (greyed, at its limit, or the last turn fell back). Never for a held run.
   const relayChip =
-    relayCurrent && !pendingCloudSubscription && selectedRelay?.view.chip
+    !chipUnknown && relayCurrent && !pendingCloudSubscription && selectedRelay?.view.chip
       ? workRelayChipText(selectedRelay.view.chip, {
           words: relayWords,
           plan: relayPlanName,
@@ -2638,7 +2647,7 @@ export function MatrixModelPicker({
         })
       : undefined
 
-  const chipWarning = relayChip ??
+  const chipWarning = chipUnknown ? undefined : relayChip ??
     (chipDown && savedCloudPlan
       ? words.planUnavailable[chipDown](
           savedCloudPlan.source === 'openrouter_free' ? 'Atum Free'
@@ -2695,14 +2704,16 @@ export function MatrixModelPicker({
     <Popover onOpenChange={changeOpen} open={open}>
       {trigger ? (
         <PopoverTrigger asChild>{typeof trigger === 'function'
-          ? trigger({ ...(shownPlanName ? { plan: shownPlanName } : {}), ...(answeringEffort ? { effort: answeringEffort } : {}) })
+          ? trigger(chipUnknown
+            ? { loading: true }
+            : { ...(shownPlanName ? { plan: shownPlanName } : {}), ...(answeringEffort ? { effort: answeringEffort } : {}) })
           : trigger}</PopoverTrigger>
       ) : (
         <Tip label={chipWarning ?? copy.modelPicker}>
           <PopoverTrigger asChild>
             <button
               aria-label={
-                named
+                named && !chipUnknown
                   ? `${copy.modelPicker}: ${label}${chipWarning && chipDown !== 'reconnect' ? ` · ${chipWarning}` : ''}`
                   : copy.modelPicker
               }
@@ -2728,14 +2739,18 @@ export function MatrixModelPicker({
                 />
               )}
               {/* T3's chip: the answering model's mark before its name, no chevron (owner 2026-11-24). */}
-              {!chipWarning && (
+              {!chipWarning && !chipUnknown && (
                 <PickerRouteMark
                   className="size-(--mp-trigger-mark)"
                   route={chipRoute}
                   shelf={currentRoute ? shelfById.get(currentRoute.id) : undefined}
                 />
               )}
-              <span className="truncate">{chipLabel}</span>
+              {chipUnknown ? (
+                <span aria-hidden className="inline-block h-2.5 w-16 animate-pulse rounded-sm bg-current/20" data-matrix-model-loading />
+              ) : (
+                <span className="truncate">{chipLabel}</span>
+              )}
             </button>
           </PopoverTrigger>
         </Tip>

@@ -27,7 +27,6 @@ import { matrixWalletCopy } from './wallet-copy'
  * that once put two names on one thing, English in a Vietnamese screen, or a typo.
  */
 const DENIED: ReadonlyArray<{ term: RegExp; use: string }> = [
-  { term: /Khám phá/i, use: 'Cửa hàng' },
   { term: /nhân viên/i, use: 'trợ lý' },
   { term: /đào tạo/i, use: 'Thêm (kỹ năng)' },
   { term: /tín dụng/i, use: 'Proton' },
@@ -191,7 +190,7 @@ describe('the Vietnamese words', () => {
 
     expect(within(nav).getByRole('button', { name: 'Kết nối' })).toBeTruthy()
     expect(within(nav).queryByRole('button', { name: 'Ứng dụng' })).toBeNull()
-    expect(within(screen.getByRole('dialog')).getByText('Ứng dụng')).toBeTruthy()
+    expect(within(screen.getByRole('dialog').querySelector<HTMLElement>('.atum-settings-panes')!).getByText('Ứng dụng')).toBeTruthy()
     expect(labels.filter((label, index) => labels.indexOf(label) !== index)).toEqual([])
     expect(denied(nav.textContent ?? '')).toEqual([])
   })

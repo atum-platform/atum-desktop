@@ -178,8 +178,8 @@ export function MatrixRailAccount({
               data-matrix-rail-account
               type="button"
             >
-              <span className="atum-rail-account-face grid size-7 place-items-center">
-                <OwnAvatar className="size-7 rounded-(--atum-r-control) text-[0.75rem]" snapshot={snapshot} />
+              <span className="atum-rail-account-face grid size-9 place-items-center">
+                <OwnAvatar className="size-9 rounded-full text-[0.8125rem]" snapshot={snapshot} />
               </span>
               {attentionLabel && (
                 <span

@@ -165,7 +165,7 @@ describe('the cloud models the sheet offers', () => {
     ])
 
     expect(models.map(model => [model.model, model.providerLabel, model.modelLabel, model.effort])).toEqual([
-      ['nguyet-thuc', 'Atum', 'Nguyệt Thực 1.3', 'medium'],
+      ['nguyet-thuc', 'Atum', 'GPT-6 Luna', 'medium'],
       ['opus', 'OpenRouter', 'Claude Opus 5.5', 'high']
     ])
     expect(models[1]?.shelf).toEqual(opus)
@@ -277,14 +277,14 @@ describe('this Mac as a place to move to', () => {
         source: 'atum',
         providerLabel: 'Atum',
         state: 'available',
-        models: [{ model: 'nguyet-thuc', modelLabel: 'Nguyet Thuc 1.3', efforts: ['medium'], defaultEffort: 'medium' }]
+        models: [{ model: 'nguyet-thuc', modelLabel: 'GPT-6 Luna', efforts: ['medium'], defaultEffort: 'medium' }]
       }
     ])
 
     expect(here(owner({ eligibility: 'ready' }, { catalogs: { [ME]: catalog } })).models).toEqual([
       expect.objectContaining({
         model: 'nguyet-thuc',
-        modelLabel: 'Nguyệt Thực 1.3',
+        modelLabel: 'GPT-6 Luna',
         providerLabel: 'Atum',
         source: 'atum'
       })

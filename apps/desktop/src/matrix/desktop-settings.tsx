@@ -15,6 +15,7 @@ import { Info } from '@/lib/icons'
 import { ATUM_LINKS } from './atum-links'
 import { $matrixDesktopServices, useMatrixDesktopServicesCopy } from './desktop-services'
 import { useMatrixSettingsCopy } from './settings-copy'
+import { useSettingsIndexCopy } from './settings-index-copy'
 import { SettingsLinkRow, SettingsRow, SettingsSection } from './settings-row'
 import { SoftwareUpdate } from './updates/presentation'
 import { SidebarUpdatePill, UPDATE_RELEASE_HISTORY } from './updates/sidebar-pill'
@@ -119,12 +120,12 @@ export function MatrixUpdateSettings() {
 }
 
 /**
- * Settings › Help: "Help improve Atum" (sharing, and the way to send feedback). Feedback opens its
- * own sheet, so Settings steps aside. The version and its update live in Settings › General.
+ * Settings › Privacy & security › Reporting (plan slice 2): whether usage counts and error details are shared. A diagnostic
+ * consent, so it sits with the other privacy choices, apart from the installed build and its update (General).
  */
-export function MatrixDesktopSettings({ onOpenFeedback }: { onOpenFeedback(): void }) {
+export function MatrixReportingSettings() {
   const copy = useMatrixDesktopServicesCopy()
-  const settings = useMatrixSettingsCopy()
+  const index = useSettingsIndexCopy()
   const { failed, set, status, writing } = useUsageSharing()
 
   if (!status || !window.atumDesktopServices) {
@@ -132,35 +133,50 @@ export function MatrixDesktopSettings({ onOpenFeedback }: { onOpenFeedback(): vo
   }
 
   return (
-    <>
-      <SettingsSection title={settings.improve}>
-        <div className="atum-settings-item">
-          <SettingsRow
-            as="label"
-            control={
-              <Switch
-                aria-label={copy.share}
-                checked={status.reporting.enabled}
-                disabled={writing}
-                onCheckedChange={enabled => void set(enabled)}
-              />
-            }
-            help={copy.shareHelp}
-            title={copy.share}
-          />
-          {failed && (
-            <NoticeBand role="status" tone="notice">
-              {copy.preferenceFailed}
-            </NoticeBand>
-          )}
-        </div>
-        {status.reporting.configured && (
-          <SettingsLinkRow data-matrix-open-feedback onClick={onOpenFeedback}>
-            {copy.feedbackOpen}
-          </SettingsLinkRow>
+    <SettingsSection data-matrix-reporting title={index.reporting}>
+      <div className="atum-settings-item">
+        <SettingsRow
+          as="label"
+          control={
+            <Switch
+              aria-label={copy.share}
+              checked={status.reporting.enabled}
+              disabled={writing}
+              onCheckedChange={enabled => void set(enabled)}
+            />
+          }
+          help={copy.shareHelp}
+          title={copy.share}
+        />
+        {failed && (
+          <NoticeBand role="status" tone="notice">
+            {copy.preferenceFailed}
+          </NoticeBand>
         )}
-      </SettingsSection>
-    </>
+      </div>
+    </SettingsSection>
+  )
+}
+
+/**
+ * Settings › Help: "Help improve Atum", the way to send feedback. Feedback opens its own sheet, so Settings steps aside.
+ * Sharing usage moved to Privacy & security › Reporting; the version and its update live in General.
+ */
+export function MatrixDesktopSettings({ onOpenFeedback }: { onOpenFeedback(): void }) {
+  const copy = useMatrixDesktopServicesCopy()
+  const settings = useMatrixSettingsCopy()
+  const status = useStore($matrixDesktopServices)
+
+  if (!status || !window.atumDesktopServices || !status.reporting.configured) {
+    return null
+  }
+
+  return (
+    <SettingsSection title={settings.improve}>
+      <SettingsLinkRow data-matrix-open-feedback onClick={onOpenFeedback}>
+        {copy.feedbackOpen}
+      </SettingsLinkRow>
+    </SettingsSection>
   )
 }
 

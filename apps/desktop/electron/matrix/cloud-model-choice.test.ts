@@ -27,7 +27,7 @@ function snapshot(overrides: { offered?: readonly string[]; current?: string; re
     models: [
       {
         alias: 'nguyet-thuc',
-        displayName: 'Nguyệt Thực 1.3',
+        displayName: 'GPT-6 Luna',
         providerModel: 'openai/gpt-6-luna',
         contextBudget: 1000000,
         outputBudget: 16384,
@@ -40,7 +40,7 @@ function snapshot(overrides: { offered?: readonly string[]; current?: string; re
       },
       {
         alias: 'nhat-thuc',
-        displayName: 'Nhật Thực 1.1',
+        displayName: 'GPT-6.1 Terra',
         providerModel: 'openai/gpt-6.1-sol',
         contextBudget: 120000,
         outputBudget: 16384,

@@ -978,7 +978,7 @@ describe('a pick racing the periodic read (owner 2026-11-11: “it keeps switchi
     await subject.read(PRINCIPAL)
     expect(subject.cloudChoice(PRINCIPAL)).toMatchObject({ source: 'chatgpt_plan' })
 
-    // The minute's refresh is on the wire when the owner clicks Nhật Thực.
+    // The minute's refresh is on the wire when the owner clicks GPT-6.1 Terra.
     const refresh = subject.read(PRINCIPAL)
     expect(await subject.write(PRINCIPAL, 'cloud', 'nhat-thuc')).toBe(true)
     late.resolve({ status: 200, value: before })

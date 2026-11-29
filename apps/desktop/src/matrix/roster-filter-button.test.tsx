@@ -70,6 +70,36 @@ describe('Chat roster filter button', () => {
     expect(onValueChange).toHaveBeenCalledWith('groups')
   })
 
+  it('chooses what the search looks through inside the menu (owner 2026-11-29)', async () => {
+    const onSearchScopeChange = vi.fn()
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixRosterFilterButton available={['all']} onSearchScopeChange={onSearchScopeChange} onValueChange={() => {}}
+          searchScope="plain" value="all" />
+      </I18nProvider>
+    )
+
+    // Nothing to filter by yet still opens the menu: the search scope is always there.
+    const trigger = screen.getByRole('button', { name: 'Filter' })
+
+    expect(trigger.hasAttribute('disabled')).toBe(false)
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+
+    expect(await screen.findByText('Search in')).toBeTruthy()
+    expect(screen.getByRole('menuitemradio', { name: 'Plain chats' }).getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Private · This device' }))
+    expect(onSearchScopeChange).toHaveBeenCalledWith('device')
+
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixRosterFilterButton available={['all']} onSearchScopeChange={onSearchScopeChange} onValueChange={() => {}}
+          searchScope="device" value="all" />
+      </I18nProvider>
+    )
+    expect(screen.getByRole('button', { name: 'Filter: Private · This device' }).hasAttribute('data-active')).toBe(true)
+  })
+
   it('names the active filter on the button', () => {
     render(
       <I18nProvider configClient={null} initialLocale="en">

@@ -1,15 +1,19 @@
-import { atom } from 'nanostores'
-
 import { closeAssistantCard } from './assistant-card/store'
+import type { MatrixSettingsPane } from './settings-index'
+import { requestMatrixSettings } from './settings-requests'
 
 /**
- * Something outside Settings asked for Settings › Connections (the Mac sources band, a "Can use"
- * row that needs a fix). One count per request; the window opens the pane once (app.tsx).
+ * Something outside Settings asked for an account page: the Mac sources band (Connections › Knowledge sources) or a "Can
+ * use" row that needs a fix (Devices & Macs › Your Macs, where the Mac rows live since slice 2). It goes through the one
+ * Settings request, so the window opens the page once (app.tsx).
  */
-export const $matrixConnectionsRequests = atom(0)
-
-export function openMatrixConnections(): void {
+export function openMatrixConnections(pane: MatrixSettingsPane = 'knowledgeSources'): void {
   // The assistant card sits above Settings; the fix lives on the account page, so it steps aside.
   closeAssistantCard()
-  $matrixConnectionsRequests.set($matrixConnectionsRequests.get() + 1)
+  requestMatrixSettings(pane)
+}
+
+/** A Mac that needs something: Devices & Macs, on the Your Macs rows. */
+export function openMatrixYourMacs(): void {
+  openMatrixConnections('yourMacs')
 }

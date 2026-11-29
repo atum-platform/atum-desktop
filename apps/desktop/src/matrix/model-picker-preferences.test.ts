@@ -98,7 +98,7 @@ describe('model-picker presentation preferences', () => {
   })
 
   it('searches model, provider and account labels accent-insensitively', () => {
-    const item = route('Nguyệt-Thực', { name: 'Nguyệt Thực', providerLabel: 'Atum', accountLabel: 'Gói Atum' })
+    const item = route('Nguyệt-Thực', { name: 'GPT-6 Luna', providerLabel: 'Atum', accountLabel: 'Gói Atum' })
 
     expect(matrixModelRouteMatches(item, 'nguyet')).toBe(true)
     expect(matrixModelRouteMatches(item, 'ATUM')).toBe(true)

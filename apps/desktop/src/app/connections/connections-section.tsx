@@ -23,16 +23,25 @@ import { firstRunConnectionsCopy } from './first-run-copy'
 import {
   $firstRunAutoEnabled,
   $firstRunLabels,
+  $firstRunOpenCodeGo,
   loadFirstRunLabels,
   requestFirstRunRepick,
   setFirstRunAutoEnabled
 } from './first-run-store'
 import { LocalPlanRows } from './local-plan-rows'
-import { $accountConnections, type ConnectionsBridge, loadAccountConnections, openAccountConnect } from './store'
+import {
+  $accountConnections,
+  $accountConnectProgress,
+  type ConnectionsBridge,
+  loadAccountConnections,
+  openAccountConnect
+} from './store'
 import {
   accountPlanMacNames,
   type AccountPlanRow,
   accountPlanRows,
+  type AccountPlanUse,
+  accountPlanUse,
   accountToolRows,
   homeHubName
 } from './view'
@@ -116,15 +125,31 @@ export function AccountSubscriptionsSection({
   const copy = connectionsCopy(locale)
   const planStatusRevision = useStore($work)?.planStatusRevision
   const view = useAccountConnections(planStatusRevision)
+  const labels = useStore($firstRunLabels)
+  const progress = useStore($accountConnectProgress)
+  const knownOpenCodeGo = useStore($firstRunOpenCodeGo)
+  // The one account projection the first chat reads too (view.ts `accountPlanUse`): Ready rows first, as there.
+  const useRank: Record<AccountPlanUse, number> = { ready: 0, signing_in: 1, connect: 2 }
+
   const rows = accountPlanRows(view)
+    .map(row => ({ row, use: accountPlanUse(row, labels?.[row.plan], progress) }))
+    .sort((left, right) => useRank[left.use] - useRank[right.use])
+
   const opencode = useMatrixSubscriptions(scopeKey)
-  const opencodeConnected = subscriptionProviderStatus(opencode.status, 'opencode-go')?.connected === true
+  const opencodeRead = subscriptionProviderStatus(opencode.status, 'opencode-go')
+  const opencodeConnected = opencodeRead ? opencodeRead.connected === true : knownOpenCodeGo
+
+  // A key connected or removed here shows the same way in the first chat's rows.
+  useEffect(() => {
+    if (opencodeRead) {
+      $firstRunOpenCodeGo.set(opencodeRead.connected === true)
+    }
+  }, [opencodeRead])
   const free = opencode.status?.atumFree
   const [freeBusy, setFreeBusy] = useState(false)
   const [freeError, setFreeError] = useState(false)
   const [keyDialog, setKeyDialog] = useState<'connect' | 'manage' | null>(null)
   const firstRun = firstRunConnectionsCopy(locale)
-  const labels = useStore($firstRunLabels)
   const automatic = useStore($firstRunAutoEnabled)
   const { inUse, refresh: refreshInUse } = usePlansInUse(bridge)
 
@@ -167,11 +192,11 @@ export function AccountSubscriptionsSection({
   }
 
   return (
-    <SettingsSection data-matrix-settings-section="subscriptions" title={copy.subscriptions}>
-      {rows.map(row => (
+    <SettingsSection data-matrix-settings-section="subscriptions" title={copy.aiPlans}>
+      {rows.map(({ row, use }) => (
         <SettingsRow
           control={
-            row.state === 'connected' && inUse.has(row.plan) && bridge?.revokePlanConsent ? (
+            use === 'ready' && inUse.has(row.plan) && bridge?.revokePlanConsent ? (
               <button
                 className="ak-btn ak-btn--sm"
                 data-atum-connection-action="stop-using"
@@ -180,27 +205,33 @@ export function AccountSubscriptionsSection({
               >
                 {firstRun.stopUsing}
               </button>
-            ) : row.state === 'not_connected' || row.state === 'needs_attention' ? (
+            ) : use !== 'ready' ? (
               <button
                 className="ak-btn ak-btn--sm"
                 data-atum-connection-action="connect"
+                disabled={use === 'signing_in'}
                 onClick={() => openAccountConnect(row.plan)}
                 type="button"
               >
                 {copy.connect}
               </button>
-            ) : row.here && bridge ? (
+            ) : (row.here || labels?.[row.plan]?.state === 'ready') && bridge ? (
               <button className="ak-btn ak-btn--sm ak-btn--plain" data-atum-connection-action="manage" onClick={() => manage(row)} type="button">
                 {copy.manage}
               </button>
             ) : undefined
           }
           data-atum-connection={row.plan}
-          data-atum-connection-state={row.state}
+          data-atum-connection-state={use === 'ready' && row.state === 'not_connected' ? 'connected' : row.state}
+          data-atum-connection-use={use}
           help={
-            row.state === 'connected' && inUse.has(row.plan)
+            use === 'ready' && inUse.has(row.plan)
               ? firstRun.inUse(labels?.[row.plan]?.label ?? ACCOUNT_PLAN_NAMES[row.plan])
-              : accountPlanLine(row, copy)
+              : use === 'signing_in'
+                ? firstRun.finishInBrowser
+                : use === 'ready' && row.state === 'not_connected'
+                  ? copy.onMacs(copy.thisMac)
+                  : accountPlanLine(row, copy)
           }
           key={row.plan}
           lead={<AccountPlanMark plan={row.plan} size="sm" />}

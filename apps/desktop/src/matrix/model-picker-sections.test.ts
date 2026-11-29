@@ -32,8 +32,9 @@ function route(provider: string, model: string, options: Partial<MatrixModelRout
   }
 }
 
-const NGUYET = route('atum', 'nguyet-thuc', { name: 'Nguyệt Thực 1.3', providerLabel: 'Atum' })
-const NHAT = route('atum', 'nhat-thuc', { name: 'Nhật Thực 1.1', providerLabel: 'Atum' })
+// Accented test names, so the search's accent folding is exercised (Atum's real names have none).
+const NGUYET = route('atum', 'nguyet-thuc', { name: 'Café Modèl', providerLabel: 'Atum' })
+const NHAT = route('atum', 'nhat-thuc', { name: 'Crème Brûlée', providerLabel: 'Atum' })
 const LUNA = route('openai-codex', 'gpt-5.6-luna', { current: true })
 const GPT6 = route('openai-codex', 'gpt-6-luna')
 const SOL = route('openai-codex', 'gpt-6-sol')
@@ -191,8 +192,8 @@ describe('the model card’s sections', () => {
     expect(models(list, PICKER_DEFAULTS_SECTION)).toEqual(['gpt-6-sol'])
     expect(models(list, pickerProviderSectionId('openai-codex'))).toEqual(['gpt-6-luna'])
 
-    // Atum's own models, by their accented names, and more than one word narrows.
-    expect(models(sections({ atum: [NGUYET, NHAT], query: 'nhat thuc' }), PICKER_DEFAULTS_SECTION)).toEqual([
+    // Accented names, and more than one word narrows.
+    expect(models(sections({ atum: [NGUYET, NHAT], query: 'creme brulee' }), PICKER_DEFAULTS_SECTION)).toEqual([
       'nhat-thuc'
     ])
 

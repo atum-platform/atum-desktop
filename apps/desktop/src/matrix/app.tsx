@@ -153,7 +153,8 @@ import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
 import {
   isMatrixTransientLine,
   matrixHideEndedTransientLines,
-  matrixLiveWorkingLine
+  matrixLiveWorkingLine,
+  matrixWorkingLine
 } from '../../shared/matrix-transient-lines'
 import { matrixTurnQuote } from '../../shared/matrix-turn-intake'
 import type { MatrixWindowFacts } from '../../shared/matrix-window'
@@ -173,6 +174,9 @@ import { useMatrixAgentHandleBackfill } from './agent-handle-backfill'
 import { agentTitleHomeControlShown, MatrixAgentTitlePlace } from './agent-home-control'
 import { bindAgentPlansAccount } from './agent-plans-store'
 import { NewAssistantButton } from './agent-roster'
+import { agentScreenAutoOpen, agentScreenNativeRunning } from './agent-screen/auto-open'
+import { agentScreenTransport } from './agent-screen/transport'
+import { useAgentScreenStatus } from './agent-screen/use-status'
 import { authorizedBotApi, botApiAppForMessage, isBotApiRoom } from './app-bots/bot-api'
 import { MatrixBotApiKeyboard, MatrixBotApiText } from './app-bots/bot-api-text'
 import { MatrixBotApiPhotoView } from './app-bots/bot-photo'
@@ -291,7 +295,6 @@ import {
   composerPlusKinds,
   ComposerPlusMenu
 } from './composer-plus'
-import { $matrixConnectionsRequests } from './connections-request'
 import { ConversationMembership, MatrixMembers, MatrixMembersButton } from './conversation-controls'
 import { useConversationCopy } from './conversation-copy'
 import { conversationMainInstead, resolveProjectedConversation } from './conversation-marker'
@@ -471,7 +474,7 @@ import {
   rightPanelToggleCopy,
   setMatrixRightPanel
 } from './right-panel'
-import { anyAgentPrompts, assistantTarget, primaryAgent, snapshotForRoom } from './room-agent'
+import { anyAgentPrompts, assistantTarget, primaryAgent, roomAgentActivity, snapshotForRoom } from './room-agent'
 import { RoomUpgradeBand } from './room-upgrade-band'
 import { MatrixRosterConversations } from './roster-conversations'
 import { useRosterCopy } from './roster-copy'
@@ -490,6 +493,9 @@ import { matrixPrimaryAgentName, matrixRosterAgentName, projectMatrixRoster } fr
 import { matrixAgentConversationRoom } from './roster-preview'
 import { $matrixDeviceToShow, VerificationPrompt } from './security-panel'
 import { MatrixSendState } from './send-state'
+import { SETTINGS_SEARCH_ALIASES, type SettingsSectionId } from './settings-index'
+import { settingsIndexCopy } from './settings-index-copy'
+import { $matrixSettingsRequest } from './settings-requests'
 import { type MatrixSettingsPane, MatrixSettingsSheet } from './settings-sheet'
 import { MatrixSignIn } from './sign-in'
 import { MatrixStartChatButton } from './start-chat'
@@ -595,9 +601,6 @@ declare global {
     atumMatrix: MatrixUiBridge
   }
 }
-
-/** The working line's Watch stays hidden until a cloud agent's screen can be watched (owner 2026-11-21). */
-const DESK_WATCH_SHOWN: boolean = false
 
 const initial: MatrixSnapshot = {
   state: 'signed_out',
@@ -2452,7 +2455,7 @@ function MatrixComposer({
   // composer enforces), so a cloud assistant's chat offers the attach entry like any other.
   const cloudAssistant = Boolean(cloudRoomAgent(snapshot, room))
   // This room's agent answers in the cloud: its model is the server's choice, read from the
-  // platform's model-choice offer (`cloudModel`). No offer leaves Nguyệt Thực, as before.
+  // platform's model-choice offer (`cloudModel`). No offer leaves GPT-6 Luna, as before.
   const roomAgent = snapshot.agents?.find(agent => agent.principal === room.agentPrincipal)
   const cloudAnswering = roomAgent?.answering === 'cloud'
   // The selected room's own assistant, not the default one: an agent's model catalog is its own.
@@ -4133,18 +4136,22 @@ function MatrixComposer({
                 >
                   <span aria-hidden className="block size-2.5 rounded-[0.1875rem] bg-current" />
                 </button>
-              ) : !disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
-                !threadRootId && !recipient && !directBotId && !mode && !staged && !draftText.trim() &&
-                voiceRoom && window.atumMatrix.voice ? (
-                <MatrixVoiceStart start={() => void voiceNote.start()} />
               ) : (
-                <MatrixSendButton
-                  disabled={disabled || paused || sending}
-                  editing={mode?.kind === 'edit'}
-                  file={Boolean(staged) && mode?.kind !== 'edit'}
-                  label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
-                  onSendFile={() => void sendMessage('', staged).catch(() => {})}
-                />
+                <>
+                  {/* Voice notes sit beside Send, never in its place (owner 2026-11-29). */}
+                  {!disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
+                    !threadRootId && !recipient && !directBotId && !mode && !staged && !draftText.trim() &&
+                    voiceRoom && window.atumMatrix.voice && (
+                    <MatrixVoiceStart start={() => void voiceNote.start()} />
+                  )}
+                  <MatrixSendButton
+                    disabled={disabled || paused || sending}
+                    editing={mode?.kind === 'edit'}
+                    file={Boolean(staged) && mode?.kind !== 'edit'}
+                    label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
+                    onSendFile={() => void sendMessage('', staged).catch(() => {})}
+                  />
+                </>
               )}
             </>
           }
@@ -6964,11 +6971,13 @@ function MatrixRoster({
         />
         <MatrixRosterFilterButton
           available={rosterFilters}
+          onSearchScopeChange={changeSearchScope}
           onValueChange={filter => {
             if (snapshot.identity?.userId) {
               rememberMatrixRosterFilter(snapshot.identity.userId, filter)
             }
           }}
+          searchScope={searchScope}
           value={rosterFilter}
         />
         <MatrixStartChatButton
@@ -6977,15 +6986,6 @@ function MatrixRoster({
           onCreate={kind => setCreating({ kind })}
         />
       </MatrixPanelSearchRow>
-      <div aria-label={t.atum.roster.search} className="flex gap-1 px-3 pb-1.5" role="group">
-        {(['plain', 'device'] as const).map(scope => (
-          <button aria-pressed={scope === searchScope}
-            className="rounded-full px-2 py-0.5 text-xs text-(--atum-ink-muted) aria-pressed:bg-(--atum-fill-soft) aria-pressed:text-(--atum-ink)"
-            key={scope} onClick={() => changeSearchScope(scope)} type="button">
-            {searchCopy[scope]}
-          </button>
-        ))}
-      </div>
       <MatrixRosterCreate
         creating={creating}
         onConversationCreated={onConversationCreated}
@@ -7418,6 +7418,7 @@ function MatrixAccountView({
   const [workspaceTabs, setWorkspaceTabs] = useState({ scope: '', count: 0 })
   const [documentRequest, setDocumentRequest] = useState(0)
   const [deskRequest, setDeskRequest] = useState(0)
+  const [screenRequest, setScreenRequest] = useState(0)
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
   // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
   useFirstRunAutoPick(snapshot)
@@ -7442,7 +7443,8 @@ function MatrixAccountView({
   const [createdAssistantRoomId, setCreatedAssistantRoomId] = useState<CreatedAssistantRoom | null>(null)
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsPane, setSettingsPane] = useState<MatrixSettingsPane>('account')
+  // The avatar opens General with the full index (plan 2026-11-27); each gear sends its own section.
+  const [settingsPane, setSettingsPane] = useState<MatrixSettingsPane>('general')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const paletteReturnFocus = useRef<HTMLElement | null>(null)
   const paletteFocusTarget = useRef<(() => void) | null>(null)
@@ -7464,7 +7466,7 @@ function MatrixAccountView({
 
   const walletHistory = useMatrixWalletHistory(
     snapshot,
-    settingsOpen && settingsPane === 'protons',
+    settingsOpen && (settingsPane === 'protons' || settingsPane === 'billing'),
     window.atumMatrix.wallet
   )
 
@@ -7571,7 +7573,7 @@ function MatrixAccountView({
   // backend whose selected provider is the thing that failed readiness.
   const openPlanSignIn = () => {
     setAccountMenuOpen(false)
-    setSettingsPane('connections')
+    setSettingsPane('aiPlans')
     setSettingsOpen(true)
   }
 
@@ -7618,7 +7620,7 @@ function MatrixAccountView({
     }
 
     if (item.kind === 'recovery') {
-      setSettingsPane('privacy')
+      setSettingsPane('recovery')
       setSettingsOpen(true)
 
       return
@@ -7627,7 +7629,7 @@ function MatrixAccountView({
     // One of the person's own devices to verify: the devices list, at that device's Verify.
     if (item.kind === 'device_unverified') {
       $matrixDeviceToShow.set(item.device?.deviceId ?? null)
-      setSettingsPane('privacy')
+      setSettingsPane('signedInDevices')
       setSettingsOpen(true)
 
       return
@@ -7700,7 +7702,7 @@ function MatrixAccountView({
   // Under cloud-only, recovery is the account-wide ChatGPT/OpenCode Connections page. The
   // dormant local path still opens its assistant-scoped model setup.
   const openOwnModel = () => {
-    setSettingsPane(cloudOnly ? 'subscriptions' : 'assistant')
+    setSettingsPane(cloudOnly ? 'aiPlans' : 'assistant')
     setSettingsOpen(true)
   }
 
@@ -8021,16 +8023,18 @@ function MatrixAccountView({
   // side trip) on the next sync after either was opened over the Store or an app.
   const destinationRequests = useStore($matrixDestinationRequests)
   const seenDestinationRequests = useRef(destinationRequests)
-  // "Settings" on the Mac sources band, or a "Can use" row with something to fix.
-  const connectionsRequests = useStore($matrixConnectionsRequests)
-  const seenConnectionsRequests = useRef(connectionsRequests)
+  // A gear drawn outside this tree (Team Space's), the Mac sources band, a "Can use" row with something to fix, the first
+  // chat's "Manage in Settings": each asks for its section (or row) here, once per request.
+  const settingsRequest = useStore($matrixSettingsRequest)
+  const seenSettingsRequest = useRef(settingsRequest?.serial)
   useEffect(() => {
-    if (connectionsRequests !== seenConnectionsRequests.current) {
-      seenConnectionsRequests.current = connectionsRequests
-      setSettingsPane('connections')
+    if (settingsRequest && settingsRequest.serial !== seenSettingsRequest.current) {
+      seenSettingsRequest.current = settingsRequest.serial
+      setAccountMenuOpen(false)
+      setSettingsPane(settingsRequest.pane)
       setSettingsOpen(true)
     }
-  }, [connectionsRequests])
+  }, [settingsRequest])
   useEffect(() => {
     if (destinationRequests !== seenDestinationRequests.current) {
       seenDestinationRequests.current = destinationRequests
@@ -8266,13 +8270,53 @@ function MatrixAccountView({
     setDocumentRequest(value => value + 1)
   }
 
-  // Watch on the working line of an agent's own chat: the panel opens on its desk, never by itself.
-  const deskEligible = Boolean(room && !conversationInfo && matrixAgentDeskAgent(snapshot, room))
+  // Watch on the working line of an agent's own chat (cloud or relay mode alike).
+  const screenAgent = !conversationInfo ? matrixAgentDeskAgent(snapshot, room) : undefined
+  const deskEligible = Boolean(screenAgent)
+
+  const screenTransport = agentScreenTransport()
+  const screenActivity = room && deskEligible ? roomAgentActivity(snapshot, room.id) : undefined
+  const screenOwner = snapshot.identity
+  const screenScope = room && screenAgent && screenOwner
+    ? JSON.stringify([screenOwner.userId, screenOwner.deviceId, room.id, screenAgent.principal])
+    : undefined
+  const screenWorkingLine = screenAgent && matrixWorkingLine(snapshot.messages, new Set([screenAgent.userId]), screenAgent.userId)
+  const screenWorking = room && screenAgent && matrixAgentTyping({
+    roomId: room.id,
+    agentId: screenAgent.userId,
+    typing: snapshot.typing,
+    turns: snapshot.localTurns,
+    running: screenActivity?.state === 'running'
+  })
+  const screenBusy = Boolean(screenWorking || screenWorkingLine)
+  const screenExchange = screenBusy
+    ? snapshot.messages.findLast(message => message.own && !message.redacted && !message.pending && !message.failed)?.id
+    : undefined
+  const screenRun = screenBusy ? screenActivity?.invocationId ?? screenExchange ?? 'busy' : undefined
+  const screenStatus = useAgentScreenStatus(screenTransport, screenScope, room?.id, screenAgent?.principal, screenRun)
+  const screenShown = screenStatus.available
+  const screenRunning = screenStatus.running || agentScreenNativeRunning(screenActivity)
+  const screenOpened = useRef(new Map<string, string>())
 
   const watchDesk = () => {
+    if (screenScope && screenRun) {screenOpened.current.set(screenScope, screenRun)}
     openWorkspace('workbench')
-    setDeskRequest(value => value + 1)
+    setScreenRequest(value => value + 1)
   }
+
+  useEffect(() => {
+    if (!screenScope) {return}
+    const lastOpened = screenOpened.current.get(screenScope)
+    if (!screenRun) {
+      if (lastOpened === 'busy') {screenOpened.current.delete(screenScope)}
+      return
+    }
+
+    if (agentScreenAutoOpen({ run: screenRun, lastOpened, available: screenShown, compact, running: screenRunning })) {
+      watchDesk()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- watchDesk uses the current workbench state.
+  }, [compact, screenRun, screenScope, screenShown, screenRunning])
 
   const openThreads = (rootId?: string) => {
     if (!room || !threadRoom) {
@@ -8653,7 +8697,11 @@ function MatrixAccountView({
 
   const shellHandlers = {
     'nav.commandPalette': togglePalette,
-    'nav.settings': () => setSettingsOpen(true),
+    // The app's Settings command opens like the avatar: General, with the full index.
+    'nav.settings': () => {
+      setSettingsPane('general')
+      setSettingsOpen(true)
+    },
     'view.toggleSidebar': toggle,
     'view.toggleRightSidebar': () =>
       pinsOpen ? setPinnedRoomId(null) : currentThreadView ? setThreadView(null) : workspaceOpen ? closeWorkspace() : openSidePanel(),
@@ -8747,6 +8795,25 @@ function MatrixAccountView({
         shellHandlers['nav.settings']()
       }
     },
+    // Settings sections by name and by their old labels ("Subscriptions", "Your Macs", "Protons", "About"…): shown only
+    // once something is typed, each opens its section directly (plan slice 2, "Discovery").
+    ...(Object.entries(SETTINGS_SEARCH_ALIASES) as [SettingsSectionId, { pane: MatrixSettingsPane; keywords: readonly string[] }][]).map(
+      ([section, alias]) => {
+        const index = settingsIndexCopy(locale)
+
+        return {
+          id: `settings.${section}`,
+          keywords: [index.sections[section], ...alias.keywords],
+          label: `${index.title} › ${index.sections[section]}`,
+          run: () => {
+            setAccountMenuOpen(false)
+            setSettingsPane(alias.pane)
+            setSettingsOpen(true)
+          },
+          searchOnly: true
+        }
+      }
+    ),
     {
       id: 'session.focusSearch',
       label: t.atum.roster.search,
@@ -8923,7 +8990,11 @@ function MatrixAccountView({
         setWorkplaceActive(false)
         setDriveActive(false)
       }}
-      onOpenSettings={() => setSettingsOpen(true)}
+      onOpenSettings={() => {
+        // The Chat gear opens Settings › Screens › Chat, never the last remembered section.
+        setSettingsPane('chat')
+        setSettingsOpen(true)
+      }}
       onSearchThread={(roomId, rootId) => setThreadView({ roomId, rootId, filter: 'recent' })}
       onToggle={toggle}
       openRef={rosterOpen}
@@ -8936,7 +9007,7 @@ function MatrixAccountView({
     <MatrixStoreSidebar
       compact={compact}
       onOpenSettings={() => {
-        setSettingsPane('protons')
+        setSettingsPane('store')
         setSettingsOpen(true)
       }}
       onQueryChange={setStoreQuery}
@@ -8968,7 +9039,7 @@ function MatrixAccountView({
       compact={compact}
       current={driveDestination}
       onOpenSettings={() => {
-        setSettingsPane('general')
+        setSettingsPane('drive')
         setSettingsOpen(true)
       }}
       onSelect={setDriveDestination}
@@ -9034,18 +9105,18 @@ function MatrixAccountView({
         onPlanSignIn={openPlanSignIn}
         onPreview={revealDocument}
         onRestoreMessages={() => {
-          setSettingsPane('privacy')
+          setSettingsPane('recovery')
           setSettingsOpen(true)
         }}
         onReviewDevices={thisMac => {
           $matrixDeviceToShow.set(thisMac ? (snapshot.identity?.deviceId ?? null) : null)
-          setSettingsPane('privacy')
+          setSettingsPane('signedInDevices')
           setSettingsOpen(true)
         }}
         onSent={() => setError(null)}
         onSubscriptions={() => {
-          // Every connect affordance lands on the one account-scoped Connections page.
-          setSettingsPane('connections')
+          // Every connect affordance lands on the one account-scoped Connections page, at its AI plans.
+          setSettingsPane('aiPlans')
           setSettingsOpen(true)
         }}
         onThreadViewChange={next => {
@@ -9056,7 +9127,7 @@ function MatrixAccountView({
           setPinnedRoomId(null)
           setThreadView(next)
         }}
-        onWatchDesk={DESK_WATCH_SHOWN && deskEligible && !workspaceOpen ? watchDesk : undefined}
+        onWatchDesk={screenShown && deskEligible && !(workspaceOpen && workspaceKind === 'workbench') ? watchDesk : undefined}
         pinsOpen={pinsOpen}
         settled={settled}
         snapshot={roomView}
@@ -9844,11 +9915,12 @@ function MatrixAccountView({
                   onOpenProtons={openProtons}
                   onOpenRecovery={() => {
                     setAccountMenuOpen(false)
-                    setSettingsPane('privacy')
+                    setSettingsPane('recovery')
                     setSettingsOpen(true)
                   }}
                   onOpenSettings={() => {
                     setAccountMenuOpen(false)
+                    setSettingsPane('general')
                     setSettingsOpen(true)
                   }}
                   onTopUp={openTopUp}
@@ -9972,6 +10044,8 @@ function MatrixAccountView({
               onPercentChange={setWorkspacePercent}
               onTabCountChange={reportWorkspaceTabs}
               percent={workspacePercent}
+              screenRequest={screenRequest}
+              screenTransport={screenShown ? screenTransport ?? undefined : undefined}
               snapshot={snapshot}
               terminalRequest={terminalRequest}
               windowControls={
@@ -10043,10 +10117,11 @@ function MatrixAccountView({
           setWorkplacePage(page)
           setWorkplaceActive(true)
         }}
+        onOpenTeamSpace={workplaceOnRail ? () => changeDestination('workplace') : undefined}
         onPaneChange={pane => {
           setSettingsPane(pane)
 
-          if (pane === 'protons') {
+          if (pane === 'protons' || pane === 'billing') {
             refreshWallet()
           }
         }}

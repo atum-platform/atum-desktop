@@ -166,7 +166,7 @@ const NAV_PLACES = {
 
 /** The rail's order (Atum Kit mockups): Chats, Store, Drive, then Team space after the divider.
  *  SURFACE_IDS keeps the platform's order; only the drawing follows this one. */
-const RAIL_ORDER: readonly SurfaceId[] = ['home', 'discover', 'drive', 'teamSpace']
+const RAIL_ORDER: readonly SurfaceId[] = ['home', 'drive', 'discover', 'teamSpace']
 
 /** Presentation-only destination switch for a shell with its own navigation state. */
 export function AtumNavSwitchSurface({

@@ -13,9 +13,9 @@ describe('model-status-label', () => {
     expect(displayModelName('openai/gpt-5.5-fast')).toBe('GPT-5.5')
     expect(displayModelName('deepseek/deepseek-v4-pro-thinking')).toBe('Deepseek V4 Pro')
     expect(displayModelName('openai/gpt-5.5')).toBe('GPT-5.5')
-    expect(displayModelName('binh-minh')).toBe('Bình Minh 1.1')
-    expect(displayModelName('nguyet-thuc')).toBe('Nguyệt Thực 1.0')
-    expect(displayModelName('nhat-thuc')).toBe('Nhật Thực 1.0')
+    expect(displayModelName('binh-minh')).toBe('GPT-6 Luna')
+    expect(displayModelName('nguyet-thuc')).toBe('GPT-6 Luna')
+    expect(displayModelName('nhat-thuc')).toBe('GPT-6.1 Terra')
   })
 
   it('strips trailing date-pin snapshots from the display name', () => {

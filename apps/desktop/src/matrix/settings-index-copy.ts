@@ -1,0 +1,270 @@
+import { type Locale, useI18n } from '@/i18n'
+
+import type { SettingsIndexGroup, SettingsSectionId } from './settings-index'
+
+/**
+ * The one Settings window's own words (plan 2026-11-27): the index, the breadcrumb, and the rows of the screen
+ * sections. All five locales together, beside the sheet. The phone export keeps reading the older shared copy.
+ */
+export interface SettingsIndexCopy {
+  title: string
+  groups: Record<SettingsIndexGroup, string>
+  sections: Record<SettingsSectionId, string>
+  language: string
+  appLanguage: string
+  onThisMac: string
+  mutedChats: string
+  noMutedChats: string
+  notificationPreferences: string
+  assistants: string
+  workPreferences: string
+  workPages: { chat: string; appearance: string; keybindings: string }
+  moreWork: string
+  moreWorkHelp: string
+  workOff: string
+  workOffHelp: string
+  workAbsent: string
+  companySettings: string
+  companySections: { people: string; workspace: string; ai: string; billing: string }
+  noTeamSpace: string
+  openTeamSpace: string
+  purchased: string
+  /** Privacy & security › Reporting: usage counts and error details (moved from Help in slice 2). */
+  reporting: string
+  /** Devices & Macs › Permissions, and its one disclosure row (mockup st-05). */
+  permissions: string
+  macPermissions: string
+  /** The one short link from the first chat's plan rows to Settings › Connections. */
+  manageInSettings: string
+}
+
+const copies: Record<Locale, SettingsIndexCopy> = {
+  en: {
+    title: 'Settings',
+    groups: { app: 'App', screens: 'Screens' },
+    sections: {
+      general: 'General',
+      account: 'Account',
+      appearance: 'Appearance',
+      notifications: 'Notifications',
+      connections: 'Connections',
+      devices: 'Devices & Macs',
+      privacy: 'Privacy & security',
+      billing: 'Billing & Protons',
+      help: 'Help',
+      advanced: 'Advanced',
+      chat: 'Chat',
+      work: 'Work',
+      teamSpace: 'Team Space',
+      drive: 'Drive',
+      store: 'Store'
+    },
+    language: 'Language',
+    appLanguage: 'App language',
+    onThisMac: 'On this Mac',
+    mutedChats: 'Muted chats',
+    noMutedChats: 'No muted chats',
+    notificationPreferences: 'Notification preferences',
+    assistants: 'Assistants',
+    workPreferences: 'Work preferences',
+    workPages: { chat: 'Threads & composer', appearance: 'Appearance', keybindings: 'Shortcuts' },
+    moreWork: 'More Work settings',
+    moreWorkHelp: 'Open the full Work settings.',
+    workOff: 'Work is off on this Mac',
+    workOffHelp: 'Turn it on in Devices & Macs.',
+    workAbsent: 'Work isn’t on this Mac',
+    companySettings: 'Company settings',
+    companySections: { people: 'People', workspace: 'Workspace', ai: 'AI', billing: 'Billing' },
+    noTeamSpace: 'No team space yet',
+    openTeamSpace: 'Open Team Space',
+    purchased: 'Purchased items',
+    reporting: 'Reporting',
+    permissions: 'Permissions',
+    macPermissions: 'macOS permissions',
+    manageInSettings: 'Manage in Settings'
+  },
+  vi: {
+    title: 'Cài đặt',
+    groups: { app: 'Ứng dụng', screens: 'Màn hình' },
+    sections: {
+      general: 'Chung',
+      account: 'Tài khoản',
+      appearance: 'Giao diện',
+      notifications: 'Thông báo',
+      connections: 'Kết nối',
+      devices: 'Thiết bị & Mac',
+      privacy: 'Riêng tư & bảo mật',
+      billing: 'Thanh toán & Proton',
+      help: 'Trợ giúp',
+      advanced: 'Nâng cao',
+      chat: 'Trò chuyện',
+      work: 'Work',
+      teamSpace: 'Không gian nhóm',
+      drive: 'Drive',
+      store: 'Cửa hàng'
+    },
+    language: 'Ngôn ngữ',
+    appLanguage: 'Ngôn ngữ ứng dụng',
+    onThisMac: 'Trên máy Mac này',
+    mutedChats: 'Cuộc trò chuyện đã tắt tiếng',
+    noMutedChats: 'Không có cuộc trò chuyện nào bị tắt tiếng',
+    notificationPreferences: 'Tùy chọn thông báo',
+    assistants: 'Trợ lý',
+    workPreferences: 'Tùy chọn Work',
+    workPages: { chat: 'Luồng & khung soạn', appearance: 'Giao diện', keybindings: 'Phím tắt' },
+    moreWork: 'Thêm cài đặt Work',
+    moreWorkHelp: 'Mở toàn bộ cài đặt của Work.',
+    workOff: 'Work đang tắt trên máy Mac này',
+    workOffHelp: 'Bật lại trong Thiết bị & Mac.',
+    workAbsent: 'Máy Mac này chưa có Work',
+    companySettings: 'Cài đặt công ty',
+    companySections: { people: 'Thành viên', workspace: 'Không gian làm việc', ai: 'AI', billing: 'Thanh toán' },
+    noTeamSpace: 'Chưa có không gian nhóm',
+    openTeamSpace: 'Mở Không gian nhóm',
+    purchased: 'Mục đã mua',
+    reporting: 'Báo cáo',
+    permissions: 'Quyền',
+    macPermissions: 'Quyền macOS',
+    manageInSettings: 'Quản lý trong Cài đặt'
+  },
+  ja: {
+    title: '設定',
+    groups: { app: 'アプリ', screens: '画面' },
+    sections: {
+      general: '一般',
+      account: 'アカウント',
+      appearance: '外観',
+      notifications: '通知',
+      connections: '接続',
+      devices: 'デバイスと Mac',
+      privacy: 'プライバシーと安全',
+      billing: '支払いと Proton',
+      help: 'ヘルプ',
+      advanced: '詳細',
+      chat: 'チャット',
+      work: 'Work',
+      teamSpace: 'チームスペース',
+      drive: 'Drive',
+      store: 'ストア'
+    },
+    language: '言語',
+    appLanguage: 'アプリの言語',
+    onThisMac: 'この Mac',
+    mutedChats: 'ミュート中のチャット',
+    noMutedChats: 'ミュート中のチャットはありません',
+    notificationPreferences: '通知の設定',
+    assistants: 'アシスタント',
+    workPreferences: 'Work の設定',
+    workPages: { chat: 'スレッドと入力欄', appearance: '外観', keybindings: 'ショートカット' },
+    moreWork: 'Work のその他の設定',
+    moreWorkHelp: 'Work の設定をすべて開きます。',
+    workOff: 'この Mac では Work がオフです',
+    workOffHelp: '「デバイスと Mac」でオンにできます。',
+    workAbsent: 'この Mac には Work がありません',
+    companySettings: '会社の設定',
+    companySections: { people: 'メンバー', workspace: 'ワークスペース', ai: 'AI', billing: '支払い' },
+    noTeamSpace: 'チームスペースはまだありません',
+    openTeamSpace: 'チームスペースを開く',
+    purchased: '購入済み',
+    reporting: 'レポート',
+    permissions: 'アクセス権',
+    macPermissions: 'macOS のアクセス権',
+    manageInSettings: '設定で管理'
+  },
+  zh: {
+    title: '设置',
+    groups: { app: '应用', screens: '页面' },
+    sections: {
+      general: '通用',
+      account: '账户',
+      appearance: '外观',
+      notifications: '通知',
+      connections: '连接',
+      devices: '设备与 Mac',
+      privacy: '隐私与安全',
+      billing: '账单与 Proton',
+      help: '帮助',
+      advanced: '高级',
+      chat: '聊天',
+      work: 'Work',
+      teamSpace: '团队空间',
+      drive: 'Drive',
+      store: '商店'
+    },
+    language: '语言',
+    appLanguage: '应用语言',
+    onThisMac: '在这台 Mac 上',
+    mutedChats: '已静音的聊天',
+    noMutedChats: '没有已静音的聊天',
+    notificationPreferences: '通知偏好',
+    assistants: '助手',
+    workPreferences: 'Work 偏好',
+    workPages: { chat: '线程与输入框', appearance: '外观', keybindings: '快捷键' },
+    moreWork: '更多 Work 设置',
+    moreWorkHelp: '打开 Work 的全部设置。',
+    workOff: '这台 Mac 上的 Work 已关闭',
+    workOffHelp: '可在“设备与 Mac”中重新开启。',
+    workAbsent: '这台 Mac 上没有 Work',
+    companySettings: '公司设置',
+    companySections: { people: '成员', workspace: '工作区', ai: 'AI', billing: '账单' },
+    noTeamSpace: '还没有团队空间',
+    openTeamSpace: '打开团队空间',
+    purchased: '已购项目',
+    reporting: '报告',
+    permissions: '权限',
+    macPermissions: 'macOS 权限',
+    manageInSettings: '在设置中管理'
+  },
+  'zh-hant': {
+    title: '設定',
+    groups: { app: '應用程式', screens: '頁面' },
+    sections: {
+      general: '一般',
+      account: '帳戶',
+      appearance: '外觀',
+      notifications: '通知',
+      connections: '連接',
+      devices: '裝置與 Mac',
+      privacy: '隱私與安全',
+      billing: '帳單與 Proton',
+      help: '說明',
+      advanced: '進階',
+      chat: '聊天',
+      work: 'Work',
+      teamSpace: '團隊空間',
+      drive: 'Drive',
+      store: '商店'
+    },
+    language: '語言',
+    appLanguage: '應用程式語言',
+    onThisMac: '在這台 Mac 上',
+    mutedChats: '已靜音的聊天',
+    noMutedChats: '沒有已靜音的聊天',
+    notificationPreferences: '通知偏好',
+    assistants: '助理',
+    workPreferences: 'Work 偏好',
+    workPages: { chat: '討論串與輸入框', appearance: '外觀', keybindings: '快速鍵' },
+    moreWork: '更多 Work 設定',
+    moreWorkHelp: '開啟 Work 的全部設定。',
+    workOff: '這台 Mac 上的 Work 已關閉',
+    workOffHelp: '可在「裝置與 Mac」中重新開啟。',
+    workAbsent: '這台 Mac 上沒有 Work',
+    companySettings: '公司設定',
+    companySections: { people: '成員', workspace: '工作區', ai: 'AI', billing: '帳單' },
+    noTeamSpace: '還沒有團隊空間',
+    openTeamSpace: '開啟團隊空間',
+    purchased: '已購項目',
+    reporting: '報告',
+    permissions: '權限',
+    macPermissions: 'macOS 權限',
+    manageInSettings: '在設定中管理'
+  }
+}
+
+export function settingsIndexCopy(locale: Locale): SettingsIndexCopy {
+  return copies[locale] ?? copies.en
+}
+
+export function useSettingsIndexCopy(): SettingsIndexCopy {
+  return settingsIndexCopy(useI18n().locale)
+}

@@ -75,7 +75,7 @@ describe('the subscription fallback notice', () => {
 })
 
 describe('the Google switch line (S2)', () => {
-  const switched = (args: Record<string, unknown> = { servedBy: 'nguyet-thuc' }, body = 'I’m continuing with Nguyệt Thực.') => ({
+  const switched = (args: Record<string, unknown> = { servedBy: 'nguyet-thuc' }, body = 'I’m continuing with GPT-6 Luna.') => ({
     msgtype: 'm.notice',
     body,
     'io.atum.presentation': { version: 1, code: 'google_route_switched', args }

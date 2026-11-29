@@ -13,14 +13,24 @@ import {
 
 interface PetSelectionInput extends MatrixPetTarget {
   bridge: MatrixPetBridge
+  /** Tests only: the retry delays after a failed read. */
+  retryMs?: readonly number[]
 }
+
+/**
+ * After a failed read, try again on these delays (then every last one) rather than only at the next
+ * focus or reconnect: a pet that failed once at launch (main still binding the account, the owner's
+ * principal still being read) stayed away for good on a window that kept its focus (owner
+ * 2026-11-29: "No pets not showing on the macbook").
+ */
+export const PET_READ_RETRY_MS = [2_000, 5_000, 15_000, 60_000] as const
 
 function samePetBinding(left: AtumPetBinding | null, right: AtumPetBinding): boolean {
   return JSON.stringify(left) === JSON.stringify(right)
 }
 
 /** The named agent's selection and catalog cache. All writes share one request fence. */
-export function usePetSelection({ bridge, scope, agent }: PetSelectionInput) {
+export function usePetSelection({ bridge, scope, agent, retryMs = PET_READ_RETRY_MS }: PetSelectionInput) {
   const [view, setView] = useState<MatrixPetView>()
   const [catalog, setCatalog] = useState<MatrixPetCatalog>()
   const [error, setError] = useState<'unavailable' | 'conflict' | 'priceChanged' | 'refused' | 'uncertain'>()
@@ -32,6 +42,9 @@ export function usePetSelection({ bridge, scope, agent }: PetSelectionInput) {
   const busy = useRef(false)
   const mounted = useRef(true)
   const catalogLoading = useRef(false)
+  const failures = useRef(0)
+  const retry = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const readRef = useRef<(() => Promise<void>) | undefined>(undefined)
 
   // One catalog request at a time; a newer read or write supersedes its answer.
   const loadCatalog = useCallback(async () => {
@@ -61,6 +74,7 @@ export function usePetSelection({ bridge, scope, agent }: PetSelectionInput) {
     }
 
     busy.current = true
+    clearTimeout(retry.current)
     const attempt = ++sequence.current
     setPending(true)
     setError(undefined)
@@ -69,6 +83,7 @@ export function usePetSelection({ bridge, scope, agent }: PetSelectionInput) {
       const result = await bridge.read({ scope, agent })
 
       if (mounted.current && attempt === sequence.current) {
+        failures.current = 0
         setView(result)
         setScale(result.selection.pet?.scale ?? MATRIX_PET_DEFAULT_SCALE)
       }
@@ -97,6 +112,13 @@ export function usePetSelection({ bridge, scope, agent }: PetSelectionInput) {
       if (mounted.current && attempt === sequence.current) {
         setView(undefined)
         setError('unavailable')
+        const delay = retryMs[Math.min(failures.current, retryMs.length - 1)] ?? PET_READ_RETRY_MS[0]
+        failures.current += 1
+        retry.current = setTimeout(() => {
+          if (mounted.current) {
+            void readRef.current?.()
+          }
+        }, delay)
       }
     } finally {
       if (mounted.current && attempt === sequence.current) {
@@ -104,15 +126,18 @@ export function usePetSelection({ bridge, scope, agent }: PetSelectionInput) {
         busy.current = false
       }
     }
-  }, [bridge, scope, agent, loadCatalog])
+  }, [bridge, scope, agent, loadCatalog, retryMs])
 
   useEffect(() => {
+    readRef.current = read
     mounted.current = true
     busy.current = false
+    failures.current = 0
     void read()
 
     return () => {
       mounted.current = false
+      clearTimeout(retry.current)
     }
   }, [read])
 
