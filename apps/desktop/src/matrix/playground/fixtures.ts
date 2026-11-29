@@ -59,6 +59,7 @@ export const PLAYGROUND_SCENARIOS = [
   'chat-google-switch',
   'chat-moon-app',
   'chat-andy-app',
+  'chat-andy-background-only',
   'chat-demoza-app',
   'chat-orbit-app',
   'chat-moon-days',
@@ -143,6 +144,7 @@ export const PLAYGROUND_SCENARIO_LABELS: Record<PlaygroundScenario, string> = {
   'chat-google-switch': 'Chat (S2): the once-only line when Google data moved the chat to Nguyệt Thực',
   'chat-moon-app': 'Chat: linked Moon app, history and actions',
   'chat-andy-app': 'Chat: Andy app with a declared light look (side panel proof)',
+  'chat-andy-background-only': 'Chat: app look with a background and default bubbles',
   'chat-demoza-app': 'Chat: Demoza app, colour-only look, not connected yet',
   'chat-orbit-app': 'Chat: an app this client has never heard of, no look',
   'chat-moon-days': 'Chat: Moon over two days, with the unread line (dark look)',
@@ -1781,6 +1783,22 @@ export function scenarioSnapshot(scenario: PlaygroundScenario): MatrixSnapshot {
 
     case 'chat-andy-app':
       return appChatSnapshot('andy')
+
+    case 'chat-andy-background-only': {
+      const snapshot = appChatSnapshot('andy')
+      const backgroundOnlyLook = {
+        ...PLAYGROUND_ANDY_LOOK,
+        chat: { ...PLAYGROUND_ANDY_LOOK.chat, tokens: null }
+      }
+
+      return {
+        ...snapshot,
+        apps: {
+          ...snapshot.apps!,
+          apps: apps.map(app => app.look === PLAYGROUND_ANDY_LOOK ? { ...app, look: backgroundOnlyLook } : app)
+        }
+      }
+    }
 
     case 'chat-demoza-app':
       return appChatSnapshot('demoza')

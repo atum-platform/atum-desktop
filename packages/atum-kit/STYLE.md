@@ -84,37 +84,33 @@ cheap"). Ink carries everything.
   on is ink.
 - A notice band is the quiet fill with ink text; only its glyph may take the
   danger colour.
-- **Look packs** (an app's own look inside Atum) may change **colour and
-  background only** (owner, 2026-10-28). See §3a.
+- **Look packs** may set the chat ground, bubble colours and radii, and send
+  accent. See §3a.
 
 ## 3a. App looks (look packs)
 
-An app (Moon, for example) may dress its chat in its own look. Atum keeps the
-look inside its own design language, so a themed chat still feels like Atum:
-frosted, calm, the same shapes (owner, 2026-10-28). **Atum enforces this in its
-renderer**; it does not rely on the app getting it right.
-
-What a pack **may** set, and only these:
+An app may set the following in its Look Pack:
 
 - the **ground**: a colour, a gradient or an image layer behind the
   transcript, with its light or dark tone;
 - **art** layered on the ground;
-- the **tint** of the app's bubbles and your own bubble;
+- the **fill, text colour, border and radius** of its chat bubbles;
 - one **accent** for the send button.
 
 What Atum always draws, whatever the pack says:
 
 - the composer: the kit's glass capsule, tinted from the ground, never
   re-shaped or made opaque;
-- every bubble's shape (radius 18, no tails) and the chat type (system font);
+- bubble spacing and the chat type (system font);
 - buttons, quick replies, menus, the header and the side panel template;
-- text contrast: ink and lines derived from the ground (the pack's `derived`
-  ramp), with a scrim when an image is too busy behind text.
+- text on the ground: ink and lines from the pack's `derived` ramp.
 
-The frosted feel comes from Atum's glass sitting over the app's ground: app
-bubbles are a translucent tint of the ground (on dark grounds, the app's bubble
-colour at 12% with near-white ink and no edge), your own bubble is the light or
-dark opposite of the ground, and the composer is `.ak-glass` over it.
+The desktop applies the declared bubble colours as supplied in either ground
+tone (owner, 2026-11-29). The publisher owns the readability of those colours.
+Radius names use Kit tokens, with `xl-tail-start` and `xl-tail-end` reducing
+the respective logical bottom corner to the Kit's extra-small radius. A pack
+without bubble tokens uses Atum's opaque quiet fill and standard 18 px radius
+for incoming bubbles. The composer uses `.ak-glass` over the ground.
 
 **Where the ground goes** (boards, 2026-10-30): only inside the main card, with
 the card's radius and a 0.5 px edge. The title bar, the roster and the rail stay

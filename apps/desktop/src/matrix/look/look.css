@@ -72,12 +72,20 @@
   color: var(--atum-ink-muted);
 }
 
-/* A pack contributes bubble colours only. Shape, spacing and type remain Atum's. */
+/* Apply the pack's colours and shape to each side's bubble. */
 .atum-shell [data-atum-look-tokens] .composer-human-message {
-  border-color: color-mix(in srgb, var(--look-bubble-border) 55%, transparent);
+  border: 1px solid var(--look-bubble-border);
+  border-radius: var(--look-owner-radius);
+  border-end-start-radius: var(--look-owner-radius-start, var(--look-owner-radius));
+  border-end-end-radius: var(--look-owner-radius-end, var(--look-owner-radius));
 }
 
-.atum-shell [data-atum-look-tokens] :is(.matrix-chat-bubble, .app-history-message) {
+.atum-shell :is([data-atum-look='pack'], [data-atum-look-tokens]) .matrix-chat-bubble {
+  background: var(--look-app-bubble, var(--ak-sunk));
+  color: var(--look-bubble-ink, var(--ak-ink));
+}
+
+.atum-shell [data-atum-look-tokens] .matrix-chat-bubble {
   /* Nested Matrix UI (reply quotes, reaction controls and future message
      affordances) reads the ordinary Atum ramp. Re-scope the whole ramp to the
      opaque bubble, otherwise a dark ground's white ink becomes white-on-white
@@ -91,22 +99,10 @@
   --atum-hover: color-mix(in srgb, var(--look-bubble-ink) 6%, transparent);
   --atum-pressed: color-mix(in srgb, var(--look-bubble-ink) 10%, transparent);
 
-  border-color: var(--look-bubble-border);
-  background: var(--look-app-bubble);
-  color: var(--look-bubble-ink);
-}
-
-.atum-shell [data-atum-look-tokens] :is(.matrix-chat-bubble, .app-history-message) .aui-md,
-.atum-shell [data-atum-look-tokens] :is(.matrix-chat-bubble, .app-history-message) .aui-md :where(p, li, blockquote) {
-  color: var(--look-bubble-ink);
-}
-
-.atum-shell
-  [data-atum-look-tokens]
-  :is(.matrix-chat-bubble, .app-history-message)
-  .aui-md
-  :where(strong, h1, h2, h3, h4, a) {
-  color: var(--look-bubble-ink);
+  border: 1px solid var(--look-bubble-border);
+  border-radius: var(--look-app-radius);
+  border-end-start-radius: var(--look-app-radius-start, var(--look-app-radius));
+  border-end-end-radius: var(--look-app-radius-end, var(--look-app-radius));
 }
 
 .atum-shell [data-atum-look-tokens] [data-app-history-source] {
@@ -130,15 +126,6 @@
   background: color-mix(in srgb, var(--look-accent, var(--ak-ink)) 88%, var(--ak-ink));
 }
 
-/* On a dark ground, the other side's bubbles are a translucent tint of the pack's bubble colour
-   with light words (FlowAppLook: white at about 12%), so the ground shows through as frosted
-   glass; your own bubble keeps its solid pack colour. */
-.atum-shell [data-atum-look-tokens][data-atum-look-tone='dark'] :is(.matrix-chat-bubble, .app-history-message) {
-  --look-bubble-ink: #f1f2f8;
-  border-color: transparent;
-  background: color-mix(in srgb, var(--look-app-bubble) 12%, transparent);
-}
-
 /* A borrowed ground keeps Atum's own bubble identity. */
 .atum-shell [data-atum-look='pack']:not([data-atum-look-tokens]) [data-slot='aui_assistant-message-content'],
 .atum-shell [data-atum-look='pack']:not([data-atum-look-tokens]) [data-slot='aui_assistant-message-content'] .aui-md,
@@ -148,6 +135,16 @@
   .aui-md
   :where(p, li, blockquote, strong, h1, h2, h3, h4, a) {
   color: var(--atum-ink);
+}
+
+/* The message's prose uses the same ink as its opaque bubble. */
+.atum-shell :is([data-atum-look='pack'], [data-atum-look-tokens]) .matrix-chat-bubble .aui-md,
+.atum-shell
+  :is([data-atum-look='pack'], [data-atum-look-tokens])
+  .matrix-chat-bubble
+  .aui-md
+  :where(p, li, blockquote, strong, h1, h2, h3, h4, a) {
+  color: var(--look-bubble-ink, var(--ak-ink));
 }
 
 /* Start-card band: only avatar and >=18px white display name sit here. */
