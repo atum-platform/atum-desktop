@@ -140,11 +140,13 @@ These keep their phone names, so the phone's only change is the
 
 ### For the phone repin
 
-- **Manifest SHA-256: `e6fa4a19c16224cb3477715670dbbf07761ad89063e1ec23501251c61a41528d`** (main, after
+- **Manifest SHA-256: `e15408b4941d434509994db6205f7e2247c98673dfa62d5ac314001a2e353984`**, after the
+  merge with main #190 (see "Merge with main (#190)"). The first 4l export was `e6fa4a19…`. Main, after
   #185, is `ce15ade70cddafe5fea8f98d75088802d5f8940393022602f88cb7c3e0698a37`).
 - `Localizable.xcstrings`: `ca4edb8a37d876bf9d72683c30512f94f55d7a29c8514386e9131dd3d0010729`
 - `copy-contract.json`: `4f569a9ab53742ac41b30a820f7bc963d2001008cb042ec27411a574ffff2789`
-- `copy-inventory.json`: `89bb490a7d7ea9e25bfcaa576b2f7b2153794cace806e39dd266db929c4b61d8`
+- `copy-inventory.json`: `66d44bbfc941c13328273de40240bd18891e8d13558bb6092a1e13f25dd72f03` (was
+  `89bb490a…` before the merge)
 - `glyphs.json` (unchanged): `3f97e2f47462e215ffc6573ece5df0ff51c765142c36e7add999e9a6177b0702`
 - No removals on desktop. On the phone, the renames above (the search prefix, `searched`/`deviceChats`
   plurals, `incomingBody.device=null`) and the 13 route (a) keys replace the phone's pending keys. The
@@ -176,6 +178,64 @@ These keep their phone names, so the phone's only change is the
    `{"added":43,"refreshed":0,"removed":0,"strings":4272}`. Its staleness guard passed, so every entry
    the public catalog shares with the producer is unchanged. A trial run into a copy came out
    byte-identical to this dist.
+
+## Merge with main (#190)
+
+Desktop main moved from `a2f13858` to `222288e6` (trains #189 and #190). Merge commit `bf40b40f`, no rebase.
+
+- **The one conflict, `src/matrix/roster-message-results.tsx`.** Main (#189) added a single string, `searchIn`
+  ("Search in"), to the copy table that 4l had moved out. `roster-filter-button.tsx` reads it through
+  `useRosterSearchCopy()`. Main changed nothing else in the file, so the resolution keeps 4l's `.tsx`. That
+  file holds main's markup unchanged, with every string read through `rosterSearchCopy(locale)`. `searchIn`
+  moved into `roster-message-results-copy.ts` with main's own five translations (en "Search in", vi "Tìm
+  trong", ja "検索対象", zh "搜索范围", zh-Hant "搜尋範圍"). The copy test also checks that it is non-empty in
+  every locale. Main deleted none of the strings 4l exported.
+- **No key changes.** `searchIn` is a desktop roster-filter label and is not in `phone-export-keys.json`, so
+  the producer reads it but doesn't promote it. The catalog stays at 4272, and `Localizable.xcstrings`,
+  `copy-contract.json`, `phone-copy-map.json` and `glyphs.json` are byte-identical to the first 4l export.
+- **Inventory +2 rows from main.** Main added two copy modules, `src/matrix/settings-index-copy.ts`
+  (`copies`) and `shared/matrix-agent-screen-copy.ts` (`copy`). The splice takes the producer's
+  inventory, so the re-splice lists them. They bring no exported keys. `copy-inventory.json` and the
+  manifest are the only dist files that change.
+- **Main's public catalog is stale for 4 keys, which this wave leaves alone.** #190 renamed Store to
+  Discover in desktop source, but it didn't re-export. So `desktop.atum.discover.shelvesAria` ("Store
+  shelves" → "Discover shelves"), `desktop.atum.discover.title`, `desktop.atum.nav.discover` and
+  `src.matrix.workbench-copy.copy.seeAll` ("Store" → "Discover") differ between main's dist and the
+  producer. `splice4.mjs`'s staleness guard therefore refuses main's dist. Decision: 4l doesn't refresh
+  them. They are outside chat parity, and leaving them keeps the phone's catalog bytes for this wave
+  unchanged. They need a refresh wave (spec `refresh`, same contracts) so that the phone says Discover
+  as desktop does. Wave 4m (atum-app `46193b5c`) doesn't refresh them either.
+  To re-splice on the merged tree, the producer branch carries `wave4l/splice4-drift.mjs`. It is
+  `splice4.mjs` with one change: the final guard allows exactly those 4 keys, fails if the drifted set
+  is any different, and leaves their public values as they are.
+- The 23 public keys the producer no longer emits (old `person-info-copy`, `assistant-card`,
+  `launch-copy.openAnyway`, `workbench-copy.openBesideWord`) were already absent from source at
+  `a2f13858`. They are not new with this merge, and they are left for a removal wave.
+
+### Re-run on the merged tree
+
+Scratch root: `git archive bf40b40f apps/desktop packages/atum-kit`, the producer branch's package without
+`dist`, the same run dependency versions (copied node_modules), Node 22.23.1, and the same eleven throwaway
+`circle` glyph aliases.
+
+| Check | Result | Exit |
+|---|---|---|
+| `node scripts/export.mjs` | wrote dist | 0 |
+| `node scripts/export.mjs --check` | clean | 0 |
+| `node --test --test-concurrency=1 test/*.test.mjs` | 51/51 | 0 |
+| `splice4.mjs` against main's dist (`222288e6`) | refused: `still stale: desktop.atum.discover.shelvesAria` (main's drift, above) | 1 |
+| `wave4l/splice4-drift.mjs` against main's dist | `{"added":43,"refreshed":0,"removed":0,"strings":4272}` | 0 |
+| Splice output vs this branch's dist, run twice from fresh copies of main's dist | byte-identical (after the inventory was taken) | 0 |
+| Manifest hashes | 44 members, all match | 0 |
+| `packages/atum-kit` `node scripts/build.mjs --check` | clean | 0 |
+| Phone importer `validate` (atum-mobile-client `scripts/import-design-exports`, read-only, loaded as a module) on this dist | ok | 0 |
+| TypeScript 6.0.3, strict + `noUnused*`, on `roster-message-results-copy.ts` and its test | 0 errors in those files. The rest are from `@/i18n`'s app graph with no installed deps | 2 overall |
+| `roster-message-results-copy.test.ts`, bundled with esbuild, run with node:assert stand-ins for `it`/`expect` | 1/1 | 0 |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | pass, on its own exit code | 0 |
+
+Not run: vitest proper, whole-project `npm run typecheck` and lint, and the `.tsx` type check (they need the
+full install, which can't finish on this host). `roster-message-results.tsx` and `roster-filter-button.tsx`
+were read-checked. The `.tsx` is 4l's file unchanged, and `searchIn` is typed through `RosterSearchCopy`.
 
 ## Checks
 

@@ -975,11 +975,13 @@ UI port record, with each phone key's source and the phone renames, is in
 
 ### For the phone repin
 
-- **Manifest SHA-256: `e6fa4a19c16224cb3477715670dbbf07761ad89063e1ec23501251c61a41528d`** (was
+- **Manifest SHA-256: `e15408b4941d434509994db6205f7e2247c98673dfa62d5ac314001a2e353984`** after the merge with
+  main #190 (first 4l export `e6fa4a19c16224cb3477715670dbbf07761ad89063e1ec23501251c61a41528d`; main before 4l was
   `ce15ade70cddafe5fea8f98d75088802d5f8940393022602f88cb7c3e0698a37`).
 - `Localizable.xcstrings`: `ca4edb8a37d876bf9d72683c30512f94f55d7a29c8514386e9131dd3d0010729`
 - `copy-contract.json`: `4f569a9ab53742ac41b30a820f7bc963d2001008cb042ec27411a574ffff2789`
-- `copy-inventory.json`: `89bb490a7d7ea9e25bfcaa576b2f7b2153794cace806e39dd266db929c4b61d8`
+- `copy-inventory.json`: `66d44bbfc941c13328273de40240bd18891e8d13558bb6092a1e13f25dd72f03` (+2 rows from main's
+  `settings-index-copy.ts` and `matrix-agent-screen-copy.ts`; was `89bb490a…`)
 
 ### Checks
 
@@ -1005,3 +1007,12 @@ UI port record, with each phone key's source and the phone renames, is in
     `no-meta-notice-copy`, `vietnamese-copy-guard` and `mobile-copy` suites (they need the full
     dependency tree). Run them before the PR.
 - Outbound guard: `python3 scripts/public_guard.py --base origin/main --head HEAD` exits 0.
+
+### Merge with main (#190)
+
+Merged `222288e6` (merge commit `bf40b40f`). Main's `searchIn` label moved into
+`roster-message-results-copy.ts` with its five desktop translations. It isn't exported. Key count is
+unchanged (4272). Only `copy-inventory.json` (+2 rows main added) and the manifest change. Main's dist is stale
+for 4 Store → Discover keys from #190, so the re-splice used `wave4l/splice4-drift.mjs`, which allows
+exactly those 4 and leaves them unrefreshed. They need a later refresh wave. The full check table is in
+`docs/mobile-export-wave4l-chat-parity.md` ("Merge with main (#190)").
