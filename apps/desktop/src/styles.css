@@ -7962,6 +7962,30 @@ textarea.atum-input.atum-card-field {
   resize: none;
 }
 
+/* The About editor holds long instructions: a little more air per line, and a hairline over its footer
+   while the body scrolls under it. */
+[data-assistant-card-about-editor] textarea.atum-input.atum-card-field {
+  min-height: min(18rem, 40vh);
+  padding: 0.75rem 0.875rem;
+  line-height: 1.55;
+}
+
+/* Personality: about four lines even when short or empty. */
+[data-assistant-card-about-editor] textarea.atum-input.atum-card-field[data-assistant-card-personality-field] {
+  min-height: calc(4lh + 1.5rem);
+}
+
+.atum-card-about-foot {
+  box-shadow: inset 0 0.5px 0 var(--ak-line);
+}
+
+/* A narrow window: the editor is the whole window, so no rounded corners. */
+@media (max-width: 639px) {
+  body:has(.atum-shell) [data-slot='dialog-content'][data-assistant-card-about-editor] {
+    border-radius: 0;
+  }
+}
+
 body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-editor]) textarea.atum-input.atum-card-field:focus {
   box-shadow: var(--atum-glass-edge);
 }

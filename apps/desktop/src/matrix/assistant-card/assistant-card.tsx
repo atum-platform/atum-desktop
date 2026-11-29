@@ -68,7 +68,7 @@ type CardWriteOutcome =
   | MatrixAssistantCardError
 
 function cardPersona(card: MatrixAssistantCard) {
-  return parsePersona(card.soul, { inherited: card.inherited, primary: card.isDefault })
+  return parsePersona(card.soul, { displayName: card.displayName, primary: card.isDefault })
 }
 
 interface PersonaUndo {

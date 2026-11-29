@@ -241,7 +241,8 @@ import {
   matrixFailureSubject,
   MatrixSendFailure,
   matrixSendFailure,
-  matrixSendFailureRetryable
+  matrixSendFailureRetryable,
+  matrixSendHasPendingEvent
 } from './chat-error'
 import { MatrixChatSearch } from './chat-search'
 import { useChatSearchCopy } from './chat-search-copy'
@@ -651,6 +652,7 @@ const ConversationActions = createContext<{
   openThread?: (rootId: string) => void
   /** Present inside the panel so a thread reply never creates a nested thread. */
   threadRootId?: string
+  offline?: boolean
   fail: (cause?: unknown) => void
   /** Opens an official bot's chat; a refusal names the bot (app-bots/open.ts). */
   openAppBot(appId: string): Promise<void>
@@ -1045,20 +1047,36 @@ function MatrixEventMessageBubble() {
         ? (action.assistantName ?? matrixPersonLine(userId, people))
         : matrixPersonLine(userId, people)
 
-  const eventCommand = (kind: 'download' | 'resend' | 'discard') =>
+  const eventCommand = (kind: 'download') =>
     action &&
     void window.atumMatrix
-      .command(
-        kind === 'download'
-          ? {
-              kind,
-              roomId: action.room.id,
-              eventId: message.id,
-              ...(message.companyFile ? { companyFile: true as const } : {})
-            }
-          : { kind, roomId: action.room.id, eventId: message.id }
-      )
+      .command({
+        kind,
+        roomId: action.room.id,
+        eventId: message.id,
+        ...(message.companyFile ? { companyFile: true as const } : {})
+      })
       .catch(action.fail)
+
+  const retryFailed = async () => {
+    if (!action) {
+      throw new Error('matrix_unsent_message_changed')
+    }
+
+    if (!isOutgoingEcho(message.id)) {
+      await runMatrixCommand({ kind: 'resend', roomId: action.room.id, eventId: message.id })
+
+      return
+    }
+
+    if (!action.composer?.ready) {
+      throw new Error(action.offline ? 'matrix_offline' : MATRIX_ASSISTANT_NOT_READY)
+    }
+
+    if (!(await action.composer.send(message.body, { echoId: message.id, reply }))) {
+      throw new Error('matrix_send_failed')
+    }
+  }
 
   const react = (key: string, reacted: boolean) =>
     action &&
@@ -1825,16 +1843,8 @@ function MatrixEventMessageBubble() {
           <Clock aria-hidden className="size-3" />
         </span>
       )}
-      {message.failed && !local && isOutgoingEcho(message.id) && (
-        <MatrixFailedSend
-          onRetry={() => {
-            dropOutgoingEchoes([message.id])
-            action?.composer?.resend(message.body)
-          }}
-        />
-      )}
-      {message.failed && !local && !isOutgoingEcho(message.id) && (
-        <MatrixFailedSend onRetry={() => eventCommand('resend')} />
+      {(message.failed || message.pending) && !local && (
+        <MatrixFailedSend failed={message.failed} offline={action?.offline} onRetry={retryFailed} />
       )}
       {local && <LocalTurnStatus local={local} />}
       {message.own && !local && settled && !message.redacted && (
@@ -2146,7 +2156,7 @@ interface MatrixComposerActions {
   /** Replies go out on this chat's send path: a chat with people, or your assistant's chat on
    * this Mac (its reply reaches the assistant with the quoted message as context). */
   replies: boolean
-  send(body: string): Promise<boolean>
+  send(body: string, retry?: { echoId: string; reply?: MatrixMessage }): Promise<boolean>
   resend(body: string): void
   edit(body: string): void
   reply(message: MatrixMessage): void
@@ -3162,7 +3172,7 @@ function MatrixComposer({
   const sendMessage = async (
     body: string,
     file: File | null,
-    { task = true, reply }: { task?: boolean; reply?: MatrixMessage } = {}
+    { task = true, reply, echoId }: { task?: boolean; reply?: MatrixMessage; echoId?: string } = {}
   ): Promise<boolean> => {
     if (!body.trim() && !file) {
       return false
@@ -3295,7 +3305,7 @@ function MatrixComposer({
       ...new Set([...humanMentionIds, ...companyAIMentionUserIds(body, companyAI)])
     ]
 
-    const echo =
+    const echo = echoId ?? (
       !threadRootId && !file && body.trim() && !(task && hasTaskFiles) && (localPath || plainSend)
         ? addOutgoingEcho(room.id, body, {
             replyTo: echoReplyTo,
@@ -3303,7 +3313,7 @@ function MatrixComposer({
               ? { mentions: { userIds: echoMentions, room: roomMention } }
               : {})
           })
-        : null
+        : null)
 
     // The words went back in the box: the echo goes, so they never show twice.
     const restore = () => {
@@ -3505,6 +3515,16 @@ function MatrixComposer({
 
       return true
     } catch (error) {
+      if (matrixSendHasPendingEvent(error)) {
+        if (echo) {
+          dropOutgoingEchoes([echo])
+        }
+
+        reportMatrixWindowFailure('chat.send', error, snapshot.state !== 'offline', true)
+
+        return false
+      }
+
       if (task && hasTaskFiles && taskSendStarted) {
         clearMatrixDriveTaskSelectionsIfCurrent(driveSelection)
         setTaskNotice('delivery_unknown')
@@ -3524,7 +3544,9 @@ function MatrixComposer({
       // in the box, exactly as it was, and its echo goes; a staged file stays staged (it is
       // cleared only once it went). A retry from the chat never overwrites another draft: then
       // its echo stays instead, marked not sent, with its own Retry.
-      if (!composer.current?.getState().text.trim()) {
+      if (echoId) {
+        failOutgoingEcho(echoId)
+      } else if (!composer.current?.getState().text.trim()) {
         restore()
       } else if (echo) {
         failOutgoingEcho(echo)
@@ -3771,7 +3793,7 @@ function MatrixComposer({
     bind?.({
       ready,
       replies,
-      send: body => sendRef.current(body, null, { task: false }),
+      send: (body, retry) => sendRef.current(body, null, { task: false, ...retry }),
       resend: body => void sendRef.current(body, null, { task: false }).catch(() => {}),
       edit: body => {
         composer.current?.setText(body)
@@ -4837,6 +4859,7 @@ function MatrixThreadDetail({
           <ConversationActions.Provider
             value={{
               room,
+              offline: snapshot.state === 'offline',
               accountKey,
               captureCard,
               cloud: false,
@@ -5913,6 +5936,7 @@ function Conversation({
           <ConversationActions.Provider
             value={{
               room,
+              offline: snapshot.state === 'offline',
               accountKey: teamSpaceAccountKey(snapshot.identity),
               captureCard,
               cloud: Boolean(cloudAgent),

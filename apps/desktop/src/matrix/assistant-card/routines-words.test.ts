@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import type { MatrixAgentRoutine } from '../../../shared/agent-routines'
-import type { MatrixAgentView } from '../../../shared/matrix'
 
 import { assistantCardCopies } from './copy'
 import {
@@ -9,7 +8,6 @@ import {
   matrixRoutineDateInput,
   matrixRoutineInstant,
   matrixRoutineNextWords,
-  matrixRoutineRunsInCloud,
   matrixRoutineScheduleWords,
   matrixRoutineTimeFromInstant,
   matrixRoutineWeekdayChip,
@@ -113,29 +111,5 @@ describe('wall clocks in a zone', () => {
     expect(matrixRoutineClock(8, 5)).toBe('8:05')
     expect(matrixRoutineClock(18, 30)).toBe('18:30')
     expect(matrixRoutineClock(0, 0)).toBe('0:00')
-  })
-})
-
-describe('whether the list can fire', () => {
-  const agent = (value: Record<string, unknown>) => value as unknown as MatrixAgentView
-
-  it('runs while the cloud answers, including with a standby Mac', () => {
-    expect(matrixRoutineRunsInCloud(agent({ answering: 'cloud' }))).toBe(true)
-    expect(matrixRoutineRunsInCloud(agent({ answering: 'cloud', macRole: 'standby' }))).toBe(true)
-  })
-
-  it('does not run while this Mac answers or the agent is local', () => {
-    expect(matrixRoutineRunsInCloud(agent({ answering: 'cloud', macRole: 'answering' }))).toBe(false)
-    expect(matrixRoutineRunsInCloud(agent({}))).toBe(false)
-  })
-
-  it('reads the saved policy’s current destination when it is known', () => {
-    expect(matrixRoutineRunsInCloud(agent({ answering: 'cloud', executionPolicy: { status: { current: 'cloud' } } }))).toBe(true)
-    expect(
-      matrixRoutineRunsInCloud(
-        agent({ answering: 'cloud', executionPolicy: { status: { current: 'mac:00000000-0000-4000-8000-b454f82c5857' } } })
-      )
-    ).toBe(false)
-    expect(matrixRoutineRunsInCloud(agent({ answering: 'cloud', executionPolicy: { status: { current: null } } }))).toBe(false)
   })
 })

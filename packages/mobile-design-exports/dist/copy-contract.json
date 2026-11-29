@@ -2785,6 +2785,46 @@
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.waiting": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.watch": [],
     "shared.matrix-agent-desk-copy.matrixAgentDeskCopy.working": [],
+    "shared.matrix-agent-screen-copy.copy.agentUsing": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-agent-screen-copy.copy.connecting": [],
+    "shared.matrix-agent-screen-copy.copy.continueMessage": [],
+    "shared.matrix-agent-screen-copy.copy.controlLine": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-agent-screen-copy.copy.controlMoved": [],
+    "shared.matrix-agent-screen-copy.copy.elsewhere": [],
+    "shared.matrix-agent-screen-copy.copy.handBack": [],
+    "shared.matrix-agent-screen-copy.copy.handBackContinue": [],
+    "shared.matrix-agent-screen-copy.copy.handBackForce": [],
+    "shared.matrix-agent-screen-copy.copy.handBackForceHint": [],
+    "shared.matrix-agent-screen-copy.copy.handingBack": [],
+    "shared.matrix-agent-screen-copy.copy.idle": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-agent-screen-copy.copy.ownerOnly": [],
+    "shared.matrix-agent-screen-copy.copy.reconnect": [],
+    "shared.matrix-agent-screen-copy.copy.streamLost": [],
+    "shared.matrix-agent-screen-copy.copy.tab": [],
+    "shared.matrix-agent-screen-copy.copy.takeOver": [],
+    "shared.matrix-agent-screen-copy.copy.unavailable": [],
+    "shared.matrix-agent-screen-copy.copy.watchLine": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-agent-screen-copy.copy.youControl": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.attachmentUnsupported": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.couldntConfirm": [],
     "shared.matrix-agent-status-copy.matrixAgentStatusCopy.couldntVerifyMac": [],

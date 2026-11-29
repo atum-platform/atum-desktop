@@ -8,10 +8,18 @@ import type {
   MatrixAgentRoutinesSnapshot,
   MatrixRoutineMutationResult
 } from '../../../shared/agent-routines'
+import {
+  MATRIX_BACKGROUND_SWEEP_SETTING_PROFILE,
+  type MatrixBackgroundSweepBridge,
+  type MatrixBackgroundSweepSaveResult,
+  type MatrixBackgroundSweepSetting
+} from '../../../shared/background-sweep'
 import type { MatrixAgentView, MatrixUiBridge } from '../../../shared/matrix'
 
+import { BackgroundSweepRow } from './background-sweep-row'
 import { assistantCardCopies } from './copy'
 import { RoutinesRow } from './routines-panel'
+import { $backgroundSweepSettings } from './store'
 
 const PRINCIPAL = '00000000-0000-4000-8000-af16785cab34'
 const ROUTINE = '00000000-0000-4000-8000-c9f98e2c65c7'
@@ -52,6 +60,43 @@ const agent: MatrixAgentView = {
   atumModel: true,
   answering: 'cloud'
 }
+
+const macHome = {
+  lives: { kind: 'mac', name: 'MacBook Air', thisMac: true },
+  move: null,
+  targets: [],
+  issue: null
+} as const satisfies NonNullable<MatrixAgentView['home']>
+
+const macPolicy = {
+  policy: {
+    profile: 'atum.execution-policy/1',
+    agentPrincipal: PRINCIPAL,
+    revision: 1,
+    source: 'saved',
+    order: ['cloud', 'mac:00000000-0000-4000-8000-b454f82c5857'],
+    disabled: []
+  },
+  status: {
+    profile: 'atum.execution-status/1',
+    agentPrincipal: PRINCIPAL,
+    policyRevision: 1,
+    asOf: Date.now(),
+    state: 'working',
+    current: 'mac:00000000-0000-4000-8000-b454f82c5857',
+    desired: 'mac:00000000-0000-4000-8000-b454f82c5857',
+    order: ['cloud', 'mac:00000000-0000-4000-8000-b454f82c5857'],
+    disabled: [],
+    destinations: {
+      cloud: { state: 'ready', observedAt: Date.now() },
+      'mac:00000000-0000-4000-8000-b454f82c5857': { state: 'working', observedAt: Date.now() }
+    }
+  },
+  stale: false,
+  deviceNames: {
+    '00000000-0000-4000-8000-b454f82c5857': { displayName: "Example's MacBook Air", thisMac: true }
+  }
+} as unknown as MatrixAgentView['executionPolicy']
 
 let routines: {
   read: ReturnType<typeof vi.fn>
@@ -520,7 +565,7 @@ describe('the coordinator’s round-2 review', () => {
 
   it('says routines only run while the assistant answers in the cloud, with a way there', async () => {
     const onMoveToCloud = vi.fn()
-    renderRow('vi', { agent: { ...agent, macRole: 'answering' }, onMoveToCloud })
+    renderRow('vi', { agent: { ...agent, home: macHome }, onMoveToCloud })
     await waitFor(() => expect(screen.getByText('1 việc')).toBeTruthy())
     await openPanel()
 
@@ -533,12 +578,50 @@ describe('the coordinator’s round-2 review', () => {
     expect(onMoveToCloud).toHaveBeenCalledOnce()
   })
 
-  it('says nothing about the cloud while the cloud answers', async () => {
-    renderRow('vi', { onMoveToCloud: vi.fn() })
+  it.each([
+    undefined,
+    { ...macHome, lives: { kind: 'cloud' as const } },
+    {
+      ...macHome,
+      placement: {
+        profile: 'atum.agent-home/2.5' as const,
+        current: 'cloud',
+        reachability: 'reachable' as const,
+        moveAvailable: false,
+        destinations: [{
+          id: 'cloud',
+          kind: 'cloud' as const,
+          name: '',
+          thisMac: false,
+          eligibility: 'ready' as const,
+          catalogRevision: 0,
+          models: []
+        }],
+        currentModel: {
+          connectionRef: 'chatgpt_plan:gpt-6.2-sol',
+          source: 'chatgpt_plan' as const,
+          providerLabel: 'ChatGPT',
+          model: 'gpt-6.2-sol',
+          modelLabel: 'GPT-6.2 Sol',
+          effort: 'high' as const,
+          efforts: ['high'] as const,
+          available: true
+        }
+      }
+    }
+  ])('does not offer a move for a Mac reply route without a confirmed Mac home (%#)', async home => {
+    renderRow('vi', {
+      agent: { ...agent, home, macRole: 'answering', executionPolicy: macPolicy },
+      onMoveToCloud: vi.fn()
+    })
     await waitFor(() => expect(screen.getByText('1 việc')).toBeTruthy())
     await openPanel()
 
-    expect(document.querySelector('[data-routines-cloud]')).toBeNull()
+    expect(window.document.querySelector('[data-routines-cloud]')).toBeNull()
+    fireEvent.click(screen.getByText('Thêm lịch'))
+    expect(screen.getByRole('combobox', { name: 'Chạy trên' })).toHaveProperty('value', 'Đám mây')
+    expect(window.document.querySelector('[data-routine-cloud-note]')).toBeNull()
+    expect(screen.queryByText('Chuyển lên đám mây')).toBeNull()
   })
 })
 
@@ -595,35 +678,6 @@ describe('the coordinator’s round-3 review', () => {
 })
 
 describe('the coordinator’s round-4 review', () => {
-  const macPolicy = {
-    policy: {
-      profile: 'atum.execution-policy/1',
-      agentPrincipal: PRINCIPAL,
-      revision: 1,
-      source: 'saved',
-      order: ['cloud', 'mac:00000000-0000-4000-8000-b454f82c5857'],
-      disabled: []
-    },
-    status: {
-      profile: 'atum.execution-status/1',
-      agentPrincipal: PRINCIPAL,
-      policyRevision: 1,
-      asOf: Date.now(),
-      state: 'working',
-      current: 'mac:00000000-0000-4000-8000-b454f82c5857',
-      desired: 'mac:00000000-0000-4000-8000-b454f82c5857',
-      order: ['cloud', 'mac:00000000-0000-4000-8000-b454f82c5857'],
-      disabled: [],
-      destinations: {
-        cloud: { state: 'ready', observedAt: Date.now() },
-        'mac:00000000-0000-4000-8000-b454f82c5857': { state: 'working', observedAt: Date.now() }
-      }
-    },
-    stale: false,
-    deviceNames: {
-      '00000000-0000-4000-8000-b454f82c5857': { displayName: "Example's MacBook Air", thisMac: true }
-    }
-  } as unknown as MatrixAgentView['executionPolicy']
 
   it('opens the edit dialog from a row and the add dialog from Thêm lịch', async () => {
     renderRow()
@@ -695,7 +749,7 @@ describe('the coordinator’s round-4 review', () => {
   it('names the Mac it runs on and offers the way to the cloud', async () => {
     const onMoveToCloud = vi.fn()
     renderRow('vi', {
-      agent: { ...agent, macRole: 'answering', executionPolicy: macPolicy },
+      agent: { ...agent, home: macHome },
       onMoveToCloud
     })
     await waitFor(() => expect(screen.getByText('1 việc')).toBeTruthy())
@@ -705,7 +759,7 @@ describe('the coordinator’s round-4 review', () => {
     const runsOn = document.querySelector('[data-routine-runs-on]') as HTMLSelectElement
 
     expect(runsOn.value).toContain('MacBook Air')
-    expect(runsOn.value).toContain('(máy này)')
+    expect(runsOn.value).toContain('máy này')
     expect(document.querySelector('[data-routine-cloud-note]')?.textContent).toContain(
       'Lịch chỉ chạy khi trợ lý trả lời trên đám mây.'
     )
@@ -762,4 +816,97 @@ it('keeps the editor revision when a native job changes while its form is open',
   expect(routines.update).toHaveBeenCalledWith(expect.objectContaining({
     routineId: row.id, expectedRevision: row.revision, instruction: 'Owner draft', schedule: null
   }))
+})
+
+describe('the built-in follow-up sweep in the Routines list', () => {
+  const native = (id: string, title: string, seedKey?: string) =>
+    routine({ id, title, native: true, schedule: { kind: 'unsupported', kindName: 'native' }, ...(seedKey ? { seedKey } : {}) })
+  const seeded = [
+    native('a1b2c3d4e5f6', 'atum-followup-sweep', 'followup-sweep'),
+    native('b1b2c3d4e5f6', 'sweep-triage', 'sweep-triage'),
+    native('c1b2c3d4e5f6', 'sweep-triage-warmup-hour-3', 'sweep-triage-warmup-hour-3'),
+    native('d1b2c3d4e5f6', 'atum-followup-sweep', 'warmup-hour-3')
+  ]
+  const setting = (enabled: boolean, revision: number): MatrixBackgroundSweepSetting => ({
+    profile: MATRIX_BACKGROUND_SWEEP_SETTING_PROFILE,
+    assistantId: '00000000-0000-4000-8000-5b3379da4cd1',
+    enabled,
+    revision,
+    activeForOwner: true
+  })
+
+  function renderWithBuiltIn(sweep: MatrixBackgroundSweepBridge) {
+    return render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <RoutinesRow
+          agent={{ ...agent, runtime: 'hermes' }}
+          builtIn={
+            <BackgroundSweepRow
+              agentPrincipal={PRINCIPAL}
+              bridge={sweep}
+              copy={assistantCardCopies.en}
+              ownerKey={'@owner:test\nDEVICE'}
+              variant="routine"
+            />
+          }
+          copy={assistantCardCopies.en}
+          locale="en"
+        />
+      </I18nProvider>
+    )
+  }
+
+  beforeEach(() => {
+    $backgroundSweepSettings.set({})
+  })
+
+  it('hides the seeded sweep jobs, counts only the owner’s routines, and keeps a look-alike user job', async () => {
+    const own = native('e1b2c3d4e5f6', 'sweep-triage')
+    routines.read.mockResolvedValue({
+      ok: true,
+      snapshot: { ...snapshot([...seeded, own, routine({ native: true, id: 'f1b2c3d4e5f6', title: 'Morning brief' })]), nativeTimezone: 'Asia/Ho_Chi_Minh' }
+    })
+    const sweep = { read: vi.fn(async () => setting(true, 1)), save: vi.fn() } as unknown as MatrixBackgroundSweepBridge
+    renderWithBuiltIn(sweep)
+
+    await waitFor(() => expect(screen.getByText('2 routines')).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Routines, 2 routines' })).toBeTruthy()
+    fireEvent.click(screen.getByText('Routines'))
+    await waitFor(() => expect(window.document.querySelector('[data-routines-list]')).toBeTruthy())
+
+    const listed = [...window.document.querySelectorAll<HTMLElement>('[data-routine-row]')].map(each => each.dataset.routineId)
+    expect(listed).toEqual(['e1b2c3d4e5f6', 'f1b2c3d4e5f6'])
+    expect(within(window.document.querySelector('[data-routines-list]')!).getByText('sweep-triage')).toBeTruthy()
+    expect(screen.queryByText('atum-followup-sweep')).toBeNull()
+    expect(window.document.querySelectorAll('[data-routine-built-in]')).toHaveLength(1)
+  })
+
+  it('says None yet and shows only the built-in row when every job is seeded', async () => {
+    routines.read.mockResolvedValue({ ok: true, snapshot: { ...snapshot(seeded), nativeTimezone: 'Asia/Ho_Chi_Minh' } })
+    const sweep = { read: vi.fn(async () => setting(true, 1)), save: vi.fn() } as unknown as MatrixBackgroundSweepBridge
+    renderWithBuiltIn(sweep)
+
+    await waitFor(() => expect(screen.getByText('None yet')).toBeTruthy())
+    fireEvent.click(screen.getByText('Routines'))
+    await waitFor(() => expect(window.document.querySelector('[data-routines-empty]')).toBeTruthy())
+    expect(window.document.querySelector('[data-routine-row]')).toBeNull()
+    expect(screen.getByText('Follows up on open threads')).toBeTruthy()
+  })
+
+  it('keeps the built-in switch controlling the follow-up sweep setting', async () => {
+    routines.read.mockResolvedValue({ ok: true, snapshot: { ...snapshot(seeded), nativeTimezone: 'Asia/Ho_Chi_Minh' } })
+    const save = vi.fn(async (): Promise<MatrixBackgroundSweepSaveResult> => ({ status: 'saved', setting: setting(false, 2) }))
+    const sweep = { read: vi.fn(async () => setting(true, 1)), save } as unknown as MatrixBackgroundSweepBridge
+    renderWithBuiltIn(sweep)
+
+    fireEvent.click(await screen.findByText('Routines'))
+    const toggle = await screen.findByRole('switch', { name: 'Follows up on open threads' })
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+
+    await act(async () => fireEvent.click(toggle))
+
+    expect(save).toHaveBeenCalledWith(PRINCIPAL, expect.objectContaining({ enabled: false, expectedRevision: 1 }))
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
+    expect(routines.update).not.toHaveBeenCalled()
+  })
 })

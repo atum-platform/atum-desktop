@@ -26,11 +26,10 @@ import type {
   MatrixAgentRoutineWriteSchedule,
   MatrixRoutineError
 } from '../../../shared/agent-routines'
-import { matrixRoutineTitle } from '../../../shared/agent-routines'
+import { matrixRoutineIsBuiltInFollowup, matrixRoutineTitle } from '../../../shared/agent-routines'
 import type { MatrixAgentView } from '../../../shared/matrix'
 import { isNativeMatrixAgentRuntime } from '../agent-desk-model'
-import { executionMachineName } from '../execution-machines-copy'
-import { executionPolicyTrigger } from '../execution-policy-trigger'
+import { agentHomeCopy, agentHomePlace } from '../agent-home-copy'
 
 import type { AssistantCardCopy } from './copy'
 import {
@@ -38,7 +37,6 @@ import {
   matrixRoutineDateInput,
   matrixRoutineInstant,
   matrixRoutineNextWords,
-  matrixRoutineRunsInCloud,
   matrixRoutineScheduleWords,
   matrixRoutineTimeFromInstant,
   matrixRoutineTimeInput,
@@ -192,28 +190,6 @@ function routineErrorCopy(error: MatrixRoutineError): 'failure' | 'conflict' | '
   return error === 'conflict' ? 'conflict' : error === 'legacy' ? 'legacy' : error === 'quota' ? 'quota' : 'failure'
 }
 
-/** Where the assistant answers now, said the same way the card's Nơi trả lời row says it:
- * the policy's current destination when known, else the cloud/local route this Mac holds. */
-function routineRunsOn(agent: MatrixAgentView, locale: string, copy: AssistantCardCopy): string {
-  const view = agent.executionPolicy
-
-  if (view) {
-    const trigger = executionPolicyTrigger(locale, view)
-
-    if (trigger.kind === 'destination') {
-      return executionMachineName(locale, trigger.destination, view.deviceNames)
-    }
-  }
-
-  if (matrixRoutineRunsInCloud(agent)) {
-    return copy.routineCloudPlace
-  }
-
-  const thisMac = view?.deviceNames ? Object.values(view.deviceNames).find(device => device.thisMac) : undefined
-
-  return thisMac?.displayName ?? copy.routineThisMac
-}
-
 /** Every assistant card's scheduled tasks: the row ("3 việc" / "Chưa có") and its in-card
  * panel (list, add, edit, pause, run now, history, delete). Unknown kinds stay in the list
  * read-only so one newer row cannot hide the rest. The routines snapshot is authoritative. */
@@ -238,7 +214,7 @@ export function RoutinesRow({
   /** The composer's "Add routines" opens the list (and the add form's way in) on arrival. */
   initiallyOpen?: boolean
   locale: string
-  /** Opens the card's "Nơi trả lời" editor; absent when this card has no such row. */
+  /** Opens the card's home control. */
   onMoveToCloud?: () => void
 }) {
   const { t } = useI18n()
@@ -721,12 +697,16 @@ export function RoutinesRow({
     return null
   }
 
-  const routineCount = snapshot?.routines.length ?? 0
+  // The built-in follow-up sweep's seeded jobs are the `builtIn` row above, not the owner's routines.
+  const routines = snapshot?.routines.filter(each => !matrixRoutineIsBuiltInFollowup(each)) ?? []
+  const routineCount = routines.length
   const legacy = snapshot?.legacyState
   const quota = !snapshot?.nativeTimezone && routineCount >= MAX_ROUTINES
   const addable = legacy === 'clear' && !quota
-  const runsInCloud = matrixRoutineRunsInCloud(agent)
-  const runsOnPlace = routineRunsOn(agent, locale, copy)
+  const placement = agent.home?.placement
+  const home = placement?.destinations.find(destination => destination.id === placement.current) ?? agent.home?.lives
+  const hasMacHome = home?.kind === 'mac'
+  const runsOnPlace = hasMacHome ? agentHomePlace(agentHomeCopy(locale), home) : copy.routineCloudPlace
 
   return (
     <>
@@ -760,7 +740,7 @@ export function RoutinesRow({
       </button>
       {open && (
         <div className="px-3.5 pb-3" data-routines-panel>
-          {!runsInCloud && (
+          {hasMacHome && (
             <div className="mb-2 flex items-start gap-2" data-routines-cloud>
               <p className="min-w-0 flex-1 text-(length:--atum-t-caption) text-(--atum-ink-muted)">
                 {copy.routineCloudOnly}
@@ -796,7 +776,7 @@ export function RoutinesRow({
               ) : legacy === 'unknown' ? (
                 <p data-routines-legacy="unknown">{copy.routinePreparing}</p>
               ) : null}
-              {snapshot.routines.length === 0 ? (
+              {routines.length === 0 ? (
                 <div data-routines-empty>
                   <p>{copy.routineEmpty}</p>
                   {addable && (
@@ -812,7 +792,7 @@ export function RoutinesRow({
                 </div>
               ) : (
                 <ul className="divide-y divide-(--atum-line)" data-routines-list>
-                  {snapshot.routines.map(routine => {
+                  {routines.map(routine => {
                     const readOnly = readOnlyRoutine(routine)
 
                     return (
@@ -907,7 +887,7 @@ export function RoutinesRow({
                 <option value={runsOnPlace}>{runsOnPlace}</option>
               </select>
             </label>
-            {!runsInCloud && (
+            {hasMacHome && (
               <div className="flex items-start gap-2" data-routine-cloud-note>
                 <p className="min-w-0 flex-1 text-(length:--atum-t-caption) text-(--atum-ink-muted)">
                   {copy.routineCloudOnly}

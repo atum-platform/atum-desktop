@@ -127,16 +127,17 @@ function clamp(text: string): string {
 
 /**
  * The card's About text (agent card revamp 2026-11-28): what the assistant helps with, as a person
- * reads it. The template's "what it helps with" field whole; for a hand-written persona or the
- * primary's built-in instructions only the first paragraph of prose. Markdown marks, headings, code and
+ * reads it. Use the whole purpose section when supplied, or the first paragraph of prose for a
+ * hand-written document or the primary's built-in instructions. Markdown marks, headings, code and
  * lines that are only paths go; whitespace collapses. Empty means nothing to show ("Not set yet.").
  * The raw text is only ever shown in the editor.
  */
 export function matrixAssistantAboutSummary(persona: Pick<ParsedPersona, 'kind' | 'what' | 'instructions'>): string {
-  const found = paragraphs(persona.kind === 'custom' ? persona.instructions : persona.what)
+  const hasPurpose = persona.kind !== 'primary' && Boolean(persona.what)
+  const found = paragraphs(persona.kind === 'custom' && !hasPurpose ? persona.instructions : persona.what)
   // The template's field is the person's own short answer; a hand-written persona and the
   // primary's built-in instructions are long, so their first paragraph speaks for them.
-  const text = persona.kind === 'template' ? found.join(' ') : (found[0] ?? '')
+  const text = hasPurpose ? found.join(' ') : (found[0] ?? '')
 
   return clamp(text)
 }

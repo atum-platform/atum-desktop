@@ -12746,7 +12746,7 @@ describe("Home's chat (launch night, second wave)", () => {
     )
 
     const failed = window.document.querySelector<HTMLElement>('[data-matrix-send-failed]')!
-    expect(failed.textContent).toContain("Not sent. Sending when you're back online.")
+    expect(within(failed).getByText('Not sent')).toBeTruthy()
     expect(within(failed).queryByRole('button', { name: 'Delete' })).toBeNull()
     // A message that didn't go keeps its one line and its retry, and carries no read marker.
     const failedRoot = failed.closest<HTMLElement>('[data-matrix-message-id]')!
@@ -12763,6 +12763,86 @@ describe("Home's chat (launch night, second wave)", () => {
     await waitFor(() =>
       expect(command).toHaveBeenCalledWith({ kind: 'discard', roomId: group.id, eventId: '~!group:test:m1' })
     )
+  })
+
+  it('shows a reason beside Try now when the SDK no longer has the restored send', async () => {
+    const command = vi.fn<MatrixUiBridge['command']>(async input => {
+      if (input.kind === 'resend') {
+        throw new Error("Error invoking remote method 'matrix:ui': Error: matrix_unsent_message_changed")
+      }
+
+      return null
+    })
+
+    await openChat({
+      ...ready,
+      roomId: group.id,
+      messages: [message('~!group:test:restored', { failed: true, body: 'Still here' })]
+    }, command)
+
+    const failed = window.document.querySelector<HTMLElement>('[data-matrix-send-failed]')!
+    fireEvent.click(within(failed).getByRole('button', { name: 'Try now' }))
+    expect(await within(failed).findByText('This message is no longer available to retry.')).toBeTruthy()
+    expect(screen.getByText('Still here')).toBeTruthy()
+  })
+
+  it('keeps the retry reason when an attempted resend goes from sending back to failed', async () => {
+    const event = message('~!group:test:m1', { failed: true, body: 'Still here' })
+    const snapshot = { ...ready, roomId: group.id, messages: [event] }
+    let rejectRetry!: (error: Error) => void
+
+    const command = vi.fn<MatrixUiBridge['command']>(async input =>
+      input.kind === 'resend' ? new Promise((_, reject) => { rejectRetry = reject }) : null
+    )
+
+    const { emit } = await openChat(snapshot, command)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try now' }))
+    emit({ ...snapshot, messages: [{ ...event, failed: false, pending: true }] })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try now' })).toBeNull())
+
+    emit(snapshot)
+    await act(async () => rejectRetry(new Error('matrix_operation_failed')))
+    const retry = await screen.findByRole('button', { name: 'Try now' })
+    expect(within(retry.parentElement!).getByText('That didn’t work. Try again.')).toBeTruthy()
+  })
+
+  it('lets the SDK retain a failed send and retries its original event without refilling the composer', async () => {
+    const pendingId = '~!group:test:storage-failure'
+    const body = 'One copy only'
+    const snapshot = { ...ready, roomId: group.id, messages: [] }
+    let emit!: (snapshot: MatrixSnapshot) => void
+
+    const command = vi.fn<MatrixUiBridge['command']>(async input => {
+      if (input.kind === 'send') {
+        emit({ ...snapshot, messages: [message(pendingId, { body, failed: true, timestamp: Date.now() })] })
+        throw new Error('matrix_send_failed_pending')
+      }
+
+      if (input.kind === 'resend') {
+        emit({ ...snapshot, messages: [message('$sent', { body, sent: true })] })
+
+        return '$sent'
+      }
+
+      return null
+    })
+
+    const chat = await openChat(snapshot, command)
+    emit = chat.emit
+
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: COMPOSER })
+    fireEvent.change(box, { target: { value: body } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    const retry = await screen.findByRole('button', { name: 'Try now' })
+    expect(box.value).toBe('')
+    expect(screen.getAllByText(body)).toHaveLength(1)
+    fireEvent.click(retry)
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try now' })).toBeNull())
+    expect(command).toHaveBeenCalledWith({ kind: 'resend', roomId: group.id, eventId: pendingId })
+    expect(command.mock.calls.filter(([input]) => input.kind === 'send')).toHaveLength(1)
+    expect(screen.getAllByText(body)).toHaveLength(1)
   })
 
   it("says a message can't be read on this Mac, and Restore messages opens recovery in Settings", async () => {

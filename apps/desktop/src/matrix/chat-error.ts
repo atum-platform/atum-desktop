@@ -17,6 +17,7 @@ export type MatrixChatFailure =
   | 'cloud_only'
   | 'not_ready'
   | 'offline'
+  | 'unsent_message_changed'
   | 'too_long'
   | 'attachment_limit'
   | 'company_file_preparing'
@@ -71,6 +72,10 @@ export function matrixChatFailure(cause: unknown, online = true): MatrixChatFail
 
   if (code === 'matrix_identity_review_required') {
     return 'identity_review'
+  }
+
+  if (code === 'matrix_unsent_message_changed') {
+    return 'unsent_message_changed'
   }
 
   if (code === 'matrix_agent_unavailable') {
@@ -172,6 +177,10 @@ export function matrixChatFailureCopy(
     return matrixDeviceIsolationCopy[isDesktopLocale(locale) ? locale : DEFAULT_DESKTOP_LOCALE].sendBlocked
   }
 
+  if (failure === 'unsent_message_changed') {
+    return copy.retryMessageUnavailable
+  }
+
   if (failure === 'founder_unready' || failure === 'founder_recipient_unready') {
     const founder = founderCopy(locale)
 
@@ -242,6 +251,11 @@ function failureCode(cause: unknown): string | undefined {
   const text = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
 
   return /\bmatrix_[a-z_]+/.exec(text)?.[0]
+}
+
+/** The SDK still owns the failed message and its original transaction. */
+export function matrixSendHasPendingEvent(cause: unknown): boolean {
+  return failureCode(cause) === 'matrix_send_failed_pending'
 }
 
 /** Main's refusals that mean the assistant really is in the middle of something else. */
