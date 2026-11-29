@@ -18,10 +18,10 @@ import {
 
 import { $assistantCard } from './assistant-card/store'
 import { scenarioSnapshot } from './playground/fixtures'
+import { SETTINGS_APP_SECTIONS, SETTINGS_SCREEN_SECTIONS } from './settings-index'
 import {
   normalizeMatrixSettingsPane,
   settingsLocalRuntimeControlsShown,
-  settingsPageOf,
   SettingsRevampPane
 } from './settings-revamp'
 import { type MatrixSettingsPane, MatrixSettingsSheet } from './settings-sheet'
@@ -110,7 +110,7 @@ function view(node: React.ReactNode) {
 }
 
 function Harness({
-  initial = 'account',
+  initial = 'general',
   onClosed,
   snapshot = baseSnapshot
 }: {
@@ -193,52 +193,41 @@ describe('the fixed Settings information architecture', () => {
     expect(MATRIX_SETTINGS_GROUPS.flatMap(group => group.destinations)).toEqual(MATRIX_SETTINGS_DESTINATIONS)
   })
 
-  it('draws the six Atum Kit pages in named groups; Protons, Privacy and This Mac are sections', () => {
+  it('draws the full index: every App section, then every Screen, under visible labels', () => {
     const { container } = view(<Harness />)
 
     const ids = [...container.querySelectorAll('[data-matrix-settings-pane]')].map(row =>
       row.getAttribute('data-matrix-settings-pane')
     )
 
-    expect(ids).toEqual(['account', 'assistants', 'connections', 'general', 'help', 'advanced'])
-    // Every shared destination still lands on a page.
-    expect(new Set(MATRIX_SETTINGS_DESTINATIONS.map(settingsPageOf))).toEqual(new Set(ids))
+    expect(ids).toEqual([...SETTINGS_APP_SECTIONS, ...SETTINGS_SCREEN_SECTIONS])
+    // Every shared phone-export destination still lands on a drawn section.
+    expect(MATRIX_SETTINGS_DESTINATIONS.every(id => ids.includes(normalizeMatrixSettingsPane(id)))).toBe(true)
 
     const groups = within(screen.getByRole('navigation')).getAllByRole('group')
-    const english = matrixSettingsRevampCopy('en')
 
-    expect(groups.map(group => group.getAttribute('aria-label'))).toEqual([
-      english.groups.you,
-      english.groups.app,
-      english.groups.support
-    ])
-    expect(screen.getByRole('heading', { name: 'Account' })).toBeTruthy()
+    expect(groups).toHaveLength(2)
+    expect(within(groups[0]!).getByText('App')).toBeTruthy()
+    expect(within(groups[1]!).getByText('Screens')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'General' })).toBeTruthy()
+    expect(container.querySelector('[data-matrix-settings-crumb]')?.textContent).toBe('Settings/App')
   })
 
-  it('shows the signed-in identity above separated navigation groups', () => {
-    const { container } = view(<Harness />)
-    const identity = container.querySelector('[data-matrix-settings-identity]')!
-
-    expect(identity.textContent).toContain('minh')
-    expect(container.querySelectorAll('nav > [role="separator"]')).toHaveLength(2)
-  })
-
-  it('orders General as Appearance, Text size, Language and uses kit section anatomy', () => {
+  it('orders General as the version, then Language, then this Mac’s startup, in kit section anatomy', () => {
     const { container } = view(<Harness initial="general" />)
     const pane = container.querySelector('[data-matrix-settings-destination="general"]')!
     const controls = [...pane.querySelectorAll('button')].map(button => button.textContent)
 
-    expect(controls.indexOf('Display controls')).toBeLessThan(controls.indexOf('Language'))
-    expect(pane.querySelector('.ak-section')?.textContent).toBe('Look')
+    expect(controls).toEqual(['Software update', 'Language', 'Start at login'])
+    expect([...pane.querySelectorAll('.ak-section')].map(title => title.textContent)).toEqual(['Language', 'On this Mac'])
     expect(pane.querySelector('.ak-group')).toBeTruthy()
     expect(screen.queryByText(/model choice/iu)).toBeNull()
   })
 
-  it('keeps assistant rows free of placement/runtime copy and drops the repeated section title', () => {
+  it('keeps assistant rows in Chat free of placement/runtime copy', () => {
     const { container } = view(<Harness initial="assistants" />)
-    const pane = container.querySelector('[data-matrix-settings-destination="assistants"]')!
+    const pane = container.querySelector('[data-matrix-settings-destination="chat"]')!
 
-    expect(pane.querySelector('.ak-section')).toBeNull()
     expect(pane.textContent).not.toMatch(/Answers on this Mac|Answers in the cloud|Ready/u)
     expect(pane.textContent).toContain('Your main assistant')
   })
@@ -249,6 +238,8 @@ describe('the fixed Settings information architecture', () => {
     const headings = [...pane.querySelectorAll('.ak-section')].map(section => section.textContent)
 
     expect(headings[0]).toContain('Subscriptions')
+    // Work on this Mac moved to Devices & Macs, where it stays reachable while Work is off.
+    expect(pane.querySelector('[data-settings-control="work-on-this-mac"]')).toBeNull()
     expect(pane.querySelector('[data-atum-connection="codex"]')).toBeTruthy()
     expect(pane.textContent).not.toMatch(/runs on this Mac|answers with Atum’s AI/iu)
 
@@ -260,27 +251,28 @@ describe('the fixed Settings information architecture', () => {
   it('keeps the adjudicated controls at their single destination', () => {
     const { container } = view(<Harness />)
     const nav = screen.getByRole('navigation')
+    const go = (name: string) => fireEvent.click(within(nav).getByRole('button', { name }))
 
+    // General: the version and its update lead (owner 2026-11-28), with language and startup.
+    const general = container.querySelector('[data-matrix-settings-destination="general"]')!
+    expect(general.querySelector('button')?.textContent).toBe('Software update')
+    expect(screen.queryByRole('button', { name: 'Display controls' })).toBeNull()
+
+    go('Account')
     expect(screen.getByRole('button', { name: 'Edit profile' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Request account deletion' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Public handle' })).toBeNull()
-    // The assistants list has one home now: Assistants, not Account as well.
+    expect(screen.queryByRole('button', { name: 'Recovery key' })).toBeNull()
     expect(window.document.querySelectorAll('[data-matrix-settings-assistant]').length).toBe(0)
 
-    fireEvent.click(within(nav).getByRole('button', { name: 'Assistants' }))
-    expect(window.document.querySelectorAll('[data-matrix-settings-assistant]').length).toBeGreaterThan(0)
-
-    fireEvent.click(within(nav).getByRole('button', { name: 'General' }))
-    // The version and its update lead General (owner 2026-11-28), not Help.
-    const general = container.querySelector('[data-matrix-settings-destination="general"]')!
-    expect(general.querySelector('button')?.textContent).toBe('Software update')
-    expect(screen.getByRole('button', { name: 'Language' })).toBeTruthy()
+    go('Appearance')
     expect(screen.getByRole('button', { name: 'Display controls' })).toBeTruthy()
+
+    go('Notifications')
     expect(screen.getByRole('button', { name: 'Notification controls' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Start at login' })).toBeTruthy()
 
     // Connections is account-wide: subscriptions and shared sources, never an assistant page.
-    fireEvent.click(within(nav).getByRole('button', { name: 'Connections' }))
+    go('Connections')
     expect(screen.getByRole('button', { name: 'Google connection' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Installed apps' })).toBeTruthy()
     expect(
@@ -288,26 +280,30 @@ describe('the fixed Settings information architecture', () => {
     ).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Keep awake' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Cloud devices' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Mac permissions' })).toBeNull()
 
-    // Account holds Privacy & security below the account itself.
-    fireEvent.click(within(nav).getByRole('button', { name: 'Account' }))
-    expect(screen.getByText('How Atum answers')).toBeTruthy()
-    expect(
-      container.querySelector('[data-matrix-settings-destination="account"] [data-atum-connection]')
-    ).toBeNull()
+    go('Devices & Macs')
+    expect(screen.getByRole('button', { name: 'Keep awake' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cloud devices' })).toBeTruthy()
+
+    go('Privacy & security')
     expect(screen.getByRole('button', { name: 'Recovery key' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Trusted devices' })).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Share activity' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Blocked people' })).toBeTruthy()
 
-    fireEvent.click(within(nav).getByRole('button', { name: 'Help' }))
+    go('Billing & Protons')
+    expect(screen.getByText('Proton balance and activity will appear here when the wallet is available.')).toBeTruthy()
+
+    go('Help')
     expect(screen.queryByRole('button', { name: 'Software update' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Usage sharing and feedback' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Contact Atum' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Legal' })).toBeTruthy()
 
-    fireEvent.click(within(nav).getByRole('button', { name: 'Advanced' }))
+    go('Chat')
+    expect(window.document.querySelectorAll('[data-matrix-settings-assistant]').length).toBeGreaterThan(0)
+
+    go('Advanced')
     expect(
       container.querySelector('[data-matrix-settings-destination="advanced"] [data-atum-connection]')
     ).toBeNull()
@@ -330,6 +326,7 @@ describe('the fixed Settings information architecture', () => {
         fail={() => {}}
         onClose={() => {}}
         onOpenAdvancedPage={() => {}}
+        onSelect={() => {}}
         open
         snapshot={baseSnapshot}
       />
@@ -381,7 +378,7 @@ describe('the fixed Settings information architecture', () => {
     expect(screen.queryByRole('option', { name: 'Atum' })).toBeNull()
   })
 
-  it('lands the recovery and device-review links on the pane that holds both', () => {
+  it('lands the recovery and device-review links on the section that holds both', () => {
     view(<Harness initial="privacy" />)
 
     expect(screen.getByRole('heading', { name: 'Privacy & security' })).toBeTruthy()
@@ -512,11 +509,13 @@ describe('the fixed Settings information architecture', () => {
     expect(mounts.recovery).toBe(mountedBefore)
   })
 
-  it('keeps legacy pane ids as compatibility aliases without adding destinations', () => {
+  it('keeps legacy pane ids as compatibility aliases', () => {
     expect(normalizeMatrixSettingsPane('assistant')).toBe('advanced')
     expect(normalizeMatrixSettingsPane('cloud')).toBe('devices')
     expect(normalizeMatrixSettingsPane('apps')).toBe('connections')
     expect(normalizeMatrixSettingsPane('subscriptions')).toBe('connections')
+    expect(normalizeMatrixSettingsPane('protons')).toBe('billing')
+    expect(normalizeMatrixSettingsPane('assistants')).toBe('chat')
   })
 })
 
@@ -533,10 +532,10 @@ describe('honest unavailable states', () => {
     expect(screen.queryByRole('button', { name: 'Kept on Atum’s servers' })).toBeNull()
   })
 
-  it('keeps Protons in How Atum answers without a second balance pane', () => {
+  it('opens an old Protons link on Billing & Protons, honest while the wallet is unavailable', () => {
     const { container } = view(<Harness initial="protons" />)
 
-    expect(screen.getByRole('heading', { name: 'Account' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Billing & Protons' })).toBeTruthy()
     expect(screen.getByText('Proton balance and activity will appear here when the wallet is available.')).toBeTruthy()
     expect(container.querySelector('[data-proton-amount]')).toBeNull()
     expect(container.querySelector('[data-matrix-balance]')).toBeNull()
@@ -545,7 +544,7 @@ describe('honest unavailable states', () => {
   it('does not revive a separate This Mac section inside Connections', () => {
     view(<Harness snapshot={{ ...baseSnapshot, state: 'error' }} />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Connections' }))
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Connections' }))
     expect(screen.queryByText('This Mac')).toBeNull()
     expect(screen.queryByRole('button', { name: /Retry|Reconnect/u })).toBeNull()
   })
@@ -598,13 +597,13 @@ describe('navigation and overlay lifecycle', () => {
     const sheet = container.querySelector('.atum-settings-revamp')!
 
     expect(sheet.hasAttribute('data-narrow-detail')).toBe(false)
-    fireEvent.click(screen.getByRole('button', { name: 'General' }))
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Account' }))
     expect(sheet.hasAttribute('data-narrow-detail')).toBe(true)
-    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    fireEvent.click(window.document.querySelector('[data-matrix-settings-back]')!)
     expect(sheet.hasAttribute('data-narrow-detail')).toBe(false)
   })
 
-  it('returns a surviving sheet to Account when the signed-in account changes', async () => {
+  it('returns a surviving sheet to General when the signed-in account changes', async () => {
     function SwitchingHarness({ snapshot }: { snapshot: MatrixSnapshot }) {
       const [pane, setPane] = useState<MatrixSettingsPane>('privacy')
 
@@ -633,7 +632,7 @@ describe('navigation and overlay lifecycle', () => {
       </I18nProvider>
     )
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Account' })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'General' })).toBeTruthy())
   })
 })
 

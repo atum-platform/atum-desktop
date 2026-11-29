@@ -64,7 +64,9 @@ import { $outgoingEchoes } from './outgoing-echo'
 import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
 import { setMatrixRightPanel } from './right-panel'
-import { normalizeMatrixSettingsPane, settingsPageOf } from './settings-revamp'
+import { SETTINGS_APP_SECTIONS, SETTINGS_SCREEN_SECTIONS } from './settings-index'
+import { requestMatrixSettings } from './settings-requests'
+import { normalizeMatrixSettingsPane } from './settings-revamp'
 import { MATRIX_LAUNCH_HOLD_MS } from './startup-screen'
 import { hubSkillRequest } from './store/hub-skill'
 import { $matrixStoreDraft } from './store/store-try'
@@ -2275,11 +2277,11 @@ describe('isolated Matrix composition', () => {
     fireEvent.keyDown(account, { key: 'k', code: 'KeyK', metaKey: true })
     const palette = await screen.findByRole('dialog', { name: 'Command palette' })
     fireEvent.click(within(palette).getByRole('option', { name: /Settings/ }))
-    const settings = await screen.findByRole('dialog', { name: 'Account' })
+    const settings = await screen.findByRole('dialog', { name: 'General' })
     await waitFor(() => expect(settings.contains(window.document.activeElement)).toBe(true))
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull()
-    // The Account page lists your devices (Atum Kit Settings), so its one read is the device list.
-    expect(vi.mocked(bridge.command).mock.calls).toEqual([[{ kind: 'devices', userId: '@owner:test' }]])
+    // General reads nothing through the account command channel; the device list waits for Privacy & security.
+    expect(vi.mocked(bridge.command).mock.calls).toEqual([])
     expect(bridge.signIn).not.toHaveBeenCalled()
   })
 
@@ -2290,7 +2292,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.keyDown(window, { key: ',', code: 'Comma', metaKey: true })
     expect(screen.queryByRole('dialog')).toBeNull()
     fireEvent.keyDown(window, { key: 'S', code: 'KeyS', metaKey: true, shiftKey: true })
-    expect(await screen.findByRole('dialog', { name: 'Account' })).toBeTruthy()
+    expect(await screen.findByRole('dialog', { name: 'General' })).toBeTruthy()
     expect($bindings.get()['nav.settings']).toEqual(['mod+shift+s'])
   })
 
@@ -2374,7 +2376,7 @@ describe('isolated Matrix composition', () => {
       expect(window.document.querySelector('[data-matrix-shell-layer]')?.hasAttribute('inert')).toBe(false)
     )
     fireEvent.keyDown(window, { key: ',', code: 'Comma', metaKey: true })
-    await screen.findByRole('dialog', { name: 'Account' })
+    await screen.findByRole('dialog', { name: 'General' })
     fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true })
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).toBeNull()
   })
@@ -2826,9 +2828,9 @@ describe('isolated Matrix composition', () => {
     expect(settingsSheet().hidden).toBe(true)
   }
 
-  function showSettingsPane(pane: 'account' | 'general' | 'privacy' | 'cloud' | 'assistant' | 'advanced' | 'help') {
-    // Atum Kit Settings folds Privacy into Account and This Mac into What Atum knows: open the page.
-    const destination = settingsPageOf(normalizeMatrixSettingsPane(pane))
+  function showSettingsPane(pane: Parameters<typeof normalizeMatrixSettingsPane>[0]) {
+    // One Settings window: each old pane id opens its new section (settings-index.ts).
+    const destination = normalizeMatrixSettingsPane(pane)
     fireEvent.click(settingsSheet().querySelector(`[data-matrix-settings-pane="${destination}"]`)!)
   }
 
@@ -2857,8 +2859,8 @@ describe('isolated Matrix composition', () => {
     emit(controlsState)
     openAccountSettings()
     showSettingsPane('cloud')
-    expect(within(settingsSheet()).queryByRole('heading', { name: 'This Mac', level: 3 })).toBeNull()
-    expect(settingsSheet().querySelector('[data-matrix-cloud-device-settings]')).toBeNull()
+    // Devices & Macs (plan 2026-11-27): this Mac's status, Stop and standing grants have a mounted home again.
+    expect(settingsSheet().querySelector('[data-matrix-settings-destination="devices"] [data-matrix-cloud-device-settings]')).toBeTruthy()
     expect(within(settingsSheet()).queryByRole('heading', { name: 'Your devices', level: 3 })).toBeNull()
     showSettingsPane('privacy')
     expect(within(settingsSheet()).getByRole('heading', { name: 'Your devices', level: 3 })).toBeTruthy()
@@ -3378,8 +3380,7 @@ describe('isolated Matrix composition', () => {
 
     openAccountSettings()
     showSettingsPane('cloud')
-    expect(within(settingsSheet()).queryByRole('heading', { name: 'Máy Mac này', level: 3 })).toBeNull()
-    expect(settingsSheet().querySelector('[data-matrix-cloud-device-settings]')).toBeNull()
+    expect(settingsSheet().querySelector('[data-matrix-settings-destination="devices"]')).toBeTruthy()
     // The chat asked only the account's access fact; nothing was stopped, moved or enrolled
     // on the person's behalf from this screen.
     expect(bridge.cloudAgent).toHaveBeenCalledWith({ action: 'cloudAccess' })
@@ -3470,7 +3471,8 @@ describe('isolated Matrix composition', () => {
       row.getAttribute('data-matrix-settings-pane')
     )
 
-    expect(panes.at(-1)).toBe('advanced')
+    // Advanced closes the App group; the Screens follow it.
+    expect(panes[panes.indexOf('chat') - 1]).toBe('advanced')
     fireEvent.click(within(nav).getByRole('button', { name: 'Advanced' }))
     const advanced = within(settingsSheet()).getByRole('dialog', { name: 'Advanced' })
     fireEvent.click(within(advanced).getByText('For developers'))
@@ -3513,6 +3515,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: /^Scheduled tasks/ }))
     await waitFor(() => expect(pages.open).toHaveBeenCalledWith(expect.objectContaining({ page: 'scheduled' })))
     openAccountSettings()
+    showSettingsPane('advanced')
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: /^Providers/ }))
     await waitFor(() => expect(pages.open).toHaveBeenCalledWith(expect.objectContaining({ page: 'providers' })))
     await waitFor(() => expect(pages.close).toHaveBeenCalledWith('scheduled-page'))
@@ -5744,7 +5747,9 @@ describe('isolated Matrix composition', () => {
       expect(key.value).toBe('')
       vi.stubGlobal('innerWidth', compact ? 1220 : 700)
       fireEvent(window, new Event('resize'))
+      // ⌘, opens General like the avatar (plan 2026-11-27); the setup kept its state in Advanced.
       openAccountSettings()
+      showSettingsPane('advanced')
       expect(screen.getByLabelText('Model name')).toBe(model)
       expect(model.value).toBe('retained-model')
       fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
@@ -5752,6 +5757,7 @@ describe('isolated Matrix composition', () => {
       closeAccountSettings()
       await act(async () => finish({ state: 'ready' }))
       openAccountSettings()
+      showSettingsPane('advanced')
       expect(screen.getByText(/^Saved\. Your assistant now answers/)).toBeTruthy()
       expect(bridge.configureHermes).toHaveBeenCalledOnce()
       // The account's registration is read each time its pane is shown, not on each render.
@@ -5779,12 +5785,14 @@ describe('isolated Matrix composition', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Connect assistant' }))
     closeAccountSettings()
     openAccountSettings()
+    showSettingsPane('advanced')
     expect((screen.getByRole('button', { name: 'Connect assistant' }) as HTMLButtonElement).disabled).toBe(true)
     expect(bridge.enrollment).toHaveBeenCalledOnce()
     closeAccountSettings()
     vi.mocked(bridge.enrollment).mockResolvedValue({ state: 'ready', identity: null })
     await act(async () => finish({ state: 'ready', identity: null }))
     openAccountSettings()
+    showSettingsPane('advanced')
     expect(screen.getByText('Connected on this Mac')).toBeTruthy()
     expect(bridge.enrollHermes).toHaveBeenCalledOnce()
     expect(bridge.enrollment).toHaveBeenCalledTimes(2)
@@ -5798,6 +5806,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Check your Atum account' }))
     closeAccountSettings()
     openAccountSettings()
+    showSettingsPane('advanced')
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: 'Cancel' }))
     expect(bridge.cancelDomain).toHaveBeenCalledOnce()
     await act(async () => finishRead({ issuer: 'https://id.test/', subject: 'owner', principal: 'discarded' }))
@@ -6539,7 +6548,7 @@ describe('isolated Matrix composition', () => {
 
     fireEvent.pointerDown(account, { button: 0 })
     fireEvent.click(await screen.findByRole('menuitem', { name: /Settings/ }))
-    const dialog = screen.getByRole('dialog', { name: 'Account' })
+    const dialog = screen.getByRole('dialog', { name: 'General' })
     expect(dialog.getAttribute('aria-modal')).toBe('true')
     expect(shell.hasAttribute('inert')).toBe(true)
     // Focus is on the sheet itself: no row draws a ring until the keyboard moves.
@@ -6612,16 +6621,16 @@ describe('isolated Matrix composition', () => {
       row.getAttribute('data-matrix-settings-pane')
     )
 
-    // Atum Kit Settings: six pages; Protons, Privacy and This Mac are sections of their pages.
-    expect(destinations).toEqual(['account', 'assistants', 'connections', 'general', 'help', 'advanced'])
-    expect(within(nav).getAllByRole('group')).toHaveLength(3)
+    // One Settings window (plan 2026-11-27): the full index, App then Screens.
+    expect(destinations).toEqual([...SETTINGS_APP_SECTIONS, ...SETTINGS_SCREEN_SECTIONS])
+    expect(within(nav).getAllByRole('group')).toHaveLength(2)
 
-    for (const name of ['Account', 'Assistants', 'Connections', 'General', 'Help', 'Advanced']) {
+    for (const name of ['General', 'Account', 'Connections', 'Devices & Macs', 'Billing & Protons', 'Chat', 'Work', 'Store']) {
       expect(within(nav).getByRole('button', { name })).toBeTruthy()
     }
 
-    // Main's source controls and account subscriptions share the one Connections page.
-    showSettingsPane('cloud')
+    // Main's source controls and account subscriptions share the one Connections section.
+    showSettingsPane('connections')
     const knowledge = screen.getByRole('dialog', { name: 'Connections' })
     const sourceControls = await within(knowledge).findByRole('region', { name: 'What Atum can read' })
     expect(
@@ -6656,14 +6665,40 @@ describe('isolated Matrix composition', () => {
     expect(within(knowledge).queryByText(/this assistant/i)).toBeNull()
 
     // Each setting is a row in the section it belongs to, never a loose paragraph.
-    showSettingsPane('general')
-    const general = screen.getByRole('dialog', { name: 'General' })
-    const display = within(general).getByRole('region', { name: 'Look' })
+    showSettingsPane('appearance')
+    const appearance = screen.getByRole('dialog', { name: 'Appearance' })
+    const display = within(appearance).getByRole('region', { name: 'Look' })
     expect(within(display).getByRole('radiogroup', { name: 'Text size' })).toBeTruthy()
-    const notifications = within(general).getByRole('region', { name: 'Notifications' })
+    showSettingsPane('notifications')
+    const notifications = within(screen.getByRole('dialog', { name: 'Notifications' })).getByRole('region', { name: 'Notifications' })
     expect(within(notifications).getByRole('switch', { name: 'Notifications' })).toBeTruthy()
     expect(within(notifications).getByRole('switch', { name: 'Sounds' })).toBeTruthy()
-    expect(within(display).queryByRole('switch')).toBeNull()
+  })
+
+  it('opens each screen’s gear on its own section and the avatar on General (plan 2026-11-27)', async () => {
+    const { emit } = fixture()
+    emit({ ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'D' } })
+    const account = await screen.findByRole('button', { name: 'Account: owner' })
+
+    // The Chat gear: Settings › Screens › Chat, never the last remembered section.
+    fireEvent.click(window.document.querySelector<HTMLElement>('[data-atum-roster-settings]')!)
+    expect(within(settingsSheet()).getByRole('heading', { name: 'Chat', level: 2 })).toBeTruthy()
+    closeAccountSettings()
+
+    // The avatar after a gear: General, with the full index.
+    fireEvent.pointerDown(account, { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Settings/ }))
+    expect(within(settingsSheet()).getByRole('heading', { name: 'General', level: 2 })).toBeTruthy()
+    closeAccountSettings()
+
+    // A gear drawn outside the window (Team Space's) asks by request.
+    act(() => requestMatrixSettings('teamSpace'))
+    expect(within(settingsSheet()).getByRole('heading', { name: 'Team Space', level: 2 })).toBeTruthy()
+    closeAccountSettings()
+
+    // ⌘, opens like the avatar.
+    openAccountSettings()
+    expect(within(settingsSheet()).getByRole('heading', { name: 'General', level: 2 })).toBeTruthy()
   })
 
   it('does not open Settings while signed out', async () => {
@@ -6685,6 +6720,7 @@ describe('isolated Matrix composition', () => {
     emit({ ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'D' } })
     await screen.findByRole('button', { name: 'Account: owner' })
     openAccountSettings()
+    showSettingsPane('account')
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: 'Edit profile' }))
     const editor = await screen.findByRole('dialog', { name: 'Edit profile' })
     expect(editor.className).toContain('atum-sheet')
@@ -6698,6 +6734,7 @@ describe('isolated Matrix composition', () => {
       expect(window.document.activeElement).toBe(screen.getByRole('button', { name: 'Account: owner' }))
     )
     openAccountSettings()
+    showSettingsPane('account')
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: 'Edit profile' }))
     await screen.findByRole('dialog', { name: 'Edit profile' })
     await waitFor(() => expect(bridge.profiles!.open).toHaveBeenCalledTimes(2))
@@ -6769,6 +6806,7 @@ describe('isolated Matrix composition', () => {
 
     await screen.findByRole('button', { name: 'Account: owner' })
     openAccountSettings()
+    showSettingsPane('account')
     fireEvent.click(within(settingsSheet()).getByRole('button', { name: 'Sign out' }))
     const confirm = await screen.findByRole('dialog', { name: 'Sign out of Atum on this Mac?' })
     expect(settingsSheet().hidden).toBe(true)
@@ -6943,8 +6981,10 @@ describe('isolated Matrix composition', () => {
     fireEvent.pointerDown(account, { button: 0 })
     fireEvent.click(await screen.findByRole('menuitem', { name: /Settings/ }))
     expect(settingsSheet().hidden).toBe(false)
-    expect(within(settingsSheet()).getByRole('heading', { name: 'Account' })).toBeTruthy()
-    expect(within(settingsSheet()).getByRole('button', { name: 'Sign out' })).toBeTruthy()
+    // The avatar opens General; on a narrow window that is the full index itself.
+    expect(within(settingsSheet()).getByRole('heading', { name: 'General' })).toBeTruthy()
+    expect(settingsSheet().querySelector('.atum-settings-revamp')?.hasAttribute('data-narrow-detail')).toBe(false)
+    expect(within(settingsSheet()).getByRole('button', { name: 'Account' })).toBeTruthy()
     closeAccountSettings()
     fireEvent.click(screen.getByRole('button', { name: 'Show sidebar' }))
     expect(view.container.querySelector('[data-atum-roster]')?.getAttribute('data-atum-drawer')).toBe('true')
@@ -12588,8 +12628,8 @@ describe("Home's chat (launch night, second wave)", () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restore messages' }))
     const settings = window.document.querySelector<HTMLElement>('[data-matrix-settings]')!
     await waitFor(() => expect(settings.hidden).toBe(false))
-    // Privacy is a section of the Account page (Atum Kit Settings); the link lands on it.
-    expect(settings.querySelector('[data-matrix-settings-pane="account"]')?.getAttribute('aria-current')).toBe('page')
+    // The link lands on Privacy & security, its own section in the one Settings window.
+    expect(settings.querySelector('[data-matrix-settings-pane="privacy"]')?.getAttribute('aria-current')).toBe('page')
     expect(settings.querySelector('[data-matrix-settings-section="privacy"]')).toBeTruthy()
   })
 

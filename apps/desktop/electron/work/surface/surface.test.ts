@@ -497,6 +497,20 @@ describe('WorkSurface: native Connect and account consent', () => {
     expect(loads).toHaveLength(2)
   })
 
+  it('Settings › Work opens one of T3\'s own Settings pages by name, after pairing, and nothing else', async () => {
+    const { loads, parts, surface } = navigable()
+
+    surface.attach(parts)
+    await surface.openSettingsPage('chat')
+    expect(loads).toEqual([])
+    await surface.open()
+    expect(loads).toEqual(['http://127.0.0.1:61275/settings/chat'])
+
+    await surface.openSettingsPage('keybindings')
+    await surface.openSettingsPage('../providers' as never)
+    expect(loads).toEqual(['http://127.0.0.1:61275/settings/chat', 'http://127.0.0.1:61275/settings/keybindings'])
+  })
+
   it('opens each plan\'s own built-in screen; only ChatGPT waits for its old cloud copy to retire', async () => {
     const { loads, parts, surface } = navigable()
     const prepareChatGptConnect = vi.fn(async () => undefined)
@@ -585,6 +599,7 @@ describe('registerMatrixWorkIpc', () => {
       retry: vi.fn(async () => {}),
       setWork: vi.fn(async () => {}),
       openPlanConnect: vi.fn(async () => {}),
+      openSettingsPage: vi.fn(async () => {}),
       readConnections: vi.fn(async () => null),
       readLocalPlans: vi.fn(async () => ({})),
       localPlanAction: vi.fn(async () => {}),
@@ -632,6 +647,9 @@ describe('registerMatrixWorkIpc', () => {
     expect(surface.readPlanConsent).toHaveBeenCalledOnce()
     expect(surface.setPlanConsent).toHaveBeenCalledWith(consent)
     expect(surface.revokePlanConsent).toHaveBeenCalledOnce()
+    // Settings › Work names one of T3's own Settings pages; never a path or URL.
+    await call({ kind: 'openSettings', page: 'keybindings' })
+    expect(surface.openSettingsPage).toHaveBeenCalledWith('keybindings')
     await call({ kind: 'runCommand', command: 'chat.new' })
     expect(surface.runCommand).toHaveBeenCalledWith('chat.new')
 
@@ -639,6 +657,9 @@ describe('registerMatrixWorkIpc', () => {
       { kind: 'runCommand', command: 'terminal.toggle' },
       { kind: 'runCommand', command: 'sidebar.toggle', extra: 1 },
       { kind: 'openPlanConnect', url: 'https://example.invalid' },
+      { kind: 'openSettings', page: '../providers?instanceId=x' },
+      { kind: 'openSettings', page: 'chat', path: '/settings/chat' },
+      { kind: 'openSettings' },
       { kind: 'openPlanConnect', plan: 'gemini' },
       { kind: 'readConnections', owner: 'someone' },
       { kind: 'setPlanConsent' },

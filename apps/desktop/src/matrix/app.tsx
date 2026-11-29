@@ -490,6 +490,7 @@ import { matrixPrimaryAgentName, matrixRosterAgentName, projectMatrixRoster } fr
 import { matrixAgentConversationRoom } from './roster-preview'
 import { $matrixDeviceToShow, VerificationPrompt } from './security-panel'
 import { MatrixSendState } from './send-state'
+import { $matrixSettingsRequest } from './settings-requests'
 import { type MatrixSettingsPane, MatrixSettingsSheet } from './settings-sheet'
 import { MatrixSignIn } from './sign-in'
 import { MatrixStartChatButton } from './start-chat'
@@ -7442,7 +7443,8 @@ function MatrixAccountView({
   const [createdAssistantRoomId, setCreatedAssistantRoomId] = useState<CreatedAssistantRoom | null>(null)
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsPane, setSettingsPane] = useState<MatrixSettingsPane>('account')
+  // The avatar opens General with the full index (plan 2026-11-27); each gear sends its own section.
+  const [settingsPane, setSettingsPane] = useState<MatrixSettingsPane>('general')
   const [paletteOpen, setPaletteOpen] = useState(false)
   const paletteReturnFocus = useRef<HTMLElement | null>(null)
   const paletteFocusTarget = useRef<(() => void) | null>(null)
@@ -7464,7 +7466,7 @@ function MatrixAccountView({
 
   const walletHistory = useMatrixWalletHistory(
     snapshot,
-    settingsOpen && settingsPane === 'protons',
+    settingsOpen && (settingsPane === 'protons' || settingsPane === 'billing'),
     window.atumMatrix.wallet
   )
 
@@ -8031,6 +8033,17 @@ function MatrixAccountView({
       setSettingsOpen(true)
     }
   }, [connectionsRequests])
+  // A gear drawn outside this tree (Team Space's) asks for its section here, once per request.
+  const settingsRequest = useStore($matrixSettingsRequest)
+  const seenSettingsRequest = useRef(settingsRequest?.serial)
+  useEffect(() => {
+    if (settingsRequest && settingsRequest.serial !== seenSettingsRequest.current) {
+      seenSettingsRequest.current = settingsRequest.serial
+      setAccountMenuOpen(false)
+      setSettingsPane(settingsRequest.pane)
+      setSettingsOpen(true)
+    }
+  }, [settingsRequest])
   useEffect(() => {
     if (destinationRequests !== seenDestinationRequests.current) {
       seenDestinationRequests.current = destinationRequests
@@ -8653,7 +8666,11 @@ function MatrixAccountView({
 
   const shellHandlers = {
     'nav.commandPalette': togglePalette,
-    'nav.settings': () => setSettingsOpen(true),
+    // The app's Settings command opens like the avatar: General, with the full index.
+    'nav.settings': () => {
+      setSettingsPane('general')
+      setSettingsOpen(true)
+    },
     'view.toggleSidebar': toggle,
     'view.toggleRightSidebar': () =>
       pinsOpen ? setPinnedRoomId(null) : currentThreadView ? setThreadView(null) : workspaceOpen ? closeWorkspace() : openSidePanel(),
@@ -8923,7 +8940,11 @@ function MatrixAccountView({
         setWorkplaceActive(false)
         setDriveActive(false)
       }}
-      onOpenSettings={() => setSettingsOpen(true)}
+      onOpenSettings={() => {
+        // The Chat gear opens Settings › Screens › Chat, never the last remembered section.
+        setSettingsPane('chat')
+        setSettingsOpen(true)
+      }}
       onSearchThread={(roomId, rootId) => setThreadView({ roomId, rootId, filter: 'recent' })}
       onToggle={toggle}
       openRef={rosterOpen}
@@ -8936,7 +8957,7 @@ function MatrixAccountView({
     <MatrixStoreSidebar
       compact={compact}
       onOpenSettings={() => {
-        setSettingsPane('protons')
+        setSettingsPane('store')
         setSettingsOpen(true)
       }}
       onQueryChange={setStoreQuery}
@@ -8968,7 +8989,7 @@ function MatrixAccountView({
       compact={compact}
       current={driveDestination}
       onOpenSettings={() => {
-        setSettingsPane('general')
+        setSettingsPane('drive')
         setSettingsOpen(true)
       }}
       onSelect={setDriveDestination}
@@ -9849,6 +9870,7 @@ function MatrixAccountView({
                   }}
                   onOpenSettings={() => {
                     setAccountMenuOpen(false)
+                    setSettingsPane('general')
                     setSettingsOpen(true)
                   }}
                   onTopUp={openTopUp}
@@ -10043,10 +10065,11 @@ function MatrixAccountView({
           setWorkplacePage(page)
           setWorkplaceActive(true)
         }}
+        onOpenTeamSpace={workplaceOnRail ? () => changeDestination('workplace') : undefined}
         onPaneChange={pane => {
           setSettingsPane(pane)
 
-          if (pane === 'protons') {
+          if (pane === 'protons' || pane === 'billing') {
             refreshWallet()
           }
         }}

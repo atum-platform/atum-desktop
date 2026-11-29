@@ -322,7 +322,8 @@ describe('Atum Settings — adjudicated kit contracts', () => {
     expect(rows).toContain('ak-section')
     expect(rows).toContain('ak-group')
     expect(rows).toContain('ak-row')
-    expect(sheet).toContain('[font:var(--ak-t-title)]')
+    // The section's own name uses the kit's display role (mockups 2026-11-27); the index title its title role.
+    expect(sheet).toContain('[font:var(--ak-t-display)]')
   })
 
   it('keeps identity and handles on Account, not in a second Public handle section', () => {

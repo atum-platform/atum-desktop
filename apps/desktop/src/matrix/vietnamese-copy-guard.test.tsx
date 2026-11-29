@@ -191,7 +191,7 @@ describe('the Vietnamese words', () => {
 
     expect(within(nav).getByRole('button', { name: 'Kết nối' })).toBeTruthy()
     expect(within(nav).queryByRole('button', { name: 'Ứng dụng' })).toBeNull()
-    expect(within(screen.getByRole('dialog')).getByText('Ứng dụng')).toBeTruthy()
+    expect(within(screen.getByRole('dialog').querySelector<HTMLElement>('.atum-settings-panes')!).getByText('Ứng dụng')).toBeTruthy()
     expect(labels.filter((label, index) => labels.indexOf(label) !== index)).toEqual([])
     expect(denied(nav.textContent ?? '')).toEqual([])
   })

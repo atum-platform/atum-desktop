@@ -9,9 +9,11 @@ import type {
   WorkAgentPlans,
   WorkAttentionSnapshot,
   WorkBandCommand,
+  WorkSettingsPage,
   WorkSidebarSnapshot,
   WorkSurfaceModeSnapshot
 } from '../../../shared/matrix-work'
+import { WORK_SETTINGS_PAGES } from '../../../shared/matrix-work'
 import type { WorkRelayEffort, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 import type { WorkLocalPlan, WorkLocalPlanAction, WorkLocalPlanAuthAction, WorkLocalPlanStates } from '../../../shared/work-local-plans'
 import type { OwnerViewPort } from '../session/pairing'
@@ -222,6 +224,24 @@ export class WorkSurface {
     }
 
     this.pendingPath = workPlanConnectPath(plan)
+
+    if (this.phase === 'ready') {
+      await this.followPendingPath()
+    }
+  }
+
+  /**
+   * Settings › Work: one of T3's own Settings pages, by name. The path is built here from a closed list, so the
+   * renderer never names a URL; T3 keeps its own history, so its Back returns to where the view was.
+   */
+  async openSettingsPage(page: WorkSettingsPage): Promise<void> {
+    const parts = this.parts
+
+    if (!parts?.enabled() || !(WORK_SETTINGS_PAGES as readonly string[]).includes(page)) {
+      return
+    }
+
+    this.pendingPath = `/settings/${page}`
 
     if (this.phase === 'ready') {
       await this.followPendingPath()

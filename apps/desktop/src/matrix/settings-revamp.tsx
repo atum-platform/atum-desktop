@@ -1,8 +1,7 @@
-import { Fragment, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 
 import { AccountSubscriptionsSection, AccountToolsSection } from '@/app/connections/connections-section'
 import { MatrixWorkSettings } from '@/app/work/work-settings'
-import { ProtonMark } from '@/components/brand/proton-mark'
 import { StatusDot } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { NoticeBand } from '@/components/ui/error-state'
@@ -10,23 +9,29 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { type Locale, useI18n } from '@/i18n'
 import {
+  Bell,
+  Briefcase,
   ChevronLeft,
   ChevronRight,
-  Command,
-  DeviceDesktop,
-  Eye,
+  Compass,
+  CreditCard,
+  Folder,
   HelpCircle,
-  Settings,
+  Laptop,
+  MessageCircle,
+  Plug,
   ShieldLock,
-  Sparkles,
-  UserCircle
+  SlidersHorizontal,
+  Sun,
+  UserCircle,
+  Users,
+  Wrench
 } from '@/lib/icons'
 
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import type { MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixOwnerLocationView } from '../../shared/matrix-owner-location'
 import type { MatrixPageId } from '../../shared/matrix-pages'
-import { type MatrixSettingsDestination } from '../../shared/matrix-settings-revamp-copy'
 import { matrixStoreHoldsCloudItems } from '../../shared/matrix-store-schedules'
 
 import { agentStatus } from './agent-roster'
@@ -54,35 +59,36 @@ import { primaryAgent } from './room-agent'
 import { matrixRosterAgentName } from './roster-model'
 import { DevicesPanel, RecoveryKeyPanel } from './security-panel'
 import { useMatrixSettingsCopy } from './settings-copy'
+import {
+  type MatrixSettingsPane,
+  resolveSettingsSection,
+  SETTINGS_INDEX,
+  settingsGroupOf,
+  type SettingsSectionId
+} from './settings-index'
+import { useSettingsIndexCopy } from './settings-index-copy'
 import { SettingsRow, SettingsSection, SettingsStatus } from './settings-row'
+import {
+  ChatSettingsSection,
+  DriveSettingsSection,
+  SettingsControl,
+  StoreSettingsSection,
+  TeamSpaceSettingsSection,
+  WorkSettingsSection
+} from './settings-screens'
 import { $matrixSignOutOpen } from './sign-out'
 import { MatrixProtonsPane } from './store/protons-pane'
 import { useSubscriptionsBridge } from './subscriptions'
+import { teamSpaceAccountKey } from './team-space/keys'
 import { VideoConsentSettings } from './video-consent-settings'
-import { wholeProtons } from './wallet-ui'
 import { workplacePageText } from './workplace'
 import { workplaceDeveloperPages } from './workplace-nav'
 
-/** Legacy ids remain accepted so current callers keep their working deep links. `subscriptions`
- * is the account Connections deep link; it never selects an assistant or native Hermes page. */
-export type MatrixSettingsPane = MatrixSettingsDestination | 'apps' | 'assistant' | 'cloud' | 'subscriptions'
+export type { MatrixSettingsPane, SettingsSectionId } from './settings-index'
 
-export function normalizeMatrixSettingsPane(pane: MatrixSettingsPane): MatrixSettingsDestination {
-  if (pane === 'apps') {
-    return 'connections'
-  }
-
-  if (pane === 'assistant') {
-    // Existing “own model” and check-in links pointed at the old Assistant pane. Its
-    // provider, repair and technical controls now live in Advanced.
-    return 'advanced'
-  }
-
-  if (pane === 'subscriptions') {
-    return 'connections'
-  }
-
-  return pane === 'cloud' ? 'devices' : pane
+/** The section a pane id opens: new ids as they are, older ids by their alias (settings-index.ts). */
+export function normalizeMatrixSettingsPane(pane: MatrixSettingsPane): SettingsSectionId {
+  return resolveSettingsSection(pane)
 }
 
 export function settingsLocalRuntimeControlsShown(
@@ -91,101 +97,61 @@ export function settingsLocalRuntimeControlsShown(
   return !cloudOnly
 }
 
-/**
- * Atum Kit Settings (owner-approved mockup, 2026-10-28): six pages. Account also holds Protons and
- * Privacy & security; Connections holds account subscriptions and the sources every assistant may use.
- * Every destination id still opens, so deep links keep working: one folded into a page opens that
- * page scrolled to its section. The shared destination ids and their order are unchanged.
- */
-const SETTINGS_PAGES: Partial<Record<MatrixSettingsDestination, readonly MatrixSettingsDestination[]>> = {
-  account: ['account', 'privacy'],
-  connections: ['connections']
-}
-
-const SETTINGS_NAV: readonly { id: 'you' | 'app' | 'support'; destinations: readonly MatrixSettingsDestination[] }[] = [
-  { id: 'you', destinations: ['account', 'assistants', 'connections'] },
-  { id: 'app', destinations: ['general', 'help'] },
-  { id: 'support', destinations: ['advanced'] }
-]
-
-/** The page a destination is drawn on. */
-export function settingsPageOf(destination: MatrixSettingsDestination): MatrixSettingsDestination {
-  if (destination === 'protons' || destination === 'privacy') {
-    return 'account'
-  }
-
-  return destination === 'devices' ? 'connections' : destination
-}
-
-function settingsSectionsOf(page: MatrixSettingsDestination): readonly MatrixSettingsDestination[] {
-  return SETTINGS_PAGES[page] ?? [page]
-}
-
-function NavIcon({ children }: { children: ReactNode }) {
-  return (
-    <span aria-hidden className="atum-settings-nav-icon">
-      {children}
-    </span>
-  )
-}
-
-/** One Phosphor glyph per page, as the Atum Kit Settings board draws them. */
-const ICONS: Record<Exclude<MatrixSettingsDestination, 'protons'>, ReactNode> = {
+/** One glyph per section, as the approved mockups draw the index (2026-11-27). */
+const ICONS: Record<SettingsSectionId, ReactNode> = {
+  general: <SlidersHorizontal />,
   account: <UserCircle />,
-  assistants: <Sparkles />,
-  general: <Settings />,
-  connections: <Eye />,
-  devices: <DeviceDesktop />,
+  appearance: <Sun />,
+  notifications: <Bell />,
+  connections: <Plug />,
+  devices: <Laptop />,
   privacy: <ShieldLock />,
+  billing: <CreditCard />,
   help: <HelpCircle />,
-  advanced: <Command />
+  advanced: <Wrench />,
+  chat: <MessageCircle />,
+  work: <Briefcase />,
+  teamSpace: <Users />,
+  drive: <Folder />,
+  store: <Compass />
 }
 
+/** The full index: App, then Screens, each with a visible label (mockup st-01). */
 export function SettingsRevampNavigation({
   current,
-  onSelect,
-  snapshot
+  onSelect
 }: {
-  current: MatrixSettingsDestination
-  onSelect(destination: MatrixSettingsDestination): void
-  snapshot: MatrixSnapshot
+  current: SettingsSectionId
+  onSelect(section: SettingsSectionId): void
 }) {
-  const copy = useMatrixSettingsCopy()
-  const own = useOwnName(snapshot)
-  const identityLine = ownHandleLine(own)
+  const copy = useSettingsIndexCopy()
 
   return (
-    <nav aria-label={copy.back} className="atum-settings-nav">
-      <div className="flex items-center gap-(--ak-s2) px-(--ak-s3) py-(--ak-s2)" data-matrix-settings-identity>
-        <OwnAvatar className="ak-avatar" snapshot={snapshot} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate [font:var(--ak-t-body-strong)] text-(--ak-ink)">{own.name}</span>
-          {identityLine && (
-            <span className="block truncate [font:var(--ak-t-callout)] text-(--ak-ink-3)">{identityLine}</span>
-          )}
-        </span>
-      </div>
-      {/* Three quiet groups, told apart by space alone: you, the app, then help and the
-          expert corner. Their names are for assistive tech; the eye needs no labels. */}
-      {SETTINGS_NAV.map((group, index) => (
-        <Fragment key={group.id}>
-          {index > 0 && <div aria-hidden className="ak-menu-sep" role="separator" />}
-          <div aria-label={copy.groups[group.id]} className="atum-settings-nav-group" role="group">
-            {group.destinations.map(destination => (
-              <button
-                aria-current={settingsPageOf(current) === destination ? 'page' : undefined}
-                className="atum-settings-nav-row"
-                data-matrix-settings-pane={destination}
-                key={destination}
-                onClick={() => onSelect(destination)}
-                type="button"
-              >
-                <NavIcon>{destination === 'protons' ? <ProtonMark /> : ICONS[destination]}</NavIcon>
-                <span className="truncate">{copy.destinations[destination]}</span>
-              </button>
-            ))}
-          </div>
-        </Fragment>
+    <nav aria-label={copy.title} className="atum-settings-nav">
+      <p aria-hidden className="atum-settings-nav-title">
+        {copy.title}
+      </p>
+      {SETTINGS_INDEX.map(group => (
+        <div aria-labelledby={`atum-settings-group-${group.id}`} className="atum-settings-nav-group" key={group.id} role="group">
+          <p className="atum-settings-nav-label" id={`atum-settings-group-${group.id}`}>
+            {copy.groups[group.id]}
+          </p>
+          {group.sections.map(section => (
+            <button
+              aria-current={current === section ? 'page' : undefined}
+              className="atum-settings-nav-row"
+              data-matrix-settings-pane={section}
+              key={section}
+              onClick={() => onSelect(section)}
+              type="button"
+            >
+              <span aria-hidden className="atum-settings-nav-icon">
+                {ICONS[section]}
+              </span>
+              <span className="truncate">{copy.sections[section]}</span>
+            </button>
+          ))}
+        </div>
       ))}
     </nav>
   )
@@ -294,55 +260,30 @@ function AssistantRows({ onClose, snapshot }: { onClose(): void; snapshot: Matri
   })
 }
 
-/** Who you are: your profile and public handle, then Atum's own answer balance. */
-function AccountPane({
-  onEditProfile,
-  protons,
-  snapshot
-}: {
-  onEditProfile?(): void
-  protons?: React.ComponentProps<typeof MatrixProtonsPane>
-  snapshot: MatrixSnapshot
-}) {
+/** Who you are: your profile and public handle. The wallet moved to Billing & Protons. */
+function AccountPane({ onEditProfile, snapshot }: { onEditProfile?(): void; snapshot: MatrixSnapshot }) {
   const copy = useMatrixSettingsCopy()
-  const { locale } = useI18n()
   const own = useOwnName(snapshot)
   const handleLine = ownHandleLine(own)
-  const wallet = protons?.data.state === 'ready' ? protons.data.wallet : null
-
-  const balance = wallet
-    ? new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(wholeProtons(wallet.balances.available))
-    : null
 
   return (
     <div data-matrix-settings-destination="account">
-      <SettingsSection>
-        <div className="ak-row atum-settings-row atum-settings-profile">
-          <OwnAvatar className="ak-avatar ak-avatar--lg" snapshot={snapshot} />
-          <span className="atum-settings-row-text">
-            <span className="ak-notice-title block truncate">{own.name}</span>
-            {handleLine && <span className="atum-settings-row-help truncate">{handleLine}</span>}
-          </span>
-          {onEditProfile && snapshot.state === 'ready' && (
-            <Button onClick={onEditProfile} size="sm" variant="secondary">
-              {copy.editProfile}
-            </Button>
-          )}
-        </div>
-      </SettingsSection>
-      <SettingsSection title={copy.howAtumAnswers}>
-        <SettingsRow
-          control={
-            protons?.onTopUp && (
-              <Button onClick={protons.onTopUp} size="sm" variant="secondary">
-                {copy.topUp}
+      <SettingsControl id="profile">
+        <SettingsSection>
+          <div className="ak-row atum-settings-row atum-settings-profile" data-matrix-settings-identity>
+            <OwnAvatar className="ak-avatar ak-avatar--lg" snapshot={snapshot} />
+            <span className="atum-settings-row-text">
+              <span className="ak-notice-title block truncate">{own.name}</span>
+              {handleLine && <span className="atum-settings-row-help truncate">{handleLine}</span>}
+            </span>
+            {onEditProfile && snapshot.state === 'ready' && (
+              <Button onClick={onEditProfile} size="sm" variant="secondary">
+                {copy.editProfile}
               </Button>
-            )
-          }
-          help={balance ? copy.protonsLeft(balance) : copy.walletUnavailableHelp}
-          title={copy.destinations.protons}
-        />
-      </SettingsSection>
+            )}
+          </div>
+        </SettingsSection>
+      </SettingsControl>
     </div>
   )
 }
@@ -354,6 +295,7 @@ function AccountActions({ onClose, snapshot }: { onClose(): void; snapshot: Matr
 
   return (
     <div className="flex items-center gap-(--ak-s2) pt-(--ak-s5)" data-matrix-settings-account-actions>
+      <SettingsControl id="sign-out">
       <Button
         data-matrix-settings-sign-out
         onClick={() => {
@@ -365,21 +307,10 @@ function AccountActions({ onClose, snapshot }: { onClose(): void; snapshot: Matr
       >
         {matrix.signOut}
       </Button>
-      <MatrixDeleteAccount snapshot={snapshot} />
-    </div>
-  )
-}
-
-/** The one index of assistants. Each opens its own card, where everything about it lives. */
-function AssistantsPane({ onClose, snapshot }: { onClose(): void; snapshot: MatrixSnapshot }) {
-  const copy = useMatrixSettingsCopy()
-
-  return (
-    <div data-matrix-settings-destination="assistants">
-      <p className="atum-settings-help">{copy.assistantsLead}</p>
-      <SettingsSection>
-        <AssistantRows onClose={onClose} snapshot={snapshot} />
-      </SettingsSection>
+      </SettingsControl>
+      <SettingsControl id="delete-account">
+        <MatrixDeleteAccount snapshot={snapshot} />
+      </SettingsControl>
     </div>
   )
 }
@@ -394,19 +325,29 @@ function DevicesPane({ fail, snapshot }: { fail(): void; snapshot: MatrixSnapsho
 
   return (
     <div data-matrix-settings-destination="devices">
-      <ThisDeviceStatus fail={fail} snapshot={snapshot} />
-      <SettingsSection title={copy.availability}>
-        <MatrixKeepAwakeSettings />
-      </SettingsSection>
-      <MatrixCloudDeviceSettings
-        key={`cloud-device:${snapshot.identity?.userId ?? 'none'}:${snapshot.identity?.deviceId ?? 'none'}`}
-      />
+      <SettingsControl id="this-mac">
+        <ThisDeviceStatus fail={fail} snapshot={snapshot} />
+      </SettingsControl>
+      {/* Work on this Mac lives here so its switch stays reachable after Work leaves the rail (mockup st-05). */}
+      <SettingsControl id="work-on-this-mac">
+        <MatrixWorkSettings />
+      </SettingsControl>
+      <SettingsControl id="keep-awake">
+        <SettingsSection title={copy.availability}>
+          <MatrixKeepAwakeSettings />
+        </SettingsSection>
+      </SettingsControl>
+      <SettingsControl id="cloud-device">
+        <MatrixCloudDeviceSettings
+          key={`cloud-device:${snapshot.identity?.userId ?? 'none'}:${snapshot.identity?.deviceId ?? 'none'}`}
+        />
+      </SettingsControl>
     </div>
   )
 }
 
 /**
- * Account Connections (owner 11-23, plan C4): one list. Every plan and the OpenCode Go key, then Work on this Mac, the data and tools
+ * Account Connections (owner 11-23, plan C4): one list. Every plan and the OpenCode Go key, then the data and tools
  * every assistant has, Google, the browser import, apps, and your Macs with this Mac's one off switch. Connected means every
  * assistant and every feature can use it; there is no per-assistant list anywhere.
  */
@@ -417,37 +358,49 @@ function ConnectionsPane({ onClose, snapshot }: { onClose(): void; snapshot: Mat
 
   return (
     <div data-matrix-settings-destination="connections">
-      <AccountSubscriptionsSection onLeave={onClose} scopeKey={scopeKey} />
-      {/* Work on this Mac (its own section; nothing is drawn without Work): Work itself, and whether assistants may start work here. */}
-      <MatrixWorkSettings />
-      <AccountToolsSection />
-      {snapshot.identity ? (
-        <MatrixGoogleConnectionSettings
-          active={snapshot.state === 'ready'}
-          assistant={snapshot.googleAssistant}
-          identity={snapshot.identity}
-          key={`google:${snapshot.identity.userId}:${snapshot.identity.deviceId}`}
-          usesAtumFree={accountUsesAtumFree(snapshot.agents)}
-        />
-      ) : (
-        <SettingsSection title={copy.google}>
-          <SettingsRow className="atum-settings-row-quiet" role="status" title={copy.notAvailableYet} />
+      <SettingsControl id="plans">
+        <AccountSubscriptionsSection onLeave={onClose} scopeKey={scopeKey} />
+      </SettingsControl>
+      <SettingsControl id="tools">
+        <AccountToolsSection />
+      </SettingsControl>
+      <SettingsControl id="google">
+        {snapshot.identity ? (
+          <MatrixGoogleConnectionSettings
+            active={snapshot.state === 'ready'}
+            assistant={snapshot.googleAssistant}
+            identity={snapshot.identity}
+            key={`google:${snapshot.identity.userId}:${snapshot.identity.deviceId}`}
+            usesAtumFree={accountUsesAtumFree(snapshot.agents)}
+          />
+        ) : (
+          <SettingsSection title={copy.google}>
+            <SettingsRow className="atum-settings-row-quiet" role="status" title={copy.notAvailableYet} />
+          </SettingsSection>
+        )}
+      </SettingsControl>
+      <SettingsControl id="video-consent">
+        <VideoConsentSettings bridge={subscriptionsBridge} scopeKey={scopeKey} />
+      </SettingsControl>
+      <SettingsControl id="browser-import">
+        {snapshot.identity && (
+          <MatrixBrowserImportSettings
+            key={`browser-import:${snapshot.identity.userId}:${snapshot.identity.deviceId}`}
+            snapshot={snapshot}
+          />
+        )}
+      </SettingsControl>
+      <SettingsControl id="apps">
+        <SettingsSection title={copy.apps}>
+          <AppBotSettings snapshot={snapshot} />
         </SettingsSection>
-      )}
-      <VideoConsentSettings bridge={subscriptionsBridge} scopeKey={scopeKey} />
-      {snapshot.identity && (
-        <MatrixBrowserImportSettings
-          key={`browser-import:${snapshot.identity.userId}:${snapshot.identity.deviceId}`}
-          snapshot={snapshot}
+      </SettingsControl>
+      <SettingsControl id="knowledge-sources">
+        <MatrixKnowledgeSourcesSettings
+          // Account-wide: the open chat or assistant never remounts (or re-fences) these switches.
+          key={`knowledge-sources:${snapshot.petScope ?? snapshot.identity?.userId ?? 'none'}`}
         />
-      )}
-      <SettingsSection title={copy.apps}>
-        <AppBotSettings snapshot={snapshot} />
-      </SettingsSection>
-      <MatrixKnowledgeSourcesSettings
-        // Account-wide: the open chat or assistant never remounts (or re-fences) these switches.
-        key={`knowledge-sources:${snapshot.petScope ?? snapshot.identity?.userId ?? 'none'}`}
-      />
+      </SettingsControl>
     </div>
   )
 }
@@ -721,39 +674,57 @@ function PrivacyPane({ snapshot }: { snapshot: MatrixSnapshot }) {
   const unlock = snapshot.readiness?.code === 'recovery_required'
 
   const recovery = snapshot.identity ? (
-    <SettingsSection help={copy.recoveryHelp} key="recovery" title={copy.encryptedMessages}>
-      <RecoveryKeyPanel key={`recovery:${snapshot.identity.userId}:${snapshot.identity.deviceId}`} snapshot={snapshot} />
-    </SettingsSection>
+    <SettingsControl id="recovery-key" key="recovery">
+      <SettingsSection help={copy.recoveryHelp} title={copy.encryptedMessages}>
+        <RecoveryKeyPanel key={`recovery:${snapshot.identity.userId}:${snapshot.identity.deviceId}`} snapshot={snapshot} />
+      </SettingsSection>
+    </SettingsControl>
   ) : null
 
   // Your devices come first, right under how Atum answers (Atum Kit board: Account › Devices).
-  const devices = snapshot.identity ? (
-    <DevicesPanel key={`devices:${snapshot.identity.userId}:${snapshot.identity.deviceId}`} snapshot={snapshot} />
-  ) : (
-    <SettingsSection key="devices" title={copy.otherDevices}>
-      <SettingsRow className="atum-settings-row-quiet" role="status" title={copy.notAvailableYet} />
-    </SettingsSection>
+  const devices = (
+    <SettingsControl id="signed-in-devices" key="devices">
+      {snapshot.identity ? (
+        <DevicesPanel key={`devices:${snapshot.identity.userId}:${snapshot.identity.deviceId}`} snapshot={snapshot} />
+      ) : (
+        <SettingsSection title={copy.otherDevices}>
+          <SettingsRow className="atum-settings-row-quiet" role="status" title={copy.notAvailableYet} />
+        </SettingsSection>
+      )}
+    </SettingsControl>
   )
 
   const everyone = [
-    <PeopleDiscoverySetting key="people-discovery" />,
-    <SettingsSection foot={copy.encryptionDetail} key="chats" title={copy.chats}>
-      <SettingsRow help={copy.chatsStoredHelp} title={copy.chatsStored} />
-    </SettingsSection>,
+    <SettingsControl id="people-discovery" key="people-discovery">
+      <PeopleDiscoverySetting />
+    </SettingsControl>,
+    <SettingsControl id="chats-stored" key="chats">
+      <SettingsSection foot={copy.encryptionDetail} title={copy.chats}>
+        <SettingsRow help={copy.chatsStoredHelp} title={copy.chatsStored} />
+      </SettingsSection>
+    </SettingsControl>,
     <OwnerLocationSetting key="location" />,
     // Memory is not a setting yet: one honest row and the disclosure, never a switch or a
     // "Forget" button that does nothing.
-    <SettingsSection foot={copy.memoryDisclosure} key="memory" title={copy.memory}>
-      <SettingsRow
-        className="atum-settings-row-quiet"
-        control={<SettingsStatus>{copy.notAvailableYet}</SettingsStatus>}
-        help={copy.remembersHelp}
-        role="status"
-        title={copy.remembers}
-      />
-    </SettingsSection>,
-    <ActivitySetting key="activity" snapshot={snapshot} />,
-    snapshot.identity ? <IgnoredPeople key="ignored" snapshot={snapshot} /> : null
+    <SettingsControl id="memory" key="memory">
+      <SettingsSection foot={copy.memoryDisclosure} title={copy.memory}>
+        <SettingsRow
+          className="atum-settings-row-quiet"
+          control={<SettingsStatus>{copy.notAvailableYet}</SettingsStatus>}
+          help={copy.remembersHelp}
+          role="status"
+          title={copy.remembers}
+        />
+      </SettingsSection>
+    </SettingsControl>,
+    <SettingsControl id="activity" key="activity">
+      <ActivitySetting snapshot={snapshot} />
+    </SettingsControl>,
+    snapshot.identity ? (
+      <SettingsControl id="ignored-people" key="ignored">
+        <IgnoredPeople snapshot={snapshot} />
+      </SettingsControl>
+    ) : null
   ]
 
   return (
@@ -763,31 +734,60 @@ function PrivacyPane({ snapshot }: { snapshot: MatrixSnapshot }) {
   )
 }
 
-/** The version and its update, and how Atum looks, speaks, notifies and starts on this Mac. */
+/** General (mockup st-02 + owner amendment): the version and its update first (desktop #162), language, then this Mac's startup. */
 function GeneralPane({ snapshot }: { snapshot: MatrixSnapshot }) {
-  const settings = useMatrixSettingsCopy()
-  const { t } = useI18n()
+  const index = useSettingsIndexCopy()
 
   return (
     <div data-matrix-settings-destination="general">
-      {/* The version and its update lead General (owner 2026-11-28), above how Atum looks. */}
-      <MatrixUpdateSettings />
-      <SettingsSection title={settings.look}>
-        <MatrixDisplaySettings snapshot={snapshot} />
-        <SettingsRow
-          control={<MatrixLanguageSettings quiet snapshot={snapshot} />}
-          title={t.matrixShell.settingsLanguage}
-        />
-      </SettingsSection>
+      <SettingsControl id="update">
+        <MatrixUpdateSettings />
+      </SettingsControl>
+      <SettingsControl id="language">
+        <SettingsSection title={index.language}>
+          <SettingsRow control={<MatrixLanguageSettings quiet snapshot={snapshot} />} title={index.appLanguage} />
+        </SettingsSection>
+      </SettingsControl>
+      <SettingsControl id="login-startup">
+        <SettingsSection title={index.onThisMac}>
+          <MatrixLoginStartupSettings />
+        </SettingsSection>
+      </SettingsControl>
+    </div>
+  )
+}
+
+/** Appearance: System, Light or Dark, and text size. */
+function AppearancePane({ snapshot }: { snapshot: MatrixSnapshot }) {
+  const settings = useMatrixSettingsCopy()
+
+  return (
+    <div data-matrix-settings-destination="appearance">
+      <SettingsControl id="display">
+        <SettingsSection title={settings.look}>
+          <MatrixDisplaySettings snapshot={snapshot} />
+        </SettingsSection>
+      </SettingsControl>
+    </div>
+  )
+}
+
+/** Notifications: delivery and sound, then what reaches you and quiet hours. A chat's own mute stays in that chat. */
+function NotificationsPane({ snapshot }: { snapshot: MatrixSnapshot }) {
+  const settings = useMatrixSettingsCopy()
+
+  return (
+    <div data-matrix-settings-destination="notifications">
       <SettingsSection title={settings.notifications}>
-        <MatrixNotificationSettings snapshot={snapshot} />
-        <MatrixNotificationPolicySettings
-          key={`${snapshot.identity?.userId ?? 'signed-out'}:${snapshot.identity?.deviceId ?? ''}`}
-          snapshot={snapshot}
-        />
-      </SettingsSection>
-      <SettingsSection title={settings.startupSection}>
-        <MatrixLoginStartupSettings />
+        <SettingsControl id="notifications">
+          <MatrixNotificationSettings snapshot={snapshot} />
+        </SettingsControl>
+        <SettingsControl id="notification-policy">
+          <MatrixNotificationPolicySettings
+            key={`${snapshot.identity?.userId ?? 'signed-out'}:${snapshot.identity?.deviceId ?? ''}`}
+            snapshot={snapshot}
+          />
+        </SettingsControl>
       </SettingsSection>
     </div>
   )
@@ -797,14 +797,20 @@ function GeneralPane({ snapshot }: { snapshot: MatrixSnapshot }) {
 function HelpPane({ onClose, snapshot }: { onClose(): void; snapshot: MatrixSnapshot }) {
   return (
     <div data-matrix-settings-destination="help">
-      <MatrixDesktopSettings
-        onOpenFeedback={() => {
-          onClose()
-          $matrixFeedbackOpen.set(true)
-        }}
-      />
-      {snapshot.identity && <FounderContactUs onClose={onClose} snapshot={snapshot} />}
-      <MatrixLegalSettings />
+      <SettingsControl id="feedback">
+        <MatrixDesktopSettings
+          onOpenFeedback={() => {
+            onClose()
+            $matrixFeedbackOpen.set(true)
+          }}
+        />
+      </SettingsControl>
+      <SettingsControl id="contact">
+        {snapshot.identity && <FounderContactUs onClose={onClose} snapshot={snapshot} />}
+      </SettingsControl>
+      <SettingsControl id="legal">
+        <MatrixLegalSettings />
+      </SettingsControl>
     </div>
   )
 }
@@ -813,11 +819,13 @@ function ProtonsPane({ protons }: { protons?: React.ComponentProps<typeof Matrix
   const copy = useMatrixSettingsCopy()
 
   return protons ? (
-    <div data-matrix-settings-destination="protons">
-      <MatrixProtonsPane {...protons} />
+    <div data-matrix-settings-destination="billing">
+      <SettingsControl id="wallet">
+        <MatrixProtonsPane {...protons} />
+      </SettingsControl>
     </div>
   ) : (
-    <div data-matrix-settings-destination="protons">
+    <div data-matrix-settings-destination="billing" data-settings-control="wallet">
       <SettingsSection>
         <SettingsRow
           className="atum-settings-row-quiet"
@@ -946,7 +954,7 @@ function AdvancedPane({
           {assistantAvailable ? (
             <>
               {localRuntime && (
-                <SettingsSection title={copy.model}>
+                <SettingsSection data-settings-control="model-setup" title={copy.model}>
                   <HermesSetup
                     atumModel={snapshot.atumModel}
                     ownModel={snapshot.ownModel}
@@ -960,9 +968,11 @@ function AdvancedPane({
                   />
                 </SettingsSection>
               )}
-              <SettingsSection title={copy.repair}>
+              <SettingsSection data-settings-control="repair" title={copy.repair}>
                 {localRuntime && <AssistantRepair snapshot={snapshot} />}
-                <DomainIdentity visible={visible} />
+                <SettingsControl id="domain-identity">
+                  <DomainIdentity visible={visible} />
+                </SettingsControl>
               </SettingsSection>
             </>
           ) : localRuntime ? (
@@ -984,44 +994,45 @@ export function SettingsRevampPane({
   onClose,
   onEditProfile,
   onOpenAdvancedPage,
+  onOpenTeamSpace,
+  onSelect,
   open,
   protons,
   snapshot
 }: {
   cloudOnly?: boolean
-  current: MatrixSettingsDestination
+  current: SettingsSectionId
   fail(): void
   onClose(): void
   onEditProfile?(): void
   onOpenAdvancedPage?(page: MatrixPageId, agentPrincipal: string): void
+  /** Settings › Team Space links: show Team Space (the company opens its own settings there). */
+  onOpenTeamSpace?(): void
+  onSelect(section: SettingsSectionId): void
   open: boolean
   protons?: MatrixSettingsProtons
   snapshot: MatrixSnapshot
 }) {
-  const page = settingsPageOf(current)
-  const sections = settingsSectionsOf(page)
-  const anchor = useRef<HTMLElement | null>(null)
+  const accountKey = teamSpaceAccountKey(snapshot.identity)
 
-  // A destination folded into a page (a link to Protons, Privacy or This Mac) lands on its section.
-  useEffect(() => {
-    if (open && current !== page) {
-      anchor.current?.scrollIntoView?.({ block: 'start' })
-    }
-  }, [current, open, page])
-
-  const body = (destination: MatrixSettingsDestination) => {
-    switch (destination) {
-      case 'account':
-        return <AccountPane onEditProfile={onEditProfile} protons={protons} snapshot={snapshot} />
-
-      case 'assistants':
-        return <AssistantsPane onClose={onClose} snapshot={snapshot} />
-
-      case 'protons':
-        return <ProtonsPane protons={protons} />
-
+  const body = () => {
+    switch (current) {
       case 'general':
         return <GeneralPane snapshot={snapshot} />
+
+      case 'account':
+        return (
+          <>
+            <AccountPane onEditProfile={onEditProfile} snapshot={snapshot} />
+            <AccountActions onClose={onClose} snapshot={snapshot} />
+          </>
+        )
+
+      case 'appearance':
+        return <AppearancePane snapshot={snapshot} />
+
+      case 'notifications':
+        return <NotificationsPane snapshot={snapshot} />
 
       case 'connections':
         return <ConnectionsPane onClose={onClose} snapshot={snapshot} />
@@ -1032,8 +1043,33 @@ export function SettingsRevampPane({
       case 'privacy':
         return <PrivacyPane snapshot={snapshot} />
 
+      case 'billing':
+        return <ProtonsPane protons={protons} />
+
       case 'help':
         return <HelpPane onClose={onClose} snapshot={snapshot} />
+
+      case 'chat':
+        return (
+          <ChatSettingsSection
+            assistants={<AssistantRows onClose={onClose} snapshot={snapshot} />}
+            onClose={onClose}
+            onSelect={onSelect}
+            snapshot={snapshot}
+          />
+        )
+
+      case 'work':
+        return <WorkSettingsSection onClose={onClose} onSelect={onSelect} />
+
+      case 'teamSpace':
+        return <TeamSpaceSettingsSection accountKey={accountKey} onClose={onClose} onOpenTeamSpace={onOpenTeamSpace} />
+
+      case 'drive':
+        return <DriveSettingsSection />
+
+      case 'store':
+        return <StoreSettingsSection onClose={onClose} onSelect={onSelect} />
 
       default:
         return null
@@ -1042,53 +1078,47 @@ export function SettingsRevampPane({
 
   return (
     <>
-      {open &&
-        page !== 'advanced' &&
-        sections.map((destination, index) => (
-          <section
-            className={index > 0 ? 'atum-settings-section' : undefined}
-            data-matrix-settings-section={destination}
-            key={destination}
-            ref={destination === current && index > 0 ? anchor : undefined}
-          >
-            {index > 0 && <SettingsSectionTitle destination={destination} />}
-            {body(destination)}
-          </section>
-        ))}
-      {open && page === 'account' && <AccountActions onClose={onClose} snapshot={snapshot} />}
+      {open && current !== 'advanced' && <section data-matrix-settings-section={current}>{body()}</section>}
       {/* Provider setup stays mounted while the sheet is closed, preserving the old pane's
           in-flight state. Its secret fields still clear because visible becomes false. */}
       <AdvancedPane
         cloudOnly={cloudOnly}
         onOpenAdvancedPage={onOpenAdvancedPage}
         snapshot={snapshot}
-        visible={open && page === 'advanced'}
+        visible={open && current === 'advanced'}
       />
     </>
   )
 }
 
-function SettingsSectionTitle({ destination }: { destination: MatrixSettingsDestination }) {
-  const copy = useMatrixSettingsCopy()
-
-  // The folded page's own sections carry small labels (Atum Kit board), so its name is for
-  // assistive tech and heading navigation only; a second, larger heading would stack two titles.
-  return <h3 className="sr-only">{copy.destinations[destination]}</h3>
-}
-
 export function SettingsRevampBack({ onClick }: { onClick(): void }) {
-  const copy = useMatrixSettingsCopy()
+  const copy = useSettingsIndexCopy()
 
   return (
     <button className="atum-settings-back" data-matrix-settings-back onClick={onClick} type="button">
       <ChevronLeft aria-hidden />
-      {copy.back}
+      {copy.title}
     </button>
   )
 }
 
-export function SettingsRevampTitle({ destination }: { destination: MatrixSettingsDestination }) {
-  const copy = useMatrixSettingsCopy()
+/** "Settings / App" or "Settings / Screens" above the section's own name (mockups st-01..st-14). */
+export function SettingsRevampCrumb({ section }: { section: SettingsSectionId }) {
+  const copy = useSettingsIndexCopy()
 
-  return <>{copy.destinations[settingsPageOf(destination)]}</>
+  return (
+    <p className="atum-settings-crumb" data-matrix-settings-crumb>
+      {copy.title}
+      <span aria-hidden className="atum-settings-crumb-sep">
+        /
+      </span>
+      {copy.groups[settingsGroupOf(section)]}
+    </p>
+  )
+}
+
+export function SettingsRevampTitle({ section }: { section: SettingsSectionId }) {
+  const copy = useSettingsIndexCopy()
+
+  return <>{copy.sections[section]}</>
 }
