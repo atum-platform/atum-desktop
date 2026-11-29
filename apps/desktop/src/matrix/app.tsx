@@ -221,6 +221,12 @@ import {
   useMatrixApprovalSheet,
   useMatrixAttentionSummary
 } from './attention-indicator'
+import {
+  $matrixAppFaceUsers,
+  bindMatrixAppFacesFromSnapshot,
+  matrixAvatarFace,
+  matrixRoomAvatarFace
+} from './avatar-face'
 import { checkpointBrowserForUpdate } from './browser-update-checkpoint'
 import { useChatCopy } from './chat-copy'
 import {
@@ -6676,6 +6682,7 @@ function MatrixRoster({
   )
 
   const savedRosterFilters = useStore($matrixRosterFilterByAccount)
+  const appFaceUsers = useStore($matrixAppFaceUsers)
 
   const rosterFilter = effectiveMatrixRosterFilter(
     matrixRememberedRosterFilter(snapshot.identity?.userId, savedRosterFilters),
@@ -7016,7 +7023,7 @@ function MatrixRoster({
               {globalPeople.map(person => <button aria-label={person.name}
                 className="atum-row flex min-h-11 w-full items-center gap-2.5 px-2 py-1 text-left"
                 key={person.userId} onClick={() => void openGlobalPerson(person.userId).catch(fail)} type="button">
-                <AtumAssistantAvatar className="size-(--atum-avatar-md) rounded-full text-xs" id={person.userId} name={person.name} />
+                <AtumAssistantAvatar className="size-(--atum-avatar-md) rounded-full text-xs" face={matrixAvatarFace(person.userId, appFaceUsers)} id={person.userId} name={person.name} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-(length:--atum-t-control) text-(--atum-ink)">{person.name}</span>
                   <PersonHandleLine handle={person.handle ?? knownHandles[person.userId]} name={person.name} />
@@ -7207,6 +7214,7 @@ export function MatrixApp({
         // Handles (and the contacts reads filling them) belong to this account; signing out
         // tears them down before anything renders for the next one.
         bindMatrixHandleOwnerFromSnapshot(next)
+        bindMatrixAppFacesFromSnapshot(next)
 
         setSnapshot(next)
         setReceivedSnapshot(true)
@@ -7222,6 +7230,7 @@ export function MatrixApp({
           }
 
           bindMatrixHandleOwnerFromSnapshot(next)
+          bindMatrixAppFacesFromSnapshot(next)
 
           // As the subscription does: the first rows' plan reads then belong to this account's session.
           if (next.identity) {
@@ -7314,6 +7323,7 @@ function MatrixAccountView({
 }) {
   const work = useStore($work)
   const workActive = useStore($workActive)
+  const appFaceUsers = useStore($matrixAppFaceUsers)
 
   // Work's projection from main: the rail shows Work only while there is one for this account.
   useEffect(() => connectWorkBridge(window.atumMatrix.work), [])
@@ -8870,6 +8880,7 @@ function MatrixAccountView({
           icon: (
             <AtumAssistantAvatar
               className="size-5 shrink-0 rounded-md text-[0.625rem] leading-none"
+              face={matrixRoomAvatarFace(value, appFaceUsers)}
               id={value.id}
               name={title}
             />
