@@ -6,7 +6,7 @@ Branch `feat/agent-place-icon`, based on `train/desktop-1128` (PR #179), because
 
 ## What the owner sees
 
-- **Roster rows.** A small icon sits right after each assistant's name. It shows a cloud, a Mac mini, a laptop, a Mac Studio, or T3's generic desktop for any other Mac.
+- **Roster rows.** A small icon sits at the bottom right of each assistant's row (round 3, below; it first sat right after the name). It shows a cloud, a Mac mini, a laptop, a Mac Studio, or T3's generic desktop for any other Mac.
 - **Window title bar.** The same icon follows the open assistant's name in the chat's title bar, before its title ("Atum ☁ Chief of staff"). It shows for cloud-only assistants too (round 2, below).
 - **Assistant card.** The same icon appears beside the name, after the main-agent badge.
 - **No text.** The row and the header show only the icon. Hovering shows a tooltip: "Working in the cloud", "Working on Mac mini", or "Works on Mac mini, which is off". Screen readers hear the same words through `aria-describedby`, because the row's and the header's buttons are named by the assistant's name. The words are translated into vi, ja, zh and zh-Hant.
@@ -44,6 +44,33 @@ Screens from the full window playground (`matrix-playground.html?scenario=chat&a
 
 The full window has not loaded in a plain browser since #149, because `shared/browser/policy.ts` imports Node's `net`. The shot script answers that one module with an empty stub through request interception. Product code is unchanged.
 
+## Round 3: the roster row's bottom right (2026-11-29)
+
+The owner asked on 2026-11-29: "on roster panel the macbook/mini/cloud icon should be on bottom right of its row, so below the notification nudge - be careful with the layout, for example the preview text line on the roster rows".
+
+Before this round the unread badge sat at the right end of the row's *second* line, beside the preview, and the icon followed the name. "Below the notification nudge" needs the badge above the icon, so assistant rows now swap the two corners:
+
+- **Line 1:** the name on the left; the working atom (while a turn runs) and the unread badge on the right.
+- **Line 2:** the preview on the left; the place icon in a trailing slot at the right edge. The slot is as wide as a one-digit badge and shares its right edge, so the icon sits centred under a dot or a single digit and right-aligned under a wider count.
+- **The preview truncates before the icon**, ellipsis intact: it keeps `min-w-0 flex-1 truncate` and the slot is `shrink-0`.
+- **No preview:** the second line still shows, holding only the icon in its corner. **No badge:** the icon keeps the same corner.
+- **Unknown place:** the row keeps its old layout (badge on the second line, no empty line) until the place is read, so nothing jumps to an empty second line and back.
+- **People, groups and apps are unchanged**: no place, badge at the end of the preview's line.
+- Tooltip, `aria-describedby` and the hidden label are unchanged. The title bar's and the card's icon are unchanged.
+
+Code: `RosterLines` in `roster-conversations.tsx` takes an optional `place`; only `RosterAgentLines`, which reads the place with `useAgentPlace`, passes it. Renders from the dev fixture (`agent-place-fixture.html`, now with long previews, a count, a mention, a dot, and a row with neither a preview nor a badge), made with `scripts/roster-place-shots.mjs`. The script also checks the real layout at 1280 and 1440 px in both themes: the preview ends before the icon (and is truncated where long), the icon sits on the preview's line, and it sits under the badge with the same right edge.
+
+- [light](agent-place-icon-1128/roster-corner-light.png), [dark](agent-place-icon-1128/roster-corner-dark.png)
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run src/matrix/agent-place-icon.test.tsx src/matrix/roster-conversations.test.tsx` | 2 files pass. New: the place in the second line's trailing slot after a truncating preview, the badge moved to line 1; no badge; no preview; unknown place keeps the old layout; people, groups and an app row unchanged |
+| `npx vitest run src/matrix` | 448 files pass, 6354 tests pass. 10 files cannot import the uninstalled `@assistant-ui/react-streamdown` (known, local only). 1 test, `sdk-host-queue.test.ts`, which imports nothing from the roster, fails with `matrix_not_ready` |
+| The 10 blocked files with streamdown stubbed out (throwaway config) | 32 markdown, greeting and mention tests fail because the stub renders plain text. The same 32 fail with the base `roster-conversations.tsx` |
+| Layout geometry, `scripts/roster-place-shots.mjs` (1280/1440, light/dark) | every assistant row passes |
+| `npm run typecheck` parts: boundary, renderer, consumer-browser, electron | pass, except the known streamdown errors (and the 3 `shiki-highlighter` errors that come from its missing type) |
+| `npx eslint` on touched files | 0 errors. The remaining warnings are pre-existing padding warnings on untouched lines |
+
 ## Where the place comes from (one source of truth)
 
 `src/matrix/agent-place.ts` holds one pure rule. It needs no new server field. The inputs are state the window already holds:
@@ -75,8 +102,8 @@ This is optional. Most owners have one Mac per plan, and today's rule already co
 - `apps/desktop/src/matrix/agent-place.ts`: the rule (pure).
 - `apps/desktop/src/matrix/agent-place-copy.ts`: the tooltip and screen-reader words, in five locales.
 - `apps/desktop/src/matrix/agent-place-icon.tsx`: `useAgentPlace`, `AgentPlaceIcon` and `AgentPlaceFor`, which reuse `MachineIcon` plus lucide's `CloudIcon` at the same stroke.
-- `roster-conversations.tsx` (the row's `adornment` slot and `aria-describedby`), `agent-home-control.tsx` (`MatrixAgentTitlePlace`, the title bar's one slot), `app.tsx` (mounts it after the name) and `assistant-card/assistant-card.tsx` (the name line).
-- Dev only, never bundled: `agent-place-fixture.html`, `src/matrix/playground/agent-place-entry.tsx`, `src/matrix/playground/agent-place-fixtures.ts` (`?agentPlace=`), `scripts/agent-place-shots.mjs` and `scripts/agent-place-titlebar-shots.mjs`.
+- `roster-conversations.tsx` (the row's `place` slot at its bottom right, via `RosterAgentLines`, and `aria-describedby`), `agent-home-control.tsx` (`MatrixAgentTitlePlace`, the title bar's one slot), `app.tsx` (mounts it after the name) and `assistant-card/assistant-card.tsx` (the name line).
+- Dev only, never bundled: `agent-place-fixture.html`, `src/matrix/playground/agent-place-entry.tsx`, `src/matrix/playground/agent-place-fixtures.ts` (`?agentPlace=`), `scripts/agent-place-shots.mjs`, `scripts/agent-place-titlebar-shots.mjs` and `scripts/roster-place-shots.mjs`.
 
 ## Verification
 
