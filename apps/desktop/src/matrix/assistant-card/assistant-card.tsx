@@ -29,9 +29,11 @@ import { matrixCheckInTime } from '../check-ins-copy'
 import { MainAgentBadge } from '../main-agent-badge'
 import { MatrixProfileAvatar } from '../profile-avatar'
 import { matrixRosterAgentName } from '../roster-model'
+import { requestAssistantSettings } from '../settings-requests'
 import { SettingsSection } from '../settings-row'
 import { $matrixStoreShelfRequest } from '../store/top-up'
 import { runMatrixCommand } from '../text-document-actions'
+import { workplaceDeveloperPages } from '../workplace-nav'
 
 import { AboutSection, type PersonaChange } from './about-section'
 import type { AssistantCardControlSlots } from './agent-controls'
@@ -407,6 +409,18 @@ export function AssistantCard({
     void runMatrixCommand({ kind: 'discoverApps' }).catch(() => $matrixStoreShelfRequest.set(null))
   }
 
+  // Settings revamp slice 3: the face's other way into Settings. Advanced opens on this assistant's own runtime pages, the
+  // same controls the avatar reaches by choosing it there. A sheet closes first so two modals never stack.
+  const openAdvanced = window.atumMatrix?.pages && workplaceDeveloperPages(agent).length > 0
+    ? () => {
+        if (placement === 'sheet') {
+          onClose()
+        }
+
+        requestAnimationFrame(() => requestAssistantSettings(agent.principal))
+      }
+    : undefined
+
   return (
     <>
       {placement === 'sheet' && (
@@ -422,6 +436,7 @@ export function AssistantCard({
             agent={agent}
             handle={{ editable: handle.editable, value: handle.handle }}
             name={name}
+            onAdvanced={openAdvanced}
             onDelete={primary ? undefined : () => setRetiring(true)}
             onHandleChanged={next => handle.setHandle(next)}
             onPet={store ? () => openShelf('pets') : undefined}

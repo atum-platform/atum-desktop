@@ -112,6 +112,6 @@ scratch Vite config that aliases `node:net` to a stub (the known issue from slic
 | Atum models provider page (mockup st-04) | Needs the real-model-names catalog contract (slice 4 with the native provider entry) |
 | Picker reads this Mac's native status too (the few-second gap above) | Small follow-up |
 | Reword the shared Your Macs tip for its new home | Small follow-up (shared copy, phone export) |
-| Team Space, Drive, Store and assistant card entrances; Hermes renderer pages | 3 |
+| Team Space, Drive, Store and assistant card entrances; Hermes renderer pages | 3 (shipped, see `docs/settings-revamp-slice3-1129.md`) |
 | Native Work route handoff | 4 |
 | Migration rehearsal, Vietnamese and narrow sign-off | 5 |

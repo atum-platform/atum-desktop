@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $firstRunPick, resetFirstRunForTests } from '@/app/connections/first-run-store'
 import { resetAccountConnectionsForTest } from '@/app/connections/store'
-import { $work, resetWorkStoreForTests } from '@/app/work/store'
+import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
 import { $appViewOverlayCount } from '@/store/app-view-overlay'
 import { $bindings, resetAllBindings, setBinding } from '@/store/keybinds'
 
@@ -40,6 +40,7 @@ import { type MatrixModelCatalog, matrixModelRouteId } from '../../shared/matrix
 import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
 import type { MatrixPagesBridge } from '../../shared/matrix-pages'
 import type { MatrixPermissionsSnapshot } from '../../shared/matrix-permissions'
+import type { MatrixWorkProjection } from '../../shared/matrix-work'
 
 import { $agentPlans, agentPlansKey, beginAgentPlansRead, settleAgentPlansRead } from './agent-plans-store'
 import { MatrixApp } from './app'
@@ -52,6 +53,7 @@ import { $companyChannelOrder } from './company-chrome'
 import type { CompanyAIView } from './company-desktop-adapter'
 import { $companyAIStatuses, $companySpacePreferences, companySpacePreferences } from './company-space-store'
 import { companyTurnMemory } from './company-turn-memory'
+import { clearLocalMatrixDrafts } from './composer-draft'
 import { resolveProjectedConversation } from './conversation-marker'
 import { conversationRoom } from './conversations'
 import { $matrixDesktopServices } from './desktop-services'
@@ -65,7 +67,7 @@ import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } 
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
 import { setMatrixRightPanel } from './right-panel'
 import { SETTINGS_APP_SECTIONS, SETTINGS_SCREEN_SECTIONS } from './settings-index'
-import { requestMatrixSettings } from './settings-requests'
+import { endWorkSettingsTrip, requestMatrixSettings } from './settings-requests'
 import { normalizeMatrixSettingsPane } from './settings-revamp'
 import { MATRIX_LAUNCH_HOLD_MS } from './startup-screen'
 import { hubSkillRequest } from './store/hub-skill'
@@ -997,6 +999,8 @@ afterEach(() => {
   $matrixLastChatByAccount.set({})
   setMatrixDriveTaskScope(null, null)
   $outgoingEchoes.set([])
+  // The window keeps closed boxes' drafts in memory; each test is a fresh window.
+  clearLocalMatrixDrafts()
   vi.restoreAllMocks()
   vi.useRealTimers()
   vi.unstubAllGlobals()
@@ -6638,7 +6642,7 @@ describe('isolated Matrix composition', () => {
     expect(destinations).toEqual([...SETTINGS_APP_SECTIONS, ...SETTINGS_SCREEN_SECTIONS])
     expect(within(nav).getAllByRole('group')).toHaveLength(2)
 
-    for (const name of ['General', 'Account', 'Connections', 'Devices & Macs', 'Billing & Protons', 'Chat', 'Work', 'Store']) {
+    for (const name of ['General', 'Account', 'Connections', 'Devices & Macs', 'Billing & Protons', 'Chat', 'Work', 'Discover']) {
       expect(within(nav).getByRole('button', { name })).toBeTruthy()
     }
 
@@ -6712,6 +6716,77 @@ describe('isolated Matrix composition', () => {
     // ⌘, opens like the avatar.
     openAccountSettings()
     expect(within(settingsSheet()).getByRole('heading', { name: 'General', level: 2 })).toBeTruthy()
+  })
+
+  it('hands Settings › Work to Work’s own page and comes back to the same chat draft (plan slice 4, mockup st-11)', async () => {
+    const ready: MatrixWorkProjection = { view: 'ready', protons: 'ok' }
+    const listeners = new Set<(projection: MatrixWorkProjection | null) => void>()
+    const push = (projection: MatrixWorkProjection) => act(() => listeners.forEach(listener => listener(projection)))
+
+    const work = {
+      subscribe: vi.fn((listener: (projection: MatrixWorkProjection | null) => void) => {
+        listeners.add(listener)
+
+        return () => void listeners.delete(listener)
+      }),
+      read: vi.fn(async () => ready),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      getSurfaceMode: vi.fn(async () => null),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      setSurfaceMode: vi.fn(async () => {}),
+      openPlanConnect: vi.fn(async () => {}),
+      setWork: vi.fn(async () => {}),
+      openSettings: vi.fn(async () => {}),
+      leaveSettings: vi.fn(async () => true)
+    }
+
+    const state: MatrixSnapshot = {
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'DEVICE' },
+      roomId: '!human:test',
+      rooms: [{ id: '!human:test', name: 'Morgan', membership: 'join', encrypted: true, direct: true }]
+    }
+
+    fixture(async () => state, 'en', undefined, undefined, undefined, undefined, undefined, {
+      work: work as unknown as NonNullable<MatrixUiBridge['work']>
+    })
+
+    try {
+      const composer = (await screen.findByRole('textbox', { name: COMPOSER })) as HTMLTextAreaElement
+      fireEvent.change(composer, { target: { value: 'Keep this draft' } })
+
+      // From the avatar's Settings, over the chat: Screens › Work › one of Work's own pages.
+      openAccountSettings()
+      showSettingsPane('work')
+      fireEvent.click(within(settingsSheet()).getByRole('button', { name: 'Threads & composer' }))
+      expect(work.openSettings).toHaveBeenCalledWith('chat')
+      expect(settingsSheet().hidden).toBe(true)
+      expect($workActive.get()).toBe(true)
+
+      // The view routed to its page: the Work page offers the way back, once.
+      push({ ...ready, settingsRoute: true })
+      const back = await screen.findByRole('button', { name: 'Back to Work settings' })
+      expect(screen.getAllByRole('button', { name: 'Back to Work settings' })).toHaveLength(1)
+
+      fireEvent.click(back)
+      expect(work.leaveSettings).toHaveBeenCalledOnce()
+      await waitFor(() => expect(settingsSheet().hidden).toBe(false))
+      expect(within(settingsSheet()).getByRole('heading', { name: 'Work', level: 2 })).toBeTruthy()
+      expect($workActive.get()).toBe(false)
+
+      // Close returns to the chat Settings was opened over, with the draft as it was left.
+      closeAccountSettings()
+      const restored = (await screen.findByRole('textbox', { name: COMPOSER })) as HTMLTextAreaElement
+      expect(restored.value).toBe('Keep this draft')
+      expect(work.openSettings).toHaveBeenCalledOnce()
+    } finally {
+      act(() => {
+        endWorkSettingsTrip()
+        resetWorkStoreForTests()
+      })
+    }
   })
 
   it('does not open Settings while signed out', async () => {

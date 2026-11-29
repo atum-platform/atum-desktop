@@ -2502,12 +2502,18 @@ function MatrixComposer({
   // Answering one message or changing one of yours (launch night): a bar above the input.
   const [mode, setMode] = useState<MatrixComposerMode | null>(null)
 
+  // The window keeps every box's draft in memory while the box is closed (another screen in front, a Work settings
+  // page opened from Settings), so coming back finds it as it was left. Only a `draftTarget` box also syncs it to
+  // account data; other chats' drafts never leave this window.
+  const localTarget = useMemo<MatrixDraftTarget>(
+    () => draftTarget ?? { roomId: room.id, ...(threadRootId ? { threadRootId } : {}) },
+    [draftTarget, room.id, threadRootId]
+  )
+
   // Account data seeds this mount once. Later remote writes never replace local composition,
   // caret or selection in an open box; reopening the room/root restores the newest sync value.
   const initialDraft = useRef(
-    draftTarget
-      ? localMatrixDraft(snapshot.identity, draftTarget) ?? matrixDraftText(snapshot.drafts, draftTarget)
-      : ''
+    localMatrixDraft(snapshot.identity, localTarget) ?? (draftTarget ? matrixDraftText(snapshot.drafts, draftTarget) : '')
   ).current
 
   const [draftText, setDraftText] = useState(initialDraft)
@@ -2631,22 +2637,22 @@ function MatrixComposer({
     (text: string, persist = true, sync = persist) => {
       setDraftText(text)
 
-      if (persist && draftTarget) {
-        setLocalMatrixDraft(snapshot.identity, draftTarget, text)
+      if (persist) {
+        setLocalMatrixDraft(snapshot.identity, localTarget, text)
       }
 
       if (sync) {
         draftWriter?.schedule(text)
       }
     },
-    [draftTarget, draftWriter, snapshot.identity]
+    [draftWriter, localTarget, snapshot.identity]
   )
 
   const clearDraftText = useCallback(() => {
     setDraftText('')
-    setLocalMatrixDraft(snapshot.identity, draftTarget, '')
+    setLocalMatrixDraft(snapshot.identity, localTarget, '')
     void draftWriter?.clear().catch(() => {})
-  }, [draftTarget, draftWriter, snapshot.identity])
+  }, [draftWriter, localTarget, snapshot.identity])
 
   const mentionMatch = teamSpaceBox ? matrixMentionMatch(draftText, mentionCursor) : null
 

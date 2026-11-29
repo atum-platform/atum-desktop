@@ -144,6 +144,8 @@ export interface AssistantCardCopy {
   menuPhoto: string
   menuChangeHandle: string
   menuPetChoose: string
+  /** The card's "…": this assistant's runtime pages in Settings › Advanced (settings revamp slice 3). */
+  menuAdvanced: string
   menuPetChange: string
   sectionAbout: string
   aboutEdit: string
@@ -335,6 +337,7 @@ const en: AssistantCardCopy = {
   menuPhoto: 'Change photo',
   menuChangeHandle: 'Change @handle…',
   menuPetChoose: 'Choose a pet…',
+  menuAdvanced: 'Advanced settings',
   menuPetChange: 'Change pet…',
   sectionAbout: 'About',
   aboutEdit: 'Edit',
@@ -504,6 +507,7 @@ const vi: AssistantCardCopy = {
   menuPhoto: 'Đổi ảnh',
   menuChangeHandle: 'Đổi @tên…',
   menuPetChoose: 'Chọn thú cưng…',
+  menuAdvanced: 'Cài đặt nâng cao',
   menuPetChange: 'Đổi thú cưng…',
   sectionAbout: 'Giới thiệu',
   aboutEdit: 'Sửa',
@@ -673,6 +677,7 @@ const ja: AssistantCardCopy = {
   menuPhoto: '写真を変更',
   menuChangeHandle: '@ハンドルを変更…',
   menuPetChoose: 'ペットを選ぶ…',
+  menuAdvanced: '詳細設定',
   menuPetChange: 'ペットを変更…',
   sectionAbout: '紹介',
   aboutEdit: '編集',
@@ -842,6 +847,7 @@ const zh: AssistantCardCopy = {
   menuPhoto: '更换照片',
   menuChangeHandle: '更改 @用户名…',
   menuPetChoose: '选择宠物…',
+  menuAdvanced: '高级设置',
   menuPetChange: '更换宠物…',
   sectionAbout: '简介',
   aboutEdit: '编辑',
@@ -1011,6 +1017,7 @@ const zhHant: AssistantCardCopy = {
   menuPhoto: '更換照片',
   menuChangeHandle: '更改 @使用者名稱…',
   menuPetChoose: '選擇寵物…',
+  menuAdvanced: '進階設定',
   menuPetChange: '更換寵物…',
   sectionAbout: '簡介',
   aboutEdit: '編輯',

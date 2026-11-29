@@ -2,11 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider, type Locale } from '@/i18n'
+import { $matrixSettingsRequest, $workSettingsTrip, endWorkSettingsTrip, startWorkSettingsTrip } from '@/matrix/settings-requests'
 import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
 
 import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
 
-import { resetWorkStoreForTests } from './store'
+import { $workActive, resetWorkStoreForTests, setWorkActive } from './store'
 import { WorkScreen } from './work-screen'
 
 beforeEach(() => {
@@ -230,5 +231,77 @@ describe('Work page Google write card', () => {
 
     view.rerender(page(undefined))
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Send this email?' })).toBeNull())
+  })
+})
+
+describe('WorkScreen: a Settings trip into Work’s own pages (mockup st-11)', () => {
+  const guest = { src: 'about:blank#mount', partition: 'persist:atum-work-test' }
+
+  beforeEach(() => {
+    endWorkSettingsTrip()
+    $matrixSettingsRequest.set(null)
+  })
+
+  const back = () => screen.queryByRole('button', { name: 'Back to Work settings' })
+
+  it('shows Back only once the view is on its Settings page; Back returns to Settings › Work over the chat it left', () => {
+    const work = { ...bridge(), leaveSettings: vi.fn(async () => true) }
+    setWorkActive(true)
+    startWorkSettingsTrip(false)
+    const { host, rerender } = show({ guest }, { work })
+    const embedded = host().querySelector('webview')!
+
+    // The view has not routed yet: nothing to go back from.
+    expect(back()).toBeNull()
+    rerender({ guest, settingsRoute: true })
+    expect(back()?.textContent).toBe('Work settings')
+    // The view moves down under the Back; it is the same element, so nothing reloads or signs in again.
+    expect(host().querySelector('webview')).toBe(embedded)
+
+    fireEvent.click(back()!)
+    expect(work.leaveSettings).toHaveBeenCalledOnce()
+    expect($workActive.get()).toBe(false)
+    expect($matrixSettingsRequest.get()?.pane).toBe('work')
+    expect($workSettingsTrip.get()).toBeNull()
+  })
+
+  it('keeps Work on screen when the trip started from Work itself', () => {
+    const work = { ...bridge(), leaveSettings: vi.fn(async () => true) }
+    setWorkActive(true)
+    startWorkSettingsTrip(true)
+    show({ guest, settingsRoute: true }, { work })
+
+    fireEvent.click(back()!)
+    expect($workActive.get()).toBe(true)
+    expect($matrixSettingsRequest.get()?.pane).toBe('work')
+  })
+
+  it('ends the trip when the person leaves Work’s Settings pages in the view, or leaves Work', () => {
+    const work = { ...bridge(), leaveSettings: vi.fn(async () => true) }
+    startWorkSettingsTrip(false)
+    const { rerender } = show({ guest, settingsRoute: true }, { work })
+
+    rerender({ guest, settingsRoute: undefined })
+    expect($workSettingsTrip.get()).toBeNull()
+    expect(back()).toBeNull()
+
+    startWorkSettingsTrip(false)
+    rerender({ guest, settingsRoute: true })
+    expect(back()).not.toBeNull()
+    rerender({ guest, settingsRoute: true }, false, false)
+    expect($workSettingsTrip.get()).toBeNull()
+    expect(work.leaveSettings).not.toHaveBeenCalled()
+  })
+
+  it('drops the trip when the view goes away (offline, crashed, Work turned off)', () => {
+    for (const view of ['unavailable', 'off'] as const) {
+      startWorkSettingsTrip(false)
+      const { rerender } = show({ guest, settingsRoute: true })
+
+      rerender({ view })
+      expect($workSettingsTrip.get()).toBeNull()
+      expect(back()).toBeNull()
+      cleanup()
+    }
   })
 })

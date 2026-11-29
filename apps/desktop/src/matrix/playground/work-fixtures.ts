@@ -105,7 +105,13 @@ export function playgroundWork(params: URLSearchParams): { work?: MatrixWorkBrid
       retry: async () => emit({ view: 'ready' }),
       setWork: async on => emit({ view: on ? 'ready' : 'off' }),
       openPlanConnect: async () => emit({ view: 'ready' }),
-      openSettings: async () => {},
+      // Settings › Work: the view routes to its own page, then the trip's Back returns it to the thread.
+      openSettings: async () => emit({ settingsRoute: true }),
+      leaveSettings: async () => {
+        emit({ settingsRoute: undefined })
+
+        return true
+      },
       readPlanLabels: async () => firstRunLabels,
       readPlanConsent: async () => consent,
       setPlanConsent: async input => {
