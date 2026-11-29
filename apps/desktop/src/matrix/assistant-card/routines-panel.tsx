@@ -26,7 +26,7 @@ import type {
   MatrixAgentRoutineWriteSchedule,
   MatrixRoutineError
 } from '../../../shared/agent-routines'
-import { matrixRoutineTitle } from '../../../shared/agent-routines'
+import { matrixRoutineIsBuiltInFollowup, matrixRoutineTitle } from '../../../shared/agent-routines'
 import type { MatrixAgentView } from '../../../shared/matrix'
 import { isNativeMatrixAgentRuntime } from '../agent-desk-model'
 import { agentHomeCopy, agentHomePlace } from '../agent-home-copy'
@@ -697,7 +697,9 @@ export function RoutinesRow({
     return null
   }
 
-  const routineCount = snapshot?.routines.length ?? 0
+  // The built-in follow-up sweep's seeded jobs are the `builtIn` row above, not the owner's routines.
+  const routines = snapshot?.routines.filter(each => !matrixRoutineIsBuiltInFollowup(each)) ?? []
+  const routineCount = routines.length
   const legacy = snapshot?.legacyState
   const quota = !snapshot?.nativeTimezone && routineCount >= MAX_ROUTINES
   const addable = legacy === 'clear' && !quota
@@ -774,7 +776,7 @@ export function RoutinesRow({
               ) : legacy === 'unknown' ? (
                 <p data-routines-legacy="unknown">{copy.routinePreparing}</p>
               ) : null}
-              {snapshot.routines.length === 0 ? (
+              {routines.length === 0 ? (
                 <div data-routines-empty>
                   <p>{copy.routineEmpty}</p>
                   {addable && (
@@ -790,7 +792,7 @@ export function RoutinesRow({
                 </div>
               ) : (
                 <ul className="divide-y divide-(--atum-line)" data-routines-list>
-                  {snapshot.routines.map(routine => {
+                  {routines.map(routine => {
                     const readOnly = readOnlyRoutine(routine)
 
                     return (
