@@ -14,6 +14,15 @@ export interface WorkLearningRequest {
   followup: boolean
   model: WorkLearningModel
   document?: string
+  attachments?: WorkAttachmentReference[]
+}
+
+export interface WorkAttachmentReference {
+  id: string
+  type: 'file' | 'image'
+  name: string
+  mimeType: string
+  sizeBytes: number
 }
 
 const uuid = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
@@ -22,6 +31,7 @@ const workLearningThreadId = new RegExp(`^work-learning-(${uuid})-(${uuid})$`, '
 
 export function workLearningThread(value: string) {
   const match = workLearningThreadId.exec(value)
+
   return match ? { agent: match[1]!, session: match[2]! } : undefined
 }
 
