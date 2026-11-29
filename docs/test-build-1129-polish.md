@@ -193,3 +193,7 @@ place-icon fixture (`scripts/agent-place-shots.mjs`), served with `npx vite --po
 This is a public repo with free CI, so only a quick local sanity pass was run. The branch is
 rebased on `origin/main` 59e8b581 (#181). The shared deps worktree got `@novnc/novnc@1.7.0` (#181's
 new dependency, lock integrity checked) so that the brand build could resolve it.
+
+## 6. Rail foot (owner, 11-29: "the avatar exactly the same size as the round buttons above it", like ChatGPT)
+
+The account avatar is now a plain 36px circle, the same width as a destination's selected tile, with no square frame; the open account menu shows a soft ring instead. Every control in the rail's foot (the update button) becomes a visible 36px circle of the same size. Destinations above keep their tiles. Screenshots: [light](test-build-1129-polish/rail-foot-light.png), [dark](test-build-1129-polish/rail-foot-dark.png).
