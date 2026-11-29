@@ -4635,6 +4635,56 @@ describe('isolated Matrix composition', () => {
     expect(JSON.parse(window.localStorage.getItem('io.atum.rightPanel') ?? '{}').chat).toBe(true)
   })
 
+  // Owner report (2026-11-29, 0.20.55): "weird broken layout for panels". With Work started, its retained
+  // guest took the split's first column; the chat moved right and the assistant's panel wrapped under it.
+  it('keeps the chat in the first column and the panel in the second while Work’s guest stays mounted', async () => {
+    const work = {
+      getSurfaceMode: vi.fn(async () => null),
+      setSurfaceMode: vi.fn(async () => {}),
+      onSurfaceModeChanged: vi.fn(() => () => {}),
+      read: vi.fn(async () => ({
+        view: 'ready' as const,
+        protons: 'ok' as const,
+        guest: { src: 'about:blank#work', partition: 'persist:atum-work-test' }
+      })),
+      subscribe: vi.fn(() => () => {}),
+      open: vi.fn(async () => {}),
+      retry: vi.fn(async () => {}),
+      readAgentPlans: vi.fn(async () => ({ published: true, plans: {}, selection: null }))
+    } as unknown as NonNullable<MatrixUiBridge['work']>
+
+    const { emit } = fixture(undefined, 'en', undefined, undefined, undefined, undefined, undefined, { work })
+
+    try {
+      emit({
+        ...controlsState,
+        rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'main-a' })),
+        agents: [
+          { principal: 'main-a', userId: '@atum:test', ready: true, isDefault: true, atumModel: true, hermes: 'ready', answering: 'cloud' }
+        ]
+      } as MatrixSnapshot)
+      act(() => openAssistantCard({ kind: 'agent', principal: 'main-a' }))
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-assistant-info="main-a"]')).toBeTruthy())
+      // Work's guest is mounted, hidden, beside the chat (its session stays live).
+      await waitFor(() => expect(window.document.querySelector('[data-atum-work-host] webview')).toBeTruthy())
+
+      const split = window.document.querySelector<HTMLElement>('[data-atum-main-split]')!
+      const panel = window.document.querySelector('[data-matrix-assistant-info="main-a"]')!.closest('[data-atum-workspace]')!
+      const retained = window.document.querySelector('[data-atum-work-host]')!.closest('section')!
+      // The split's columns are its in-flow children: the hidden Work view sits out of flow.
+      const columns = [...split.children].filter(child => !(child as HTMLElement).hidden && child !== retained)
+
+      expect(panel.getAttribute('data-atum-drawer')).toBe('false')
+      expect(retained.hasAttribute('inert')).toBe(true)
+      expect(retained.classList.contains('absolute')).toBe(true)
+      // The split's card and column rules belong to its first child: the chat, never the hidden Work view.
+      expect(split.firstElementChild?.hasAttribute('data-atum-chat')).toBe(true)
+      expect(columns.slice(0, 2)).toEqual([split.querySelector(':scope > [data-atum-chat]'), panel])
+    } finally {
+      act(() => resetWorkStoreForTests())
+    }
+  })
+
   it('opens conversation info from the titlebar in a chat with a person, and the workbench in an assistant chat', async () => {
     const command = vi.fn(async (value: Parameters<MatrixUiBridge['command']>[0]) =>
       value.kind === 'roomShared' ? { section: value.section, items: [], source: 'device', unreadable: 0 } : null
