@@ -29,11 +29,53 @@ function modelWord(word: string): string {
   return word.length ? word[0].toUpperCase() + word.slice(1) : word
 }
 
+/**
+ * The retired moniker family (owner 2026-11-28), compared after folding case, diacritics and
+ * separators: "Nguyệt Thực 1.3", "nguyet_thuc" and "NHAT-THUC" all match. No text that matches
+ * may ever be shown as a model name, whichever source carried it.
+ */
+const RETIRED_MONIKERS = ['nguyetthuc', 'nhatthuc', 'binhminh', 'thaicuc'] as const
+
+/** The neutral word for one of Atum's models whose plain name is not known. */
+export const MATRIX_MODEL_NAME_PENDING = 'Atum'
+
+function foldModelText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/đ/giu, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '')
+}
+
+/** True when a name or model reference carries one of the retired monikers in any spelling. */
+export function isRetiredModelMoniker(text: unknown): boolean {
+  if (typeof text !== 'string') {
+    return false
+  }
+
+  const folded = foldModelText(text)
+
+  return RETIRED_MONIKERS.some(moniker => folded.includes(moniker))
+}
+
+/**
+ * A model's readable name, never a retired moniker: a display name that carries one is ignored
+ * and the name is derived from the id; an id that is itself one of Atum's aliases (`nguyet-thuc`
+ * would read "Nguyet Thuc") gives the neutral "Atum". A caller that knows the served model's plain
+ * name passes it as the display name.
+ */
 export function matrixModelDisplayName(model: string, displayName?: string): string {
+  const derived = derivedModelName(model, displayName)
+
+  return isRetiredModelMoniker(derived) ? MATRIX_MODEL_NAME_PENDING : derived
+}
+
+function derivedModelName(model: string, displayName?: string): string {
   const named = displayName?.trim()
 
   // A catalog that repeats the id has no display name of its own; derive one instead.
-  if (named && named !== model.trim()) {
+  if (named && named !== model.trim() && !isRetiredModelMoniker(named)) {
     return named
   }
 

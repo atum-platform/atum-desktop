@@ -91,9 +91,10 @@ describe('Atum compact model menu', () => {
     // The everyday view is the slider alone — no competing radio list.
     expect(content.queryAllByRole('menuitemradio').length).toBe(0)
     await openModelList(content)
+    // The retired `binh-minh` row is listed once with the everyday model (main's de-duplication).
+    expect(content.queryByRole('menuitemradio', { name: 'Gemini' })).toBeNull()
     expect(content.getAllByText('GPT-6 Luna').length).toBeGreaterThan(0)
-    expect(content.getAllByText('GPT-6 Luna').length).toBeGreaterThan(0)
-    expect(content.getAllByText('GPT-6.1 Terra').length).toBeGreaterThan(0)
+    expect(content.getAllByText('GPT-6.1 Sol').length).toBeGreaterThan(0)
     expect(content.queryByText('Deepseek V4 Pro')).toBeNull()
     expect(content.queryByRole('textbox', { name: 'Search models' })).toBeNull()
     expect(content.queryAllByRole('menuitem').length).toBeLessThanOrEqual(8)
@@ -276,10 +277,10 @@ describe('Atum compact model menu', () => {
     }] })
     const { content } = renderPanel()
     await content.findByRole('slider')
-    expect(content.queryByText('GPT-6 Luna · High')).toBeNull()
+    expect(content.queryByText('Gemini · High')).toBeNull()
   })
 
-  it('does not select the temporarily unavailable GPT-6.1 Terra stop', async () => {
+  it('does not select the temporarily unavailable GPT-6.1 Sol stop', async () => {
     $atumShellEnabled.set(true)
     const onSelectModel = vi.fn()
     const { content } = renderPanel(onSelectModel)
@@ -351,11 +352,11 @@ describe('Atum compact model menu', () => {
 })
 
 describe('Atum advanced model menu', () => {
-  it('keeps GPT-6.1 Terra visible but disabled', async () => {
+  it('keeps GPT-6.1 Sol visible but disabled', async () => {
     $atumShellEnabled.set(false)
     const { content } = renderPanel()
 
-    const nhatThuc = await content.findByText('GPT-6.1 Terra')
+    const nhatThuc = await content.findByText('GPT-6.1 Sol')
 
     expect(nhatThuc.closest('[role="menuitem"]')?.getAttribute('data-disabled')).not.toBeNull()
   })

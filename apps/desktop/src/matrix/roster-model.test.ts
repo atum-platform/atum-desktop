@@ -229,7 +229,7 @@ describe('Matrix roster query normalization', () => {
   it.each([
     { value: '  ĐIỆN   Toán  ', expected: 'dien toan' },
     { value: 'Đỗ Hòa'.normalize('NFD'), expected: 'do hoa' },
-    { value: '  Nguyệt\tThực\nViệt Nam  ', expected: 'nguyet thuc viet nam' },
+    { value: '  Ánh\tTrăng\nViệt Nam  ', expected: 'anh trang viet nam' },
     { value: 'đ Đ', expected: 'd d' },
     { value: 'Moon', expected: 'moon' },
     { value: ' \t\n ', expected: '' }

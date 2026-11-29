@@ -154,7 +154,7 @@ describe('the OpenRouter shelf in the model picker', () => {
     expect(row(card, GLM_ROUTE).querySelector('[data-matrix-model-shelf-price]')?.textContent).toBe('1,357 / 3,362 Protons')
   })
 
-  it('labels a model that costs more than GPT-6.1 Terra, with no confirmation step', async () => {
+  it('labels a model that costs more than GPT-6.1 Sol, with no confirmation step', async () => {
     const { command } = picker({ cloudChoice: offer() })
     const card = await open('Model: GPT-6 Luna')
 

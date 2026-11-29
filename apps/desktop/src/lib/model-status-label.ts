@@ -1,5 +1,7 @@
 import { normalize } from '@/lib/text'
 
+import { MATRIX_DEFAULT_MODEL, MATRIX_MODEL_NAME_PENDING, matrixModelName, parseMatrixModel } from '../../shared/matrix-models'
+
 const REASONING_LABELS: Record<string, string> = {
   none: 'Off',
   minimal: 'Min',
@@ -11,12 +13,17 @@ const REASONING_LABELS: Record<string, string> = {
   ultra: 'Ultra'
 }
 
-// Atum's gateway aliases by the models' real names (owner 2026-11-27: the branded monikers are
-// retired). `binh-minh` is a retired alias the gateway still serves as GPT-6 Luna.
-const ATUM_MANAGED_MODEL_LABELS: Record<string, string> = {
-  'binh-minh': 'GPT-6 Luna',
-  'nguyet-thuc': 'GPT-6 Luna',
-  'nhat-thuc': 'GPT-6.1 Terra'
+/**
+ * Atum's managed aliases are named by the plain name of the model the server serves for each
+ * (learned from the model-choice offer), else the neutral "Atum": the model monikers are retired.
+ * The retired `binh-minh` alias runs as the everyday model (the policy map serves it as that model),
+ * so an ordinary session names it as the everyday model. Only the explicitly Google-protected
+ * workspace reads "Gemini", and its pill and menu say so themselves (r3 P3).
+ */
+function atumManagedModelLabel(base: string): string | undefined {
+  const model = base === 'binh-minh' ? MATRIX_DEFAULT_MODEL : parseMatrixModel(base)
+
+  return model ? (matrixModelName(model) ?? MATRIX_MODEL_NAME_PENDING) : undefined
 }
 
 export function reasoningEffortLabel(effort: string): string {
@@ -87,8 +94,10 @@ export function modelDisplayParts(model: string): { name: string; tag: string } 
   let base = modelBaseId(model)
   let tag = ''
 
-  if (ATUM_MANAGED_MODEL_LABELS[base]) {
-    return { name: ATUM_MANAGED_MODEL_LABELS[base], tag }
+  const atum = atumManagedModelLabel(base)
+
+  if (atum) {
+    return { name: atum, tag }
   }
 
   for (const [pattern, label] of VARIANT_TAGS) {

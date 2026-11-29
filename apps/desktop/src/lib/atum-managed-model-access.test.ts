@@ -7,6 +7,7 @@ import {
   managedModelAccessAliasForExplicitSelection,
   managedModelAccessAliasForSelection,
   managedModelAccessFailure,
+  managedModelAccessLabel,
   parseManagedModelAccessAuthority,
   parseManagedModelUsageHistory,
   parseManagedModelUsageTurn
@@ -71,7 +72,7 @@ describe('managed model access boundary', () => {
     expect(managedModelAccessAliasForSelection('openai', 'gpt-5')).toBeNull()
   })
 
-  it('keeps GPT-6.1 Terra visible but unavailable until its hosted credential is ready', () => {
+  it('keeps GPT-6.1 Sol visible but unavailable until its hosted credential is ready', () => {
     expect(isManagedModelTemporarilyUnavailable('atum-managed', 'nhat-thuc')).toBe(true)
     expect(isManagedModelTemporarilyUnavailable('atum-managed', 'binh-minh')).toBe(false)
     expect(isManagedModelTemporarilyUnavailable('atum-managed', 'nguyet-thuc')).toBe(false)
@@ -82,7 +83,7 @@ describe('managed model access boundary', () => {
 const settledTurn = {
   reservation_id: '00000000-0000-4000-8000-760ea72ca9df',
   access_alias: 'binh-minh',
-  display_name: 'Bình Minh',
+  display_name: 'Gemini',
   status: 'settled',
   actual_microcredits: 1_176,
   quoted_microcredits: 6_774,
@@ -93,6 +94,15 @@ const settledTurn = {
   started_at: '2026-09-02T12:58:00+00:00',
   settled_at: '2026-09-02T13:00:00+00:00'
 }
+
+describe('the managed model banner name (r3 P3)', () => {
+  it('names binh-minh as the everyday model it runs as; Gemini only in the protected workspace', () => {
+    expect(managedModelAccessLabel('binh-minh')).toBe('GPT-6 Luna')
+    expect(managedModelAccessLabel('binh-minh', false)).toBe(managedModelAccessLabel('nguyet-thuc'))
+    expect(managedModelAccessLabel('binh-minh', true)).toBe('Gemini')
+    expect(managedModelAccessLabel('nhat-thuc', true)).toBe('GPT-6.1 Sol')
+  })
+})
 
 describe('managed model usage boundary (0076)', () => {
   it('parses the usage history body and drops anything malformed', () => {

@@ -1,9 +1,9 @@
 /**
- * Atum's models (the owner's lineup, 2026-09-26; the three-row picker, 2026-10-17). The ids
- * are the gateway's aliases (atum-platform services/gateway/config.yaml), kept for stored
- * selections. The names are the models' real names (owner 2026-11-27, RETIRE-BRANDED-MODEL-NAMES:
- * the branded monikers are retired everywhere): `nguyet-thuc` serves GPT-6 Luna and `nhat-thuc`
- * GPT-6.1 Terra. The flagship row, Sonnet 5.5, is announced and not served yet.
+ * Atum's models (the owner's lineup, 2026-09-26; the picker rows, 2026-10-17). The ids are the
+ * gateway's aliases (atum-platform services/gateway/config.yaml) and stay on the wire only. The
+ * product's line of model monikers is retired (owner, 2026-11-28): a row shows the plain name of
+ * the model the server serves for that alias (`providerModel` in the model-choice offer), and
+ * nothing until that name is known. No alias carries a built-in display name.
  */
 import {
   type MatrixModelCapabilities,
@@ -13,7 +13,7 @@ import {
   readMatrixModelChoice,
   writeMatrixModelChoice
 } from './matrix-model-choice'
-import { matrixModelDisplayName } from './matrix-model-display-name'
+import { isRetiredModelMoniker, MATRIX_MODEL_NAME_PENDING, matrixModelDisplayName } from './matrix-model-display-name'
 import type { MatrixShelfModelId, MatrixShelfModelView } from './matrix-shelf-models'
 
 export const MATRIX_MODELS = ['nguyet-thuc', 'nhat-thuc'] as const
@@ -23,45 +23,146 @@ export type MatrixModelId = (typeof MATRIX_MODELS)[number]
 export const MATRIX_DEFAULT_MODEL: MatrixModelId = 'nguyet-thuc'
 
 export interface MatrixModelLineupRow {
-  id: MatrixModelId | null
-  name: string
-  /** A version shown after the name; the real names carry their own, so no row sets one now. */
-  version?: string
-  tagline: 'everyday' | 'hard' | 'flagship'
+  id: MatrixModelId
+  tagline: 'everyday' | 'hard'
 }
 
-/** The picker's rows, in order. `id: null` is announced, not selectable. */
+/** The picker's rows, in order. Names come from `matrixModelName`, never from this list. */
 export const MATRIX_MODEL_LINEUP: readonly MatrixModelLineupRow[] = [
-  { id: 'nguyet-thuc', name: 'GPT-6 Luna', tagline: 'everyday' },
-  { id: 'nhat-thuc', name: 'GPT-6.1 Terra', tagline: 'hard' },
-  { id: null, name: 'Sonnet 5.5', tagline: 'flagship' }
+  { id: 'nguyet-thuc', tagline: 'everyday' },
+  { id: 'nhat-thuc', tagline: 'hard' }
 ]
 
-/** One of Atum's models by its real name: "GPT-6 Luna". Never translated. */
-export function matrixModelName(model: MatrixModelId): string {
-  const row = MATRIX_MODEL_LINEUP.find(each => each.id === model)
+export { isRetiredModelMoniker, MATRIX_MODEL_NAME_PENDING } from './matrix-model-display-name'
 
-  return row?.version ? `${row.name} ${row.version}` : (row?.name ?? model)
+/** One segment of a model reference: starts with a letter or digit, then plain id characters. */
+const MODEL_REFERENCE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,127}$/u
+
+/** A name fit to show: not empty, bounded, no control characters, no retired moniker. */
+export function matrixShowableModelName(name: unknown): string | undefined {
+  const text = typeof name === 'string' ? name.trim() : ''
+
+  return text && text.length <= 120 && !/\p{Cc}/u.test(text) && /[\p{L}\p{N}]/u.test(text) && !isRetiredModelMoniker(text)
+    ? text
+    : undefined
 }
 
 /**
+ * A served model's plain name from the offer's `providerModel`: "openai/gpt-6-luna" →
+ * "GPT-6 Luna". The maker prefix is dropped; the model's own words are kept. A malformed
+ * reference (`openai/---`, an empty segment, a space) or one that names a retired moniker
+ * (`atum-managed/nguyet-thuc`) has no name: the caller shows its neutral word instead.
+ */
+export function matrixPlainModelName(providerModel: unknown): string | undefined {
+  if (typeof providerModel !== 'string') {
+    return undefined
+  }
+
+  const reference = providerModel.trim()
+  const segments = reference.split('/')
+
+  if (
+    !reference ||
+    reference.length > 200 ||
+    segments.length > 4 ||
+    !segments.every(segment => MODEL_REFERENCE_SEGMENT.test(segment)) ||
+    isRetiredModelMoniker(reference)
+  ) {
+    return undefined
+  }
+
+  return matrixShowableModelName(matrixModelDisplayName(segments.at(-1)!))
+}
+
+/** The last real model name seen for each alias in this process (main and window each keep one). */
+const KNOWN_MODEL_NAMES = new Map<MatrixModelId, string>()
+
+/**
+ * The account the learned names belong to. `undefined` until a caller first binds one, so a
+ * process's start (and a test's seed) is not cleared by the first sign-in.
+ */
+let knownNamesAccount: string | null | undefined
+
+/**
+ * Bind the learned names to one signed-in account (main: the offer cache's scope; the window:
+ * the snapshot's identity). Moving to another account, or signing out, forgets every name the
+ * previous account's offers taught, so account B never sees account A's model names.
+ */
+export function bindMatrixModelNamesAccount(account: string | null): boolean {
+  if (account === knownNamesAccount) {
+    return false
+  }
+
+  const previous = knownNamesAccount
+  knownNamesAccount = account
+
+  if (previous !== undefined) {
+    KNOWN_MODEL_NAMES.clear()
+  }
+
+  return true
+}
+
+/**
+ * Learn the plain names an offer carries. Returns true when a name was new or changed, so a
+ * caller that persists the names writes only then. Rows without a name are ignored: a missing
+ * name never clears a known one. A retired moniker is never learned.
+ */
+export function rememberMatrixModelNames(rows: readonly { alias: string; name?: string }[] | undefined): boolean {
+  let changed = false
+
+  for (const row of rows ?? []) {
+    const model = parseMatrixModel(row.alias)
+    const name = matrixShowableModelName(row.name)
+
+    if (model && name && KNOWN_MODEL_NAMES.get(model) !== name) {
+      KNOWN_MODEL_NAMES.set(model, name)
+      changed = true
+    }
+  }
+
+  return changed
+}
+
+/** The names learned so far, for a caller that keeps them across launches. */
+export function knownMatrixModelNames(): { alias: MatrixModelId; name: string }[] {
+  return [...KNOWN_MODEL_NAMES].map(([alias, name]) => ({ alias, name }))
+}
+
+/** Tests only: forget every learned name and the account binding. */
+export function forgetMatrixModelNames(): void {
+  KNOWN_MODEL_NAMES.clear()
+  knownNamesAccount = undefined
+}
+
+/**
+ * One of Atum's models by the plain name of what the server serves for it ("GPT-6 Luna"), or
+ * undefined until an offer has named it. A caller shows a neutral loading state then, never a
+ * built-in name.
+ */
+export function matrixModelName(model: MatrixModelId): string | undefined {
+  return KNOWN_MODEL_NAMES.get(model)
+}
+
+
+/**
  * The frozen agent-home catalog's label grammar is ASCII only, so the wire carries a
- * diacritic-free form; the window shows the product name from `matrixModelName`.
+ * diacritic-free form of the plain name, or the neutral "Atum" before one is known.
  */
 export function matrixManagedModelLabel(model: MatrixModelId): string {
-  const label = matrixModelName(model)
+  const label = (matrixModelName(model) ?? MATRIX_MODEL_NAME_PENDING)
     .normalize('NFD')
     .replace(/\p{Diacritic}/gu, '')
     .replace(/[^A-Za-z0-9 ._+/-]/gu, '')
     .trim()
 
-  return label || model
+  return label || MATRIX_MODEL_NAME_PENDING
 }
 
 /**
  * The cloud's model-choice offer for one agent, as main read it from the platform's
  * `atum.model-choice/1.1GET /agents/{principal}/models` route. Absent when no offer was
- * reachable (the flag is off, or the read failed): the picker then offers GPT-6 Luna only,
+ * reachable (the flag is off, or the read failed): the picker then offers the everyday model only,
  * exactly as it did before the offer existed. Nothing here is authority: the server refuses
  * an ineligible alias when the choice is written.
  */
@@ -73,7 +174,7 @@ export interface MatrixCloudModelChoiceView {
   current?: string
   /** Saved managed effort and exact per-alias levels from the cloud offer. */
   effort?: MatrixEffort
-  models?: readonly { alias: string; efforts: readonly MatrixEffort[]; defaultEffort?: MatrixEffort }[]
+  models?: readonly { alias: string; efforts: readonly MatrixEffort[]; defaultEffort?: MatrixEffort; name?: string }[]
   /** The eligible OpenRouter shelf models, in the server's order, with their Proton prices. */
   shelf?: readonly MatrixShelfModelView[]
   /** The OpenCode Go model this cloud agent runs (the account subscription), when one is chosen. */
@@ -99,7 +200,7 @@ export interface MatrixCloudSubscriptionModel {
   defaultEffort: MatrixEffort
 }
 
-/** A server alias as one of the picker's own models; `default` is GPT-6 Luna (`nguyet-thuc`). */
+/** A server alias as one of the picker's own models; `default` is the everyday model. */
 export function matrixCloudModelAlias(alias: unknown): MatrixModelId | undefined {
   return alias === 'default' || alias === 'google-protected' ? MATRIX_DEFAULT_MODEL : parseMatrixModel(alias)
 }
@@ -139,6 +240,12 @@ export interface MatrixModelDestinationView {
   }
   /** True when the reference model is the server's recommended default ("Đề xuất"). */
   recommended: boolean
+  /**
+   * True only when `current` (or `shelf`/`external`) is this destination's SAVED choice. Without a
+   * saved choice `current` is a synthesized default (the recommendation): a fallback to offer, never
+   * a confirmed model a chip may name as the agent's own or keep as its last confirmed label.
+   */
+  saved?: boolean
   /** The line-up models this destination can take, in line-up order. */
   models: readonly MatrixModelId[]
   /** The line-up models it cannot take now (a cloud alias dispatch does not offer). */
@@ -171,6 +278,8 @@ export interface MatrixModelDestinationsView {
   choices: readonly MatrixModelDestinationView[]
   /** The default for the destination that answers a turn here (composer fallback). */
   here?: MatrixModelId
+  /** True only when `here` is that destination's saved choice, not a synthesized default. */
+  hereSaved?: boolean
   /** The server's daily cap and today's spend; absent for an older main or a bare view. */
   dailyCap?: MatrixModelDailyCapView
 }
@@ -513,7 +622,10 @@ export function matrixConnectedModelLabel(choice: MatrixConnectedModel): string 
     ? CONNECTED_SERVICE_NAME[choice.provider]
     : undefined
 
-  const model = matrixModelDisplayName(choice.model)
+  // One of Atum's aliases (a retired one runs as the everyday model) is named by the served model's
+  // plain name, never by its id: `nguyet-thuc` would read as the retired moniker.
+  const atum = isAtumModelName(choice.model) ? (parseMatrixModel(choice.model) ?? MATRIX_DEFAULT_MODEL) : undefined
+  const model = atum ? (matrixModelName(atum) ?? MATRIX_MODEL_NAME_PENDING) : matrixModelDisplayName(choice.model)
 
   return service ? `${service} · ${model}` : model
 }

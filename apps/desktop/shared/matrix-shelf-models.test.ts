@@ -32,7 +32,7 @@ describe('the OpenRouter shelf', () => {
     }
   })
 
-  it('names the model without its maker, keeps the maker apart, and labels one that costs more than GPT-6.1 Terra', () => {
+  it('names the model without its maker, keeps the maker apart, and labels one that costs more than GPT-6.1 Sol', () => {
     expect(matrixShelfModelView(row())).toEqual({
       alias: 'opus',
       name: 'Claude Opus 5.5',
@@ -44,11 +44,11 @@ describe('the OpenRouter shelf', () => {
       defaultEffort: 'high'
     })
 
-    // GPT-6.1 Terra's own price (2 / 10 USD) is not "more".
+    // GPT-6.1 Sol's own price (2 / 10 USD) is not "more".
     expect(matrixShelfModelView(row({ alias: 'sonnet', inputUsdPerMtok: '2', outputUsdPerMtok: '10' }))?.costly).toBe(
       false
     )
-    // Either figure above GPT-6.1 Terra is enough.
+    // Either figure above GPT-6.1 Sol is enough.
     expect(matrixShelfModelView(row({ alias: 'gemini-pro', inputUsdPerMtok: '2', outputUsdPerMtok: '12' }))?.costly).toBe(
       true
     )
@@ -89,6 +89,31 @@ describe('the OpenRouter shelf', () => {
       id: 'acme',
       label: 'Acme Labs'
     })
+  })
+
+  it('r3 P1: never names a shelf row or its maker with a retired moniker, in any spelling', () => {
+    // The display name carries a moniker: the provider model's plain name stands in.
+    expect(
+      matrixShelfModelView(row({ alias: 'gemini', providerModel: 'google/gemini-3-flash', displayName: 'Google: Nhật Thực 1.1' }))
+    ).toMatchObject({ name: 'Gemini 3 Flash', maker: { id: 'google', label: 'Google' } })
+
+    for (const displayName of ['NHAT_THUC', 'Google: nguyet-thuc', 'Google: Binh   Minh', 'Thái Cực 2']) {
+      expect(matrixShelfModelView(row({ alias: 'gemini', providerModel: 'google/gemini-3-flash', displayName }))?.name).toBe(
+        'Gemini 3 Flash'
+      )
+    }
+
+    // A maker prefix that carries one falls back to the client's word for the maker.
+    expect(
+      matrixShelfModelView(row({ alias: 'gemini', providerModel: 'google/gemini-3-flash', displayName: 'Bình Minh: Gemini 3 Flash' }))
+        ?.maker
+    ).toEqual({ id: 'google', label: 'Google' })
+
+    // With no plain name to stand in, the row is not drawn at all.
+    expect(
+      matrixShelfModelView(row({ alias: 'gemini', providerModel: 'google/nhat-thuc-1.1', displayName: 'Google: Nhật Thực 1.1' }))
+    ).toBeUndefined()
+    expect(matrixShelfModelView(row({ providerModel: 'nguyet-thuc/x-1', displayName: 'X 1' }))).toBeUndefined()
   })
 
   it('groups whole Protons the reader’s way', () => {

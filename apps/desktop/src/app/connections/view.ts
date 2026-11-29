@@ -42,6 +42,7 @@ function planRow(connection: AccountPlanConnection | undefined, plan: AccountPla
     thisMac: device.deviceServiceId === view?.thisDevice,
     stale: device.status === 'stale'
   }))
+
   const enrollingHere = view?.localPlans?.includes(plan) === true
 
   // This Mac first, then fresh Macs, then stale ones.
@@ -143,7 +144,7 @@ export function homeHubName(id: string): string {
  * - not connected anywhere: no rows, the rail mark is hollow, the list is one Connect state;
  * - connected (fresh or last seen) and the relay carries this plan: ChatGPT's rows follow the relay's own view (`relay`);
  * - connected, but the relay does not carry this plan yet: its models are listed greyed with one line (`in_work`).
- * An asleep or offline Mac never greys a plan: that turn answers on GPT-6 Luna before dispatch.
+ * An asleep or offline Mac never greys a plan: that turn answers on Atum's everyday model before dispatch.
  */
 export type AccountPickerPlan =
   | { plan: AccountPlan; kind: 'connect' }
