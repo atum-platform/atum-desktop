@@ -4,7 +4,7 @@ import type { AtumPetBinding } from '../../shared/atum-account-preferences'
 import type { MatrixPetCatalog, MatrixPetSnapshot } from '../../shared/matrix-pet'
 
 import { MatrixAgentDefinitionError } from './agent-definition'
-import { MatrixPets, type MatrixPetScope } from './pets'
+import { matrixPetScopeOwner, MatrixPets, type MatrixPetScope } from './pets'
 
 const pet: AtumPetBinding = { ref: { kind: 'bundled', slug: 'gigi' }, enabled: true, scale: 0.33 }
 const target = { scope: 'account:1', agent: 'agent-a' }
@@ -570,4 +570,24 @@ it('keeps a selected sprite visible to both consumers when a second read superse
     sprite: { enabled: true, slug: 'gigi' }
   })
   expect(signals[0]?.aborted).toBe(true)
+})
+
+describe('whose pet a read asks for (owner 2026-11-29: no pets on the MacBook)', () => {
+  it('takes this Mac’s executor enrollment when it is the agent’s, and asks nothing else', () => {
+    const platform = vi.fn(() => '@platform:test')
+
+    expect(matrixPetScopeOwner({ agentPrincipal: 'agent-a', principal: '@owner:test' }, 'agent-a', platform)).toBe('@owner:test')
+    expect(platform).not.toHaveBeenCalled()
+  })
+
+  it('takes the platform’s principal on a Mac with no enrollment, or one for another agent', () => {
+    expect(matrixPetScopeOwner(null, 'agent-a', () => '@owner:test')).toBe('@owner:test')
+    expect(matrixPetScopeOwner({ agentPrincipal: 'agent-b', principal: '@owner:test' }, 'agent-a', () => '@owner:test')).toBe(
+      '@owner:test'
+    )
+  })
+
+  it('knows no owner while the platform principal is still being read', () => {
+    expect(matrixPetScopeOwner(undefined, 'agent-a', () => undefined)).toBeUndefined()
+  })
 })

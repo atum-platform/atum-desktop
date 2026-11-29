@@ -91,3 +91,53 @@ Owner: "some agents showing 'working from where' icons, some not". Raymond, Alfr
   `agent-place-icon.test.tsx` (the generic Mac and its label after the read; nothing after a failed
   read), `agent-title-place.test.tsx` (this Mac; your Macs), `relay.test.ts` (`thisMac`). The dev
   fixture (`agent-place-entry.tsx`) gained the two two-Mac assistants for the screenshots.
+
+## 4. Pets on the MacBook
+
+Owner: "No pets not showing on the macbook". #178 (concurrent read cancel) did not fix the installed
+build.
+
+**What this Mac shows (read-only).** This Mac is the MacBook (Mac14,2), on 0.20.55.
+
+- `main.log` (11-23 to 11-29) has no `[Matrix] pet agent=… event=start` line at all. The stage writes
+  one on every mount, and its lines pass main's closed parser (checked against
+  `shared/matrix-pet-diagnostic.ts`), so the stage has not mounted here in that time.
+- The window's own storage (`Partitions/matrix-ui` Local Storage) still holds pet stage positions for
+  two agents (895ac081, 3e4e6736), so pets did render on this Mac before.
+- `outcomes.json` holds the encrypted selection cache for all five agents. Two are longer (a pet is
+  bound) and three are shorter (no pet). There is no `matrix-personal-pets` cache directory.
+- The bundled sprite reader in the installed runtime decodes Gigi in 0.4 s here.
+- The pet code did not change between 11-25 and the build except for #178. A gate that depends on
+  this Mac's state is therefore the suspect.
+
+**Cause (the one per-Mac gate in the pet path).** Main's pet scope (`main.ts`, `new MatrixPets`
+`scope`) took the owner principal from *this Mac's executor enrollment for that agent* and refused
+the read (`matrix_pet_cancelled`) unless `identity.agentPrincipal` matched the agent. The pet API
+itself is portable: `account.ts` `agentPet` says "no local executor enrollment or runtime needed".
+A Mac whose executor enrollment for an agent is missing, replaced or withdrawn (a cloud agent made
+on another Mac, a re-enrolled default agent) therefore never got a sprite. After that rejection the
+window waited for a focus or reconnect event before it read again. Live renderer state could not be
+inspected: the DevTools port file is stale, and the shell has no screen-recording or accessibility
+access. So this cause is the strongest one the evidence supports, not one confirmed in the live
+window. The new log line below settles it on the next launch.
+
+**Fix.**
+- `matrixPetScopeOwner` (pets.ts) keeps the enrollment's owner when it is this agent's. Otherwise it
+  uses the platform's principal for the signed-in person (`account.readDomain(false).principal`, the
+  same `/me` source the Mac jobs and source reads use). `main.ts` reads that principal once per pet
+  scope, in the background (`petOwnerPrincipal`).
+- The window retries a failed pet read by itself, at 2 s, 5 s, 15 s and then every 60 s
+  (`PET_READ_RETRY_MS`, `selection.ts`), instead of only at the next focus or reconnect.
+- `main.log` now says why each agent's pet is or is not drawn:
+  `[Matrix] pet read agent=xxxxxxxx outcome=shown|none_selected|off|asset_unavailable|visit_unavailable|no_sprite|cancelled|unavailable|failed`.
+  One line is written per change (`pet-read-log.ts`).
+- PETS-RETHINK (account-level pets) is a separate, later item and is not touched here.
+
+**Tests.** `pets.test.ts` (`matrixPetScopeOwner`: the enrollment's owner, the platform owner with no
+enrollment or another agent's, none while it is being read), `pet/selection.test.tsx` (two failed
+reads, then the pet, with no focus event; nothing scheduled after success), `pet-read-log.test.ts`.
+
+**Verify on the MacBook after install.** Within a few seconds of opening an agent's chat with a pet,
+`grep "pet read" "~/Library/Logs/Atum Matrix Candidate/main.log"` shows `outcome=shown`, followed by
+a `pet agent=… event=start` line. If the outcome is anything else, that code names the remaining
+gate.
