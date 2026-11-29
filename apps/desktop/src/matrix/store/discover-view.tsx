@@ -8,7 +8,6 @@ import { NoticeBand } from '@/components/ui/error-state'
 import { Loader } from '@/components/ui/loader'
 import { VerifiedMark } from '@/components/verified-mark'
 import { useI18n } from '@/i18n'
-import { cn } from '@/lib/utils'
 import { $betaFeatures } from '@/store/beta-features'
 
 import type { AppDescriptor } from '../../../shared/app-catalog'
@@ -299,33 +298,56 @@ export function MatrixDiscoverView({
 
     return (
       <div className="atum-store-grid atum-store-grid--apps">
-        {matches.map(app => (
-          <article className="atum-store-app" data-store-app={app.app_id} key={app.app_id}>
-            <div className={cn('flex min-w-0 items-center gap-3', app.availability !== 'available' && 'opacity-60')}>
-              <AppCatalogAvatar app={app} className="size-12 rounded-[0.875rem] text-lg" locale={locale} tile />
-              <span className="min-w-0">
-                <span className="flex min-w-0 items-center gap-1 text-[0.9375rem] font-semibold text-(--atum-ink)">
+        {matches.map(app => {
+          // A row that cannot be opened says why in its one line, in place of the subtitle; only
+          // its tile dims, as a "Coming soon" item's does. A working app is never dimmed.
+          const reason =
+            app.availability === 'available'
+              ? null
+              : app.roster_state === 'coming_soon'
+                ? t.surfaces.comingSoon
+                : copy.unavailable
+
+          const line = reason ?? (app.subtitle ? appLocalizedCopy(app.subtitle, locale, '') : '')
+
+          return (
+            <article
+              className="atum-store-app"
+              data-store-app={app.app_id}
+              data-store-app-dimmed={reason ? true : undefined}
+              key={app.app_id}
+            >
+              <AppCatalogAvatar app={app} className="size-12 text-lg" locale={locale} tile />
+              <span className="min-w-0 flex-1">
+                <span className="flex min-w-0 items-center gap-1 text-[0.9375rem] leading-snug font-semibold text-(--atum-ink)">
                   <span className="truncate">{appLocalizedCopy(app.name, locale, app.app)}</span>
                   <VerifiedMark subject="app" tier={appVerificationTier(app)} />
                 </span>
-                {app.subtitle && (
-                  <span className="block truncate text-(length:--atum-t-control) text-(--atum-ink-muted)">
-                    {appLocalizedCopy(app.subtitle, locale, '')}
+                {line && (
+                  <span
+                    className="mt-0.5 block truncate text-(length:--atum-t-control) leading-[1.45] text-(--atum-ink-muted)"
+                    data-store-app-reason={reason ? true : undefined}
+                  >
+                    {line}
                   </span>
                 )}
               </span>
-            </div>
-            {renderAppActions && <div className="atum-store-app-actions">{renderAppActions(app)}</div>}
-          </article>
-        ))}
+              {renderAppActions && (
+                <div className="atum-store-app-actions" data-store-row-action>
+                  {renderAppActions(app)}
+                </div>
+              )}
+            </article>
+          )
+        })}
       </div>
     )
   }
 
   const pendingRows = () =>
     store.snapshot.pending.length > 0 && (
-      <section aria-label={copy.pendingPurchases} className="grid gap-2.5" data-store-pending>
-        <h3 className="atum-store-heading mb-0">{copy.pendingPurchases}</h3>
+      <section aria-label={copy.pendingPurchases} className="atum-store-grid" data-store-pending>
+        <h3 className="atum-store-heading mb-1">{copy.pendingPurchases}</h3>
         {store.snapshot.pending.map(pending => {
           const item = storeListingForOffer(items, pending.offerId)
 
@@ -341,6 +363,7 @@ export function MatrixDiscoverView({
                 <p className="text-(length:--atum-t-control) text-(--atum-ink-muted)">{copy.purchaseInProgress}</p>
               </div>
               <Button
+                data-store-row-action
                 disabled={resuming === pending.idempotencyKey}
                 onClick={() => {
                   setResuming(pending.idempotencyKey)
@@ -384,11 +407,11 @@ export function MatrixDiscoverView({
             : groups.map(group => (
                 <section
                   aria-label={group.label}
-                  className="grid gap-2.5"
+                  className="atum-store-grid"
                   data-store-gifts={group.gift || undefined}
                   key={group.label}
                 >
-                  {gifts.length > 0 && <h3 className="atum-store-heading mb-0">{group.label}</h3>}
+                  {gifts.length > 0 && <h3 className="atum-store-heading mb-1">{group.label}</h3>}
                   {group.entries.map(entitlement => {
                     const item = storeListingFor(items, entitlement.itemId)
                     const label = item ? localizedStoreText(item.title, locale) : copy.kind[entitlement.kind]
@@ -443,7 +466,7 @@ export function MatrixDiscoverView({
                           <p className="text-(length:--atum-t-control) text-(--atum-ink-muted)">{status}</p>
                         </div>
                         {(openAction || canCancel) && (
-                          <div className="atum-store-owned-actions">
+                          <div className="atum-store-owned-actions" data-store-row-action>
                             {canCancel && (
                               <Button
                                 disabled={canceling === entitlement.id}

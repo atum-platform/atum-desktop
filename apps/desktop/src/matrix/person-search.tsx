@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import type { MatrixAgentView, MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixAliasBridge } from '../../shared/matrix-aliases'
 
+import { useMatrixAvatarFace } from './avatar-face'
 import {
   directRoomWith,
   knownPeople,
@@ -69,9 +70,11 @@ export function PersonRow({
   id: string
   name: string
 }) {
+  const { face } = useMatrixAvatarFace(id)
+
   return (
     <div className="flex min-h-11 items-center gap-2.5 rounded-(--atum-r-row) px-2 py-1" data-matrix-person-row={id}>
-      <AtumAssistantAvatar className={PERSON_AVATAR} id={id} name={name.replace(/^@/, '')} />
+      <AtumAssistantAvatar className={PERSON_AVATAR} face={face} id={id} name={name.replace(/^@/, '')} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-(length:--atum-t-control) text-(--atum-ink)">{name}</span>
         {caption && (

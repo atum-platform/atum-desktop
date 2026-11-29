@@ -1,3 +1,5 @@
+import { useStore } from '@nanostores/react'
+
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { type Locale, useI18n } from '@/i18n'
 import { Lock } from '@/lib/icons'
@@ -5,6 +7,7 @@ import { Lock } from '@/lib/icons'
 import type { MatrixRoom } from '../../shared/matrix'
 import type { MatrixRosterMessageHit, MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
 
+import { $matrixAppFaceUsers, matrixRoomAvatarFace } from './avatar-face'
 import { foldSearchChar, foldSearchQuery } from './chat-search-matches'
 import type { MatrixRosterGlobalEvent } from './roster-global-search'
 import { matrixLocalpart } from './roster-model'
@@ -96,6 +99,7 @@ export function MatrixRosterMessageResults({
   scope: MatrixRosterSearchScope
 }) {
   const { locale } = useI18n()
+  const appUsers = useStore($matrixAppFaceUsers)
   const byRoom = new Map<string, MatrixRosterHit[]>()
 
   for (const hit of [...hits].sort((left, right) => right.at - left.at)) {
@@ -116,7 +120,12 @@ export function MatrixRosterMessageResults({
     return (
       <section aria-label={name} className="pb-2" key={roomId}>
         <h3 className="flex items-center gap-2 px-2 pt-2 pb-0.5 text-sm font-medium text-(--atum-ink)">
-          <AtumAssistantAvatar className="size-5 shrink-0 rounded-full text-[9px]" id={roomId} name={name} />
+          <AtumAssistantAvatar
+            className="size-5 shrink-0 rounded-full text-[9px]"
+            face={matrixRoomAvatarFace(room, appUsers)}
+            id={roomId}
+            name={name}
+          />
           <span className="min-w-0 truncate">{name}</span>
           {companyName && <span className="min-w-0 truncate text-xs font-normal text-(--atum-ink-muted)">{companyName}</span>}
         </h3>

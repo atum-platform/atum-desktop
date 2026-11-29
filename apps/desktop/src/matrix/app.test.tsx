@@ -2138,6 +2138,16 @@ describe('isolated Matrix composition', () => {
 
     f.emit(state)
 
+    // An app's chat wears the app's squircle in the title bar and its roster row (STYLE.md §5).
+    const titleFace = await waitFor(() => {
+      const found = window.document.querySelector('[data-matrix-header-identity] [data-app-catalog-avatar]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+    expect(titleFace.getAttribute('data-face')).toBe('app')
+    expect(window.document.querySelector(`[data-matrix-app-bot="${moon.app_id}"] .atum-avatar`)?.getAttribute('data-face')).toBe('app')
+
     expect(screen.queryByText('continue')).toBeNull()
     expect(f.view.container.querySelector('[data-app-bot-setup]')).toBeNull()
 

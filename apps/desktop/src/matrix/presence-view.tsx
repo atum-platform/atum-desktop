@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import type { MatrixUserPresence } from '../../shared/matrix-presence'
 import { matrixPresenceCopy } from '../../shared/matrix-presence-copy'
 
+import { type AvatarFace, useMatrixAvatarFace } from './avatar-face'
 import { useMatrixPresence } from './presence-store'
 
 export function matrixPresenceLabel(presence: MatrixUserPresence, locale: string): string {
@@ -54,19 +55,37 @@ export function MatrixPresenceBadge({ presence }: { presence: MatrixUserPresence
 
 /** A person's face with their observed presence. Pass `presence={false}` where a dot would be
  * noise (Atum Kit §13a): message rows, stacked faces, chat rows. The face keeps its tooltip. */
-export function MatrixPresenceFace({ children, className, presence: showPresence = true, userId }: {
+export function MatrixPresenceFace({
+  accent: knownAccent,
+  children,
+  className,
+  face: knownFace,
+  presence: showPresence = true,
+  userId
+}: {
+  /** With `face`: the app's accent, from a caller that already holds its catalog entry. */
+  accent?: string | null
   children: ReactNode
   className: string
+  /** A caller that already knows this face is an app's says so; others follow avatar-face.ts. */
+  face?: AvatarFace
   presence?: boolean
   userId: string
 }) {
   const presence = useMatrixPresence(userId)
+  const known = useMatrixAvatarFace(userId)
+  const face = knownFace ?? known.face
+  const accent = knownFace ? (knownAccent ?? null) : known.accent
   const { locale } = useI18n()
 
   return (
     <span
       className={cn('ak-avatar atum-avatar atum-person-face relative inline-grid rounded-full', className)}
+      // An app's chat identity (Moon, Andy) is a squircle here too (avatar-face.ts).
+      data-face={face}
       data-person-avatar={userId}
+      // Round artwork with clear corners sits on the app's accent, so it still reads as a squircle.
+      style={face && accent ? { backgroundColor: accent } : undefined}
       title={presence ? matrixPresenceLabel(presence, locale) : undefined}
     >
       <span className="contents" data-person-avatar-image>{children}</span>

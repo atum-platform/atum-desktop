@@ -932,6 +932,12 @@ function withPlaygroundPanel(pack: LookPackPublished | null): LookPackPublished 
   }
 }
 
+/** Round artwork on clear corners, as Andy's published icon is drawn: the app's face must still
+ * read as a squircle tile (STYLE.md §5). */
+const PLAYGROUND_ROUND_ICON = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="32" fill="#3D4A5C"/><text x="20" y="42" font-family="Helvetica" font-size="28" fill="#F4F1EB">a</text><circle cx="41" cy="40" r="3" fill="#F4E8DC"/></svg>'
+)}`
+
 /** A few catalog apps, so Discover, the roster's apps and the new-tab page have content. */
 const apps: AppDescriptor[] = [
   app('moon', 'Moon', '#D8612F', 5, {
@@ -975,6 +981,7 @@ const apps: AppDescriptor[] = [
     subtitle: { en: 'Your personal organiser', vi: 'Trợ lý sắp xếp công việc' },
     verification: 'verified',
     affiliation: 'partner',
+    icon: { url: PLAYGROUND_ROUND_ICON, sha256: 'c'.repeat(64) },
     link: { mode: 'external_account', state: 'linked' },
     bot: appBot('andy', 'ANDYAPP')
   }),
@@ -993,6 +1000,13 @@ const apps: AppDescriptor[] = [
     verified: false,
     link: { mode: 'external_account', state: 'linked' },
     bot: appBot('orbit', 'ORBITAPP')
+  }),
+  // A catalog app that is not open yet: Discover lists it, dimmed, and says why.
+  app('lumen', 'Lumen', '#6d7a8c', 9, {
+    availability: 'unavailable',
+    roster_state: 'coming_soon',
+    roster_default: false,
+    has_surface: false
   })
 ]
 
