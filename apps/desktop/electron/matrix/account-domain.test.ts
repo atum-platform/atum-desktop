@@ -2599,18 +2599,26 @@ describe('authenticated local Hermes enrollment custody', () => {
 })
 
 describe('first sign-in assistant provisioning', () => {
-  it('provisions the assistant before the first Hermes enrollment records any intent', async () => {
-    const { account } = fixture()
-    await account.enrollHermes()
-    expect(ensureDomainAssistant).toHaveBeenCalledTimes(1)
-    expect(ensureDomainAssistant).toHaveBeenCalledWith(
-      config.domain.resource,
-      expect.objectContaining({ subject: 'alice' })
-    )
-    expect(vi.mocked(ensureDomainAssistant).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(requestEnrollment).mock.invocationCallOrder[0]!
-    )
-  })
+  it.each([undefined, 'vi'] as const)(
+    'provisions the assistant before the first Hermes enrollment records any intent (signup language: %s)',
+    async signupLanguage => {
+      const { account, store, read } = fixture()
+      if (signupLanguage) {
+        store.setItem('matrix-account', JSON.stringify({ ...read(), signupLanguage }))
+      }
+
+      await account.enrollHermes()
+      expect(ensureDomainAssistant).toHaveBeenCalledTimes(1)
+      expect(ensureDomainAssistant).toHaveBeenCalledWith(
+        config.domain.resource,
+        expect.objectContaining({ subject: 'alice' }),
+        signupLanguage
+      )
+      expect(vi.mocked(ensureDomainAssistant).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(requestEnrollment).mock.invocationCallOrder[0]!
+      )
+    }
+  )
   it('never provisions again for a renewal, nor for an app participant', async () => {
     const { account, store, read } = fixture()
     await account.enrollHermes()
