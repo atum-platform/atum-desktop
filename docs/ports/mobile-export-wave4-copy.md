@@ -980,3 +980,28 @@ UI port record, with each phone key's source and the phone renames, is in
 - `Localizable.xcstrings`: `ca4edb8a37d876bf9d72683c30512f94f55d7a29c8514386e9131dd3d0010729`
 - `copy-contract.json`: `4f569a9ab53742ac41b30a820f7bc963d2001008cb042ec27411a574ffff2789`
 - `copy-inventory.json`: `89bb490a7d7ea9e25bfcaa576b2f7b2153794cace806e39dd266db929c4b61d8`
+
+### Checks
+
+- Producer, in a scratch root (this tree's `apps/desktop` and `packages/atum-kit`, and desktop's lockfile
+  versions of the run dependencies, on Node 22.23.1): `export.mjs` 0, `--check` 0, tests 51/51 (50 plus the
+  new wave 4l test). Splice 43/0/0 (4272 strings). A trial run into a copy came out byte-identical, and all
+  44 manifest hashes match.
+- The phone's importer accepts this dist. `scripts/import-design-exports <8cf5a7d1> --source <this
+  checkout>` exits 0, run in a throwaway detached copy of `feat/chat-parity-phone` (`ba875638`). There,
+  `tests.test_copy_keys_in_pin` first reports 43 of the 111 literals still missing. Those are exactly the
+  renames and route (a) keys. After the renames in the port record are applied, the copy-key test passes.
+  The one remaining failure is `test_catalog_matches_the_copy_pin`, the revision and digest pin, which
+  the separate phone repin lane updates.
+- Desktop, scoped. A full `npm ci` (npm 11.17.0, Node 24.18.0) could not finish on this machine: the
+  external build volume stalled at 885 packages and hit the 2-hour cap, and the internal disk ran under
+  1.5 GB free. So these ran instead:
+  - Vitest 4.1.12, with a minimal config (`@` alias, node environment):
+    `matrix-phone-trust-copy`, `roster-message-results-copy` and `matrix-notification-copy`. That is 3 files
+    and 4 tests, and all pass.
+  - TypeScript 6.0.3, `strict` and `noUnused*`, on the touched copy modules and their tests: 0 errors in
+    those files.
+  - **Not run:** the whole-project `npm run typecheck`, `npm run lint`, and the `brand-copy`,
+    `no-meta-notice-copy`, `vietnamese-copy-guard` and `mobile-copy` suites (they need the full
+    dependency tree). Run them before the PR.
+- Outbound guard: `python3 scripts/public_guard.py --base origin/main --head HEAD` exits 0.
