@@ -10,6 +10,7 @@ import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
 import type { MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixPageId } from '../../shared/matrix-pages'
 
+import { settingsRowOf } from './settings-index'
 import {
   type MatrixSettingsPane,
   type MatrixSettingsProtons,
@@ -58,6 +59,7 @@ export function MatrixSettingsSheet({
 }) {
   const { t } = useI18n()
   const current = normalizeMatrixSettingsPane(pane)
+  const row = settingsRowOf(pane)
   const titleId = useId()
   const sheet = useRef<HTMLElement>(null)
   const returnFocus = useRef<HTMLElement | null>(null)
@@ -120,6 +122,23 @@ export function MatrixSettingsSheet({
     }
   }, [identity, onPaneChange, open])
 
+  // A row-precise link (recovery, signed-in devices, your Macs, AI plans…) lands on its row, not the top of the section.
+  useEffect(() => {
+    if (!open || !row) {
+      return
+    }
+
+    const frame = requestAnimationFrame(() => {
+      const marker = sheet.current?.querySelector<HTMLElement>(`[data-settings-control="${row}"]`)
+      // The marker draws no box of its own (display: contents); its first child does.
+      const target = marker?.firstElementChild instanceof HTMLElement ? marker.firstElementChild : marker
+
+      target?.scrollIntoView?.({ block: 'start' })
+    })
+
+    return () => cancelAnimationFrame(frame)
+  }, [open, pane, row])
+
   const select = (destination: Parameters<typeof onPaneChange>[0]) => {
     onPaneChange(destination)
     setNarrowDetail(true)
@@ -176,6 +195,7 @@ export function MatrixSettingsSheet({
               onSelect={select}
               open={open}
               protons={protons}
+              row={row}
               snapshot={snapshot}
             />
           </div>

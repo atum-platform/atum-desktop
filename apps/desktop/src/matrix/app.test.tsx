@@ -2500,7 +2500,7 @@ describe('isolated Matrix composition', () => {
     emit(signedOut)
     await waitFor(() => expect(bridge.setWindowAppearance).toHaveBeenLastCalledWith('system'))
   })
-  it('keeps reporting out of sign-in and available in Help, with staged updates on the persistent rail', async () => {
+  it('keeps reporting out of sign-in and available in Privacy, with staged updates on the persistent rail', async () => {
     const status: MatrixDesktopServicesStatus = {
       reporting: { configured: true, diagnosticId: 'assembly-diagnostic', enabled: true },
       update: {
@@ -2545,7 +2545,7 @@ describe('isolated Matrix composition', () => {
     const { emit } = fixture()
     await screen.findByRole('button', { name: 'Continue with Google' })
     // Before sign-in: only the approved ways in, legal copy and language. Updates wait in
-    // Settings › General; reporting and feedback in Settings › Help.
+    // Settings › General; reporting in Privacy & security; feedback in Settings › Help.
     const auth = window.document.querySelector<HTMLElement>('[data-atum-auth]')!
     expect(auth.querySelector('details')).toBeNull()
     expect(within(auth).queryByRole('button', { name: 'Check for updates' })).toBeNull()
@@ -2579,11 +2579,15 @@ describe('isolated Matrix composition', () => {
     showSettingsPane('general')
     const general = screen.getByRole('dialog', { name: 'General' })
     expect(within(general).getByRole('button', { name: 'Restart to update' })).toBeTruthy()
+    // Reporting is a privacy choice (settings plan slice 2): Privacy & security › Reporting.
+    showSettingsPane('privacy')
+    const privacy = screen.getByRole('dialog', { name: 'Privacy & security' })
+    fireEvent.click(within(privacy).getByRole('switch', { name: 'Share usage data' }))
+    await waitFor(() => expect(services.setEnabled).toHaveBeenCalledWith(false))
     showSettingsPane('help')
     const help = screen.getByRole('dialog', { name: 'Help' })
     expect(within(help).queryByRole('button', { name: 'Restart to update' })).toBeNull()
-    fireEvent.click(within(help).getByRole('switch', { name: 'Share usage data' }))
-    await waitFor(() => expect(services.setEnabled).toHaveBeenCalledWith(false))
+    expect(within(help).queryByRole('switch', { name: 'Share usage data' })).toBeNull()
 
     // Feedback has a sheet of its own: Settings steps aside, and a closed draft is gone.
     fireEvent.click(within(help).getByRole('button', { name: 'Send feedback…' }))

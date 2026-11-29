@@ -58,6 +58,32 @@ afterEach(() => {
 })
 
 describe('MatrixCommandPalette', () => {
+  it('keeps search-only entries (Settings sections by old label) off the empty palette, and finds them when typed', async () => {
+    const billing = vi.fn()
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <PaletteHarness
+          actions={[
+            { id: 'matrix.compose', label: 'Compose', run: vi.fn() },
+            { id: 'settings.billing', keywords: ['Protons', 'Wallet'], label: 'Settings › Billing & Protons', run: billing, searchOnly: true }
+          ]}
+        />
+      </I18nProvider>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(screen.getByRole('option', { name: 'Compose' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'Settings › Billing & Protons' })).toBeNull()
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'protons' } })
+    fireEvent.click(await screen.findByRole('option', { name: 'Settings › Billing & Protons' }))
+    expect(billing).toHaveBeenCalledOnce()
+
+    // A fresh opening starts empty again.
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+    expect(screen.queryByRole('option', { name: 'Settings › Billing & Protons' })).toBeNull()
+  })
+
   it('filters the caller-provided actions and reports an honest empty result', async () => {
     render(
       <I18nProvider configClient={null} initialLocale="en">

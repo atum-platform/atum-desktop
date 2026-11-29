@@ -45,6 +45,27 @@ export type MatrixSettingsPane =
   | 'assistant'
   | 'cloud'
   | 'subscriptions'
+  | SettingsRowRoute
+
+/**
+ * Row-precise destinations (plan slice 2, "Migration and acceptance"): a link that names the exact thing it is about lands on
+ * that row, not on the top of a generic page. `recovery` opens the recovery key, `signedInDevices` the list of signed-in
+ * devices (the old "devices" inside recovery), `yourMacs` the Macs on the account, and so on. The window scrolls the row into
+ * view; nothing is written.
+ */
+export const SETTINGS_ROW_ROUTES = {
+  aiPlans: { section: 'connections', row: 'plans' },
+  knowledgeSources: { section: 'connections', row: 'knowledge-sources' },
+  yourMacs: { section: 'devices', row: 'your-macs' },
+  macPermissions: { section: 'devices', row: 'mac-permissions' },
+  recovery: { section: 'privacy', row: 'recovery-key' },
+  signedInDevices: { section: 'privacy', row: 'signed-in-devices' },
+  reporting: { section: 'privacy', row: 'reporting' },
+  versions: { section: 'general', row: 'update' },
+  about: { section: 'general', row: 'update' }
+} as const satisfies Record<string, { section: SettingsSectionId; row: string }>
+
+export type SettingsRowRoute = keyof typeof SETTINGS_ROW_ROUTES
 
 /**
  * Old route → new home. A test walks this table, so a moved destination can never silently land on a section that
@@ -75,11 +96,20 @@ export function isSettingsSection(value: string): value is SettingsSectionId {
 
 /** The section a pane id opens. */
 export function resolveSettingsSection(pane: MatrixSettingsPane): SettingsSectionId {
+  if (pane in SETTINGS_ROW_ROUTES) {
+    return SETTINGS_ROW_ROUTES[pane as SettingsRowRoute].section
+  }
+
   if (pane in SETTINGS_LEGACY_ROUTES) {
     return SETTINGS_LEGACY_ROUTES[pane as keyof typeof SETTINGS_LEGACY_ROUTES]
   }
 
   return isSettingsSection(pane) ? pane : 'general'
+}
+
+/** The row a row-precise destination lands on (undefined for a whole section). */
+export function settingsRowOf(pane: MatrixSettingsPane): string | undefined {
+  return pane in SETTINGS_ROW_ROUTES ? SETTINGS_ROW_ROUTES[pane as SettingsRowRoute].row : undefined
 }
 
 /** Which index group draws a section (the breadcrumb's middle word). */
@@ -124,10 +154,13 @@ export const SETTINGS_INVENTORY: readonly { control: string; section: SettingsSe
   { control: 'browser-import', section: 'connections' },
   { control: 'apps', section: 'connections' },
   { control: 'knowledge-sources', section: 'connections' },
-  // Devices & Macs: this Mac, Work on this Mac (reachable while Work is off), keep awake, standing grants.
+  // Devices & Macs: this Mac, Work on this Mac (reachable while Work is off), your Macs (moved from Connections in slice 2),
+  // keep awake, macOS permissions (mounted again in slice 2), standing grants.
   { control: 'this-mac', section: 'devices' },
   { control: 'work-on-this-mac', section: 'devices' },
+  { control: 'your-macs', section: 'devices' },
   { control: 'keep-awake', section: 'devices' },
+  { control: 'mac-permissions', section: 'devices' },
   { control: 'cloud-device', section: 'devices' },
   // Privacy & security.
   { control: 'signed-in-devices', section: 'privacy' },
@@ -137,9 +170,11 @@ export const SETTINGS_INVENTORY: readonly { control: string; section: SettingsSe
   { control: 'activity', section: 'privacy' },
   { control: 'ignored-people', section: 'privacy' },
   { control: 'recovery-key', section: 'privacy' },
+  // Diagnostic consent is a privacy choice, separate from the installed build (slice 2; it was under Help).
+  { control: 'reporting', section: 'privacy' },
   // Billing & Protons: the personal wallet and its history.
   { control: 'wallet', section: 'billing' },
-  // Help: usage sharing and feedback, contact, legal.
+  // Help: feedback, contact, legal.
   { control: 'feedback', section: 'help' },
   { control: 'contact', section: 'help' },
   { control: 'legal', section: 'help' },
@@ -160,3 +195,18 @@ export const SETTINGS_INVENTORY: readonly { control: string; section: SettingsSe
 
 /** Work's native Settings pages the Work section links to. T3 owns every one; Atum only names the page. */
 export const SETTINGS_WORK_LINKS = ['chat', 'appearance', 'keybindings', 'general'] as const
+
+/**
+ * The old labels people may still type (plan, "Discovery"): the command palette finds the section that holds them now. A
+ * label opens its section directly; nothing else is searched or changed.
+ */
+export const SETTINGS_SEARCH_ALIASES: Partial<Record<SettingsSectionId, { pane: MatrixSettingsPane; keywords: readonly string[] }>> = {
+  general: { pane: 'versions', keywords: ['About', 'Version', 'Versions', 'Updates', 'Language'] },
+  appearance: { pane: 'appearance', keywords: ['Theme', 'Dark mode', 'Light mode', 'Text size'] },
+  notifications: { pane: 'notifications', keywords: ['Quiet hours', 'Sound', 'Alerts'] },
+  connections: { pane: 'aiPlans', keywords: ['Subscriptions', 'AI plans', 'Providers', 'Plans', 'Google', 'Apps'] },
+  devices: { pane: 'yourMacs', keywords: ['Your Macs', 'Device', 'This Mac', 'Mac permissions', 'Keep awake'] },
+  privacy: { pane: 'privacy', keywords: ['Recovery key', 'Reporting', 'Blocked people', 'Location'] },
+  billing: { pane: 'billing', keywords: ['Protons', 'Wallet', 'Top up', 'Billing'] },
+  chat: { pane: 'chat', keywords: ['Muted chats', 'Archived chats', 'Assistants'] }
+}

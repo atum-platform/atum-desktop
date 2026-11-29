@@ -29,6 +29,13 @@ export interface SettingsIndexCopy {
   noTeamSpace: string
   openTeamSpace: string
   purchased: string
+  /** Privacy & security › Reporting: usage counts and error details (moved from Help in slice 2). */
+  reporting: string
+  /** Devices & Macs › Permissions, and its one disclosure row (mockup st-05). */
+  permissions: string
+  macPermissions: string
+  /** The one short link from the first chat's plan rows to Settings › Connections. */
+  manageInSettings: string
 }
 
 const copies: Record<Locale, SettingsIndexCopy> = {
@@ -70,7 +77,11 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     companySections: { people: 'People', workspace: 'Workspace', ai: 'AI', billing: 'Billing' },
     noTeamSpace: 'No team space yet',
     openTeamSpace: 'Open Team Space',
-    purchased: 'Purchased items'
+    purchased: 'Purchased items',
+    reporting: 'Reporting',
+    permissions: 'Permissions',
+    macPermissions: 'macOS permissions',
+    manageInSettings: 'Manage in Settings'
   },
   vi: {
     title: 'Cài đặt',
@@ -110,7 +121,11 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     companySections: { people: 'Thành viên', workspace: 'Không gian làm việc', ai: 'AI', billing: 'Thanh toán' },
     noTeamSpace: 'Chưa có không gian nhóm',
     openTeamSpace: 'Mở Không gian nhóm',
-    purchased: 'Mục đã mua'
+    purchased: 'Mục đã mua',
+    reporting: 'Báo cáo',
+    permissions: 'Quyền',
+    macPermissions: 'Quyền macOS',
+    manageInSettings: 'Quản lý trong Cài đặt'
   },
   ja: {
     title: '設定',
@@ -150,7 +165,11 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     companySections: { people: 'メンバー', workspace: 'ワークスペース', ai: 'AI', billing: '支払い' },
     noTeamSpace: 'チームスペースはまだありません',
     openTeamSpace: 'チームスペースを開く',
-    purchased: '購入済み'
+    purchased: '購入済み',
+    reporting: 'レポート',
+    permissions: 'アクセス権',
+    macPermissions: 'macOS のアクセス権',
+    manageInSettings: '設定で管理'
   },
   zh: {
     title: '设置',
@@ -190,7 +209,11 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     companySections: { people: '成员', workspace: '工作区', ai: 'AI', billing: '账单' },
     noTeamSpace: '还没有团队空间',
     openTeamSpace: '打开团队空间',
-    purchased: '已购项目'
+    purchased: '已购项目',
+    reporting: '报告',
+    permissions: '权限',
+    macPermissions: 'macOS 权限',
+    manageInSettings: '在设置中管理'
   },
   'zh-hant': {
     title: '設定',
@@ -230,7 +253,11 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     companySections: { people: '成員', workspace: '工作區', ai: 'AI', billing: '帳單' },
     noTeamSpace: '還沒有團隊空間',
     openTeamSpace: '開啟團隊空間',
-    purchased: '已購項目'
+    purchased: '已購項目',
+    reporting: '報告',
+    permissions: '權限',
+    macPermissions: 'macOS 權限',
+    manageInSettings: '在設定中管理'
   }
 }
 

@@ -27,6 +27,7 @@ import {
   Users,
   Wrench
 } from '@/lib/icons'
+import { cn } from '@/lib/utils'
 
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import type { MatrixSnapshot } from '../../shared/matrix'
@@ -40,7 +41,7 @@ import { openAssistantCard } from './assistant-card/store'
 import { MatrixBrowserImportSettings } from './browser-import-settings'
 import { MatrixCloudDeviceSettings } from './cloud-device-settings'
 import { useMatrixCopy } from './copy'
-import { $matrixFeedbackOpen, MatrixDesktopSettings, MatrixUpdateSettings } from './desktop-settings'
+import { $matrixFeedbackOpen, MatrixDesktopSettings, MatrixReportingSettings, MatrixUpdateSettings } from './desktop-settings'
 import { MatrixDisplaySettings, MatrixNotificationSettings, useMatrixDisplaySetting } from './display-settings'
 import { AssistantRepair, DomainIdentity } from './domain'
 import { FounderContactUs } from './founder/contact-us'
@@ -52,7 +53,9 @@ import { MatrixKnowledgeSourcesSettings } from './knowledge-sources-settings'
 import { MatrixLanguageSettings } from './language'
 import { MatrixDeleteAccount, MatrixLegalSettings } from './legal-settings'
 import { MatrixLoginStartupSettings } from './login-startup-settings'
+import { MatrixYourMacsSettings } from './mac-reach-rows'
 import { MatrixNotificationPolicySettings } from './notification-policy-settings'
+import { MatrixPermissionsSettings } from './permissions-settings'
 import { MatrixProfileAvatar } from './profile-avatar'
 import { accountTone, OwnAvatar, ownHandleLine, useOwnName } from './rail-account'
 import { primaryAgent } from './room-agent'
@@ -316,11 +319,48 @@ function AccountActions({ onClose, snapshot }: { onClose(): void; snapshot: Matr
 }
 
 /**
- * This Mac: whether it is connected, whether it stays available to your assistants, what
- * they may do on it, and what macOS allows. The list of your other devices is a matter of
- * trust, so it lives in Privacy & security beside the recovery key.
+ * Devices & Macs › Permissions (mockup st-05): one row that opens this Mac's macOS permission list in place. A link that
+ * names it (`macPermissions`, a permission repair elsewhere) opens it already unfolded. Each permission keeps its own one
+ * action, which only opens System Settings.
  */
-function DevicesPane({ fail, snapshot }: { fail(): void; snapshot: MatrixSnapshot }) {
+function MacPermissionsDisclosure({ initiallyOpen }: { initiallyOpen: boolean }) {
+  const index = useSettingsIndexCopy()
+  const [open, setOpen] = useState(initiallyOpen)
+
+  useEffect(() => {
+    if (initiallyOpen) {
+      setOpen(true)
+    }
+  }, [initiallyOpen])
+
+  return (
+    <>
+      <SettingsSection title={index.permissions}>
+        <button
+          aria-expanded={open}
+          className="ak-row atum-settings-row atum-settings-link"
+          data-matrix-mac-permissions-toggle
+          onClick={() => setOpen(value => !value)}
+          type="button"
+        >
+          <span className="atum-settings-row-text">
+            <span className="atum-settings-row-title">{index.macPermissions}</span>
+          </span>
+          <ChevronRight aria-hidden className={cn('atum-settings-chevron transition-transform', open && 'rotate-90')} />
+        </button>
+      </SettingsSection>
+      {open && <MatrixPermissionsSettings active />}
+    </>
+  )
+}
+
+/**
+ * This Mac: whether it is connected, whether it stays available to your assistants, your other
+ * Macs (moved here from Connections in slice 2: machine availability serves every assistant),
+ * what assistants may do on it, and what macOS allows. Signed-in Matrix sessions are a matter of
+ * trust, so they live in Privacy & security beside the recovery key.
+ */
+function DevicesPane({ fail, row, snapshot }: { fail(): void; row?: string; snapshot: MatrixSnapshot }) {
   const copy = useMatrixSettingsCopy()
 
   return (
@@ -332,10 +372,16 @@ function DevicesPane({ fail, snapshot }: { fail(): void; snapshot: MatrixSnapsho
       <SettingsControl id="work-on-this-mac">
         <MatrixWorkSettings />
       </SettingsControl>
+      <SettingsControl id="your-macs">
+        <MatrixYourMacsSettings key={`your-macs:${snapshot.petScope ?? snapshot.identity?.userId ?? 'none'}`} />
+      </SettingsControl>
       <SettingsControl id="keep-awake">
         <SettingsSection title={copy.availability}>
           <MatrixKeepAwakeSettings />
         </SettingsSection>
+      </SettingsControl>
+      <SettingsControl id="mac-permissions">
+        <MacPermissionsDisclosure initiallyOpen={row === 'mac-permissions'} />
       </SettingsControl>
       <SettingsControl id="cloud-device">
         <MatrixCloudDeviceSettings
@@ -347,9 +393,10 @@ function DevicesPane({ fail, snapshot }: { fail(): void; snapshot: MatrixSnapsho
 }
 
 /**
- * Account Connections (owner 11-23, plan C4): one list. Every plan and the OpenCode Go key, then the data and tools
- * every assistant has, Google, the browser import, apps, and your Macs with this Mac's one off switch. Connected means every
- * assistant and every feature can use it; there is no per-assistant list anywhere.
+ * Account Connections (owner 11-23, plan C4; slice 2 order, mockup st-03): AI plans (every plan, the OpenCode Go key and the
+ * automatic pick), then Apps & data (the data and tools every assistant has, Google, video consent, the browser import,
+ * apps), then Knowledge sources. Your Macs moved to Devices & Macs. Connected means every assistant and every feature can use
+ * it; there is no per-assistant list anywhere.
  */
 function ConnectionsPane({ onClose, snapshot }: { onClose(): void; snapshot: MatrixSnapshot }) {
   const copy = useMatrixSettingsCopy()
@@ -399,6 +446,7 @@ function ConnectionsPane({ onClose, snapshot }: { onClose(): void; snapshot: Mat
         <MatrixKnowledgeSourcesSettings
           // Account-wide: the open chat or assistant never remounts (or re-fences) these switches.
           key={`knowledge-sources:${snapshot.petScope ?? snapshot.identity?.userId ?? 'none'}`}
+          withMacs={false}
         />
       </SettingsControl>
     </div>
@@ -720,6 +768,10 @@ function PrivacyPane({ snapshot }: { snapshot: MatrixSnapshot }) {
     <SettingsControl id="activity" key="activity">
       <ActivitySetting snapshot={snapshot} />
     </SettingsControl>,
+    // Diagnostic consent (slice 2): an opted-out install shows off here and stays off until changed here.
+    <SettingsControl id="reporting" key="reporting">
+      <MatrixReportingSettings />
+    </SettingsControl>,
     snapshot.identity ? (
       <SettingsControl id="ignored-people" key="ignored">
         <IgnoredPeople snapshot={snapshot} />
@@ -793,7 +845,7 @@ function NotificationsPane({ snapshot }: { snapshot: MatrixSnapshot }) {
   )
 }
 
-/** Help: reaching a person, sharing and feedback, the fine print. The version lives in General. */
+/** Help: reaching a person, feedback, the fine print. The version lives in General; sharing usage in Privacy › Reporting. */
 function HelpPane({ onClose, snapshot }: { onClose(): void; snapshot: MatrixSnapshot }) {
   return (
     <div data-matrix-settings-destination="help">
@@ -998,6 +1050,7 @@ export function SettingsRevampPane({
   onSelect,
   open,
   protons,
+  row,
   snapshot
 }: {
   cloudOnly?: boolean
@@ -1011,6 +1064,8 @@ export function SettingsRevampPane({
   onSelect(section: SettingsSectionId): void
   open: boolean
   protons?: MatrixSettingsProtons
+  /** The row a row-precise link named (settings-index.ts `SETTINGS_ROW_ROUTES`). */
+  row?: string
   snapshot: MatrixSnapshot
 }) {
   const accountKey = teamSpaceAccountKey(snapshot.identity)
@@ -1038,7 +1093,7 @@ export function SettingsRevampPane({
         return <ConnectionsPane onClose={onClose} snapshot={snapshot} />
 
       case 'devices':
-        return <DevicesPane fail={fail} snapshot={snapshot} />
+        return <DevicesPane fail={fail} row={row} snapshot={snapshot} />
 
       case 'privacy':
         return <PrivacyPane snapshot={snapshot} />

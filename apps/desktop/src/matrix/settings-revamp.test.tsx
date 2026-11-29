@@ -31,7 +31,8 @@ vi.mock('./app-bots/settings', () => ({ AppBotSettings: () => <button>Installed 
 vi.mock('./cloud-device-settings', () => ({ MatrixCloudDeviceSettings: () => <button>Cloud devices</button> }))
 vi.mock('./desktop-settings', () => ({
   $matrixFeedbackOpen: atom(false),
-  MatrixDesktopSettings: () => <button>Usage sharing and feedback</button>,
+  MatrixDesktopSettings: () => <button>Feedback</button>,
+  MatrixReportingSettings: () => <button>Share usage data</button>,
   MatrixUpdateSettings: () => <button>Software update</button>
 }))
 vi.mock('./display-settings', () => ({
@@ -237,7 +238,7 @@ describe('the fixed Settings information architecture', () => {
     const pane = container.querySelector('[data-matrix-settings-destination="connections"]')!
     const headings = [...pane.querySelectorAll('.ak-section')].map(section => section.textContent)
 
-    expect(headings[0]).toContain('Subscriptions')
+    expect(headings[0]).toContain('AI plans')
     // Work on this Mac moved to Devices & Macs, where it stays reachable while Work is off.
     expect(pane.querySelector('[data-settings-control="work-on-this-mac"]')).toBeNull()
     expect(pane.querySelector('[data-atum-connection="codex"]')).toBeTruthy()
@@ -284,19 +285,23 @@ describe('the fixed Settings information architecture', () => {
     go('Devices & Macs')
     expect(screen.getByRole('button', { name: 'Keep awake' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Cloud devices' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'macOS permissions' })).toBeTruthy()
 
     go('Privacy & security')
     expect(screen.getByRole('button', { name: 'Recovery key' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Trusted devices' })).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Share activity' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Blocked people' })).toBeTruthy()
+    // Reporting moved here from Help (slice 2).
+    expect(screen.getByRole('button', { name: 'Share usage data' })).toBeTruthy()
 
     go('Billing & Protons')
     expect(screen.getByText('Proton balance and activity will appear here when the wallet is available.')).toBeTruthy()
 
     go('Help')
     expect(screen.queryByRole('button', { name: 'Software update' })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Usage sharing and feedback' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Feedback' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Share usage data' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Contact Atum' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Legal' })).toBeTruthy()
 

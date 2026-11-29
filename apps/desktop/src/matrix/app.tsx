@@ -295,7 +295,6 @@ import {
   composerPlusKinds,
   ComposerPlusMenu
 } from './composer-plus'
-import { $matrixConnectionsRequests } from './connections-request'
 import { ConversationMembership, MatrixMembers, MatrixMembersButton } from './conversation-controls'
 import { useConversationCopy } from './conversation-copy'
 import { conversationMainInstead, resolveProjectedConversation } from './conversation-marker'
@@ -494,6 +493,8 @@ import { matrixPrimaryAgentName, matrixRosterAgentName, projectMatrixRoster } fr
 import { matrixAgentConversationRoom } from './roster-preview'
 import { $matrixDeviceToShow, VerificationPrompt } from './security-panel'
 import { MatrixSendState } from './send-state'
+import { SETTINGS_SEARCH_ALIASES, type SettingsSectionId } from './settings-index'
+import { settingsIndexCopy } from './settings-index-copy'
 import { $matrixSettingsRequest } from './settings-requests'
 import { type MatrixSettingsPane, MatrixSettingsSheet } from './settings-sheet'
 import { MatrixSignIn } from './sign-in'
@@ -7575,7 +7576,7 @@ function MatrixAccountView({
   // backend whose selected provider is the thing that failed readiness.
   const openPlanSignIn = () => {
     setAccountMenuOpen(false)
-    setSettingsPane('connections')
+    setSettingsPane('aiPlans')
     setSettingsOpen(true)
   }
 
@@ -7622,7 +7623,7 @@ function MatrixAccountView({
     }
 
     if (item.kind === 'recovery') {
-      setSettingsPane('privacy')
+      setSettingsPane('recovery')
       setSettingsOpen(true)
 
       return
@@ -7631,7 +7632,7 @@ function MatrixAccountView({
     // One of the person's own devices to verify: the devices list, at that device's Verify.
     if (item.kind === 'device_unverified') {
       $matrixDeviceToShow.set(item.device?.deviceId ?? null)
-      setSettingsPane('privacy')
+      setSettingsPane('signedInDevices')
       setSettingsOpen(true)
 
       return
@@ -7704,7 +7705,7 @@ function MatrixAccountView({
   // Under cloud-only, recovery is the account-wide ChatGPT/OpenCode Connections page. The
   // dormant local path still opens its assistant-scoped model setup.
   const openOwnModel = () => {
-    setSettingsPane(cloudOnly ? 'subscriptions' : 'assistant')
+    setSettingsPane(cloudOnly ? 'aiPlans' : 'assistant')
     setSettingsOpen(true)
   }
 
@@ -8025,17 +8026,8 @@ function MatrixAccountView({
   // side trip) on the next sync after either was opened over the Store or an app.
   const destinationRequests = useStore($matrixDestinationRequests)
   const seenDestinationRequests = useRef(destinationRequests)
-  // "Settings" on the Mac sources band, or a "Can use" row with something to fix.
-  const connectionsRequests = useStore($matrixConnectionsRequests)
-  const seenConnectionsRequests = useRef(connectionsRequests)
-  useEffect(() => {
-    if (connectionsRequests !== seenConnectionsRequests.current) {
-      seenConnectionsRequests.current = connectionsRequests
-      setSettingsPane('connections')
-      setSettingsOpen(true)
-    }
-  }, [connectionsRequests])
-  // A gear drawn outside this tree (Team Space's) asks for its section here, once per request.
+  // A gear drawn outside this tree (Team Space's), the Mac sources band, a "Can use" row with something to fix, the first
+  // chat's "Manage in Settings": each asks for its section (or row) here, once per request.
   const settingsRequest = useStore($matrixSettingsRequest)
   const seenSettingsRequest = useRef(settingsRequest?.serial)
   useEffect(() => {
@@ -8806,6 +8798,25 @@ function MatrixAccountView({
         shellHandlers['nav.settings']()
       }
     },
+    // Settings sections by name and by their old labels ("Subscriptions", "Your Macs", "Protons", "About"…): shown only
+    // once something is typed, each opens its section directly (plan slice 2, "Discovery").
+    ...(Object.entries(SETTINGS_SEARCH_ALIASES) as [SettingsSectionId, { pane: MatrixSettingsPane; keywords: readonly string[] }][]).map(
+      ([section, alias]) => {
+        const index = settingsIndexCopy(locale)
+
+        return {
+          id: `settings.${section}`,
+          keywords: [index.sections[section], ...alias.keywords],
+          label: `${index.title} › ${index.sections[section]}`,
+          run: () => {
+            setAccountMenuOpen(false)
+            setSettingsPane(alias.pane)
+            setSettingsOpen(true)
+          },
+          searchOnly: true
+        }
+      }
+    ),
     {
       id: 'session.focusSearch',
       label: t.atum.roster.search,
@@ -9097,18 +9108,18 @@ function MatrixAccountView({
         onPlanSignIn={openPlanSignIn}
         onPreview={revealDocument}
         onRestoreMessages={() => {
-          setSettingsPane('privacy')
+          setSettingsPane('recovery')
           setSettingsOpen(true)
         }}
         onReviewDevices={thisMac => {
           $matrixDeviceToShow.set(thisMac ? (snapshot.identity?.deviceId ?? null) : null)
-          setSettingsPane('privacy')
+          setSettingsPane('signedInDevices')
           setSettingsOpen(true)
         }}
         onSent={() => setError(null)}
         onSubscriptions={() => {
-          // Every connect affordance lands on the one account-scoped Connections page.
-          setSettingsPane('connections')
+          // Every connect affordance lands on the one account-scoped Connections page, at its AI plans.
+          setSettingsPane('aiPlans')
           setSettingsOpen(true)
         }}
         onThreadViewChange={next => {
@@ -9907,7 +9918,7 @@ function MatrixAccountView({
                   onOpenProtons={openProtons}
                   onOpenRecovery={() => {
                     setAccountMenuOpen(false)
-                    setSettingsPane('privacy')
+                    setSettingsPane('recovery')
                     setSettingsOpen(true)
                   }}
                   onOpenSettings={() => {

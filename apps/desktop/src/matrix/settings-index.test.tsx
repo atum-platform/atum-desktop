@@ -42,7 +42,8 @@ vi.mock('./app-bots/settings', () => ({ AppBotSettings: () => <button>Installed 
 vi.mock('./cloud-device-settings', () => ({ MatrixCloudDeviceSettings: () => <button>Cloud devices</button> }))
 vi.mock('./desktop-settings', () => ({
   $matrixFeedbackOpen: atom(false),
-  MatrixDesktopSettings: () => <button>Usage sharing and feedback</button>,
+  MatrixDesktopSettings: () => <button>Feedback</button>,
+  MatrixReportingSettings: () => <button>Share usage data</button>,
   MatrixUpdateSettings: () => <button>Software update</button>
 }))
 vi.mock('./display-settings', () => ({

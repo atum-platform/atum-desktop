@@ -22,7 +22,7 @@ import type { MatrixAgentSourcesBridge } from '../../shared/matrix-agent-sources
 import { agentHomeCopy, agentHomeIssue, agentHomePlace, agentHomeStatus } from './agent-home-copy'
 import type { AgentPlace } from './agent-place'
 import { AgentPlaceGlyph, AgentPlaceIcon, useAgentPlace } from './agent-place-icon'
-import { openMatrixConnections } from './connections-request'
+import { openMatrixYourMacs } from './connections-request'
 import { MatrixCanUseList, useMatrixReachMacs } from './mac-reach-rows'
 import { matrixHomeModelProvider, ModelPickerPopover, pickerRouteOf } from './model-picker-popover'
 import { SettingsTip } from './settings-row'
@@ -636,7 +636,7 @@ export function MatrixAgentHomeRow({
             macs={macs}
             onFix={() => {
               setOpen(false)
-              openMatrixConnections()
+              openMatrixYourMacs()
             }}
           />
         ) : null}
@@ -943,7 +943,7 @@ export function MatrixAgentPlaceRow({
             macs={macs}
             onFix={() => {
               setOpen(false)
-              openMatrixConnections()
+              openMatrixYourMacs()
             }}
           />
         ) : null}

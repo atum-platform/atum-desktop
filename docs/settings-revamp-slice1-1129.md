@@ -72,6 +72,9 @@ The Work section names a page from a closed list: `general`, `chat`, `appearance
 
 ## What remains (plan slices 2 to 5)
 
+Slice 2 shipped the Connections split, Your Macs in Devices & Macs and the Settings search aliases (palette). It did not
+ship the Atum models page. See `docs/settings-revamp-slice2-1129.md`.
+
 | Item | Plan slice | Why it is not in slice 1 |
 | --- | --- | --- |
 | The native Work gear (inside T3's sidebar) opens Settings › Work, and T3's native Back returns to the Atum section | 4 | The change belongs in the Work fork (`atum-work`). It is a contract change, not desktop code. |
