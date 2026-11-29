@@ -54,6 +54,9 @@ export interface MatrixAgentRoutineRun {
 
 export interface MatrixAgentRoutine {
   native?: boolean
+  /** A native job Atum seeded itself carries its seed key (`followup-sweep`, `sweep-triage`, …).
+   * The owner's own routines never have one. */
+  seedKey?: string
   id: string
   title: string
   instruction: string
@@ -340,12 +343,31 @@ export function parseMatrixAgentRoutineRun(value: unknown): MatrixAgentRoutineRu
   }
 }
 
+const ROUTINE_KEYS = ['id', 'title', 'instruction', 'schedule', 'timezone', 'enabled', 'notifications', 'revision', 'nextRunAt', 'lastRun'] as const
+const SEED_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/u
+
+/**
+ * The seeded jobs that make up the built-in follow-up sweep: the sweep itself, its cheap triage
+ * gate, and the first-48h warm-up slots. The card shows them as its one "Follows up on open
+ * threads" row, never as routines of their own. Matched on the seed key, never on a job name.
+ */
+export function matrixRoutineIsBuiltInFollowup(routine: Pick<MatrixAgentRoutine, 'seedKey'>): boolean {
+  const key = routine.seedKey
+
+  return (
+    key !== undefined &&
+    (key === 'followup-sweep' || key === 'sweep-triage' || key.startsWith('sweep-triage-') || key.startsWith('warmup-hour-'))
+  )
+}
+
 export function parseMatrixAgentRoutine(value: unknown, native = false): MatrixAgentRoutine | null {
   const row = object(value)
+  const seeded = native && row !== null && 'seedKey' in row
 
   if (
     !row ||
-    !exact(row, ['id', 'title', 'instruction', 'schedule', 'timezone', 'enabled', 'notifications', 'revision', 'nextRunAt', 'lastRun']) ||
+    !exact(row, seeded ? [...ROUTINE_KEYS, 'seedKey'] : ROUTINE_KEYS) ||
+    (seeded && !(typeof row.seedKey === 'string' && SEED_KEY.test(row.seedKey))) ||
     !(native ? matrixRoutineId(row.id) : uuid(row.id)) ||
     !text(row.title, 120) ||
     !instruction(row.instruction) ||
@@ -367,6 +389,7 @@ export function parseMatrixAgentRoutine(value: unknown, native = false): MatrixA
 
   return {
     ...(native ? { native: true } : {}),
+    ...(seeded ? { seedKey: row.seedKey as string } : {}),
     id: row.id as string,
     title: row.title,
     instruction: row.instruction,

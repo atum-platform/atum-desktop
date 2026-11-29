@@ -372,3 +372,29 @@ it('sends agent-created jobs through S2 with their native ID and preserves proje
     .toMatchObject({ ok: true, deleted: { id: OTHER_ROUTINE, revision: 2 } })
   expect(mutateLegacy).toHaveBeenCalledOnce()
 })
+
+it('hands the window the seed key a native seeded job carries, and nothing for the owner’s own jobs', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(json({
+    action: 'routine_editor',
+    timezone: 'Asia/Ho_Chi_Minh',
+    routines: [routine({ id: 'a1b2c3d4e5f6', title: 'sweep-triage', seedKey: 'sweep-triage' }), routine({ id: 'b1b2c3d4e5f6', title: 'sweep-triage' })]
+  }))
+  const native = new MatrixNativeAgentRoutines({
+    request: (principal, command, signal) => requestNativeAgentRoutines(resource, TOKEN, principal, command, signal, fetcher),
+    readLegacy: async () => { throw new Error('no controller rows') },
+    mutateLegacy: vi.fn(),
+    runsLegacy: vi.fn()
+  })
+  const ipc = new MatrixAgentRoutines({
+    agents: () => [OWNER],
+    read: (id, signal, principal) => native.read(id, principal, signal),
+    mutate: vi.fn(),
+    runs: vi.fn()
+  })
+
+  const loaded = await ipc.read(PRINCIPAL)
+  expect(loaded.ok && loaded.snapshot.routines.map(row => [row.id, row.seedKey])).toEqual([
+    ['a1b2c3d4e5f6', 'sweep-triage'],
+    ['b1b2c3d4e5f6', undefined]
+  ])
+})

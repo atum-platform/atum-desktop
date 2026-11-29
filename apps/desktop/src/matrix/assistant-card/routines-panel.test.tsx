@@ -8,10 +8,18 @@ import type {
   MatrixAgentRoutinesSnapshot,
   MatrixRoutineMutationResult
 } from '../../../shared/agent-routines'
+import {
+  MATRIX_BACKGROUND_SWEEP_SETTING_PROFILE,
+  type MatrixBackgroundSweepBridge,
+  type MatrixBackgroundSweepSaveResult,
+  type MatrixBackgroundSweepSetting
+} from '../../../shared/background-sweep'
 import type { MatrixAgentView, MatrixUiBridge } from '../../../shared/matrix'
 
+import { BackgroundSweepRow } from './background-sweep-row'
 import { assistantCardCopies } from './copy'
 import { RoutinesRow } from './routines-panel'
+import { $backgroundSweepSettings } from './store'
 
 const PRINCIPAL = '00000000-0000-4000-8000-af16785cab34'
 const ROUTINE = '00000000-0000-4000-8000-c9f98e2c65c7'
@@ -762,4 +770,97 @@ it('keeps the editor revision when a native job changes while its form is open',
   expect(routines.update).toHaveBeenCalledWith(expect.objectContaining({
     routineId: row.id, expectedRevision: row.revision, instruction: 'Owner draft', schedule: null
   }))
+})
+
+describe('the built-in follow-up sweep in the Routines list', () => {
+  const native = (id: string, title: string, seedKey?: string) =>
+    routine({ id, title, native: true, schedule: { kind: 'unsupported', kindName: 'native' }, ...(seedKey ? { seedKey } : {}) })
+  const seeded = [
+    native('a1b2c3d4e5f6', 'atum-followup-sweep', 'followup-sweep'),
+    native('b1b2c3d4e5f6', 'sweep-triage', 'sweep-triage'),
+    native('c1b2c3d4e5f6', 'sweep-triage-warmup-hour-3', 'sweep-triage-warmup-hour-3'),
+    native('d1b2c3d4e5f6', 'atum-followup-sweep', 'warmup-hour-3')
+  ]
+  const setting = (enabled: boolean, revision: number): MatrixBackgroundSweepSetting => ({
+    profile: MATRIX_BACKGROUND_SWEEP_SETTING_PROFILE,
+    assistantId: '00000000-0000-4000-8000-5b3379da4cd1',
+    enabled,
+    revision,
+    activeForOwner: true
+  })
+
+  function renderWithBuiltIn(sweep: MatrixBackgroundSweepBridge) {
+    return render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <RoutinesRow
+          agent={{ ...agent, runtime: 'hermes' }}
+          builtIn={
+            <BackgroundSweepRow
+              agentPrincipal={PRINCIPAL}
+              bridge={sweep}
+              copy={assistantCardCopies.en}
+              ownerKey={'@owner:test\nDEVICE'}
+              variant="routine"
+            />
+          }
+          copy={assistantCardCopies.en}
+          locale="en"
+        />
+      </I18nProvider>
+    )
+  }
+
+  beforeEach(() => {
+    $backgroundSweepSettings.set({})
+  })
+
+  it('hides the seeded sweep jobs, counts only the owner’s routines, and keeps a look-alike user job', async () => {
+    const own = native('e1b2c3d4e5f6', 'sweep-triage')
+    routines.read.mockResolvedValue({
+      ok: true,
+      snapshot: { ...snapshot([...seeded, own, routine({ native: true, id: 'f1b2c3d4e5f6', title: 'Morning brief' })]), nativeTimezone: 'Asia/Ho_Chi_Minh' }
+    })
+    const sweep = { read: vi.fn(async () => setting(true, 1)), save: vi.fn() } as unknown as MatrixBackgroundSweepBridge
+    renderWithBuiltIn(sweep)
+
+    await waitFor(() => expect(screen.getByText('2 routines')).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Routines, 2 routines' })).toBeTruthy()
+    fireEvent.click(screen.getByText('Routines'))
+    await waitFor(() => expect(window.document.querySelector('[data-routines-list]')).toBeTruthy())
+
+    const listed = [...window.document.querySelectorAll<HTMLElement>('[data-routine-row]')].map(each => each.dataset.routineId)
+    expect(listed).toEqual(['e1b2c3d4e5f6', 'f1b2c3d4e5f6'])
+    expect(within(window.document.querySelector('[data-routines-list]')!).getByText('sweep-triage')).toBeTruthy()
+    expect(screen.queryByText('atum-followup-sweep')).toBeNull()
+    expect(window.document.querySelectorAll('[data-routine-built-in]')).toHaveLength(1)
+  })
+
+  it('says None yet and shows only the built-in row when every job is seeded', async () => {
+    routines.read.mockResolvedValue({ ok: true, snapshot: { ...snapshot(seeded), nativeTimezone: 'Asia/Ho_Chi_Minh' } })
+    const sweep = { read: vi.fn(async () => setting(true, 1)), save: vi.fn() } as unknown as MatrixBackgroundSweepBridge
+    renderWithBuiltIn(sweep)
+
+    await waitFor(() => expect(screen.getByText('None yet')).toBeTruthy())
+    fireEvent.click(screen.getByText('Routines'))
+    await waitFor(() => expect(window.document.querySelector('[data-routines-empty]')).toBeTruthy())
+    expect(window.document.querySelector('[data-routine-row]')).toBeNull()
+    expect(screen.getByText('Follows up on open threads')).toBeTruthy()
+  })
+
+  it('keeps the built-in switch controlling the follow-up sweep setting', async () => {
+    routines.read.mockResolvedValue({ ok: true, snapshot: { ...snapshot(seeded), nativeTimezone: 'Asia/Ho_Chi_Minh' } })
+    const save = vi.fn(async (): Promise<MatrixBackgroundSweepSaveResult> => ({ status: 'saved', setting: setting(false, 2) }))
+    const sweep = { read: vi.fn(async () => setting(true, 1)), save } as unknown as MatrixBackgroundSweepBridge
+    renderWithBuiltIn(sweep)
+
+    fireEvent.click(await screen.findByText('Routines'))
+    const toggle = await screen.findByRole('switch', { name: 'Follows up on open threads' })
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
+
+    await act(async () => fireEvent.click(toggle))
+
+    expect(save).toHaveBeenCalledWith(PRINCIPAL, expect.objectContaining({ enabled: false, expectedRevision: 1 }))
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'))
+    expect(routines.update).not.toHaveBeenCalled()
+  })
 })
