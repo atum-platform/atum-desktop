@@ -49,11 +49,11 @@ export const REST_CHANCE = 0.62
 export const HOP_CHANCE = 0.2
 // Strolls should cover ground, not shuffle: travel at least this fraction of the
 // ledge (or this many px, whichever is larger), up to the room available.
-const STROLL_MIN_FRACTION = 0.45
-const STROLL_MIN_PX = 110
+export const STROLL_MIN_FRACTION = 0.45
+export const STROLL_MIN_PX = 110
 // Bias toward the roomier side so the pet crosses the app instead of pacing one
 // spot; the long tail of the coin still lets it double back now and then.
-const STROLL_TOWARD_ROOM = 0.85
+export const STROLL_TOWARD_ROOM = 0.85
 
 /**
  * Exponential (memoryless) dwell time, clamped to `[minMs, maxMs]`. With rng→0
@@ -117,7 +117,7 @@ export type RoamGesture = 'wave' | 'waiting' | 'jump' | 'lounging' | 'review'
 // How often a rest beat becomes a gesture instead of plain loafing. Low on
 // purpose: the wander already earns its life from *not* doing much, and a pet
 // that performs on every pause is a screensaver.
-const GESTURE_CHANCE = 0.18
+export const GESTURE_CHANCE = 0.18
 
 // Weighted toward the quiet ones. Sitting and glancing read as a creature
 // occupying itself; waving and hopping read as a creature performing at you,
@@ -270,7 +270,7 @@ export function chooseRoutine(
  * slower than a sit. Locomotion stays at 1: the walk's px/s is paced to the
  * loop, and a faster loop with the same px/s would slide the feet.
  */
-const TEMPO_RANGES: Readonly<Record<string, readonly [number, number]>> = {
+export const TEMPO_RANGES: Readonly<Record<string, readonly [number, number]>> = {
   idle: [0.9, 1.15],
   lounging: [1.25, 1.5],
   waiting: [1.0, 1.2],
@@ -293,7 +293,7 @@ export function shouldSleep(idleMs: number, afterMs = SLEEP_AFTER_MS): boolean {
   return idleMs >= afterMs
 }
 
-const STATE_ALIASES: Record<PetState, readonly string[]> = {
+export const STATE_ALIASES: Record<PetState, readonly string[]> = {
   idle: ['idle'],
   wave: ['wave', 'waving'],
   jump: ['jump', 'jumping'],
@@ -306,7 +306,7 @@ const STATE_ALIASES: Record<PetState, readonly string[]> = {
   carried: ['carried']
 }
 
-const STATE_FALLBACKS: Partial<Record<PetState, PetState>> = {
+export const STATE_FALLBACKS: Partial<Record<PetState, PetState>> = {
   sleep: 'lounging',
   lounging: 'waiting',
   carried: 'idle'

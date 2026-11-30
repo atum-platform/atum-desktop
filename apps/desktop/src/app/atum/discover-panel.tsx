@@ -5,7 +5,14 @@ import { useNavigate } from 'react-router-dom'
 import { NoticeBand } from '@/components/ui/error-state'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { $atumAppCatalog, appDisplayName, appSubtitle, appSupportsDirect, refreshAtumAppCatalog } from '@/lib/atum-app-catalog'
+import {
+  $atumAppCatalog,
+  appDisplayName,
+  appIsComingSoon,
+  appSubtitle,
+  appSupportsDirect,
+  refreshAtumAppCatalog
+} from '@/lib/atum-app-catalog'
 import { atumAppSurfaceClient, isAppSurfaceFailure } from '@/lib/atum-app-surfaces'
 import type { AtumSocialProjection } from '@/lib/atum-messaging-client'
 import { Search } from '@/lib/icons'
@@ -52,9 +59,11 @@ import { AtumMainHeader } from './main-header'
  *   Skills   — the store's catalog rows: what the owner publishes, priced and
  *            owned per account, with a "Manage installed →" link out to
  *            Capabilities: acquiring lives here, managing stays there.
- *   Apps     — the server-approved account catalog, shown in full including
- *            registrations that are not ready yet (labelled as such, never
- *            hidden, never fake-clickable).
+ *   Apps     — the server-approved account catalog. A registration that is
+ *            unavailable here is labelled and disabled, never fake-clickable;
+ *            a `roster_state: 'coming_soon'` placeholder is left out (owner,
+ *            30 Nov 2026), as Matrix Discover does. Zero legacy modes alone
+ *            never hides an app: surface-only and Matrix-native apps have none.
  *   Pets     — the Pet Store itself: shelves, the Meet stage, the hatch,
  *            unchanged, rendered in place.
  *   People   — a SEARCH, not a list. The platform has no endpoint that browses,
@@ -291,7 +300,7 @@ export function AtumDiscoverPanel() {
     }
   }
 
-  const apps = catalog.accountId === accountId ? catalog.apps.map(app => ({
+  const apps = catalog.accountId === accountId ? catalog.apps.filter(app => !appIsComingSoon(app)).map(app => ({
     app, conversationId: conversations.find(row => appIdOf(row) === app.app)?.id ?? null, id: app.app
   })) : []
 
@@ -377,8 +386,8 @@ export function AtumDiscoverPanel() {
 
                 // The whole card is the control (one click target, one label);
                 // the pill inside is its visible call to action. An app that is
-                // not ready is drawn at 70% with "coming soon" and disabled —
-                // labelled, never hidden, never fake-clickable.
+                // unavailable for this account is drawn at 70% and disabled —
+                // labelled, never fake-clickable.
                 return (
                   <button
                     aria-busy={busy || undefined}

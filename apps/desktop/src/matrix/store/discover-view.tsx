@@ -276,7 +276,11 @@ export function MatrixDiscoverView({
 
   const inChats = (app: AppDescriptor) => apps.inChats?.(app) ?? app.link.state === 'linked'
   const appsReady = apps.state === 'ready'
-  const appMatches = appsReady ? apps.items.filter(app => appHasQuery(app, normalized(query), locale)) : []
+  // A presentation-only coming-soon entry is not an app anyone can use, so Discover leaves it out
+  // everywhere, including the Apps "Coming soon" section and search (owner, 30 Nov 2026).
+  const appMatches = appsReady
+    ? apps.items.filter(app => app.roster_state !== 'coming_soon' && appHasQuery(app, normalized(query), locale))
+    : []
   const sheetApp = openAppId ? (apps.items.find(app => app.app_id === openAppId) ?? null) : null
   const sheetAppState = sheetApp ? discoverAppState(sheetApp, inChats(sheetApp)) : null
 

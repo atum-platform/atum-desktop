@@ -14,6 +14,8 @@ human chats".
 - **Dimmed apps say why.** An app that cannot open (`availability: unavailable`) dims only its
   tile and shows "Coming soon" (`roster_state: coming_soon`) or "Unavailable" in place of its
   subtitle. A working app is never dimmed.
+  (Superseded 2026-11-30: a `coming_soon` entry is no longer listed at all; see
+  `no-coming-soon-apps-2026-11-30.md`.)
 - **Apps are squircles everywhere on desktop.** `src/matrix/avatar-face.ts` is the one rule:
   it reads the catalog's bot identities and the SDK's bot-chat markers (kind data, never slugs)
   into `$matrixAppFaceUsers`, which the window binds from each snapshot. `MatrixPresenceFace`

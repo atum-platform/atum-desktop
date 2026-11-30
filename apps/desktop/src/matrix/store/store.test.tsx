@@ -516,7 +516,7 @@ describe('Matrix Store', () => {
         apps: Array.from(section.querySelectorAll('[data-store-app]')).map(row => row.getAttribute('data-store-app'))
       }))
 
-    it('puts each app under the section its state names: In your chats, Add to Atum, Coming soon', () => {
+    it('puts each app under the section its state names, and draws no coming-soon app at all (owner, 30 Nov 2026)', () => {
       const words = discoverCopy('en')
       // Moon is in the person's chats by the window's answer; Andy by its linked account.
       renderStore({
@@ -527,9 +527,10 @@ describe('Matrix Store', () => {
 
       expect(sections()).toEqual([
         { state: 'in_chats', label: words.appSection.in_chats, apps: [moon.app_id, linked.app_id] },
-        { state: 'add', label: words.appSection.add, apps: [fresh.app_id] },
-        { state: 'coming_soon', label: words.appSection.coming_soon, apps: [soon.app_id] }
+        { state: 'add', label: words.appSection.add, apps: [fresh.app_id] }
       ])
+      expect(window.document.querySelector(`[data-store-app="${soon.app_id}"]`)).toBeNull()
+      expect(window.document.body.textContent).not.toContain('Lumen')
     })
 
     it('gives each row at most one action, Open, Add or none, and dims nothing', () => {
@@ -544,10 +545,8 @@ describe('Matrix Store', () => {
       expect(actions(linked)[0]!.textContent).toBe('Open')
       expect(actions(fresh)).toHaveLength(1)
       expect(actions(fresh)[0]!.textContent).toBe(discoverCopy('en').add)
-      // Coming soon has no button: its section label is the reason. Its line stays its own.
-      expect(actions(soon)).toHaveLength(0)
-      expect(within(row(soon)).queryByRole('button')).toBeNull()
-      expect(row(soon).textContent).toContain('Photo journal')
+      // A coming-soon app draws no row at all (owner, 30 Nov 2026).
+      expect(window.document.querySelector(`[data-store-app="${soon.app_id}"]`)).toBeNull()
       // No "…" menu on any row, and no dim marker anywhere.
       expect(window.document.querySelector('[data-store-app-dimmed]')).toBeNull()
       expect(screen.queryByRole('button', { name: /^More for/u })).toBeNull()
@@ -580,11 +579,8 @@ describe('Matrix Store', () => {
       expect(open).toHaveBeenCalledOnce()
       expect(screen.queryByRole('dialog')).toBeNull()
 
-      // A coming-soon app's sheet says so, with no button to press.
-      fireEvent.click(screen.getByText('Lumen'))
-      const soonSheet = screen.getByRole('dialog')
-      expect(soonSheet.querySelector('[data-discover-app-open]')).toBeNull()
-      expect(soonSheet.querySelector('[data-discover-app-state-line]')?.textContent).toBe(en.surfaces.comingSoon)
+      // A coming-soon app has no row, so no sheet can open for it (owner, 30 Nov 2026).
+      expect(screen.queryByText('Lumen')).toBeNull()
     })
   })
 

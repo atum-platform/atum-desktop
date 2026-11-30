@@ -216,6 +216,35 @@ describe('Discover — apps are a real list', () => {
     expect(ensureAtumSpecialistConversation).toHaveBeenCalledWith('third-provider')
   })
 
+  it('leaves out a coming-soon placeholder by its roster state', async () => {
+    // The default catalog's Andy row, reshaped as the presentation-only placeholder the catalog
+    // parser accepts: `roster_state: 'coming_soon'`, unavailable, no mode.
+    const [moon, andy] = (await catalog()).apps
+    catalog.mockResolvedValue({ apps: [moon, { ...andy, app: 'vneid', name: { en: 'VNeID', vi: 'VNeID' }, roster_state: 'coming_soon', supported_modes: [] }] })
+    const { container } = renderDiscover()
+    await waitFor(() => expect(screen.getByText('Moon').closest('button')!.disabled).toBe(false))
+
+    expect(Array.from(container.querySelectorAll('[data-discover-app]')).map(row => row.getAttribute('data-discover-app'))).toEqual(['moon'])
+    expect(screen.queryByText('VNeID')).toBeNull()
+  })
+
+  it('keeps unavailable zero-mode apps (surface-only and Matrix-native) that are not coming soon', async () => {
+    // Zero legacy modes is valid for a real app: a surface-only app opens its surface, and a
+    // Matrix-native app is reached through Matrix. Neither may vanish just for having no mode.
+    const [moon, andy] = (await catalog()).apps
+    catalog.mockResolvedValue({ apps: [
+      moon,
+      { ...andy, app: 'surface-only', name: { en: 'Surface Only', vi: 'Surface Only' }, supported_modes: [] },
+      { ...andy, app: 'matrix-native', name: { en: 'Matrix Native', vi: 'Matrix Native' }, roster_state: 'available', supported_modes: [] }
+    ] })
+    const { container } = renderDiscover()
+    await waitFor(() => expect(screen.getByText('Moon').closest('button')!.disabled).toBe(false))
+
+    expect(Array.from(container.querySelectorAll('[data-discover-app]')).map(row => row.getAttribute('data-discover-app'))).toEqual(['moon', 'surface-only', 'matrix-native'])
+    expect(container.querySelector<HTMLButtonElement>('[data-discover-app="surface-only"]')!.disabled).toBe(true)
+    expect(container.querySelector<HTMLButtonElement>('[data-discover-app="matrix-native"]')!.disabled).toBe(true)
+  })
+
   it('lists the server catalog and marks unavailable registrations distinctly', async () => {
     const { container } = renderDiscover()
     await waitFor(() => expect(screen.getByText('Moon').closest('button')!.disabled).toBe(false))

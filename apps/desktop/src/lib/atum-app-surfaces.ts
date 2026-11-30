@@ -62,6 +62,8 @@ export interface DesktopAppCatalogEntry {
   availability: 'available' | 'unavailable'
   supported_modes: Array<'direct' | 'private_group' | 'shared_group'>
   link: { mode: 'none' | 'external_account'; state: 'never_linked' | 'linked' | 'unlinked' }
+  /** Absent means `available`; `coming_soon` is a presentation-only placeholder. */
+  roster_state?: 'available' | 'coming_soon'
 }
 
 export interface DesktopAppCatalog { apps: DesktopAppCatalogEntry[] }

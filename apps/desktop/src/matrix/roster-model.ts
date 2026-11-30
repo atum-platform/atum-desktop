@@ -5,8 +5,7 @@ import { isTeamSpaceRoom } from '../../shared/matrix-company-channel-room'
 import type { MatrixFounderView } from '../../shared/matrix-founder'
 import { matrixNotesSelfKnownRoom } from '../../shared/matrix-notes-self'
 
-import { appRoster, appRosterVisibility } from './app-roster'
-import { type MatrixRosterPlaceholder, matrixRosterPlaceholder } from './coming-soon-roster'
+import { appRoster } from './app-roster'
 import { founderRoom, isFounderAccount } from './founder/roster-founder'
 import { primaryAgent } from './room-agent'
 import { sortConversations } from './room-navigation'
@@ -42,9 +41,6 @@ export interface MatrixRosterProjection {
   /** The apps the roster lists after the chats, in catalog order; absent when there are none.
    * Their bots' chats are never in `rest`: one row per bot. */
   apps?: MatrixRosterApp[]
-  /** Presentation-only catalog entries (`roster_state: "coming_soon"`) after the live apps.
-   * They are inert: no room, launch route, consent or link operation exists for them. */
-  placeholders?: MatrixRosterPlaceholder[]
 }
 
 function newestFirst(left: MatrixRoom, right: MatrixRoom) {
@@ -140,34 +136,14 @@ export function filterMatrixRoster(
       Boolean(room && !room.appBot?.hidden && roomMatches(room))
   )
 
-  const placeholders = (projection.placeholders ?? []).filter(
-    placeholder => Object.values(placeholder.name).some(matches) || matches(placeholder.app)
-  )
-
   return {
     groups,
     rest: projection.rest.filter(roomMatches),
     ...(projection.notesSelf ? { notesSelf: projection.notesSelf } : {}),
     ...(founder ? { founder } : {}),
     ...(founderDraft ? { founderDraft } : {}),
-    ...(apps.length > 0 ? { apps } : {}),
-    ...(placeholders.length > 0 ? { placeholders } : {})
+    ...(apps.length > 0 ? { apps } : {})
   }
-}
-
-/**
- * Catalog-driven coming-soon rows, after the live apps. The same preference/default table
- * decides them: explicit hidden wins, explicit shown draws the inert row, and an implicit
- * choice follows the effective server `roster_default` only when the preference is ready.
- * Without a catalog there is nothing to show; the old hardcoded list is gone so a stale or
- * offline window can never invent a roster the owner's server did not send.
- */
-function comingSoonPlaceholders(snapshot: MatrixSnapshot): MatrixRosterPlaceholder[] {
-  return (snapshot.apps?.apps ?? [])
-    .filter(app => app.roster_state === 'coming_soon')
-    .filter(app => appRosterVisibility(app, snapshot.appShortcuts?.[app.app_id]) === 'shown')
-    .sort((a, b) => a.roster_order - b.roster_order || a.app_id.localeCompare(b.app_id))
-    .map(matrixRosterPlaceholder)
 }
 
 /** A room only belongs under an agent when both the native agent projection and
@@ -260,8 +236,6 @@ export function projectMatrixRoster(snapshot: MatrixSnapshot): MatrixRosterProje
         ((!room.encrypted || room.appBot.current) && apps.some(({ app }) => isAppBotRoom(room, app))))
     )
 
-  const placeholders = comingSoonPlaceholders(snapshot)
-
   const notesSelf = snapshot.notesSelf?.state === 'ready'
     ? homeRooms.find(room => room.id === snapshot.notesSelf?.roomId)
     : undefined
@@ -278,8 +252,7 @@ export function projectMatrixRoster(snapshot: MatrixSnapshot): MatrixRosterProje
     ...(notesSelf ? { notesSelf } : {}),
     ...(founder ? { founder } : {}),
     ...(founderDraft ? { founderDraft } : {}),
-    ...(apps.length > 0 ? { apps } : {}),
-    ...(placeholders.length > 0 ? { placeholders } : {})
+    ...(apps.length > 0 ? { apps } : {})
   }
 }
 
