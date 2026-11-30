@@ -1,0 +1,5 @@
+# November 30 desktop test train
+
+Base is desktop main at `690a6fbddc`. Each requested branch is folded into the train in order with its own merge commit. This is a local assembly for the next test build.
+
+- Assistant history (`cd60556e`). The selected assistant room backfills a hidden timeline through the existing scrollback path. The merge preserves pending outbound messages in the snapshot projection and excludes them during history focus, as on main.

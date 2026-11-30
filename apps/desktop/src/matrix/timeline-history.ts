@@ -1,6 +1,6 @@
 import type { MatrixUiBridge } from '../../shared/matrix'
 
-/** The initial projection stays small; older events arrive only when the person asks for them. */
+/** Keep the initial projection small and expand it in bounded pages. */
 export const MATRIX_TIMELINE_INITIAL_EVENTS = 200
 export const MATRIX_TIMELINE_PAGE_EVENTS = 50
 /** Search may cross at most this many network pages for one query. */
