@@ -111,7 +111,7 @@ export function SettingsRow({
   const body = (
     <>
       {lead && (
-        <span aria-hidden className="atum-settings-row-lead">
+        <span aria-hidden className="atum-settings-row-lead atum-app-tile">
           {lead}
         </span>
       )}

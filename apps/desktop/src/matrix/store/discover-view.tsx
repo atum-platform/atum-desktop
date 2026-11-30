@@ -317,7 +317,10 @@ export function MatrixDiscoverView({
               data-store-app-dimmed={reason ? true : undefined}
               key={app.app_id}
             >
-              <AppCatalogAvatar app={app} className="size-12 text-lg" locale={locale} tile />
+              {/* The Kit's app-icon frame draws the tile's edge and shadow around the squircle mask. */}
+              <span className="ak-appicon-frame shrink-0">
+                <AppCatalogAvatar app={app} className="size-12 text-lg" locale={locale} tile />
+              </span>
               <span className="min-w-0 flex-1">
                 <span className="flex min-w-0 items-center gap-1 text-[0.9375rem] leading-snug font-semibold text-(--atum-ink)">
                   <span className="truncate">{appLocalizedCopy(app.name, locale, app.app)}</span>
