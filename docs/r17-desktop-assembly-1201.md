@@ -96,3 +96,16 @@ Run locally on the build volume with `node_modules` borrowed by an ignored symli
 - **P3, private producer refs.** The private producer's branch names and commit IDs are removed from this doc,
   `docs/ports/mobile-export-asr-c1-copy.md` (and its private platform branch name) and the wave 4s section of
   `docs/ports/mobile-export-wave4-copy.md`. Public export hashes and the manifest stay.
+
+## Review r2 (targeted, HOLD) fixes — coordinator, 1 Dec
+
+- **P1, replay precedence.** In the POST answer map, recovery now wins on every replay after an ambiguous answer:
+  a repeat `5xx`/timeout no longer reaches the plain retry row, and a `409` without a stored receipt no longer
+  resends again (that would loop). Both go to `P.deletionUnconfirmed` + `P.deletionContact` with the attempt kept
+  (`P.retry` stays available while the stored bearer, key and body are complete). The *first submission* rows are
+  marked as such, and the r1 disposition summary matches. No copy changed.
+- **P2, shipped Discover path.** The public build ships no producer for the renderer's `appSurface.catalog` bridge,
+  so the r1 test only pinned a renderer contract. The shipped Discover is the Matrix path (`matrix/app-roster.ts`,
+  fed by `shared/app-catalog.ts`'s parser, which keeps `roster_state`). New test in `matrix/app-roster.test.ts`:
+  a zero-mode surface-only app and a zero-mode Matrix-native app are listed next to a tagged `coming_soon`
+  placeholder, which never draws. The bridge comment and test name no longer claim a shipped producer.

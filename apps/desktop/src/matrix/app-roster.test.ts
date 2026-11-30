@@ -166,3 +166,16 @@ it('lists an entry marked available and never a coming-soon one', () => {
   expect(appRosterVisibility({ ...placeholder, has_surface: true }, preference('shown'))).toBe('hidden')
   expect(appRosterVisibility({ ...placeholder, bot: bot(1) }, preference('shown'))).toBe('hidden')
 })
+
+it('lists real zero-mode apps next to a tagged coming-soon placeholder, which never draws (review r2)', () => {
+  // The shipped Discover path: zero legacy modes alone must never hide an app. A surface-only app
+  // and a Matrix-native (addressed-only) app both have none; only `roster_state: 'coming_soon'` hides.
+  const surfaceOnly = descriptor(0, { supported_modes: [], has_surface: true })
+  const matrixNative = descriptor(1, { supported_modes: [], has_surface: false, matrix_room_context: 'addressed_only' })
+  const placeholder = comingSoon(2)
+  const apps = [surfaceOnly, matrixNative, placeholder]
+  const shown = Object.fromEntries(apps.map(app => [app.app_id, preference('shown')]))
+
+  expect(appRoster(apps, shown).map(app => app.app)).toEqual([surfaceOnly.app, matrixNative.app])
+  expect(appRosterVisibility(placeholder, shown[placeholder.app_id])).toBe('hidden')
+})

@@ -22,7 +22,9 @@ afterEach(() => {
 })
 
 describe('app catalog bridge', () => {
-  it('carries roster_state through from the bridge unchanged', async () => {
+  // The public build ships no producer for this bridge (see atum-app-catalog.ts); the shipped
+  // Discover path is covered in matrix/app-roster.test.ts. These pin the renderer-side contract only.
+  it('keeps roster_state when a bridge producer returns it', async () => {
     const apps = [entry('placeholder', { roster_state: 'coming_soon' }), entry('native', { roster_state: 'available' }), entry('surface')]
     const catalog = vi.fn().mockResolvedValue({ apps })
     ;(window as unknown as { hermesDesktop: { appSurface: { catalog: typeof catalog } } }).hermesDesktop = { appSurface: { catalog } }

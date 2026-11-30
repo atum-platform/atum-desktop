@@ -7,8 +7,10 @@ export interface DesktopAppCatalogEntry {
   availability: 'available' | 'unavailable'
   supported_modes: Array<'direct' | 'private_group' | 'shared_group'>
   link: { mode: 'none' | 'external_account'; state: 'never_linked' | 'linked' | 'unlinked' }
-  /** The catalog's owner-scoped presentation (`shared/app-catalog.ts` `roster_state`), carried
-   * through the bridge as given. Absent means `available`; only `coming_soon` is a placeholder. */
+  /** The catalog's owner-scoped presentation (`shared/app-catalog.ts` `roster_state`). The public
+   * build ships no producer for this `appSurface.catalog` bridge (the shipped Discover is the Matrix
+   * path, `matrix/app-roster.ts`, tested there); this field only matters if a producer returns it.
+   * Absent means `available`; only `coming_soon` is a placeholder. */
   roster_state?: 'available' | 'coming_soon'
 }
 type BridgeResult = { error: string } | { apps: DesktopAppCatalogEntry[] }
