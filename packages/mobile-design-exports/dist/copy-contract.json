@@ -2545,6 +2545,10 @@
     "desktop.matrixShell.agentHireTitle": [],
     "desktop.matrixShell.discover": [],
     "desktop.matrixShell.discoverUnavailable": [],
+    "desktop.settings.appearance.pet.off": [],
+    "desktop.settings.appearance.pet.on": [],
+    "desktop.settings.appearance.pet.roamDesc": [],
+    "desktop.settings.appearance.pet.roamTitle": [],
     "desktop.surfaces.comingSoon": [],
     "desktop.surfaces.comingSoonHelp": [],
     "desktop.timeline.delegationCountFinished": [

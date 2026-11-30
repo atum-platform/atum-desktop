@@ -1375,3 +1375,221 @@ Each `<id>` is a provider id the phone already has (`VoiceNoteProvider` raw valu
   (gitleaks 8.30.1 found no leaks) and metadata. An earlier draft shaped the names as a nested object, and the guard
   refused it: the `….local` key looks like a hostname to the guard. The formatter shape above replaced it before
   the commit was finalised. No `reviewed_blobs` entry was added.
+
+## Wave 4s: pets
+
+Branch `feat/mobile-export-wave4s-pets`, stacked on waves 4q and 4r (`feat/mobile-export-wave4q-refresh`, `3814bc0c`,
+desktop #204). Producer inputs are on atum-app `chore/mobile-export-wave4s-pets`, which starts from wave 4r's
+`12c450ac`. Both are local only. The record is in `wave4s/README.md` there.
+
+Owner, 30 Nov, on the phone: the pet shows but does not roam as on desktop, cannot be touched and cannot be hidden. The
+phone draws a still because the snapshot carried only the four Store previews (atum-mobile-client
+`docs/ports/w4-ak2-pets-place-ui.md`, "Missing export"). This wave exports what the phone needs to draw, move and
+answer the companion as desktop's chat stage does.
+
+### Desktop change: the engine's tuning is exported, nothing else
+
+`apps/desktop/shared/pet-engine/` is the engine the chat stage runs. Its boundary test keeps it free of DOM and React.
+Eleven module-level constants it already had are now `export`ed, so the producer can read them at runtime instead of
+copying numbers:
+
+- `behaviour.ts`: `STROLL_MIN_FRACTION`, `STROLL_MIN_PX`, `STROLL_TOWARD_ROOM`, `GESTURE_CHANCE`, `TEMPO_RANGES`,
+  `STATE_ALIASES`, `STATE_FALLBACKS`.
+- `lane.ts`: `ROAM_REFERENCE_PX`, `ROAM_SIZE_EXPONENT`, `STRIDE_PER_LOOP`.
+- `decide.ts`: `LEAP_DRIFT_PX`.
+
+No value and no caller changed, so desktop's pet moves and reads exactly as before. ESLint and the engine and pet tests
+pass (see Checks).
+
+### Added resources (manifest 44 → 50 members)
+
+All are additive. `schemaVersion` stays 1, and the phone importer's `validate()` accepts them as they are: it requires
+only that every file is listed with a matching SHA-256 and has a safe path. **The manifest schema is not extended.**
+
+| Path | What it is |
+|---|---|
+| `pets/<slug>/spritesheet.webp` (4) | `apps/desktop/assets/pets/<slug>/spritesheet.webp`, byte for byte. Lossless WebP, 1536 × 2912: eight 192 × 208 cells per row, 14 rows. iOS 14+ ImageIO decodes WebP, and the phone targets iOS 26. Draw cells with nearest-neighbour sampling, as the canvas does (`imageSmoothingEnabled = false`, `pet-sprite-canvas.tsx:299`). |
+| `pet-sprites.json` | One item per bundled pet, keyed `pet/<slug>` like `store-art.json`. |
+| `pet-engine.json` | The engine's behaviour numbers. |
+
+`pet-sprites.json` → `items["pet/<slug>"]` holds what desktop's main hands the chat stage for a bundled pet
+(`electron/matrix/pet-assets.ts:31` `readMatrixBundledPet`, which runs `hermes_cli/atum_pet_sprite.py`):
+`displayName`, `frameW` 192, `frameH` 208, `framesPerState` 6, `framesByRow` (the real frame count per row),
+`framesByState`, `loopMs` 1100, `size` (the pet's own multiplier), `stateRows` (row order in the sheet), `extraRows`,
+`anchor` (`footY`, `centerX` in cell pixels), `bounds` (opaque box per row, in cell pixels), `locomotion`, and
+`sizeClass` where `pet.json` declares one. It adds `resource`, `sha256`, `sheet` (`width`, `height`), `source`,
+`manifest` and `manifestSha256`, so the phone can check what it decodes. The person's scale is never in it: that is
+the binding's `scale`. Bailey and Mochi declare `sizeClass`, `anchor` and `bounds` in `pet.json`. For Gigi and Cookie
+the reader derives anchor and bounds from the sheet's pixels (`agent/pet/payload.py:156`). The producer keeps the
+reader's output as a checked derivative and fails as stale if a sheet or `pet.json` changes, like the Store PNGs.
+
+| Pet | `size` | `sizeClass` | Chat-stage size at scale 1 | Walk speed |
+|---|---:|---|---|---:|
+| Gigi | 1 | none | 89 × 96 | 64.7 px/s |
+| Cookie | 0.85 | none | 83 × 90 | 60.4 px/s |
+| Bailey | 2 | 210 pt | 197 × 214 | 143.3 px/s |
+| Mochi | 1.1 | 100 pt | 85 × 92 | 61.8 px/s |
+
+The sizes are `stageSize(frame, sprite, 'window')` (`stage.tsx:129`, `profile.ts:58`). The walk speed is
+`roamSpeed(width, loopMs)` (`stage.tsx:188`, `lane.ts:201`), which replaces the walk profile's 48 px/s for walking
+pets. All four walk.
+
+`pet-engine.json`, read from the engine's own exports (`sources` lists the seven files the bundle read):
+
+- `profiles.{walk,hop,float,fly}`: `profileFor(locomotion)` (`profile.ts:36`): `restChance`, `hopChance`, `dwell`
+  (`minMs`, `meanMs`, `maxMs`, an exponential draw clamped, `behaviour.ts:63`), `gestureChance`, `gestureWeights` and
+  `perchGestureWeights` (ordered `{pose, weight}`, read cumulatively, `behaviour.ts:152`), `routineChance`, `routines`
+  (the settle, stretch, patrol and lookout steps), `speedPxPerSecond`, `hopHeight`.
+- `stage`: `maxHeight` (`lane` 220, `window` 240, `overlay` 260; the chat uses `window`) and `referenceOpaqueRatio`
+  (119/208).
+- `roam`: `defaultHeightPx` 96, `maxHeightPx` 180, `referencePx` 208, `sizeExponent` 0.4 (`roamSize`, the size for a pet
+  without `sizeClass`), `controlGapPx` 8, `stridePerLoop` 0.8.
+- `stroll`: `minFraction` 0.45, `minPx` 110, `towardRoom` 0.85 (`pickStrollTarget`, `behaviour.ts:92`).
+- `leap`: `durationMs` 460, `runUpMinPx` 40, `driftPx` 16 (`decide.ts:27–32`).
+- `sleepAfterMs` 180000, `tempo` (per pose `{min, max}` loop multiplier, `behaviour.ts:283`), `poses.aliases` and
+  `poses.fallbacks` (sleep → lounging → waiting, carried → idle, `behaviour.ts:316`).
+- `scale`: `default` 1 (`MATRIX_PET_DEFAULT_SCALE`), `drawDefault` 0.33. `bundledPets`: gigi, cookie, bailey, mochi.
+
+### Behaviour the phone matches that desktop writes inline
+
+These are literals in desktop's code, not constants, so they are recorded here rather than in the data.
+
+- **Where she lives.** `agent-pet.tsx:116` reserves a 32 px row (`h-8`) above the composer, 40 px in from each side
+  (`px-10`), max 700 px wide, and only while a pet shows or the picker is open. The stage itself is portalled to the
+  chat pane (`data-pet-stage-root`, `shell-frame.tsx:279`), so she walks over the whole column's foot. The floor is the
+  pane's bottom edge (`dom-world.ts:125`), and the composer is a perch she can hop onto
+  (`dom-world.ts:155`). Nothing draws over her except full-chat layers (`stage.tsx:72`, z 25).
+- **Start.** Her last resting place for that agent, from this Mac's `localStorage`
+  (`atum.matrix.pet-stage-position.v1:<principal>`, `rest.ts:12`). Otherwise 18 % of the free width from the leading
+  edge, on the floor (`rest.ts:111`). The position is local only and is never synced.
+- **Work.** `decide.ts:446`: working → `run` in place, waiting → `waiting` with a "Your turn" bubble, failed → `failed`
+  for 30 s (`presentation.ts:7`). Commands (wave, sit, lounge from the menu, or the pet chat's actions) hold their pose
+  for 1800 ms (`decide.ts:295`). Sit is the `waiting` row and lounge the `lounging` row (`decide.ts:287`).
+- **Walk rows.** A walk draws `running-right` or `running-left`, never mirrored. A sheet without them mirrors
+  `running` (`pet-sprite-canvas.tsx:76`). The frame step is `loopMs × tempo / frames` for the row, never under 16 ms
+  (`pet-sprite-canvas.tsx:285`).
+- **Touch.** Press on the painted current row's bounds (`hit-box.ts:4`) to pick her up. She shows `carried` while
+  held (`stage.tsx:512`). On release she settles on the nearest floor or perch (`rest.ts:75`) and stays put for
+  1000 ms (`stage.tsx:584,593`). A press that moves less than 4 px is a click (`stage.tsx:553`). The click opens the
+  pet chat, the menu's first item (`agent-pet.tsx:127`).
+- **Still.** Reduce Motion, or an open menu or picker, keeps her standing and idle (`stage.tsx:412`,
+  `decide.ts:383`). Idle past 3 min she sleeps (`stage.tsx:298`).
+- **Roaming off** (`app.pet_roaming` false) docks her at one point beside the paw and turns off rests, hops,
+  routines and gestures (`stage.tsx:353`, `dom-world.ts:133`).
+
+### What each pet menu item does
+
+Right-click on the pet (`menu.tsx:23`) and the paw popover's Actions (`menu.tsx:39`) show the same list, built in
+`actions.ts:112`. On the phone this is the long-press menu.
+
+| Item | Key (`src.matrix.pet-copy.petCopy.`) | Does | Disabled when |
+|---|---|---|---|
+| Chat with ‹name› | `chatWith` (string) | Opens the glass pet chat (`glass-chat.tsx`), a pet-scoped route, never an agent room send | no pet shown, or no chat route |
+| Wave / Sit / Lounge | `wave`, `sit`, `lounge` | Sends that command to the stage once and closes the picker | no pet shown |
+| Change companion | `change` | Opens the picker | never |
+| Size | `size` | Opens the picker with the size slider focused | the agent has no chosen pet (`pet.ref`) |
+| Pop out | `src.matrix.pet.overlay-copy.petOverlayCopy.popOut` | Moves her to a desktop-wide window. Mac only: the phone leaves it out | no pet shown |
+| Hide / Show | `hide` when shown, `show` when not | Writes the agent's binding with `enabled` flipped | no binding, or the account can't edit |
+| Pet Store | `store` | Opens Discover's apps (`app.tsx:6127`) | no Store |
+| Settings | `settings` | Opens the assistant's card, where its pet and check-ins change (`app.tsx:9160`) | no handler |
+
+The picker (`popover.tsx`) also has: pet thumbnails (`choose`, each writes `{ref, enabled: true, scale}`), `none`
+(writes `{ref: null, enabled: false}`), a Show companion checkbox (`visible`, writes `enabled`), and the Size slider
+(`size`, 0.1–3, step 0.01, shown as a whole percent, saved with `save`). Its status line uses `loading`, `saved`,
+`offline`, `asset`, `visit`, `cache`, `unavailable`, `conflict` and `retry`. A failed action shows
+`petOverlayCopy.failed`. The paw's state reads `hidden`, `asleep` or `visible`.
+
+### Where hide, size and roaming are stored
+
+- **Hide/Show and Size: the platform, per agent, synced through the account.** Both write the agent's pet binding
+  `{ref, enabled, scale}` with `PUT /agents/<agent>/pet` and `expected_revision` (`agent-definition.ts:719`). Desktop
+  accepts the write only if the reply is `explicit` and repeats `enabled` and `scale`. Desktop keeps a cached copy for
+  offline reads, but the platform decides (`electron/matrix/pets.ts:44`). A hidden pet draws nothing. A thumbnail
+  choice or the Show companion checkbox brings her back.
+- **Roaming: the account's portable `app.pet_roaming`, synced** (`account-preferences-sync.tsx:281`). The Settings
+  page's Roam switch writes it (`pet-settings.tsx:351`). The chat stage only reads it (`MatrixPetView.roaming`, absent
+  means on).
+- **Local only:** her resting position (`rest.ts:12`), and the pop-out's reply previews and window position
+  (`electron/matrix/pet-overlay-preferences.ts:10`, "no platform preference or account sync"). The phone needs none of
+  these.
+
+### Copy
+
+- **Added 4, refreshed 0, removed 0. Catalog 4387 → 4391.** `copy-contract.json` gains 4 parameter entries (no
+  arguments). `copy-inventory.json` adds a `picks` list to each of the five i18n rows.
+  `desktop.settings.appearance.pet.` + `roamTitle`, `roamDesc`, `on`, `off`: the Roam switch's words. Desktop's
+  `settings` i18n scope can't be read whole (some locales lack keys), so the producer now reads named leaves of it
+  (`I18N_PICKS`).
+
+| Key | en | ja | zh | zh-Hant |
+|---|---|---|---|---|
+| `roamTitle` | Roam | 散歩 | 漫游 | 漫遊 |
+| `roamDesc` | Let the pet wander the window on its own while idle. | アイドル中にペットがウィンドウ内を自由に歩き回ります。 | 空闲时让宠物自己在窗口内四处走动。 | 閒置時讓寵物自己在視窗內四處走動。 |
+| `on` | On | オン | 开启 | 開啟 |
+| `off` | Off | オフ | 关闭 | 關閉 |
+
+  `vi` is the English. `vi.ts` has no `settings.appearance.pet` table, so desktop draws English there.
+- **Already exported, now pinned for the phone.** Every pet menu, picker and pet chat key above was already public.
+  The producer's `phone-chat-keys.json` now lists 41 of them with their argument kinds, plus the four new keys, so a
+  desktop rename fails the producer instead of leaving the phone with a missing key. These are the 40 `petCopy` keys in
+  the menu, picker and chat tables above and in the pet chat (`chatInput`, `send`, `sendFailed`, `thinking`, `busy`,
+  `noProtons`, `topUp`, `missingPet`, `closeChat`, `listening`, `notSent`, `tryAgain`), plus `petOverlayCopy.failed`.
+
+### Not exported, and why
+
+- **The pop-out overlay** (`src/app/pet-overlay/use-screen-roam.ts`, `pet-overlay-app.tsx`): it moves a transparent
+  window around the Mac's displays and Dock (`COMMIT_MS` 33, `SURFACE_REFRESH_MS` 4000, `PET_PADDING_BOTTOM` 24). The
+  phone has no desktop. Its in-chat walk is the chat stage above, not this.
+- **The chat stage's world model** (`dom-world.ts`, `surface-model.ts`) reads DOM markers. The phone builds its own
+  world from its layout: floor, composer perch, and the areas she must not cover.
+- **Personal (hatched) pets' bytes**: still no owner-authenticated route (the phone doc's "Missing route").
+- **Hatching, photo drafts and the pet's own purchases**: not in this wave's phone scope. Their keys were already
+  exported in wave 1.
+- **The look rows** (`look-0`, `look-1`) are in the sheet and in `framesByRow`, but the chat stage never draws them.
+- **`pet.json`'s `description`** is English-only data that desktop's stage doesn't show.
+
+### Gaps
+
+- `vi` shows the Roam words in English until desktop translates `settings.appearance.pet` in `vi.ts`. A refresh wave
+  then carries them.
+- The engine is exported as numbers, not code. The phone ports `decide.ts`, `motion.ts`, `lane.ts` and
+  `behaviour.ts` and reads the numbers. A change to the engine's logic needs a phone change as well as a repin.
+
+### For the phone repin
+
+- **Manifest SHA-256: `cb8816fe51ec670cd50c1ef5b1c3c6bf4f4faa092b079f10b9fedeaa022a82c8`** (was
+  `a1f8f9d118940e23ea26ed8f2e3db82ce800ac565dcb805c54f70fe9f4c666f8`). 50 members.
+- New: `pet-engine.json` `2d82cd34…`, `pet-sprites.json` `6baac479…`, `pets/bailey/spritesheet.webp` `fae9a5f6…`,
+  `pets/cookie/spritesheet.webp` `073a192d…`, `pets/gigi/spritesheet.webp` `7c06f7a9…`, `pets/mochi/spritesheet.webp`
+  `709742b3…`.
+- Changed: `Localizable.xcstrings` `84fca67d…` (was `2fd969b3…`), `copy-contract.json` `23d95382…` (was `f822e176…`),
+  `copy-inventory.json` `e9a72d8b…` (was `aa198f17…`).
+- The phone's `AtumDesign` package copies `Vendor/AtumDesign` as a folder (`ios/Package.swift:15`), so the new files
+  ship with no project change. `AgentPetArt` can switch from the `store-art.json` still to the `pet-sprites.json` item
+  of the same ID.
+
+### Checks
+
+- **Producer.** Run in a scratch root holding this branch's `apps/desktop`, `packages/atum-kit` and
+  `packages/model-client`, the root `package.json` and ESLint config (`git archive` of the branch's tree), and the
+  producer package without `dist`. Dependencies came from the same installed desktop checkout as waves 4q and 4r, on
+  Node 22.23.1. The eleven usual throwaway `circle` glyph aliases were added for this run only.
+  - `export.mjs` 0, `--check` 0, and `node --test --test-concurrency=1 test/*.test.mjs` 61/61, including the new
+    `test/pet-export.test.mjs`.
+  - `derive:pet-sprites` and `derive:pet-sprites:check` exited 0 in the atum-app worktree (desktop's reader, Python
+    3.14.7, Pillow 12.1.1).
+  - `wave4s/splice4-drift.mjs` printed `{"added":4,"refreshed":0,"removed":0,"resources":6,"strings":4391,"members":50}`.
+    Two trial runs into fresh copies of this branch's base dist came out byte-identical.
+- **Phone importer.** `validate()` from atum-mobile-client `scripts/import-design-exports` (main, read only) accepts
+  this branch's export, read with `git archive` as the importer reads it: 51 files, 50 manifest entries. It was
+  called directly, so nothing was installed.
+- **Desktop, scoped**, with the borrowed `node_modules`:
+  - ESLint 9.39.4 on `behaviour.ts`, `lane.ts` and `decide.ts`: 0 problems.
+  - Vitest 4.1.12 on `shared/pet-engine/` (boundary, decide, profile), `src/matrix/pet/rest.test.ts`,
+    `src/matrix/pet-roam.test.ts`, `src/matrix/pet-stroll.test.tsx`, `src/components/pet/roam-behavior.test.ts` and
+    `src/matrix/pet/menu.test.tsx`: 8 files and 103 tests, and all pass.
+  - **Not run:** the whole-project `npm run typecheck` and `npm run lint`. Hosted CI runs them.
+- **Outbound guard:** `python3 scripts/public_guard.py --base origin/feat/mobile-export-wave4q-refresh --head HEAD`
+  exited 0 on this branch's single wave 4s commit (raw paths and modes, ancestry, identifiers, secrets with gitleaks,
+  and metadata). The four sheets are the same blobs as `apps/desktop/assets/pets/`, already public. No `reviewed_blobs`
+  entry was added.
