@@ -99,11 +99,25 @@ describe('the assistant card’s daily cap row', () => {
     expect(line.textContent).not.toMatch(/dừng|tạm ngưng/)
   })
 
-  it('reads 0 as no limit', () => {
+  it('offers an optional cap when the server returns unlimited', () => {
     renderRow(UNLIMITED)
 
+    expect(screen.getByRole('button', { name: /Đặt hạn mức chi tiêu/ })).toBeTruthy()
     expect(screen.getByText('Không giới hạn')).toBeTruthy()
     expect(screen.queryByText(/250\.000/)).toBeNull()
+  })
+
+  it('sets an explicit amount from the uncapped state', async () => {
+    renderRow(UNLIMITED, 'en')
+
+    fireEvent.click(screen.getByRole('button', { name: /Set a spending cap/ }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'No limit' }))
+    fireEvent.input(within(dialog).getByLabelText('Protons per day'), { target: { value: '150000' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(save).toHaveBeenCalledWith(AGENT, 150000))
+    expect(await screen.findByRole('button', { name: /Daily limit/ })).toBeTruthy()
   })
 
   it('speaks English for the row and shows no nearly-reached warning at 80%', () => {
@@ -134,6 +148,7 @@ describe('the assistant card’s daily cap row', () => {
     exhausted.unmount()
 
     renderRow(UNLIMITED, 'en')
+    expect(screen.getByRole('button', { name: /Set a spending cap/ })).toBeTruthy()
     expect(screen.getByText('No limit')).toBeTruthy()
     expect(screen.queryByText(/250,000/)).toBeNull()
   })
