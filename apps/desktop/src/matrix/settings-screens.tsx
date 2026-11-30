@@ -23,7 +23,13 @@ import {
 } from './drive-finder'
 import type { MatrixSettingsPane, SettingsSectionId } from './settings-index'
 import { useSettingsIndexCopy } from './settings-index-copy'
-import { $teamSpaceSettingsSummary, requestTeamSpaceSettings, startWorkSettingsTrip, type TeamSpaceSettingsTab } from './settings-requests'
+import {
+  $teamSpaceSettingsSummary,
+  requestAssistantMcpSettings,
+  requestTeamSpaceSettings,
+  startWorkSettingsTrip,
+  type TeamSpaceSettingsTab
+} from './settings-requests'
 import { SettingsLinkRow, SettingsRow, SettingsSection } from './settings-row'
 import { $matrixStoreShelfRequest } from './store/top-up'
 import { writeLastCompanyId } from './team-space/company-switcher'
@@ -133,10 +139,13 @@ export function ChatSettingsSection({
  */
 export function WorkSettingsSection({
   bridge = window.atumMatrix?.work,
+  mcpAssistant,
   onClose,
   onSelect
 }: {
   bridge?: { openSettings?(page: WorkSettingsPage): Promise<void> }
+  /** The assistant Work works with, when its MCP servers can be managed from Settings › Advanced. */
+  mcpAssistant?: { principal: string; name: string }
   onClose(): void
   onSelect(section: SettingsSectionId): void
 }) {
@@ -202,6 +211,16 @@ export function WorkSettingsSection({
             </SettingsLinkRow>
           ))}
         </SettingsSection>
+        {mcpAssistant && (
+          <SettingsSection>
+            <LinkRowWithHelp
+              data-matrix-settings-link="assistant-mcp"
+              help={copy.workMcpHelp(mcpAssistant.name)}
+              onClick={() => requestAssistantMcpSettings(mcpAssistant.principal)}
+              title={copy.workMcp}
+            />
+          </SettingsSection>
+        )}
         <SettingsSection>
           <LinkRowWithHelp
             data-matrix-settings-work-page="general"

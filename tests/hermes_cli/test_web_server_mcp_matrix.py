@@ -253,3 +253,34 @@ def test_bare_native_reload_rpc_refreshes_all_profile_overlays_after_confirm(hom
     ]
     assert len(refreshes) == 1
     assert agent.system_prompt == "retained-prefix" and agent.tools == ["retained-tool"]
+
+
+def test_tool_switch_writes_the_selected_home_filter_and_the_probe_reports_it(client, homes, connector):
+    add(client, command="example-mcp", args=[], env={})
+    route = "/api/mcp/servers/demo/tools"
+    off = client.put(route, params={"profile": "owned"}, json={"tool": "demo-tool", "enabled": False})
+    assert off.status_code == 200
+    assert cfg(homes["owned"])["mcp_servers"]["demo"]["tools"] == {"exclude": ["demo-tool"]}
+    assert not cfg(homes["default"]).get("mcp_servers")
+    probe = client.post("/api/mcp/servers/demo/test", params={"profile": "owned"}).json()
+    assert probe["tools"][0]["name"] == "demo-tool" and probe["tools"][0]["enabled"] is False
+    on = client.put(route, params={"profile": "owned"}, json={"tool": "demo-tool", "enabled": True})
+    assert on.status_code == 200
+    assert "tools" not in cfg(homes["owned"])["mcp_servers"]["demo"]
+    assert client.post("/api/mcp/servers/demo/test", params={"profile": "owned"}).json()["tools"][0]["enabled"] is True
+    assert client.put("/api/mcp/servers/missing/tools", params={"profile": "owned"},
+                      json={"tool": "demo-tool", "enabled": False}).status_code == 404
+    assert client.put(route, params={"profile": "owned"}, json={"tool": "demo-*", "enabled": False}).status_code == 400
+
+
+def test_tool_switch_keeps_an_include_list_and_refuses_a_pattern_it_cannot_undo():
+    from hermes_cli.web_routers.mcp import toggle_tool_filter
+
+    server = {"command": "x", "tools": {"include": ["a"]}}
+    assert toggle_tool_filter(server, "b", True)["tools"] == {"include": ["a", "b"]}
+    # Switching the last included tool off keeps the (now empty) whitelist: nothing registers.
+    assert toggle_tool_filter(server, "a", False)["tools"] == {"include": []}
+    assert server["tools"] == {"include": ["a"]}
+    with pytest.raises(ValueError):
+        toggle_tool_filter({"tools": {"exclude": ["read_*"]}}, "read_file", True)
+    assert toggle_tool_filter({"tools": {"exclude": ["read_*"]}}, "write", False)["tools"] == {"exclude": ["read_*", "write"]}

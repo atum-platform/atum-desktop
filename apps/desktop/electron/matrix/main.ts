@@ -353,6 +353,7 @@ import {
   type MatrixReenrollReason,
   reenrollMatrixAgent
 } from './agent-reenroll'
+import { MatrixAgentMcp, registerMatrixAgentMcpIpc, requestNativeAgentMcp } from './agent-mcp'
 import {
   MatrixAgentRoutines,
   MatrixNativeAgentRoutines,
@@ -13254,6 +13255,21 @@ const agentRoutines = new MatrixAgentRoutines({
   ownerZone: () => account.ownerTimeZone()
 })
 
+/**
+ * A cloud assistant's MCP servers (agent-mcp.ts): its own Hermes on its cloud computer, through the
+ * existing owner agent-control route. Only assistants with a host runtime have one to manage.
+ */
+const agentMcp = new MatrixAgentMcp({
+  agents: () => allAgents().flatMap(each =>
+    !each.closed && each.agentPrincipal && hostRuntimeAgents.has(each.agentPrincipal) ? [each.agentPrincipal] : []),
+  request: (principal, command, signal) => account.s1Request(
+    (token, base, requestSignal) =>
+      requestNativeAgentMcp(base, token, principal, command, requestSignal, (url, init) => session.defaultSession.fetch(url, init)),
+    signal
+  ),
+  failureLog: message => console.warn(message)
+})
+
 /** Keep the live shell on the same canonical photo returned by the platform, then reconcile the
  * full roster in the background. Matrix profile media is not an assistant-photo authority. */
 async function writeCanonicalAgentAvatar(
@@ -17967,6 +17983,7 @@ async function start() {
   )
   registerMatrixAssistantCardsIpc(ipcMain, assistantCards, event => requireMatrixCaller(event, ui?.webContents, UI_URL))
   registerMatrixAgentRoutinesIpc(ipcMain, agentRoutines, event => requireMatrixCaller(event, ui?.webContents, UI_URL))
+  registerMatrixAgentMcpIpc(ipcMain, agentMcp, event => requireMatrixCaller(event, ui?.webContents, UI_URL))
   process.on('uncaughtExceptionMonitor', error => {
     desktopServices?.error({ operation: 'main', kind: error.name, stack: error.stack })
     desktopServices?.crashed()
