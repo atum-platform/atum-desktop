@@ -2,17 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { NoticeBand } from '@/components/ui/error-state'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { type Locale, useI18n } from '@/i18n'
-import { RefreshCw, X } from '@/lib/icons'
+import { RefreshCw } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import type {
   MatrixGoogleConnectionBridge,
-  MatrixGoogleConnectionContext,
   MatrixGoogleConnectionError,
   MatrixGoogleConnectionResult,
   MatrixGoogleConnectionSource,
@@ -54,7 +52,6 @@ interface GoogleConnectionsCopy {
   /** Until Google finishes reviewing Atum, people see its unverified-app screen. */
   disclosureWarning: string
   freeWarning: string
-  dismiss: string
   /** The assistant line (MatrixSnapshot.googleAssistant). */
   assistant: {
     ready: string
@@ -93,7 +90,6 @@ const copy: Record<Locale, GoogleConnectionsCopy> = {
     allow: 'Allow',
     disclosureWarning: 'If Google warns you, choose Advanced → Continue.',
     freeWarning: 'Connecting Google pauses any assistant using Atum Free.',
-    dismiss: 'Dismiss',
     assistant: {
       ready: 'Your assistant uses shared Google data with approval.',
       connect: 'Connect Google for calendar, email and files.',
@@ -129,7 +125,6 @@ const copy: Record<Locale, GoogleConnectionsCopy> = {
     allow: 'Cho phép',
     disclosureWarning: 'Nếu Google cảnh báo, chọn Nâng cao → Tiếp tục.',
     freeWarning: 'Kết nối Google sẽ tạm dừng các trợ lý đang dùng Atum Free.',
-    dismiss: 'Đóng',
     assistant: {
       ready: 'Trợ lý dùng dữ liệu Google khi bạn đồng ý.',
       connect: 'Kết nối Google cho lịch, email và tệp.',
@@ -165,7 +160,6 @@ const copy: Record<Locale, GoogleConnectionsCopy> = {
     allow: '允许',
     disclosureWarning: '如果 Google 发出警告，请选择“高级”→“继续”。',
     freeWarning: '连接 Google 会暂停正在使用 Atum Free 的助手。',
-    dismiss: '关闭',
     assistant: {
       ready: '助手经你同意后使用 Google 数据。',
       connect: '连接 Google 日历、邮件和文件。',
@@ -201,7 +195,6 @@ const copy: Record<Locale, GoogleConnectionsCopy> = {
     allow: '允許',
     disclosureWarning: '如果 Google 顯示警告，請選擇「進階」→「繼續」。',
     freeWarning: '連接 Google 會暫停正在使用 Atum Free 的助理。',
-    dismiss: '關閉',
     assistant: {
       ready: '助理經你同意後使用 Google 資料。',
       connect: '連接 Google 日曆、郵件和檔案。',
@@ -237,7 +230,6 @@ const copy: Record<Locale, GoogleConnectionsCopy> = {
     allow: '許可',
     disclosureWarning: 'Google の警告が出たら、「詳細」→「続行」を選んでください。',
     freeWarning: 'Google に接続すると、Atum Free を使っているアシスタントが一時停止します。',
-    dismiss: '閉じる',
     assistant: {
       ready: '承認した Google データをアシスタントが使います。',
       connect: 'Google の予定、メール、ファイルに接続します。',
@@ -260,17 +252,14 @@ export function accountUsesAtumFree(agents: MatrixSnapshot['agents']): boolean {
   )) ?? false
 }
 
+export function matrixGoogleFreeWarning(locale: Locale): string {
+  return copy[locale].freeWarning
+}
+
 export function MatrixGoogleFreeWarning({ className }: { className: string }) {
   const { locale } = useI18n()
 
   return <span className={className}>{copy[locale].freeWarning}</span>
-}
-
-/** Session-scoped: switching chats must not resurrect a chip the person dismissed. */
-const dismissedNudgeScopes = new Set<string>()
-
-export function resetMatrixGoogleNudgeDismissals(): void {
-  dismissedNudgeScopes.clear()
 }
 
 type ViewState = 'error' | 'idle' | 'loading' | 'ready' | 'unavailable'
@@ -355,118 +344,6 @@ export function MatrixGoogleDisclosure({
       <p className="atum-settings-row-help" data-matrix-google-warning>
         {text.disclosureWarning}
       </p>
-    </div>
-  )
-}
-
-/**
- * The same compact Google chip for first run and a conversation-time offer. One click starts
- * Google's own consent flow. The unverified-app hint is a tooltip, never another line to read.
- */
-export function MatrixGoogleConnectNudge({
-  access,
-  bridge = defaultBridge(),
-  context,
-  placement = 'conversation',
-  scope = 'default',
-  usesAtumFree = false
-}: {
-  access: MatrixGoogleAssistantAccess | undefined
-  bridge?: MatrixGoogleConnectionBridge
-  context?: MatrixGoogleConnectionContext
-  placement?: 'conversation' | 'greeting'
-  scope?: string
-  usesAtumFree?: boolean
-}) {
-  const { locale } = useI18n()
-  const text = copy[locale]
-  const live = useRef(true)
-  const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const [dismissed, setDismissed] = useState(() => dismissedNudgeScopes.has(scope))
-
-  useEffect(() => {
-    live.current = true
-
-    return () => {
-      live.current = false
-    }
-  }, [])
-
-  useEffect(() => {
-    setDismissed(dismissedNudgeScopes.has(scope))
-  }, [scope])
-
-  const dismiss = () => {
-    dismissedNudgeScopes.add(scope)
-    setDismissed(true)
-  }
-
-  if (!bridge || dismissed || !matrixGoogleConnectOffered(access)) {
-    return null
-  }
-
-  const connect = () => {
-    setPending(true)
-    setFailed(false)
-    const request = context ? bridge.connect('google', context) : bridge.connect('google')
-
-    void request
-      .then(result => {
-        if (!live.current) {
-          return
-        }
-
-        if (result.status?.sources.some(source => source.state === 'connected' && source.enabled)) {
-          dismiss()
-        } else if (result.error === 'cancelled' || result.error === 'denied') {
-          dismiss()
-        } else if (result.error) {
-          setFailed(true)
-        }
-      })
-      .catch(() => live.current && setFailed(true))
-      .finally(() => live.current && setPending(false))
-  }
-
-  return (
-    <div
-      className={
-        placement === 'greeting' ? 'mt-4 flex w-full flex-col items-start' : 'mx-auto mb-2 w-full max-w-[47rem] px-4'
-      }
-      data-matrix-google-nudge
-      data-placement={placement}
-    >
-      {usesAtumFree && <MatrixGoogleFreeWarning className="atum-settings-row-help mb-1.5" />}
-      <div className="inline-flex h-8 items-center overflow-hidden rounded-full border border-(--atum-line) text-(length:--atum-t-control) text-(--atum-ink-soft)">
-        <Tip label={text.disclosureWarning}>
-          <button
-            aria-busy={pending || undefined}
-            className="h-full px-3.5 transition-colors duration-150 hover:bg-(--atum-hover) hover:text-(--atum-ink) focus-visible:bg-(--atum-hover) focus-visible:text-(--atum-ink) disabled:pointer-events-none disabled:opacity-50"
-            disabled={pending}
-            onClick={connect}
-            type="button"
-          >
-            {pending ? text.connecting : text.connect}
-          </button>
-        </Tip>
-        <Tip label={text.dismiss}>
-          <button
-            aria-label={text.dismiss}
-            className="grid h-full w-7 place-items-center border-s border-(--atum-line) transition-colors duration-150 hover:bg-(--atum-hover) hover:text-(--atum-ink) focus-visible:bg-(--atum-hover) focus-visible:text-(--atum-ink) disabled:pointer-events-none disabled:opacity-50"
-            disabled={pending}
-            onClick={dismiss}
-            type="button"
-          >
-            <X aria-hidden className="size-3" />
-          </button>
-        </Tip>
-      </div>
-      {failed && (
-        <NoticeBand className="mt-2" role="status" tone="failure">
-          {text.actionFailed}
-        </NoticeBand>
-      )}
     </div>
   )
 }
@@ -869,6 +746,7 @@ export function MatrixGoogleConnectionSettings({
               />
               {sources.map(source => {
                 const kind = text.sources[source.kind]
+
                 // Gmail, Drive and the main calendar are the account itself (named above);
                 // any other calendar shows its own name under the word Calendar.
                 const ownName =
