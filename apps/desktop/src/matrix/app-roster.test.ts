@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import type { AppBotDescriptor, AppDescriptor, AppRosterState } from '../../shared/app-catalog'
 import type { AppShortcutState } from '../../shared/app-shortcuts'
 
-import { appRoster, appRosterKind, appRosterVisibility } from './app-roster'
+import { appRoster, appRosterVisibility } from './app-roster'
 
 function descriptor(n: number, extra: Partial<AppDescriptor> = {}): AppDescriptor {
   return {
@@ -73,7 +73,7 @@ it('offers addressed-only chat shortcuts without requiring a browser pane or leg
   expect(appRoster([{ ...chat, matrix_room_context: null, has_surface: true }], shown)).toHaveLength(1)
 })
 
-it('uses one default table for live apps, bots and coming-soon rows', () => {
+it('uses one default table for live apps and bots, and never lists a coming-soon entry', () => {
   const live = descriptor(0, { roster_default: true })
   const appBot = descriptor(1, { bot: bot(1), roster_default: true })
   const placeholder = comingSoon(2, { roster_default: true })
@@ -85,8 +85,7 @@ it('uses one default table for live apps, bots and coming-soon rows', () => {
   expect(appRoster([live, appBot], ready([live, appBot])).map(app => app.app_id)).toEqual([live.app_id, appBot.app_id])
   expect(appRoster(noDefault, ready(noDefault))).toEqual([])
   expect(appRoster([placeholder], ready([placeholder]))).toEqual([])
-  expect(appRosterKind(placeholder)).toBe('coming_soon')
-  expect(appRosterVisibility(placeholder, ready([placeholder])[placeholder.app_id])).toBe('shown')
+  expect(appRosterVisibility(placeholder, ready([placeholder])[placeholder.app_id])).toBe('hidden')
   expect(appRosterVisibility(placeholder, preference('hidden'))).toBe('hidden')
 })
 
@@ -97,7 +96,9 @@ it('keeps explicit Matrix preferences above every server default', () => {
 
   expect(appRosterVisibility(live, preference('shown'))).toBe('shown')
   expect(appRosterVisibility(appBot, preference('shown'))).toBe('shown')
-  expect(appRosterVisibility(placeholder, preference('shown'))).toBe('shown')
+  // Owner, 30 Nov 2026: coming-soon entries are not listed, even when explicitly shown.
+  expect(appRosterVisibility(placeholder, preference('shown'))).toBe('hidden')
+  expect(appRoster([placeholder], { [placeholder.app_id]: preference('shown') })).toEqual([])
   expect(appRosterVisibility(placeholder, preference('hidden'))).toBe('hidden')
   expect(appRosterVisibility({ ...live, roster_default: true }, preference('hidden'))).toBe('hidden')
   expect(appRosterVisibility({ ...appBot, roster_default: true }, preference('hidden'))).toBe('hidden')
@@ -153,16 +154,15 @@ it('applies a server default toggle to the same binary while leaving the person 
   expect(pinnedHidden).toEqual({ [shown.app_id]: preference('hidden') })
 })
 
-it('treats coming-soon as a presentation state independent of executable availability', () => {
+it('lists an entry marked available and never a coming-soon one', () => {
   const availableLegacy = descriptor(0)
   const markedAvailable: AppDescriptor = { ...availableLegacy, roster_state: 'available' as AppRosterState }
 
-  expect(appRosterKind(availableLegacy)).toBe('live')
-  expect(appRosterKind(markedAvailable)).toBe('live')
+  expect(appRosterVisibility(availableLegacy, preference('default'))).toBe('shown')
   expect(appRosterVisibility(markedAvailable, preference('default'))).toBe('shown')
 
   const placeholder = comingSoon(1)
-  // Even an explicit show cannot turn a hand-built non-inert coming-soon row into presentation.
+  // Not even a hand-built coming-soon descriptor that claims a surface or a bot is listed.
   expect(appRosterVisibility({ ...placeholder, has_surface: true }, preference('shown'))).toBe('hidden')
   expect(appRosterVisibility({ ...placeholder, bot: bot(1) }, preference('shown'))).toBe('hidden')
 })

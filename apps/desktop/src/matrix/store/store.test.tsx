@@ -470,7 +470,7 @@ describe('Matrix Store', () => {
     expect(window.document.querySelector('[data-store-item] .atum-store-art')?.hasAttribute('data-face')).toBe(false)
   })
 
-  it('says in one line why an app is dimmed, and dims none that works', () => {
+  it('says in one line why an app is dimmed, dims none that works, and lists no coming-soon entry', () => {
     const copy = matrixStoreCopy('en')
     const soon: AppDescriptor = {
       ...moon,
@@ -490,11 +490,14 @@ describe('Matrix Store', () => {
     const row = (app: AppDescriptor) => window.document.querySelector<HTMLElement>(`[data-store-app="${app.app_id}"]`)!
     expect(row(moon).hasAttribute('data-store-app-dimmed')).toBe(false)
     expect(row(moon).querySelector('[data-store-app-reason]')).toBeNull()
-    expect(row(soon).hasAttribute('data-store-app-dimmed')).toBe(true)
-    expect(row(soon).querySelector('[data-store-app-reason]')?.textContent).toBe(en.surfaces.comingSoon)
-    // The reason takes the subtitle's place: one line, never two.
-    expect(row(soon).textContent).not.toContain('Photo journal')
+    // Owner, 30 Nov 2026: a presentation-only coming-soon entry is not drawn at all.
+    expect(row(soon)).toBeNull()
+    expect(window.document.body.textContent).not.toContain('Lumen')
+    expect(window.document.body.textContent).not.toContain(en.surfaces.comingSoon)
+    expect(row(paused).hasAttribute('data-store-app-dimmed')).toBe(true)
     expect(row(paused).querySelector('[data-store-app-reason]')?.textContent).toBe(copy.unavailable)
+    // The reason takes the subtitle's place: one line, never two.
+    expect(row(paused).textContent).not.toContain('Photo journal')
   })
 
   it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)(
