@@ -2558,8 +2558,8 @@
         "vi": "Tài khoản, lịch sử mã hóa trên máy chủ, không gian đám mây và đăng ký. Hoàn tất xóa trong 30 ngày."
       },
       "effectiveSource": {
-        "en": "Account, encrypted server history, cloud workspace and enrolment. Deletion completes within 30 days.",
-        "vi": "Tài khoản, lịch sử mã hóa trên máy chủ, không gian đám mây và đăng ký. Hoàn tất xóa trong 30 ngày."
+        "en": "Your account and profile, encrypted chat history on our servers, your Atum Drive files, and your assistants and cloud workspace.",
+        "vi": "Tài khoản và hồ sơ, lịch sử trò chuyện mã hóa trên máy chủ, tệp trong Atum Drive, trợ lý và không gian đám mây của bạn."
       }
     },
     "deletionRows1Label": {
@@ -2596,8 +2596,8 @@
         "vi": "Hồ sơ thanh toán bắt buộc: tối đa 10 năm. Bản sao lưu: tối đa 30 ngày. Báo cáo lỗi chưa thể xóa theo người dùng: tối đa 90 ngày. Bản sao người khác đã nhận, bộ nhớ và thông tin xác thực trên máy Mac có thể còn."
       },
       "effectiveSource": {
-        "en": "Required billing records: up to 10 years. Backups: up to 30 days. Error reports where user deletion is unavailable: up to 90 days. Copies others received, local Mac memory and credentials may remain.",
-        "vi": "Hồ sơ thanh toán bắt buộc: tối đa 10 năm. Bản sao lưu: tối đa 30 ngày. Báo cáo lỗi chưa thể xóa theo người dùng: tối đa 90 ngày. Bản sao người khác đã nhận, bộ nhớ và thông tin xác thực trên máy Mac có thể còn."
+        "en": "Required purchase and usage records: up to 10 years. Backups: up to 30 days. Error reports that can’t be deleted per person: up to 90 days. Copies already delivered to other people or devices are outside Atum’s recall. Memory and credentials kept only on your Mac stay until you remove them there.",
+        "vi": "Hồ sơ mua hàng và sử dụng bắt buộc: tối đa 10 năm. Bản sao lưu: tối đa 30 ngày. Báo cáo lỗi chưa thể xóa theo người dùng: tối đa 90 ngày. Atum không thể thu hồi các bản sao đã gửi tới người hoặc thiết bị khác. Bộ nhớ và thông tin xác thực chỉ lưu trên máy Mac vẫn còn cho đến khi bạn xóa chúng trên máy đó."
       }
     },
     "deletionRows2Label": {
@@ -2634,8 +2634,8 @@
         "vi": "Số dư chưa dùng sẽ bị xóa. Máy chủ cho biết điều kiện hoàn tiền trong mười bốn ngày có áp dụng không và cung cấp liên kết yêu cầu hoàn tiền trước khi xóa."
       },
       "effectiveSource": {
-        "en": "Unused balance is removed. The server shows whether the fourteen-day refund conditions apply and links to the refund request before deletion.",
-        "vi": "Số dư chưa dùng sẽ bị xóa. Máy chủ cho biết điều kiện hoàn tiền trong mười bốn ngày có áp dụng không và cung cấp liên kết yêu cầu hoàn tiền trước khi xóa."
+        "en": "If a purchase can be refunded, you can request the refund before you delete. Apple handles App Store refunds. Protons left in your balance end when your account is deleted.",
+        "vi": "Nếu giao dịch mua đủ điều kiện hoàn tiền, bạn có thể yêu cầu hoàn tiền trước khi xóa. Apple xử lý hoàn tiền cho giao dịch trên App Store. Số Proton còn lại sẽ hết hiệu lực khi tài khoản bị xóa."
       }
     },
     "deletionActionsDeletionReauthLabel": {
@@ -2820,8 +2820,8 @@
         "vi": "Bạn vẫn có thể tiếp tục xóa. Có thể cần ngắt kết nối Atum trong Cài đặt Apple."
       },
       "effectiveSource": {
-        "en": "Deletion can continue. You may need to disconnect Atum in Apple Settings.",
-        "vi": "Bạn vẫn có thể tiếp tục xóa. Có thể cần ngắt kết nối Atum trong Cài đặt Apple."
+        "en": "Deletion can continue. Afterwards, remove Atum from Sign in with Apple in your Apple Account settings.",
+        "vi": "Bạn vẫn có thể tiếp tục xóa. Sau đó, hãy gỡ Atum khỏi Đăng nhập bằng Apple trong cài đặt Tài khoản Apple."
       }
     },
     "deletionProgressTitle": {
@@ -2854,8 +2854,8 @@
         "vi": "Đang xóa tài khoản. Bạn có thể kiểm tra tại đây đến khi hoàn tất."
       },
       "effectiveSource": {
-        "en": "Deletion is in progress. You can check here until it is complete.",
-        "vi": "Đang xóa tài khoản. Bạn có thể kiểm tra tại đây đến khi hoàn tất."
+        "en": "You’re signed out on this iPhone. Deletion is in progress, and you can check here until it’s complete.",
+        "vi": "Bạn đã đăng xuất trên iPhone này. Đang xóa tài khoản, bạn có thể kiểm tra tại đây đến khi hoàn tất."
       }
     },
     "deletionProgressStatesAcceptedText": {
@@ -5063,7 +5063,12 @@
     "priceUnavailable": "ja explicit unavailable wording instead of absence of price; never implies free.",
     "terminology": "ja recovery uses 復旧; zh-Hant recovery key uses 復原金鑰; Chinese second-person uses 你 consistently.",
     "uiStore": "Store renamed Discover in every locale, as desktop says it since #190 (2ca2b07d): en Discover, vi Khám phá, ja 見つける, zh 发现, zh-Hant 探索. StoreKit and App Store wording is unchanged.",
-    "storeTitle": "Store renamed Discover in every locale, as desktop says it since #190 (2ca2b07d): en Discover, vi Khám phá, ja 見つける, zh 发现, zh-Hant 探索. StoreKit and App Store wording is unchanged."
+    "storeTitle": "Store renamed Discover in every locale, as desktop says it since #190 (2ca2b07d): en Discover, vi Khám phá, ja 見つける, zh 发现, zh-Hant 探索. StoreKit and App Store wording is unchanged.",
+    "deletionRows0Detail": "App Store blockers C1 (30 Nov 2026): native in-app deletion replaces the email request (atum.account-deletion/1, D1 profile). Names the erased content; the deadline moved to mobilePhoneCopy.deletionTimeline (24-hour target, 30-day maximum).",
+    "deletionRows1Detail": "App Store blockers C1 (30 Nov 2026): native in-app deletion replaces the email request (atum.account-deletion/1, D1 profile). LEGAL REVIEW PENDING. Contract §5 retention: purchase and usage records up to 10 years, backups up to 30 days, error reports up to 90 days, delivered copies outside recall, Mac-only memory and credentials.",
+    "deletionRows2Detail": "App Store blockers C1 (30 Nov 2026): native in-app deletion replaces the email request (atum.account-deletion/1, D1 profile). LEGAL REVIEW PENDING. Refund-first for eligible purchases (plan owner decision 3, recommended); Apple decides App Store refunds; remaining Protons end at deletion (Terms §12). No paid/bonus split or rate is shown.",
+    "deletionReauthStatesAppleCodeUnavailableText": "App Store blockers C1 (30 Nov 2026): native in-app deletion replaces the email request (atum.account-deletion/1, D1 profile). Points to Sign in with Apple in Apple Account settings (atum.apple-identity/1 §6).",
+    "deletionProgressBody": "App Store blockers C1 (30 Nov 2026): native in-app deletion replaces the email request (atum.account-deletion/1, D1 profile). The receipt screen is signed out and survives relaunch."
   },
   "consultations": [
     "00000000-0000-4000-8000-000000000901",
