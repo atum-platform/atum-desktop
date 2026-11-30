@@ -147,3 +147,16 @@ when that view exists. Renderer typecheck passed after that adjustment.
 The final full chat-file rerun passed all 450 tests. Final touched-file lint
 returned 0 (existing warnings only). Both repository worktrees are clean after
 local commits; no external shipping action was performed.
+
+## Opening a relay approval
+
+When the assistant's active relay is held for approval, the bound Mac's
+**Open Work** action carries its provider thread and run IDs. Electron
+passes the pair to the signed-in Work guest for the current account. Work
+validates the live operation and renders its own permission mode, approval
+choices, and Stop. A stale operation or an older Work guest leaves the
+assistant conversation open and shows that the approval is unavailable.
+
+The assistant chat continues to use Hermes's session-scoped approval and
+interrupt protocols. The handoff opens a provider approval in Work and
+sends provider decisions directly through T3.

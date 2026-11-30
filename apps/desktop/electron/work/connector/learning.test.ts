@@ -64,6 +64,28 @@ describe('Work owner composer relay', () => {
     }))
   })
 
+  it('forwards staged attachment descriptors on the same owner binding', async () => {
+    const port = fixture()
+
+    const attachments = [{
+      id: 'pending-0d407f2d-ff6c-441a-8d91-5c7227f57849-pdf',
+      type: 'file', name: 'weekly-update.pdf', mimeType: 'application/pdf', sizeBytes: 64
+    }]
+
+    expect(await submitWorkLearning({ ...input, threadId: bound, attachments }, port))
+      .toEqual({ status: 'started', threadId: bound })
+    expect(port.command).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'sendWorkQuestion', threadId: session,
+      learning: { server: 'work-aabbccdd', followup: true, model: input.modelSelection, attachments }
+    }))
+
+    port.command.mockClear()
+    expect(await submitWorkLearning({
+      ...input, attachments: [{ ...attachments[0], sizeBytes: 50 * 1024 * 1024 + 1 }]
+    }, port)).toEqual({ status: 'unavailable' })
+    expect(port.command).not.toHaveBeenCalled()
+  })
+
   it('continues both drafts and bound threads locally when the relay loses reach', async () => {
     const port = { ...fixture(), server: () => undefined }
     expect(await submitWorkLearning(input, port)).toEqual({ status: 'standalone' })

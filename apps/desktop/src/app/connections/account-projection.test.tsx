@@ -117,10 +117,11 @@ describe('one account projection', () => {
     renderBoth()
 
     await waitFor(() => expect(settingsUse('claude')).toBe('signing_in'))
-    expect(firstChatState('claude')).toBe('signing_in')
+    // The first chat's rows share one state set (unified first run, 11-28): a sign-in in flight is the row's spinner.
+    expect(firstChatState('claude')).toBe('connecting')
     expect(screen.getAllByText('Finish in your browser')).toHaveLength(2)
     expect(settingsAction('claude')?.disabled).toBe(true)
-    expect(firstChat().querySelector<HTMLButtonElement>('[data-atum-first-run-connect="claude"]')?.disabled).toBe(true)
+    expect(firstChat().querySelector('[data-atum-first-run-connect="claude"]')).toBeNull()
   })
 
   it('a plan that needs attention keeps its fix, whatever this Mac reports', () => {

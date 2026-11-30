@@ -15,6 +15,7 @@ import {
   type WorkSidebarSnapshot,
   type WorkSurfaceModeSnapshot
 } from '../../../shared/matrix-work'
+import type { WorkRelayApprovalTarget } from '../../../shared/matrix-work-relay'
 import { WORK_LEARNING_CHANNEL } from '../../../shared/work-question'
 import { writeFileDurably } from '../session/files'
 import type { WorkSessionPaths } from '../session/paths'
@@ -419,6 +420,21 @@ export class WorkHost {
     const stepped: unknown = await view.contents.executeJavaScript(workEntryReturnScript(entry))
 
     return this.view === view && stepped === true
+  }
+
+  async openRelayApproval({ threadId, runId }: WorkRelayApprovalTarget): Promise<boolean> {
+    const view = this.ownedView()
+    const binding = this.binding
+
+    if (!view || !binding) {
+      return false
+    }
+
+    const opened: unknown = await view.contents.executeJavaScript(
+      `window.atumWorkCommands?.openRelayApproval?.(${JSON.stringify(threadId)}, ${JSON.stringify(runId)}) ?? false`
+    )
+
+    return opened === true && this.view === view && sameAccount(binding.account, this.options.account())
   }
 
   async setSurfaceMode(projectId: string, mode: 'work' | 'code'): Promise<void> {

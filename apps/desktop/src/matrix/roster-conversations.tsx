@@ -24,7 +24,7 @@ import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import { accountVerificationTier, appVerificationTier } from '../../shared/verification'
 
 import { matrixAgentAttention, useMatrixAttentionNow } from './agent-attention'
-import { AgentPlaceFor } from './agent-place-icon'
+import { AgentPlaceIcon, useAgentPlace } from './agent-place-icon'
 import { agentStatus } from './agent-roster'
 import { useAppCopy } from './app-copy'
 import { $matrixAppFaceUsers, matrixRoomAvatarFace } from './avatar-face'
@@ -154,28 +154,19 @@ function RosterWorking({ id, label }: { id?: string; label: string }) {
   )
 }
 
-/** A chat's row: name and time on top, its latest message and badge under them. */
-function RosterLines({
-  adornment,
-  badge,
-  badgeId,
-  invited,
-  muted,
-  preview,
-  previewHandle,
-  previewId,
-  title,
-  titleClassName,
-  working,
-  workingPreview,
-  workingId
-}: {
+interface RosterLinesProps {
   /** Drawn right after the name, never cut off with it: a verification mark. */
   adornment?: ReactNode
   badge: MatrixRosterBadge
   badgeId?: string
   invited?: boolean
   muted?: boolean
+  /**
+   * Where an assistant works (owner 2026-11-29): the second line's right edge, under the badge,
+   * which moves up beside the name. The preview truncates before it; it holds the corner on its
+   * own when there is no preview. Rows without a place keep the badge on the second line.
+   */
+  place?: ReactNode
   preview?: string
   /** The second line is a person's @handle (a chat nobody has written in yet), not a message. */
   previewHandle?: boolean
@@ -187,7 +178,25 @@ function RosterLines({
   /** The current step replaces the stale latest-message preview while work is running. */
   workingPreview?: string
   workingId?: string
-}) {
+}
+
+/** A chat's row: name and time on top, its latest message and badge under them. */
+function RosterLines({
+  adornment,
+  badge,
+  badgeId,
+  invited,
+  muted,
+  place,
+  preview,
+  previewHandle,
+  previewId,
+  title,
+  titleClassName,
+  working,
+  workingPreview,
+  workingId
+}: RosterLinesProps) {
   const conversation = useConversationCopy()
   const roster = useRosterCopy()
   const unread = badge !== null
@@ -239,8 +248,9 @@ function RosterLines({
           name
         )}
         {clock}
+        {place && (badge || muted || invited) && <span className="flex shrink-0 items-center gap-1.5 self-center">{marks}</span>}
       </span>
-      {(workingPreview || preview || badge || muted || invited) && (
+      {(place || workingPreview || preview || badge || muted || invited) && (
         <span className="flex min-h-(--atum-unread-pill) min-w-0 items-center gap-1.5">
           <span
             className="min-w-0 flex-1 truncate text-(length:--atum-t-body) leading-(--atum-lh-body) text-(--atum-ink-muted)"
@@ -250,11 +260,35 @@ function RosterLines({
           >
             {workingPreview ?? preview}
           </span>
-          {marks}
+          {place ? (
+            // As wide as the one-digit badge above it, sharing its right edge, so the icon sits under it.
+            <span className="flex w-(--atum-unread-pill) shrink-0 items-center justify-center" data-roster-place>
+              {place}
+            </span>
+          ) : (
+            marks
+          )}
         </span>
       )}
     </span>
   )
+}
+
+/** An assistant's lines, with its place icon at their bottom right once its place is known. Until
+ * then the row keeps its plain layout rather than holding an empty second line. */
+function RosterAgentLines({
+  accountUserId,
+  agent,
+  placeId,
+  ...lines
+}: Omit<RosterLinesProps, 'adornment' | 'place'> & {
+  accountUserId: string | undefined
+  agent: MatrixAgentView
+  placeId: string
+}) {
+  const place = useAgentPlace(agent, accountUserId)
+
+  return <RosterLines {...lines} place={place ? <AgentPlaceIcon labelId={placeId} place={place} /> : undefined} />
 }
 
 /** A group's face (Atum Kit: two stacked faces, FlowChat): the latest speaker in front of the
@@ -1196,10 +1230,12 @@ export function MatrixRosterConversations({
                         </span>
                       )}
                     </span>
-                    <RosterLines
-                      adornment={<AgentPlaceFor accountUserId={snapshot.identity?.userId} agent={agent} labelId={placeId} />}
+                    <RosterAgentLines
+                      accountUserId={snapshot.identity?.userId}
+                      agent={agent}
                       badge={badge}
                       badgeId={badgeId}
+                      placeId={placeId}
                       preview={searchHandle ?? pausedHire?.[0] ?? statusLine ?? preview ?? agent.title}
                       previewId={statusId ?? previewId}
                       title={name}

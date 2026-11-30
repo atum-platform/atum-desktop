@@ -20,6 +20,7 @@ export { diagnosticFrames } from '../shared/diagnostic-frames'
 
 const DIAGNOSTIC_KINDS = new Set<string>([
   'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'URIError', 'EvalError',
+  'RendererErrorEvent', 'RendererUnhandledRejection',
   ...PROCESS_GONE_REASONS, ...PROCESS_SIGNALS, 'exit', 'signal'
 ])
 

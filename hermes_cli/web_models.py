@@ -362,6 +362,11 @@ class MCPEnabledToggle(BaseModel):
     enabled: bool
     profile: Optional[str] = None
 
+class MCPToolToggle(BaseModel):
+    tool: str
+    enabled: bool
+    profile: Optional[str] = None
+
 class MCPCatalogInstall(BaseModel):
     name: str
     env: dict[str, str] = {}  # KEY=VALUE for entries declaring required env vars

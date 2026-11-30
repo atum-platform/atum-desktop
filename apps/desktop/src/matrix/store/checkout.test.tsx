@@ -231,7 +231,7 @@ describe('MatrixCheckoutPane', () => {
 
     expect(screen.getAllByText('Top-up complete: 100,000 Protons added.')).toHaveLength(1)
     expect(screen.getByText('Balance: 125,400 Protons')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Back to the store' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Discover' }))
     await waitFor(() => expect(onDone).toHaveBeenCalledOnce())
     expect(checkout.onDismissTerminal).toHaveBeenCalledOnce()
   })

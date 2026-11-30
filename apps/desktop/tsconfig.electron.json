@@ -145,6 +145,7 @@
     "shared/matrix-mac-sources.ts",
     "shared/matrix-clipboard.ts",
     "shared/matrix-invite-link.ts",
+    "shared/matrix-orientation.ts",
     "shared/matrix-link-preview.ts",
     "shared/matrix-message-link.ts",
     "shared/hermes-skills.ts",

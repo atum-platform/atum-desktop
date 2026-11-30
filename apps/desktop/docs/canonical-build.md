@@ -50,6 +50,25 @@ The private coordinator also validates its source lock, overlay, native inputs,
 release notes, disk floors, exact revision checks and signing inputs. Changing
 this repository does not refresh that private lock or certify release eligibility.
 
+## Sentry diagnostics and source maps
+
+The Matrix renderer reports allowlisted bundle positions. When Chromium omits
+the exception stack, an owned script position from the window error event can
+still be reported. Window errors without an exception and non-Error promise
+rejections have distinct diagnostic types. Error messages and rejection values
+stay in the renderer.
+
+The release coordinator uploads the exact `dist-matrix` JavaScript and maps
+under `atum-matrix-desktop@<app version>+<full build-stamp commit>`. The client
+leaves `dist` unset, and the upload has no `--dist` argument. Use
+`--url-prefix app:///` so names such as `app:///matrix-main.mjs` and
+`app:///assets/<chunk>.js` match the allowlisted event frames. A stackless
+event has no coordinates to symbolicate.
+
+For release verification, wait for Sentry to process the artifact bundle and
+confirm a sanitized test event from the same build maps from a generated
+coordinate to a source coordinate before promotion.
+
 The dependency inventory is reproducible with:
 
 ```sh

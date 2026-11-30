@@ -19,6 +19,16 @@ const modelSelectionSchema = z.object({
   })).max(24).optional()
 })
 
+const attachmentReferencesSchema = z.array(z.object({
+  id: z.string().regex(/^pending-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?:-[a-z0-9]{1,10})?$/u),
+  type: z.enum(['file', 'image']),
+  name: z.string().trim().min(1).max(255),
+  mimeType: z.string().trim().min(1).max(100),
+  sizeBytes: z.number().int().positive().max(50 * 1024 * 1024)
+}).refine(file => file.type === 'file' ||
+  (/^image\/(?:gif|jpeg|png|webp)$/iu.test(file.mimeType) && file.sizeBytes <= 10 * 1024 * 1024)))
+  .min(1).max(8).optional()
+
 function boundedText(value: unknown, limit: number): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= limit
 }
@@ -35,11 +45,12 @@ export async function submitWorkLearning(value: unknown, port: {
   const unavailable = { status: 'unavailable' } as const
 
   if (!port.current() || !value || typeof value !== 'object') {return unavailable}
-  const { threadId, requestId, text, modelSelection, document } = value as Record<string, unknown>
+  const { threadId, requestId, text, modelSelection, document, attachments } = value as Record<string, unknown>
   const model = modelSelectionSchema.safeParse(modelSelection)
+  const references = attachmentReferencesSchema.safeParse(attachments)
 
   if (typeof threadId !== 'string' || typeof requestId !== 'string' ||
-      !workLearningSessionId.test(requestId) || !model.success ||
+      !workLearningSessionId.test(requestId) || !model.success || !references.success ||
       typeof text !== 'string') {return unavailable}
 
   const bound = workLearningThread(threadId)
@@ -80,7 +91,7 @@ export async function submitWorkLearning(value: unknown, port: {
     ...(options ? { options: options.map(({ id, value }) => ({ id, value })) } : {}) }
 
 
-  const fallback = bound ? standalone : unavailable
+  const fallback = bound && !references.data ? standalone : unavailable
   const deadline = Date.now() + 45_000
 
 
@@ -89,7 +100,8 @@ export async function submitWorkLearning(value: unknown, port: {
       kind: 'sendWorkQuestion', roomId: room, agentId: agent, question: text, requestId,
       threadId: session, transactionId: `atum-work-learning-${requestId}`,
       learning: { server, followup: Boolean(bound), model: relayModel,
-        ...(path ? { document: path } : {}) }
+        ...(path ? { document: path } : {}),
+        ...(references.data ? { attachments: references.data } : {}) }
     }).catch(() => undefined)
 
     if (typeof event !== 'string' || !event.startsWith('$')) {return fallback}
@@ -105,7 +117,7 @@ export async function submitWorkLearning(value: unknown, port: {
         return { status: 'started', threadId: target }
       }
 
-      if (answer?.learning?.status === 'standalone') {return standalone}
+      if (answer?.learning?.status === 'standalone') {return references.data ? unavailable : standalone}
 
       if (answer?.learning?.status === 'busy') {return { status: 'running' }}
 

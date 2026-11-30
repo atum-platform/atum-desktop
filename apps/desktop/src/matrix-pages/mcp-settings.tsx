@@ -8,17 +8,19 @@ import { codiconIcon } from '@/components/ui/codicon'
 import { NoticeBand } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
 
-import type {
-  MatrixMcpAddInput,
-  MatrixMcpCatalogEntry,
-  MatrixMcpResult,
-  MatrixMcpSettingsClient,
-  MatrixMcpSnapshot
+import {
+  MATRIX_MCP_LOCAL_CAPABILITIES,
+  type MatrixMcpAddInput,
+  type MatrixMcpCatalogEntry,
+  type MatrixMcpResult,
+  type MatrixMcpSettingsClient,
+  type MatrixMcpSnapshot
 } from '../../shared/matrix-mcp-settings'
 
 import { mcpSettingsCopy } from './mcp-copy'
@@ -32,22 +34,26 @@ interface MatrixMcpSettingsProps {
   client: MatrixMcpSettingsClient
   agentName: string
   onClose?: () => void
+  /** A cloud assistant's own Hermes (Settings › Advanced), not one on this Mac. */
+  cloud?: boolean
 }
-type Outcome = 'applied' | 'cancelled' | 'error' | 'uncertain' | 'stopped' | 'busy' | null
+type Outcome = 'applied' | 'cancelled' | 'error' | 'uncertain' | 'stopped' | 'busy' | 'tool' | null
+type Tested = Extract<MatrixMcpResult, { status: 'tested' }>
 const MCP_ICON = codiconIcon('plug')
 const CATALOG_ICON = codiconIcon('extensions')
 
 /** Transport-free management for exactly one native-selected owned agent. */
-export function MatrixMcpSettings({ client, agentName, onClose }: MatrixMcpSettingsProps) {
+export function MatrixMcpSettings({ client, agentName, onClose, cloud = false }: MatrixMcpSettingsProps) {
   const { t, locale } = useI18n()
   const copy = mcpSettingsCopy[locale]
   const m = t.settings.mcp
+  const can = client.capabilities ?? MATRIX_MCP_LOCAL_CAPABILITIES
   const [snapshot, setSnapshot] = useState<MatrixMcpSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [pending, setPending] = useState(false)
   const [operation, setOperation] = useState<ActiveOperation | null>(null)
   const [outcome, setOutcome] = useState<Outcome>(null)
-  const [testResults, setTestResults] = useState<Record<string, Extract<MatrixMcpResult, { status: 'tested' }>>>({})
+  const [testResults, setTestResults] = useState<Record<string, Tested>>({})
   const [addOpen, setAddOpen] = useState(false)
   const epoch = useRef(0)
   const requestPending = useRef(false)
@@ -181,6 +187,54 @@ export function MatrixMcpSettings({ client, agentName, onClose }: MatrixMcpSetti
     }
   }
 
+  /** One discovered tool on or off. The probe's list stays open: only that switch moves. */
+  const toggleTool = async (server: string, tool: string, enabled: boolean) => {
+    const setTool = client.setToolEnabled
+
+    if (!setTool || requestPending.current || operation) {
+      return
+    }
+
+    const current = epoch.current
+    requestPending.current = true
+    setPending(true)
+    setOutcome(null)
+
+    try {
+      const result = await setTool(server, tool, enabled)
+
+      if (epoch.current !== current) {
+        return
+      }
+
+      if (result.status !== 'applied') {
+        setOutcome(result.status === 'cancelled' ? 'cancelled' : 'tool')
+
+        return
+      }
+
+      setTestResults(previous => {
+        const tested = previous[server]
+
+        return tested?.tools
+          ? {
+              ...previous,
+              [server]: { ...tested, tools: tested.tools.map(each => (each.name === tool ? { ...each, enabled } : each)) }
+            }
+          : previous
+      })
+    } catch (error) {
+      if (epoch.current === current) {
+        setOutcome(error instanceof Error && error.message === 'pages_agent_busy' ? 'busy' : 'tool')
+      }
+    } finally {
+      if (epoch.current === current) {
+        requestPending.current = false
+        setPending(false)
+      }
+    }
+  }
+
   useEffect(() => {
     if (!operation) {
       return
@@ -264,6 +318,8 @@ export function MatrixMcpSettings({ client, agentName, onClose }: MatrixMcpSetti
           ? copy.stoppedWatching
           : outcome === 'busy'
             ? copy.busy
+            : outcome === 'tool'
+              ? copy.toolFailed
             : outcome === 'cancelled'
               ? copy.cancelled
               : copy.applied
@@ -274,7 +330,9 @@ export function MatrixMcpSettings({ client, agentName, onClose }: MatrixMcpSetti
         <header className="flex items-start gap-3 py-2">
           <div className="min-w-0 flex-1">
             <h1 className="text-sm font-semibold">{copy.title}</h1>
-            <p className="mt-1 text-xs text-muted-foreground">{copy.scope(agentName)}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {cloud ? copy.cloudScope(agentName) : copy.scope(agentName)}
+            </p>
           </div>
           {onClose && (
             <Tip label={copy.close}>
@@ -284,8 +342,14 @@ export function MatrixMcpSettings({ client, agentName, onClose }: MatrixMcpSetti
             </Tip>
           )}
         </header>
-        <p className="text-xs text-muted-foreground">{copy.deferred}</p>
-        <p className="text-xs text-muted-foreground">{copy.privateSettings}</p>
+        {cloud ? (
+          <p className="text-xs text-muted-foreground">{copy.cloudApply}</p>
+        ) : (
+          <>
+            <p className="text-xs text-muted-foreground">{copy.deferred}</p>
+            <p className="text-xs text-muted-foreground">{copy.privateSettings}</p>
+          </>
+        )}
         <div className="flex flex-wrap gap-2">
           <Button
             disabled={busy}
@@ -301,14 +365,16 @@ export function MatrixMcpSettings({ client, agentName, onClose }: MatrixMcpSetti
           >
             {copy.refresh}
           </Button>
-          <Button
-            disabled={actionsBlocked || !snapshot}
-            onClick={() => void submit(() => client.reload())}
-            size="sm"
-            variant="secondary"
-          >
-            {m.reload}
-          </Button>
+          {can.reload && (
+            <Button
+              disabled={actionsBlocked || !snapshot}
+              onClick={() => void submit(() => client.reload())}
+              size="sm"
+              variant="secondary"
+            >
+              {m.reload}
+            </Button>
+          )}
           <Button disabled={actionsBlocked || !snapshot} onClick={() => setAddOpen(open => !open)} size="sm">
             {m.newServer}
           </Button>
@@ -331,6 +397,7 @@ export function MatrixMcpSettings({ client, agentName, onClose }: MatrixMcpSetti
         )}
         {addOpen && (
           <McpAddForm
+            allowOAuth={can.oauth}
             disabled={actionsBlocked}
             key={agentName}
             onCancel={() => setAddOpen(false)}
@@ -355,7 +422,7 @@ export function MatrixMcpSettings({ client, agentName, onClose }: MatrixMcpSetti
                 <ListRow
                   action={
                     <div className="flex items-center gap-2">
-                      {server.transport === 'http' && ['none', 'oauth'].includes(server.auth) && (
+                      {can.authenticate && server.transport === 'http' && ['none', 'oauth'].includes(server.auth) && (
                         <Button
                           disabled={actionsBlocked}
                           onClick={() =>
@@ -399,15 +466,12 @@ export function MatrixMcpSettings({ client, agentName, onClose }: MatrixMcpSetti
                               : copy.unknown}
                       </span>
                       {testResults[server.name] && (
-                        <span className="block" role="status">
-                          {testResults[server.name].ok
-                            ? m.capabilitySummary(
-                                testResults[server.name].toolCount,
-                                testResults[server.name].prompts,
-                                testResults[server.name].resources
-                              )
-                            : m.testFailed}
-                        </span>
+                        <McpProbe
+                          canSwitch={Boolean(can.tools && client.setToolEnabled)}
+                          disabled={actionsBlocked}
+                          onTool={(tool, enabled) => void toggleTool(server.name, tool, enabled)}
+                          result={testResults[server.name]}
+                        />
                       )}
                     </>
                   }
@@ -438,11 +502,64 @@ export function MatrixMcpSettings({ client, agentName, onClose }: MatrixMcpSetti
   )
 }
 
+/** What a probe found: its summary or failure, the server's last log line, and a switch per tool. */
+function McpProbe({
+  canSwitch,
+  disabled,
+  onTool,
+  result
+}: {
+  canSwitch: boolean
+  disabled: boolean
+  onTool: (tool: string, enabled: boolean) => void
+  result: Tested
+}) {
+  const { t, locale } = useI18n()
+  const copy = mcpSettingsCopy[locale]
+  const m = t.settings.mcp
+  const last = result.log?.at(-1)
+
+  return (
+    <span className="block" data-matrix-mcp-probe role="status">
+      <span className="block">
+        {result.ok
+          ? m.capabilitySummary(result.toolCount, result.prompts, result.resources)
+          : result.error
+            ? `${m.testFailed} · ${result.error}`
+            : m.testFailed}
+      </span>
+      {last && (
+        <span className="block truncate font-mono" data-matrix-mcp-log title={result.log!.join('\n')}>
+          {copy.lastLog} · {last}
+        </span>
+      )}
+      {result.ok && canSwitch && result.tools && result.tools.length > 0 && (
+        <span className="mt-1 flex flex-col gap-1" data-matrix-mcp-tools>
+          {result.tools.map(tool => (
+            <span className="flex items-center justify-between gap-2" data-matrix-mcp-tool={tool.name} key={tool.name}>
+              <span className={tool.enabled ? 'truncate' : 'truncate line-through opacity-60'}>{tool.name}</span>
+              <Switch
+                aria-label={copy.toolSwitch(tool.name)}
+                checked={tool.enabled}
+                disabled={disabled}
+                onCheckedChange={enabled => onTool(tool.name, enabled)}
+                size="xs"
+              />
+            </span>
+          ))}
+        </span>
+      )}
+    </span>
+  )
+}
+
 function McpAddForm({
+  allowOAuth = true,
   disabled,
   onSave,
   onCancel
 }: {
+  allowOAuth?: boolean
   disabled: boolean
   onSave: (input: MatrixMcpAddInput) => Promise<boolean>
   onCancel: () => void
@@ -605,7 +722,7 @@ function McpAddForm({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">{copy.none}</SelectItem>
-                  <SelectItem value="oauth">{copy.oauth}</SelectItem>
+                  {allowOAuth && <SelectItem value="oauth">{copy.oauth}</SelectItem>}
                   <SelectItem value="header">{copy.bearer}</SelectItem>
                 </SelectContent>
               </Select>

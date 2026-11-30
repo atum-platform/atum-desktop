@@ -15,6 +15,7 @@ import type { MatrixWalletState } from '../../../shared/matrix-wallet'
 import { MatrixApps } from '../apps'
 import { $matrixPetHatchRequest } from '../pet/hatch-request'
 
+import { discoverCopy } from './discover-copy'
 import { matrixStoreCopy, type StoreLocale } from './store-copy'
 import { $matrixStoreHubRequest, $matrixStoreShelfRequest } from './top-up'
 
@@ -308,7 +309,7 @@ describe('the Store Hatch card', () => {
 
     // Purchased names the credit by the Hatch card it came from.
     fireEvent.click(dialog.querySelector('[data-store-close]') as HTMLButtonElement)
-    fireEvent.click(screen.getByRole('button', { name: matrixStoreCopy('en').purchased }))
+    fireEvent.click(screen.getByRole('button', { name: discoverCopy('en').yours }))
     const row = document.querySelector(`[data-store-entitlement="${ENTITLEMENT}"]`) as HTMLElement
     expect(within(row).getByText('Pet hatch')).toBeTruthy()
   })

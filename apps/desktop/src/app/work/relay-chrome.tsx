@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
@@ -115,12 +117,34 @@ export function WorkRelayMessageLine({
   className?: string
   plan?: WorkRelayPlan
 }) {
+  const [openFailed, setOpenFailed] = useState(false)
+  const { locale } = useI18n()
+
+  const openApproval = async () => {
+    if (chrome.kind !== 'needs_ok' || !chrome.target) {
+      setWorkActive(true)
+
+      return
+    }
+
+    setOpenFailed(false)
+    const opened = await window.atumMatrix?.work?.openRelayApproval?.(chrome.target).catch(() => false)
+
+    if (opened) {setWorkActive(true)}
+    else {setOpenFailed(true)}
+  }
+
   return (
-    <WorkRelayTurnLine
-      chrome={chrome}
-      className={className}
-      onOpenWork={() => setWorkActive(true)}
-      plan={plan}
-    />
+    <>
+      <WorkRelayTurnLine
+        chrome={chrome}
+        className={className}
+        onOpenWork={() => void openApproval()}
+        plan={plan}
+      />
+      {openFailed && chrome.kind === 'needs_ok' && (
+        <p className="text-xs text-(--atum-ink-muted)" role="status">{workRelayCopy(locale).approvalUnavailable}</p>
+      )}
+    </>
   )
 }

@@ -50,6 +50,9 @@ export interface SettingsIndexCopy {
   googleDriveHelp: string
   /** Settings › Advanced (slice 3, mockup st-16): the runtime pages always name the assistant they belong to. */
   toolsFor(name: string): string
+  /** Settings › Work: the assistant's MCP servers, which live under Advanced. */
+  workMcp: string
+  workMcpHelp(name: string): string
 }
 
 const copies: Record<Locale, SettingsIndexCopy> = {
@@ -104,7 +107,9 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     yourTeamSpaces: 'Your team spaces',
     googleDrive: 'Google Drive',
     googleDriveHelp: 'Your Google files, in Connections.',
-    toolsFor: name => `${name}’s pages`
+    toolsFor: name => `${name}’s pages`,
+    workMcp: 'MCP servers',
+    workMcpHelp: name => `Outside tools ${name} can use in Work.`
   },
   vi: {
     title: 'Cài đặt',
@@ -157,7 +162,9 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     yourTeamSpaces: 'Không gian nhóm của bạn',
     googleDrive: 'Google Drive',
     googleDriveHelp: 'Tệp Google của bạn, trong Kết nối.',
-    toolsFor: name => `Các trang của ${name}`
+    toolsFor: name => `Các trang của ${name}`,
+    workMcp: 'Máy chủ MCP',
+    workMcpHelp: name => `Công cụ bên ngoài ${name} dùng được trong Work.`
   },
   ja: {
     title: '設定',
@@ -210,7 +217,9 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     yourTeamSpaces: 'あなたのチームスペース',
     googleDrive: 'Google ドライブ',
     googleDriveHelp: 'Google のファイルは「接続」にあります。',
-    toolsFor: name => `${name} のページ`
+    toolsFor: name => `${name} のページ`,
+    workMcp: 'MCP サーバー',
+    workMcpHelp: name => `${name} が Work で使える外部ツール。`
   },
   zh: {
     title: '设置',
@@ -263,7 +272,9 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     yourTeamSpaces: '你的团队空间',
     googleDrive: 'Google 云端硬盘',
     googleDriveHelp: '你的 Google 文件，在“连接”中。',
-    toolsFor: name => `${name} 的页面`
+    toolsFor: name => `${name} 的页面`,
+    workMcp: 'MCP 服务器',
+    workMcpHelp: name => `${name} 在 Work 中可用的外部工具。`
   },
   'zh-hant': {
     title: '設定',
@@ -316,7 +327,9 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     yourTeamSpaces: '你的團隊空間',
     googleDrive: 'Google 雲端硬碟',
     googleDriveHelp: '你的 Google 檔案，在「連接」中。',
-    toolsFor: name => `${name} 的頁面`
+    toolsFor: name => `${name} 的頁面`,
+    workMcp: 'MCP 伺服器',
+    workMcpHelp: name => `${name} 在 Work 中可用的外部工具。`
   }
 }
 
