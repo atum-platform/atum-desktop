@@ -6,3 +6,4 @@ Base is desktop main at `690a6fbddc`. Each requested branch is folded into the t
 - Roster place icon (`fb6f474a`). The location icon appears in the bottom-right metadata slot of assistant rows across chat and Work.
 - Discover option A (`9b232bde`). Discover uses catalog rows and app detail sheets.
 - Approval routing (`22afffb2`). The Work host retains its existing Settings navigation and tests alongside exact thread/run approval routing and its test. Both routes use the signed-in owner view check.
+- Work attachments (`e03517fa`). The desktop Work question bridge carries supported attachment metadata and the connector handles it.

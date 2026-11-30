@@ -39,7 +39,7 @@ export async function sendWorkQuestion(
     body: q.question,
     'm.mentions': { user_ids: [q.agentId] },
     [WORK_REQUEST_KEY]: {
-      v: 1, request_id: q.requestId, source: 'work',
+      v: q.learning?.attachments ? 2 : 1, request_id: q.requestId, source: 'work',
       intent: q.learning ? 'learning' : 'question', thread_id: q.threadId,
       ...q.learning
     }
