@@ -20,7 +20,6 @@ const en = {
   mentions: 'Mentions you',
   newMessages: 'New messages',
   muted: 'Notifications off',
-  comingSoon: 'Coming soon',
   /** Who wrote a message, before it: "Lan: see you at 7". */
   byline: (name: string, text: string) => `${name}: ${text}`
 }
@@ -41,7 +40,6 @@ const copies: Record<Locale, MatrixRosterCopy> = {
     mentions: 'Nhắc đến bạn',
     newMessages: 'Có tin nhắn mới',
     muted: 'Đã tắt thông báo',
-    comingSoon: 'Sắp ra mắt',
     byline: (name, text) => `${name}: ${text}`
   },
   ja: {
@@ -56,7 +54,6 @@ const copies: Record<Locale, MatrixRosterCopy> = {
     mentions: 'あなたへのメンション',
     newMessages: '新着メッセージ',
     muted: '通知オフ',
-    comingSoon: '近日公開',
     byline: (name, text) => `${name}: ${text}`
   },
   zh: {
@@ -71,7 +68,6 @@ const copies: Record<Locale, MatrixRosterCopy> = {
     mentions: '提到了你',
     newMessages: '有新消息',
     muted: '已关闭通知',
-    comingSoon: '即将推出',
     byline: (name, text) => `${name}：${text}`
   },
   'zh-hant': {
@@ -86,7 +82,6 @@ const copies: Record<Locale, MatrixRosterCopy> = {
     mentions: '提到了你',
     newMessages: '有新訊息',
     muted: '已關閉通知',
-    comingSoon: '即將推出',
     byline: (name, text) => `${name}：${text}`
   }
 }

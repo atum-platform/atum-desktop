@@ -1025,10 +1025,10 @@ const apps: AppDescriptor[] = [
     link: { mode: 'external_account', state: 'linked' },
     bot: appBot('orbit', 'ORBITAPP')
   }),
-  // A catalog app that is not open yet: Discover lists it, dimmed, and says why.
+  // A catalog app that is unavailable right now: Discover lists it, dimmed, and says why. A
+  // presentation-only `coming_soon` entry would not be drawn at all (owner, 30 Nov 2026).
   app('lumen', 'Lumen', '#6d7a8c', 9, {
     availability: 'unavailable',
-    roster_state: 'coming_soon',
     roster_default: false,
     has_surface: false
   })

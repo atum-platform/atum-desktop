@@ -632,35 +632,24 @@ describe('official bots in the roster', () => {
   })
 })
 
-describe('catalog-driven coming-soon apps', () => {
-  const slugs = ['vneid', 'vssid', 'etax-mobile', 'that-space'] as const
-
-  const ids: Record<(typeof slugs)[number], string> = {
+// Owner, 30 Nov 2026: "Remove the coming soon placeholders for the unavailable apps". A
+// presentation-only catalog entry (`roster_state: "coming_soon"`) never draws a roster row.
+describe('catalog coming-soon apps are not listed', () => {
+  const ids: Record<string, string> = {
     vneid: '00000000-0000-4000-8000-a1d6ab74e541',
     vssid: '00000000-0000-4000-8000-b28ae5df2d83',
     'etax-mobile': '00000000-0000-4000-8000-647b416868e2',
     'that-space': '00000000-0000-4000-8000-c4f9a12f3a38'
   }
 
-  const names: Record<(typeof slugs)[number], { en: string; vi: string }> = {
-    vneid: { en: 'VNeID', vi: 'VNeID' },
-    vssid: { en: 'VssID', vi: 'VssID' },
-    'etax-mobile': { en: 'eTax Mobile', vi: 'eTax Mobile' },
-    'that-space': { en: 'Thật Space', vi: 'Thật Space' }
-  }
-
   const sha = '154c855bc0d19febb5ab42eb883443ce0f51c5c8b6d3f09e75a3af831385b643'
 
-  function comingSoon(
-    slug: (typeof slugs)[number],
-    order: number,
-    overrides: Partial<AppDescriptor> = {}
-  ): AppDescriptor {
+  function comingSoon(slug: string, order: number, overrides: Partial<AppDescriptor> = {}): AppDescriptor {
     return {
       app: slug,
       app_id: ids[slug],
       app_version_id: ids[slug].replace(/100([1-4])$/u, '110$1'),
-      name: names[slug],
+      name: { en: slug, vi: slug },
       subtitle: null,
       description: null,
       icon: { url: `https://cdn.atum.test/specialists/${slug}.png`, sha256: sha },
@@ -682,199 +671,45 @@ describe('catalog-driven coming-soon apps', () => {
     }
   }
 
-  const readyPreference = (apps: readonly AppDescriptor[]): Record<string, AppShortcutState> =>
-    Object.fromEntries(apps.map(app => [app.app_id, { visibility: 'default', status: 'ready' }]))
-
-  function withCatalog(apps: AppDescriptor[], appShortcuts = readyPreference(apps)): MatrixSnapshot {
+  function withCatalog(apps: AppDescriptor[], appShortcuts: Record<string, AppShortcutState>): MatrixSnapshot {
     return { ...snapshot([]), apps: { state: 'ready', apps, connections: {} }, appShortcuts }
   }
 
-  it('draws exactly the catalog rows the effective policy exposes, in effective order', () => {
-    const apps = [
-      comingSoon('vneid', 6),
-      comingSoon('vssid', 5),
-      comingSoon('etax-mobile', 4),
-      comingSoon('that-space', 1)
-    ]
+  it('draws no row for a coming-soon entry, whether defaulted or explicitly shown', () => {
+    const slugs = ['vneid', 'vssid', 'etax-mobile', 'that-space']
+    const apps = slugs.map((slug, index) => comingSoon(slug, index))
 
-    const view = projectMatrixRoster(withCatalog(apps))
+    for (const visibility of ['default', 'shown'] as const) {
+      const view = projectMatrixRoster(
+        withCatalog(apps, Object.fromEntries(apps.map(app => [app.app_id, { visibility, status: 'ready' as const }])))
+      )
 
-    expect(view.apps).toBeUndefined()
-    expect(view.placeholders?.map(placeholder => placeholder.app)).toEqual([
-      'that-space',
-      'etax-mobile',
-      'vssid',
-      'vneid'
-    ])
-    expect(view.placeholders?.map(placeholder => placeholder.name)).toEqual([
-      names['that-space'],
-      names['etax-mobile'],
-      names.vssid,
-      names.vneid
-    ])
-    expect(view.placeholders?.[0]?.icon).toBe('https://cdn.atum.test/specialists/that-space.png')
-  })
-
-  it('shows no placeholders without a catalog: loading, unavailable and offline never invent rows', () => {
-    expect(projectMatrixRoster(snapshot([])).placeholders).toBeUndefined()
-    expect(
-      projectMatrixRoster({ ...snapshot([]), apps: { state: 'loading', apps: [], connections: {} } }).placeholders
-    ).toBeUndefined()
-    expect(
-      projectMatrixRoster({ ...snapshot([]), apps: { state: 'unavailable', apps: [], connections: {} } }).placeholders
-    ).toBeUndefined()
-    expect(projectMatrixRoster({ ...snapshot([]), state: 'offline', apps: undefined }).placeholders).toBeUndefined()
-  })
-
-  it('follows the effective roster_default and keeps explicit Matrix choices above it', () => {
-    const defaulted = comingSoon('vneid', 6)
-    const notDefaulted = comingSoon('vssid', 5, { roster_default: false })
-    const ready = readyPreference([defaulted, notDefaulted])
-
-    const view = projectMatrixRoster(
-      withCatalog([defaulted, notDefaulted], {
-        ...ready,
-        [notDefaulted.app_id]: { visibility: 'default', status: 'ready' }
-      })
-    )
-
-    expect(view.placeholders?.map(placeholder => placeholder.app)).toEqual(['vneid'])
-
-    const userShown = projectMatrixRoster(
-      withCatalog([{ ...notDefaulted, roster_default: false }], {
-        [notDefaulted.app_id]: { visibility: 'shown', status: 'ready' }
-      })
-    )
-
-    expect(userShown.placeholders?.map(placeholder => placeholder.app)).toEqual(['vssid'])
-
-    const userHidden = projectMatrixRoster(
-      withCatalog([defaulted], { [defaulted.app_id]: { visibility: 'hidden', status: 'ready' } })
-    )
-
-    expect(userHidden.placeholders).toBeUndefined()
-
-    // Unknown, loading and read-only preferences do not guess the server default.
-    for (const state of [
-      { visibility: 'unknown' as const, status: 'ready' as const },
-      { visibility: 'default' as const, status: 'loading' as const },
-      { visibility: 'default' as const, status: 'readonly' as const }
-    ]) {
-      expect(projectMatrixRoster(withCatalog([defaulted], { [defaulted.app_id]: state })).placeholders).toBeUndefined()
+      expect(view.apps).toBeUndefined()
+      expect(view).not.toHaveProperty('placeholders')
+      expect(filterMatrixRoster(view, 'vneid', 'Atum').apps).toBeUndefined()
     }
   })
 
-  it('applies a default toggle for the same binary without rewriting the person preference', () => {
-    const app = comingSoon('vneid', 6)
-    const preference = { [app.app_id]: { visibility: 'default' as const, status: 'ready' as const } }
-    const before = structuredClone(preference)
-
-    expect(projectMatrixRoster(withCatalog([app], preference)).placeholders).toHaveLength(1)
-
-    const toggled = projectMatrixRoster(withCatalog([{ ...app, roster_default: false }], preference))
-
-    expect(toggled.placeholders).toBeUndefined()
-    expect(preference).toEqual(before)
-
-    const shownPreference = { [app.app_id]: { visibility: 'shown' as const, status: 'ready' as const } }
-    expect(
-      projectMatrixRoster(withCatalog([{ ...app, roster_default: false }], shownPreference)).placeholders
-    ).toHaveLength(1)
-    expect(shownPreference).toEqual({ [app.app_id]: { visibility: 'shown', status: 'ready' } })
-  })
-
-  it('keeps the catalog icon and falls back to the owned tile only when it is absent', () => {
-    const withIcon = comingSoon('vneid', 6)
-    const withoutIcon = comingSoon('vssid', 5, { icon: null })
-
-    const unknownSlug = {
-      ...withoutIcon,
-      app: 'future-app',
-      app_id: '00000000-0000-4000-8000-085984061812',
-      roster_order: 7
-    }
-
-    const view = projectMatrixRoster(withCatalog([withIcon, withoutIcon, unknownSlug]))
-
-    expect(view.placeholders?.map(placeholder => placeholder.icon)).toEqual([
-      './specialists/vssid.png',
-      'https://cdn.atum.test/specialists/vneid.png',
-      null
-    ])
-  })
-
-  it('keeps live apps first and never duplicates a coming-soon row as a live app', () => {
+  it('keeps live apps and drops the coming-soon entry beside them', () => {
     const moon = {
-      ...comingSoon('vneid', 0),
+      ...comingSoon('that-space', 0),
       app: 'moon',
-      app_id: '00000000-0000-4000-8000-f8d640181f09',
       name: { en: 'Moon' },
       availability: 'available' as const,
       has_surface: true,
       roster_state: undefined
     }
 
-    const placeholder = comingSoon('vneid', 6)
-    const view = projectMatrixRoster(withCatalog([placeholder, moon]))
+    const soon = comingSoon('vneid', 6)
+
+    const view = projectMatrixRoster(
+      withCatalog([soon, moon], {
+        [soon.app_id]: { visibility: 'default', status: 'ready' },
+        [moon.app_id]: { visibility: 'default', status: 'ready' }
+      })
+    )
 
     expect(view.apps?.map(({ app }) => app.app)).toEqual(['moon'])
-    expect(view.placeholders?.map(placeholder => placeholder.app)).toEqual(['vneid'])
-  })
-
-  it('finds a placeholder by every localized name and its slug', () => {
-    const view = projectMatrixRoster(withCatalog(slugs.map((slug, index) => comingSoon(slug, index))))
-
-    expect(filterMatrixRoster(view, 'vneid', 'Atum').placeholders?.map(placeholder => placeholder.app)).toEqual([
-      'vneid'
-    ])
-    expect(filterMatrixRoster(view, 'that space', 'Atum').placeholders?.map(placeholder => placeholder.app)).toEqual([
-      'that-space'
-    ])
-    expect(filterMatrixRoster(view, 'etax', 'Atum').placeholders?.map(placeholder => placeholder.app)).toEqual([
-      'etax-mobile'
-    ])
-    expect(filterMatrixRoster(view, 'moon', 'Atum').placeholders).toBeUndefined()
-  })
-
-  it('leaves existing room membership, selection, pin and order untouched when a default toggles', () => {
-    const pinned = {
-      id: '!pinned:test',
-      name: 'Pinned chat',
-      membership: 'join',
-      encrypted: true,
-      favourite: true,
-      favouriteOrder: 2,
-      lastActiveAt: 10
-    }
-
-    const selected = {
-      id: '!selected:test',
-      name: 'Selected chat',
-      membership: 'join',
-      encrypted: true,
-      lastActiveAt: 5
-    }
-
-    const state: MatrixSnapshot = {
-      ...snapshot([pinned, selected]),
-      roomId: selected.id,
-      apps: { state: 'ready', apps: [comingSoon('vneid', 6)], connections: {} },
-      appShortcuts: { [ids.vneid]: { visibility: 'default', status: 'ready' } }
-    }
-
-    const before = structuredClone(state)
-
-    const view = projectMatrixRoster(state)
-
-    expect(view.placeholders).toHaveLength(1)
-    expect(view.rest.map(room => room.id)).toEqual(['!pinned:test', '!selected:test'])
-    expect(view.rest.find(room => room.id === pinned.id)).toMatchObject({
-      favourite: true,
-      favouriteOrder: 2,
-      membership: 'join'
-    })
-    expect(state).toEqual(before)
-    expect(state.roomId).toBe('!selected:test')
   })
 })
 

@@ -282,7 +282,13 @@ export function MatrixDiscoverView({
       return <Loader className="mx-auto my-6 size-8" label={copy.loading} />
     }
 
+    // A presentation-only coming-soon entry is not an app anyone can use, so the shelf leaves it
+    // out (owner, 30 Nov 2026: no coming-soon placeholders for unavailable apps).
     const matches = apps.items.filter(app => {
+      if (app.roster_state === 'coming_soon') {
+        return false
+      }
+
       const haystack = [
         app.app,
         appLocalizedCopy(app.name, locale, app.app),
@@ -301,12 +307,7 @@ export function MatrixDiscoverView({
         {matches.map(app => {
           // A row that cannot be opened says why in its one line, in place of the subtitle; only
           // its tile dims, as a "Coming soon" item's does. A working app is never dimmed.
-          const reason =
-            app.availability === 'available'
-              ? null
-              : app.roster_state === 'coming_soon'
-                ? t.surfaces.comingSoon
-                : copy.unavailable
+          const reason = app.availability === 'available' ? null : copy.unavailable
 
           const line = reason ?? (app.subtitle ? appLocalizedCopy(app.subtitle, locale, '') : '')
 

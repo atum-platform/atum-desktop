@@ -49,7 +49,6 @@ import { MatrixProfileAvatar } from './profile-avatar'
 import { type MatrixReadinessAction, matrixReadinessCopy, type MatrixReadinessShellCopy } from './readiness-copy'
 import { sortConversations } from './room-navigation'
 import { RosterBadge } from './roster-badge'
-import { MatrixComingSoonRow } from './roster-coming-soon'
 import { RosterAgentMenu, RosterAppMenu, RosterMenuHost, RosterRoomMenu } from './roster-context-menu'
 import { useRosterCopy } from './roster-copy'
 import { filterMatrixRosterByKind, type MatrixRosterFilter } from './roster-filter'
@@ -950,7 +949,6 @@ export function MatrixRosterConversations({
   const rest = projection.rest.filter(room => room.id !== projectionAll.founder?.id)
   // Each app once; an official bot's chat lives in its row (roster-model.ts).
   const apps = projection.apps ?? []
-  const placeholders = projection.placeholders ?? []
   const searching = Boolean(normalizeMatrixRosterQuery(query))
   const attentionNow = useMatrixAttentionNow(snapshot)
   const groups = new Map(projectionAll.groups.map(group => [group.agent.principal, group]))
@@ -960,8 +958,7 @@ export function MatrixRosterConversations({
       const app = appByRoom.get(room.id)
       return app ? { kind: 'app' as const, ...app } : { kind: 'room' as const, room }
     }),
-    ...apps.filter(entry => !entry.room).map(entry => ({ kind: 'app' as const, ...entry })),
-    ...placeholders.map(placeholder => ({ kind: 'placeholder' as const, placeholder }))
+    ...apps.filter(entry => !entry.room).map(entry => ({ kind: 'app' as const, ...entry }))
   ]
 
   // An assistant is one row, its one conversation: never a count of its rooms.
@@ -970,8 +967,7 @@ export function MatrixRosterConversations({
     rest.length +
     (founder ? 1 : 0) +
     (projection.founderDraft ? 1 : 0) +
-    apps.length +
-    placeholders.length
+    apps.length
   const totalResultCount = resultCount + externalResultCount
 
   const selectedRoom = snapshot.roomId ? snapshot.rooms.find(room => room.id === snapshot.roomId) : undefined
@@ -1291,9 +1287,6 @@ export function MatrixRosterConversations({
               working={workingRooms.has(entry.room.id) ? workingCopy.assistantWorking : undefined}
               workingPreview={workingRooms.has(entry.room.id) ? matrixWorkingStep(snapshot, entry.room.id) : undefined}
             />
-          }
-          if (entry.kind === 'placeholder') {
-            return <MatrixComingSoonRow key={entry.placeholder.app} placeholder={entry.placeholder} />
           }
           const { app, room } = entry
           if (!app.bot) {

@@ -216,6 +216,17 @@ describe('Discover — apps are a real list', () => {
     expect(ensureAtumSpecialistConversation).toHaveBeenCalledWith('third-provider')
   })
 
+  it('leaves out a presentation-only entry that has no way to open', async () => {
+    // The default catalog's Andy row, reshaped as a presentation-only entry: unavailable, no mode.
+    const [moon, andy] = (await catalog()).apps
+    catalog.mockResolvedValue({ apps: [moon, { ...andy, app: 'vneid', name: { en: 'VNeID', vi: 'VNeID' }, supported_modes: [] }] })
+    const { container } = renderDiscover()
+    await waitFor(() => expect(screen.getByText('Moon').closest('button')!.disabled).toBe(false))
+
+    expect(Array.from(container.querySelectorAll('[data-discover-app]')).map(row => row.getAttribute('data-discover-app'))).toEqual(['moon'])
+    expect(screen.queryByText('VNeID')).toBeNull()
+  })
+
   it('lists the server catalog and marks unavailable registrations distinctly', async () => {
     const { container } = renderDiscover()
     await waitFor(() => expect(screen.getByText('Moon').closest('button')!.disabled).toBe(false))
