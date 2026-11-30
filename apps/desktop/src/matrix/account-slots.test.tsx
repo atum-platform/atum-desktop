@@ -113,6 +113,39 @@ describe('the account menu', () => {
     expect(offline.container.querySelector('.atum-rail-account-dot')).toBeNull()
     expect(screen.getByRole('button', { name: /^Account: /, description: 'Offline · reconnecting' })).toBeTruthy()
   })
+
+  it('draws your face, initials or photo, as a 24px circle in the 36px nav frame, selected while open', async () => {
+    const snapshot = scenarioSnapshot('chat')
+    const userId = snapshot.identity?.userId ?? ''
+    const face = (button: HTMLElement) => button.querySelector('[data-matrix-rail-account-face]')!.firstElementChild!
+
+    const initials = wrap(
+      <MatrixRailAccount fail={() => {}} onOpenChange={() => {}} onOpenSettings={() => {}} open={false} snapshot={snapshot} />
+    )
+
+    const closed = screen.getByRole('button', { name: /^Account: / })
+    expect(closed.classList.contains('atum-nav-item')).toBe(true)
+    expect(closed.getAttribute('aria-expanded')).toBe('false')
+    expect(face(closed).tagName).toBe('SPAN')
+    expect(face(closed).classList.contains('size-6')).toBe(true)
+    expect(face(closed).classList.contains('rounded-full')).toBe(true)
+    initials.unmount()
+
+    const previous = window.atumMatrix
+    const read = vi.fn(async () => ({ avatarUrl: 'data:image/png;base64,AAAA', avatarMxc: null, userId }))
+    Object.assign(window, { atumMatrix: { ...previous, profiles: { read } } })
+
+    try {
+      wrap(<MatrixRailAccount fail={() => {}} onOpenChange={() => {}} onOpenSettings={() => {}} open snapshot={snapshot} />)
+      const open = screen.getAllByRole('button', { hidden: true }).find(node => node.hasAttribute('data-matrix-rail-account'))!
+      expect(open.getAttribute('aria-expanded')).toBe('true')
+      await vi.waitFor(() => expect(face(open).tagName).toBe('IMG'))
+      expect(face(open).classList.contains('size-6')).toBe(true)
+      expect(face(open).classList.contains('rounded-full')).toBe(true)
+    } finally {
+      Object.assign(window, { atumMatrix: previous })
+    }
+  })
 })
 
 describe('Settings', () => {
