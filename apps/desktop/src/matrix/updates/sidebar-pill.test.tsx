@@ -77,14 +77,32 @@ it.each([
   expect(view.container.textContent).toBe('')
 })
 
-it('fills the download ring to the reported progress and marks only a ready update with the dot', () => {
-  const downloading = renderPill({ status: 'downloading', availableVersion: '1.1.0', downloadPercent: 42 })
-  expect(downloading.view.container.querySelector('[data-spinner-value]')?.getAttribute('data-spinner-value')).toBe('42')
-  expect(downloading.view.container.querySelector('[data-atum-nav-badge]')).toBeNull()
-  downloading.view.unmount()
+it('fills a bare 20px download ring to the reported progress, with no circle and no dot', () => {
+  const { view } = renderPill({ status: 'downloading', availableVersion: '1.1.0', downloadPercent: 42 })
+  const ring = view.container.querySelector('[data-spinner-value]')!.closest('svg')!
+  expect(ring.querySelector('[data-spinner-value]')!.getAttribute('data-spinner-value')).toBe('42')
+  expect(ring.getAttribute('width')).toBe('20')
+  expect(ring.classList.contains('atum-rail-foot-ring')).toBe(true)
+  expect(view.container.querySelector('[data-atum-update-circle]')).toBeNull()
+  expect(view.container.querySelector('[data-atum-nav-badge]')).toBeNull()
+})
 
-  const ready = renderPill()
-  expect(ready.view.container.querySelector('[data-atum-nav-badge="unread"]')).not.toBeNull()
+it.each([
+  [{ status: 'idle' }, undefined],
+  [{ status: 'available', availableVersion: '1.1.0' }, undefined],
+  [{ status: 'downloaded', downloadedVersion: '1.1.0' }, 'ready'],
+  [{ status: 'error', errorContext: 'check', message: 'offline' }, 'error']
+] as const)('draws %o as a 14px glyph in a 24px circle inside the 36px nav frame, tone %s', (overrides, tone) => {
+  const { view } = renderPill(overrides as Partial<DesktopUpdateState>)
+  const button = screen.getByRole('button')
+  // The frame is the nav item itself: the same class the destinations above use.
+  expect(button.classList.contains('atum-nav-item')).toBe(true)
+  const circle = button.querySelector('[data-atum-update-circle]')!
+  expect(circle.classList.contains('atum-rail-foot-circle')).toBe(true)
+  expect(circle.getAttribute('data-tone') ?? undefined).toBe(tone)
+  expect(circle.querySelector('svg')!.getAttribute('width')).toBe('14')
+  // A ready update is the filled circle alone; the old 8px dot is gone.
+  expect(view.container.querySelector('[data-atum-nav-badge]')).toBeNull()
 })
 
 it('checks for updates from the idle glyph and shows the failure as the glyph and its label', async () => {
