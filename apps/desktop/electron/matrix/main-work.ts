@@ -722,6 +722,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     getSidebar: () => host.sidebar(),
     getAttention: () => host.attention(),
     runCommand: command => host.runCommand(command),
+    openRelayApproval: target => host.openRelayApproval(target),
     setSurfaceMode: (projectId, mode) => host.setSurfaceMode(projectId, mode),
     routeSettings: page => host.routeSettings(page),
     returnToEntry: entry => host.returnToEntry(entry),

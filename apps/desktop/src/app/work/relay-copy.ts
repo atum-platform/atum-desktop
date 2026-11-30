@@ -16,6 +16,7 @@ export interface WorkRelayWords {
   fallbackWhy: Record<WorkRelayFallbackReason, (plan: string) => string>
   waiting: string
   needsOk: string
+  approvalUnavailable: string
   limitHeld(plan: string, at?: string): string
   stopping: string
   stopped: string
@@ -56,6 +57,7 @@ const en: WorkRelayWords = {
   },
   waiting: 'Waiting for your Mac',
   needsOk: 'Needs your OK on your Mac',
+  approvalUnavailable: 'This approval is unavailable in Work.',
   limitHeld: (plan, at) => (at ? `${plan} limit reached · continues at ${at}` : `${plan} limit reached · continues when it resets`),
   stopping: 'Stopping…',
   stopped: 'Stopped',
@@ -99,6 +101,7 @@ const vi: WorkRelayWords = {
   },
   waiting: 'Đang chờ máy Mac của bạn',
   needsOk: 'Cần bạn đồng ý trên máy Mac',
+  approvalUnavailable: 'Không thể mở yêu cầu phê duyệt này trong Work.',
   limitHeld: (plan, at) => (at ? `${plan} hết lượt · tiếp tục lúc ${at}` : `${plan} hết lượt · tiếp tục khi có lượt lại`),
   stopping: 'Đang dừng…',
   stopped: 'Đã dừng',

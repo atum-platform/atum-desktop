@@ -714,6 +714,7 @@ describe('registerMatrixWorkIpc', () => {
       getAttention: vi.fn(async () => null),
       setSurfaceMode: vi.fn(async () => {}),
       runCommand: vi.fn(async () => true),
+      openRelayApproval: vi.fn(async () => true),
       readAgentPlans: vi.fn(),
       selectRelay: vi.fn(),
       read: vi.fn(async () => null),
@@ -777,10 +778,15 @@ describe('registerMatrixWorkIpc', () => {
     expect(surface.leaveSettings).toHaveBeenCalledOnce()
     await call({ kind: 'runCommand', command: 'chat.new' })
     expect(surface.runCommand).toHaveBeenCalledWith('chat.new')
+    await call({ kind: 'openRelayApproval', threadId: 'mcp:launch:t1', runId: 'run-1' })
+    expect(surface.openRelayApproval).toHaveBeenCalledWith({ threadId: 'mcp:launch:t1', runId: 'run-1' })
 
     for (const value of [
       { kind: 'runCommand', command: 'terminal.toggle' },
       { kind: 'runCommand', command: 'sidebar.toggle', extra: 1 },
+      { kind: 'openRelayApproval', threadId: 'mcp:launch:t1' },
+      { kind: 'openRelayApproval', threadId: '../thread', runId: 'run-1' },
+      { kind: 'openRelayApproval', threadId: 'thread-1', runId: 'run-1', environmentId: 'remote-mac' },
       { kind: 'openPlanConnect', url: 'https://example.invalid' },
       { kind: 'openSettings', page: '../providers?instanceId=x' },
       { kind: 'openSettings', page: 'chat', path: '/settings/chat' },

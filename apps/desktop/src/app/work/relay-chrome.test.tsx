@@ -1,14 +1,39 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
-import { WorkRelayTurnLine } from './relay-chrome'
+import { WorkRelayMessageLine, WorkRelayTurnLine } from './relay-chrome'
 import type { WorkRelayTurnChrome } from './relay-view'
+import { $workActive, setWorkActive } from './store'
 
 afterEach(cleanup)
+afterEach(() => {
+  setWorkActive(false)
+  vi.unstubAllGlobals()
+})
 
 const NOW = Date.UTC(2026, 10, 22, 8, 0)
+
+it.each([true, false])('opens the exact relay approval and activates Work only on success (%s)', async opened => {
+  const openRelayApproval = vi.fn(async () => opened)
+  vi.stubGlobal('atumMatrix', { work: { openRelayApproval } })
+  const target = { threadId: 'mcp:launch:assistant', runId: 'run-1' }
+  render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <WorkRelayMessageLine chrome={{ kind: 'needs_ok', at: 'message', action: 'open_work', target }} />
+    </I18nProvider>
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Open Work' }))
+  expect(openRelayApproval).toHaveBeenCalledWith(target)
+
+  if (opened) {
+    await waitFor(() => expect($workActive.get()).toBe(true))
+  } else {
+    expect(await screen.findByText('This approval is unavailable in Work.')).toBeTruthy()
+    expect($workActive.get()).toBe(false)
+  }
+})
 
 function line(chrome: WorkRelayTurnChrome, locale: 'en' | 'vi' = 'en', handlers: { onStop?: () => void; onOpenWork?: () => void } = {}) {
   return render(

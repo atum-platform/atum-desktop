@@ -132,6 +132,9 @@ describe('one turn’s line (§3.4, §3.6, O12, O13)', () => {
       at: 'message',
       action: 'stop'
     })
+    expect(workRelayTurnChrome({ operation: operation({ phase: 'held', hold: 'approval', runId: 'run-1' }), onBoundMac: true })).toEqual({
+      kind: 'needs_ok', at: 'message', action: 'open_work', target: { threadId: 'mcp:launch:t1', runId: 'run-1' }
+    })
     expect(workRelayTurnChrome({ operation: operation({ phase: 'held', hold: 'question' }), onBoundMac: true })).toEqual({
       kind: 'waiting',
       at: 'message',

@@ -122,6 +122,7 @@ const bridge: MatrixUiBridge = {
   work: {
     getSurfaceMode: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'getSurfaceMode' }),
     runCommand: command => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'runCommand', command }),
+    openRelayApproval: ({ threadId, runId }) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'openRelayApproval', threadId, runId }),
     setSurfaceMode: (projectId, mode) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setSurfaceMode', projectId, mode }),
     onSurfaceModeChanged: listener => {
       const receive = (_event: Electron.IpcRendererEvent, snapshot: WorkSurfaceModeSnapshot | null) => listener(snapshot)
