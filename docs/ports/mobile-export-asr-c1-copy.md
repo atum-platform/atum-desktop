@@ -23,15 +23,15 @@ desktop's email flow keeps its words.
 
 | Key | Was (en) | Now (en) | Why |
 |---|---|---|---|
-| `D.deletionRows0Detail` | Account, encrypted server history, cloud workspace and enrolment. Deletion completes within 30 days. | Your account and profile, encrypted chat history on our servers, your Atum Drive files, and your assistants and cloud workspace. | Names the erased content (S1–S10). The deadline moved to `deletionTimeline`. |
-| `D.deletionRows1Detail` **(legal review pending)** | Required billing records: up to 10 years. Backups: up to 30 days. Error reports … up to 90 days. Copies others received, local Mac memory and credentials may remain. | Required purchase and usage records: up to 10 years. Backups: up to 30 days. Error reports that can’t be deleted per person: up to 90 days. Copies already delivered to other people or devices are outside Atum’s recall. Memory and credentials kept only on your Mac stay until you remove them there. | Contract §5: usage records follow the ledger; delivered copies are outside recall; `localOnMac`. |
+| `D.deletionRows0Detail` **(legal review pending)** | Account, encrypted server history, cloud workspace and enrolment. Deletion completes within 30 days. | Your account and profile, encrypted chat history on our servers, your Atum Drive files, and your assistants and cloud workspace. | Names the erased content (S1–S10). The deadline moved to `deletionTimeline`. |
+| `D.deletionRows1Detail` **(legal review pending)** | Required billing records: up to 10 years. Backups: up to 30 days. Error reports … up to 90 days. Copies others received, local Mac memory and credentials may remain. | Required purchase and usage records: up to 10 years. Content-free deletion receipts: as long as those records. Records of which app was asked and when (no message text): 90 days after they’re settled. Backups: up to 30 days. Server logs: short-term, aiming for 30 days at most. Error reports and feedback that can’t be deleted per person: up to 90 days. Abuse reports are kept for safety. Messages and comments others already received, including apps in your chats and your comments on Atum updates posts, stay with them, and people who join later won’t see them. Memory and credentials kept only on your Mac stay until you remove them there. To remove website waitlist or contact messages, ask us. | Contract §5, every row: usage records follow the ledger; deletion receipts; app message records; logs; abuse reports; shared content others received (S8 hides it from later joiners); `localOnMac`; website forms on request (review r1 P2). |
 | `D.deletionRows2Detail` **(legal review pending)** | Unused balance is removed. The server shows whether the fourteen-day refund conditions apply and links to the refund request before deletion. | If a purchase can be refunded, you can request the refund before you delete. Apple handles App Store refunds. Protons left in your balance end when your account is deleted. | Plan owner decision 3 (refund-first, recommended). The 14-day rule is the web's, and Apple decides App Store refunds. Terms §12: the rest ends at deletion. |
 | `D.deletionReauthStatesAppleCodeUnavailableText` | Deletion can continue. You may need to disconnect Atum in Apple Settings. | Deletion can continue. Afterwards, remove Atum from Sign in with Apple in your Apple Account settings. | apple-identity §6 wording; Apple's own feature name per locale (Đăng nhập bằng Apple, Appleでサインイン, 通过 Apple 登录, 使用 Apple 登入). |
 | `D.deletionProgressBody` | Deletion is in progress. You can check here until it is complete. | You’re signed out on this iPhone. Deletion is in progress, and you can check here until it’s complete. | The receipt screen is signed out and survives relaunch (plan §1 step 4). |
 
 ## New keys
 
-`P` = `src.matrix.mobile-copy.mobilePhoneCopy`. 37 keys, every one in five locales. Two take one string argument
+`P` = `src.matrix.mobile-copy.mobilePhoneCopy`. 36 keys, every one in five locales. Two take one string argument
 (`%1$@`); the rest take none. They are in `phone-export-keys.json` and, with their argument kinds,
 `phone-chat-keys.json`.
 
@@ -41,32 +41,52 @@ desktop's email flow keeps its words.
 |---|---|---|
 | `P.deletionTimeline` | We aim to finish within 24 hours. Deletion always completes within 30 days. | disclosure, under what's deleted |
 | `P.deletionBalance` (`%1$@` = the phone's formatted Proton total) | Your balance: %1$@ Protons | disclosure, Protons row, **total only** |
-| `P.deletionRefundEligible` | A purchase may be eligible for a refund. Request it before you delete your account. | when `protons.refundEligible` |
+| `P.deletionRefundEligible` | A purchase may be eligible for a refund. If you’d like a refund, you can request one before deleting. | when `protons.refundEligible` |
 | `P.deletionRefundAction` | Request a refund | StoreKit refund sheet (App Store) or the support link (web) |
 | `P.deletionBlockedTitle` | Before you delete your account | above `D.deletionStates*` blockers |
-| `P.deletionConfirmTitle` | Delete your account permanently? | the irreversible confirmation |
-| `P.deletionConfirmBody` | This can’t be undone. You’ll be signed out, your data will be deleted, and you won’t be able to sign in to this account again. | the irreversible confirmation |
+| `P.deletionConfirmBody` **(legal review pending)** | This can’t be undone. You’ll be signed out and won’t be able to sign in to this account again. Everything under “To be deleted” will be deleted, and what’s listed under “Retained” is kept as described. | the irreversible confirmation, under `P.deletionTitle`; it names `D.deletionRows{0,1}Label` in every locale (tested) |
 | `P.deletionReauthWrongAccount` | That sign-in reached a different account. Sign in with the account you want to delete. | `403 reauth_subject_mismatch` |
 | `P.deletionSubmitting` | Requesting deletion… | while the POST runs |
-| `P.deletionConnectionLost` | We couldn’t confirm your request. Check your connection, then try again. Trying again won’t send a second request. | lost `202`; retry resends the same key and body |
-| `P.deletionAlreadyRequested` | Deletion was already requested for this account. | `409 already_requested`, then the receipt |
-| `P.deletionUnavailable` | Account deletion isn’t available right now. Nothing was changed. Try again later. | `503 deletion_unavailable`, or the feature is off |
+| `P.deletionUnconfirmed` | We couldn’t confirm your request. Your account may already be scheduled for deletion. Try again to find out. Trying again won’t send a second request. | any ambiguous POST answer: `5xx` (including `503 deletion_unavailable`), a timeout, or the connection lost after sending; retry resends the same key and body |
+| `P.deletionAlreadyRequested` | Deletion was already requested for this account. | `409 already_requested` or `409 request_conflict` with no receipt to recover (see the state map) |
+| `P.deletionUnavailable` | Account deletion isn’t available right now. Try again later. | the status `GET` answers `503` (feature off), before any request is sent; never for a POST |
 | `P.deletionRateLimited` | Too many attempts. Wait a moment, then try again. | `429` |
-| `P.deletionFailed` | Deletion wasn’t requested. Try again. | `400 invalid`, `409 request_conflict`, anything else |
+| `P.deletionFailed` | Deletion wasn’t requested. Nothing was changed. Try again. | a refusal the server confirmed before accepting: `400 invalid`, or another `4xx` not listed here. Never `request_conflict` |
 | `P.deletionStatusFailed` | Couldn’t load the deletion details. Try again. | the status GET failed |
-| `P.deletionCompletesBy` (`%1$@` = `completesBy`, formatted by the phone) | Completes by %1$@ | the receipt |
+| `P.deletionCompletesBy` (`%1$@` = `completesBy`, formatted by the phone) | Completes by %1$@ | the receipt; an inclusive deadline in every locale (vi `Hoàn tất chậm nhất vào`, ja `までに`, zh/zh-Hant `最迟/最遲`) |
 | `P.deletionCheckProgress` | Check progress | the receipt's refresh action |
 | `P.deletionProgressCheckFailed` | Couldn’t check progress. Deletion continues. Try again later. | progress GET failed (not a lost token) |
-| `P.deletionCompleteBody` | Deletion is complete. You can close this screen. | under `D.deletionProgressStatesCompleteText` |
+| `P.deletionCompleteBody` | You can close this screen. | under `D.deletionProgressStatesCompleteText` (Your account has been deleted.), which is the completion message |
 | `P.deletionContact` | Lost track of a deletion, or have a question about one? Write to privacy@atumplatform.com. | the receipt's footer; the privacy contact is only for a lost receipt or an exception (§1 step 4) |
 
-Reused unchanged: `P.deletionTitle`, `P.deletionHelp` (the disclosure screen), `D.deletionRows{0,1,2}Label`,
+Reused unchanged: `P.deletionTitle` (the disclosure screen and the confirmation's question), `P.deletionHelp` (the disclosure screen), `D.deletionRows{0,1,2}Label`,
 `D.deletionActionsDeletionReauthLabel`, `D.deletionStatesBlocked{Owner,Payout}Text`, `D.deletionStatesReconciliationText`,
 `D.deletionReauth{Title,Body}`, `D.deletionReauthActionsDeletionProgressLabel`, `D.deletionReauthStates{Cancelled,NonceExpired}Text`
 (`401 reauth_required`), `D.deletionProgressTitle`, `D.deletionProgressStates{Accepted,Complete,TokenLost,Replay}Text`,
 `P.retry`, and `src.matrix.legal-copy.copy.{deleteAccountAction,deleteAccountConfirm}` (the Settings row and the
 confirmation's button). The phone stops using `deleteAccountDialogBody`, `deleteAccountSubject`, `deleteAccountBody` and
 `deleteAccountFailed` (the email flow); they stay public for desktop and older pins.
+
+### POST answer → what the phone shows (review r1)
+
+The phone keeps the idempotency key, the exact body and any receipt in the Keychain until it has a receipt or a
+confirmed refusal. The database keeps a key only on an accepted request (migration 0561: "a refused attempt leaves
+none"), so `request_conflict` means a deletion with that key was accepted.
+
+| Answer | Shows | Then |
+|---|---|---|
+| `202` | `D.deletionProgressStatesAcceptedText`, `D.deletionProgressBody`, `P.deletionCompletesBy` | store `requestId` + `statusToken`; signed-out receipt |
+| `5xx` (any, including `503 deletion_unavailable`), timeout, connection lost after sending | `P.deletionUnconfirmed` + `P.retry` | retry resends the same key and body. D1 may have fenced the account (state `deleting`) before a Matrix/Drive step failed, so never say nothing changed |
+| `409 already_requested` (`details.requestId` only) | with a stored valid receipt for that `requestId`: the receipt (progress) | |
+| | otherwise, with a stored unconfirmed key and body: resend them (replay gives a `202` with a new token) | |
+| | otherwise: `P.deletionAlreadyRequested` + `P.deletionContact` | the lost-receipt contact (§3.5) |
+| `409 request_conflict` | as `already_requested`: stored receipt → progress; original key and body → resend; else `P.deletionAlreadyRequested` + `P.deletionContact` | never `P.deletionFailed` |
+| `409 deletion_blocked` | `P.deletionBlockedTitle` + `D.deletionStates*` | |
+| `401 reauth_required` | `D.deletionReauthStatesNonceExpiredText` | new nonce, reauth |
+| `403 reauth_subject_mismatch` | `P.deletionReauthWrongAccount` | |
+| `429` | `P.deletionRateLimited` | |
+| `400 invalid`, any other `4xx` | `P.deletionFailed` (the only "Nothing was changed") | drop the stored key |
+| status `GET` `503` before any POST | `P.deletionUnavailable` | |
 
 ### P2 Sign in with Apple and linking
 
@@ -114,7 +134,9 @@ templates (`deploy/chat/mas-copy.json`, row A1), not from this export.
 
 Mark these in P1's review notes; do not ship them as final without legal sign-off (plan section 5, decisions 3 and 4):
 
-- `D.deletionRows1Detail` (retention caps and exceptions);
+- `D.deletionRows0Detail`, `P.deletionConfirmBody` (erasure scope: what is deleted, and the confirmation's
+  reference back to it);
+- `D.deletionRows1Detail` (retention caps and exceptions, every §5 row);
 - `D.deletionRows2Detail`, `P.deletionRefundEligible`, `P.deletionRefundAction` (balance treatment: refund-first for
   eligible purchases, the rest ends at deletion);
 - `P.deletionTimeline` (24-hour target, 30-day maximum, plan decision 1).
@@ -125,14 +147,32 @@ Mark these in P1's review notes; do not ship them as final without legal sign-of
   bonus/paid/rate/VND words in every C1 string.
 - The retired moniker appears nowhere in the changed or added strings (tested).
 
+## Review r1 (Sol): HOLD, dispositions
+
+| Finding | Disposition |
+|---|---|
+| **P1** a deletion error could falsely say nothing changed (D1 commits the fence and moves the account to `deleting` before a Matrix/Drive step can fail with `503`) | **Fixed.** `P.deletionConnectionLost` is replaced by `P.deletionUnconfirmed` ("We couldn’t confirm your request. Your account may already be scheduled for deletion. Try again to find out. Trying again won’t send a second request."), used for every ambiguous POST answer: any `5xx` including `503 deletion_unavailable`, a timeout, or a connection lost after sending. "Nothing was changed" is removed from `P.deletionUnavailable` (now only the status `GET`'s `503` before any request) and added to `P.deletionFailed`, which is reserved for a confirmed refusal before acceptance (`400 invalid`, other unlisted `4xx`). The test asserts both. |
+| **P2** the confirmation overstated erasure, and the disclosure omitted retained records and shared content | **Fixed, legal review pending.** `P.deletionConfirmBody` no longer says "your data will be deleted"; it refers back to the disclosure's own rows by their labels (`D.deletionRows0Label` / `D.deletionRows1Label`, tested in all five locales). `D.deletionRows1Detail` now covers every server-side §5 row: content-free deletion receipts, app message records (no text), server logs, error reports and feedback, abuse reports, messages and comments others received (apps in the chat, Atum updates comments), Mac-only memory and credentials, and website forms on request. `D.deletionRows0Detail`, `D.deletionRows1Detail` and `P.deletionConfirmBody` join the legal-pending list. |
+| **P2** receipt recovery documented for answers that can't supply it | **Fixed.** The new POST answer map above: `409 already_requested` (request ID only) and `409 request_conflict` (migration 0561 keeps a key only on an accepted request) show progress from a stored receipt, else resend the original key and body, else `P.deletionAlreadyRequested` + `P.deletionContact`. `request_conflict` never maps to `P.deletionFailed`. |
+| **P3** refund wording lost its optionality; vi deadline | **Fixed.** `P.deletionRefundEligible`: "A purchase may be eligible for a refund. If you’d like a refund, you can request one before deleting." "May" is kept in every locale (ja now `返金の対象となる可能性のある購入があります`). vi `deletionCompletesBy`: `Hoàn tất chậm nhất vào %1$@`. Checked: en "by", ja `までに`, zh `最迟`, zh-Hant `最遲` are already inclusive; `deletionTimeline` (within 30 days) reads inclusively in all five. |
+| **P3** reuse `deletionTitle` and `deletionProgressStatesCompleteText` | **Fixed.** `P.deletionConfirmTitle` is removed; the confirmation's question is `P.deletionTitle`. `P.deletionCompleteBody` is trimmed to "You can close this screen." under `D.deletionProgressStatesCompleteText`. |
+
+Key changes in r1: **removed** `P.deletionConfirmTitle`, `P.deletionConnectionLost`; **added** `P.deletionUnconfirmed`;
+**reworded** `P.deletionConfirmBody`, `P.deletionUnavailable`, `P.deletionFailed`, `P.deletionRefundEligible`,
+`P.deletionCompleteBody`, `P.deletionCompletesBy` (vi only), `D.deletionRows1Detail` (and its trace `effectiveSource`
+en/vi and `copyDispositions` note; `deletionRows0Detail`'s note now says legal-pending). Net new keys 37 → 36.
+Unchanged and noted: `P.deletionHelp` (pre-existing, "Required billing records may be retained") sits above the full
+rows; it is not new wording, so it stays, but legal may want it aligned.
+
 ## For the phone repin
 
-- **Manifest SHA-256: `fad5f84d375d575f983fac1c54b6cdc6385bad22b2515ca090d595a41aba743a`** (was
+- **Manifest SHA-256: `d405ab6b4c9741f9b75194f74374728be6d868663e1b302e5dd711047835ffc2`** (review r1; r0 was
+  `fad5f84d…`; before C1
   `68f76b3c4153a8979694a821cd8b8b67a6acb2882953c2dfbd2766fcff8a851e`, wave 4p).
-- `Localizable.xcstrings`: `eec2956931da0b575e18c1f22b1d5755df0d4fef9ab631c2949c7dff1a4d941f`
-- `copy-contract.json`: `df31c3e7192470e1569237722ea695aecfef3b8510a8aee4076daa0c00fc4d6d`
+- `Localizable.xcstrings`: `9a0150788221ec8fcd3bdd315df63594d91b31ab4a8701ee87b5ecbea1ecb226`
+- `copy-contract.json`: `0b640c65304e01cb09f3874c7480f9a632614a7890d429d9cf322436736ed3e4`
 - `copy-inventory.json` and `phone-copy-map.json`: unchanged (no new source file, no new proposal mapping).
-- Catalog 4377 → 4414 (37 added, 5 refreshed, 0 removed). `schemaVersion` 1, 44 members, and all hashes match.
+- Catalog 4377 → 4413 (36 added, 5 refreshed, 0 removed). `schemaVersion` 1, 44 members, and all hashes match.
 - **Stacking.** Waves 4q, 4r and 4s (#204 and later) also change these files. Whichever lands second re-runs its splice
   on the other's dist; the C1 keys don't overlap theirs. The fourteen keys wave 4p left unrefreshed stay unrefreshed here.
 
@@ -144,18 +184,19 @@ installed.
 
 - **Producer** (scratch root, this tree's `apps/desktop` and `packages/atum-kit`, producer package without `dist`; the
   eleven usual throwaway `circle` glyph aliases, and the producer's vm timeout raised from 5 s for this slow disk only):
-  - `export.mjs` 0 and `export.mjs --check` 0.
-  - `node --test`: `phone-export-keys.test.mjs` 21/21 (with the new C1 test), `phone-chat-keys.test.mjs` 3/3,
+  - `export.mjs` 0 and `export.mjs --check` 0 (re-run for review r1, 30 Nov).
+  - `node --test --test-concurrency=1`, one file at a time: `phone-export-keys.test.mjs` 21/21 (the C1 test now also
+    checks the r1 rules below), `phone-chat-keys.test.mjs` 3/3,
     `copy.test.mjs` 8/8 (five-locale source and the trace's en/vi `effectiveSource`).
   - **Not completed:** the full producer suite. A 30-minute limit stopped it after ~25 tests, none failing. Run it on a
     faster host before publication.
-- **Splice:** `wave-asr-c1/splice-c1.mjs` printed `{"added":37,"refreshed":5,"removed":0,"strings":4414}`. Two runs into
+- **Splice (review r1):** `wave-asr-c1/splice-c1.mjs` printed `{"added":36,"refreshed":5,"removed":0,"strings":4413}`. Two runs into
   copies of main's dist came out byte-identical to each other and to this dist. All 44 manifest hashes match. The
   wave 4p drift guard (fourteen known unrefreshed keys) still holds on main `3d6262cc`.
 - **Desktop:**
   - Vitest 4.1.12: `mobile-copy.test.ts`, `i18n/brand-copy.test.ts`, `vietnamese-copy-guard.test.tsx` and
     `no-meta-notice-copy.test.ts` ran 4 files and 47 tests, and all pass.
-  - TypeScript: the renderer `tsconfig.json`, scoped to `mobile-copy.ts`, `mobile-device-copy.ts`, `legal-copy.ts`
+  - TypeScript (re-run for r1): the renderer `tsconfig.json`, scoped to `mobile-copy.ts`, `mobile-device-copy.ts`, `legal-copy.ts`
     and their imports plus the ambient `src/*.d.ts`, found 0 errors.
   - ESLint on `mobile-copy.ts` and `mobile-device-copy.ts`: 0 problems.
   - **Not completed:** whole-project `tsc -p .` (V8 fatal error on this memory-starved host) and `npm run typecheck`

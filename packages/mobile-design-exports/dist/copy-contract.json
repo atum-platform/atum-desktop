@@ -6425,8 +6425,6 @@
       }
     ],
     "src.matrix.mobile-copy.mobilePhoneCopy.deletionConfirmBody": [],
-    "src.matrix.mobile-copy.mobilePhoneCopy.deletionConfirmTitle": [],
-    "src.matrix.mobile-copy.mobilePhoneCopy.deletionConnectionLost": [],
     "src.matrix.mobile-copy.mobilePhoneCopy.deletionContact": [],
     "src.matrix.mobile-copy.mobilePhoneCopy.deletionFailed": [],
     "src.matrix.mobile-copy.mobilePhoneCopy.deletionHelp": [],
@@ -6440,6 +6438,7 @@
     "src.matrix.mobile-copy.mobilePhoneCopy.deletionTimeline": [],
     "src.matrix.mobile-copy.mobilePhoneCopy.deletionTitle": [],
     "src.matrix.mobile-copy.mobilePhoneCopy.deletionUnavailable": [],
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionUnconfirmed": [],
     "src.matrix.mobile-copy.mobilePhoneCopy.genericNotification": [],
     "src.matrix.mobile-copy.mobilePhoneCopy.microphoneUsage": [],
     "src.matrix.mobile-copy.mobilePhoneCopy.newMessageNotification": [],

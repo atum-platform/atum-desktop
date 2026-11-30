@@ -113218,31 +113218,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Deletion is complete. You can close this screen."
+            "value": "You can close this screen."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "削除が完了しました。この画面は閉じてかまいません。"
+            "value": "この画面は閉じてかまいません。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Đã xóa xong. Bạn có thể đóng màn hình này."
+            "value": "Bạn có thể đóng màn hình này."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "删除已完成。你可以关闭此页面。"
+            "value": "你可以关闭此页面。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "刪除已完成。你可以關閉此頁面。"
+            "value": "你可以關閉此頁面。"
           }
         }
       }
@@ -113264,7 +113264,7 @@
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hoàn tất trước %1$@"
+            "value": "Hoàn tất chậm nhất vào %1$@"
           }
         },
         "zh": {
@@ -113286,99 +113286,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This can’t be undone. You’ll be signed out, your data will be deleted, and you won’t be able to sign in to this account again."
+            "value": "This can’t be undone. You’ll be signed out and won’t be able to sign in to this account again. Everything under “To be deleted” will be deleted, and what’s listed under “Retained” is kept as described."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "この操作は取り消せません。サインアウトされ、データは削除され、このアカウントには二度とサインインできなくなります。"
+            "value": "この操作は取り消せません。サインアウトされ、このアカウントには二度とサインインできなくなります。「削除される項目」の内容は削除され、「保持される項目」の内容は記載のとおり保持されます。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bạn không thể hoàn tác. Bạn sẽ bị đăng xuất, dữ liệu sẽ bị xóa và bạn không thể đăng nhập lại vào tài khoản này."
+            "value": "Bạn không thể hoàn tác. Bạn sẽ bị đăng xuất và không thể đăng nhập lại vào tài khoản này. Mọi mục trong “Nội dung sẽ xóa” sẽ bị xóa, còn các mục trong “Nội dung được giữ” được giữ lại như đã nêu."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "此操作无法撤销。你将被退出登录，数据将被删除，并且无法再登录此账号。"
+            "value": "此操作无法撤销。你将被退出登录，并且无法再登录此账号。“将删除的内容”中列出的内容将被删除，“保留的内容”中列出的内容会按说明保留。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "此操作無法復原。你將被登出，資料將被刪除，並且無法再登入此帳號。"
-          }
-        }
-      }
-    },
-    "src.matrix.mobile-copy.mobilePhoneCopy.deletionConfirmTitle": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Delete your account permanently?"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "アカウントを完全に削除しますか？"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Xóa vĩnh viễn tài khoản của bạn?"
-          }
-        },
-        "zh": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "永久删除你的账号？"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "永久刪除你的帳號？"
-          }
-        }
-      }
-    },
-    "src.matrix.mobile-copy.mobilePhoneCopy.deletionConnectionLost": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "We couldn’t confirm your request. Check your connection, then try again. Trying again won’t send a second request."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "申請を確認できませんでした。接続を確認してから、もう一度お試しください。再試行しても申請が二重になることはありません。"
-          }
-        },
-        "vi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Chưa xác nhận được yêu cầu của bạn. Hãy kiểm tra kết nối rồi thử lại. Thử lại sẽ không gửi thêm yêu cầu thứ hai."
-          }
-        },
-        "zh": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无法确认你的请求。请检查网络连接后重试。重试不会提交第二个请求。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "無法確認你的要求。請檢查網路連線後重試。重試不會送出第二個要求。"
+            "value": "此操作無法復原。你將被登出，並且無法再登入此帳號。「將刪除的內容」中列出的內容將被刪除，「保留的內容」中列出的內容會按說明保留。"
           }
         }
       }
@@ -113422,31 +113354,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Deletion wasn’t requested. Try again."
+            "value": "Deletion wasn’t requested. Nothing was changed. Try again."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "削除は申請されませんでした。もう一度お試しください。"
+            "value": "削除は申請されませんでした。変更は行われていません。もう一度お試しください。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Chưa gửi được yêu cầu xóa. Hãy thử lại."
+            "value": "Chưa gửi được yêu cầu xóa. Chưa có gì thay đổi. Hãy thử lại."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "未能提交删除请求。请重试。"
+            "value": "未能提交删除请求。没有任何更改。请重试。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "未能送出刪除要求。請重試。"
+            "value": "未能送出刪除要求。沒有任何變更。請重試。"
           }
         }
       }
@@ -113626,31 +113558,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "A purchase may be eligible for a refund. Request it before you delete your account."
+            "value": "A purchase may be eligible for a refund. If you’d like a refund, you can request one before deleting."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "返金の対象となる購入があります。アカウントを削除する前に返金を申請してください。"
+            "value": "返金の対象となる可能性のある購入があります。返金をご希望の場合は、削除する前に申請できます。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Một giao dịch mua có thể đủ điều kiện hoàn tiền. Hãy yêu cầu hoàn tiền trước khi xóa tài khoản."
+            "value": "Một giao dịch mua có thể đủ điều kiện hoàn tiền. Nếu muốn hoàn tiền, bạn có thể yêu cầu trước khi xóa tài khoản."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "有一笔购买可能符合退款条件。请在删除账号前申请退款。"
+            "value": "有一笔购买可能符合退款条件。如果你想退款，可以在删除账号前申请。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "有一筆購買可能符合退款條件。請在刪除帳號前申請退款。"
+            "value": "有一筆購買可能符合退款條件。如果你想退款，可以在刪除帳號前申請。"
           }
         }
       }
@@ -113796,31 +113728,65 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Account deletion isn’t available right now. Nothing was changed. Try again later."
+            "value": "Account deletion isn’t available right now. Try again later."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "現在アカウントを削除できません。変更は行われていません。しばらくしてからもう一度お試しください。"
+            "value": "現在アカウントを削除できません。しばらくしてからもう一度お試しください。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hiện chưa thể xóa tài khoản. Chưa có gì thay đổi. Hãy thử lại sau."
+            "value": "Hiện chưa thể xóa tài khoản. Hãy thử lại sau."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "目前无法删除账号。没有任何更改。请稍后重试。"
+            "value": "目前无法删除账号。请稍后重试。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "目前無法刪除帳號。沒有任何變更。請稍後重試。"
+            "value": "目前無法刪除帳號。請稍後重試。"
+          }
+        }
+      }
+    },
+    "src.matrix.mobile-copy.mobilePhoneCopy.deletionUnconfirmed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "We couldn’t confirm your request. Your account may already be scheduled for deletion. Try again to find out. Trying again won’t send a second request."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "申請を確認できませんでした。アカウントの削除がすでに予定されている可能性があります。もう一度お試しいただくと確認できます。再試行しても申請が二重になることはありません。"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chưa xác nhận được yêu cầu của bạn. Tài khoản có thể đã được lên lịch xóa. Hãy thử lại để kiểm tra. Thử lại sẽ không gửi thêm yêu cầu thứ hai."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法确认你的请求。你的账号可能已安排删除。请重试以确认。重试不会提交第二个请求。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法確認你的要求。你的帳號可能已排定刪除。請重試以確認。重試不會送出第二個要求。"
           }
         }
       }
@@ -124934,31 +124900,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Required purchase and usage records: up to 10 years. Backups: up to 30 days. Error reports that can’t be deleted per person: up to 90 days. Copies already delivered to other people or devices are outside Atum’s recall. Memory and credentials kept only on your Mac stay until you remove them there."
+            "value": "Required purchase and usage records: up to 10 years. Content-free deletion receipts: as long as those records. Records of which app was asked and when (no message text): 90 days after they’re settled. Backups: up to 30 days. Server logs: short-term, aiming for 30 days at most. Error reports and feedback that can’t be deleted per person: up to 90 days. Abuse reports are kept for safety. Messages and comments others already received, including apps in your chats and your comments on Atum updates posts, stay with them, and people who join later won’t see them. Memory and credentials kept only on your Mac stay until you remove them there. To remove website waitlist or contact messages, ask us."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "必要な購入・利用記録：最大10年。バックアップ：最大30日。ユーザー単位で削除できないエラー報告：最大90日。他の人やデバイスにすでに届いたコピーは、Atumでは取り消せません。Macだけに保存されたメモリーや認証情報は、Macで削除するまで残ります。"
+            "value": "必要な購入・利用記録：最大10年。内容を含まない削除の受領記録：それらの記録と同じ期間。どのアプリにいつ依頼したかの記録（メッセージ本文は含みません）：精算後90日。バックアップ：最大30日。サーバーログ：短期間、最大30日を目安。ユーザー単位で削除できないエラー報告とフィードバック：最大90日。不正利用の報告は安全のために保持されます。他の人がすでに受け取ったメッセージやコメント（チャット内のアプリや、Atumのお知らせ投稿へのあなたのコメントを含む）は相手の側に残り、後から参加した人には表示されません。Macだけに保存されたメモリーや認証情報は、Macで削除するまで残ります。ウェブサイトの順番待ちリストやお問い合わせのメッセージの削除は、お問い合わせください。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hồ sơ mua hàng và sử dụng bắt buộc: tối đa 10 năm. Bản sao lưu: tối đa 30 ngày. Báo cáo lỗi chưa thể xóa theo người dùng: tối đa 90 ngày. Atum không thể thu hồi các bản sao đã gửi tới người hoặc thiết bị khác. Bộ nhớ và thông tin xác thực chỉ lưu trên máy Mac vẫn còn cho đến khi bạn xóa chúng trên máy đó."
+            "value": "Hồ sơ mua hàng và sử dụng bắt buộc: tối đa 10 năm. Biên nhận xóa không chứa nội dung: giữ cùng thời hạn với các hồ sơ đó. Hồ sơ cho biết ứng dụng nào được yêu cầu và khi nào (không có nội dung tin nhắn): 90 ngày sau khi được đối soát. Bản sao lưu: tối đa 30 ngày. Nhật ký máy chủ: ngắn hạn, cố gắng không quá 30 ngày. Báo cáo lỗi và phản hồi chưa thể xóa theo người dùng: tối đa 90 ngày. Báo cáo lạm dụng được giữ vì lý do an toàn. Tin nhắn và bình luận người khác đã nhận, kể cả ứng dụng trong cuộc trò chuyện của bạn và bình luận của bạn dưới bài đăng cập nhật của Atum, vẫn ở lại với họ, và người tham gia sau sẽ không thấy. Bộ nhớ và thông tin xác thực chỉ lưu trên máy Mac vẫn còn cho đến khi bạn xóa chúng trên máy đó. Để xóa tin nhắn liên hệ hoặc đăng ký danh sách chờ trên trang web, hãy liên hệ với chúng tôi."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "必需的购买和使用记录：最长 10 年。备份：最长 30 天。无法按用户删除的错误报告：最长 90 天。已送达他人或其他设备的副本，Atum 无法撤回。仅存于 Mac 上的记忆和凭证会保留，直到你在 Mac 上将其移除。"
+            "value": "必需的购买和使用记录：最长 10 年。不含内容的删除回执：与上述记录保留同样长的时间。哪个应用在何时被请求的记录（不含消息正文）：结算后 90 天。备份：最长 30 天。服务器日志：短期保留，力求不超过 30 天。无法按用户删除的错误报告和反馈：最长 90 天。滥用举报会出于安全原因保留。他人已收到的消息和评论（包括你聊天中的应用，以及你在 Atum 动态帖子下的评论）会保留在对方那里，之后加入的人看不到。仅存于 Mac 上的记忆和凭证会保留，直到你在 Mac 上将其移除。如需删除网站候补名单或联系留言，请联系我们。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "必需的購買和使用記錄：最長 10 年。備份：最長 30 天。無法按使用者刪除的錯誤報告：最長 90 天。已送達他人或其他裝置的副本，Atum 無法收回。僅存於 Mac 上的記憶和憑證會保留，直到你在 Mac 上將其移除。"
+            "value": "必需的購買和使用記錄：最長 10 年。不含內容的刪除回條：與上述記錄保留同樣長的時間。哪個應用程式在何時被要求的記錄（不含訊息內文）：結算後 90 天。備份：最長 30 天。伺服器日誌：短期保留，力求不超過 30 天。無法按使用者刪除的錯誤報告和意見回饋：最長 90 天。濫用檢舉會基於安全原因保留。他人已收到的訊息和留言（包括你聊天中的應用程式，以及你在 Atum 動態貼文下的留言）會保留在對方那裡，之後加入的人看不到。僅存於 Mac 上的記憶和憑證會保留，直到你在 Mac 上將其移除。如需刪除網站候補名單或聯絡訊息，請與我們聯絡。"
           }
         }
       }
