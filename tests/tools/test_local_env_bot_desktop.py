@@ -6,7 +6,7 @@ from tools.environments.local import _make_run_env
 
 
 def _publish(monkeypatch, value):
-    monkeypatch.setattr("tools.bot_desktop.runtime.published_env", lambda: value)
+    monkeypatch.setattr("tools.bot_desktop.runtime.host_published_env", lambda: value)
 
 
 def test_running_bot_desktop_display_rides_along(monkeypatch):
