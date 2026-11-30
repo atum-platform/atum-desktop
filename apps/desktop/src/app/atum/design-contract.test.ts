@@ -1002,19 +1002,23 @@ describe('Atum shell — WS-4 motion contract', () => {
     )
   })
 
-  it('locks the three shell-entrance delays and welcome overlap', () => {
-    expect(styles).toContain('animation-delay: 4800ms')
-    expect(styles).toContain('animation-delay: 4880ms')
-    expect(styles).toContain('animation-delay: 4960ms')
-    expect(styles).toContain('atum-welcome-mark-transit var(--atum-dur-slow) var(--atum-ease) 4400ms both')
+  it('keeps the orientation on Kit tokens in both themes, with its hint in the sheet flow', () => {
+    // No literal colours: the cards follow the theme through the Kit's tokens.
+    const orient = styles.slice(styles.indexOf('.atum-orient {'), styles.indexOf('.atum-orient-cable'))
+    expect(orient).not.toMatch(/#[0-9a-f]{3,8}\b/iu)
+    expect(orient).toContain('background: color-mix(in srgb, var(--ak-ground) 78%, transparent)')
+    // The quiet hint is part of the sheet, never positioned over Skip.
+    const hint = orient.slice(orient.indexOf('.atum-orient-hint {'))
+    expect(hint.slice(0, hint.indexOf('}'))).not.toContain('position: absolute')
+    expect(styles).toContain('atum-orient-mark-transit 480ms')
   })
 
-  it('keeps reduced motion to the welcome fade and a resting working electron', () => {
+  it('keeps reduced motion to the orientation fade and a resting working electron', () => {
     const atom = readFileSync(resolve(ATUM_DIR, '../../components/brand/atum-atom.css'), 'utf8')
 
     expect(styles.match(/Deliberate exemption from the blanket override above/gu)).toHaveLength(1)
-    expect(styles).toContain(".atum-welcome[data-reduced='true'] .atum-welcome-final")
-    expect(styles).toContain('animation: atum-welcome-fade 400ms linear both !important')
+    expect(styles).toContain(".atum-orient[data-reduced='true'][data-handoff='true']")
+    expect(styles).toContain('animation: atum-orient-fade 400ms linear reverse both !important')
     expect(atom).toContain('animation: atum-atom-orbit var(--atum-atom-turn) linear infinite')
     expect(atom).toContain('@media (prefers-reduced-motion: reduce)')
     expect(atom).toContain('.atum-atom-track')

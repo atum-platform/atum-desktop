@@ -204,6 +204,7 @@ import {
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
 import type { MatrixNoticeEdit } from '../../shared/matrix-notice-edit'
+import { MATRIX_ORIENTATION_IPC } from '../../shared/matrix-orientation'
 import { MATRIX_PAGE_IDS, matrixPagesHubAllowed } from '../../shared/matrix-pages'
 import {
   matrixPagesArchiveCopy,
@@ -5944,6 +5945,14 @@ const appMenu = createMatrixAppMenu({
   packaged: app.isPackaged,
   updates: app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64',
   checkForUpdates: locale => void checkForUpdatesFromMenu(locale),
+  howAtumWorks: () => {
+    if (ui && !ui.isDestroyed()) {
+      if (ui.isMinimized()) {ui.restore()}
+      ui.show()
+      ui.focus()
+      ui.webContents.send(MATRIX_ORIENTATION_IPC.replay)
+    }
+  },
   website: () => void shell.openExternal(MATRIX_MENU_WEBSITE)
 })
 
