@@ -157,14 +157,24 @@ page with one group takes none. Settings is a sheet, so its page titles use
 
 - **People, assistants, agents and groups are circles.** Every avatar, every
   size, every surface.
-- **Apps are squircles**: 22.5% corner radius with `corner-shape: squircle`
-  (phone: `appIconCornerRatio`). That difference is how a list says "this row is
-  an app" at a glance. Store items are app tiles too. On desktop an app's face is a
-  squircle on every surface: its catalog icon, its bot's Matrix photo in a chat row,
-  title bar, info panel, members list or search result. One attribute draws it
+- **Apps are squircles**: the continuous-corner tile Apple uses for app icons. On
+  desktop and web it is one Kit token, `--ak-appicon-mask` (Apple's icon outline
+  traced as an SVG mask, from `tokens.json` `shape.appIconPath`), used by
+  `.ak-appicon` and by every app face; never a border radius and never
+  `corner-shape: squircle`, which is a boxier superellipse (owner, 2026-11-30: "I
+  want the squircle like apple app icons"). Phone: `appIconCornerRatio` with
+  continuous corners. That difference is how a list says "this row is an app" at a
+  glance. Store items are app tiles too. On desktop an app's face is a squircle on
+  every surface: its catalog icon, its bot's Matrix photo in a chat row, title bar,
+  info panel, members list or search result. One attribute draws it
   (`data-face="app"`), and `apps/desktop/src/matrix/avatar-face.ts` decides it from
   kind data only (catalog bot identities, bot-chat markers), never from an app's name.
   Round artwork with clear corners sits on the app's accent (owner, 2026-11-29).
+  A mask clips whatever it covers, so: a presence dot on an app's frame is added to
+  the mask; a tile that draws its own ground, hairline and shadow uses
+  `.atum-app-tile` (the ground and hairline are masked pseudo-elements); an app face
+  that needs an edge or shadow sits in `.ak-appicon-frame`, whose drop-shadow
+  follows the shape. No box-shadow or ring on a masked face.
 - **Controls are T3's 8 px rounded rectangles** (owner 2026-11-24, option B, replacing
   capsules): buttons, icon buttons, segmented controls, search fields and the model chip use
   `--ak-r-sm`, which equals T3's `--control-radius`. Still round: the composer's send, badges,

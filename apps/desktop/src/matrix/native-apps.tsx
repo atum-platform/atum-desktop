@@ -178,7 +178,7 @@ function MoreApps({
     >
       <PopoverTrigger asChild>
         <button aria-label={copy.moreAppsLabel} className="atum-launcher-app" data-matrix-apps-more type="button">
-          <span aria-hidden className="atum-launcher-more-tile">
+          <span aria-hidden className="atum-launcher-more-tile atum-app-tile">
             <MoreHorizontal className="size-5" />
           </span>
           <span className="w-full truncate text-center">{copy.moreApps}</span>
@@ -231,7 +231,7 @@ function MoreApps({
                     >
                       <AppCatalogAvatar
                         app={app}
-                        className="size-5 rounded-[22.5%] text-[0.625rem] [corner-shape:squircle]"
+                        className="size-5 text-[0.625rem]"
                         locale={locale}
                         tile
                       />
