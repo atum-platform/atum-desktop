@@ -2,6 +2,9 @@
   "shared/connection-catalog.ts": [
     "https://hermes-agent.nousresearch.com/docs/user-guide/features/providers/"
   ],
+  "src/app/atum/startup-ownership.ts": [
+    "hermes.desktop.atum.welcomeSeen"
+  ],
   "src/app/chat/composer/composer-surface.tsx": [
     "t3"
   ],
