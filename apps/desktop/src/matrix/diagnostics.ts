@@ -1,21 +1,27 @@
 import { diagnosticFrames } from '../../shared/diagnostic-frames'
 import type {} from '../../shared/matrix-desktop-services'
 
-function diagnosticKind(error: unknown): string {
+function diagnosticKind(error: unknown, fallback: string): string {
   if (!(error instanceof Error) || !/^[A-Za-z][A-Za-z0-9_]{0,119}$/.test(error.name)) {
-    return 'Error'
+    return fallback
   }
 
   return error.name
 }
 
-/** Only shipped bundle coordinates survive. Main repeats the same allowlist. */
-export function reportMatrixRendererError(error: unknown): void {
+function report(error: unknown, fallbackKind: string, location?: ErrorEvent): void {
   const diagnostics = window.atumDiagnostics ?? window.atumDesktopServices
-  const frames = diagnosticFrames(error instanceof Error ? error.stack : undefined)
+  let frames = diagnosticFrames(error instanceof Error ? error.stack : undefined)
+
+  // Chromium can supply an owned script location even when it omits Error or stack.
+  if (frames.length === 0 && location && /^atum-matrix:\/\/(?:ui|sdk)\/[A-Za-z0-9/_.-]+$/.test(location.filename)
+    && location.lineno > 0 && location.colno > 0) {
+    frames = diagnosticFrames(`at ${location.filename}:${location.lineno}:${location.colno}`)
+  }
+
   diagnostics?.error({
     operation: 'renderer',
-    kind: diagnosticKind(error),
+    kind: diagnosticKind(error, fallbackKind),
     ...(frames.length
       ? {
           stack: frames
@@ -27,9 +33,19 @@ export function reportMatrixRendererError(error: unknown): void {
   })
 }
 
+/** Only shipped bundle coordinates survive. Main repeats the same allowlist. */
+export function reportMatrixRendererError(error: unknown): void {
+  report(error, 'Error')
+}
+
 export function installMatrixDiagnostics(): () => void {
-  const onError = (event: ErrorEvent) => reportMatrixRendererError(event.error)
-  const onRejection = (event: PromiseRejectionEvent) => reportMatrixRendererError(event.reason)
+  const onError = (event: ErrorEvent) => {
+    if (event instanceof ErrorEvent) {
+      report(event.error, 'RendererErrorEvent', event)
+    }
+  }
+
+  const onRejection = (event: PromiseRejectionEvent) => report(event.reason, 'RendererUnhandledRejection')
 
   window.addEventListener('error', onError)
   window.addEventListener('unhandledrejection', onRejection)
