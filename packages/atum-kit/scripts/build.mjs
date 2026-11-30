@@ -44,6 +44,12 @@ const px = value => `${n(value)}px`
 const bezier = points => `cubic-bezier(${points.map(n).join(', ')})`
 const without$ = object => Object.fromEntries(Object.entries(object).filter(([key]) => !key.startsWith('$')))
 
+/** A one-path SVG on a 100x100 box as a CSS url(): the house encoding (quotes and colons escaped, slashes kept). */
+const svgMask = d => {
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><path d='${d}'/></svg>`
+  return `url("data:image/svg+xml,${encodeURIComponent(svg).replace(/%2F/g, '/').replace(/'/g, '%27')}")`
+}
+
 export async function readTokens(path = join(PACKAGE, 'tokens.json')) {
   return JSON.parse(await readFile(path, 'utf8'))
 }
@@ -68,7 +74,8 @@ export function cssDeclarations(tokens) {
     ease: bezier(tokens.motion.ease),
     'ease-in': bezier(tokens.motion['ease-in']),
     ...Object.fromEntries(Object.entries(tokens.motion.duration).map(([step, ms]) => [`dur-${step}`, `${ms}ms`])),
-    blur: `blur(${px(tokens.glass.blur)}) saturate(${tokens.glass.saturate}%)`
+    blur: `blur(${px(tokens.glass.blur)}) saturate(${tokens.glass.saturate}%)`,
+    'appicon-mask': svgMask(tokens.shape.appIconPath)
   }
   for (const [role, token] of Object.entries(theme)) {
     if (typeof token.light !== 'string' || typeof token.dark !== 'string') throw new Error(`Theme token ${role} needs a light and a dark value`)

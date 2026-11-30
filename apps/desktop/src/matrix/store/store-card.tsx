@@ -107,13 +107,15 @@ export function StoreArt({
   const [failed, setFailed] = useState<string>()
   const showPreview = Boolean(preview) && failed !== preview
   const Icon = storeGlyphIcon(item)
+  const round = (face ?? (size === 'tile' && item.kind === 'agent')) || undefined
 
   return (
     <span
       aria-hidden
-      className="atum-store-art"
+      // A tile that is not a face is an app tile: the Kit's squircle (STYLE.md §5).
+      className={cn('atum-store-art', size === 'tile' && !round && 'atum-app-tile')}
       data-art={showPreview ? 'pet' : item.kind}
-      data-face={(face ?? (size === 'tile' && item.kind === 'agent')) || undefined}
+      data-face={round}
       data-size={size}
     >
       {showPreview ? (

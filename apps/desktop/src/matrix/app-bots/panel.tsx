@@ -377,7 +377,9 @@ export function AppBotPanel({
       ) : (
         <div className="app-panel-home">
           <header className="app-panel-identity" data-app-panel-identity>
-            <AppCatalogAvatar app={app} className="size-14 text-[1.375rem]" locale={locale} tile />
+            <span className="ak-appicon-frame shrink-0">
+              <AppCatalogAvatar app={app} className="size-14 text-[1.375rem]" locale={locale} tile />
+            </span>
             <div className="min-w-0">
               <div className="flex min-w-0 items-center gap-1">
                 <h2 className="truncate [font:var(--ak-t-title)]" data-app-catalog-name>

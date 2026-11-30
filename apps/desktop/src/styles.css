@@ -3759,19 +3759,95 @@ body:has(.atum-shell) [data-slot='sheet-overlay'] {
   margin-inline-start: -0.375rem;
 }
 
-/* An app's face: a true squircle where the platform supports it, a rounded rectangle elsewhere.
-   The one shape rule (STYLE.md §5; src/matrix/avatar-face.ts): `data-face="app"` on any face, or
-   on the frame around it, makes it an app; people and assistants stay round. */
-.atum-avatar[data-face='app'],
-.atum-avatar[data-face='app'] .atum-avatar {
-  border-radius: 22.5%;
-  corner-shape: squircle;
+/* An app's face: the Kit's app-icon squircle (`--ak-appicon-mask`, Apple's continuous-corner icon
+   outline, the same shape as `.ak-appicon`). The one shape rule (STYLE.md §5;
+   src/matrix/avatar-face.ts): `data-face="app"` on any face, or on the frame around it, makes it an
+   app; people and assistants stay round. A face inside an app's frame is square under the frame's
+   mask. */
+.atum-avatar[data-face='app']:not(.atum-person-face) {
+  border-radius: 0;
+  -webkit-mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
+  mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
 }
 
-/* Inside an app's frame, its photo lets the frame's ground (the app's accent) show through clear
-   corners, so round artwork still reads as the app's squircle. */
-.atum-avatar[data-face='app'][style*='background'] img.atum-avatar {
+.atum-avatar[data-face='app'] .atum-avatar {
+  border-radius: 0;
+}
+
+/* A member's face that is an app's (presence-view.tsx): a mask clips everything it covers, and the
+   presence dot overhangs the frame at small sizes, so the frame stays unmasked and the photo inside
+   wears the squircle, on the app's accent (--atum-face-accent: round artwork with clear corners
+   still reads as the app's squircle). With a dot, the dot's notch is cut from the same squircle. */
+.atum-person-face[data-face='app'] > [data-person-avatar-image] > :first-child {
+  -webkit-mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
+  mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
+}
+
+.atum-person-face[data-face='app'][style*='--atum-face-accent'] > [data-person-avatar-image] > img:first-child {
+  background: var(--atum-face-accent);
+}
+
+.atum-person-face[data-face='app'][style*='--atum-face-accent'] > [data-person-avatar-image] > :first-child:not(img) {
+  background: linear-gradient(var(--ak-fill-quiet) 0 0) var(--atum-face-accent);
+}
+
+.atum-person-face[data-face='app']:has(> [data-person-presence]) > [data-person-avatar-image] > :first-child {
+  -webkit-mask:
+    radial-gradient(circle at 85.355% 85.355%, transparent 0.375rem, #000 calc(0.375rem + 0.5px)),
+    var(--ak-appicon-mask) center / 100% 100% no-repeat;
+  mask:
+    radial-gradient(circle at 85.355% 85.355%, transparent 0.375rem, #000 calc(0.375rem + 0.5px)),
+    var(--ak-appicon-mask) center / 100% 100% no-repeat;
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
+}
+
+/* A channel header's overlapped faces: an app's round ring would show around its squircle, so an
+   app face in the stack drops it and the face after it keeps its own. */
+.atum-member-stack .atum-member-stack-face[data-face='app'] {
+  box-shadow: none;
+}
+
+/* App tiles that draw their own ground and edge (the Store's item tiles, the launcher's More, a
+   settings source's lead). A mask clips the element's own box-shadow, so the tile itself stays
+   unmasked: its ground is a ::before cut by the Kit's squircle, its hairline a ::after ring of the
+   same squircle (the full shape minus one inset by the hairline), and a resting shadow, when it has
+   one, a drop-shadow that follows the cut shape. Content (a glyph, artwork) sits above both.
+   Set them with --atum-tile-ground, --atum-tile-edge and --atum-tile-shadow. */
+.atum-app-tile {
+  position: relative;
+  isolation: isolate;
+  border-radius: 0;
   background: transparent;
+  box-shadow: none;
+  filter: var(--atum-tile-shadow, none);
+}
+
+.atum-app-tile::before,
+.atum-app-tile::after {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  content: '';
+  pointer-events: none;
+}
+
+.atum-app-tile::before {
+  background: var(--atum-tile-ground, var(--ak-surface, var(--atum-card)));
+  -webkit-mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
+  mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
+}
+
+.atum-app-tile::after {
+  background: var(--atum-tile-edge, var(--ak-line, var(--atum-line)));
+  -webkit-mask:
+    var(--ak-appicon-mask) center / 100% 100% no-repeat,
+    var(--ak-appicon-mask) center / calc(100% - 1px) calc(100% - 1px) no-repeat;
+  mask:
+    var(--ak-appicon-mask) center / 100% 100% no-repeat,
+    var(--ak-appicon-mask) center / calc(100% - 1px) calc(100% - 1px) no-repeat;
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
 }
 
 /** Preserve user-visible identity, state and recovery behavior across connection changes. */
@@ -6202,16 +6278,16 @@ body:has(.atum-shell) .notice-band:focus-visible {
   height: 2.5rem;
   /* macOS artwork draws a ~40 px tile inside its 48 px box; this tile matches that tile. */
   margin: 0.25rem;
-  border-radius: 22.5%;
-  corner-shape: squircle;
-  background: var(--ak-fill-quiet);
-  box-shadow: inset 0 0 0 0.5px var(--ak-line);
+  /* Drawn as an app tile (.atum-app-tile): the Kit's squircle with a hairline. */
+  --atum-tile-ground: var(--ak-fill-quiet);
+  --atum-tile-edge: var(--ak-line);
+
   color: var(--ak-ink-2);
 }
 
 .atum-launcher-app:hover .atum-launcher-more-tile,
 .atum-launcher-app[data-state='open'] .atum-launcher-more-tile {
-  background: var(--ak-fill-hover);
+  --atum-tile-ground: var(--ak-fill-hover);
 }
 
 /* The header's wallet: what you can spend, and the one top-up the whole app opens. */
@@ -6320,14 +6396,12 @@ body:has(.atum-shell) .notice-band:focus-visible {
   place-items: center;
   width: 3rem;
   height: 3rem;
-  /* An item's tile is an app icon: a raised squircle on the content, no accent colour (Atum Kit
-     Store board: white with a hairline and the resting shadow; the raised grey in dark). */
-  border-radius: 22.5%;
-  corner-shape: squircle;
-  background: var(--ak-surface, var(--atum-card));
-  box-shadow:
-    inset 0 0 0 0.5px var(--ak-line, var(--atum-line)),
-    var(--ak-shadow-1);
+  /* An item's tile is an app icon (.atum-app-tile): the Kit's raised squircle on the content, no
+     accent colour (Atum Kit Store board: white with a hairline and the resting shadow; the raised
+     grey in dark). */
+  --atum-tile-ground: var(--ak-surface, var(--atum-card));
+  --atum-tile-shadow: drop-shadow(0 1px 2px rgba(15, 16, 20, 0.05));
+
   font-size: 1.375rem;
   line-height: 1;
 }
@@ -6336,7 +6410,6 @@ body:has(.atum-shell) .notice-band:focus-visible {
   width: 100%;
   height: 8.5rem;
   border-radius: var(--ak-r-xl, calc(var(--atum-r-group) - 0.25rem));
-  corner-shape: round;
   background: var(--ak-sunk, var(--atum-sunk));
   box-shadow: inset 0 0 0 0.5px var(--ak-line, var(--atum-line));
   font-size: 2.75rem;
@@ -6345,7 +6418,10 @@ body:has(.atum-shell) .notice-band:focus-visible {
 /* An assistant you hire is a face, not an app tile: round at every size (STYLE.md §5). */
 .atum-store-art[data-face] {
   border-radius: var(--atum-r-avatar-lg);
-  corner-shape: round;
+  background: var(--ak-surface, var(--atum-card));
+  box-shadow:
+    inset 0 0 0 0.5px var(--ak-line, var(--atum-line)),
+    var(--ak-shadow-1);
 }
 
 /* A house dog's voxel portrait sits on its accent tile; voxels stay square at any size.
@@ -6467,12 +6543,10 @@ body:has(.atum-shell) .notice-band:focus-visible {
 }
 
 /* An app's icon is the same raised squircle tile as an item's (Atum Kit Store board): artwork
-   drawn round or with clear corners sits on the tile, so every app reads as an app. */
+   drawn round or with clear corners sits on the tile, so every app reads as an app. Its edge and
+   shadow are the Kit's .ak-appicon-frame around it (discover-view.tsx). */
 .atum-store-app [data-app-catalog-avatar] {
   background-color: var(--ak-surface, var(--atum-card));
-  box-shadow:
-    0 0 0 0.5px var(--ak-line, var(--atum-line)),
-    var(--ak-shadow-1);
 }
 
 .atum-store-app-actions {
@@ -8125,6 +8199,11 @@ body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-edito
 
 /* In dark the content card is the surface, so an item's tile takes the raised grey to stand off it. */
 .dark .atum-store-art:not([data-art='pet']) {
+  --atum-tile-ground: var(--ak-raised);
+  --atum-tile-shadow: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3));
+}
+
+.dark .atum-store-art:not([data-art='pet']):is([data-face], [data-size='panel']) {
   background: var(--ak-raised);
 }
 
@@ -8136,9 +8215,10 @@ body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-edito
   place-items: center;
   width: 1.75rem;
   height: 1.75rem;
-  border-radius: 0.5rem;
-  background: var(--ak-sunk);
-  box-shadow: inset 0 0 0 0.5px var(--ak-line);
+  /* Drawn as an app tile (.atum-app-tile): the Kit's squircle, sunk, with a hairline. */
+  --atum-tile-ground: var(--ak-sunk);
+  --atum-tile-edge: var(--ak-line);
+
   color: var(--ak-ink-2);
 }
 
@@ -8219,8 +8299,9 @@ body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-edito
 .atum-settings-row-sub .atum-settings-row-lead {
   width: 1rem;
   height: 1rem;
-  background: transparent;
-  box-shadow: none;
+  --atum-tile-ground: transparent;
+  --atum-tile-edge: transparent;
+
   color: var(--ak-ink-3);
 }
 
