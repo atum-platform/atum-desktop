@@ -44,7 +44,9 @@ export interface MatrixAppMenuCopy {
   zoom: string
   front: string
   help: string
-  /** Help's one item: Atum's public home. */
+  /** Help › replays the first-run orientation (the four cards). */
+  howAtumWorks: string
+  /** Help: Atum's public home. */
   website: string
 }
 
@@ -87,6 +89,7 @@ export const MATRIX_APP_MENU_COPY: Record<DesktopLocale, MatrixAppMenuCopy> = {
     zoom: 'Zoom',
     front: 'Bring All to Front',
     help: 'Help',
+    howAtumWorks: 'How Atum works',
     website: 'Atum Website'
   },
   vi: {
@@ -127,6 +130,7 @@ export const MATRIX_APP_MENU_COPY: Record<DesktopLocale, MatrixAppMenuCopy> = {
     zoom: 'Thu phóng',
     front: 'Đưa tất cả ra trước',
     help: 'Trợ giúp',
+    howAtumWorks: 'Cách dùng Atum',
     website: 'Trang web Atum'
   },
   ja: {
@@ -167,6 +171,7 @@ export const MATRIX_APP_MENU_COPY: Record<DesktopLocale, MatrixAppMenuCopy> = {
     zoom: '拡大/縮小',
     front: 'すべてを手前に移動',
     help: 'ヘルプ',
+    howAtumWorks: 'Atum の使い方',
     website: 'Atumのウェブサイト'
   },
   zh: {
@@ -207,6 +212,7 @@ export const MATRIX_APP_MENU_COPY: Record<DesktopLocale, MatrixAppMenuCopy> = {
     zoom: '缩放',
     front: '前置全部窗口',
     help: '帮助',
+    howAtumWorks: 'Atum 使用方法',
     website: 'Atum 网站'
   },
   'zh-hant': {
@@ -247,6 +253,7 @@ export const MATRIX_APP_MENU_COPY: Record<DesktopLocale, MatrixAppMenuCopy> = {
     zoom: '縮放',
     front: '將所有視窗移至最前',
     help: '輔助說明',
+    howAtumWorks: 'Atum 使用方式',
     website: 'Atum 網站'
   }
 }

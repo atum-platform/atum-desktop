@@ -429,6 +429,7 @@ import {
 } from './navigation-history'
 import { MatrixNoReplyBanner, matrixUnansweredOwnerMessage } from './no-reply-banner'
 import { MatrixNotificationLevelMenu } from './notification-level-menu'
+import { MatrixOrientationGate } from './orientation-gate'
 import {
   $outgoingEchoes,
   addOutgoingEcho,
@@ -7366,6 +7367,8 @@ export function MatrixApp({
         startupActive={startupActive}
       />
       {startupActive && <MatrixStartupScreen onDone={finishStartup} snapshot={snapshot} />}
+      {/* The first-run orientation, over the first chat once the launch hands over (orientation-gate.tsx). */}
+      {identityId && !startupActive && <MatrixOrientationGate key={identityId} settled={receivedSnapshot} snapshot={snapshot} />}
     </MatrixLanguageProvider>
   )
 }

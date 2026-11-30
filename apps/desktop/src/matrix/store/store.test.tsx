@@ -983,7 +983,7 @@ describe('Matrix Store', () => {
       }
     })
 
-    fireEvent.change(screen.getByRole('searchbox', { name: 'Search the store' }), { target: { value: 'focus' } })
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search Discover' }), { target: { value: 'focus' } })
     expect(screen.getByText('Focus skill')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Purchased' }))
     const pending = window.document.querySelector('[data-store-pending]')!

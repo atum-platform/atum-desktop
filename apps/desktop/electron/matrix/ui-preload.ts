@@ -38,6 +38,7 @@ import { MATRIX_MAC_SOURCES_IPC } from '../../shared/matrix-mac-sources'
 import { MATRIX_MESSAGE_LINK_IPC, type MatrixMessageLinkTarget } from '../../shared/matrix-message-link'
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
+import { MATRIX_ORIENTATION_IPC } from '../../shared/matrix-orientation'
 import { MATRIX_PAGES_IPC, type MatrixPagesState } from '../../shared/matrix-pages'
 import { MATRIX_PERMISSIONS_IPC } from '../../shared/matrix-permissions'
 import type {
@@ -74,6 +75,7 @@ const bridge: MatrixUiBridge = {
       }
 
       ipcRenderer.on(MATRIX_AGENT_SCREEN_IPC.data, listener)
+
       return () => ipcRenderer.removeListener(MATRIX_AGENT_SCREEN_IPC.data, listener)
     }
   },
@@ -241,6 +243,15 @@ const bridge: MatrixUiBridge = {
       ipcRenderer.on(MATRIX_INVITE_LINK_IPC.opened, receive)
 
       return () => ipcRenderer.removeListener(MATRIX_INVITE_LINK_IPC.opened, receive)
+    }
+  },
+  orientation: {
+    onReplay: listener => {
+      const receive = () => listener()
+
+      ipcRenderer.on(MATRIX_ORIENTATION_IPC.replay, receive)
+
+      return () => ipcRenderer.removeListener(MATRIX_ORIENTATION_IPC.replay, receive)
     }
   },
   // The two account subscriptions: booleans, safe model names and one opaque sign-in handle.
