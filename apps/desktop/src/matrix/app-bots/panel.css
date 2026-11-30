@@ -112,8 +112,9 @@
 }
 
 .app-panel [data-app-catalog-tile]:not([style]) {
+  /* Its edge and shadow come from the Kit's app-icon frame around it: a box-shadow would be cut by
+     the squircle mask. */
   background: var(--ak-raised);
-  box-shadow: var(--ak-shadow-1);
   color: var(--ak-ink);
 }
 

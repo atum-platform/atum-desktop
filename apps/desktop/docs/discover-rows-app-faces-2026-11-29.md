@@ -47,3 +47,26 @@ human chats".
   The screenshots above ran with a throwaway Vite config that aliased `node:net` to a shim.
 - Phone (`atum-mobile`, separate repo): the same rule needs app chat faces (roster, chat header,
   sender avatars) drawn with `appIconCornerRatio` from the catalog bot identity, not a circle.
+
+## 2026-11-30: the Apple squircle, from the Kit
+
+Owner: "the app avatar squircle ... it's more squarish, sharp some how. I want the squircle like apple
+app icons. We used to have it? Why change?" The 11-29 rule drew app faces with
+`border-radius: 22.5%; corner-shape: squircle`, which is superellipse(2), boxier than Apple's icon.
+The Kit already had Apple's outline as `.ak-appicon`'s SVG mask. Now:
+
+- The Kit owns the shape once: `tokens.json` `shape.appIconPath` → `--ak-appicon-mask` (scale block of
+  `dist/atum-kit.css`); `.ak-appicon` and `approved-0.1.css` use the token (same pixels).
+- Desktop app faces (`.atum-avatar[data-face='app']`), Store item tiles, the launcher's More tile,
+  settings source leads and the apps menu use `--ak-appicon-mask`. No `corner-shape` remains.
+- Mask side effects: a member face that is an app keeps its frame unmasked and masks the photo
+  (squircle ∩ presence notch), so the presence dot is never cut; the accent moves to the photo via
+  `--atum-face-accent`. Tiles with their own ground/hairline/shadow use `.atum-app-tile` (masked
+  ::before ground, masked ::after hairline ring, drop-shadow). Store app rows and the app panel's
+  identity tile sit in the Kit's `.ak-appicon-frame`. An app face in a channel's member stack drops
+  its ring.
+- Comparison: `_research/app-squircle-1130/compare.html` (local, not in the repo).
+- Verified: Kit vitest (19), desktop vitest for avatar/roster/Store/Discover/app-bots/presence
+  (31 files, 483 tests), eslint on changed files. `app.test.tsx` and tsc could not load in this
+  worktree (shared node_modules lacks `@assistant-ui/react-streamdown`, `@audio/encode-opus`).
+

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
@@ -84,8 +84,9 @@ export function MatrixPresenceFace({
       // An app's chat identity (Moon, Andy) is a squircle here too (avatar-face.ts).
       data-face={face}
       data-person-avatar={userId}
-      // Round artwork with clear corners sits on the app's accent, so it still reads as a squircle.
-      style={face && accent ? { backgroundColor: accent } : undefined}
+      // Round artwork with clear corners sits on the app's accent, so it still reads as a squircle;
+      // styles.css paints it under the masked photo, so the presence dot is never cut.
+      style={face && accent ? ({ '--atum-face-accent': accent } as CSSProperties) : undefined}
       title={presence ? matrixPresenceLabel(presence, locale) : undefined}
     >
       <span className="contents" data-person-avatar-image>{children}</span>
