@@ -57,6 +57,19 @@ const shownLine = () => document.querySelector('[data-matrix-progress-line]')?.t
 
 describe('the working line says what the plugin sent as a code, in the reader’s language', () => {
   it.each([
+    ['en', 'Running a task…'],
+    ['vi', 'Đang chạy tác vụ…']
+  ] as const)('words a task with a Vietnamese fallback for a %s reader', (locale, words) => {
+    show(line({
+      body: 'Đang chạy tác vụ…',
+      'io.atum.progress': working,
+      'io.atum.presentation': { version: 1, code: 'tool_activity', args: { activity: 'run' } }
+    }), locale)
+
+    expect(shownLine()).toBe(words)
+  })
+
+  it.each([
     ['en', 'Reading…'],
     ['vi', 'Đang đọc…']
   ] as const)('a tool category (%s)', (locale, words) => {

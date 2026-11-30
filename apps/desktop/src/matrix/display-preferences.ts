@@ -96,7 +96,9 @@ export function matrixDisplayPreferences(
 
     return {
       value: confirmed[field],
-      writable: ready && (raw === undefined || Boolean(parsed))
+      writable: ready && (raw === undefined || Boolean(parsed)),
+      // A system report requires confirmed absence. An unreadable future record is unknown.
+      ...(field === 'language' && (parsed || (ready && raw === undefined)) ? { chosen: Boolean(parsed) } : {})
     }
   }
 

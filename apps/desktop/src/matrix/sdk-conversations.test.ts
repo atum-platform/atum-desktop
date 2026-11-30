@@ -303,9 +303,9 @@ it('projects portable language through the actual session, with sync authority a
   const event = new MatrixEvent({ type: MATRIX_DISPLAY_EVENTS.language, content: { version: 1, value: 'en' } })
   f.client.store.storeAccountDataEvents([event])
   f.client.emit(ClientEvent.AccountData, event, undefined)
-  await vi.waitFor(() => expect(f.latest().displayPreferences?.language).toEqual({ value: 'en', writable: true }))
+  await vi.waitFor(() => expect(f.latest().displayPreferences?.language).toEqual({ value: 'en', writable: true, chosen: true }))
   f.client.emit(ClientEvent.Sync, SyncState.Stopped, SyncState.Prepared)
-  expect(f.latest().displayPreferences?.language).toEqual({ value: 'en', writable: false })
+  expect(f.latest().displayPreferences?.language).toEqual({ value: 'en', writable: false, chosen: true })
   await expect(f.sdk.command({ kind: 'displayPreference', identity, field: 'language', value: 'ja' })).rejects.toThrow(
     'unavailable'
   )

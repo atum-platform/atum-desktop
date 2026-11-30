@@ -6,8 +6,13 @@ import type { MatrixDomainIdentity } from '../../shared/matrix'
 import type { NativeGrant } from './authorization'
 import { currentIanaTimeZone, TIME_ZONE_REQUEST_HEADER } from './time-zone'
 
-export function ownerLanguageReport(language: unknown): Record<string, string> {
-  return isDesktopLocale(language) ? { 'Atum-Language': language, 'Atum-Language-Source': 'reported' } : {}
+export interface OwnerLanguagePreference {
+  value: DesktopLocale
+  source: 'reported' | 'explicit'
+}
+
+export function ownerLanguageReport(language: unknown, source: OwnerLanguagePreference['source'] = 'reported'): Record<string, string> {
+  return isDesktopLocale(language) ? { 'Atum-Language': language, 'Atum-Language-Source': source } : {}
 }
 
 export function ownerLanguageAck(headers: Headers): DesktopLocale | undefined {

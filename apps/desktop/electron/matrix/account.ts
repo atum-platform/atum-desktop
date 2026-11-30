@@ -128,7 +128,7 @@ import { requestMatrixCompanyPrivateCos } from './company-private-cos'
 import { requestMatrixCompanyBrain } from './company-project-brain'
 import { type MatrixConfig, matrixConfigurationKey } from './config'
 import type { MatrixDiskReserve } from './disk-reserve'
-import { ensureDomainAssistant, ownerLanguageReport, readDomainIdentity, readDomainJson } from './domain'
+import { ensureDomainAssistant, type OwnerLanguagePreference, ownerLanguageReport, readDomainIdentity, readDomainJson } from './domain'
 import type { NativeCloudFileGrant } from './drive-task'
 import {
   agentCredential,
@@ -590,6 +590,8 @@ export class MatrixAccount {
   private orphanReconcile?: Promise<{ attempted: boolean; cleared: number; remaining: number }>
   /** A38: one acknowledged time zone per account, carried by the roster read. */
   private languageAck?: { accountKey: string; generation: number; language: DesktopLocale }
+  private observedLanguage?: { accountKey: string; generation: number; preference?: OwnerLanguagePreference; settled?: boolean }
+  private languageReportPending?: Promise<void>
   private readonly timeZoneReports: OwnerTimeZoneReports
 
   constructor(
@@ -2731,6 +2733,27 @@ export class MatrixAccount {
     }
   }
 
+  /** A synced choice supersedes signup and any earlier report for this sign-in. */
+  ownerLanguageChanged(preference: OwnerLanguagePreference | undefined): boolean {
+    const scope = this.appScope()
+    const previous = this.observedLanguage
+
+    if (!scope) {
+      this.observedLanguage = undefined
+
+      return false
+    }
+
+    if (previous?.accountKey === scope.accountKey && previous.generation === scope.generation &&
+        previous.preference?.value === preference?.value && previous.preference?.source === preference?.source) {
+      return false
+    }
+
+    this.observedLanguage = { ...scope, preference }
+
+    return Boolean(preference)
+  }
+
   /** A38: the owner zone the platform last acknowledged for this sign-in, if any. A new routine
    * defaults to it; the stored per-routine zone keeps its own value. */
   ownerTimeZone(): string | undefined {
@@ -4214,18 +4237,44 @@ export class MatrixAccount {
     const scope = this.appScope()
     const grant = await this.agentGrant()
 
+    // A second caller can read the roster, but an older explicit write must settle
+    // before a newer choice is sent. The same request timeout bounds this wait.
+    while (this.languageReportPending) {
+      await this.languageReportPending
+    }
     if (!scope || scope.generation !== this.generation || scope.accountKey !== this.appScope()?.accountKey) {
       throw new Error('matrix_login_cancelled')
     }
 
     const report = this.timeZoneReports.begin()
-    const language = this.ownerLanguage(owner) ? undefined : owner.signupLanguage
+    const preference = this.observedLanguage
+    const current = preference?.accountKey === scope.accountKey && preference.generation === scope.generation
+      ? preference
+      : undefined
+    const language = current?.settled ? undefined : current?.preference?.value
+    const signup = !current && !this.ownerLanguage(owner) ? owner.signupLanguage : undefined
 
-    return listMatrixAgentDefinitions(this.config.domain!.resource, grant, signal, {
-      headers: { ...report?.headers, ...ownerLanguageReport(language) },
+    const request = listMatrixAgentDefinitions(this.config.domain!.resource, grant, signal, {
+      headers: { ...report?.headers, ...ownerLanguageReport(language ?? signup, current?.preference?.source) },
       onTimeZoneAck: ack => report?.settle(ack),
-      onOwnerLanguage: language => this.acknowledgeOwnerLanguage(scope, language)
+      onOwnerLanguage: ack => {
+        if (preference !== this.observedLanguage) return
+
+        this.acknowledgeOwnerLanguage(scope, ack)
+        // A different ack for a system report means the owner already has a value.
+        if (current && language && (ack === language || current.preference?.source === 'reported')) {
+          current.settled = true
+        }
+      }
     })
+
+    if (language || signup) {
+      this.languageReportPending = request.then(() => {}, () => {}).finally(() => {
+        this.languageReportPending = undefined
+      })
+    }
+
+    return request
   }
 
   /** Creates another agent; the request ID makes a retry return the same agent. */

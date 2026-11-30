@@ -1235,6 +1235,64 @@ describe('signing out on purpose', () => {
 })
 
 describe('the account language on the Matrix roster read', () => {
+  it('reports the confirmed system locale, then each synced explicit choice', async () => {
+    const { account } = ownerReaderFixture('vi')
+    const requests: [string | null, string | null][] = []
+    const signal = new AbortController().signal
+    vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      const headers = new Headers(init?.headers)
+      const language = headers.get('Atum-Language')
+      requests.push([language, headers.get('Atum-Language-Source')])
+
+      return Response.json([], { headers: language ? { 'Atum-Language-Ack': language } : {} })
+    }))
+
+    expect(account.ownerLanguageChanged(undefined)).toBe(false)
+    await account.agents(signal)
+    expect(account.ownerLanguageChanged({ value: 'en', source: 'reported' })).toBe(true)
+    await account.agents(signal)
+    expect(account.ownerLanguageChanged({ value: 'vi', source: 'explicit' })).toBe(true)
+    await account.agents(signal)
+    expect(account.ownerLanguageChanged({ value: 'en', source: 'explicit' })).toBe(true)
+    await account.agents(signal)
+    await account.agents(signal)
+
+    expect(requests).toEqual([
+      [null, null],
+      ['en', 'reported'],
+      ['vi', 'explicit'],
+      ['en', 'explicit'],
+      [null, null]
+    ])
+  })
+
+  it('orders explicit reports across concurrent roster readers and ignores an older ack', async () => {
+    const { account } = ownerReaderFixture()
+    const first = Promise.withResolvers<Response>()
+    const signal = new AbortController().signal
+    const request = vi.fn<typeof globalThis.fetch>()
+      .mockReturnValueOnce(first.promise)
+      .mockImplementationOnce(async (_input, init) => {
+        expect(new Headers(init?.headers).get('Atum-Language')).toBe('vi')
+        expect(account.ownerLanguage(account.identity()!)).toBeUndefined()
+
+        return Response.json([], { headers: { 'Atum-Language-Ack': 'vi' } })
+      })
+    vi.stubGlobal('fetch', request)
+
+    account.ownerLanguageChanged({ value: 'en', source: 'explicit' })
+    const earlier = account.agents(signal)
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce())
+    account.ownerLanguageChanged({ value: 'vi', source: 'explicit' })
+    const later = account.agents(signal)
+    await Promise.resolve()
+    expect(request).toHaveBeenCalledOnce()
+
+    first.resolve(Response.json([], { headers: { 'Atum-Language-Ack': 'en' } }))
+    await Promise.all([earlier, later])
+    expect(account.ownerLanguage(account.identity()!)).toBe('vi')
+  })
+
   it('retries an unacknowledged signup language and uses the stored language for this owner', async () => {
     const { account } = ownerReaderFixture('en')
     const requests: Array<string | null> = []

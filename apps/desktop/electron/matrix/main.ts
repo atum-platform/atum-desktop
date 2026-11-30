@@ -7318,6 +7318,23 @@ function publish(next: MatrixSnapshot) {
   if (!closing) {
     void retiredAgentRooms.sweep({ owner: state.identity?.userId, ready: state.state === 'ready', rooms: state.rooms })
   }
+
+  if (!closing && account && config.domain) {
+    const identity = account.identity()
+    const sameAccount = state.identity && identity?.userId === state.identity.userId &&
+      identity.deviceId === state.identity.deviceId
+    const language = sameAccount ? state.displayPreferences?.language : undefined
+    const system = language?.chosen === false ? desktopLocaleFor(app.getPreferredSystemLanguages()) : undefined
+    const preference = language?.chosen === true
+      ? { value: language.value, source: 'explicit' as const }
+      : system && { value: system, source: 'reported' as const }
+
+    if (account.ownerLanguageChanged(preference)) {
+      agentRoster.request()
+      // A choice arriving during a roster read gets the next read as soon as it completes.
+      void Promise.resolve(agentsSync).then(() => syncAgents())
+    }
+  }
 }
 
 /** The apps' view for the window; publish never throws, so neither does this. */
