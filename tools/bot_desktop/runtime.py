@@ -344,16 +344,31 @@ def _allocate_display() -> int:
 def desktop_env(base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     """``base_env`` (default ``os.environ``) with this profile's DISPLAY/XAUTHORITY/DBUS_SESSION_BUS_ADDRESS
     merged in when its desktop is running. Unchanged otherwise, so hosts with a real seat keep it.
-    Pure: never starts anything (it is called from env builders, status probes and tests)."""
+    Pure: never starts anything (it is called from env builders, status probes and tests). While the screen is
+    hosted inside the terminal backend, remove this machine's seat so a GUI child cannot act on it."""
+    from tools.bot_desktop import sandbox_host
     env = dict(os.environ if base_env is None else base_env)
-    published = published_env()
+    published = host_published_env()
     if published:
         touch_activity()  # a browser / cua-driver spawn is the agent using its screen
         env.update(published)
         env.pop("WAYLAND_DISPLAY", None)  # X11 desktop; a leaked Wayland socket flips GTK/Chromium backends
         from tools.bot_desktop.browser import env_for_agent
         env_for_agent(env)  # same binary + user-data-dir as the dock's Browser icon
+    elif sandbox_host._read_marker():
+        for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY"):
+            env.pop(key, None)
+        if is_running():
+            touch_activity()  # the sandbox-hosted screen is still in use
     return env
+
+
+def host_published_env() -> dict[str, str]:
+    """Published values for children on this machine. A sandbox screen has its own environment."""
+    from tools.bot_desktop import sandbox_host
+    if sandbox_host._read_marker():
+        return {}
+    return _gateway_published_env()
 
 
 def ensure_started_for_tool() -> None:
@@ -474,6 +489,10 @@ def published_env() -> dict[str, str]:
     from tools.bot_desktop import sandbox_host
     if sandbox_host._read_marker():
         return _sandbox_published_env()
+    return _gateway_published_env()
+
+
+def _gateway_published_env() -> dict[str, str]:
     if _launcher_pid() is None:
         return {}
     raw = _read(state_dir() / "env")
