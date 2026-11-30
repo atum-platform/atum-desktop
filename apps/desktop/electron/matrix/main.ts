@@ -344,6 +344,7 @@ import {
   replaceMatrixAgentSoul,
   seedMatrixAgentSoul
 } from './agent-lifecycle'
+import { MatrixAgentMcp, registerMatrixAgentMcpIpc, requestNativeAgentMcp } from './agent-mcp'
 import { matrixAgentModelView } from './agent-model-view'
 import { manageMatrixAgentProfile } from './agent-profile-management'
 import {
@@ -353,7 +354,6 @@ import {
   type MatrixReenrollReason,
   reenrollMatrixAgent
 } from './agent-reenroll'
-import { MatrixAgentMcp, registerMatrixAgentMcpIpc, requestNativeAgentMcp } from './agent-mcp'
 import {
   MatrixAgentRoutines,
   MatrixNativeAgentRoutines,
@@ -1936,6 +1936,7 @@ function agentScreenScope(): string | undefined {
 
   return scope ? JSON.stringify([scope.accountKey, scope.generation]) : undefined
 }
+
 /** The root encrypted credential file; subscription keys take an account-scoped view of it. */
 let credentialStore: EncryptedStore | undefined
 let drive: MatrixDrive | undefined
@@ -6927,6 +6928,7 @@ const presentationCommand = createPresentationDispatch({
 
 function publish(next: MatrixSnapshot) {
   const screenScope = agentScreenScope()
+
   if (screenScope !== lastAgentScreenScope || (!next.identity && state.identity)) {
     stopAgentScreen?.()
     lastAgentScreenScope = screenScope
@@ -18291,6 +18293,7 @@ async function start() {
 
       const agent = allAgents().find(each => !each.closed && each.agentPrincipal === target.agent)
       const identity = agent && enrollmentOf(agent).identity
+
       const owner = agent?.assistantId
         ? matrixPetScopeOwner(identity, target.agent, () => petOwnerPrincipal(target.scope))
         : undefined
@@ -19302,6 +19305,7 @@ async function start() {
       const agent = state.agents?.find(item => item.principal === request.agentPrincipal)
       const room = state.rooms.find(item => item.id === roomId)
       const identity = account.identity()
+
       if (
         !config.domain || !agent || !identity || room?.agentPrincipal !== agent.principal ||
         !room.assistant || !isAssistantRoom(room, identity.userId, agent.userId)
@@ -19320,9 +19324,11 @@ async function start() {
       const identity = account.identity()
       const agent = state.agents?.find(item => item.principal === request.agentPrincipal)
       const scope = agentScreenScope()
+
       const live = () => Boolean(
         scope && agentScreenScope() === scope && hosts.get('human') === host && state.state === 'ready'
       )
+
       if (!host || !agent || !identity || host.identity.userId !== identity.userId || host.identity.deviceId !== identity.deviceId) {
         throw new Error('matrix_not_ready')
       }
@@ -19333,6 +19339,7 @@ async function start() {
         }),
         live
       )
+
       if (!live()) {throw new Error('matrix_not_ready')}
 
       await host.queue.command({
