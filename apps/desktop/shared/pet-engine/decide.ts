@@ -29,7 +29,7 @@ export const PET_LEAP_MS = 460
  * jump reads as one: steps, then the spring. */
 export const PET_RUN_UP_MIN_PX = 40
 /** A leap carries her this far on in the direction she ran, so the arc travels. */
-const LEAP_DRIFT_PX = 16
+export const LEAP_DRIFT_PX = 16
 
 /** Where a hop takes off and lands, at the target's height. Over an overlap both are the overlap
  * (a straight-up hop); across a gap (`PetWorld.reach`) she takes off from the end of the surface she

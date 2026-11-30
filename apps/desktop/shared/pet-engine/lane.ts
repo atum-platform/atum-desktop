@@ -31,15 +31,15 @@ export const ROAM_DEFAULT_HEIGHT_PX = 96
  * conversation, so it stays a companion, not a wall. The slider's whole range for
  * the house dogs (0.1–3 × their own size) stays under it. */
 export const ROAM_MAX_HEIGHT_PX = 180
-const ROAM_REFERENCE_PX = 208
+export const ROAM_REFERENCE_PX = 208
 // Height grows with the chosen size by this power, so every doubling of the size
 // adds the same proportion (about a third) and the whole slider stays meaningful
 // instead of flattening against a cap.
-const ROAM_SIZE_EXPONENT = 0.4
+export const ROAM_SIZE_EXPONENT = 0.4
 /** Daylight kept between the pet and any control it might otherwise touch. */
 export const ROAM_CONTROL_GAP_PX = 8
 // Advance this many body widths per sprite loop, so the walk reads as steps.
-const STRIDE_PER_LOOP = 0.8
+export const STRIDE_PER_LOOP = 0.8
 // Most beats keep loafing; a pet that re-walks every beat reads as nervous.
 const REST_CHANCE = 0.55
 const REST_DWELL = { minMs: 2_500, meanMs: 5_000, maxMs: 14_000 }
