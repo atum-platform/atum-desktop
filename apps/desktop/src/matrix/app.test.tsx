@@ -1625,7 +1625,7 @@ describe('isolated Matrix composition', () => {
       return found as HTMLElement
     })
 
-    fireEvent.click(within(card).getByRole('button', { name: 'Open' }))
+    fireEvent.click(within(card).getByRole('button', { name: /^(Open|Add): Quill$/u }))
 
     const sentence = await screen.findByText('The chat with Quill is taking longer than usual to open. Try again.')
     const band = sentence.closest('[data-matrix-failure]')

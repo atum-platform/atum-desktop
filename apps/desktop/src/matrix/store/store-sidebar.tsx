@@ -4,23 +4,30 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { ProtonMark } from '@/components/brand/proton-mark'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { CheckCircle2, Compass, Monitor, PawPrint, Settings, Sparkles, UserCircle } from '@/lib/icons'
+import { Check, Compass, PawPrint, Settings, Sparkles, Users } from '@/lib/icons'
+import { phosphorIcon } from '@/lib/phosphor-icon'
 import { cn } from '@/lib/utils'
 
 import { MatrixPanelSearch, MatrixPanelSearchRow } from '../panel-search'
 import { plusMenuCopy } from '../plus-menu'
 
+import { discoverCopy } from './discover-copy'
 import { matrixStoreCopy } from './store-copy'
 import { $matrixStoreShelfRequest, type DiscoverShelf } from './top-up'
 
+const ShoppingBag = phosphorIcon('shopping-bag')
+
+/** The shelves, in the Discover revamp's order (owner 2026-11-29): the home, then each kind; what
+ *  the person has ("Yours") sits below a separator. */
 const STORE_SIDEBAR_SHELVES = [
   { id: 'featured', Icon: Compass },
+  { id: 'apps', Icon: ShoppingBag },
+  { id: 'agents', Icon: Users },
   { id: 'skills', Icon: Sparkles },
-  { id: 'agents', Icon: UserCircle },
-  { id: 'apps', Icon: Monitor },
-  { id: 'pets', Icon: PawPrint },
-  { id: 'purchased', Icon: CheckCircle2 }
+  { id: 'pets', Icon: PawPrint }
 ] as const satisfies ReadonlyArray<{ id: Exclude<DiscoverShelf, 'topups'>; Icon: typeof Compass }>
+
+const STORE_SIDEBAR_YOURS = { id: 'purchased', Icon: Check } as const
 
 export interface MatrixStoreNavigation {
   query: string
@@ -110,8 +117,22 @@ export function MatrixStoreSidebar({
     skills: copy.skills,
     pets: copy.pets,
     apps: copy.apps,
-    purchased: copy.purchased
+    purchased: discoverCopy(locale).yours
   }
+
+  const shelfRow = ({ id, Icon }: { id: Exclude<DiscoverShelf, 'topups'>; Icon: typeof Compass }) => (
+    <button
+      aria-current={shelf === id ? 'page' : undefined}
+      className={cn('ak-row w-full text-left', shelf === id && 'is-selected')}
+      data-store-shelf={id}
+      key={id}
+      onClick={() => onShelfChange(id)}
+      type="button"
+    >
+      <Icon aria-hidden className="ak-icon ak-icon--sm" />
+      <span className="min-w-0 flex-1 truncate">{labels[id]}</span>
+    </button>
+  )
 
   return (
     <aside
@@ -136,19 +157,9 @@ export function MatrixStoreSidebar({
       {/* Atum Kit Store board: the shelves sit on the roster panel itself, a hairline between rows,
           never inside a card of their own. */}
       <nav aria-label={copy.title} className="mx-2 flex flex-col" data-matrix-store-shelves>
-        {STORE_SIDEBAR_SHELVES.map(({ id, Icon }) => (
-          <button
-            aria-current={shelf === id ? 'page' : undefined}
-            className={cn('ak-row w-full text-left', shelf === id && 'is-selected')}
-            data-store-shelf={id}
-            key={id}
-            onClick={() => onShelfChange(id)}
-            type="button"
-          >
-            <Icon aria-hidden className="ak-icon ak-icon--sm" />
-            <span className="min-w-0 flex-1 truncate">{labels[id]}</span>
-          </button>
-        ))}
+        {STORE_SIDEBAR_SHELVES.map(shelfRow)}
+        <span aria-hidden className="atum-store-shelves-sep" data-store-shelves-sep />
+        {shelfRow(STORE_SIDEBAR_YOURS)}
       </nav>
       <span className="flex-1" />
       {/* The left panel's foot (layout r2 E, owner 2026-11-24): Top up, then the gear. Never the balance:

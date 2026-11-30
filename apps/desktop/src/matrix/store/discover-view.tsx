@@ -1,12 +1,10 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 
-import { AppCatalogAvatar } from '@/app/atum/app-catalog-presentation'
 import { ProtonAmount } from '@/components/brand/proton-mark'
 import { Button } from '@/components/ui/button'
 import { NoticeBand } from '@/components/ui/error-state'
 import { Loader } from '@/components/ui/loader'
-import { VerifiedMark } from '@/components/verified-mark'
 import { useI18n } from '@/i18n'
 import { $betaFeatures } from '@/store/beta-features'
 
@@ -20,14 +18,35 @@ import type {
   MatrixStoreSnapshot
 } from '../../../shared/matrix-store'
 import type { MatrixWalletState } from '../../../shared/matrix-wallet'
-import { appVerificationTier } from '../../../shared/verification'
+import { useAppCopy } from '../app-copy'
 import { matrixRosterAgentName } from '../roster-model'
 import { wholeProtons } from '../wallet-ui'
 
 import { type DiscoverCheckout, MatrixCheckoutPane, StoreQuietState } from './checkout'
+import { DiscoverAppSheet } from './discover-app-sheet'
+import { discoverCopy } from './discover-copy'
+import {
+  DiscoverAction,
+  DiscoverAppRow,
+  DiscoverHead,
+  DiscoverItemRow,
+  DiscoverSection,
+  DiscoverShelfChips,
+  DiscoverStatus
+} from './discover-row'
+import {
+  discoverAppSections,
+  type DiscoverAppState,
+  discoverAppState,
+  discoverHomeApps,
+  discoverHomeRows,
+  discoverItemSections,
+  type DiscoverItemState,
+  discoverItemState
+} from './discover-sections'
 import { type MatrixStoreListing, storeListingFor, storeListingForOffer, storeListings } from './hatch-listing'
 import { isHubSkill } from './hub-skill'
-import { localizedStoreText, StoreArt, StoreCard, storeItemComingSoon } from './store-card'
+import { localizedStoreText, StoreArt, storeItemComingSoon } from './store-card'
 import { type MatrixStoreCopy, matrixStoreCopy } from './store-copy'
 import {
   type StoreAcquireOutcome,
@@ -54,6 +73,18 @@ export interface DiscoverApps {
   state: 'loading' | 'ready' | 'unavailable'
   items: AppDescriptor[]
   onRetry?: () => void
+  /** Whether the person already has this app in their chats (its chat, a linked account or its
+   *  sidebar row). Without it, only a linked account counts. */
+  inChats?: (app: AppDescriptor) => boolean
+}
+
+/** What the window can do with an app: the row's and the sheet's one action, and the choices that
+ *  used to sit behind the row's "…" (shown in the app's sheet). */
+export interface DiscoverAppControls {
+  /** Opens the app's chat or screen, adding it first when it is not in the person's chats. */
+  open(app: AppDescriptor): Promise<void>
+  /** The sheet's rows the person controls: Show in sidebar, a new chat or group, removal. */
+  options?(app: AppDescriptor): ReactNode
 }
 
 function normalized(value: string) {
@@ -67,6 +98,18 @@ function hasQuery(item: MatrixStoreItem, query: string, locale: string) {
 
   return normalized(
     [item.kind, localizedStoreText(item.title, locale), localizedStoreText(item.summary, locale)].join(' ')
+  ).includes(query)
+}
+
+function appHasQuery(app: AppDescriptor, query: string, locale: string) {
+  if (!query) {
+    return true
+  }
+
+  return normalized(
+    [app.app, appLocalizedCopy(app.name, locale, app.app), app.subtitle ? appLocalizedCopy(app.subtitle, locale, '') : ''].join(
+      ' '
+    )
   ).includes(query)
 }
 
@@ -133,17 +176,31 @@ interface ResumedPurchase {
   kind?: MatrixStoreItem['kind']
 }
 
+/** The shelves a folded sidebar shows as chips, in the sidebar's order. */
+const CHIP_SHELVES = ['featured', 'apps', 'agents', 'skills', 'pets', 'purchased'] as const
+
+/** The kind of Store item each item shelf holds. */
+const SHELF_KIND = { agents: 'agent', skills: 'skill', pets: 'pet' } as const
+
+/**
+ * Discover (owner 2026-11-29, "A for Discover"): the Settings grammar. A display title and one
+ * line; small section labels; Kit groups of rows; each row a face shaped by kind, a name, one line
+ * and one action on the right edge. State decides an entry's section, never a dim. The home has
+ * three short sections (Apps, Assistants, Skills) with "See all". Prices appear only on buttons,
+ * and no browse surface shows a balance. Every row comes from catalog data.
+ */
 export function MatrixDiscoverView({
   apps,
   agents = [],
+  appControls,
   checkout,
   hatchPet,
   onTopUpPage,
   preferredAssistantId,
   readSkills,
-  renderAppActions,
   query,
   shelf,
+  shelfChips = false,
   onShelfChange,
   store,
   tryItem,
@@ -151,6 +208,7 @@ export function MatrixDiscoverView({
 }: {
   apps: DiscoverApps
   agents?: MatrixAgentView[]
+  appControls?: DiscoverAppControls
   checkout?: DiscoverCheckout
   /** The Hatch card's way into the companion's hatch panel, which quotes and charges the hatch itself. */
   hatchPet?: StoreHatchPet
@@ -160,25 +218,30 @@ export function MatrixDiscoverView({
   preferredAssistantId?: string
   /** An assistant's skill list, so a free Hub skill it already has says "Installed". */
   readSkills?: StoreReadSkills
-  renderAppActions?: (app: AppDescriptor) => ReactNode
   /** Roster-owned Store search. */
   query: string
   /** Roster-owned Store category; top-ups are an in-place checkout reached from a real shortfall. */
   shelf: DiscoverShelf
+  /** The store sidebar is folded away: the shelves show as chips under the title. */
+  shelfChips?: boolean
   onShelfChange(shelf: DiscoverShelf): void
   store: DiscoverStore
   /** Opens an owned item in its assistant's chat ("Try it now", Purchased → Open). */
   tryItem?: StoreTryItem
-  /** The person's Protons, for the balance in the header and under a price. */
+  /** The person's Protons, for the top-up only. */
   wallet?: MatrixWalletState
 }) {
   const { locale, t } = useI18n()
   const copy = matrixStoreCopy(locale)
+  const words = discoverCopy(locale)
+  const appCopy = useAppCopy()
   const listingRequest = useStore($matrixStoreListingRequest)
   // The active profile's answer (store/beta-features.ts): hires and skills wait without it.
   const betaFeatures = useStore($betaFeatures).granted
   const [listingMissing, setListingMissing] = useState(false)
   const [open, setOpen] = useState<MatrixStoreListing | null>(null)
+  const [openAppId, setOpenAppId] = useState<string | null>(null)
+  const [openingApp, setOpeningApp] = useState<string | null>(null)
   const [resuming, setResuming] = useState<string | null>(null)
   const [resumeOutcome, setResumeOutcome] = useState<ResumedPurchase | null>(null)
   const [canceling, setCanceling] = useState<string | null>(null)
@@ -211,16 +274,29 @@ export function MatrixDiscoverView({
     [items, locale, query]
   )
 
+  const inChats = (app: AppDescriptor) => apps.inChats?.(app) ?? app.link.state === 'linked'
+  const appsReady = apps.state === 'ready'
+  const appMatches = appsReady ? apps.items.filter(app => appHasQuery(app, normalized(query), locale)) : []
+  const sheetApp = openAppId ? (apps.items.find(app => app.app_id === openAppId) ?? null) : null
+  const sheetAppState = sheetApp ? discoverAppState(sheetApp, inChats(sheetApp)) : null
+
   const labels: Record<Exclude<DiscoverShelf, 'topups'>, string> = {
-    featured: copy.featured,
+    featured: copy.discover,
     agents: copy.agents,
     skills: copy.skills,
     pets: copy.pets,
     apps: copy.apps,
-    purchased: copy.purchased
+    purchased: words.yours
   }
 
-  const pageTitle = shelf === 'topups' ? copy.topUp : shelf === 'featured' ? copy.discover : labels[shelf]
+  const leads: Record<Exclude<DiscoverShelf, 'topups'>, string> = {
+    featured: words.lead.home,
+    agents: words.lead.agents,
+    skills: words.lead.skills,
+    pets: words.lead.pets,
+    apps: words.lead.apps,
+    purchased: words.lead.purchased
+  }
 
   const openTopUp = () => {
     if (checkout) {
@@ -230,46 +306,94 @@ export function MatrixDiscoverView({
     }
   }
 
+  const itemState = (item: MatrixStoreListing): DiscoverItemState => {
+    const owned = storeOwnership(item, store.snapshot.entitlements, agents, copy, t.matrixShell.assistantName).owned
+
+    return discoverItemState(owned, storeItemComingSoon(item, betaFeatures))
+  }
+
+  const runApp = (app: AppDescriptor) => {
+    if (!appControls || openingApp) {
+      return
+    }
+
+    setOpeningApp(app.app_id)
+    void appControls
+      .open(app)
+      .catch(() => {})
+      .finally(() => setOpeningApp(null))
+  }
+
   const unavailable = (
     <StoreQuietState action={copy.retry} onAction={store.onRetry}>
       {copy.storeUnavailable}
     </StoreQuietState>
   )
 
-  const itemGrid = (
-    list: MatrixStoreListing[],
-    feature = false,
-    empty: ReactNode = <p className="atum-store-status">{copy.empty}</p>
-  ) => {
-    if (!list.length) {
-      return query ? <p className="atum-store-status">{copy.searchEmpty}</p> : empty
+  const skeleton = (
+    <div aria-busy className="atum-store-grid mt-6" role="status">
+      <span className="sr-only">{copy.loading}</span>
+      {[0, 1, 2, 3].map(index => (
+        <span aria-hidden className="atum-store-skeleton" key={index} />
+      ))}
+    </div>
+  )
+
+  const itemRow = (item: MatrixStoreListing, status?: string) => (
+    <DiscoverItemRow
+      copy={copy}
+      item={item}
+      key={item.itemId}
+      locale={locale}
+      onOpen={() => setOpen(item)}
+      state={itemState(item)}
+      status={status}
+      words={words}
+    />
+  )
+
+  /** An app's one action: Open in your chats, Add otherwise, nothing while it cannot open. */
+  const appAction = (app: AppDescriptor, state: DiscoverAppState, home: boolean) => {
+    if (state === 'coming_soon' || state === 'unavailable') {
+      // On the home there is no section label to say why, so a quiet word does.
+      return home ? (
+        <DiscoverStatus>{state === 'coming_soon' ? t.surfaces.comingSoon : copy.unavailable}</DiscoverStatus>
+      ) : undefined
     }
 
-    return (
-      // Every shelf is one calm list (Atum Kit 0.1): a tile, the words and one price per row.
-      <div className="atum-store-grid">
-        {list.map(item => {
-          const ownership = storeOwnership(item, store.snapshot.entitlements, agents, copy, t.matrixShell.assistantName)
+    const label = state === 'in_chats' ? copy.open : words.add
+    const name = appLocalizedCopy(app.name, locale, app.app)
 
-          return (
-            <StoreCard
-              comingSoon={storeItemComingSoon(item, betaFeatures) ? t.surfaces.comingSoon : undefined}
-              copy={copy}
-              item={item}
-              key={item.itemId}
-              kindLabel={feature ? copy.kind[item.kind] : undefined}
-              locale={locale}
-              onOpen={() => setOpen(item)}
-              owned={ownership.owned}
-              variant="row"
-            />
-          )
-        })}
-      </div>
+    return (
+      <DiscoverAction
+        busy={openingApp === app.app_id}
+        disabled={!appControls || openingApp === app.app_id}
+        label={copy.itemAction(label, name)}
+        onClick={() => runApp(app)}
+      >
+        {/* A bot's chat can take a few seconds to open (its room has to sync): the row says so, as
+            the sidebar row does, rather than inviting a second ask. */}
+        {openingApp === app.app_id ? appCopy.openingChat : label}
+      </DiscoverAction>
     )
   }
 
-  const appGrid = () => {
+  const appRow = (app: AppDescriptor, home = false) => {
+    const state = discoverAppState(app, inChats(app))
+
+    return (
+      <DiscoverAppRow
+        action={appAction(app, state, home)}
+        app={app}
+        key={app.app_id}
+        locale={locale}
+        onOpen={() => setOpenAppId(app.app_id)}
+        state={state}
+      />
+    )
+  }
+
+  const appShelf = () => {
     if (apps.state === 'unavailable') {
       return (
         <StoreQuietState action={apps.onRetry ? copy.retry : undefined} onAction={apps.onRetry}>
@@ -282,72 +406,94 @@ export function MatrixDiscoverView({
       return <Loader className="mx-auto my-6 size-8" label={copy.loading} />
     }
 
-    const matches = apps.items.filter(app => {
-      const haystack = [
-        app.app,
-        appLocalizedCopy(app.name, locale, app.app),
-        app.subtitle ? appLocalizedCopy(app.subtitle, locale, '') : ''
-      ].join(' ')
-
-      return !query || normalized(haystack).includes(normalized(query))
-    })
-
-    if (!matches.length) {
+    if (!appMatches.length) {
       return <p className="atum-store-status">{query ? copy.searchEmpty : copy.empty}</p>
     }
 
     return (
-      <div className="atum-store-grid atum-store-grid--apps">
-        {matches.map(app => {
-          // A row that cannot be opened says why in its one line, in place of the subtitle; only
-          // its tile dims, as a "Coming soon" item's does. A working app is never dimmed.
-          const reason =
-            app.availability === 'available'
-              ? null
-              : app.roster_state === 'coming_soon'
-                ? t.surfaces.comingSoon
-                : copy.unavailable
+      <div data-discover-apps>
+        {discoverAppSections(appMatches, inChats).map(section => (
+          <DiscoverSection data-discover-app-section={section.state} key={section.state} label={words.appSection[section.state]}>
+            {section.apps.map(app => appRow(app))}
+          </DiscoverSection>
+        ))}
+      </div>
+    )
+  }
 
-          const line = reason ?? (app.subtitle ? appLocalizedCopy(app.subtitle, locale, '') : '')
+  const itemShelf = (kind: MatrixStoreItem['kind'], empty: ReactNode = <p className="atum-store-status">{copy.empty}</p>) => {
+    const list = visible.filter(item => item.kind === kind)
 
-          return (
-            <article
-              className="atum-store-app"
-              data-store-app={app.app_id}
-              data-store-app-dimmed={reason ? true : undefined}
-              key={app.app_id}
-            >
-              <AppCatalogAvatar app={app} className="size-12 text-lg" locale={locale} tile />
-              <span className="min-w-0 flex-1">
-                <span className="flex min-w-0 items-center gap-1 text-[0.9375rem] leading-snug font-semibold text-(--atum-ink)">
-                  <span className="truncate">{appLocalizedCopy(app.name, locale, app.app)}</span>
-                  <VerifiedMark subject="app" tier={appVerificationTier(app)} />
-                </span>
-                {line && (
-                  <span
-                    className="mt-0.5 block truncate text-(length:--atum-t-control) leading-[1.45] text-(--atum-ink-muted)"
-                    data-store-app-reason={reason ? true : undefined}
-                  >
-                    {line}
-                  </span>
-                )}
-              </span>
-              {renderAppActions && (
-                <div className="atum-store-app-actions" data-store-row-action>
-                  {renderAppActions(app)}
-                </div>
-              )}
-            </article>
+    if (!list.length) {
+      return query ? <p className="atum-store-status">{copy.searchEmpty}</p> : empty
+    }
+
+    return discoverItemSections(list, itemState).map(section => (
+      <DiscoverSection data-discover-item-section={section.state} key={section.state} label={words.itemSection[section.state]}>
+        {section.items.map(item => itemRow(item))}
+      </DiscoverSection>
+    ))
+  }
+
+  const home = () => {
+    const homeApps = appsReady ? discoverHomeApps(appMatches, inChats) : []
+    const storeReady = store.snapshot.state !== 'unavailable' && !(store.snapshot.state === 'loading' && !items.length)
+
+    const kinds = (['agents', 'skills'] as const).map(id => ({
+      id,
+      rows: storeReady
+        ? discoverHomeRows(
+            visible.filter(item => item.kind === SHELF_KIND[id]),
+            itemState,
+            item => Boolean(item.featured)
           )
-        })}
+        : []
+    }))
+
+    const nothing = !homeApps.length && kinds.every(kind => !kind.rows.length)
+
+    return (
+      <div data-discover-home>
+        {homeApps.length > 0 && (
+          <DiscoverSection
+            data-discover-home-section="apps"
+            label={copy.apps}
+            onSeeAll={() => onShelfChange('apps')}
+            seeAll={words.seeAll}
+            seeAllLabel={words.seeAllOf(copy.apps)}
+          >
+            {homeApps.map(app => appRow(app, true))}
+          </DiscoverSection>
+        )}
+        {kinds.map(
+          kind =>
+            kind.rows.length > 0 && (
+              <DiscoverSection
+                data-discover-home-section={kind.id}
+                key={kind.id}
+                label={labels[kind.id]}
+                onSeeAll={() => onShelfChange(kind.id)}
+                seeAll={words.seeAll}
+                seeAllLabel={words.seeAllOf(labels[kind.id])}
+              >
+                {kind.rows.map(item =>
+                  itemRow(item, itemState(item) === 'coming_soon' ? t.surfaces.comingSoon : undefined)
+                )}
+              </DiscoverSection>
+            )
+        )}
+        {store.snapshot.state === 'loading' && !items.length && skeleton}
+        {store.snapshot.state === 'unavailable' && <div className="mt-6">{unavailable}</div>}
+        {nothing && store.snapshot.state !== 'loading' && store.snapshot.state !== 'unavailable' && (
+          <p className="atum-store-status">{query ? copy.searchEmpty : copy.empty}</p>
+        )}
       </div>
     )
   }
 
   const pendingRows = () =>
     store.snapshot.pending.length > 0 && (
-      <section aria-label={copy.pendingPurchases} className="atum-store-grid" data-store-pending>
-        <h3 className="atum-store-heading mb-1">{copy.pendingPurchases}</h3>
+      <DiscoverSection data-store-pending label={copy.pendingPurchases}>
         {store.snapshot.pending.map(pending => {
           const item = storeListingForOffer(items, pending.offerId)
 
@@ -356,12 +502,16 @@ export function MatrixDiscoverView({
             : pending.provision?.name || copy.purchaseInProgress
 
           return (
-            <article className="atum-store-owned" data-store-pending-purchase key={pending.idempotencyKey}>
-              {item ? <StoreArt item={item} size="tile" /> : <span aria-hidden className="atum-store-art" />}
-              <div className="min-w-0 flex-1">
-                <p className="truncate font-semibold text-(--atum-ink)">{label}</p>
-                <p className="text-(length:--atum-t-control) text-(--atum-ink-muted)">{copy.purchaseInProgress}</p>
-              </div>
+            <article className="ak-row atum-settings-row atum-discover-row" data-store-pending-purchase key={pending.idempotencyKey}>
+              <span className="atum-discover-face">
+                {item ? <StoreArt item={item} size="tile" /> : <span aria-hidden className="atum-store-art" />}
+              </span>
+              <span className="atum-settings-row-text">
+                <span className="atum-settings-row-title atum-discover-name">
+                  <span className="truncate">{label}</span>
+                </span>
+                <span className="atum-settings-row-help atum-discover-line">{copy.purchaseInProgress}</span>
+              </span>
               <Button
                 data-store-row-action
                 disabled={resuming === pending.idempotencyKey}
@@ -383,7 +533,7 @@ export function MatrixDiscoverView({
             </article>
           )
         })}
-      </section>
+      </DiscoverSection>
     )
 
   const purchased = () => {
@@ -398,20 +548,14 @@ export function MatrixDiscoverView({
       : [{ label: copy.purchased, entries, gift: false }]
 
     return (
-      <div className="grid gap-5">
+      <div className="grid gap-2">
         {pendingRows()}
         {store.snapshot.state === 'unavailable'
           ? unavailable
           : !entries.length
             ? !store.snapshot.pending.length && <p className="atum-store-status">{copy.purchasedEmpty}</p>
             : groups.map(group => (
-                <section
-                  aria-label={group.label}
-                  className="atum-store-grid"
-                  data-store-gifts={group.gift || undefined}
-                  key={group.label}
-                >
-                  {gifts.length > 0 && <h3 className="atum-store-heading mb-1">{group.label}</h3>}
+                <DiscoverSection data-store-gifts={group.gift || undefined} key={group.label} label={group.label}>
                   {group.entries.map(entitlement => {
                     const item = storeListingFor(items, entitlement.itemId)
                     const label = item ? localizedStoreText(item.title, locale) : copy.kind[entitlement.kind]
@@ -456,15 +600,19 @@ export function MatrixDiscoverView({
 
                     return (
                       <article
-                        className="atum-store-owned"
+                        className="ak-row atum-settings-row atum-discover-row"
                         data-store-entitlement={entitlement.id}
                         key={entitlement.id}
                       >
-                        {item ? <StoreArt item={item} size="tile" /> : <span aria-hidden className="atum-store-art" />}
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate font-semibold text-(--atum-ink)">{label}</p>
-                          <p className="text-(length:--atum-t-control) text-(--atum-ink-muted)">{status}</p>
-                        </div>
+                        <span className="atum-discover-face">
+                          {item ? <StoreArt item={item} size="tile" /> : <span aria-hidden className="atum-store-art" />}
+                        </span>
+                        <span className="atum-settings-row-text">
+                          <span className="atum-settings-row-title atum-discover-name">
+                            <span className="truncate">{label}</span>
+                          </span>
+                          <span className="atum-settings-row-help atum-discover-line">{status}</span>
+                        </span>
                         {(openAction || canCancel) && (
                           <div className="atum-store-owned-actions" data-store-row-action>
                             {canCancel && (
@@ -494,7 +642,7 @@ export function MatrixDiscoverView({
                       </article>
                     )
                   })}
-                </section>
+                </DiscoverSection>
               ))}
         {manageError && (
           <NoticeBand role="status" tone="failure">
@@ -521,7 +669,6 @@ export function MatrixDiscoverView({
     if (shelf === 'topups' && checkout) {
       return (
         <section aria-label={copy.topUp} data-store-topups>
-          <h3 className="atum-store-heading">{copy.topUp}</h3>
           <MatrixCheckoutPane
             checkout={checkout}
             copy={copy}
@@ -532,43 +679,32 @@ export function MatrixDiscoverView({
       )
     }
 
+    if (shelf === 'featured') {
+      return home()
+    }
+
     if (shelf === 'apps') {
-      return appGrid()
+      return appShelf()
     }
 
     if (shelf === 'purchased') {
       return purchased()
     }
 
-    // Loading, then the outage notice, then the shelf's own empty state, then its items. The
+    // Loading, then the outage notice, then the shelf's own empty state, then its sections. The
     // Assistants shelf holds only hireable assistants from the Store catalog: Moon and Andy
     // are apps and live on Apps. While none is on sale it says so plainly.
     if (store.snapshot.state === 'loading' && !items.length) {
-      return (
-        <div aria-busy className="atum-store-grid" role="status">
-          <span className="sr-only">{copy.loading}</span>
-          {[0, 1, 2, 3].map(index => (
-            <span aria-hidden className="atum-store-skeleton" key={index} />
-          ))}
-        </div>
-      )
+      return skeleton
     }
 
     if (store.snapshot.state === 'unavailable') {
       return unavailable
     }
 
-    if (shelf === 'featured') {
-      return itemGrid(
-        visible.filter(item => item.featured),
-        true
-      )
-    }
-
     if (shelf === 'agents') {
-      return itemGrid(
-        visible.filter(item => item.kind === 'agent'),
-        false,
+      return itemShelf(
+        'agent',
         <div className="atum-store-quiet" data-store-agents-soon role="status">
           <div className="grid gap-1">
             <p className="font-semibold text-(--atum-ink)">{copy.agentsSoon}</p>
@@ -578,11 +714,12 @@ export function MatrixDiscoverView({
       )
     }
 
-    return itemGrid(visible.filter(item => item.kind === shelf.slice(0, -1)))
+    // A top-up asked for without a checkout has nothing to show here.
+    return shelf === 'topups' ? <p className="atum-store-status">{copy.empty}</p> : itemShelf(SHELF_KIND[shelf])
   }
 
   // The balance shows inside the top-up only (layout r2 E, owner 2026-11-24): never in the title bar,
-  // the Store's foot or any everyday surface.
+  // the Store's foot or any browse surface.
   const walletButton =
     balance !== null && shelf === 'topups' ? (
       <div className="atum-store-wallet" data-store-wallet>
@@ -603,17 +740,36 @@ export function MatrixDiscoverView({
       </div>
     ) : null
 
+  const chips =
+    shelfChips && shelf !== 'topups' ? (
+      <DiscoverShelfChips
+        current={shelf}
+        label={words.shelvesLabel}
+        onSelect={onShelfChange}
+        shelves={CHIP_SHELVES.map(id => ({ id, label: labels[id] }))}
+      />
+    ) : undefined
+
   return (
-    <section aria-label={copy.title} className="min-h-0 flex-1 overflow-y-auto" data-matrix-discover>
+    <section aria-label={copy.title} className="min-h-0 flex-1 overflow-y-auto" data-matrix-discover data-shelf={shelf}>
       <div className="mx-auto flex w-full max-w-[47.5rem] flex-col px-8 pt-8 pb-12">
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-          <div className="min-w-0">
-            <h2 className="[font:var(--ak-t-display)] text-(--ak-ink)">{pageTitle}</h2>
-            <p className="mt-(--ak-s1) [font:var(--ak-t-callout)] text-(--ak-ink-2)">{copy.subtitle}</p>
+          <div className="min-w-0 flex-1">
+            {shelf === 'topups' ? (
+              <DiscoverHead crumb={copy.discover} onCrumb={() => onShelfChange('featured')} title={copy.topUp} />
+            ) : (
+              <DiscoverHead
+                chips={chips}
+                crumb={shelf === 'featured' ? undefined : copy.discover}
+                lead={leads[shelf]}
+                onCrumb={() => onShelfChange('featured')}
+                title={labels[shelf]}
+              />
+            )}
           </div>
           {walletButton}
         </div>
-        <div className="mt-7">
+        <div className="atum-discover-body">
           {listingMissing && (
             <p className="atum-store-status mb-3" role="status">
               {copy.listingMissing}
@@ -639,6 +795,29 @@ export function MatrixDiscoverView({
         readSkills={readSkills}
         tryItem={tryItem}
         wallet={wallet}
+      />
+      <DiscoverAppSheet
+        app={sheetApp}
+        onOpenChange={value => !value && setOpenAppId(null)}
+        options={sheetApp ? appControls?.options?.(sheetApp) : undefined}
+        primary={
+          sheetApp && (sheetAppState === 'in_chats' || sheetAppState === 'add') ? (
+            <button
+              aria-busy={openingApp === sheetApp.app_id || undefined}
+              className="ak-btn ak-btn--primary ak-btn--lg w-full"
+              data-discover-app-open
+              disabled={!appControls || openingApp === sheetApp.app_id}
+              onClick={() => {
+                setOpenAppId(null)
+                runApp(sheetApp)
+              }}
+              type="button"
+            >
+              {sheetAppState === 'in_chats' ? words.openChat : words.addToAtum}
+            </button>
+          ) : undefined
+        }
+        state={sheetAppState}
       />
     </section>
   )

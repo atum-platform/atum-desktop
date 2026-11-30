@@ -6493,6 +6493,181 @@ body:has(.atum-shell) .notice-band:focus-visible {
   gap: 0.375rem;
 }
 
+/* Discover (owner 2026-11-29, "A for Discover"): the Settings grammar. A display title and one
+   line; small section labels; Kit groups of rows (.atum-settings-section / -group / -row). A row
+   is a face shaped by kind, a name, one line and at most one action on the right edge. Nothing is
+   dimmed: an entry's state is its section's label. */
+.atum-discover-head {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.atum-discover-crumb {
+  align-self: flex-start;
+  margin: 0 0 0.25rem -0.25rem;
+  padding: 0 0.25rem;
+  border-radius: var(--atum-r-control);
+  color: var(--ak-ink-3);
+  font: var(--ak-t-callout);
+  font-weight: 500;
+}
+
+.atum-discover-crumb:is(:hover, :focus-visible) {
+  color: var(--ak-ink);
+}
+
+.atum-discover-lead {
+  margin-top: var(--ak-s1);
+  color: var(--ak-ink-2);
+  font: var(--ak-t-callout);
+}
+
+/* A folded store sidebar's shelves (mockup a-04): one row of chips under the title. */
+.atum-discover-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1.25rem;
+}
+
+.atum-discover-chip {
+  height: 2rem;
+  padding: 0 0.875rem;
+  border-radius: 999px;
+  background: var(--ak-fill-quiet, var(--atum-hover));
+  color: var(--ak-ink);
+  font: var(--ak-t-body);
+  transition: background-color var(--atum-dur-fast) ease-out;
+}
+
+.atum-discover-chip:hover {
+  background: var(--ak-fill-press, var(--atum-pressed));
+}
+
+.atum-discover-chip[aria-current='page'] {
+  background: var(--ak-ink);
+  color: var(--ak-on-ink);
+  font-weight: 600;
+}
+
+.atum-discover-body {
+  margin-top: 1.25rem;
+}
+
+.atum-settings-section.atum-discover-section {
+  margin-top: 2rem;
+}
+
+.atum-discover-body > :first-child > .atum-discover-section:first-child,
+.atum-discover-body > .atum-discover-section:first-child {
+  margin-top: 0.75rem;
+}
+
+.atum-discover-see-all {
+  padding: 0 0.25rem;
+  border-radius: var(--atum-r-control);
+  color: var(--ak-ink-2);
+  font: var(--ak-t-callout);
+  font-weight: 500;
+}
+
+.atum-discover-see-all:is(:hover, :focus-visible) {
+  color: var(--ak-ink);
+}
+
+.atum-settings-row.atum-discover-row {
+  gap: 0.875rem;
+  min-height: 3.75rem;
+  padding-block: 0.625rem;
+  border-radius: 0;
+}
+
+.atum-discover-row[tabindex]:focus-visible {
+  outline: 2px solid var(--ak-focus);
+  outline-offset: -2px;
+}
+
+/* Between rows, the hairline starts at the words, past the face. */
+.atum-settings-group > .atum-settings-row.atum-discover-row + .atum-settings-row.atum-discover-row::before {
+  left: 4.25rem;
+  right: 0.875rem;
+}
+
+.atum-discover-face {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.atum-discover-face > .atum-store-art {
+  width: 2.5rem;
+  height: 2.5rem;
+}
+
+.atum-discover-face > .atum-store-art .ak-icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.atum-discover-app-face {
+  width: 2.5rem;
+  height: 2.5rem;
+  font-size: 1rem;
+}
+
+.atum-discover-name {
+  min-width: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+/* One line per item, never two. */
+.atum-discover-line {
+  overflow: hidden;
+  font-size: var(--atum-t-control);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.atum-discover-action {
+  flex: none;
+}
+
+/* The app sheet (mockup a-05): face and line, one primary button, what it does, its choices. */
+.atum-discover-app-sheet .atum-store-close {
+  top: 1.5rem;
+  right: 1.5rem;
+}
+
+.atum-discover-app-sheet .atum-settings-section:first-of-type {
+  margin-top: 1.5rem;
+}
+
+.atum-discover-sheet-face {
+  width: 3.5rem;
+  height: 3.5rem;
+  font-size: 1.375rem;
+}
+
+.atum-discover-sheet-state {
+  color: var(--ak-ink-3);
+  font: var(--ak-t-callout);
+}
+
+/* "What it does" rows carry a plain glyph, not a tile. */
+.atum-discover-app-sheet [data-discover-app-facts] .atum-settings-row-lead {
+  background: transparent;
+  box-shadow: none;
+}
+
+/* The store sidebar: what the person has ("Yours") sits below a hairline. */
+.atum-store-shelves-sep {
+  height: 1px;
+  margin: 0.5rem 0.625rem;
+  background: var(--ak-line, var(--atum-line));
+}
+
 /* A whole surface that cannot load: calm words and the one thing to do, not a red band. */
 .atum-store-quiet {
   display: flex;

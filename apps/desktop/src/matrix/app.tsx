@@ -9812,6 +9812,7 @@ function MatrixAccountView({
                     anyAgentPrompts(snapshot) ||
                     isMatrixVerificationPending(snapshot.security?.verification)
                   }
+                  shelfChips={compact || !sidebarShowing}
                   snapshot={snapshot}
                   storeNavigation={storeNavigation}
                 />
