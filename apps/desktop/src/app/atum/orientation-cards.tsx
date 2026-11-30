@@ -101,7 +101,8 @@ export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientat
   const previous = useCallback(() => setIndex(current => Math.max(0, current - 1)), [])
 
   useEffect(() => {
-    nextRef.current?.focus()
+    // Focus for the keyboard without drawing a ring before anyone has pressed a key.
+    nextRef.current?.focus({ focusVisible: false } as FocusOptions)
   }, [])
 
   useEffect(() => {
@@ -133,7 +134,7 @@ export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientat
       } else if (event.key === 'Escape') {
         finish()
       } else if (event.key === 'Tab') {
-        const buttons = [...(rootRef.current?.querySelectorAll<HTMLButtonElement>('button:not([hidden])') ?? [])]
+        const buttons = [...(rootRef.current?.querySelectorAll<HTMLButtonElement>('button:not([data-gone])') ?? [])]
         const at = buttons.indexOf(document.activeElement as HTMLButtonElement)
         const to = buttons[(at + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length]
         to?.focus()
@@ -207,15 +208,17 @@ export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientat
           ))}
         </div>
         <div className="atum-orient-actions">
-          <button
-            className="ak-btn ak-btn--primary ak-btn--lg atum-orient-next"
-            onClick={next}
-            ref={nextRef}
-            type="button"
-          >
+          <button className="atum-orient-next" onClick={next} ref={nextRef} type="button">
             {index === last ? copy.start : copy.next}
           </button>
-          <button className="atum-orient-skip" hidden={index === last} onClick={finish} type="button">
+          <button
+            aria-hidden={index === last || undefined}
+            className="atum-orient-skip"
+            data-gone={index === last || undefined}
+            onClick={finish}
+            tabIndex={index === last ? -1 : undefined}
+            type="button"
+          >
             {copy.skip}
           </button>
         </div>

@@ -215,7 +215,18 @@
 }
 .atum-orient-next {
   min-width: 132px;
+  height: 36px;
+  padding: 0 22px;
+  border: 0;
   border-radius: 999px;
+  outline: none;
+  background: var(--ak-ink);
+  color: var(--ak-on-ink);
+  font: 500 14px/20px var(--ak-font);
+  cursor: pointer;
+}
+.atum-orient-next:hover {
+  background: var(--ak-ink-hover);
 }
 .atum-orient-skip {
   padding: 4px 8px;
@@ -226,14 +237,14 @@
   cursor: pointer;
 }
 /* Kept in the layout on the last card so nothing below it moves. */
-.atum-orient-skip[hidden] {
-  display: block;
+.atum-orient-skip[data-gone] {
   visibility: hidden;
 }
 .atum-orient-next:focus-visible,
 .atum-orient-skip:focus-visible {
-  outline: 2px solid var(--ak-ink);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: 0 0 0 3px var(--ak-focus);
+  border-radius: 999px;
 }
 /* In the sheet's own flow, under Skip: it never sits on top of a control. */
 .atum-orient-hint {
@@ -491,7 +502,12 @@
   font: 600 11.5px/14px var(--ak-font);
 }
 .atum-orient-app small {
+  display: -webkit-box;
+  min-height: 26px;
   max-width: 100%;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
   font: 400 10.5px/13px var(--ak-font);
   color: var(--ak-ink-3);
 }
