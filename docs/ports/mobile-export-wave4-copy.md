@@ -1379,8 +1379,8 @@ Each `<id>` is a provider id the phone already has (`VoiceNoteProvider` raw valu
 ## Wave 4s: pets
 
 Branch `feat/mobile-export-wave4s-pets`, stacked on waves 4q and 4r (`feat/mobile-export-wave4q-refresh`, `3814bc0c`,
-desktop #204). Producer inputs are on atum-app `chore/mobile-export-wave4s-pets`, which starts from wave 4r's
-`12c450ac`. Both are local only. The record is in `wave4s/README.md` there.
+desktop #204). Producer inputs are in the private producer, stacked on wave 4r's, and are kept out of this public
+repository. The record is in the producer's `wave4s/README.md`.
 
 Owner, 30 Nov, on the phone: the pet shows but does not roam as on desktop, cannot be touched and cannot be hidden. The
 phone draws a still because the snapshot carried only the four Store previews (atum-mobile-client

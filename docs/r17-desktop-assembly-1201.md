@@ -16,13 +16,12 @@ each as a merge commit:
 
 ## Regeneration
 
-The producer is private (atum-app). C1's own producer branch (`chore/mobile-export-asr-c1-keys`, `6259f15e90`) was
-cut from wave 4p, and its `splice-c1.mjs` still carried wave 4p's fourteen-key drift set, which no longer holds
-after wave 4q refreshed eight of those keys. The producer branches for waves 4q, 4r and 4s were never merged into
-atum-app main, so the assembly producer is a new local branch `chore/mobile-export-r17-assembly`: C1's branch, plus
-`chore/mobile-export-wave4s-pets` (which stacks 4q and 4r), plus atum-app `origin/main` (no overlap). The key-list
-conflicts were resolved by keeping both sides (no duplicates). It adds `wave-r17/splice-c1-r17.mjs`, wave 4s's splice
-with only its header changed, which keeps the six Add contacts keys (#195) as the known drift set.
+The producer is private, and its branch names and commits stay out of this public repository. C1's producer inputs
+were cut from wave 4p, and their `splice-c1.mjs` still carried wave 4p's fourteen-key drift set, which no longer holds
+after wave 4q refreshed eight of those keys. The assembly producer therefore combines C1's inputs with wave 4s's
+(which stack 4q and 4r) and the producer's current main (no overlap). The key-list conflicts were resolved by keeping
+both sides (no duplicates). It adds `wave-r17/splice-c1-r17.mjs`, wave 4s's splice with only its header changed,
+which keeps the six Add contacts keys (#195) as the known drift set.
 
 The run used a scratch root with this tree's `apps/desktop`, `packages/atum-kit`, `packages/model-client` and root
 config (`git archive` of the merge index), the producer package without `dist`, the eleven usual throwaway `circle`
@@ -78,3 +77,22 @@ Run locally on the build volume with `node_modules` borrowed by an ignored symli
   `effect/Schema`) from the borrowed older `node_modules`, in files this assembly doesn't touch. None in touched files.
   Hosted CI runs the full typecheck and lint on the real lockfile.
 - `scripts/public_guard.py --base origin/main --head HEAD`: see the coordinator's handoff.
+
+## Review r1 (HOLD) fixes
+
+- **P1, deletion receipt recovery.** `docs/ports/mobile-export-asr-c1-copy.md` now tells the phone to keep the original
+  bearer with the idempotency key and body, and never to replace it while an attempt is unconfirmed. After any
+  ambiguous answer, a replay that gives no receipt (a bare `401`, another `4xx`, a repeat failure or missing stored
+  data) shows `P.deletionUnconfirmed` + `P.deletionContact` and keeps the attempt; "Nothing was changed"
+  (`P.deletionFailed`) is for a confirmed refusal of a first submission only. Both keys already exist in five locales,
+  so no copy changed: the export, the manifest (`a97df692…`) and the 4427-key count are unchanged, and the seven
+  legal-pending keys are untouched. Desktop maps none of these answers.
+- **P2, Discover hid real apps.** Atum Discover dropped every unavailable entry with zero legacy modes, which also hid
+  surface-only and Matrix-native apps (valid with no modes). `roster_state` is now part of the renderer's catalog
+  entry types (`lib/atum-app-catalog.ts`, `lib/atum-app-surfaces.ts`) and carried through the bridge as given, and the
+  panel filters on `appIsComingSoon` (`roster_state === 'coming_soon'`), as Matrix Discover does. Tests: a coming-soon
+  entry is hidden; unavailable zero-mode surface-only and Matrix-native entries stay listed (disabled); the bridge keeps
+  `roster_state` (`lib/atum-app-catalog.test.ts`, new).
+- **P3, private producer refs.** The private producer's branch names and commit IDs are removed from this doc,
+  `docs/ports/mobile-export-asr-c1-copy.md` (and its private platform branch name) and the wave 4s section of
+  `docs/ports/mobile-export-wave4-copy.md`. Public export hashes and the manifest stay.

@@ -8,9 +8,9 @@ import { useI18n } from '@/i18n'
 import {
   $atumAppCatalog,
   appDisplayName,
+  appIsComingSoon,
   appSubtitle,
   appSupportsDirect,
-  type DesktopAppCatalogEntry,
   refreshAtumAppCatalog
 } from '@/lib/atum-app-catalog'
 import { atumAppSurfaceClient, isAppSurfaceFailure } from '@/lib/atum-app-surfaces'
@@ -61,8 +61,9 @@ import { AtumMainHeader } from './main-header'
  *            Capabilities: acquiring lives here, managing stays there.
  *   Apps     — the server-approved account catalog. A registration that is
  *            unavailable here is labelled and disabled, never fake-clickable;
- *            a presentation-only entry with no way to open it at all is left
- *            out (owner, 30 Nov 2026: no coming-soon placeholders).
+ *            a `roster_state: 'coming_soon'` placeholder is left out (owner,
+ *            30 Nov 2026), as Matrix Discover does. Zero legacy modes alone
+ *            never hides an app: surface-only and Matrix-native apps have none.
  *   Pets     — the Pet Store itself: shelves, the Meet stage, the hatch,
  *            unchanged, rendered in place.
  *   People   — a SEARCH, not a list. The platform has no endpoint that browses,
@@ -77,12 +78,6 @@ import { AtumMainHeader } from './main-header'
  * rate-limited network lookup with failure states. One box would spend the
  * user's rate limit on keystrokes meant for a local filter.
  */
-
-/** A catalog entry that is unavailable and offers no mode at all: the presentation-only
- * coming-soon shape (`shared/app-catalog.ts` refuses a `coming_soon` row with any mode). */
-function appIsPlaceholder(app: DesktopAppCatalogEntry): boolean {
-  return app.availability === 'unavailable' && app.supported_modes.length === 0
-}
 
 /** The catalog id a hosted conversation belongs to. Mirrors the roster's own
  *  reading of the payload: the server sends `specialist`, older rows only a
@@ -305,7 +300,7 @@ export function AtumDiscoverPanel() {
     }
   }
 
-  const apps = catalog.accountId === accountId ? catalog.apps.filter(app => !appIsPlaceholder(app)).map(app => ({
+  const apps = catalog.accountId === accountId ? catalog.apps.filter(app => !appIsComingSoon(app)).map(app => ({
     app, conversationId: conversations.find(row => appIdOf(row) === app.app)?.id ?? null, id: app.app
   })) : []
 

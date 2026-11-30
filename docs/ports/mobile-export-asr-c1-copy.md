@@ -5,11 +5,11 @@ Branch `feat/mobile-export-asr-c1`, from desktop main `3d6262cc` (#209), whose e
 `68f76b3c…`). Desktop's copy files stay the only source of the phone's words, in en, vi, ja, zh and zh-Hant. The
 phone repins `packages/mobile-design-exports/dist/` through `atum-design.lock` / `DESIGN-PROVENANCE.md`.
 
-Producer inputs are on the private atum-app branch `chore/mobile-export-asr-c1-keys` (from wave 4p's `1524f5f2`),
-local only. Its record is `packages/mobile-design-exports/wave-asr-c1/README.md`.
+Producer inputs are in the private producer, stacked on wave 4p's, and are kept out of this public repository. Their
+record is the producer's `packages/mobile-design-exports/wave-asr-c1/README.md`.
 
 Contracts the words follow: platform `spec/account-deletion/v1/` (§3 status/request/receipt, §5 what is kept, §7
-errors), the D1 native profile (`spec/account-deletion/d1-native-profile.md`, branch `feat/asr-d1-account-deletion`)
+errors), the D1 native profile (`spec/account-deletion/d1-native-profile.md`)
 and `spec/apple-identity/v1/` (§4 sign-in, linking, email in use; §5 advertised methods; §6 revocation; §10 errors).
 
 Desktop shows none of these words (desktop UI is out of scope: Settings › Account › Delete my account still drafts the
@@ -51,13 +51,13 @@ desktop's email flow keeps its words.
 | `P.deletionAlreadyRequested` | Deletion was already requested for this account. | `409 already_requested` or `409 request_conflict` with no receipt to recover (see the state map) |
 | `P.deletionUnavailable` | Account deletion isn’t available right now. Try again later. | the status `GET` answers `503` (feature off), before any request is sent; never for a POST |
 | `P.deletionRateLimited` | Too many attempts. Wait a moment, then try again. | `429` |
-| `P.deletionFailed` | Deletion wasn’t requested. Nothing was changed. Try again. | a refusal the server confirmed before accepting: `400 invalid`, or another `4xx` not listed here. Never `request_conflict` |
+| `P.deletionFailed` | Deletion wasn’t requested. Nothing was changed. Try again. | a refusal the server confirmed before accepting, on a first submission only: `400 invalid`, or another `4xx` not listed here. Never `request_conflict`, and never once an earlier submission was ambiguous (see recovery below) |
 | `P.deletionStatusFailed` | Couldn’t load the deletion details. Try again. | the status GET failed |
 | `P.deletionCompletesBy` (`%1$@` = `completesBy`, formatted by the phone) | Completes by %1$@ | the receipt; an inclusive deadline in every locale (vi `Hoàn tất chậm nhất vào`, ja `までに`, zh/zh-Hant `最迟/最遲`) |
 | `P.deletionCheckProgress` | Check progress | the receipt's refresh action |
 | `P.deletionProgressCheckFailed` | Couldn’t check progress. Deletion continues. Try again later. | progress GET failed (not a lost token) |
 | `P.deletionCompleteBody` | You can close this screen. | under `D.deletionProgressStatesCompleteText` (Your account has been deleted.), which is the completion message |
-| `P.deletionContact` | Lost track of a deletion, or have a question about one? Write to privacy@atumplatform.com. | the receipt's footer; the privacy contact is only for a lost receipt or an exception (§1 step 4) |
+| `P.deletionContact` | Lost track of a deletion, or have a question about one? Write to privacy@atumplatform.com. | the receipt's footer, and with `P.deletionUnconfirmed` when recovery after an ambiguous submission fails; the privacy contact is only for a lost receipt or an exception (§1 step 4) |
 
 Reused unchanged: `P.deletionTitle` (the disclosure screen and the confirmation's question), `P.deletionHelp` (the disclosure screen), `D.deletionRows{0,1,2}Label`,
 `D.deletionActionsDeletionReauthLabel`, `D.deletionStatesBlocked{Owner,Payout}Text`, `D.deletionStatesReconciliationText`,
@@ -69,23 +69,33 @@ confirmation's button). The phone stops using `deleteAccountDialogBody`, `delete
 
 ### POST answer → what the phone shows (review r1)
 
-The phone keeps the idempotency key, the exact body and any receipt in the Keychain until it has a receipt or a
-confirmed refusal. The database keeps a key only on an accepted request (migration 0561: "a refused attempt leaves
-none"), so `request_conflict` means a deletion with that key was accepted.
+The phone keeps the idempotency key, the exact body, **the original bearer token that sent them** and any receipt in
+the Keychain until it has a receipt or a confirmed refusal. It never discards or replaces that bearer (no sign-out, no
+token refresh into its slot) while an attempt is unconfirmed: an accepted deletion revokes the account's sessions, so a
+replay under a new or refreshed token can't reach the stored attempt. The database keeps a key only on an accepted
+request (migration 0561: "a refused attempt leaves none"), so `request_conflict` means a deletion with that key was
+accepted.
+
+**After an ambiguous submission** (any row marked *ambiguous* below), "Nothing was changed" is never shown again for
+that attempt. Every later answer that doesn't yield a receipt or progress — including a bare `401` (the accepted
+deletion revoked the bearer), any other `4xx`, a missing stored bearer, key or body, or a replay that fails again —
+shows `P.deletionUnconfirmed` + `P.deletionContact` (the privacy contact) and keeps the stored attempt. Only a receipt
+(`202`, or progress from `409`) clears it. No new key is needed: both are already exported.
 
 | Answer | Shows | Then |
 |---|---|---|
 | `202` | `D.deletionProgressStatesAcceptedText`, `D.deletionProgressBody`, `P.deletionCompletesBy` | store `requestId` + `statusToken`; signed-out receipt |
-| `5xx` (any, including `503 deletion_unavailable`), timeout, connection lost after sending | `P.deletionUnconfirmed` + `P.retry` | retry resends the same key and body. D1 may have fenced the account (state `deleting`) before a Matrix/Drive step failed, so never say nothing changed |
+| `5xx` (any, including `503 deletion_unavailable`), timeout, connection lost after sending (*ambiguous*) | `P.deletionUnconfirmed` + `P.retry` | retry resends the same key and body under the same stored bearer. D1 may have fenced the account (state `deleting`) before a Matrix/Drive step failed, so never say nothing changed |
+| replay after an *ambiguous* answer: bare `401`, any `4xx` not giving a receipt, a repeat failure, or the stored bearer, key or body is missing | `P.deletionUnconfirmed` + `P.deletionContact` | keep the stored attempt; never `P.deletionFailed`. A `202` or `409` receipt/progress still wins (rows above and below) |
 | `409 already_requested` (`details.requestId` only) | with a stored valid receipt for that `requestId`: the receipt (progress) | |
 | | otherwise, with a stored unconfirmed key and body: resend them (replay gives a `202` with a new token) | |
 | | otherwise: `P.deletionAlreadyRequested` + `P.deletionContact` | the lost-receipt contact (§3.5) |
 | `409 request_conflict` | as `already_requested`: stored receipt → progress; original key and body → resend; else `P.deletionAlreadyRequested` + `P.deletionContact` | never `P.deletionFailed` |
 | `409 deletion_blocked` | `P.deletionBlockedTitle` + `D.deletionStates*` | |
-| `401 reauth_required` | `D.deletionReauthStatesNonceExpiredText` | new nonce, reauth |
+| `401 reauth_required` (first submission only) | `D.deletionReauthStatesNonceExpiredText` | new nonce, reauth. After an ambiguous answer, a `401` of any kind is the recovery row above |
 | `403 reauth_subject_mismatch` | `P.deletionReauthWrongAccount` | |
 | `429` | `P.deletionRateLimited` | |
-| `400 invalid`, any other `4xx` | `P.deletionFailed` (the only "Nothing was changed") | drop the stored key |
+| `400 invalid`, any other `4xx`, on a first submission with no ambiguous answer before it | `P.deletionFailed` (the only "Nothing was changed") | drop the stored key, body and bearer |
 | status `GET` `503` before any POST | `P.deletionUnavailable` | |
 
 ### P2 Sign in with Apple and linking
@@ -163,6 +173,12 @@ Key changes in r1: **removed** `P.deletionConfirmTitle`, `P.deletionConnectionLo
 en/vi and `copyDispositions` note; `deletionRows0Detail`'s note now says legal-pending). Net new keys 37 → 36.
 Unchanged and noted: `P.deletionHelp` (pre-existing, "Required billing records may be retained") sits above the full
 rows; it is not new wording, so it stays, but legal may want it aligned.
+
+## Review r1 of the r17 assembly (#213): dispositions
+
+| Finding | Disposition |
+|---|---|
+| **P1** receipt recovery could falsely say nothing changed: if the `202` was lost and the phone discarded or replaced the original bearer, the replay gets a bare `401`, and the catch-all mapped it to `P.deletionFailed` and dropped the saved attempt | **Fixed (guidance only, no copy change).** The phone now keeps the original bearer with the key and body and never replaces it while an attempt is unconfirmed. After any ambiguous answer, a replay that doesn't give a receipt (bare `401`, other `4xx`, repeat failure, missing stored data) shows `P.deletionUnconfirmed` + `P.deletionContact` and keeps the attempt. `P.deletionFailed` and `401 reauth_required` → reauth apply to a first submission only. Both shown keys already exist in five locales, so the export, the manifest and the 4427-key count are unchanged. The seven legal-pending keys are untouched. Desktop maps none of these answers (the desktop flow is the privacy email). |
 
 ## For the phone repin
 

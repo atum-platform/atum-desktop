@@ -7,6 +7,9 @@ export interface DesktopAppCatalogEntry {
   availability: 'available' | 'unavailable'
   supported_modes: Array<'direct' | 'private_group' | 'shared_group'>
   link: { mode: 'none' | 'external_account'; state: 'never_linked' | 'linked' | 'unlinked' }
+  /** The catalog's owner-scoped presentation (`shared/app-catalog.ts` `roster_state`), carried
+   * through the bridge as given. Absent means `available`; only `coming_soon` is a placeholder. */
+  roster_state?: 'available' | 'coming_soon'
 }
 type BridgeResult = { error: string } | { apps: DesktopAppCatalogEntry[] }
 type CatalogBridge = { catalog(force?: boolean): Promise<BridgeResult> }
@@ -66,6 +69,12 @@ export async function refreshAtumAppCatalog(accountId: string, force = false): P
   $atumAppCatalog.set({ accountId, apps: result.apps, state: 'ready' })
 
   return result.apps
+}
+
+/** A presentation-only coming-soon placeholder (owner, 30 Nov 2026: never shown). Zero legacy
+ * modes alone is not one: a surface-only or Matrix-native app is valid with no modes. */
+export function appIsComingSoon(app: DesktopAppCatalogEntry): boolean {
+  return app.roster_state === 'coming_soon'
 }
 
 export function appSupportsDirect(app: DesktopAppCatalogEntry | undefined): boolean {
