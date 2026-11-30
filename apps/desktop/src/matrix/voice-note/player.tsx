@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { useI18n } from '@/i18n'
 import { Pause, Play } from '@/lib/icons'
+
+import { matrixVoiceNoteCopy } from './copy'
 
 export function voiceTime(milliseconds: number): string {
   const seconds = Math.floor(milliseconds / 1000)
@@ -31,6 +34,7 @@ export function MatrixVoicePlayer({ load, duration, waveform }: {
   duration?: number
   waveform: number[]
 }) {
+  const copy = matrixVoiceNoteCopy(useI18n().locale)
   const audio = useRef<HTMLAudioElement>(null)
   const [playing, setPlaying] = useState(false)
   const [loaded, setLoaded] = useState(false)
@@ -97,7 +101,7 @@ export function MatrixVoicePlayer({ load, duration, waveform }: {
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2">
       <button
-        aria-label={playing ? 'Pause voice note' : 'Play voice note'}
+        aria-label={playing ? copy.pause : copy.play}
         className="atum-icon-btn grid size-8 shrink-0 place-items-center"
         disabled={busy}
         onClick={() => void toggle()}
@@ -108,7 +112,7 @@ export function MatrixVoicePlayer({ load, duration, waveform }: {
       <div className="relative flex min-w-20 flex-1 focus-within:ring-1">
         <VoiceWaveform progress={length ? position / length : 0} waveform={waveform} />
         <input
-          aria-label="Voice note playback position"
+          aria-label={copy.position}
           className="absolute inset-0 m-0 w-full cursor-pointer opacity-0"
           disabled={!loaded || !length}
           max={length}
@@ -127,7 +131,7 @@ export function MatrixVoicePlayer({ load, duration, waveform }: {
         />
       </div>
       <span className="shrink-0 text-xs tabular-nums" role={failed ? 'status' : undefined}>
-        {failed ? 'Could not play. Try again.' : voiceTime((playing ? position : length) * 1000)}
+        {failed ? copy.playFailed : voiceTime((playing ? position : length) * 1000)}
       </span>
       <audio
         onEnded={() => setPlaying(false)}

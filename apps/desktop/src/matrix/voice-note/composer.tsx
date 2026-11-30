@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
+import { useI18n } from '@/i18n'
 import { ArrowUp, AudioLines, Square, Trash2 } from '@/lib/icons'
 
 import {
@@ -12,6 +13,7 @@ import {
 } from '../../../shared/matrix-rich-content'
 import { runMatrixCommand } from '../text-document-actions'
 
+import { matrixVoiceNoteCopy } from './copy'
 import { MatrixVoicePlayer, voiceTime, VoiceWaveform } from './player'
 import { type MatrixVoiceRecording, startMatrixVoiceRecording } from './recording'
 
@@ -23,6 +25,7 @@ type State =
   | { kind: 'review' | 'sending'; recording: RecordingResult; error?: string; provider?: MatrixVoiceTranscriptionProvider }
 
 export function useMatrixVoiceNote(roomId: string, onSent?: () => void) {
+  const copy = matrixVoiceNoteCopy(useI18n().locale)
   const [state, setState] = useState<State>({ kind: 'idle' })
   const current = useRef<MatrixVoiceRecording | null>(null)
   const generation = useRef(0)
@@ -47,7 +50,7 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void) {
     try {
       if (!await window.atumMatrix.voice?.microphone(roomId, 'voiceNote')) {
         if (id === generation.current) {
-          setState({ kind: 'error', message: 'Allow microphone access in System Settings, then try again.' })
+          setState({ kind: 'error', message: copy.microphoneDenied })
         }
 
         return
@@ -82,7 +85,7 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void) {
         current.current = null
         setState(result
           ? { kind: 'review', recording: result }
-          : { kind: 'error', message: 'Record for at least half a second.' })
+          : { kind: 'error', message: copy.tooShort })
       }
     } catch (error) {
       if (id === generation.current) {
@@ -90,8 +93,8 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void) {
         setState({
           kind: 'error',
           message: error instanceof DOMException && error.name === 'NotAllowedError'
-            ? 'Allow microphone access in System Settings, then try again.'
-            : 'Could not record. Try again.'
+            ? copy.microphoneDenied
+            : copy.recordFailed
         })
       }
     }
@@ -134,7 +137,7 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void) {
           }
 
           if (result.kind === 'transcriptionUnavailable') {
-            setState({ kind: 'review', recording: state.recording, error: 'Voice transcription is unavailable.' })
+            setState({ kind: 'review', recording: state.recording, error: copy.transcriptionUnavailable })
 
             return
           }
@@ -149,7 +152,7 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void) {
       }
     } catch {
       if (id === generation.current) {
-        setState({ kind: 'review', recording: state.recording, error: 'Could not send. Try again.' })
+        setState({ kind: 'review', recording: state.recording, error: copy.sendFailed })
       }
     }
   }
@@ -171,9 +174,11 @@ export function useMatrixVoiceNote(roomId: string, onSent?: () => void) {
  * the same quiet ghost icon button as dictation, so the round ink button is always Send.
  */
 export function MatrixVoiceStart({ start }: { start(): void }) {
+  const copy = matrixVoiceNoteCopy(useI18n().locale)
+
   return (
-    <Tip label="Record voice note">
-      <Button aria-label="Record voice note" data-matrix-voice-note-start onClick={start} size="icon" type="button" variant="ghost">
+    <Tip label={copy.record}>
+      <Button aria-label={copy.record} data-matrix-voice-note-start onClick={start} size="icon" type="button" variant="ghost">
         <AudioLines aria-hidden />
       </Button>
     </Tip>
@@ -182,6 +187,7 @@ export function MatrixVoiceStart({ start }: { start(): void }) {
 
 export function MatrixVoiceLedge({ voice, disabled }: { voice: ReturnType<typeof useMatrixVoiceNote>; disabled: boolean }) {
   const { state, start, stop, cancel, send, peaks, dismissConsent } = voice
+  const copy = matrixVoiceNoteCopy(useI18n().locale)
   const [meter, setMeter] = useState<{ elapsed: number; waveform: number[] }>({ elapsed: 0, waveform: [] })
 
   useEffect(() => {
@@ -204,17 +210,17 @@ export function MatrixVoiceLedge({ voice, disabled }: { voice: ReturnType<typeof
       {provider && (
         <div className="flex items-center gap-2 text-sm" data-matrix-voice-consent>
           <AudioLines aria-hidden className="size-4 shrink-0" />
-          <span className="flex-1" role="status">Transcribe with {MATRIX_VOICE_TRANSCRIPTION_NAMES[provider]}?</span>
+          <span className="flex-1" role="status">{copy.transcribeWith(MATRIX_VOICE_TRANSCRIPTION_NAMES[provider])}</span>
           <button className="rounded-md bg-primary px-2 py-1 font-medium text-primary-foreground"
             disabled={disabled} onClick={() => void send(provider)} type="button">
-            OK
+            {copy.ok}
           </button>
-          <button className="atum-icon-btn shrink-0 px-2 py-1" onClick={dismissConsent} type="button">Not now</button>
+          <button className="atum-icon-btn shrink-0 px-2 py-1" onClick={dismissConsent} type="button">{copy.notNow}</button>
         </div>
       )}
       <div className="flex items-center gap-2" data-matrix-voice-ledge>
         <button
-          aria-label="Discard voice note"
+          aria-label={copy.discard}
           className="atum-icon-btn grid size-8 shrink-0 place-items-center"
           disabled={state.kind === 'sending'}
           onClick={cancel}
@@ -235,18 +241,18 @@ export function MatrixVoiceLedge({ voice, disabled }: { voice: ReturnType<typeof
             <VoiceWaveform waveform={meter.waveform} />
           </>
         ) : (
-          <span className="flex-1 text-sm" role="status">{error ?? (state.kind === 'starting' ? 'Starting microphone…' : 'Preparing voice note…')}</span>
+          <span className="flex-1 text-sm" role="status">{error ?? (state.kind === 'starting' ? copy.starting : copy.preparing)}</span>
         )}
         {review && error && <span className="text-xs" role="status">{error}</span>}
         {state.kind === 'error' && !disabled && <MatrixVoiceStart start={() => void start()} />}
         {state.kind === 'recording' && (
-          <button aria-label="Stop recording" className="atum-composer-send" onClick={stop} type="button">
+          <button aria-label={copy.stop} className="atum-composer-send" onClick={stop} type="button">
             <Square aria-hidden className="size-4" />
           </button>
         )}
         {review && (
           <button
-            aria-label="Send voice note"
+            aria-label={copy.send}
             className="atum-composer-send"
             disabled={disabled || state.kind === 'sending' || Boolean(provider)}
             onClick={() => void send()}
