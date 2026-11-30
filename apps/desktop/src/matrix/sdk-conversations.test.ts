@@ -2790,7 +2790,7 @@ it('keeps receipt projection to the shown messages', async () => {
   ])
 })
 
-it('backfills a selected assistant chat whose sync tail contains only cleared working lines', async () => {
+it.each(['empty', 'state-only', 'cleared working lines'] as const)('backfills a selected assistant chat with a %s sync tail', async tail => {
   const f = await fixture()
   Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
 
@@ -2802,24 +2802,33 @@ it('backfills a selected assistant chat whose sync tail contains only cleared wo
     type, event_id: id, room_id: selected.roomId, sender: bob, origin_server_ts: timestamp, content
   })
 
-  const status = event('$status', EventType.RoomMessage, {}, 5)
-  const clear = event('$clear', EventType.RoomRedaction, { reason: MATRIX_TRANSIENT_REDACTION_REASON }, 6)
-  await selected.addLiveEvents([
-    new MatrixEvent(status),
-    new MatrixEvent({ ...clear, redacts: status.event_id })
-  ], { addToState: true })
-  selected.getLiveTimeline().setPaginationToken('before-status', Direction.Backward)
+  if (tail === 'state-only') {
+    await selected.addLiveEvents([
+      new MatrixEvent({ ...event('$topic', EventType.RoomTopic, { topic: 'Current topic' }, 5), state_key: '' })
+    ], { addToState: true })
+  } else if (tail === 'cleared working lines') {
+    const status = event('$status', EventType.RoomMessage, {}, 5)
+    const clear = event('$clear', EventType.RoomRedaction, { reason: MATRIX_TRANSIENT_REDACTION_REASON }, 6)
+    await selected.addLiveEvents([
+      new MatrixEvent(status),
+      new MatrixEvent({ ...clear, redacts: status.event_id })
+    ], { addToState: true })
+  }
+  selected.getLiveTimeline().setPaginationToken('before-tail', Direction.Backward)
 
   const oldAnswer = event('$old-answer', EventType.RoomMessage, { msgtype: 'm.text', body: 'Earlier answer' }, 2)
+  const olderState = { ...event('$older-state', EventType.RoomTopic, { topic: 'Older state' }, 4), state_key: '' }
 
   const messages = vi.spyOn(f.client, 'createMessagesRequest')
     .mockResolvedValueOnce({
-      chunk: [event('$older-state', EventType.RoomTopic, { topic: 'Older state' }, 4)],
-      start: 'before-status', end: 'before-state'
+      chunk: [olderState],
+      start: 'before-tail', end: 'before-state'
     })
     .mockResolvedValueOnce({ chunk: [oldAnswer], start: 'before-state', end: 'before-answer' })
 
   f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  expect(f.latest().rooms.find(room => room.id === selected.roomId)).toBeDefined()
+  expect(f.latest().rooms.find(room => room.id === selected.roomId)?.preview).toBeUndefined()
   expect(messages).not.toHaveBeenCalled()
   await f.sdk.command({ kind: 'select', roomId: selected.roomId })
 
@@ -2829,7 +2838,7 @@ it('backfills a selected assistant chat whose sync tail contains only cleared wo
     expect(f.latest().rooms.find(room => room.id === selected.roomId)?.preview?.text).toBe('Earlier answer')
   })
   expect(messages.mock.calls.map(([id, token]) => [id, token])).toEqual([
-    [selected.roomId, 'before-status'], [selected.roomId, 'before-state']
+    [selected.roomId, 'before-tail'], [selected.roomId, 'before-state']
   ])
   // The server still has another token; finding a visible message is enough.
   expect(selected.getLiveTimeline().getPaginationToken(Direction.Backward)).toBe('before-answer')
