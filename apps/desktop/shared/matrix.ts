@@ -77,6 +77,7 @@ import type { MatrixHermesActivitySnapshot } from './matrix-hermes-activity'
 import type { MatrixInviteLinkBridge } from './matrix-invite-link'
 import type { MatrixLinkPreviewBridge } from './matrix-link-preview'
 import type { MatrixMacSourcesBridge } from './matrix-mac-sources'
+import type { MatrixAgentMcpBridge } from './matrix-mcp-settings'
 import type { MatrixMessageLinkBridge } from './matrix-message-link'
 import type { MatrixModelChoice } from './matrix-model-choice'
 import type {
@@ -98,6 +99,7 @@ import type {
   MatrixNotificationPolicyChange,
   MatrixRoomNotificationMode
 } from './matrix-notification-policy'
+import type { MatrixOrientationBridge } from './matrix-orientation'
 import type { MatrixOwnerLocationBridge } from './matrix-owner-location'
 import type { MatrixPagesBridge } from './matrix-pages'
 import type { MatrixPeopleSearchBridge, MatrixPeopleSearchSdkCommand } from './matrix-people-search'
@@ -2208,6 +2210,8 @@ export interface MatrixUiBridge {
   assistants?: MatrixAssistantCardsBridge
   /** The assistant card's scheduled tasks (agent-routines.ts); every agent has them. */
   routines?: MatrixRoutinesBridge
+  /** A cloud assistant's MCP servers, through its own Hermes (agent-mcp.ts). */
+  agentMcp?: MatrixAgentMcpBridge
   /** The platform-owned per-agent background follow-up setting. */
   backgroundSweep?: MatrixBackgroundSweepBridge
   nativeApps?: MatrixNativeAppsBridge
@@ -2227,6 +2231,8 @@ export interface MatrixUiBridge {
   messageLinks?: MatrixMessageLinkBridge
   /** Process-local `atum://join` bearer handoff. Tokens are never persisted by this bridge. */
   inviteLinks?: MatrixInviteLinkBridge
+  /** Help › How Atum works asks the window to replay the first-run orientation. */
+  orientation?: MatrixOrientationBridge
   pets?: MatrixPetBridge
   petDisplay?: MatrixPetDisplayBridge
   /** Native-owned bundled management pages; no REST authority in chat. */
@@ -2279,8 +2285,10 @@ export interface MatrixUiBridge {
   /** A fixed main-owned close request; it grants no new file or window authority. */
   onDocumentClose?(prepare: (updating?: boolean) => Promise<void>): () => void
   snapshot(): Promise<MatrixSnapshot>
-  /** Google by default; the browser opens at the chosen way in (sign-in.tsx). */
-  signIn(method?: MatrixSignInMethod): Promise<void>
+  /** Google by default; the browser opens at the chosen way in (sign-in.tsx). `language`: the
+   * one chosen on the first screen (first-language.tsx), reported as the owner's language at
+   * provisioning instead of the browser's. */
+  signIn(method?: MatrixSignInMethod, language?: DesktopLocale): Promise<void>
   repairOwnerDevice(method?: MatrixSignInMethod): Promise<{ state: 'repaired' | 'resume_pending' }>
   cancelOwnerDeviceRepair(): Promise<void>
   cancelSignIn(): Promise<void>

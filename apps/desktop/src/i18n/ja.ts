@@ -873,6 +873,44 @@ export const ja = defineLocale({
       castLabel: 'Atum のアプリ',
       skipHint: '何かキーを押すとスキップします'
     },
+    orientation: {
+      label: 'Atum の使い方',
+      next: '次へ',
+      start: 'チャットを始める',
+      skip: 'スキップ',
+      writing: 'アシスタントがあいさつを書いています…',
+      ready: 'アシスタントがあいさつしました。',
+      cards: {
+        assistants: { title: 'あなたのアシスタント', line: '人と話すように話しかけてください。代わりに用事を済ませます。' },
+        work: { title: 'Work', line: '文書やタスクを、Mac 上でアシスタントと一緒に。' },
+        discover: { title: '見つける', line: 'アプリ、スキル、新しいアシスタントを追加。' },
+        mac: { title: 'Mac をつけたままに', line: '電源につないで、ふたを開けたまま。留守中もアシスタントが働きます。' }
+      },
+      vignette: {
+        chatBooked: '予約済み：19時、4名',
+        chatThanks: 'ありがとう、またね！',
+        chatPhotos: '写真を送りました',
+        chatAsk: '今夜4名で席を予約して',
+        chatDone: '完了。Bếp Mẹ Ỉn に19時、Linh に連絡しました。',
+        workDoc: '第4四半期計画.docx',
+        workWorking: 'Atum が作業中',
+        workRead: '前四半期を読みました',
+        workDrafted: '第2章を下書き',
+        workCheck: '数字を確認',
+        discoverApps: 'アプリ',
+        discoverSkills: 'スキル',
+        discoverAssistants: 'アシスタント',
+        moon: '占星術リーディング',
+        andy: '心のケア',
+        taylor: '投資リサーチ',
+        ben: 'キャリア相談',
+        get: '入手',
+        macClock: '午前3:12',
+        macPlugged: '充電中',
+        macAwake: 'スリープなし',
+        macTask: '受信トレイを整理中'
+      }
+    },
     permissions: {
       later: 'あとで',
       allow: '許可',

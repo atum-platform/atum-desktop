@@ -218,18 +218,20 @@ it('does not present an official Matrix identity as a second app chat', async ()
   f.rendered.unmount()
   cleanup()
   fixture({ ...base, destination: { kind: 'discover' }, apps: { ...base.apps!, apps: [moon] } })
-  const card = within(window.document.querySelector<HTMLElement>('[data-store-app]')!)
-  fireEvent.pointerDown(card.getByRole('button', { name: 'More for Moon' }), { button: 0 })
-  await screen.findByRole('menuitem', { name: 'Remove from sidebar' })
-  expect(screen.queryByRole('menuitem', { name: 'New app chat' })).toBeNull()
-  expect(screen.queryByRole('menuitem', { name: 'New shared app conversation' })).toBeNull()
+  // The row's choices live in the app's sheet: the sidebar switch, and no second app chat.
+  fireEvent.click(window.document.querySelector<HTMLElement>('[data-store-app]')!)
+  const sheet = within(await screen.findByRole('dialog'))
+  expect(sheet.getByRole('switch', { name: 'Show in sidebar' })).toBeTruthy()
+  expect(sheet.queryByRole('button', { name: 'New app chat' })).toBeNull()
+  expect(sheet.queryByRole('button', { name: 'New shared app conversation' })).toBeNull()
 })
 
 it('shows and connects a chat-only app without requesting or launching a browser manifest', async () => {
   const chat = { ...river, supported_modes: [], has_surface: false }
   const selected = { ...base, apps: { ...base.apps!, apps: [chat] } }
   const f = fixture({ ...selected, destination: { kind: 'discover' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+  // Shown in the sidebar by default, so it is in the person's chats: its one action is Open.
+  fireEvent.click(screen.getByRole('button', { name: 'Open: River' }))
   await waitFor(() => expect(f.command).toHaveBeenCalledWith({ kind: 'selectApp', appId: river.app_id }))
   f.rendered.rerender(
     <I18nProvider configClient={null} initialLocale="en">
@@ -253,7 +255,7 @@ it('keeps disconnect reachable for a linked chat-only app after its chat capabil
 
   const selected = { ...base, apps: { ...base.apps!, apps: [chat] } }
   const f = fixture({ ...selected, destination: { kind: 'discover' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Open' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Open: River' }))
   await waitFor(() => expect(f.command).toHaveBeenCalledWith({ kind: 'selectApp', appId: river.app_id }))
   f.rendered.rerender(
     <I18nProvider configClient={null} initialLocale="en">
@@ -335,7 +337,7 @@ it('does not offer Connect again for a linked account whose readiness is still p
 it("opens an official bot's chat from its Store card, not an app page with a Connect that has nothing left to do", async () => {
   const f = fixture({ ...base, destination: { kind: 'discover' }, apps: { ...base.apps!, apps: [moon] } })
   const card = within(window.document.querySelector<HTMLElement>('[data-store-app]')!)
-  fireEvent.click(card.getByRole('button', { name: 'Open' }))
+  fireEvent.click(card.getByRole('button', { name: 'Open: Moon' }))
   await waitFor(() => expect(f.apps.chat).toHaveBeenCalledWith(moon.app_id, 'en'))
   expect(f.command).not.toHaveBeenCalled()
 })
@@ -348,7 +350,7 @@ it('hands a Store Open that fails to the window by name, with a Retry that opens
   f.apps.chat.mockRejectedValueOnce(new Error("Error invoking remote method 'matrix:ui': Error: matrix_app_bot_syncing"))
 
   const card = within(window.document.querySelector<HTMLElement>('[data-store-app]')!)
-  fireEvent.click(card.getByRole('button', { name: 'Open' }))
+  fireEvent.click(card.getByRole('button', { name: 'Open: Moon' }))
 
   await waitFor(() => expect(f.fail).toHaveBeenCalledOnce())
   const cause = f.fail.mock.calls[0]![0]
@@ -387,7 +389,7 @@ it('says a Store Open is under way and takes no second click until it has ended'
   )
 
   const card = within(window.document.querySelector<HTMLElement>('[data-store-app]')!)
-  const open = card.getByRole('button', { name: 'Open' })
+  const open = card.getByRole('button', { name: 'Open: Moon' })
   fireEvent.click(open)
 
   await waitFor(() => expect(open.hasAttribute('disabled')).toBe(true))
@@ -413,7 +415,7 @@ it('keeps the catalog notice for an app page a Store Open could not show', async
   f.command.mockRejectedValueOnce(new Error('matrix_app_unavailable'))
 
   const card = within(window.document.querySelector<HTMLElement>('[data-store-app]')!)
-  fireEvent.click(card.getByRole('button', { name: 'Open' }))
+  fireEvent.click(card.getByRole('button', { name: 'Open: River' }))
 
   // Not a passing toast: the notice and its Refresh stay until the person acts.
   const notice = await screen.findByText('Apps are unavailable right now.')
@@ -541,7 +543,7 @@ describe('MatrixApps', () => {
 })
 
 describe('apps for a person, not an operator', () => {
-  it('gives a Discover card one Open and keeps the rest in a "…" that works before any preference is saved', async () => {
+  it('gives a Discover row one Open and keeps the rest in its sheet, working before any preference is saved', async () => {
     const linked = { ...river, link: { ...river.link, state: 'linked' as const } }
 
     const f = fixture({
@@ -551,27 +553,28 @@ describe('apps for a person, not an operator', () => {
       appShortcuts: undefined
     })
 
-    const card = within(window.document.querySelector<HTMLElement>('[data-store-app]')!)
-    expect(card.getByRole('button', { name: 'Open' })).toBeTruthy()
-    expect(card.queryByRole('button', { name: 'New app chat' })).toBeNull()
-    expect(card.queryByRole('button', { name: 'Add to sidebar' })).toBeNull()
+    const row = window.document.querySelector<HTMLElement>('[data-store-app]')!
+    const card = within(row)
+    expect(card.getByRole('button', { name: 'Open: River' })).toBeTruthy()
+    // One action per row: no "…", no second button.
+    expect(card.getAllByRole('button')).toHaveLength(1)
+    expect(card.queryByRole('button', { name: 'More for River' })).toBeNull()
 
-    const more = card.getByRole('button', { name: 'More for River' })
-    fireEvent.pointerDown(more, { button: 0 })
-    const add = await screen.findByRole('menuitem', { name: 'Add to sidebar' })
-    // No saved preference is "not added yet", never a disabled item with no reason.
-    expect(add.getAttribute('aria-disabled')).toBeNull()
-    fireEvent.click(add)
+    fireEvent.click(row)
+    const sheet = within(await screen.findByRole('dialog'))
+    const sidebar = sheet.getByRole('switch', { name: 'Show in sidebar' })
+    // No saved preference is "not shown yet", never a disabled switch with no reason.
+    expect(sidebar.hasAttribute('disabled')).toBe(false)
+    expect(sidebar.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(sidebar)
     await waitFor(() =>
       expect(f.command).toHaveBeenCalledWith({ kind: 'appShortcut', appId: river.app_id, visibility: 'shown' })
     )
 
-    fireEvent.pointerDown(more, { button: 0 })
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove app from chats' }))
+    fireEvent.click(sheet.getByRole('button', { name: 'Remove app from chats' }))
     await waitFor(() => expect(f.apps.withdraw).toHaveBeenCalledWith(river.app_id))
 
-    fireEvent.pointerDown(more, { button: 0 })
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'New shared app conversation' }))
+    fireEvent.click(sheet.getByRole('button', { name: 'New shared app conversation' }))
     const name = await screen.findByRole('textbox', { name: 'Group name' })
     fireEvent.change(name, { target: { value: 'Team' } })
     fireEvent.submit(name.closest('form')!)

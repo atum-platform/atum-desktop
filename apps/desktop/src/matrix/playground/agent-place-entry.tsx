@@ -19,14 +19,16 @@ import { MatrixRosterConversations } from '../roster-conversations'
  * and the real header layout leaf with six cloud assistants, one on an Atum model (the cloud), one
  * on a Claude plan through the Mac mini, one through a MacBook Air, one whose only Mac (a Mac Studio)
  * is off, and two whose plan two Macs serve: one with this Mac among them (this Mac), one without
- * (a generic Mac, "Working on your Macs"). The full playground cannot load in a
+ * (a generic Mac, "Working on your Macs"). The rows mix long and short previews, unread badges and
+ * one row with neither a preview nor a badge, so the icon's place at a row's bottom right can be
+ * checked against all of them (owner 2026-11-29). The full playground cannot load in a
  * plain browser (relay-entry.tsx says why), so the screenshots come from here (agent-place-fixture.html).
  */
 const OWNER = '@owner:atum.invalid'
 const MINI: WorkRelayMachine = { id: 'svc-mini', name: 'Mac mini', kind: 'mac-mini', online: true }
 const AIR: WorkRelayMachine = { id: 'svc-air', name: 'MacBook Air', kind: 'laptop', online: true }
 
-const agent = (principal: string, name: string, title: string): MatrixAgentView => ({
+const agent = (principal: string, name: string, title?: string): MatrixAgentView => ({
   principal,
   userId: `@${principal}:atum.invalid`,
   name,
@@ -44,7 +46,7 @@ const AGENTS = [
   agent('lan', 'Lan', 'Writing'),
   agent('kai', 'Kai', 'Design'),
   // Two serving Macs on (owner 2026-11-29: these showed no icon): this Mac among them, then neither.
-  agent('ray', 'Ray', 'Operations'),
+  agent('ray', 'Ray'),
   agent('axe', 'Axe', 'Sales')
 ]
 
@@ -83,7 +85,7 @@ const PLANS: Record<string, WorkAgentPlans> = {
   }
 }
 
-const room = (each: MatrixAgentView, at: number, text: string): MatrixRoom => ({
+const room = (each: MatrixAgentView, at: number, text?: string, unread: Partial<MatrixRoom> = {}): MatrixRoom => ({
   id: `!${each.principal}:atum.invalid`,
   name: each.name ?? each.principal,
   membership: 'join',
@@ -92,7 +94,8 @@ const room = (each: MatrixAgentView, at: number, text: string): MatrixRoom => ({
   agentPrincipal: each.principal,
   assistant: true,
   lastActiveAt: at,
-  preview: { kind: 'text', text, own: false, at },
+  ...(text ? { preview: { kind: 'text' as const, text, own: false, at } } : {}),
+  ...unread,
   participants: [
     { userId: OWNER, membership: 'join' },
     { userId: each.userId, membership: 'join' }
@@ -104,7 +107,15 @@ const SNAPSHOT = {
   identity: { userId: OWNER, deviceId: 'OWNER' },
   ownProfile: { userId: OWNER, displayName: 'Owner', avatarMxc: null },
   agents: AGENTS,
-  rooms: [room(AGENTS[0]!, 3, 'Three sources agree on the date.'), room(AGENTS[1]!, 2, 'The tests pass on the branch.'), room(AGENTS[2]!, 1, 'Draft two is in Drive.'), room(AGENTS[3]!, 0, 'Two layouts to compare.'), room(AGENTS[4]!, -1, 'The runbook is updated.'), room(AGENTS[5]!, -2, 'Three leads to follow up.')],
+  rooms: [
+    room(AGENTS[0]!, 3, 'Three sources agree on the date, and the fourth one only disagrees about the time zone.', { unreadNotifications: 3 }),
+    room(AGENTS[1]!, 2, 'The tests pass on the branch.', { highlights: 1, unreadNotifications: 1 }),
+    room(AGENTS[2]!, 1, 'Draft two is in Drive with the comments from the review folded in.'),
+    room(AGENTS[3]!, 0, 'Two layouts to compare.', { unread: true }),
+    // Neither a preview nor a badge: only the name, and the icon at the bottom right.
+    room(AGENTS[4]!, -1),
+    room(AGENTS[5]!, -2, 'Three leads to follow up.', { unreadNotifications: 12 })
+  ],
   roomId: '!rin:atum.invalid'
 } as unknown as MatrixSnapshot
 

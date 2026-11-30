@@ -29,6 +29,7 @@ import {
 import { PLAYGROUND_SCENARIO_LABELS, PLAYGROUND_SCENARIOS, playgroundAlias, type PlaygroundScenario } from './fixtures'
 import { isPlaygroundView, PlaygroundGallery } from './gallery'
 import { playgroundLinkPreviewMode, playgroundLinkPreviews, withPlaygroundLinkPreviews } from './link-preview-fixtures'
+import { playgroundAgentMcp, playgroundMcpMode, withPlaygroundMcp } from './mcp-fixtures'
 import { playgroundDocumentPreview, playgroundPlaceBridges, playgroundPlaces, withPlaygroundPlaces } from './places-fixtures'
 import { playgroundRelayMode, withPlaygroundRelay } from './relay-fixtures'
 import { playgroundBackgroundSweep, playgroundRoutines, playgroundRoutinesMode } from './routine-fixtures'
@@ -108,10 +109,12 @@ const subscriptionsMode = playgroundSubscriptionsMode(params)
 const deskMode = playgroundDeskMode(params)
 // `?home=off` draws an assistant without the agent-home projection (the plain model menu).
 const homeDecorated = params.get('home') === 'off' ? (snapshot: typeof store.current) => snapshot : withPlaygroundHome
+// `?mcp=1`: assistants whose Hermes runs in the cloud, with Settings › Advanced › MCP servers (mcp-fixtures.ts).
+const mcpMode = playgroundMcpMode(params)
 
 store.emit = snapshot =>
   emitSnapshot(
-    withPlaygroundPolicy(
+    withPlaygroundMcp(withPlaygroundPolicy(
       withPlaygroundSettings(
         commerce.decorate(
           checkIns.decorate(
@@ -128,7 +131,7 @@ store.emit = snapshot =>
       ),
       policyView,
       policyMode
-    )
+    ), mcpMode)
   )
 commerce.subscribe(() => store.emit(store.current))
 checkIns.subscribe(() => store.emit(store.current))
@@ -150,6 +153,7 @@ window.atumMatrix = {
   ...(places.doc ? { previewDocument: async () => playgroundDocumentPreview(places) } : {}),
   // The title-bar failover control reads and saves against the fixture (§9.4), never a network.
   executionPolicy: playgroundPolicyBridge(policyMode),
+  ...(mcpMode ? { agentMcp: playgroundAgentMcp() } : {}),
   // The desk's Stop asks the fixture, never a controller: it answers as a stopped turn.
   ...(deskMode
     ? {

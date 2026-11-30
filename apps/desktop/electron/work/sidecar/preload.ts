@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('atumWork', {
   readModelAccess: () => ipcRenderer.invoke('atum:work:read-model-access'),
   openProtons: () => ipcRenderer.invoke('atum:work:open-protons'),
   submitLearning: (input: unknown) => ipcRenderer.invoke(WORK_LEARNING_CHANNEL, input),
+  supportsLearningAttachments: true,
   getDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_STATUS_CHANNEL, identity),
   openDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_OPEN_CHANNEL, identity)
 })

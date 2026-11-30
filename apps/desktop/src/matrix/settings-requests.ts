@@ -31,6 +31,18 @@ export function requestAssistantSettings(principal: string): void {
   requestMatrixSettings('advanced')
 }
 
+/**
+ * Settings › Advanced › MCP servers for one assistant (or the primary when none is named): Work's settings and an
+ * assistant card link here. Taken once by serial, like the assistant subject; an assistant whose Hermes has no MCP
+ * servers to manage from here leaves Advanced as it is.
+ */
+export const $settingsAssistantMcp = atom<{ principal?: string; serial: number } | null>(null)
+
+export function requestAssistantMcpSettings(principal?: string): void {
+  $settingsAssistantMcp.set({ ...(principal ? { principal } : {}), serial: ($settingsAssistantMcp.get()?.serial ?? 0) + 1 })
+  requestMatrixSettings('advanced')
+}
+
 /** A company's own settings tabs, in Team Space's order. */
 export type TeamSpaceSettingsTab = 'people' | 'workspace' | 'ai' | 'billing'
 

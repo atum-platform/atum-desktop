@@ -46,10 +46,59 @@ export type MatrixMcpResult =
   | { status: 'cancelled' }
   | { status: 'applied' }
   | { status: 'failed' }
-  | { status: 'tested'; ok: boolean; toolCount: number; prompts: number; resources: number }
+  | {
+      status: 'tested'
+      ok: boolean
+      toolCount: number
+      prompts: number
+      resources: number
+      /** The probe's own one-line failure, already redacted by Hermes. */
+      error?: string
+      /** The server's last stderr lines from the shared MCP log, redacted. */
+      log?: string[]
+      /** Every tool the probe discovered and whether the agent registers it (tools.include/exclude). */
+      tools?: MatrixMcpTool[]
+    }
   | { status: 'operation'; operationId: string; state: MatrixMcpOperationStatus }
 
+export interface MatrixMcpTool {
+  name: string
+  enabled: boolean
+}
+
+/** What one home can do from this page. A cloud assistant's Hermes has no browser sign-in and
+ * no live reload through the owner route; a page hides what its client cannot do. */
+export interface MatrixMcpSettingsCapabilities {
+  authenticate: boolean
+  reload: boolean
+  /** Adding an HTTP server that signs in with OAuth. */
+  oauth: boolean
+  tools: boolean
+}
+
+export const MATRIX_MCP_LOCAL_CAPABILITIES: MatrixMcpSettingsCapabilities = {
+  authenticate: true,
+  reload: true,
+  oauth: true,
+  tools: true
+}
+
+/** One request from the Settings window for one cloud assistant's MCP servers (main validates it). */
+export type MatrixAgentMcpRequest =
+  | { kind: 'snapshot' }
+  | { kind: 'add'; input: MatrixMcpAddInput }
+  | { kind: 'remove' | 'test'; name: string }
+  | { kind: 'enabled'; name: string; enabled: boolean }
+  | { kind: 'tool'; name: string; tool: string; enabled: boolean }
+  | { kind: 'install'; name: string; env: Record<string, string> }
+
+export interface MatrixAgentMcpBridge {
+  request(principal: string, request: MatrixAgentMcpRequest): Promise<MatrixMcpSnapshot | MatrixMcpResult>
+}
+
 export interface MatrixMcpSettingsClient {
+  capabilities?: MatrixMcpSettingsCapabilities
+  setToolEnabled?(name: string, tool: string, enabled: boolean): Promise<MatrixMcpResult>
   snapshot(): Promise<MatrixMcpSnapshot>
   add(input: MatrixMcpAddInput): Promise<MatrixMcpResult>
   remove(name: string): Promise<MatrixMcpResult>

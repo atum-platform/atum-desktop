@@ -38,6 +38,7 @@ import { MATRIX_MAC_SOURCES_IPC } from '../../shared/matrix-mac-sources'
 import { MATRIX_MESSAGE_LINK_IPC, type MatrixMessageLinkTarget } from '../../shared/matrix-message-link'
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
+import { MATRIX_ORIENTATION_IPC } from '../../shared/matrix-orientation'
 import { MATRIX_PAGES_IPC, type MatrixPagesState } from '../../shared/matrix-pages'
 import { MATRIX_PERMISSIONS_IPC } from '../../shared/matrix-permissions'
 import type {
@@ -74,6 +75,7 @@ const bridge: MatrixUiBridge = {
       }
 
       ipcRenderer.on(MATRIX_AGENT_SCREEN_IPC.data, listener)
+
       return () => ipcRenderer.removeListener(MATRIX_AGENT_SCREEN_IPC.data, listener)
     }
   },
@@ -122,6 +124,7 @@ const bridge: MatrixUiBridge = {
   work: {
     getSurfaceMode: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'getSurfaceMode' }),
     runCommand: command => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'runCommand', command }),
+    openRelayApproval: ({ threadId, runId }) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'openRelayApproval', threadId, runId }),
     setSurfaceMode: (projectId, mode) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setSurfaceMode', projectId, mode }),
     onSurfaceModeChanged: listener => {
       const receive = (_event: Electron.IpcRendererEvent, snapshot: WorkSurfaceModeSnapshot | null) => listener(snapshot)
@@ -241,6 +244,15 @@ const bridge: MatrixUiBridge = {
       ipcRenderer.on(MATRIX_INVITE_LINK_IPC.opened, receive)
 
       return () => ipcRenderer.removeListener(MATRIX_INVITE_LINK_IPC.opened, receive)
+    }
+  },
+  orientation: {
+    onReplay: listener => {
+      const receive = () => listener()
+
+      ipcRenderer.on(MATRIX_ORIENTATION_IPC.replay, receive)
+
+      return () => ipcRenderer.removeListener(MATRIX_ORIENTATION_IPC.replay, receive)
     }
   },
   // The two account subscriptions: booleans, safe model names and one opaque sign-in handle.
@@ -377,6 +389,9 @@ const bridge: MatrixUiBridge = {
     read: principal => ipcRenderer.invoke('matrix:assistants:read', principal),
     save: change => ipcRenderer.invoke('matrix:assistants:save', change),
     avatar: change => ipcRenderer.invoke('matrix:assistants:avatar', change)
+  },
+  agentMcp: {
+    request: (principal, request) => ipcRenderer.invoke('matrix:agent-mcp:request', principal, request)
   },
   routines: {
     read: principal => ipcRenderer.invoke('matrix:routines:read', principal),
@@ -567,7 +582,7 @@ const bridge: MatrixUiBridge = {
     }
   },
   snapshot: () => invoke('snapshot'),
-  signIn: method => ipcRenderer.invoke(channel.ui, { kind: 'signIn', method }),
+  signIn: (method, language) => ipcRenderer.invoke(channel.ui, { kind: 'signIn', method, language }),
   repairOwnerDevice: method => ipcRenderer.invoke(channel.ui, { kind: 'repairOwnerDevice', method }),
   cancelOwnerDeviceRepair: () => ipcRenderer.invoke(channel.ui, { kind: 'cancelOwnerDeviceRepair' }),
   cancelSignIn: () => invoke('cancelSignIn'),

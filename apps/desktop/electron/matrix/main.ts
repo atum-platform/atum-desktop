@@ -204,6 +204,7 @@ import {
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
 import type { MatrixNoticeEdit } from '../../shared/matrix-notice-edit'
+import { MATRIX_ORIENTATION_IPC } from '../../shared/matrix-orientation'
 import { MATRIX_PAGE_IDS, matrixPagesHubAllowed } from '../../shared/matrix-pages'
 import {
   matrixPagesArchiveCopy,
@@ -344,6 +345,7 @@ import {
   replaceMatrixAgentSoul,
   seedMatrixAgentSoul
 } from './agent-lifecycle'
+import { MatrixAgentMcp, registerMatrixAgentMcpIpc, requestNativeAgentMcp } from './agent-mcp'
 import { matrixAgentModelView } from './agent-model-view'
 import { manageMatrixAgentProfile } from './agent-profile-management'
 import {
@@ -1935,6 +1937,7 @@ function agentScreenScope(): string | undefined {
 
   return scope ? JSON.stringify([scope.accountKey, scope.generation]) : undefined
 }
+
 /** The root encrypted credential file; subscription keys take an account-scoped view of it. */
 let credentialStore: EncryptedStore | undefined
 let drive: MatrixDrive | undefined
@@ -5944,6 +5947,14 @@ const appMenu = createMatrixAppMenu({
   packaged: app.isPackaged,
   updates: app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64',
   checkForUpdates: locale => void checkForUpdatesFromMenu(locale),
+  howAtumWorks: () => {
+    if (ui && !ui.isDestroyed()) {
+      if (ui.isMinimized()) {ui.restore()}
+      ui.show()
+      ui.focus()
+      ui.webContents.send(MATRIX_ORIENTATION_IPC.replay)
+    }
+  },
   website: () => void shell.openExternal(MATRIX_MENU_WEBSITE)
 })
 
@@ -6926,6 +6937,7 @@ const presentationCommand = createPresentationDispatch({
 
 function publish(next: MatrixSnapshot) {
   const screenScope = agentScreenScope()
+
   if (screenScope !== lastAgentScreenScope || (!next.identity && state.identity)) {
     stopAgentScreen?.()
     lastAgentScreenScope = screenScope
@@ -13254,6 +13266,21 @@ const agentRoutines = new MatrixAgentRoutines({
   ownerZone: () => account.ownerTimeZone()
 })
 
+/**
+ * A cloud assistant's MCP servers (agent-mcp.ts): its own Hermes on its cloud computer, through the
+ * existing owner agent-control route. Only assistants with a host runtime have one to manage.
+ */
+const agentMcp = new MatrixAgentMcp({
+  agents: () => allAgents().flatMap(each =>
+    !each.closed && each.agentPrincipal && hostRuntimeAgents.has(each.agentPrincipal) ? [each.agentPrincipal] : []),
+  request: (principal, command, signal) => account.s1Request(
+    (token, base, requestSignal) =>
+      requestNativeAgentMcp(base, token, principal, command, requestSignal, (url, init) => session.defaultSession.fetch(url, init)),
+    signal
+  ),
+  failureLog: message => console.warn(message)
+})
+
 /** Keep the live shell on the same canonical photo returned by the platform, then reconcile the
  * full roster in the background. Matrix profile media is not an assistant-photo authority. */
 async function writeCanonicalAgentAvatar(
@@ -17967,6 +17994,7 @@ async function start() {
   )
   registerMatrixAssistantCardsIpc(ipcMain, assistantCards, event => requireMatrixCaller(event, ui?.webContents, UI_URL))
   registerMatrixAgentRoutinesIpc(ipcMain, agentRoutines, event => requireMatrixCaller(event, ui?.webContents, UI_URL))
+  registerMatrixAgentMcpIpc(ipcMain, agentMcp, event => requireMatrixCaller(event, ui?.webContents, UI_URL))
   process.on('uncaughtExceptionMonitor', error => {
     desktopServices?.error({ operation: 'main', kind: error.name, stack: error.stack })
     desktopServices?.crashed()
@@ -18274,6 +18302,7 @@ async function start() {
 
       const agent = allAgents().find(each => !each.closed && each.agentPrincipal === target.agent)
       const identity = agent && enrollmentOf(agent).identity
+
       const owner = agent?.assistantId
         ? matrixPetScopeOwner(identity, target.agent, () => petOwnerPrincipal(target.scope))
         : undefined
@@ -19285,6 +19314,7 @@ async function start() {
       const agent = state.agents?.find(item => item.principal === request.agentPrincipal)
       const room = state.rooms.find(item => item.id === roomId)
       const identity = account.identity()
+
       if (
         !config.domain || !agent || !identity || room?.agentPrincipal !== agent.principal ||
         !room.assistant || !isAssistantRoom(room, identity.userId, agent.userId)
@@ -19303,9 +19333,11 @@ async function start() {
       const identity = account.identity()
       const agent = state.agents?.find(item => item.principal === request.agentPrincipal)
       const scope = agentScreenScope()
+
       const live = () => Boolean(
         scope && agentScreenScope() === scope && hosts.get('human') === host && state.state === 'ready'
       )
+
       if (!host || !agent || !identity || host.identity.userId !== identity.userId || host.identity.deviceId !== identity.deviceId) {
         throw new Error('matrix_not_ready')
       }
@@ -19316,6 +19348,7 @@ async function start() {
         }),
         live
       )
+
       if (!live()) {throw new Error('matrix_not_ready')}
 
       await host.queue.command({
@@ -21462,6 +21495,8 @@ async function start() {
         url?: unknown
         turnId?: unknown
         method?: unknown
+        /** `signIn`: the language chosen on the first screen (first-language.tsx). */
+        language?: unknown
         /** `signOut`: forget the recovery key kept on this Mac too. */
         forgetKey?: unknown
         /** `approvalPick`: which of the three symbols, or null for none of them. */
@@ -26195,7 +26230,7 @@ async function start() {
           case 'signIn': {
             const method = parseMatrixSignInMethod(request.method)
             publish({ ...state, state: 'signing_in', error: null, signInReturned: false, signInBrowser: false })
-            const signedIn = await account.signIn(method)
+            const signedIn = await account.signIn(method, isDesktopLocale(request.language) ? request.language : undefined)
             desktopServices?.capture({ name: 'matrix_signin_finished', properties: { outcome: 'completed' } })
             // Already in front since the browser came back (the account's `returned`); again
             // here in case the person moved away meanwhile. Repeating it is harmless.

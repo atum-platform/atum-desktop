@@ -109,3 +109,13 @@ Run locally on the build volume with `node_modules` borrowed by an ignored symli
   fed by `shared/app-catalog.ts`'s parser, which keeps `roster_state`). New test in `matrix/app-roster.test.ts`:
   a zero-mode surface-only app and a zero-mode Matrix-native app are listed next to a tagged `coming_soon`
   placeholder, which never draws. The bridge comment and test name no longer claim a shipped producer.
+
+## Main merge after Discover revamp A — coordinator, 1 Dec
+
+Main's Discover revamp A (state-sorted Apps sections) conflicted with this PR's coming-soon removal in
+`matrix/store/discover-view.tsx` and `store.test.tsx`. Resolution: keep main's layout, and drop
+`roster_state: 'coming_soon'` apps from `appMatches`, so the Apps "Coming soon" section, its rows, search hits
+and sheets never appear (owner, 30 Nov 2026). Hires and skills keep their beta-gated "Coming soon" section. Three
+store tests now assert the absence instead of the section. Focused vitest: store, discover panel, app roster and
+catalog 228/229; the one failure (`store-try` draft test) is a 5 s timeout on a memory-starved Mac, in code this
+merge doesn't touch → hosted CI decides.

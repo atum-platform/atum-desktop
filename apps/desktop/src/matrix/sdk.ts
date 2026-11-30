@@ -63,7 +63,7 @@ import {
   isCanonicalMatrixRoomId
 } from '../../shared/matrix-app-bot-dm'
 import { appGroupBinding, MATRIX_APP_GROUP_TYPE } from '../../shared/matrix-app-room'
-import { MATRIX_ASSISTANT_ROOM_TYPE, plainAgentRoom, plainRoom } from '../../shared/matrix-assistant-room'
+import { isAssistantRoom, MATRIX_ASSISTANT_ROOM_TYPE, plainAgentRoom, plainRoom } from '../../shared/matrix-assistant-room'
 import {
   companyRoomTargetBinding,
   MATRIX_COMPANY_CHANNEL_TYPE,
@@ -864,6 +864,8 @@ export async function startMatrixSdk(
   let dirtyTimer: ReturnType<typeof setTimeout> | undefined
   let draftPruneTimer: ReturnType<typeof setTimeout> | undefined
   const timelineWindows = new Map<string, { timeline: ReturnType<Room['getLiveTimeline']>; limit: number }>()
+  const emptyAssistantAttempts = new WeakMap<ReturnType<Room['getLiveTimeline']>, number>()
+
   let searchFocus: {
     revision: number
     room: Room
@@ -1184,6 +1186,27 @@ export async function startMatrixSdk(
       }
     }
 
+    const messages =
+      room && history
+        ? matrixRoomTimelineEvents(
+            room,
+            history.timeline,
+            // Cut the room window first. Compatibility replies may only fill gaps inside it.
+            visibleHistory
+          )
+            .concat(focus ? [] : pending)
+            .map(event => message(event, ignored, room, threadKind === 'group'))
+            .filter((m): m is MatrixMessage => m !== null)
+            .filter(value => value.thread !== true)
+            .map(value => {
+              const event = value.own ? room.findEventById(value.id) : undefined
+
+              return { ...value, readBy: event ? publicReaders(room, event) : [] }
+            })
+        : []
+
+    const hasVisibleMessages = messages.some(value => !value.transientRemoved || value.own)
+
     publish({
       state,
       ...(degraded && state === 'ready' ? { degraded: true as const } : {}),
@@ -1226,23 +1249,7 @@ export async function startMatrixSdk(
       ...(focus ? { historyFocused: true as const } : {}),
       canSend: room?.maySendMessage() ?? false,
       typing: room ? typingIn(room, ignored) : [],
-      messages:
-        room && history
-          ? matrixRoomTimelineEvents(
-              room,
-              history.timeline,
-              // Cut the room window first. Compatibility replies may only fill gaps inside it.
-              visibleHistory
-            ).concat(focus ? [] : pending)
-              .map(event => message(event, ignored, room, threadKind === 'group'))
-              .filter((m): m is MatrixMessage => m !== null)
-              .filter(value => value.thread !== true)
-              .map(value => {
-                const event = value.own ? room.findEventById(value.id) : undefined
-
-                return { ...value, readBy: event ? publicReaders(room, event) : [] }
-              })
-          : [],
+      messages,
       ...(readMarkerEventId ? { readMarkerEventId } : {}),
       ...(room && threadKind
         ? { pinnedMessages: matrixPinnedMessages(room, configuration.userId, event => message(event, ignored, room, threadKind === 'group')) }
@@ -1278,6 +1285,136 @@ export async function startMatrixSdk(
         : {}),
       error: state === 'error' ? 'matrix_signed_out' : conversationNotice
     })
+
+    const projected = projectedRooms.find(value => value.id === roomId)
+    const peer = projected?.participants?.find(value => value.userId !== configuration.userId)
+
+    if (
+      room && history && state === 'ready' && !degraded && !focus && !hasVisibleMessages &&
+      projected && isAssistantRoom(projected, configuration.userId, peer?.userId) &&
+      !timelineReachesStart(historyEvents, history.limit, history.timeline.getPaginationToken(Direction.Backward)) &&
+      (projected.encrypted || plainConfirmed(room))
+    ) {
+      void recoverEmptyAssistantTimeline(room, history).catch(() => {})
+    }
+
+    return hasVisibleMessages
+  }
+
+  async function paginateTimeline(
+    id: string,
+    active = () => !stopped && state === 'ready' && roomId === id
+  ) {
+    if (!active()) {
+      throw new Error('matrix_timeline_unavailable')
+    }
+
+    const selected = joinedRoom(id)
+    const history = timelineWindow(selected)
+    const timeline = history.timeline
+    const timelineEvents = timeline.getEvents()
+    const focusEventId = history === searchFocus ? searchFocus?.eventId : undefined
+    const end = rosterSearchWindowEnd(timelineEvents, focusEventId)
+    const current = history.limit
+    const visible = Math.min(end, current)
+    const cached = end > current
+
+    if (
+      current >= MATRIX_TIMELINE_EVENT_BOUND ||
+      (!cached && timeline.getPaginationToken(Direction.Backward) === null)
+    ) {
+      return {
+        page: { loaded: 0, visible, hasMore: false, capped: current >= MATRIX_TIMELINE_EVENT_BOUND },
+        hasVisibleMessages: false
+      }
+    }
+
+    const beforeEvents = new Set(timelineEvents)
+    const before = timelineEvents.length
+
+    if (!cached) {
+      if (focusEventId && timeline !== selected.getLiveTimeline()) {
+        await client.paginateEventTimeline(timeline, { backwards: true, limit: MATRIX_TIMELINE_PAGE_EVENTS })
+      } else {
+        await client.scrollback(selected, MATRIX_TIMELINE_PAGE_EVENTS)
+      }
+    }
+
+    if (!active()) {
+      throw new Error('matrix_timeline_unavailable')
+    }
+
+    // The SDK may replace the live timeline across a sync gap; never retain its old object.
+    const nextHistory = timelineWindow(selected)
+    const nextTimeline = nextHistory.timeline
+    const nextEvents = nextTimeline.getEvents()
+    const after = nextEvents.length
+    const nextEnd = rosterSearchWindowEnd(nextEvents, focusEventId)
+    const nextCurrent = nextTimeline === timeline ? current : nextHistory.limit
+    const limit = nextTimelineEventLimit(nextCurrent)
+
+    // Matrix scrollback can resolve before the page has finished decrypting. Decrypt both
+    // newly learned events and the cached window this step newly admits; the snapshot sent
+    // before the command result then contains every readable message in the page.
+    const admittedStart = Math.max(0, nextEnd - limit)
+    const previousStart = Math.max(0, nextEnd - nextCurrent)
+
+    const learned =
+      nextTimeline === timeline
+        ? nextEvents.filter(event => !beforeEvents.has(event))
+        : nextEvents.slice(admittedStart, nextEnd)
+
+    const decrypt = new Set([...learned, ...nextEvents.slice(admittedStart, previousStart)])
+    await Promise.allSettled(
+      [...decrypt].filter(event => event.isEncrypted()).map(event => client.decryptEventIfNeeded(event))
+    )
+
+    if (!active() || timelineWindow(selected).timeline !== nextTimeline) {
+      throw new Error('matrix_timeline_unavailable')
+    }
+
+    const capped = limit >= MATRIX_TIMELINE_EVENT_BOUND
+    nextHistory.limit = limit
+    const hasVisibleMessages = snapshot()
+
+    const page: MatrixTimelinePage = {
+      loaded: Math.max(0, after - before),
+      visible: Math.min(nextEnd, limit),
+      hasMore:
+        !capped &&
+        (nextEnd > limit || nextTimeline.getPaginationToken(Direction.Backward) !== null),
+      capped
+    }
+
+    return { page, hasVisibleMessages }
+  }
+
+  // A sync gap can leave only auxiliary events (for example, cleared working lines).
+  // With no transcript rows the scroll handler cannot ask for older pages.
+  async function recoverEmptyAssistantTimeline(room: Room, history: ReturnType<typeof timelineWindow>) {
+    const { timeline } = history
+    const revision = selectionRevision
+
+    const active = () =>
+      !stopped && state === 'ready' && roomId === room.roomId && selectionRevision === revision &&
+      room.getMyMembership() === 'join' && room.getLiveTimeline() === timeline
+
+    if (emptyAssistantAttempts.get(timeline) === revision) {
+      return
+    }
+
+    emptyAssistantAttempts.set(timeline, revision)
+
+    while (active()) {
+      const token = timeline.getPaginationToken(Direction.Backward)
+      const visible = Math.min(timeline.getEvents().length, history.limit)
+      const { page, hasVisibleMessages } = await paginateTimeline(room.roomId, active)
+
+      if (hasVisibleMessages || !page.hasMore ||
+          (page.visible === visible && token === timeline.getPaginationToken(Direction.Backward))) {
+        return
+      }
+    }
   }
 
   function changed() {
@@ -3141,90 +3278,8 @@ export async function startMatrixSdk(
         return { roomId: notesRoomId }
       }
 
-      case 'paginateTimeline': {
-        if (state !== 'ready' || roomId !== command.roomId) {
-          throw new Error('matrix_timeline_unavailable')
-        }
-
-        const selected = joinedRoom(command.roomId)
-        const history = timelineWindow(selected)
-        const timeline = history.timeline
-        const timelineEvents = timeline.getEvents()
-        const focusEventId = history === searchFocus ? searchFocus?.eventId : undefined
-        const end = rosterSearchWindowEnd(timelineEvents, focusEventId)
-        const current = history.limit
-        const visible = Math.min(end, current)
-        const cached = end > current
-
-        if (
-          current >= MATRIX_TIMELINE_EVENT_BOUND ||
-          (!cached && timeline.getPaginationToken(Direction.Backward) === null)
-        ) {
-          return {
-            loaded: 0,
-            visible,
-            hasMore: false,
-            capped: current >= MATRIX_TIMELINE_EVENT_BOUND
-          }
-        }
-
-        const beforeEvents = new Set(timelineEvents)
-        const before = timelineEvents.length
-
-        if (!cached) {
-          if (focusEventId && timeline !== selected.getLiveTimeline()) {
-            await client.paginateEventTimeline(timeline, { backwards: true, limit: MATRIX_TIMELINE_PAGE_EVENTS })
-          } else {
-            await client.scrollback(selected, MATRIX_TIMELINE_PAGE_EVENTS)
-          }
-        }
-
-        if (stopped || state !== 'ready' || roomId !== command.roomId) {
-          throw new Error('matrix_timeline_unavailable')
-        }
-
-        // The SDK may replace the live timeline across a sync gap; never retain its old object.
-        const nextHistory = timelineWindow(selected)
-        const nextTimeline = nextHistory.timeline
-        const nextEvents = nextTimeline.getEvents()
-        const after = nextEvents.length
-        const nextEnd = rosterSearchWindowEnd(nextEvents, focusEventId)
-        const nextCurrent = nextTimeline === timeline ? current : nextHistory.limit
-        const limit = nextTimelineEventLimit(nextCurrent)
-
-        // Matrix scrollback can resolve before the page has finished decrypting. Decrypt both
-        // newly learned events and the cached window this step newly admits; the snapshot sent
-        // before the command result then contains every readable message in the page.
-        const admittedStart = Math.max(0, nextEnd - limit)
-        const previousStart = Math.max(0, nextEnd - nextCurrent)
-
-        const learned =
-          nextTimeline === timeline
-            ? nextEvents.filter(event => !beforeEvents.has(event))
-            : nextEvents.slice(admittedStart, nextEnd)
-
-        const decrypt = new Set([...learned, ...nextEvents.slice(admittedStart, previousStart)])
-        await Promise.allSettled(
-          [...decrypt].filter(event => event.isEncrypted()).map(event => client.decryptEventIfNeeded(event))
-        )
-
-        if (stopped || state !== 'ready' || roomId !== command.roomId || timelineWindow(selected).timeline !== nextTimeline) {
-          throw new Error('matrix_timeline_unavailable')
-        }
-
-        const capped = limit >= MATRIX_TIMELINE_EVENT_BOUND
-        nextHistory.limit = limit
-        snapshot()
-
-        return {
-          loaded: Math.max(0, after - before),
-          visible: Math.min(nextEnd, limit),
-          hasMore:
-            !capped &&
-            (nextEnd > limit || nextTimeline.getPaginationToken(Direction.Backward) !== null),
-          capped
-        } satisfies MatrixTimelinePage
-      }
+      case 'paginateTimeline':
+        return (await paginateTimeline(command.roomId)).page
 
       case 'rosterMessageSearch': {
         const active = () => !stopped && state === 'ready'

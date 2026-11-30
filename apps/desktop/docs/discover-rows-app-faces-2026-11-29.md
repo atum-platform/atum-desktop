@@ -50,6 +50,8 @@ human chats".
 - Phone (`atum-mobile`, separate repo): the same rule needs app chat faces (roster, chat header,
   sender avatars) drawn with `appIconCornerRatio` from the catalog bot identity, not a circle.
 
+Built direction A (the Settings grammar) on top of this quick fix: the repository's `docs/discover-revamp-a-1129.md`.
+
 ## 2026-11-30: the Apple squircle, from the Kit
 
 Owner: "the app avatar squircle ... it's more squarish, sharp some how. I want the squircle like apple
