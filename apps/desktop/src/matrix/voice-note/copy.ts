@@ -1,5 +1,7 @@
 import type { Locale } from '@/i18n'
 
+import type { MatrixVoiceTranscriptionProvider } from '../../../shared/matrix-rich-content'
+
 /**
  * The voice note's words: the composer's record, stop, review, discard and send controls, its states
  * and errors, the transcription consent line, and the player the review and the timeline share.
@@ -30,11 +32,29 @@ export interface MatrixVoiceNoteCopy {
   /** Asked before an assistant transcribes the note; `provider` is the service's display name. */
   transcribeWith: (provider: string) => string
   ok: string
+  /** The consent line's decline. */
   notNow: string
+  /**
+   * A transcription provider's display name, the words `transcribeWith` is given. The names repeat
+   * `MATRIX_VOICE_TRANSCRIPTION_NAMES` (`shared/matrix-rich-content.ts`), which the composer reads, so the
+   * mobile export can carry them; `copy.test.ts` keeps the two the same. Product names stay as they are.
+   */
+  transcriptionProvider: (provider: MatrixVoiceTranscriptionProvider) => string
   play: string
   pause: string
   position: string
   playFailed: string
+}
+
+const transcriptionProviderNames: Record<MatrixVoiceTranscriptionProvider, string> = {
+  deepinfra: 'DeepInfra',
+  elevenlabs: 'ElevenLabs',
+  groq: 'Groq',
+  local: 'Local speech model',
+  mistral: 'Mistral',
+  nous: 'External speech provider',
+  openai: 'OpenAI',
+  xai: 'xAI'
 }
 
 const en: MatrixVoiceNoteCopy = {
@@ -53,6 +73,7 @@ const en: MatrixVoiceNoteCopy = {
   transcribeWith: (provider: string) => `Transcribe with ${provider}?`,
   ok: 'OK',
   notNow: 'Not now',
+  transcriptionProvider: (provider: MatrixVoiceTranscriptionProvider) => transcriptionProviderNames[provider],
   play: 'Play voice note',
   pause: 'Pause voice note',
   position: 'Voice note playback position',
