@@ -4394,6 +4394,7 @@ export const en: Translations = {
     modelAdvanced: 'Advanced options…',
     modelAdvancedHelp: 'Use your own subscription or another model for this assistant.',
     dailyCap: 'Daily limit',
+    dailyCapSet: 'Set a spending cap',
     dailyCapProtons: amount => `${amount} ${amount === '1' ? 'Proton' : 'Protons'}`,
     dailyCapUnlimited: 'No limit',
     dailyCapAmount: 'Protons per day',
