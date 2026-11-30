@@ -567,7 +567,7 @@ const bridge: MatrixUiBridge = {
     }
   },
   snapshot: () => invoke('snapshot'),
-  signIn: method => ipcRenderer.invoke(channel.ui, { kind: 'signIn', method }),
+  signIn: (method, language) => ipcRenderer.invoke(channel.ui, { kind: 'signIn', method, language }),
   repairOwnerDevice: method => ipcRenderer.invoke(channel.ui, { kind: 'repairOwnerDevice', method }),
   cancelOwnerDeviceRepair: () => ipcRenderer.invoke(channel.ui, { kind: 'cancelOwnerDeviceRepair' }),
   cancelSignIn: () => invoke('cancelSignIn'),

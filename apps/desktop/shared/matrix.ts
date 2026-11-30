@@ -2279,8 +2279,10 @@ export interface MatrixUiBridge {
   /** A fixed main-owned close request; it grants no new file or window authority. */
   onDocumentClose?(prepare: (updating?: boolean) => Promise<void>): () => void
   snapshot(): Promise<MatrixSnapshot>
-  /** Google by default; the browser opens at the chosen way in (sign-in.tsx). */
-  signIn(method?: MatrixSignInMethod): Promise<void>
+  /** Google by default; the browser opens at the chosen way in (sign-in.tsx). `language`: the
+   * one chosen on the first screen (first-language.tsx), reported as the owner's language at
+   * provisioning instead of the browser's. */
+  signIn(method?: MatrixSignInMethod, language?: DesktopLocale): Promise<void>
   repairOwnerDevice(method?: MatrixSignInMethod): Promise<{ state: 'repaired' | 'resume_pending' }>
   cancelOwnerDeviceRepair(): Promise<void>
   cancelSignIn(): Promise<void>

@@ -331,6 +331,7 @@ import {
 import type { MatrixDriveTaskScope } from './drive-selection'
 import { MatrixExecutionPolicyControl } from './execution-policy-control'
 import { executionPolicyOffersChoice } from './execution-policy-trigger'
+import { firstLanguageNeeded, MatrixFirstLanguage, pendingFirstLanguage } from './first-language'
 import { MatrixFirstLearningTiles } from './first-learning-tiles'
 import {
   MatrixFirstRunCard,
@@ -339,7 +340,7 @@ import {
   MatrixFolderAccessRecovery
 } from './first-run-card'
 import { firstRunGreetingSeed, firstRunGreetingSent, withoutFirstRunGreetingSeed } from './first-run-greeting'
-import { FirstRunGreetingSender } from './first-run-greeting-sender'
+import { $firstRunGreetingFailed, FirstRunGreetingSender } from './first-run-greeting-sender'
 import { MatrixForwardDialog } from './forward-dialog'
 import {
   matrixForwardNeedsLocalInvocation,
@@ -5797,6 +5798,8 @@ function Conversation({
   const captureCard = useCompanyBoardCapture(teamSpaceAccountKey(snapshot.identity), room)
   const companyStatuses = useStore($companyAIStatuses)
   const firstRunListOpen = useStore($firstRunListOpen)
+  // A first welcome request that failed to send counts as out, so its retry and quiet line follow (first-run-greeting-sender.tsx).
+  const greetingFailed = useStore($firstRunGreetingFailed)
 
   const companyAI = room?.companyChannel
     ? companyStatuses[companySpaceScope(teamSpaceAccountKey(snapshot.identity), room.companyChannel.companyId)]
@@ -6048,7 +6051,7 @@ function Conversation({
                     <MatrixFirstRunCard
                       assistantName={assistantName}
                       greeting={greetingReply?.body}
-                      greetingPending={firstRunHere && greetingSeedSent && !greetingReply}
+                      greetingPending={firstRunHere && (greetingSeedSent || greetingFailed.has(room.id)) && !greetingReply}
                       key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
                       resendGreeting={firstRunHere ? () => sendGreeting(room.id, firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName)) : undefined}
                       roomId={room.id}
@@ -6595,6 +6598,8 @@ function MatrixAuthGate({
   snapshot: MatrixSnapshot
 }) {
   const [story, setStory] = useState(false)
+  // A new install's first screen, before the story: the language (first-language.tsx).
+  const [askLanguage, setAskLanguage] = useState(false)
   const [firstLaunch, setFirstLaunch] = useState<boolean | null>(null)
   // Whether a way in was chosen in this window: an error after it is that sign-in failing,
   // said by the way that was tried (sign-in.tsx).
@@ -6607,9 +6612,16 @@ function MatrixAuthGate({
     }
 
     const fresh = snapshot.state === 'signed_out' && !snapshot.error && !welcomePlayed()
+    const ask = fresh && firstLanguageNeeded()
     setFirstLaunch(fresh)
-    setStory(fresh)
+    setAskLanguage(ask)
+    setStory(fresh && !ask)
   }, [firstLaunch, settled, snapshot.error, snapshot.state])
+
+  const finishLanguage = useCallback(() => {
+    setAskLanguage(false)
+    setStory(true)
+  }, [])
 
   const finishStory = useCallback(() => {
     markWelcomePlayed()
@@ -6631,6 +6643,15 @@ function MatrixAuthGate({
     )
   }
 
+  // Before the effect above has decided, a fresh start draws the language already, not a frame
+  // of sign-in under it.
+  const firstFrame =
+    firstLaunch === null && settled && snapshot.state === 'signed_out' && !snapshot.error && !welcomePlayed()
+
+  if (askLanguage || (firstFrame && firstLanguageNeeded())) {
+    return <MatrixFirstLanguage onDone={finishLanguage} />
+  }
+
   return (
     <>
       {/* The story ends in dawn on this screen; until then it is not reachable. */}
@@ -6649,7 +6670,9 @@ function MatrixAuthGate({
           onSignIn={method => {
             clearError()
             setAttempted(true)
-            void window.atumMatrix.signIn(method).catch(fail)
+            // The language chosen on the first screen goes with it, as the owner's language.
+            const language = pendingFirstLanguage()
+            void (language ? window.atumMatrix.signIn(method, language) : window.atumMatrix.signIn(method)).catch(fail)
           }}
           returned={snapshot.signInReturned}
           state={snapshot.state}
