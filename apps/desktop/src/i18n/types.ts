@@ -4012,6 +4012,7 @@ export interface Translations {
     /** The agent's daily cap (item 23): the row, its value, the editor and the server's two
      * non-normal states. The state lines are usage facts; they never claim turns stop. */
     dailyCap: string
+    dailyCapSet: string
     dailyCapProtons(amount: string): string
     dailyCapUnlimited: string
     dailyCapAmount: string

@@ -4493,6 +4493,7 @@ export const ja = defineLocale({
     modelAdvanced: '詳細オプション…',
     modelAdvancedHelp: 'このアシスタントに自分のサブスクリプションや別のモデルを使います。',
     dailyCap: '1日の上限',
+    dailyCapSet: '利用額の上限を設定',
     dailyCapProtons: amount => `${amount} Proton`,
     dailyCapUnlimited: '上限なし',
     dailyCapAmount: '1日あたりのProton',

@@ -4326,6 +4326,7 @@ export const zhHant = defineLocale({
     modelAdvanced: '進階選項…',
     modelAdvancedHelp: '為這個助理使用你自己的訂閱或其他模型。',
     dailyCap: '每日上限',
+    dailyCapSet: '設定支出上限',
     dailyCapProtons: amount => `${amount} Proton`,
     dailyCapUnlimited: '不設上限',
     dailyCapAmount: '每日 Proton 數',
