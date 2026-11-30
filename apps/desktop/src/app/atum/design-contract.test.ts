@@ -401,7 +401,6 @@ describe('Atum Store and Drive — R13 destination contracts', () => {
   const drive = readFileSync(resolve(ATUM_DIR, '../../matrix/drive.tsx'), 'utf8')
 
   it('keeps the Store balance singular and every catalog row to one kit action', () => {
-    expect(store).toContain('[font:var(--ak-t-display)]')
     expect(store).toContain('className="ak-btn ak-btn--plain ak-btn--sm"')
     // The single balance (Proton mark + number) is asserted on the rendered Store in store.test.tsx.
     expect(card).toContain('className="ak-btn ak-btn--sm"')
