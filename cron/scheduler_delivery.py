@@ -1439,9 +1439,9 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
                 "Job '%s': in_channel seed did NOT land on %s:%s "
                 "— a plain reply will not see this brief",
                 job["id"], t.platform_name, t.chat_id)
-        # Companion THREAD seed: a reply in the brief's own thread keys to (chat, thread=<ts>),
-        # which the flat seed never touches. Seed it too so BOTH reply surfaces continue the job.
-        if delivered_message_id:
+        # Some surfaces also continue the brief in a separate thread keyed by the
+        # delivered message ID. In-channel Matrix DMs keep one copy in the flat transcript.
+        if delivered_message_id and not (t.platform_name == "matrix" and t.is_dm_target):
             _seed_cron_thread_session(
                 job, t.runtime_adapter, t.platform_name, t.chat_id, str(delivered_message_id),
                 t.mirror_text,
