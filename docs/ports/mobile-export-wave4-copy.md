@@ -1016,3 +1016,119 @@ unchanged (4272). Only `copy-inventory.json` (+2 rows main added) and the manife
 for 4 Store → Discover keys from #190, so the re-splice used `wave4l/splice4-drift.mjs`, which allows
 exactly those 4 and leaves them unrefreshed. They need a later refresh wave. The full check table is in
 `docs/mobile-export-wave4l-chat-parity.md` ("Merge with main (#190)").
+
+## Wave 4p: voice note
+
+Branch `feat/mobile-export-voice-note`, from desktop main `422113ff` (#199). It exports the voice note's words so the
+iPhone's recording lane (record, review, stop, discard, send) can pin them. Producer inputs are on atum-app
+`chore/mobile-export-wave4p-keys` (`1524f5f2`), which starts from wave 4o's `5a1640a2`. Both are local only. The record
+is in `wave4p/README.md` there.
+
+**Why 4p.** The coordinator's brief called this wave "4o", but the producer already uses 4o for the chat look picker
+record (`wave4o/`, no keys added). Naming this one 4p keeps the two `wave4*/` folders apart.
+
+### Desktop change: a copy table, with the same words on screen
+
+The export reads only locale tables. Wave 4i ("Not exported, and why") and wave 4n's gaps found these words as English
+literals in `voice-note/composer.tsx` and `player.tsx`. This wave makes the move wave 4i recommended. The new
+`apps/desktop/src/matrix/voice-note/copy.ts` holds them in an English-only `copies` table, read as
+`copies[locale] ?? en`. The composer and the player read from it. Desktop shows exactly the words it showed before, in
+every locale, so nothing changes on screen. The producer lists the file in `ENGLISH_FALLBACK_TABLES`, as it does for
+the Google write card (wave 4h). vi, ja, zh and zh-Hant therefore repeat the English, as desktop shows them. No
+translation was written. The inventory row says so: "English fallback table (vi, ja, zh, zh-Hant read en, as desktop
+does): copies". Translations belong in desktop's table first, followed by a refresh wave.
+
+### Counts
+
+- **Added: 17 keys.** Refreshed 0, removed 0. Catalog **4360 → 4377**. `copy-contract.json` gains 17 parameter entries
+  and no exact-value selectors.
+- **Inventory:** +1 source row (`voice-note/copy.ts`). It also takes main's `model-picker-copy.ts` `THINKING_HEADING`
+  table (#195), which isn't promoted.
+- Glyphs, copy map and `atum-kit-tokens.json` are unchanged. No rekeys.
+
+`V` = `src.matrix.voice-note.copy.copies`. The value is the same in en, vi, ja, zh and zh-Hant.
+
+| Key | English (every locale) | Where desktop shows it |
+|---|---|---|
+| `V.record` | Record voice note | the start button and its tooltip |
+| `V.stop` | Stop recording | the stop button while recording |
+| `V.discard` | Discard voice note | the trash button (recording, review, errors) |
+| `V.send` | Send voice note | the send button in review |
+| `V.starting` | Starting microphone… | status before recording starts |
+| `V.preparing` | Preparing voice note… | status after Stop, before review |
+| `V.microphoneDenied` | Allow microphone access in System Settings, then try again. | microphone denied or blocked |
+| `V.tooShort` | Record for at least half a second. | the recording was too short |
+| `V.recordFailed` | Could not record. Try again. | the recorder failed (microphone unavailable) |
+| `V.sendFailed` | Could not send. Try again. | the send failed, back in review |
+| `V.transcriptionUnavailable` | Voice transcription is unavailable. | the assistant can't transcribe it |
+| `V.transcribeWith` (`%1$@`, the provider's name) | Transcribe with %1$@? | the transcription consent line |
+| `V.ok` | OK | the consent line's accept |
+| `V.play` | Play voice note | the player (review and timeline) |
+| `V.pause` | Pause voice note | the player |
+| `V.position` | Voice note playback position | the player's scrubber |
+| `V.playFailed` | Could not play. Try again. | the player failed to load |
+
+Reused, not added: the consent line's **Not now** is the phone's existing `src.matrix.mobile-copy.mobilePhoneCopy.notNow`
+(Để sau, あとで, 暂不, 暫不). The table's own `notNow` is held back. The duration is `m:ss` digits (`voiceTime`), with no
+words. The timeline shows a voice note with the same player, so `play`, `pause`, `position` and `playFailed` cover it.
+
+### Gaps, for the phone and for desktop
+
+- **`V.microphoneDenied` names macOS's System Settings.** It is exported because the lane needs a denied line and the
+  phone's words come only from this export. On iPhone the app is called Settings. Desktop should write a
+  device-neutral line, or a phone line in `mobile-device-copy.ts`, before the phone shows this one as it stands.
+  `mobileDeviceCopy.dictationPermissionDenied` is dictation's line (microphone plus speech recognition), not this one.
+- **Not translated.** All 17 keys are English in every locale, as on desktop.
+- **Provider names.** `transcribeWith`'s argument comes from `MATRIX_VOICE_TRANSCRIPTION_NAMES`
+  (`shared/matrix-rich-content.ts`). Those are product names except "Local speech model", which is English and not in a
+  locale table, so it isn't exported.
+- **Not copy:** the draft's file name `Voice note.ogg` is wire data (the attachment's name), so it stays in
+  `composer.tsx`.
+
+### Producer changes the run on main needed
+
+- **`src.matrix.chat-copy.copies.notSentOffline` is deprecated.** Desktop dc0deadd (#195) removed it, so the producer
+  can't emit it on main. The phone still reads it, so the public catalog keeps its last value (the 59ab1bba
+  precedent). Its replacement is `chat-copy.copies.errorOffline`, which is already public.
+- **Fourteen public keys drifted after wave 4n and stay unrefreshed** (`wave4p/splice4-drift.mjs`, the same method
+  as wave 4l's #190 re-splice). They need their own refresh wave:
+  - `src.matrix.model-picker-copy.COPY.efforts.{none,minimal,low,medium,high,xhigh,max}` (#195, 4752d6f8). Quick and
+    Balanced became Low and Medium, the provider's own words.
+  - `src.matrix.model-picker-copy.COPY.shelfCostlyDetail` (#186). "GPT-6.1 Terra" became "Atum’s own models".
+  - `desktop.atum.roster.addFriends` and `src.matrix.roster-create-copy.copies.{addFriend,addFriendBody,addFriendTitle,handleLabel,handlePlaceholder}`
+    (#195, a5606a08). These are "Add contacts" and "@name or email". The phone must support email lookup before it
+    takes these words.
+- Two producer tests followed main: wave 4n's `shelfCostlyDetail` pin, and the JSON-backed source test. The JSON's
+  `thinking` block is gone, so only the taglines are JSON-backed now.
+
+### For the phone repin
+
+- **Manifest SHA-256: `68f76b3c4153a8979694a821cd8b8b67a6acb2882953c2dfbd2766fcff8a851e`** (was
+  `3c52af7932f3923bbcda294c176c3417bc5259a3d8777ebd3a2ae208adab94c0`).
+- `Localizable.xcstrings`: `f58ab6d529348b7814d53b9ee517966fe6148e928059db5d3138db7ddc503954` (was `13cb4f21…`)
+- `copy-contract.json`: `154631ad1aac978618c7a33980a8e3b01d358df6a953fbfb3368fbd3eaae0c57` (was `3076142f…`)
+- `copy-inventory.json`: `aa198f17e57ec1a34353ed4985ee355110399729c38481bf5c776d9db7a7615e` (was `66d44bbf…`)
+- `schemaVersion` 1, 44 members, and all hashes match.
+
+### Checks
+
+- **Producer.** Run in a scratch root holding this tree's `apps/desktop` and `packages/atum-kit` and the producer
+  package without `dist`, with dependencies from an installed desktop checkout, on Node 22.23.1. The eleven usual
+  throwaway `circle` glyph aliases were added for this run only.
+  - `export.mjs` 0 and `--check` 0.
+  - `node --test --test-concurrency=1 test/*.test.mjs` passed 55/55, including the new wave 4p test.
+  - `wave4p/splice4-drift.mjs` printed `{"added":17,"refreshed":0,"removed":0,"strings":4377}`. Trial runs into
+    fresh copies of main's dist came out byte-identical to each other and to this dist.
+  - `packages/atum-kit` `build.mjs --check` exited 0.
+- **Phone importer.** `validate()` from `atum-mobile` `scripts/import-design-exports` (`539a08d`) accepts this dist,
+  all 45 files. It was called directly, so nothing was installed.
+- **Desktop, scoped.** The host is short on memory, so these ran against a borrowed `node_modules` from an older
+  lockfile:
+  - ESLint 9.39.4 on `voice-note/copy.ts`, `composer.tsx` and `player.tsx`: 0 problems.
+  - Vitest 4.1.12 on `voice-note/composer.test.tsx`, `rich-row.test.tsx`, `mobile-copy.test.ts`,
+    `no-meta-notice-copy.test.ts`, `vietnamese-copy-guard.test.tsx` and `i18n/brand-copy.test.ts`: 6 files and 53 tests,
+    and all pass.
+  - TypeScript 6.0.3 with the renderer's `tsconfig.json`, on the touched files and what they import: 0 errors, except
+    `voice-note/format.ts` (untouched). The borrowed tree lacks `@audio/encode-opus`.
+  - **Not run:** the whole-project `npm run typecheck` and `npm run lint`. Hosted CI runs them.
+- **Outbound guard:** `python3 scripts/public_guard.py --base origin/main --head HEAD`. The result is below.
