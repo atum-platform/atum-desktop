@@ -316,7 +316,7 @@ export function DiscoverAppRow({
       action={action}
       data-store-app={app.app_id}
       data-store-app-state={state}
-      face={<AppCatalogAvatar app={app} className={cn('atum-discover-app-face')} locale={locale} tile />}
+      face={<span className="ak-appicon-frame shrink-0"><AppCatalogAvatar app={app} className={cn('atum-discover-app-face')} locale={locale} tile /></span>}
       line={app.subtitle ? appLocalizedCopy(app.subtitle, locale, '') : undefined}
       onOpen={onOpen}
       title={<DiscoverAppName app={app} locale={locale} />}

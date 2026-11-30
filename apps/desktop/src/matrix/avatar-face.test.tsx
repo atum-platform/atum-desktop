@@ -78,9 +78,9 @@ describe('the one avatar shape rule', () => {
     const app = view.container.querySelector<HTMLElement>(`[data-person-avatar="${BOT}"]`)!
     const person = view.container.querySelector<HTMLElement>(`[data-person-avatar="${PERSON}"]`)!
     expect(app.getAttribute('data-face')).toBe('app')
-    expect(app.style.backgroundColor).toBe('rgb(44, 128, 120)')
+    expect(app.style.getPropertyValue('--atum-face-accent')).toBe('#2c8078')
     expect(person.hasAttribute('data-face')).toBe(false)
-    expect(person.style.backgroundColor).toBe('')
+    expect(person.style.getPropertyValue('--atum-face-accent')).toBe('')
   })
 
   it('keeps the same set when a snapshot names the same apps', () => {
