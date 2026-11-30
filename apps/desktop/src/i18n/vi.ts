@@ -2814,6 +2814,7 @@ export const vi = defineLocale({
     modelAdvanced: 'Tùy chọn nâng cao…',
     modelAdvancedHelp: 'Dùng gói đăng ký riêng hoặc mô hình khác cho trợ lý này.',
     dailyCap: 'Hạn mức mỗi ngày',
+    dailyCapSet: 'Đặt hạn mức chi tiêu',
     dailyCapProtons: amount => `${amount} Proton`,
     dailyCapUnlimited: 'Không giới hạn',
     dailyCapAmount: 'Proton mỗi ngày',
