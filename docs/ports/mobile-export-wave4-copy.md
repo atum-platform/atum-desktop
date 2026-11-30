@@ -1133,3 +1133,245 @@ words. The timeline shows a voice note with the same player, so `play`, `pause`,
   - **Not run:** the whole-project `npm run typecheck` and `npm run lint`. Hosted CI runs them.
 - **Outbound guard:** `python3 scripts/public_guard.py --base origin/main --head HEAD` passed on `44c15abf` (1 new
   commit). It checks raw paths and modes, ancestry, identifiers, secrets (gitleaks found no leaks) and metadata.
+
+## Wave 4q: refresh
+
+Branch `feat/mobile-export-wave4q-refresh`, stacked on wave 4p (`feat/mobile-export-voice-note`, `78e331a4`) with desktop
+main `af47d7fe` (#200) merged in. It refreshes the public keys wave 4p found stale and gives the phone its own
+microphone line. Producer inputs are on atum-app `chore/mobile-export-wave4q-keys`, which starts from wave 4p's
+`1524f5f2`. Both are local only. The record is in `wave4q/README.md` there.
+
+### Desktop change: a phone line in the voice note's table
+
+`V.microphoneDenied` names the Mac's System Settings. On iPhone the app is called Settings. Desktop's
+`apps/desktop/src/matrix/voice-note/copy.ts` now also holds `microphoneDeniedPhone`: "Allow microphone access in
+Settings, then try again." The composer and the player never read it, so desktop shows the same words as before. The
+table is English only, so vi, ja, zh and zh-Hant repeat the English, as for the other 17 voice note keys. No
+translation was written.
+
+### Counts
+
+- **Added 1, refreshed 8, removed 0.** Catalog **4377 → 4378**. `copy-contract.json` gains 1 parameter entry (no
+  arguments) and no exact-value selectors. The inventory, glyphs, copy map and `atum-kit-tokens.json` are unchanged.
+  The voice note's inventory row lists the `copies` table, not its keys. No rekeys.
+
+`E` = `src.matrix.model-picker-copy.COPY.efforts`.
+
+| Key | Was (en / vi) | Now | Desktop source |
+|---|---|---|---|
+| `E.none` | Off / Tắt | Off | #195, 4752d6f8 |
+| `E.minimal` | Instant / Tức thì | Minimal | #195 |
+| `E.low` | Quick / Nhanh | Low | #195 |
+| `E.medium` | Balanced / Cân bằng | Medium | #195 |
+| `E.high` | Thorough / Kỹ | High | #195 |
+| `E.xhigh` | Extra thorough / Rất kỹ | Extra High | #195 |
+| `E.max` | Maximum / Tối đa | Max | #195 |
+| `src.matrix.model-picker-copy.COPY.shelfCostlyDetail` | Uses more Protons than GPT-6.1 Terra. | Uses more Protons than Atum’s own models. | #186, fcdc52e3 |
+| `src.matrix.voice-note.copy.copies.microphoneDeniedPhone` (added) | — | Allow microphone access in Settings, then try again. | this branch |
+
+- **The thinking levels are English in every locale.** That is how desktop shows them. `PROVIDER_EFFORT_LABELS` in
+  `model-picker-copy.ts` holds the provider's own words, the same ones Work shows, and the owner decided on
+  2026-11-29 not to translate them. Only the heading (`E`'s sibling `effort`, "Thinking") follows the app's
+  language. So vi, ja, zh and zh-Hant lose their earlier translations (Nhanh, 速く, 快速 and so on). That matches
+  desktop. It is not a missing translation.
+- **`shelfCostlyDetail`** is translated on desktop in all five locales, and the export carries all five.
+- **`microphoneDeniedPhone`** is English in all five locales, because desktop's table has no translations.
+
+### Contact keys: not refreshed
+
+`desktop.atum.roster.addFriends` and `src.matrix.roster-create-copy.copies.{addFriend,addFriendBody,addFriendTitle,handleLabel,handlePlaceholder}`
+keep their wave 4n words ("Add friends", "Enter an @name", and so on). Desktop #195 (a5606a08) changed them to "Add
+contacts" and "@name or email", because desktop finds people by exact email (`apps/desktop/src/matrix/people.ts:47-62`,
+`:247-283`). The phone can't. On `atum-mobile` `abd0b9c9`:
+
+- Add friend accepts only a handle. `HomeAddFriendPolicy.handle` (`ios/App/LiveRosterRows.swift:18-23`) trims the
+  input, drops the `@` and builds a `NativeHandle`. `HomeScreen.swift:2397` reads it as `findableHandle`, and the
+  button stays disabled without one (`:2299`).
+- Start chat's query (`ios/Sources/AtumChat/StartChatQuery.swift:7-25`) is a handle, a Matrix ID or text. A typed
+  email address is `.text`, which "finds no one new" (`:14`).
+- The only lookup is by handle. `NativeDomainClient.aliasLookup(handle:)`
+  (`ios/Sources/AtumNativeAPI/NativeDomainClient.swift:601-616`) sends `handle=` and nothing else.
+- Company invites say so outright. `CompanyInvites.swift:130-131`: "the desktop's email row needs wire 1.9, which the
+  phone does not send".
+
+Taking the new words would put "@name or email" on a field that finds no one by email. The keys stay on the drift list
+in `wave4q/splice4-drift.mjs`. Refresh them once the phone looks people up by email.
+
+### Gaps
+
+- **The six contact keys** above stay stale against desktop on purpose.
+- **The phone must switch keys for the denied line.** `V.microphoneDenied` is still exported with the Mac's words,
+  because wave 4p's lane may already pin it and dropping it would be a removal. The phone should read
+  `V.microphoneDeniedPhone` instead. `V.microphoneDenied` can be retired once nothing on the phone reads it.
+- **Not translated:** `microphoneDeniedPhone`, like the other voice note keys.
+- `src.matrix.chat-copy.copies.notSentOffline` stays deprecated and frozen, as in wave 4p.
+
+### For the phone repin
+
+- **Manifest SHA-256: `fad3f9507fe34a51065cdb454832df0cdb65aef80fc5af33cec5e923a9515e55`** (was
+  `68f76b3c4153a8979694a821cd8b8b67a6acb2882953c2dfbd2766fcff8a851e`).
+- `Localizable.xcstrings`: `a2e5b76dbea1fef6809ac286ab7123e6e0d39445b5bb48c4a7874b691502e976` (was `f58ab6d5…`)
+- `copy-contract.json`: `2fe2d8707924be3b1c8aa7f4a6c3865c3159c0f8bb6ef401d20e35f18017c45a` (was `154631ad…`)
+- `copy-inventory.json`: unchanged, `aa198f17…`
+- `schemaVersion` 1, 44 members, and all hashes match.
+- No Swift source or test on the phone (`abd0b9c9`) spells out the old effort words. "GPT-6.1 Terra" shows up there
+  only as a model's display name, not in the shelf line. So the refresh needs no phone test changes beyond the pin
+  itself.
+
+### Checks
+
+- **Producer.** Run in a scratch root holding this tree's `apps/desktop` and `packages/atum-kit` (`git archive b8448094`)
+  and the producer package without `dist`, with dependencies from an installed desktop checkout, on Node 22.23.1. The
+  eleven usual throwaway `circle` glyph aliases were added for this run only.
+  - `export.mjs` 0 and `--check` 0.
+  - `node --test --test-concurrency=1 test/*.test.mjs` passed 56/56, including the new wave 4q test.
+  - `wave4q/splice4-drift.mjs` printed `{"added":1,"refreshed":8,"removed":0,"strings":4378}`. Two trial runs into
+    fresh copies of wave 4p's dist came out byte-identical to each other and to this dist.
+  - `packages/atum-kit` `scripts/build.mjs --check` exited 0.
+- **Phone importer.** `validate()` from `atum-mobile` `scripts/import-design-exports` (`abd0b9c9`) accepts this dist,
+  all 45 files. It was called directly, so nothing was installed.
+- **Desktop, scoped.** The borrowed `node_modules` is the same one wave 4p used.
+  - ESLint 9.39.4 on `voice-note/copy.ts`, `composer.tsx` and `player.tsx`: 0 problems.
+  - Vitest 4.1.12 on `voice-note/composer.test.tsx`, `rich-row.test.tsx`, `mobile-copy.test.ts`,
+    `no-meta-notice-copy.test.ts`, `vietnamese-copy-guard.test.tsx` and `i18n/brand-copy.test.ts`: 6 files and 53
+    tests, and all pass. The composer test still finds desktop's "System Settings" line.
+  - **Not run:** the whole-project `npm run typecheck` and `npm run lint`. Hosted CI runs them.
+
+## Wave 4r: voice note follow-ups
+
+Branch `feat/mobile-export-wave4r-voice`, stacked on wave 4q (`feat/mobile-export-wave4q-refresh`, `b215b778`). The
+iPhone's voice note UI (atum-mobile-client `feat/r17-voice-note-ui`, `345b88af`, `docs/ports/r17-voice-note-ui.md`,
+"Gaps and follow-ups" 1 to 3) found three gaps in the export. This wave closes them. Producer inputs are on atum-app
+`chore/mobile-export-wave4r-keys` (`12c450ac`), which starts from wave 4q's `53131de2`. Both are local only. The record
+is in `wave4r/README.md` there.
+
+### Desktop changes
+
+- **The phone's microphone purpose string names voice notes.** `mobilePhoneCopy.microphoneUsage`
+  (`apps/desktop/src/matrix/mobile-copy.ts`) becomes the iPhone's `NSMicrophoneUsageDescription`
+  (`scripts/generate-info-plist-localization.py` on the phone). It described dictation only. The phone now also records
+  voice notes, and a purpose string that leaves out a use of the microphone is the release blocker the phone lane
+  recorded. It is reworded in all five locales. Desktop never shows this line, so nothing changes on desktop's screen.
+- **The provider names join the voice note's table.** `MATRIX_VOICE_TRANSCRIPTION_NAMES`
+  (`apps/desktop/shared/matrix-rich-content.ts`) isn't a copy table, and the producer only evaluates registered copy
+  modules, so it can't be read where it is. `voice-note/copy.ts` now holds `transcriptionProvider(provider)`, a
+  formatter whose argument is a `MatrixVoiceTranscriptionProvider`. It reads a `Record<MatrixVoiceTranscriptionProvider,
+  string>` that repeats the eight names, so every provider must be named and nothing extra can be added. The composer
+  still reads `MATRIX_VOICE_TRANSCRIPTION_NAMES`, so desktop shows exactly what it showed. The new
+  `voice-note/copy.test.ts` keeps the two equal in every locale, and the producer's wave 4r test checks the same thing
+  against the source.
+  - *Why a formatter, not a nested object.* A nested object exports one key per id, ending in the id. For the local
+    model, that key ends in the generic `.local` hostname suffix, and `scripts/public_guard.py` flags it as a new
+    identifier. Under `docs/ci-parity.md` such a file can only land after a policy-only PR that approves its exact bytes
+    in `reviewed_blobs`, and this lane opens no PRs. A choice formatter exports `…transcriptionProvider.provider=<id>`
+    instead. That is the export's existing shape for a word chosen by an enum: 27 public keys already use it, and the
+    phone's `AtumCopy` reads them by passing the value as text. So no exception was needed.
+  - *Skipped alternative:* moving the names into a new `shared/*-copy.ts` and re-exporting them from
+    `matrix-rich-content.ts`. That would give one source of truth, but it means rewriting a module the Electron main
+    process and IPC policy import. It is a bigger change than an additions-only wave should make. The test-guarded copy
+    is enough for now.
+- **`notNow`** was already in the table (wave 4p held it back). It is now promoted. No desktop source change.
+
+### Counts
+
+- **Added 9, refreshed 1, removed 0.** Catalog **4378 → 4387**. `copy-contract.json` gains 9 parameter entries
+  and no exact-value selectors. `notNow` has no arguments. Each provider key has one `choice` argument whose values are
+  the eight ids, listed in TypeScript's union order (`local, openai, groq, mistral, elevenlabs, xai, deepinfra, nous`). The inventory, glyphs, copy map and `atum-kit-tokens.json` are unchanged. The
+  voice note's inventory row still lists only the `copies` table. No rekeys.
+
+`microphoneUsage` (`src.matrix.mobile-copy.mobilePhoneCopy.microphoneUsage`), refreshed:
+
+| Locale | Was | Now |
+|---|---|---|
+| en | Atum uses the microphone to turn your speech into text when you tap the mic. | Atum uses the microphone to turn your speech into text and to record voice notes. |
+| vi | Atum dùng micrô để chuyển giọng nói của bạn thành chữ khi bạn bấm nút micrô. | Atum dùng micrô để chuyển giọng nói của bạn thành chữ và để ghi âm tin nhắn thoại. |
+| ja | Atum は、マイクボタンをタップしたときに、音声をテキストに変換するためにマイクを使用します。 | Atum は、音声をテキストに変換したり、ボイスメッセージを録音したりするためにマイクを使用します。 |
+| zh | 当你点按麦克风按钮时，Atum 会使用麦克风将你的语音转换为文字。 | Atum 会使用麦克风将你的语音转换为文字，并录制语音消息。 |
+| zh-Hant | 當你點按麥克風按鈕時，Atum 會使用麥克風將你的語音轉換為文字。 | Atum 會使用麥克風將你的語音轉換為文字，並錄製語音訊息。 |
+
+Wording decisions. Apple asks for a short, specific sentence that says why the app uses the microphone. The new line
+names both uses: dictation, as the old line did, and voice notes. It drops "when you tap the mic", because voice notes
+start from their own button. Both uses still start only when the person asks. The vi, ja, zh and zh-Hant lines keep
+their earlier wording for dictation. The voice note term is the usual messaging one in each language (tin nhắn thoại,
+ボイスメッセージ, 语音消息, 語音訊息). Desktop has no translated "voice note" yet, because its voice note table is English
+only. `ghi âm`, 録音 and 录制/錄製 are the recording verbs desktop's i18n already uses (`voice.microphoneStartFailed`,
+`recordingFailed`). The Vietnamese glossary guard and the phone copy tests pass on the new lines.
+
+Added (`V` = `src.matrix.voice-note.copy.copies`, the same English in every locale):
+
+| Key | English (every locale) | Where |
+|---|---|---|
+| `V.notNow` | Not now | desktop's consent line decline (`composer.tsx:218`) |
+| `V.transcriptionProvider.provider=<id>`, 8 keys (`choice`) | see below | `transcribeWith`'s argument |
+
+The eight provider keys, by `<id>` (the value after `V.transcriptionProvider.provider=`):
+
+| `<id>` | English (every locale) |
+|---|---|
+| `deepinfra` | DeepInfra |
+| `elevenlabs` | ElevenLabs |
+| `groq` | Groq |
+| `local` | Local speech model |
+| `mistral` | Mistral |
+| `nous` | External speech provider |
+| `openai` | OpenAI |
+| `xai` | xAI |
+
+Each `<id>` is a provider id the phone already has (`VoiceNoteProvider` raw values). The phone reads
+`V.transcriptionProvider` with the id as its choice argument and passes the result to `V.transcribeWith`.
+
+### Gaps
+
+- **Not translated.** `V.notNow` and the two generic names ("Local speech model", "External speech provider") are
+  English in every locale, because that is how desktop draws them. Product names stay as they are. Translations belong
+  in `voice-note/copy.ts` first, followed by a refresh wave. `mobilePhoneCopy.notNow` (Để sau, あとで, 暂不, 暫不) stays
+  exported. The phone should switch its consent line to `V.notNow` to match desktop. That puts English in vi/ja/zh until
+  desktop translates.
+- **Two copies of the provider names.** The table and `MATRIX_VOICE_TRANSCRIPTION_NAMES` both spell the names. Tests on
+  both sides fail if they diverge. Folding them into one source is the skipped alternative above.
+- **The phone must regenerate its Info.plist strings** (`generate-info-plist-localization.py`) after the repin, or the
+  permission prompt keeps the old words.
+- Carried over: the six contact keys (wave 4q), `V.microphoneDenied` until the phone reads `V.microphoneDeniedPhone`, and
+  the frozen `chat-copy.copies.notSentOffline`.
+
+### For the phone repin
+
+- **Manifest SHA-256: `a1f8f9d118940e23ea26ed8f2e3db82ce800ac565dcb805c54f70fe9f4c666f8`** (was
+  `fad3f9507fe34a51065cdb454832df0cdb65aef80fc5af33cec5e923a9515e55`).
+- `Localizable.xcstrings`: `2fd969b3fc96010365f36b498b267483273047c8d4a32b63c1a577edd05a8626` (was `a2e5b76d…`)
+- `copy-contract.json`: `f822e176b8002554b39ba5d683b2a0d0d225f751a4a4f012b374aff293377b5e` (was `2fe2d870…`)
+- `copy-inventory.json`: unchanged, `aa198f17…`
+- `schemaVersion` 1, 44 members, and all hashes match.
+- Phone code to change after the repin (client `345b88af`): `VoiceNotePresentation.swift` `phoneNotNow` and
+  `VoiceNoteProvider.displayName`, and their pins in `VoiceNotePresentationTests.swift:41,57`.
+
+### Checks
+
+- **Producer.** Run in a scratch root holding this tree's `apps/desktop`, `packages/atum-kit` and
+  `packages/model-client`, the root `package.json` and ESLint config (`git archive` of tree `59a2f1ba`), and the
+  producer package without `dist`. Dependencies came from the same installed desktop checkout as wave 4q, on Node
+  22.23.1. The eleven usual throwaway `circle` glyph aliases were added for this run only.
+  - `export.mjs` 0 and `--check` 0.
+  - `node --test --test-concurrency=1 test/*.test.mjs` passed 57/57, including the new wave 4r test.
+  - `wave4r/splice4-drift.mjs` printed `{"added":9,"refreshed":1,"removed":0,"strings":4387}`. Two trial runs into fresh
+    copies of wave 4q's dist (`git archive b215b778`) came out byte-identical to each other and to this dist. The
+    archive leaves out `dist/README.md` (`export-ignore`, not a manifest member).
+  - `packages/atum-kit` `scripts/build.mjs --check` exited 0.
+- **Phone importer.** `validate()` from atum-mobile-client `scripts/import-design-exports` (`345b88af`, read only)
+  accepts this branch's export, read with `git archive` as the importer reads it: 45 files, 44 manifest entries. It
+  was called directly, so nothing was installed.
+- **Desktop, scoped**, with the borrowed `node_modules`. Its nested `minimatch/node_modules/brace-expansion` is a
+  symlink into `/tmp/atum-siwa-lint-deps`, which had been cleared. It was restored with copies of brace-expansion
+  1.1.21, balanced-match 1.0.2 and concat-map 0.0.1 from another local install. Without them, ESLint crashes before it
+  lints anything.
+  - ESLint 9.39.4 on `mobile-copy.ts`, `voice-note/copy.ts`, `voice-note/copy.test.ts` and `voice-note/composer.tsx`:
+    0 problems.
+  - Vitest 4.1.12 on `voice-note/copy.test.ts` (new), `voice-note/composer.test.tsx`, `rich-row.test.tsx`,
+    `mobile-copy.test.ts`, `no-meta-notice-copy.test.ts`, `vietnamese-copy-guard.test.tsx` and
+    `i18n/brand-copy.test.ts`: 7 files and 58 tests, and all pass.
+  - **Not run:** the whole-project `npm run typecheck` and `npm run lint`. Hosted CI runs them.
+- **Outbound guard:** `python3 scripts/public_guard.py --base origin/feat/mobile-export-wave4q-refresh --head HEAD`
+  exited 0 on this branch's single wave 4r commit. It checks raw paths and modes, ancestry, identifiers, secrets
+  (gitleaks 8.30.1 found no leaks) and metadata. An earlier draft shaped the names as a nested object, and the guard
+  refused it: the `….local` key looks like a hostname to the guard. The formatter shape above replaced it before
+  the commit was finalised. No `reviewed_blobs` entry was added.

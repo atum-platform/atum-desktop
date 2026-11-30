@@ -183,7 +183,7 @@ const phoneEn = {
   notificationPermissionHelp: 'Turn on notifications to know when your assistant replies.',
   storeEmpty: 'Nothing here yet.',
   photoLibraryAddUsage: 'Atum saves the photos you choose to your library.',
-  microphoneUsage: 'Atum uses the microphone to turn your speech into text when you tap the mic.',
+  microphoneUsage: 'Atum uses the microphone to turn your speech into text and to record voice notes.',
   speechRecognitionUsage: 'Atum uses speech recognition to turn what you say into text in the message box.',
   productPrice: (amount: string, price: string) => `${amount} Protons · ${price}`
 }
@@ -238,7 +238,7 @@ export const mobilePhoneCopy: Record<Locale, typeof phoneEn> = {
     notificationPermissionHelp: 'Bật thông báo để biết khi trợ lý trả lời.',
     storeEmpty: 'Chưa có gì ở đây.',
     photoLibraryAddUsage: 'Atum lưu ảnh bạn chọn vào Thư viện ảnh.',
-    microphoneUsage: 'Atum dùng micrô để chuyển giọng nói của bạn thành chữ khi bạn bấm nút micrô.',
+    microphoneUsage: 'Atum dùng micrô để chuyển giọng nói của bạn thành chữ và để ghi âm tin nhắn thoại.',
     speechRecognitionUsage: 'Atum dùng nhận dạng giọng nói để chuyển lời bạn nói thành chữ trong khung soạn tin.',
     productPrice: (amount: string, price: string) => `${amount} Proton · ${price}`
   },
@@ -290,7 +290,7 @@ export const mobilePhoneCopy: Record<Locale, typeof phoneEn> = {
     notificationPermissionHelp: '通知をオンにすると、アシスタントが返信したときにわかります。',
     storeEmpty: 'まだ何もありません。',
     photoLibraryAddUsage: 'Atum は選択した写真を写真ライブラリに保存します。',
-    microphoneUsage: 'Atum は、マイクボタンをタップしたときに、音声をテキストに変換するためにマイクを使用します。',
+    microphoneUsage: 'Atum は、音声をテキストに変換したり、ボイスメッセージを録音したりするためにマイクを使用します。',
     speechRecognitionUsage: 'Atum は、話した内容をメッセージ欄のテキストに変換するために音声認識を使用します。',
     productPrice: (amount: string, price: string) => `${amount} Protons · ${price}`
   },
@@ -340,7 +340,7 @@ export const mobilePhoneCopy: Record<Locale, typeof phoneEn> = {
     notificationPermissionHelp: '开启通知，助手回复时就能知道。',
     storeEmpty: '这里还没有内容。',
     photoLibraryAddUsage: 'Atum 会将你选择的照片保存到照片图库。',
-    microphoneUsage: '当你点按麦克风按钮时，Atum 会使用麦克风将你的语音转换为文字。',
+    microphoneUsage: 'Atum 会使用麦克风将你的语音转换为文字，并录制语音消息。',
     speechRecognitionUsage: 'Atum 会使用语音识别将你说的话转换为消息框中的文字。',
     productPrice: (amount: string, price: string) => `${amount} Proton · ${price}`
   },
@@ -390,7 +390,7 @@ export const mobilePhoneCopy: Record<Locale, typeof phoneEn> = {
     notificationPermissionHelp: '開啟通知，助理回覆時就能知道。',
     storeEmpty: '這裡還沒有內容。',
     photoLibraryAddUsage: 'Atum 會將你選擇的照片儲存到照片圖庫。',
-    microphoneUsage: '當你點按麥克風按鈕時，Atum 會使用麥克風將你的語音轉換為文字。',
+    microphoneUsage: 'Atum 會使用麥克風將你的語音轉換為文字，並錄製語音訊息。',
     speechRecognitionUsage: 'Atum 會使用語音辨識將你說的話轉換為訊息框中的文字。',
     productPrice: (amount: string, price: string) => `${amount} Proton · ${price}`
   }
