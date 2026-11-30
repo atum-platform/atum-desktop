@@ -53,11 +53,13 @@ export interface WorkSurfaceParts {
 }
 
 export interface WorkSurfaceOptions {
-  /** Defer speculative work while the host is busy; foreground opens never wait for this. */
+  /** Whether the current startup allows a speculative open at all. */
   canPrewarm?(): boolean
   getSurfaceMode?(): Promise<WorkSurfaceModeSnapshot | null>
   getSidebar?(): WorkSidebarSnapshot | null
   getAttention?(): WorkAttentionSnapshot | null
+  /** Defer speculative work briefly while the host is busy. */
+  isHostBusy?(): boolean
   runCommand?(command: WorkBandCommand): Promise<boolean>
   openRelayApproval?(target: WorkRelayApprovalTarget): Promise<boolean>
   setSurfaceMode?(projectId: string, mode: 'work' | 'code'): Promise<void>
@@ -75,6 +77,8 @@ export interface WorkSurfaceOptions {
 
 /** A run must last this long before a crash resets the reconnect backoff (matches the sidecar). */
 const HEALTHY_RUN_MS = 60_000
+const PREWARM_CHECK_MS = 2_000
+const PREWARM_MAX_LOAD_WAIT_MS = 30_000
 
 const PROTONS: Record<WorkAccess, MatrixWorkProjection['protons']> = {
   allowed: 'ok',
@@ -127,23 +131,24 @@ export class WorkSurface {
     this.protons = 'unknown'
     this.publish()
 
-    if (parts) {this.schedulePrewarm()}
+    if (parts) {this.schedulePrewarm(performance.now() + PREWARM_MAX_LOAD_WAIT_MS)}
   }
 
   /** One hidden owner view, using the same pairing, account teardown and crash recovery as a visible open. */
-  private schedulePrewarm(): void {
+  private schedulePrewarm(loadDeadline: number): void {
     clearTimeout(this.prewarmTimer)
     this.prewarmTimer = setTimeout(() => {
       if (!this.parts?.enabled()) {return}
 
-      if (this.options.canPrewarm?.() === false) {
-        this.schedulePrewarm()
+      if (this.options.canPrewarm?.() === false ||
+          (performance.now() < loadDeadline && this.options.isHostBusy?.())) {
+        this.schedulePrewarm(loadDeadline)
 
         return
       }
 
       void this.open()
-    }, 2_000)
+    }, PREWARM_CHECK_MS)
     this.prewarmTimer.unref?.()
   }
 

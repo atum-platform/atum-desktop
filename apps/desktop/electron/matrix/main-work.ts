@@ -717,7 +717,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   })
 
   const surface = new WorkSurface({
-    canPrewarm: () => (!deps.plannedUpdate || Boolean(deps.plannedUpdate.work)) && loadavg()[0] < availableParallelism(),
+    canPrewarm: () => !deps.plannedUpdate || Boolean(deps.plannedUpdate.work),
+    isHostBusy: () => loadavg()[0] >= availableParallelism(),
     getSurfaceMode: () => host.getSurfaceMode(),
     getSidebar: () => host.sidebar(),
     getAttention: () => host.attention(),
