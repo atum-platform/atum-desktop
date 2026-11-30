@@ -1937,6 +1937,15 @@ describe('an official bot in the roster', () => {
     expect(command).not.toHaveBeenCalled()
   })
 
+  it('keeps its badge at the end of the preview’s line and shows no place icon (owner 2026-11-29: assistants only)', () => {
+    renderRoster(moonSnapshot())
+
+    const line = moonRow()!.querySelector('[data-roster-preview]')!.parentElement!
+    expect(line.lastElementChild?.matches('[data-roster-unread]')).toBe(true)
+    expect(moonRow()!.querySelector('[data-roster-place]')).toBeNull()
+    expect(moonRow()!.querySelector('[data-agent-place]')).toBeNull()
+  })
+
   it('lights only its own row while its chat is open', () => {
     const { view } = renderRoster(moonSnapshot(moonChat(), { roomId: '!moon-chat:test' }))
 
