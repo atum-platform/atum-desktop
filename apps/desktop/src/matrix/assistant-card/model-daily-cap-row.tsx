@@ -13,12 +13,9 @@ import type { MatrixModelDailyCapView, MatrixModelDestinationsView } from '../..
 type Bridge = NonNullable<MatrixUiBridge['modelDestinations']>
 
 /**
- * The card's "Hạn mức mỗi ngày" row (`atum.model-choice/1.3`, item 23): the agent's daily
- * Proton cap as the server stores it, and a small editor for it. 0 reads as "Không giới hạn".
- * The row shows the server's own `warning`/`exhausted` state as one plain sentence, and only
- * when the server says so — nothing here computes spend, shows a running meter or claims that
- * turns stop (enforcement does not exist yet). A refused or stale write keeps the value the
- * row already showed and offers a plain retry.
+ * The agent's optional daily Proton cap and its editor. Zero means unlimited.
+ * The row shows exhaustion when the server reports it for a configured cap.
+ * A refused or stale write keeps the previous value and offers a retry.
  */
 export function ModelDailyCapRow({
   bridge,
@@ -64,6 +61,7 @@ export function ModelDailyCapRow({
   }, [pending, cap.dailyProtons])
 
   const shown = pending ?? cap.dailyProtons
+  const label = shown === 0 ? copy.dailyCapSet : copy.dailyCap
 
   const value = shown === 0 ? copy.dailyCapUnlimited : copy.dailyCapProtons(new Intl.NumberFormat(locale).format(shown))
 
@@ -132,7 +130,7 @@ export function ModelDailyCapRow({
             data-assistant-card-daily-cap
             type="button"
           >
-            <span className="atum-settings-row-title shrink-0">{copy.dailyCap}</span>
+            <span className="atum-settings-row-title shrink-0">{label}</span>
             <span className="atum-card-row-value ms-auto" title={value}>
               {value}
             </span>
@@ -141,7 +139,7 @@ export function ModelDailyCapRow({
         </PopoverTrigger>
         <PopoverContent
           align="end"
-          aria-label={copy.dailyCap}
+          aria-label={label}
           className="w-72 p-3"
           onOpenAutoFocus={event => {
             event.preventDefault()
@@ -210,7 +208,7 @@ export function ModelDailyCapRow({
         </PopoverContent>
       </Popover>
       {/* Only the reached limit is worth a line; no "nearly reached" warning (no meters on user surfaces). */}
-      {cap.spend.state === 'exhausted' && (
+      {shown > 0 && cap.spend.state === 'exhausted' && (
         <p className="atum-settings-row-help px-2 pb-1" data-assistant-card-daily-cap-state={cap.spend.state}>
           {copy.dailyCapExhausted}
         </p>
