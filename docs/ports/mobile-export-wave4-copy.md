@@ -1131,4 +1131,5 @@ words. The timeline shows a voice note with the same player, so `play`, `pause`,
   - TypeScript 6.0.3 with the renderer's `tsconfig.json`, on the touched files and what they import: 0 errors, except
     `voice-note/format.ts` (untouched). The borrowed tree lacks `@audio/encode-opus`.
   - **Not run:** the whole-project `npm run typecheck` and `npm run lint`. Hosted CI runs them.
-- **Outbound guard:** `python3 scripts/public_guard.py --base origin/main --head HEAD`. The result is below.
+- **Outbound guard:** `python3 scripts/public_guard.py --base origin/main --head HEAD` passed on `44c15abf` (1 new
+  commit). It checks raw paths and modes, ancestry, identifiers, secrets (gitleaks found no leaks) and metadata.
