@@ -71,7 +71,8 @@ export const SHIPPED_CONTRACT_MODULES = Object.freeze([
   '../../packages/device-protocol/fixtures/cloud-execution-v1.14/contract.json',
   '../../packages/device-protocol/fixtures/model-choice-v1.4/contract.json',
   '../../packages/device-protocol/fixtures/model-choice-v1.5/contract.json',
-  '../../packages/device-protocol/fixtures/provider-connections/contract.json'
+  '../../packages/device-protocol/fixtures/provider-connections/contract.json',
+  '../../packages/device-protocol/fixtures/workspace-transactions/contract.json'
 ])
 /** A bundled module the release must not contain: legacy roots, the playground, test fixtures. */
 export function forbiddenModule(module) {

@@ -149,7 +149,7 @@ it.each([
   ['a test fixture beside the agent-home pack', '../../packages/device-protocol/fixtures/agent-home/fixtures/answer.body.json'],
   ['a test fixture beside the agent-home 1.7 pack', '../../packages/device-protocol/fixtures/agent-home-v1.7/fixtures/answer-524289.body.json'],
   ['a test fixture beside the cloud-execution 1.11 pack', '../../packages/device-protocol/fixtures/cloud-execution-v1.11/fixtures/managed-admission-refusal-at-cap.response.json'],
-  ['a pack the release does not ship', '../../packages/device-protocol/fixtures/workspace-transactions/contract.json'],
+  ['a pack the release does not ship', '../../packages/device-protocol/fixtures/execution-policy/contract.json'],
   ['a look-alike of a shipped pack', '../../packages/device-protocol/fixtures/device-service/contract.json.ts'],
   ['a pack at another root', 'packages/device-protocol/fixtures/device-service/contract.json'],
   ['a renderer fixture', 'src/matrix/playground/fixtures.ts']
