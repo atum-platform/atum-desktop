@@ -38,6 +38,7 @@ import {
 import { ComposerSurface } from '@/app/chat/composer/composer-surface'
 import { AccountConnectSheet } from '@/app/connections/connect-sheet'
 import { FirstRunConnections } from '@/app/connections/first-run-connections'
+import { $firstRunListOpen, firstRunHoldsNotices } from '@/app/connections/first-run-controller'
 import { useFirstRunAutoPick } from '@/app/connections/use-first-run-auto-pick'
 import { workCopy } from '@/app/work/copy'
 import { WorkRelayMessageLine } from '@/app/work/relay-chrome'
@@ -330,6 +331,7 @@ import {
 import type { MatrixDriveTaskScope } from './drive-selection'
 import { MatrixExecutionPolicyControl } from './execution-policy-control'
 import { executionPolicyOffersChoice } from './execution-policy-trigger'
+import { firstLanguageNeeded, MatrixFirstLanguage, pendingFirstLanguage } from './first-language'
 import { MatrixFirstLearningTiles } from './first-learning-tiles'
 import {
   MatrixFirstRunCard,
@@ -338,7 +340,7 @@ import {
   MatrixFolderAccessRecovery
 } from './first-run-card'
 import { firstRunGreetingSeed, firstRunGreetingSent, withoutFirstRunGreetingSeed } from './first-run-greeting'
-import { FirstRunGreetingSender } from './first-run-greeting-sender'
+import { $firstRunGreetingFailed, FirstRunGreetingSender } from './first-run-greeting-sender'
 import { MatrixForwardDialog } from './forward-dialog'
 import {
   matrixForwardNeedsLocalInvocation,
@@ -351,7 +353,6 @@ import { $founderDraftOpen, closeFounderDraft, useFounderChatRequests } from './
 import { FounderHeaderIdentity } from './founder/header-identity'
 import { FounderIntroCard } from './founder/intro-card'
 import { isFounderRoom } from './founder/roster-founder'
-import { accountUsesAtumFree, MatrixGoogleConnectNudge } from './google-connection-settings'
 import { MatrixGoogleWriteProposals } from './google-write-card'
 import { AssistantGreeting } from './greeting'
 import {
@@ -428,6 +429,7 @@ import {
 } from './navigation-history'
 import { MatrixNoReplyBanner, matrixUnansweredOwnerMessage } from './no-reply-banner'
 import { MatrixNotificationLevelMenu } from './notification-level-menu'
+import { MatrixOrientationGate } from './orientation-gate'
 import {
   $outgoingEchoes,
   addOutgoingEcho,
@@ -508,7 +510,6 @@ import { $matrixSettingsRequest } from './settings-requests'
 import { type MatrixSettingsPane, MatrixSettingsSheet } from './settings-sheet'
 import { MatrixSignIn } from './sign-in'
 import { MatrixStartChatButton } from './start-chat'
-import { MatrixStarterNotice } from './starter-notice'
 import { matrixStartupBlocking, MatrixStartupScreen } from './startup-screen'
 import { MatrixStoreSidebar, useMatrixStoreNavigation } from './store/store-sidebar'
 import { $matrixStoreDraft, MatrixStoreDraftSeed } from './store/store-try'
@@ -673,6 +674,8 @@ const ConversationActions = createContext<{
   latestAnswerId?: string
   /** The assistant's first-run greeting: the Connections block stays right under it in the chat's history. */
   firstRunGreetingReplyId?: string
+  /** What that Connections list needs from the window. */
+  firstRunConnections?: { assistantName: string; googleAssistant?: MatrixSnapshot['googleAssistant']; learningOffered: boolean; roomId?: string }
   /** Your newest message: nothing under it says "Sent" any more, but the composer keeps its
    * starter prompts only until you have written once. */
   latestOwnId?: string
@@ -1711,7 +1714,7 @@ function MatrixEventMessageBubble() {
         <WorkRelayMessageLine chrome={message.relayTurn} className={underText} plan={workRelayNoticePlan(message.answeredByFallback?.plan)} />
       )}
       {action?.firstRunGreetingReplyId === message.id && !message.own && (
-        <FirstRunConnections className="mt-(--ak-s2) max-w-[32.5rem]" />
+        <FirstRunConnections className="mt-(--ak-s2) max-w-[32.5rem]" presentation="ask" trackOpen {...action.firstRunConnections} />
       )}
       {savedScope && saved && (
         <Tip label={savedCopy.marker}>
@@ -5795,6 +5798,9 @@ function Conversation({
   const channelFacts = useCompanyChannelFacts(teamSpaceAccountKey(snapshot.identity), room)
   const captureCard = useCompanyBoardCapture(teamSpaceAccountKey(snapshot.identity), room)
   const companyStatuses = useStore($companyAIStatuses)
+  const firstRunListOpen = useStore($firstRunListOpen)
+  // A first welcome request that failed to send counts as out, so its retry and quiet line follow (first-run-greeting-sender.tsx).
+  const greetingFailed = useStore($firstRunGreetingFailed)
 
   const companyAI = room?.companyChannel
     ? companyStatuses[companySpaceScope(teamSpaceAccountKey(snapshot.identity), room.companyChannel.companyId)]
@@ -5833,6 +5839,10 @@ function Conversation({
     room.assistant && snapshot.assistantPath !== 'server' && snapshot.readiness && !snapshot.linkedDocument && !cloudRoomAgent(snapshot, room)
   )
 
+  // The route the composer uses for this room: the local turn on this Mac, else the ordinary Matrix send.
+  const sendGreeting = (roomId: string, body: string) =>
+    greetingLocal ? window.atumMatrix.sendTurn(roomId, body) : runMatrixCommand({ kind: 'send', roomId, body })
+
   const firstRunSkippedHere = Boolean(
     room.assistant &&
     assistantEligible &&
@@ -5850,6 +5860,14 @@ function Conversation({
   const assistantName = conversationAgent
     ? matrixRosterAgentName(conversationAgent, t.matrixShell.assistantName)
     : t.matrixShell.assistantName
+  // The one Connections list, wherever it stays in the primary assistant's chat (first-run-connections.tsx).
+  const firstRunConnectionsFacts = {
+    assistantName,
+    googleAssistant: snapshot.googleAssistant,
+    // While the account's welcome is still open, the first Connect admits first learning.
+    learningOffered: snapshot.firstRunOpen === true,
+    roomId: room.id
+  }
 
   // While the agent works on your message the chat shows it typing (its own standard typing
   // notification, or this Mac's turn still being answered), then its answer: no step-by-step.
@@ -5985,6 +6003,7 @@ function Conversation({
               composer,
               latestAnswerId,
               firstRunGreetingReplyId: defaultAssistantChat ? snapshot.firstRunGreetingReplyId : undefined,
+              firstRunConnections: defaultAssistantChat ? firstRunConnectionsFacts : undefined,
               latestOwnId,
               firstUnreadId,
               forward: forwarding.open,
@@ -6004,11 +6023,7 @@ function Conversation({
                 <FirstRunGreetingSender
                   roomId={greetingSend}
                   seed={firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName)}
-                  send={body =>
-                    greetingLocal
-                      ? window.atumMatrix.sendTurn(greetingSend, body)
-                      : runMatrixCommand({ kind: 'send', roomId: greetingSend, body })
-                  }
+                  send={body => sendGreeting(greetingSend, body)}
                 />
               )}
               {appHistory.loading && appHistory.entries.length === 0 && (
@@ -6037,8 +6052,9 @@ function Conversation({
                     <MatrixFirstRunCard
                       assistantName={assistantName}
                       greeting={greetingReply?.body}
-                      greetingPending={firstRunHere && greetingSeedSent && !greetingReply}
+                      greetingPending={firstRunHere && (greetingSeedSent || greetingFailed.has(room.id)) && !greetingReply}
                       key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
+                      resendGreeting={firstRunHere ? () => sendGreeting(room.id, firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName)) : undefined}
                       roomId={room.id}
                       skipped={firstRunSkippedHere}
                       snapshot={snapshot}
@@ -6078,7 +6094,7 @@ function Conversation({
                     <ChannelIntroFor accountKey={teamSpaceAccountKey(snapshot.identity)} room={room} />
                   ) : defaultAssistantChat && snapshot.historyStart && snapshot.roomId === room.id && !snapshot.firstRunGreetingReplyId ? (
                     // The primary assistant's Connections stay at the start of its chat once it has messages (owner 11-27).
-                    <FirstRunConnections />
+                    <FirstRunConnections {...firstRunConnectionsFacts} />
                   ) : undefined
                 }
                 loadEarlier={loadEarlier}
@@ -6152,13 +6168,6 @@ function Conversation({
                 <NoticeBand tone="notice">{conversationCopy.cannotSend}</NoticeBand>
               )}
               {(defaultAssistantChat || firstRunHere) && <MatrixFolderAccessRecovery snapshot={snapshot} />}
-              {defaultAssistantChat && snapshot.firstRunWelcome === 'dismissed' && !firstRunSkippedHere && (
-                <MatrixGoogleConnectNudge
-                  access={snapshot.googleAssistant}
-                  scope={snapshot.identity?.userId}
-                  usesAtumFree={accountUsesAtumFree(snapshot.agents)}
-                />
-              )}
               {/* The owner's pending Google writes for this agent chat, read from Shell's list (never
                 from the room) and refreshed on this chat's activity. */}
               {(room.assistant || cloudAgent) && (
@@ -6170,8 +6179,8 @@ function Conversation({
                 />
               )}
               {/* Cloud assistants read this Mac's sources: said once, above the box, never in the way.
-                The first-run card says it for a new account. */}
-              {room.assistant && !firstRunHere && snapshot.identity && (
+                The first-run Connections list says it for a new account, so this waits until that list is answered. */}
+              {room.assistant && !firstRunHoldsNotices({ firstRunHere, listOpen: firstRunListOpen }) && snapshot.identity && (
                 <MatrixMacSourcesNotice scope={`${snapshot.identity.userId}:${snapshot.identity.deviceId}`} />
               )}
               <MatrixComposer
@@ -6182,11 +6191,6 @@ function Conversation({
                 draftTarget={teamSpaceRoom || notesSelfRoom ? { roomId: room.id } : undefined}
                 fail={fail}
                 key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
-                notice={
-                  latestOwnId ? undefined : (
-                    <MatrixStarterNotice defaultAssistantChat={defaultAssistantChat} locale={locale} snapshot={snapshot} />
-                  )
-                }
                 onAppAction={onAppAction}
                 onBotOutcome={recordAppBotOutcome}
                 onModelSettings={onModelSettings}
@@ -6595,6 +6599,8 @@ function MatrixAuthGate({
   snapshot: MatrixSnapshot
 }) {
   const [story, setStory] = useState(false)
+  // A new install's first screen, before the story: the language (first-language.tsx).
+  const [askLanguage, setAskLanguage] = useState(false)
   const [firstLaunch, setFirstLaunch] = useState<boolean | null>(null)
   // Whether a way in was chosen in this window: an error after it is that sign-in failing,
   // said by the way that was tried (sign-in.tsx).
@@ -6607,9 +6613,16 @@ function MatrixAuthGate({
     }
 
     const fresh = snapshot.state === 'signed_out' && !snapshot.error && !welcomePlayed()
+    const ask = fresh && firstLanguageNeeded()
     setFirstLaunch(fresh)
-    setStory(fresh)
+    setAskLanguage(ask)
+    setStory(fresh && !ask)
   }, [firstLaunch, settled, snapshot.error, snapshot.state])
+
+  const finishLanguage = useCallback(() => {
+    setAskLanguage(false)
+    setStory(true)
+  }, [])
 
   const finishStory = useCallback(() => {
     markWelcomePlayed()
@@ -6631,6 +6644,15 @@ function MatrixAuthGate({
     )
   }
 
+  // Before the effect above has decided, a fresh start draws the language already, not a frame
+  // of sign-in under it.
+  const firstFrame =
+    firstLaunch === null && settled && snapshot.state === 'signed_out' && !snapshot.error && !welcomePlayed()
+
+  if (askLanguage || (firstFrame && firstLanguageNeeded())) {
+    return <MatrixFirstLanguage onDone={finishLanguage} />
+  }
+
   return (
     <>
       {/* The story ends in dawn on this screen; until then it is not reachable. */}
@@ -6649,7 +6671,9 @@ function MatrixAuthGate({
           onSignIn={method => {
             clearError()
             setAttempted(true)
-            void window.atumMatrix.signIn(method).catch(fail)
+            // The language chosen on the first screen goes with it, as the owner's language.
+            const language = pendingFirstLanguage()
+            void (language ? window.atumMatrix.signIn(method, language) : window.atumMatrix.signIn(method)).catch(fail)
           }}
           returned={snapshot.signInReturned}
           state={snapshot.state}
@@ -7343,6 +7367,8 @@ export function MatrixApp({
         startupActive={startupActive}
       />
       {startupActive && <MatrixStartupScreen onDone={finishStartup} snapshot={snapshot} />}
+      {/* The first-run orientation, over the first chat once the launch hands over (orientation-gate.tsx). */}
+      {identityId && !startupActive && <MatrixOrientationGate key={identityId} settled={receivedSnapshot} snapshot={snapshot} />}
     </MatrixLanguageProvider>
   )
 }

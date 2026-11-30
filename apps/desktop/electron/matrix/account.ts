@@ -1234,12 +1234,17 @@ export class MatrixAccount {
    * (`matrix_account_mismatch`): signing out first is how to switch. `replaced` is the ended
    * device, whose local data main clears.
    */
-  async signIn(method: MatrixSignInMethod = 'google'): Promise<{ domain: boolean; replaced?: MatrixIdentity }> {
+  /** `language`: chosen in the window before sign-in; it wins over the browser's for the owner's
+   * language report at provisioning (docs/first-run-owner-language.md). */
+  async signIn(
+    method: MatrixSignInMethod = 'google',
+    language?: DesktopLocale
+  ): Promise<{ domain: boolean; replaced?: MatrixIdentity }> {
     if (this.ownerRepair) {
       throw new Error('matrix_operation_pending')
     }
 
-    return this.signInOwner(method)
+    return this.signInOwner(method, undefined, language)
   }
 
   /**
@@ -1301,7 +1306,8 @@ export class MatrixAccount {
 
   private async signInOwner(
     method: MatrixSignInMethod,
-    repairOwner?: MatrixIdentity
+    repairOwner?: MatrixIdentity,
+    chosenLanguage?: DesktopLocale
   ): Promise<{ domain: boolean; replaced?: MatrixIdentity }> {
     this.store.assertEncryptionAvailable()
     const saved = this.read()
@@ -1380,7 +1386,8 @@ export class MatrixAccount {
         port: this.config.callbackPort,
         scope: `openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:${deviceId}`,
         ...(method === 'create' ? { prompt: 'create' as const } : {}),
-        prepare: async (grant, signupLanguage) => {
+        prepare: async (grant, browserLanguage) => {
+          const signupLanguage = chosenLanguage ?? browserLanguage
           const response = await fetch(`${this.config.server}/_matrix/client/v3/account/whoami`, {
             headers: { Authorization: `Bearer ${grant.accessToken}` },
             redirect: 'error',

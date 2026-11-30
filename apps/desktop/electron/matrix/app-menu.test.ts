@@ -29,7 +29,7 @@ function byRole(template: Item[], role: string): Item | undefined {
 const click = (item: Item | undefined) => (item?.click as unknown as (() => void) | undefined)?.()
 
 function actions(overrides: Partial<MatrixAppMenuActions> = {}): MatrixAppMenuActions {
-  return { packaged: true, updates: true, checkForUpdates: vi.fn(), website: vi.fn(), ...overrides }
+  return { packaged: true, updates: true, checkForUpdates: vi.fn(), howAtumWorks: vi.fn(), website: vi.fn(), ...overrides }
 }
 
 function signedIn(language?: DesktopLocale): Pick<MatrixSnapshot, 'identity' | 'displayPreferences'> {
@@ -78,7 +78,7 @@ describe('the macOS menu bar', () => {
     expect(developer.every(role => development.some(item => item.role === role))).toBe(true)
   })
 
-  it('keeps the native menu the app had, with Check for Updates… and Help › Atum Website', () => {
+  it('keeps the native menu the app had, with Check for Updates… and Help › How Atum works and Atum Website', () => {
     const copy = matrixAppMenuCopy('en')
     const template = matrixAppMenuTemplate(copy, actions({ packaged: false }))
 
@@ -114,7 +114,7 @@ describe('the macOS menu bar', () => {
     // No zoom: the account's text size is re-applied with every snapshot.
     expect(entries(template[3]!)).toEqual(['reload', 'forceReload', 'toggleDevTools', 'separator', 'togglefullscreen'])
     expect(entries(template[4]!)).toEqual(['minimize', 'zoom', 'separator', 'front'])
-    expect(entries(template[5]!)).toEqual(['Atum Website'])
+    expect(entries(template[5]!)).toEqual(['How Atum works', 'Atum Website'])
     // No accelerator is spelled out: each role keeps Electron's (⌘Q, ⌘H, ⌘C, ⌘V, ⌘A, ⌘Z…).
     expect(items(template).some(item => item.accelerator)).toBe(false)
   })
@@ -131,6 +131,18 @@ describe('the macOS menu bar', () => {
 
     const labels = items(matrixAppMenuTemplate(copy, actions({ updates: false }))).map(item => item.label)
     expect(labels).not.toContain(copy.checkForUpdates)
+  })
+
+  it('replays the first-run orientation from Help, in the menu’s language', () => {
+    const menu = actions()
+    const help = matrixAppMenuTemplate(matrixAppMenuCopy('vi'), menu).find(item => item.role === 'help')
+    const entries = (help?.submenu as Item[]).map(item => item.label)
+
+    expect(entries).toEqual(['Cách dùng Atum', matrixAppMenuCopy('vi').website])
+    click((help?.submenu as Item[])[0])
+    expect(menu.howAtumWorks).toHaveBeenCalledOnce()
+    expect(menu.website).not.toHaveBeenCalled()
+    expect(matrixAppMenuCopy('en').howAtumWorks).toBe('How Atum works')
   })
 
   it('has every word in every Atum language', () => {
@@ -186,6 +198,7 @@ describe('setting the menu', () => {
       packaged: true,
       updates: true,
       checkForUpdates,
+      howAtumWorks: vi.fn(),
       website: vi.fn()
     })
 

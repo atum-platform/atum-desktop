@@ -204,6 +204,7 @@ import {
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
 import type { MatrixNoticeEdit } from '../../shared/matrix-notice-edit'
+import { MATRIX_ORIENTATION_IPC } from '../../shared/matrix-orientation'
 import { MATRIX_PAGE_IDS, matrixPagesHubAllowed } from '../../shared/matrix-pages'
 import {
   matrixPagesArchiveCopy,
@@ -5946,6 +5947,14 @@ const appMenu = createMatrixAppMenu({
   packaged: app.isPackaged,
   updates: app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64',
   checkForUpdates: locale => void checkForUpdatesFromMenu(locale),
+  howAtumWorks: () => {
+    if (ui && !ui.isDestroyed()) {
+      if (ui.isMinimized()) {ui.restore()}
+      ui.show()
+      ui.focus()
+      ui.webContents.send(MATRIX_ORIENTATION_IPC.replay)
+    }
+  },
   website: () => void shell.openExternal(MATRIX_MENU_WEBSITE)
 })
 
@@ -21486,6 +21495,8 @@ async function start() {
         url?: unknown
         turnId?: unknown
         method?: unknown
+        /** `signIn`: the language chosen on the first screen (first-language.tsx). */
+        language?: unknown
         /** `signOut`: forget the recovery key kept on this Mac too. */
         forgetKey?: unknown
         /** `approvalPick`: which of the three symbols, or null for none of them. */
@@ -26219,7 +26230,7 @@ async function start() {
           case 'signIn': {
             const method = parseMatrixSignInMethod(request.method)
             publish({ ...state, state: 'signing_in', error: null, signInReturned: false, signInBrowser: false })
-            const signedIn = await account.signIn(method)
+            const signedIn = await account.signIn(method, isDesktopLocale(request.language) ? request.language : undefined)
             desktopServices?.capture({ name: 'matrix_signin_finished', properties: { outcome: 'completed' } })
             // Already in front since the browser came back (the account's `returned`); again
             // here in case the person moved away meanwhile. Repeating it is harmless.

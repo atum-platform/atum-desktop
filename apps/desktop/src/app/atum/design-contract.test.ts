@@ -377,7 +377,6 @@ describe('Atum Team Space — R8 company chrome contract', () => {
 describe('Atum chat — adjudicated everyday-message contracts', () => {
   const actions = readFileSync(resolve(ATUM_DIR, '../../matrix/message-actions.tsx'), 'utf8')
   const greeting = readFileSync(resolve(ATUM_DIR, '../../matrix/greeting.tsx'), 'utf8')
-  const starter = readFileSync(resolve(ATUM_DIR, '../../matrix/starter-notice.tsx'), 'utf8')
   const working = readFileSync(resolve(ATUM_DIR, '../../matrix/typing-indicator.tsx'), 'utf8')
   const undecryptable = readFileSync(resolve(ATUM_DIR, '../../matrix/undecryptable-message.tsx'), 'utf8')
 
@@ -389,9 +388,6 @@ describe('Atum chat — adjudicated everyday-message contracts', () => {
     expect(working).toContain('data-matrix-steps-list')
     expect(greeting).toContain('size-(--atum-avatar-lg)')
     expect(greeting).toContain('[font:var(--ak-t-body)] text-(--ak-ink-2)')
-    // A composer notice: inside the composer's glass (STYLE.md §10), not a band of its own.
-    expect(starter).toContain('data-matrix-starter-notice')
-    expect(starter).not.toContain('ProtonAmount')
   })
 })
 
@@ -489,10 +485,9 @@ describe('Atum Shell v2 — one opaque ground, one glass plate, SPEC §1 tokens'
     )
   })
 
-  it('tints the launch screen and the auth window, and paints the welcome on the ground', () => {
+  it('tints the launch screen and the auth window', () => {
     const connecting = readFileSync(resolve(ATUM_DIR, '../../components/gateway-connecting-overlay.tsx'), 'utf8')
     const authFrame = readFileSync(join(ATUM_DIR, 'auth-frame.tsx'), 'utf8')
-    const welcome = readFileSync(join(ATUM_DIR, 'welcome-storyboard.tsx'), 'utf8')
 
     expect(connecting).toContain("'atum-shell atum-launch fixed inset-0")
     expect(connecting).not.toContain('atum-window-ground')
@@ -502,7 +497,6 @@ describe('Atum Shell v2 — one opaque ground, one glass plate, SPEC §1 tokens'
     expect(styles).toContain('--atum-launch-tint: rgba(23, 24, 28, 0.55)')
     expect(styles).toContain('--atum-launch-tint: #F4F5F7')
     expect(authFrame).toContain('atum-window-ground')
-    expect(welcome).toContain('atum-welcome absolute inset-0 z-50 overflow-hidden atum-window-ground')
   })
 
   // `.atum-sidebar` is THE material; chat and workspace carry none and sit on
@@ -1007,19 +1001,23 @@ describe('Atum shell — WS-4 motion contract', () => {
     )
   })
 
-  it('locks the three shell-entrance delays and welcome overlap', () => {
-    expect(styles).toContain('animation-delay: 4800ms')
-    expect(styles).toContain('animation-delay: 4880ms')
-    expect(styles).toContain('animation-delay: 4960ms')
-    expect(styles).toContain('atum-welcome-mark-transit var(--atum-dur-slow) var(--atum-ease) 4400ms both')
+  it('keeps the orientation on Kit tokens in both themes, with its hint in the sheet flow', () => {
+    // No literal colours: the cards follow the theme through the Kit's tokens.
+    const orient = styles.slice(styles.indexOf('.atum-orient {'), styles.indexOf('.atum-orient-cable'))
+    expect(orient).not.toMatch(/#[0-9a-f]{3,8}\b/iu)
+    expect(orient).toContain('background: color-mix(in srgb, var(--ak-ground) 78%, transparent)')
+    // The quiet hint is part of the sheet, never positioned over Skip.
+    const hint = orient.slice(orient.indexOf('.atum-orient-hint {'))
+    expect(hint.slice(0, hint.indexOf('}'))).not.toContain('position: absolute')
+    expect(styles).toContain('atum-orient-mark-transit 480ms')
   })
 
-  it('keeps reduced motion to the welcome fade and a resting working electron', () => {
+  it('keeps reduced motion to the orientation fade and a resting working electron', () => {
     const atom = readFileSync(resolve(ATUM_DIR, '../../components/brand/atum-atom.css'), 'utf8')
 
     expect(styles.match(/Deliberate exemption from the blanket override above/gu)).toHaveLength(1)
-    expect(styles).toContain(".atum-welcome[data-reduced='true'] .atum-welcome-final")
-    expect(styles).toContain('animation: atum-welcome-fade 400ms linear both !important')
+    expect(styles).toContain(".atum-orient[data-reduced='true'][data-handoff='true']")
+    expect(styles).toContain('animation: atum-orient-fade 400ms linear reverse both !important')
     expect(atom).toContain('animation: atum-atom-orbit var(--atum-atom-turn) linear infinite')
     expect(atom).toContain('@media (prefers-reduced-motion: reduce)')
     expect(atom).toContain('.atum-atom-track')

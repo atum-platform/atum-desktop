@@ -2899,6 +2899,19 @@ describe('one-trip sign-in', () => {
     expect(read().userId).toBe('@alice:test')
     expect(read().domain.accessToken).toBe('domain-access')
   })
+  it.each([
+    ['the language chosen in the window over the browser\'s', 'vi', 'vi'],
+    ['the browser\'s language when nobody chose one', undefined, 'en']
+  ] as const)('records %s as the owner language for provisioning', async (_case, chosen, expected) => {
+    const { account, read } = signInFixture()
+    const browser = vi.mocked(authorizeNative).getMockImplementation()!
+    // The browser's sign-in page asked in English (authorization.ts reads its Accept-Language).
+    vi.mocked(authorizeNative).mockImplementation(options =>
+      browser(options.scope === 'openid' ? options : { ...options, prepare: value => options.prepare(value, 'en') })
+    )
+    await expect(account.signIn('google', chosen)).resolves.toEqual({ domain: true })
+    expect(read().signupLanguage).toBe(expected)
+  })
   it('continues the domain callback to Drive in the same browser tab', async () => {
     const domainContinuation = {
       continueTo: vi.fn(async () => 'https://id.test/authorize?client=drive'),

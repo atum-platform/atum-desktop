@@ -976,6 +976,47 @@ export interface Translations {
       castLabel: string
       skipHint: string
     }
+    /** First-run orientation: four cards after sign-in, replayed from Help › How Atum works. */
+    orientation: {
+      label: string
+      next: string
+      start: string
+      skip: string
+      /** Quiet line under the cards while the assistant writes its first message, then once it has. */
+      writing: string
+      ready: string
+      cards: {
+        assistants: { title: string; line: string }
+        work: { title: string; line: string }
+        discover: { title: string; line: string }
+        mac: { title: string; line: string }
+      }
+      /** Words inside the four small pictures. */
+      vignette: {
+        chatBooked: string
+        chatThanks: string
+        chatPhotos: string
+        chatAsk: string
+        chatDone: string
+        workDoc: string
+        workWorking: string
+        workRead: string
+        workDrafted: string
+        workCheck: string
+        discoverApps: string
+        discoverSkills: string
+        discoverAssistants: string
+        moon: string
+        andy: string
+        taylor: string
+        ben: string
+        get: string
+        macClock: string
+        macPlugged: string
+        macAwake: string
+        macTask: string
+      }
+    }
     permissions: {
       later: string
       allow: string
