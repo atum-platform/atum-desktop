@@ -47,3 +47,13 @@ Focused ESLint: exit 0. `git diff --check`: exit 0. Public guard initially refus
 Runtime companion: local commit 309b38727ae04d5e5553e622236e2e403d2137e2 on `fix/work-open-latency-1124`, base 55c226eb66, in the sibling atum-work clone. Client build and touched-file lint exit 0; 21 native provider lifecycle tests exit 0. Runtime web typecheck exits 2 solely for the pre-existing TS2345 in providerSettingsVisibility.test.ts:12; broad precommit knip cannot run with the intentionally filtered install (Expo/mobile/relay/desktop missing), documented in the companion commit. Coordinator owns assembly checks and release.
 
 Intermediates, throwaway homes and runtime dependency/toolchain directories removed before handoff. Work is built-not-live and committed locally only; no push or PR was performed.
+
+## 2026-11-30 follow-up — bounded background start
+
+Owner report: “Work still only loads when i click on it? I thought we did loading in the background so its always available?”
+
+The load check could keep scheduling another two-second wait for the entire session. The scheduler now gives the host up to 30 seconds from account attach to settle and starts the existing hidden owner view on the next check once that budget expires. An idle host still starts at the first two-second check. The deadline uses elapsed time, so a wall-clock correction cannot extend the wait.
+
+A planned desktop update without a Work handoff still blocks speculative startup for that launch. The load deadline only overrides the host-load check, so background startup cannot open a Work runtime that the updater never prepared to resume. Foreground opens still use the existing account and session checks. Electron already restores background throttling after initialization, and the same open path continues to own pairing, teardown and crash recovery.
+
+Fake-timer coverage exercises the idle start and reuse, sustained busy load, early load recovery, a foreground open during the wait, sign-out and Work off, and a planned-update gate held past the deadline. The Work Electron and lifecycle suites passed 282 tests with 3 skipped, and touched-file ESLint passed. This checkpoint is for local verification and coordinator handoff.
