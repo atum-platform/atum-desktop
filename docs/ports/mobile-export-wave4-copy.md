@@ -1133,3 +1133,18 @@ words. The timeline shows a voice note with the same player, so `play`, `pause`,
   - **Not run:** the whole-project `npm run typecheck` and `npm run lint`. Hosted CI runs them.
 - **Outbound guard:** `python3 scripts/public_guard.py --base origin/main --head HEAD` passed on `44c15abf` (1 new
   commit). It checks raw paths and modes, ancestry, identifiers, secrets (gitleaks found no leaks) and metadata.
+
+## Wave 4q: refresh
+
+Branch `feat/mobile-export-wave4q-refresh`, stacked on wave 4p (`feat/mobile-export-voice-note`, `78e331a4`) with desktop
+main `af47d7fe` (#200) merged in. It refreshes the public keys wave 4p found stale and gives the phone its own
+microphone line. Producer inputs are on atum-app `chore/mobile-export-wave4q-keys`, which starts from wave 4p's
+`1524f5f2`. Both are local only. The record is in `wave4q/README.md` there.
+
+### Desktop change: a phone line in the voice note's table
+
+`V.microphoneDenied` names the Mac's System Settings. On iPhone the app is called Settings. Desktop's
+`apps/desktop/src/matrix/voice-note/copy.ts` now also holds `microphoneDeniedPhone`: "Allow microphone access in
+Settings, then try again." The composer and the player never read it, so desktop shows the same words as before. The
+table is English only, so vi, ja, zh and zh-Hant repeat the English, as for the other 17 voice note keys. No
+translation was written.

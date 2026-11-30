@@ -16,7 +16,13 @@ export interface MatrixVoiceNoteCopy {
   send: string
   starting: string
   preparing: string
+  /** Microphone denied or blocked, naming the Mac's System Settings. */
   microphoneDenied: string
+  /**
+   * The same line for the iPhone app, whose settings app is called Settings. Desktop never shows it; the
+   * mobile export carries it so the phone has its own denied line.
+   */
+  microphoneDeniedPhone: string
   tooShort: string
   recordFailed: string
   sendFailed: string
@@ -39,6 +45,7 @@ const en: MatrixVoiceNoteCopy = {
   starting: 'Starting microphone…',
   preparing: 'Preparing voice note…',
   microphoneDenied: 'Allow microphone access in System Settings, then try again.',
+  microphoneDeniedPhone: 'Allow microphone access in Settings, then try again.',
   tooShort: 'Record for at least half a second.',
   recordFailed: 'Could not record. Try again.',
   sendFailed: 'Could not send. Try again.',
