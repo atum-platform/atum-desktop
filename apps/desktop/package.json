@@ -157,7 +157,7 @@
   },
   "devDependencies": {
     "matrix-js-sdk": "42.4.0",
-    "@matrix-org/matrix-sdk-crypto-wasm": "18.8.0",
+    "@matrix-org/matrix-sdk-crypto-wasm": "18.9.2",
     "openid-client": "6.8.8",
     "fake-indexeddb": "6.2.5",
     "jose": "^6.2.12",
