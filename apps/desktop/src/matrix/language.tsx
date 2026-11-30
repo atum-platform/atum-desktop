@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { NoticeBand } from '@/components/ui/error-state'
@@ -10,6 +10,7 @@ import { desktopLocaleFor } from '../../shared/desktop-locale'
 import type { MatrixSnapshot } from '../../shared/matrix'
 
 import { useMatrixDisplaySetting } from './display-settings'
+import { forgetFirstLanguage, pendingFirstLanguage } from './first-language'
 
 /**
  * Signed-out presentation only. Never seed an account from this unowned global key. Until
@@ -61,9 +62,44 @@ export function MatrixLanguageProvider({ snapshot, children }: { snapshot: Matri
 
 function MatrixLanguageProjection({ snapshot }: { snapshot: MatrixSnapshot }) {
   const { applyLocale } = useI18n()
-  const language = snapshot.displayPreferences?.language?.value ?? DEFAULT_LOCALE
+  // The first screen's choice (first-language.tsx) speaks from the first signed-in frame, and is
+  // written to the account once it can take it: the app, the account and the assistants then
+  // all use it. Only that one choice, once, seeds an account; never the signed-out window key.
+  const [first, setFirst] = useState(pendingFirstLanguage)
+  const saved = snapshot.displayPreferences?.language
+  const language = first ?? saved?.value ?? DEFAULT_LOCALE
+  const identity = snapshot.identity
+  const written = useRef(false)
 
   useEffect(() => applyLocale(language), [applyLocale, language])
+
+  useEffect(() => {
+    if (!first) {
+      return
+    }
+
+    // The account speaks it now: the window follows the account again.
+    if (saved?.value === first) {
+      forgetFirstLanguage()
+      setFirst(undefined)
+
+      return
+    }
+
+    if (!identity || !saved?.writable || snapshot.state !== 'ready' || written.current) {
+      return
+    }
+
+    written.current = true
+    void window.atumMatrix.command({ kind: 'displayPreference', identity, field: 'language', value: first }).then(
+      () => forgetFirstLanguage(),
+      () => {
+        // Settings can still change it; the window stops overriding the account's value.
+        forgetFirstLanguage()
+        setFirst(undefined)
+      }
+    )
+  }, [first, identity, saved?.value, saved?.writable, snapshot.state])
 
   return null
 }
