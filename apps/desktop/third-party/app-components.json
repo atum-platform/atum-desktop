@@ -189,7 +189,7 @@
   "rust": [
     {
       "package": "@matrix-org/matrix-sdk-crypto-wasm",
-      "version": "18.8.0",
+      "version": "18.9.2",
       "what": "pkg/matrix_sdk_crypto_wasm_bg.wasm, compiled from Rust",
       "file": "rust/matrix-sdk-crypto-wasm-18.8.0.txt"
     }
