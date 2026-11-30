@@ -36,6 +36,7 @@ import type { MatrixOwnerLocationView } from '../../shared/matrix-owner-location
 import type { MatrixPageId } from '../../shared/matrix-pages'
 import { matrixStoreHoldsCloudItems } from '../../shared/matrix-store-schedules'
 
+import { isNativeMatrixAgentRuntime } from './agent-desk-model'
 import { agentStatus } from './agent-roster'
 import { AppBotSettings } from './app-bots/settings'
 import { openAssistantCard } from './assistant-card/store'
@@ -920,7 +921,7 @@ function AdvancedTools({
   const mcpBridge = window.atumMatrix?.agentMcp
 
   const mcpAgents = useMemo(
-    () => (mcpBridge ? (snapshot.agents ?? []).filter(agent => agent.runtime === 'hermes') : []),
+    () => (mcpBridge ? (snapshot.agents ?? []).filter(agent => isNativeMatrixAgentRuntime(agent.runtime)) : []),
     [mcpBridge, snapshot.agents]
   )
 
@@ -1090,7 +1091,7 @@ export function workMcpAssistant(
     return undefined
   }
 
-  const hosted = (snapshot.agents ?? []).filter(agent => agent.runtime === 'hermes')
+  const hosted = (snapshot.agents ?? []).filter(agent => isNativeMatrixAgentRuntime(agent.runtime))
   const primary = primaryAgent(snapshot)
   const agent = hosted.find(each => each.principal === primary?.principal) ?? hosted[0]
 
