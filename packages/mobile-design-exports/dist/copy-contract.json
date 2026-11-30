@@ -8279,6 +8279,7 @@
     "src.matrix.updates.copy.copy.whatsNew": [],
     "src.matrix.voice-note.copy.copies.discard": [],
     "src.matrix.voice-note.copy.copies.microphoneDenied": [],
+    "src.matrix.voice-note.copy.copies.microphoneDeniedPhone": [],
     "src.matrix.voice-note.copy.copies.ok": [],
     "src.matrix.voice-note.copy.copies.pause": [],
     "src.matrix.voice-note.copy.copies.play": [],

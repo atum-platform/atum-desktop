@@ -131360,31 +131360,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thorough"
+            "value": "High"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "じっくり"
+            "value": "High"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kỹ"
+            "value": "High"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "深入"
+            "value": "High"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "深入"
+            "value": "High"
           }
         }
       }
@@ -131394,31 +131394,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Quick"
+            "value": "Low"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "速く"
+            "value": "Low"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nhanh"
+            "value": "Low"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "快速"
+            "value": "Low"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "快速"
+            "value": "Low"
           }
         }
       }
@@ -131428,31 +131428,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Maximum"
+            "value": "Max"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "最大"
+            "value": "Max"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tối đa"
+            "value": "Max"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "最大"
+            "value": "Max"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "最大"
+            "value": "Max"
           }
         }
       }
@@ -131462,31 +131462,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Balanced"
+            "value": "Medium"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "バランス"
+            "value": "Medium"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cân bằng"
+            "value": "Medium"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "均衡"
+            "value": "Medium"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "均衡"
+            "value": "Medium"
           }
         }
       }
@@ -131496,31 +131496,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Instant"
+            "value": "Minimal"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "即答"
+            "value": "Minimal"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tức thì"
+            "value": "Minimal"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "即时"
+            "value": "Minimal"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "即時"
+            "value": "Minimal"
           }
         }
       }
@@ -131536,25 +131536,25 @@
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "オフ"
+            "value": "Off"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tắt"
+            "value": "Off"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "关闭"
+            "value": "Off"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "關閉"
+            "value": "Off"
           }
         }
       }
@@ -131564,31 +131564,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Extra thorough"
+            "value": "Extra High"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "さらにじっくり"
+            "value": "Extra High"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Rất kỹ"
+            "value": "Extra High"
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "更深入"
+            "value": "Extra High"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "更深入"
+            "value": "Extra High"
           }
         }
       }
@@ -132584,31 +132584,31 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Uses more Protons than GPT-6.1 Terra."
+            "value": "Uses more Protons than Atum’s own models."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "GPT-6.1 Terra より多くの Proton を使います。"
+            "value": "Atum のモデルより多くの Proton を使います。"
           }
         },
         "vi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tốn nhiều Proton hơn GPT-6.1 Terra."
+            "value": "Tốn nhiều Proton hơn các mô hình của Atum."
           }
         },
         "zh": {
           "stringUnit": {
             "state": "translated",
-            "value": "比 GPT-6.1 Terra 用更多 Proton。"
+            "value": "比 Atum 自己的模型用更多 Proton。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "比 GPT-6.1 Terra 用更多 Proton。"
+            "value": "比 Atum 自己的模型用更多 Proton。"
           }
         }
       }
@@ -149103,6 +149103,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Allow microphone access in System Settings, then try again."
+          }
+        }
+      }
+    },
+    "src.matrix.voice-note.copy.copies.microphoneDeniedPhone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in Settings, then try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in Settings, then try again."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in Settings, then try again."
+          }
+        },
+        "zh": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in Settings, then try again."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow microphone access in Settings, then try again."
           }
         }
       }

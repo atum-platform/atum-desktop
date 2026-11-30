@@ -1148,3 +1148,91 @@ microphone line. Producer inputs are on atum-app `chore/mobile-export-wave4q-key
 Settings, then try again." The composer and the player never read it, so desktop shows the same words as before. The
 table is English only, so vi, ja, zh and zh-Hant repeat the English, as for the other 17 voice note keys. No
 translation was written.
+
+### Counts
+
+- **Added 1, refreshed 8, removed 0.** Catalog **4377 → 4378**. `copy-contract.json` gains 1 parameter entry (no
+  arguments) and no exact-value selectors. The inventory, glyphs, copy map and `atum-kit-tokens.json` are unchanged.
+  The voice note's inventory row lists the `copies` table, not its keys. No rekeys.
+
+`E` = `src.matrix.model-picker-copy.COPY.efforts`.
+
+| Key | Was (en / vi) | Now | Desktop source |
+|---|---|---|---|
+| `E.none` | Off / Tắt | Off | #195, 4752d6f8 |
+| `E.minimal` | Instant / Tức thì | Minimal | #195 |
+| `E.low` | Quick / Nhanh | Low | #195 |
+| `E.medium` | Balanced / Cân bằng | Medium | #195 |
+| `E.high` | Thorough / Kỹ | High | #195 |
+| `E.xhigh` | Extra thorough / Rất kỹ | Extra High | #195 |
+| `E.max` | Maximum / Tối đa | Max | #195 |
+| `src.matrix.model-picker-copy.COPY.shelfCostlyDetail` | Uses more Protons than GPT-6.1 Terra. | Uses more Protons than Atum’s own models. | #186, fcdc52e3 |
+| `src.matrix.voice-note.copy.copies.microphoneDeniedPhone` (added) | — | Allow microphone access in Settings, then try again. | this branch |
+
+- **The thinking levels are English in every locale.** That is how desktop shows them. `PROVIDER_EFFORT_LABELS` in
+  `model-picker-copy.ts` holds the provider's own words, the same ones Work shows, and the owner decided on
+  2026-11-29 not to translate them. Only the heading (`E`'s sibling `effort`, "Thinking") follows the app's
+  language. So vi, ja, zh and zh-Hant lose their earlier translations (Nhanh, 速く, 快速 and so on). That matches
+  desktop. It is not a missing translation.
+- **`shelfCostlyDetail`** is translated on desktop in all five locales, and the export carries all five.
+- **`microphoneDeniedPhone`** is English in all five locales, because desktop's table has no translations.
+
+### Contact keys: not refreshed
+
+`desktop.atum.roster.addFriends` and `src.matrix.roster-create-copy.copies.{addFriend,addFriendBody,addFriendTitle,handleLabel,handlePlaceholder}`
+keep their wave 4n words ("Add friends", "Enter an @name", and so on). Desktop #195 (a5606a08) changed them to "Add
+contacts" and "@name or email", because desktop finds people by exact email (`apps/desktop/src/matrix/people.ts:47-62`,
+`:247-283`). The phone can't. On `atum-mobile` `abd0b9c9`:
+
+- Add friend accepts only a handle. `HomeAddFriendPolicy.handle` (`ios/App/LiveRosterRows.swift:18-23`) trims the
+  input, drops the `@` and builds a `NativeHandle`. `HomeScreen.swift:2397` reads it as `findableHandle`, and the
+  button stays disabled without one (`:2299`).
+- Start chat's query (`ios/Sources/AtumChat/StartChatQuery.swift:7-25`) is a handle, a Matrix ID or text. A typed
+  email address is `.text`, which "finds no one new" (`:14`).
+- The only lookup is by handle. `NativeDomainClient.aliasLookup(handle:)`
+  (`ios/Sources/AtumNativeAPI/NativeDomainClient.swift:601-616`) sends `handle=` and nothing else.
+- Company invites say so outright. `CompanyInvites.swift:130-131`: "the desktop's email row needs wire 1.9, which the
+  phone does not send".
+
+Taking the new words would put "@name or email" on a field that finds no one by email. The keys stay on the drift list
+in `wave4q/splice4-drift.mjs`. Refresh them once the phone looks people up by email.
+
+### Gaps
+
+- **The six contact keys** above stay stale against desktop on purpose.
+- **The phone must switch keys for the denied line.** `V.microphoneDenied` is still exported with the Mac's words,
+  because wave 4p's lane may already pin it and dropping it would be a removal. The phone should read
+  `V.microphoneDeniedPhone` instead. `V.microphoneDenied` can be retired once nothing on the phone reads it.
+- **Not translated:** `microphoneDeniedPhone`, like the other voice note keys.
+- `src.matrix.chat-copy.copies.notSentOffline` stays deprecated and frozen, as in wave 4p.
+
+### For the phone repin
+
+- **Manifest SHA-256: `fad3f9507fe34a51065cdb454832df0cdb65aef80fc5af33cec5e923a9515e55`** (was
+  `68f76b3c4153a8979694a821cd8b8b67a6acb2882953c2dfbd2766fcff8a851e`).
+- `Localizable.xcstrings`: `a2e5b76dbea1fef6809ac286ab7123e6e0d39445b5bb48c4a7874b691502e976` (was `f58ab6d5…`)
+- `copy-contract.json`: `2fe2d8707924be3b1c8aa7f4a6c3865c3159c0f8bb6ef401d20e35f18017c45a` (was `154631ad…`)
+- `copy-inventory.json`: unchanged, `aa198f17…`
+- `schemaVersion` 1, 44 members, and all hashes match.
+- No Swift source or test on the phone (`abd0b9c9`) spells out the old effort words. "GPT-6.1 Terra" shows up there
+  only as a model's display name, not in the shelf line. So the refresh needs no phone test changes beyond the pin
+  itself.
+
+### Checks
+
+- **Producer.** Run in a scratch root holding this tree's `apps/desktop` and `packages/atum-kit` (`git archive b8448094`)
+  and the producer package without `dist`, with dependencies from an installed desktop checkout, on Node 22.23.1. The
+  eleven usual throwaway `circle` glyph aliases were added for this run only.
+  - `export.mjs` 0 and `--check` 0.
+  - `node --test --test-concurrency=1 test/*.test.mjs` passed 56/56, including the new wave 4q test.
+  - `wave4q/splice4-drift.mjs` printed `{"added":1,"refreshed":8,"removed":0,"strings":4378}`. Two trial runs into
+    fresh copies of wave 4p's dist came out byte-identical to each other and to this dist.
+  - `packages/atum-kit` `scripts/build.mjs --check` exited 0.
+- **Phone importer.** `validate()` from `atum-mobile` `scripts/import-design-exports` (`abd0b9c9`) accepts this dist,
+  all 45 files. It was called directly, so nothing was installed.
+- **Desktop, scoped.** The borrowed `node_modules` is the same one wave 4p used.
+  - ESLint 9.39.4 on `voice-note/copy.ts`, `composer.tsx` and `player.tsx`: 0 problems.
+  - Vitest 4.1.12 on `voice-note/composer.test.tsx`, `rich-row.test.tsx`, `mobile-copy.test.ts`,
+    `no-meta-notice-copy.test.ts`, `vietnamese-copy-guard.test.tsx` and `i18n/brand-copy.test.ts`: 6 files and 53
+    tests, and all pass. The composer test still finds desktop's "System Settings" line.
+  - **Not run:** the whole-project `npm run typecheck` and `npm run lint`. Hosted CI runs them.
