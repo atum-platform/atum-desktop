@@ -178,13 +178,14 @@ export function MatrixRailAccount({
               data-matrix-rail-account
               type="button"
             >
-              <span className="atum-rail-account-face grid size-9 place-items-center">
-                <OwnAvatar className="size-9 rounded-full text-[0.8125rem]" snapshot={snapshot} />
+              {/* A 24px face in the rail's 36px frame, the nav glyphs' weight (owner 2026-11-30). */}
+              <span className="atum-rail-account-face grid size-6 place-items-center" data-matrix-rail-account-face>
+                <OwnAvatar className="size-6 rounded-full text-[0.625rem]" snapshot={snapshot} />
               </span>
               {attentionLabel && (
                 <span
                   aria-hidden
-                  className="absolute top-0.5 right-0.5 size-2 rounded-full bg-(--atum-danger) animate-in fade-in-0 duration-150 motion-reduce:animate-none"
+                  className="absolute top-1 right-1 size-2 rounded-full bg-(--atum-danger) animate-in fade-in-0 duration-150 motion-reduce:animate-none"
                   data-matrix-attention-badge="danger"
                 />
               )}

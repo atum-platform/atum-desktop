@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Tip } from '@/components/ui/tooltip'
 import type { Locale } from '@/i18n'
-import { AlertCircle, CircleArrowDown, Download, Refresh, Spinner } from '@/lib/icons'
+import { AlertCircle, Download, Refresh, Spinner } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import type { MatrixDesktopServicesBridge } from '../../../shared/matrix-desktop-services'
@@ -44,9 +44,9 @@ interface Props {
 }
 
 /**
- * The update control at the rail's foot: one rail-sized button with one kit glyph, drawn like the
- * destinations above it (Phosphor Light, muted ink, the same 36px target). Only a downloaded update
- * raises it to full ink with the rail's ink dot, and only a failure takes the danger colour. The
+ * The update control at the rail's foot: the destinations' 36px, r8 frame (shown on hover only)
+ * around one 24px circle with a 14px kit glyph, or a 20px ring while it downloads. A downloaded
+ * update fills the circle with ink, and only a failure takes the danger colour. The
  * restart choices, the countdown and what's new live in the dialog it opens, never in the rail.
  */
 export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHistory }: Props) {
@@ -171,21 +171,13 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
         <button
           aria-disabled={disabled || undefined}
           aria-label={label}
-          className={cn(
-            'atum-nav-item relative',
-            glyph === 'ready' && 'text-(--atum-ink)',
-            glyph === 'error' && 'text-(--atum-danger)',
-            disabled && 'cursor-default'
-          )}
+          className={cn('atum-nav-item relative', disabled && 'cursor-default')}
           data-atum-update-glyph={glyph}
           data-icon-only
           onClick={() => void handleAction()}
           type="button"
         >
           <RailUpdateGlyphMark glyph={glyph} percent={state.downloadPercent} />
-          {glyph === 'ready' && (
-            <span aria-hidden className="absolute top-1 right-1 size-2 rounded-full bg-(--atum-ink)" data-atum-nav-badge="unread" />
-          )}
         </button>
       </Tip>
       {showStatus && <span className="sr-only" role="status">{status}</span>}
@@ -223,27 +215,47 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
   )
 }
 
+/**
+ * What the rail's 36px frame holds for the update: a 20px ring while it waits or downloads, else a
+ * 24px circle with a 14px glyph, filled with ink once the update is downloaded (owner 2026-11-30).
+ */
 function RailUpdateGlyphMark({ glyph, percent }: { glyph: RailUpdateGlyph; percent: number | null }) {
   switch (glyph) {
     case 'checking':
 
     case 'restarting':
-      return <Spinner aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
+      return <Spinner aria-hidden className="atum-rail-foot-ring animate-spin motion-reduce:animate-none" size={20} />
 
     case 'downloading':
-      return <Spinner aria-hidden className="size-4" value={percent} />
-
-    case 'available':
-      return <Download aria-hidden className="size-4" />
-
-    case 'ready':
-      return <CircleArrowDown aria-hidden className="size-4" />
-
-    case 'error':
-      return <AlertCircle aria-hidden className="size-4" />
+      return <Spinner aria-hidden className="atum-rail-foot-ring" size={20} value={percent} />
 
     default:
-      return <Refresh aria-hidden className="size-4" />
+      return (
+        <span
+          aria-hidden
+          className="atum-rail-foot-circle"
+          data-atum-update-circle
+          data-tone={glyph === 'ready' || glyph === 'error' ? glyph : undefined}
+        >
+          <RailUpdateCircleGlyph glyph={glyph} />
+        </span>
+      )
+  }
+}
+
+function RailUpdateCircleGlyph({ glyph }: { glyph: RailUpdateGlyph }) {
+  switch (glyph) {
+    // Available and ready share the arrow; the ink fill is what says it is ready.
+    case 'available':
+
+    case 'ready':
+      return <Download aria-hidden size={14} />
+
+    case 'error':
+      return <AlertCircle aria-hidden size={14} />
+
+    default:
+      return <Refresh aria-hidden size={14} />
   }
 }
 
