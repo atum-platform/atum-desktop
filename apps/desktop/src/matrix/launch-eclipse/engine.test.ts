@@ -13,6 +13,8 @@ import {
 
 const home = { x: 720, y: 400, r: 96 }
 const dest = { x: 344, y: 24, r: 14 / MARK.face }
+/** The title bar's bare Atum mark (a 20 px glyph at the left of the bar). */
+const glyph = { bare: true, x: 122, y: 24, r: 10 / MARK.face }
 
 function run(direction: EclipseDirection, script: [seconds: number, input: Partial<EclipseInputs>][], reduced = false) {
   const state = createEclipse(direction, reduced)
@@ -45,7 +47,7 @@ const landed: [number, Partial<EclipseInputs>][] = [...finale, [eclipseFlightMs(
 const passedAll: [number, Partial<EclipseInputs>][] = [...finale, [eclipseFlightMs(false) / 1000 + 1.5, { dest, phase: 'leaving' }]]
 
 describe('launch eclipse', () => {
-  it.each(['totality', 'approach'] as const)('%s lands as the brand mark, the size of the header’s face', direction => {
+  it.each(['totality', 'approach'] as const)('%s lands as the brand mark, the size of the face it lands on', direction => {
     const { frame, state } = run(direction, landed)
 
     expect(frame.center.x).toBeCloseTo(dest.x, 0)
@@ -64,11 +66,52 @@ describe('launch eclipse', () => {
     expect(state.landing).toBe(false)
   })
 
-  it('then dissolves into the header’s own face glyph', () => {
+  it('then dissolves into the face it landed on', () => {
     const { frame, state } = run('totality', passedAll)
 
     expect(state.landing).toBe(true)
     expect(frame.opacity).toBeLessThan(0.01)
+  })
+
+  it.each(['totality', 'approach'] as const)('%s lands bare on the title bar’s Atum mark: no dark face, the moon cut out', direction => {
+    // Just before the bare dissolve begins (it leads the window's reveal by a beat).
+    const { frame, state } = run(direction, [...finale, [eclipseFlightMs(false) / 1000 - 0.2, { dest: glyph, phase: 'leaving' }]])
+
+    expect(frame.center.x).toBeCloseTo(glyph.x, 0)
+    expect(frame.center.y).toBeCloseTo(glyph.y, 0)
+    expect(frame.r).toBeCloseTo(glyph.r, 1)
+    expect(frame.beadDisc).toBeCloseTo(1, 2)
+    expect(frame.face).toBe(0)
+    expect(frame.cut).toBeCloseTo(1, 2)
+    expect(frame.corona).toBeLessThan(0.01)
+    expect(frame.opacity).toBeCloseTo(1, 2)
+    expect(state.landing).toBe(false)
+  })
+
+  it('dissolves a bare landing with the window’s reveal, all but gone as the reveal ends', () => {
+    const flight = eclipseFlightMs(false) / 1000
+    // The reveal starts as the flight ends and lasts 300 ms (startup-screen.tsx).
+    const atReveal = run('totality', [...finale, [flight, { dest: glyph, phase: 'leaving' }]])
+    const afterReveal = run('totality', [...finale, [flight + 0.3, { dest: glyph, phase: 'leaving' }]])
+
+    expect(atReveal.state.landing).toBe(true)
+    expect(atReveal.frame.opacity).toBeGreaterThan(0.4)
+    expect(afterReveal.frame.opacity).toBeLessThan(0.05)
+    expect(afterReveal.frame.center.x).toBeCloseTo(glyph.x, 0)
+  })
+
+  it('never cuts the moon on a face landing', () => {
+    const { frame } = run('totality', landed)
+
+    expect(frame.cut).toBe(0)
+  })
+
+  it('fades where it is with reduced motion, whatever mark it was given', () => {
+    const { frame } = run('totality', [...finale, [eclipseFlightMs(false) / 1000 + 0.5, { dest: glyph, phase: 'leaving' }]], true)
+
+    expect(frame.center.x).toBeCloseTo(home.x, 0)
+    expect(frame.center.y).toBeCloseTo(home.y, 0)
+    expect(frame.opacity).toBeLessThan(0.02)
   })
 
   it('flashes the diamond ring once every check has passed', () => {

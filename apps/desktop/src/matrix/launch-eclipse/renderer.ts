@@ -3,7 +3,8 @@ import { type EclipseFrame, MARK } from './engine'
 /**
  * One fragment shader draws the eclipse over the launch's night (`.atum-launch-nun`, which
  * lifts on its own). The mark's geometry is exact; light is added on top and fades away, so
- * the last frame is the brand mark in its round face.
+ * the last frame is the brand mark: in its round face, or bare (the moon cut out, `uCut`) for
+ * the title bar's glyph.
  */
 const VERT = 'attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }'
 
@@ -12,7 +13,7 @@ precision highp float;
 uniform vec2 uCenter; uniform float uR; uniform float uTime;
 uniform vec2 uMoon; uniform float uMoonR; uniform float uSun; uniform float uCorona; uniform float uCool;
 uniform vec2 uBead; uniform float uBeadGlow; uniform float uBeadDisc; uniform float uFlash;
-uniform float uFace; uniform vec4 uBaily[5];
+uniform float uFace; uniform float uCut; uniform vec4 uBaily[5];
 const vec3 SUN = vec3(0.937, 0.933, 0.918);
 const vec3 MOON = vec3(0.078, 0.075, 0.067);
 const vec3 NIGHT = vec3(0.043, 0.039, 0.035);
@@ -71,6 +72,8 @@ void main(){
   float moonVis = moonD * max(uSun * (1.0 - smoothstep(1.02, 1.32, r)), uFace);
   // In totality the moon is the night itself (the launch's night, #0b0a09); it becomes the mark's
   // moon colour only as the mark's round face forms around it.
+  // Landing on the bare glyph the moon is cut out instead: only the ring and the dot remain.
+  moonVis *= 1.0 - uCut;
   col = mix(col, mix(NIGHT, MOON, uFace), moonVis); alpha = max(alpha, moonVis);
 
   float beadD = (1.0 - smoothstep(BEAD_R - aa, BEAD_R + aa, length(p - MARK_BEAD))) * uBeadDisc * uSun;
@@ -112,6 +115,7 @@ const UNIFORMS = [
   'uBeadDisc',
   'uFlash',
   'uFace',
+  'uCut',
   'uBaily'
 ] as const
 
@@ -197,6 +201,7 @@ export function createEclipseRenderer(canvas: HTMLCanvasElement): EclipseRendere
       gl.uniform1f(at.uBeadDisc, frame.beadDisc)
       gl.uniform1f(at.uFlash, frame.flash)
       gl.uniform1f(at.uFace, frame.face)
+      gl.uniform1f(at.uCut, frame.cut)
       frame.baily.forEach(([x, y, s], i) => baily.set([x, y, s, 0], i * 4))
       gl.uniform4fv(at.uBaily, baily)
       gl.clearColor(0, 0, 0, 0)
