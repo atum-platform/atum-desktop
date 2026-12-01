@@ -59,10 +59,9 @@ export function AppCatalogAvatar({
         data-app-catalog-avatar
         data-face="app"
         onError={() => setFailedUrl(imageUrl)}
+        // Artwork brings its own ground: nothing is painted under it, so art with its own clear
+        // corners shows no coloured rim inside the squircle (owner 2026-12-01).
         src={imageUrl}
-        // As an app's face: artwork drawn round or with clear corners sits on its accent, so the
-        // face still reads as the app's squircle (STYLE.md §5).
-        style={app.accent ? { backgroundColor: app.accent } : undefined}
       />
     )
   }
