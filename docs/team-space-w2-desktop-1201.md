@@ -375,7 +375,7 @@ Run from `apps/desktop`, with `node_modules` symlinked to shared-deps.
 | `npx vitest run src/matrix/app.test.tsx` | 493 passed |
 | `npm run typecheck` | clean (exit 0) |
 | `eslint --quiet` on every changed file | clean (exit 0) |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | see the commit's guard note |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS, exit 0 checked directly (15 commits at `2e0f7deb`) |
 
 New behaviour tests:
 
