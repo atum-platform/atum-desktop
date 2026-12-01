@@ -257,7 +257,7 @@ Run from `apps/desktop`, with `node_modules` symlinked to shared-deps.
 | `npm run typecheck` (boundary, plus `tsc` for `.`, consumer-browser and electron) | clean |
 | `eslint --quiet` on every changed file | clean, apart from the `import()` type in `shared/matrix.ts:2218`, which predates this branch |
 | `scripts/third-party-notices.test.mjs` | 34 passed, 1 failed: `package_not_installed: react-router-dom`, because shared-deps `node_modules` has no such package (environmental) |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | GUARD_RESULT |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS, exit 0 checked directly (10 commits). A test UUID ending in twelve digits tripped the account-ID pattern; the fixture was changed and the round 3 commits folded into one |
 
 New behaviour tests:
 
