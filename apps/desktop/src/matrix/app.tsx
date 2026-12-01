@@ -1028,6 +1028,15 @@ function MatrixEventMessageBubble() {
       }
     : undefined
 
+  // Mattermost's "Mark as Unread" on a Team Space message in the channel itself (a thread keeps its own
+  // read state): a private return point there, never a rewound receipt.
+  const onMarkUnread = actionable && action && !local && !message.thread && !action.threadRootId &&
+    (action.room.companyChannel || action.room.companyConversation) && message.id.startsWith('$')
+    ? () => void window.atumMatrix
+        .command({ kind: 'markUnreadFrom', roomId: action.room.id, eventId: message.id })
+        .catch(action.fail)
+    : undefined
+
   // A person's words in a public company channel can become a task that links back here.
   const captureCard = action?.captureCard
 
@@ -1207,6 +1216,7 @@ function MatrixEventMessageBubble() {
         onEdit={actionable && text && ready ? () => action.composer?.editMessage(message) : undefined}
         onFindAnswer={action.recover && action.room.assistant && !local && !answered ? recovery.recover : undefined}
         onForward={onForward}
+        onMarkUnread={onMarkUnread}
         onPin={onPin}
         onRetry={retryOwn}
         pinned={pinned}
@@ -1226,6 +1236,7 @@ function MatrixEventMessageBubble() {
         label={menuLabel}
         link={stableMessageLink}
         onForward={onForward}
+        onMarkUnread={onMarkUnread}
         onPin={onPin}
         onReport={reason =>
           window.atumMatrix
@@ -1252,6 +1263,7 @@ function MatrixEventMessageBubble() {
         label={menuLabel}
         link={stableMessageLink}
         onForward={onForward}
+        onMarkUnread={onMarkUnread}
         onPin={onPin}
         pinned={pinned}
         pinning={pinning}
@@ -5418,7 +5430,7 @@ function Conversation({
 
       clearExactMatrixHistoryReveal(historyReveal)
 
-      if (failed) {failRef.current(new Error(historyReveal.owner === 'pinned'
+      if (failed && historyReveal.owner !== 'unread') {failRef.current(new Error(historyReveal.owner === 'pinned'
         ? 'matrix_pinned_message_unavailable' : 'matrix_company_search_result_unavailable'))}
     }
 
@@ -5600,12 +5612,33 @@ function Conversation({
     room && (room.roomType === MATRIX_COMPANY_CHANNEL_TYPE || isCompanyConversationRoom(room))
   )
 
+  // Mattermost returns to a Mark as Unread point on every device. One older than the loaded window is
+  // brought in by the same bounded scrollback that search and pins use, once per room visit.
+  const unreadFromEventId = teamSpaceTranscript ? snapshot.unreadFromEventId : undefined
+  const unreadFromRevealed = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!unreadFromEventId || !room) {
+      return
+    }
+
+    const key = `${room.id}\0${unreadFromEventId}`
+
+    if (unreadFromRevealed.current === key || snapshot.messages.some(message => message.id === unreadFromEventId)) {
+      return
+    }
+
+    unreadFromRevealed.current = key
+    revealMatrixHistoryMessage(room.id, unreadFromEventId, 'unread', undefined, accountKey)
+  }, [accountKey, room, snapshot.messages, unreadFromEventId])
+
   const firstUnreadId = matrixFirstUnreadMessageId(
     snapshot.messages,
     snapshot.readMarkerEventId,
     teamSpaceTranscript && room?.unread
       ? teamSpaceFirstUnreadMessageId(snapshot.messages, room.unreadNotifications ?? 1)
-      : undefined
+      : undefined,
+    teamSpaceTranscript ? snapshot.unreadFromEventId : undefined
   )
 
   const { messages, latestAnswerId, latestOwnId, matchedEchoes, unansweredMessage, workingLine } = useMemo(() => {

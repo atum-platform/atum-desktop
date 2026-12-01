@@ -39,6 +39,7 @@ import {
   Flag,
   Forward,
   Info,
+  Mail,
   Messages,
   MoodSmile,
   MoreHorizontal,
@@ -385,6 +386,8 @@ interface MatrixMessageMenuItemsProps {
   onEdit?: () => void
   onFindAnswer?: () => void
   onForward?: () => void
+  /** Mattermost's "Mark as Unread": the channel reads unread from this message on. */
+  onMarkUnread?: () => void
   onPin?: () => void
   onRetry?: () => void
   pinned?: boolean
@@ -409,6 +412,7 @@ function MatrixMessageMenuItems({
   onEdit,
   onFindAnswer,
   onForward,
+  onMarkUnread,
   onPin,
   onRetry,
   pinned,
@@ -443,6 +447,12 @@ function MatrixMessageMenuItems({
         </Item>
       )}
       {link && <CopyButton appearance={copyAppearance} haptic={false} label={messageLink.copyLink} text={link} />}
+      {onMarkUnread && (
+        <Item data-matrix-mark-unread-from onSelect={onMarkUnread}>
+          <Mail aria-hidden />
+          {copy.markUnread}
+        </Item>
+      )}
       {saved && (
         <Item disabled={saved.busy} onSelect={saved.onSelect}>
           {saved.active ? <BookmarkFilled aria-hidden /> : <Bookmark aria-hidden />}
@@ -535,7 +545,7 @@ export function MatrixMessageMenu({
   const copy = useChatCopy()
   const inContextMenu = useContext(ContextMenuScope)
   const [confirming, setConfirming] = useState<'delete' | 'report' | null>(null)
-  const { link, onEdit, onFindAnswer, onForward, onPin, onRetry, readAloud, saved, text, toCard } = items
+  const { link, onEdit, onFindAnswer, onForward, onMarkUnread, onPin, onRetry, readAloud, saved, text, toCard } = items
   const { react } = items
 
   if (
@@ -547,6 +557,7 @@ export function MatrixMessageMenu({
     !onRetry &&
     !onFindAnswer &&
     !onForward &&
+    !onMarkUnread &&
     !onPin &&
     !readAloud &&
     !saved &&

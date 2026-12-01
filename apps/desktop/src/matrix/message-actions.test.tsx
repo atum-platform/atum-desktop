@@ -95,6 +95,21 @@ describe('answer menu', () => {
   })
 })
 
+describe('mark as unread', () => {
+  it("offers Mattermost's Mark as unread only where the caller supplies it", () => {
+    const onMarkUnread = vi.fn()
+    const { rerender } = render(menu({ kind: 'report', onMarkUnread }))
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Message actions' }), { key: 'Enter' })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Mark as unread' }))
+    expect(onMarkUnread).toHaveBeenCalledOnce()
+
+    rerender(menu({ kind: 'report' }))
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Message actions' }), { key: 'Enter' })
+    expect(screen.queryByRole('menuitem', { name: 'Mark as unread' })).toBeNull()
+  })
+})
+
 describe('report menu', () => {
   it('reports a message with the person’s optional reason, from one short dialog', async () => {
     const onReport = vi.fn(async (_reason?: string) => {})

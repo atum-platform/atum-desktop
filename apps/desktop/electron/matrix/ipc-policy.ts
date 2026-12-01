@@ -836,6 +836,8 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
       }
 
       return { kind: 'markUnread', roomId: roomId(), unread: row.unread }
+    case 'markUnreadFrom':
+      return { kind: 'markUnreadFrom', roomId: roomId(), eventId: text('eventId', 1024, '$') }
     case 'threadFollow':
       if (typeof row.followed !== 'boolean') {
         throw new Error('matrix_command_invalid')

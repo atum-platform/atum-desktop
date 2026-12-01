@@ -205,9 +205,11 @@ import { matrixMessage, shownContent } from './message'
 import {
   editMatrixMessage,
   markMatrixRoomUnread,
+  markMatrixRoomUnreadFrom,
   matrixMarkedUnread,
   matrixPendingEvents,
   matrixTyping,
+  matrixUnreadFrom,
   reactToMatrixMessage,
   redactMatrixMessage,
   sendMatrixReply,
@@ -784,6 +786,7 @@ export async function startMatrixSdk(
   let roomId: string | null = null
   let readMarkerRoomId: string | null = null
   let readMarkerEventId: string | undefined
+  let unreadFromEventId: string | undefined
   let destination: MatrixDestination | null = null
   let appIds: string[] | null = null
   const selection = roomSelection(localStorage, configuration.userId, configuration.deviceId)
@@ -1118,6 +1121,9 @@ export async function startMatrixSdk(
       readMarkerRoomId = roomId
       const marker = room?.getAccountData(EventType.FullyRead)?.getContent()?.event_id
       readMarkerEventId = typeof marker === 'string' && marker.startsWith('$') ? marker : undefined
+      // Mattermost's "Mark as Unread" point, from any of this person's devices: frozen with the read
+      // marker, because opening the room clears the unread mark (and the point with it).
+      unreadFromEventId = room ? matrixUnreadFrom(room) : undefined
     }
 
     petLive.loaded(room?.roomId ?? null)
@@ -1251,6 +1257,7 @@ export async function startMatrixSdk(
       typing: room ? typingIn(room, ignored) : [],
       messages,
       ...(readMarkerEventId ? { readMarkerEventId } : {}),
+      ...(unreadFromEventId ? { unreadFromEventId } : {}),
       ...(room && threadKind
         ? { pinnedMessages: matrixPinnedMessages(room, configuration.userId, event => message(event, ignored, room, threadKind === 'group')) }
         : {}),
@@ -4120,6 +4127,25 @@ export async function startMatrixSdk(
 
         // Room account data, synced to the person's devices; the projection follows sync.
         await markMatrixRoomUnread(client, room, command.unread)
+
+        return null
+      }
+
+      case 'markUnreadFrom': {
+        const room = client.getRoom(command.roomId)
+
+        if (state !== 'ready' || !room || room.getMyMembership() !== 'join') {
+          throw new Error('matrix_unread_unavailable')
+        }
+
+        await markMatrixRoomUnreadFrom(client, room, command.eventId)
+
+        // Marked in the open room: the line moves there now, as in Mattermost; the mark stays until
+        // the person leaves and comes back.
+        if (roomId === room.roomId) {
+          unreadFromEventId = command.eventId
+          snapshot()
+        }
 
         return null
       }

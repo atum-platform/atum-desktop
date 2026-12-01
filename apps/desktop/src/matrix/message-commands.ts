@@ -16,6 +16,16 @@ import { latestSettledEvent, readThrough } from './read-receipts'
 export const MATRIX_MARKED_UNREAD = 'm.marked_unread'
 export const MATRIX_MARKED_UNREAD_UNSTABLE = 'com.famedly.marked_unread'
 
+/**
+ * Mattermost's "Mark as Unread" return point: the message the person chose, kept in their private
+ * room account data so every one of their devices comes back to it. It never rewinds a read receipt
+ * (other people's view of what this account read) and it means nothing without the standard unread
+ * mark beside it.
+ */
+export const MATRIX_UNREAD_FROM = 'io.atum.unread_from.v1'
+
+const UNREAD_FROM_EVENT_ID = /^\$.{1,1023}$/u
+
 /** How long the server shows "typing" after one notification, unless it is renewed. */
 export const MATRIX_TYPING_TIMEOUT_MS = 30_000
 
@@ -258,6 +268,35 @@ export function matrixMarkedUnread(room: Room): boolean {
   return room.getAccountData(MATRIX_MARKED_UNREAD_UNSTABLE)?.getContent()?.unread === true
 }
 
+/** The chosen return point, only while the chat is still marked unread. Malformed data is ignored. */
+export function matrixUnreadFrom(room: Room): string | undefined {
+  if (!matrixMarkedUnread(room)) {
+    return undefined
+  }
+
+  const content = room.getAccountData(MATRIX_UNREAD_FROM)?.getContent()
+  const eventId = content?.v === 1 ? content.event_id : undefined
+
+  return typeof eventId === 'string' && UNREAD_FROM_EVENT_ID.test(eventId) ? eventId : undefined
+}
+
+/**
+ * Mark a chat unread from one message on (Mattermost's post menu "Mark as Unread"): the private return
+ * point, then the standard unread mark. The message must be a settled server message of this room.
+ * No receipt is sent or rewound.
+ */
+export async function markMatrixRoomUnreadFrom(client: MatrixClient, room: Room, eventId: string) {
+  const event = room.findEventById(eventId)
+
+  if (!UNREAD_FROM_EVENT_ID.test(eventId) || !event || event.getId() !== eventId || event.getRoomId() !== room.roomId ||
+    event.status !== null || event.getType() !== EventType.RoomMessage || event.isRedacted()) {
+    throw new Error('matrix_message_changed')
+  }
+
+  await client.setRoomAccountData(room.roomId, MATRIX_UNREAD_FROM as never, { v: 1, event_id: eventId } as never)
+  await client.setRoomAccountData(room.roomId, MATRIX_MARKED_UNREAD, { unread: true })
+}
+
 /**
  * Mark a chat unread, or read. Read clears the mark under both names (an app reading only the
  * older one would keep it unread). `acknowledge` (Mark as read) also acknowledges the newest
@@ -271,6 +310,10 @@ export async function markMatrixRoomUnread(
   { acknowledge = true }: { acknowledge?: boolean } = {}
 ) {
   if (unread) {
+    if (typeof room.getAccountData(MATRIX_UNREAD_FROM)?.getContent()?.event_id === 'string') {
+      await client.setRoomAccountData(room.roomId, MATRIX_UNREAD_FROM as never, { v: 1 } as never)
+    }
+
     await client.setRoomAccountData(room.roomId, MATRIX_MARKED_UNREAD, { unread: true })
 
     return
@@ -282,6 +325,11 @@ export async function markMatrixRoomUnread(
 
   if (room.getAccountData(MATRIX_MARKED_UNREAD_UNSTABLE)?.getContent()?.unread === true) {
     await client.setRoomAccountData(room.roomId, MATRIX_MARKED_UNREAD_UNSTABLE, { unread: false })
+  }
+
+  // The return point goes with the mark: a later plain "Mark as unread" must not reuse an old message.
+  if (typeof room.getAccountData(MATRIX_UNREAD_FROM)?.getContent()?.event_id === 'string') {
+    await client.setRoomAccountData(room.roomId, MATRIX_UNREAD_FROM as never, { v: 1 } as never)
   }
 
   const latest = acknowledge ? latestSettledEvent(room)?.getId() : undefined

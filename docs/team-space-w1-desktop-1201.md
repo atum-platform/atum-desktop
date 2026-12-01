@@ -26,6 +26,16 @@ Mattermost reference: docs `end-user-guide/preferences/manage-your-channel-speci
 
 Intentional behaviour change: a muted channel no longer shows a quiet activity dot (`company-chrome.ts`, the `companyRoomBadge` test). Mattermost shows no weight for ordinary messages in a muted channel.
 
+## 2 · Mark as unread at a specific message (audit gap 5, row 48)
+
+Mattermost reference: docs `end-user-guide/collaborate/mark-messages-unread.rst`, server `api4/post.go` (`setPostUnread`), and the post dot menu "Mark as Unread".
+
+- **Where it is.** A Team Space message in the channel itself (not a thread reply, not a local echo) has "Mark as unread" in its "…" and right-click menus (`onMarkUnread`, `message-actions.tsx` / `app.tsx`).
+- **What it writes.** `markUnreadFrom` stores a private return point in room account data, `io.atum.unread_from.v1 = { v: 1, event_id }`, then sets the standard `m.marked_unread`. **No receipt is sent or rewound**, so what other people see this account has read is unchanged. See `markMatrixRoomUnreadFrom` in `message-commands.ts`.
+- **Returning to it.** The SDK freezes the point with the fully-read marker once per room visit (`unreadFromEventId` in the snapshot), so opening the room on any of the person's devices puts the "New messages" line at that message. `matrixFirstUnreadMessageId` gives the point precedence, and the chosen message itself counts as the first unread one, as in Mattermost. If the point is older than the loaded window, the room pages back through the same bounded scrollback that search and pins use (the new history-reveal owner `unread`, which gives up quietly). Marking a message in the open room moves the line there at once.
+- **Clearing.** Opening the room clears the unread mark (existing behaviour), and the point is cleared with it. Mark as read and a plain "Mark as unread" also drop any old point, and the point counts only while `m.marked_unread` is set.
+- **Known difference.** Mattermost keeps a channel unread until you switch channels and come back. Here, as before, the mark also clears when the window loses and regains focus while the channel is on screen (`attend` fires on focus changes).
+
 ## Verification so far
 
 `npx vitest run` passes on `matrix-mentions.test.tsx`, `presence-store.test.ts`, `room-preview.test.ts`, `company-chrome.test.ts` and `team-space-daily.test.tsx`. `tsc -p tsconfig.json --noEmit` is clean, and eslint reports no errors on the changed files.

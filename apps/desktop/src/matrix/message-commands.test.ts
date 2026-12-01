@@ -6,8 +6,10 @@ import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import {
   editMatrixMessage,
   markMatrixRoomUnread,
+  markMatrixRoomUnreadFrom,
   matrixMarkedUnread,
   matrixTyping,
+  matrixUnreadFrom,
   reactToMatrixMessage,
   redactMatrixMessage,
   sendMatrixReply,
@@ -282,5 +284,54 @@ describe('marking a chat unread', () => {
     const f = fixture()
     await markMatrixRoomUnread(f.client as MatrixClient, f.room, false, { acknowledge: false })
     expect(f.setRoomAccountData).not.toHaveBeenCalled()
+  })
+
+  it("marks unread from one message (Mattermost's Mark as Unread) without touching any receipt", async () => {
+    const f = fixture()
+    const other = fixture('!other:test')
+    await add(f.room, roomEvent(f.room, EventType.RoomMessage, linh, { msgtype: 'm.text', body: 'Middle' }, '$middle'))
+    await add(other.room, roomEvent(other.room, EventType.RoomMessage, linh, { msgtype: 'm.text', body: 'x' }, '$elsewhere'))
+
+    await markMatrixRoomUnreadFrom(f.client, f.room, '$middle')
+    expect(f.setRoomAccountData.mock.calls).toEqual([
+      ['!room:test', 'io.atum.unread_from.v1', { v: 1, event_id: '$middle' }],
+      ['!room:test', 'm.marked_unread', { unread: true }]
+    ])
+    expect(f.readMarkers).not.toHaveBeenCalled()
+
+    // Another room's message, or one this room never had, is refused before anything is written.
+    f.setRoomAccountData.mockClear()
+    await expect(markMatrixRoomUnreadFrom(f.client, f.room, '$elsewhere')).rejects.toThrow('matrix_message_changed')
+    await expect(markMatrixRoomUnreadFrom(f.client, f.room, 'not-an-event')).rejects.toThrow('matrix_message_changed')
+    expect(f.setRoomAccountData).not.toHaveBeenCalled()
+  })
+
+  it('reads the return point only while the chat is still marked unread, and clears it with the mark', async () => {
+    const f = fixture()
+    accountData(f.room, 'io.atum.unread_from.v1', { v: 1, event_id: '$middle' })
+    expect(matrixUnreadFrom(f.room)).toBeUndefined()
+
+    accountData(f.room, 'm.marked_unread', { unread: true })
+    expect(matrixUnreadFrom(f.room)).toBe('$middle')
+
+    await markMatrixRoomUnread(f.client, f.room, false, { acknowledge: false })
+    expect(f.setRoomAccountData.mock.calls).toEqual([
+      ['!room:test', 'm.marked_unread', { unread: false }],
+      ['!room:test', 'io.atum.unread_from.v1', { v: 1 }]
+    ])
+  })
+
+  it('ignores a malformed return point and drops an old one on a plain Mark as unread', async () => {
+    const f = fixture()
+    accountData(f.room, 'm.marked_unread', { unread: true })
+    accountData(f.room, 'io.atum.unread_from.v1', { v: 2, event_id: '$middle' })
+    expect(matrixUnreadFrom(f.room)).toBeUndefined()
+
+    accountData(f.room, 'io.atum.unread_from.v1', { v: 1, event_id: '$middle' })
+    await markMatrixRoomUnread(f.client, f.room, true)
+    expect(f.setRoomAccountData.mock.calls).toEqual([
+      ['!room:test', 'io.atum.unread_from.v1', { v: 1 }],
+      ['!room:test', 'm.marked_unread', { unread: true }]
+    ])
   })
 })

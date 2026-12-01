@@ -511,6 +511,11 @@ describe('Matrix boundary', () => {
       roomId: '!r:test',
       unread: false
     })
+    expect(parseMatrixCommand({ kind: 'markUnreadFrom', roomId: '!r:test', eventId: '$m', extra: true })).toEqual({
+      kind: 'markUnreadFrom',
+      roomId: '!r:test',
+      eventId: '$m'
+    })
 
     for (const command of [
       { kind: 'send', roomId: '!r:test', body: 'Yes', replyTo: 'm' },
@@ -536,6 +541,8 @@ describe('Matrix boundary', () => {
       { kind: 'forget', roomId: '#alias:test' },
       { kind: 'typing', roomId: '!r:test', typing: 'yes' },
       { kind: 'markUnread', roomId: '!r:test' },
+      { kind: 'markUnreadFrom', roomId: '!r:test', eventId: '~local' },
+      { kind: 'markUnreadFrom', roomId: '!r:test' },
       { kind: 'threadFollow', roomId: '!r:test', rootId: '$root', followed: 'yes' },
       { kind: 'threadFollow', roomId: '!r:test', rootId: '~local', followed: true },
       { kind: 'threadRead', roomId: '!r:test', rootId: 'root' },

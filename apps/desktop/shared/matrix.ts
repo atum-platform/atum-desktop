@@ -704,6 +704,9 @@ export interface MatrixSnapshot {
   firstRunGreetingReplyId?: string
   /** The room's `m.fully_read` event captured before this visit advances receipts. */
   readMarkerEventId?: string
+  /** Mattermost's "Mark as Unread" return point for this visit (`io.atum.unread_from.v1`, private room
+   * account data), captured with the read marker. The "New messages" line starts at this message. */
+  unreadFromEventId?: string
   /** Shared message pins for the selected eligible room. */
   pinnedMessages?: MatrixPinnedMessages
   /** Threads for the selected Team Space or human group room, newest activity first. */
@@ -1662,6 +1665,9 @@ export type MatrixCommand =
   | { kind: 'typing'; roomId: string; typing: boolean }
   /** Mark a chat unread (standard `m.marked_unread`), or read again. */
   | { kind: 'markUnread'; roomId: string; unread: boolean }
+  /** Mattermost's "Mark as Unread" on one message: a private return point there plus the standard
+   * unread mark. Never rewinds a read receipt. */
+  | { kind: 'markUnreadFrom'; roomId: string; eventId: string }
   | { kind: 'threadFollow'; roomId: string; rootId: string; followed: boolean }
   | { kind: 'threadRead'; roomId: string; rootId: string }
   | {

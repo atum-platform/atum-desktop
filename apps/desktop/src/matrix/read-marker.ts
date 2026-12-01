@@ -1,11 +1,20 @@
 import type { MatrixMessage } from '../../shared/matrix'
 
-/** First received top-level message after the frozen fully-read marker. */
+/**
+ * Where the "New messages" line goes. Mattermost's "Mark as Unread" point comes first (`unreadFrom`:
+ * the chosen message itself is the first unread one); then the first received top-level message after
+ * the frozen fully-read marker; else the caller's fallback.
+ */
 export function matrixFirstUnreadMessageId(
   messages: readonly MatrixMessage[],
   markerEventId: string | undefined,
-  fallback?: string
+  fallback?: string,
+  unreadFrom?: string
 ): string | undefined {
+  if (unreadFrom && messages.some(message => message.id === unreadFrom && !message.thread)) {
+    return unreadFrom
+  }
+
   if (!markerEventId) {
     return fallback
   }
