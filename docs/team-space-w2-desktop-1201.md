@@ -427,7 +427,7 @@ Run from `apps/desktop`, with `PATH=$HOME/.local/bin:/opt/homebrew/opt/node@22/b
 | `src/matrix/team-space/`, `app.test.tsx`, main admission, pending drafts, composer writer, drafts, workspace, company workspace | 61 files, 1324 passed |
 | `npm run typecheck` | clean (exit 0) |
 | `eslint` on every changed file | 0 errors (exit 0), only existing-style warnings |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | see the guard commit |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS, exit 0 checked directly (17 commits at `e55c9516`) |
 
 New behaviour tests:
 
