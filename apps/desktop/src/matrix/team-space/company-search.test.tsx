@@ -192,4 +192,56 @@ describe('search results follow admission (review round 3)', () => {
     expect(await screen.findByText('Launch plan')).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
   })
+
+  it('checks every room a recent search names: each in: and -in:, by name or ID (review round 4)', async () => {
+    window.localStorage.setItem(`atum.team-space.recent-searches:account-a:${COMPANY}`,
+      JSON.stringify(['launch in:#ops in:#secret', 'notes in:!ops:test', 'plan in:00000000-0000-4000-8000-0000000000aa']))
+    const { box } = show({
+      admittedRoomIds: ['!ops:test'], admittedTargetIds: ['00000000-0000-4000-8000-0000000000aa'], channels: ['ops']
+    })
+
+    fireEvent.focus(box)
+    const recents = screen.getByRole('listbox', { name: 'Recent searches' })
+    // The first channel is still admitted, the second is not: the whole search is withdrawn.
+    expect(within(recents).queryByRole('option', { name: /secret/ })).toBeNull()
+    expect(within(recents).getByRole('option', { name: /notes/ })).toBeTruthy()
+    expect(within(recents).getByRole('option', { name: /plan/ })).toBeTruthy()
+    await waitFor(() => expect(window.localStorage.getItem(`atum.team-space.recent-searches:account-a:${COMPANY}`)).not.toContain('secret'))
+  })
+
+  it('discards a request in flight when admission changes and asks again under the new admission (review round 4)', async () => {
+    const answers: Array<(value: { ok: true; value: MatrixCompanyMessageSearchValue }) => void> = []
+    const search = vi.fn(() => new Promise<{ ok: true; value: MatrixCompanyMessageSearchValue }>(resolve => { answers.push(resolve) }))
+    const open = vi.fn(async () => ({ ok: true as const }))
+    const view = (admittedRoomIds: readonly string[] | null) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanySearch accountKey="account-a" admittedRoomIds={admittedRoomIds} bridge={{ search, open }} channels={['ops']}
+          companyId={COMPANY} copy={matrixCompanyCopy('en')} initialQuery="launch" locale="en" onOpen={vi.fn(async () => {})} />
+      </I18nProvider>
+    )
+    const rendered = render(view(['!ops:test', '!general:test']))
+    await waitFor(() => expect(answers).toHaveLength(1))
+
+    // Admission changes while the first request is in flight; pending asks nothing, current asks again.
+    rendered.rerender(view(null))
+    rendered.rerender(view(['!ops:test']))
+    await waitFor(() => expect(answers).toHaveLength(2))
+
+    const stale = answer('launch')
+    stale.results = [{ ...stale.results[0]!, snippet: 'Read before the change' }]
+    answers[0]!({ ok: true, value: stale })
+    answers[1]!({ ok: true, value: answer('launch') })
+
+    expect(await screen.findByText('Launch plan')).toBeTruthy()
+    expect(screen.queryByText('Read before the change')).toBeNull()
+  })
+
+  it('asks nothing while admission is pending', async () => {
+    const { search, box } = show({ admittedRoomIds: null })
+
+    fireEvent.change(box, { target: { value: 'launch' } })
+    fireEvent.submit(box.closest('form')!)
+    expect(search).not.toHaveBeenCalled()
+  })
 })
+

@@ -1679,6 +1679,8 @@ export type MatrixCommand =
       text: string
       /** Clear only if the draft is still the version seen (`updated_at`); a newer edit is kept. */
       expectedUpdatedAt?: number
+      /** Clear only if the draft still holds exactly these words (what was just scheduled); other words are kept. */
+      expectedText?: string
     }
   /** Delete chat: leave it (when still in it) and forget it, so it leaves the list on every
    * one of your devices. Others in it keep their copy. An official bot's chat is never left:

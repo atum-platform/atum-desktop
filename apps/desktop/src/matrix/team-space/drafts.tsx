@@ -31,7 +31,7 @@ export interface CompanyDraftsViewProps {
   /** Mattermost's "Send now": the draft goes to its room or thread, then leaves the list. */
   onSendNow?(draft: MatrixDraftRecord): Promise<void>
   /** Scheduled posts, where the platform serves them: the Scheduled tab and each draft's Schedule. */
-  scheduled?: { bridge: MatrixScheduledPostsBridge; companyId: string }
+  scheduled?: { bridge: MatrixScheduledPostsBridge; companyId: string; accountKey?: string }
 }
 
 /** Reapply the current platform directory before any draft text reaches the screen. */
@@ -55,8 +55,10 @@ export function CompanyDraftsView({ drafts, onDelete, onOpen, onSendNow, rooms, 
   const [deleting, setDeleting] = useState<MatrixDraftRecord>()
   const [scheduledCount, setScheduledCount] = useState(0)
   const [refresh, setRefresh] = useState(0)
-  // One attempt per payload: a retry after a lost answer replays the same request ID, never a second post.
-  const attempts = useMemo(() => scheduled ? scheduleAttempts(scheduled.bridge.schedule) : undefined, [scheduled?.bridge.schedule]) // eslint-disable-line react-hooks/exhaustive-deps
+  // One attempt per message, kept per account across view changes and shared with the composers: a retry after a lost
+  // answer resends the original request with its request ID, never a second post.
+  const attempts = useMemo(() => scheduled ? scheduleAttempts(scheduled.bridge.schedule, undefined, scheduled.accountKey) : undefined,
+    [scheduled?.bridge.schedule, scheduled?.accountKey]) // eslint-disable-line react-hooks/exhaustive-deps
   const roomsById = useMemo(() => new Map(rooms.map(room => [room.roomId, room])), [rooms])
   const rows = authorizedCompanyDrafts(drafts.records, rooms)
   const date = useMemo(

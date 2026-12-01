@@ -288,4 +288,55 @@ describe('scheduling from the composer: one attempt, one request ID', () => {
     await next
     expect(schedule.mock.calls.at(-1)![0].requestId).toBe('second')
   })
+
+  it('keeps an unresolved attempt across view changes and other drafts, and resends the original request (review round 4)', async () => {
+    window.localStorage.clear()
+    const sent: Array<{ requestId: string; body: string; scheduledAt: number }> = []
+    let answer: { ok: boolean; error?: string; value?: null } = { ok: false, error: 'unavailable' }
+    const schedule = vi.fn(async (input: { requestId: string; body: string; scheduledAt: number }) => {
+      sent.push(input)
+
+      return answer as never
+    })
+    const ids = ['a1', 'b2', 'c3', 'd4']
+    const composer = scheduleAttempts(schedule as never, () => ids.shift()!, 'account-a')
+    const original = { companyId: COMPANY, roomId: '!ops:test', body: 'Ship it', scheduledAt: 5 }
+
+    // The answer is lost; the composer is closed (its helper is gone).
+    await composer.run(original)
+
+    // Another draft is scheduled from the Drafts pane in between: it does not replace the first attempt.
+    const drafts = scheduleAttempts(schedule as never, () => ids.shift()!, 'account-a')
+    await drafts.run({ ...original, roomId: '!lan:test', body: 'Other words' })
+
+    // Back in the composer (a new helper), the same words are scheduled again, even for a different time: the original
+    // request goes again, with its ID and its time, so the Shell replays it instead of creating a second post.
+    answer = { ok: true, value: null }
+    const reopened = scheduleAttempts(schedule as never, () => ids.shift()!, 'account-a')
+    await reopened.run({ ...original, scheduledAt: 9 })
+    expect(sent.at(-1)).toMatchObject({ requestId: 'a1', body: 'Ship it', scheduledAt: 5 })
+
+    // Settled: the next schedule of the same words is a new request.
+    await reopened.run(original)
+    expect(sent.at(-1)!.requestId).toBe('c3')
+
+    // The other draft's attempt is still held for its own retry.
+    await reopened.run({ ...original, roomId: '!lan:test', body: 'Other words' })
+    expect(sent.at(-1)!.requestId).toBe('b2')
+  })
+
+  it('refuses the same message from a second view while the first request is in flight', async () => {
+    window.localStorage.clear()
+    let release!: (value: unknown) => void
+    const schedule = vi.fn(() => new Promise(resolve => { release = resolve }) as never)
+    const payload = { companyId: COMPANY, roomId: '!ops:test', body: 'Ship it', scheduledAt: 5 }
+    const first = scheduleAttempts(schedule as never, () => 'x1', 'account-a').run(payload)
+
+    expect(await scheduleAttempts(schedule as never, () => 'x2', 'account-a').run(payload))
+      .toEqual({ ok: false, error: 'scheduled_post_in_flight' })
+    release({ ok: true, value: null })
+    await first
+    expect(schedule).toHaveBeenCalledTimes(1)
+  })
 })
+

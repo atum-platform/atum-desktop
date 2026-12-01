@@ -59,6 +59,16 @@ export class PendingMatrixDrafts {
   constructor(private readonly store: Pick<EncryptedStore, 'getItem' | 'keys' | 'removeItem' | 'setItem'>) {}
 
   async submit(command: PendingMatrixDraft, deliver: (command: PendingMatrixDraft) => Promise<unknown>): Promise<MatrixDraftDelivery> {
+    // A conditional clear (a version seen elsewhere, or the exact words just scheduled) never replaces other words this
+    // device has queued for the same target: those words are newer than what the clear saw, so it would not match
+    // anyway, and replacing them would lose them before the clear is known to apply. It is refused; they stay queued.
+    const queued = parse(this.store.getItem(keyOf(command)))
+    const conditional = command.expectedUpdatedAt !== undefined || command.expectedText !== undefined
+
+    if (conditional && queued && queued.text !== '' && queued.text !== command.expectedText) {
+      throw new Error('matrix_draft_revision_conflict')
+    }
+
     this.remember(command)
 
     try {

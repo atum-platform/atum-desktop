@@ -14,6 +14,19 @@ afterEach(() => {
 })
 
 describe('composer draft writer', () => {
+  it('after scheduling, writes this box’s pending words first, then a clear only of those exact words (review round 4)', async () => {
+    vi.useFakeTimers()
+    const writes: Array<[string, string | undefined]> = []
+    const writer = createMatrixDraftWriter(async (text, expectedText) => {
+      writes.push([text, expectedText])
+    }, '', 500)
+
+    writer.schedule('Ship it')
+    await writer.clearIf('Ship it')
+
+    expect(writes).toEqual([['Ship it', undefined], ['', 'Ship it']])
+  })
+
   it('debounces writes and makes the successful-send clear win', async () => {
     vi.useFakeTimers()
     const writes: string[] = []

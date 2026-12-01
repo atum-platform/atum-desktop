@@ -74,6 +74,7 @@ import { MATRIX_LAUNCH_HOLD_MS } from './startup-screen'
 import { hubSkillRequest } from './store/hub-skill'
 import { $matrixStoreDraft } from './store/store-try'
 import { $matrixStoreHubRequest, $matrixStoreShelfRequest } from './store/top-up'
+import { $composerRestore, restoreComposerText } from './team-space/composer-restore'
 import { $teamSpaceIntent } from './team-space/intents'
 import { clearCompanyPrivateCos } from './team-space/private-cos-store'
 import { runMatrixCommand } from './text-document-actions'
@@ -11354,6 +11355,17 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
       expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!assistant:test', body: 'Hello' })
     )
     expect(bridge.sendTurn).not.toHaveBeenCalled()
+  })
+
+  it('takes back words a flow could not deliver, after what is already in the box (review round 4)', async () => {
+    await openChat(ready)
+    const composer = await screen.findByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+    fireEvent.change(composer, { target: { value: 'Half a thought' } })
+
+    act(() => restoreComposerText('!assistant:test', '/msg @bao Hello there'))
+
+    await waitFor(() => expect(composer.value).toBe('Half a thought\n/msg @bao Hello there'))
+    expect($composerRestore.get()['!assistant:test']).toBeUndefined()
   })
 
   it('pauses the composer while degraded, with a banner, and keeps the draft', async () => {

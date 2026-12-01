@@ -1118,6 +1118,38 @@ describe('admission is pending after a reconnect or an old answer (review round 
     expect(await screen.findByTestId('channel-transcript')).toBeTruthy()
   })
 
+  it('starts a new read at a reconnect even while an older one is busy, and never counts the older answer (review round 4)', async () => {
+    const source = platform({ channels: [general, leadership] })
+    renderTeamSpace(source, { rooms: [channelRoom(general.id, general.name), channelRoom(leadership.id, leadership.name)] })
+    await open('leadership · Private channel')
+
+    // The answers the Shell would give: before the withdrawal, and after it.
+    const listing = await source.bridge.request({ action: 'admitted-channels', companyId: COMPANY_ID })
+    source.state.channels = source.state.channels.filter(channel => channel.id !== leadership.id)
+    const withdrawn = await source.bridge.request({ action: 'admitted-channels', companyId: COMPANY_ID })
+    const answers: Array<(value: unknown) => void> = []
+    source.state.mutations['admitted-channels'] = () => new Promise(resolve => { answers.push(resolve) }) as never
+
+    // A quiet read starts (the Shell takes its snapshot while the channel is still admitted)...
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await waitFor(() => expect(answers).toHaveLength(1))
+    // ...and the connection drops and comes back while it is in flight: a new round starts at once.
+    act(() => { window.dispatchEvent(new Event('online')) })
+    await waitFor(() => expect(answers).toHaveLength(2))
+    expect(screen.queryByRole('button', { name: /leadership/ })).toBeNull()
+
+    // The older answer lands first: it was read before the reconnect, so it can't make the list current.
+    await act(async () => { answers[0]!(listing); await new Promise(resolve => setTimeout(resolve, 20)) })
+    expect(screen.queryByRole('button', { name: /leadership/ })).toBeNull()
+    expect(document.querySelector('[data-matrix-company-channels-stale]')).toBeTruthy()
+
+    // The reconnect's own read answers: current again, and the withdrawn channel stays gone.
+    await act(async () => { answers[1]!(withdrawn); await new Promise(resolve => setTimeout(resolve, 20)) })
+    await waitFor(() => expect(document.querySelector('[data-matrix-company-channels-stale]')).toBeNull())
+    expect(screen.queryByRole('button', { name: /leadership/ })).toBeNull()
+    expect(await open('general')).toBeTruthy()
+  })
+
   it('treats an answer older than the admission window as pending (the window slept)', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date'] })
 

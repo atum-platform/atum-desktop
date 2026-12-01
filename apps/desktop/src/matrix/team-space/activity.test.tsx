@@ -234,3 +234,49 @@ describe('older mentions are invalidated on deletion and withdrawal (review roun
     expect(screen.queryByText('Private words')).toBeNull()
   })
 })
+
+describe('an older-mentions page that lands late (review round 4)', () => {
+  const older: MatrixCompanyActivityItem = { companyId: 'company-1', roomId: '!launch:test', eventId: '$late', kind: 'mention',
+    body: 'Late private words', senderId: '@minh:test', senderName: 'Minh', sentAt: 10, unread: false }
+
+  function slow() {
+    let release!: (page: MatrixCompanyMentionsPage) => void
+    const onLoadOlderMentions = vi.fn(() => new Promise<MatrixCompanyMentionsPage>(resolve => { release = resolve }))
+    const view = (props: { redactedEventIds?: string[]; rooms?: typeof rooms }) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanyActivityView companyId="company-1" items={[]} onLoadOlderMentions={onLoadOlderMentions} onOpen={vi.fn(async () => {})}
+          redactedEventIds={props.redactedEventIds} rooms={props.rooms ?? rooms} />
+      </I18nProvider>
+    )
+
+    return { view, release: (page: MatrixCompanyMentionsPage) => release(page), onLoadOlderMentions }
+  }
+
+  it('never shows a message deleted while its page was being read', async () => {
+    const { view, release } = slow()
+    const rendered = render(view({}))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Mentions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older mentions' }))
+    rendered.rerender(view({ redactedEventIds: ['$late'] }))
+    release({ items: [older], next: 'more' })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Load older mentions' }).hasAttribute('disabled')).toBe(false))
+    expect(screen.queryByText('Late private words')).toBeNull()
+  })
+
+  it('drops a page read under an earlier admission, even when the room is admitted again before it lands', async () => {
+    const { view, release } = slow()
+    const rendered = render(view({}))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Mentions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older mentions' }))
+    rendered.rerender(view({ rooms: rooms.filter(room => room.roomId !== '!launch:test') }))
+    rendered.rerender(view({ rooms: rooms.slice().reverse() }))
+    release({ items: [older] })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Load older mentions' }).hasAttribute('disabled')).toBe(false))
+    expect(screen.queryByText('Late private words')).toBeNull()
+  })
+})
+

@@ -63,11 +63,16 @@ export function clearCompanyConversations(accountKey: string, companyId?: string
 
 /**
  * The window may have missed changes (it went offline, or slept): the list on screen is pending validation until
- * the next read answers. Its rows stay for recovery, marked stale, so they authorize nothing meanwhile.
+ * the next read answers. Its rows stay for recovery, marked stale, so they authorize nothing meanwhile. A read
+ * already in flight started before the reconnect: its answer is discarded, and only a later read clears the mark.
  */
 export function markCompanyConversationsUnverified(accountKey: string, companyId: string): void {
   const key = teamSpaceKey(accountKey, companyId)
   const before = $companyConversations.get()[key]
+
+  if (attempts.has(key)) {
+    attempts.set(key, ++sequence)
+  }
 
   if (before && !before.error && !before.stale) {
     $companyConversations.setKey(key, { ...before, stale: true })

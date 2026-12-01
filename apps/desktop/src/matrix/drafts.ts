@@ -25,6 +25,12 @@ declare module 'matrix-js-sdk' {
   }
 }
 
+/** A clear that applies only to the draft the caller saw: its version, or the exact words it acted on. */
+export interface MatrixDraftExpectation {
+  updatedAt?: number
+  text?: string
+}
+
 export function joinedTeamSpaceRoom(room: Room | null | undefined): room is Room {
   if (!room || room.getMyMembership() !== 'join') {
     return false
@@ -90,10 +96,11 @@ export function matrixDrafts(
   }
 
   /**
-   * `expected` makes a clear conditional on the draft still being the one the caller saw (its `updated_at`): a
-   * newer edit from another device, written after the caller decided to clear, is never erased by that decision.
+   * `expected` makes a clear conditional on the draft still being the one the caller saw (its `updated_at`), or still
+   * holding exactly the words the caller acted on (`text`, after scheduling them): a newer edit from another device,
+   * written after the caller decided to clear, is never erased by that decision.
    */
-  const changeOne = async (target: MatrixDraftTarget, text: string, expected?: { updatedAt: number }) => {
+  const changeOne = async (target: MatrixDraftTarget, text: string, expected?: MatrixDraftExpectation) => {
     requireCurrent()
 
     const room = client.getRoom(target.roomId)
@@ -121,7 +128,11 @@ export function matrixDrafts(
       return
     }
 
-    if (expected) {
+    if (expected?.text !== undefined && currentText !== boundedMatrixDraftText(expected.text)) {
+      return
+    }
+
+    if (expected?.updatedAt !== undefined) {
       const legacyUpdatedAt = legacy()?.drafts.find(draft =>
         matrixDraftKey({ roomId: draft.room_id, threadRootId: draft.thread_root_id }) === key
       )?.updated_at
@@ -170,33 +181,8 @@ export function matrixDrafts(
       return { records: content?.drafts ?? [], writable: ready }
     },
 
-    change(target: MatrixDraftTarget, text: string, expected?: { updatedAt: number }): Promise<void> {
+    change(target: MatrixDraftTarget, text: string, expected?: MatrixDraftExpectation): Promise<void> {
       return serialize(() => changeOne(target, text, expected))
-    },
-
-    /**
-     * Clears drafts only for rooms Matrix says this account definitively left (`leave` or `ban`). A room this client
-     * does not hold yet (startup, an incomplete sync), or holds in any other state, keeps its draft: an unknown is
-     * never a withdrawal. Each clear is conditional on the draft version seen here.
-     */
-    prune(): Promise<void> {
-      return serialize(async () => {
-        requireCurrent()
-        const content = mergeMatrixDraftTargets(legacy(), targets())
-
-        for (const draft of content?.drafts ?? []) {
-          const room = client.getRoom(draft.room_id)
-          const membership = room?.getMyMembership()
-
-          if (room && (membership === 'leave' || membership === 'ban') && !additionalRoom(room)) {
-            await changeOne(
-              { roomId: draft.room_id, ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {}) },
-              '',
-              { updatedAt: draft.updated_at }
-            )
-          }
-        }
-      })
     }
   }
 }

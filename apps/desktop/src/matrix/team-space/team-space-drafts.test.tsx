@@ -73,7 +73,7 @@ describe('Team Space Drafts', () => {
     await screen.findByRole('button', { name: 'Open # general' })
     expect(screen.queryByRole('button', { name: 'Drafts' })).toBeNull()
     await flush()
-    // The Matrix side of a leave is the SDK prune's (it checks the version); the directory still admits the room.
+    // Nothing deletes it: a leave only hides it.
     expect(onPurgeCompanyDraft).not.toHaveBeenCalled()
   })
 })
@@ -84,18 +84,28 @@ const privateDraft = { room_id: '!leadership:atum.example', text: 'only the lead
 const leadership = { id: CHANNEL_IDS.leadership, name: 'leadership', visibility: 'private' as const }
 const general = { id: CHANNEL_IDS.general, name: 'general', systemKey: 'default' as const }
 
-describe('a synced draft is deleted only on a definitive withdrawal (review round 3)', () => {
-  it('deletes it, at the version seen, when the current 1.4 directory no longer names the room', async () => {
+describe('a synced draft is never deleted automatically (review round 4)', () => {
+  it('hides it, and deletes nothing, when the current 1.4 directory no longer names the room; it returns with the room', async () => {
     const onPurgeCompanyDraft = vi.fn(async () => {})
+    const source = platform({ channels: [general] })
 
-    renderTeamSpace(platform({ channels: [general] }), {
+    renderTeamSpace(source, {
       drafts: { records: [privateDraft], writable: true },
       onPurgeCompanyDraft,
       rooms: [channelRoom(CHANNEL_IDS.general, 'general'), privateRoom()]
     })
 
     await screen.findByRole('button', { name: 'Open # general' })
-    await waitFor(() => expect(onPurgeCompanyDraft).toHaveBeenCalledWith(privateDraft))
+    expect(screen.queryByRole('button', { name: 'Drafts' })).toBeNull()
+    await flush()
+    expect(onPurgeCompanyDraft).not.toHaveBeenCalled()
+
+    // Admitted again: the same draft is there to finish.
+    source.state.channels = [...source.state.channels, ...platform({ channels: [leadership] }).state.channels]
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    fireEvent.click(await screen.findByRole('button', { name: 'Drafts' }))
+    expect(within(await screen.findByRole('region', { name: 'Drafts' })).getByText('only the leads')).toBeTruthy()
+    expect(onPurgeCompanyDraft).not.toHaveBeenCalled()
   })
 
   it('keeps it while the directory read failed: stale rows are pending, not a withdrawal', async () => {

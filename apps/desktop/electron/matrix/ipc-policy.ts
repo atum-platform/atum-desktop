@@ -827,7 +827,9 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         identity.deviceId.length > 255 ||
         typeof row.text !== 'string' ||
         row.text.length > MATRIX_DRAFT_TEXT_MAX_BYTES ||
-        (row.expectedUpdatedAt !== undefined && (row.text !== '' || !Number.isSafeInteger(row.expectedUpdatedAt)))
+        (row.expectedUpdatedAt !== undefined && (row.text !== '' || !Number.isSafeInteger(row.expectedUpdatedAt))) ||
+        (row.expectedText !== undefined && (row.text !== '' || typeof row.expectedText !== 'string' ||
+          row.expectedText.length > MATRIX_DRAFT_TEXT_MAX_BYTES))
       ) {
         throw new Error('matrix_command_invalid')
       }
@@ -838,7 +840,8 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         roomId: roomId(),
         ...(row.threadRootId === undefined ? {} : { threadRootId: text('threadRootId', 1024, '$') }),
         text: row.text,
-        ...(row.expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt: Number(row.expectedUpdatedAt) })
+        ...(row.expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt: Number(row.expectedUpdatedAt) }),
+        ...(row.expectedText === undefined ? {} : { expectedText: row.expectedText as string })
       }
     }
 

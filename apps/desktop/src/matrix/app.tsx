@@ -531,6 +531,7 @@ import {
 } from './team-space/channel-chrome'
 import { ChannelIntroFor } from './team-space/channel-intro'
 import { $companyChannels } from './team-space/channels-store'
+import { $composerRestore, takeComposerRestore } from './team-space/composer-restore'
 import {
   ConversationFaceFor,
   ConversationMenu,
@@ -2456,13 +2457,15 @@ function MatrixComposer({
   // A company channel or conversation: Slack's formatting and mention affordances sit over the box.
   const teamSpaceBox = companyChannel || companyConversation
   // Scheduled posts: only while the Shell advertises them (Atum-Company-Wire 1.13 `scheduledPosts`).
-  const scheduledPosts = useScheduledPostsBridge(window.atumMatrix?.companies, Boolean(teamSpaceBox), teamSpaceAccountKey(snapshot.identity))
+  const scheduleAccountKey = teamSpaceAccountKey(snapshot.identity)
+  const scheduledPosts = useScheduledPostsBridge(window.atumMatrix?.companies, Boolean(teamSpaceBox), scheduleAccountKey)
   const scheduleAttemptsRef = useRef<ReturnType<typeof scheduleAttempts> | undefined>(undefined)
   const scheduleAttemptsFor = useRef<unknown>(undefined)
 
+  // Unresolved attempts are kept per account on this device, not per composer: see `scheduleAttempts`.
   if (scheduledPosts && scheduleAttemptsFor.current !== scheduledPosts.schedule) {
     scheduleAttemptsFor.current = scheduledPosts.schedule
-    scheduleAttemptsRef.current = scheduleAttempts(scheduledPosts.schedule)
+    scheduleAttemptsRef.current = scheduleAttempts(scheduledPosts.schedule, undefined, scheduleAccountKey)
   }
   const scheduleCompanyId = room.companyChannel?.companyId ?? room.companyConversation?.companyId
   // The company's private Chief of Staff chat: an ordinary company-room send that names the Chief of Staff
@@ -2615,6 +2618,7 @@ function MatrixComposer({
     draftWriter?.reconcile(syncedDraft)
   }, [draftTarget, draftWriter, snapshot.identity, syncedDraft])
 
+
   // Authenticated metadata selects Bot API in any room. Before the first reply, the signed
   // catalog may select it only for this owner's exact direct bot room. Legacy rooms keep every
   // old setup, outcome and send path; a Bot API room uses the ordinary Matrix path.
@@ -2717,6 +2721,33 @@ function MatrixComposer({
     setLocalMatrixDraft(snapshot.identity, localTarget, '')
     void draftWriter?.clear().catch(() => {})
   }, [draftWriter, localTarget, snapshot.identity])
+
+  // After scheduling (review round 4): the box empties, but the synced draft is cleared only if it still holds exactly
+  // the words that were scheduled. Another device's newer words, and words this device has queued, are kept. Once the
+  // clear has settled the window bridge is dropped, so the next mount shows whatever account data holds.
+  const clearScheduledDraftText = useCallback((scheduled: string) => {
+    const identity = snapshot.identity
+    setDraftText('')
+    setLocalMatrixDraft(identity, localTarget, '')
+    const settled = () => reconcileLocalMatrixDraft(identity, localTarget, '')
+    void (draftWriter ? draftWriter.clearIf(scheduled) : Promise.resolve()).then(settled, settled)
+  }, [draftWriter, localTarget, snapshot.identity])
+
+  // Words a flow could not deliver from here (a `/msg` that did not open or send) come back into this room's box,
+  // after anything already in it (review round 4).
+  useEffect(() => {
+    if (threadRootId) {return}
+
+    return $composerRestore.subscribe(held => {
+      if (held[room.id] === undefined || !composer.current) {return}
+
+      const text = takeComposerRestore(room.id) ?? ''
+      const current = composer.current.getState().text
+      const next = current.trim() ? `${current}\n${text}` : text
+      composer.current.setText(next)
+      updateDraftText(next)
+    })
+  }, [room.id, threadRootId, updateDraftText])
 
   const mentionMatch = teamSpaceBox ? matrixMentionMatch(draftText, mentionCursor) : null
 
@@ -4313,7 +4344,8 @@ function MatrixComposer({
                   {teamSpaceBox && scheduledPosts && scheduleCompanyId && !mode && !staged && (
                     <ScheduleSendMenu disabled={disabled || paused || sending || !draftText.trim()} onSchedule={async at => {
                       const body = draftText.trim()
-                      // One attempt per payload: a retry after a lost answer replays the same request ID.
+                      // One attempt per message, kept across view changes: a retry after a lost answer resends the
+                      // original request with its request ID, so the Shell replays it rather than posting twice.
                       const result = await scheduleAttemptsRef.current!.run({
                         companyId: scheduleCompanyId,
                         roomId: room.id,
@@ -4324,10 +4356,13 @@ function MatrixComposer({
 
                       if (!result.ok) {throw new Error(result.error)}
 
-                      // Only the words that were scheduled leave the box: anything typed since stays.
-                      if ((composer.current?.getState().text ?? '').trim() === body) {
+                      // Only the words that were scheduled leave the box: anything typed since stays. The synced draft is
+                      // cleared only if it still holds those exact words (never another device's newer revision).
+                      const shown = composer.current?.getState().text ?? ''
+
+                      if (shown.trim() === body) {
                         composer.current?.setText('')
-                        clearDraftText()
+                        clearScheduledDraftText(shown)
                       }
                     }} />
                   )}

@@ -879,7 +879,6 @@ export async function startMatrixSdk(
   >()
 
   let dirtyTimer: ReturnType<typeof setTimeout> | undefined
-  let draftPruneTimer: ReturnType<typeof setTimeout> | undefined
   const timelineWindows = new Map<string, { timeline: ReturnType<Room['getLiveTimeline']>; limit: number }>()
   const emptyAssistantAttempts = new WeakMap<ReturnType<Room['getLiveTimeline']>, number>()
 
@@ -1469,17 +1468,6 @@ export async function startMatrixSdk(
     }
   }
 
-  const scheduleDraftPrune = () => {
-    if (draftPruneTimer || stopped || appBotMode || state !== 'ready') {
-      return
-    }
-
-    draftPruneTimer = setTimeout(() => {
-      draftPruneTimer = undefined
-      void drafts.prune().catch(() => {})
-    }, 250)
-  }
-
   const activityContentChanged = () => {
     activityProjectionRevision++
     rosterPrivateHistoryRevision++
@@ -1504,7 +1492,6 @@ export async function startMatrixSdk(
     // command boundary.
     if (status === 'PREPARED') {
       markAppBotReady()
-      scheduleDraftPrune()
 
       // Mentions that arrived while this device was away follow their threads too (a live one does at once).
       if (!appBotMode) {
@@ -1557,7 +1544,6 @@ export async function startMatrixSdk(
   const roomChanged = (room: Room) => {
     void reconcileLateAssistantInvite(room).catch(() => {})
     void notesSelf.observedRoom().catch(() => {})
-    scheduleDraftPrune()
     changed()
   }
 
@@ -4419,7 +4405,10 @@ export async function startMatrixSdk(
         await drafts.change(
           { roomId: command.roomId, ...(command.threadRootId ? { threadRootId: command.threadRootId } : {}) },
           command.text,
-          command.expectedUpdatedAt === undefined ? undefined : { updatedAt: command.expectedUpdatedAt }
+          command.expectedUpdatedAt === undefined && command.expectedText === undefined ? undefined : {
+            ...(command.expectedUpdatedAt === undefined ? {} : { updatedAt: command.expectedUpdatedAt }),
+            ...(command.expectedText === undefined ? {} : { text: command.expectedText })
+          }
         )
 
         return null
@@ -5717,7 +5706,6 @@ export async function startMatrixSdk(
       }
 
       clearTimeout(dirtyTimer)
-      clearTimeout(draftPruneTimer)
       client.stopClient()
       await store.save(true)
     }

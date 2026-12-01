@@ -21,11 +21,18 @@ export interface SavedMessagesViewProps {
   onOpen(message: MatrixSavedMessageView & { available: true }): Promise<void>
   /**
    * Whether a row's room is admitted now. Checked on every render: a row whose room was withdrawn shows only as an
-   * unavailable pointer (no name, no text), which can still be removed. Omitted: every row main returned is shown.
+   * unavailable pointer (no name, no text), which can still be removed. `readAt` is when main last checked the rows
+   * against fresh reads of each company's directories. Omitted: every row main returned is shown.
    */
-  admitted?(message: MatrixSavedMessageView & { available: true }): boolean
+  admitted?(message: MatrixSavedMessageView & { available: true }, readAt: number): boolean
   /** Changes whenever admission changes: the rows are read again through main's own directory check. */
   admissionKey?: string
+  /**
+   * Main checks every company's rows against a fresh directory read on each read, including companies this window
+   * does not show. The rows are read again this often, so another company's withdrawal reaches the screen.
+   */
+  recheckMs?: number
+  now?: () => number
 }
 
 function keyOf(message: Pick<MatrixSavedMessagePointer, 'room_id' | 'event_id'>): string {
@@ -81,10 +88,13 @@ function validRows(value: unknown): MatrixSavedMessageView[] {
 }
 
 /** Account-wide Saved messages. Matrix remains the source; this view owns only request state. */
-export function SavedMessagesView({ accountKey, admissionKey = '', admitted, companies, onOpen, saved }: SavedMessagesViewProps) {
+export function SavedMessagesView({
+  accountKey, admissionKey = '', admitted, companies, now = Date.now, onOpen, recheckMs = 60_000, saved
+}: SavedMessagesViewProps) {
   const { locale } = useI18n()
   const copy = useSavedMessagesCopy()
   const [rows, setRows] = useState<MatrixSavedMessageView[]>([])
+  const [readAt, setReadAt] = useState(0)
   const [loading, setLoading] = useState(saved.records.length > 0)
   const [failed, setFailed] = useState(false)
   const [opening, setOpening] = useState<string>()
@@ -98,7 +108,8 @@ export function SavedMessagesView({ accountKey, admissionKey = '', admitted, com
     [locale]
   )
 
-  const load = () => {
+  // A read started before an admission change is discarded (the attempt moves on), so it can never stand for after it.
+  const load = (quiet = false) => {
     const current = ++attempt.current
 
     if (saved.records.length === 0) {
@@ -109,12 +120,17 @@ export function SavedMessagesView({ accountKey, admissionKey = '', admitted, com
       return
     }
 
-    setLoading(true)
-    setFailed(false)
+    if (!quiet) {
+      setLoading(true)
+      setFailed(false)
+    }
+
     void window.atumMatrix.command({ kind: 'savedMessagesRead' })
       .then(value => {
         if (attempt.current === current) {
           setRows(validRows(value))
+          setReadAt(now())
+          setFailed(false)
         }
       })
       .catch(() => {
@@ -130,6 +146,9 @@ export function SavedMessagesView({ accountKey, admissionKey = '', admitted, com
       })
   }
 
+  const loadRef = useRef(load)
+  loadRef.current = load
+
   useEffect(() => {
     load()
 
@@ -139,6 +158,12 @@ export function SavedMessagesView({ accountKey, admissionKey = '', admitted, com
   // The account and pointer set are the request identity; writer readiness alone does not change the rows.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountKey, admissionKey, recordsKey])
+
+  useEffect(() => {
+    const timer = setInterval(() => loadRef.current(true), recheckMs)
+
+    return () => clearInterval(timer)
+  }, [recheckMs])
 
   const remove = async (message: MatrixSavedMessageView) => {
     const key = keyOf(message)
@@ -180,7 +205,7 @@ export function SavedMessagesView({ accountKey, admissionKey = '', admitted, com
         {failed && (
           <div className="grid justify-items-start gap-2 p-6" role="alert">
             <p className="text-sm text-destructive">{copy.failed}</p>
-            <Button onClick={load} size="sm" variant="text">{copy.retry}</Button>
+            <Button onClick={() => load()} size="sm" variant="text">{copy.retry}</Button>
           </div>
         )}
         {!loading && !failed && rows.length === 0 && (
@@ -191,7 +216,7 @@ export function SavedMessagesView({ accountKey, admissionKey = '', admitted, com
             {rows.map(message => {
               const key = keyOf(message)
               const companyName = message.available ? companiesById.get(message.companyId) : undefined
-              const available = message.available && Boolean(companyName) && (!admitted || admitted(message))
+              const available = message.available && Boolean(companyName) && (!admitted || admitted(message, readAt))
 
               return (
                 <li className="group/saved flex gap-3 px-5 py-4 hover:bg-(--atum-row-hover)" key={key}>

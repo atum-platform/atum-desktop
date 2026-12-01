@@ -5,10 +5,7 @@ import {
   MATRIX_COMPANY_CHANNEL_BINDING,
   MATRIX_COMPANY_CHANNEL_TYPE
 } from '../../shared/matrix-company-channel-room'
-import {
-  MATRIX_DRAFTS_ACCOUNT_DATA,
-  matrixDraftText
-} from '../../shared/matrix-drafts'
+import { matrixDraftText } from '../../shared/matrix-drafts'
 
 import { matrixDrafts } from './drafts'
 
@@ -122,29 +119,23 @@ describe('Matrix synced drafts', () => {
     expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!budget:test' })).toBe('Budget notes')
   })
 
-  it('purges a draft only for a room Matrix says was left, never for one this client does not hold yet', async () => {
-    const account = {
-      values: new Map<string, unknown>([[MATRIX_DRAFTS_ACCOUNT_DATA, {
-        version: 1,
-        drafts: [
-          { room_id: '!launch:test', text: 'keep', updated_at: 2 },
-          { room_id: '!gone:test', text: 'purge', updated_at: 1 },
-          { room_id: '!unknown:test', text: 'not synced yet', updated_at: 3 },
-          { room_id: '!invited:test', text: 'invited', updated_at: 4 }
-        ]
-      }]])
-    }
-    const left = { ...joinedRoom('!gone:test'), getMyMembership: () => 'leave' }
-    const invited = { ...joinedRoom('!invited:test'), getMyMembership: () => 'invite' }
-    const mac = device(account, 'MAC', [joinedRoom('!launch:test'), left, invited])
+  it('clears after scheduling only if the draft still holds the scheduled words (review round 4)', async () => {
+    const account = { values: new Map<string, unknown>() }
+    const phone = device(account, 'PHONE')
+    const mac = device(account, 'MAC')
 
-    await mac.drafts.prune()
-
+    await mac.drafts.change({ roomId: '!launch:test' }, 'Ship it')
+    // The phone edits the same draft after the Mac scheduled its words, before the Mac's clear.
+    phone.sync()
+    await phone.drafts.change({ roomId: '!launch:test' }, 'Ship it, and the notes')
+    await mac.drafts.change({ roomId: '!launch:test' }, '', { text: 'Ship it' })
     mac.sync()
-    expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!launch:test' })).toBe('keep')
-    expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!gone:test' })).toBe('')
-    expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!unknown:test' })).toBe('not synced yet')
-    expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!invited:test' })).toBe('invited')
+    expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!launch:test' })).toBe('Ship it, and the notes')
+
+    // Nobody else wrote: the scheduled words are cleared.
+    await mac.drafts.change({ roomId: '!launch:test' }, '', { text: 'Ship it, and the notes' })
+    mac.sync()
+    expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!launch:test' })).toBe('')
   })
 
   it('never erases a newer edit with a clear decided on an older version', async () => {

@@ -69,7 +69,7 @@ export interface TeamSpaceSlashActions {
     | { kind: 'browse-channels' }
     | { kind: 'channel-details'; channelId: string; field: 'topic' | 'purpose' | 'name'; value?: string }
     | { kind: 'search'; query: string }
-    | { kind: 'new-message'; handle?: string }
+    | { kind: 'new-message'; handle?: string; message?: string; origin?: { roomId: string; text: string } }
   ): void
 }
 
@@ -135,7 +135,9 @@ export async function runTeamSpaceSlash(
       const handle = match?.[1]
       const message = match?.[2]?.trim()
 
-      actions.intent({ kind: 'new-message', ...(handle ? { handle } : {}), ...(handle && message ? { message } : {}) })
+      // The command leaves the box; if its words cannot be delivered they come back to it (`origin`).
+      actions.intent({ kind: 'new-message', ...(handle ? { handle } : {}),
+        ...(handle && message ? { message, origin: { roomId: room.roomId, text: `/msg ${args.trim()}` } } : {}) })
 
       return 'done'
     }

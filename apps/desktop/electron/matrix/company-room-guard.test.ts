@@ -413,6 +413,44 @@ describe('company channel diagnostics (OB1: a channel pane that stays empty)', (
     expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test')).toBe(false)
   })
 
+  it('fences a bulk command: a confirmation from before it never admits, and a late older answer never wins (review round 4)', async () => {
+    let clock = 0
+    const pending: Array<(value: unknown) => void> = []
+    const read = vi.fn(() => new Promise(resolve => { pending.push(resolve) }))
+    const confirmations = new CompanyChannelConfirmations({ read, changed: () => {}, now: () => clock })
+
+    confirmations.activate(ME)
+    confirmations.view([room('!real:test')])
+    // Read 1 (from before the reconnect) is still in flight when a bulk command takes its fence: read 2.
+    const fenced = confirmations.fence(COMPANY)
+    expect(read).toHaveBeenCalledTimes(2)
+
+    // Read 2 answers first: the channel was withdrawn.
+    pending[1]!(directory([]))
+    const since = await fenced
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test', since)).toBe(false)
+
+    // Read 1 answers late, still listing the room: it started before read 2, so it never replaces it.
+    pending[0]!(directory([{ channelId: CHANNEL, roomId: '!real:test' }]))
+    await settle()
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test', since)).toBe(false)
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test')).toBe(false)
+
+    // A read that admits the room before a fence does not count for it; the fence's own read does.
+    const second = confirmations.fence(COMPANY)
+    pending[2]!(directory([{ channelId: CHANNEL, roomId: '!real:test' }]))
+    const after = await second
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test', after)).toBe(true)
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test', after + 1)).toBe(false)
+  })
+
+  it('a fence taken signed out admits nothing', async () => {
+    const confirmations = new CompanyChannelConfirmations({ read: async () => directory([{ channelId: CHANNEL, roomId: '!real:test' }]), changed: () => {} })
+    const since = await confirmations.fence(COMPANY)
+
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test', since)).toBe(false)
+  })
+
   it('logs closed words only: never a room, company or channel id, never an error message', () => {
     expect(companyChannelSelectedLine('pending', 'invite')).toBe('[Matrix] company channel selected: projection=pending membership=invite')
     expect(companyChannelSelectedLine('confirmed', '!room:test')).toBe('[Matrix] company channel selected: projection=confirmed membership=none')

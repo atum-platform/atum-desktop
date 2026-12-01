@@ -1,9 +1,11 @@
-import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { MatrixUiBridge } from '../../../shared/matrix'
 import type { MatrixSavedMessageView } from '../../../shared/matrix-saved-messages'
 
+import { crossCompanySavedRowAdmitted, TEAM_SPACE_ADMISSION_MAX_AGE_MS } from './presentation-admission'
+import { SavedMessagesView } from './saved-messages'
 import {
   CHANNEL_IDS,
   channelRoom,
@@ -168,3 +170,49 @@ describe('Saved after a withdrawal (review round 3)', () => {
     await waitFor(() => expect(within(view).queryByText('Ship the launch plan')).toBeNull())
   })
 })
+
+describe('Saved rows from another company (review round 4)', () => {
+  const other = '00000000-0000-4000-8000-0000000000b2'
+  const joined = { membership: 'join', companyChannel: { companyId: other } }
+
+  it('counts main’s answer only while it is recent, and only for that company’s joined room', () => {
+    const now = 1_000_000
+
+    expect(crossCompanySavedRowAdmitted({ companyId: other, room: joined, readAt: now - 1_000, now })).toBe(true)
+    // An answer older than the admission window (no re-read succeeded since) shows nothing.
+    expect(crossCompanySavedRowAdmitted({ companyId: other, room: joined, readAt: now - TEAM_SPACE_ADMISSION_MAX_AGE_MS, now })).toBe(false)
+    expect(crossCompanySavedRowAdmitted({ companyId: other, room: joined, readAt: 0, now })).toBe(false)
+    expect(crossCompanySavedRowAdmitted({ companyId: other, room: { ...joined, membership: 'leave' }, readAt: now, now })).toBe(false)
+    expect(crossCompanySavedRowAdmitted({ companyId: COMPANY_ID, room: joined, readAt: now, now })).toBe(false)
+    expect(crossCompanySavedRowAdmitted({ companyId: other, room: undefined, readAt: now, now })).toBe(false)
+  })
+
+  it('reads the rows again on its own, so main’s fresh check of another company retires a withdrawn row', async () => {
+    const row = { ...resolved[0]!, companyId: other } as MatrixSavedMessageView
+    let answer: MatrixSavedMessageView[] = [row]
+    const command = vi.fn(async () => answer)
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+    const admitted = vi.fn((_message: unknown, readAt: number) => readAt > 0)
+
+    render(
+      <SavedMessagesView
+        accountKey="account-a"
+        admitted={admitted}
+        companies={[{ id: other, displayName: 'Other Co' }]}
+        onOpen={async () => {}}
+        recheckMs={30}
+        saved={{ records: [records[0]!], writable: true }}
+      />
+    )
+
+    expect(await screen.findByText('Ship the launch plan')).toBeTruthy()
+    expect(admitted).toHaveBeenLastCalledWith(expect.objectContaining({ companyId: other }), expect.any(Number))
+
+    // Main's next fenced read finds the channel withdrawn in that company: the row becomes an unavailable pointer.
+    answer = [{ ...records[0]!, available: false }]
+    await waitFor(() => expect(screen.queryByText('Ship the launch plan')).toBeNull())
+    expect(screen.getByText('Message unavailable')).toBeTruthy()
+    expect(command.mock.calls.length).toBeGreaterThan(1)
+  })
+})
+

@@ -271,3 +271,60 @@ New behaviour tests:
 Updated tests: three tests that asserted "a stale list stays readable" now assert the fail-closed behaviour. One `app.test.tsx` test used to jump nine minutes in a single step. That now reads as a Mac that slept, which closes every transcript until the directory answers, so the test advances a minute at a time, as an open window does. The workspace's minute re-read timer now reads `quietRefresh` through a ref, so a re-render (the admission clock ticks every 15 seconds) never restarts the timer. "Hides a draft when Matrix membership is lost" no longer expects a workspace delete. Send now no longer expects cancel-then-send. Two workspace search fixtures now name their result's room in the directory, because results show only for admitted rooms.
 
 Not verified here: the installed app (visuals, portals), two real devices, and a live 1.13 Shell (search, Send now through the publisher, capability changes).
+
+## Review round 4 (1 December 2026)
+
+The follow-up review of `cff71655` (`REVIEW-DESKTOP-W1W2.md`, "Follow-up review") found four release items. This round fixes each one. Nothing else changed.
+
+### Release findings
+
+1. **Stale admission at a reconnect.**
+   - **Renderer.** Marking a directory unverified (`markCompanyChannelsUnverified`, `markCompanyConversationsUnverified`) now also moves the store's attempt number on. A read already in flight started before the reconnect, so its answer is discarded and can't clear the stale mark. Only a read started after the reconnect can.
+   - **A new round at once.** `quietRefresh` runs in rounds. A reconnect starts a new round with `restart`, even while an older round is busy, and the older round's answers no longer apply. Before, the reconnect's re-read returned early because the earlier refresh was busy.
+   - **Listener during a change.** The `online` listener now has its own effect and stays attached while a change is being sent or the pending journal loads. Directories are marked unverified at once. The re-read waits until the change settles, then runs.
+   - **Main.** Each bulk command (older mentions, Mark category as read, older threads) and each Saved read takes an admission fence. `CompanyChannelConfirmations.fence` and `CompanyConversationConfirmations.fence` read that company's directory again for this command. `listsCurrently(…, since)` counts only that read or a later one. Reads may overlap, and a read that started later and has answered always wins (`seq`). A confirmation from before a reconnect, or from before the window saw an omission, therefore never admits a room for the command. `runAdmittedCompanyCommand` in `company-room-admission.ts` narrows the room list before the homeserver is read, and narrows an older-mentions answer again after it.
+2. **Search, Saved and late Mentions after a withdrawal.**
+   - **Saved from another company.** Main checks every company's rows against a fresh read of that company's own directories on each `savedMessagesRead`, whatever company the window shows. The Saved view reads again every minute. Another company's row needs that answer to be inside the admission window (`crossCompanySavedRowAdmitted`), and the room must still be that company's joined room. A withdrawal in company B therefore reaches the screen within a minute. A row is never kept on the strength of its binding and Matrix membership alone.
+   - **Search recents.** Every `in:` and `-in:` selector is checked, by name, target ID or room ID, and a recent search shows only while all of them are admitted. Before, only the first positive `in:` was checked.
+   - **Search results.** Results and requests belong to one admission round. When the admitted rooms change, the request in flight is discarded, the shown results are dropped, and the same search is asked again under the new admission. Nothing is asked while admission is pending.
+   - **Late Mentions pages.** A page of older mentions is checked when it lands: if admission changed while it was being read, the whole page is dropped. Otherwise each row needs its room admitted now and its message not deleted. Deletions are also checked on every render.
+3. **No automatic draft deletion.**
+   - **Hidden, never deleted.** The workspace's withdrawal purge is gone, and so is the SDK's `prune` of drafts for rooms the account left. A draft whose room was withdrawn, left or is pending is hidden by `authorizedCompanyDrafts` and comes back with the room. Deleting a draft from Drafts is still the person's own action, at the version it saw.
+   - **Queued words win.** The native pending journal refuses a conditional clear (`expectedUpdatedAt` or `expectedText`) that would replace other words this device has queued for the same target (`matrix_draft_revision_conflict`). The queued words stay and are delivered.
+   - **After scheduling.** The composer still empties its box, but the synced draft is cleared only if it still holds exactly the scheduled words. The draft command has a new optional `expectedText`, accepted only on a clear. `MatrixDraftWriter.clearIf` writes this box's pending words first, then the conditional clear. Another device's newer words are kept. Once the clear settles, the window bridge is dropped, so the next mount shows what account data holds.
+   - **`/msg` words are never lost.** The command now carries where it was typed (`origin`). If the person is unknown, New message is dismissed, the direct message can't be opened, or the conversation never becomes ready, the command goes back into the box it was typed in. If sending fails, the words go into the direct message's box. `$composerRestore` holds them until that room's composer is on screen, and they go after anything already in the box. New message now calls `onOpened` before `onClose`, so the opening takes the words before the close can return them. `openRoom` and `openConversation` now report whether the room opened.
+4. **Scheduled-create request IDs.** `scheduleAttempts` keeps unresolved attempts per account in local storage (at most 50, for seven days), shared by every composer and the Drafts pane. An attempt is saved before it is sent. It is keyed by company, room, thread and words, not by the time. Scheduling the same words again resends the original request, at its original time and with its original ID, so the Shell replays it (`0582`, the same input digest) rather than creating a second post. Closing the composer, switching rooms or scheduling another draft in between no longer loses the ID. While a request for the same words is in flight anywhere in the window, a second one is refused. A success or a definitive refusal ends the attempt.
+
+### Known limits (deferred)
+
+- A Matrix account-data clear is a read followed by a write, not a compare-and-set. The only clears left are the person's own Delete and Send now in Drafts (version-checked) and the post-schedule clear (word-checked), so the window for a lost concurrent edit is the few milliseconds between the read and the write.
+- Drafts for rooms the account has left are no longer pruned, so they stay in account data, hidden. A cleanup that is safe across devices can come later.
+- A retry after a lost scheduling answer uses the original time. If that post never landed and its time has passed, the Shell refuses it, and the next try is a new request.
+- A late older-mentions page that is dropped because admission changed has to be asked for again.
+
+### Verification (round 4)
+
+Run from `apps/desktop`, with `node_modules` symlinked to shared-deps.
+
+| Check | Result |
+| --- | --- |
+| Reviewer's focused files: room admission, guard, wave 2 transport, main search, drafts, channels, search, Saved, scheduling, Team Space drafts | 10 files, 157 passed (146 before this round, plus new tests) |
+| Main admission, confirmations, pending drafts, IPC policy, drafts SDK, composer writer, all of `src/matrix/team-space/`, `company-workspace.test.tsx` | 63 files, 886 passed |
+| Wave 1 and Team Space main, conversations, dispatch, main company, preloads, `shared/`, search query, message search, mentions, threads, message commands, room previews, activity, categories, sidebar, daily, emoji picker, workspace, v1.1, thread fence | 1869 passed, 1 skipped, 2 failed. `shared/setup-methods.test.ts` fails because this Python has no `dotenv` (environmental, as before). `electron/matrix/ui-preload.test.ts` "keeps company avatar media on the closed Company IPC surface" fails because its list of Company bridge keys predates wave 2's `scheduledPosts`. Neither file nor its source is touched by this round. |
+| `npx vitest run src/matrix/app.test.tsx` | 493 passed |
+| `npm run typecheck` (boundary, plus `tsc` for `.`, consumer-browser and electron) | clean |
+| `eslint --quiet` on every changed file | clean, apart from the `import()` type in `shared/matrix.ts:2220`, which predates this branch |
+
+New behaviour tests:
+
+- **Main fence.** `company-room-guard.test.ts` and `company-conversation-confirmations.test.ts`: a fence read counts, an earlier one doesn't, and an older read that answers late never replaces a newer one. A fence taken while signed out admits nothing. `company-room-admission.test.ts`: one fresh fence per command and per Saved company.
+- **Renderer reconnect.** `stores.test.ts`: a channel or conversation read from before a reconnect is discarded. `team-space-channels.test.tsx`: a reconnect starts a new read while an older one is busy, and the older answer never makes the list current.
+- **Search and Saved.** `company-search.test.tsx`: every `in:`/`-in:` in a recent search is checked, a request in flight is discarded on an admission change, and nothing is asked while pending. `team-space-saved.test.tsx`: another company's rows count only while main's answer is recent, and the view reads again on its own.
+- **Mentions.** `activity.test.tsx`: a page that lands after a deletion, or after admission changed (even back again), shows nothing.
+- **Drafts.** `team-space-drafts.test.tsx`: a withdrawn draft is hidden, never deleted, and returns with its room. `draft-pending.test.ts`: a conditional clear never replaces queued words. `drafts.test.ts`: the post-schedule clear keeps another device's newer words. `composer-draft.test.ts`: `clearIf` writes pending words first. `ipc-policy.test.ts`: `expectedText` is accepted only on a clear.
+- **`/msg`.** `team-space-conversations-fences.test.tsx`: words are sent once New message opens a new direct message, returned to the origin box when the dialog is dismissed or the direct message can't open, and put in the direct message's box when sending fails. `app.test.tsx`: the composer takes returned words after what is already in its box.
+- **Scheduling.** `scheduled-posts.test.tsx`: an unresolved attempt survives a closed composer and another draft scheduled in between, and the retry resends the original request. A second view can't send the same words while the first request is in flight.
+
+Updated tests: the SDK drafts test "purges a draft only for a room Matrix says was left" was removed with `prune`. The round 3 test "deletes it … when the current 1.4 directory no longer names the room" now asserts the draft is hidden, never deleted, and returns with its room. The `/msg` slash-command mapping now includes `origin`.
+
+Not verified here: the installed app, two real devices, and a live 1.13 Shell.

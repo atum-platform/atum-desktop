@@ -176,6 +176,8 @@ export function companyChannelOpenFailedLine(kind: 'select' | 'join', error: unk
 
 type Confirmation = {
   at: number
+  /** The read's start order: an answer only counts as current for a fence it started after. */
+  seq: number
   rooms?: Map<string, string>
   failure?: 'denied' | 'transient'
 }
@@ -217,6 +219,9 @@ export class CompanyChannelConfirmations {
   private readonly confirmed = new Set<string>()
   private unavailableRooms = new Set<string>()
   private wanted = new Set<string>()
+  /** Reads started so far, across companies: each read's number orders it against a fence. */
+  private reads = 0
+  private readonly latest = new Map<string, number>()
 
   constructor(
     private readonly ports: {
@@ -241,6 +246,7 @@ export class CompanyChannelConfirmations {
     this.abort = new AbortController()
     this.known.clear()
     this.loading.clear()
+    this.latest.clear()
     this.confirmed.clear()
     this.unavailableRooms = new Set()
     this.wanted = new Set()
@@ -262,11 +268,28 @@ export class CompanyChannelConfirmations {
    * recent and not a failure. Owner-side admission for commands that name rooms in bulk: a failed, old or missing
    * read admits nothing (fail closed), never the last good list.
    */
-  listsCurrently(companyId: string, channelId: string, roomId: string): boolean {
+  listsCurrently(companyId: string, channelId: string, roomId: string, since = 0): boolean {
     const known = this.scope ? this.known.get(companyId) : undefined
     const now = this.ports.now?.() ?? Date.now()
 
-    return Boolean(known && !known.failure && now - known.at < this.staleMs * 3 && known.rooms?.get(channelId) === roomId)
+    return Boolean(known && known.seq > since && !known.failure && now - known.at < this.staleMs * 3 &&
+      known.rooms?.get(channelId) === roomId)
+  }
+
+  /**
+   * An admission fence for one command: reads this company's directory now and waits for the answer. The number it
+   * returns makes `listsCurrently` count only that read or a later one, so a confirmation from before a reconnect (or
+   * from before the window saw an omission) never admits a room for this command. Signed out: a fence nothing passes.
+   */
+  async fence(companyId: string): Promise<number> {
+    if (!this.scope) {
+      return Number.MAX_SAFE_INTEGER
+    }
+
+    const since = this.reads
+    await this.read(companyId)
+
+    return since
   }
 
   /**
@@ -388,20 +411,22 @@ export class CompanyChannelConfirmations {
       return
     }
 
-    this.read(companyId)
+    void this.read(companyId)
   }
 
   private ttl(known: Confirmation) {
     return known.rooms ? this.staleMs : this.failedMs
   }
 
-  private read(companyId: string) {
+  private read(companyId: string): Promise<void> {
     const epoch = this.epoch
+    const seq = ++this.reads
+    this.latest.set(companyId, seq)
     this.loading.add(companyId)
     clearTimeout(this.timers.get(companyId))
     this.timers.delete(companyId)
 
-    void this.ports.read(companyId, this.abort.signal).then(
+    return this.ports.read(companyId, this.abort.signal).then(
       value => {
         const rooms = readyRooms(value)
 
@@ -414,9 +439,18 @@ export class CompanyChannelConfirmations {
         return
       }
 
-      this.loading.delete(companyId)
+      if (this.latest.get(companyId) === seq) {
+        this.loading.delete(companyId)
+      }
+
       const before = this.known.get(companyId)
-      const known: Confirmation = { at: this.ports.now?.() ?? Date.now(), ...result }
+
+      // Reads can overlap (a command's fence): a read that started later and has answered already wins.
+      if (before && before.seq > seq) {
+        return
+      }
+
+      const known: Confirmation = { at: this.ports.now?.() ?? Date.now(), seq, ...result }
       this.known.set(companyId, known)
       this.expireLater(companyId, known)
 
@@ -447,7 +481,7 @@ export class CompanyChannelConfirmations {
         return
       }
 
-      this.read(companyId)
+      void this.read(companyId)
     }, this.ttl(known))
 
     timer.unref?.()

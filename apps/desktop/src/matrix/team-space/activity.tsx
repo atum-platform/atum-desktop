@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { AtumSegmented } from '@/components/ui/atum-segmented'
 import { Button } from '@/components/ui/button'
@@ -78,6 +78,9 @@ export function CompanyActivityView({ companyId, items, onLoadOlderMentions, onO
   const roomsById = useMemo(() => new Map(rooms.map(room => [room.roomId, room])), [rooms])
   const roomKey = rooms.map(room => room.roomId).join('\n')
   const redactedKey = redactedEventIds?.join('\n') ?? ''
+  // A page read under one admission settles under the current one: it is checked against both when it lands.
+  const admissionRef = useRef({ roomKey, redacted: new Set(redactedEventIds ?? []) })
+  admissionRef.current = { roomKey, redacted: new Set(redactedEventIds ?? []) }
 
   // Older rows are a copy read from the server. A deletion since then removes the row's words here too, and a room
   // that left the directory takes its older rows with it: they never come back on re-admission from this copy.
@@ -93,7 +96,10 @@ export function CompanyActivityView({ companyId, items, onLoadOlderMentions, onO
   }, [redactedKey, roomKey])
   // Older entries are the server's view when their page was read (redacted ones were left out then);
   // opening one shows the message as it is now. The directory recheck below applies to both.
-  const authorized = authorizedCompanyActivity(mergeCompanyActivity(items, older), companyId, rooms)
+  // Deletions are checked on render too, so a page that landed after the deletion never shows its words.
+  const deletedNow = new Set(redactedEventIds ?? [])
+  const authorized = authorizedCompanyActivity(
+    mergeCompanyActivity(items, older.filter(item => !deletedNow.has(item.eventId))), companyId, rooms)
   const filtered = filter === 'mentions' ? authorized.filter(item => item.kind === 'mention') : authorized
   const shown = filtered.slice(0, visible)
 
@@ -205,6 +211,7 @@ export function CompanyActivityView({ companyId, items, onLoadOlderMentions, onO
               disabled={olderState === 'loading'}
               onClick={() => {
                 setOlderState('loading')
+                const askedUnder = admissionRef.current.roomKey
                 void (async () => {
                   let from: string | null | undefined = olderFrom
                   const found: MatrixCompanyActivityItem[] = []
@@ -222,7 +229,18 @@ export function CompanyActivityView({ companyId, items, onLoadOlderMentions, onO
                   // from another device would never reach this copy. Older rows are history, as in
                   // Mattermost's Recent mentions: no unread dot. A row still in the live tail keeps its
                   // live state (`mergeCompanyActivity` prefers it).
-                  setOlder(current => [...current, ...found.map(item => ({ ...item, unread: false }))])
+                  // Admission changed while the pages were read (a room left, a reconnect): this answer belongs to the
+                  // earlier admission and is dropped whole; asking again reads under the current one.
+                  if (admissionRef.current.roomKey !== askedUnder) {
+                    setOlderState('idle')
+
+                    return
+                  }
+
+                  const admittedNow = new Set(askedUnder ? askedUnder.split('\n') : [])
+                  const deleted = admissionRef.current.redacted
+                  const landed = found.filter(item => admittedNow.has(item.roomId) && !deleted.has(item.eventId))
+                  setOlder(current => [...current, ...landed.map(item => ({ ...item, unread: false }))])
                   setOlderFrom(from)
                   setVisible(count => count + pageSize)
                   setOlderState('idle')

@@ -540,10 +540,9 @@ import {
 import { readCompanyFileV2, sendCompanyFileV2 } from './company-file-controller-v2'
 import { MatrixCompanyPrivateCosNotificationAuthority } from './company-private-cos-notification-authority'
 import {
-  admitCompanyMentionsPage,
   admitSavedMessageRows,
-  admittedCompanyRoomIds,
-  type CompanyRoomAdmissionPorts
+  type CompanyRoomAdmissionPorts,
+  runAdmittedCompanyCommand
 } from './company-room-admission'
 import { createPresentationDispatch, createRoomCommandGuard } from './company-room-dispatch'
 import { CompanyChannelConfirmations, companyChannelOpenFailedLine, companyChannelSelectedLine } from './company-room-guard'
@@ -6948,9 +6947,18 @@ const guardRoomCommand = createRoomCommandGuard({
 /** Owner-side admission for bulk company reads: main's own recent directory reads, never the renderer's list. */
 const companyRoomAdmission: CompanyRoomAdmissionPorts = {
   rooms: () => state.rooms,
-  channelListed: (companyId, channelId, roomId) => companyChannelConfirmations.listsCurrently(companyId, channelId, roomId),
-  conversationListed: (companyId, conversationId, roomId) =>
-    companyConversationConfirmations.listsCurrently(companyId, conversationId, roomId)
+  channelListed: (companyId, channelId, roomId, since) =>
+    companyChannelConfirmations.listsCurrently(companyId, channelId, roomId, since),
+  conversationListed: (companyId, conversationId, roomId, since) =>
+    companyConversationConfirmations.listsCurrently(companyId, conversationId, roomId, since),
+  fence: async companyId => {
+    const [channels, conversations] = await Promise.all([
+      companyChannelConfirmations.fence(companyId),
+      companyConversationConfirmations.fence(companyId)
+    ])
+
+    return { channels, conversations }
+  }
 }
 
 /** `attend` and `typing`: presentation signals that skip the idle check but not the room guard. */
@@ -25667,13 +25675,11 @@ async function start() {
         // One check for every membership command, here and in main's own (an app bot's invitation): see the guard.
         await guardRoomCommand(input.kind, 'roomId' in input ? input.roomId : undefined)
 
-        // Bulk company reads and Saved: main keeps only rooms its own recent directory reads admit, before the
-        // homeserver is read and again on the answer (admission can end meanwhile). The renderer's list is a request.
+        // Bulk company reads and Saved: main reads the company's directories again for this command (a fence) and keeps
+        // only rooms that read admits, before the homeserver is read and again on the answer (admission can end
+        // meanwhile). A confirmation from before a reconnect never counts. The renderer's list is a request.
         if (input.kind === 'companyMentions' || input.kind === 'companyMarkRead' || input.kind === 'companyThreadsMore') {
-          const roomIds = admittedCompanyRoomIds(companyRoomAdmission, input.companyId, input.roomIds)
-          const result = await command({ ...input, roomIds })
-
-          return input.kind === 'companyMentions' ? admitCompanyMentionsPage(companyRoomAdmission, input.companyId, result) : result
+          return runAdmittedCompanyCommand(companyRoomAdmission, input, roomIds => command({ ...input, roomIds }))
         }
 
         if (input.kind === 'savedMessagesRead') {

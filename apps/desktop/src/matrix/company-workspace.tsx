@@ -131,6 +131,7 @@ import {
 } from './team-space/company-switcher'
 import { authorizedCompanyThreads, companyThreadKey, companyThreadsAttention, CompanyThreadsView } from './team-space/company-threads'
 import { companyThreadsCopy } from './team-space/company-threads-copy'
+import { restoreComposerText } from './team-space/composer-restore'
 import { ConversationDialog, type ConversationDialogMode } from './team-space/conversation-dialog'
 import { ConversationSections, ConversationSidebarRow } from './team-space/conversation-sections'
 import {
@@ -175,6 +176,7 @@ import {
   channelDirectoryCurrent,
   companyListCurrent,
   conversationDirectoryCurrent,
+  crossCompanySavedRowAdmitted,
   useAdmissionClock
 } from './team-space/presentation-admission'
 import { PrivateCosAutoJoin } from './team-space/private-cos-invite'
@@ -398,6 +400,13 @@ function CompanyOverviewFrame({ children, overlay }: { children: ReactNode; over
  * A deliberately small C1 navigator. It only projects authority data returned
  * by the platform; selecting a company or project never grants access itself.
  */
+/** `/msg @someone words`: the words wait for that person's direct message to open (review round 4: never lost). */
+interface PendingMessage {
+  memberRef: string
+  body: string
+  origin?: { roomId: string; text: string }
+}
+
 export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syncedActivity = [], redactedEventIds, bridge, fundingEnabled = false, projectSourcesEnabled = false,
     projectReaderEnabled = false, projectsEnabled = false, rooms = [], searchEnabled = false,
     overviewFallback = false, channelContent, channelFacts, notices, drafts = { records: [], writable: false }, teamSpaceSidebar, notesSelf, notesSelfAvatar,
@@ -516,11 +525,16 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const overviewButtonRef = useRef<HTMLButtonElement>(null)
   const backToChannelsRef = useRef<HTMLButtonElement>(null)
   const quietRef = useRef(false)
+  // Each quiet re-read is a round. A reconnect starts a new one even while an older round is busy, and the older
+  // round's answers no longer count: they were read before the connection came back.
+  const quietRoundRef = useRef(0)
+  // A reconnect that arrived while a change was being sent: the re-read runs as soon as the change settles.
+  const reconnectPendingRef = useRef(false)
+  const refreshHeldRef = useRef(false)
   // Companies this person has just left: the directory read still lists them for a moment, and none may be reopened.
   // Every switcher input reads it (the rail, the menu, the shortcuts, the first pick), so it is also state: a leave redraws.
   const leftCompanyIdsRef = useRef<Set<string>>(new Set())
   const [leftVersion, setLeftVersion] = useState(0)
-  const purgingDraftsRef = useRef<Set<string>>(new Set())
 
   const markCompanyLeft = useCallback((companyId: string) => {
     leftCompanyIdsRef.current.add(companyId)
@@ -1110,7 +1124,6 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     setThreadsOpen(false)
     setSavedOpen(false)
     setDraftsOpen(false)
-    purgingDraftsRef.current.clear()
     setPendingCompanySetup(undefined)
     setNotAllowed(false)
     leftCompanyIdsRef.current = new Set()
@@ -1307,9 +1320,11 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
   // A quiet refresh: no spinners, no cleared screen. Manual "refresh" is gone
   // because convergence and this periodic/focus refresh keep the view honest.
-  const quietRefresh = useCallback(async (scope: number) => {
-    if (quietRef.current) {return}
+  const quietRefresh = useCallback(async (scope: number, options: { restart?: boolean } = {}) => {
+    if (quietRef.current && !options.restart) {return}
 
+    const round = ++quietRoundRef.current
+    const current = () => inScope(scope) && quietRoundRef.current === round
     quietRef.current = true
 
     try {
@@ -1317,7 +1332,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       const inboxTicket = issueCompanyInviteInboxTicket()
       const listed = await bridge.request({ action: 'list' })
 
-      if (!inScope(scope) || directoryAttemptRef.current !== attempt) {return}
+      if (!current() || directoryAttemptRef.current !== attempt) {return}
 
       if (!listed.ok || !isDirectory(listed.value)) {
         const error = listed.ok ? 'invalid' : listed.error
@@ -1349,7 +1364,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         loadCompanyConversations(bridge, accountKey, companyId, profileRef.current, { quiet: true })
       ])
 
-      if (!inScope(scope) || selectedCompanyIdRef.current !== companyId) {return}
+      if (!current() || selectedCompanyIdRef.current !== companyId) {return}
 
       if (read.ok && isSnapshot(read.value) && read.value.company.id === companyId) {
         setSnapshot({ accountKey, companyId, value: read.value })
@@ -1361,10 +1376,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       }
 
     } catch {
-      if (inScope(scope)) {setDirectoryError('unavailable')}
+      if (current()) {setDirectoryError('unavailable')}
       // Keep the last good projection visible, with the server failure marked.
     } finally {
-      quietRef.current = false
+      if (quietRoundRef.current === round) {quietRef.current = false}
     }
   }, [accountKey, bridge, clearProjectSelection, directoryCache, inScope])
 
@@ -1655,7 +1670,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   }
 
   /** Opens one room of the company on screen. Told after every await whether it is still that company (`still`). */
-  const openRoom = async (roomId: string, fence: () => boolean = companyFence()) => {
+  /** Whether the room is now the one on screen: a failed or superseded open answers false. */
+  const openRoom = async (roomId: string, fence: () => boolean = companyFence()): Promise<boolean> => {
     const scope = scopeRef.current
     const sequence = (openSequenceRef.current += 1)
     const still = () => fence() && openSequenceRef.current === sequence
@@ -1685,7 +1701,11 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         if (companyId) {setOpenedChannel({ companyId, roomId })}
 
         if (compact) {setCompactPane('content')}
+
+        return true
       }
+
+      return false
     } catch {
       // The personal-chat owner rechecks membership. Keep this authority view
       // visible on failure and do not disclose transport or SDK details. A company left behind on the way
@@ -1696,6 +1716,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
         if (compact) {setCompactPane('content')}
       }
+
+      return false
     } finally {
       if (inScope(scope) && openSequenceRef.current === sequence) {setOpeningRoomId(undefined)}
     }
@@ -2120,8 +2142,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
   // Opening a conversation brings it back if it was hidden, as Mattermost's does; the room opens either way, unless the
   // person has moved to another company in the meantime.
-  const openConversation = async (view: CompanyConversationView) => {
-    if (view.room.state !== 'ready') {return}
+  const openConversation = async (view: CompanyConversationView): Promise<boolean> => {
+    if (view.room.state !== 'ready') {return false}
 
     const still = companyFence()
     setActivityOpen(false)
@@ -2132,9 +2154,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
     if (view.hidden && !blocked && conversationsUsable) {await showConversationAgain(view.companyId, view.id)}
 
-    if (!still()) {return}
+    if (!still()) {return false}
 
-    await openRoom(view.room.roomId, still)
+    return openRoom(view.room.roomId, still)
   }
 
   const openPrivateCos = async () => {
@@ -2264,36 +2286,55 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   // `still` was taken when Start was pressed, before the request: a create or an expand whose answer comes back after the
   // window moved to another company loads, joins and selects nothing of the old one.
   // `/msg @someone words`: the words wait for that person's direct message to be open, then go there once.
-  const pendingMessageRef = useRef<{ memberRef: string; body: string } | undefined>(undefined)
+  // Words that cannot be delivered are never lost (review round 4): they go back to the box the command was typed in,
+  // or, once the direct message is open, into that conversation's box.
+  const pendingMessageRef = useRef<PendingMessage | undefined>(undefined)
+
+  const returnPendingMessage = (pending: PendingMessage | undefined) => {
+    if (pending?.origin) {restoreComposerText(pending.origin.roomId, pending.origin.text)}
+  }
 
   const sendPendingMessage = async (opened: CompanyConversationView, pending = pendingMessageRef.current) => {
+    if (!pending) {return}
+
+    if (pendingMessageRef.current === pending) {pendingMessageRef.current = undefined}
+
     // The conversation as the directory lists it now (its room may have become ready while it opened).
     const view = $companyConversations.get()[teamSpaceKey(accountKey, opened.companyId)]?.conversations
       .find(item => item.id === opened.id) ?? opened
 
-    if (!pending || view.kind !== 'dm' || view.room.state !== 'ready' ||
-      !view.participants.some(participant => participant.memberRef === pending.memberRef)) {return}
+    if (view.kind !== 'dm' || view.room.state !== 'ready' ||
+      !view.participants.some(participant => participant.memberRef === pending.memberRef)) {
+      returnPendingMessage(pending)
 
-    if (pendingMessageRef.current === pending) {pendingMessageRef.current = undefined}
-    await runMatrixCommand({ kind: 'send', roomId: view.room.roomId, body: pending.body })
+      return
+    }
+
+    try {
+      await runMatrixCommand({ kind: 'send', roomId: view.room.roomId, body: pending.body })
+    } catch {
+      restoreComposerText(view.room.roomId, pending.body)
+    }
   }
 
   const conversationOpened = (created: CompanyConversationView, still: () => boolean) => {
     const scope = scopeRef.current
+    // Taken now: the dialog closes right after, and a close with words still waiting returns them.
     const pending = pendingMessageRef.current
+    pendingMessageRef.current = undefined
 
     void (async () => {
-      if (!still()) {return}
+      if (!still()) {return returnPendingMessage(pending)}
 
       // The same people always open the same conversation: it may be one the person hid before.
       if (created.hidden) {await showConversationAgain(created.companyId, created.id)}
 
-      if (!still()) {return}
+      if (!still()) {return returnPendingMessage(pending)}
 
       await convergeToConversation(created, scope, still)
 
-      if (still()) {await sendPendingMessage(created, pending).catch(() => {})}
-    })()
+      if (still()) {await sendPendingMessage(created, pending)} else {returnPendingMessage(pending)}
+    })().catch(() => returnPendingMessage(pending))
   }
 
   const hideConversation = async (conversationId: string) => {
@@ -2390,11 +2431,23 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       const existing = person ? conversationViews?.find(view => view.kind === 'dm' && view.room.state === 'ready' &&
         view.participants.some(participant => participant.memberRef === person.memberRef)) : undefined
 
-      // The words go out once the direct message is open (Mattermost's /msg), never before.
-      pendingMessageRef.current = person && intent.message ? { memberRef: person.memberRef, body: intent.message } : undefined
+      // The words go out once the direct message is open (Mattermost's /msg), never before. Words for someone who is not
+      // in the company go back to the box they were typed in.
+      returnPendingMessage(pendingMessageRef.current)
+      pendingMessageRef.current = person && intent.message
+        ? { memberRef: person.memberRef, body: intent.message, ...(intent.origin ? { origin: intent.origin } : {}) }
+        : undefined
+
+      if (!person && intent.message && intent.origin) {restoreComposerText(intent.origin.roomId, intent.origin.text)}
 
       if (existing) {
-        void openConversation(existing).then(() => sendPendingMessage(existing)).catch(() => {})
+        const pending = pendingMessageRef.current
+        const unopened = () => {
+          if (pendingMessageRef.current === pending) {pendingMessageRef.current = undefined}
+          returnPendingMessage(pending)
+        }
+
+        void openConversation(existing).then(opened => opened ? sendPendingMessage(existing, pending) : unopened(), unopened)
       } else {
         setConversationDialog({ kind: 'new', ...(person ? { preselect: person.memberRef } : {}) })
       }
@@ -2600,14 +2653,15 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     <SavedMessagesView
       accountKey={accountKey}
       admissionKey={`${selectedCompanyId ?? ''}\n${searchAdmittedRoomIds?.join('\n') ?? 'pending'}`}
-      admitted={message => {
+      admitted={(message, readAt) => {
         // The selected company: only rooms its current directories admit (nothing while pending). Another company:
-        // main admitted the row on read against its own directory reads; it must still be that company's joined room.
+        // main admitted the row against a fresh read of that company's own directories (a fence per read), and the
+        // view reads again every minute. That answer counts only within the same admission window as this company's
+        // own directory, and the room must still be that company's joined room. An older answer shows nothing.
         if (message.companyId === selectedCompanyId) {return Boolean(searchAdmittedRoomIds?.includes(message.room_id))}
-        const room = roomsById.get(message.room_id)
-
-        return room?.membership === 'join' &&
-          (room.companyChannel ?? room.companyConversation)?.companyId === message.companyId
+        return crossCompanySavedRowAdmitted({
+          companyId: message.companyId, room: roomsById.get(message.room_id), readAt, now: admissionNow
+        })
       }}
       companies={orderedCompanies}
       key={accountKey}
@@ -2623,81 +2677,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const authorizedThreads = authorizedCompanyThreads(threads, selectedCompanyId ?? '', activityRooms)
   const authorizedDrafts = authorizedCompanyDrafts(drafts.records, activityRooms)
 
-  // Drafts are deleted only on a definitive withdrawal tied to that room (review round 3). Pending admission, a room
-  // this window does not hold yet, Matrix membership still settling, a Shell row still preparing, and a 1.1
-  // directory (which does not cover private channels) are all unknowns: the draft is hidden by the authorized views
-  // above and kept. A delete names the draft version seen here, so a newer edit from another device survives.
-  const namedChannelIds = new Set((channelViews ?? []).map(view => view.id))
-  const namedConversationIds = new Set((conversationViews ?? []).map(view => view.id))
-
-  const draftWithdrawn = (draft: MatrixDraftRecord): boolean => {
-    const room = roomsById.get(draft.room_id)
-
-    if (!room || !selectedCompanyId || isCompanyPrivateCosClaim(room)) {
-      return false
-    }
-
-    if (room.companyChannel) {
-      return room.companyChannel.companyId === selectedCompanyId && channelViews !== undefined &&
-        channelsState?.wire === '1.4' && !namedChannelIds.has(room.companyChannel.channelId)
-    }
-
-    const conversation = room.companyConversation
-
-    // A converted group DM is named by the channel directory under its same ID.
-    return Boolean(conversation && conversation.companyId === selectedCompanyId && profile.conversations &&
-      conversationViews !== undefined && channelViews !== undefined && channelsState?.wire === '1.4' &&
-      !namedConversationIds.has(conversation.conversationId) && !namedChannelIds.has(conversation.conversationId))
-  }
-
-  const inaccessibleDirectoryDrafts = drafts.records.filter(draftWithdrawn)
-
-  // A private Chief of Staff draft is withdrawn only when that same company's current, served view names a different
-  // ready room. Another company on screen, a view still loading, or an unavailable capability withdraws nothing.
-  const inaccessiblePrivateCosDrafts = drafts.records.filter(draft => {
-    const room = roomsById.get(draft.room_id)
-
-    if (!isCompanyPrivateCosClaim(room)) {
-      return false
-    }
-
-    const companyId = room?.companyPrivateCos?.companyId
-    const view = privateCosState?.view
-
-    return Boolean(companyId && companyId === selectedCompanyId && companyAdmissionCurrent && privateCosState &&
-      !privateCosState.loading && privateCosState.availability !== 'unavailable' && view?.state === 'ready' &&
-      view.binding.roomId !== room?.id)
-  })
-
-  const inaccessibleDrafts = [...new Map(
-    [...inaccessibleDirectoryDrafts, ...inaccessiblePrivateCosDrafts]
-      .map(draft => [matrixDraftKey({ roomId: draft.room_id, threadRootId: draft.thread_root_id }), draft])
-  ).values()]
-
-  // The version is part of the key: a newer edit is a new decision, never covered by an earlier attempt.
-  const purgeKey = (draft: MatrixDraftRecord) =>
-    `${matrixDraftKey({ roomId: draft.room_id, threadRootId: draft.thread_root_id })}\0${draft.updated_at}`
-
-  const inaccessibleDraftKeys = inaccessibleDrafts.map(purgeKey).join('\n')
-
-  useEffect(() => {
-    if (!onPurgeCompanyDraft) {
-      return
-    }
-
-    for (const draft of inaccessibleDrafts) {
-      const key = purgeKey(draft)
-
-      if (purgingDraftsRef.current.has(key)) {
-        continue
-      }
-
-      purgingDraftsRef.current.add(key)
-      void onPurgeCompanyDraft(draft).catch(() => purgingDraftsRef.current.delete(key))
-    }
-  // Stable keys avoid repeating clears while account-data sync catches up.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountKey, inaccessibleDraftKeys, onPurgeCompanyDraft])
+  // Drafts are never deleted automatically (review round 4). A clear cannot yet be applied atomically against another
+  // device's newer edit or this device's queued one, so a draft whose room was withdrawn, left or is pending is only
+  // hidden: `authorizedDrafts` shows a draft only for a room the current directories admit. It comes back if the room
+  // does; the person can still delete one from Drafts, which names the version it saw.
 
   companyInboxAuthorizationRef.current = {
     companyId: selectedCompanyId,
@@ -2792,7 +2775,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         await onSendCompanyDraft(draft)
       } : undefined}
       rooms={activityRooms}
-      scheduled={scheduledPosts ? { bridge: scheduledPosts, companyId: selectedCompanyId } : undefined}
+      scheduled={scheduledPosts ? { bridge: scheduledPosts, companyId: selectedCompanyId, accountKey } : undefined}
     />
   ) : undefined
 
@@ -3011,11 +2994,44 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
   const quietRefreshRef = useRef(quietRefresh)
   quietRefreshRef.current = quietRefresh
+  refreshHeldRef.current = Boolean(pendingLoading || activeMutation)
+
+  // Back online: whatever changed while offline was missed, so the directories are pending validation (nothing
+  // private shows) until a read started after the reconnect answers. Their rows stay for recovery. Any read already in
+  // flight is discarded and a new round starts at once, even if an older one is busy. This listener stays attached
+  // while a change is being sent; the re-read then waits for the change to settle.
+  useEffect(() => {
+    const reconnected = () => {
+      const companyId = selectedCompanyIdRef.current
+
+      if (companyId) {
+        markCompanyChannelsUnverified(accountKey, companyId)
+        markCompanyConversationsUnverified(accountKey, companyId)
+      }
+
+      if (refreshHeldRef.current) {
+        reconnectPendingRef.current = true
+
+        return
+      }
+
+      void quietRefreshRef.current(scopeRef.current, { restart: true })
+    }
+
+    window.addEventListener('online', reconnected)
+
+    return () => window.removeEventListener('online', reconnected)
+  }, [accountKey])
 
   useEffect(() => {
     if (pendingLoading || activeMutation) {return}
 
     const scope = scopeRef.current
+
+    if (reconnectPendingRef.current) {
+      reconnectPendingRef.current = false
+      void quietRefreshRef.current(scope, { restart: true })
+    }
 
     // Through a ref: a re-render (the admission clock ticks every 15 s) must never restart the timer, or the minute's
     // re-read would never come and every answer would age into "pending".
@@ -3025,28 +3041,13 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
     const timer = setInterval(quiet, directoryError || channelsState?.stale ? 15_000 : 60_000)
 
-    // Back online: whatever changed while offline was missed, so the directories are pending validation (nothing
-    // private shows) until this re-read answers. Their rows stay for recovery.
-    const reconnected = () => {
-      const companyId = selectedCompanyIdRef.current
-
-      if (companyId) {
-        markCompanyChannelsUnverified(accountKey, companyId)
-        markCompanyConversationsUnverified(accountKey, companyId)
-      }
-
-      quiet()
-    }
-
     window.addEventListener('focus', quiet)
-    window.addEventListener('online', reconnected)
 
     return () => {
       clearInterval(timer)
       window.removeEventListener('focus', quiet)
-      window.removeEventListener('online', reconnected)
     }
-  }, [accountKey, activeMutation, pendingLoading, directoryError, channelsState?.stale])
+  }, [activeMutation, pendingLoading, directoryError, channelsState?.stale])
 
   const channelLabel = (item: CompanyChannelView) =>
     isDefaultChannel(item) ? copy.defaultChannelName : item.displayName
@@ -4081,6 +4082,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
             <CompanySearch
               accountKey={accountKey}
               admittedRoomIds={searchAdmittedRoomIds}
+              admittedTargetIds={searchAdmittedRoomIds ? [
+                ...(channelViews ?? []).filter(view => view.admission?.state !== 'invited').map(view => view.id),
+                ...(conversationViews ?? []).map(view => view.id)
+              ] : []}
               bridge={{ search: bridge.search!, open: bridge.open! }}
               channels={(channelViews ?? []).filter(view => view.admission?.state !== 'invited').map(channelLabel)}
               companyId={visibleSnapshot.company.id}
@@ -4243,7 +4248,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
           mutate={mutate}
           onClose={() => {
             setConversationDialog(undefined)
-            // A /msg whose dialog was closed without opening anything sends nothing later.
+            // A /msg whose dialog was closed without opening anything sends nothing later; its words go back to the box.
+            returnPendingMessage(pendingMessageRef.current)
             pendingMessageRef.current = undefined
           }}
           onConverted={(channelId, still) => {

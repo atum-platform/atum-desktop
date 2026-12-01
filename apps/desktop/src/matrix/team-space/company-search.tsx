@@ -44,6 +44,8 @@ interface CompanySearchProps {
    * withdrawn room's names, snippets and filenames leave the pane at once. Omitted: no gate (tests of the box alone).
    */
   admittedRoomIds?: readonly string[] | null
+  /** The admitted channels' and conversations' IDs: a recent search may name a room by ID as well as by name. */
+  admittedTargetIds?: readonly string[]
 }
 
 interface Suggestion {
@@ -69,14 +71,14 @@ function today(): string {
   return `${value.getFullYear().toString().padStart(4, '0')}-${(value.getMonth() + 1).toString().padStart(2, '0')}-${value.getDate().toString().padStart(2, '0')}`
 }
 
-export function CompanySearch({ accountKey, admittedRoomIds, bridge, channels = [], companyId, copy, initialQuery = '', locale, onOpen,
-  pane = false, people = [] }: CompanySearchProps) {
+export function CompanySearch({ accountKey, admittedRoomIds, admittedTargetIds = [], bridge, channels = [], companyId, copy,
+  initialQuery = '', locale, onOpen, pane = false, people = [] }: CompanySearchProps) {
   const extras = useSearchExtrasCopy()
   const [storedRecent, setRecent] = useState(() => accountKey ? readRecentSearches(accountKey, companyId) : [])
   const admitted = useMemo(() => admittedRoomIds === undefined ? undefined : new Set(admittedRoomIds ?? []), [admittedRoomIds])
   const admissionPending = admittedRoomIds === null
-  // A recent search that names a room (in:, -in:) is offered only while that room is still admitted; once admission is
-  // current and the room is gone, the query is forgotten on this device too.
+  // A recent search that names a room (every in: and -in:, by name, target ID or room ID) is offered only while each of
+  // those rooms is still admitted; once admission is current and one is gone, the query is forgotten on this device too.
   const channelNames = useMemo(() => new Set(channels.map(name => foldName(name))), [channels])
   const recentAdmitted = (item: string) => {
     if (admittedRoomIds === undefined) {return true}
@@ -84,8 +86,10 @@ export function CompanySearch({ accountKey, admittedRoomIds, bridge, channels = 
     if (admissionPending) {return false}
 
     const parsedItem = parseMatrixCompanySearchQuery(item)
+    const selectors = [...parsedItem.inAll, ...(parsedItem.in ? [parsedItem.in] : []), ...parsedItem.excludedIn]
 
-    return [...(parsedItem.in ? [parsedItem.in] : []), ...parsedItem.excludedIn].every(name => channelNames.has(foldName(name.replace(/^#/u, ''))))
+    return selectors.every(selector => channelNames.has(foldName(selector.replace(/^#/u, ''))) ||
+      admittedTargetIds.includes(selector) || Boolean(admitted?.has(selector)))
   }
   const recent = storedRecent.filter(recentAdmitted)
   const withdrawnRecent = admittedRoomIds && accountKey ? storedRecent.filter(item => !recentAdmitted(item)) : []
@@ -116,6 +120,8 @@ export function CompanySearch({ accountKey, admittedRoomIds, bridge, channels = 
   const openAttemptRef = useRef(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const parsed = useMemo(() => parseMatrixCompanySearchQuery(query.trim()), [query])
+  // The last first-page search asked, so a change in admission can ask it again.
+  const searchedRef = useRef<{ tab: MatrixCompanySearchTab; fileType: MatrixCompanySearchFileType; query: string } | undefined>(undefined)
 
   useEffect(() => () => {
     attemptRef.current += 1
@@ -143,7 +149,13 @@ export function CompanySearch({ accountKey, admittedRoomIds, bridge, channels = 
     nextBatch ? setLoadingMore(true) : setLoading(true)
     setError(undefined)
 
-    if (!nextBatch) {setValue(undefined)}
+    if (!nextBatch) {
+      setValue(undefined)
+      searchedRef.current = { tab: nextTab, fileType: nextFileType, query: trimmed }
+    }
+
+    // Admission is pending: nothing is asked until it is current again; the change below asks then.
+    if (admissionPending) {return}
 
     try {
       const result = await bridge.search({ companyId, query: trimmed, limit: 25, tab: nextTab, fileType: nextFileType,
@@ -179,6 +191,31 @@ export function CompanySearch({ accountKey, admittedRoomIds, bridge, channels = 
   }
 
   searchRef.current = () => search()
+
+  // Results and requests belong to one admission round. When the admitted rooms change (a withdrawal, a reconnect,
+  // pending validation), a request still in flight is discarded and the results on screen are dropped, then the
+  // same search is asked again under the current admission. Nothing read before the change can come back after it.
+  const admissionRound = admittedRoomIds === undefined ? 'open' : admittedRoomIds === null ? 'pending' : admittedRoomIds.join('\n')
+  const admissionRoundRef = useRef(admissionRound)
+
+  useEffect(() => {
+    if (admissionRoundRef.current === admissionRound) {return}
+
+    admissionRoundRef.current = admissionRound
+    attemptRef.current += 1
+    setValue(undefined)
+    setError(undefined)
+    setLoadingMore(false)
+    const last = searchedRef.current
+
+    if (last && admissionRound !== 'pending') {
+      void search(last.tab, last.fileType, undefined, last.query)
+    } else {
+      setLoading(Boolean(last))
+    }
+  // The search closure of this render is the current one; only the round decides when to run.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [admissionRound])
 
   // Changing what is searched answers again for the query already typed: results never just vanish.
   const switchTab = (next: MatrixCompanySearchTab) => {

@@ -33,7 +33,13 @@ export type TeamSpaceIntent =
    * `/msg @someone words`: the direct message with that person (New message with them chosen when there is none yet),
    * and the words sent there once it is open (Mattermost's /msg).
    */
-  | { kind: 'new-message'; handle?: string; message?: string }
+  | {
+      kind: 'new-message'
+      handle?: string
+      message?: string
+      /** Where the command was typed, and its text: it goes back into that box if the words cannot be delivered. */
+      origin?: { roomId: string; text: string }
+    }
   /** A Chief of Staff thread line said the company is out of Protons: the owner opens its wallet. */
   | { kind: 'open-wallet'; companyId: string }
 

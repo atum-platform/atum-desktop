@@ -496,6 +496,16 @@ describe('Matrix boundary', () => {
     expect(() => parseMatrixCommand({
       kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: '', expectedUpdatedAt: 1.5
     })).toThrow('matrix_command_invalid')
+    // After scheduling, a clear may name the exact words it scheduled (review round 4); again only a clear may.
+    expect(parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: '', expectedText: 'Ship it'
+    })).toMatchObject({ text: '', expectedText: 'Ship it' })
+    expect(() => parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: 'words', expectedText: 'Ship it'
+    })).toThrow('matrix_command_invalid')
+    expect(() => parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: '', expectedText: 7
+    })).toThrow('matrix_command_invalid')
     // A family emoji is several code points, still one reaction.
     expect(
       parseMatrixCommand({ kind: 'react', roomId: '!r:test', eventId: '$m', key: '👨‍👩‍👧‍👦', reacted: false })

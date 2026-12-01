@@ -64,9 +64,11 @@ describe('Team Space slash commands', () => {
     })
     expect(await run('/rename', conversation)).toEqual({ outcome: 'not_here', calls: [] })
     expect(await run('/search launch from:@lan')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'search', query: 'launch from:@lan' }]] })
-    // Review round 3: /msg keeps the words to send, /join keeps the channel asked for.
+    // Review round 3: /msg keeps the words to send, /join keeps the channel asked for. Round 4: /msg also says where it
+    // was typed, so words that cannot be delivered go back to that box.
     expect(await run('/msg @lan hello there')).toEqual({ outcome: 'done',
-      calls: [['intent', { kind: 'new-message', handle: 'lan', message: 'hello there' }]] })
+      calls: [['intent', { kind: 'new-message', handle: 'lan', message: 'hello there',
+        origin: { roomId: '!ops:test', text: '/msg @lan hello there' } }]] })
     expect(await run('/msg lan')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'new-message', handle: 'lan' }]] })
     expect(await run('/join')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'browse-channels' }]] })
     expect(await run('/join #launch-plans')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'browse-channels', query: 'launch-plans' }]] })

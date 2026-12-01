@@ -200,11 +200,13 @@ export function ConversationDialog({
     }
 
     if (outcome.ok) {
-      onClose()
-
+      // Opened first, then closed: whatever was waiting for this conversation (a `/msg`'s words) is taken by the opening,
+      // so the close can tell a dialog that opened something from one that was dismissed.
       if ('conversation' in outcome.value) {
         onOpened(conversationViewFrom15(outcome.value.conversation), still)
       }
+
+      onClose()
 
       return
     }
