@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
-import type { MatrixCompanyActivityItem } from '../../../shared/matrix-company-activity'
+import type { MatrixCompanyActivityItem, MatrixCompanyMentionsPage } from '../../../shared/matrix-company-activity'
 
-import { authorizedCompanyActivity, CompanyActivityView } from './activity'
+import { authorizedCompanyActivity, CompanyActivityView, mergeCompanyActivity } from './activity'
 import { activityCopy } from './activity-copy'
 
 afterEach(cleanup)
@@ -142,5 +142,50 @@ describe('Team Space Activity view', () => {
     expect(label).toContain('…')
     expect(label).not.toContain(body)
     expect(label.length).toBeLessThan(170)
+  })
+
+  it('reaches older mentions from the server, keeps this company, skips duplicates and opens the exact message', async () => {
+    const older = (eventId: string, body: string, sentAt: number, companyId = 'company-1'): MatrixCompanyActivityItem => ({
+      companyId, roomId: '!launch:test', eventId, kind: 'mention', body, senderId: '@minh:test', senderName: 'Minh', sentAt, unread: false
+    })
+    const onLoadOlderMentions = vi.fn<(from?: string) => Promise<MatrixCompanyMentionsPage>>()
+      // The first page holds only another company's mention (and a duplicate): the next page is read too.
+      .mockResolvedValueOnce({ items: [older('$x', 'Elsewhere', 5, 'company-2'), older('$mention', 'dup', 1)], next: 'p2' })
+      .mockResolvedValueOnce({ items: [older('$old', 'From last month', 10)], next: 'p3' })
+      .mockResolvedValueOnce({ items: [] })
+    const onOpen = vi.fn(async () => {})
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanyActivityView companyId="company-1" items={items} onLoadOlderMentions={onLoadOlderMentions} onOpen={onOpen} rooms={rooms} />
+      </I18nProvider>
+    )
+    const view = screen.getByRole('region', { name: 'Activity' })
+    expect(within(view).queryByRole('button', { name: 'Load older mentions' })).toBeNull()
+    fireEvent.click(within(view).getByRole('radio', { name: 'Mentions' }))
+
+    fireEvent.click(within(view).getByRole('button', { name: 'Load older mentions' }))
+    expect(await within(view).findByText('From last month')).toBeTruthy()
+    expect(onLoadOlderMentions.mock.calls.map(([from]) => from)).toEqual([undefined, 'p2'])
+    expect(within(view).queryByText('Elsewhere')).toBeNull()
+    expect(within(view).queryByText('dup')).toBeNull()
+
+    fireEvent.click(within(view).getByRole('button', { name: /From last month/ }))
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ roomId: '!launch:test', eventId: '$old' })))
+
+    fireEvent.click(within(view).getByRole('button', { name: 'Load older mentions' }))
+    await waitFor(() => expect(within(view).queryByRole('button', { name: 'Load older mentions' })).toBeNull())
+    expect(onLoadOlderMentions).toHaveBeenLastCalledWith('p3')
+  })
+
+  it('merges synced and older entries newest first, the synced copy winning', () => {
+    const synced = items[0]!
+    const stale = { ...synced, body: 'stale', unread: false }
+    const older = { ...synced, eventId: '$older', sentAt: synced.sentAt - 1 }
+
+    expect(mergeCompanyActivity([synced], [stale, older]).map(item => [item.eventId, item.body])).toEqual([
+      ['$mention', 'Can you review this?'],
+      ['$older', 'Can you review this?']
+    ])
   })
 })

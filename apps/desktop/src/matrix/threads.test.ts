@@ -20,6 +20,7 @@ import { matrixMessage } from './message'
 import { latestSettledEvent } from './read-receipts'
 import { matrixThreadRoomKind } from './thread-room'
 import {
+  loadOlderMatrixThreads,
   MATRIX_COMPANY_THREADS_MAX,
   MATRIX_THREAD_ATTENTION,
   matrixCompanyThreads,
@@ -375,6 +376,49 @@ describe('thread attention', () => {
         followed: false
       }
     ])
+  })
+
+  it("follows a thread you started, as Mattermost does, until you unfollow it", () => {
+    const f = fixture()
+    const root = event(EventType.RoomMessage, OWNER, { msgtype: 'm.text', body: 'My question' }, '$root', 10)
+    const reply = threadReply('$reply', '$root', 20)
+    vi.spyOn(f.room, 'getThreads').mockReturnValue([
+      { rootEvent: root, events: [root, reply], length: 1, replyToEvent: reply, hasCurrentUserParticipated: false }
+    ] as never)
+    vi.spyOn(f.room, 'getThreadUnreadNotificationCount').mockReturnValue(0)
+
+    expect(matrixThreads(f.room, OWNER, value => message(value, value === reply))[0]?.followed).toBe(true)
+
+    attention(f.room, { v: 1, followed: [], unfollowed: ['$root'] })
+    expect(matrixThreads(f.room, OWNER, value => message(value, value === reply))[0]?.followed).toBe(false)
+  })
+
+  it('loads the thread list once, then pages it backwards until the server has no more', async () => {
+    const f = fixture()
+    let token: string | null = 'older'
+    const timeline = { getPaginationToken: () => token }
+    const fetchRoomThreads = vi.spyOn(f.room, 'fetchRoomThreads').mockResolvedValue()
+    vi.spyOn(f.room, 'threadsTimelineSets', 'get').mockReturnValue([{ getLiveTimeline: () => timeline }] as never)
+    const paginate = vi.spyOn(f.client, 'paginateEventTimeline').mockImplementation(async () => {
+      token = null
+
+      return false
+    })
+
+    await expect(loadOlderMatrixThreads(f.client, f.room)).resolves.toBe(true)
+    expect(fetchRoomThreads).toHaveBeenCalledOnce()
+    expect(paginate).not.toHaveBeenCalled()
+
+    await expect(loadOlderMatrixThreads(f.client, f.room)).resolves.toBe(false)
+    expect(paginate).toHaveBeenCalledExactlyOnceWith(timeline, { backwards: true, limit: 25 })
+    await expect(loadOlderMatrixThreads(f.client, f.room)).resolves.toBe(false)
+    expect(paginate).toHaveBeenCalledOnce()
+  })
+
+  it('refuses to page threads of a room that is not a joined Team Space room', async () => {
+    const f = fixture()
+    vi.mocked(f.room.getMyMembership).mockReturnValue('leave')
+    await expect(loadOlderMatrixThreads(f.client, f.room)).rejects.toThrow('matrix_thread_unavailable')
   })
 
   it('aggregates joined company channels and conversations with stable ordering and privacy fences', () => {

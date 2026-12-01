@@ -576,6 +576,7 @@ import {
   companyPrivateCosBoundRoomId,
   companyPrivateCosRoom
 } from './team-space/private-cos-store'
+import { teamSpaceReplyActions } from './team-space/reply-target'
 import { teamSpaceRevampCopy } from './team-space/revamp-copy'
 import { useSavedMessagesCopy } from './team-space/saved-messages-copy'
 import { useCompanyChannelFacts } from './team-space/use-channel-facts'
@@ -1110,13 +1111,16 @@ function MatrixEventMessageBubble() {
     ? { reactions: message.reactions ?? [], onReact: react }
     : undefined
 
-  const onReply = actionable && action?.composer?.replies ? () => action.composer?.reply(message) : undefined
   const threadSummary = action?.threads?.find(thread => thread.root.id === message.id)
 
-  const onThread =
-    actionable && action?.openThread && !message.thread && !action.threadRootId
+  // Team Space follows Mattermost's Collapsed Reply Threads: Reply on a channel message opens its thread.
+  const { onReply, onThread } = teamSpaceReplyActions({
+    teamSpace: Boolean(action?.room.companyChannel || action?.room.companyConversation),
+    quote: actionable && action?.composer?.replies ? () => action.composer?.reply(message) : undefined,
+    openThread: actionable && action?.openThread && !message.thread && !action.threadRootId
       ? () => action.openThread?.(message.id)
       : undefined
+  })
 
   const savedAction = savedScope && actionable && action?.savedMessages?.writable
     ? {

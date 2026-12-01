@@ -13,6 +13,9 @@ export interface ActivityCopy {
   emptyMentionsTitle: string
   emptyMentionsBody: string
   loadMore: string
+  /** Older mentions from the server, beyond what this device has synced. */
+  loadOlderMentions: string
+  olderFailed: string
   open: (room: string) => string
   failed: string
   someone: string
@@ -31,6 +34,8 @@ const en: ActivityCopy = {
   emptyMentionsTitle: 'No mentions yet',
   emptyMentionsBody: 'Messages that mention you will appear here.',
   loadMore: 'Load more',
+  loadOlderMentions: 'Load older mentions',
+  olderFailed: 'Couldn’t load older mentions. Try again.',
   open: room => `Open in ${room}`,
   failed: 'Couldn’t open this message. Try again.',
   someone: 'Someone'
@@ -49,6 +54,8 @@ const vi: ActivityCopy = {
   emptyMentionsTitle: 'Chưa có lượt nhắc',
   emptyMentionsBody: 'Tin nhắn nhắc đến bạn sẽ xuất hiện ở đây.',
   loadMore: 'Xem thêm',
+  loadOlderMentions: 'Tải lượt nhắc đến cũ hơn',
+  olderFailed: 'Không tải được lượt nhắc đến cũ hơn. Hãy thử lại.',
   open: room => `Mở trong ${room}`,
   failed: 'Không mở được tin nhắn này. Hãy thử lại.',
   someone: 'Ai đó'
@@ -67,6 +74,8 @@ const ja: ActivityCopy = {
   emptyMentionsTitle: 'まだメンションはありません',
   emptyMentionsBody: 'あなたをメンションしたメッセージがここに表示されます。',
   loadMore: 'さらに読み込む',
+  loadOlderMentions: '以前のメンションを読み込む',
+  olderFailed: '以前のメンションを読み込めませんでした。もう一度お試しください。',
   open: room => `${room} で開く`,
   failed: 'このメッセージを開けませんでした。もう一度お試しください。',
   someone: '誰か'
@@ -85,6 +94,8 @@ const zh: ActivityCopy = {
   emptyMentionsTitle: '暂无提及',
   emptyMentionsBody: '提及你的消息会显示在这里。',
   loadMore: '加载更多',
+  loadOlderMentions: '加载更早的提及',
+  olderFailed: '无法加载更早的提及，请重试。',
   open: room => `在 ${room} 中打开`,
   failed: '无法打开此消息，请重试。',
   someone: '某人'
@@ -103,6 +114,8 @@ const zhHant: ActivityCopy = {
   emptyMentionsTitle: '暫無提及',
   emptyMentionsBody: '提及你的訊息會顯示在這裡。',
   loadMore: '載入更多',
+  loadOlderMentions: '載入更早的提及',
+  olderFailed: '無法載入更早的提及，請再試一次。',
   open: room => `在 ${room} 中開啟`,
   failed: '無法開啟此訊息，請再試一次。',
   someone: '某人'

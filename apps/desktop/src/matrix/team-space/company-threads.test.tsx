@@ -5,7 +5,7 @@ import { I18nProvider } from '@/i18n'
 
 import type { MatrixCompanyThread, MatrixMessage } from '../../../shared/matrix'
 
-import { authorizedCompanyThreads, CompanyThreadsView } from './company-threads'
+import { authorizedCompanyThreads, companyThreadsAttention, CompanyThreadsView } from './company-threads'
 import { companyThreadsCopy } from './company-threads-copy'
 
 afterEach(cleanup)
@@ -84,28 +84,43 @@ const threads: MatrixCompanyThread[] = [
 function draw({
   locale = 'en',
   onFollow = vi.fn(async () => {}),
+  onLoadOlder,
   onOpen = vi.fn(async () => {}),
   onRead = vi.fn(async () => {}),
-  pageSize = 25
+  pageSize = 25,
+  recent = true,
+  items = threads
+}: {
+  locale?: string
+  onFollow?: (thread: MatrixCompanyThread, followed: boolean) => Promise<void>
+  onLoadOlder?: () => Promise<boolean>
+  onOpen?: (thread: MatrixCompanyThread) => Promise<void>
+  onRead?: (thread: MatrixCompanyThread) => Promise<void>
+  pageSize?: number
+  /** Most cases look at every known thread (the Recent tab); the default tab is Following. */
+  recent?: boolean
+  items?: MatrixCompanyThread[]
 } = {}) {
-  return {
-    onFollow,
-    onOpen,
-    onRead,
-    ...render(
-      <I18nProvider configClient={null} initialLocale={locale}>
-        <CompanyThreadsView
-          companyId="company-1"
-          onFollow={onFollow}
-          onOpen={onOpen}
-          onRead={onRead}
-          pageSize={pageSize}
-          rooms={rooms}
-          threads={threads}
-        />
-      </I18nProvider>
-    )
+  const view = render(
+    <I18nProvider configClient={null} initialLocale={locale}>
+      <CompanyThreadsView
+        companyId="company-1"
+        onFollow={onFollow}
+        onLoadOlder={onLoadOlder}
+        onOpen={onOpen}
+        onRead={onRead}
+        pageSize={pageSize}
+        rooms={rooms}
+        threads={items}
+      />
+    </I18nProvider>
+  )
+
+  if (recent) {
+    fireEvent.click(screen.getAllByRole('radio')[2]!)
   }
+
+  return { onFollow, onOpen, onRead, ...view }
 }
 
 describe('Team Space company Threads view', () => {
@@ -122,6 +137,18 @@ describe('Team Space company Threads view', () => {
     expect(rows[1]?.textContent).toContain('Budget note')
     expect(screen.queryByText('Restricted roadmap')).toBeNull()
     expect(screen.queryByText('Other company')).toBeNull()
+  })
+
+  it("opens on Mattermost's followed threads, and Unread counts only followed ones", () => {
+    draw({ recent: false, items: [...threads, { ...threads[0]!, root: root('$quiet', 'Unfollowed but unread', 250), unread: true }] })
+    const view = screen.getByRole('region', { name: 'Threads' })
+
+    expect(within(view).getByRole('radio', { name: 'Following' }).getAttribute('aria-checked')).toBe('true')
+    expect(within(view).getAllByRole('listitem').map(row => row.textContent)).toEqual([expect.stringContaining('Budget note')])
+
+    fireEvent.click(within(view).getByRole('radio', { name: 'Unread' }))
+    expect(within(view).queryByText('Unfollowed but unread')).toBeNull()
+    expect(within(view).getByText('Budget note')).toBeTruthy()
   })
 
   it('switches between Recent, Following and Unread without changing stable order', () => {
@@ -175,6 +202,28 @@ describe('Team Space company Threads view', () => {
     fireEvent.click(within(view).getByRole('button', { name: 'Xem thêm' }))
     expect(within(view).getAllByRole('listitem')).toHaveLength(2)
     expect(within(view).getByRole('radio', { name: 'Đang theo dõi' })).toBeTruthy()
+  })
+
+  it('shows a followed thread’s mentions as a number, and counts the entry from followed threads only', () => {
+    const mentioned = { ...threads[1]!, highlights: 2 }
+    draw({ recent: false, items: [threads[0]!, mentioned] })
+    const row = screen.getByRole('button', { name: /Open thread in Linh/ }).closest('li')!
+
+    expect(row.querySelector('[data-thread-mentions="2"]')?.textContent).toContain('2')
+    expect(within(row).getByText('2 mentions')).toBeTruthy()
+    expect(companyThreadsAttention([{ ...threads[0]!, highlights: 5, unread: true }, mentioned])).toEqual({ mentions: 2, unread: true })
+    expect(companyThreadsAttention([{ ...threads[0]!, highlights: 5, unread: true }])).toEqual({ mentions: 0, unread: false })
+  })
+
+  it('pages older threads from the server once the loaded ones are shown, until none remain', async () => {
+    const onLoadOlder = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    draw({ onLoadOlder })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load older threads' }))
+    await waitFor(() => expect(onLoadOlder).toHaveBeenCalledOnce())
+    fireEvent.click(await screen.findByRole('button', { name: 'Load older threads' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Load older threads' })).toBeNull())
+    expect(onLoadOlder).toHaveBeenCalledTimes(2)
   })
 
   it('provides the Threads surface in every desktop locale', () => {

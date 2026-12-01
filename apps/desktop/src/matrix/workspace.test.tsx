@@ -711,6 +711,8 @@ it('opens the company Threads inbox and reuses the existing read, follow and thr
   )
 
   fireEvent.click(await screen.findByRole('button', { name: 'Threads' }))
+  // An unfollowed thread is under Recent: Mattermost's Threads tab lists followed threads.
+  fireEvent.click(await screen.findByRole('radio', { name: 'Recent' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Mark read' }))
   await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'threadRead', roomId: room.id, rootId: '$root' }))
 

@@ -4,6 +4,7 @@ import { ATUM_MAILBOXES } from '../../shared/atum-company'
 import { parseLookRoomAccountData } from '../../shared/look-pack'
 import {
   MATRIX_CHAT_TITLE_MAX,
+  MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX,
   MATRIX_GROUP_TOPIC_MAX,
   MATRIX_MAX_FILE_BYTES,
   MATRIX_PROMPT_MAX,
@@ -846,6 +847,22 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
       return { kind: 'threadFollow', roomId: roomId(), rootId: text('rootId', 1024, '$'), followed: row.followed }
     case 'threadRead':
       return { kind: 'threadRead', roomId: roomId(), rootId: text('rootId', 1024, '$') }
+    case 'companyMentions':
+      return {
+        kind: 'companyMentions',
+        companyId: text('companyId', 256),
+        ...(row.from === undefined ? {} : { from: text('from', 2048) })
+      }
+    case 'companyThreadsMore': {
+      const ids = row.roomIds
+
+      if (!Array.isArray(ids) || ids.length < 1 || ids.length > MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX ||
+        ids.some(id => typeof id !== 'string' || !id.startsWith('!') || id.length > 1024) || new Set(ids).size !== ids.length) {
+        throw new Error('matrix_command_invalid')
+      }
+
+      return { kind: 'companyThreadsMore', roomIds: [...ids] as string[] }
+    }
     case 'forward':
       return {
         kind: 'forward',

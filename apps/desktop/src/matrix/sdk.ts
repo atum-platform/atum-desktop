@@ -48,6 +48,7 @@ import {
   type MatrixMessage,
   type MatrixNotificationHint,
   type MatrixRefreshResult,
+  type MatrixRoom,
   type MatrixSdkCommand,
   type MatrixSdkConfiguration,
   type MatrixSnapshot
@@ -153,6 +154,7 @@ import {
   reconcileCompanyRoomTarget
 } from './company-channel-room'
 import { companyFileContext, companyFileReference, sendCompanyFile } from './company-files'
+import { matrixCompanyMentionsPage } from './company-mentions'
 import { companyMessageRoom, openCompanyMessage, searchCompanyMessages } from './company-message-search'
 import {createCompanyPrivateCosRoom,findCompanyPrivateCosRoom,finishCompanyPrivateCosRoom} from './company-private-cos-room'
 import {
@@ -258,7 +260,7 @@ import { matrixSecurity, recoveryKeyCache } from './security'
 import { matrixStarterOnboarding } from './starter-onboarding'
 import { matrixStoreRuns } from './store-runs'
 import { matrixThreadRoomKind } from './thread-room'
-import { MATRIX_COMPANY_THREADS_MAX, MATRIX_THREAD_REPLIES_MAX, matrixCompanyThreads, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
+import { loadOlderMatrixThreads, MATRIX_COMPANY_THREADS_MAX, MATRIX_THREAD_REPLIES_MAX, matrixCompanyThreads, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
 import {
   MATRIX_TIMELINE_EVENT_BOUND,
   MATRIX_TIMELINE_INITIAL_EVENTS,
@@ -787,6 +789,8 @@ export async function startMatrixSdk(
   let readMarkerRoomId: string | null = null
   let readMarkerEventId: string | undefined
   let unreadFromEventId: string | undefined
+  // The room projection the last snapshot published: commands that must agree with the sidebar read it.
+  let lastProjectedRooms: MatrixRoom[] = []
   let destination: MatrixDestination | null = null
   let appIds: string[] | null = null
   const selection = roomSelection(localStorage, configuration.userId, configuration.deviceId)
@@ -1178,6 +1182,7 @@ export async function startMatrixSdk(
         }
       })
 
+    lastProjectedRooms = projectedRooms
     const presenceUsers = new Set<string>([configuration.userId])
 
     for (const projected of projectedRooms) {
@@ -4170,6 +4175,29 @@ export async function startMatrixSdk(
 
       case 'companyFileReference':
         return companyFileReference(client, joinedRoom(command.roomId), command.eventId)
+      case 'companyMentions':
+        if (state !== 'ready') {
+          throw new Error('matrix_company_activity_unavailable')
+        }
+
+        return matrixCompanyMentionsPage(client, lastProjectedRooms, command.companyId, activityMessage, command.from)
+
+      case 'companyThreadsMore': {
+        if (state !== 'ready') {
+          throw new Error('matrix_thread_unavailable')
+        }
+
+        // Each room on its own: one that left meanwhile, or is no Team Space room, adds nothing.
+        const results = await Promise.all(command.roomIds.map(async id => {
+          const room = client.getRoom(id)
+
+          return room ? loadOlderMatrixThreads(client, room).catch(() => false) : false
+        }))
+        snapshot()
+
+        return { hasMore: results.some(Boolean) }
+      }
+
       case 'threadRead': {
         const room = client.getRoom(command.roomId)
 

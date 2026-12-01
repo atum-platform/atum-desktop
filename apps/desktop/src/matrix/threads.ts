@@ -1,4 +1,5 @@
 import {
+  Direction,
   type EventTimeline,
   EventType,
   type MatrixClient,
@@ -423,8 +424,10 @@ function projectMatrixThreads(
         .filter((message): message is MatrixMessage => message?.thread === true)
       const highlights = room.getThreadUnreadNotificationCount(root.id, NotificationCountType.Highlight)
       const unread = room.getThreadUnreadNotificationCount(root.id, NotificationCountType.Total) > 0
+      // Mattermost follows a thread for you when you start it, reply in it, or are mentioned in it.
       const automatic =
         thread.hasCurrentUserParticipated ||
+        rootEvent?.getSender() === userId ||
         Boolean(rootEvent && mentioned(rootEvent, userId)) ||
         events.some(event => mentioned(event, userId))
       const followed = attention.unfollowed.has(root.id) ? false : attention.followed.has(root.id) || automatic
@@ -547,4 +550,40 @@ export function matrixCompanyThreads(
     .sort((left, right) => right.lastActivityAt - left.lastActivityAt ||
       left.root.id.localeCompare(right.root.id) || left.roomId.localeCompare(right.roomId))
     .slice(0, capped)
+}
+
+const threadListsLoaded = new WeakSet<Room>()
+
+/** One older page of a room's thread list per request (Mattermost's Threads view pages as you scroll). */
+export const MATRIX_THREAD_LIST_PAGE = 25
+
+/**
+ * Bring older threads of one joined Team Space room into the SDK through the standard `/threads` list:
+ * the first call loads the room's thread list, later calls page it backwards. Returns whether the
+ * server has more. Content access is the room's own; nothing here widens it.
+ */
+export async function loadOlderMatrixThreads(client: MatrixClient, room: Room): Promise<boolean> {
+  if (matrixThreadRoomKind(room) !== 'team' || room.getMyMembership() !== 'join') {
+    throw new Error('matrix_thread_unavailable')
+  }
+
+  const more = () => Boolean(room.threadsTimelineSets[0]?.getLiveTimeline().getPaginationToken(Direction.Backward))
+
+  // The SDK loads a room's thread list once (a no-op afterwards); later requests page it.
+  if (!threadListsLoaded.has(room)) {
+    await room.fetchRoomThreads()
+    threadListsLoaded.add(room)
+
+    return more()
+  }
+
+  const timeline = room.threadsTimelineSets[0]?.getLiveTimeline()
+
+  if (!timeline || !more()) {
+    return false
+  }
+
+  await client.paginateEventTimeline(timeline, { backwards: true, limit: MATRIX_THREAD_LIST_PAGE })
+
+  return more()
 }

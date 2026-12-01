@@ -4,8 +4,8 @@ import { type ComponentProps, type ReactNode, useCallback, useEffect, useRef } f
 import { EmptyState } from '@/components/ui/empty-state'
 import { useI18n } from '@/i18n'
 
-import type { MatrixCompanyThread } from '../../shared/matrix'
-import type { MatrixCompanyActivityItem } from '../../shared/matrix-company-activity'
+import { MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX, type MatrixCompanyThread } from '../../shared/matrix'
+import { type MatrixCompanyActivityItem, type MatrixCompanyMentionsPage, parseMatrixCompanyMentionsPage } from '../../shared/matrix-company-activity'
 import type { MatrixCompanyMessageSearchResult } from '../../shared/matrix-company-search'
 import { matrixDraftKey, type MatrixDraftRecord } from '../../shared/matrix-drafts'
 import type { MatrixMessageLinkTarget } from '../../shared/matrix-message-link'
@@ -289,6 +289,28 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     if (accountKeyRef.current !== accountKey) {throw new Error('MATRIX_ACCOUNT_CHANGED')}
   }, [accountKey, currentCompanyThreadRoom])
 
+  // Mattermost's Recent mentions, older than the synced tail: the SDK reads the server's highlights.
+  const loadOlderCompanyMentions = useCallback(async (companyId: string, from?: string): Promise<MatrixCompanyMentionsPage> => {
+    const result = await runMatrixCommand({ kind: 'companyMentions', companyId, ...(from ? { from } : {}) })
+    if (accountKeyRef.current !== accountKey) {throw new Error('MATRIX_ACCOUNT_CHANGED')}
+    const page = parseMatrixCompanyMentionsPage(result)
+
+    if (!page) {throw new Error('MATRIX_COMPANY_ACTIVITY_UNAVAILABLE')}
+
+    return page
+  }, [accountKey])
+
+  // Older threads of the company's authorized rooms, one page each from the standard `/threads` list.
+  const loadOlderCompanyThreads = useCallback(async (roomIds: readonly string[]) => {
+    const ids = roomIds.slice(0, MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX)
+
+    if (!ids.length) {return false}
+    const result = await runMatrixCommand({ kind: 'companyThreadsMore', roomIds: ids })
+    if (accountKeyRef.current !== accountKey) {throw new Error('MATRIX_ACCOUNT_CHANGED')}
+
+    return Boolean(result && typeof result === 'object' && (result as { hasMore?: unknown }).hasMore === true)
+  }, [accountKey])
+
   const followCompanyThread = useCallback(async (
     thread: MatrixCompanyThread,
     followed: boolean,
@@ -402,6 +424,8 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       onAcceptPrivateCosInvite={acceptPrivateCosInvitation}
       onChannelVisibilityChange={onChannelVisibilityChange}
       onFollowCompanyThread={followCompanyThread}
+      onLoadOlderCompanyMentions={loadOlderCompanyMentions}
+      onLoadOlderCompanyThreads={loadOlderCompanyThreads}
       onOpenActivityItem={openCompanyActivity}
       onOpenChannel={openCompanyChannel}
       onOpenCompanyDraft={openCompanyDraft}

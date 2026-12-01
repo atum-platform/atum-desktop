@@ -1574,6 +1574,9 @@ export interface MatrixEnrollment {
   identity: MatrixEnrollmentIdentity | null
 }
 
+/** A company's joined channels and conversations, at most, in one Threads "load older" request. */
+export const MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX = 500
+
 export type MatrixCommand =
   | MatrixSecurityCommand
   | MatrixRosterSearchCommand
@@ -1670,6 +1673,12 @@ export type MatrixCommand =
   | { kind: 'markUnreadFrom'; roomId: string; eventId: string }
   | { kind: 'threadFollow'; roomId: string; rootId: string; followed: boolean }
   | { kind: 'threadRead'; roomId: string; rootId: string }
+  /** One older page of each listed Team Space room's thread list (standard `/threads`), for the Threads
+   * inbox. Answers `{ hasMore: boolean }`. The renderer lists only rooms its company directory admits. */
+  | { kind: 'companyThreadsMore'; roomIds: string[] }
+  /** Mattermost's Recent mentions beyond the synced tail: one page of this account's highlights from the
+   * homeserver, kept to one company's joined rooms. Answers `MatrixCompanyMentionsPage`. */
+  | { kind: 'companyMentions'; companyId: string; from?: string }
   | {
       kind: 'attach'
       roomId: string

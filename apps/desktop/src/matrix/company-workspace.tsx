@@ -42,7 +42,7 @@ import type {
   MatrixCompanySnapshot11,
   MatrixCompanyValue
 } from '../../shared/matrix-company'
-import type { MatrixCompanyActivityItem } from '../../shared/matrix-company-activity'
+import type { MatrixCompanyActivityItem, MatrixCompanyMentionsPage } from '../../shared/matrix-company-activity'
 import { matrixCompanyBoardCopy } from '../../shared/matrix-company-board-copy'
 import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
 import {
@@ -127,7 +127,7 @@ import {
   writeLastChannelId,
   writeLastCompanyId
 } from './team-space/company-switcher'
-import { authorizedCompanyThreads, companyThreadKey, CompanyThreadsView } from './team-space/company-threads'
+import { authorizedCompanyThreads, companyThreadKey, companyThreadsAttention, CompanyThreadsView } from './team-space/company-threads'
 import { companyThreadsCopy } from './team-space/company-threads-copy'
 import { ConversationDialog, type ConversationDialogMode } from './team-space/conversation-dialog'
 import { ConversationSections } from './team-space/conversation-sections'
@@ -259,6 +259,10 @@ export interface MatrixCompanyWorkspaceProps {
   onFollowCompanyThread?(thread: MatrixCompanyThread, followed: boolean, isCurrent?: () => boolean): Promise<void>
   /** Writes the existing private read receipt for this still-authorized thread. */
   onReadCompanyThread?(thread: MatrixCompanyThread, isCurrent?: () => boolean): Promise<void>
+  /** Pages older threads of these authorized rooms from the server; resolves whether more remain. */
+  onLoadOlderCompanyThreads?(roomIds: readonly string[]): Promise<boolean>
+  /** One older page of this account's mentions from the server, kept to one company. */
+  onLoadOlderCompanyMentions?(companyId: string, from?: string): Promise<MatrixCompanyMentionsPage>
   /** Native has reauthorized and selected the room; switch surfaces and reveal the exact event. */
   onOpenSearchResult?(result: MatrixCompanyMessageSearchResult): Promise<void>
   /** Native has revalidated and selected this still-saved Matrix event. */
@@ -375,7 +379,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     convergenceDelayMs = 1_500, convergenceAttempts = 8,
     onAcceptPrivateCosInvite, onChannelVisibilityChange, onFollowCompanyThread, onOpenActivityItem, onOpenChannel,
     onOpenCompanyDraft, onOpenCompanyThread, onOpenPinned,
-    onOpenSavedMessage, onOpenSearchResult, onOpenThread, onPurgeCompanyDraft, onReadCompanyThread,
+    onOpenSavedMessage, onOpenSearchResult, onOpenThread, onPurgeCompanyDraft, onReadCompanyThread, onLoadOlderCompanyThreads, onLoadOlderCompanyMentions,
     onRejectPrivateCosRoom, preferredCompanyId,
     threads = [] }: MatrixCompanyWorkspaceProps) {
   const { locale } = useI18n()
@@ -2485,6 +2489,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       companyId={selectedCompanyId}
       items={activity}
       key={`${accountKey}:${selectedCompanyId}`}
+      onLoadOlderMentions={onLoadOlderCompanyMentions
+        ? from => onLoadOlderCompanyMentions(selectedCompanyId, from)
+        : undefined}
       onOpen={async item => {
         if (!onOpenActivityItem) {throw new Error('matrix_company_activity_unavailable')}
         // The clicked row can outlive a directory refresh while native selection is awaiting.
@@ -2511,6 +2518,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         if (!still()) {return}
         await onFollowCompanyThread(thread, followed, still)
       }}
+      onLoadOlder={onLoadOlderCompanyThreads && activityRooms.length
+        ? () => onLoadOlderCompanyThreads(activityRooms.map(room => room.roomId))
+        : undefined}
       onOpen={async thread => {
         if (!onOpenCompanyThread) {throw new Error('matrix_company_thread_unavailable')}
         const still = companyInboxFence(thread, companyThreadKey(thread))
@@ -2947,10 +2957,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     drafts: authorizedDrafts.length
   })
 
-  const threadsBadge = companyBadge({
-    mentions: visibleThreads.reduce((count, thread) => count + thread.highlights, 0),
-    unread: visibleThreads.some(thread => thread.unread)
-  })
+  // Mattermost counts the Threads entry from followed threads only.
+  const threadsBadge = companyBadge(companyThreadsAttention(visibleThreads))
 
   // The neutral right panel inside a channel (layout r2 §2): its overview, while no detail holds the pane
   // and the person keeps the panel open (open by default, remembered).

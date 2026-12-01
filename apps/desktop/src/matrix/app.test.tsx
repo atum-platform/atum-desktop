@@ -3788,7 +3788,8 @@ describe('isolated Matrix composition', () => {
       'Open threads',
       'Channel details',
       'Add to favorites',
-      'Notifications'
+      'Notifications',
+      'Mute channel'
     ])
     expect(window.document.querySelector('[data-matrix-chat-awareness]')).toBeNull()
     fireEvent.keyDown(window.document.activeElement ?? window, { key: 'Escape' })
