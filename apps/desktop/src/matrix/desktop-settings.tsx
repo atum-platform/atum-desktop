@@ -11,8 +11,10 @@ import { Textarea } from '@/components/ui/textarea'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { Info } from '@/lib/icons'
+import { $betaEnrolment, $betaFeatures, betaEnrolmentFor, betaFeaturesFor } from '@/store/beta-features'
 
 import { ATUM_LINKS } from './atum-links'
+import { setAccountBeta } from './beta-enrolment'
 import { $matrixDesktopServices, useMatrixDesktopServicesCopy } from './desktop-services'
 import { useMatrixSettingsCopy } from './settings-copy'
 import { useSettingsIndexCopy } from './settings-index-copy'
@@ -97,15 +99,30 @@ export function MatrixUsageSharing() {
 export function MatrixUpdateSettings() {
   const settings = useMatrixSettingsCopy()
   const status = useStore($matrixDesktopServices)
+  const beta = useStore($betaFeatures)
+  const enrolment = useStore($betaEnrolment)
   const { locale } = useI18n()
+  const bridge = window.atumMatrix
+  const profile = beta.profile
 
   if (!status || !window.atumDesktopServices) {
     return null
   }
 
+  // The Beta switch also enrols the signed-in account (beta-enrolment.ts).
+  const accountBeta =
+    profile && bridge?.setBetaFeatures
+      ? {
+          enrolled: betaFeaturesFor(profile, beta),
+          state: betaEnrolmentFor(profile, enrolment),
+          set: (value: boolean) => setAccountBeta(profile, value, bridge)
+        }
+      : undefined
+
   return (
     <SettingsSection data-matrix-desktop-services title={settings.updates}>
       <SoftwareUpdate
+        accountBeta={accountBeta}
         busy={status.busy}
         checkNow={() => window.atumDesktopServices!.checkUpdates()}
         currentVersion={status.version}

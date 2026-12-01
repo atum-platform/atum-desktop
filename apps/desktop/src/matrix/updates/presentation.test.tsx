@@ -155,7 +155,7 @@ describe('SoftwareUpdate', () => {
 
   it('waits for authoritative channel readback and disables channel changes during download', async () => {
     const { calls, rerender } = settings({ status: status('idle') })
-    const beta = screen.getByRole('switch', { name: 'Try beta updates' })
+    const beta = screen.getByRole('switch', { name: 'Beta' })
     fireEvent.click(beta)
     await waitFor(() => expect(calls.setChannel).toHaveBeenCalledWith('beta'))
     expect(beta.getAttribute('data-state')).toBe('unchecked')
@@ -166,7 +166,7 @@ describe('SoftwareUpdate', () => {
         status={status('idle', { channel: 'beta' })}
       />
     )
-    expect(screen.getByRole('switch', { name: 'Try beta updates' }).getAttribute('data-state')).toBe('checked')
+    expect(screen.getByRole('switch', { name: 'Beta' }).getAttribute('data-state')).toBe('checked')
     rerender(
       <SoftwareUpdate
         busy={false} checkNow={calls.checkNow} currentVersion="1.0.0" locale="en"
@@ -174,7 +174,70 @@ describe('SoftwareUpdate', () => {
         status={status('downloading', { channel: 'beta', progress: 10 })}
       />
     )
-    expect((screen.getByRole('switch', { name: 'Try beta updates' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('switch', { name: 'Beta' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('one Beta switch picks the beta channel and enrols the account, and both revert together', async () => {
+    const set = vi.fn(async () => true)
+    const { calls, rerender } = settings({ accountBeta: { enrolled: false, state: 'idle', set } })
+
+    expect(screen.getByText('Get new features and builds early.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('switch', { name: 'Beta' }))
+    await waitFor(() => expect(calls.setChannel).toHaveBeenCalledWith('beta'))
+    expect(set).toHaveBeenCalledWith(true)
+
+    rerender(
+      <SoftwareUpdate
+        accountBeta={{ enrolled: true, state: 'idle', set }}
+        busy={false} checkNow={calls.checkNow} currentVersion="1.0.0" locale="en"
+        openDownload={calls.openDownload} restart={calls.restart} setChannel={calls.setChannel}
+        status={status('idle', { channel: 'beta' })}
+      />
+    )
+    fireEvent.click(screen.getByRole('switch', { name: 'Beta' }))
+    await waitFor(() => expect(calls.setChannel).toHaveBeenCalledWith('latest'))
+    expect(set).toHaveBeenLastCalledWith(false)
+  })
+
+  it('shows on for an account enrolled elsewhere; turning it off only writes the account', async () => {
+    const set = vi.fn(async () => true)
+    const { calls } = settings({ accountBeta: { enrolled: true, state: 'idle', set } })
+    const beta = screen.getByRole('switch', { name: 'Beta' })
+
+    expect(beta.getAttribute('data-state')).toBe('checked')
+    fireEvent.click(beta)
+    await waitFor(() => expect(set).toHaveBeenCalledWith(false))
+    expect(calls.setChannel).not.toHaveBeenCalled()
+  })
+
+  it('says honestly when the account part did not take, keeps the channel, and retries the chosen value', async () => {
+    const set = vi.fn(async () => false)
+    const { calls, container, rerender } = settings({
+      accountBeta: { enrolled: false, state: 'saving', set },
+      status: status('idle', { channel: 'beta' })
+    })
+
+    // Saving holds the switch still; there is no spinner.
+    expect((screen.getByRole('switch', { name: 'Beta' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(container.querySelector('[data-account-beta-failed]')).toBeNull()
+
+    rerender(
+      <SoftwareUpdate
+        accountBeta={{ enrolled: false, state: 'failed', set }}
+        busy={false} checkNow={calls.checkNow} currentVersion="1.0.0" locale="en"
+        openDownload={calls.openDownload} restart={calls.restart} setChannel={calls.setChannel}
+        status={status('idle', { channel: 'beta' })}
+      />
+    )
+    const beta = screen.getByRole('switch', { name: 'Beta' }) as HTMLButtonElement
+    expect(beta.getAttribute('data-state')).toBe('checked')
+    expect(beta.disabled).toBe(false)
+    expect(container.querySelector('[data-account-beta-failed]')?.textContent).toContain(
+      'Could not change beta features for your account.'
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(set).toHaveBeenCalledWith(true))
+    expect(calls.setChannel).not.toHaveBeenCalled()
   })
 
   it('busy-gates both Check now and the single Restart to update action', () => {

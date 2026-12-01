@@ -88,6 +88,7 @@ const bridge: MatrixUiBridge = {
     change: (identity, roomId, action) => ipcRenderer.invoke(channel.ui, {kind:'awarenessChange', identity, roomId, action})
   },
   betaFeatures: () => invoke('betaFeaturesRead'),
+  setBetaFeatures: beta => ipcRenderer.invoke(channel.ui, { kind: 'betaFeaturesSet', enabled: beta }),
   ownerLocation: {
     read: () => invoke('ownerLocationRead'),
     setEnabled: enabled => ipcRenderer.invoke(channel.ui, { kind: 'ownerLocationSetEnabled', enabled })

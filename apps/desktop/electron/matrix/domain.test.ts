@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ensureDomainAssistant, readCloudDisclosureVersion, readDomainIdentity } from './domain'
+import { ensureDomainAssistant, readCloudDisclosureVersion, readDomainIdentity, writeAccountBeta } from './domain'
 
 const grant = { issuer: 'https://id.test/', subject: 'alice', accessToken: 'synthetic', refreshToken: 'not-sent' }
 const identity = { issuer: grant.issuer, subject: grant.subject, principal: '12345678-1234-1234-1234-123456789abc' }
@@ -268,5 +268,48 @@ describe('first sign-in assistant provisioning', () => {
       'https://api.test/atum/assistant',
       expect.objectContaining({ body: '{}' })
     )
+  })
+})
+
+describe('the Settings Beta switch account write', () => {
+  it('PUTs exactly {beta} to the named resource with the domain bearer and returns the platform value', async () => {
+    const request = vi.fn(async () => Response.json({ betaFeatures: true }))
+    vi.stubGlobal('fetch', request)
+
+    expect(await writeAccountBeta('https://api.test/api/matrix/v1', grant, true)).toEqual({ betaFeatures: true })
+    expect(request).toHaveBeenCalledWith(
+      'https://api.test/api/matrix/v1/account/beta',
+      expect.objectContaining({
+        method: 'PUT',
+        headers: { Authorization: 'Bearer synthetic', 'Content-Type': 'application/json' },
+        body: '{"beta":true}',
+        redirect: 'error',
+        credentials: 'omit'
+      })
+    )
+
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ betaFeatures: false })))
+    expect(await writeAccountBeta('https://api.test', grant, false)).toEqual({ betaFeatures: false })
+  })
+
+  it('a definitive refusal is "refused"; a pause, lapsed sign-in, outage or odd body is "retry"', async () => {
+    for (const [status, failed] of [
+      [400, 'refused'],
+      [403, 'refused'],
+      [401, 'retry'],
+      [503, 'retry'],
+      [500, 'retry']
+    ] as const) {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'x' }, { status })))
+      expect(await writeAccountBeta('https://api.test', grant, true)).toEqual({ failed })
+    }
+
+    vi.stubGlobal('fetch', vi.fn(async () => Promise.reject(new TypeError('offline'))))
+    expect(await writeAccountBeta('https://api.test', grant, true)).toEqual({ failed: 'retry' })
+
+    for (const body of [{ betaFeatures: 'true' }, {}, [], null]) {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json(body)))
+      expect(await writeAccountBeta('https://api.test', grant, true)).toEqual({ failed: 'retry' })
+    }
   })
 })

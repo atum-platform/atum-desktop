@@ -12,7 +12,16 @@ import { updateCopy, updateStateLabel } from './copy'
 type UpdateAction = () => boolean | Promise<boolean>
 type SetUpdateChannel = (channel: AtumUpdateChannel) => boolean | Promise<boolean>
 
+/** The Beta switch's account part (src/matrix/beta-enrolment.ts), present while signed in. */
+export interface AccountBeta {
+  enrolled: boolean
+  state: 'idle' | 'saving' | 'failed'
+  set(beta: boolean): Promise<boolean>
+}
+
 export interface SoftwareUpdateProps {
+  /** One switch, both meanings (owner, 2026-12-01): beta builds and this account's beta features. */
+  accountBeta?: AccountBeta
   busy: boolean
   checkNow: UpdateAction
   currentVersion: string | null
@@ -48,6 +57,7 @@ function usable(action: UpdateAction): Promise<boolean> {
 
 /** The Settings row is the only place download progress and retry detail appear. */
 export function SoftwareUpdate({
+  accountBeta,
   busy,
   checkNow,
   currentVersion,
@@ -122,6 +132,16 @@ export function SoftwareUpdate({
     actionRef.current = false
   }
 
+  // On when either part is: an account enrolled elsewhere (the phone, an operator) shows on here.
+  const betaOn = status.channel === 'beta' || Boolean(accountBeta?.enrolled)
+
+  const changeBeta = async (beta: boolean) => {
+    const channel: AtumUpdateChannel = beta ? 'beta' : 'latest'
+    const account = accountBeta?.set(beta).catch(() => false)
+
+    await Promise.all([channel === status.channel ? undefined : changeChannel(channel), account])
+  }
+
   const canRestart = status.state === 'downloaded'
   const manualRecovery = status.state === 'error' && status.error?.recovery === 'manual_download'
   const showProgress = status.state === 'downloading'
@@ -171,18 +191,35 @@ export function SoftwareUpdate({
         as="label"
         control={
           <Switch
-            aria-label={text.beta}
-            checked={status.channel === 'beta'}
-            disabled={busy || actionPending || (status.state !== 'idle' && status.state !== 'error')}
-            onCheckedChange={checked => void changeChannel(checked ? 'beta' : 'latest')}
+            aria-label={text.earlyAccess}
+            checked={betaOn}
+            disabled={
+              busy ||
+              actionPending ||
+              accountBeta?.state === 'saving' ||
+              (status.state !== 'idle' && status.state !== 'error')
+            }
+            onCheckedChange={checked => void changeBeta(checked)}
           />
         }
-        help={text.betaHelp}
-        title={text.beta}
+        help={text.earlyAccessHelp}
+        title={text.earlyAccess}
       />
       {channelFailed && (
         <p className="atum-settings-item-note" role="status">
           {text.channelFailed}
+        </p>
+      )}
+      {accountBeta?.state === 'failed' && (
+        <p className="atum-settings-item-note" data-account-beta-failed role="status">
+          {text.earlyAccessFailed}{' '}
+          <Button
+            onClick={() => void accountBeta.set(status.channel === 'beta').catch(() => false)}
+            size="inline"
+            variant="text"
+          >
+            {text.retry}
+          </Button>
         </p>
       )}
     </div>
