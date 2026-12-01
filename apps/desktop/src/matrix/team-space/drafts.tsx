@@ -26,8 +26,11 @@ export interface CompanyDraftsViewProps {
   drafts: MatrixDraftsSnapshot
   onOpen(draft: MatrixDraftRecord): Promise<void>
   rooms: readonly CompanyActivityRoomLabel[]
-  /** Mattermost's "Delete draft": the account-data record is cleared on every device. */
-  onDelete?(draft: MatrixDraftRecord): Promise<void>
+  /**
+   * Mattermost's "Delete draft": the account-data record is cleared on every device. 'pending': the deletion is queued
+   * on this device (offline) and the draft is still there for now.
+   */
+  onDelete?(draft: MatrixDraftRecord): Promise<'saved' | 'pending' | void>
   /** Mattermost's "Send now": the draft goes to its room or thread, then leaves the list. */
   onSendNow?(draft: MatrixDraftRecord): Promise<void>
   /** Scheduled posts, where the platform serves them: the Scheduled tab and each draft's Schedule. */
@@ -164,8 +167,9 @@ export function CompanyDraftsView({ drafts, onDelete, onOpen, onSendNow, rooms, 
                           body: draft.text.trim(),
                           scheduledAt: at
                         // Scheduled: it is no longer a draft (Mattermost moves it to Scheduled). The request ID is kept
-                        // until the draft is gone too, so a failed deletion can't make the same draft a second post.
-                        }, () => onDelete(draft))
+                        // until the draft is confirmed gone too (not failed, not still queued on this device), so the
+                        // same draft can't become a second post (review round 6).
+                        }, async () => await onDelete(draft) !== 'pending')
 
                         if (!result.ok) {throw new Error(result.error)}
                         setRefresh(value => value + 1)
@@ -179,7 +183,7 @@ export function CompanyDraftsView({ drafts, onDelete, onOpen, onSendNow, rooms, 
         )}
       </div>
       <ConfirmDialog confirmLabel={scheduleCopy.delete} description={scheduleCopy.deleteDraftBody} destructive dismissOnConfirm
-        onClose={() => setDeleting(undefined)} onConfirm={() => deleting && onDelete ? onDelete(deleting) : undefined}
+        onClose={() => setDeleting(undefined)} onConfirm={async () => { if (deleting && onDelete) {await onDelete(deleting)} }}
         open={Boolean(deleting)} title={scheduleCopy.deleteDraftTitle} />
     </section>
   )

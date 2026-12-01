@@ -264,6 +264,36 @@ describe('Drafts view actions', () => {
   })
 })
 
+describe('Drafts scheduling while the deletion is only queued (review round 6)', () => {
+  const draft: MatrixDraftRecord = { room_id: '!ops:test', text: 'Ship it', updated_at: 5 }
+
+  it('replays the same request ID while the draft deletion is pending, and starts fresh once it is confirmed', async () => {
+    const bridge = fakeBridge([])
+    const onDelete = vi.fn<(draft: MatrixDraftRecord) => Promise<'saved' | 'pending'>>()
+      .mockResolvedValueOnce('pending')
+      .mockResolvedValueOnce('saved')
+      .mockResolvedValue('saved')
+
+    render(withI18n(<CompanyDraftsView drafts={{ records: [draft], writable: true }} onDelete={onDelete} onOpen={vi.fn(async () => {})}
+      rooms={rooms} scheduled={{ bridge, companyId: COMPANY }} />))
+
+    const schedule = async (calls: number) => {
+      fireEvent.keyDown(screen.getByRole('button', { name: 'Schedule message' }), { key: 'Enter' })
+      fireEvent.click((await screen.findAllByRole('menuitem'))[0]!)
+      await waitFor(() => expect(onDelete).toHaveBeenCalledTimes(calls))
+    }
+
+    // Offline: the deletion is queued on this device, so the draft is still listed and can be scheduled again.
+    await schedule(1)
+    await schedule(2)
+    await schedule(3)
+
+    const ids = bridge.schedule.mock.calls.map(call => (call[0] as unknown as { requestId: string }).requestId)
+    expect(ids[1]).toBe(ids[0])
+    expect(ids[2]).not.toBe(ids[0])
+  })
+})
+
 describe('scheduling from the composer: one attempt, one request ID', () => {
   it('refuses a second click while the first is unanswered, and replays the same request ID after an ambiguous failure', async () => {
     let release!: (value: unknown) => void
@@ -363,7 +393,7 @@ describe('scheduling from the composer: one attempt, one request ID', () => {
     const payload = { companyId: COMPANY, roomId: '!ops:test', body: 'Ship it', scheduledAt: 5 }
     const deleteDraft = vi.fn()
       .mockRejectedValueOnce(new Error('matrix_draft_write_failed'))
-      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(true)
 
     await expect(attempts.run(payload, deleteDraft)).rejects.toThrow('matrix_draft_write_failed')
     // The draft is still there and scheduled again: the original request goes, and this time the draft is deleted.

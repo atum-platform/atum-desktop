@@ -296,7 +296,8 @@ export interface MatrixCompanyWorkspaceProps {
   /** Selects a still-joined Team space room/thread holding this private draft. */
   onOpenCompanyDraft?(draft: MatrixDraftRecord, isCurrent?: () => boolean): Promise<void>
   /** Clears a draft whose current platform directory no longer admits its room. */
-  onPurgeCompanyDraft?(draft: MatrixDraftRecord): Promise<void>
+  /** 'pending': the deletion is queued on this device and the draft is still there for now. */
+  onPurgeCompanyDraft?(draft: MatrixDraftRecord): Promise<'saved' | 'pending' | void>
   /** Mattermost's "Send now" from Drafts: sends the draft to its still-joined room or thread, then clears it. */
   onSendCompanyDraft?(draft: MatrixDraftRecord): Promise<void>
   /** Opens the already-authorized Team Space thread named by a board card. */
@@ -2767,7 +2768,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       key={`${accountKey}:${selectedCompanyId}`}
       onDelete={onPurgeCompanyDraft ? async draft => {
         if (!companyDraftFence(draft)()) {throw new Error('matrix_company_draft_unavailable')}
-        await onPurgeCompanyDraft(draft)
+
+        return await onPurgeCompanyDraft(draft)
       } : undefined}
       onOpen={async draft => {
         if (!onOpenCompanyDraft) {throw new Error('matrix_company_draft_unavailable')}

@@ -215,7 +215,7 @@ describe('Saved rows from another company (review round 4)', () => {
     expect(command.mock.calls.length).toBeGreaterThan(1)
   })
 
-  it('a failed removal puts back only that row, never an earlier read’s rows with a newer read’s time (review round 5)', async () => {
+  it('a failed removal reads again, so a row a newer read withdrew never returns (review rounds 5 and 6)', async () => {
     const mine = { ...resolved[0]!, companyId: other } as MatrixSavedMessageView
     const theirs = { ...resolved[0]!, event_id: '$theirs', saved_at: 150, body: 'Leadership numbers', companyId: other } as MatrixSavedMessageView
     let answer: MatrixSavedMessageView[] = [mine, theirs]
@@ -255,5 +255,59 @@ describe('Saved rows from another company (review round 4)', () => {
     await act(async () => { refuse(new Error('offline')) })
     expect(screen.queryByText('Leadership numbers')).toBeNull()
     expect(screen.getByText('Ship the launch plan')).toBeTruthy()
+  })
+})
+
+describe('Saved after a failed removal (review round 6)', () => {
+  it('reads Saved again and never puts its own copy back, even when a newer read lands in the same tick', async () => {
+    const row = resolved[0]!
+    let refuse: (error: Error) => void = () => {}
+    let answerRead: (rows: MatrixSavedMessageView[]) => void = () => {}
+    let reads = 0
+
+    const command = vi.fn((input: { kind: string }) => {
+      if (input.kind !== 'savedMessagesRead') {
+        return new Promise((_resolve, reject) => { refuse = reject })
+      }
+
+      reads += 1
+
+      // The first read shows the row; the next is held; the read after the failure finds the message gone.
+      return reads === 1 ? Promise.resolve([row]) : reads === 2
+        ? new Promise(resolve => { answerRead = resolve })
+        : Promise.resolve([])
+    })
+
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+
+    const view = (admissionKey: string) => (
+      <SavedMessagesView
+        accountKey="account-a"
+        admissionKey={admissionKey}
+        companies={[{ id: COMPANY_ID, displayName: 'Atum' }]}
+        onOpen={async () => {}}
+        recheckMs={60_000}
+        saved={{ records: [records[0]!], writable: true }}
+      />
+    )
+
+    const { rerender } = render(view('one'))
+    expect(await screen.findByText('Ship the launch plan')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove from Saved' }))
+    await waitFor(() => expect(screen.queryByText('Ship the launch plan')).toBeNull())
+    rerender(view('two'))
+    await waitFor(() => expect(reads).toBe(2))
+
+    // A newer read without the row and the removal's failure both land before React renders.
+    await act(async () => {
+      answerRead([])
+      refuse(new Error('offline'))
+    })
+
+    expect(screen.queryByText('Ship the launch plan')).toBeNull()
+    await waitFor(() => expect(reads).toBe(3))
+    expect(screen.queryByText('Ship the launch plan')).toBeNull()
+    expect(screen.getByRole('alert')).toBeTruthy()
   })
 })

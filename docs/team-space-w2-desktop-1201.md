@@ -390,3 +390,49 @@ New behaviour tests:
 - `scheduled-posts.test.tsx`: the ID survives authentication, limit and denied answers after a lost success. In Drafts, a failed deletion replays the original request.
 
 Not verified here: the installed app, two real devices, and a live 1.13 Shell.
+
+## Review round 6 (1 December 2026)
+
+The verify review of round 5 (`b71bce9e`) found three remaining interleavings. Each fix is the simplest one, and where it could, it deletes machinery.
+
+### Findings and fixes
+
+1. **Saved: a failed removal could restore private text.** The round 5 rollback chose between the row and its pointer by comparing `readAtRef` with the read the row came from. A newer read without the row could land, and the removal could fail, both before React rendered. `readAtRef` was then stale, so the old name and text came back under the newer read's time.
+   - **Fix.** The optimistic rollback is gone. A failed removal starts a fresh Saved read, because the server is the truth. When that read settles, it shows the existing error line. The view never re-inserts its cached copy of a row (`src/matrix/team-space/saved-messages.tsx`, `remove`).
+   - **Failed reads.** A failed read still clears the rows. Nothing restores from them any more, so the stale `readAt` it leaves can't put text back.
+2. **A timed-out `/msg` overwrote newly typed words.** The runtime empties the box on Send. On refusal or timeout, `keep()` wrote the command back over anything typed meanwhile.
+   - **Fix.** For a slash command, the words go straight back into the box, and they stay there while the command runs. On `done`, the box empties only if it still holds exactly the submitted command. On refusal or timeout, the box is left alone and only the notice shows (`src/matrix/app.tsx`, `submitBox`). `keep()` is gone.
+   - **Timeout.** The 1.5 s hand-off timeout stays. Without it, `/msg` typed where no workspace is mounted would wait forever with no notice. It also refuses a late acceptance, which now matters more, because the words are still in the box.
+   - **Notice band.** The slash notice was never shown on its own: the composer's top band ignored `slashNotice` in its open condition. The band now opens for it too.
+3. **Drafts duplicated while the deletion was pending.** Offline, main queues the draft deletion and answers `{ status: 'pending' }`. `purgeCompanyDraft` dropped that status, so the scheduling attempt ended and the request ID was lost while the draft stayed listed. Scheduling it again sent a new request.
+   - **Fix.** `purgeCompanyDraft` returns `'saved' | 'pending'` (`src/matrix/workspace.tsx`). The Drafts view passes `afterSuccess` as "the deletion is confirmed" (`src/matrix/team-space/drafts.tsx`). `scheduleAttempts.run` ends an attempt after a success only when `afterSuccess` answers `true` (`src/matrix/team-space/scheduled-attempt.ts`). While the deletion is pending, scheduling the same row replays the same ID.
+
+### Machinery removed
+
+- The Saved optimistic rollback, the `readBefore` capture and `readAtRef`.
+- The composer's `keep()` overwrite helper.
+
+### Known limits (deferred)
+
+- After a failed Saved removal, the error line shows the generic "couldn't load" copy with Retry, not a removal-specific line.
+- While a draft deletion stays queued, the draft remains in Drafts until main's queue delivers it on the next ready edge.
+
+### Verification (round 6)
+
+Run from `apps/desktop`, with `PATH=$HOME/.local/bin:/opt/homebrew/opt/node@22/bin:$PATH`.
+
+| Check | Result |
+| --- | --- |
+| New regression tests against the `b71bce9e` sources (sources swapped back temporarily, tests kept) | all 4 fail: Saved (private text visible), `/msg` (×2), Drafts pending deletion |
+| `src/matrix/team-space/`, `app.test.tsx`, main admission, pending drafts, composer writer, drafts, workspace, company workspace | 61 files, 1324 passed |
+| `npm run typecheck` | clean (exit 0) |
+| `eslint` on every changed file | 0 errors (exit 0), only existing-style warnings |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | see the guard commit |
+
+New behaviour tests:
+
+- `team-space-saved.test.tsx`: a newer read without the row and the removal's failure land in the same tick. The text never returns, Saved is read again, and the error line shows.
+- `app.test.tsx`: `/msg` keeps its words in the box until taken. A refusal leaves words typed meanwhile alone. Acceptance empties the box only if it still holds the command.
+- `scheduled-posts.test.tsx`: while the draft deletion is pending, scheduling the same row replays the same request ID, and once it is confirmed the next schedule is new.
+
+Not verified here: the installed app, two real devices, and a live 1.13 Shell.

@@ -890,6 +890,76 @@ describe('Team Space shared pins', () => {
   })
 })
 
+describe('Team Space /msg in the box (review round 6)', () => {
+  const room: MatrixRoom = {
+    id: '!launch:test', name: 'launch', membership: 'join', encrypted: false,
+    roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+    companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' },
+    participants: [{ userId: '@owner:test', membership: 'join' }]
+  }
+
+  const open = async () => {
+    const { emit } = fixture(undefined, 'en', undefined, vi.fn(async () => null), undefined,
+      companyWorkspaceWithChannel('!launch:test'))
+
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    emit({
+      ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'OWNER' },
+      companyWorkspaceEnabled: true, roomId: room.id, rooms: [room], messages: [],
+      members: [{ userId: '@owner:test', name: 'You', membership: 'join', canRemove: false }]
+    })
+
+    return await screen.findByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+  }
+
+  /** Sends `/msg` and returns the hand-off's answer, taken off the note before the workspace sees it. */
+  const sendMsg = async (composer: HTMLTextAreaElement) => {
+    let settle: ((accepted: boolean) => boolean) | undefined
+
+    const stop = $teamSpaceIntent.listen(request => {
+      if (request?.settle) {
+        settle = request.settle
+        $teamSpaceIntent.set(undefined)
+      }
+    })
+
+    fireEvent.change(composer, { target: { value: '/msg @bao Hello there' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(settle).toBeTruthy())
+    stop()
+
+    return settle!
+  }
+
+  it('keeps the words in the box until taken, and never overwrites words typed meanwhile', async () => {
+    const composer = await open()
+    const settle = await sendMsg(composer)
+
+    await waitFor(() => expect(composer.value).toBe('/msg @bao Hello there'))
+    fireEvent.change(composer, { target: { value: 'Something newer' } })
+    act(() => void settle(false))
+
+    expect(await screen.findByText('Couldn’t open that message right now. Your words are still here.')).toBeTruthy()
+    expect(composer.value).toBe('Something newer')
+  })
+
+  it('empties the box when taken only if it still holds exactly the command', async () => {
+    const composer = await open()
+    const taken = await sendMsg(composer)
+
+    await waitFor(() => expect(composer.value).toBe('/msg @bao Hello there'))
+    act(() => void taken(true))
+    await waitFor(() => expect(composer.value).toBe(''))
+
+    const later = await sendMsg(composer)
+    await waitFor(() => expect(composer.value).toBe('/msg @bao Hello there'))
+    fireEvent.change(composer, { target: { value: 'Next thought' } })
+    act(() => void later(true))
+    await act(async () => { await Promise.resolve() })
+    expect(composer.value).toBe('Next thought')
+  })
+})
+
 describe('Team Space channel membership lines', () => {
   const hello = {
     id: '$hello',

@@ -109,7 +109,7 @@ export function SavedMessagesView({
   )
 
   // A read started before an admission change is discarded (the attempt moves on), so it can never stand for after it.
-  const load = (quiet = false) => {
+  const load = async (quiet = false): Promise<void> => {
     const current = ++attempt.current
 
     if (saved.records.length === 0) {
@@ -125,7 +125,7 @@ export function SavedMessagesView({
       setFailed(false)
     }
 
-    void window.atumMatrix.command({ kind: 'savedMessagesRead' })
+    await window.atumMatrix.command({ kind: 'savedMessagesRead' })
       .then(value => {
         if (attempt.current === current) {
           setRows(validRows(value))
@@ -150,7 +150,7 @@ export function SavedMessagesView({
   loadRef.current = load
 
   useEffect(() => {
-    load()
+    void load()
 
     return () => {
       attempt.current += 1
@@ -160,19 +160,13 @@ export function SavedMessagesView({
   }, [accountKey, admissionKey, recordsKey])
 
   useEffect(() => {
-    const timer = setInterval(() => loadRef.current(true), recheckMs)
+    const timer = setInterval(() => void loadRef.current(true), recheckMs)
 
     return () => clearInterval(timer)
   }, [recheckMs])
 
-  const readAtRef = useRef(readAt)
-  readAtRef.current = readAt
-
   const remove = async (message: MatrixSavedMessageView) => {
     const key = keyOf(message)
-    // Which read the row came from. A failed removal puts back only this one row, never an earlier array: rows from
-    // another read must not return with a newer read's time (review round 5).
-    const readBefore = readAt
     setRemoving(current => new Set(current).add(key))
     setRows(current => current.filter(candidate => keyOf(candidate) !== key))
     setFailed(false)
@@ -185,16 +179,9 @@ export function SavedMessagesView({
         saved: false
       })
     } catch {
-      // A read that landed meanwhile is the authority: its own version of the row (if any) stays as it is. Otherwise
-      // the row goes back as it was, from the same read. If a newer read dropped it, only its pointer returns (no
-      // name, no text) so it can still be removed, and the next read says what it is.
-      const restored: MatrixSavedMessageView = readAtRef.current === readBefore
-        ? message
-        : { room_id: message.room_id, event_id: message.event_id, saved_at: message.saved_at, available: false }
-
-      setRows(current => current.some(candidate => keyOf(candidate) === key)
-        ? current
-        : [...current, restored].sort((a, b) => b.saved_at - a.saved_at))
+      // The server is the truth (review round 6): a failed removal reads Saved again and never puts this view's copy of
+      // the row back, so no name or text can return that a newer read has withdrawn.
+      await loadRef.current(true)
       setFailed(true)
     } finally {
       setRemoving(current => {
@@ -219,7 +206,7 @@ export function SavedMessagesView({
         {failed && (
           <div className="grid justify-items-start gap-2 p-6" role="alert">
             <p className="text-sm text-destructive">{copy.failed}</p>
-            <Button onClick={() => load()} size="sm" variant="text">{copy.retry}</Button>
+            <Button onClick={() => void load()} size="sm" variant="text">{copy.retry}</Button>
           </div>
         )}
         {!loading && !failed && rows.length === 0 && (

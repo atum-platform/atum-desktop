@@ -3821,21 +3821,23 @@ function MatrixComposer({
   const submitBox = async (typed: string) => {
     const replying = mode?.kind === 'reply' ? mode.message : undefined
     const slash = teamSpaceBox && mode?.kind !== 'edit' && !staged ? parseTeamSpaceSlash(typed.trim()) : null
-    const keep = (line: string) => {
-      composer.current?.setText(typed)
-      updateDraftText(typed)
-      setSlashNotice(line)
-    }
-
     setSlashNotice(null)
 
     if (slash?.kind === 'unknown') {
-      keep(slashCommandsCopy(locale).unknown(slash.name))
+      composer.current?.setText(typed)
+      updateDraftText(typed)
+      setSlashNotice(slashCommandsCopy(locale).unknown(slash.name))
 
       return
     }
 
     if (slash?.kind === 'command') {
+      // The command's words stay in the box until it is done (review round 6): the runtime has emptied the box, so they
+      // go straight back. Done: the box empties only if it still holds exactly them. Otherwise (refused, not taken in
+      // time) the box is left alone, so words typed meanwhile are never overwritten.
+      composer.current?.setText(typed)
+      updateDraftText(typed)
+
       const outcome = await runTeamSpaceSlash(slash, {
         roomId: room.id,
         accountKey: scheduleAccountKey,
@@ -3845,10 +3847,14 @@ function MatrixComposer({
         ...(room.companyConversation ? { conversationId: room.companyConversation.conversationId } : {})
       }, teamSpaceSlashActions(snapshot, runMatrixCommand, requestTeamSpaceIntent))
 
-      if (outcome === 'done') {clearDraftText()}
-      else {
+      if (outcome === 'done') {
+        if (composer.current?.getState().text === typed) {
+          composer.current.setText('')
+          clearDraftText()
+        }
+      } else {
         const lines = slashCommandsCopy(locale)
-        keep(outcome === 'automatic' ? lines.automatic : outcome === 'not_taken' ? lines.notTaken : lines.notHere(slash.name))
+        setSlashNotice(outcome === 'automatic' ? lines.automatic : outcome === 'not_taken' ? lines.notTaken : lines.notHere(slash.name))
       }
 
       return
@@ -4605,7 +4611,7 @@ function MatrixComposer({
           stacked
           surfaceRef={node => void node?.setAttribute('data-pet-perch', 'composer')}
           top={
-            notice || (teamSpaceBox && formattingOpen) || mode || staged || mentionOptions.length > 0 ||
+            notice || slashNotice || (teamSpaceBox && formattingOpen) || mode || staged || mentionOptions.length > 0 ||
             companyAINotice ? (
               <>
                 {notice}

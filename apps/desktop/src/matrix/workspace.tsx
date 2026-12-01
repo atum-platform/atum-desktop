@@ -263,14 +263,15 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     })
   }, [accountKey, onOpenConversation, props.snapshot.drafts?.records, props.snapshot.rooms, selectCompanyRoom])
 
-  const purgeCompanyDraft = useCallback(async (draft: MatrixDraftRecord) => {
+  // 'pending': main queued the deletion on this device (offline), so the draft is still there for now (review round 6).
+  const purgeCompanyDraft = useCallback(async (draft: MatrixDraftRecord): Promise<'saved' | 'pending'> => {
     const fencedIdentity = props.snapshot.identity
 
     if (!fencedIdentity || accountKeyRef.current !== accountKey) {
       throw new Error('MATRIX_ACCOUNT_CHANGED')
     }
 
-    await runMatrixCommand({
+    const delivery = await runMatrixCommand({
       kind: 'draft',
       identity: fencedIdentity,
       roomId: draft.room_id,
@@ -283,6 +284,8 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     if (accountKeyRef.current !== accountKey) {
       throw new Error('MATRIX_ACCOUNT_CHANGED')
     }
+
+    return (delivery as { status?: unknown } | null)?.status === 'pending' ? 'pending' : 'saved'
   }, [accountKey, props.snapshot.identity])
 
   // Mattermost's "Send now" from Drafts: the same send a composer makes, to the draft's still-joined room or

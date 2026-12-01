@@ -56,8 +56,9 @@ const inFlight = new Set<string>()
  *   request, at its original time, with its original ID, so the Shell replays it instead of creating a duplicate. If
  *   it never landed and that time has passed, the Shell refuses it, and the next try is a new request;
  * - a success or a definitive refusal ends the attempt, and the next schedule is a new request. With `afterSuccess`
- *   (Drafts deletes the draft) a success ends it only once that step also succeeded: if it fails, scheduling the same
- *   words again replays the original request instead of creating a second post.
+ *   (Drafts deletes the draft) a success ends it only once that step is confirmed: if it fails, or answers `false`
+ *   (the deletion is only queued on this device), scheduling the same words again replays the original request
+ *   instead of creating a second post.
  *
  * Without an account key the attempts live only as long as this instance (tests of the helper alone).
  */
@@ -90,7 +91,7 @@ export function scheduleAttempts(
   return {
     async run(
       payload: SchedulePayload,
-      afterSuccess?: () => Promise<void>
+      afterSuccess?: () => Promise<boolean>
     ): Promise<MatrixScheduledPostsResult<MatrixScheduledPost | null>> {
       const key = messageKey(payload)
 
@@ -110,10 +111,10 @@ export function scheduleAttempts(
       try {
         const result = await schedule({ ...attempt.payload, requestId: attempt.requestId })
 
-        // Throws (and keeps the attempt) when the step after a success fails.
-        if (result.ok && afterSuccess) {await afterSuccess()}
+        // The step after a success keeps the attempt when it throws or is not confirmed yet.
+        const ended = result.ok ? !afterSuccess || await afterSuccess() : DEFINITIVE.has(result.error)
 
-        if (result.ok || DEFINITIVE.has(result.error)) {
+        if (ended) {
           write(read().filter(item => item.key !== key))
         }
 
