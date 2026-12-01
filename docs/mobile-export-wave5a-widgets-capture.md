@@ -42,9 +42,11 @@ Desktop's rendered UI is unchanged: nothing on desktop imports these modules.
 | `a11yChatUnread` | — | Chat, unread | Trò chuyện, có tin chưa đọc | チャット、未読あり | 聊天，有未读 | 聊天，有未讀 |
 | `a11yNamedUnread` | name, count | {name}, {count} unread | {name}, {count} chưa đọc | {name}、未読 {count} 件 | {name}，{count} 条未读 | {name}，{count} 則未讀 |
 
-`unreadCount`, `a11yChatsUnread` and `a11yNamedUnread` say the same for one and many in every locale, so the export
-gives them no plural variations (only its usual `count=0` / `count=1` exact keys, which say the same). The desktop
-test renders `unreadCount` at 0, 1 and 2 in every locale.
+`unreadCount`, `a11yChatsUnread` and `a11yNamedUnread` say the same for one and many in every locale, so the source
+has no plural branch (plan finding 8). The producer still emits its standard shape for any count formatter: an
+English `%#@count@` substitution whose `one` reads "1 unread", plus the `count=0` / `count=1` exact keys. Every value
+says the same wording. Desktop's test and the producer's wave 5a test render `unreadCount` at 0, 1 and 2 in every
+locale.
 
 ## Capture words (`shared.matrix-phone-capture-copy.copy.`)
 
@@ -84,10 +86,58 @@ No string shows message text, a price, Protons or a rate; no string asks for an 
 
 ## Export
 
-Filled in by the dist branch `chore/mobile-export-wave5a` (see that branch's version of this doc).
+Branch `chore/mobile-export-wave5a`, stacked on `feat/phone-widget-capture-copy` (from main `1675822c`, which carries
+the wave 4 catch-up, manifest `193b3c38…`). Producer inputs: atum-app `chore/mobile-export-wave5a-keys` from
+`505701f4880`; the record is `wave5a/README.md` there.
 
-## Checks (this branch)
+- Catalog **4468 → 4573** (+105 added, 0 refreshed, 0 removed): 17 widget keys and 88 capture keys, counting the
+  producer's `=0` / `=1` / `=null` variant keys. `copy-contract.json` gains 105 parameter entries.
+- Inventory: two new rows, `apps/desktop/shared/matrix-phone-capture-copy.ts` and `matrix-phone-widget-copy.ts`
+  (`copy`).
+- Glyphs, copy map, `atum-kit-tokens.json` and every non-copy resource unchanged. 50 manifest members, all hashes
+  match.
 
-| Check | Result |
-|---|---|
-| `npx vitest run apps/desktop/shared/matrix-phone-widget-copy.test.ts apps/desktop/shared/matrix-phone-capture-copy.test.ts` | see the dist branch's version of this doc |
+### For the phone import (client assembly)
+
+- **Manifest SHA-256: `33f6fba3b84ea59ed83fdf9f6168204b59acee0caaaf85b4b3c630a7780ddd70`** (was `193b3c38…`).
+  If another wave merges first, re-run the splice on the new main with this unchanged `spec.json`; the value changes
+  and this doc records the new one. Never hand-merge the dist files.
+- `Localizable.xcstrings`: `cff90a785b4185451631a1b7f9ad9eac9d4c89e14f21e249534d1ab38589dc04`
+- `copy-contract.json`: `40b479e44b4d56e4b9c9bf62d8428108e9d60f68549c7f7113c2b641c0798ab2`
+- `copy-inventory.json`: `7acfa04ecebadb2e711623fccee65c27ec5257a8ccd98b41cc13274152c602a2`
+- `phone-copy-map.json`: `291f16ba278615663348a55f14a1df86b7fde5981807898fa3d4c89b88c31c32` (unchanged)
+- `glyphs.json`: `3f97e2f47462e215ffc6573ece5df0ff51c765142c36e7add999e9a6177b0702` (unchanged)
+- Rekeys and removals: none. The revision to pin is this branch's **merge commit on main** (full 40 characters):
+  `scripts/import-design-exports <SHA>`. Export `zh` → native `zh-Hans` in the generated extension tables.
+
+## Producer run (reproduction)
+
+1. Scratch root: `git archive 1675822c apps/desktop packages/atum-kit packages/model-client package.json
+   eslint.config.shared.mjs`, plus the two new modules, plus atum-app `chore/mobile-export-wave5a-keys`'s
+   `packages/mobile-design-exports` without `dist`; `node_modules` borrowed by symlink from an installed desktop
+   checkout (typescript 6.0.3, esbuild, zod, nanostores, react, vitest 4.1.12; Node 22.23.1); the eleven usual
+   throwaway `circle` glyph aliases (this run only; `glyphs.json` in the dist is unchanged).
+2. **Reconcile first.** On desktop main alone the producer reproduces the public dist except the six Add contacts
+   keys desktop #195 changed (the catch-up's known drift set). The plan named `wave4/splice4.mjs`, which allows no
+   drift and so cannot run; this wave uses the catch-up's drift-aware splice (`wave5a/splice.mjs`, header changed
+   only) and keeps that drift as it is.
+3. `node scripts/export.mjs` 0, `--check` 0, `node --test --test-concurrency=1 test/*.test.mjs` (counts below).
+4. `node wave5a/splice.mjs <root> <dist> wave5a/spec.json` printed
+   `{"added":105,"refreshed":0,"removed":0,"resources":0,"strings":4573,"members":50}`; a trial into a copy was
+   byte-identical (`diff -r`).
+
+## Checks
+
+| Check | Where | Result |
+|---|---|---|
+| `vitest run --project electron` on `shared/matrix-phone-widget-copy.test.ts`, `matrix-phone-capture-copy.test.ts`, `matrix-phone-trust-copy.test.ts` | this worktree | 3 files, 9 tests passed |
+| `tsc --noEmit --strict` on the two modules and their tests | this worktree | 0 |
+| `node scripts/export.mjs` / `--check` | producer scratch root | 0 / 0 |
+| producer `node --test --test-concurrency=1 test/*.test.mjs` | producer scratch root | see atum-app `wave5a/README.md` |
+| splice trial, `diff -r` | scratch | byte-identical |
+| manifest hashes (50 members) | this dist | all match |
+| phone importer `validate()` (atum-mobile-client `scripts/import-design-exports`) on the archived dist | scratch | 0, 51 files accepted |
+| desktop `npm run typecheck`, `npm run lint`, full Vitest; `public_guard.py` | — | **not run here** (no install on this host; the volume is swap-bound). Run on the PR. |
+
+The brand-copy scan (`src/i18n/brand-copy.test.ts`) reads a hand-kept module list; like
+`matrix-phone-trust-copy`, the two phone-only modules aren't on it. Neither contains a retired product name.

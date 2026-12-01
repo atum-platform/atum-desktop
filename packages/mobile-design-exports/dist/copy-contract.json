@@ -308,6 +308,90 @@
       "key": "shared.matrix-company-copy.copy.members.count=1",
       "value": 1
     },
+    "shared.matrix-phone-capture-copy.copy.confirm.banner": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "shared.matrix-phone-capture-copy.copy.confirm.banner.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "shared.matrix-phone-capture-copy.copy.confirm.banner.count=1",
+      "value": 1
+    },
+    "shared.matrix-phone-capture-copy.copy.recovered": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "shared.matrix-phone-capture-copy.copy.recovered.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "shared.matrix-phone-capture-copy.copy.recovered.count=1",
+      "value": 1
+    },
+    "shared.matrix-phone-capture-copy.copy.settings.statusConfirm": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "shared.matrix-phone-capture-copy.copy.settings.statusConfirm.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "shared.matrix-phone-capture-copy.copy.settings.statusConfirm.count=1",
+      "value": 1
+    },
+    "shared.matrix-phone-capture-copy.copy.settings.statusWaiting": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "shared.matrix-phone-capture-copy.copy.settings.statusWaiting.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "shared.matrix-phone-capture-copy.copy.settings.statusWaiting.count=1",
+      "value": 1
+    },
+    "shared.matrix-phone-widget-copy.copy.a11yChatsUnread": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "shared.matrix-phone-widget-copy.copy.a11yChatsUnread.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "shared.matrix-phone-widget-copy.copy.a11yChatsUnread.count=1",
+      "value": 1
+    },
+    "shared.matrix-phone-widget-copy.copy.a11yNamedUnread": {
+      "alternatives": [
+        {
+          "argumentIndex": 2,
+          "key": "shared.matrix-phone-widget-copy.copy.a11yNamedUnread.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 2,
+      "key": "shared.matrix-phone-widget-copy.copy.a11yNamedUnread.count=1",
+      "value": 1
+    },
+    "shared.matrix-phone-widget-copy.copy.unreadCount": {
+      "alternatives": [
+        {
+          "argumentIndex": 1,
+          "key": "shared.matrix-phone-widget-copy.copy.unreadCount.count=0",
+          "value": 0
+        }
+      ],
+      "argumentIndex": 1,
+      "key": "shared.matrix-phone-widget-copy.copy.unreadCount.count=1",
+      "value": 1
+    },
     "shared.matrix-status-line-copy.matrixProgressCopy.heartbeat": {
       "alternatives": [
         {
@@ -3940,6 +4024,257 @@
     ],
     "shared.matrix-pages-copy.updateCopy.title": [],
     "shared.matrix-pages-copy.updateCopy.update": [],
+    "shared.matrix-phone-capture-copy.copy.aliases.add": [],
+    "shared.matrix-phone-capture-copy.copy.aliases.conflict": [],
+    "shared.matrix-phone-capture-copy.copy.aliases.footer": [],
+    "shared.matrix-phone-capture-copy.copy.aliases.title": [],
+    "shared.matrix-phone-capture-copy.copy.confirm.banner": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.confirm.banner.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.confirm.banner.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.confirm.inbox": [],
+    "shared.matrix-phone-capture-copy.copy.confirm.send": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.confirm.showAll": [],
+    "shared.matrix-phone-capture-copy.copy.control.name": [],
+    "shared.matrix-phone-capture-copy.copy.delete": [],
+    "shared.matrix-phone-capture-copy.copy.intent.title": [],
+    "shared.matrix-phone-capture-copy.copy.la.failed": [],
+    "shared.matrix-phone-capture-copy.copy.la.micBusy": [],
+    "shared.matrix-phone-capture-copy.copy.la.recording": [],
+    "shared.matrix-phone-capture-copy.copy.la.savedOnPhone": [],
+    "shared.matrix-phone-capture-copy.copy.la.savedOnPhoneDetail": [],
+    "shared.matrix-phone-capture-copy.copy.la.saving": [],
+    "shared.matrix-phone-capture-copy.copy.la.sent": [],
+    "shared.matrix-phone-capture-copy.copy.la.sentDetail": [],
+    "shared.matrix-phone-capture-copy.copy.la.stopSend": [],
+    "shared.matrix-phone-capture-copy.copy.la.tapToSend": [],
+    "shared.matrix-phone-capture-copy.copy.la.tapToSendUnlock": [],
+    "shared.matrix-phone-capture-copy.copy.la.tooShort": [],
+    "shared.matrix-phone-capture-copy.copy.notice.cancelled": [],
+    "shared.matrix-phone-capture-copy.copy.notice.queued": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.notify.stop": [],
+    "shared.matrix-phone-capture-copy.copy.openChat": [],
+    "shared.matrix-phone-capture-copy.copy.openSettings": [],
+    "shared.matrix-phone-capture-copy.copy.overlay.instruction": [],
+    "shared.matrix-phone-capture-copy.copy.overlay.limit": [],
+    "shared.matrix-phone-capture-copy.copy.privacy": [],
+    "shared.matrix-phone-capture-copy.copy.receipt.agentUnavailable": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.receipt.cancelled": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.receipt.command": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.receipt.confirm": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.receipt.drive": [
+      {
+        "kind": "string",
+        "nullable": false
+      },
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.receipt.failed": [],
+    "shared.matrix-phone-capture-copy.copy.receipt.inbox": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.receipt.inboxHint": [
+      {
+        "kind": "string",
+        "nullable": false
+      },
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.receipt.inboxJevDown": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.receipt.stopped": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.receipt.uncertain": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.receipt.untranscribed": [],
+    "shared.matrix-phone-capture-copy.copy.recovered": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.recovered.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.recovered.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.room.name": [],
+    "shared.matrix-phone-capture-copy.copy.room.topic": [],
+    "shared.matrix-phone-capture-copy.copy.rules.agent": [
+      {
+        "kind": "string",
+        "nullable": true
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.rules.agent.agent=null": [
+      {
+        "kind": "string",
+        "nullable": true
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.rules.drive": [],
+    "shared.matrix-phone-capture-copy.copy.rules.inbox": [],
+    "shared.matrix-phone-capture-copy.copy.rules.queued": [],
+    "shared.matrix-phone-capture-copy.copy.settings.intro": [
+      {
+        "kind": "string",
+        "nullable": true
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.settings.intro.agent=null": [
+      {
+        "kind": "string",
+        "nullable": true
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.settings.statusConfirm": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.settings.statusConfirm.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.settings.statusConfirm.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.settings.statusOn": [],
+    "shared.matrix-phone-capture-copy.copy.settings.statusSetup": [],
+    "shared.matrix-phone-capture-copy.copy.settings.statusWaiting": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.settings.statusWaiting.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.settings.statusWaiting.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.settings.title": [],
+    "shared.matrix-phone-capture-copy.copy.setup.button.body": [],
+    "shared.matrix-phone-capture-copy.copy.setup.button.other": [],
+    "shared.matrix-phone-capture-copy.copy.setup.button.title": [],
+    "shared.matrix-phone-capture-copy.copy.setup.consent.allow": [],
+    "shared.matrix-phone-capture-copy.copy.setup.consent.body": [],
+    "shared.matrix-phone-capture-copy.copy.setup.consent.title": [],
+    "shared.matrix-phone-capture-copy.copy.setup.la.off": [],
+    "shared.matrix-phone-capture-copy.copy.setup.mic.allow": [],
+    "shared.matrix-phone-capture-copy.copy.setup.mic.denied": [],
+    "shared.matrix-phone-capture-copy.copy.setup.mic.title": [],
+    "shared.matrix-phone-capture-copy.copy.setup.room.create": [],
+    "shared.matrix-phone-capture-copy.copy.setup.room.done": [],
+    "shared.matrix-phone-capture-copy.copy.setup.room.title": [],
+    "shared.matrix-phone-capture-copy.copy.setup.room.unavailable": [],
+    "shared.matrix-phone-capture-copy.copy.shareRecording": [],
+    "shared.matrix-phone-capture-copy.copy.signedOut": [],
+    "shared.matrix-phone-capture-copy.copy.status.queued": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.status.sent": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.status.stop": [],
+    "shared.matrix-phone-capture-copy.copy.status.stopAgent": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-capture-copy.copy.tooLarge": [],
+    "shared.matrix-phone-capture-copy.copy.tryNow": [],
     "shared.matrix-phone-trust-copy.copy.compareBody": [],
     "shared.matrix-phone-trust-copy.copy.compareTitle": [],
     "shared.matrix-phone-trust-copy.copy.confirmStartBody": [],
@@ -3972,6 +4307,85 @@
     "shared.matrix-phone-trust-copy.copy.securityTitle": [],
     "shared.matrix-phone-trust-copy.copy.setUpElsewhereBody": [],
     "shared.matrix-phone-trust-copy.copy.thisIPhone": [],
+    "shared.matrix-phone-widget-copy.copy.a11yChatUnread": [],
+    "shared.matrix-phone-widget-copy.copy.a11yChatsUnread": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-widget-copy.copy.a11yChatsUnread.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-widget-copy.copy.a11yChatsUnread.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-widget-copy.copy.a11yNamedUnread": [
+      {
+        "kind": "string",
+        "nullable": false
+      },
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-widget-copy.copy.a11yNamedUnread.count=0": [
+      {
+        "kind": "string",
+        "nullable": false
+      },
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-widget-copy.copy.a11yNamedUnread.count=1": [
+      {
+        "kind": "string",
+        "nullable": false
+      },
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-widget-copy.copy.allCaughtUp": [],
+    "shared.matrix-phone-widget-copy.copy.askAtum": [],
+    "shared.matrix-phone-widget-copy.copy.chatDescription": [],
+    "shared.matrix-phone-widget-copy.copy.chatDisplayName": [],
+    "shared.matrix-phone-widget-copy.copy.chatsDescription": [],
+    "shared.matrix-phone-widget-copy.copy.chooseChat": [],
+    "shared.matrix-phone-widget-copy.copy.unreadCount": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-widget-copy.copy.unreadCount.count=0": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-widget-copy.copy.unreadCount.count=1": [
+      {
+        "kind": "number",
+        "nullable": false
+      }
+    ],
+    "shared.matrix-phone-widget-copy.copy.updatedAt": [
+      {
+        "kind": "string",
+        "nullable": false
+      }
+    ],
     "shared.matrix-runtime-copy.words.apply": [],
     "shared.matrix-runtime-copy.words.builtin": [],
     "shared.matrix-runtime-copy.words.cancel": [],

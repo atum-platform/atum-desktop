@@ -674,7 +674,19 @@
       ]
     },
     {
+      "source": "apps/desktop/shared/matrix-phone-capture-copy.ts",
+      "tables": [
+        "copy"
+      ]
+    },
+    {
       "source": "apps/desktop/shared/matrix-phone-trust-copy.ts",
+      "tables": [
+        "copy"
+      ]
+    },
+    {
+      "source": "apps/desktop/shared/matrix-phone-widget-copy.ts",
       "tables": [
         "copy"
       ]
