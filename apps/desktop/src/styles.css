@@ -5649,7 +5649,7 @@ body:has(.atum-shell) .notice-band:focus-visible {
   }
 }
 
-/* Then the eclipse flies to the mark in the chat's header as the night lifts. */
+/* Then the eclipse flies to the Atum mark in the title bar as the night lifts. */
 .atum-launch-eclipse {
   transform-origin: 50% 50%;
   transition:
@@ -8893,13 +8893,13 @@ body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-edito
   pointer-events: none;
 }
 
-/* The header's face glyph during the launch: hidden while the eclipse flies to it, then
-   dissolved in as the eclipse dissolves out on top of it (launch-eclipse/). */
-[data-matrix-header-mark] > * {
+/* The title bar's Atum mark during the launch: hidden while the eclipse flies to it, then
+   dissolved in as the eclipse dissolves out on top of it and the night lifts (launch-eclipse/). */
+[data-atum-titlebar-mark] [data-atum-glyph] {
   transition: opacity 300ms ease;
 }
 
-:root[data-atum-launch-mark='hidden'] [data-matrix-header-mark] > * {
+:root[data-atum-launch-mark='hidden'] [data-atum-titlebar-mark] [data-atum-glyph] {
   opacity: 0;
 }
 
