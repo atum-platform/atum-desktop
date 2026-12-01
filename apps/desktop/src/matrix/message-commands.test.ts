@@ -321,6 +321,38 @@ describe('marking a chat unread', () => {
     ])
   })
 
+  it("never consumes a newer mark another device wrote while this visit's clear was on its way", async () => {
+    const f = fixture()
+    accountData(f.room, 'm.marked_unread', { unread: true })
+    accountData(f.room, 'io.atum.unread_from.v1', { v: 1, event_id: '$old' })
+
+    // This visit saw '$old'; another device has since moved the point to '$new'.
+    accountData(f.room, 'io.atum.unread_from.v1', { v: 1, event_id: '$new' })
+    await markMatrixRoomUnread(f.client, f.room, false, { acknowledge: false, consumes: { eventId: '$old' } })
+    expect(f.setRoomAccountData).not.toHaveBeenCalled()
+
+    // The point it saw: cleared with the mark.
+    await markMatrixRoomUnread(f.client, f.room, false, { acknowledge: false, consumes: { eventId: '$new' } })
+    expect(f.setRoomAccountData.mock.calls).toEqual([
+      ['!room:test', 'm.marked_unread', { unread: false }],
+      ['!room:test', 'io.atum.unread_from.v1', { v: 1 }]
+    ])
+  })
+
+  it('stops before erasing a point that arrives between the mark clear and the point clear', async () => {
+    const f = fixture()
+    accountData(f.room, 'm.marked_unread', { unread: true })
+    f.setRoomAccountData.mockImplementation(async (_room, type) => {
+      // Another device marks again at '$new' right after this device cleared the mark.
+      if (type === 'm.marked_unread') {accountData(f.room, 'io.atum.unread_from.v1', { v: 1, event_id: '$new' })}
+
+      return {}
+    })
+
+    await markMatrixRoomUnread(f.client, f.room, false, { acknowledge: false, consumes: { eventId: undefined } })
+    expect(f.setRoomAccountData.mock.calls).toEqual([['!room:test', 'm.marked_unread', { unread: false }]])
+  })
+
   it('ignores a malformed return point and drops an old one on a plain Mark as unread', async () => {
     const f = fixture()
     accountData(f.room, 'm.marked_unread', { unread: true })

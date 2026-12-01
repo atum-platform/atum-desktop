@@ -4,6 +4,7 @@ import { MATRIX_ROOM_PREVIEW_MAX, type MatrixRoomPreview } from '../../shared/ma
 import { matrixCompanyPresentationClaimed } from '../../shared/matrix-company-presentation'
 import { matrixProgressMarker } from '../../shared/matrix-progress-marker'
 
+import { matrixMentionScanText } from './matrix-mentions'
 import { companyPresentationOf, removedWorkingLine, shownContent } from './message'
 import { isOpaqueMatrixId, matrixPersonName } from './person-name'
 import { matrixPollStart } from './poll/model'
@@ -280,8 +281,10 @@ export function matrixMutedDirectMentions(
     const event = events[index]!
     const id = event.getId()
 
+    // Each message on its own receipt (the main timeline's or its thread's): a read in one thread
+    // never hides a still-unread direct mention elsewhere.
     if (id && room.hasUserReadEvent(ownUserId, id)) {
-      break
+      continue
     }
 
     const sender = event.getSender()
@@ -293,10 +296,15 @@ export function matrixMutedDirectMentions(
 
     const { content } = shownContent(event)
     const mentions = content['m.mentions'] as { user_ids?: unknown } | undefined
-    const direct = Array.isArray(mentions?.user_ids) && mentions.user_ids.includes(ownUserId)
-    const here = typeof content.body === 'string' && HERE_TOKEN.test(content.body)
+    const named = Array.isArray(mentions?.user_ids) && mentions.user_ids.includes(ownUserId)
+    // `@here` names its online audience in the same list. A message with a live `@here` (not one quoted
+    // in code) counts as direct only when it also links this person by name, as the composer's pills do.
+    const body = typeof content.body === 'string' ? content.body : ''
+    const here = HERE_TOKEN.test(matrixMentionScanText(body))
+    const linked = [body, typeof content.formatted_body === 'string' ? content.formatted_body : '']
+      .some(text => text.includes(`matrix.to/#/${encodeURIComponent(ownUserId)}`) || text.includes(`matrix.to/#/${ownUserId}`))
 
-    if (direct && !here) {
+    if (named && (!here || linked)) {
       count++
     }
   }

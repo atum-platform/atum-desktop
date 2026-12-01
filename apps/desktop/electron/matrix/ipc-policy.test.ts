@@ -511,14 +511,32 @@ describe('Matrix boundary', () => {
       roomId: '!r:test',
       unread: false
     })
-    expect(parseMatrixCommand({ kind: 'companyMentions', companyId: 'c1', from: 't1', extra: 1 })).toEqual({
-      kind: 'companyMentions', companyId: 'c1', from: 't1'
+    expect(parseMatrixCommand({ kind: 'companyMentions', companyId: 'c1', roomIds: ['!a:test'], from: 't1', extra: 1 })).toEqual({
+      kind: 'companyMentions', companyId: 'c1', roomIds: ['!a:test'], from: 't1'
     })
-    expect(parseMatrixCommand({ kind: 'companyMentions', companyId: 'c1' })).toEqual({ kind: 'companyMentions', companyId: 'c1' })
-    expect(parseMatrixCommand({ kind: 'companyThreadsMore', roomIds: ['!a:test', '!b:test'] })).toEqual({
+    expect(parseMatrixCommand({ kind: 'companyMentions', companyId: 'c1', roomIds: ['!a:test'] }))
+      .toEqual({ kind: 'companyMentions', companyId: 'c1', roomIds: ['!a:test'] })
+    expect(parseMatrixCommand({ kind: 'companyThreadsMore', companyId: 'c1', roomIds: ['!a:test', '!b:test'] })).toEqual({
       kind: 'companyThreadsMore',
+      companyId: 'c1',
       roomIds: ['!a:test', '!b:test']
     })
+    // Company reads name the current admitted rooms; none, or a company left out, is refused.
+    for (const command of [
+      { kind: 'companyMentions', companyId: 'c1' },
+      { kind: 'companyMentions', companyId: 'c1', roomIds: [] },
+      { kind: 'companyThreadsMore', roomIds: ['!a:test'] },
+      { kind: 'companyThreadsMore', companyId: 'c1', roomIds: ['!a:test', '!a:test'] }
+    ]) {
+      expect(() => parseMatrixCommand(command)).toThrow('matrix_command_invalid')
+    }
+    // `@here` in a busy channel names every online person; `@channel` crosses as a request.
+    const online = Array.from({ length: 11 }, (_, i) => `@a${i}:test`)
+    expect(parseMatrixCommand({ kind: 'send', roomId: '!r:test', body: '@here', mentions: online, roomMention: true })).toEqual({
+      kind: 'send', roomId: '!r:test', body: '@here', mentions: online, roomMention: true
+    })
+    expect(parseMatrixCommand({ kind: 'send', roomId: '!r:test', body: 'hi', roomMention: 'yes' }))
+      .toEqual({ kind: 'send', roomId: '!r:test', body: 'hi' })
     expect(parseMatrixCommand({ kind: 'markUnreadFrom', roomId: '!r:test', eventId: '$m', extra: true })).toEqual({
       kind: 'markUnreadFrom',
       roomId: '!r:test',
@@ -531,7 +549,7 @@ describe('Matrix boundary', () => {
       { kind: 'send', roomId: '!r:test', body: 'Yes', threadRootId: 'root' },
       { kind: 'send', roomId: '!r:test', body: 'Yes', mentions: 'atum' },
       { kind: 'send', roomId: '!r:test', body: 'Yes', mentions: ['Atum'] },
-      { kind: 'send', roomId: '!r:test', body: 'Yes', mentions: Array.from({ length: 11 }, (_, i) => `@a${i}:test`) },
+      { kind: 'send', roomId: '!r:test', body: 'Yes', mentions: Array.from({ length: 101 }, (_, i) => `@a${i}:test`) },
       { kind: 'edit', roomId: '!r:test', eventId: '$m', body: '   ' },
       { kind: 'edit', roomId: '!r:test', eventId: '~local', body: 'New' },
       { kind: 'edit', roomId: '!r:test', eventId: '$m', body: 'x'.repeat(16001) },

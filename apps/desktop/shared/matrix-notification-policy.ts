@@ -9,6 +9,8 @@ export type MatrixNotificationOverride = 'inherit' | MatrixNotificationLevel
 export interface MatrixRoomNotificationMode {
   mode: MatrixNotificationOverride
   defaultLevel: 'all' | 'mentions'
+  /** While muted (`mode: 'nothing'`): the room's own level under the mute, which Unmute returns to. */
+  underlying?: 'inherit' | 'all' | 'mentions'
 }
 
 export interface MatrixQuietHours {

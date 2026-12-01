@@ -4018,12 +4018,11 @@ describe('isolated Matrix composition', () => {
         rooms: [controlsState.rooms[0]!, launch()]
       })
       await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
-      await waitFor(() => expect(window.document.querySelector('[data-matrix-channel-loading]')).toBeTruthy())
 
+      // Until the Shell directory admits the room, no part of its transcript is drawn: no box, no banner, no error.
       expect(screen.queryByRole('textbox', { name: COMPOSER })).toBeNull()
       expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
-      // A quiet line, not an error and not the archived banner.
-      expect(window.document.querySelector('[data-matrix-channel-loading]')?.textContent).toBe('Loading channels…')
+      expect(screen.queryByRole('button', { name: 'Conversation options' })).toBeNull()
       expect(window.document.querySelector('[data-matrix-channel-archived]')).toBeNull()
       expect(
         within(window.document.querySelector('[data-matrix-company-workspace]') as HTMLElement).queryByRole('alert')
@@ -4062,7 +4061,7 @@ describe('isolated Matrix composition', () => {
         roomId: '!launch:test',
         rooms: [controlsState.rooms[0]!, launch()]
       })
-      await waitFor(() => expect(window.document.querySelector('[data-matrix-channel-loading]')).toBeTruthy())
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
       expect(screen.queryByRole('textbox', { name: COMPOSER })).toBeNull()
 
       release()
@@ -4128,17 +4127,17 @@ describe('isolated Matrix composition', () => {
         ]
       })
 
+      // Unknown: the whole transcript, its thread pane included, is withheld; nothing can be posted anywhere.
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
+      expect(screen.queryByRole('button', { name: 'Conversation options' })).toBeNull()
+      expect(screen.queryByRole('textbox', { name: THREAD_COMPOSER })).toBeNull()
+
+      release()
       fireEvent.keyDown(await screen.findByRole('button', { name: 'Conversation options' }), { key: 'Enter' })
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Open threads' }))
       const panel = window.document.querySelector<HTMLElement>('[data-matrix-thread-panel]')!
       fireEvent.click(await within(panel).findByRole('button', { name: /Launch plan/ }))
 
-      await waitFor(() => expect(panel.querySelector('[data-matrix-channel-loading]')).toBeTruthy())
-      expect(within(panel).queryByRole('textbox', { name: THREAD_COMPOSER })).toBeNull()
-      expect(within(panel).queryByRole('button', { name: 'Send' })).toBeNull()
-      expect(within(panel).queryByRole('alert')).toBeNull()
-
-      release()
       await waitFor(() => expect(panel.querySelector('[data-matrix-channel-archived]')).toBeTruthy())
       expect(panel.querySelector('[data-matrix-channel-loading]')).toBeNull()
       expect(within(panel).queryByRole('textbox', { name: THREAD_COMPOSER })).toBeNull()
@@ -4223,10 +4222,11 @@ describe('isolated Matrix composition', () => {
         roomId: '!dm:test',
         rooms: [controlsState.rooms[0]!, dm()]
       })
-      await waitFor(() => expect(window.document.querySelector('[data-matrix-channel-loading]')).toBeTruthy())
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
 
+      // Not listed yet: the conversation's transcript is withheld, not drawn with a closed box.
       expect(screen.queryByRole('textbox', { name: COMPOSER })).toBeNull()
-      expect(window.document.querySelector('[data-matrix-channel-loading]')?.textContent).toBe('Loading conversations…')
+      expect(screen.queryByRole('button', { name: 'Conversation options' })).toBeNull()
       expect(window.document.querySelector('[data-matrix-conversation-read-only]')).toBeNull()
 
       release()

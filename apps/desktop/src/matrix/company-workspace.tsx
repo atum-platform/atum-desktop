@@ -135,6 +135,7 @@ import {
   $companyConversations,
   clearCompanyConversations,
   clearCompanySelfRefs,
+  conversationAddPeople,
   conversationAuthority,
   loadCompanyConversations,
   publishCompanySelfRef
@@ -183,6 +184,7 @@ import { SavedMessagesView } from './team-space/saved-messages'
 import { savedMessagesCopy } from './team-space/saved-messages-copy'
 import { teamSpaceSidebarEntryVisibility } from './team-space/sidebar-entry-visibility'
 import { clearCompanyStanding, publishCompanyStanding } from './team-space/standing-store'
+import { companyTranscriptAdmitted } from './team-space/transcript-admission'
 import { type CompanyChannelView, type CompanyConversationView, conversationTitle, type InvitationRow, isDefaultChannel, pendingInvitations, type RosterMember, rosterMembers, rosterName } from './team-space/views'
 
 export interface MatrixCompanyWorkspaceProps {
@@ -260,9 +262,10 @@ export interface MatrixCompanyWorkspaceProps {
   /** Writes the existing private read receipt for this still-authorized thread. */
   onReadCompanyThread?(thread: MatrixCompanyThread, isCurrent?: () => boolean): Promise<void>
   /** Pages older threads of these authorized rooms from the server; resolves whether more remain. */
-  onLoadOlderCompanyThreads?(roomIds: readonly string[]): Promise<boolean>
+  /** `roomIds`: this company's rooms in the current Shell directory; the command reads no other room. */
+  onLoadOlderCompanyThreads?(companyId: string, roomIds: readonly string[]): Promise<boolean>
   /** One older page of this account's mentions from the server, kept to one company. */
-  onLoadOlderCompanyMentions?(companyId: string, from?: string): Promise<MatrixCompanyMentionsPage>
+  onLoadOlderCompanyMentions?(companyId: string, roomIds: readonly string[], from?: string): Promise<MatrixCompanyMentionsPage>
   /** Native has reauthorized and selected the room; switch surfaces and reveal the exact event. */
   onOpenSearchResult?(result: MatrixCompanyMessageSearchResult): Promise<void>
   /** Native has revalidated and selected this still-saved Matrix event. */
@@ -1329,6 +1332,14 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const refreshAfterTeamSpace = useCallback((mutation: Mutation, scope: number) => {
     if (!('companyId' in mutation) || selectedCompanyIdRef.current !== mutation.companyId) {return}
 
+    // A converted group leaves the conversation directory and arrives in the channel directory, same room.
+    if (mutation.action === 'conversation-convert') {
+      void loadCompanyConversations(bridge, accountKey, mutation.companyId, profileRef.current, { quiet: true })
+      void loadCompanyChannels(bridge, accountKey, mutation.companyId, profileRef.current, { quiet: true })
+
+      return
+    }
+
     // Opening, widening or hiding a conversation changes the conversation directory only.
     if (mutation.action.startsWith('conversation-')) {
       void loadCompanyConversations(bridge, accountKey, mutation.companyId, profileRef.current, { quiet: true })
@@ -1336,8 +1347,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       return
     }
 
-    // A channel command changes who is in which channel: look at the directory again, quietly.
-    if (mutation.action === 'channel-command') {
+    // A channel command (or a visibility change) changes the channel directory: look at it again, quietly.
+    if (mutation.action === 'channel-command' || mutation.action === 'channel-set-visibility') {
       void loadCompanyChannels(bridge, accountKey, mutation.companyId, profileRef.current, { quiet: true })
 
       return
@@ -2261,7 +2272,12 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     if (intent.kind === 'conversation-add-people') {
       const view = conversationViews?.find(item => item.id === intent.conversationId)
 
-      if (view && !blocked && conversationsUsable) {setConversationDialog({ kind: 'add', conversation: view })}
+      // A DM widens into a new group; a group DM becomes a private channel in place where the Shell says so.
+      const add = view && conversationAddPeople(view, conversationsState)
+
+      if (view && add && !blocked && conversationsUsable) {
+        setConversationDialog({ kind: add === 'convert' ? 'convert' : 'add', conversation: view })
+      }
 
       return
     }
@@ -2321,6 +2337,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
  return
 
+      case 'channel-visibility': setDialog({ kind: 'visibility', channelId: intent.channelId });
+
+ return
+
       case 'archive-channel': setDialog({ kind: 'archive', channelId: intent.channelId });
 
  return
@@ -2355,8 +2375,42 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const activePrivateCosRoom = companyPrivateCosRoom(privateCosState, rooms)
   const activeChannelRoom = activeRoomId ? roomsById.get(activeRoomId) : undefined
 
-  const channelContentVerified = !isCompanyPrivateCosClaim(activeChannelRoom) ||
-    activePrivateCosRoom?.id === activeRoomId
+  // The platform directories name only rooms this person may see in the selected company. Activity
+  // is filtered through this list again before any row or badge count reaches the screen.
+  const activityRooms: CompanyActivityRoomLabel[] = [
+    ...(channelViews ?? []).flatMap(item => {
+      if (item.room.state !== 'ready' || roomsById.get(item.room.roomId)?.membership !== 'join') {return []}
+
+      return [{
+        roomId: item.room.roomId,
+        kind: 'channel' as const,
+        name: isDefaultChannel(item) ? copy.defaultChannelName : item.displayName
+      }]
+    }),
+    ...(conversationViews ?? []).flatMap(view => {
+      if (view.room.state !== 'ready' || roomsById.get(view.room.roomId)?.membership !== 'join') {return []}
+
+      return [{
+        roomId: view.room.roomId,
+        kind: 'conversation' as const,
+        name: conversationTitle(view, selfMemberRef, copy.someone)
+      }]
+    })
+  ]
+
+  // The open transcript follows Shell admission, not Matrix membership: a channel or conversation is shown
+  // only while the selected company's current directory names it. A refresh that removes it (leave,
+  // removal, a private channel revoked) closes the transcript at once, even while Matrix still has the
+  // room joined; nothing of it stays on screen from the SDK's cache.
+  const activeRoomAdmitted = companyTranscriptAdmitted({
+    room: activeChannelRoom,
+    companyId: selectedCompanyId,
+    admittedRoomIds: activityRooms.map(room => room.roomId),
+    directoryReady: Boolean(channelViews && (!profile.conversations || conversationViews))
+  })
+
+  const channelContentVerified = (!isCompanyPrivateCosClaim(activeChannelRoom) ||
+    activePrivateCosRoom?.id === activeRoomId) && activeRoomAdmitted
 
   const boundChannelSelected = Boolean(channelContent) &&
     channelContentVerified &&
@@ -2385,29 +2439,6 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       saved={savedMessages}
     />
   ) : undefined
-
-  // The platform directories name only rooms this person may see in the selected company. Activity
-  // is filtered through this list again before any row or badge count reaches the screen.
-  const activityRooms: CompanyActivityRoomLabel[] = [
-    ...(channelViews ?? []).flatMap(item => {
-      if (item.room.state !== 'ready' || roomsById.get(item.room.roomId)?.membership !== 'join') {return []}
-
-      return [{
-        roomId: item.room.roomId,
-        kind: 'channel' as const,
-        name: isDefaultChannel(item) ? copy.defaultChannelName : item.displayName
-      }]
-    }),
-    ...(conversationViews ?? []).flatMap(view => {
-      if (view.room.state !== 'ready' || roomsById.get(view.room.roomId)?.membership !== 'join') {return []}
-
-      return [{
-        roomId: view.room.roomId,
-        kind: 'conversation' as const,
-        name: conversationTitle(view, selfMemberRef, copy.someone)
-      }]
-    })
-  ]
 
   const authorizedThreads = authorizedCompanyThreads(threads, selectedCompanyId ?? '', activityRooms)
   const authorizedDrafts = authorizedCompanyDrafts(drafts.records, activityRooms)
@@ -2489,8 +2520,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       companyId={selectedCompanyId}
       items={activity}
       key={`${accountKey}:${selectedCompanyId}`}
-      onLoadOlderMentions={onLoadOlderCompanyMentions
-        ? from => onLoadOlderCompanyMentions(selectedCompanyId, from)
+      onLoadOlderMentions={onLoadOlderCompanyMentions && activityRooms.length
+        ? from => onLoadOlderCompanyMentions(selectedCompanyId, activityRooms.map(room => room.roomId), from)
         : undefined}
       onOpen={async item => {
         if (!onOpenActivityItem) {throw new Error('matrix_company_activity_unavailable')}
@@ -2519,7 +2550,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         await onFollowCompanyThread(thread, followed, still)
       }}
       onLoadOlder={onLoadOlderCompanyThreads && activityRooms.length
-        ? () => onLoadOlderCompanyThreads(activityRooms.map(room => room.roomId))
+        ? () => onLoadOlderCompanyThreads(selectedCompanyId, activityRooms.map(room => room.roomId))
         : undefined}
       onOpen={async thread => {
         if (!onOpenCompanyThread) {throw new Error('matrix_company_thread_unavailable')}
@@ -3936,6 +3967,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
           mode={conversationDialog}
           mutate={mutate}
           onClose={() => setConversationDialog(undefined)}
+          onConverted={(channelId, still) => {
+            // Both directories are read again; the same room opens as the private channel once it is admitted and ready.
+            if (still()) {void convergeToDefaultChannel(visibleSnapshot.company.id, channelId, scopeRef.current)}
+          }}
           onOpened={conversationOpened}
           open
           people={conversationPeople}

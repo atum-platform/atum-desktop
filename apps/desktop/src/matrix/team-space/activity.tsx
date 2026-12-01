@@ -201,7 +201,11 @@ export function CompanyActivityView({ companyId, items, onLoadOlderMentions, onO
                     from = result.next ?? null
                   }
 
-                  setOlder(current => [...current, ...found])
+                  // The server's read flag is only how things stood when the page was read; a receipt
+                  // from another device would never reach this copy. Older rows are history, as in
+                  // Mattermost's Recent mentions: no unread dot. A row still in the live tail keeps its
+                  // live state (`mergeCompanyActivity` prefers it).
+                  setOlder(current => [...current, ...found.map(item => ({ ...item, unread: false }))])
                   setOlderFrom(from)
                   setVisible(count => count + pageSize)
                   setOlderState('idle')

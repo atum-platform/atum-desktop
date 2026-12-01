@@ -212,6 +212,7 @@ import {
   matrixPendingEvents,
   matrixTyping,
   matrixUnreadFrom,
+  matrixUnreadFromWritten,
   reactToMatrixMessage,
   redactMatrixMessage,
   sendMatrixReply,
@@ -248,7 +249,7 @@ import { publicReaders } from './read-state'
 import { readMatrixReplyQuote } from './reply-quote'
 import { matrixRichMedia } from './rich-media'
 import { roomSelection } from './room-navigation'
-import { writeRoomNotificationMode } from './room-notification-mode'
+import { writeRoomMute, writeRoomNotificationMode } from './room-notification-mode'
 import { matrixRoomPolicy } from './room-policy'
 import { readMatrixRoomShared, readMatrixRoomSharedThumbnail } from './room-shared'
 import { joinRoomSuccessor, replacedRoomIds } from './room-upgrade'
@@ -260,7 +261,7 @@ import { matrixSecurity, recoveryKeyCache } from './security'
 import { matrixStarterOnboarding } from './starter-onboarding'
 import { matrixStoreRuns } from './store-runs'
 import { matrixThreadRoomKind } from './thread-room'
-import { loadOlderMatrixThreads, MATRIX_COMPANY_THREADS_MAX, MATRIX_THREAD_REPLIES_MAX, matrixCompanyThreads, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
+import { followMatrixThreadOnMention, loadOlderCompanyMatrixThreads, loadOlderMatrixThreads, MATRIX_COMPANY_THREADS_MAX, MATRIX_THREAD_REPLIES_MAX, matrixCompanyThreads, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
 import {
   MATRIX_TIMELINE_EVENT_BOUND,
   MATRIX_TIMELINE_INITIAL_EVENTS,
@@ -789,6 +790,12 @@ export async function startMatrixSdk(
   let readMarkerRoomId: string | null = null
   let readMarkerEventId: string | undefined
   let unreadFromEventId: string | undefined
+  // One open of a room is one visit: the unread mark is consumed once per visit (Mattermost).
+  let unreadVisit = 0
+  let unreadVisitConsumed: string | undefined
+  const visitKey = () => `${unreadVisit}\0${roomId ?? ''}`
+  // The return point each room had at the last snapshot, so only a newly written one moves the line.
+  const unreadFromSeen = new Map<string, string | undefined>()
   // The room projection the last snapshot published: commands that must agree with the sidebar read it.
   let lastProjectedRooms: MatrixRoom[] = []
   let destination: MatrixDestination | null = null
@@ -1128,6 +1135,19 @@ export async function startMatrixSdk(
       // Mattermost's "Mark as Unread" point, from any of this person's devices: frozen with the read
       // marker, because opening the room clears the unread mark (and the point with it).
       unreadFromEventId = room ? matrixUnreadFrom(room) : undefined
+      unreadVisit += 1
+    } else if (room) {
+      // Another device marked this open chat unread at a message: the line moves there, as it would
+      // for a mark made here.
+      const marked = matrixUnreadFrom(room)
+
+      if (marked && marked !== unreadFromEventId && marked !== unreadFromSeen.get(room.roomId)) {
+        unreadFromEventId = marked
+      }
+    }
+
+    if (room) {
+      unreadFromSeen.set(room.roomId, matrixUnreadFrom(room))
     }
 
     petLive.loaded(room?.roomId ?? null)
@@ -1532,6 +1552,12 @@ export async function startMatrixSdk(
 
     if (room?.getType() === MATRIX_NOTES_SELF_ROOM_TYPE) {
       void notesSelf.observedRoom().catch(() => {})
+    }
+
+    // A live mention in a Team Space thread follows that thread durably (Mattermost's auto-follow).
+    if (room && !stopped && !appBotMode && state === 'ready' && !toStart && !removed && data?.liveEvent === true &&
+      event.status == null) {
+      void followMatrixThreadOnMention(client, room, event).catch(() => {})
     }
 
     changed()
@@ -4031,14 +4057,18 @@ export async function startMatrixSdk(
           throw new Error('matrix_mute_unavailable')
         }
 
-        const mode = command.kind === 'roomNotificationMode'
-          ? command.mode
-          : command.muted ? 'nothing' : 'inherit'
-
         changingNotificationModes.add(targetRoomId)
 
         try {
-          await writeRoomNotificationMode(client, targetRoomId, mode, active)
+          // Mute is a switch over the level: the room's rule and any desktop level stay underneath it.
+          if (command.kind === 'mute') {
+            await writeRoomMute(client, targetRoomId, command.muted, active)
+            await client.getPushRules()
+
+            return null
+          }
+
+          await writeRoomNotificationMode(client, targetRoomId, command.mode, active)
 
           if (notificationPolicy.snapshot(true).channelOverrides[targetRoomId] !== undefined) {
             await notificationPolicy.change({
@@ -4114,10 +4144,19 @@ export async function startMatrixSdk(
         receipts.attend(command.roomId)
         // A chat on screen is being read: its unread mark goes (the receipts acknowledge its
         // messages; nothing is acknowledged here).
+        // Once per visit, as in Mattermost: a chat stays marked unread until you switch away and come
+        // back, so focusing the window again does not clear a mark made during this visit.
         const attended = command.roomId ? client.getRoom(command.roomId) : null
 
-        if (attended && state === 'ready' && attended.getMyMembership() === 'join' && matrixMarkedUnread(attended)) {
-          void markMatrixRoomUnread(client, attended, false, { acknowledge: false }).catch(() => {})
+        if (attended && state === 'ready' && attended.getMyMembership() === 'join' &&
+          attended.roomId === roomId && unreadVisitConsumed !== visitKey()) {
+          unreadVisitConsumed = visitKey()
+
+          if (matrixMarkedUnread(attended)) {
+            void markMatrixRoomUnread(client, attended, false, {
+              acknowledge: false, consumes: { eventId: matrixUnreadFromWritten(attended) }
+            }).catch(() => {})
+          }
         }
 
         return null
@@ -4132,6 +4171,12 @@ export async function startMatrixSdk(
 
         // Room account data, synced to the person's devices; the projection follows sync.
         await markMatrixRoomUnread(client, room, command.unread)
+
+        // Mark as read, or a plain Mark as unread, in the open room: any return line goes now.
+        if (roomId === room.roomId && unreadFromEventId) {
+          unreadFromEventId = undefined
+          snapshot()
+        }
 
         return null
       }
@@ -4180,22 +4225,29 @@ export async function startMatrixSdk(
           throw new Error('matrix_company_activity_unavailable')
         }
 
-        return matrixCompanyMentionsPage(client, lastProjectedRooms, command.companyId, activityMessage, command.from)
+        return matrixCompanyMentionsPage(
+          client, () => lastProjectedRooms, command.companyId, new Set(command.roomIds), activityMessage, command.from
+        )
 
       case 'companyThreadsMore': {
         if (state !== 'ready') {
           throw new Error('matrix_thread_unavailable')
         }
 
-        // Each room on its own: one that left meanwhile, or is no Team Space room, adds nothing.
-        const results = await Promise.all(command.roomIds.map(async id => {
+        // Only rooms the renderer's current Shell directory admits, and that are still joined Team Space
+        // rooms of that company here. One that left meanwhile adds nothing; one that failed is retried.
+        const admitted = command.roomIds.flatMap(id => {
           const room = client.getRoom(id)
+          const projected = lastProjectedRooms.find(item => item.id === id)
+          const binding = projected?.companyChannel ?? projected?.companyConversation
 
-          return room ? loadOlderMatrixThreads(client, room).catch(() => false) : false
-        }))
+          return room && room.getMyMembership() === 'join' && binding?.companyId === command.companyId ? [room] : []
+        })
+        admitted.forEach(ensureThreadList)
+        const page = await loadOlderCompanyMatrixThreads(admitted, room => loadOlderMatrixThreads(client, room))
         snapshot()
 
-        return { hasMore: results.some(Boolean) }
+        return page
       }
 
       case 'threadRead': {

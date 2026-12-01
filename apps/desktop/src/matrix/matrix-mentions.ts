@@ -1,4 +1,4 @@
-import type { MatrixMember, MatrixMessage } from '../../shared/matrix'
+import { MATRIX_SEND_MENTIONS_MAX, type MatrixMember, type MatrixMessage } from '../../shared/matrix'
 
 import { matrixMemberLabel, type MatrixPeopleContext } from './person-name'
 
@@ -112,8 +112,22 @@ function tokenPattern(token: string): RegExp {
   return new RegExp(`(^|[\\s([{])(${escaped(token)})(?=$|[\\s.,!?;:)\\]}])`, 'iu')
 }
 
+/**
+ * The words a mention can live in: fenced blocks and inline code are examples, never addresses, as
+ * the renderer and Mattermost's `specialMentionsInText` both treat them. Replaced by spaces so token
+ * boundaries around them still hold.
+ */
+export function matrixMentionScanText(text: string): string {
+  const blank = (value: string) => value.replace(/[^\n]/gu, ' ')
+
+  return text
+    .replace(/(?<=^|\n)[ \t]*(```|~~~)[^\n]*(?:\n[\s\S]*?)?\n[ \t]*\1[^\n]*/gu, blank)
+    .replace(/(?<=^|\n)[ \t]*(```|~~~)[\s\S]*$/gu, blank)
+    .replace(/(`+)[^`\n][\s\S]*?\1/gu, blank)
+}
+
 export function containsMatrixMention(text: string, token: string): boolean {
-  return tokenPattern(token).test(text)
+  return tokenPattern(token).test(matrixMentionScanText(text))
 }
 
 /** Selected identities remain exact when two people share a name. A uniquely named token also
@@ -185,11 +199,34 @@ export function matrixHereMentionUserIds(
     return []
   }
 
-  return [...new Set(candidates.map(candidate => candidate.userId).filter(online))].slice(0, MATRIX_MENTION_USER_IDS_MAX)
+  // Never trimmed: a send that would name more people than one message carries is refused whole
+  // (`matrixSendMentionsFit`), so nobody online is silently left out.
+  return [...new Set(candidates.map(candidate => candidate.userId).filter(online))]
 }
 
 /** The display projection keeps this many mentioned ids; a send never names more. */
-export const MATRIX_MENTION_USER_IDS_MAX = 100
+export const MATRIX_MENTION_USER_IDS_MAX = MATRIX_SEND_MENTIONS_MAX
+
+/** Whether one message can carry every person it names (the send bridge's own bound). */
+export function matrixSendMentionsFit(userIds: readonly string[]): boolean {
+  return new Set(userIds).size <= MATRIX_SEND_MENTIONS_MAX
+}
+
+/**
+ * The channel's current human audience for Mattermost's large-channel confirmation: joined people
+ * other than the sender, with agents, apps and the room's service identity left out. Counted from
+ * the room's membership itself, not from the @ menu's labelled list.
+ */
+export function matrixBroadcastAudience(
+  members: readonly MatrixMember[] | undefined,
+  ownUserId: string | undefined,
+  excluded: ReadonlySet<string>
+): string[] {
+  return [...new Set((members ?? [])
+    .filter(member => member.membership === 'join' && member.userId !== ownUserId &&
+      !excluded.has(member.userId) && !SYSTEM_LOCALPART.test(member.userId) && MATRIX_USER_ID.test(member.userId))
+    .map(member => member.userId))]
+}
 
 /**
  * Mattermost's `Constants.NOTIFY_ALL_MEMBERS` (5): a channel-wide mention asks first when the

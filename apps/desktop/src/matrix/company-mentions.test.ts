@@ -71,7 +71,7 @@ function setup(rows: unknown[], next?: string) {
 describe("Recent mentions from the server's highlight history", () => {
   it('asks the server for highlights only, one page at a time, continuing from the token', async () => {
     const { client, request } = setup([], 'next-1')
-    const page = await matrixCompanyMentionsPage(client, [projected('!acme:test', 'acme')], 'acme', project, 'from-0')
+    const page = await matrixCompanyMentionsPage(client, () => [projected('!acme:test', 'acme')], 'acme', new Set(['!acme:test', '!other:test', '!left:test']), project, 'from-0')
 
     expect(request).toHaveBeenCalledExactlyOnceWith(Method.Get, '/notifications', {
       only: 'highlight', limit: String(MATRIX_COMPANY_MENTIONS_PAGE), from: 'from-0'
@@ -93,7 +93,7 @@ describe("Recent mentions from the server's highlight history", () => {
     ])
     const rooms = [projected('!acme:test', 'acme'), projected('!other:test', 'beta'), projected('!left:test', 'acme', 'leave')]
 
-    const page = await matrixCompanyMentionsPage(client, rooms, 'acme', project)
+    const page = await matrixCompanyMentionsPage(client, () => rooms, 'acme', new Set(['!acme:test', '!other:test', '!left:test']), project)
 
     expect(page.items.map(item => [item.roomId, item.eventId, item.unread, item.threadRootId])).toEqual([
       ['!acme:test', '$old', false, undefined],
@@ -108,7 +108,29 @@ describe("Recent mentions from the server's highlight history", () => {
     const held = { getId: () => '$m', isRedacted: () => true } as unknown as MatrixEvent
     vi.spyOn(rooms.get('!acme:test')!, 'findEventById').mockReturnValue(held)
 
-    expect((await matrixCompanyMentionsPage(client, [projected('!acme:test', 'acme')], 'acme', project)).items).toEqual([])
+    expect((await matrixCompanyMentionsPage(client, () => [projected('!acme:test', 'acme')], 'acme', new Set(['!acme:test', '!other:test', '!left:test']), project)).items).toEqual([])
+  })
+
+  it('keeps only rooms the current Shell directory admits, read after the server answers', async () => {
+    const rows = [notification('!acme:test', '$kept', '@me kept'), notification('!other:test', '$revoked', '@me revoked')]
+    const { client, request } = setup(rows)
+    let rooms = [projected('!acme:test', 'acme'), projected('!other:test', 'acme')]
+
+    // Shell revoked !other while the request was in flight; Matrix still had it joined.
+    request.mockImplementation(async () => {
+      rooms = [projected('!acme:test', 'acme')]
+
+      return { notifications: rows }
+    })
+
+    const narrowed = await matrixCompanyMentionsPage(client, () => rooms, 'acme', new Set(['!acme:test', '!other:test']), project)
+    expect(narrowed.items.map(item => item.eventId)).toEqual(['$kept'])
+
+    request.mockResolvedValue({ notifications: rows })
+    const directory = await matrixCompanyMentionsPage(
+      client, () => [projected('!acme:test', 'acme'), projected('!other:test', 'acme')], 'acme', new Set(['!acme:test']), project
+    )
+    expect(directory.items.map(item => item.eventId)).toEqual(['$kept'])
   })
 
   it('reads the page strictly on the renderer side', () => {

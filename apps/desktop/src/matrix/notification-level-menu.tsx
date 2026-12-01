@@ -162,13 +162,18 @@ export function companyChannelNotificationLevel(
   room: Pick<MatrixRoom, 'id' | 'notificationMode'>,
   policy: Pick<NonNullable<MatrixSnapshot['notificationPolicy']>, 'channelOverrides'> | undefined
 ): CompanyChannelNotificationLevel {
+  return room.notificationMode?.mode === 'nothing' ? 'muted' : companyChannelChosenLevel(room, policy)
+}
+
+/** The level the person chose, also while Mute is on over it: what Unmute returns to. */
+export function companyChannelChosenLevel(
+  room: Pick<MatrixRoom, 'id' | 'notificationMode'>,
+  policy: Pick<NonNullable<MatrixSnapshot['notificationPolicy']>, 'channelOverrides'> | undefined
+): MatrixNotificationOverride {
   const mode = room.notificationMode?.mode ?? 'inherit'
+  const level = mode === 'nothing' ? room.notificationMode?.underlying ?? 'inherit' : mode
 
-  if (mode === 'nothing') {
-    return 'muted'
-  }
-
-  return mode === 'inherit' && policy?.channelOverrides[room.id] === 'nothing' ? 'nothing' : mode
+  return level === 'inherit' && policy?.channelOverrides[room.id] === 'nothing' ? 'nothing' : level
 }
 
 /** The commands that move a channel to `level`, in order: the push rule first (which also clears a
@@ -204,6 +209,7 @@ export function MatrixCompanyChannelNotificationMenu({
   const [saving, setSaving] = useState(false)
   const level = companyChannelNotificationLevel(room, snapshot.notificationPolicy)
   const muted = level === 'muted'
+  const chosen = companyChannelChosenLevel(room, snapshot.notificationPolicy)
   const disabled = saving || snapshot.state !== 'ready' || !snapshot.identity
   const defaultLevel = room.notificationMode?.defaultLevel
 
@@ -226,7 +232,7 @@ export function MatrixCompanyChannelNotificationMenu({
           {copy.notifications}
         </DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="min-w-56">
-          <DropdownMenuRadioGroup value={muted ? '' : level}>
+          <DropdownMenuRadioGroup value={chosen}>
             {CHANNEL_LEVELS.map(next => {
               const hint = next === 'inherit'
                 ? defaultLevel && copy.channelLevels[defaultLevel]
@@ -238,7 +244,7 @@ export function MatrixCompanyChannelNotificationMenu({
                   aria-label={copy.channelLevels[next]}
                   data-matrix-channel-notification-level={next}
                   key={next}
-                  onSelect={() => next !== level && snapshot.identity &&
+                  onSelect={() => next !== chosen && snapshot.identity &&
                     run(companyChannelNotificationCommands(room.id, next, snapshot.identity))}
                   value={next}
                 >

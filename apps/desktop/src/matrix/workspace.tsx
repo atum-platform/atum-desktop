@@ -290,8 +290,15 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
   }, [accountKey, currentCompanyThreadRoom])
 
   // Mattermost's Recent mentions, older than the synced tail: the SDK reads the server's highlights.
-  const loadOlderCompanyMentions = useCallback(async (companyId: string, from?: string): Promise<MatrixCompanyMentionsPage> => {
-    const result = await runMatrixCommand({ kind: 'companyMentions', companyId, ...(from ? { from } : {}) })
+  const loadOlderCompanyMentions = useCallback(async (
+    companyId: string,
+    roomIds: readonly string[],
+    from?: string
+  ): Promise<MatrixCompanyMentionsPage> => {
+    const ids = roomIds.slice(0, MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX)
+
+    if (!ids.length) {return { items: [] }}
+    const result = await runMatrixCommand({ kind: 'companyMentions', companyId, roomIds: ids, ...(from ? { from } : {}) })
     if (accountKeyRef.current !== accountKey) {throw new Error('MATRIX_ACCOUNT_CHANGED')}
     const page = parseMatrixCompanyMentionsPage(result)
 
@@ -301,11 +308,11 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
   }, [accountKey])
 
   // Older threads of the company's authorized rooms, one page each from the standard `/threads` list.
-  const loadOlderCompanyThreads = useCallback(async (roomIds: readonly string[]) => {
+  const loadOlderCompanyThreads = useCallback(async (companyId: string, roomIds: readonly string[]) => {
     const ids = roomIds.slice(0, MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX)
 
     if (!ids.length) {return false}
-    const result = await runMatrixCommand({ kind: 'companyThreadsMore', roomIds: ids })
+    const result = await runMatrixCommand({ kind: 'companyThreadsMore', companyId, roomIds: ids })
     if (accountKeyRef.current !== accountKey) {throw new Error('MATRIX_ACCOUNT_CHANGED')}
 
     return Boolean(result && typeof result === 'object' && (result as { hasMore?: unknown }).hasMore === true)

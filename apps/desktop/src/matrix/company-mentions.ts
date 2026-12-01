@@ -34,8 +34,9 @@ function record(value: unknown): Record<string, unknown> | undefined {
  */
 export async function matrixCompanyMentionsPage(
   client: MatrixClient,
-  rooms: readonly MatrixRoom[],
+  rooms: () => readonly MatrixRoom[],
   companyId: string,
+  admittedRoomIds: ReadonlySet<string>,
   project: (event: MatrixEvent, room: Room) => MatrixMessage | null,
   from?: string
 ): Promise<MatrixCompanyMentionsPage> {
@@ -45,10 +46,14 @@ export async function matrixCompanyMentionsPage(
     { only: 'highlight', limit: String(MATRIX_COMPANY_MENTIONS_PAGE), ...(from ? { from } : {}) }
   )
 
-  const admitted = new Map(rooms.flatMap(room => {
+  // Read after the request returns, so a room left or revoked meanwhile is not used. It must be in the
+  // renderer's current Shell directory and still joined and bound to this company here.
+  const admitted = new Map(rooms().flatMap(room => {
     const binding = room.companyChannel ?? room.companyConversation
 
-    return room.membership === 'join' && binding?.companyId === companyId ? [[room.id, binding.companyId] as const] : []
+    return room.membership === 'join' && binding?.companyId === companyId && admittedRoomIds.has(room.id)
+      ? [[room.id, binding.companyId] as const]
+      : []
   }))
 
   const own = client.getSafeUserId()

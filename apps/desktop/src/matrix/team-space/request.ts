@@ -47,6 +47,9 @@ const ANSWER_SCHEMA: Record<TeamSpaceAction, number | readonly number[]> = {
   'conversation-open': 6,
   'conversation-expand': 6,
   'conversation-hidden': 6,
+  // Wave 1 receipts carry their own schema 1.
+  'channel-set-visibility': 1,
+  'conversation-convert': 1,
   'set-avatar': 8
 }
 

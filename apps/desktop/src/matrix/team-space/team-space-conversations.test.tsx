@@ -408,7 +408,7 @@ describe('the picker', () => {
     return mutate
   }
 
-  it('takes at most eight other people (nine in all), and says so', () => {
+  it('takes at most seven other people (eight in all, team-space-authority/v1), and says so', () => {
     mount()
     const boxes = () => screen.getAllByRole('checkbox') as HTMLInputElement[]
 
@@ -416,7 +416,8 @@ describe('the picker', () => {
 
     expect(boxes().filter(box => box.checked)).toHaveLength(CONVERSATION_MAX_OTHERS)
     expect(boxes().filter(box => !box.checked).every(box => box.disabled)).toBe(true)
-    expect(screen.getByText('A group can have up to 8 other people.')).toBeTruthy()
+    expect(CONVERSATION_MAX_OTHERS).toBe(7)
+    expect(screen.getByText('A group can have up to 7 other people.')).toBeTruthy()
 
     // Taking one off frees a place.
     fireEvent.click(boxes()[0]!)

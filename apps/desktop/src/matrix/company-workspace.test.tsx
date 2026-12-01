@@ -1338,6 +1338,51 @@ describe('MatrixCompanyWorkspace', () => {
     expect(screen.getByRole('heading', { name: 'Beta' })).toBeTruthy()
   })
 
+  it('closes an open private transcript the moment Shell stops admitting it, while Matrix still has the room joined', async () => {
+    const company = { id: 'company-a', displayName: 'Alpha', role: 'member' as const, authorityGeneration: 1 }
+    const roomId = '!plans:test'
+    let admitted = true
+
+    const listed = (): MatrixCompanyChannelDirectory => ({
+      schemaVersion: 1,
+      channels: admitted ? [{
+        schemaVersion: 1,
+        channel: { id: '40000000-0000-4000-8000-00000000000a', companyId: company.id, displayName: 'Plans',
+          visibility: 'company', state: 'active', projectId: null, authorityGeneration: 1, channelGeneration: 1 },
+        memberPrincipals: [], room: { state: 'ready', roomId }
+      }] : []
+    })
+
+    const bridge: MatrixCompanyBridge = { pending: noPending, request: vi.fn(async input => {
+      if (input.action === 'list') {return { ok: true as const, value: directory([company]) }}
+
+      if (input.action === 'read') {return { ok: true as const, value: snapshot(company.id, company.displayName, 'member') }}
+
+      if (input.action === 'list-channels') {return { ok: true as const, value: listed() }}
+
+      return { ok: false as const, error: 'missing' as const }
+    }) }
+
+    const room: MatrixRoom = {
+      id: roomId, name: 'Plans', membership: 'join', encrypted: false,
+      companyChannel: { companyId: company.id, channelId: '40000000-0000-4000-8000-00000000000a' }
+    }
+
+    renderWorkspace({ activeRoomId: roomId, bridge, channelContent: <div>private plans transcript</div>,
+      preferredCompanyId: company.id, rooms: [room] })
+
+    expect(await screen.findByText('private plans transcript')).toBeTruthy()
+
+    // Reconnect: Shell has revoked the channel; Matrix membership has not caught up.
+    admitted = false
+    await waitFor(() => {
+      fireEvent(window, new Event('focus'))
+      expect(screen.queryByText('private plans transcript')).toBeNull()
+    }, { timeout: 3000 })
+    await chooseFromCompanyMenu('Company overview')
+    expect(screen.queryByText('private plans transcript')).toBeNull()
+  })
+
   it('selects the active room company from its authority binding when several companies exist', async () => {
     const alpha = { id: 'company-a', displayName: 'Alpha', role: 'admin' as const, authorityGeneration: 1 }
     const beta = { id: 'company-b', displayName: 'Beta', role: 'member' as const, authorityGeneration: 1 }

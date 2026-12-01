@@ -655,7 +655,8 @@ describe('C2 the open channel’s menu', () => {
     // A public channel is joined, not invited to, so there is no “Add people”.
     await waitFor(async () => expect(await channelMenu()).toContain('Leave channel'))
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
-      'Channel members', 'Edit channel', 'Add to favorites', 'Notifications', 'Mute channel', 'Leave channel', 'Archive channel'
+      'Channel members', 'Edit channel', 'Add to favorites', 'Notifications', 'Mute channel', 'Convert to private channel',
+      'Leave channel', 'Archive channel'
     ])
   })
 

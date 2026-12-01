@@ -235,6 +235,7 @@ import {
   isMatrixFounderRefusal,
   MATRIX_ASSISTANT_NOT_READY,
   MATRIX_CHANNEL_ARCHIVED,
+  MATRIX_TOO_MANY_MENTIONS,
   type MatrixChatFailure,
   matrixChatFailure,
   matrixChatFailureCopy,
@@ -391,13 +392,15 @@ import { MATRIX_MARKDOWN_HOST } from './markdown-host'
 import {
   filterMatrixHumanMentions,
   insertMatrixMention,
+  matrixBroadcastAudience,
   matrixBroadcastConfirmationKind,
   matrixBroadcastMentions,
   matrixBroadcastNeedsConfirmation,
   matrixHereMentionUserIds,
   matrixHumanMentions,
   matrixHumanMentionUserIds,
-  matrixMentionMatch
+  matrixMentionMatch,
+  matrixSendMentionsFit
 } from './matrix-mentions'
 import { MatrixPersonAvatar } from './member-avatar'
 import {
@@ -2580,6 +2583,8 @@ function MatrixComposer({
     body: string
     /** Which Mattermost confirmation: the whole channel, or `@here`'s online audience. */
     broadcast: 'channel' | 'here'
+    /** The joined people (other than the sender) the question names: Mattermost's member count. */
+    audience: number
     file: File | null
     reply?: MatrixMessage
     resolve(sent: boolean): void
@@ -3273,15 +3278,33 @@ function MatrixComposer({
     const broadcast = matrixBroadcastMentions(body, broadcastAllowed)
     const roomMention = broadcast.channel || broadcast.all
 
+    // The channel's joined people right now, not the @ menu's labelled list: `@here` reads their
+    // presence at this moment, and Mattermost's large-channel question counts them.
+    const broadcastAudience = teamSpaceBox
+      ? matrixBroadcastAudience(snapshot.members, snapshot.identity?.userId, excludedMentionUsers)
+      : []
+
     const humanMentionIds = teamSpaceBox
       ? [...new Set([
           ...matrixHumanMentionUserIds(body, humanMentionCandidates, selectedHumanMentions),
-          ...matrixHereMentionUserIds(body, broadcastAllowed, humanMentionCandidates, userId => matrixPresenceOnline(userId))
+          ...matrixHereMentionUserIds(body, broadcastAllowed, broadcastAudience.map(userId => ({ userId })),
+            userId => matrixPresenceOnline(userId))
         ])]
       : []
 
+    // One message names at most MATRIX_SEND_MENTIONS_MAX people. Refuse before asking, never drop anyone.
+    if (!matrixSendMentionsFit(humanMentionIds)) {
+      if (!composer.current?.getState().text.trim()) {
+        composer.current?.setText(body)
+      }
+
+      fail(new Error(MATRIX_TOO_MANY_MENTIONS))
+
+      return false
+    }
+
     if (
-      matrixBroadcastNeedsConfirmation(broadcast, humanMentionCandidates.length) &&
+      matrixBroadcastNeedsConfirmation(broadcast, broadcastAudience.length) &&
       !roomMentionConfirmed.current
     ) {
       if (roomMentionConfirmationRef.current) {
@@ -3289,7 +3312,9 @@ function MatrixComposer({
       }
 
       return new Promise<boolean>(resolve => {
-        const confirmation = { body, broadcast: matrixBroadcastConfirmationKind(broadcast), file, reply, resolve, task }
+        const confirmation = {
+          body, broadcast: matrixBroadcastConfirmationKind(broadcast), audience: broadcastAudience.length, file, reply, resolve, task
+        }
         roomMentionConfirmationRef.current = confirmation
         setRoomMentionConfirmation(confirmation)
       })
@@ -3529,6 +3554,10 @@ function MatrixComposer({
             ...addressedBotTargets.map(target => target.userId)
           ])
         ]
+
+        if (!matrixSendMentionsFit(mentions)) {
+          throw new Error(MATRIX_TOO_MANY_MENTIONS)
+        }
 
         const sent = await runMatrixCommand({
           kind: 'send',
@@ -4640,13 +4669,13 @@ function MatrixComposer({
       <ConfirmDialog
         confirmLabel={matrixTeamSpaceCopy(locale).mentionChannelConfirm}
         description={roomMentionConfirmation?.broadcast === 'here'
-          ? matrixTeamSpaceCopy(locale).mentionHereConfirmBody(humanMentionCandidates.length)
+          ? matrixTeamSpaceCopy(locale).mentionHereConfirmBody(roomMentionConfirmation.audience)
           : matrixTeamSpaceCopy(locale).mentionChannelConfirmBody}
         dismissOnConfirm
         onClose={closeRoomMentionConfirmation}
         onConfirm={confirmRoomMention}
         open={Boolean(roomMentionConfirmation)}
-        title={matrixTeamSpaceCopy(locale).mentionChannelConfirmTitle(humanMentionCandidates.length)}
+        title={matrixTeamSpaceCopy(locale).mentionChannelConfirmTitle(roomMentionConfirmation?.audience ?? 0)}
       />
     </AssistantRuntimeProvider>
   )
@@ -5620,9 +5649,18 @@ function Conversation({
   // brought in by the same bounded scrollback that search and pins use, once per room visit.
   const unreadFromEventId = teamSpaceTranscript ? snapshot.unreadFromEventId : undefined
   const unreadFromRevealed = useRef<string | null>(null)
+  const unreadFromRoomId = room?.id
+
+  // A new visit (another room in between) or a cleared point tries again: a scrollback that failed or
+  // was superseded last time must not be skipped on the next visit.
+  useEffect(() => {
+    unreadFromRevealed.current = null
+  }, [unreadFromRoomId])
 
   useEffect(() => {
     if (!unreadFromEventId || !room) {
+      unreadFromRevealed.current = null
+
       return
     }
 
@@ -6480,6 +6518,7 @@ function ConversationHeaderActions({
   const [members, setMembers] = useState(false)
   const [replySettings, setReplySettings] = useState(false)
   const [lookPicker, setLookPicker] = useState(false)
+  const roomChannel = useCompanyChannelFacts(teamSpaceAccountKey(snapshot.identity), room).channel
 
   if (!room || room.membership !== 'join') {
     return null
@@ -6493,10 +6532,12 @@ function ConversationHeaderActions({
     room.assistant && isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId)
   )
 
+  // A converted group DM is the private channel its directory names (the same room, Team Space Wave 1).
+  const convertedChannel = Boolean(roomChannel) && isCompanyConversationRoom(room)
   // A company channel is the company's room: its own menu and roster, never the personal chat's.
-  const companyChannel = isCompanyRoom(room)
+  const companyChannel = isCompanyRoom(room) || convertedChannel
   // A company DM or group DM is the company's room too: its own menu (add people, hide), never the personal chat's.
-  const companyConversation = isCompanyConversationRoom(room)
+  const companyConversation = isCompanyConversationRoom(room) && !convertedChannel
   // The company's private Chief of Staff chat: the company's menu (notifications, background), never the personal chat's.
   const privateCos = isCompanyPrivateCosClaim(room)
   // People, not an assistant's private chat; a group, not a chat with one person.
@@ -9513,7 +9554,9 @@ function MatrixAccountView({
                           view={profileAgent.executionPolicy}
                         />
                       )}
-                    {conversationShellVisible && !founderDraftShown && !driveActive && !appDestination && room && (
+                    {/* Over Workplace the room's actions follow its transcript: a room Shell has not admitted (or no longer
+                        admits) shows neither, so a revoked private channel leaves no menu or search behind. */}
+                    {conversationShellVisible && teamSpaceChannelHeaded && !founderDraftShown && !driveActive && !appDestination && room && (
                       <ConversationHeaderActions
                         appearance={lookAppearance}
                         cloudOnly={cloudOnly}

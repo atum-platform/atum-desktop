@@ -10,6 +10,7 @@ import {
   MATRIX_PROMPT_MAX,
   MATRIX_REACTION_KEY_MAX,
   MATRIX_REPORT_REASON_MAX,
+  MATRIX_SEND_MENTIONS_MAX,
   MATRIX_TURN_QUOTE_MAX,
   type MatrixCommand,
   type MatrixIdentity,
@@ -294,6 +295,18 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
   }
 
   const roomId = () => text('roomId', 1024, '!')
+
+  // The rooms a company read may touch: the renderer's current admitted directory, distinct and bounded.
+  const companyRoomIds = () => {
+    const ids = row.roomIds
+
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX ||
+      ids.some(id => typeof id !== 'string' || !id.startsWith('!') || id.length > 1024) || new Set(ids).size !== ids.length) {
+      throw new Error('matrix_command_invalid')
+    }
+
+    return [...ids] as string[]
+  }
 
   // A report's optional reason: the person's own words on one bounded line; blank is none.
   // It reaches only the homeserver's moderators, like the other one-line metadata the renderer
@@ -728,7 +741,7 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
       if (
         mentions !== undefined &&
         (!Array.isArray(mentions) ||
-          mentions.length > 10 ||
+          mentions.length > MATRIX_SEND_MENTIONS_MAX ||
           mentions.some(id => typeof id !== 'string' || id.length > 1024 || !/^@[^:\s]+:[^\s]+$/.test(id)))
       ) {
         throw new Error('matrix_command_invalid')
@@ -740,7 +753,9 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         body,
         ...(row.replyTo === undefined ? {} : { replyTo: text('replyTo', 1024, '$') }),
         ...(row.threadRootId === undefined ? {} : { threadRootId: text('threadRootId', 1024, '$') }),
-        ...(Array.isArray(mentions) && mentions.length ? { mentions: [...new Set(mentions as string[])] } : {})
+        ...(Array.isArray(mentions) && mentions.length ? { mentions: [...new Set(mentions as string[])] } : {}),
+        // `@channel`/`@all`: a request only; the SDK grants it in a company channel whose power allows it.
+        ...(row.roomMention === true ? { roomMention: true } : {})
       }
     }
 
@@ -851,18 +866,11 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
       return {
         kind: 'companyMentions',
         companyId: text('companyId', 256),
+        roomIds: companyRoomIds(),
         ...(row.from === undefined ? {} : { from: text('from', 2048) })
       }
-    case 'companyThreadsMore': {
-      const ids = row.roomIds
-
-      if (!Array.isArray(ids) || ids.length < 1 || ids.length > MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX ||
-        ids.some(id => typeof id !== 'string' || !id.startsWith('!') || id.length > 1024) || new Set(ids).size !== ids.length) {
-        throw new Error('matrix_command_invalid')
-      }
-
-      return { kind: 'companyThreadsMore', roomIds: [...ids] as string[] }
-    }
+    case 'companyThreadsMore':
+      return { kind: 'companyThreadsMore', companyId: text('companyId', 256), roomIds: companyRoomIds() }
     case 'forward':
       return {
         kind: 'forward',

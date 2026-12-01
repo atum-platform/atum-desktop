@@ -2,6 +2,7 @@ import {
   Direction,
   type EventTimeline,
   EventType,
+  type IEvent,
   type MatrixClient,
   type MatrixEvent,
   MsgType,
@@ -9,12 +10,14 @@ import {
   ReceiptType,
   RelationType,
   type Room,
+  THREAD_RELATION_TYPE,
   threadIdForReceipt
 } from 'matrix-js-sdk'
 
 import type { MatrixCompanyThread, MatrixMessage, MatrixRoom, MatrixThread } from '../../shared/matrix'
 import { MATRIX_COMPANY_CHANNEL_TYPE, MATRIX_COMPANY_CONVERSATION_TYPE } from '../../shared/matrix-company-channel-room'
 
+import { matrixEventThreadRoot } from './attention'
 import { matrixThreadRoom, matrixThreadRoomKind } from './thread-room'
 
 /** Threads stay on their own timeline. Flat rooms still surface loaded replies as before. */
@@ -299,12 +302,18 @@ export async function readMatrixThread(client: MatrixClient, room: Room, rootId:
     return
   }
 
-  const latest = [...thread.events]
+  // The newest reply this device holds; failing that, the server's own record of the thread's latest
+  // reply bundled on its root (an inbox row may know only the root). With neither, nothing can be
+  // acknowledged: say so, so the row keeps its unread state instead of clearing it locally.
+  const held = [...thread.events]
     .reverse()
     .find(event => event.status == null && event.getId()?.startsWith('$') && threadIdForReceipt(event) === rootId)
 
+  const bundled = held ? undefined : bundledLatestReply(client, room, thread.rootEvent, rootId)
+  const latest = held ?? bundled
+
   if (!latest) {
-    return
+    throw new Error('matrix_thread_unavailable')
   }
 
   // Match the room transcript: clear server unread state across this person's devices
@@ -313,6 +322,41 @@ export async function readMatrixThread(client: MatrixClient, room: Room, rootId:
 
   thread.setUnread(NotificationCountType.Total, 0)
   thread.setUnread(NotificationCountType.Highlight, 0)
+}
+
+/** The thread's latest reply as the server bundles it on the root (`m.relations` → `m.thread`). */
+function bundledLatestReply(client: MatrixClient, room: Room, root: MatrixEvent | undefined, rootId: string): MatrixEvent | undefined {
+  const bundle = root?.getServerAggregatedRelation<{ latest_event?: Partial<IEvent> }>(THREAD_RELATION_TYPE.name)
+  const raw = bundle?.latest_event
+
+  if (!raw || typeof raw.event_id !== 'string' || !raw.event_id.startsWith('$')) {
+    return undefined
+  }
+
+  const event = client.getEventMapper()({ ...raw, room_id: room.roomId })
+
+  return threadIdForReceipt(event) === rootId ? event : undefined
+}
+
+/**
+ * Mattermost follows a thread for you when someone mentions you in it, also after you unfollowed it
+ * (an explicit unfollow lasts until the next mention). A reply's mention leaves this device's thread
+ * window as it grows, so it is written down when it arrives: the root goes into the followed list
+ * of `io.atum.thread_attention.v1`, the same record an explicit Follow writes. Returns whether it wrote.
+ */
+export async function followMatrixThreadOnMention(client: MatrixClient, room: Room, event: MatrixEvent): Promise<boolean> {
+  const userId = client.getSafeUserId()
+  const rootId = matrixEventThreadRoot(event)
+
+  if (!rootId || event.getSender() === userId || event.isRedacted() || !mentioned(event, userId) ||
+    matrixThreadRoomKind(room) !== 'team' || room.getMyMembership() !== 'join' ||
+    matrixThreadAttention(room).followed.has(rootId)) {
+    return false
+  }
+
+  await setMatrixThreadFollow(client, room, rootId, true)
+
+  return true
 }
 
 function mentioned(event: MatrixEvent, userId: string): boolean {
@@ -546,10 +590,24 @@ export function matrixCompanyThreads(
     })))
   }
 
-  return threads
-    .sort((left, right) => right.lastActivityAt - left.lastActivityAt ||
-      left.root.id.localeCompare(right.root.id) || left.roomId.localeCompare(right.roomId))
-    .slice(0, capped)
+  const newestFirst = (left: MatrixCompanyThread, right: MatrixCompanyThread) =>
+    right.lastActivityAt - left.lastActivityAt || left.root.id.localeCompare(right.root.id) ||
+    left.roomId.localeCompare(right.roomId)
+
+  // Each company keeps its own newest threads, and the threads it follows are kept on their own
+  // budget: a busy workspace, or busy unfollowed rooms, never crowd out an older followed thread
+  // (Mattermost's Threads view is the followed list).
+  const byCompany = new Map<string, MatrixCompanyThread[]>()
+
+  for (const thread of threads.sort(newestFirst)) {
+    byCompany.set(thread.companyId, [...byCompany.get(thread.companyId) ?? [], thread])
+  }
+
+  return [...byCompany.values()].flatMap(list => {
+    const kept = new Set([...list.slice(0, capped), ...list.filter(thread => thread.followed).slice(0, capped)])
+
+    return list.filter(thread => kept.has(thread))
+  }).sort(newestFirst)
 }
 
 const threadListsLoaded = new WeakSet<Room>()
@@ -557,17 +615,37 @@ const threadListsLoaded = new WeakSet<Room>()
 /** One older page of a room's thread list per request (Mattermost's Threads view pages as you scroll). */
 export const MATRIX_THREAD_LIST_PAGE = 25
 
+/** Rooms paged at once by one "Load older threads": a large company never fans out every room at once. */
+export const MATRIX_THREAD_LIST_CONCURRENCY = 4
+
 /**
  * Bring older threads of one joined Team Space room into the SDK through the standard `/threads` list:
  * the first call loads the room's thread list, later calls page it backwards. Returns whether the
  * server has more. Content access is the room's own; nothing here widens it.
+ *
+ * The SDK's list reads are no-ops until the room's thread timeline sets exist, and its one-time
+ * `fetchRoomThreads` would then mark the room ready with nothing loaded. So the sets are created
+ * first, a room is remembered only after a load that really ran, and a failure is thrown for the
+ * caller to retry rather than read as "no more".
  */
 export async function loadOlderMatrixThreads(client: MatrixClient, room: Room): Promise<boolean> {
   if (matrixThreadRoomKind(room) !== 'team' || room.getMyMembership() !== 'join') {
     throw new Error('matrix_thread_unavailable')
   }
 
-  const more = () => Boolean(room.threadsTimelineSets[0]?.getLiveTimeline().getPaginationToken(Direction.Backward))
+  // Without server thread support there is no list to page: the synced threads are all there is.
+  if (!client.supportsThreads()) {
+    return false
+  }
+
+  const sets = await room.createThreadsTimelineSets()
+
+  if (!sets) {
+    throw new Error('matrix_thread_list_unavailable')
+  }
+
+  const timeline = () => sets[0].getLiveTimeline()
+  const more = () => Boolean(timeline().getPaginationToken(Direction.Backward))
 
   // The SDK loads a room's thread list once (a no-op afterwards); later requests page it.
   if (!threadListsLoaded.has(room)) {
@@ -577,13 +655,46 @@ export async function loadOlderMatrixThreads(client: MatrixClient, room: Room): 
     return more()
   }
 
-  const timeline = room.threadsTimelineSets[0]?.getLiveTimeline()
-
-  if (!timeline || !more()) {
+  if (!more()) {
     return false
   }
 
-  await client.paginateEventTimeline(timeline, { backwards: true, limit: MATRIX_THREAD_LIST_PAGE })
+  await client.paginateEventTimeline(timeline(), { backwards: true, limit: MATRIX_THREAD_LIST_PAGE })
 
   return more()
+}
+
+/**
+ * One "Load older threads" across a company's admitted rooms: a few rooms at a time, each with its
+ * own continuation. A room that failed stays pageable (more remain) so the next click retries it;
+ * only when every room failed does the request fail as a whole.
+ */
+export async function loadOlderCompanyMatrixThreads(
+  rooms: readonly Room[],
+  load: (room: Room) => Promise<boolean>,
+  concurrency = MATRIX_THREAD_LIST_CONCURRENCY
+): Promise<{ hasMore: boolean }> {
+  let next = 0
+  let failed = 0
+  let more = false
+
+  const worker = async () => {
+    while (next < rooms.length) {
+      const room = rooms[next++]!
+
+      try {
+        more = (await load(room)) || more
+      } catch {
+        failed += 1
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(Math.max(1, concurrency), rooms.length) }, worker))
+
+  if (rooms.length && failed === rooms.length) {
+    throw new Error('matrix_thread_list_unavailable')
+  }
+
+  return { hasMore: more || failed > 0 }
 }

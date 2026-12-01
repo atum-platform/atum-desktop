@@ -75,7 +75,8 @@ export function useCompanyChannelFacts(
   // A company conversation (a company DM or group DM). Its audience is its participants, so nothing is posted until the
   // platform's directory lists it, and a read-only one (a participant left the company) takes nothing at all. The
   // protected-file path re-reads this same authority in native main before reserve and every download.
-  if (conversationCompanyId || isCompanyConversationRoom(room)) {
+  // A converted group DM is the channel its directory names (same room); otherwise a conversation-bound room is one.
+  if (!channel && (conversationCompanyId || isCompanyConversationRoom(room))) {
     // A room that claims the type with no readable binding has nothing to be looked up by: it is never confirmed.
     const conversation = conversationViewForRoom(conversations, { id: room?.id ?? '', companyConversation: room?.companyConversation })
 

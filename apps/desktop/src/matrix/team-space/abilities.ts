@@ -274,6 +274,10 @@ export interface ChannelAbilities {
   removeMembers: boolean
   /** The member list is read by the channel's owner and the company's owner and admins only. */
   seeMembers: boolean
+  /** Wave 1 visibility: the channel's creator or a company owner/admin makes a public channel private. */
+  makePrivate?: boolean
+  /** Only a company owner/admin publishes a private channel. */
+  makePublic?: boolean
 }
 
 export const NO_CHANNEL_ABILITIES: ChannelAbilities = {
@@ -311,6 +315,10 @@ export function channelAbilities(
     edit: can('update_metadata'),
     addPeople: can('invite') && channel.visibility === 'private' && !archived && profile.rooms,
     removeMembers: can('remove') && !protectedDefault && !archived,
-    seeMembers: Boolean(viewer) && (channel.ownedByViewer || viewer === 'owner' || viewer === 'admin')
+    seeMembers: Boolean(viewer) && (channel.ownedByViewer || viewer === 'owner' || viewer === 'admin'),
+    // The Shell keeps #general and the onboarding channel public (it answers `default_channel_protected` for the latter).
+    makePrivate: channel.visibility === 'public' && !protectedDefault && !archived &&
+      (Boolean(channel.ownedByViewer) || viewer === 'owner' || viewer === 'admin'),
+    makePublic: channel.visibility === 'private' && !archived && (viewer === 'owner' || viewer === 'admin')
   }
 }

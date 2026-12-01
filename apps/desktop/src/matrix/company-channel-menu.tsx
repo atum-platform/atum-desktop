@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { Archive, ArchiveOff, Hash, LogOut, Messages, MoreHorizontal, Plus, Star, Users } from '@/lib/icons'
+import { Archive, ArchiveOff, Hash, Lock, LogOut, Messages, MoreHorizontal, Plus, Star, Users } from '@/lib/icons'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
@@ -259,6 +259,12 @@ function MatrixCompanyChannelMenuFor({
             room={room}
             snapshot={snapshot}
           />
+          {admission && (abilities.makePrivate || abilities.makePublic) && (
+            <DropdownMenuItem onSelect={ask({ kind: 'channel-visibility', channelId: admission.id })}>
+              {abilities.makePrivate ? <Lock aria-hidden /> : <Hash aria-hidden />}
+              {abilities.makePrivate ? team.channelMakePrivate : team.channelMakePublic}
+            </DropdownMenuItem>
+          )}
           {exits && <DropdownMenuSeparator />}
           {admission && abilities.leave && (
             <DropdownMenuItem onSelect={ask({ kind: 'leave-channel', channelId: admission.id })} variant="destructive">
@@ -281,7 +287,7 @@ function MatrixCompanyChannelMenuFor({
         </DropdownMenuContent>
       </DropdownMenu>
       <ChannelDetails
-        companyId={room.companyChannel?.companyId ?? ''}
+        companyId={room.companyChannel?.companyId ?? room.companyConversation?.companyId ?? ''}
         onOpenChange={setDetails}
         open={details}
         title={title}

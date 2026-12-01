@@ -34,7 +34,8 @@ it('resolves platform people only by a verified handle or unique display name', 
 })
 
 it('counts only online people without an active Do not disturb as @here recipients', () => {
-  const now = Date.UTC(2026, 11, 1, 9)
+  // Relative to the real clock: the store itself drops a status that has already ended.
+  const now = Date.now()
 
   bindMatrixPresenceSnapshot({
     identity: { userId: '@me:test', deviceId: 'ME' },

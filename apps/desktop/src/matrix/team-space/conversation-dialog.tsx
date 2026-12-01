@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 
+import { COMPANY_GROUP_DM_NEW_MAX } from '../../../shared/matrix-company-team-space'
 import { focusDialogField, MatrixDialogHeader } from '../dialog-header'
 import { MatrixTeammateAvatar } from '../member-avatar'
 import { PersonHandleLine, personHandleText } from '../person-handle-line'
@@ -12,8 +13,11 @@ import { useTeamSpaceCopy } from './copy'
 import { outcomeText, type TeamSpaceMutate } from './outcome'
 import { type CompanyConversationView, conversationViewFrom15 } from './views'
 
-/** The most other people one conversation can take: nine in all, this person included (company-workspace/1.5). */
-export const CONVERSATION_MAX_OTHERS = 8
+/** The most other people a new group takes: eight in all, this person included (team-space-authority/v1). */
+export const CONVERSATION_MAX_OTHERS = COMPANY_GROUP_DM_NEW_MAX - 1
+
+/** A converted group's channel name: trimmed, 1 to 80 characters. */
+export const CONVERTED_CHANNEL_NAME_MAX = 80
 
 export interface ConversationCandidate {
   memberRef: string
@@ -24,8 +28,13 @@ export interface ConversationCandidate {
 
 export type ConversationDialogMode =
   | { kind: 'new' }
-  /** Adding people opens another conversation with the larger set; the source is untouched. */
+  /** Adding people to a DM opens another conversation with the larger set; the source is untouched. */
   | { kind: 'add'; conversation: CompanyConversationView }
+  /**
+   * Adding one person to a group DM where the Shell advertises conversion: the same room becomes a private channel,
+   * everyone in it stays, and the new person can read its earlier messages and files.
+   */
+  | { kind: 'convert'; conversation: CompanyConversationView }
 
 export interface ConversationDialogProps {
   open: boolean
@@ -44,6 +53,8 @@ export interface ConversationDialogProps {
   begin(): () => boolean
   /** The platform opened (or found) the conversation; the workspace opens its room once it is ready, if `still`. */
   onOpened(conversation: CompanyConversationView, still: () => boolean): void
+  /** The group is now the private channel `channelId` (the same room); the workspace refreshes and opens it. */
+  onConverted?(channelId: string, still: () => boolean): void
 }
 
 const fold = (value: string) =>
@@ -56,9 +67,13 @@ const fold = (value: string) =>
  * people" on an open conversation is the same picker with the current people kept and a plain
  * statement of what it does: a new conversation, with none of this one's history.
  */
-export function ConversationDialog({ begin, companyId, mode, mutate, onClose, onOpened, open, people, selfMemberRef }: ConversationDialogProps) {
+export function ConversationDialog({
+  begin, companyId, mode, mutate, onClose, onConverted, onOpened, open, people, selfMemberRef
+}: ConversationDialogProps) {
   const { company, team } = useTeamSpaceCopy()
   const [query, setQuery] = useState('')
+  const [channelName, setChannelName] = useState('')
+  const converting = mode.kind === 'convert'
   const ids = useId()
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set())
   const [busy, setBusy] = useState(false)
@@ -67,6 +82,7 @@ export function ConversationDialog({ begin, companyId, mode, mutate, onClose, on
   useEffect(() => {
     if (open) {
       setQuery('')
+      setChannelName('')
       setChosen(new Set())
       setBusy(false)
       setError(undefined)
@@ -74,7 +90,7 @@ export function ConversationDialog({ begin, companyId, mode, mutate, onClose, on
   }, [open, mode])
 
   const kept = useMemo(
-    () => (mode.kind === 'add' ? mode.conversation.participants.map(participant => participant.memberRef) : []),
+    () => (mode.kind === 'new' ? [] : mode.conversation.participants.map(participant => participant.memberRef)),
     [mode]
   )
 
@@ -89,8 +105,12 @@ export function ConversationDialog({ begin, companyId, mode, mutate, onClose, on
   // Others already in the set plus those picked now, this person on top: at most nine in all.
   const keptOthers = kept.filter(ref => ref !== selfMemberRef).length
   const total = keptOthers + chosen.size
-  const full = total >= CONVERSATION_MAX_OTHERS
-  const ready = Boolean(selfMemberRef) && chosen.size >= 1 && total <= CONVERSATION_MAX_OTHERS
+  const full = converting ? chosen.size >= 1 : total >= CONVERSATION_MAX_OTHERS
+  const name = channelName.trim()
+
+  const ready = Boolean(selfMemberRef) && chosen.size >= 1 && (converting
+    ? chosen.size === 1 && name.length >= 1 && name.length <= CONVERTED_CHANNEL_NAME_MAX
+    : total <= CONVERSATION_MAX_OTHERS)
 
   const toggle = (memberRef: string) =>
     setChosen(previous => {
@@ -98,6 +118,10 @@ export function ConversationDialog({ begin, companyId, mode, mutate, onClose, on
 
       if (next.has(memberRef)) {
         next.delete(memberRef)
+      } else if (converting) {
+        // Conversion adds exactly one person: picking another replaces the pick.
+        next.clear()
+        next.add(memberRef)
       } else if (keptOthers + next.size < CONVERSATION_MAX_OTHERS) {
         next.add(memberRef)
       }
@@ -117,6 +141,49 @@ export function ConversationDialog({ begin, companyId, mode, mutate, onClose, on
 
     const still = begin()
     const requestId = globalThis.crypto.randomUUID()
+
+    if (mode.kind === 'convert') {
+      const [memberRef] = [...chosen]
+      const sourceRoomId = mode.conversation.room.state === 'ready' ? mode.conversation.room.roomId : undefined
+
+      if (!memberRef || !sourceRoomId) {
+        setBusy(false)
+
+        return
+      }
+
+      const converted = await mutate({
+        action: 'conversation-convert',
+        companyId,
+        conversationId: mode.conversation.id,
+        sourceRoomId,
+        requestId,
+        expectedConversationGeneration: mode.conversation.conversationGeneration,
+        displayName: name,
+        memberRef
+      })
+
+      setBusy(false)
+
+      if (!converted) {
+        return
+      }
+
+      if (converted.ok || converted.uncertain) {
+        onClose()
+
+        if (converted.ok && 'channelId' in converted.value) {
+          onConverted?.(converted.value.channelId, still)
+        }
+
+        return
+      }
+
+      setError(outcomeText(converted, team, company))
+
+      return
+    }
+
     const participantMemberRefs = [...new Set([selfMemberRef, ...kept, ...chosen])]
 
     const outcome = await mutate(
@@ -151,7 +218,7 @@ export function ConversationDialog({ begin, companyId, mode, mutate, onClose, on
     setError(outcomeText(outcome, team, company))
   }
 
-  const title = mode.kind === 'add' ? team.addPeople : team.newMessage
+  const title = mode.kind === 'new' ? team.newMessage : team.addPeople
 
   return (
     <Dialog onOpenChange={next => !next && !busy && onClose()} open={open}>
@@ -162,8 +229,25 @@ export function ConversationDialog({ begin, companyId, mode, mutate, onClose, on
         onOpenAutoFocus={focusDialogField}
         showCloseButton={false}
       >
-        <MatrixDialogHeader description={mode.kind === 'new' ? team.newMessageHint : undefined} title={title} />
+        <MatrixDialogHeader
+          description={mode.kind === 'new' ? team.newMessageHint : converting ? team.convertGroupHint : undefined}
+          title={title}
+        />
         <form className="grid gap-3" onSubmit={event => void submit(event)}>
+          {converting && (
+            <>
+              <p className="text-sm text-(--atum-ink)" data-matrix-conversation-convert-history role="note">
+                {team.convertGroupHistory}
+              </p>
+              <Input
+                aria-label={team.convertGroupName}
+                maxLength={CONVERTED_CHANNEL_NAME_MAX}
+                onChange={event => setChannelName(event.target.value)}
+                placeholder={team.convertGroupName}
+                value={channelName}
+              />
+            </>
+          )}
           <Input
             aria-label={team.addPeopleSearch}
             onChange={event => setQuery(event.target.value)}
@@ -188,9 +272,10 @@ export function ConversationDialog({ begin, companyId, mode, mutate, onClose, on
                         aria-label={person.name}
                         checked={checked}
                         className="size-4 accent-(--atum-accent)"
-                        disabled={busy || (full && !checked)}
+                        disabled={busy || (!converting && full && !checked)}
+                        name={converting ? `${ids}-convert` : undefined}
                         onChange={() => toggle(person.memberRef)}
-                        type="checkbox"
+                        type={converting ? 'radio' : 'checkbox'}
                       />
                       <MatrixTeammateAvatar className="size-6 text-[0.5625rem] leading-none"
                         name={person.name} person={{ memberRef: person.memberRef, displayName: person.name }} />
@@ -205,13 +290,17 @@ export function ConversationDialog({ begin, companyId, mode, mutate, onClose, on
             </ul>
           )}
           <p aria-live="polite" className="min-h-4 text-xs text-(--atum-ink-muted)" role="status">
-            {full ? team.newMessageLimit : chosen.size > 0 ? team.peopleSelected(chosen.size) : ''}
+            {converting
+              ? chosen.size === 0 ? team.convertGroupPickOne : ''
+              : full ? team.newMessageLimit : chosen.size > 0 ? team.peopleSelected(chosen.size) : ''}
           </p>
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
           <DialogFooter>
             <Button onClick={onClose} type="button" variant="text">{company.cancel}</Button>
             <Button disabled={!ready || busy} type="submit">
-              {busy ? team.working : mode.kind === 'add' ? team.conversationAddConfirm : team.newMessageStart}
+              {busy
+                ? team.working
+                : converting ? team.convertGroupConfirm : mode.kind === 'add' ? team.conversationAddConfirm : team.newMessageStart}
             </Button>
           </DialogFooter>
         </form>

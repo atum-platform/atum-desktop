@@ -20,6 +20,8 @@ export type TeamSpaceIntent =
   | { kind: 'add-people'; channelId: string }
   | { kind: 'leave-channel'; channelId: string }
   | { kind: 'archive-channel'; channelId: string }
+  /** Wave 1: convert a channel between public and private. */
+  | { kind: 'channel-visibility'; channelId: string }
   | { kind: 'restore-channel'; channelId: string }
   | { kind: 'conversation-add-people'; conversationId: string }
   | { kind: 'conversation-hide'; conversationId: string }

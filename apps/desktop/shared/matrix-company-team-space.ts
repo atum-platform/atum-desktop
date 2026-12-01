@@ -695,6 +695,58 @@ export const CompanyChannelCommand14ResponseSchema = z.strictObject({
 })
 
 /*
+ * Team Space authority Wave 1 (atum-platform spec/team-space-authority/v1, PR #981): changing a channel's
+ * visibility on channel wire 1.4, and converting a group DM into a private channel on conversation wire 1.5.
+ * Both keep the same Matrix room, its timeline and its file references.
+ */
+
+/** `GET H` says publishing would expose earlier messages (a capability flag; the snapshot gives visibility). */
+export const COMPANY_CHANNEL_PUBLISH_HISTORY_HEADER = 'Atum-Channel-Publish-Exposes-Prior-History' as const
+
+/** Conversation responses say this Shell converts a group DM into a private channel in place. */
+export const COMPANY_GROUP_DM_CONVERSION_HEADER = 'Atum-Group-DM-Conversion' as const
+
+/** Exactly these three keys; never the direct-add profile header. */
+export const CompanyChannelSetVisibility14RequestSchema = z.strictObject({
+  requestId: uuid,
+  visibility: CompanyChannelVisibility14Schema,
+  expectedChannelGeneration: generation
+})
+
+export const CompanyChannelSetVisibility14ResponseSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  channelId: uuid,
+  visibility: CompanyChannelVisibility14Schema,
+  channelGeneration: generation,
+  metadataRevision: generation,
+  replayed: z.boolean()
+})
+
+/** The new private channel's name: trimmed, 1 to 80 characters. */
+const convertedChannelName = z.string().min(1).max(80).refine(value => value === value.trim(), 'the name is trimmed')
+
+export const CompanyConversationConvert15RequestSchema = z.strictObject({
+  requestId: uuid,
+  expectedConversationGeneration: generation,
+  displayName: convertedChannelName,
+  memberRef: CompanyMemberRefSchema
+})
+
+const matrixRoomId = z.string().regex(/^![!-9;-~]{1,255}:[!-~]{1,255}$/u)
+
+/** The channel keeps the conversation's ID and its Matrix room. */
+export const CompanyConversationConvert15ResponseSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  channelId: uuid,
+  roomId: matrixRoomId,
+  channelGeneration: generation,
+  replayed: z.boolean()
+})
+
+/** New group DMs hold at most eight people, the initiator included; older, larger rooms still decode. */
+export const COMPANY_GROUP_DM_NEW_MAX = 8
+
+/*
  * Company channel command 1.1 (atum-platform spec/company-channel-command/v1.1, @atum/protocol 0.7.80): an
  * additive profile over channel wire 1.4, selected by `Atum-Company-Channel-Command: 1.1`. Create carries the
  * people who start in the channel (`initialMemberRefs`, public or private), and `add` admits one person directly.
@@ -798,6 +850,8 @@ export const CompanyConversationDirectory15ResponseSchema = z
     'conversation ids are unique'
   )
 
+// The frozen 1.5 envelope still decodes nine; new groups hold COMPANY_GROUP_DM_NEW_MAX (the picker enforces it and
+// the Shell answers 409 participant_limit above it).
 const participantRefs15 = z
   .array(CompanyMemberRefSchema)
   .min(2)
@@ -897,6 +951,8 @@ export const MATRIX_COMPANY_REFUSAL_REASONS = {
   },
   conversation: {
     matrix_404: ['conversation_unavailable', 'participant_unavailable'],
+    // Converting a group DM is also subject to the company's channel-creation policy.
+    matrix_403: ['channel_creation_restricted'],
     matrix_409: ['participant_limit', 'participant_set_conflict', 'admission_epoch_conflict', 'conversation_read_only']
   }
 } as const satisfies Record<string, Partial<Record<(typeof PLAIN_ERRORS)[number], readonly string[]>>>
@@ -1004,7 +1060,8 @@ export function matrixCompanyRefusalFamily(action: string): MatrixCompanyRefusal
   }
 
   if (
-    ['browse-channels', 'browse-joinable-channels', 'admitted-channels', 'read-admitted-channel', 'channel-members', 'channel-command'].includes(action)
+    ['browse-channels', 'browse-joinable-channels', 'admitted-channels', 'read-admitted-channel', 'channel-members', 'channel-command',
+      'channel-set-visibility'].includes(action)
   ) {
     return 'channel'
   }
@@ -1019,6 +1076,8 @@ export function matrixCompanyRefusalFamily(action: string): MatrixCompanyRefusal
 /* ------------------------------------------------------------------ inferred wire types */
 
 export type CompanyInviteLink = z.infer<typeof CompanyInviteLinkSchema>
+export type CompanyChannelSetVisibility14Response = z.infer<typeof CompanyChannelSetVisibility14ResponseSchema>
+export type CompanyConversationConvert15Response = z.infer<typeof CompanyConversationConvert15ResponseSchema>
 export type CompanyInviteLinkSummary = z.infer<typeof CompanyInviteLinkSummarySchema>
 export type CompanyInviteLinkCreateResponse = z.infer<typeof CompanyInviteLinkCreateResponseSchema>
 export type CompanyInviteLinkListResponse = z.infer<typeof CompanyInviteLinkListResponseSchema>
@@ -1523,6 +1582,20 @@ export const TeamSpaceRequestSchema = z.discriminatedUnion('action', [
     ...CompanyConversationHidden15RequestSchema.shape
   }),
   z.strictObject({
+    action: z.literal('channel-set-visibility'),
+    ...companyId,
+    channelId: uuid,
+    ...CompanyChannelSetVisibility14RequestSchema.shape
+  }),
+  // `sourceRoomId` stays local: the answer must name the same room, which is how the conversion is recognised.
+  z.strictObject({
+    action: z.literal('conversation-convert'),
+    ...companyId,
+    conversationId: uuid,
+    sourceRoomId: matrixRoomId,
+    ...CompanyConversationConvert15RequestSchema.shape
+  }),
+  z.strictObject({
     action: z.literal('set-avatar'),
     ...companyId,
     requestId: CompanyAvatarSet17RequestSchema.shape.requestId,
@@ -1562,17 +1635,21 @@ export interface TeamSpaceValueMap {
   'browse-channels': CompanyChannelBrowse14Response
   'browse-joinable-channels': CompanyChannelBrowse16Response
   'admitted-channels': CompanyChannelAdmittedDirectory14Response
-  'read-admitted-channel': CompanyChannelAdmittedSnapshot14
+  /** `publishExposesPriorHistory`: the Shell's capability header on this read (private → public warns). */
+  'read-admitted-channel': CompanyChannelAdmittedSnapshot14 & { publishExposesPriorHistory?: true }
   'channel-members': CompanyChannelMembers14Response
   // The answer to a channel command depends on its operation: invite, decline and cancel
   // answer with the invitation, a 1.1 create or add with every admission, every other
   // operation with the admission receipt.
   'channel-command': CompanyChannelCommand14Response | CompanyChannelInvitation14Response | CompanyChannelCommand15Response
-  conversations: CompanyConversationDirectory15Response
-  'read-conversation': CompanyConversationOpen15Response
+  /** `groupDmConversion`: the Shell's capability header on this read (Add people converts a group in place). */
+  conversations: CompanyConversationDirectory15Response & { groupDmConversion?: true }
+  'read-conversation': CompanyConversationOpen15Response & { groupDmConversion?: true }
   'conversation-open': CompanyConversationOpen15Response
   'conversation-expand': CompanyConversationOpen15Response
   'conversation-hidden': CompanyConversationHidden15Response
+  'channel-set-visibility': CompanyChannelSetVisibility14Response
+  'conversation-convert': CompanyConversationConvert15Response
   'set-avatar': CompanyAvatarSet17Response
 }
 
@@ -1637,6 +1714,8 @@ const TEAM_SPACE_ACTIONS: Record<TeamSpaceAction, true> = {
   'conversation-open': true,
   'conversation-expand': true,
   'conversation-hidden': true,
+  'channel-set-visibility': true,
+  'conversation-convert': true,
   'set-avatar': true
 }
 

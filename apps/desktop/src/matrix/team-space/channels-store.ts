@@ -199,11 +199,20 @@ const isLegacyItem = (item: unknown): item is Parameters<typeof channelViewFromL
 
 export function channelViewForRoom(
   state: CompanyChannelsState | undefined,
-  room: Pick<MatrixRoom, 'companyChannel'> | null | undefined
+  room: (Pick<MatrixRoom, 'companyChannel'> & Partial<Pick<MatrixRoom, 'id' | 'companyConversation'>>) | null | undefined
 ): CompanyChannelView | undefined {
   const channelId = room?.companyChannel?.channelId
 
-  return channelId && channelAuthority(state)
-    ? state.channels.find(channel => channel.id === channelId)
+  if (channelId) {
+    return channelAuthority(state) ? state.channels.find(channel => channel.id === channelId) : undefined
+  }
+
+  // A group DM converted into a private channel keeps its room and its ID (Team Space Wave 1). Its create event still
+  // says group DM, so only the channel directory naming this very room, ready, makes it a channel.
+  const convertedId = room?.companyConversation?.conversationId
+
+  return convertedId && room?.id && channelAuthority(state)
+    ? state.channels.find(channel =>
+      channel.id === convertedId && channel.room.state === 'ready' && channel.room.roomId === room.id)
     : undefined
 }

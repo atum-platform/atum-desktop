@@ -515,6 +515,18 @@ describe('a muted Team Space room’s own mentions', () => {
     expect(matrixMutedDirectMentions(room, me, new Set([bao]))).toBe(1)
   })
 
+  it('keeps a direct mention that shares a message with @here, and one that only quotes @here in code', async () => {
+    const { room, event, add } = fixture()
+    await add(
+      event(lan, { msgtype: 'm.text', body: `@here and [Minh](https://matrix.to/#/${encodeURIComponent(me)}) please`,
+        'm.mentions': { user_ids: [me, bao] } }),
+      event(lan, { msgtype: 'm.text', body: '@minh, type `@here` to ping', 'm.mentions': { user_ids: [me] } }),
+      event(lan, { msgtype: 'm.text', body: '@here standup', 'm.mentions': { user_ids: [me] } })
+    )
+
+    expect(matrixMutedDirectMentions(room, me)).toBe(2)
+  })
+
   it('clears once the newest message is read', async () => {
     const { room, event, add, receipt } = fixture()
     const last = await add(event(lan, { msgtype: 'm.text', body: '@minh look', 'm.mentions': { user_ids: [me] } }))

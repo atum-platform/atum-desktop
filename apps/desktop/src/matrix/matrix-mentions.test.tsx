@@ -7,6 +7,7 @@ import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
 import {
   filterMatrixHumanMentions,
   insertMatrixMention,
+  matrixBroadcastAudience,
   matrixBroadcastConfirmationKind,
   matrixBroadcastMentions,
   matrixBroadcastNeedsConfirmation,
@@ -16,7 +17,9 @@ import {
   matrixMentionMarkdown,
   matrixMentionMatch,
   matrixMentionProjection,
-  matrixRoomMentionRequested
+  matrixMentionScanText,
+  matrixRoomMentionRequested,
+  matrixSendMentionsFit
 } from './matrix-mentions'
 import { TeamSpaceMentionContent } from './team-space/mention-content'
 import { TeamSpaceMentionMenu } from './team-space/mention-menu'
@@ -94,6 +97,35 @@ describe('Team Space human mentions', () => {
     expect(matrixHereMentionUserIds('@here standup', false, audience, online)).toEqual([])
     expect(matrixHereMentionUserIds('@here and @channel', true, audience, online)).toEqual([])
     expect(matrixHereMentionUserIds('nowhere@here', true, audience, online)).toEqual([])
+  })
+
+  it('names every online person for @here, and a send that cannot carry them all is refused, never trimmed', () => {
+    const crowd = Array.from({ length: 150 }, (_, index) => ({ userId: `@user-${index}:test` }))
+    const named = matrixHereMentionUserIds('@here standup', true, crowd, () => true)
+
+    expect(named).toHaveLength(150)
+    expect(matrixSendMentionsFit(named.slice(0, 11))).toBe(true)
+    expect(matrixSendMentionsFit(named.slice(0, 100))).toBe(true)
+    expect(matrixSendMentionsFit(named)).toBe(false)
+  })
+
+  it('reads mentions outside code only: a quoted @here or @all in a code block or span is an example', () => {
+    expect(matrixBroadcastMentions('```\n@here\n```\nnotes', true).here).toBe(false)
+    expect(matrixBroadcastMentions('type `@all` to ping', true).all).toBe(false)
+    expect(matrixBroadcastMentions('```\n@all\n```\n@here now', true)).toEqual({ all: false, channel: false, here: true })
+    expect(matrixMentionScanText('a `@here` b')).toBe('a         b')
+  })
+
+  it("counts the channel's joined people, not the @ menu's labelled list, for the large-channel question", () => {
+    const member = (userId: string, membership = 'join', name = ''): MatrixMember =>
+      ({ userId, name, membership, canRemove: false })
+    const members = [
+      member(linh), member('@user-ann:test'), member('@user-bo:test', 'invite'), member('@agent-x:test'),
+      member('@owner:test'), member('@manager:test'), member('@user-unnamed:test')
+    ]
+
+    expect(matrixBroadcastAudience(members, '@owner:test', new Set(['@manager:test'])))
+      .toEqual([linh, '@user-ann:test', '@user-unnamed:test'])
   })
 
   it("asks first above Mattermost's five-member threshold, for every special mention", () => {

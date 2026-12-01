@@ -303,11 +303,23 @@ export async function markMatrixRoomUnreadFrom(client: MatrixClient, room: Room,
  * message privately, so its unread count clears on every device without changing what other
  * people see; a chat opened on screen leaves that to the read receipts (read-receipts.ts).
  */
+/** The return point written now, if any (`undefined` when there is none). */
+export function matrixUnreadFromWritten(room: Room): string | undefined {
+  const eventId = room.getAccountData(MATRIX_UNREAD_FROM)?.getContent()?.event_id
+
+  return typeof eventId === 'string' ? eventId : undefined
+}
+
+/**
+ * `consumes` fences a clear made because the chat was opened: it names the return point that visit
+ * saw (`undefined` for none). If another device has since marked the chat unread again at another
+ * message, nothing is cleared: that newer mark is not this visit's to consume.
+ */
 export async function markMatrixRoomUnread(
   client: MatrixClient,
   room: Room,
   unread: boolean,
-  { acknowledge = true }: { acknowledge?: boolean } = {}
+  { acknowledge = true, consumes }: { acknowledge?: boolean; consumes?: { eventId: string | undefined } } = {}
 ) {
   if (unread) {
     if (typeof room.getAccountData(MATRIX_UNREAD_FROM)?.getContent()?.event_id === 'string') {
@@ -316,6 +328,12 @@ export async function markMatrixRoomUnread(
 
     await client.setRoomAccountData(room.roomId, MATRIX_MARKED_UNREAD, { unread: true })
 
+    return
+  }
+
+  const fenced = () => consumes !== undefined && matrixUnreadFromWritten(room) !== consumes.eventId
+
+  if (fenced()) {
     return
   }
 
@@ -328,7 +346,8 @@ export async function markMatrixRoomUnread(
   }
 
   // The return point goes with the mark: a later plain "Mark as unread" must not reuse an old message.
-  if (typeof room.getAccountData(MATRIX_UNREAD_FROM)?.getContent()?.event_id === 'string') {
+  // A point another device wrote meanwhile stays (its mark follows it).
+  if (matrixUnreadFromWritten(room) !== undefined && !fenced()) {
     await client.setRoomAccountData(room.roomId, MATRIX_UNREAD_FROM as never, { v: 1 } as never)
   }
 

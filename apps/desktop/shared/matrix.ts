@@ -1267,6 +1267,13 @@ export const MATRIX_TURN_QUOTE_MAX = 2000
 export const MATRIX_MESSAGE_MAX_BYTES = 40_000
 /** The longest prompt a turn hands Hermes, in characters: a message at that bound and its quote. */
 export const MATRIX_PROMPT_MAX = 48_000
+
+/**
+ * The most people one sent message names in standard `m.mentions.user_ids`. Large enough for `@here`
+ * in a busy channel (Mattermost's online cohort), small enough that the ids stay a few kilobytes of a
+ * 64 KiB event. The renderer refuses a send that would name more rather than dropping anyone.
+ */
+export const MATRIX_SEND_MENTIONS_MAX = 100
 /** Earlier builds' message limit, in characters: text they sent stays readable. */
 const MATRIX_LEGACY_TEXT_MAX = 16_000
 
@@ -1675,10 +1682,12 @@ export type MatrixCommand =
   | { kind: 'threadRead'; roomId: string; rootId: string }
   /** One older page of each listed Team Space room's thread list (standard `/threads`), for the Threads
    * inbox. Answers `{ hasMore: boolean }`. The renderer lists only rooms its company directory admits. */
-  | { kind: 'companyThreadsMore'; roomIds: string[] }
+  /** `roomIds`: the rooms the renderer's current Shell directory admits for `companyId`. */
+  | { kind: 'companyThreadsMore'; companyId: string; roomIds: string[] }
   /** Mattermost's Recent mentions beyond the synced tail: one page of this account's highlights from the
    * homeserver, kept to one company's joined rooms. Answers `MatrixCompanyMentionsPage`. */
-  | { kind: 'companyMentions'; companyId: string; from?: string }
+  /** `roomIds` as above: only mentions in those rooms come back. */
+  | { kind: 'companyMentions'; companyId: string; roomIds: string[]; from?: string }
   | {
       kind: 'attach'
       roomId: string

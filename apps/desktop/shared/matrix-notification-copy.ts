@@ -43,7 +43,7 @@ const copy: Record<DesktopLocale, MatrixNotificationCopy> = {
     roomModeHelp: { all: 'Every new message', mentions: 'Mentions and your keywords', nothing: 'Silence this chat' },
     encryptedMentionsHelp: 'Mentions may be missed in encrypted chats',
     channelLevels: { inherit: 'Default', all: 'All', mentions: 'Mentions', nothing: 'Nothing' },
-    channelLevelHelp: { all: 'Every new message', mentions: 'Mentions, direct messages and keywords', nothing: 'No desktop alerts; unread still shows' },
+    channelLevelHelp: { all: 'Every new message', mentions: 'Mentions, direct messages and keywords', nothing: 'No alerts on your devices; unread still shows' },
     muteChannel: 'Mute channel',
     unmuteChannel: 'Unmute channel',
     mutedHelp: 'Muted: no alerts, and only direct mentions show'
@@ -65,7 +65,7 @@ const copy: Record<DesktopLocale, MatrixNotificationCopy> = {
     roomModeHelp: { all: 'Mọi tin nhắn mới', mentions: 'Lượt nhắc đến và từ khóa của bạn', nothing: 'Tắt thông báo cuộc trò chuyện này' },
     encryptedMentionsHelp: 'Có thể bỏ sót lượt nhắc đến trong cuộc trò chuyện mã hóa',
     channelLevels: { inherit: 'Mặc định', all: 'Tất cả', mentions: 'Lượt nhắc đến', nothing: 'Không có gì' },
-    channelLevelHelp: { all: 'Mọi tin nhắn mới', mentions: 'Lượt nhắc đến, tin nhắn riêng và từ khóa', nothing: 'Không báo trên máy tính; tin chưa đọc vẫn hiện' },
+    channelLevelHelp: { all: 'Mọi tin nhắn mới', mentions: 'Lượt nhắc đến, tin nhắn riêng và từ khóa', nothing: 'Không báo trên các thiết bị của bạn; tin chưa đọc vẫn hiện' },
     muteChannel: 'Tắt tiếng kênh',
     unmuteChannel: 'Bật tiếng kênh',
     mutedHelp: 'Đã tắt tiếng: không báo, chỉ hiện lượt nhắc đến trực tiếp'
@@ -87,7 +87,7 @@ const copy: Record<DesktopLocale, MatrixNotificationCopy> = {
     roomModeHelp: { all: 'すべての新着メッセージ', mentions: 'メンションと登録済みのキーワード', nothing: 'このチャットの通知を停止' },
     encryptedMentionsHelp: '暗号化されたチャットではメンションが届かないことがあります',
     channelLevels: { inherit: '既定', all: 'すべて', mentions: 'メンション', nothing: 'なし' },
-    channelLevelHelp: { all: 'すべての新着メッセージ', mentions: 'メンション、ダイレクトメッセージ、キーワード', nothing: 'デスクトップ通知なし（未読は表示されます）' },
+    channelLevelHelp: { all: 'すべての新着メッセージ', mentions: 'メンション、ダイレクトメッセージ、キーワード', nothing: 'どのデバイスにも通知しません（未読は表示されます）' },
     muteChannel: 'チャンネルをミュート',
     unmuteChannel: 'チャンネルのミュートを解除',
     mutedHelp: 'ミュート中：通知なし、直接のメンションのみ表示'
@@ -109,7 +109,7 @@ const copy: Record<DesktopLocale, MatrixNotificationCopy> = {
     roomModeHelp: { all: '每条新消息', mentions: '提及和你设置的关键词', nothing: '关闭此聊天的通知' },
     encryptedMentionsHelp: '加密聊天中的提及可能无法通知',
     channelLevels: { inherit: '默认', all: '全部', mentions: '提及', nothing: '无' },
-    channelLevelHelp: { all: '每条新消息', mentions: '提及、私信和关键词', nothing: '桌面不提醒；未读仍会显示' },
+    channelLevelHelp: { all: '每条新消息', mentions: '提及、私信和关键词', nothing: '所有设备都不提醒；未读仍会显示' },
     muteChannel: '将频道静音',
     unmuteChannel: '取消频道静音',
     mutedHelp: '已静音：不提醒，只显示直接提及'
@@ -131,7 +131,7 @@ const copy: Record<DesktopLocale, MatrixNotificationCopy> = {
     roomModeHelp: { all: '每則新訊息', mentions: '提及和你設定的關鍵字', nothing: '關閉此聊天室的通知' },
     encryptedMentionsHelp: '加密聊天室中的提及可能無法通知',
     channelLevels: { inherit: '預設', all: '全部', mentions: '提及', nothing: '無' },
-    channelLevelHelp: { all: '每則新訊息', mentions: '提及、私訊和關鍵字', nothing: '桌面不提醒；未讀仍會顯示' },
+    channelLevelHelp: { all: '每則新訊息', mentions: '提及、私訊和關鍵字', nothing: '所有裝置都不提醒；未讀仍會顯示' },
     muteChannel: '將頻道設為靜音',
     unmuteChannel: '取消頻道靜音',
     mutedHelp: '已靜音：不提醒，只顯示直接提及'
