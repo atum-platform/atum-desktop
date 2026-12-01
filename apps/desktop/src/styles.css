@@ -4213,15 +4213,13 @@ body:has(.atum-shell) [data-slot='sheet-overlay'] {
 
 /* A member's face that is an app's (presence-view.tsx): a mask clips everything it covers, and the
    presence dot overhangs the frame at small sizes, so the frame stays unmasked and the photo inside
-   wears the squircle, on the app's accent (--atum-face-accent: round artwork with clear corners
-   still reads as the app's squircle). With a dot, the dot's notch is cut from the same squircle. */
+   wears the squircle. An app's artwork brings its own ground: nothing is painted under it, so art
+   that carries its own rounded, clear corners never shows a coloured rim inside the mask (owner
+   2026-12-01: orange corners on Moon). Only the initial that stands in for missing art sits on the
+   app's accent (--atum-face-accent). With a dot, the dot's notch is cut from the same squircle. */
 .atum-person-face[data-face='app'] > [data-person-avatar-image] > :first-child {
   -webkit-mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
   mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
-}
-
-.atum-person-face[data-face='app'][style*='--atum-face-accent'] > [data-person-avatar-image] > img:first-child {
-  background: var(--atum-face-accent);
 }
 
 .atum-person-face[data-face='app'][style*='--atum-face-accent'] > [data-person-avatar-image] > :first-child:not(img) {
