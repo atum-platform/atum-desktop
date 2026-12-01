@@ -200,6 +200,24 @@ function drainCommands(child: { stdin: PassThrough }): Record<string, unknown>[]
     : []
 }
 
+it('omits internal Brain folders from browsing while retaining underscore files and other folders', async () => {
+  const f = fixture()
+  await f.enrolled()
+  const brain = path.join(f.root, 'Brain')
+  mkdirSync(path.join(brain, '_synthesis'), { recursive: true })
+  mkdirSync(path.join(brain, 'Notes', '_drafts'), { recursive: true })
+  mkdirSync(path.join(f.root, '_shared'))
+  writeFileSync(path.join(brain, '_index.md'), '')
+  writeFileSync(path.join(brain, 'Notes', 'note.md'), '')
+
+  const root = await f.drive.read()
+  expect(root.rows.map(row => row.name)).toContain('_shared')
+  const vault = await f.drive.enter(root.rows.find(row => row.name === 'Brain')!.id)
+  expect(vault.rows.map(row => row.name)).toEqual(['Notes', '_index.md'])
+  const notes = await f.drive.enter(vault.rows.find(row => row.name === 'Notes')!.id)
+  expect(notes.rows.map(row => row.name)).toEqual(['note.md'])
+})
+
 it('search handles use the enrolled root and expire on cancellation, replacement and owner withdrawal', async () => {
   const f = fixture()
   await f.enrolled()

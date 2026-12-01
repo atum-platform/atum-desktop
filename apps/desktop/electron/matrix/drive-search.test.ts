@@ -87,6 +87,25 @@ it('bounds matches, visited entries, depth and elapsed time', async () => {
   expect(await searchDriveNames(root, root, 'report', { timeoutMs: 0 })).toMatchObject({ truncated: true, rows: [] })
 })
 
+it('skips underscore directories at every depth under Brain only', async () => {
+  const { root } = fixture()
+  const brain = path.join(root, 'Brain')
+  const internals = path.join(brain, 'Notes', '_draft')
+  const other = path.join(root, 'Workspaces', 'Brain', '_draft')
+  mkdirSync(internals, { recursive: true })
+  mkdirSync(other, { recursive: true })
+  mkdirSync(path.join(brain, '_synthesis'))
+  writeFileSync(path.join(internals, 'marker-hidden.md'), '')
+  writeFileSync(path.join(other, 'marker-visible.md'), '')
+  writeFileSync(path.join(brain, '_marker.md'), '')
+
+  expect((await searchDriveNames(root, root, 'marker', {})).rows.map(row => row.name).sort()).toEqual([
+    '_marker.md', 'marker-visible.md'
+  ])
+  expect((await searchDriveNames(root, brain, '_synthesis', {})).rows).toEqual([])
+  await expect(searchDriveNames(root, internals, 'marker', {})).rejects.toThrow('matrix_drive_search_invalid')
+})
+
 it('cancels before scanning and during a scan without publishing partial authority', async () => {
   const { root } = fixture()
   writeFileSync(path.join(root, 'report'), '')
