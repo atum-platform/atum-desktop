@@ -70,6 +70,7 @@
     "minimatch@3": {
       "brace-expansion": "1.1.21"
     },
+    "minimatch@^11": "11.0.8",
     "mermaid": "11.16.1",
     "dompurify": "3.4.17",
     "ip-address": "10.7.4",
