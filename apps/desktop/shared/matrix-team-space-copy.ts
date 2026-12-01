@@ -154,6 +154,9 @@ export interface MatrixTeamSpaceCopy {
   mentionChannelConfirmTitle: (count: number) => string
   mentionChannelConfirmBody: string
   mentionChannelConfirm: string
+  /** `@here`: what the online-only audience is, before it is notified. */
+  mentionHereConfirmBody: (count: number) => string
+  mentionHereHint: string
   privateAttachments: string
   channelAttachments: string
   /** The quiet transcript lines for a person coming into, or no longer in, a channel (`you`: the viewer). */
@@ -401,6 +404,8 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     mentionChannelConfirmTitle: count => `Notify ${count} people?`,
     mentionChannelConfirmBody: 'Everyone in this channel will get a mention notification.',
     mentionChannelConfirm: 'Notify channel',
+    mentionHereConfirmBody: count => `Only people online now will get a mention notification, up to ${count}.`,
+    mentionHereHint: 'Notify everyone online in this channel',
     privateAttachments: 'Files can’t be attached in private channels yet.',
     channelAttachments: 'Files aren’t available in this channel yet.',
     membershipJoined: (name, you) => (you ? 'You joined the channel' : `${name} joined the channel`),
@@ -668,6 +673,8 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     mentionChannelConfirmTitle: count => `Thông báo cho ${count} người?`,
     mentionChannelConfirmBody: 'Mọi người trong kênh này sẽ nhận được thông báo nhắc đến.',
     mentionChannelConfirm: 'Thông báo cho kênh',
+    mentionHereConfirmBody: count => `Chỉ những người đang trực tuyến sẽ nhận được thông báo nhắc đến, tối đa ${count} người.`,
+    mentionHereHint: 'Thông báo cho mọi người đang trực tuyến trong kênh này',
     privateAttachments: 'Chưa đính kèm tệp được trong kênh riêng tư.',
     channelAttachments: 'Kênh này chưa gửi được tệp.',
     membershipJoined: (name, you) => (you ? 'Bạn đã tham gia kênh' : `${name} đã tham gia kênh`),
@@ -934,6 +941,8 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     mentionChannelConfirmTitle: count => `${count} 人に通知しますか？`,
     mentionChannelConfirmBody: 'このチャンネルの全員にメンション通知が届きます。',
     mentionChannelConfirm: 'チャンネルに通知',
+    mentionHereConfirmBody: count => `今オンラインの人だけにメンション通知が届きます（最大 ${count} 人）。`,
+    mentionHereHint: 'このチャンネルでオンラインの全員に通知',
     privateAttachments: 'プライベートチャンネルには、まだファイルを添付できません。',
     channelAttachments: 'このチャンネルではまだファイルを送れません。',
     membershipJoined: (name, you) =>
@@ -1204,6 +1213,8 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     mentionChannelConfirmTitle: count => `通知 ${count} 人？`,
     mentionChannelConfirmBody: '此频道中的所有人都会收到提及通知。',
     mentionChannelConfirm: '通知频道',
+    mentionHereConfirmBody: count => `只有当前在线的人会收到提及通知，最多 ${count} 人。`,
+    mentionHereHint: '通知此频道中所有在线的人',
     privateAttachments: '私有频道暂时还不能附加文件。',
     channelAttachments: '此频道暂时不能发送文件。',
     membershipJoined: (name, you) => (you ? '你加入了频道' : `${name} 加入了频道`),
@@ -1470,6 +1481,8 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     mentionChannelConfirmTitle: count => `通知 ${count} 人？`,
     mentionChannelConfirmBody: '此頻道中的所有人都會收到提及通知。',
     mentionChannelConfirm: '通知頻道',
+    mentionHereConfirmBody: count => `只有目前在線的人會收到提及通知，最多 ${count} 人。`,
+    mentionHereHint: '通知此頻道中所有在線的人',
     privateAttachments: '私人頻道暫時還不能附加檔案。',
     channelAttachments: '此頻道暫時不能傳送檔案。',
     membershipJoined: (name, you) => (you ? '你加入了頻道' : `${name} 加入了頻道`),

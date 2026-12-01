@@ -257,9 +257,11 @@ export function TeamSpaceSidebarSection({ action, children, defaultOpen = true, 
   )
 }
 
-export function TeamSpaceSidebarRow({ ariaLabel, disabled = false, icon, label, onPrepare, onSelect, selected = false,
-    trailing, unread = false }: {
+export function TeamSpaceSidebarRow({ ariaLabel, disabled = false, icon, label, muted = false, onPrepare, onSelect,
+    selected = false, trailing, unread = false }: {
   ariaLabel?: string
+  /** Muted (Mattermost's muted channel): the row is greyed out. */
+  muted?: boolean
   disabled?: boolean
   icon?: ReactNode
   label: string
@@ -271,8 +273,8 @@ export function TeamSpaceSidebarRow({ ariaLabel, disabled = false, icon, label, 
   unread?: boolean
 }) {
   return (
-    <div className={styles.row} data-selected={selected || undefined} data-team-space-sidebar-row
-      data-unread={unread || undefined}>
+    <div className={styles.row} data-muted={muted || undefined} data-selected={selected || undefined}
+      data-team-space-sidebar-row data-unread={unread || undefined}>
       <Button aria-current={selected ? 'page' : undefined} aria-label={ariaLabel} className={styles.rowButton} disabled={disabled}
         onClick={onSelect} onFocus={onPrepare} onPointerEnter={onPrepare} size="sm" variant="ghost">
         <span aria-hidden className={styles.rowIcon}>{icon}</span>

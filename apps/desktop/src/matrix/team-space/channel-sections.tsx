@@ -91,6 +91,7 @@ export function ChannelSections({
           disabled={!ready}
           icon={<Icon />}
           label={label}
+          muted={Boolean(ready && roomOf(view)?.muted)}
           onSelect={() => onOpen(view)}
           selected={selected}
           trailing={state === 'ready' ? (badge ? <RosterBadge badge={badge} /> : undefined) : company.channelState(state)}

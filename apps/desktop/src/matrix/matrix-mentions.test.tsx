@@ -7,12 +7,15 @@ import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
 import {
   filterMatrixHumanMentions,
   insertMatrixMention,
+  matrixBroadcastConfirmationKind,
+  matrixBroadcastMentions,
+  matrixBroadcastNeedsConfirmation,
+  matrixHereMentionUserIds,
   matrixHumanMentions,
   matrixHumanMentionUserIds,
   matrixMentionMarkdown,
   matrixMentionMatch,
   matrixMentionProjection,
-  matrixRoomMentionNeedsConfirmation,
   matrixRoomMentionRequested
 } from './matrix-mentions'
 import { TeamSpaceMentionContent } from './team-space/mention-content'
@@ -72,12 +75,40 @@ describe('Team Space human mentions', () => {
     expect(matrixHumanMentionUserIds(text, candidates, new Set([linh]))).toEqual([linh])
   })
 
-  it('treats only an authorized whole @channel token as a room mention and confirms at twenty people', () => {
+  it('treats only an authorized whole @channel or @all token as a room mention', () => {
     expect(matrixRoomMentionRequested('Please read @channel.', true)).toBe(true)
+    expect(matrixRoomMentionRequested('Please read @all.', true)).toBe(true)
     expect(matrixRoomMentionRequested('Please read @channel.', false)).toBe(false)
+    expect(matrixRoomMentionRequested('Please read @all.', false)).toBe(false)
     expect(matrixRoomMentionRequested('mail@channel.example', true)).toBe(false)
-    expect(matrixRoomMentionNeedsConfirmation(true, 19)).toBe(false)
-    expect(matrixRoomMentionNeedsConfirmation(true, 20)).toBe(true)
+    expect(matrixRoomMentionRequested('@here please', true)).toBe(false)
+  })
+
+  it('keeps @here to members online now, and adds nobody when the whole channel is already notified', () => {
+    const ann = '@user-ann:test'
+    const bo = '@user-bo:test'
+    const online = (id: string) => id !== bo
+    const audience = [{ userId: linh }, { userId: ann }, { userId: bo }]
+
+    expect(matrixHereMentionUserIds('@here standup', true, audience, online)).toEqual([linh, ann])
+    expect(matrixHereMentionUserIds('@here standup', false, audience, online)).toEqual([])
+    expect(matrixHereMentionUserIds('@here and @channel', true, audience, online)).toEqual([])
+    expect(matrixHereMentionUserIds('nowhere@here', true, audience, online)).toEqual([])
+  })
+
+  it("asks first above Mattermost's five-member threshold, for every special mention", () => {
+    const here = matrixBroadcastMentions('@here ship it', true)
+    const all = matrixBroadcastMentions('@all ship it', true)
+    const none = matrixBroadcastMentions('ship it', true)
+
+    // Five members including the sender: no question. Six: ask.
+    expect(matrixBroadcastNeedsConfirmation(all, 4)).toBe(false)
+    expect(matrixBroadcastNeedsConfirmation(all, 5)).toBe(true)
+    expect(matrixBroadcastNeedsConfirmation(here, 5)).toBe(true)
+    expect(matrixBroadcastNeedsConfirmation(none, 50)).toBe(false)
+    expect(matrixBroadcastNeedsConfirmation(matrixBroadcastMentions('@channel', false), 50)).toBe(false)
+    expect(matrixBroadcastConfirmationKind(here)).toBe('here')
+    expect(matrixBroadcastConfirmationKind(matrixBroadcastMentions('@here @all', true))).toBe('channel')
   })
 
   it('projects bounded standard Matrix mention metadata', () => {
@@ -99,6 +130,13 @@ describe('Team Space human mentions', () => {
     expect(rendered.text).toContain('[@linh](https://matrix.to/#/%40user-linh%3Atest)')
     expect(rendered.text).toContain('`@linh`')
     expect(rendered.text).toContain('[@channel](https://matrix.to/#/!room%3Atest)')
+  })
+
+  it('renders @all as the same channel-wide pill when the event declares a room mention', () => {
+    const rendered = matrixMentionMarkdown('Heads up @all', { userIds: [], room: true }, people, '!room:test')
+
+    expect(rendered.text).toContain('[@all](https://matrix.to/#/!room%3Atest)')
+    expect(matrixMentionMarkdown('Heads up @all', undefined, people, '!room:test').text).toBe('Heads up @all')
   })
 })
 
@@ -122,6 +160,32 @@ describe('Team Space mention presentation', () => {
     ])
     fireEvent.click(screen.getAllByRole('option')[1]!)
     expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ kind: 'person' }))
+  })
+
+  it('offers @all, @channel and @here with their own hints and picks the chosen token', () => {
+    const onPick = vi.fn()
+    const copy = matrixTeamSpaceCopy('en')
+    render(
+      <TeamSpaceMentionMenu
+        copy={copy}
+        onPick={onPick}
+        options={[
+          { kind: 'channel', token: '@all' },
+          { kind: 'channel', token: '@channel' },
+          { kind: 'channel', token: '@here' }
+        ]}
+        selected={0}
+      />
+    )
+
+    const rows = screen.getAllByRole('option')
+    expect(rows.map(row => row.textContent)).toEqual([
+      `@all${copy.mentionChannelHint}`,
+      `@channel${copy.mentionChannelHint}`,
+      `@here${copy.mentionHereHint}`
+    ])
+    fireEvent.click(rows[2]!)
+    expect(onPick).toHaveBeenCalledWith({ kind: 'channel', token: '@here' })
   })
 
   it('renders human and room mentions as inert pills inside the message', async () => {

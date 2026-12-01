@@ -391,11 +391,13 @@ import { MATRIX_MARKDOWN_HOST } from './markdown-host'
 import {
   filterMatrixHumanMentions,
   insertMatrixMention,
+  matrixBroadcastConfirmationKind,
+  matrixBroadcastMentions,
+  matrixBroadcastNeedsConfirmation,
+  matrixHereMentionUserIds,
   matrixHumanMentions,
   matrixHumanMentionUserIds,
-  matrixMentionMatch,
-  matrixRoomMentionNeedsConfirmation,
-  matrixRoomMentionRequested
+  matrixMentionMatch
 } from './matrix-mentions'
 import { MatrixPersonAvatar } from './member-avatar'
 import {
@@ -456,7 +458,7 @@ import { MatrixPersonInfoPanel } from './person-info-panel'
 import { matrixPersonLine } from './person-name'
 import { MatrixAgentPet } from './pet'
 import { $matrixScreenNew } from './plus-menu'
-import { bindMatrixPresenceSnapshot, clearMatrixPresence } from './presence-store'
+import { bindMatrixPresenceSnapshot, clearMatrixPresence, matrixPresenceOnline } from './presence-store'
 import { privateCosGreetingMarkdown } from './private-cos-greeting'
 import { MatrixProfileAvatar } from './profile-avatar'
 import { MatrixProfileEditor } from './profile-editor'
@@ -2560,6 +2562,8 @@ function MatrixComposer({
 
   const roomMentionConfirmationRef = useRef<{
     body: string
+    /** Which Mattermost confirmation: the whole channel, or `@here`'s online audience. */
+    broadcast: 'channel' | 'here'
     file: File | null
     reply?: MatrixMessage
     resolve(sent: boolean): void
@@ -2727,9 +2731,13 @@ function MatrixComposer({
       mentionMatch.query
     ).map(mention => ({ kind: 'person', mention }))
 
-    // People first, then the role-gated channel mention. Company AI remains available after both.
-    if (companyChannel && composerChannel.mentionRoom && 'channel'.startsWith(mentionMatch.query)) {
-      options.push({ kind: 'channel' })
+    // People first, then the role-gated special mentions in Mattermost's order. Company AI remains available after both.
+    if (companyChannel && composerChannel.mentionRoom) {
+      for (const token of ['@all', '@channel', '@here'] as const) {
+        if (token.slice(1).startsWith(mentionMatch.query)) {
+          options.push({ kind: 'channel', token })
+        }
+      }
     }
 
     if (companyAIReady && companyAIMentionAligned && companyAI) {
@@ -2758,7 +2766,7 @@ function MatrixComposer({
     }
 
     const token =
-      option.kind === 'person' ? option.mention.token : option.kind === 'channel' ? '@channel' : '@Chief of Staff'
+      option.kind === 'person' ? option.mention.token : option.kind === 'channel' ? option.token ?? '@channel' : '@Chief of Staff'
 
     const next =
       option.kind === 'company_ai'
@@ -3244,14 +3252,20 @@ function MatrixComposer({
       return false
     }
 
+    // Mattermost's special mentions: `@channel`/`@all` notify the room, `@here` the people online now.
+    const broadcastAllowed = companyChannel && composerChannel.mentionRoom
+    const broadcast = matrixBroadcastMentions(body, broadcastAllowed)
+    const roomMention = broadcast.channel || broadcast.all
+
     const humanMentionIds = teamSpaceBox
-      ? matrixHumanMentionUserIds(body, humanMentionCandidates, selectedHumanMentions)
+      ? [...new Set([
+          ...matrixHumanMentionUserIds(body, humanMentionCandidates, selectedHumanMentions),
+          ...matrixHereMentionUserIds(body, broadcastAllowed, humanMentionCandidates, userId => matrixPresenceOnline(userId))
+        ])]
       : []
 
-    const roomMention = matrixRoomMentionRequested(body, companyChannel && composerChannel.mentionRoom)
-
     if (
-      matrixRoomMentionNeedsConfirmation(roomMention, humanMentionCandidates.length) &&
+      matrixBroadcastNeedsConfirmation(broadcast, humanMentionCandidates.length) &&
       !roomMentionConfirmed.current
     ) {
       if (roomMentionConfirmationRef.current) {
@@ -3259,7 +3273,7 @@ function MatrixComposer({
       }
 
       return new Promise<boolean>(resolve => {
-        const confirmation = { body, file, reply, resolve, task }
+        const confirmation = { body, broadcast: matrixBroadcastConfirmationKind(broadcast), file, reply, resolve, task }
         roomMentionConfirmationRef.current = confirmation
         setRoomMentionConfirmation(confirmation)
       })
@@ -4609,7 +4623,9 @@ function MatrixComposer({
       )}
       <ConfirmDialog
         confirmLabel={matrixTeamSpaceCopy(locale).mentionChannelConfirm}
-        description={matrixTeamSpaceCopy(locale).mentionChannelConfirmBody}
+        description={roomMentionConfirmation?.broadcast === 'here'
+          ? matrixTeamSpaceCopy(locale).mentionHereConfirmBody(humanMentionCandidates.length)
+          : matrixTeamSpaceCopy(locale).mentionChannelConfirmBody}
         dismissOnConfirm
         onClose={closeRoomMentionConfirmation}
         onConfirm={confirmRoomMention}

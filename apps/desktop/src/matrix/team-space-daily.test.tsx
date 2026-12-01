@@ -109,7 +109,7 @@ describe('company sidebar unread and mentions', () => {
     expect(ops.querySelector('[data-roster-unread]')).toBeNull()
   })
 
-  it('shows a plain count for non-mention notifications and a quiet dot for a muted channel with activity', async () => {
+  it('shows a plain count for non-mention notifications; a muted channel is greyed with no weight until a direct mention', async () => {
     mount({
       bridge: bridgeFor(),
       rooms: [
@@ -121,7 +121,15 @@ describe('company sidebar unread and mentions', () => {
     const general = (await screen.findByRole('button', { name: 'Open # general' })).closest('[data-team-space-sidebar-row]')!
     const ops = screen.getByRole('button', { name: 'Open # ops' }).closest('[data-team-space-sidebar-row]')!
     expect(general.querySelector('[data-roster-unread="count"]')?.textContent).toContain('3')
-    expect(ops.querySelector('[data-roster-unread="activity"]')).toBeTruthy()
+    // Mattermost's muted channel: greyed, not bold, no badge for ordinary messages.
+    expect(ops.hasAttribute('data-muted')).toBe(true)
+    expect(ops.hasAttribute('data-unread')).toBe(false)
+    expect(ops.querySelector('[data-roster-unread]')).toBeNull()
+    // ...but a direct mention still badges.
+    cleanup()
+    mount({ bridge: bridgeFor(), rooms: [channelRoom('!ops:test', { muted: true, unread: true, highlights: 1 })] })
+    const mentioned = (await screen.findByRole('button', { name: 'Open # ops' })).closest('[data-team-space-sidebar-row]')!
+    expect(mentioned.querySelector('[data-roster-unread="mention"]')?.textContent).toContain('1')
   })
 
   it('badges each company in the menu by the one rule, from only that company’s channels, and shows none on the one on screen', async () => {
@@ -297,25 +305,49 @@ describe('company channel header menu', () => {
     return command
   }
 
-  it('offers only details, favorites and notifications: no personal rename, pin, leave, delete or awareness', () => {
+  it('offers only details, favorites, notifications and mute: no personal rename, pin, leave, delete or awareness', () => {
     setup(channelRoom('!general:test'))
     const names = screen.getAllByRole('menuitem').map(item => item.textContent)
     // Favorites is the company sidebar's own section (Matrix `m.favourite`); the personal "Pin" stays out.
     // Members has one entry point since 2026-10-31: the header's member stack, not a duplicate menu item.
-    expect(names).toEqual(['Channel details', 'Add to favorites', 'Notifications'])
+    // Mute is Mattermost's own channel-menu switch, separate from the notification level.
+    expect(names).toEqual(['Channel details', 'Add to favorites', 'Notifications', 'Mute channel'])
     expect(document.querySelector('[data-matrix-chat-awareness]')).toBeNull()
+  })
+
+  it('mutes from its own item, distinct from the notification level', async () => {
+    const command = setup(channelRoom('!general:test'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Mute channel' }))
+    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'mute', roomId: '!general:test', muted: true }))
+  })
+
+  it('offers Unmute while muted and keeps the level out of reach until then', () => {
+    setup({ ...channelRoom('!general:test'), notificationMode: { mode: 'nothing', defaultLevel: 'mentions' }, muted: true })
+    expect(screen.getByRole('menuitem', { name: 'Unmute channel' })).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: 'Notifications' }).getAttribute('data-disabled')).not.toBeNull()
   })
 
   it('sets the homeserver mode from the channel menu', async () => {
     const command = setup(channelRoom('!general:test'))
     const notifications = screen.getByRole('menuitem', { name: 'Notifications' })
     fireEvent.keyDown(notifications, { key: 'ArrowRight' })
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Off' }))
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Mentions' }))
     await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith({
       kind: 'roomNotificationMode',
       roomId: '!general:test',
-      mode: 'nothing'
+      mode: 'mentions'
     }))
+  })
+
+  it("keeps Mattermost's Nothing to desktop alerts: the push rule returns to default, then the desktop level is set", async () => {
+    const command = setup(channelRoom('!general:test'))
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Notifications' }), { key: 'ArrowRight' })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Nothing' }))
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(2))
+    expect(command.mock.calls.map(([value]) => value)).toEqual([
+      { kind: 'roomNotificationMode', roomId: '!general:test', mode: 'inherit' },
+      { kind: 'notificationPolicy', identity: { userId: '@me:test', deviceId: 'D' }, scope: 'channel', roomId: '!general:test', level: 'nothing' }
+    ])
   })
 
   it('shows the synced explicit mode separately from the effective default', async () => {
@@ -327,10 +359,10 @@ describe('company channel header menu', () => {
     fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Notifications' }), { key: 'ArrowRight' })
 
     const all = await screen.findByRole('menuitemradio', { name: 'All' })
-    const restore = screen.getByRole('menuitemradio', { name: 'Restore default' })
+    const restore = screen.getByRole('menuitemradio', { name: 'Default' })
     expect(all.getAttribute('aria-checked')).toBe('true')
     expect(restore.getAttribute('aria-checked')).toBe('false')
-    expect(restore.getAttribute('aria-description')).toBe('Mentions & keywords')
+    expect(restore.getAttribute('aria-description')).toBe('Mentions')
     fireEvent.click(restore)
     await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith({
       kind: 'roomNotificationMode', roomId: '!general:test', mode: 'inherit'

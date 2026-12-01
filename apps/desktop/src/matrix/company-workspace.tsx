@@ -3220,6 +3220,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
                     disabled={item.room.state !== 'ready'}
                     icon={<Hash />}
                     label={label}
+                    muted={Boolean(item.room.state === 'ready' && roomsById.get(item.room.roomId)?.muted)}
                     onSelect={() => {
                       setOverviewCompanyId(undefined)
                       void openChannel(item)

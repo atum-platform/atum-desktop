@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import {
+  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSub,
@@ -8,9 +9,9 @@ import {
   DropdownMenuSubTrigger
 } from '@/components/ui/dropdown-menu'
 import { useI18n } from '@/i18n'
-import { Bell } from '@/lib/icons'
+import { Bell, BellOff } from '@/lib/icons'
 
-import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixCommand, MatrixIdentity, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { matrixNotificationCopy } from '../../shared/matrix-notification-copy'
 import {
   type MatrixNotificationOverride,
@@ -145,5 +146,121 @@ export function MatrixRoomNotificationMenu({
         </DropdownMenuRadioGroup>
       </DropdownMenuSubContent>
     </DropdownMenuSub>
+  )
+}
+
+/**
+ * A company channel's notification level as Mattermost shows it: Default, All, Mentions or Nothing,
+ * with Mute as a separate switch. All and Mentions are the room's Matrix push rule (they reach every
+ * device, phone included); Nothing keeps the push rule at its default and silences desktop alerts
+ * only, so unread and mention badges still count (Mattermost's desktop "Nothing"). Mute is Matrix's
+ * own mute and wins over the level.
+ */
+export type CompanyChannelNotificationLevel = MatrixNotificationOverride | 'muted'
+
+export function companyChannelNotificationLevel(
+  room: Pick<MatrixRoom, 'id' | 'notificationMode'>,
+  policy: Pick<NonNullable<MatrixSnapshot['notificationPolicy']>, 'channelOverrides'> | undefined
+): CompanyChannelNotificationLevel {
+  const mode = room.notificationMode?.mode ?? 'inherit'
+
+  if (mode === 'nothing') {
+    return 'muted'
+  }
+
+  return mode === 'inherit' && policy?.channelOverrides[room.id] === 'nothing' ? 'nothing' : mode
+}
+
+/** The commands that move a channel to `level`, in order: the push rule first (which also clears a
+ * desktop-only level), then Nothing's desktop-only level. */
+export function companyChannelNotificationCommands(
+  roomId: string,
+  level: MatrixNotificationOverride,
+  identity: MatrixIdentity
+): MatrixCommand[] {
+  if (level === 'nothing') {
+    return [
+      { kind: 'roomNotificationMode', roomId, mode: 'inherit' },
+      { kind: 'notificationPolicy', identity, scope: 'channel', roomId, level: 'nothing' }
+    ]
+  }
+
+  return [{ kind: 'roomNotificationMode', roomId, mode: level }]
+}
+
+const CHANNEL_LEVELS: readonly MatrixNotificationOverride[] = ['inherit', 'all', 'mentions', 'nothing']
+
+export function MatrixCompanyChannelNotificationMenu({
+  fail,
+  room,
+  snapshot
+}: {
+  fail(cause?: unknown): void
+  room: MatrixRoom
+  snapshot: MatrixSnapshot
+}) {
+  const { locale } = useI18n()
+  const copy = matrixNotificationCopy(locale)
+  const [saving, setSaving] = useState(false)
+  const level = companyChannelNotificationLevel(room, snapshot.notificationPolicy)
+  const muted = level === 'muted'
+  const disabled = saving || snapshot.state !== 'ready' || !snapshot.identity
+  const defaultLevel = room.notificationMode?.defaultLevel
+
+  const run = (commands: readonly MatrixCommand[]) => {
+    if (disabled) {
+      return
+    }
+
+    setSaving(true)
+    void commands.reduce<Promise<unknown>>((previous, command) => previous.then(() => runMatrixCommand(command)), Promise.resolve())
+      .catch(fail)
+      .finally(() => setSaving(false))
+  }
+
+  return (
+    <>
+      <DropdownMenuSub>
+        <DropdownMenuSubTrigger data-matrix-channel-notifications disabled={disabled || muted}>
+          <Bell aria-hidden />
+          {copy.notifications}
+        </DropdownMenuSubTrigger>
+        <DropdownMenuSubContent className="min-w-56">
+          <DropdownMenuRadioGroup value={muted ? '' : level}>
+            {CHANNEL_LEVELS.map(next => {
+              const hint = next === 'inherit'
+                ? defaultLevel && copy.channelLevels[defaultLevel]
+                : copy.channelLevelHelp[next]
+
+              return (
+                <DropdownMenuRadioItem
+                  aria-description={hint || undefined}
+                  aria-label={copy.channelLevels[next]}
+                  data-matrix-channel-notification-level={next}
+                  key={next}
+                  onSelect={() => next !== level && snapshot.identity &&
+                    run(companyChannelNotificationCommands(room.id, next, snapshot.identity))}
+                  value={next}
+                >
+                  <span>
+                    {copy.channelLevels[next]}
+                    {hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
+                  </span>
+                </DropdownMenuRadioItem>
+              )
+            })}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuSubContent>
+      </DropdownMenuSub>
+      <DropdownMenuItem
+        aria-description={muted ? copy.mutedHelp : undefined}
+        data-matrix-channel-mute={muted ? 'muted' : 'unmuted'}
+        disabled={disabled}
+        onSelect={() => run([{ kind: 'mute', roomId: room.id, muted: !muted }])}
+      >
+        {muted ? <Bell aria-hidden /> : <BellOff aria-hidden />}
+        {muted ? copy.unmuteChannel : copy.muteChannel}
+      </DropdownMenuItem>
+    </>
   )
 }

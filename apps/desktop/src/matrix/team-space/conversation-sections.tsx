@@ -176,6 +176,7 @@ export function ConversationSections({
           disabled={!ready || (view.hidden && busy)}
           icon={icon}
           label={title}
+          muted={Boolean(room?.muted)}
           onSelect={() => onOpen(view)}
           selected={selected}
           trailing={trailing}

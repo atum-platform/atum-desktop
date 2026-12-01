@@ -188,6 +188,12 @@
   font-weight: 600;
 }
 
+/* Mattermost's muted channel: greyed out; a direct mention's badge still shows. */
+.row[data-muted] .rowLabel,
+.row[data-muted] .rowIcon {
+  color: var(--atum-ink-muted);
+}
+
 .rowLabel[data-overflowing] {
   -webkit-mask-image: linear-gradient(to right, black calc(100% - 1.25rem), transparent);
   mask-image: linear-gradient(to right, black calc(100% - 1.25rem), transparent);
