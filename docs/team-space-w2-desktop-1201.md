@@ -314,6 +314,7 @@ Run from `apps/desktop`, with `node_modules` symlinked to shared-deps.
 | `npx vitest run src/matrix/app.test.tsx` | 493 passed |
 | `npm run typecheck` (boundary, plus `tsc` for `.`, consumer-browser and electron) | clean |
 | `eslint --quiet` on every changed file | clean, apart from the `import()` type in `shared/matrix.ts:2220`, which predates this branch |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS, exit 0 checked directly (12 commits at `6c4d4c71`) |
 
 New behaviour tests:
 
