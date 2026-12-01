@@ -40,6 +40,7 @@ import {
   validMatrixRoomSharedToken
 } from '../../shared/matrix-room-shared'
 import { parseMatrixShelfModel } from '../../shared/matrix-shelf-models'
+import { parseTeamSpaceSidebarChange } from '../../shared/matrix-team-space-sidebar'
 
 interface SenderEvent {
   sender: unknown
@@ -871,6 +872,17 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
       }
     case 'companyThreadsMore':
       return { kind: 'companyThreadsMore', companyId: text('companyId', 256), roomIds: companyRoomIds() }
+    case 'teamSpaceSidebar': {
+      const change = parseTeamSpaceSidebarChange(row.change)
+
+      if (!change) {
+        throw new Error('matrix_command_invalid')
+      }
+
+      return { kind: 'teamSpaceSidebar', companyId: text('companyId', 256), change }
+    }
+    case 'companyMarkRead':
+      return { kind: 'companyMarkRead', companyId: text('companyId', 256), roomIds: companyRoomIds() }
     case 'forward':
       return {
         kind: 'forward',

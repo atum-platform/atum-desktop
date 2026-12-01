@@ -18,6 +18,7 @@ import { ConversationGroupAvatar } from './conversation-chrome'
 import { useTeamSpaceCopy } from './copy'
 import { type CompanyPrivateCosRowStatus, companyPrivateCosRowStatus, type CompanyPrivateCosState } from './private-cos-store'
 import { teamSpaceRevampCopy } from './revamp-copy'
+import type { TeamSpaceRowChrome, TeamSpaceSectionChrome } from './sidebar-categories'
 import { type CompanyConversationView, conversationPeople, conversationTitle } from './views'
 
 export interface ConversationSectionProps {
@@ -51,6 +52,67 @@ export interface ConversationSectionProps {
   onRetryPrivateCos?: () => Promise<void>
   onNew?: () => void
   query?: string
+  /** The person's sidebar categories: Direct messages takes its menu, collapse, order, "Show" and drop target. */
+  categorized?: {
+    section: TeamSpaceSectionChrome
+    row(roomId: string): TeamSpaceRowChrome | undefined
+  }
+}
+
+export interface ConversationSidebarRowProps {
+  view: CompanyConversationView
+  room?: MatrixRoom
+  title: string
+  selfMemberRef?: string
+  selected: boolean
+  busy: boolean
+  onOpen(view: CompanyConversationView): void
+  chrome?: TeamSpaceRowChrome
+}
+
+/** One DM or group in the sidebar: the person's face (or a group's), the names, and its badge. */
+export function ConversationSidebarRow({ busy, chrome, onOpen, room, selected, selfMemberRef, title, view }: ConversationSidebarRowProps) {
+  const { company, team } = useTeamSpaceCopy()
+  const ready = view.room.state === 'ready'
+  const badge = room ? companyRoomBadge(room) : null
+  const people = conversationPeople(view, selfMemberRef)
+  const first = people[0]
+
+  // A DM shows the person's face; a group shows two overlapping faces.
+  const icon = view.kind === 'dm' && first ? (
+    <MatrixTeammateAvatar className="size-5 text-[0.625rem] leading-none"
+      name={first.displayName ?? first.handle ?? company.someone} person={first} />
+  ) : (
+    <ConversationGroupAvatar people={people} small />
+  )
+
+  const trailing =
+    view.state === 'read_only'
+      ? team.conversationReadOnlyTag
+      : !ready || view.state === 'provisioning'
+        ? team.conversationSettingUp
+        : badge
+          ? <RosterBadge badge={badge} />
+          : undefined
+
+  return (
+    <div data-conversation-kind={view.kind} data-conversation-state={view.state} data-matrix-company-conversation-row>
+      <TeamSpaceSidebarRow
+        ariaLabel={ready ? team.openConversation(title) : undefined}
+        disabled={!ready || (view.hidden && busy)}
+        dragRoomId={ready && !view.hidden ? chrome?.dragRoomId : undefined}
+        icon={icon}
+        label={title}
+        menu={ready && !view.hidden ? chrome?.menu : undefined}
+        muted={Boolean(room?.muted)}
+        onDropRoom={view.hidden ? undefined : chrome?.onDropRoom}
+        onSelect={() => onOpen(view)}
+        selected={selected}
+        trailing={trailing}
+        unread={badge !== null}
+      />
+    </div>
+  )
 }
 
 const byRecent = (rooms: Map<string, MatrixRoom>) => (view: CompanyConversationView) =>
@@ -68,6 +130,7 @@ const byRecent = (rooms: Map<string, MatrixRoom>) => (view: CompanyConversationV
 export function ConversationSections({
   activeRoomId,
   busy,
+  categorized,
   conversations,
   failed,
   loading,
@@ -139,50 +202,27 @@ export function ConversationSections({
     Boolean(chiefLine?.toLocaleLowerCase().includes(needle))
   )
 
-  const shown = sorted.filter(view => !view.hidden && (!needle || titleOf(view).toLocaleLowerCase().includes(needle)))
+  const roomIdOf = (view: CompanyConversationView) => view.room.state === 'ready' ? view.room.roomId : undefined
+  const shownAt = new Map(categorized?.section.shown.map((roomId, index) => [roomId, index]))
+  const searched = sorted.filter(view => !view.hidden && (!needle || titleOf(view).toLocaleLowerCase().includes(needle)))
+  const shown = categorized
+    ? [
+        ...searched.filter(view => shownAt.has(roomIdOf(view) ?? '')).sort((left, right) =>
+          shownAt.get(roomIdOf(left)!)! - shownAt.get(roomIdOf(right)!)!),
+        ...(categorized.section.open ? searched.filter(view => !roomIdOf(view)) : [])
+      ]
+    : searched
   const hidden = sorted.filter(view => view.hidden)
+  // A collapsed Direct messages keeps only what is waiting or open (Mattermost), the notes rows included.
+  const sectionOpen = categorized?.section.open ?? true
 
   const row = (view: CompanyConversationView) => {
-    const title = titleOf(view)
-    const roomId = view.room.state === 'ready' ? view.room.roomId : undefined
-    const ready = roomId !== undefined
-    const room = roomId ? roomsById.get(roomId) : undefined
-    const selected = ready && roomId === activeRoomId && !showingOverview
-    const badge = room ? companyRoomBadge(room) : null
-    const people = conversationPeople(view, selfMemberRef)
-    const first = people[0]
-
-    // A DM shows the person's face; a group shows two overlapping round faces.
-    const icon = view.kind === 'dm' && first ? (
-      <MatrixTeammateAvatar className="size-5 text-[0.625rem] leading-none"
-        name={first.displayName ?? first.handle ?? company.someone} person={first} />
-    ) : (
-      <ConversationGroupAvatar people={people} small />
-    )
-
-    const trailing =
-      view.state === 'read_only'
-        ? team.conversationReadOnlyTag
-        : !ready || view.state === 'provisioning'
-          ? team.conversationSettingUp
-          : badge
-            ? <RosterBadge badge={badge} />
-            : undefined
+    const roomId = roomIdOf(view)
 
     return (
-      <div data-conversation-kind={view.kind} data-conversation-state={view.state} data-matrix-company-conversation-row key={view.id}>
-        <TeamSpaceSidebarRow
-          ariaLabel={ready ? team.openConversation(title) : undefined}
-          disabled={!ready || (view.hidden && busy)}
-          icon={icon}
-          label={title}
-          muted={Boolean(room?.muted)}
-          onSelect={() => onOpen(view)}
-          selected={selected}
-          trailing={trailing}
-          unread={badge !== null}
-        />
-      </div>
+      <ConversationSidebarRow busy={busy} chrome={roomId ? categorized?.row(roomId) : undefined} key={view.id}
+        onOpen={onOpen} room={roomId ? roomsById.get(roomId) : undefined} selected={Boolean(roomId && roomId === activeRoomId && !showingOverview)}
+        selfMemberRef={selfMemberRef} title={titleOf(view)} view={view} />
     )
   }
 
@@ -203,9 +243,14 @@ export function ConversationSections({
             </Button>
           </Tip>
         ) : undefined}
+        keepContent={Boolean(categorized)}
+        menu={categorized?.section.menu}
+        onDropRoom={categorized?.section.onDropRoom}
+        onOpenChange={categorized?.section.onOpenChange}
+        open={categorized?.section.open}
         title={team.directMessages}
       >
-        {notesShown && (
+        {notesShown && (sectionOpen || (notesSelf?.state === 'ready' && notesSelf.roomId === activeRoomId)) && (
           <div data-matrix-company-notes-self-row>
             <TeamSpaceSidebarRow
               ariaLabel={team.personalNotes}
@@ -239,7 +284,7 @@ export function ConversationSections({
             )}
           </div>
         )}
-        {privateCosShown && (
+        {privateCosShown && (sectionOpen || (privateCos?.view.state === 'ready' && privateCos.view.binding.roomId === activeRoomId)) && (
           <div data-company-private-cos-row data-company-private-cos-state={chiefStatus}>
             <TeamSpaceSidebarRow
               ariaLabel={chiefRetry && chiefAction

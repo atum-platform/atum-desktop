@@ -260,6 +260,7 @@ import { MatrixSdkSendError } from './sdk-error-code'
 import { matrixSecurity, recoveryKeyCache } from './security'
 import { matrixStarterOnboarding } from './starter-onboarding'
 import { matrixStoreRuns } from './store-runs'
+import { markTeamSpaceRoomsRead, matrixTeamSpaceSidebar } from './team-space-categories'
 import { matrixThreadRoomKind } from './thread-room'
 import { followMatrixThreadOnMention, loadOlderCompanyMatrixThreads, loadOlderMatrixThreads, MATRIX_COMPANY_THREADS_MAX, MATRIX_THREAD_REPLIES_MAX, matrixCompanyThreads, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
 import {
@@ -1006,6 +1007,8 @@ export async function startMatrixSdk(
     room => notesSelfCanUse(room.roomId)
   )
 
+  const teamSpaceSidebar = matrixTeamSpaceSidebar(client, () => !stopped && state === 'ready')
+
   const storeRuns = matrixStoreRuns(client, configuration, () => !stopped && state === 'ready')
 
   const notifications = watchMatrixNotifications(
@@ -1246,6 +1249,7 @@ export async function startMatrixSdk(
       checkIns: checkIns.snapshot(state === 'ready'),
       savedMessages: savedMessages.snapshot(state === 'ready'),
       drafts: drafts.snapshot(state === 'ready'),
+      teamSpaceSidebar: teamSpaceSidebar.snapshot(state === 'ready'),
       notesSelf: notesSelfSnapshot(),
       starterMarker: starter.snapshot(),
       firstRunMarker: firstRun.snapshot(),
@@ -4228,6 +4232,30 @@ export async function startMatrixSdk(
         return matrixCompanyMentionsPage(
           client, () => lastProjectedRooms, command.companyId, new Set(command.roomIds), activityMessage, command.from
         )
+
+      case 'teamSpaceSidebar':
+        if (state !== 'ready') {
+          throw new Error('matrix_team_space_sidebar_unavailable')
+        }
+
+        await teamSpaceSidebar.change(command.companyId, command.change)
+
+        return null
+
+      case 'companyMarkRead':
+        if (state !== 'ready') {
+          throw new Error('matrix_unread_unavailable')
+        }
+
+        // As the other company reads: only rooms the renderer's current Shell directory admits that this
+        // window still projects as that company's rooms; anything else is skipped, never read.
+        return {
+          read: await markTeamSpaceRoomsRead(client, command.roomIds.filter(id => {
+            const projected = lastProjectedRooms.find(item => item.id === id)
+
+            return (projected?.companyChannel ?? projected?.companyConversation)?.companyId === command.companyId
+          }))
+        }
 
       case 'companyThreadsMore': {
         if (state !== 'ready') {

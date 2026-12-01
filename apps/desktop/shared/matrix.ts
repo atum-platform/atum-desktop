@@ -131,6 +131,7 @@ import type {
   MatrixSubscriptionStart
 } from './matrix-subscriptions'
 import type { MatrixTaskFilesPromise } from './matrix-task-files'
+import type { TeamSpaceSidebarChange, TeamSpaceSidebarSnapshot } from './matrix-team-space-sidebar'
 import type { MatrixTerminalBridge, MatrixTerminalReadRequest, MatrixTerminalTab } from './matrix-terminal'
 import type {
   MatrixVideoConsentAllowResult,
@@ -667,6 +668,8 @@ export interface MatrixSnapshot {
   savedMessages?: MatrixSavedMessagesSnapshot
   /** Private per-account Team space composer drafts from ordinary Matrix account data. */
   drafts?: MatrixDraftsSnapshot
+  /** Private per-account Team Space sidebar categories, one record per company (account data). */
+  teamSpaceSidebar?: TeamSpaceSidebarSnapshot
   /** Matrix-native notes: legacy personal scope plus one independent room per company. */
   notesSelf?: MatrixNotesSelfSnapshot
   /** Bounded recent mentions and participated-thread replies from joined Team Space rooms. */
@@ -1688,6 +1691,11 @@ export type MatrixCommand =
    * homeserver, kept to one company's joined rooms. Answers `MatrixCompanyMentionsPage`. */
   /** `roomIds` as above: only mentions in those rooms come back. */
   | { kind: 'companyMentions'; companyId: string; roomIds: string[]; from?: string }
+  /** One change to this account's Team Space sidebar categories for one company (private account data). */
+  | { kind: 'teamSpaceSidebar'; companyId: string; change: TeamSpaceSidebarChange }
+  /** Mattermost's "Mark category as read": each listed room is read to its newest event. `roomIds` as
+   * above: only rooms the renderer's current Shell directory admits, still joined and bound to `companyId`. */
+  | { kind: 'companyMarkRead'; companyId: string; roomIds: string[] }
   | {
       kind: 'attach'
       roomId: string

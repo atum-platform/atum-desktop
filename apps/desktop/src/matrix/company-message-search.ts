@@ -230,7 +230,8 @@ function loadedSearch(
   client: MatrixClient,
   command: Extract<MatrixCompanyMessageSearchSdkCommand, { kind: 'companyMessageSearch' }>,
   admitted: MatrixCompanyMessageSearchTarget[],
-  senders: string[] | undefined
+  senders: string[] | undefined,
+  excludedSenders: ReadonlySet<string> = new Set()
 ): MatrixCompanyMessageSearchValue {
   const parsed = parseMatrixCompanySearchQuery(command.query)
   const tab = command.tab ?? 'messages'
@@ -253,7 +254,7 @@ function loadedSearch(
       if (!eventId || !EVENT_ID.test(eventId) || !sender || !USER_ID.test(sender) ||
         !Number.isSafeInteger(at) || at < 0 || at > MAX_DATE_MS || event.getType() !== EventType.RoomMessage ||
         event.getWireType() !== EventType.RoomMessage || event.isRedacted() || event.isDecryptionFailure() ||
-        !record(content) || ignored.has(sender) || allowedSenders && !allowedSenders.has(sender) ||
+        !record(content) || ignored.has(sender) || allowedSenders && !allowedSenders.has(sender) || excludedSenders.has(sender) ||
         !matrixCompanySearchDateMatches(at, parsed)) {
         continue
       }
@@ -342,8 +343,11 @@ export async function searchCompanyMessages(
   const authorized = authorizedAll.flatMap(({ target }, index) =>
     plain[index] === true && !encrypted(target.roomId) &&
     boundCompanyRoom(client, { ...target, companyId: command.companyId }) ? [target] : [])
-  const admitted = channelTargets(authorized, parsed.in)
+  // Mattermost's `-in:` leaves those channels out; `-from:` leaves those people out.
+  const leftOut = new Set(parsed.excludedIn.flatMap(name => channelTargets(authorized, name).map(target => target.roomId)))
+  const admitted = channelTargets(authorized, parsed.in).filter(target => !leftOut.has(target.roomId))
   const senders = senderIds(client, admitted, parsed.from, command.senderUserId)
+  const excludedSenders = new Set(parsed.excludedFrom.flatMap(name => senderIds(client, admitted, name, undefined) ?? []))
 
   if (admitted.length === 0) {
     return {
@@ -368,12 +372,13 @@ export async function searchCompanyMessages(
   }
 
   if (matrixCompanySearchNeedsLoadedHistory(parsed, tab)) {
-    return loadedSearch(client, command, admitted, senders)
+    return loadedSearch(client, command, admitted, senders, excludedSenders)
   }
 
   const filter = {
     rooms: admitted.map(room => room.roomId),
     ...(senders ? { senders } : {}),
+    ...(excludedSenders.size ? { not_senders: [...excludedSenders].sort() } : {}),
     types: [EventType.RoomMessage],
     ...(tab === 'files' ? { contains_url: true } : {}),
     limit: command.limit
@@ -427,7 +432,7 @@ export async function searchCompanyMessages(
       return unavailable()
     }
 
-    if (seen.has(eventId) || ignored.has(sender) || encrypted(target.roomId)) {continue}
+    if (seen.has(eventId) || ignored.has(sender) || excludedSenders.has(sender) || encrypted(target.roomId)) {continue}
 
     const threadRootId = threadRoot(content)
 

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -63,6 +63,8 @@ import { matrixCompanyNotesSelf, type MatrixNotesSelfSnapshot } from '../../shar
 import { matrixProfileMxc } from '../../shared/matrix-profile'
 import type { MatrixSavedMessagesSnapshot, MatrixSavedMessageView } from '../../shared/matrix-saved-messages'
 import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
+import { matrixScheduledPostsBridge } from '../../shared/matrix-team-space-scheduled'
+import type { TeamSpaceSidebarSnapshot } from '../../shared/matrix-team-space-sidebar'
 
 import { CompanyAIStatus } from './company-ai-status'
 import { companyAIActivityStatusHidden } from './company-ai-thread-status'
@@ -99,7 +101,7 @@ import { type SendingStanding, sendVerdict } from './team-space/authorize'
 import { $companyBoardLinkRequest, clearCompanyBoardLink } from './team-space/board-links'
 import { type ChannelDialog, ChannelDialogs } from './team-space/channel-dialogs'
 import { type TeamSpaceChannelFacts, TeamSpaceChannelOverview } from './team-space/channel-overview'
-import { ChannelSections } from './team-space/channel-sections'
+import { ChannelSections, ChannelSidebarRow } from './team-space/channel-sections'
 import {
   $companyChannels,
   channelAuthority,
@@ -130,7 +132,7 @@ import {
 import { authorizedCompanyThreads, companyThreadKey, companyThreadsAttention, CompanyThreadsView } from './team-space/company-threads'
 import { companyThreadsCopy } from './team-space/company-threads-copy'
 import { ConversationDialog, type ConversationDialogMode } from './team-space/conversation-dialog'
-import { ConversationSections } from './team-space/conversation-sections'
+import { ConversationSections, ConversationSidebarRow } from './team-space/conversation-sections'
 import {
   $companyConversations,
   clearCompanyConversations,
@@ -182,6 +184,12 @@ import {
 import { teamSpaceRevampCopy } from './team-space/revamp-copy'
 import { SavedMessagesView } from './team-space/saved-messages'
 import { savedMessagesCopy } from './team-space/saved-messages-copy'
+import {
+  teamSpaceCategoryEntries,
+  TeamSpaceCategorySection,
+  teamSpaceCategoryTitle,
+  useTeamSpaceCategories
+} from './team-space/sidebar-categories'
 import { teamSpaceSidebarEntryVisibility } from './team-space/sidebar-entry-visibility'
 import { clearCompanyStanding, publishCompanyStanding } from './team-space/standing-store'
 import { companyTranscriptAdmitted } from './team-space/transcript-admission'
@@ -216,6 +224,8 @@ export interface MatrixCompanyWorkspaceProps {
   savedMessages?: MatrixSavedMessagesSnapshot
   /** Private account-data room/thread drafts; the current platform directory filters the view. */
   drafts?: MatrixDraftsSnapshot
+  /** Private account-data sidebar categories (Mattermost's custom categories), one record per company. */
+  teamSpaceSidebar?: TeamSpaceSidebarSnapshot
   /** Matrix-native notes projection containing one independent lazy room per company. */
   notesSelf?: MatrixNotesSelfSnapshot
   /** The signed-in person's profile squircle, shared with the personal chat roster. */
@@ -274,6 +284,8 @@ export interface MatrixCompanyWorkspaceProps {
   onOpenCompanyDraft?(draft: MatrixDraftRecord, isCurrent?: () => boolean): Promise<void>
   /** Clears a draft whose current platform directory no longer admits its room. */
   onPurgeCompanyDraft?(draft: MatrixDraftRecord): Promise<void>
+  /** Mattermost's "Send now" from Drafts: sends the draft to its still-joined room or thread, then clears it. */
+  onSendCompanyDraft?(draft: MatrixDraftRecord): Promise<void>
   /** Opens the already-authorized Team Space thread named by a board card. */
   onOpenThread?(roomId: string, threadRootEventId: string): void
 }
@@ -377,12 +389,12 @@ function CompanyOverviewFrame({ children, overlay }: { children: ReactNode; over
  */
 export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syncedActivity = [], bridge, fundingEnabled = false, projectSourcesEnabled = false,
     projectReaderEnabled = false, projectsEnabled = false, rooms = [], searchEnabled = false,
-    overviewFallback = false, channelContent, channelFacts, notices, drafts = { records: [], writable: false }, notesSelf, notesSelfAvatar,
+    overviewFallback = false, channelContent, channelFacts, notices, drafts = { records: [], writable: false }, teamSpaceSidebar, notesSelf, notesSelfAvatar,
     onOpenNotesSelf, savedMessages = { records: [], writable: false }, citationSenderName,
     convergenceDelayMs = 1_500, convergenceAttempts = 8,
     onAcceptPrivateCosInvite, onChannelVisibilityChange, onFollowCompanyThread, onOpenActivityItem, onOpenChannel,
     onOpenCompanyDraft, onOpenCompanyThread, onOpenPinned,
-    onOpenSavedMessage, onOpenSearchResult, onOpenThread, onPurgeCompanyDraft, onReadCompanyThread, onLoadOlderCompanyThreads, onLoadOlderCompanyMentions,
+    onOpenSavedMessage, onOpenSearchResult, onOpenThread, onPurgeCompanyDraft, onSendCompanyDraft, onReadCompanyThread, onLoadOlderCompanyThreads, onLoadOlderCompanyMentions,
     onRejectPrivateCosRoom, preferredCompanyId,
     threads = [] }: MatrixCompanyWorkspaceProps) {
   const { locale } = useI18n()
@@ -2037,6 +2049,25 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
   const selfMemberRef = roster.find(row => row.self)?.memberRef
 
+  // Mattermost's custom sidebar categories (audit gap 10): this person's private record for this company.
+  const categories = useTeamSpaceCategories({
+    activeRoomId,
+    companyId: selectedCompanyId ?? '',
+    // The sidebar filter narrows every category alike.
+    entries: teamSpaceCategoryEntries({
+      channels: channelViews ?? [],
+      conversations: profile.conversations ? conversationViews ?? [] : [],
+      defaultChannelName: copy.defaultChannelName,
+      rooms,
+      selfMemberRef,
+      someone: copy.someone
+    }).filter(entry => !sidebarQuery.trim() || entry.title.toLocaleLowerCase(locale).includes(sidebarQuery.trim().toLocaleLowerCase(locale))),
+    locale,
+    names: { favorites: teamCopy.favorites, channels: copy.channels, directMessages: teamCopy.directMessages },
+    rooms,
+    snapshot: teamSpaceSidebar
+  })
+
   const conversationPeople = roster
     .filter(row => row.state === 'active' && !row.self)
     .map(row => ({ memberRef: row.memberRef, name: rosterName(row, copy.someone), handle: row.handle }))
@@ -2288,6 +2319,18 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       return
     }
 
+    if (intent.kind === 'search') {
+      if (messageSearchReady && intent.query.trim()) {openSearchPane(intent.query.trim())}
+
+      return
+    }
+
+    if (intent.kind === 'new-message') {
+      if (profile.conversations && !blocked) {setConversationDialog({ kind: 'new' })}
+
+      return
+    }
+
     if (intent.kind === 'open-wallet') {
       const current = selectedCompanyIdRef.current
 
@@ -2325,7 +2368,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
  return
 
       case 'channel-details':
-        setDialog({ kind: 'details', channelId: intent.channelId, ...(intent.field ? { field: intent.field } : {}) })
+        setDialog({ kind: 'details', channelId: intent.channelId, ...(intent.field ? { field: intent.field } : {}),
+          ...(intent.value !== undefined ? { value: intent.value } : {}) })
 
         return
 
@@ -2573,10 +2617,16 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     />
   ) : undefined
 
+  // Scheduled posts appear only where the platform serves them (Mattermost's Scheduled tab).
+  const scheduledPosts = matrixScheduledPostsBridge(bridge)
   const draftsContent = showingDrafts && selectedCompanyId ? (
     <CompanyDraftsView
       drafts={{ ...drafts, records: authorizedDrafts }}
       key={`${accountKey}:${selectedCompanyId}`}
+      onDelete={onPurgeCompanyDraft ? async draft => {
+        if (!companyDraftFence(draft)()) {throw new Error('matrix_company_draft_unavailable')}
+        await onPurgeCompanyDraft(draft)
+      } : undefined}
       onOpen={async draft => {
         if (!onOpenCompanyDraft) {throw new Error('matrix_company_draft_unavailable')}
         const still = companyDraftFence(draft)
@@ -2586,7 +2636,12 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
         if (still()) {setDraftsOpen(false)}
       }}
+      onSendNow={onSendCompanyDraft ? async draft => {
+        if (!companyDraftFence(draft)()) {throw new Error('matrix_company_draft_unavailable')}
+        await onSendCompanyDraft(draft)
+      } : undefined}
       rooms={activityRooms}
+      scheduled={scheduledPosts ? { bridge: scheduledPosts, companyId: selectedCompanyId } : undefined}
     />
   ) : undefined
 
@@ -3043,6 +3098,169 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     }] : [])
   ]
 
+  // The two default sections, drawn alone (before channel admission) or as categories of the person's sidebar.
+  type SidebarCategorized = Parameters<typeof ChannelSections>[0]['categorized']
+  const channelSectionsFor = (categorized?: SidebarCategorized) => (
+    <ChannelSections
+      abilities={abilities}
+      activeRoomId={activeRoomId}
+      bottom={channelStatus}
+      categorized={categorized}
+      onAcceptInvitation={view => void acceptChannelInvitation(view)}
+      onBrowse={() => setDialog({ kind: 'browse' })}
+      onCreate={() => setDialog({ kind: 'create' })}
+      onOpen={view => {
+        setOverviewCompanyId(undefined)
+        void openChannel(view)
+      }}
+      openingRoomId={openingRoomId}
+      query={sidebarQuery}
+      rooms={rooms}
+      showingOverview={showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts}
+      views={channelViews ?? []}
+    />
+  )
+  const conversationSectionsFor = (categorized?: SidebarCategorized) => (
+    <>
+      <ConversationSections
+        activeRoomId={activeRoomId}
+        busy={blocked || (profile.conversations && !conversationsUsable)}
+        categorized={categorized}
+        conversations={profile.conversations ? conversationViews ?? [] : []}
+        failed={profile.conversations && Boolean(conversationsState?.error || conversationsState?.stale)}
+        loading={profile.conversations && (conversationsState?.loading ?? !conversationsState)}
+        notesAccountKey={`${accountKey}:${selectedCompanyId}`}
+        notesSelf={matrixCompanyNotesSelf(notesSelf, selectedCompanyId)}
+        notesSelfAvatar={notesSelfAvatar}
+        onNew={profile.conversations ? () => setConversationDialog({ kind: 'new' }) : undefined}
+        onOpen={view => void openConversation(view)}
+        onOpenNotesSelf={onOpenNotesSelf ? async () => {
+          if (!selectedCompanyId) {return}
+          patchCompanySpacePreferences(activeCompanyScope, { tab: 'chat' })
+          await onOpenNotesSelf(selectedCompanyId)
+          setOverviewCompanyId(undefined)
+          setActivityOpen(false)
+          setThreadsOpen(false)
+          setSavedOpen(false)
+          setDraftsOpen(false)
+          setCompactPane('content')
+        } : undefined}
+        onOpenPrivateCos={privateCosState ? openPrivateCos : undefined}
+        onRetryPrivateCos={retryPrivateCos}
+        openingRoomId={openingRoomId}
+        privateCos={privateCosState}
+        privateCosAccountKey={`${accountKey}:${selectedCompanyId}`}
+        privateCosStatus={privateCosStatus}
+        query={sidebarQuery}
+        rooms={rooms}
+        selfMemberRef={selfMemberRef}
+        showingOverview={showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts}
+      />
+      {conversationNotice && (
+        <p className="px-2 text-xs text-(--atum-ink-muted)" data-matrix-company-conversation-notice role="status">
+          {teamCopy.conversationNotReady}
+        </p>
+      )}
+    </>
+  )
+  // Categories (Mattermost's custom sidebar) once channel admission is on; before it, the same keyed list
+  // with only the default sections, so nothing remounts (and no click is lost) when the directory arrives.
+  const categoriesOn = Boolean(channelsMode && visibleSnapshot)
+  const legacyChannels = listedCompanies?.length === 0 ? null : (
+    // No company yet: the page offers to make one; an empty Channels heading would say nothing.
+    <div data-matrix-company-channels>
+      <TeamSpaceSidebarSection
+        action={canCreateChannel ? (
+          <Button aria-expanded={channelComposerOpen} aria-label={copy.createChannel} onClick={() => {
+            setChannelComposerOpen(open => !open)
+            setChannelName('')
+          }} size="icon-xs" variant="ghost"><Plus aria-hidden /></Button>
+        ) : undefined}
+        title={copy.channels}
+      >
+        {channelStatus}
+        {channelViews && (channelViews.length === 0 ? (
+          <p className="px-2 py-1 text-sm text-(--atum-ink-muted)">{copy.noChannels}</p>
+        ) : channelViews.map(item => {
+          const label = channelLabel(item)
+          const selected = item.room.state === 'ready' && item.room.roomId === activeRoomId
+          const state = item.state === 'archived' ? 'archived' : item.room.state
+          const badge = item.room.state === 'ready' ? companyRoomBadge(roomsById.get(item.room.roomId)) : null
+
+          return (
+            <div data-matrix-company-channel-row key={item.id}>
+              <TeamSpaceSidebarRow
+                ariaLabel={item.room.state === 'ready' ? copy.openChannel(label) : undefined}
+                disabled={item.room.state !== 'ready'}
+                icon={<Hash />}
+                label={label}
+                muted={Boolean(item.room.state === 'ready' && roomsById.get(item.room.roomId)?.muted)}
+                onSelect={() => {
+                  setOverviewCompanyId(undefined)
+                  void openChannel(item)
+                }}
+                selected={selected && !showingOverview && !showingActivity && !showingThreads && !showingSaved && !showingDrafts}
+                trailing={state === 'ready' ? (badge ? <RosterBadge badge={badge} /> : undefined) : copy.channelState(state)}
+                unread={badge !== null}
+              />
+            </div>
+          )
+        }))}
+        {canCreateChannel && channelComposerOpen && visibleSnapshot && (
+          <form aria-label={copy.createChannel} className="grid gap-2 px-2 pt-2" onSubmit={event => {
+            event.preventDefault()
+            const displayName = channelName.trim()
+
+            if (displayName && !retryMutation) {void runMutation({ action: 'create-channel', companyId: visibleSnapshot.company.id,
+              requestId: requestId(), displayName })}
+          }}>
+            <Input aria-label={copy.channelName} autoFocus disabled={mutationPending} maxLength={160}
+              onChange={event => setChannelName(event.target.value)} value={channelName} />
+            <div className="flex gap-1">
+              <Button disabled={mutationPending || Boolean(retryMutation) || !channelName.trim()} size="sm" type="submit">{copy.createChannel}</Button>
+              <Button onClick={() => setChannelComposerOpen(false)} size="sm" type="button" variant="text">{copy.cancel}</Button>
+            </div>
+          </form>
+        )}
+      </TeamSpaceSidebarSection>
+    </div>
+  )
+  const sidebarSections = categories.layout.map(section => {
+    const chrome = categories.sectionChrome(section)
+    const categorized = categoriesOn ? { section: chrome, row: categories.rowFor } : undefined
+
+    if (section.category.kind === 'channels') {
+      return <Fragment key={section.category.id}>{channelsMode ? channelSectionsFor(categorized) : legacyChannels}</Fragment>
+    }
+
+    if (section.category.kind === 'direct_messages') {
+      return visibleSnapshot ? <Fragment key={section.category.id}>{conversationSectionsFor(categorized)}</Fragment> : null
+    }
+
+    if (!categoriesOn) {return null}
+
+    // Favorites shows only when something is in it (Mattermost); a custom category always shows.
+    if (section.category.kind === 'favorites' && section.entries.length === 0) {return null}
+
+    return (
+      <TeamSpaceCategorySection chrome={chrome} key={section.category.id} renderRow={entry => entry.view.type === 'channel' ? (
+        <ChannelSidebarRow chrome={categories.rowFor(entry.roomId)} key={entry.roomId} label={entry.title}
+          onOpen={view => {
+            setOverviewCompanyId(undefined)
+            void openChannel(view)
+          }} room={roomsById.get(entry.roomId)}
+          selected={entry.roomId === activeRoomId && !(showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts)}
+          view={entry.view.view} />
+      ) : (
+        <ConversationSidebarRow busy={blocked || (profile.conversations && !conversationsUsable)} chrome={categories.rowFor(entry.roomId)}
+          key={entry.roomId} onOpen={view => void openConversation(view)} room={roomsById.get(entry.roomId)}
+          selected={entry.roomId === activeRoomId && !(showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts)}
+          selfMemberRef={selfMemberRef} title={entry.title} view={entry.view.view} />
+      )} section={section}
+      title={teamSpaceCategoryTitle(section.category, { favorites: teamCopy.favorites, channels: copy.channels, directMessages: teamCopy.directMessages })} />
+    )
+  })
+
   return (
     <section aria-label={copy.title} className="relative flex min-h-0 flex-1 overflow-hidden" data-matrix-company-workspace>
       <PrivateCosAutoJoin
@@ -3198,6 +3416,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         </div>}
         {sidebarEntries.drafts && <div data-matrix-drafts-entry>
           <TeamSpaceSidebarRow
+            ariaLabel={draftsCopy(locale).title}
             icon={<PencilLine />}
             label={draftsCopy(locale).title}
             onSelect={() => {
@@ -3211,128 +3430,11 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
               if (compact) {setCompactPane('content')}
             }}
             selected={showingDrafts}
+            trailing={authorizedDrafts.length ? String(authorizedDrafts.length) : undefined}
           />
         </div>}
-        {channelsMode ? (
-          <ChannelSections
-            abilities={abilities}
-            activeRoomId={activeRoomId}
-            bottom={channelStatus}
-            onAcceptInvitation={view => void acceptChannelInvitation(view)}
-            onBrowse={() => setDialog({ kind: 'browse' })}
-            onCreate={() => setDialog({ kind: 'create' })}
-            onOpen={view => {
-              setOverviewCompanyId(undefined)
-              void openChannel(view)
-            }}
-            openingRoomId={openingRoomId}
-            query={sidebarQuery}
-            rooms={rooms}
-            showingOverview={showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts}
-            views={channelViews ?? []}
-          />
-        ) : listedCompanies?.length === 0 ? null : (
-        // No company yet: the page offers to make one; an empty Channels heading would say nothing.
-        <div data-matrix-company-channels>
-          <TeamSpaceSidebarSection
-            action={canCreateChannel ? (
-              <Button aria-expanded={channelComposerOpen} aria-label={copy.createChannel} onClick={() => {
-                setChannelComposerOpen(open => !open)
-                setChannelName('')
-              }} size="icon-xs" variant="ghost"><Plus aria-hidden /></Button>
-            ) : undefined}
-            title={copy.channels}
-          >
-            {channelStatus}
-            {channelViews && (channelViews.length === 0 ? (
-              <p className="px-2 py-1 text-sm text-(--atum-ink-muted)">{copy.noChannels}</p>
-            ) : channelViews.map(item => {
-              const label = channelLabel(item)
-              const selected = item.room.state === 'ready' && item.room.roomId === activeRoomId
-              const state = item.state === 'archived' ? 'archived' : item.room.state
-              const badge = item.room.state === 'ready' ? companyRoomBadge(roomsById.get(item.room.roomId)) : null
-
-              return (
-                <div data-matrix-company-channel-row key={item.id}>
-                  <TeamSpaceSidebarRow
-                    ariaLabel={item.room.state === 'ready' ? copy.openChannel(label) : undefined}
-                    disabled={item.room.state !== 'ready'}
-                    icon={<Hash />}
-                    label={label}
-                    muted={Boolean(item.room.state === 'ready' && roomsById.get(item.room.roomId)?.muted)}
-                    onSelect={() => {
-                      setOverviewCompanyId(undefined)
-                      void openChannel(item)
-                    }}
-                    selected={selected && !showingOverview && !showingActivity && !showingThreads && !showingSaved && !showingDrafts}
-                    trailing={state === 'ready' ? (badge ? <RosterBadge badge={badge} /> : undefined) : copy.channelState(state)}
-                    unread={badge !== null}
-                  />
-                </div>
-              )
-            }))}
-            {canCreateChannel && channelComposerOpen && visibleSnapshot && (
-              <form aria-label={copy.createChannel} className="grid gap-2 px-2 pt-2" onSubmit={event => {
-                event.preventDefault()
-                const displayName = channelName.trim()
-
-                if (displayName && !retryMutation) {void runMutation({ action: 'create-channel', companyId: visibleSnapshot.company.id,
-                  requestId: requestId(), displayName })}
-              }}>
-                <Input aria-label={copy.channelName} autoFocus disabled={mutationPending} maxLength={160}
-                  onChange={event => setChannelName(event.target.value)} value={channelName} />
-                <div className="flex gap-1">
-                  <Button disabled={mutationPending || Boolean(retryMutation) || !channelName.trim()} size="sm" type="submit">{copy.createChannel}</Button>
-                  <Button onClick={() => setChannelComposerOpen(false)} size="sm" type="button" variant="text">{copy.cancel}</Button>
-                </div>
-              </form>
-            )}
-          </TeamSpaceSidebarSection>
-        </div>
-        )}
-
-        {visibleSnapshot && (
-          <>
-            <ConversationSections
-              activeRoomId={activeRoomId}
-              busy={blocked || (profile.conversations && !conversationsUsable)}
-              conversations={profile.conversations ? conversationViews ?? [] : []}
-              failed={profile.conversations && Boolean(conversationsState?.error || conversationsState?.stale)}
-              loading={profile.conversations && (conversationsState?.loading ?? !conversationsState)}
-              notesAccountKey={`${accountKey}:${selectedCompanyId}`}
-              notesSelf={matrixCompanyNotesSelf(notesSelf, selectedCompanyId)}
-              notesSelfAvatar={notesSelfAvatar}
-              onNew={profile.conversations ? () => setConversationDialog({ kind: 'new' }) : undefined}
-              onOpen={view => void openConversation(view)}
-              onOpenNotesSelf={onOpenNotesSelf ? async () => {
-                if (!selectedCompanyId) {return}
-                patchCompanySpacePreferences(activeCompanyScope, { tab: 'chat' })
-                await onOpenNotesSelf(selectedCompanyId)
-                setOverviewCompanyId(undefined)
-                setActivityOpen(false)
-                setThreadsOpen(false)
-                setSavedOpen(false)
-                setDraftsOpen(false)
-                setCompactPane('content')
-              } : undefined}
-              onOpenPrivateCos={privateCosState ? openPrivateCos : undefined}
-              onRetryPrivateCos={retryPrivateCos}
-              openingRoomId={openingRoomId}
-              privateCos={privateCosState}
-              privateCosAccountKey={`${accountKey}:${selectedCompanyId}`}
-              privateCosStatus={privateCosStatus}
-              query={sidebarQuery}
-              rooms={rooms}
-              selfMemberRef={selfMemberRef}
-              showingOverview={showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts}
-            />
-            {conversationNotice && (
-              <p className="px-2 text-xs text-(--atum-ink-muted)" data-matrix-company-conversation-notice role="status">
-                {teamCopy.conversationNotReady}
-              </p>
-            )}
-          </>
-        )}
+        {sidebarSections}
+        {categoriesOn && categories.dialogs}
       </TeamSpaceSidebar>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-matrix-company-content
@@ -3808,7 +3910,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
             <CompanySearch
+              accountKey={accountKey}
               bridge={{ search: bridge.search!, open: bridge.open! }}
+              channels={(channelViews ?? []).filter(view => view.admission?.state !== 'invited').map(channelLabel).filter(name => !/\s/u.test(name))}
               companyId={visibleSnapshot.company.id}
               copy={copy}
               initialQuery={searchPane.query}
@@ -3820,6 +3924,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
                 if (compact) {setSearchPane(undefined)}
               }}
               pane
+              people={roster.flatMap(row => row.handle && row.state === 'active' ? [{ handle: row.handle, name: rosterName(row, copy.someone) }] : [])}
             />
           </div>
         </aside>

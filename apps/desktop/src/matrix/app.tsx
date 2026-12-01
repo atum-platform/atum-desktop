@@ -151,6 +151,7 @@ import type { MatrixSavedMessagesSnapshot } from '../../shared/matrix-saved-mess
 import { isMatrixVerificationPending } from '../../shared/matrix-security'
 import { matrixFoldSubscriptionFallbacks, matrixLatestAnswerFallback } from '../../shared/matrix-subscription-fallback'
 import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
+import { matrixScheduledPostsBridge } from '../../shared/matrix-team-space-scheduled'
 import {
   isMatrixTransientLine,
   matrixHideEndedTransientLines,
@@ -543,7 +544,7 @@ import { useTeamSpaceDetailPane } from './team-space/detail-pane'
 import { activateTeamSpaceCacheAccount } from './team-space/directory-store'
 import { type FormattedText } from './team-space/formatting'
 import { TeamSpaceFormattingBar, TeamSpaceFormattingToggle } from './team-space/formatting-bar'
-import { companyShortcutHandlers } from './team-space/intents'
+import { companyShortcutHandlers, requestTeamSpaceIntent } from './team-space/intents'
 import {
   $companyInviteInbox,
   pendingCompanyInvitations,
@@ -582,6 +583,9 @@ import {
 import { teamSpaceReplyActions } from './team-space/reply-target'
 import { teamSpaceRevampCopy } from './team-space/revamp-copy'
 import { useSavedMessagesCopy } from './team-space/saved-messages-copy'
+import { ScheduleSendMenu } from './team-space/scheduled-posts'
+import { parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions, teamSpaceSlashSuggestions } from './team-space/slash-commands'
+import { slashCommandsCopy } from './team-space/slash-commands-copy'
 import { useCompanyChannelFacts } from './team-space/use-channel-facts'
 import { MatrixTerminalOffers } from './terminal'
 import { prepareMatrixDocumentClose, runMatrixCommand } from './text-document-actions'
@@ -2450,6 +2454,9 @@ function MatrixComposer({
   const companyConversation = isCompanyConversationRoom(room)
   // A company channel or conversation: Slack's formatting and mention affordances sit over the box.
   const teamSpaceBox = companyChannel || companyConversation
+  // Scheduled posts: only where main serves the platform's contract (absent today, so nothing shows).
+  const scheduledPosts = teamSpaceBox ? matrixScheduledPostsBridge(window.atumMatrix?.companies) : undefined
+  const scheduleCompanyId = room.companyChannel?.companyId ?? room.companyConversation?.companyId
   // The company's private Chief of Staff chat: an ordinary company-room send that names the Chief of Staff
   // (the SDK adds its mention), never the person's own assistant's path.
   const privateCos = isCompanyPrivateCosClaim(room)
@@ -2563,6 +2570,8 @@ function MatrixComposer({
   const draftWriter = useMatrixDraftWriter(snapshot.identity, draftTarget, initialDraft)
   const syncedDraft = draftTarget ? matrixDraftText(snapshot.drafts, draftTarget) : ''
   const [mentionCursor, setMentionCursor] = useState(initialDraft.length)
+  // Mattermost's built-in slash commands in Team Space: what a command could not do is said here.
+  const [slashNotice, setSlashNotice] = useState<string | null>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [selectedHumanMentions, setSelectedHumanMentions] = useState<ReadonlySet<string>>(() => new Set())
   // What was in the box before an edit took it over; it comes back when the edit ends.
@@ -3769,8 +3778,39 @@ function MatrixComposer({
 
   // The box's words (the runtime has already emptied it) and its staged file go out. The reply
   // bar goes once its message went out; a failure keeps it, and the words go back in the box.
-  const submitBox = async (body: string) => {
+  const submitBox = async (typed: string) => {
     const replying = mode?.kind === 'reply' ? mode.message : undefined
+    const slash = teamSpaceBox && mode?.kind !== 'edit' && !staged ? parseTeamSpaceSlash(typed.trim()) : null
+    const keep = (line: string) => {
+      composer.current?.setText(typed)
+      updateDraftText(typed)
+      setSlashNotice(line)
+    }
+
+    setSlashNotice(null)
+
+    if (slash?.kind === 'unknown') {
+      keep(slashCommandsCopy(locale).unknown(slash.name))
+
+      return
+    }
+
+    if (slash?.kind === 'command') {
+      const outcome = await runTeamSpaceSlash(slash, {
+        roomId: room.id,
+        muted: Boolean(room.muted),
+        ...(room.companyChannel ? { channelId: room.companyChannel.channelId } : {}),
+        ...(room.companyConversation ? { conversationId: room.companyConversation.conversationId } : {})
+      }, teamSpaceSlashActions(snapshot, runMatrixCommand, requestTeamSpaceIntent))
+
+      if (outcome === 'done') {clearDraftText()}
+      else {keep(outcome === 'automatic' ? slashCommandsCopy(locale).automatic : slashCommandsCopy(locale).notHere(slash.name))}
+
+      return
+    }
+
+    // `//text` sends `/text` (Mattermost's escape).
+    const body = slash?.kind === 'text' ? slash.body : typed
 
     if (await sendMessage(body, staged, { reply: replying })) {
       clearDraftText()
@@ -4261,6 +4301,23 @@ function MatrixComposer({
                     label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
                     onSendFile={() => void sendMessage('', staged).catch(() => {})}
                   />
+                  {/* Mattermost's split Send: schedule this message, where the platform serves scheduled posts. */}
+                  {teamSpaceBox && scheduledPosts && scheduleCompanyId && !mode && !staged && (
+                    <ScheduleSendMenu disabled={disabled || paused || sending || !draftText.trim()} onSchedule={async at => {
+                      const result = await scheduledPosts.schedule({
+                        companyId: scheduleCompanyId,
+                        roomId: room.id,
+                        ...(threadRootId ? { threadRootId } : {}),
+                        body: draftText.trim(),
+                        scheduledAt: at,
+                        requestId: globalThis.crypto.randomUUID()
+                      })
+
+                      if (!result.ok) {throw new Error(result.error)}
+                      composer.current?.setText('')
+                      clearDraftText()
+                    }} />
+                  )}
                 </>
               )}
             </>
@@ -4498,6 +4555,27 @@ function MatrixComposer({
             companyAINotice ? (
               <>
                 {notice}
+                {slashNotice && (
+                  <p className="px-3 pt-2 text-xs text-(--atum-ink-muted)" data-team-space-slash-notice role="status">{slashNotice}</p>
+                )}
+                {teamSpaceBox && !mode && teamSpaceSlashSuggestions(draftText).length > 0 && (
+                  <div aria-label={slashCommandsCopy(locale).label} className="px-1 pt-1" data-team-space-slash-menu role="listbox">
+                    {teamSpaceSlashSuggestions(draftText).map(name => (
+                      <button aria-selected={false} className="flex w-full items-baseline gap-2 rounded-(--atum-r-control) px-2 py-1.5 text-start hover:bg-(--atum-hover)"
+                        key={name} onMouseDown={event => {
+                          event.preventDefault()
+                          composer.current?.setText(`/${name} `)
+                          updateDraftText(`/${name} `)
+                        }} role="option" type="button">
+                        <span className="text-sm font-medium text-(--atum-ink)">/{name}</span>
+                        {slashCommandsCopy(locale).args[name] && (
+                          <span className="text-xs text-(--atum-ink-muted)">{slashCommandsCopy(locale).args[name]}</span>
+                        )}
+                        <span className="min-w-0 truncate text-xs text-(--atum-ink-muted)">{slashCommandsCopy(locale).hint[name]}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {(mentionOptions.length > 0 || companyAINotice) && (
                   <TeamSpaceMentionMenu
                     companyAINotice={companyAINotice}

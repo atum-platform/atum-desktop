@@ -283,6 +283,20 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     }
   }, [accountKey, props.snapshot.identity])
 
+  // Mattermost's "Send now" from Drafts: the same send a composer makes, to the draft's still-joined room or
+  // thread, then the draft is cleared on every device.
+  const sendCompanyDraft = useCallback(async (draft: MatrixDraftRecord) => {
+    const room = props.snapshot.rooms.find(value => value.id === draft.room_id)
+    const body = draft.text.trim()
+
+    if (!body || room?.membership !== 'join' || !(room.companyChannel ?? room.companyConversation) || accountKeyRef.current !== accountKey) {
+      throw new Error('MATRIX_COMPANY_DRAFT_UNAVAILABLE')
+    }
+
+    await runMatrixCommand({ kind: 'send', roomId: draft.room_id, body, ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {}) })
+    await purgeCompanyDraft(draft)
+  }, [accountKey, props.snapshot.rooms, purgeCompanyDraft])
+
   const readCompanyThread = useCallback(async (thread: MatrixCompanyThread, isCurrent?: () => boolean) => {
     if (!currentCompanyThreadRoom(thread, isCurrent) || isCurrent?.() === false) {return}
     await runMatrixCommand({ kind: 'threadRead', roomId: thread.roomId, rootId: thread.root.id })
@@ -448,6 +462,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       onPurgeCompanyDraft={purgeCompanyDraft}
       onReadCompanyThread={readCompanyThread}
       onRejectPrivateCosRoom={rejectPrivateCosRoom}
+      onSendCompanyDraft={sendCompanyDraft}
       preferredCompanyId={
         props.snapshot.rooms.find(room => room.id === props.snapshot.roomId)?.companyChannel?.companyId ??
         props.snapshot.rooms.find(room => room.id === props.snapshot.roomId)?.companyConversation?.companyId ??
@@ -460,6 +475,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       rooms={props.snapshot.rooms}
       savedMessages={props.snapshot.savedMessages}
       searchEnabled
+      teamSpaceSidebar={props.snapshot.teamSpaceSidebar}
       threads={props.snapshot.companyThreads}
     />
   )

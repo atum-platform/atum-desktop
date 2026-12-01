@@ -161,7 +161,7 @@ async function openCompanySearch(company: string, query = 'la') {
   fireEvent.change(box, { target: { value: query } })
   fireEvent.keyDown(box, { key: 'Enter' })
 
-  return screen.findByRole('textbox', { name: 'Search company messages' })
+  return screen.findByRole('combobox', { name: 'Search company messages' })
 }
 
 async function openCompany(name: string) {
@@ -376,7 +376,7 @@ describe('MatrixCompanyWorkspace', () => {
     expect(tabs.map(tab => tab.textContent)).toEqual(expect.arrayContaining(['Workspace', 'AI']))
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true')
     expect(sheet.querySelector('[data-company-ai-setting]')).toBeNull()
-    expect(within(sheet).queryByRole('textbox', { name: 'Search company messages' })).toBeNull()
+    expect(within(sheet).queryByRole('combobox', { name: 'Search company messages' })).toBeNull()
 
     fireEvent.click(within(sections).getByRole('tab', { name: 'AI' }))
     expect(within(sections).getByRole('tab', { name: 'AI' }).getAttribute('aria-selected')).toBe('true')

@@ -249,13 +249,13 @@ describe('company search', () => {
     fireEvent.keyDown(await screen.findByRole('button', { name: 'Acme' }), { key: 'Enter' })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Company overview' }))
     await screen.findByRole('dialog', { name: 'Company overview' })
-    expect(screen.queryByRole('textbox', { name: 'Search company messages' })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Search company messages' })).toBeNull()
 
     const box = screen.getByRole('textbox', { name: 'Search Acme' })
     fireEvent.change(box, { target: { value: 'launch' } })
     fireEvent.click(screen.getByRole('button', { name: 'Search messages for “launch”' }))
     const pane = await screen.findByRole('complementary', { name: 'Search company messages' })
-    expect((within(pane).getByRole('textbox', { name: 'Search company messages' }) as HTMLInputElement).value).toBe('launch')
+    expect((within(pane).getByRole('combobox', { name: 'Search company messages' }) as HTMLInputElement).value).toBe('launch')
   })
 
   it('has no search surface while search is off or the bridge lacks it', async () => {

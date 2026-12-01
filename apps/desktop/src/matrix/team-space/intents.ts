@@ -15,7 +15,7 @@ export type TeamSpaceIntent =
   | { kind: 'create-channel' }
   | { kind: 'invite-members' }
   /** `field` opens the details on that field (the channel intro's "Add a description"). */
-  | { kind: 'channel-details'; channelId: string; field?: 'purpose' }
+  | { kind: 'channel-details'; channelId: string; field?: 'purpose' | 'topic' | 'name'; value?: string }
   | { kind: 'channel-members'; channelId: string }
   | { kind: 'add-people'; channelId: string }
   | { kind: 'leave-channel'; channelId: string }
@@ -26,6 +26,10 @@ export type TeamSpaceIntent =
   | { kind: 'conversation-add-people'; conversationId: string }
   | { kind: 'conversation-hide'; conversationId: string }
   | { kind: 'switch-company'; to: CompanyTarget }
+  /** `/search words`: the company search pane, asked for those words. */
+  | { kind: 'search'; query: string }
+  /** `/msg @someone`: New message, with that person chosen when the company has them. */
+  | { kind: 'new-message'; handle?: string }
   /** A Chief of Staff thread line said the company is out of Protons: the owner opens its wallet. */
   | { kind: 'open-wallet'; companyId: string }
 

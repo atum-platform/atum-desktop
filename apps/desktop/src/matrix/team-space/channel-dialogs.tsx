@@ -16,7 +16,7 @@ import { channelFactsOf, type CompanyChannelView, isDefaultChannel, type RosterM
 export type ChannelDialog =
   | { kind: 'browse' }
   | { kind: 'create' }
-  | { kind: 'details'; channelId: string; field?: 'purpose' }
+  | { kind: 'details'; channelId: string; field?: 'purpose' | 'topic' | 'name'; value?: string }
   | { kind: 'members' | 'members-panel' | 'leave' | 'archive' | 'visibility'; channelId: string }
 
 export interface ChannelDialogsProps {
@@ -151,6 +151,7 @@ export function ChannelDialogs({
           onChanged={onChanged}
           onClose={close}
           open
+          prefill={dialog.value}
         />
       )}
       <ChannelMembersDialog

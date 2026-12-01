@@ -537,6 +537,18 @@ describe('Matrix boundary', () => {
     })
     expect(parseMatrixCommand({ kind: 'send', roomId: '!r:test', body: 'hi', roomMention: 'yes' }))
       .toEqual({ kind: 'send', roomId: '!r:test', body: 'hi' })
+    expect(parseMatrixCommand({
+      kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'move', roomIds: ['!a:test'], categoryId: 'design', before: '!b:test', extra: 1 }
+    })).toEqual({ kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'move', roomIds: ['!a:test'], categoryId: 'design', before: '!b:test' } })
+    expect(parseMatrixCommand({ kind: 'companyMarkRead', companyId: 'c1', roomIds: ['!a:test'] }))
+      .toEqual({ kind: 'companyMarkRead', companyId: 'c1', roomIds: ['!a:test'] })
+    // Mark category read is a company read too: the company and its admitted rooms, or nothing.
+    for (const command of [
+      { kind: 'companyMarkRead', roomIds: ['!a:test'] },
+      { kind: 'companyMarkRead', companyId: 'c1', roomIds: [] }
+    ]) {
+      expect(() => parseMatrixCommand(command)).toThrow('matrix_command_invalid')
+    }
     expect(parseMatrixCommand({ kind: 'markUnreadFrom', roomId: '!r:test', eventId: '$m', extra: true })).toEqual({
       kind: 'markUnreadFrom',
       roomId: '!r:test',
@@ -575,6 +587,13 @@ describe('Matrix boundary', () => {
       { kind: 'companyThreadsMore', roomIds: ['!a:test', '!a:test'] },
       { kind: 'companyThreadsMore', roomIds: Array.from({ length: 501 }, (_, i) => `!r${i}:test`) },
       { kind: 'markUnreadFrom', roomId: '!r:test' },
+      { kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'create', id: 'x', name: '   ' } },
+      { kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'move', roomIds: ['#alias:test'], categoryId: 'x' } },
+      { kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'dmLimit', limit: 7 } },
+      { kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'erase' } },
+      { kind: 'teamSpaceSidebar', change: { kind: 'delete', categoryId: 'x' } },
+      { kind: 'companyMarkRead', roomIds: [] },
+      { kind: 'companyMarkRead', roomIds: ['!a:test', '!a:test'] },
       { kind: 'threadFollow', roomId: '!r:test', rootId: '$root', followed: 'yes' },
       { kind: 'threadFollow', roomId: '!r:test', rootId: '~local', followed: true },
       { kind: 'threadRead', roomId: '!r:test', rootId: 'root' },

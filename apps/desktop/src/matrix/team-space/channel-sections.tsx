@@ -18,6 +18,7 @@ import { TeamSpaceSidebarRow, TeamSpaceSidebarSection } from '../team-space-side
 import type { CompanyAbilities } from './abilities'
 import { useTeamSpaceCopy } from './copy'
 import { teamSpaceRevampCopy } from './revamp-copy'
+import type { TeamSpaceRowChrome, TeamSpaceSectionChrome } from './sidebar-categories'
 import { type CompanyChannelView, isDefaultChannel, sortChannels } from './views'
 
 export interface ChannelSectionsProps {
@@ -37,6 +38,51 @@ export interface ChannelSectionsProps {
   top?: ReactNode
   /** Loading and failure lines sit under the rows. */
   bottom?: ReactNode
+  /**
+   * The person's sidebar categories (Mattermost's custom categories): the Channels section takes its
+   * menu, collapse, order and drop target from its category, and Favorites are drawn by the caller.
+   */
+  categorized?: {
+    section: TeamSpaceSectionChrome
+    row(roomId: string): TeamSpaceRowChrome | undefined
+  }
+}
+
+export interface ChannelSidebarRowProps {
+  view: CompanyChannelView
+  room?: MatrixRoom
+  label: string
+  selected: boolean
+  onOpen(view: CompanyChannelView): void
+  chrome?: TeamSpaceRowChrome
+}
+
+/** One channel in the sidebar: # or a lock, its name, and its badge (Slack's channel row). */
+export function ChannelSidebarRow({ chrome, label, onOpen, room, selected, view }: ChannelSidebarRowProps) {
+  const { company, team } = useTeamSpaceCopy()
+  const ready = view.room.state === 'ready'
+  const badge = ready ? companyRoomBadge(room) : null
+  const state = view.state === 'archived' ? 'archived' : view.room.state
+  const Icon = view.visibility === 'private' ? Lock : Hash
+
+  return (
+    <div data-channel-visibility={view.visibility} data-matrix-company-channel-row>
+      <TeamSpaceSidebarRow
+        ariaLabel={ready ? (view.visibility === 'private' ? `${company.openChannel(label)} · ${team.privateChannel}` : company.openChannel(label)) : undefined}
+        disabled={!ready}
+        dragRoomId={ready && view.state !== 'archived' ? chrome?.dragRoomId : undefined}
+        icon={<Icon />}
+        label={label}
+        menu={ready && view.state !== 'archived' ? chrome?.menu : undefined}
+        muted={Boolean(ready && room?.muted)}
+        onDropRoom={chrome?.onDropRoom}
+        onSelect={() => onOpen(view)}
+        selected={selected}
+        trailing={state === 'ready' ? (badge ? <RosterBadge badge={badge} /> : undefined) : company.channelState(state)}
+        unread={badge !== null}
+      />
+    </div>
+  )
 }
 
 /**
@@ -49,6 +95,7 @@ export function ChannelSections({
   abilities,
   activeRoomId,
   bottom,
+  categorized,
   onAcceptInvitation,
   onBrowse,
   onCreate,
@@ -73,31 +120,25 @@ export function ChannelSections({
     return !needle || (isDefaultChannel(view) ? company.defaultChannelName : view.displayName).toLocaleLowerCase(locale).includes(needle)
   })
 
-  const favorites = matched.filter(view => roomOf(view)?.favourite)
-  const channels = matched.filter(view => !roomOf(view)?.favourite)
+  const roomIdOf = (view: CompanyChannelView) => view.room.state === 'ready' ? view.room.roomId : undefined
+  const shownAt = new Map(categorized?.section.shown.map((roomId, index) => [roomId, index]))
+  const favorites = categorized ? [] : matched.filter(view => roomOf(view)?.favourite)
+  const channels = categorized
+    ? [
+        // Ready channels in the category's order; one still being set up waits at the end, open only.
+        ...matched.filter(view => shownAt.has(roomIdOf(view) ?? '')).sort((left, right) =>
+          shownAt.get(roomIdOf(left)!)! - shownAt.get(roomIdOf(right)!)!),
+        ...(categorized.section.open ? matched.filter(view => !roomIdOf(view)) : [])
+      ]
+    : matched.filter(view => !roomOf(view)?.favourite)
 
   const row = (view: CompanyChannelView) => {
     const label = isDefaultChannel(view) ? company.defaultChannelName : view.displayName
-    const ready = view.room.state === 'ready'
-    const selected = ready && view.room.roomId === activeRoomId && !showingOverview
-    const badge = ready ? companyRoomBadge(roomOf(view)) : null
-    const state = view.state === 'archived' ? 'archived' : view.room.state
-    const Icon = view.visibility === 'private' ? Lock : Hash
+    const roomId = roomIdOf(view)
 
     return (
-      <div data-channel-visibility={view.visibility} data-matrix-company-channel-row key={view.id}>
-        <TeamSpaceSidebarRow
-          ariaLabel={ready ? (view.visibility === 'private' ? `${company.openChannel(label)} · ${team.privateChannel}` : company.openChannel(label)) : undefined}
-          disabled={!ready}
-          icon={<Icon />}
-          label={label}
-          muted={Boolean(ready && roomOf(view)?.muted)}
-          onSelect={() => onOpen(view)}
-          selected={selected}
-          trailing={state === 'ready' ? (badge ? <RosterBadge badge={badge} /> : undefined) : company.channelState(state)}
-          unread={badge !== null}
-        />
-      </div>
+      <ChannelSidebarRow chrome={roomId ? categorized?.row(roomId) : undefined} key={view.id} label={label} onOpen={onOpen}
+        room={roomOf(view)} selected={Boolean(roomId && roomId === activeRoomId && !showingOverview)} view={view} />
     )
   }
 
@@ -147,10 +188,16 @@ export function ChannelSections({
               </DropdownMenuTrigger>
             </Tip>
           ) : undefined}
+          keepContent={Boolean(categorized)}
+          menu={categorized?.section.menu}
+          muted={categorized?.section.muted}
+          onDropRoom={categorized?.section.onDropRoom}
+          onOpenChange={categorized?.section.onOpenChange}
+          open={categorized?.section.open}
           title={company.channels}
         >
           {top}
-          {channels.length === 0 && favorites.length === 0 && invited.length === 0 && archived.length === 0 && (
+          {(!categorized || live.length === 0 || (query.trim() !== '' && matched.length === 0)) && channels.length === 0 && favorites.length === 0 && invited.length === 0 && archived.length === 0 && (
             <p className="px-2 py-1 text-sm text-(--atum-ink-muted)">
               {query.trim() && live.length > 0 ? teamSpaceRevampCopy(locale).noMatches : company.noChannels}
             </p>

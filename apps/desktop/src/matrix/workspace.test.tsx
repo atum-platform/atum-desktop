@@ -577,7 +577,7 @@ it('does not offer company message search in this release', async () => {
     </I18nProvider>
   )
   expect(await screen.findByRole('button', { name: 'Open # decisions' })).toBeTruthy()
-  expect(screen.queryByRole('textbox', { name: 'Search company messages' })).toBeNull()
+  expect(screen.queryByRole('combobox', { name: 'Search company messages' })).toBeNull()
 })
 
 it('does not finish opening an old account’s channel after an account switch', async () => {

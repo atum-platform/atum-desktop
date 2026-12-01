@@ -157,7 +157,7 @@ describe('company exact message search', () => {
     expect(searchRoomEvents).toHaveBeenCalledWith(expect.objectContaining({ term: 'launch plan' }))
   })
 
-  it('applies before: and after: to loaded message timestamps', async () => {
+  it('applies before: and after: to loaded message timestamps, each leaving its own day out (Mattermost)', async () => {
     const inside = event('$inside', roomId, 'Launch plan')
     inside.event.origin_server_ts = new Date(2026, 9, 30, 12).getTime()
     const outside = event('$outside', roomId, 'Launch plan')
@@ -168,9 +168,28 @@ describe('company exact message search', () => {
     })) } as never
 
     await expect(searchCompanyMessages(client, { kind: 'companyMessageSearch', companyId,
-      query: 'launch after:2026-10-30 before:2026-10-31', limit: 25, rooms: [target()] })).resolves.toMatchObject({
+      query: 'launch after:2026-10-29 before:2026-10-31', limit: 25, rooms: [target()] })).resolves.toMatchObject({
       coverage: { source: 'server' }, results: [{ eventId: '$inside' }]
     })
+    await expect(searchCompanyMessages(client, { kind: 'companyMessageSearch', companyId,
+      query: 'launch on:2026-10-31', limit: 25, rooms: [target()] })).resolves.toMatchObject({
+      results: [{ eventId: '$outside' }]
+    })
+  })
+
+  it('leaves out -from: people on the server and in the answer', async () => {
+    const joined = room(roomId, channelId)
+    const mine = event('$mine', roomId, 'Launch plan')
+    mine.event.sender = '@me:test'
+    const searchRoomEvents = vi.fn(async () => ({ results: [event(), mine].map(value => ({ context: { getEvent: () => value } })), highlights: [] }))
+    const client = { getRoom: () => joined, getUserId: () => '@me:test', searchRoomEvents } as never
+
+    const value = await searchCompanyMessages(client, {
+      kind: 'companyMessageSearch', companyId, query: 'launch -from:me', limit: 25, rooms: [target()]
+    })
+
+    expect(value.results.map(result => result.eventId)).not.toContain('$mine')
+    expect(searchRoomEvents).toHaveBeenCalledWith(expect.objectContaining({ filter: expect.objectContaining({ not_senders: ['@me:test'] }) }))
   })
 
   it('maps from: and in: onto Matrix sender and room filters when one plain term stays server-side', async () => {
