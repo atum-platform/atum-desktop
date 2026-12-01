@@ -3,10 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { MatrixCompanyRequest } from '../../../shared/matrix-company'
 
-import { $composerRestore } from './composer-restore'
+import { $composerRestore, composerRestoreKey } from './composer-restore'
 import { $companyConversations, loadCompanyConversations } from './conversations-store'
 import { loadTeamSpaceDiscovery } from './discovery-store'
-import { requestTeamSpaceIntent } from './intents'
+import { $teamSpaceIntent, handOffTeamSpaceIntent, requestTeamSpaceIntent } from './intents'
 import { teamSpaceKey } from './keys'
 import {
   CHANNEL_IDS,
@@ -347,7 +347,10 @@ describe('/msg and /join carry their words (review round 3)', () => {
     renderTeamSpace(source, { onOpenChannel, rooms: [conversationRoom(withBao.id)] })
     await row('Bảo')
 
-    act(() => requestTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Quick question' }))
+    let taken: Promise<boolean> | undefined
+    act(() => { taken = handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Quick question',
+      origin: { accountKey: 'account-a', roomId: '!general:atum.example', text: '/msg @bao Quick question' } }) })
+    expect(await taken).toBe(true)
 
     await waitFor(() => expect(onOpenChannel).toHaveBeenCalledWith(conversationRoomId(withBao.id), expect.any(Function)))
     await waitFor(() => expect(command).toHaveBeenCalledWith({
@@ -380,7 +383,9 @@ describe('/msg and /join carry their words (review round 3)', () => {
 })
 
 describe('/msg never loses its words (review round 4)', () => {
-  const origin = { roomId: '!general:atum.example', text: '/msg @bao Hello there' }
+  const origin = { accountKey: 'account-a', roomId: '!general:atum.example', text: '/msg @bao Hello there' }
+  const originKey = composerRestoreKey(origin)
+  const dmKey = (id: string) => composerRestoreKey({ accountKey: 'account-a', roomId: conversationRoomId(id) })
 
   afterEach(() => {
     $composerRestore.set({})
@@ -395,13 +400,13 @@ describe('/msg never loses its words (review round 4)', () => {
     renderTeamSpace(source, { ...fast, rooms: [conversationRoom(created)] })
     await sectionReady()
 
-    act(() => requestTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Hello there', origin }))
+    act(() => void handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Hello there', origin }))
     const dialog = await screen.findByRole('dialog')
     await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Start conversation' }) as HTMLButtonElement).disabled).toBe(false))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start conversation' }))
 
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'send', roomId: conversationRoomId(created), body: 'Hello there' }))
-    expect($composerRestore.get()[origin.roomId]).toBeUndefined()
+    expect($composerRestore.get()[originKey]).toBeUndefined()
   })
 
   it('returns the command to the box it was typed in when New message is dismissed', async () => {
@@ -409,12 +414,12 @@ describe('/msg never loses its words (review round 4)', () => {
     renderTeamSpace(source, { ...fast, rooms: [] })
     await sectionReady()
 
-    act(() => requestTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Hello there', origin }))
+    act(() => void handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Hello there', origin }))
     const dialog = await screen.findByRole('dialog')
     fireEvent.keyDown(dialog, { key: 'Escape' })
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect($composerRestore.get()[origin.roomId]).toBe(origin.text)
+    expect($composerRestore.get()[originKey]).toBe(origin.text)
   })
 
   it('puts the words in the direct message’s box when sending them fails', async () => {
@@ -424,10 +429,10 @@ describe('/msg never loses its words (review round 4)', () => {
     renderTeamSpace(source, { onOpenChannel: vi.fn(async () => {}), rooms: [conversationRoom(withBao.id)] })
     await row('Bảo')
 
-    act(() => requestTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Quick question', origin }))
+    act(() => void handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Quick question', origin }))
 
-    await waitFor(() => expect($composerRestore.get()[conversationRoomId(withBao.id)]).toBe('Quick question'))
-    expect($composerRestore.get()[origin.roomId]).toBeUndefined()
+    await waitFor(() => expect($composerRestore.get()[dmKey(withBao.id)]).toBe('Quick question'))
+    expect($composerRestore.get()[originKey]).toBeUndefined()
   })
 
   it('returns the command when the direct message cannot be opened', async () => {
@@ -435,9 +440,46 @@ describe('/msg never loses its words (review round 4)', () => {
     renderTeamSpace(source, { onOpenChannel: vi.fn(async () => { throw new Error('matrix_room_missing') }), rooms: [conversationRoom(withBao.id)] })
     await row('Bảo')
 
-    act(() => requestTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Quick question', origin }))
+    act(() => void handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Quick question', origin }))
 
-    await waitFor(() => expect($composerRestore.get()[origin.roomId]).toBe(origin.text))
+    await waitFor(() => expect($composerRestore.get()[originKey]).toBe(origin.text))
+  })
+
+  it('refuses the words when it cannot act on them, so the composer keeps them; nothing is put back anywhere (review round 5)', async () => {
+    const off = platform({ channels: [general] })
+    renderTeamSpace(off, { ...fast, rooms: [] })
+    await screen.findByRole('button', { name: 'Open # general' })
+
+    let taken: Promise<boolean> | undefined
+    act(() => { taken = handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Hello there', origin }) })
+    expect(await taken).toBe(false)
+    expect($composerRestore.get()[originKey]).toBeUndefined()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('refuses words for someone who is not in the company (review round 5)', async () => {
+    const source = platform({ conversationsOn: true, conversations: [], channels: [general] })
+    renderTeamSpace(source, { ...fast, rooms: [] })
+    await sectionReady()
+
+    let taken: Promise<boolean> | undefined
+    act(() => { taken = handOffTeamSpaceIntent({ kind: 'new-message', handle: 'nobody', message: 'Hello there', origin }) })
+    expect(await taken).toBe(false)
+    expect($composerRestore.get()[originKey]).toBeUndefined()
+  })
+
+  it('nobody takes the words when no workspace answers in time, and a late answer cannot take them (review round 5)', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const taken = handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Hello there', origin }, 100)
+      const request = $teamSpaceIntent.get()
+      vi.advanceTimersByTime(100)
+      expect(await taken).toBe(false)
+      expect(request?.settle?.(true)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

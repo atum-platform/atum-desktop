@@ -338,5 +338,37 @@ describe('scheduling from the composer: one attempt, one request ID', () => {
     await first
     expect(schedule).toHaveBeenCalledTimes(1)
   })
-})
 
+  it('keeps the request ID through an authentication refusal or a rate limit after a lost success (review round 5)', async () => {
+    window.localStorage.clear()
+    const answers: Array<{ ok: boolean; error?: string; value?: null }> = [
+      { ok: false, error: 'unavailable' }, { ok: false, error: 'authentication' }, { ok: false, error: 'limit' },
+      { ok: false, error: 'denied' }, { ok: true, value: null }
+    ]
+    const schedule = vi.fn(async (_input: { requestId: string }) => answers.shift() as never)
+    const ids = ['r1', 'r2']
+    const attempts = scheduleAttempts(schedule as never, () => ids.shift()!, 'account-a')
+    const payload = { companyId: COMPANY, roomId: '!ops:test', body: 'Ship it', scheduledAt: 5 }
+
+    for (let i = 0; i < 5; i++) {await attempts.run(payload)}
+    expect(schedule.mock.calls.map(call => call[0].requestId)).toEqual(['r1', 'r1', 'r1', 'r1', 'r1'])
+  })
+
+  it('in Drafts, keeps the request ID until the draft is deleted too: a failed deletion replays, never posts twice (review round 5)', async () => {
+    window.localStorage.clear()
+    const sent: string[] = []
+    const schedule = vi.fn(async (input: { requestId: string }) => { sent.push(input.requestId); return { ok: true, value: null } as never })
+    const ids = ['d1', 'd2']
+    const attempts = scheduleAttempts(schedule as never, () => ids.shift()!, 'account-a')
+    const payload = { companyId: COMPANY, roomId: '!ops:test', body: 'Ship it', scheduledAt: 5 }
+    const deleteDraft = vi.fn()
+      .mockRejectedValueOnce(new Error('matrix_draft_write_failed'))
+      .mockResolvedValueOnce(undefined)
+
+    await expect(attempts.run(payload, deleteDraft)).rejects.toThrow('matrix_draft_write_failed')
+    // The draft is still there and scheduled again: the original request goes, and this time the draft is deleted.
+    await attempts.run(payload, deleteDraft)
+    await attempts.run(payload)
+    expect(sent).toEqual(['d1', 'd1', 'd2'])
+  })
+})

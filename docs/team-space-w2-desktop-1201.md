@@ -329,3 +329,64 @@ New behaviour tests:
 Updated tests: the SDK drafts test "purges a draft only for a room Matrix says was left" was removed with `prune`. The round 3 test "deletes it … when the current 1.4 directory no longer names the room" now asserts the draft is hidden, never deleted, and returns with its room. The `/msg` slash-command mapping now includes `origin`.
 
 Not verified here: the installed app, two real devices, and a live 1.13 Shell.
+
+## Review round 5 (1 December 2026)
+
+The final review of round 4 (`b65fec2c`) found six blocking items. Each fix closes the whole class by removing machinery where it could, rather than patching each interleaving.
+
+### Findings and fixes
+
+1. **Reconnect left other companies' cached directories current.** `markCompanyChannelsUnverified(accountKey)` and `markCompanyConversationsUnverified(accountKey)` now take the account only. They move one reconnect generation for the account and mark every company's cached list stale, not just the one on screen. A read started under an older generation is dropped when it lands, for any company. The per-company attempt bump in the mark is gone. The workspace's `online` listener calls both once per reconnect. Stale lists already draw nothing private (`channelDirectoryCurrent`), so switching back to company B shows nothing private until B's own post-reconnect read answers.
+2. **Saved: a failed removal restored an earlier read's array.** The array snapshot is gone. A failed removal puts back only the removed row. If a newer read landed while the removal was in flight, that read is the authority: its version of the row stays, and if it dropped the row, only the row's pointer (no name, no text) comes back. Admission is still checked on every render against the current read's time.
+3. **Mentions: a page passed when admission returned to the same rooms.** The view now fences on an admission generation that moves on every change of the admitted rooms and never goes back. A page read under one generation is dropped if any change happened before it landed. Main no longer reuses the first fence for the final check. `runAdmittedCompanyCommand` takes a second fence after the homeserver answers, so the page is checked against a directory read made after it was read.
+4. **`/msg` lost or leaked words.**
+   - **Hand-off.** Words now travel only through `handOffTeamSpaceIntent`, and exactly one side owns them. The workspace either takes them (`settle(true)`) or refuses them: conversations off, a change being sent, or a person not in the company. With no answer within 1.5 s (no workspace on screen), they are refused, and a late acceptance is refused too. The composer empties its box only when the words were taken. Otherwise it keeps them and says so (`notTaken`, in all five locales).
+   - **Origin.** The workspace no longer writes refused words back into the origin box.
+   - **Restored words.** `$composerRestore` is keyed by account, room and thread (`composerRestoreKey`). A thread box takes back its own words, and another account signed in to the same room never takes them.
+5. **The post-schedule clear erased another device's words.** `clearIf` no longer flushes this box's unsent words first. Those words are the ones just scheduled, so they are dropped, never written. The conditional clear then removes the synced draft only if it still holds exactly the scheduled words. A leftover draft beats lost words.
+6. **Duplicate scheduled post.**
+   - **When an attempt ends.** An attempt now ends only on success or on a refusal that judges this very request (`invalid`, `conflict`). `authentication`, `denied`, `missing`, `limit`, `unavailable` and no answer keep the request ID, because none of them says whether an earlier send landed.
+   - **Drafts.** `scheduleAttempts.run(payload, afterSuccess)` keeps the ID until the draft is deleted too. If deletion fails, scheduling the same draft again replays the original request.
+
+### Machinery removed
+
+- The per-company unverified mark and its attempt bump, replaced by one account generation.
+- The Saved array snapshot (`before`).
+- The room-ID string fence in Mentions (`roomKey` split back into a set).
+- The workspace's write-back of refused `/msg` words, and the room-only restore key.
+- `clearIf`'s flush-then-clear.
+- `authentication`, `denied`, `missing` and `limit` as attempt-ending answers.
+
+### Known limits (deferred)
+
+- A held scheduling attempt refused for access (`denied`, `missing`) is retried with the same ID while the same words are scheduled again, until it ages out after seven days. New words always start a new request.
+- `/msg` typed where no Team Space workspace is mounted waits up to 1.5 s before the words are kept.
+- The Mentions generation counts changes the view renders. Main's second fence remains the authority for any change between renders.
+
+### Verification (round 5)
+
+Run from `apps/desktop`, with `node_modules` symlinked to shared-deps.
+
+| Check | Result |
+| --- | --- |
+| New regression tests against the `b65fec2c` sources (sources swapped back temporarily, tests kept) | all fail: stores (×3), Saved, Mentions, main fence, slash commands, `/msg` file (import), composer writer, scheduling (×2) |
+| `src/matrix/team-space/`, main admission, guard, confirmations, pending drafts, IPC policy, drafts, composer writer, workspace | 61 files, 876 passed |
+| Every test file importing a changed module, plus `main-company*` and `workspace*` | 25 files, 879 passed |
+| `npx vitest run src/matrix/app.test.tsx` | 493 passed |
+| `npm run typecheck` | clean (exit 0) |
+| `eslint --quiet` on every changed file | clean (exit 0) |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | see the commit's guard note |
+
+New behaviour tests:
+
+- `stores.test.ts`: a reconnect marks another company's list unverified and drops its read in flight.
+- `team-space-saved.test.tsx`: a failed removal never brings back another row a newer read withdrew.
+- `activity.test.tsx`: a page is dropped when admission leaves and returns to the same rooms in the same order.
+- `company-room-admission.test.ts`: the older-mentions answer is checked under a fence taken after the homeserver answered.
+- `slash-commands.test.ts`: `/msg` keeps its words when not taken, and the origin carries account and thread.
+- `team-space-conversations-fences.test.tsx`: refused when conversations are off and for someone not in the company. No answer means not taken, and a late answer can't take the words.
+- `app.test.tsx`: a box takes back only its own account's and thread's words.
+- `composer-draft.test.ts`: the post-schedule clear never writes pending words, so another device's newer words survive.
+- `scheduled-posts.test.tsx`: the ID survives authentication, limit and denied answers after a lost success. In Drafts, a failed deletion replays the original request.
+
+Not verified here: the installed app, two real devices, and a live 1.13 Shell.

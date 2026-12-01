@@ -1,6 +1,9 @@
 import type { MatrixCommand } from '../../../shared/matrix'
 import { MATRIX_STATUS_EXPIRY_MAX_MS, type MatrixPresenceSnapshot } from '../../../shared/matrix-presence'
 
+import type { ComposerPlace } from './composer-restore'
+import { handOffTeamSpaceIntent } from './intents'
+
 /**
  * Mattermost's built-in slash commands that have a Team Space meaning (the audit's "slash shortcuts",
  * row 45): status, mute, leave and join, the channel's header, purpose and name, search, and a direct
@@ -52,6 +55,9 @@ export function teamSpaceSlashSuggestions(text: string): TeamSpaceSlashName[] {
 /** What the composer's room is, for commands that act on it. */
 export interface TeamSpaceSlashRoom {
   roomId: string
+  /** The box the command was typed in, for words that must go back to it: its account and thread. */
+  accountKey: string
+  threadRootId?: string
   muted: boolean
   channelId?: string
   conversationId?: string
@@ -69,8 +75,13 @@ export interface TeamSpaceSlashActions {
     | { kind: 'browse-channels' }
     | { kind: 'channel-details'; channelId: string; field: 'topic' | 'purpose' | 'name'; value?: string }
     | { kind: 'search'; query: string }
-    | { kind: 'new-message'; handle?: string; message?: string; origin?: { roomId: string; text: string } }
+    | { kind: 'new-message'; handle?: string }
   ): void
+  /**
+   * `/msg @someone words`: hands the words to the workspace. True once it has taken them (then it delivers them or
+   * puts them back in `origin`); false and the words stay with the composer.
+   */
+  message(intent: { kind: 'new-message'; handle: string; message: string; origin: ComposerPlace & { text: string } }): Promise<boolean>
 }
 
 /**
@@ -83,7 +94,7 @@ export async function runTeamSpaceSlash(
   command: Extract<TeamSpaceSlash, { kind: 'command' }>,
   room: TeamSpaceSlashRoom,
   actions: TeamSpaceSlashActions
-): Promise<'done' | 'not_here' | 'automatic'> {
+): Promise<'done' | 'not_here' | 'automatic' | 'not_taken'> {
   const { args, name } = command
 
   switch (name) {
@@ -135,11 +146,20 @@ export async function runTeamSpaceSlash(
       const handle = match?.[1]
       const message = match?.[2]?.trim()
 
-      // The command leaves the box; if its words cannot be delivered they come back to it (`origin`).
-      actions.intent({ kind: 'new-message', ...(handle ? { handle } : {}),
-        ...(handle && message ? { message, origin: { roomId: room.roomId, text: `/msg ${args.trim()}` } } : {}) })
+      if (!handle || !message) {
+        actions.intent({ kind: 'new-message', ...(handle ? { handle } : {}) })
 
-      return 'done'
+        return 'done'
+      }
+
+      // The box empties only once the workspace has taken the words; if they then cannot be delivered they come back to
+      // this very box (`origin`: account, room and thread).
+      const origin = {
+        accountKey: room.accountKey, roomId: room.roomId,
+        ...(room.threadRootId ? { threadRootId: room.threadRootId } : {}), text: `/msg ${args.trim()}`
+      }
+
+      return await actions.message({ kind: 'new-message', handle, message, origin }) ? 'done' : 'not_taken'
     }
   }
 }
@@ -152,7 +172,8 @@ export function teamSpaceSlashActions(
   snapshot: { identity?: { userId: string } | null; presence?: MatrixPresenceSnapshot },
   run: (command: MatrixCommand) => Promise<unknown>,
   intent: TeamSpaceSlashActions['intent'],
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  message: TeamSpaceSlashActions['message'] = handOffTeamSpaceIntent
 ): TeamSpaceSlashActions {
   return {
     async setDnd(on) {
@@ -178,6 +199,7 @@ export function teamSpaceSlashActions(
     async mute(roomId, muted) {
       await run({ kind: 'mute', roomId, muted })
     },
-    intent
+    intent,
+    message
   }
 }

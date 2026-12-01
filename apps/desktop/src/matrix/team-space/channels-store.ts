@@ -76,6 +76,8 @@ function restoreChannels(accountKey: string, companyId: string): CompanyChannels
 // One sequence for every key, so an attempt number is never reused after a clear.
 let sequence = 0
 const attempts = new Map<string, number>()
+// Reconnect generation per account (see the unverified mark); a read started under an older one never lands.
+const generations = new Map<string, number>()
 
 export function clearCompanyChannels(accountKey: string, companyId?: string): void {
   if (companyId) {persistChannels(accountKey, companyId)}
@@ -93,21 +95,20 @@ export function clearCompanyChannels(accountKey: string, companyId?: string): vo
 }
 
 /**
- * The window may have missed changes (it went offline, or slept): the list on screen is pending validation until
- * the next read answers. Its rows stay for recovery, marked stale, so they authorize nothing meanwhile. A read
- * already in flight started before the reconnect, so its answer can't count as fresh after it: it is discarded,
- * and only a read started from here on can clear the mark.
+ * The window may have missed changes (it went offline, or slept): every company's list this account holds is pending
+ * validation until a read started after the reconnect answers. Not only the company on screen: another company's
+ * cached list must not come back as current when the person switches to it. Rows stay for recovery, marked stale, so
+ * they authorize nothing meanwhile. The account's generation moves on, so any read started before (for any company)
+ * is discarded when it lands.
  */
-export function markCompanyChannelsUnverified(accountKey: string, companyId: string): void {
-  const key = teamSpaceKey(accountKey, companyId)
-  const before = $companyChannels.get()[key]
+export function markCompanyChannelsUnverified(accountKey: string): void {
+  generations.set(accountKey, (generations.get(accountKey) ?? 0) + 1)
+  const prefix = `${accountKey}\n`
 
-  if (attempts.has(key)) {
-    attempts.set(key, ++sequence)
-  }
-
-  if (before && !before.error && !before.stale) {
-    $companyChannels.setKey(key, { ...before, stale: true })
+  for (const [key, before] of Object.entries($companyChannels.get())) {
+    if (key.startsWith(prefix) && !before.error && !before.stale) {
+      $companyChannels.setKey(key, { ...before, stale: true })
+    }
   }
 }
 
@@ -156,6 +157,7 @@ export async function loadCompanyChannels(
   const key = teamSpaceKey(accountKey, companyId)
   const attempt = ++sequence
   attempts.set(key, attempt)
+  const generation = generations.get(accountKey) ?? 0
   const before = restoreChannels(accountKey, companyId)
 
   if (!options.quiet) {
@@ -190,7 +192,7 @@ export async function loadCompanyChannels(
       : { channels: [], loading: false, error: result.ok ? 'invalid' : result.error }
   }
 
-  if (attempts.get(key) !== attempt) {
+  if (attempts.get(key) !== attempt || (generations.get(accountKey) ?? 0) !== generation) {
     return $companyChannels.get()[key] ?? next
   }
 

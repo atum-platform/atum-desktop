@@ -78,9 +78,15 @@ export function CompanyActivityView({ companyId, items, onLoadOlderMentions, onO
   const roomsById = useMemo(() => new Map(rooms.map(room => [room.roomId, room])), [rooms])
   const roomKey = rooms.map(room => room.roomId).join('\n')
   const redactedKey = redactedEventIds?.join('\n') ?? ''
-  // A page read under one admission settles under the current one: it is checked against both when it lands.
-  const admissionRef = useRef({ roomKey, redacted: new Set(redactedEventIds ?? []) })
-  admissionRef.current = { roomKey, redacted: new Set(redactedEventIds ?? []) }
+  // Admission generation: it moves on every change of the admitted rooms, and never back. A page read under one
+  // generation is dropped if any change happened before it landed, even one that later returned to the same rooms in
+  // the same order (review round 5); comparing the room list itself would let that page through.
+  const admissionRef = useRef({ roomKey, generation: 0, redacted: new Set(redactedEventIds ?? []) })
+  admissionRef.current = {
+    roomKey,
+    generation: admissionRef.current.generation + (admissionRef.current.roomKey === roomKey ? 0 : 1),
+    redacted: new Set(redactedEventIds ?? [])
+  }
 
   // Older rows are a copy read from the server. A deletion since then removes the row's words here too, and a room
   // that left the directory takes its older rows with it: they never come back on re-admission from this copy.
@@ -211,7 +217,7 @@ export function CompanyActivityView({ companyId, items, onLoadOlderMentions, onO
               disabled={olderState === 'loading'}
               onClick={() => {
                 setOlderState('loading')
-                const askedUnder = admissionRef.current.roomKey
+                const askedUnder = admissionRef.current.generation
                 void (async () => {
                   let from: string | null | undefined = olderFrom
                   const found: MatrixCompanyActivityItem[] = []
@@ -231,13 +237,13 @@ export function CompanyActivityView({ companyId, items, onLoadOlderMentions, onO
                   // live state (`mergeCompanyActivity` prefers it).
                   // Admission changed while the pages were read (a room left, a reconnect): this answer belongs to the
                   // earlier admission and is dropped whole; asking again reads under the current one.
-                  if (admissionRef.current.roomKey !== askedUnder) {
+                  if (admissionRef.current.generation !== askedUnder) {
                     setOlderState('idle')
 
                     return
                   }
 
-                  const admittedNow = new Set(askedUnder ? askedUnder.split('\n') : [])
+                  const admittedNow = new Set(roomsById.keys())
                   const deleted = admissionRef.current.redacted
                   const landed = found.filter(item => admittedNow.has(item.roomId) && !deleted.has(item.eventId))
                   setOlder(current => [...current, ...landed.map(item => ({ ...item, unread: false }))])

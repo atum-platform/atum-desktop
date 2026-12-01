@@ -214,5 +214,46 @@ describe('Saved rows from another company (review round 4)', () => {
     expect(screen.getByText('Message unavailable')).toBeTruthy()
     expect(command.mock.calls.length).toBeGreaterThan(1)
   })
-})
 
+  it('a failed removal puts back only that row, never an earlier read’s rows with a newer read’s time (review round 5)', async () => {
+    const mine = { ...resolved[0]!, companyId: other } as MatrixSavedMessageView
+    const theirs = { ...resolved[0]!, event_id: '$theirs', saved_at: 150, body: 'Leadership numbers', companyId: other } as MatrixSavedMessageView
+    let answer: MatrixSavedMessageView[] = [mine, theirs]
+    let refuse: (error: Error) => void = () => {}
+
+    const command = vi.fn(async (input: { kind: string }) => input.kind === 'savedMessagesRead'
+      ? answer
+      : new Promise((_resolve, reject) => { refuse = reject }))
+
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+    const admitted = (_message: unknown, readAt: number) => readAt > 0
+    const saved = { records: [records[0]!, { room_id: theirs.room_id, event_id: '$theirs', saved_at: 150 }], writable: true }
+
+    const view = (admissionKey: string) => (
+      <SavedMessagesView
+        accountKey="account-a"
+        admissionKey={admissionKey}
+        admitted={admitted}
+        companies={[{ id: other, displayName: 'Other Co' }]}
+        onOpen={async () => {}}
+        recheckMs={60_000}
+        saved={saved}
+      />
+    )
+
+    const { rerender } = render(view('one'))
+    expect(await screen.findByText('Leadership numbers')).toBeTruthy()
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove from Saved' })[0]!)
+    await waitFor(() => expect(screen.queryByText('Ship the launch plan')).toBeNull())
+
+    // While the removal is in flight, a fresh read finds the other row's channel withdrawn.
+    answer = [mine, { room_id: theirs.room_id, event_id: '$theirs', saved_at: 150, available: false }]
+    rerender(view('two'))
+    await waitFor(() => expect(screen.queryByText('Leadership numbers')).toBeNull())
+
+    await act(async () => { refuse(new Error('offline')) })
+    expect(screen.queryByText('Leadership numbers')).toBeNull()
+    expect(screen.getByText('Ship the launch plan')).toBeTruthy()
+  })
+})

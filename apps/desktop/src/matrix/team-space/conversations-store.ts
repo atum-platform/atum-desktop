@@ -45,6 +45,8 @@ export const $companyConversations = map<Record<string, CompanyConversationsStat
 // One sequence for every key, so an attempt number is never reused after a clear.
 let sequence = 0
 const attempts = new Map<string, number>()
+// Reconnect generation per account (see the unverified mark); a read started under an older one never lands.
+const generations = new Map<string, number>()
 
 export function clearCompanyConversations(accountKey: string, companyId?: string): void {
   const doomed = (key: string) =>
@@ -62,20 +64,20 @@ export function clearCompanyConversations(accountKey: string, companyId?: string
 }
 
 /**
- * The window may have missed changes (it went offline, or slept): the list on screen is pending validation until
- * the next read answers. Its rows stay for recovery, marked stale, so they authorize nothing meanwhile. A read
- * already in flight started before the reconnect: its answer is discarded, and only a later read clears the mark.
+ * The window may have missed changes (it went offline, or slept): every company's list this account holds is pending
+ * validation until a read started after the reconnect answers. Not only the company on screen: another company's
+ * cached list must not come back as current when the person switches to it. Rows stay for recovery, marked stale, so
+ * they authorize nothing meanwhile. The account's generation moves on, so any read started before (for any company)
+ * is discarded when it lands.
  */
-export function markCompanyConversationsUnverified(accountKey: string, companyId: string): void {
-  const key = teamSpaceKey(accountKey, companyId)
-  const before = $companyConversations.get()[key]
+export function markCompanyConversationsUnverified(accountKey: string): void {
+  generations.set(accountKey, (generations.get(accountKey) ?? 0) + 1)
+  const prefix = `${accountKey}\n`
 
-  if (attempts.has(key)) {
-    attempts.set(key, ++sequence)
-  }
-
-  if (before && !before.error && !before.stale) {
-    $companyConversations.setKey(key, { ...before, stale: true })
+  for (const [key, before] of Object.entries($companyConversations.get())) {
+    if (key.startsWith(prefix) && !before.error && !before.stale) {
+      $companyConversations.setKey(key, { ...before, stale: true })
+    }
   }
 }
 
@@ -105,6 +107,7 @@ export async function loadCompanyConversations(
 
   const attempt = ++sequence
   attempts.set(key, attempt)
+  const generation = generations.get(accountKey) ?? 0
   const before = $companyConversations.get()[key]
 
   if (!options.quiet) {
@@ -127,7 +130,7 @@ export async function loadCompanyConversations(
       }
     : { conversations: [], loading: false, error: result.error }
 
-  if (attempts.get(key) !== attempt) {
+  if (attempts.get(key) !== attempt || (generations.get(accountKey) ?? 0) !== generation) {
     return $companyConversations.get()[key] ?? next
   }
 

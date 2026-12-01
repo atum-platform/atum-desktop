@@ -3,8 +3,13 @@ import { readJson, writeJson } from '../../lib/storage'
 
 type SchedulePayload = Omit<Parameters<MatrixScheduledPostsBridge['schedule']>[0], 'requestId'>
 
-/** Answers that settle an attempt: the Shell decided. Anything else (no answer, unavailable) may have landed. */
-const DEFINITIVE = new Set(['invalid', 'denied', 'conflict', 'limit', 'authentication', 'missing'])
+/**
+ * Refusals that settle an attempt: the Shell judged this very request (replay is checked first, so a request that
+ * landed earlier would have been replayed, not refused). Nothing else does: an authentication or access refusal, a rate
+ * limit, no answer or `unavailable` says nothing about whether an earlier send of the same request landed, so the
+ * request ID is kept and the next try resends it (review round 5).
+ */
+const DEFINITIVE = new Set(['invalid', 'conflict'])
 
 /** How many unresolved attempts an account keeps, and for how long. */
 const HELD_MAX = 50
@@ -50,7 +55,9 @@ const inFlight = new Set<string>()
  * - after an ambiguous outcome (no answer, `unavailable`), scheduling the same message again resends the original
  *   request, at its original time, with its original ID, so the Shell replays it instead of creating a duplicate. If
  *   it never landed and that time has passed, the Shell refuses it, and the next try is a new request;
- * - a success or a definitive refusal ends the attempt, and the next schedule is a new request.
+ * - a success or a definitive refusal ends the attempt, and the next schedule is a new request. With `afterSuccess`
+ *   (Drafts deletes the draft) a success ends it only once that step also succeeded: if it fails, scheduling the same
+ *   words again replays the original request instead of creating a second post.
  *
  * Without an account key the attempts live only as long as this instance (tests of the helper alone).
  */
@@ -81,7 +88,10 @@ export function scheduleAttempts(
   const slot = (key: string) => `${accountKey ?? ''}\0${key}`
 
   return {
-    async run(payload: SchedulePayload): Promise<MatrixScheduledPostsResult<MatrixScheduledPost | null>> {
+    async run(
+      payload: SchedulePayload,
+      afterSuccess?: () => Promise<void>
+    ): Promise<MatrixScheduledPostsResult<MatrixScheduledPost | null>> {
       const key = messageKey(payload)
 
       if (inFlight.has(slot(key))) {
@@ -99,6 +109,9 @@ export function scheduleAttempts(
 
       try {
         const result = await schedule({ ...attempt.payload, requestId: attempt.requestId })
+
+        // Throws (and keeps the attempt) when the step after a success fails.
+        if (result.ok && afterSuccess) {await afterSuccess()}
 
         if (result.ok || DEFINITIVE.has(result.error)) {
           write(read().filter(item => item.key !== key))

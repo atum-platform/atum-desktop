@@ -278,5 +278,19 @@ describe('an older-mentions page that lands late (review round 4)', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Load older mentions' }).hasAttribute('disabled')).toBe(false))
     expect(screen.queryByText('Late private words')).toBeNull()
   })
+
+  it('drops a page when admission returns to the very same rooms in the same order before it lands (review round 5)', async () => {
+    const { view, release } = slow()
+    const rendered = render(view({}))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Mentions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older mentions' }))
+    rendered.rerender(view({ rooms: rooms.filter(room => room.roomId !== '!launch:test') }))
+    rendered.rerender(view({ rooms: rooms.slice() }))
+    release({ items: [older] })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Load older mentions' }).hasAttribute('disabled')).toBe(false))
+    expect(screen.queryByText('Late private words')).toBeNull()
+  })
 })
 

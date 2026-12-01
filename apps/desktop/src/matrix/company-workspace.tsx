@@ -131,7 +131,7 @@ import {
 } from './team-space/company-switcher'
 import { authorizedCompanyThreads, companyThreadKey, companyThreadsAttention, CompanyThreadsView } from './team-space/company-threads'
 import { companyThreadsCopy } from './team-space/company-threads-copy'
-import { restoreComposerText } from './team-space/composer-restore'
+import { type ComposerPlace, restoreComposerText } from './team-space/composer-restore'
 import { ConversationDialog, type ConversationDialogMode } from './team-space/conversation-dialog'
 import { ConversationSections, ConversationSidebarRow } from './team-space/conversation-sections'
 import {
@@ -404,7 +404,7 @@ function CompanyOverviewFrame({ children, overlay }: { children: ReactNode; over
 interface PendingMessage {
   memberRef: string
   body: string
-  origin?: { roomId: string; text: string }
+  origin?: ComposerPlace & { text: string }
 }
 
 export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syncedActivity = [], redactedEventIds, bridge, fundingEnabled = false, projectSourcesEnabled = false,
@@ -2291,7 +2291,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const pendingMessageRef = useRef<PendingMessage | undefined>(undefined)
 
   const returnPendingMessage = (pending: PendingMessage | undefined) => {
-    if (pending?.origin) {restoreComposerText(pending.origin.roomId, pending.origin.text)}
+    if (pending?.origin) {restoreComposerText(pending.origin, pending.origin.text)}
   }
 
   const sendPendingMessage = async (opened: CompanyConversationView, pending = pendingMessageRef.current) => {
@@ -2313,7 +2313,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     try {
       await runMatrixCommand({ kind: 'send', roomId: view.room.roomId, body: pending.body })
     } catch {
-      restoreComposerText(view.room.roomId, pending.body)
+      restoreComposerText({ accountKey, roomId: view.room.roomId }, pending.body)
     }
   }
 
@@ -2391,7 +2391,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     if (next && next.id !== selectedCompanyIdRef.current) {selectCompany(next.id)}
   }
 
-  const runIntent = (intent: TeamSpaceIntent) => {
+  const runIntent = (intent: TeamSpaceIntent, settle?: (accepted: boolean) => boolean) => {
     if (intent.kind === 'switch-company') {
       switchCompany(intent.to)
 
@@ -2424,21 +2424,29 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     }
 
     if (intent.kind === 'new-message') {
-      if (!profile.conversations || blocked) {return}
-
       const handle = intent.handle?.toLocaleLowerCase()
       const person = handle ? roster.find(row => row.state === 'active' && !row.self && row.handle?.toLocaleLowerCase() === handle) : undefined
       const existing = person ? conversationViews?.find(view => view.kind === 'dm' && view.room.state === 'ready' &&
         view.participants.some(participant => participant.memberRef === person.memberRef)) : undefined
 
-      // The words go out once the direct message is open (Mattermost's /msg), never before. Words for someone who is not
-      // in the company go back to the box they were typed in.
-      returnPendingMessage(pendingMessageRef.current)
-      pendingMessageRef.current = person && intent.message
-        ? { memberRef: person.memberRef, body: intent.message, ...(intent.origin ? { origin: intent.origin } : {}) }
-        : undefined
+      // Words are handed over (`handOffTeamSpaceIntent`): the composer empties its box only once they are taken here.
+      // Nothing to do with them (conversations off, a change being sent, someone not in the company): refused, and they
+      // stay in the box they were typed in. Taken too late (the composer already kept them): nothing happens.
+      const words = intent.message && intent.origin && settle ? intent.message : undefined
 
-      if (!person && intent.message && intent.origin) {restoreComposerText(intent.origin.roomId, intent.origin.text)}
+      if (!profile.conversations || blocked || (words && !person)) {
+        settle?.(false)
+
+        return
+      }
+
+      if (words && !settle!(true)) {return}
+
+      // The words go out once the direct message is open (Mattermost's /msg), never before.
+      returnPendingMessage(pendingMessageRef.current)
+      pendingMessageRef.current = person && words
+        ? { memberRef: person.memberRef, body: words, ...(intent.origin ? { origin: intent.origin } : {}) }
+        : undefined
 
       if (existing) {
         const pending = pendingMessageRef.current
@@ -2543,7 +2551,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     if (!intentRequest || intentSeenRef.current === intentRequest.id) {return}
 
     intentSeenRef.current = intentRequest.id
-    runIntentRef.current(intentRequest.intent)
+    runIntentRef.current(intentRequest.intent, intentRequest.settle)
   }, [intentRequest])
 
   const visibleInvitations = (visibleDirectory?.invitations ?? []).filter(invitation =>
@@ -3002,12 +3010,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   // while a change is being sent; the re-read then waits for the change to settle.
   useEffect(() => {
     const reconnected = () => {
-      const companyId = selectedCompanyIdRef.current
-
-      if (companyId) {
-        markCompanyChannelsUnverified(accountKey, companyId)
-        markCompanyConversationsUnverified(accountKey, companyId)
-      }
+      // Every company this account holds, not only the one on screen: switching back to another must not find its
+      // pre-reconnect list current, and a read for it already in flight must not land.
+      markCompanyChannelsUnverified(accountKey)
+      markCompanyConversationsUnverified(accountKey)
 
       if (refreshHeldRef.current) {
         reconnectPendingRef.current = true

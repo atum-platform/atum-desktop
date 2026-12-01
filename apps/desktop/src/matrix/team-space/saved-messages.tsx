@@ -165,9 +165,14 @@ export function SavedMessagesView({
     return () => clearInterval(timer)
   }, [recheckMs])
 
+  const readAtRef = useRef(readAt)
+  readAtRef.current = readAt
+
   const remove = async (message: MatrixSavedMessageView) => {
     const key = keyOf(message)
-    const before = rows
+    // Which read the row came from. A failed removal puts back only this one row, never an earlier array: rows from
+    // another read must not return with a newer read's time (review round 5).
+    const readBefore = readAt
     setRemoving(current => new Set(current).add(key))
     setRows(current => current.filter(candidate => keyOf(candidate) !== key))
     setFailed(false)
@@ -180,7 +185,16 @@ export function SavedMessagesView({
         saved: false
       })
     } catch {
-      setRows(before)
+      // A read that landed meanwhile is the authority: its own version of the row (if any) stays as it is. Otherwise
+      // the row goes back as it was, from the same read. If a newer read dropped it, only its pointer returns (no
+      // name, no text) so it can still be removed, and the next read says what it is.
+      const restored: MatrixSavedMessageView = readAtRef.current === readBefore
+        ? message
+        : { room_id: message.room_id, event_id: message.event_id, saved_at: message.saved_at, available: false }
+
+      setRows(current => current.some(candidate => keyOf(candidate) === key)
+        ? current
+        : [...current, restored].sort((a, b) => b.saved_at - a.saved_at))
       setFailed(true)
     } finally {
       setRemoving(current => {

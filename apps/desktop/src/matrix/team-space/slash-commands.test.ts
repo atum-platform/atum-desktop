@@ -10,25 +10,26 @@ import {
   teamSpaceSlashSuggestions
 } from './slash-commands'
 
-const channel = { roomId: '!ops:test', muted: false, channelId: 'c1' }
-const conversation = { roomId: '!dm:test', muted: true, conversationId: 'd1' }
+const channel = { roomId: '!ops:test', accountKey: 'account-a', muted: false, channelId: 'c1' }
+const conversation = { roomId: '!dm:test', accountKey: 'account-a', muted: true, conversationId: 'd1' }
 
-function actions(): TeamSpaceSlashActions & { calls: unknown[] } {
+function actions(taken = true): TeamSpaceSlashActions & { calls: unknown[] } {
   const calls: unknown[] = []
 
   return {
     calls,
+    message: vi.fn(async intent => { calls.push(['message', intent]); return taken }),
     setDnd: vi.fn(async on => void calls.push(['dnd', on])),
     mute: vi.fn(async (roomId, muted) => void calls.push(['mute', roomId, muted])),
     intent: vi.fn(intent => void calls.push(['intent', intent]))
   }
 }
 
-const run = async (text: string, room: Parameters<typeof runTeamSpaceSlash>[1] = channel) => {
+const run = async (text: string, room: Parameters<typeof runTeamSpaceSlash>[1] = channel, taken = true) => {
   const slash = parseTeamSpaceSlash(text)
 
   if (slash?.kind !== 'command') {throw new Error(`not a command: ${text}`)}
-  const bound = actions()
+  const bound = actions(taken)
   const outcome = await runTeamSpaceSlash(slash, room, bound)
 
   return { outcome, calls: bound.calls }
@@ -67,8 +68,14 @@ describe('Team Space slash commands', () => {
     // Review round 3: /msg keeps the words to send, /join keeps the channel asked for. Round 4: /msg also says where it
     // was typed, so words that cannot be delivered go back to that box.
     expect(await run('/msg @lan hello there')).toEqual({ outcome: 'done',
-      calls: [['intent', { kind: 'new-message', handle: 'lan', message: 'hello there',
-        origin: { roomId: '!ops:test', text: '/msg @lan hello there' } }]] })
+      calls: [['message', { kind: 'new-message', handle: 'lan', message: 'hello there',
+        origin: { accountKey: 'account-a', roomId: '!ops:test', text: '/msg @lan hello there' } }]] })
+    // Review round 5: the box empties only once the workspace takes the words; refused, they stay. From a thread, the
+    // words remember the thread, so they come back to that box and not the channel's.
+    expect((await run('/msg @lan hello there', channel, false)).outcome).toBe('not_taken')
+    expect((await run('/msg @lan hi', { ...channel, threadRootId: '$root' })).calls).toEqual([['message', {
+      kind: 'new-message', handle: 'lan', message: 'hi',
+      origin: { accountKey: 'account-a', roomId: '!ops:test', threadRootId: '$root', text: '/msg @lan hi' } }]])
     expect(await run('/msg lan')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'new-message', handle: 'lan' }]] })
     expect(await run('/join')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'browse-channels' }]] })
     expect(await run('/join #launch-plans')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'browse-channels', query: 'launch-plans' }]] })

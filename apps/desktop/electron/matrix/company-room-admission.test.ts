@@ -113,4 +113,33 @@ describe('owner-side Team Space room admission', () => {
     await admitSavedMessageRows(admission, rows)
     expect(fences.sort()).toEqual([company, other].sort())
   })
+
+  it('checks an older-mentions answer under a fence taken after the homeserver answered, not the first one (review round 5)', async () => {
+    // Main's directory reads, in order: each records whether the channel was listed when it was read.
+    const reads: boolean[] = []
+    let withdrawn = false
+
+    const admission: CompanyRoomAdmissionPorts = {
+      ...ports({}),
+      channelListed: (_companyId, channelId, roomId, since) =>
+        channelId === channel && roomId === '!channel:test' && reads.length > since && reads.at(-1) === true,
+      fence: async () => {
+        const since = reads.length
+        reads.push(!withdrawn)
+
+        return { channels: since, conversations: since }
+      }
+    }
+
+    // The channel is withdrawn while the homeserver is being read; nothing else makes main read the directory again.
+    const run = vi.fn(async (roomIds: string[]) => {
+      withdrawn = true
+
+      return { items: roomIds.map(roomId => ({ companyId: company, roomId, eventId: '$late' })) }
+    })
+
+    expect(await runAdmittedCompanyCommand(admission, { kind: 'companyMentions', companyId: company, roomIds: ['!channel:test'] }, run))
+      .toEqual({ items: [] })
+    expect(run).toHaveBeenCalledWith(['!channel:test'])
+  })
 })

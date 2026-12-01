@@ -74,8 +74,9 @@ import { MATRIX_LAUNCH_HOLD_MS } from './startup-screen'
 import { hubSkillRequest } from './store/hub-skill'
 import { $matrixStoreDraft } from './store/store-try'
 import { $matrixStoreHubRequest, $matrixStoreShelfRequest } from './store/top-up'
-import { $composerRestore, restoreComposerText } from './team-space/composer-restore'
+import { $composerRestore, composerRestoreKey, restoreComposerText } from './team-space/composer-restore'
 import { $teamSpaceIntent } from './team-space/intents'
+import { teamSpaceAccountKey } from './team-space/keys'
 import { clearCompanyPrivateCos } from './team-space/private-cos-store'
 import { runMatrixCommand } from './text-document-actions'
 
@@ -11362,10 +11363,17 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     const composer = await screen.findByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
     fireEvent.change(composer, { target: { value: 'Half a thought' } })
 
-    act(() => restoreComposerText('!assistant:test', '/msg @bao Hello there'))
+    const place = { accountKey: teamSpaceAccountKey(ready.identity), roomId: '!assistant:test' }
+    // Words for another account signed in to the same room, or for a thread of it, are not this box's.
+    act(() => restoreComposerText({ ...place, accountKey: '@other:test:OTHER' }, 'Not mine'))
+    act(() => restoreComposerText({ ...place, threadRootId: '$root' }, 'Thread words'))
+    act(() => restoreComposerText(place, '/msg @bao Hello there'))
 
     await waitFor(() => expect(composer.value).toBe('Half a thought\n/msg @bao Hello there'))
-    expect($composerRestore.get()['!assistant:test']).toBeUndefined()
+    expect($composerRestore.get()[composerRestoreKey(place)]).toBeUndefined()
+    expect($composerRestore.get()[composerRestoreKey({ ...place, accountKey: '@other:test:OTHER' })]).toBe('Not mine')
+    expect($composerRestore.get()[composerRestoreKey({ ...place, threadRootId: '$root' })]).toBe('Thread words')
+    $composerRestore.set({})
   })
 
   it('pauses the composer while degraded, with a banner, and keeps the draft', async () => {

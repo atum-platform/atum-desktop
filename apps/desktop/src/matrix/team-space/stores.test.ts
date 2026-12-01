@@ -268,7 +268,7 @@ describe('channel directory', () => {
     // A quiet read starts (the Shell takes its snapshot before access is withdrawn), then the connection drops and returns.
     const before = loadCompanyChannels(source, 'a', companyId, { channels: true }, { quiet: true })
     await vi.waitFor(() => expect(answers).toHaveLength(1))
-    markCompanyChannelsUnverified('a', companyId)
+    markCompanyChannelsUnverified('a')
     expect(channelAuthority($companyChannels.get()[key])).toBe(false)
 
     // The older answer arrives: it lists the private channel, and it must not count as fresh.
@@ -285,6 +285,28 @@ describe('channel directory', () => {
     expect($companyChannels.get()[key]?.channels.map(channel => channel.displayName)).toEqual(['general'])
   })
 
+  it('a reconnect marks every company unverified and drops their reads in flight, not only the one on screen (review round 5)', async () => {
+    const otherId = `${companyId}-b`
+    const otherKey = teamSpaceKey('a', otherId)
+    const answers: Array<(value: MatrixCompanyResult) => void> = []
+    const listing = { ok: true as const, value: { schemaVersion: 5, channels: [admitted(channelId, 'general', 'public'), admitted(privateId, 'leadership', 'private')] } }
+    const source = bridge(() => new Promise<MatrixCompanyResult>(resolve => { answers.push(resolve) }))
+
+    // Company B was read and is current; the window shows company A when the connection returns.
+    await loadCompanyChannels(bridge(() => listing as never), 'a', otherId, { channels: true })
+    expect(channelAuthority($companyChannels.get()[otherKey])).toBe(true)
+    // A quiet read for B started before the reconnect.
+    const late = loadCompanyChannels(source, 'a', otherId, { channels: true }, { quiet: true })
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+
+    markCompanyChannelsUnverified('a')
+    expect(channelAuthority($companyChannels.get()[otherKey])).toBe(false)
+
+    answers[0]!(listing as never)
+    await late
+    expect(channelAuthority($companyChannels.get()[otherKey])).toBe(false)
+  })
+
   it('discards a conversation read that started before a reconnect (review round 4)', async () => {
     const conversationKey = teamSpaceKey('a', companyId)
     const answers: Array<(value: MatrixCompanyResult) => void> = []
@@ -297,7 +319,7 @@ describe('channel directory', () => {
 
     const before = loadCompanyConversations(source, 'a', companyId, { conversations: true }, { quiet: true })
     await vi.waitFor(() => expect(answers).toHaveLength(1))
-    markCompanyConversationsUnverified('a', companyId)
+    markCompanyConversationsUnverified('a')
     answers[0]!(listed as never)
     await before
     expect(conversationAuthority($companyConversations.get()[conversationKey])).toBe(false)

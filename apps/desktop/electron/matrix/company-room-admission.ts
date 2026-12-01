@@ -61,8 +61,9 @@ export function admittedCompanyRoomIds(
 }
 
 /**
- * One bulk command under a fresh fence: the room list is narrowed before the homeserver is read, and an
- * older-mentions answer is narrowed again after it.
+ * One bulk command under a fresh fence: the room list is narrowed before the homeserver is read. An older-mentions
+ * answer carries room content, so it is narrowed again under a second fence taken after the homeserver answered:
+ * the first fence's read may predate a withdrawal (or a reconnect) that happened while the page was being read.
  */
 export async function runAdmittedCompanyCommand<T>(
   ports: CompanyRoomAdmissionPorts,
@@ -72,7 +73,11 @@ export async function runAdmittedCompanyCommand<T>(
   const fence = await ports.fence(input.companyId)
   const result = await run(admittedCompanyRoomIds(ports, input.companyId, input.roomIds, fence))
 
-  return input.kind === 'companyMentions' ? admitCompanyMentionsPage(ports, input.companyId, result, fence) : result
+  if (input.kind !== 'companyMentions') {
+    return result
+  }
+
+  return admitCompanyMentionsPage(ports, input.companyId, result, await ports.fence(input.companyId))
 }
 
 function object(value: unknown): value is Record<string, unknown> {

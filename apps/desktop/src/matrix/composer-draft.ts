@@ -78,8 +78,8 @@ export interface MatrixDraftWriter {
   schedule(text: string): void
   clear(): Promise<void>
   /**
-   * Clears the draft only if it still holds exactly `text` (the words just scheduled). Queued after any write of this
-   * box, so its own words reach the server first; another device's newer words are kept.
+   * Clears the draft only if it still holds exactly `text` (the words just scheduled). This box's unsent words are
+   * dropped, not written first; another device's newer words are kept. A leftover draft beats lost words.
    */
   clearIf(text: string): Promise<void>
   flush(): Promise<void>
@@ -164,8 +164,10 @@ export function createMatrixDraftWriter(
     },
 
     clearIf(text) {
-      // Whatever this box still had to write goes first, then the conditional clear.
-      void flush().catch(() => {})
+      // The box's unsent words were the scheduled words: they are dropped, never written. Writing them first would
+      // replace another device's newer words, which the conditional clear would then match and erase (review round 5).
+      pending = undefined
+      cancelTimer()
 
       return enqueue('', boundedMatrixDraftText(text))
     },

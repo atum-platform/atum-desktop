@@ -163,11 +163,11 @@ export function CompanyDraftsView({ drafts, onDelete, onOpen, onSendNow, rooms, 
                           ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {}),
                           body: draft.text.trim(),
                           scheduledAt: at
-                        })
+                        // Scheduled: it is no longer a draft (Mattermost moves it to Scheduled). The request ID is kept
+                        // until the draft is gone too, so a failed deletion can't make the same draft a second post.
+                        }, () => onDelete(draft))
 
                         if (!result.ok) {throw new Error(result.error)}
-                        // Scheduled: it is no longer a draft (Mattermost moves it to Scheduled).
-                        await onDelete(draft)
                         setRefresh(value => value + 1)
                       }} />
                     )}

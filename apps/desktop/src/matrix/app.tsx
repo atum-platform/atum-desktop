@@ -531,7 +531,7 @@ import {
 } from './team-space/channel-chrome'
 import { ChannelIntroFor } from './team-space/channel-intro'
 import { $companyChannels } from './team-space/channels-store'
-import { $composerRestore, takeComposerRestore } from './team-space/composer-restore'
+import { $composerRestore, composerRestoreKey, takeComposerRestore } from './team-space/composer-restore'
 import {
   ConversationFaceFor,
   ConversationMenu,
@@ -2733,21 +2733,22 @@ function MatrixComposer({
     void (draftWriter ? draftWriter.clearIf(scheduled) : Promise.resolve()).then(settled, settled)
   }, [draftWriter, localTarget, snapshot.identity])
 
-  // Words a flow could not deliver from here (a `/msg` that did not open or send) come back into this room's box,
-  // after anything already in it (review round 4).
+  // Words a flow could not deliver from here (a `/msg` that did not open or send) come back into this very box (this
+  // account, this room, this thread), after anything already in it (review rounds 4 and 5).
   useEffect(() => {
-    if (threadRootId) {return}
+    const place = { accountKey: scheduleAccountKey, roomId: room.id, ...(threadRootId ? { threadRootId } : {}) }
+    const key = composerRestoreKey(place)
 
     return $composerRestore.subscribe(held => {
-      if (held[room.id] === undefined || !composer.current) {return}
+      if (held[key] === undefined || !composer.current) {return}
 
-      const text = takeComposerRestore(room.id) ?? ''
+      const text = takeComposerRestore(place) ?? ''
       const current = composer.current.getState().text
       const next = current.trim() ? `${current}\n${text}` : text
       composer.current.setText(next)
       updateDraftText(next)
     })
-  }, [room.id, threadRootId, updateDraftText])
+  }, [room.id, scheduleAccountKey, threadRootId, updateDraftText])
 
   const mentionMatch = teamSpaceBox ? matrixMentionMatch(draftText, mentionCursor) : null
 
@@ -3837,13 +3838,18 @@ function MatrixComposer({
     if (slash?.kind === 'command') {
       const outcome = await runTeamSpaceSlash(slash, {
         roomId: room.id,
+        accountKey: scheduleAccountKey,
+        ...(threadRootId ? { threadRootId } : {}),
         muted: Boolean(room.muted),
         ...(room.companyChannel ? { channelId: room.companyChannel.channelId } : {}),
         ...(room.companyConversation ? { conversationId: room.companyConversation.conversationId } : {})
       }, teamSpaceSlashActions(snapshot, runMatrixCommand, requestTeamSpaceIntent))
 
       if (outcome === 'done') {clearDraftText()}
-      else {keep(outcome === 'automatic' ? slashCommandsCopy(locale).automatic : slashCommandsCopy(locale).notHere(slash.name))}
+      else {
+        const lines = slashCommandsCopy(locale)
+        keep(outcome === 'automatic' ? lines.automatic : outcome === 'not_taken' ? lines.notTaken : lines.notHere(slash.name))
+      }
 
       return
     }
