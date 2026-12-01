@@ -90,8 +90,8 @@ export function betaEnrolmentFor(profile: string | null, enrolment = $betaEnrolm
   return profile && enrolment.profile === profile ? enrolment.state : 'idle'
 }
 
-const INTENT_PREFIX = 'hermes.desktop.atum.beta.intent.v1:'
-const CHANNEL_CHECKED_PREFIX = 'hermes.desktop.atum.beta.channel-checked.v1:'
+const INTENT_PREFIX = 'atum.desktop.beta.intent.v1:'
+const CHANNEL_CHECKED_PREFIX = 'atum.desktop.beta.channel-checked.v1:'
 
 function stored(prefix: string, profile: string): string | null {
   try {
