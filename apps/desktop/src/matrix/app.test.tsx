@@ -15672,8 +15672,12 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
 
     await waitFor(() => expect(panel.querySelector('[data-matrix-progress-line]')?.textContent).toBe('Reading the board.'))
 
-    // Nothing arrives: once the newest revision is older than 540000 ms the line is gone, by its own timer.
-    await act(async () => void vi.advanceTimersByTime(start + 540_001 - Date.now()))
+    // Nothing arrives: once the newest revision is older than 540000 ms the line is gone, by its own timer. Time passes
+    // a minute at a time, as in an open window, so the workspace's minute re-read keeps Team Space admission current
+    // (one 9-minute jump is a sleeping Mac, which closes every transcript until the directory answers again).
+    while (Date.now() < start + 540_001) {
+      await act(async () => void vi.advanceTimersByTime(Math.min(60_000, start + 540_001 - Date.now())))
+    }
     await waitFor(() => expect(panel.querySelector('[data-matrix-agent-working]')).toBeNull())
     // Hidden, not finished: no transcript row, and nothing the user could read as done.
     expect(panel.querySelector('[data-matrix-message-id="$line"]')).toBeNull()

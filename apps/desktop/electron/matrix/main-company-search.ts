@@ -274,7 +274,9 @@ async function shellSearch(
     hits = page.items.flatMap((item): MatrixCompanySearchHit[] => {
       if ('roomId' in item) {return byRoom.has(item.roomId) ? [{ roomId: item.roomId, eventId: item.eventId }] : []}
 
-      const target = targets.find(value => value.channelId === item.audience.id && (value.targetType ?? 'channel') === item.audience.kind)
+      // By target ID alone: a group DM converted into a private channel keeps its ID, and a file shared there before
+      // the conversion keeps its conversation audience while the directory now names the room as a channel.
+      const target = targets.find(value => value.channelId === item.audience.id)
 
       return target ? [{ roomId: target.roomId, fileId: item.fileId }] : []
     })
@@ -295,6 +297,21 @@ async function shellSearch(
       truncated: partial || results.length < hits.length, source: 'server' },
     results: (results as Array<{ snippet?: unknown }>).map(row => typeof row.snippet === 'string' ? { ...row, snippet: snippetOf(row.snippet) } : row),
     ...(next ? { nextBatch: `${SHELL_CURSOR}${next}` } : {})
+  }
+}
+
+/**
+ * The conversation directory, or none: an older Shell (no 1.5) or a failed read leaves conversations out of the
+ * search scope (fail closed for them) while the channel directory still serves channel search.
+ */
+async function conversationsOrNone(
+  context: MatrixCompanySearchContext,
+  companyId: string
+): Promise<CompanyConversationDirectory15Response | undefined> {
+  try {
+    return await context.conversations?.(companyId)
+  } catch {
+    return undefined
   }
 }
 
@@ -338,11 +355,13 @@ export async function handleMatrixCompanySearch(
   try {
     const request = parseMatrixCompanySearchRequest(input)
     const parsed = parseMatrixCompanySearchQuery(request.query)
-    const before = matrixCompanySearchTargets(await context.channels(request.companyId), await context.conversations?.(request.companyId))
+    const before = matrixCompanySearchTargets(await context.channels(request.companyId), await conversationsOrNone(context, request.companyId))
 
-    const senderUserId = parsed.from && /^@[a-z][a-z0-9_]{2,31}$/u.test(parsed.from) && context.resolveHandle
-      ? await context.resolveHandle(parsed.from.slice(1))
-      : null
+    // Each `from:` handle (with or without `@`) is resolved here; a full user ID or `me` needs nothing.
+    const handles = [...new Set(parsed.fromAll.map(value => value.replace(/^@/u, '')).filter(value => /^[a-z][a-z0-9_]{2,31}$/u.test(value)))]
+    const senderUserIds = context.resolveHandle && handles.length
+      ? (await Promise.all(handles.slice(0, 20).map(handle => context.resolveHandle!(handle)))).filter((id): id is string => Boolean(id))
+      : []
 
     const tab = request.tab ?? 'messages'
     const continuesShell = request.nextBatch?.startsWith(SHELL_CURSOR) === true
@@ -366,9 +385,9 @@ export async function handleMatrixCompanySearch(
     }
 
     raw ??= await context.sdk({ kind: 'companyMessageSearch', ...request,
-      ...(senderUserId ? { senderUserId } : {}), rooms: before })
+      ...(senderUserIds.length ? { senderUserIds } : {}), rooms: before })
 
-    const after = matrixCompanySearchTargets(await context.channels(request.companyId), await context.conversations?.(request.companyId))
+    const after = matrixCompanySearchTargets(await context.channels(request.companyId), await conversationsOrNone(context, request.companyId))
 
     if (fingerprint(before) !== fingerprint(after)) {
       return { ok: false, error: 'cancelled' }

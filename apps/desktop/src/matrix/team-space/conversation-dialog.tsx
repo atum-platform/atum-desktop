@@ -27,7 +27,8 @@ export interface ConversationCandidate {
 }
 
 export type ConversationDialogMode =
-  | { kind: 'new' }
+  /** `preselect`: a member ref chosen at once (`/msg @someone`). */
+  | { kind: 'new'; preselect?: string }
   /** Adding people to a DM opens another conversation with the larger set; the source is untouched. */
   | { kind: 'add'; conversation: CompanyConversationView }
   /**
@@ -83,7 +84,7 @@ export function ConversationDialog({
     if (open) {
       setQuery('')
       setChannelName('')
-      setChosen(new Set())
+      setChosen(new Set(mode.kind === 'new' && mode.preselect ? [mode.preselect] : []))
       setBusy(false)
       setError(undefined)
     }

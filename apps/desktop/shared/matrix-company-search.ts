@@ -98,8 +98,8 @@ export type MatrixCompanyMessageSearchSdkCommand =
       tab?: MatrixCompanySearchTab
       fileType?: MatrixCompanySearchFileType
       nextBatch?: string
-      /** Main-resolved public handle. The renderer cannot provide this authority-bearing value. */
-      senderUserId?: string
+      /** Main-resolved public handles of the `from:` list. The renderer cannot provide this authority-bearing value. */
+      senderUserIds?: string[]
       rooms: MatrixCompanyMessageSearchTarget[]
     }
   | {

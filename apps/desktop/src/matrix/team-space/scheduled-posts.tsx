@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -19,7 +19,6 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { CalendarCheck, ChevronDown, Clock, Copy, Hash, Messages, Pencil, Send, Trash2 } from '@/lib/icons'
 
-import type { MatrixCommand } from '../../../shared/matrix'
 import {
   MATRIX_SCHEDULED_POST_BODY_MAX,
   matrixScheduleChoices,
@@ -28,7 +27,6 @@ import {
   parseMatrixScheduledPost
 } from '../../../shared/matrix-team-space-scheduled'
 import { focusDialogField, MatrixDialogHeader } from '../dialog-header'
-import { runMatrixCommand } from '../text-document-actions'
 
 import type { CompanyActivityRoomLabel } from './activity'
 import { type ScheduledPostsCopy, useScheduledPostsCopy } from './scheduled-posts-copy'
@@ -119,10 +117,14 @@ export function ScheduleSendMenu({ disabled = false, now = () => new Date(), onS
   const { locale } = useI18n()
   const [custom, setCustom] = useState(false)
   const [failed, setFailed] = useState(false)
+  // One schedule at a time from this menu: a second click while the first is unanswered sends nothing.
+  const [scheduling, setScheduling] = useState(false)
   const time = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' })
   const schedule = (at: number) => {
+    if (scheduling) {return}
     setFailed(false)
-    void onSchedule(at).catch(() => setFailed(true))
+    setScheduling(true)
+    void onSchedule(at).catch(() => setFailed(true)).finally(() => setScheduling(false))
   }
 
   return (
@@ -131,7 +133,7 @@ export function ScheduleSendMenu({ disabled = false, now = () => new Date(), onS
         <Tip label={copy.scheduleMessage}>
           <DropdownMenuTrigger asChild>
             <button aria-label={copy.scheduleMessage} className="ak-iconbtn ak-iconbtn--sm" data-team-space-schedule-send
-              disabled={disabled} type="button">
+              disabled={disabled || scheduling} type="button">
               <ChevronDown aria-hidden className="ak-icon ak-icon--sm" />
             </button>
           </DropdownMenuTrigger>
@@ -157,16 +159,20 @@ export function ScheduleSendMenu({ disabled = false, now = () => new Date(), onS
 
 type Pending = { kind: 'delete' | 'send' | 'reschedule' | 'edit'; post: MatrixScheduledPost }
 
+/** How far ahead Send now places a row: the Shell accepts only a future time, and its publisher sends it from there. */
+export const SCHEDULED_SEND_NOW_LEAD_MS = 10_000
+
 /**
  * Mattermost's Scheduled tab: each post with where and when it goes, and Edit, Reschedule, Copy text,
  * Send now and Delete. A post whose room the current directory no longer admits is not shown.
  */
-export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, rooms, run = runMatrixCommand }: {
+export function ScheduledPostsList({ bridge, companyId, now = Date.now, onCount, onRefused, refresh = 0, rooms }: {
   bridge: MatrixScheduledPostsBridge
   companyId: string
-  /** The ordinary send path, for Send now; tests swap it. */
-  run?: (command: MatrixCommand) => Promise<unknown>
+  now?: () => number
   onCount?(count: number, failed: number): void
+  /** The Shell refused the feature itself (rolled back): the caller re-asks whether it is served. */
+  onRefused?(): void
   /** Bumped by the caller when it scheduled something, to read the list again. */
   refresh?: number
   rooms: readonly CompanyActivityRoomLabel[]
@@ -178,23 +184,46 @@ export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, ro
   const [pending, setPending] = useState<Pending>()
   const [draft, setDraft] = useState('')
   const roomsById = useMemo(() => new Map(rooms.map(room => [room.roomId, room])), [rooms])
+  // The rooms as they are now, for a dialog confirmed after the list changed under it.
+  const roomsRef = useRef(roomsById)
+  roomsRef.current = roomsById
   const date = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }), [locale])
+  // Reads are ordered: an older list that answers late never replaces a newer one.
+  const readSequence = useRef(0)
 
   const load = useCallback(async () => {
     const result = await bridge.list({ companyId })
 
-    if (!result.ok) {throw new Error(result.error)}
+    if (!result.ok) {
+      if (result.error === 'unavailable') {onRefused?.()}
+
+      throw new Error(result.error)
+    }
 
     return result.value.map(post => parseMatrixScheduledPost(post, companyId)).filter(post => post !== null)
-  }, [bridge, companyId])
+  }, [bridge, companyId, onRefused])
+
+  const reload = useCallback(async (fallback?: MatrixScheduledPost[]) => {
+    const sequence = ++readSequence.current
+
+    try {
+      const value = await load()
+
+      if (readSequence.current === sequence) {setPosts(value)}
+    } catch (error) {
+      if (readSequence.current === sequence && fallback) {setPosts(fallback)}
+
+      throw error
+    }
+  }, [load])
 
   useEffect(() => {
     let live = true
 
-    void load().then(value => live && setPosts(value), () => live && setFailed(true))
+    void reload().catch(() => live && setFailed(true))
 
-    return () => {live = false}
-  }, [load, refresh])
+    return () => {live = false; readSequence.current += 1}
+  }, [reload, refresh])
 
   const shown = (posts ?? []).filter(post => roomsById.has(post.roomId)).sort((left, right) => left.scheduledAt - right.scheduledAt)
 
@@ -202,41 +231,50 @@ export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, ro
     onCount?.(shown.length, shown.filter(post => post.error).length)
   }, [onCount, shown.length, shown.filter(post => post.error).length]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const act = async (operation: () => Promise<{ ok: boolean; error?: string }>) => {
+  // Every action is fenced to the row's room still being admitted when it is confirmed: a dialog left open while
+  // the room dropped out of the list sends nothing (main checks the directory again before the Shell is asked).
+  const act = async (post: MatrixScheduledPost, operation: () => Promise<{ ok: boolean; error?: string }>) => {
     setFailed(false)
+
+    if (!roomsRef.current.has(post.roomId)) {
+      throw new Error('scheduled_post_room_unavailable')
+    }
+
     const result = await operation()
 
     if (!result.ok) {
+      if (result.error === 'unavailable') {onRefused?.()}
+
       // A stale revision or a row the publisher already claimed: show where it stands now.
-      setPosts(await load().catch(() => posts))
+      await reload(posts).catch(() => {})
       throw new Error(result.error ?? 'scheduled_post_failed')
     }
 
-    setPosts(await load())
+    await reload()
   }
 
-  // Every change names the revision it was read at, and the whole draft (the Shell's edit is a replacement).
-  const update = (post: MatrixScheduledPost, change: { body?: string; scheduledAt?: number }) => bridge.update({
-    companyId, id: post.id, expectedRevision: post.revision, body: change.body ?? post.body,
-    scheduledAt: change.scheduledAt ?? post.scheduledAt, ...(post.threadRootId ? { threadRootId: post.threadRootId } : {}),
-    requestId: globalThis.crypto.randomUUID()
-  })
+  // Every change names the revision it was read at, and the whole draft (the Shell's edit is a replacement). HTML
+  // another client wrote is kept while the words are unchanged; new words are sent as plain text.
+  const update = (post: MatrixScheduledPost, change: { body?: string; scheduledAt?: number }) => {
+    const body = change.body ?? post.body
+
+    return bridge.update({
+      companyId, id: post.id, roomId: post.roomId, expectedRevision: post.revision, body,
+      ...(post.formattedBody && body === post.body ? { formattedBody: post.formattedBody } : {}),
+      scheduledAt: change.scheduledAt ?? post.scheduledAt, ...(post.threadRootId ? { threadRootId: post.threadRootId } : {}),
+      requestId: globalThis.crypto.randomUUID()
+    })
+  }
 
   const cancel = (post: MatrixScheduledPost) => bridge.cancel({
     companyId, id: post.id, expectedRevision: post.revision, requestId: globalThis.crypto.randomUUID()
   })
 
-  // Send now: the Shell has no "send now", so the row is cancelled first (a row already being delivered
-  // refuses, and nothing is sent twice) and the text then goes out through the ordinary send path.
-  const sendNow = async (post: MatrixScheduledPost) => {
-    const cancelled = await cancel(post)
-
-    if (!cancelled.ok) {return cancelled}
-
-    await run({ kind: 'send', roomId: post.roomId, body: post.body, ...(post.threadRootId ? { threadRootId: post.threadRootId } : {}) })
-
-    return cancelled
-  }
+  // Send now (review round 3): the row is rescheduled to a moment from now, and the Shell's publisher delivers it as
+  // it delivers every scheduled post, durably and exactly once. Nothing is cancelled, so a lost answer, a refused
+  // permission or a failed send leaves the post (and its text) on the Shell to retry, never gone. A failed row is
+  // retried the same way.
+  const sendNow = (post: MatrixScheduledPost) => update(post, { scheduledAt: now() + SCHEDULED_SEND_NOW_LEAD_MS })
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto" data-team-space-scheduled-posts>
@@ -271,7 +309,7 @@ export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, ro
                     const body = draft.trim()
 
                     if (!body) {return}
-                    void act(() => update(post, { body }))
+                    void act(post, () => update(post, { body }))
                       .then(() => setPending(undefined), () => setFailed(true))
                   }}>
                     <Textarea aria-label={copy.editPost} maxLength={MATRIX_SCHEDULED_POST_BODY_MAX} onChange={event => setDraft(event.target.value)}
@@ -286,30 +324,24 @@ export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, ro
                 )}
                 {!editing && post.state !== 'sending' && (
                   <span className="flex gap-(--ak-s1) opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" data-scheduled-post-actions>
-                    {!post.error && (
-                      <Tip label={copy.editPost}>
-                        <Button aria-label={copy.editPost} onClick={() => {
-                          setDraft(post.body)
-                          setPending({ kind: 'edit', post })
-                        }} size="icon-sm" variant="ghost"><Pencil aria-hidden /></Button>
-                      </Tip>
-                    )}
-                    {!post.error && (
-                      <Tip label={copy.reschedule}>
-                        <Button aria-label={copy.reschedule} onClick={() => setPending({ kind: 'reschedule', post })} size="icon-sm"
-                          variant="ghost"><Clock aria-hidden /></Button>
-                      </Tip>
-                    )}
+                    <Tip label={copy.editPost}>
+                      <Button aria-label={copy.editPost} onClick={() => {
+                        setDraft(post.body)
+                        setPending({ kind: 'edit', post })
+                      }} size="icon-sm" variant="ghost"><Pencil aria-hidden /></Button>
+                    </Tip>
+                    <Tip label={copy.reschedule}>
+                      <Button aria-label={copy.reschedule} onClick={() => setPending({ kind: 'reschedule', post })} size="icon-sm"
+                        variant="ghost"><Clock aria-hidden /></Button>
+                    </Tip>
                     <Tip label={copy.copyText}>
                       <Button aria-label={copy.copyText} onClick={() => void navigator.clipboard?.writeText(post.body).catch(() => {})}
                         size="icon-sm" variant="ghost"><Copy aria-hidden /></Button>
                     </Tip>
-                    {!post.error && (
-                      <Tip label={copy.sendNow}>
-                        <Button aria-label={copy.sendNow} onClick={() => setPending({ kind: 'send', post })} size="icon-sm"
-                          variant="ghost"><Send aria-hidden /></Button>
-                      </Tip>
-                    )}
+                    <Tip label={copy.sendNow}>
+                      <Button aria-label={copy.sendNow} onClick={() => setPending({ kind: 'send', post })} size="icon-sm"
+                        variant="ghost"><Send aria-hidden /></Button>
+                    </Tip>
                     <Tip label={copy.deleteScheduled}>
                       <Button aria-label={copy.deleteScheduled} onClick={() => setPending({ kind: 'delete', post })} size="icon-sm"
                         variant="ghost"><Trash2 aria-hidden /></Button>
@@ -323,16 +355,16 @@ export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, ro
       )}
       <ConfirmDialog confirmLabel={copy.delete} description={copy.deleteScheduledBody} destructive dismissOnConfirm
         onClose={() => setPending(undefined)}
-        onConfirm={() => pending ? act(() => cancel(pending.post)) : undefined}
+        onConfirm={() => pending ? act(pending.post, () => cancel(pending.post)) : undefined}
         open={pending?.kind === 'delete'} title={copy.deleteScheduledTitle} />
       <ConfirmDialog confirmLabel={copy.sendNow}
         description={pending?.kind === 'send' ? copy.sendNowBody(roomsById.get(pending.post.roomId)?.name ?? '') : undefined}
         dismissOnConfirm onClose={() => setPending(undefined)}
-        onConfirm={() => pending ? act(() => sendNow(pending.post)) : undefined}
+        onConfirm={() => pending ? act(pending.post, () => sendNow(pending.post)) : undefined}
         open={pending?.kind === 'send'} title={copy.sendNowTitle} />
       {pending?.kind === 'reschedule' && (
         <ScheduleTimeDialog copy={copy} initial={pending.post.scheduledAt} onClose={() => setPending(undefined)}
-          onSubmit={at => act(() => update(pending.post, { scheduledAt: at }))} title={copy.reschedule} />
+          onSubmit={at => act(pending.post, () => update(pending.post, { scheduledAt: at }))} title={copy.reschedule} />
       )}
     </div>
   )

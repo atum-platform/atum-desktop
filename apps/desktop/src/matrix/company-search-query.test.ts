@@ -27,8 +27,9 @@ describe('Team space company search query', () => {
     ['before:2026-02-30 launch', 'invalid_date'],
     ['after:2026-13-01 launch', 'invalid_date'],
     ['before:2026-10-01 after:2026-10-02 launch', 'invalid_range'],
-    ['from:me from:@lan launch', 'duplicate_operator'],
-    ['in:general launch', 'invalid_operator'],
+    ['on:2026-10-01 on:2026-10-02 launch', 'duplicate_operator'],
+    ['in:"unfinished launch', 'unterminated_quote'],
+    ['from:a|b launch', 'invalid_operator'],
     ['"unfinished phrase', 'unterminated_quote']
   ] as const)('rejects invalid query %j as %s', (query, error) => {
     expect(parseMatrixCompanySearchQuery(query).errors).toContain(error)
@@ -84,5 +85,30 @@ describe('Team space company search query', () => {
     expect(matrixCompanySearchNeedsLoadedHistory(parseMatrixCompanySearchQuery('"exact launch"'), 'messages')).toBe(false)
     expect(matrixCompanySearchNeedsLoadedHistory(parseMatrixCompanySearchQuery('before:2026-10-30'), 'messages')).toBe(true)
     expect(matrixCompanySearchNeedsLoadedHistory(parseMatrixCompanySearchQuery('launch'), 'files')).toBe(false)
+  })
+})
+
+describe('the Shell grammar (wave 2, wire 1.13) reaches the backend unchanged', () => {
+  it('reads quoted channel names, target UUIDs, room and user IDs, and repeated senders and rooms as an OR', () => {
+    const parsed = parseMatrixCompanySearchQuery(
+      'in:"Release Planning" in:00000000-0000-4000-8000-0000000000c1 in:!room:test ' +
+      'from:@ana:test from:lan from:@minh -in:"Old Stuff" launch'
+    )
+
+    expect(parsed.errors).toEqual([])
+    expect(parsed.inAll).toEqual(['Release Planning', '00000000-0000-4000-8000-0000000000c1', '!room:test'])
+    expect(parsed.fromAll).toEqual(['@ana:test', 'lan', '@minh'])
+    expect(parsed.excludedIn).toEqual(['Old Stuff'])
+    expect(parsed.in).toBe('Release Planning')
+    expect(parsed.serverTerm).toBe('launch')
+    expect(parsed.chips.map(chip => chip.label)).toContain('in:"Release Planning"')
+  })
+
+  it('still reads the older Atum forms', () => {
+    const parsed = parseMatrixCompanySearchQuery('from:me in:#general launch')
+
+    expect(parsed.errors).toEqual([])
+    expect(parsed.from).toBe('me')
+    expect(parsed.in).toBe('#general')
   })
 })

@@ -208,11 +208,13 @@ import {
   editMatrixMessage,
   markMatrixRoomUnread,
   markMatrixRoomUnreadFrom,
+  matrixLocalUnreadClears,
   matrixMarkedUnread,
   matrixPendingEvents,
   matrixTyping,
   matrixUnreadFrom,
   matrixUnreadFromWritten,
+  matrixUnreadLineAfterSync,
   reactToMatrixMessage,
   redactMatrixMessage,
   sendMatrixReply,
@@ -262,7 +264,7 @@ import { matrixStarterOnboarding } from './starter-onboarding'
 import { matrixStoreRuns } from './store-runs'
 import { markTeamSpaceRoomsRead, matrixTeamSpaceSidebar } from './team-space-categories'
 import { matrixThreadRoomKind } from './thread-room'
-import { followMatrixThreadOnMention, loadOlderCompanyMatrixThreads, loadOlderMatrixThreads, MATRIX_COMPANY_THREADS_MAX, MATRIX_THREAD_REPLIES_MAX, matrixCompanyThreads, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
+import { companyThreadContinuation, followMatrixThreadOnMention, followMatrixThreadsOnOfflineMentions, loadOlderMatrixThreads, MATRIX_COMPANY_THREADS_MAX, MATRIX_THREAD_REPLIES_MAX, matrixCompanyThreads, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
 import {
   MATRIX_TIMELINE_EVENT_BOUND,
   MATRIX_TIMELINE_INITIAL_EVENTS,
@@ -999,6 +1001,8 @@ export async function startMatrixSdk(
     }
   }
 
+  const threadContinuation = companyThreadContinuation()
+  const redactedEventIds: string[] = []
   const drafts = matrixDrafts(
     client,
     configuration,
@@ -1142,11 +1146,12 @@ export async function startMatrixSdk(
     } else if (room) {
       // Another device marked this open chat unread at a message: the line moves there, as it would
       // for a mark made here.
-      const marked = matrixUnreadFrom(room)
+      const seen = unreadFromSeen.get(room.roomId)
+      const ownClear = matrixLocalUnreadClears.has(room.roomId) && matrixLocalUnreadClears.get(room.roomId) === seen
+      const next = matrixUnreadLineAfterSync({ marked: matrixUnreadFrom(room), seen, shown: unreadFromEventId, ownClear })
 
-      if (marked && marked !== unreadFromEventId && marked !== unreadFromSeen.get(room.roomId)) {
-        unreadFromEventId = marked
-      }
+      if (next.consumedOwnClear) {matrixLocalUnreadClears.delete(room.roomId)}
+      unreadFromEventId = next.shown
     }
 
     if (room) {
@@ -1260,6 +1265,7 @@ export async function startMatrixSdk(
       ownProfile: profile.snapshot(),
       presence: presence.snapshot(presenceUsers),
       rooms: projectedRooms,
+      redactedEventIds: [...redactedEventIds],
       companyActivity: matrixCompanyActivity(
         projectedRooms,
         id => client.getRoom(id),
@@ -1273,7 +1279,8 @@ export async function startMatrixSdk(
         configuration.userId,
         activityMessage,
         MATRIX_COMPANY_THREADS_MAX,
-        `${activityProjectionRevision}\0${ignoredUsers.toSorted().join('\0')}`
+        `${activityProjectionRevision}\0${ignoredUsers.toSorted().join('\0')}`,
+        companyId => threadContinuation.budget(companyId)
       ),
       roomId,
       destination: roomId ? { kind: 'room', roomId } : destination,
@@ -1498,6 +1505,13 @@ export async function startMatrixSdk(
     if (status === 'PREPARED') {
       markAppBotReady()
       scheduleDraftPrune()
+
+      // Mentions that arrived while this device was away follow their threads too (a live one does at once).
+      if (!appBotMode) {
+        for (const room of client.getRooms()) {
+          void followMatrixThreadsOnOfflineMentions(client, room).catch(() => {})
+        }
+      }
     }
 
     if (state === 'ready' && !appBotMode) {
@@ -1663,7 +1677,18 @@ export async function startMatrixSdk(
   // An edit, a deletion (or one that failed), someone typing and a forgotten chat change what
   // the window shows too; a reaction arrives through the timeline.
   client.on(MatrixEventEvent.Replaced, activityContentChanged)
-  client.on(RoomEvent.Redaction, activityContentChanged)
+  client.on(RoomEvent.Redaction, (redaction: MatrixEvent) => {
+    // Remembered (bounded) so a page of older mentions read before the deletion drops its words too.
+    const redacted = redaction.getAssociatedId?.()
+
+    if (redacted) {
+      redactedEventIds.push(redacted)
+
+      if (redactedEventIds.length > 500) {redactedEventIds.splice(0, redactedEventIds.length - 500)}
+    }
+
+    activityContentChanged()
+  })
   client.on(RoomEvent.RedactionCancelled, activityContentChanged)
   client.on(RoomMemberEvent.Typing, changed)
   client.on(ClientEvent.DeleteRoom, deletedRoomId => {
@@ -4279,7 +4304,8 @@ export async function startMatrixSdk(
           return room && room.getMyMembership() === 'join' && binding?.companyId === command.companyId ? [room] : []
         })
         admitted.forEach(ensureThreadList)
-        const page = await loadOlderCompanyMatrixThreads(admitted, room => loadOlderMatrixThreads(client, room))
+        // A bounded slice of rooms per click, continuing where the last click stopped, for this company only.
+        const page = await threadContinuation.page(command.companyId, admitted, room => loadOlderMatrixThreads(client, room))
         snapshot()
 
         return page
@@ -4392,7 +4418,8 @@ export async function startMatrixSdk(
 
         await drafts.change(
           { roomId: command.roomId, ...(command.threadRootId ? { threadRootId: command.threadRootId } : {}) },
-          command.text
+          command.text,
+          command.expectedUpdatedAt === undefined ? undefined : { updatedAt: command.expectedUpdatedAt }
         )
 
         return null

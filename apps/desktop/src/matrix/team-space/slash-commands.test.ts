@@ -64,8 +64,12 @@ describe('Team Space slash commands', () => {
     })
     expect(await run('/rename', conversation)).toEqual({ outcome: 'not_here', calls: [] })
     expect(await run('/search launch from:@lan')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'search', query: 'launch from:@lan' }]] })
-    expect(await run('/msg @lan hello')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'new-message', handle: 'lan' }]] })
+    // Review round 3: /msg keeps the words to send, /join keeps the channel asked for.
+    expect(await run('/msg @lan hello there')).toEqual({ outcome: 'done',
+      calls: [['intent', { kind: 'new-message', handle: 'lan', message: 'hello there' }]] })
+    expect(await run('/msg lan')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'new-message', handle: 'lan' }]] })
     expect(await run('/join')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'browse-channels' }]] })
+    expect(await run('/join #launch-plans')).toEqual({ outcome: 'done', calls: [['intent', { kind: 'browse-channels', query: 'launch-plans' }]] })
   })
 
   it('turns Do not disturb on and off in the person’s status, keeping their emoji and words', async () => {

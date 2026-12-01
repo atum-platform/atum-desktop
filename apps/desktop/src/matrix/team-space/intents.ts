@@ -11,7 +11,8 @@ export type CompanyTarget = { slot: number } | { step: 1 | -1 }
  * pending-change journal, so a request is a note left here, never a second place that sends.
  */
 export type TeamSpaceIntent =
-  | { kind: 'browse-channels' }
+  /** `/join name`: that channel when the person is already in it, else Browse channels searched for the name. */
+  | { kind: 'browse-channels'; query?: string }
   | { kind: 'create-channel' }
   | { kind: 'invite-members' }
   /** `field` opens the details on that field (the channel intro's "Add a description"). */
@@ -28,8 +29,11 @@ export type TeamSpaceIntent =
   | { kind: 'switch-company'; to: CompanyTarget }
   /** `/search words`: the company search pane, asked for those words. */
   | { kind: 'search'; query: string }
-  /** `/msg @someone`: New message, with that person chosen when the company has them. */
-  | { kind: 'new-message'; handle?: string }
+  /**
+   * `/msg @someone words`: the direct message with that person (New message with them chosen when there is none yet),
+   * and the words sent there once it is open (Mattermost's /msg).
+   */
+  | { kind: 'new-message'; handle?: string; message?: string }
   /** A Chief of Staff thread line said the company is out of Protons: the owner opens its wallet. */
   | { kind: 'open-wallet'; companyId: string }
 

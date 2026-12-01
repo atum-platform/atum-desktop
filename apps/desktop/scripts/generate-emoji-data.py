@@ -38,7 +38,7 @@ for key in GROUP_KEYS.values():
         entries.append(f"{emoji}|{n}{'|t' if toned else ''}")
     result.append((key, ';'.join(entries)))
 with open(out, 'w', encoding='utf-8') as f:
-    f.write("/*\n * Generated from Unicode emoji-test.txt 16.0 (Unicode License v3), emoji up to E15.0 so every\n * supported system draws them. Names are CLDR short names. `|t`: the emoji takes a skin tone.\n * Regenerate with apps/desktop/scripts/generate-emoji-data.py; do not edit by hand.\n */\n\n")
+    f.write("/*\n * Generated from Unicode emoji-test.txt 16.0 (Unicode License v3), emoji up to E15.0 so every\n * supported system draws them. Names are CLDR short names. `|t`: the emoji takes a skin tone.\n * Copyright © 1991-2024 Unicode, Inc. Attributed in the app's open-source notices\n * (third-party/app-components.json, `unicode-emoji-data`).\n * Regenerate with apps/desktop/scripts/generate-emoji-data.py; do not edit by hand.\n */\n\n")
     f.write("export const EMOJI_GROUPS: ReadonlyArray<readonly [key: string, entries: string]> = [\n")
     for key, entries in result:
         f.write(f"  ['{key}', {json.dumps(entries, ensure_ascii=False)}],\n")

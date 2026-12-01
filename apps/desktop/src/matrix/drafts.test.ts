@@ -122,23 +122,47 @@ describe('Matrix synced drafts', () => {
     expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!budget:test' })).toBe('Budget notes')
   })
 
-  it('hides and purges drafts after room membership is lost', async () => {
+  it('purges a draft only for a room Matrix says was left, never for one this client does not hold yet', async () => {
     const account = {
       values: new Map<string, unknown>([[MATRIX_DRAFTS_ACCOUNT_DATA, {
         version: 1,
         drafts: [
           { room_id: '!launch:test', text: 'keep', updated_at: 2 },
-          { room_id: '!gone:test', text: 'purge', updated_at: 1 }
+          { room_id: '!gone:test', text: 'purge', updated_at: 1 },
+          { room_id: '!unknown:test', text: 'not synced yet', updated_at: 3 },
+          { room_id: '!invited:test', text: 'invited', updated_at: 4 }
         ]
       }]])
     }
-    const mac = device(account, 'MAC')
+    const left = { ...joinedRoom('!gone:test'), getMyMembership: () => 'leave' }
+    const invited = { ...joinedRoom('!invited:test'), getMyMembership: () => 'invite' }
+    const mac = device(account, 'MAC', [joinedRoom('!launch:test'), left, invited])
 
     await mac.drafts.prune()
 
     mac.sync()
     expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!launch:test' })).toBe('keep')
     expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!gone:test' })).toBe('')
+    expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!unknown:test' })).toBe('not synced yet')
+    expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!invited:test' })).toBe('invited')
+  })
+
+  it('never erases a newer edit with a clear decided on an older version', async () => {
+    const account = { values: new Map<string, unknown>() }
+    const phone = device(account, 'PHONE')
+    const mac = device(account, 'MAC')
+
+    await phone.drafts.change({ roomId: '!launch:test' }, 'newer words')
+    mac.sync()
+    // The Mac decided to clear the version it saw before the phone's edit (updated_at 1); the record is now 100.
+    await mac.drafts.change({ roomId: '!launch:test' }, '', { updatedAt: 1 })
+    mac.sync()
+    expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!launch:test' })).toBe('newer words')
+
+    // A clear at the version actually held goes through.
+    await mac.drafts.change({ roomId: '!launch:test' }, '', { updatedAt: 100 })
+    mac.sync()
+    expect(matrixDraftText(mac.drafts.snapshot(true), { roomId: '!launch:test' })).toBe('')
   })
 
   it('uses the same notes room and draft key from two company shortcuts', async () => {

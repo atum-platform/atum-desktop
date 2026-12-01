@@ -390,6 +390,29 @@ describe('company channel diagnostics (OB1: a channel pane that stays empty)', (
     expect(confirmations.status({ ...real, companyChannel: undefined, roomType: undefined })).toBe('unclaimed')
   })
 
+  it('admits a room for bulk reads only on a recent, successful read (review round 3: owner-side admission)', async () => {
+    let answer: () => Promise<unknown> = async () => directory([{ channelId: CHANNEL, roomId: '!real:test' }])
+    let clock = 0
+    const confirmations = new CompanyChannelConfirmations({ read: () => answer(), changed: () => {}, now: () => clock })
+
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test')).toBe(false)
+    confirmations.activate(ME)
+    confirmations.view([room('!real:test')])
+    await settle()
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test')).toBe(true)
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!other:test')).toBe(false)
+
+    // Old (nothing re-read it for three refresh periods): pending, so nothing is admitted.
+    clock += 180_001
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test')).toBe(false)
+
+    // A failed re-read admits nothing either, unlike the projection, which quarantines the open room.
+    answer = async () => { throw new Error('unavailable') }
+    confirmations.view([room('!real:test')])
+    await settle()
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test')).toBe(false)
+  })
+
   it('logs closed words only: never a room, company or channel id, never an error message', () => {
     expect(companyChannelSelectedLine('pending', 'invite')).toBe('[Matrix] company channel selected: projection=pending membership=invite')
     expect(companyChannelSelectedLine('confirmed', '!room:test')).toBe('[Matrix] company channel selected: projection=confirmed membership=none')

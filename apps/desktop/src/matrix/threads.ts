@@ -126,7 +126,11 @@ export function validThreadRootId(value: unknown): value is string {
 
 /** Malformed preference data fails closed to defaults; it never hides a thread or grants access. */
 export function matrixThreadAttention(room: Room): ThreadAttention {
-  const value = record(room.getAccountData(MATRIX_THREAD_ATTENTION)?.getContent())
+  return parseThreadAttention(room.getAccountData(MATRIX_THREAD_ATTENTION)?.getContent())
+}
+
+function parseThreadAttention(content: unknown): ThreadAttention {
+  const value = record(content)
 
   if (!value || Object.keys(value).sort().join(',') !== 'followed,unfollowed,v' || value.v !== 1) {
     return { followed: new Set(), unfollowed: new Set() }
@@ -255,6 +259,11 @@ export async function sendMatrixThreadReply(
   )
 }
 
+/** One follow write at a time per room on this device, so a mention and a Follow/Unfollow never overwrite each other. */
+const followChains = new WeakMap<Room, Promise<void>>()
+/** This device's follow changes that sync has not reflected yet, re-applied on top of every later write. */
+const unsyncedFollows = new WeakMap<Room, { rootId: string; followed: boolean }[]>()
+
 export async function setMatrixThreadFollow(
   client: MatrixClient,
   room: Room,
@@ -263,34 +272,50 @@ export async function setMatrixThreadFollow(
 ): Promise<void> {
   requireThreadRoom(room)
   requireThreadRoot(room, rootId)
-  // Matrix room account data is last-write-wins across devices. This bounded preference is
-  // attention-only; sync remains authoritative and a later device can supersede an earlier
-  // concurrent toggle without changing content access or receipts.
-  const current = matrixThreadAttention(room)
-  const yes = new Set(current.followed)
-  const no = new Set(current.unfollowed)
 
-  if (followed) {
-    yes.add(rootId)
-    no.delete(rootId)
-  } else {
-    no.add(rootId)
-    yes.delete(rootId)
+  // Writes on this device are applied in order, and each one carries this device's earlier changes that sync has not
+  // echoed yet, so two mentions, or a mention racing Follow/Unfollow, keep both. Across devices, Matrix room account
+  // data stays last-write-wins: an attention preference only, which changes no content access or receipt.
+  const write = async () => {
+    const synced = matrixThreadAttention(room)
+    const yes = new Set(synced.followed)
+    const no = new Set(synced.unfollowed)
+    const echoed = (change: { rootId: string; followed: boolean }) =>
+      change.followed ? synced.followed.has(change.rootId) : synced.unfollowed.has(change.rootId)
+    const pending = (unsyncedFollows.get(room) ?? []).filter(change => !echoed(change))
+
+    for (const change of [...pending, { rootId, followed }]) {
+      if (change.followed) {
+        yes.add(change.rootId)
+        no.delete(change.rootId)
+      } else {
+        no.add(change.rootId)
+        yes.delete(change.rootId)
+      }
+    }
+
+    if (yes.size > MATRIX_THREAD_PREFERENCES_MAX || no.size > MATRIX_THREAD_PREFERENCES_MAX) {
+      throw new Error('matrix_thread_limit')
+    }
+
+    await client.setRoomAccountData(
+      room.roomId,
+      MATRIX_THREAD_ATTENTION as never,
+      {
+        v: 1,
+        followed: [...yes].sort(),
+        unfollowed: [...no].sort()
+      } as never
+    )
+
+    unsyncedFollows.set(room, [...pending.filter(change => change.rootId !== rootId), { rootId, followed }].slice(-50))
   }
 
-  if (yes.size > MATRIX_THREAD_PREFERENCES_MAX || no.size > MATRIX_THREAD_PREFERENCES_MAX) {
-    throw new Error('matrix_thread_limit')
-  }
+  const previous = followChains.get(room) ?? Promise.resolve()
+  const result = previous.then(write, write)
+  followChains.set(room, result.then(() => undefined, () => undefined))
 
-  await client.setRoomAccountData(
-    room.roomId,
-    MATRIX_THREAD_ATTENTION as never,
-    {
-      v: 1,
-      followed: [...yes].sort(),
-      unfollowed: [...no].sort()
-    } as never
-  )
+  return result
 }
 
 export async function readMatrixThread(client: MatrixClient, room: Room, rootId: string): Promise<void> {
@@ -298,19 +323,16 @@ export async function readMatrixThread(client: MatrixClient, room: Room, rootId:
   requireThreadRoot(room, rootId)
   const thread = room.getThread(rootId)
 
-  if (!thread) {
-    return
-  }
-
-  // The newest reply this device holds; failing that, the server's own record of the thread's latest
-  // reply bundled on its root (an inbox row may know only the root). With neither, nothing can be
-  // acknowledged: say so, so the row keeps its unread state instead of clearing it locally.
-  const held = [...thread.events]
+  // The newest reply this device holds, or the server's own record of the thread's latest reply bundled on its
+  // root (an inbox row may know only the root), whichever is newer: a stale local reply never stands in for newer
+  // ones. With neither, nothing can be acknowledged: say so, so the row keeps its unread state on every device
+  // instead of clearing it locally.
+  const held = thread ? [...thread.events]
     .reverse()
-    .find(event => event.status == null && event.getId()?.startsWith('$') && threadIdForReceipt(event) === rootId)
+    .find(event => event.status == null && event.getId()?.startsWith('$') && threadIdForReceipt(event) === rootId) : undefined
 
-  const bundled = held ? undefined : bundledLatestReply(client, room, thread.rootEvent, rootId)
-  const latest = held ?? bundled
+  const bundled = bundledLatestReply(client, room, thread?.rootEvent ?? room.findEventById(rootId), rootId)
+  const latest = held && bundled ? (bundled.getTs() > held.getTs() ? bundled : held) : held ?? bundled
 
   if (!latest) {
     throw new Error('matrix_thread_unavailable')
@@ -320,8 +342,33 @@ export async function readMatrixThread(client: MatrixClient, room: Room, rootId:
   // without publishing when they read the thread to other members.
   await client.sendReadReceipt(latest, ReceiptType.ReadPrivate)
 
-  thread.setUnread(NotificationCountType.Total, 0)
-  thread.setUnread(NotificationCountType.Highlight, 0)
+  thread?.setUnread(NotificationCountType.Total, 0)
+  thread?.setUnread(NotificationCountType.Highlight, 0)
+}
+
+/**
+ * Mentions that arrived while this device was away: an unread mention (after this person's receipt) in a thread
+ * they do not follow follows it, as a live one does. A mention already read before an Unfollow stays unfollowed.
+ */
+export async function followMatrixThreadsOnOfflineMentions(client: MatrixClient, room: Room): Promise<number> {
+  const userId = client.getSafeUserId()
+
+  if (matrixThreadRoomKind(room) !== 'team' || room.getMyMembership() !== 'join') {return 0}
+
+  let followed = 0
+
+  for (const thread of room.getThreads()) {
+    const mention = [...thread.events].reverse().find(event => event.getSender() !== userId && !event.isRedacted() &&
+      mentioned(event, userId) && matrixEventThreadRoot(event) === thread.id)
+
+    if (!mention?.getId() || matrixThreadAttention(room).followed.has(thread.id) ||
+      room.hasUserReadEvent(userId, mention.getId()!)) {continue}
+
+    await setMatrixThreadFollow(client, room, thread.id, true)
+    followed += 1
+  }
+
+  return followed
 }
 
 /** The thread's latest reply as the server bundles it on the root (`m.relations` → `m.thread`). */
@@ -431,7 +478,9 @@ function projectMatrixThreads(
   attention: ThreadAttention,
   group = false,
   focus?: FocusedThread,
-  pendingByRoot?: ReadonlyMap<string, readonly MatrixEvent[]>
+  pendingByRoot?: ReadonlyMap<string, readonly MatrixEvent[]>,
+  /** The company inbox keeps followed threads past the room's newest-threads cap (up to this many). */
+  keepFollowed = 0
 ): MatrixThread[] {
   const threads = sdkThreads
     .flatMap(thread => {
@@ -490,6 +539,12 @@ function projectMatrixThreads(
 
   const focusedIndex = focus ? threads.findIndex(thread => thread.root.id === focus.rootId) : -1
 
+  if (keepFollowed > 0) {
+    const kept = new Set([...threads.slice(0, MATRIX_THREADS_MAX), ...threads.filter(thread => thread.followed).slice(0, keepFollowed)])
+
+    return threads.filter(thread => kept.has(thread))
+  }
+
   return focusedIndex >= MATRIX_THREADS_MAX
     ? [...threads.slice(0, MATRIX_THREADS_MAX - 1), threads[focusedIndex]!]
     : threads.slice(0, MATRIX_THREADS_MAX)
@@ -547,7 +602,8 @@ function cachedCompanyRoomThreads(
     return previous.threads
   }
 
-  const threads = projectMatrixThreads(room, userId, project, sdkThreads, attention)
+  const threads = projectMatrixThreads(room, userId, project, sdkThreads, attention, false, undefined, undefined,
+    MATRIX_COMPANY_FOLLOWED_THREADS_MAX)
   companyThreadRoomCache.set(room, { attention: attentionKey, cacheKey, stamps, threads, userId })
 
   return threads
@@ -564,7 +620,9 @@ export function matrixCompanyThreads(
   userId: string,
   project: (event: MatrixEvent, room: Room) => MatrixMessage | null,
   limit = MATRIX_COMPANY_THREADS_MAX,
-  cacheKey = ''
+  cacheKey = '',
+  /** How many followed threads a company keeps: it grows as the person pages older threads (see the continuation). */
+  followedBudget: (companyId: string) => number = () => MATRIX_COMPANY_THREADS_MAX
 ): MatrixCompanyThread[] {
   const capped = Math.max(0, Math.min(Math.floor(limit), MATRIX_COMPANY_THREADS_MAX))
   const threads: MatrixCompanyThread[] = []
@@ -603,8 +661,9 @@ export function matrixCompanyThreads(
     byCompany.set(thread.companyId, [...byCompany.get(thread.companyId) ?? [], thread])
   }
 
-  return [...byCompany.values()].flatMap(list => {
-    const kept = new Set([...list.slice(0, capped), ...list.filter(thread => thread.followed).slice(0, capped)])
+  return [...byCompany.entries()].flatMap(([companyId, list]) => {
+    const followed = Math.max(capped, Math.min(Math.floor(followedBudget(companyId)), MATRIX_COMPANY_FOLLOWED_THREADS_MAX))
+    const kept = new Set([...list.slice(0, capped), ...list.filter(thread => thread.followed).slice(0, followed)])
 
     return list.filter(thread => kept.has(thread))
   }).sort(newestFirst)
@@ -617,6 +676,70 @@ export const MATRIX_THREAD_LIST_PAGE = 25
 
 /** Rooms paged at once by one "Load older threads": a large company never fans out every room at once. */
 export const MATRIX_THREAD_LIST_CONCURRENCY = 4
+
+/** Rooms one "Load older threads" pages at most: the work per click is bounded however many rooms a company has. */
+export const MATRIX_THREAD_ROOMS_PER_REQUEST = 8
+
+/** The most followed threads one company keeps in the projection, however far the person pages. */
+export const MATRIX_COMPANY_FOLLOWED_THREADS_MAX = 1000
+
+/** How much each page of older threads raises a company's followed budget. */
+const FOLLOWED_BUDGET_STEP = 100
+
+/**
+ * The Threads view's continuation, per company: which rooms still have older threads and where the next request
+ * starts, and how many followed threads the projection keeps for it. Each request pages a bounded slice of rooms
+ * (rotating through them), and raises the followed budget so a newly loaded older followed root is reachable.
+ */
+export function companyThreadContinuation(roomsPerRequest = MATRIX_THREAD_ROOMS_PER_REQUEST) {
+  const state = new Map<string, { round: Set<string>; exhausted: Set<string>; pages: number }>()
+
+  return {
+    budget(companyId: string): number {
+      return MATRIX_COMPANY_THREADS_MAX + (state.get(companyId)?.pages ?? 0) * FOLLOWED_BUDGET_STEP
+    },
+
+    /** Forget a company's continuation (another account, or the company left). */
+    reset(companyId?: string): void {
+      if (companyId) {state.delete(companyId)} else {state.clear()}
+    },
+
+    async page(
+      companyId: string,
+      rooms: readonly Room[],
+      load: (room: Room) => Promise<boolean>,
+      concurrency = MATRIX_THREAD_LIST_CONCURRENCY
+    ): Promise<{ hasMore: boolean }> {
+      const held = state.get(companyId) ?? { round: new Set<string>(), exhausted: new Set<string>(), pages: 0 }
+      state.set(companyId, held)
+      const open = rooms.filter(room => !held.exhausted.has(room.roomId))
+
+      if (open.length === 0) {return { hasMore: false }}
+
+      // Rooms not yet asked in this round first; a new round starts once every open room was asked.
+      if (open.every(room => held.round.has(room.roomId))) {held.round.clear()}
+
+      const slice = open.filter(room => !held.round.has(room.roomId)).slice(0, Math.max(1, roomsPerRequest))
+      slice.forEach(room => held.round.add(room.roomId))
+      const answered = new Map<string, boolean>()
+
+      const result = await loadOlderCompanyMatrixThreads(slice, async room => {
+        const more = await load(room)
+        answered.set(room.roomId, more)
+
+        return more
+      }, concurrency)
+
+      for (const [roomId, more] of answered) {
+        if (!more) {held.exhausted.add(roomId)}
+      }
+
+      held.pages += 1
+
+      return { hasMore: result.hasMore || open.some(room => !held.exhausted.has(room.roomId) && !answered.has(room.roomId)) }
+    }
+  }
+}
 
 /**
  * Bring older threads of one joined Team Space room into the SDK through the standard `/threads` list:

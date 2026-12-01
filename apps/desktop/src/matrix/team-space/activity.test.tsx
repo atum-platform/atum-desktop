@@ -189,3 +189,48 @@ describe('Team Space Activity view', () => {
     ])
   })
 })
+
+describe('older mentions are invalidated on deletion and withdrawal (review round 3)', () => {
+  it('drops an older row once its message is deleted', async () => {
+    const older: MatrixCompanyActivityItem = { companyId: 'company-1', roomId: '!launch:test', eventId: '$old', kind: 'mention',
+      body: 'From last month', senderId: '@minh:test', senderName: 'Minh', sentAt: 10, unread: false }
+    const onLoadOlderMentions = vi.fn(async () => ({ items: [older] }))
+    const view = (props: { redactedEventIds?: string[]; rooms?: typeof rooms }) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanyActivityView companyId="company-1" items={[]} onLoadOlderMentions={onLoadOlderMentions} onOpen={vi.fn(async () => {})}
+          redactedEventIds={props.redactedEventIds} rooms={props.rooms ?? rooms} />
+      </I18nProvider>
+    )
+    const rendered = render(view({}))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Mentions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older mentions' }))
+    expect(await screen.findByText('From last month')).toBeTruthy()
+
+    rendered.rerender(view({ redactedEventIds: ['$old'] }))
+    await waitFor(() => expect(screen.queryByText('From last month')).toBeNull())
+  })
+
+  it('does not bring an older row back after its room was withdrawn and admitted again', async () => {
+    const older: MatrixCompanyActivityItem = { companyId: 'company-1', roomId: '!launch:test', eventId: '$old2', kind: 'mention',
+      body: 'Private words', senderId: '@minh:test', senderName: 'Minh', sentAt: 10, unread: false }
+    const onLoadOlderMentions = vi.fn(async () => ({ items: [older] }))
+    const view = (shown: typeof rooms) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanyActivityView companyId="company-1" items={[]} onLoadOlderMentions={onLoadOlderMentions} onOpen={vi.fn(async () => {})}
+          rooms={shown} />
+      </I18nProvider>
+    )
+    const rendered = render(view(rooms))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Mentions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older mentions' }))
+    expect(await screen.findByText('Private words')).toBeTruthy()
+
+    rendered.rerender(view(rooms.filter(room => room.roomId !== '!launch:test')))
+    await waitFor(() => expect(screen.queryByText('Private words')).toBeNull())
+    rendered.rerender(view(rooms))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(screen.queryByText('Private words')).toBeNull()
+  })
+})

@@ -130,6 +130,26 @@ describe('Team Space custom sidebar categories', () => {
     }))
   })
 
+  it('mutes the whole category even while the sidebar filter hides some of it, and tries every room when one fails', async () => {
+    show(withLaunch(value => applyTeamSpaceSidebarChange(value,
+      { kind: 'move', roomIds: ['!leadership:atum.example'], categoryId: 'launch' }, 2)))
+
+    await screen.findByRole('button', { name: 'Open # general' })
+    fireEvent.change(screen.getByRole('textbox', { name: /^Search / }), { target: { value: 'ops' } })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Open # leadership' })).toBeNull())
+    command.mockImplementation(async input => {
+      if (input.kind === 'mute' && input.roomId === '!ops:atum.example') {throw new Error('matrix_push_rule_failed')}
+
+      return null
+    })
+
+    const menu = openMenu('🚀 Launch category options')
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Mute category' }))
+
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'mute', roomId: '!leadership:atum.example', muted: true }))
+    expect(command).toHaveBeenCalledWith({ kind: 'mute', roomId: '!ops:atum.example', muted: true })
+  })
+
   it('a collapsed category keeps only what is waiting, and the collapse follows the account', async () => {
     show(withLaunch(value => applyTeamSpaceSidebarChange(value,
       { kind: 'move', roomIds: ['!leadership:atum.example'], categoryId: 'launch' }, 2)), { leadership: { unreadNotifications: 1 } })

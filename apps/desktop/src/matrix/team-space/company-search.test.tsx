@@ -110,3 +110,86 @@ describe('Team Space search box', () => {
     expect(open).toHaveBeenCalledWith({ companyId: COMPANY, channelId: 'c1', roomId: '!ops:test', eventId: '$hit' })
   })
 })
+
+describe('search results follow admission (review round 3)', () => {
+  it('retires shown results the moment their room is withdrawn, and shows nothing while admission is pending', async () => {
+    const search = vi.fn(async ({ query }: { query: string }) => ({ ok: true as const, value: answer(query) }))
+    const open = vi.fn(async () => ({ ok: true as const }))
+    const view = (admittedRoomIds: readonly string[] | null) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanySearch accountKey="account-a" admittedRoomIds={admittedRoomIds} bridge={{ search, open }} channels={['ops']}
+          companyId={COMPANY} copy={matrixCompanyCopy('en')} initialQuery="launch" locale="en" onOpen={vi.fn(async () => {})} />
+      </I18nProvider>
+    )
+    const rendered = render(view(['!ops:test']))
+
+    expect(await screen.findByText('Launch plan')).toBeTruthy()
+
+    rendered.rerender(view(null))
+    await waitFor(() => expect(screen.queryByText('Launch plan')).toBeNull())
+    expect(screen.queryByText(/# ops/)).toBeNull()
+
+    rendered.rerender(view(['!ops:test']))
+    expect(await screen.findByText('Launch plan')).toBeTruthy()
+
+    rendered.rerender(view(['!general:test']))
+    await waitFor(() => expect(screen.queryByText('Launch plan')).toBeNull())
+  })
+
+  it('forgets a recent search that names a withdrawn channel, and keeps the others', async () => {
+    window.localStorage.setItem(`atum.team-space.recent-searches:account-a:${COMPANY}`,
+      JSON.stringify(['launch in:#secret', 'budget', 'notes -in:"Old Stuff"']))
+    const { box } = show({ admittedRoomIds: ['!ops:test'], channels: ['ops', 'Old Stuff'] })
+
+    fireEvent.focus(box)
+    const recents = screen.getByRole('listbox', { name: 'Recent searches' })
+    expect(within(recents).queryByRole('option', { name: /secret/ })).toBeNull()
+    expect(within(recents).getByRole('option', { name: /budget/ })).toBeTruthy()
+    expect(within(recents).getByRole('option', { name: /Old Stuff/ })).toBeTruthy()
+    await waitFor(() => expect(window.localStorage.getItem(`atum.team-space.recent-searches:account-a:${COMPANY}`)).not.toContain('secret'))
+  })
+
+  it('offers no recent searches while admission is pending', () => {
+    window.localStorage.setItem(`atum.team-space.recent-searches:account-a:${COMPANY}`, JSON.stringify(['budget']))
+    const { box } = show({ admittedRoomIds: null })
+
+    fireEvent.focus(box)
+    expect(screen.queryByRole('listbox', { name: 'Recent searches' })).toBeNull()
+    // Pending is not withdrawal: nothing is forgotten.
+    expect(window.localStorage.getItem(`atum.team-space.recent-searches:account-a:${COMPANY}`)).toContain('budget')
+  })
+
+  it('quotes a suggested channel name with spaces', () => {
+    const { box } = show({ channels: ['Release Planning'] })
+
+    fireEvent.focus(box)
+    fireEvent.change(box, { target: { value: 'launch in:rel' } })
+    fireEvent.mouseDown(within(screen.getByRole('listbox', { name: 'Channels' })).getByRole('option'))
+    expect((box as HTMLInputElement).value).toBe('launch in:"Release Planning" ')
+  })
+
+  it('restarts from the first page when the search changed between pages, keeping nothing stale', async () => {
+    let calls = 0
+    const search = vi.fn(async ({ query, nextBatch }: { query: string; nextBatch?: string }) => {
+      calls += 1
+
+      if (nextBatch) {return { ok: false as const, error: 'cancelled' as const }}
+
+      return { ok: true as const, value: { ...answer(query), ...(calls === 1 ? { nextBatch: 'atum~next' } : {}) } }
+    })
+    const open = vi.fn(async () => ({ ok: true as const }))
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanySearch accountKey="account-a" bridge={{ search, open }} companyId={COMPANY} copy={matrixCompanyCopy('en')}
+          initialQuery="launch" locale="en" onOpen={vi.fn(async () => {})} />
+      </I18nProvider>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(3))
+    expect(search.mock.calls[2]![0]).not.toHaveProperty('nextBatch')
+    expect(await screen.findByText('Launch plan')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})

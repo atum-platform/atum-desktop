@@ -826,7 +826,8 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         !identity.deviceId.length ||
         identity.deviceId.length > 255 ||
         typeof row.text !== 'string' ||
-        row.text.length > MATRIX_DRAFT_TEXT_MAX_BYTES
+        row.text.length > MATRIX_DRAFT_TEXT_MAX_BYTES ||
+        (row.expectedUpdatedAt !== undefined && (row.text !== '' || !Number.isSafeInteger(row.expectedUpdatedAt)))
       ) {
         throw new Error('matrix_command_invalid')
       }
@@ -836,7 +837,8 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         identity: { userId: identity.userId, deviceId: identity.deviceId },
         roomId: roomId(),
         ...(row.threadRootId === undefined ? {} : { threadRootId: text('threadRootId', 1024, '$') }),
-        text: row.text
+        text: row.text,
+        ...(row.expectedUpdatedAt === undefined ? {} : { expectedUpdatedAt: Number(row.expectedUpdatedAt) })
       }
     }
 

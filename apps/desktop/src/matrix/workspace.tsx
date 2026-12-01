@@ -275,7 +275,9 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       identity: fencedIdentity,
       roomId: draft.room_id,
       ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {}),
-      text: ''
+      text: '',
+      // Only the version this window saw: a newer edit from another device survives.
+      expectedUpdatedAt: draft.updated_at
     })
 
     if (accountKeyRef.current !== accountKey) {
@@ -472,6 +474,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       projectReaderEnabled={Boolean(props.snapshot.companyProjectReaderEnabled)}
       projectsEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
       projectSourcesEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
+      redactedEventIds={props.snapshot.redactedEventIds}
       rooms={props.snapshot.rooms}
       savedMessages={props.snapshot.savedMessages}
       searchEnabled

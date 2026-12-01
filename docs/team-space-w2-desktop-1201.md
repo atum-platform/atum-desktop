@@ -110,7 +110,7 @@ Mattermost reference: `api/v4/source/scheduled_post.yaml`, `server/public/model/
 2. `m.favourite` remains the source of Favorites (owner direction from wave 1 and the audit's Matrix-primitives table).
 3. `after:` is exclusive (Mattermost's `search_params.go`). This is a behaviour change from earlier Atum and is noted in the tests.
 4. Recent searches, recent emoji and skin tone are kept on this device. Syncing them is listed as a follow-up.
-5. Scheduled posts are delivered by the server only. No local timer and no client-side delivery, because delivery must be durable and checked by the server. "Send now" cancels the row and then sends through the ordinary path (the Shell has no send-now).
+5. Scheduled posts are delivered by the server only. No local timer and no client-side delivery, because delivery must be durable and checked by the server. "Send now" reschedules the row to ten seconds from now, so the Shell's publisher sends it (review round 3). It used to cancel the row and then send it through the ordinary path, which could lose the message.
 6. `/header`, `/purpose` and `/rename` open the prefilled details dialog rather than writing directly, so the platform's metadata mutation (with its generation check) stays the only write path.
 7. `/away` and `/offline` respect main's ownership of presence.
 8. The emoji data is generated in-repo from Unicode data. No new npm dependency was added, because the lockfile and supply-chain policy make that a larger change.
@@ -185,3 +185,89 @@ Run from `apps/desktop`, with `node_modules` symlinked to shared-deps.
 New tests: `company-team-space-wave2.test.ts` (wire and token headers, capability cache, scheduled list, schedule, edit and cancel, admission refusal, closed shapes), the Wave 2 block in `main-company-search.test.ts` (Shell search kept to the directory, `from:me`, cursor continuation, fallback on no capability and on 503, file hit mapping), the "Wave 2 Shell search hits" block in `company-message-search.test.ts` (re-read, edit text, purged and outside-directory hits dropped, v2 file lookup), `sidebar-category-entries.test.ts`, and the scheduled-posts test updated to revisions and send-now-as-cancel-then-send.
 
 Needs live verification against a 1.13 Shell: message search with the Matrix token header, file search on v2 files outside loaded history, scheduled delivery, `failed` reasons, and capability flips between pages.
+
+## Review round 3 (1 December 2026)
+
+Source: `_research/team-space-mattermost-1201/REVIEW-DESKTOP-W1W2.md` (Codex, reviewed at `ead95b2e`). Every finding is listed below with what changed. The branch has to ship against both the current older Shell (wave 1 directories, no 1.13) and the wave 2 Shell (1.13), so each wave 2 surface stays behind its capability and falls back cleanly.
+
+### Release blockers
+
+1. **Stale admission (P1.1).**
+   - **One fail-closed decision.** `team-space/presentation-admission.ts` decides whether anything private may be shown. Content is shown only when three things are current: the company list (answered live in this window, no failed read, younger than three minutes), the channel directory (on the wire discovery expects, not stale, answered within three minutes), and the conversation directory where that family is on.
+   - **Pending is not withdrawal.** A restored list, a list kept through a failed read, an answer from before sleep, or an answer older than the window is pending. Its rows stay in the stores for recovery, but `company-workspace.tsx` draws nothing from them. That covers the sidebar, categories, transcript, Activity, Threads, drafts, scheduled posts, search and Saved.
+   - **Reconnects.** `online` marks both directories as unverified (`markCompanyChannelsUnverified`, `markCompanyConversationsUnverified`) before the re-read. A clock (`useAdmissionClock`) ages answers while nothing else re-renders. The window still refreshes quietly every minute, so a connected window never blanks.
+   - **Confirmed withdrawal.** When a current directory omits the open room, the room's info pane, thread and pins close, and the window moves to the default channel.
+   - **Owner-side checks.** Main now checks the room lists of older mentions, Mark category as read and older threads itself (`electron/matrix/company-room-admission.ts`). It keeps only rooms that its own recent directory reads list (`listsCurrently` on both confirmation classes), both before the homeserver is read and again on the answer. The renderer's list is a request, not authority.
+2. **Search and Saved keep withdrawn content (P1.2).**
+   - **Search.** `CompanySearch` takes `admittedRoomIds`, the directory's ready rooms, and filters results on every render. It shows nothing while admission is pending.
+   - **Recent searches.** A recent search that names a withdrawn channel (`in:` or `-in:`) is hidden and then removed from this device. While admission is pending, no recent searches are offered.
+   - **Saved.** `SavedMessagesView` checks each row on render. The selected company's rows need the current directory; another company's rows need a joined room bound to that company. A row that fails the check shows as an unavailable pointer, which can still be removed. The rows are read again whenever admission changes. Main also checks `savedMessagesRead` against its own directory reads and strips the name and text from any room it does not admit.
+3. **Drafts deleted on uncertain state (P1.3).** A draft is deleted only on a definitive withdrawal tied to its room:
+   - the current 1.4 channel directory, or the conversation directory, no longer names the channel or conversation, or
+   - Matrix says this account left the room or was banned from it.
+
+   A room this window does not hold yet, a Shell row still preparing, a pending directory and a 1.1 directory all leave the draft in place. A 1.1 directory does not list private channels at all, so it proves nothing about them. The SDK prune no longer deletes drafts for rooms that are missing or not joined. Every clear now carries the `updated_at` it saw (`expectedUpdatedAt` on the `draft` command). The SDK does not clear a draft that another device has since edited. Private Chief of Staff drafts are deleted only when that same company's current, served view names a different room. Switching to another company no longer deletes them.
+4. **Scheduled Send now (P1.4).**
+   - **Send now.** It now reschedules the row to ten seconds from now at its revision, and the Shell's publisher delivers it like any other scheduled post: durably, exactly once, and as the author. Nothing is cancelled, so if the answer is lost, the permission is refused or delivery fails, the post and its text stay on the Shell to try again. The Shell accepts any future time (`0582_team_space_scheduled_posts.sql`, `due_at > clock_timestamp()`).
+   - **Room check.** Edit, reschedule and Send now name the room the row was shown in, and main refuses the change when the current directory no longer admits that room. A dialog confirmed after its room left the list sends nothing.
+   - **One request ID per attempt.** Scheduling from the composer or from Drafts goes through `scheduleAttempts`: one attempt at a time, and a retry after an ambiguous failure reuses the same request ID, so the Shell replays it rather than creating a duplicate.
+   - **Composer.** The composer clears only if it still holds exactly the words that were scheduled.
+
+### P2
+
+| Finding | Resolution |
+| --- | --- |
+| Search grammar and large workspaces | The grammar follows the Shell: `in:"Release Planning"`, target UUIDs, room IDs, `#name` or the hyphenated name, `from:` with or without `@`, full user IDs, and repeated `from:`/`in:` as an OR. More than 100 rooms means partial coverage (`truncated`), never a refusal. If a later page is cancelled because capabilities or admission changed, the search starts again from the first page. If a later page fails, the earlier pages stay on screen. Channel suggestions with spaces are inserted quoted. |
+| File search | A v2 file is mapped by target ID alone, so a group DM's file still maps after the group became a private channel. `from:` and `-from:` now narrow Files. Cold hits are fetched four at a time. The partial-coverage line also shows on an empty page. A v2 file outside loaded history still cannot be opened at its message: that needs a server-supplied event locator. |
+| Older conversation directory failure in main search | A conversation directory that fails or is not served leaves conversations out of the search scope, and channel search still runs. |
+| Threads ceiling | `companyThreadContinuation` pages at most eight rooms per click, rotating through them and skipping rooms that have run out. Each page raises that company's followed-thread budget by 100, up to 1,000. The company inbox keeps followed threads past a room's 100-newest cap. |
+| Thread read and follow races | `readMatrixThread` acknowledges whichever is newer: the reply held here or the server's bundled latest reply. It does so even when the SDK has no thread loaded, and fails when there is nothing to acknowledge. Follow writes are serialised per room and carry this device's changes that sync has not reflected yet. Mentions that arrived while away are reconciled at `PREPARED`: an unread mention re-follows its thread, and a mention read before an Unfollow does not. Across devices, account data is still last-write-wins. |
+| Mark as unread across devices | Writes are serialised per room on this device. After a clear on visit, the server's return point is read. If another device has since set a newer one, the mark goes back. If another device clears the mark, the line disappears here too; this visit's own clear keeps the line until the person leaves the room (`matrixUnreadLineAfterSync`). The two records are separate Matrix writes and are not atomic. |
+| Older mentions | Older rows drop when their message is deleted. The SDK publishes a bounded `redactedEventIds` for this. They also drop when their room leaves the directory, and do not come back on re-admission. |
+| Muted badges with `@here` | A direct mention spelled out in plain text (`@localpart` or the full user ID) counts, even without a link. |
+| Category bulk actions | The sidebar filter only narrows what is drawn. Mute category and Mark category as read act on the whole category. Each room write is attempted even if an earlier one failed, and failures are reported together. Mark as read is checked against the current entries when it is confirmed. A same-revision write from another device is detected by comparing the whole record, and the change is applied again. |
+| Scheduled recovery and availability | A failed row offers Edit, Reschedule and Send now (retry). List reads are ordered, so an older answer cannot replace a newer one. Availability is checked again every five minutes and on focus, per account. A feature refusal (`unavailable`) hides scheduling at once. Formatted text from another client is kept across a reschedule. |
+| Conversion readiness | A channel just created or converted waits for its own room (`waitForPreferred`), and never for the default channel. |
+| 1.8 continuation | No change needed. The 1.8 contract caps a company at 100 channels, 100 conversations and 100 current memberships, and predecessor responses list live rows first. The single-shot reads therefore return every current row; 1.8 paging adds only history. |
+| Channel invite Decline | **Platform dependency.** `H/decline` needs the recipient's `invitationId`. Neither the 1.4 admitted directory row nor `GET H` carries it for the recipient. The platform needs to expose it before the desktop can offer Decline. |
+| Moderation | **Not built in this round.** The `channelModeration` capability is parsed but nothing uses it. The server enforces announcement posting rights through power levels. A management UI for owners and channel creators is a follow-up. |
+| `/join`, `/msg` | `/join name` opens the channel when the person is already in it, and otherwise opens Browse channels with the name already searched. `/msg @someone words` opens that direct message and sends the words. If there is no direct message yet, New message opens with that person chosen, and the words are sent once the conversation opens. Closing the dialog sends nothing. |
+| `/dnd`, `/online` | Unchanged: these are the person's status with an expiry. The Wave 1 account-wide master override is a platform setting the desktop does not expose yet. |
+| Mentions history source | **Platform dependency.** A direct mention in a muted room that has left the live tail needs an admission-filtered history source on the server. `/notifications` follows push delivery. |
+
+### P3
+
+- **Squircles in portals.** While Team Space is mounted it marks the root (`data-team-space-faces`), so faces in its dialogs and menus, which render outside the workspace, are squircles too.
+- **Emoji notice.** The emoji table is attributed in the app's open-source notices (`third-party/app-components.json`, `unicode-emoji-data`, Unicode-3.0, "Copyright © 1991-2024 Unicode, Inc."). The generator writes the same attribution into the file header.
+
+### Compatibility
+
+- **Older Shell (no 1.13).** The capability probe answers all-off. Search uses Matrix `/search` (now with partial coverage above 100 rooms), and scheduling stays hidden. Admission, drafts and Saved rely only on the wave 1 directories, and main's bulk-room checks use the same reads.
+- **1.13 Shell.** Shell search, file search and scheduled posts follow their capabilities. A refused feature (404 or 503) or a capability that changes falls back or starts the search again. Scheduling hides at once on a refusal.
+
+### Verification (round 3)
+
+Run from `apps/desktop`, with `node_modules` symlinked to shared-deps.
+
+| Check | Result |
+| --- | --- |
+| Focused suites: wave 1 and wave 2 transport, main search, room admission and guard, conversation confirmations, preload, account, `shared/`, `src/matrix/team-space/`, categories, emoji picker, search query, message search, workspace, mentions, threads, drafts, message commands, room previews, activity | 2422 passed, 1 skipped, 1 failed: `shared/setup-methods.test.ts`, because this interpreter has no Python `dotenv` (environmental, as before) |
+| `npx vitest run src/matrix/app.test.tsx` (on its own) | 492 passed |
+| `npx vitest run src/matrix/team-space/ src/matrix/company-workspace.test.tsx` (after the final changes) | 745 passed |
+| `npm run typecheck` (boundary, plus `tsc` for `.`, consumer-browser and electron) | clean |
+| `eslint --quiet` on every changed file | clean, apart from the `import()` type in `shared/matrix.ts:2218`, which predates this branch |
+| `scripts/third-party-notices.test.mjs` | 34 passed, 1 failed: `package_not_installed: react-router-dom`, because shared-deps `node_modules` has no such package (environmental) |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | GUARD_RESULT |
+
+New behaviour tests:
+
+- **Main.** `company-room-admission.test.ts`; `listsCurrently` in `company-room-guard.test.ts`; the scheduled room check and formatted text in `company-team-space-wave2.test.ts`; the draft version in `ipc-policy.test.ts`.
+- **Admission and drafts.** Reconnect and aged answers in `team-space-channels.test.tsx`; draft preservation in `team-space-drafts.test.tsx` and `drafts.test.ts`.
+- **Search and Saved.** Search admission, recents, quoting and restart in `company-search.test.tsx`; Saved after withdrawal and while pending in `team-space-saved.test.tsx`; the Shell grammar in `company-search-query.test.ts`.
+- **Scheduling.** Send now, room checks, failed rows, list ordering, formatted text and attempts in `scheduled-posts.test.tsx`.
+- **Threads and unread.** Continuation, followed budget, read, follow and offline mentions in `threads.test.ts`; unread races and the cross-device line in `message-commands.test.ts`.
+- **Everything else.** Older mention invalidation in `activity.test.tsx`; muted `@here` provenance in `room-preview.test.ts`; categories under a filter, partial failure and same-revision conflicts in `team-space-categories.test.tsx` and `team-space-categories.test.ts`; `/join` and `/msg` in `slash-commands.test.ts` and `team-space-conversations-fences.test.tsx`; the root mark for portals in `team-space-channels.test.tsx`.
+
+Updated tests: three tests that asserted "a stale list stays readable" now assert the fail-closed behaviour. One `app.test.tsx` test used to jump nine minutes in a single step. That now reads as a Mac that slept, which closes every transcript until the directory answers, so the test advances a minute at a time, as an open window does. The workspace's minute re-read timer now reads `quietRefresh` through a ref, so a re-render (the admission clock ticks every 15 seconds) never restarts the timer. "Hides a draft when Matrix membership is lost" no longer expects a workspace delete. Send now no longer expects cancel-then-send. Two workspace search fixtures now name their result's room in the directory, because results show only for admitted rooms.
+
+Not verified here: the installed app (visuals, portals), two real devices, and a live 1.13 Shell (search, Send now through the publisher, capability changes).

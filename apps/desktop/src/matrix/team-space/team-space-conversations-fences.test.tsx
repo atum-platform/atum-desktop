@@ -98,15 +98,16 @@ describe('a directory the platform refused no longer authorizes anything', () =>
     expect($companyConversations.get()[key]?.stale).toBeUndefined()
   })
 
-  it('closes the New message control the moment the authority is stale or gone, while a stale list stays readable', async () => {
+  it('closes the New message control and hides the rows the moment the authority is stale or gone', async () => {
     const source = platform({ conversationsOn: true, conversations: [withBao], channels: [general] })
     renderTeamSpace(source, { rooms: [conversationRoom(withBao.id)] })
     await row('Bảo')
     expect((await newMessage()).disabled).toBe(false)
 
+    // Review round 3: a stale list is pending validation, so it names nobody until a read succeeds.
     source.state.mutations.conversations = () => ({ ok: false, error: 'unavailable' })
     await act(() => load(source))
-    expect(await row('Bảo')).toBeTruthy()
+    await waitFor(() => expect(within(section()).queryByRole('button', { name: 'Open conversation with Bảo' })).toBeNull())
     expect((await newMessage()).disabled).toBe(true)
 
     source.state.mutations.conversations = () => ({ ok: false, error: 'denied' })
@@ -333,5 +334,46 @@ describe('a company switch fences every conversation flow', () => {
     rerenderTeamSpace(view, base, { ...props, preferredCompanyId: OTHER_COMPANY_ID })
     await waitFor(() => expect(document.querySelector('[data-matrix-company-title] h1')?.textContent).toBe('Beta Works'))
     expect(stillCurrent()).toBe(false)
+  })
+})
+
+describe('/msg and /join carry their words (review round 3)', () => {
+  it('/msg @someone words opens the existing direct message and sends the words there', async () => {
+    const command = vi.fn(async () => null)
+    window.atumMatrix = { command } as never
+    const source = platform({ conversationsOn: true, conversations: [withBao], channels: [general] })
+    const onOpenChannel = vi.fn(async () => {})
+    renderTeamSpace(source, { onOpenChannel, rooms: [conversationRoom(withBao.id)] })
+    await row('Bảo')
+
+    act(() => requestTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Quick question' }))
+
+    await waitFor(() => expect(onOpenChannel).toHaveBeenCalledWith(conversationRoomId(withBao.id), expect.any(Function)))
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      kind: 'send', roomId: conversationRoomId(withBao.id), body: 'Quick question'
+    }))
+    Reflect.deleteProperty(window, 'atumMatrix')
+  })
+
+  it('/join name opens Browse channels searched for that name when the person is not in it', async () => {
+    const source = platform({ channels: [general] })
+    renderTeamSpace(source, { rooms: [channelRoom(general.id, general.name)] })
+    await screen.findByRole('button', { name: 'Open # general' })
+
+    act(() => requestTeamSpaceIntent({ kind: 'browse-channels', query: 'launch' }))
+
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect((within(dialog).getByRole('textbox') as HTMLInputElement).value).toBe('launch'))
+  })
+
+  it('/join name opens a channel the person is already in', async () => {
+    const onOpenChannel = vi.fn(async () => {})
+    renderTeamSpace(platform({ channels: [general] }), { onOpenChannel, rooms: [channelRoom(general.id, general.name)] })
+    await screen.findByRole('button', { name: 'Open # general' })
+
+    act(() => requestTeamSpaceIntent({ kind: 'browse-channels', query: 'general' }))
+
+    await waitFor(() => expect(onOpenChannel).toHaveBeenCalledWith('!general:atum.example', expect.any(Function)))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })

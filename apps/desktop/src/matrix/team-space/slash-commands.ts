@@ -110,7 +110,7 @@ export async function runTeamSpaceSlash(
 
       return 'done'
     case 'join':
-      actions.intent({ kind: 'browse-channels' })
+      actions.intent({ kind: 'browse-channels', ...(args.trim() ? { query: args.trim().replace(/^[#~]/u, '') } : {}) })
 
       return 'done'
     case 'header':
@@ -131,9 +131,11 @@ export async function runTeamSpaceSlash(
 
       return 'done'
     case 'msg': {
-      const handle = /^@?([^\s@]+)/u.exec(args)?.[1]
+      const match = /^@?([^\s@]+)\s*([\s\S]*)$/u.exec(args.trim())
+      const handle = match?.[1]
+      const message = match?.[2]?.trim()
 
-      actions.intent({ kind: 'new-message', ...(handle ? { handle } : {}) })
+      actions.intent({ kind: 'new-message', ...(handle ? { handle } : {}), ...(handle && message ? { message } : {}) })
 
       return 'done'
     }

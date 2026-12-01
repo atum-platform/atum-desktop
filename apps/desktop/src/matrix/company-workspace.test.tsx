@@ -77,6 +77,17 @@ const channelDirectory = (companyId: string, names: string[] = []): MatrixCompan
   }))
 })
 
+/** One active channel whose Matrix room is ready, as the directory names an admitted room. */
+const readyChannelDirectory = (companyId: string, channelId: string, roomId: string, displayName: string): MatrixCompanyChannelDirectory => ({
+  schemaVersion: 1,
+  channels: [{
+    schemaVersion: 1,
+    channel: { id: channelId, companyId, displayName, visibility: 'company', state: 'active', projectId: null,
+      authorityGeneration: 1, channelGeneration: 1 },
+    memberPrincipals: [], room: { state: 'ready', roomId }
+  }]
+})
+
 const sourceDocument = (companyId: string, projectId: string): MatrixCompanyProjectSources => {
   const channelId = '00000000-0000-4000-8000-e70014261c8b'
 
@@ -492,7 +503,8 @@ describe('MatrixCompanyWorkspace', () => {
         ? { ok: true as const, value: directory([company]) }
         : input.action === 'read'
           ? { ok: true as const, value: snapshot(company.id, company.displayName) }
-          : { ok: true as const, value: channelDirectory(company.id, ['general']) }),
+          // The result's room is admitted: search shows results only from rooms the current directory names.
+          : { ok: true as const, value: readyChannelDirectory(company.id, channelId, '!general:test', 'general') }),
       search,
       open
     }
@@ -536,7 +548,7 @@ describe('MatrixCompanyWorkspace', () => {
         ? { ok: true as const, value: directory([company]) }
         : input.action === 'read'
           ? { ok: true as const, value: snapshot(company.id, company.displayName) }
-          : { ok: true as const, value: channelDirectory(company.id, ['general']) }),
+          : { ok: true as const, value: readyChannelDirectory(company.id, channelId, '!general:test', 'general') }),
       search,
       open: vi.fn(async () => ({ ok: true as const }))
     }

@@ -1,6 +1,8 @@
 /*
  * Generated from Unicode emoji-test.txt 16.0 (Unicode License v3), emoji up to E15.0 so every
  * supported system draws them. Names are CLDR short names. `|t`: the emoji takes a skin tone.
+ * Copyright © 1991-2024 Unicode, Inc. Attributed in the app's open-source notices
+ * (third-party/app-components.json, `unicode-emoji-data`).
  * Regenerate with apps/desktop/scripts/generate-emoji-data.py; do not edit by hand.
  */
 

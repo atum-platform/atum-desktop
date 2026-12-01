@@ -674,6 +674,8 @@ export interface MatrixSnapshot {
   notesSelf?: MatrixNotesSelfSnapshot
   /** Bounded recent mentions and participated-thread replies from joined Team Space rooms. */
   companyActivity?: MatrixCompanyActivityItem[]
+  /** Messages deleted (redacted) since this session started, newest last, bounded: older Activity rows drop them. */
+  redactedEventIds?: string[]
   /** Bounded standard threads from joined Team Space channels and company conversations. */
   companyThreads?: MatrixCompanyThread[]
   /** Native account-generation fence for pet presentation and app-view retirement; not a credential. */
@@ -1669,7 +1671,15 @@ export type MatrixCommand =
   /** Revalidate and select one still-saved, still-accessible message. */
   | { kind: 'savedMessageOpen'; roomId: string; eventId: string }
   /** Save or clear one private Team space room/thread composer draft. */
-  | { kind: 'draft'; identity: MatrixIdentity; roomId: string; threadRootId?: string; text: string }
+  | {
+      kind: 'draft'
+      identity: MatrixIdentity
+      roomId: string
+      threadRootId?: string
+      text: string
+      /** Clear only if the draft is still the version seen (`updated_at`); a newer edit is kept. */
+      expectedUpdatedAt?: number
+    }
   /** Delete chat: leave it (when still in it) and forget it, so it leaves the list on every
    * one of your devices. Others in it keep their copy. An official bot's chat is never left:
    * it is kept out of sight instead, and answers `AppBotDmHidden` (shared/matrix-app-bot-dm.ts). */

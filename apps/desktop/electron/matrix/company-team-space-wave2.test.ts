@@ -137,7 +137,7 @@ describe('scheduled posts on the Shell', () => {
       return { schemaVersion: 1, item: row({ revision: 3 }) }
     })
 
-    await expect(handleTeamSpaceScheduled({ op: 'update', companyId, id: postId, expectedRevision: 2, body: 'Later',
+    await expect(handleTeamSpaceScheduled({ op: 'update', companyId, id: postId, roomId: '!ops:test', expectedRevision: 2, body: 'Later',
       scheduledAt: Date.UTC(2026, 11, 4), requestId }, value)).resolves.toMatchObject({ ok: true, value: { revision: 3 } })
     expect(value.call).toHaveBeenCalledWith(companyId, expect.objectContaining({
       path: `/companies/${companyId}/scheduled-posts/${postId}`,
@@ -145,6 +145,28 @@ describe('scheduled posts on the Shell', () => {
     }))
     await expect(handleTeamSpaceScheduled({ op: 'cancel', companyId, id: postId, expectedRevision: 2, requestId }, value))
       .resolves.toEqual({ ok: false, error: 'conflict' })
+  })
+
+  it('changes a row only while the directory still admits the room it was shown in (Send now, edit, reschedule)', async () => {
+    const value = context(() => ({ schemaVersion: 1, item: row({ revision: 3 }) }))
+
+    await expect(handleTeamSpaceScheduled({ op: 'update', companyId, id: postId, roomId: '!withdrawn:test', expectedRevision: 2,
+      body: 'Later', scheduledAt: 5, requestId }, value)).resolves.toEqual({ ok: false, error: 'denied' })
+    expect(value.call).not.toHaveBeenCalled()
+  })
+
+  it('keeps another client’s formatted text: read from the row, and sent back on a reschedule', async () => {
+    const formatted = row({ content: { msgtype: 'm.text', body: 'Standup', format: 'org.matrix.custom.html',
+      formatted_body: '<b>Standup</b>' } })
+    const value = context(route => route.method === 'GET' ? { schemaVersion: 1, items: [formatted] } : { schemaVersion: 1, item: formatted })
+
+    await expect(handleTeamSpaceScheduled({ op: 'list', companyId }, value)).resolves.toMatchObject({ ok: true,
+      value: [{ formattedBody: '<b>Standup</b>' }] })
+    await handleTeamSpaceScheduled({ op: 'update', companyId, id: postId, roomId: '!ops:test', expectedRevision: 2, body: 'Standup',
+      formattedBody: '<b>Standup</b>', scheduledAt: Date.UTC(2026, 11, 4), requestId }, value)
+    expect(value.call).toHaveBeenLastCalledWith(companyId, expect.objectContaining({
+      body: expect.objectContaining({ formattedBody: '<b>Standup</b>' })
+    }))
   })
 
   it('refuses requests outside the closed shape', async () => {

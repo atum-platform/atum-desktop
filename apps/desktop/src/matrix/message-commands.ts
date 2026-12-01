@@ -1,4 +1,4 @@
-import { EventStatus, EventType, type MatrixClient, type MatrixEvent, MsgType, RelationType, type Room } from 'matrix-js-sdk'
+import { EventStatus, EventType, type MatrixClient, type MatrixEvent, Method, MsgType, RelationType, type Room } from 'matrix-js-sdk'
 
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 
@@ -293,8 +293,65 @@ export async function markMatrixRoomUnreadFrom(client: MatrixClient, room: Room,
     throw new Error('matrix_message_changed')
   }
 
-  await client.setRoomAccountData(room.roomId, MATRIX_UNREAD_FROM as never, { v: 1, event_id: eventId } as never)
-  await client.setRoomAccountData(room.roomId, MATRIX_MARKED_UNREAD, { unread: true })
+  await serializedUnread(room, async () => {
+    await client.setRoomAccountData(room.roomId, MATRIX_UNREAD_FROM as never, { v: 1, event_id: eventId } as never)
+    await client.setRoomAccountData(room.roomId, MATRIX_MARKED_UNREAD, { unread: true })
+  })
+}
+
+/**
+ * The two records (the mark and its return point) are separate Matrix account-data writes: they are not atomic, and
+ * another device can write between them. This device at least never interleaves its own writes for a room.
+ */
+const unreadChains = new WeakMap<Room, Promise<void>>()
+
+function serializedUnread(room: Room, write: () => Promise<void>): Promise<void> {
+  const previous = unreadChains.get(room) ?? Promise.resolve()
+  const result = previous.then(write, write)
+  unreadChains.set(room, result.then(() => undefined, () => undefined))
+
+  return result
+}
+
+/**
+ * Clears this device made because a chat was opened, by room and the return point it consumed: the SDK tells this
+ * visit's own clear (the frozen line stays for the visit) apart from another device's explicit clear (the line goes).
+ */
+export const matrixLocalUnreadClears = new Map<string, string | undefined>()
+
+/**
+ * Where the open chat's "new messages" line stands after sync changed the return point, during one visit:
+ * - another device marked it unread at a message: the line moves there;
+ * - the point went because this visit opened the chat (`ownClear`): the line stays for the visit (Mattermost);
+ * - the point went because another device marked the chat read: the line goes here too.
+ */
+export function matrixUnreadLineAfterSync({ marked, ownClear, seen, shown }: {
+  marked: string | undefined
+  seen: string | undefined
+  shown: string | undefined
+  ownClear: boolean
+}): { shown: string | undefined; consumedOwnClear?: true } {
+  if (marked && marked !== shown && marked !== seen) {return { shown: marked }}
+
+  if (!marked && seen && shown === seen) {
+    return ownClear ? { shown, consumedOwnClear: true } : { shown: undefined }
+  }
+
+  return { shown }
+}
+
+/** The return point as the server holds it now; `undefined` when unreadable (then nothing is reconciled). */
+async function serverUnreadFrom(client: MatrixClient, room: Room): Promise<{ eventId: string | undefined } | undefined> {
+  try {
+    const raw = await client.http.authedRequest<{ event_id?: unknown } | undefined>(
+      Method.Get,
+      `/user/${encodeURIComponent(client.getSafeUserId())}/rooms/${encodeURIComponent(room.roomId)}/account_data/${MATRIX_UNREAD_FROM}`
+    )
+
+    return { eventId: typeof raw?.event_id === 'string' ? raw.event_id : undefined }
+  } catch (error) {
+    return (error as { errcode?: string } | null)?.errcode === 'M_NOT_FOUND' ? { eventId: undefined } : undefined
+  }
 }
 
 /**
@@ -315,7 +372,16 @@ export function matrixUnreadFromWritten(room: Room): string | undefined {
  * saw (`undefined` for none). If another device has since marked the chat unread again at another
  * message, nothing is cleared: that newer mark is not this visit's to consume.
  */
-export async function markMatrixRoomUnread(
+export function markMatrixRoomUnread(
+  client: MatrixClient,
+  room: Room,
+  unread: boolean,
+  options: { acknowledge?: boolean; consumes?: { eventId: string | undefined } } = {}
+): Promise<void> {
+  return serializedUnread(room, () => markMatrixRoomUnreadNow(client, room, unread, options))
+}
+
+async function markMatrixRoomUnreadNow(
   client: MatrixClient,
   room: Room,
   unread: boolean,
@@ -337,6 +403,8 @@ export async function markMatrixRoomUnread(
     return
   }
 
+  if (consumes) {matrixLocalUnreadClears.set(room.roomId, consumes.eventId)}
+
   if (room.getAccountData(MATRIX_MARKED_UNREAD)?.getContent()?.unread === true) {
     await client.setRoomAccountData(room.roomId, MATRIX_MARKED_UNREAD, { unread: false })
   }
@@ -349,6 +417,19 @@ export async function markMatrixRoomUnread(
   // A point another device wrote meanwhile stays (its mark follows it).
   if (matrixUnreadFromWritten(room) !== undefined && !fenced()) {
     await client.setRoomAccountData(room.roomId, MATRIX_UNREAD_FROM as never, { v: 1 } as never)
+  }
+
+  // A visit's clear can race a newer Mark as unread from another device that settled between the check above and
+  // these writes. The server's return point says so: if it now names another message than the one this visit
+  // consumed, that newer mark is put back rather than lost to a stale clear.
+  if (consumes && typeof client.http?.authedRequest === 'function') {
+    const now = await serverUnreadFrom(client, room)
+
+    if (now?.eventId && now.eventId !== consumes.eventId) {
+      await client.setRoomAccountData(room.roomId, MATRIX_MARKED_UNREAD, { unread: true })
+
+      return
+    }
   }
 
   const latest = acknowledge ? latestSettledEvent(room)?.getId() : undefined

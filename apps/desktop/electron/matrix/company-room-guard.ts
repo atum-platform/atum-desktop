@@ -258,6 +258,18 @@ export class CompanyChannelConfirmations {
   }
 
   /**
+   * Whether the latest read for this session lists exactly this channel in exactly this room, and that read is
+   * recent and not a failure. Owner-side admission for commands that name rooms in bulk: a failed, old or missing
+   * read admits nothing (fail closed), never the last good list.
+   */
+  listsCurrently(companyId: string, channelId: string, roomId: string): boolean {
+    const known = this.scope ? this.known.get(companyId) : undefined
+    const now = this.ports.now?.() ?? Date.now()
+
+    return Boolean(known && !known.failure && now - known.at < this.staleMs * 3 && known.rooms?.get(channelId) === roomId)
+  }
+
+  /**
    * The one projection of a snapshot for any renderer: push, pull and anything added later
    * must come through here, so the window never sees a room's own unconfirmed claim.
    */

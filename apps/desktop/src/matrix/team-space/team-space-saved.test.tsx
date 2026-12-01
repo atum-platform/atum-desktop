@@ -1,10 +1,12 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import type { MatrixUiBridge } from '../../../shared/matrix'
 import type { MatrixSavedMessageView } from '../../../shared/matrix-saved-messages'
 
 import {
+  CHANNEL_IDS,
+  channelRoom,
   COMPANY_ID,
   platform,
   renderTeamSpace,
@@ -40,6 +42,9 @@ const resolved: MatrixSavedMessageView[] = [
   { ...records[1]!, available: false }
 ]
 
+const general = { id: CHANNEL_IDS.general, name: 'general', systemKey: 'default' as const }
+const launch = { id: CHANNEL_IDS.ops, name: 'launch', visibility: 'private' as const }
+
 describe('Team Space Saved messages', () => {
   it('keeps the open channel mounted behind Saved so its draft survives the return path', async () => {
     window.atumMatrix = {
@@ -65,8 +70,9 @@ describe('Team Space Saved messages', () => {
     const onOpenSavedMessage = vi.fn(async () => {})
     window.atumMatrix = { command } as unknown as MatrixUiBridge
 
-    renderTeamSpace(platform(), {
+    renderTeamSpace(platform({ channels: [general, launch] }), {
       onOpenSavedMessage,
+      rooms: [channelRoom(CHANNEL_IDS.general, 'general'), channelRoom(CHANNEL_IDS.ops, 'launch')],
       savedMessages: { records, writable: true }
     })
 
@@ -115,5 +121,50 @@ describe('Team Space Saved messages', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Đã lưu' }))
     expect(await screen.findByText('Không còn xem được tin nhắn')).toBeTruthy()
+  })
+})
+
+describe('Saved after a withdrawal (review round 3)', () => {
+  it('retires a shown row’s name and text the moment its room leaves the directory, and shows it while admitted', async () => {
+    const command = vi.fn(async input => input.kind === 'savedMessagesRead' ? resolved : null)
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+    const source = platform({ channels: [general, launch] })
+
+    renderTeamSpace(source, {
+      rooms: [channelRoom(CHANNEL_IDS.general, 'general'), channelRoom(CHANNEL_IDS.ops, 'launch')],
+      savedMessages: { records, writable: true }
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Saved' }))
+    const view = await screen.findByRole('region', { name: 'Saved' })
+    await within(view).findByText('Ship the launch plan')
+
+    // The private channel is withdrawn: the next directory read omits it.
+    source.state.channels = [general]
+    act(() => { window.dispatchEvent(new Event('focus')) })
+
+    await waitFor(() => expect(within(view).queryByText('Ship the launch plan')).toBeNull())
+    expect(within(view).queryByText('launch')).toBeNull()
+    expect(within(view).getAllByText('Message unavailable').length).toBeGreaterThan(0)
+  })
+
+  it('shows nothing of a company room while the directory read is pending', async () => {
+    const command = vi.fn(async input => input.kind === 'savedMessagesRead' ? resolved : null)
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+    const source = platform({ channels: [general, launch] })
+
+    renderTeamSpace(source, {
+      rooms: [channelRoom(CHANNEL_IDS.general, 'general'), channelRoom(CHANNEL_IDS.ops, 'launch')],
+      savedMessages: { records, writable: true }
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Saved' }))
+    const view = await screen.findByRole('region', { name: 'Saved' })
+    await within(view).findByText('Ship the launch plan')
+
+    source.state.mutations['admitted-channels'] = () => ({ ok: false, error: 'unavailable' })
+    act(() => { window.dispatchEvent(new Event('focus')) })
+
+    await waitFor(() => expect(within(view).queryByText('Ship the launch plan')).toBeNull())
   })
 })

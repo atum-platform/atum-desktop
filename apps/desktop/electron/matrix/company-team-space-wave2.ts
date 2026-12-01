@@ -260,6 +260,11 @@ export function teamSpaceScheduledPost(
 
   if (typeof body !== 'string' || !body.trim() || body.length > MATRIX_SCHEDULED_POST_BODY_MAX) {return malformed()}
 
+  const formattedBody = content.format === 'org.matrix.custom.html' && typeof content.formatted_body === 'string' &&
+    content.formatted_body.length <= MATRIX_SCHEDULED_POST_BODY_MAX * 4
+    ? content.formatted_body
+    : undefined
+
   const target = targets.find(item => item.channelId === value.targetId &&
     (item.targetType ?? 'channel') === value.targetKind)
 
@@ -271,6 +276,7 @@ export function teamSpaceScheduledPost(
     roomId: target.roomId,
     ...(threadRootId ? { threadRootId } : {}),
     body,
+    ...(formattedBody ? { formattedBody } : {}),
     scheduledAt: Date.parse(value.sendAt),
     revision: Number(value.revision),
     state: value.state,
@@ -282,7 +288,18 @@ export type TeamSpaceScheduledRequest =
   | { op: 'available' }
   | { op: 'list'; companyId: string }
   | { op: 'schedule'; companyId: string; roomId: string; threadRootId?: string; body: string; scheduledAt: number; requestId: string }
-  | { op: 'update'; companyId: string; id: string; expectedRevision: number; threadRootId?: string; body: string; scheduledAt: number; requestId: string }
+  | {
+      op: 'update'
+      companyId: string
+      id: string
+      roomId: string
+      expectedRevision: number
+      threadRootId?: string
+      body: string
+      formattedBody?: string
+      scheduledAt: number
+      requestId: string
+    }
   | { op: 'cancel'; companyId: string; id: string; expectedRevision: number; requestId: string }
 
 function invalid(): never {
@@ -306,7 +323,15 @@ export function parseTeamSpaceScheduledRequest(value: unknown): TeamSpaceSchedul
       return invalid()
     }
 
-    return { body, scheduledAt: Number(at), ...(value.threadRootId ? { threadRootId: value.threadRootId as string } : {}) }
+    const formatted = value.formattedBody
+
+    if (formatted !== undefined && (typeof formatted !== 'string' || !formatted || formatted.length > MATRIX_SCHEDULED_POST_BODY_MAX * 4 ||
+      formatted.includes('\u0000'))) {
+      return invalid()
+    }
+
+    return { body, scheduledAt: Number(at), ...(value.threadRootId ? { threadRootId: value.threadRootId as string } : {}),
+      ...(typeof formatted === 'string' ? { formattedBody: formatted } : {}) }
   }
 
   const revision = () => Number.isSafeInteger(value.expectedRevision) && Number(value.expectedRevision) > 0
@@ -332,10 +357,11 @@ export function parseTeamSpaceScheduledRequest(value: unknown): TeamSpaceSchedul
         requestId: uuid('requestId'), ...draft() }
 
     case 'update':
-      only(['op', 'companyId', 'id', 'expectedRevision', 'threadRootId', 'body', 'scheduledAt', 'requestId'])
+      only(['op', 'companyId', 'id', 'roomId', 'expectedRevision', 'threadRootId', 'body', 'formattedBody', 'scheduledAt', 'requestId'])
 
-      return { op: 'update', companyId: uuid('companyId'), id: uuid('id'), expectedRevision: revision(),
-        requestId: uuid('requestId'), ...draft() }
+      return { op: 'update', companyId: uuid('companyId'), id: uuid('id'),
+        roomId: typeof value.roomId === 'string' && ROOM_ID.test(value.roomId) ? value.roomId : invalid(),
+        expectedRevision: revision(), requestId: uuid('requestId'), ...draft() }
 
     case 'cancel':
       only(['op', 'companyId', 'id', 'expectedRevision', 'requestId'])
@@ -426,11 +452,19 @@ export async function handleTeamSpaceScheduled(
       }
 
       case 'update': {
+        // An edit, a reschedule or Send now changes a row only while the current directory still admits the room it
+        // was shown in; the row itself (and its text) stays on the Shell either way.
+        const before = await context.targets(request.companyId)
+        const target = before.find(item => item.roomId === request.roomId)
+
+        if (!target || target.state !== 'active') {return { ok: false, error: 'denied' }}
+
         const raw = await context.call(request.companyId, teamSpaceWave2Routes.scheduledEdit(request.companyId, request.id, {
           requestId: request.requestId,
           expectedRevision: request.expectedRevision,
           sendAt: sendAt(request.scheduledAt),
           body: request.body,
+          ...(request.formattedBody ? { formattedBody: request.formattedBody } : {}),
           ...(request.threadRootId ? { threadRootEventId: request.threadRootId } : {})
         }))
 

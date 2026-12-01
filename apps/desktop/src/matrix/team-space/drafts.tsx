@@ -17,6 +17,8 @@ import type { MatrixScheduledPostsBridge } from '../../../shared/matrix-team-spa
 
 import type { CompanyActivityRoomLabel } from './activity'
 import { useDraftsCopy } from './drafts-copy'
+import { scheduleAttempts } from './scheduled-attempt'
+import { invalidateScheduledPosts } from './scheduled-availability'
 import { ScheduledPostsList, ScheduleSendMenu } from './scheduled-posts'
 import { useScheduledPostsCopy } from './scheduled-posts-copy'
 
@@ -42,10 +44,6 @@ export function authorizedCompanyDrafts(
   return drafts.filter(draft => allowed.has(draft.room_id))
 }
 
-function requestId(): string {
-  return globalThis.crypto.randomUUID()
-}
-
 /** Company-local view over the account's private, bounded Matrix draft record, and its scheduled posts. */
 export function CompanyDraftsView({ drafts, onDelete, onOpen, onSendNow, rooms, scheduled }: CompanyDraftsViewProps) {
   const { locale } = useI18n()
@@ -57,6 +55,8 @@ export function CompanyDraftsView({ drafts, onDelete, onOpen, onSendNow, rooms, 
   const [deleting, setDeleting] = useState<MatrixDraftRecord>()
   const [scheduledCount, setScheduledCount] = useState(0)
   const [refresh, setRefresh] = useState(0)
+  // One attempt per payload: a retry after a lost answer replays the same request ID, never a second post.
+  const attempts = useMemo(() => scheduled ? scheduleAttempts(scheduled.bridge.schedule) : undefined, [scheduled?.bridge.schedule]) // eslint-disable-line react-hooks/exhaustive-deps
   const roomsById = useMemo(() => new Map(rooms.map(room => [room.roomId, room])), [rooms])
   const rows = authorizedCompanyDrafts(drafts.records, rooms)
   const date = useMemo(
@@ -91,6 +91,7 @@ export function CompanyDraftsView({ drafts, onDelete, onOpen, onSendNow, rooms, 
       {scheduled && (
         <div className={tab === 'scheduled' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} role="tabpanel">
           <ScheduledPostsList bridge={scheduled.bridge} companyId={scheduled.companyId} onCount={count => setScheduledCount(count)}
+            onRefused={invalidateScheduledPosts}
             refresh={refresh} rooms={rooms} />
         </div>
       )}
@@ -154,13 +155,12 @@ export function CompanyDraftsView({ drafts, onDelete, onOpen, onSendNow, rooms, 
                     )}
                     {scheduled && onDelete && (
                       <ScheduleSendMenu disabled={Boolean(opening) || !draft.text.trim()} onSchedule={async at => {
-                        const result = await scheduled.bridge.schedule({
+                        const result = await attempts!.run({
                           companyId: scheduled.companyId,
                           roomId: draft.room_id,
                           ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {}),
                           body: draft.text.trim(),
-                          scheduledAt: at,
-                          requestId: requestId()
+                          scheduledAt: at
                         })
 
                         if (!result.ok) {throw new Error(result.error)}

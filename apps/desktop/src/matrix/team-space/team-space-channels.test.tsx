@@ -14,6 +14,7 @@ import { clearCompanyChannels } from './channels-store'
 import { $companyDirectories } from './directory-store'
 import { clearTeamSpaceDiscovery } from './discovery-store'
 import { requestTeamSpaceIntent } from './intents'
+import { TEAM_SPACE_ADMISSION_MAX_AGE_MS } from './presentation-admission'
 import {
   CHANNEL_IDS,
   channelRoom,
@@ -1014,7 +1015,7 @@ describe('C2 channel details', () => {
 })
 
 describe('C2 privacy never widens', () => {
-  it('keeps a transient directory visibly stale, then evicts it on explicit denial', async () => {
+  it('fails closed on a transient directory failure, keeps the rows for recovery, then evicts them on explicit denial', async () => {
     const source = platform({ channels: [general, leadership] })
     renderTeamSpace(source, { rooms: rooms(general, leadership) })
     await screen.findByRole('button', { name: 'Open # leadership · Private channel' })
@@ -1022,9 +1023,16 @@ describe('C2 privacy never widens', () => {
     source.state.mutations['admitted-channels'] = () => ({ ok: false, error: 'unavailable' })
     act(() => { window.dispatchEvent(new Event('focus')) })
 
+    // Review round 3: a list kept through a failed read is pending validation. Its private names leave the
+    // screen at once (the store keeps them for recovery), and the pending state is said.
     await screen.findByText('Atum is unreachable. Try again shortly.')
-    expect(screen.getByRole('button', { name: 'Open # leadership · Private channel' })).toBeTruthy()
+    await waitFor(() => expect(screen.queryByRole('button', { name: /leadership/ })).toBeNull())
     expect(document.querySelector('[data-matrix-company-channels-stale]')).toBeTruthy()
+
+    // The next good read restores the list without the person doing anything.
+    delete source.state.mutations['admitted-channels']
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    await screen.findByRole('button', { name: 'Open # leadership · Private channel' })
 
     source.state.mutations['admitted-channels'] = () => ({ ok: false, error: 'denied' })
     act(() => { window.dispatchEvent(new Event('focus')) })
@@ -1062,7 +1070,7 @@ describe('C2 privacy never widens', () => {
 })
 
 
-it('cold-starts private channel sections from disk while discovery and live reads are pending', async () => {
+it('cold-starts with nothing private from disk while discovery and live reads are pending (fail closed)', async () => {
   const source = platform({ channels: [general, leadership] })
   renderTeamSpace(source)
   await open('leadership · Private channel')
@@ -1072,7 +1080,70 @@ it('cold-starts private channel sections from disk while discovery and live read
   $companyDirectories.set({})
   source.request.mockImplementation(() => new Promise(() => {}))
   renderTeamSpace(source)
-  expect(await open('leadership · Private channel')).toBeTruthy()
-  expect(document.querySelector('[data-matrix-company-channels-stale]')).toBeTruthy()
+  // The restored directory is pending validation (review round 3): it is kept for recovery, never drawn.
+  await waitFor(() => expect(document.querySelector('[data-matrix-company-channels-stale]')).toBeTruthy())
+  expect(screen.queryByRole('button', { name: /leadership/ })).toBeNull()
+  expect(screen.queryByText('leadership')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Add channels' })).toBeNull()
+})
+
+describe('admission is pending after a reconnect or an old answer (review round 3)', () => {
+  it('closes a private channel’s transcript while Matrix still has it joined, until the directory answers again', async () => {
+    const source = platform({ channels: [general, leadership] })
+    const room = channelRoom(leadership.id, leadership.name)
+
+    renderTeamSpace(source, {
+      activeRoomId: room.id,
+      channelContent: <div data-testid="channel-transcript">Private words</div>,
+      preferredCompanyId: COMPANY_ID,
+      rooms: [channelRoom(general.id, general.name), room]
+    })
+
+    expect(await screen.findByTestId('channel-transcript')).toBeTruthy()
+
+    // The connection comes back; the re-read is slow to answer.
+    let release!: () => void
+    source.state.mutations['admitted-channels'] = () => new Promise(resolve => {
+      release = () => resolve({ ok: false, error: 'unavailable' } as never)
+    }) as never
+    act(() => { window.dispatchEvent(new Event('online')) })
+
+    await waitFor(() => expect(screen.queryByTestId('channel-transcript')).toBeNull())
+    expect(screen.queryByRole('button', { name: /leadership/ })).toBeNull()
+
+    // Confirmed again: the same room comes back where it was (pending is not withdrawal).
+    delete source.state.mutations['admitted-channels']
+    await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 20)) })
+    act(() => { window.dispatchEvent(new Event('focus')) })
+    expect(await screen.findByTestId('channel-transcript')).toBeTruthy()
+  })
+
+  it('treats an answer older than the admission window as pending (the window slept)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date'] })
+
+    try {
+      const source = platform({ channels: [general, leadership] })
+      renderTeamSpace(source, { rooms: [channelRoom(general.id, general.name), channelRoom(leadership.id, leadership.name)] })
+      await screen.findByRole('button', { name: 'Open # leadership · Private channel' })
+
+      // Every re-read fails from here on, and the clock passes the admission window.
+      source.state.mutations['admitted-channels'] = () => new Promise(() => {}) as never
+      source.state.mutations.list = () => new Promise(() => {}) as never
+      vi.setSystemTime(Date.now() + TEAM_SPACE_ADMISSION_MAX_AGE_MS + 1_000)
+      act(() => { window.dispatchEvent(new Event('focus')) })
+
+      await waitFor(() => expect(screen.queryByRole('button', { name: /leadership/ })).toBeNull())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+it('marks the root while Team Space is mounted, so faces in its portalled dialogs and menus are squircles too', async () => {
+  const view = renderTeamSpace(platform({ channels: [general] }), { rooms: rooms(general) })
+  await screen.findByRole('button', { name: 'Open # general' })
+
+  expect(document.documentElement.hasAttribute('data-team-space-faces')).toBe(true)
+  view.unmount()
+  expect(document.documentElement.hasAttribute('data-team-space-faces')).toBe(false)
 })

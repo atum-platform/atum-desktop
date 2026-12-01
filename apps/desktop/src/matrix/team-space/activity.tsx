@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { AtumSegmented } from '@/components/ui/atum-segmented'
 import { Button } from '@/components/ui/button'
@@ -25,6 +25,8 @@ export interface CompanyActivityViewProps {
   /** Mattermost's Recent mentions reach back through the whole history: one older server page per call. */
   onLoadOlderMentions?: (from?: string) => Promise<MatrixCompanyMentionsPage>
   pageSize?: number
+  /** Messages deleted this session (bounded): an older row read before its deletion drops out. */
+  redactedEventIds?: readonly string[]
 }
 
 /** How many empty server pages (mentions in other companies only) one click reads through. */
@@ -62,7 +64,7 @@ export function authorizedCompanyActivity(
 const activityAriaBody = (body: string) => body.length > 140 ? `${body.slice(0, 139)}…` : body
 
 /** A company-local inbox over the SDK's bounded joined-room activity projection. */
-export function CompanyActivityView({ companyId, items, onLoadOlderMentions, onOpen, pageSize = 25, rooms }: CompanyActivityViewProps) {
+export function CompanyActivityView({ companyId, items, onLoadOlderMentions, onOpen, pageSize = 25, redactedEventIds, rooms }: CompanyActivityViewProps) {
   const { locale } = useI18n()
   const copy = useActivityCopy()
   const [filter, setFilter] = useState<'all' | 'mentions'>('all')
@@ -74,6 +76,21 @@ export function CompanyActivityView({ companyId, items, onLoadOlderMentions, onO
   const [olderFrom, setOlderFrom] = useState<string | null | undefined>(undefined)
   const [olderState, setOlderState] = useState<'idle' | 'loading' | 'failed'>('idle')
   const roomsById = useMemo(() => new Map(rooms.map(room => [room.roomId, room])), [rooms])
+  const roomKey = rooms.map(room => room.roomId).join('\n')
+  const redactedKey = redactedEventIds?.join('\n') ?? ''
+
+  // Older rows are a copy read from the server. A deletion since then removes the row's words here too, and a room
+  // that left the directory takes its older rows with it: they never come back on re-admission from this copy.
+  useEffect(() => {
+    const admitted = new Set(roomKey ? roomKey.split('\n') : [])
+    const deleted = new Set(redactedKey ? redactedKey.split('\n') : [])
+
+    setOlder(current => {
+      const kept = current.filter(item => admitted.has(item.roomId) && !deleted.has(item.eventId))
+
+      return kept.length === current.length ? current : kept
+    })
+  }, [redactedKey, roomKey])
   // Older entries are the server's view when their page was read (redacted ones were left out then);
   // opening one shows the message as it is now. The directory recheck below applies to both.
   const authorized = authorizedCompanyActivity(mergeCompanyActivity(items, older), companyId, rooms)

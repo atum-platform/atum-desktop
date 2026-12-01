@@ -4242,24 +4242,30 @@ body:has(.atum-shell) [data-slot='sheet-overlay'] {
 /* Team Space follows Slack's look (owner, 2026-12-01: "the avatars - let's make them squircle, not
    circle, just like slack ... same squircle we already have on the app"): inside the company workspace
    every face, people and assistants too, wears the same Kit app-icon squircle as an app, by the same
-   rules as `data-face='app'` above. Personal chats keep circles (STYLE.md §5). */
-[data-matrix-company-workspace] .atum-avatar:not(.atum-person-face) {
+   rules as `data-face='app'` above. Personal chats keep circles (STYLE.md §5). Dialogs and menus render in a
+   portal outside the workspace, so while it is mounted it marks the root (`data-team-space-faces`) and their faces
+   follow too. */
+[data-matrix-company-workspace] .atum-avatar:not(.atum-person-face),
+:root[data-team-space-faces] :is([role='dialog'], [data-radix-popper-content-wrapper]) .atum-avatar:not(.atum-person-face) {
   border-radius: 0;
   -webkit-mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
   mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
 }
 
-[data-matrix-company-workspace] .atum-avatar .atum-avatar {
+[data-matrix-company-workspace] .atum-avatar .atum-avatar,
+:root[data-team-space-faces] :is([role='dialog'], [data-radix-popper-content-wrapper]) .atum-avatar .atum-avatar {
   border-radius: 0;
 }
 
-[data-matrix-company-workspace] .atum-person-face > [data-person-avatar-image] > :first-child {
+[data-matrix-company-workspace] .atum-person-face > [data-person-avatar-image] > :first-child,
+:root[data-team-space-faces] :is([role='dialog'], [data-radix-popper-content-wrapper]) .atum-person-face > [data-person-avatar-image] > :first-child {
   border-radius: 0;
   -webkit-mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
   mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
 }
 
-[data-matrix-company-workspace] .atum-person-face:has(> [data-person-presence]) > [data-person-avatar-image] > :first-child {
+[data-matrix-company-workspace] .atum-person-face:has(> [data-person-presence]) > [data-person-avatar-image] > :first-child,
+:root[data-team-space-faces] :is([role='dialog'], [data-radix-popper-content-wrapper]) .atum-person-face:has(> [data-person-presence]) > [data-person-avatar-image] > :first-child {
   -webkit-mask:
     radial-gradient(circle at 85.355% 85.355%, transparent 0.375rem, #000 calc(0.375rem + 0.5px)),
     var(--ak-appicon-mask) center / 100% 100% no-repeat;

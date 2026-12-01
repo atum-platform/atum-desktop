@@ -77,7 +77,7 @@ describe('company message search IPC', () => {
       tab: 'messages', fileType: 'all' }, context)).resolves.toMatchObject({ ok: true })
     expect(context.resolveHandle).toHaveBeenCalledExactlyOnceWith('avery')
     expect(context.sdk).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'companyMessageSearch', query: 'launch from:@avery', senderUserId: '@avery:test'
+      kind: 'companyMessageSearch', query: 'launch from:@avery', senderUserIds: ['@avery:test']
     }))
   })
 

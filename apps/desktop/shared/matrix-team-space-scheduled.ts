@@ -34,6 +34,8 @@ export interface MatrixScheduledPost {
   roomId: string
   threadRootId?: string
   body: string
+  /** The Matrix HTML another client supplied (`org.matrix.custom.html`); kept across a reschedule. */
+  formattedBody?: string
   /** When it goes out, epoch milliseconds. */
   scheduledAt: number
   /** The Shell's row revision: every edit, reschedule or cancel names it. */
@@ -59,13 +61,18 @@ export interface MatrixScheduledPostsBridge {
     /** One request, one post: a retried request never schedules twice. */
     requestId: string
   }): Promise<MatrixScheduledPostsResult<MatrixScheduledPost | null>>
-  /** Edit or reschedule: the whole draft again, at the revision it was read at. */
+  /**
+   * Edit or reschedule: the whole draft again, at the revision it was read at. `roomId` is the room the row was
+   * shown in: main refuses the change when the current directory no longer admits it.
+   */
   update(input: {
     companyId: string
     id: string
+    roomId: string
     expectedRevision: number
     threadRootId?: string
     body: string
+    formattedBody?: string
     scheduledAt: number
     requestId: string
   }): Promise<MatrixScheduledPostsResult<MatrixScheduledPost | null>>
@@ -91,6 +98,7 @@ export function parseMatrixScheduledPost(value: unknown, companyId: string): Mat
     typeof row.roomId !== 'string' || !ROOM_ID.test(row.roomId) ||
     (row.threadRootId !== undefined && (typeof row.threadRootId !== 'string' || !EVENT_ID.test(row.threadRootId))) ||
     typeof row.body !== 'string' || !row.body.trim() || row.body.length > MATRIX_SCHEDULED_POST_BODY_MAX ||
+    (row.formattedBody !== undefined && (typeof row.formattedBody !== 'string' || row.formattedBody.length > MATRIX_SCHEDULED_POST_BODY_MAX * 4)) ||
     !stamp(row.scheduledAt) || !Number.isSafeInteger(row.revision) || (row.revision as number) < 1 ||
     !['scheduled', 'sending', 'failed'].includes(String(row.state)) ||
     (row.error !== undefined && !MATRIX_SCHEDULED_POST_ERRORS.includes(row.error as MatrixScheduledPostError))
@@ -104,6 +112,7 @@ export function parseMatrixScheduledPost(value: unknown, companyId: string): Mat
     roomId: row.roomId,
     ...(row.threadRootId ? { threadRootId: row.threadRootId as string } : {}),
     body: row.body,
+    ...(typeof row.formattedBody === 'string' ? { formattedBody: row.formattedBody } : {}),
     scheduledAt: row.scheduledAt as number,
     revision: row.revision as number,
     state: row.state as MatrixScheduledPost['state'],

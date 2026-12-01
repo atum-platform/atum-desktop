@@ -38,6 +38,12 @@ interface CompanySearchProps {
   people?: readonly { handle: string; name: string }[]
   /** in: autocomplete: the channels this person can search. */
   channels?: readonly string[]
+  /**
+   * The rooms the selected company's current Shell directories admit, or `null` while admission is pending
+   * (validating, stale, unavailable). Results are shown only for these rooms, re-checked on every render, so a
+   * withdrawn room's names, snippets and filenames leave the pane at once. Omitted: no gate (tests of the box alone).
+   */
+  admittedRoomIds?: readonly string[] | null
 }
 
 interface Suggestion {
@@ -53,16 +59,49 @@ interface Suggestion {
 
 const FILE_TYPES: MatrixCompanySearchFileType[] = ['all', 'images', 'pdfs', 'documents', 'other']
 
+function foldName(value: string): string {
+  return value.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase()
+}
+
 function today(): string {
   const value = new Date()
 
   return `${value.getFullYear().toString().padStart(4, '0')}-${(value.getMonth() + 1).toString().padStart(2, '0')}-${value.getDate().toString().padStart(2, '0')}`
 }
 
-export function CompanySearch({ accountKey, bridge, channels = [], companyId, copy, initialQuery = '', locale, onOpen, pane = false,
-  people = [] }: CompanySearchProps) {
+export function CompanySearch({ accountKey, admittedRoomIds, bridge, channels = [], companyId, copy, initialQuery = '', locale, onOpen,
+  pane = false, people = [] }: CompanySearchProps) {
   const extras = useSearchExtrasCopy()
-  const [recent, setRecent] = useState(() => accountKey ? readRecentSearches(accountKey, companyId) : [])
+  const [storedRecent, setRecent] = useState(() => accountKey ? readRecentSearches(accountKey, companyId) : [])
+  const admitted = useMemo(() => admittedRoomIds === undefined ? undefined : new Set(admittedRoomIds ?? []), [admittedRoomIds])
+  const admissionPending = admittedRoomIds === null
+  // A recent search that names a room (in:, -in:) is offered only while that room is still admitted; once admission is
+  // current and the room is gone, the query is forgotten on this device too.
+  const channelNames = useMemo(() => new Set(channels.map(name => foldName(name))), [channels])
+  const recentAdmitted = (item: string) => {
+    if (admittedRoomIds === undefined) {return true}
+
+    if (admissionPending) {return false}
+
+    const parsedItem = parseMatrixCompanySearchQuery(item)
+
+    return [...(parsedItem.in ? [parsedItem.in] : []), ...parsedItem.excludedIn].every(name => channelNames.has(foldName(name.replace(/^#/u, ''))))
+  }
+  const recent = storedRecent.filter(recentAdmitted)
+  const withdrawnRecent = admittedRoomIds && accountKey ? storedRecent.filter(item => !recentAdmitted(item)) : []
+  const withdrawnRecentKey = withdrawnRecent.join('\n')
+
+  useEffect(() => {
+    if (!accountKey || !withdrawnRecentKey) {return}
+
+    let next = storedRecent
+
+    for (const item of withdrawnRecentKey.split('\n')) {next = forgetRecentSearch(accountKey, companyId, item)}
+
+    setRecent(next)
+  // Only a change in what was withdrawn rewrites the stored list.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountKey, companyId, withdrawnRecentKey])
   const [active, setActive] = useState(-1)
   const [query, setQuery] = useState(initialQuery)
   const [tab, setTab] = useState<MatrixCompanySearchTab>('messages')
@@ -111,6 +150,15 @@ export function CompanySearch({ accountKey, bridge, channels = [], companyId, co
         ...(nextBatch ? { nextBatch } : {}) })
 
       if (attemptRef.current !== attempt) {return}
+
+      // A later page whose search changed under it (capabilities flipped, admission changed): start again from the
+      // first page rather than leaving the earlier pages behind an error.
+      if (!result.ok && nextBatch && result.error === 'cancelled') {
+        setLoadingMore(false)
+        void search(nextTab, nextFileType, undefined, trimmed)
+
+        return
+      }
 
       if (!result.ok) {setError(result.error);
 
@@ -175,6 +223,12 @@ export function CompanySearch({ accountKey, bridge, channels = [], companyId, co
     }
   }
 
+  // What may be on screen: only results in rooms still admitted (and nothing while admission is pending). A page
+  // that failed after earlier pages keeps the earlier ones on screen, with the failure said beside them.
+  const shownValue: MatrixCompanyMessageSearchValue | undefined = value && (!error || value.results.length > 0) && !admissionPending
+    ? { ...value, results: admitted ? value.results.filter(result => admitted.has(result.roomId)) : value.results }
+    : undefined
+
   const operators: Suggestion[] = [
     { key: 'from', insert: 'from:@', label: 'from:@', description: copy.searchSuggestions.from },
     { key: 'in', insert: 'in:#', label: 'in:#', description: copy.searchSuggestions.in },
@@ -200,7 +254,9 @@ export function CompanySearch({ accountKey, bridge, channels = [], companyId, co
           label: `@${person.handle}`, description: person.name, icon: 'person' as const }))
       : channelWord && channels.length
         ? channels.filter(name => !channelWord[2] || fold(name).includes(fold(channelWord[2]!)))
-          .slice(0, 8).map(name => ({ key: `channel:${name}`, insert: `${channelWord[1]}in:#${name} `, label: `#${name}`, icon: 'channel' as const }))
+          // A name with spaces is quoted, as the Shell's grammar reads it (`in:"Release Planning"`).
+          .slice(0, 8).map(name => ({ key: `channel:${name}`, insert: `${channelWord[1]}in:${/\s/u.test(name) ? `"${name.replace(/(["\\])/gu, '\\$1')}"` : `#${name}`} `,
+            label: `#${name}`, icon: 'channel' as const }))
         : word.startsWith('"') ? []
           : word.startsWith('-')
             // After a hyphen: the modifiers Mattermost can leave out, a person or a channel.
@@ -333,22 +389,25 @@ export function CompanySearch({ accountKey, bridge, channels = [], companyId, co
       </form>
       {loading && <Loader className="size-5" label={copy.searchMessages} size="sm" />}
       {error && <p className="text-sm text-destructive" role="alert">{companyErrorText(error, copy)}</p>}
-      {value && !error && (
+      {admissionPending && (value || loading) && (
+        <p className="text-xs text-(--atum-ink-muted)" data-matrix-company-search-pending role="status">{copy.loadingChannels}</p>
+      )}
+      {shownValue && (
         <div className="grid gap-(--ak-s2)">
           <p className="text-xs text-(--atum-ink-muted)" role="status">
-            {value.coverage.source === 'loaded_history'
+            {shownValue.coverage.source === 'loaded_history'
               ? copy.searchLoadedHistory
-              : copy.searchCoverage(value.coverage.searchedRooms, value.coverage.eligibleRooms)}
+              : copy.searchCoverage(shownValue.coverage.searchedRooms, shownValue.coverage.eligibleRooms)}
           </p>
-          {Boolean(value.coverage.encryptedRooms) && <p className="text-xs text-(--atum-ink-muted)" role="status">
-            {copy.searchEncryptedUnavailable(value.coverage.encryptedRooms ?? 0)}
+          {Boolean(shownValue.coverage.encryptedRooms) && <p className="text-xs text-(--atum-ink-muted)" role="status">
+            {copy.searchEncryptedUnavailable(shownValue.coverage.encryptedRooms ?? 0)}
           </p>}
-          {value.results.length === 0 ? (
+          {shownValue.results.length === 0 ? (
             <p className="text-sm text-(--atum-ink-muted)">{tab === 'files' ? copy.searchNoFiles : copy.searchNoResults}</p>
           ) : (
             <ul aria-label={tab === 'files' ? copy.searchFilesTab : copy.searchMessagesTab}
               className={pane ? 'grid divide-y divide-(--atum-panel-line)' : 'grid gap-(--ak-s2)'}>
-              {value.results.map(result => (
+              {shownValue.results.map(result => (
                 <li className={pane ? 'py-(--ak-s3)' : 'rounded-(--atum-r-control) border border-(--atum-line) p-(--ak-s3)'} key={result.eventId}>
                   <Button aria-label={result.file ? copy.openFileResult(result.file.name, result.channelName) : undefined}
                     className="h-auto w-full justify-start p-0 text-left" disabled={Boolean(opening)} onClick={() => void open(result)} variant="text">
@@ -367,9 +426,9 @@ export function CompanySearch({ accountKey, bridge, channels = [], companyId, co
               ))}
             </ul>
           )}
-          {value.nextBatch ? <Button disabled={loadingMore} onClick={() => void search(tab, selectedFileType, value.nextBatch)}
+          {shownValue.nextBatch ? <Button disabled={loadingMore} onClick={() => void search(tab, selectedFileType, shownValue.nextBatch)}
             type="button" variant="secondary">{copy.searchLoadMore}</Button>
-            : value.results.length > 0 && value.coverage.truncated && <p className="text-xs text-(--atum-ink-muted)">{copy.searchTruncated}</p>}
+            : shownValue.coverage.truncated && <p className="text-xs text-(--atum-ink-muted)">{copy.searchTruncated}</p>}
         </div>
       )}
       {tab === 'files' && !value && !loading && <div className="flex items-center gap-(--ak-s1) text-(--ak-ink-3)">

@@ -19,6 +19,13 @@ export interface SavedMessagesViewProps {
   companies: readonly { id: string; displayName: string }[]
   saved: MatrixSavedMessagesSnapshot
   onOpen(message: MatrixSavedMessageView & { available: true }): Promise<void>
+  /**
+   * Whether a row's room is admitted now. Checked on every render: a row whose room was withdrawn shows only as an
+   * unavailable pointer (no name, no text), which can still be removed. Omitted: every row main returned is shown.
+   */
+  admitted?(message: MatrixSavedMessageView & { available: true }): boolean
+  /** Changes whenever admission changes: the rows are read again through main's own directory check. */
+  admissionKey?: string
 }
 
 function keyOf(message: Pick<MatrixSavedMessagePointer, 'room_id' | 'event_id'>): string {
@@ -74,7 +81,7 @@ function validRows(value: unknown): MatrixSavedMessageView[] {
 }
 
 /** Account-wide Saved messages. Matrix remains the source; this view owns only request state. */
-export function SavedMessagesView({ accountKey, companies, onOpen, saved }: SavedMessagesViewProps) {
+export function SavedMessagesView({ accountKey, admissionKey = '', admitted, companies, onOpen, saved }: SavedMessagesViewProps) {
   const { locale } = useI18n()
   const copy = useSavedMessagesCopy()
   const [rows, setRows] = useState<MatrixSavedMessageView[]>([])
@@ -131,7 +138,7 @@ export function SavedMessagesView({ accountKey, companies, onOpen, saved }: Save
     }
   // The account and pointer set are the request identity; writer readiness alone does not change the rows.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountKey, recordsKey])
+  }, [accountKey, admissionKey, recordsKey])
 
   const remove = async (message: MatrixSavedMessageView) => {
     const key = keyOf(message)
@@ -184,12 +191,12 @@ export function SavedMessagesView({ accountKey, companies, onOpen, saved }: Save
             {rows.map(message => {
               const key = keyOf(message)
               const companyName = message.available ? companiesById.get(message.companyId) : undefined
-              const available = message.available && Boolean(companyName)
+              const available = message.available && Boolean(companyName) && (!admitted || admitted(message))
 
               return (
                 <li className="group/saved flex gap-3 px-5 py-4 hover:bg-(--atum-row-hover)" key={key}>
                   <div className="min-w-0 flex-1">
-                    {available ? (
+                    {available && message.available ? (
                       <button
                         aria-label={`${copy.open}: ${message.body}`}
                         className="grid w-full min-w-0 gap-1 text-start focus-visible:outline-2 focus-visible:outline-(--atum-accent)"

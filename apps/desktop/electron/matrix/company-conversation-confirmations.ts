@@ -98,6 +98,14 @@ export class CompanyConversationConfirmations {
     return Boolean(this.scope && binding && this.known.get(binding.companyId)?.conversations?.get(binding.conversationId) === room.id)
   }
 
+  /** As `confirms`, but only on a recent read: owner-side bulk admission fails closed on an old one. */
+  listsCurrently(companyId: string, conversationId: string, roomId: string): boolean {
+    const known = this.scope ? this.known.get(companyId) : undefined
+    const now = this.ports.now?.() ?? Date.now()
+
+    return Boolean(known?.conversations && now - known.at < this.staleMs * 3 && known.conversations.get(conversationId) === roomId)
+  }
+
   /**
    * The one projection of a snapshot for any renderer (push, pull, notifications): an unconfirmed claim is
    * removed, and a chat open on one loses its transcript and its power to post.

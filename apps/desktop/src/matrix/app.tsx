@@ -582,6 +582,7 @@ import {
 import { teamSpaceReplyActions } from './team-space/reply-target'
 import { teamSpaceRevampCopy } from './team-space/revamp-copy'
 import { useSavedMessagesCopy } from './team-space/saved-messages-copy'
+import { scheduleAttempts } from './team-space/scheduled-attempt'
 import { useScheduledPostsBridge } from './team-space/scheduled-availability'
 import { ScheduleSendMenu } from './team-space/scheduled-posts'
 import { parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions, teamSpaceSlashSuggestions } from './team-space/slash-commands'
@@ -2455,7 +2456,14 @@ function MatrixComposer({
   // A company channel or conversation: Slack's formatting and mention affordances sit over the box.
   const teamSpaceBox = companyChannel || companyConversation
   // Scheduled posts: only while the Shell advertises them (Atum-Company-Wire 1.13 `scheduledPosts`).
-  const scheduledPosts = useScheduledPostsBridge(window.atumMatrix?.companies, Boolean(teamSpaceBox))
+  const scheduledPosts = useScheduledPostsBridge(window.atumMatrix?.companies, Boolean(teamSpaceBox), teamSpaceAccountKey(snapshot.identity))
+  const scheduleAttemptsRef = useRef<ReturnType<typeof scheduleAttempts> | undefined>(undefined)
+  const scheduleAttemptsFor = useRef<unknown>(undefined)
+
+  if (scheduledPosts && scheduleAttemptsFor.current !== scheduledPosts.schedule) {
+    scheduleAttemptsFor.current = scheduledPosts.schedule
+    scheduleAttemptsRef.current = scheduleAttempts(scheduledPosts.schedule)
+  }
   const scheduleCompanyId = room.companyChannel?.companyId ?? room.companyConversation?.companyId
   // The company's private Chief of Staff chat: an ordinary company-room send that names the Chief of Staff
   // (the SDK adds its mention), never the person's own assistant's path.
@@ -4304,18 +4312,23 @@ function MatrixComposer({
                   {/* Mattermost's split Send: schedule this message, where the platform serves scheduled posts. */}
                   {teamSpaceBox && scheduledPosts && scheduleCompanyId && !mode && !staged && (
                     <ScheduleSendMenu disabled={disabled || paused || sending || !draftText.trim()} onSchedule={async at => {
-                      const result = await scheduledPosts.schedule({
+                      const body = draftText.trim()
+                      // One attempt per payload: a retry after a lost answer replays the same request ID.
+                      const result = await scheduleAttemptsRef.current!.run({
                         companyId: scheduleCompanyId,
                         roomId: room.id,
                         ...(threadRootId ? { threadRootId } : {}),
-                        body: draftText.trim(),
-                        scheduledAt: at,
-                        requestId: globalThis.crypto.randomUUID()
+                        body,
+                        scheduledAt: at
                       })
 
                       if (!result.ok) {throw new Error(result.error)}
-                      composer.current?.setText('')
-                      clearDraftText()
+
+                      // Only the words that were scheduled leave the box: anything typed since stays.
+                      if ((composer.current?.getState().text ?? '').trim() === body) {
+                        composer.current?.setText('')
+                        clearDraftText()
+                      }
                     }} />
                   )}
                 </>

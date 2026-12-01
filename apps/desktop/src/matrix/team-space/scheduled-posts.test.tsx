@@ -14,7 +14,8 @@ import {
 
 import type { CompanyActivityRoomLabel } from './activity'
 import { CompanyDraftsView } from './drafts'
-import { ScheduledPostsList } from './scheduled-posts'
+import { scheduleAttempts } from './scheduled-attempt'
+import { SCHEDULED_SEND_NOW_LEAD_MS, ScheduledPostsList } from './scheduled-posts'
 
 const COMPANY = '00000000-0000-4000-8000-00000000c0de'
 const P1 = '00000000-0000-4000-8000-0000000000a1'
@@ -44,7 +45,7 @@ function fakeBridge(posts: MatrixScheduledPost[]) {
       return { ok: true as const, value: created }
     }),
     // The Shell's edit replaces the whole draft at the revision it was read at; a stale one is refused.
-    update: vi.fn(async (input: { id: string; expectedRevision: number; body: string; scheduledAt: number }) => {
+    update: vi.fn(async (input: { id: string; roomId: string; expectedRevision: number; body: string; scheduledAt: number; formattedBody?: string }) => {
       const current = list.find(item => item.id === input.id)
 
       if (!current || current.revision !== input.expectedRevision) {return { ok: false as const, error: 'conflict' }}
@@ -110,18 +111,18 @@ describe('Scheduled tab', () => {
     expect(screen.getByRole('alert').textContent).toContain('You’re no longer in this channel')
   })
 
-  it('edits a scheduled post at its revision, and sends it now after confirming (cancel, then the ordinary send)', async () => {
+  it('edits a scheduled post at its revision, and sends it now by handing it to the Shell (never cancel-then-send)', async () => {
     const bridge = fakeBridge([post({ threadRootId: '$root' })])
-    const run = vi.fn(async () => null)
+    const at = Date.UTC(2026, 11, 1, 12)
 
-    render(withI18n(<ScheduledPostsList bridge={bridge} companyId={COMPANY} rooms={rooms} run={run} />))
+    render(withI18n(<ScheduledPostsList bridge={bridge} companyId={COMPANY} now={() => at} rooms={rooms} />))
     const row = (await screen.findByText('Standup notes')).closest(`[data-scheduled-post="${P1}"]`) as HTMLElement
 
     fireEvent.click(within(row).getByRole('button', { name: 'Edit' }))
     fireEvent.change(within(row).getByRole('textbox', { name: 'Edit' }), { target: { value: 'Standup notes v2' } })
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(bridge.update).toHaveBeenCalledWith({
-      companyId: COMPANY, id: P1, expectedRevision: 1, body: 'Standup notes v2', scheduledAt: Date.UTC(2026, 11, 3, 2),
+      companyId: COMPANY, id: P1, roomId: '!ops:test', expectedRevision: 1, body: 'Standup notes v2', scheduledAt: Date.UTC(2026, 11, 3, 2),
       threadRootId: '$root', requestId: expect.any(String)
     }))
     await screen.findByText('Standup notes v2')
@@ -130,23 +131,83 @@ describe('Scheduled tab', () => {
     const confirm = await screen.findByRole('dialog')
     expect(confirm.textContent).toContain('This message will be sent to ops now.')
     fireEvent.click(within(confirm).getByRole('button', { name: 'Send now' }))
-    await waitFor(() => expect(bridge.cancel).toHaveBeenCalledWith({ companyId: COMPANY, id: P1, expectedRevision: 2, requestId: expect.any(String) }))
-    await waitFor(() => expect(run).toHaveBeenCalledWith({ kind: 'send', roomId: '!ops:test', body: 'Standup notes v2', threadRootId: '$root' }))
-    await waitFor(() => expect(document.querySelector('[data-scheduled-post]')).toBeNull())
+    // Rescheduled to a moment from now: the Shell's publisher delivers it durably, exactly once.
+    await waitFor(() => expect(bridge.update).toHaveBeenLastCalledWith({
+      companyId: COMPANY, id: P1, roomId: '!ops:test', expectedRevision: 2, body: 'Standup notes v2',
+      scheduledAt: at + SCHEDULED_SEND_NOW_LEAD_MS, threadRootId: '$root', requestId: expect.any(String)
+    }))
+    expect(bridge.cancel).not.toHaveBeenCalled()
   })
 
-  it('sends nothing when the Shell refuses the cancel (the row is already being delivered or changed)', async () => {
+  it('keeps the post (and its words) when Send now gets no answer, a refusal or a lost connection', async () => {
     const bridge = fakeBridge([post()])
-    const run = vi.fn(async () => null)
-    bridge.cancel.mockResolvedValueOnce({ ok: false as const, error: 'conflict' } as never)
+    bridge.update.mockResolvedValueOnce({ ok: false as const, error: 'unavailable' } as never)
 
-    render(withI18n(<ScheduledPostsList bridge={bridge} companyId={COMPANY} rooms={rooms} run={run} />))
+    render(withI18n(<ScheduledPostsList bridge={bridge} companyId={COMPANY} rooms={rooms} />))
     fireEvent.click(within((await screen.findByText('Standup notes')).closest('[data-scheduled-post]') as HTMLElement)
       .getByRole('button', { name: 'Send now' }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Send now' }))
 
-    await waitFor(() => expect(bridge.cancel).toHaveBeenCalled())
-    expect(run).not.toHaveBeenCalled()
+    await waitFor(() => expect(bridge.update).toHaveBeenCalled())
+    expect(bridge.cancel).not.toHaveBeenCalled()
+    // Still there to retry.
+    expect(await screen.findByText('Standup notes')).toBeTruthy()
+
+    bridge.update.mockRejectedValueOnce(new Error('connection lost'))
+    const again = screen.queryByRole('dialog') ?? (fireEvent.click(within(screen.getByText('Standup notes')
+      .closest('[data-scheduled-post]') as HTMLElement).getByRole('button', { name: 'Send now' })), await screen.findByRole('dialog'))
+    fireEvent.click(within(again).getByRole('button', { name: 'Send now' }))
+    await waitFor(() => expect(bridge.update).toHaveBeenCalledTimes(2))
+    expect(bridge.cancel).not.toHaveBeenCalled()
+    expect(screen.getByText('Standup notes')).toBeTruthy()
+  })
+
+  it('sends nothing from a dialog confirmed after the room left the list', async () => {
+    const bridge = fakeBridge([post()])
+    const view = render(withI18n(<ScheduledPostsList bridge={bridge} companyId={COMPANY} rooms={rooms} />))
+
+    fireEvent.click(within((await screen.findByText('Standup notes')).closest('[data-scheduled-post]') as HTMLElement)
+      .getByRole('button', { name: 'Send now' }))
+    const dialog = await screen.findByRole('dialog')
+    view.rerender(withI18n(<ScheduledPostsList bridge={bridge} companyId={COMPANY} rooms={rooms.filter(room => room.roomId !== '!ops:test')} />))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Send now' }))
+
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(bridge.update).not.toHaveBeenCalled()
+    expect(bridge.cancel).not.toHaveBeenCalled()
+  })
+
+  it('lets a failed post be edited, rescheduled or sent again (the Shell retries a failed row on a new time)', async () => {
+    render(withI18n(<ScheduledPostsList bridge={fakeBridge([post({ state: 'failed', error: 'unable_to_send' })])} companyId={COMPANY}
+      rooms={rooms} />))
+
+    const row = (await screen.findByText('Standup notes')).closest('[data-scheduled-post]') as HTMLElement
+    expect(within(row).getByRole('button', { name: 'Edit' })).toBeTruthy()
+    expect(within(row).getByRole('button', { name: 'Reschedule' })).toBeTruthy()
+    expect(within(row).getByRole('button', { name: 'Send now' })).toBeTruthy()
+  })
+
+  it('keeps another client’s formatted text across a reschedule, and drops it when the words change', async () => {
+    const bridge = fakeBridge([post({ formattedBody: '<b>Standup notes</b>' })])
+
+    render(withI18n(<ScheduledPostsList bridge={bridge} companyId={COMPANY} now={() => 1} rooms={rooms} />))
+    fireEvent.click(within((await screen.findByText('Standup notes')).closest('[data-scheduled-post]') as HTMLElement)
+      .getByRole('button', { name: 'Send now' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Send now' }))
+    await waitFor(() => expect(bridge.update).toHaveBeenCalledWith(expect.objectContaining({ formattedBody: '<b>Standup notes</b>' })))
+  })
+
+  it('never lets an older list answer replace a newer one', async () => {
+    const bridge = fakeBridge([post()])
+    let releaseOld!: (value: unknown) => void
+    bridge.list.mockImplementationOnce(() => new Promise(resolve => { releaseOld = resolve }) as never)
+    const view = render(withI18n(<ScheduledPostsList bridge={bridge} companyId={COMPANY} refresh={0} rooms={rooms} />))
+
+    view.rerender(withI18n(<ScheduledPostsList bridge={bridge} companyId={COMPANY} refresh={1} rooms={rooms} />))
+    await screen.findByText('Standup notes')
+    releaseOld({ ok: true, value: [] })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(screen.getByText('Standup notes')).toBeTruthy()
   })
 
   it('offers no actions on a row the publisher is already delivering', async () => {
@@ -200,5 +261,31 @@ describe('Drafts view actions', () => {
     })))
     await waitFor(() => expect(onDelete).toHaveBeenCalledWith(draft))
     await waitFor(() => expect(screen.getByRole('tab', { name: 'Scheduled 1' })).toBeTruthy())
+  })
+})
+
+describe('scheduling from the composer: one attempt, one request ID', () => {
+  it('refuses a second click while the first is unanswered, and replays the same request ID after an ambiguous failure', async () => {
+    let release!: (value: unknown) => void
+    const schedule = vi.fn((_input: { requestId: string }) => new Promise(resolve => { release = resolve }) as never)
+    const ids = ['first', 'second', 'third']
+    const attempts = scheduleAttempts(schedule as never, () => ids.shift()!)
+    const payload = { companyId: COMPANY, roomId: '!ops:test', body: 'Ship it', scheduledAt: 5 }
+
+    const first = attempts.run(payload)
+    expect(await attempts.run(payload)).toEqual({ ok: false, error: 'scheduled_post_in_flight' })
+    release({ ok: false, error: 'unavailable' })
+    await first
+
+    const retry = attempts.run(payload)
+    release({ ok: true, value: null })
+    await retry
+    expect(schedule.mock.calls.map(call => call[0].requestId)).toEqual(['first', 'first'])
+
+    // Success ends the attempt: the next schedule is a new request.
+    const next = attempts.run(payload)
+    release({ ok: true, value: null })
+    await next
+    expect(schedule.mock.calls.at(-1)![0].requestId).toBe('second')
   })
 })

@@ -89,7 +89,11 @@ export function matrixDrafts(
     return result
   }
 
-  const changeOne = async (target: MatrixDraftTarget, text: string) => {
+  /**
+   * `expected` makes a clear conditional on the draft still being the one the caller saw (its `updated_at`): a
+   * newer edit from another device, written after the caller decided to clear, is never erased by that decision.
+   */
+  const changeOne = async (target: MatrixDraftTarget, text: string, expected?: { updatedAt: number }) => {
     requireCurrent()
 
     const room = client.getRoom(target.roomId)
@@ -115,6 +119,17 @@ export function matrixDrafts(
 
     if (currentText === bounded) {
       return
+    }
+
+    if (expected) {
+      const legacyUpdatedAt = legacy()?.drafts.find(draft =>
+        matrixDraftKey({ roomId: draft.room_id, threadRootId: draft.thread_root_id }) === key
+      )?.updated_at
+      const currentUpdatedAt = existing?.target.updated_at ?? legacyUpdatedAt
+
+      if (currentUpdatedAt !== expected.updatedAt) {
+        return
+      }
     }
 
     const revision = existing?.revision ?? 0
@@ -155,21 +170,30 @@ export function matrixDrafts(
       return { records: content?.drafts ?? [], writable: ready }
     },
 
-    change(target: MatrixDraftTarget, text: string): Promise<void> {
-      return serialize(() => changeOne(target, text))
+    change(target: MatrixDraftTarget, text: string, expected?: { updatedAt: number }): Promise<void> {
+      return serialize(() => changeOne(target, text, expected))
     },
 
+    /**
+     * Clears drafts only for rooms Matrix says this account definitively left (`leave` or `ban`). A room this client
+     * does not hold yet (startup, an incomplete sync), or holds in any other state, keeps its draft: an unknown is
+     * never a withdrawal. Each clear is conditional on the draft version seen here.
+     */
     prune(): Promise<void> {
       return serialize(async () => {
         requireCurrent()
-        const joined = new Set(
-          client.getRooms().filter(room => joinedTeamSpaceRoom(room) || additionalRoom(room)).map(room => room.roomId)
-        )
         const content = mergeMatrixDraftTargets(legacy(), targets())
 
         for (const draft of content?.drafts ?? []) {
-          if (!joined.has(draft.room_id)) {
-            await changeOne({ roomId: draft.room_id, ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {}) }, '')
+          const room = client.getRoom(draft.room_id)
+          const membership = room?.getMyMembership()
+
+          if (room && (membership === 'leave' || membership === 'ban') && !additionalRoom(room)) {
+            await changeOne(
+              { roomId: draft.room_id, ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {}) },
+              '',
+              { updatedAt: draft.updated_at }
+            )
           }
         }
       })

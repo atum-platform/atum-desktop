@@ -303,8 +303,14 @@ export function matrixMutedDirectMentions(
     const here = HERE_TOKEN.test(matrixMentionScanText(body))
     const linked = [body, typeof content.formatted_body === 'string' ? content.formatted_body : '']
       .some(text => text.includes(`matrix.to/#/${encodeURIComponent(ownUserId)}`) || text.includes(`matrix.to/#/${ownUserId}`))
+    // A client that names this person in plain text (`@localpart` or the full user ID) without a link still names
+    // them directly: the `@here` audience in the same list does not hide that.
+    const localpart = ownUserId.slice(1).split(':', 1)[0] ?? ''
+    const scanned = matrixMentionScanText(body)
+    const spelled = scanned.includes(ownUserId) || (localpart.length > 0 &&
+      new RegExp(`(^|[\\s([{])@${localpart.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?=$|[\\s.,!?;:)\\]}])`, 'iu').test(scanned))
 
-    if (named && (!here || linked)) {
+    if (named && (!here || linked || spelled)) {
       count++
     }
   }

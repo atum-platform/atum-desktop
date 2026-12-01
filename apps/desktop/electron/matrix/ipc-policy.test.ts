@@ -486,6 +486,16 @@ describe('Matrix boundary', () => {
       threadRootId: '$root',
       text: 'Keep this private'
     })
+    // A clear may name the draft version it saw (review round 3); only a clear may, and only a whole number.
+    expect(parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: '', expectedUpdatedAt: 42
+    })).toMatchObject({ text: '', expectedUpdatedAt: 42 })
+    expect(() => parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: 'words', expectedUpdatedAt: 42
+    })).toThrow('matrix_command_invalid')
+    expect(() => parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: '', expectedUpdatedAt: 1.5
+    })).toThrow('matrix_command_invalid')
     // A family emoji is several code points, still one reaction.
     expect(
       parseMatrixCommand({ kind: 'react', roomId: '!r:test', eventId: '$m', key: '👨‍👩‍👧‍👦', reacted: false })

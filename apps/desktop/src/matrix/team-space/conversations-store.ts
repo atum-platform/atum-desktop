@@ -28,6 +28,8 @@ export interface CompanyConversationsState {
   stale?: true
   /** The Shell converts a group DM into a private channel in place (`Atum-Group-DM-Conversion: true`). */
   groupDmConversion?: true
+  /** Wall-clock time of the last authoritative directory response. */
+  lastSuccessAt?: number
 }
 
 /** Refusals that end the authority outright; anything else (the network, a rate limit) may pass. */
@@ -60,6 +62,19 @@ export function clearCompanyConversations(accountKey: string, companyId?: string
 }
 
 /**
+ * The window may have missed changes (it went offline, or slept): the list on screen is pending validation until
+ * the next read answers. Its rows stay for recovery, marked stale, so they authorize nothing meanwhile.
+ */
+export function markCompanyConversationsUnverified(accountKey: string, companyId: string): void {
+  const key = teamSpaceKey(accountKey, companyId)
+  const before = $companyConversations.get()[key]
+
+  if (before && !before.error && !before.stale) {
+    $companyConversations.setKey(key, { ...before, stale: true })
+  }
+}
+
+/**
  * Read one company's directory. A newer read supersedes an older one. A failed foreground read clears
  * the list and says why; a failed quiet read keeps the last good list. Privacy never widens: a directory
  * is replaced wholesale by the next one, never merged, so a conversation that left the answer (a removed
@@ -70,7 +85,7 @@ export async function loadCompanyConversations(
   accountKey: string,
   companyId: string,
   profile: Pick<TeamSpaceProfile, 'conversations'>,
-  options: { quiet?: boolean } = {}
+  options: { quiet?: boolean; now?: () => number } = {}
 ): Promise<CompanyConversationsState | undefined> {
   const key = teamSpaceKey(accountKey, companyId)
 
@@ -102,6 +117,7 @@ export async function loadCompanyConversations(
     ? {
         conversations: result.value.conversations.map(conversationViewFrom15),
         loading: false,
+        lastSuccessAt: options.now?.() ?? Date.now(),
         ...(result.value.groupDmConversion ? { groupDmConversion: true as const } : {})
       }
     : { conversations: [], loading: false, error: result.error }

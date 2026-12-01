@@ -14,7 +14,7 @@ import { outcomeText, type TeamSpaceMutate } from './outcome'
 import { channelFactsOf, type CompanyChannelView, isDefaultChannel, type RosterMember } from './views'
 
 export type ChannelDialog =
-  | { kind: 'browse' }
+  | { kind: 'browse'; query?: string }
   | { kind: 'create' }
   | { kind: 'details'; channelId: string; field?: 'purpose' | 'topic' | 'name'; value?: string }
   | { kind: 'members' | 'members-panel' | 'leave' | 'archive' | 'visibility'; channelId: string }
@@ -129,6 +129,7 @@ export function ChannelDialogs({
         accountKey={accountKey}
         bridge={bridge}
         companyId={companyId}
+        initialQuery={dialog?.kind === 'browse' ? dialog.query : undefined}
         mutate={mutate}
         onClose={close}
         onCreate={() => onDialog({ kind: 'create' })}

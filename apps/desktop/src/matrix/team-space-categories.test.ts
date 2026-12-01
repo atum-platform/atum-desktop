@@ -76,6 +76,29 @@ describe('Team Space sidebar account data', () => {
     expect(record.revision).toBe(3)
   })
 
+  it('detects another device writing the same revision with different content, and applies the change again on top', async () => {
+    const server = account()
+    const desk = device(server)
+    const phone = device(server)
+
+    await desk.sidebar.change(companyA, { kind: 'create', id: 'one', name: 'One' })
+    // The phone's write lands between the desk's write and its read-back, at the same incremented revision.
+    const write = desk.client.setAccountDataRaw.getMockImplementation()!
+    desk.client.setAccountDataRaw.mockImplementationOnce(async (type: string, value: unknown) => {
+      await write(type, value)
+      await phone.sidebar.change(companyA, { kind: 'create', id: 'phone', name: 'Phone' })
+      // Same revision as the desk's, different content.
+      const raced = structuredClone(server.values.get(type)) as { revision: number }
+      raced.revision = (value as { revision: number }).revision
+      server.values.set(type, raced)
+    })
+
+    await desk.sidebar.change(companyA, { kind: 'create', id: 'desk', name: 'Desk' })
+
+    const record = teamSpaceSidebarFor(desk.sidebar.snapshot(true), companyA)
+    expect(record.categories.map(category => category.id)).toEqual(expect.arrayContaining(['phone', 'desk', 'one']))
+  })
+
   it('refuses to overwrite a record it cannot read, and writes nothing for a change with no effect', async () => {
     const server = account()
     const { client, sidebar } = device(server)

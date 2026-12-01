@@ -160,6 +160,11 @@ export interface UseTeamSpaceCategoriesOptions<V> {
   names: { favorites: string; channels: string; directMessages: string }
   /** Tests and fixtures swap the native command path. */
   run?: (command: MatrixCommand) => Promise<unknown>
+  /**
+   * The sidebar's text filter. It narrows what is drawn only: category actions (Mute category, Mark category as
+   * read, moves) always act on the category's full admitted membership, as Mattermost's do.
+   */
+  filter?: (entry: TeamSpaceCategoryEntry<V>) => boolean
 }
 
 /**
@@ -167,7 +172,7 @@ export interface UseTeamSpaceCategoriesOptions<V> {
  * row menus, drag targets, and the dialogs they open. Every change goes to the SDK as one change, which
  * applies it to the record the server holds now.
  */
-export function useTeamSpaceCategories<V>({ activeRoomId, companyId, entries, locale, names, rooms, run = runMatrixCommand,
+export function useTeamSpaceCategories<V>({ activeRoomId, companyId, entries, filter, locale, names, rooms, run = runMatrixCommand,
   snapshot }: UseTeamSpaceCategoriesOptions<V>) {
   const copy = useSidebarCategoriesCopy()
   const stored = teamSpaceSidebarFor(snapshot, companyId)
@@ -202,8 +207,20 @@ export function useTeamSpaceCategories<V>({ activeRoomId, companyId, entries, lo
     }
   }, [run, stored.revision])
 
+  // Every room write is attempted even when one fails (a partial failure is not left half-applied silently): the
+  // failures are reported together afterwards, and the synced record and room state stay the source of truth.
   const commands = useCallback(async (list: MatrixCommand[]) => {
-    for (const command of list) {await run(command)}
+    const failures: unknown[] = []
+
+    for (const command of list) {
+      try {
+        await run(command)
+      } catch (error) {
+        failures.push(error)
+      }
+    }
+
+    if (failures.length) {throw failures[0]}
   }, [run])
 
   const sectionOf = (roomId: string) => layout.find(section => section.entries.some(entry => entry.roomId === roomId))
@@ -249,7 +266,9 @@ export function useTeamSpaceCategories<V>({ activeRoomId, companyId, entries, lo
     )
   }
 
-  const categoryMenu = (section: TeamSpaceSidebarSectionLayout<TeamSpaceCategoryEntry<V>>) => {
+  const categoryMenu = (shownSection: TeamSpaceSidebarSectionLayout<TeamSpaceCategoryEntry<V>>) => {
+    // The whole category, never just what the sidebar filter left on screen.
+    const section = layout.find(value => value.category.id === shownSection.category.id) ?? shownSection
     const { category } = section
     const title = teamSpaceCategoryTitle(category, names)
     const unread = teamSpaceCategoryUnread(section)
@@ -444,7 +463,10 @@ export function useTeamSpaceCategories<V>({ activeRoomId, companyId, entries, lo
         title={dialog?.kind === 'delete' ? copy.deleteTitle(dialog.category.name ?? '') : ''} />
       <ConfirmDialog confirmLabel={copy.markRead} description={dialog?.kind === 'read' ? copy.markReadConfirmBody(dialog.roomIds.length) : undefined}
         dismissOnConfirm onClose={() => setDialog(undefined)}
-        onConfirm={() => dialog?.kind === 'read' ? commands([{ kind: 'companyMarkRead', companyId, roomIds: dialog.roomIds }]) : undefined}
+        // Confirmed against the sidebar as it is now: a room that left the admitted list while the dialog was open is
+        // not asked for (main checks its own directory reads again in any case).
+        onConfirm={() => dialog?.kind === 'read' ? commands([{ kind: 'companyMarkRead', companyId,
+          roomIds: dialog.roomIds.filter(roomId => entries.some(entry => entry.roomId === roomId)) }]) : undefined}
         open={dialog?.kind === 'read'} title={copy.markReadConfirmTitle} />
       {failed && (
         <p className="px-2 py-1 text-xs text-destructive" data-team-space-categories-error role="alert">{copy.failed}</p>
@@ -452,7 +474,12 @@ export function useTeamSpaceCategories<V>({ activeRoomId, companyId, entries, lo
     </>
   )
 
-  return { record, layout, sectionChrome, rowChrome, rowFor, dialogs }
+  // Drawn exactly as before: the same layout over the filtered rows (limits and collapse apply to what matched).
+  const shownLayout = useMemo(() => filter
+    ? teamSpaceSidebarLayout(record, entries.filter(filter), { locale, activeRoomId })
+    : layout, [activeRoomId, entries, filter, layout, locale, record])
+
+  return { record, layout: shownLayout, sectionChrome, rowChrome, rowFor, dialogs }
 }
 
 /** A Favorites or custom category: its rows, whichever kind each one is. */

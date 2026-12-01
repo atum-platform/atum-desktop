@@ -5,19 +5,31 @@ import { useEffect } from 'react'
 import { matrixScheduledPostsBridge, type MatrixScheduledPostsBridge } from '../../../shared/matrix-team-space-scheduled'
 
 /** Whether the Shell serves scheduled posts, as main last answered; read again after five minutes. */
-export const $scheduledPostsServed = atom<{ served: boolean; at: number } | undefined>(undefined)
+export const $scheduledPostsServed = atom<{ served: boolean; at: number; scope?: string } | undefined>(undefined)
 
 const RECHECK_MS = 5 * 60_000
 let checking: Promise<void> | undefined
 
-export function checkScheduledPosts(bridge: MatrixScheduledPostsBridge, now: () => number = Date.now): Promise<void> {
+/**
+ * The Shell refused the feature itself (a rollback, or the capability switched off): stop offering scheduling at once
+ * and ask again on the next check, rather than waiting out the five minutes.
+ */
+export function invalidateScheduledPosts(): void {
+  const known = $scheduledPostsServed.get()
+  $scheduledPostsServed.set({ served: false, at: 0, ...(known?.scope ? { scope: known.scope } : {}) })
+}
+
+export function checkScheduledPosts(bridge: MatrixScheduledPostsBridge, now: () => number = Date.now, scope?: string): Promise<void> {
   const known = $scheduledPostsServed.get()
 
-  if (known && now() - known.at < RECHECK_MS) {return Promise.resolve()}
+  // An answer is the signed-in account's: another account asks again.
+  if (known && known.scope === scope && now() - known.at < RECHECK_MS) {return Promise.resolve()}
+
+  if (known && known.scope !== scope) {$scheduledPostsServed.set(undefined)}
 
   checking ??= bridge.available().then(
-    result => $scheduledPostsServed.set({ served: result.ok && result.value === true, at: now() }),
-    () => $scheduledPostsServed.set({ served: false, at: now() })
+    result => $scheduledPostsServed.set({ served: result.ok && result.value === true, at: now(), ...(scope ? { scope } : {}) }),
+    () => $scheduledPostsServed.set({ served: false, at: now(), ...(scope ? { scope } : {}) })
   ).finally(() => { checking = undefined })
 
   return checking
@@ -27,13 +39,25 @@ export function checkScheduledPosts(bridge: MatrixScheduledPostsBridge, now: () 
  * The scheduled-posts bridge, only while the Shell advertises `scheduledPosts` (Atum-Company-Wire 1.13).
  * Until main answers, and whenever it says no, nothing about scheduling is shown.
  */
-export function useScheduledPostsBridge(value: unknown, enabled = true): MatrixScheduledPostsBridge | undefined {
+export function useScheduledPostsBridge(value: unknown, enabled = true, scope?: string): MatrixScheduledPostsBridge | undefined {
   const bridge = enabled ? matrixScheduledPostsBridge(value) : undefined
   const served = useStore($scheduledPostsServed)
 
+  // Asked again while the window stays open (an activation or a rollback shows within the recheck interval, and at
+  // once on focus), not only when the bridge object changes.
   useEffect(() => {
-    if (bridge) {void checkScheduledPosts(bridge)}
-  }, [bridge])
+    if (!bridge) {return}
 
-  return bridge && served?.served ? bridge : undefined
+    const check = () => void checkScheduledPosts(bridge, Date.now, scope)
+    check()
+    const timer = setInterval(check, RECHECK_MS)
+    window.addEventListener('focus', check)
+
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', check)
+    }
+  }, [bridge, scope, served?.at])
+
+  return bridge && served?.served && served.scope === scope ? bridge : undefined
 }

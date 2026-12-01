@@ -10,6 +10,7 @@ import {
   matrixMarkedUnread,
   matrixTyping,
   matrixUnreadFrom,
+  matrixUnreadLineAfterSync,
   reactToMatrixMessage,
   redactMatrixMessage,
   sendMatrixReply,
@@ -353,6 +354,40 @@ describe('marking a chat unread', () => {
     expect(f.setRoomAccountData.mock.calls).toEqual([['!room:test', 'm.marked_unread', { unread: false }]])
   })
 
+  it('puts a newer mark from another device back when it settled during this visit’s clear (review round 3)', async () => {
+    const f = fixture()
+    accountData(f.room, 'm.marked_unread', { unread: true })
+    accountData(f.room, 'io.atum.unread_from.v1', { v: 1, event_id: '$old' })
+    // The server now holds another device's newer point, which sync has not delivered here yet.
+    vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({ v: 1, event_id: '$newer' } as never)
+
+    await markMatrixRoomUnread(f.client, f.room, false, { acknowledge: false, consumes: { eventId: '$old' } })
+    expect(f.setRoomAccountData.mock.calls.at(-1)).toEqual(['!room:test', 'm.marked_unread', { unread: true }])
+  })
+
+  it('applies this device’s unread writes for a room in order, never interleaved', async () => {
+    const f = fixture()
+    const order: string[] = []
+    accountData(f.room, 'm.marked_unread', { unread: true })
+    const event = roomEvent(f.room, 'm.room.message', '@other:test', { msgtype: 'm.text', body: 'x' }, '$point')
+    await add(f.room, event)
+    vi.spyOn(f.client.http, 'authedRequest').mockRejectedValue(Object.assign(new Error('missing'), { errcode: 'M_NOT_FOUND' }))
+    f.setRoomAccountData.mockImplementation(async (_room, type, content) => {
+      order.push(`${type}:${JSON.stringify(content)}`)
+      await new Promise(resolve => setTimeout(resolve, 1))
+
+      return {}
+    })
+
+    await Promise.all([
+      markMatrixRoomUnreadFrom(f.client, f.room, '$point'),
+      markMatrixRoomUnread(f.client, f.room, false, { acknowledge: false })
+    ])
+
+    // The mark-from's two writes finish before the clear starts.
+    expect(order.slice(0, 2)).toEqual(['io.atum.unread_from.v1:{"v":1,"event_id":"$point"}', 'm.marked_unread:{"unread":true}'])
+  })
+
   it('ignores a malformed return point and drops an old one on a plain Mark as unread', async () => {
     const f = fixture()
     accountData(f.room, 'm.marked_unread', { unread: true })
@@ -365,5 +400,15 @@ describe('marking a chat unread', () => {
       ['!room:test', 'io.atum.unread_from.v1', { v: 1 }],
       ['!room:test', 'm.marked_unread', { unread: true }]
     ])
+  })
+})
+
+describe('the open chat’s unread line across devices (review round 3)', () => {
+  it('moves to another device’s mark, keeps this visit’s own clear, and goes on another device’s Mark as read', () => {
+    expect(matrixUnreadLineAfterSync({ marked: '$b', seen: '$a', shown: '$a', ownClear: false })).toEqual({ shown: '$b' })
+    expect(matrixUnreadLineAfterSync({ marked: undefined, seen: '$a', shown: '$a', ownClear: true }))
+      .toEqual({ shown: '$a', consumedOwnClear: true })
+    expect(matrixUnreadLineAfterSync({ marked: undefined, seen: '$a', shown: '$a', ownClear: false })).toEqual({ shown: undefined })
+    expect(matrixUnreadLineAfterSync({ marked: undefined, seen: undefined, shown: '$a', ownClear: false })).toEqual({ shown: '$a' })
   })
 })

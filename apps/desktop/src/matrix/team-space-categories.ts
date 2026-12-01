@@ -52,8 +52,22 @@ export function matrixTeamSpaceSidebar(client: MatrixClient, active: () => boole
     requireActive()
     const confirmed = parseTeamSpaceSidebarRecord(await fresh(eventType))
 
-    if (confirmed?.revision !== next.revision || confirmed.company_id !== companyId) {
+    // The whole record is compared, not only its revision: another device that wrote the same incremented revision
+    // with different content in between is a conflict, never a silent loss of either change.
+    if (confirmed?.revision !== next.revision || confirmed.company_id !== companyId ||
+      JSON.stringify(confirmed) !== JSON.stringify(parseTeamSpaceSidebarRecord(next))) {
       throw new Error('matrix_team_space_sidebar_conflict')
+    }
+  }
+
+  /** One change, applied again on top of the record as it now is when another device won a race (once). */
+  const changeWithRetry = async (companyId: string, change: TeamSpaceSidebarChange) => {
+    try {
+      await changeOne(companyId, change)
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'matrix_team_space_sidebar_conflict') {throw error}
+
+      await changeOne(companyId, change)
     }
   }
 
@@ -68,7 +82,7 @@ export function matrixTeamSpaceSidebar(client: MatrixClient, active: () => boole
     },
 
     change(companyId: string, change: TeamSpaceSidebarChange): Promise<void> {
-      const result = tail.then(() => changeOne(companyId, change), () => changeOne(companyId, change))
+      const result = tail.then(() => changeWithRetry(companyId, change), () => changeWithRetry(companyId, change))
       tail = result.then(() => undefined, () => undefined)
 
       return result

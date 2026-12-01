@@ -19,15 +19,19 @@ export interface MatrixCompanySearchChip {
 export interface ParsedMatrixCompanySearchQuery {
   raw: string
   terms: MatrixCompanySearchTerm[]
+  /** The first `from:`; `fromAll` holds every one (repeated senders are an OR, as on the Shell). */
   from?: string
+  /** The first `in:`; `inAll` holds every one (repeated rooms are an OR, as on the Shell). */
   in?: string
+  fromAll: string[]
+  inAll: string[]
   before?: string
   after?: string
   /** Mattermost's `on:`: that one calendar day. */
   on?: string
   /** Mattermost's exclusions: `-term`, `-"phrase"`. */
   excluded: MatrixCompanySearchTerm[]
-  /** `-in:#channel`, any number of them. */
+  /** `-in:#channel` (or any `in:` form), any number of them. */
   excludedIn: string[]
   /** `-from:@person` or `-from:me`, any number of them. */
   excludedFrom: string[]
@@ -44,6 +48,32 @@ interface Token {
   negated?: boolean
 }
 
+/** Reads one quoted value starting at the opening quote; returns the text, whether it closed, and the next index. */
+function quotedAt(raw: string, start: number): { value: string; closed: boolean; next: number } {
+  let index = start + 1
+  let value = ''
+
+  while (index < raw.length) {
+    const character = raw[index]!
+
+    if (character === '"') {
+      return { value, closed: true, next: index + 1 }
+    }
+
+    if (character === '\\' && ['"', '\\'].includes(raw[index + 1] ?? '')) {
+      value += raw[index + 1]
+      index += 2
+
+      continue
+    }
+
+    value += character
+    index += 1
+  }
+
+  return { value, closed: false, next: index }
+}
+
 function tokens(raw: string): Token[] {
   const result: Token[] = []
   let index = 0
@@ -58,41 +88,31 @@ function tokens(raw: string): Token[] {
 
     if (negatedPhrase) {index += 1}
 
-    if (raw[index] !== '"') {
-      const start = index
-
-      while (index < raw.length && !/\s/u.test(raw[index] ?? '')) {index += 1}
-      result.push({ value: raw.slice(start, index), quoted: false, closed: true })
+    if (raw[index] === '"') {
+      const quoted = quotedAt(raw, index)
+      index = quoted.next
+      result.push({ value: quoted.value, quoted: true, closed: quoted.closed, ...(negatedPhrase ? { negated: true } : {}) })
 
       continue
     }
 
-    index += 1
-    let value = ''
-    let closed = false
+    const start = index
+    let token: Token | undefined
 
-    while (index < raw.length) {
-      const character = raw[index]!
-
-      if (character === '"') {
-        index += 1
-        closed = true
+    while (index < raw.length && !/\s/u.test(raw[index] ?? '')) {
+      // `in:"Release Planning"` and `from:"…"`: an operator's quoted value may hold spaces (the Shell's grammar).
+      if (raw[index] === '"' && /^-?(?:in|from):$/iu.test(raw.slice(start, index))) {
+        const quoted = quotedAt(raw, index)
+        token = { value: `${raw.slice(start, index)}${quoted.value}`, quoted: false, closed: quoted.closed }
+        index = quoted.next
 
         break
       }
 
-      if (character === '\\' && ['"', '\\'].includes(raw[index + 1] ?? '')) {
-        value += raw[index + 1]
-        index += 2
-
-        continue
-      }
-
-      value += character
       index += 1
     }
 
-    result.push({ value, quoted: true, closed, ...(negatedPhrase ? { negated: true } : {}) })
+    result.push(token ?? { value: raw.slice(start, index), quoted: false, closed: true })
   }
 
   return result
@@ -114,11 +134,17 @@ function uniqueErrors(errors: MatrixCompanySearchQueryError[]): MatrixCompanySea
   return [...new Set(errors)]
 }
 
+function label(value: string): string {
+  return /\s/u.test(value) ? `"${value}"` : value
+}
+
 /** Parse the small, intentionally familiar Team space search language without reading any authority. */
 export function parseMatrixCompanySearchQuery(raw: string): ParsedMatrixCompanySearchQuery {
   const parsed: ParsedMatrixCompanySearchQuery = {
     raw,
     terms: [],
+    fromAll: [],
+    inAll: [],
     excluded: [],
     excludedIn: [],
     excludedFrom: [],
@@ -129,16 +155,21 @@ export function parseMatrixCompanySearchQuery(raw: string): ParsedMatrixCompanyS
 
   const seen = new Set<MatrixCompanySearchOperator>()
 
+  // The Shell's grammar (wave 2, 1.13): `from:` takes me, a handle with or without `@`, a full Matrix user ID or a
+  // member reference; `in:` takes `#name`, a name or its hyphenated form (quoted when it has spaces), a target UUID,
+  // a Matrix room ID, or a DM peer's `@handle`. Matrix fallback narrows what it can resolve of these.
   const validValue = (name: MatrixCompanySearchOperator, value: string) => name === 'from'
-    ? value === 'me' || /^@[^\s@:|]+(?:[^\s:|]*)$/u.test(value)
+    ? value === 'me' || /^@?[^\s@|":]+(?::[^\s|"]+)?$/u.test(value)
     : name === 'in'
-      ? /^#[^\s#|]+$/u.test(value)
+      ? value.trim().length > 0 && value.length <= 255 && !value.includes('|') && !value.includes('\u0000')
       : validDate(value)
 
   for (const read of tokens(raw.trim())) {
     // Mattermost's exclusion: a leading hyphen on a word, a phrase, or an in:/from: modifier.
     const negated = Boolean(read.negated) || (!read.quoted && read.value.length > 1 && read.value.startsWith('-'))
     const token = negated && !read.quoted ? { ...read, value: read.value.slice(1) } : read
+
+    if (!token.closed && !token.quoted) {parsed.errors.push('unterminated_quote')}
 
     if (token.quoted) {
       if (!token.closed) {parsed.errors.push('unterminated_quote')}
@@ -191,7 +222,22 @@ export function parseMatrixCompanySearchQuery(raw: string): ParsedMatrixCompanyS
       }
 
       ;(name === 'in' ? parsed.excludedIn : parsed.excludedFrom).push(value)
-      parsed.chips.push({ operator: 'exclude', value, label: `-${name}:${value}` })
+      parsed.chips.push({ operator: 'exclude', value, label: `-${name}:${label(value)}` })
+
+      continue
+    }
+
+    // Repeated senders and rooms are an OR within their own kind (the Shell's rule); dates still say one each.
+    if (name === 'from' || name === 'in') {
+      if (!validValue(name, value)) {
+        parsed.errors.push('invalid_operator')
+
+        continue
+      }
+
+      ;(name === 'in' ? parsed.inAll : parsed.fromAll).push(value)
+      parsed[name] ??= value
+      parsed.chips.push({ operator: name, value, label: `${name}:${label(value)}` })
 
       continue
     }

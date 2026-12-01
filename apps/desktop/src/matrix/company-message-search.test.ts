@@ -200,7 +200,7 @@ describe('company exact message search', () => {
 
     await expect(searchCompanyMessages(client, {
       kind: 'companyMessageSearch', companyId, query: 'launch from:@lan in:#general', limit: 25,
-      senderUserId: '@avery:test', rooms: [target()]
+      senderUserIds: ['@avery:test'], rooms: [target()]
     })).resolves.toMatchObject({ results: [{ eventId: '$message' }], coverage: { source: 'server' } })
     expect(searchRoomEvents).toHaveBeenCalledWith(expect.objectContaining({
       term: 'launch', filter: expect.objectContaining({ rooms: [roomId], senders: ['@avery:test'] })

@@ -92,6 +92,19 @@ export function clearCompanyChannels(accountKey: string, companyId?: string): vo
   $companyChannels.set(Object.fromEntries(Object.entries($companyChannels.get()).filter(([key]) => !doomed(key))))
 }
 
+/**
+ * The window may have missed changes (it went offline, or slept): the list on screen is pending validation until
+ * the next read answers. Its rows stay for recovery, marked stale, so they authorize nothing meanwhile.
+ */
+export function markCompanyChannelsUnverified(accountKey: string, companyId: string): void {
+  const key = teamSpaceKey(accountKey, companyId)
+  const before = $companyChannels.get()[key]
+
+  if (before && !before.error && !before.stale) {
+    $companyChannels.setKey(key, { ...before, stale: true })
+  }
+}
+
 /** The directory is about to be read: show the loader at once, keeping whatever list is on screen. */
 export function markCompanyChannelsLoading(accountKey: string, companyId: string): void {
   const key = teamSpaceKey(accountKey, companyId)
