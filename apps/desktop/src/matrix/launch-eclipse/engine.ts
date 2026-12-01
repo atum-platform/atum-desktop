@@ -32,6 +32,11 @@ const BAILY_ANGLES = [16, 30.5, 45, 59.5, 74].map(deg => (deg * Math.PI) / 180)
 const TOTAL_MOON_R = 1.032
 const LIMB_BEAD = Math.cos(Math.PI / 4) * TOTAL_MOON_R
 const APPROACH_START = -1.52
+/**
+ * A bare landing's dissolve: it starts just before the window's reveal (which begins as the flight
+ * ends) and is all but gone (< 5%) by the reveal's end (300 ms later), when the canvas unmounts.
+ */
+const BARE_DISSOLVE = { leadS: 0.12, stiffness: 140 }
 
 /**
  * The finale's timing, which the launch screen follows: the beats, then the flight. A warm
@@ -101,6 +106,11 @@ export interface EclipsePoint {
   y: number
   /** The sun's radius in CSS pixels. */
   r: number
+  /**
+   * The mark is drawn bare (the title bar's glyph: ring and dot in ink, no tile): the eclipse
+   * lands with its moon cut out instead of forming the mark's round dark face around it.
+   */
+  bare?: boolean
 }
 
 export interface EclipseInputs {
@@ -114,7 +124,7 @@ export interface EclipseInputs {
   reduced: boolean
   /** The eclipse at rest, centred in the launch column. */
   home: EclipsePoint
-  /** The mark in the chat header, while leaving; without one the eclipse fades where it is. */
+  /** The mark it lands on, while leaving; without one the eclipse fades where it is. */
   dest?: EclipsePoint
 }
 
@@ -125,8 +135,10 @@ export interface EclipseState {
   leftAt: number | null
   flashAt: number | null
   placed: boolean
-  /** Set as the flight ends: the eclipse dissolves into the header's own face glyph. */
+  /** Set as the flight ends: the eclipse dissolves into the mark it landed on. */
   landing: boolean
+  /** Landing on a bare mark (`EclipsePoint.bare`): no round face forms; the moon is cut out. */
+  bare: boolean
   moonX: Spring
   moonY: Spring
   moonR: Spring
@@ -157,6 +169,7 @@ export function createEclipse(direction: EclipseDirection, reduced = false): Ecl
     flashAt: null,
     placed: false,
     landing: false,
+    bare: false,
     moonX: spring(start(MARK.moon[0]), total ? 34 : 26, 1),
     moonY: spring(start(MARK.moon[1]), total ? 34 : 26, 1),
     moonR: spring(reduced ? MARK.moonR : total ? TOTAL_MOON_R : MARK.moonR, 34, 1),
@@ -201,7 +214,7 @@ export function advanceEclipse(state: EclipseState, dt: number, input: EclipseIn
   }
 
   const lit = state.litAt !== null && (input.phase === 'lit' || leaving)
-  // Only the finished mark lands in the header; anything else fades where it is.
+  // Only the finished mark lands on the mark; anything else fades where it is.
   const dest = lit ? input.dest : undefined
 
   if (leaving && state.leftAt === null) {
@@ -263,7 +276,7 @@ export function advanceEclipse(state: EclipseState, dt: number, input: EclipseIn
     state.beadDisc.t = lit && t >= flashAt + (input.brief ? 0.6 : 0.95) ? 1 : 0
   }
 
-  // Where it is drawn: at home, then (a beat after the night begins to lift) into the header.
+  // Where it is drawn: at home, then (a beat after the night begins to lift) onto the mark.
   const flying = leaving && !input.reduced && dest && t >= (state.leftAt ?? t) + 0.16
   const at = flying && dest ? dest : input.home
 
@@ -289,13 +302,20 @@ export function advanceEclipse(state: EclipseState, dt: number, input: EclipseIn
     }
   }
 
+  if (dest) {
+    state.bare = Boolean(dest.bare)
+  }
+
   state.face.t = leaving && dest && !input.reduced ? 1 : 0
-  // The last 300 ms of the flight: the eclipse, now the size of the header's face, dissolves
-  // into that face's own glyph (a match dissolve). Without a face to land on, or with reduced
+  // The end of the flight: the eclipse, now the size of the mark, dissolves into the mark
+  // itself (a match dissolve). A face lands over the last 300 ms. A bare mark (the title bar's)
+  // holds until the window's reveal begins and dissolves with the lifting night, so the mark
+  // shows through exactly where the eclipse fades. Without a mark to land on, or with reduced
   // motion, it fades where it is.
-  state.landing = Boolean(leaving && dest && t >= (state.leftAt ?? t) + eclipseFlightMs(input.brief) / 1000 - 0.3)
+  const dissolve = state.bare ? BARE_DISSOLVE.leadS : 0.3
+  state.landing = Boolean(leaving && dest && t >= (state.leftAt ?? t) + eclipseFlightMs(input.brief) / 1000 - dissolve)
   state.fade.t = leaving && (!dest || input.reduced || state.landing) ? 0 : 1
-  tune(state.fade, state.landing ? 60 : 9, 1)
+  tune(state.fade, state.landing ? (state.bare ? BARE_DISSOLVE.stiffness : 60) : 9, 1)
 
   for (const s of [
     state.moonX,
@@ -355,7 +375,10 @@ export interface EclipseFrame {
   beadGlow: number
   beadDisc: number
   flash: number
+  /** The mark's round dark face around the eclipse (0 on a bare landing). */
   face: number
+  /** How far the moon is cut out (a bare landing): 1 leaves only the ring and the dot. */
+  cut: number
   opacity: number
   /** Five beads: x, y (sun radii) and strength. */
   baily: [number, number, number][]
@@ -379,7 +402,8 @@ export function eclipseFrame(state: EclipseState, input: Pick<EclipseInputs, 'ph
     beadGlow: Math.max(0, state.bead.x) * (1 - smooth01((state.face.x - 0.2) / 0.6)),
     beadDisc: clamp01(state.beadDisc.x),
     flash: flash(state, input.reduced),
-    face: clamp01(state.face.x),
+    face: state.bare ? 0 : clamp01(state.face.x),
+    cut: state.bare ? clamp01(state.face.x) : 0,
     opacity: clamp01(state.fade.x),
     baily: state.baily.map(b => {
       const radius = total ? state.moonR.x - 0.004 : 1
