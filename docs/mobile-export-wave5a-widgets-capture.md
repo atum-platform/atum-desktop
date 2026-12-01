@@ -133,7 +133,7 @@ the wave 4 catch-up, manifest `193b3c38…`). Producer inputs: atum-app `chore/m
 | `vitest run --project electron` on `shared/matrix-phone-widget-copy.test.ts`, `matrix-phone-capture-copy.test.ts`, `matrix-phone-trust-copy.test.ts` | this worktree | 3 files, 9 tests passed |
 | `tsc --noEmit --strict` on the two modules and their tests | this worktree | 0 |
 | `node scripts/export.mjs` / `--check` | producer scratch root | 0 / 0 |
-| producer `node --test --test-concurrency=1 test/*.test.mjs` | producer scratch root | see atum-app `wave5a/README.md` |
+| producer `node --test --test-concurrency=1 test/*.test.mjs` | producer scratch root | 0, 64/64 (63 plus the wave 5a test) |
 | splice trial, `diff -r` | scratch | byte-identical |
 | manifest hashes (50 members) | this dist | all match |
 | phone importer `validate()` (atum-mobile-client `scripts/import-design-exports`) on the archived dist | scratch | 0, 51 files accepted |
