@@ -1383,9 +1383,13 @@ const phoneScreensEn = {
   },
   // Under the composer when Stop was refused (app.tsx), copied exactly from i18n `cloud.stopRefused`;
   // the Stop control while a stop is on its way, including a scheduled run's, from i18n `cloud.stopping`.
+  // `stopTargetUnavailable` is the disabled Stop's tooltip when no exact turn or scheduled run can be named,
+  // copied exactly from app.tsx (an inline ternary, English and Vietnamese only; the other locales repeat the
+  // English, as the desktop shows them).
   cloud: {
     stopRefused: "Couldn't stop this reply. It may have already finished.",
-    stopping: 'Stopping…'
+    stopping: 'Stopping…',
+    stopTargetUnavailable: 'Stop target unavailable'
   },
   // The microphone's state while recording, copied exactly from i18n `composer.listening`.
   dictation: {
@@ -1513,9 +1517,12 @@ const phoneScreensEn = {
   // `sheet.consent` is the one sentence that is the consent. Formatters of `plan` take the plan id and
   // give each plan's own words; `names` is the Macs' names, already joined. Left out: `thisMac`, `mac.*`
   // (this Mac's switch) and `picker.openWork`, which only mean something on a Mac, and the plan names.
+  // `aiPlans` is the section's first heading and `dataAndTools` its last (connections-section.tsx); desktop
+  // still defines `subscriptions` but titles the section with `aiPlans`.
   connections: {
     subscriptions: 'Subscriptions',
-    dataAndTools: 'Data and tools',
+    aiPlans: 'AI plans',
+    dataAndTools: 'Apps & data',
     onMacs: (names: string) => `On ${names}`,
     lastSeen: (names: string) => `Last seen on ${names}`,
     notConnected: 'Not connected',
@@ -1661,7 +1668,8 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
     },
     cloud: {
       stopRefused: 'Chưa dừng được câu trả lời này. Có thể trợ lý đã trả lời xong.',
-      stopping: 'Đang dừng…'
+      stopping: 'Đang dừng…',
+      stopTargetUnavailable: 'Chưa xác định được lượt cần dừng'
     },
     dictation: {
       listening: 'Listening'
@@ -1765,7 +1773,8 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
     },
     connections: {
       subscriptions: 'Gói đăng ký',
-      dataAndTools: 'Dữ liệu và công cụ',
+      aiPlans: 'Gói AI',
+      dataAndTools: 'Ứng dụng và dữ liệu',
       onMacs: (names: string) => `Trên ${names}`,
       lastSeen: (names: string) => `Lần cuối trên ${names}`,
       notConnected: 'Chưa kết nối',
@@ -1904,7 +1913,8 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
     },
     cloud: {
       stopRefused: 'この返信を停止できませんでした。すでに完了している可能性があります。',
-      stopping: '停止中…'
+      stopping: '停止中…',
+      stopTargetUnavailable: 'Stop target unavailable'
     },
     dictation: {
       listening: '聴いています'
@@ -2008,7 +2018,8 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
     },
     connections: {
       subscriptions: 'Subscriptions',
-      dataAndTools: 'Data and tools',
+      aiPlans: 'AI plans',
+      dataAndTools: 'Apps & data',
       onMacs: (names: string) => `On ${names}`,
       lastSeen: (names: string) => `Last seen on ${names}`,
       notConnected: 'Not connected',
@@ -2147,7 +2158,8 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
     },
     cloud: {
       stopRefused: '未能停止这条回复，它可能已经完成。',
-      stopping: '正在停止…'
+      stopping: '正在停止…',
+      stopTargetUnavailable: 'Stop target unavailable'
     },
     dictation: {
       listening: '聆听中'
@@ -2251,7 +2263,8 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
     },
     connections: {
       subscriptions: 'Subscriptions',
-      dataAndTools: 'Data and tools',
+      aiPlans: 'AI plans',
+      dataAndTools: 'Apps & data',
       onMacs: (names: string) => `On ${names}`,
       lastSeen: (names: string) => `Last seen on ${names}`,
       notConnected: 'Not connected',
@@ -2390,7 +2403,8 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
     },
     cloud: {
       stopRefused: '未能停止這則回覆，它可能已經完成。',
-      stopping: '正在停止…'
+      stopping: '正在停止…',
+      stopTargetUnavailable: 'Stop target unavailable'
     },
     dictation: {
       listening: '聆聽中'
@@ -2494,7 +2508,8 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
     },
     connections: {
       subscriptions: 'Subscriptions',
-      dataAndTools: 'Data and tools',
+      aiPlans: 'AI plans',
+      dataAndTools: 'Apps & data',
       onMacs: (names: string) => `On ${names}`,
       lastSeen: (names: string) => `Last seen on ${names}`,
       notConnected: 'Not connected',

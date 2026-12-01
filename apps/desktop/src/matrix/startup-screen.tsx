@@ -25,6 +25,7 @@ import { MatrixFeedbackForm } from './desktop-settings'
 import { runMatrixReadinessAction } from './launch-actions'
 import { useLaunchCopy } from './launch-copy'
 import { ECLIPSE_TIMING, eclipseFinaleMs, eclipseFlightMs } from './launch-eclipse/engine'
+import { TITLEBAR_MARK, visibleMarkRect } from './launch-eclipse/landing'
 import { LAUNCH_ECLIPSE_DIRECTION, LaunchEclipse } from './launch-eclipse/launch-eclipse'
 import { launchEclipseSupported } from './launch-eclipse/renderer'
 import { type LaunchFlight, LaunchHero, type LaunchPhase } from './launch-hero'
@@ -274,10 +275,14 @@ export function matrixStartupBlocking(snapshot: MatrixSnapshot, waitedMs = 0, wo
   )
 }
 
-/** The flight from the hero's sun to the mark in the chat's header, when it is on screen. */
+/** The flight from the hero's sun to the Atum mark in the title bar, when it is on screen. */
 function measureFlight(hero: HTMLElement | null): LaunchFlight | undefined {
   const sun = hero?.querySelector<HTMLElement>('.atum-launch-sun')?.getBoundingClientRect()
-  const mark = window.document.querySelector<HTMLElement>('[data-matrix-header-mark] > *')?.getBoundingClientRect()
+
+  const mark = visibleMarkRect(window.document.querySelectorAll(TITLEBAR_MARK), {
+    height: window.innerHeight,
+    width: window.innerWidth
+  })
 
   if (!sun?.width || !mark?.width) {
     return undefined
@@ -349,7 +354,7 @@ function LaunchWayOut({
  * the product window's size after every sign-in and on every signed-in cold start. The
  * eclipse arrives once the window has its size, stays long enough for its motion to read
  * (MATRIX_LAUNCH_HOLD_MS) and for the complete agent roster to be ready, then flies home
- * into the mark in the chat's header. The five checks are still the five electrons; those
+ * into the Atum mark in the title bar. The five checks are still the five electrons; those
  * that pass settle on the corona. Nothing is faked: the bar never reaches 100 before every
  * assistant is ready, and the full "all passed" finale (the diamond ring's flash) plays only
  * when every check passed.
