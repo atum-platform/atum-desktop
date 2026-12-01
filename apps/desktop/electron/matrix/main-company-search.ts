@@ -1,4 +1,5 @@
 import type { MatrixCompanyErrorCode } from '../../shared/matrix-company'
+import { MatrixCompanyNativeError } from '../../shared/matrix-company-ai'
 import {
   type MatrixCompanyMessageSearchOpenRequest,
   type MatrixCompanyMessageSearchOpenResponse,
@@ -7,6 +8,7 @@ import {
   type MatrixCompanyMessageSearchSdkCommand,
   type MatrixCompanyMessageSearchTarget,
   type MatrixCompanyMessageSearchValue,
+  type MatrixCompanySearchHit,
   MATRIX_COMPANY_MESSAGE_SEARCH_SNIPPET_MAX as SEARCH_SNIPPET_MAX
 } from '../../shared/matrix-company-search'
 import {
@@ -18,6 +20,14 @@ import type { CompanyConversationDirectory15Response } from '../../shared/matrix
 
 import { MatrixCompanyError } from './company'
 import type { CompanyChannelDirectoryValue } from './company-directory'
+import {
+  parseTeamSpaceFilePage,
+  parseTeamSpaceMessagePage,
+  type TeamSpaceWave2Capabilities,
+  teamSpaceWave2NotServed,
+  type TeamSpaceWave2Route,
+  teamSpaceWave2Routes
+} from './company-team-space-wave2'
 import { requireMatrixCaller } from './ipc-policy'
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
@@ -90,7 +100,7 @@ export function parseMatrixCompanySearchOpenRequest(value: unknown): MatrixCompa
   }
 }
 
-function targets(
+export function matrixCompanySearchTargets(
   value: CompanyChannelDirectoryValue,
   conversations?: CompanyConversationDirectory15Response
 ): MatrixCompanyMessageSearchTarget[] {
@@ -196,6 +206,96 @@ export interface MatrixCompanySearchContext {
   conversations?: (companyId: string) => Promise<CompanyConversationDirectory15Response>
   resolveHandle?: (handle: string) => Promise<string | null>
   sdk: (command: MatrixCompanyMessageSearchSdkCommand) => Promise<unknown>
+  /**
+   * Team Space Wave 2 on the Shell (wire 1.13). While it advertises `messageSearch` / `fileSearch`, those
+   * tabs search the full history there; otherwise, or when it answers 404/503, Matrix `/search` carries on.
+   */
+  wave2?: {
+    capabilities: () => Promise<TeamSpaceWave2Capabilities>
+    /** A feature answered 404/503: read the capabilities again. */
+    invalidate: () => void
+    call: (companyId: string, route: TeamSpaceWave2Route) => Promise<unknown>
+    /** This session's Matrix user, for `from:me`. */
+    ownUserId: () => string | undefined
+  }
+}
+
+/** Shell cursors are marked so a page is always continued where it began. */
+const SHELL_CURSOR = 'atum~'
+
+/** `from:me` names this session's Matrix user for the Shell, which has no "me". */
+function shellQuery(query: string, ownUserId: string | undefined): string {
+  return ownUserId ? query.replace(/(^|\s)(-?)from:me(?=\s|$)/giu, `$1$2from:${ownUserId}`) : query
+}
+
+function snippetOf(body: string): string {
+  const characters = [...body]
+
+  return characters.length <= SEARCH_SNIPPET_MAX ? body : `${characters.slice(0, SEARCH_SNIPPET_MAX).join('')}…`
+}
+
+/**
+ * The Shell's full-history search, kept to the current directory's rooms (`targets`): each hit is re-read
+ * by the SDK from the joined, bound room before it becomes a result row.
+ */
+async function shellSearch(
+  request: MatrixCompanyMessageSearchRequest,
+  targets: MatrixCompanyMessageSearchTarget[],
+  context: MatrixCompanySearchContext,
+  wave2: NonNullable<MatrixCompanySearchContext['wave2']>
+): Promise<unknown> {
+  const tab = request.tab ?? 'messages'
+  const cursor = request.nextBatch?.slice(SHELL_CURSOR.length)
+  const byRoom = new Map(targets.map(target => [target.roomId, target]))
+  let hits: MatrixCompanySearchHit[]
+  let next: string | null
+  let partial = false
+
+  if (tab === 'messages') {
+    const page = parseTeamSpaceMessagePage(await wave2.call(request.companyId, teamSpaceWave2Routes.search(request.companyId, {
+      query: shellQuery(request.query, wave2.ownUserId()),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      limit: request.limit,
+      ...(cursor ? { cursor } : {})
+    })))
+
+    hits = page.items.flatMap(item => byRoom.get(item.roomId)?.channelId === item.targetId
+      ? [{ roomId: item.roomId, eventId: item.eventId, body: item.body }]
+      : [])
+    next = page.nextCursor
+    partial = page.partial
+  } else {
+    const terms = parseMatrixCompanySearchQuery(request.query).serverTerm
+
+    const page = parseTeamSpaceFilePage(await wave2.call(request.companyId, teamSpaceWave2Routes.fileSearch(request.companyId, {
+      q: terms, limit: request.limit, ...(cursor ? { cursor } : {})
+    })))
+
+    hits = page.items.flatMap((item): MatrixCompanySearchHit[] => {
+      if ('roomId' in item) {return byRoom.has(item.roomId) ? [{ roomId: item.roomId, eventId: item.eventId }] : []}
+
+      const target = targets.find(value => value.channelId === item.audience.id && (value.targetType ?? 'channel') === item.audience.kind)
+
+      return target ? [{ roomId: target.roomId, fileId: item.fileId }] : []
+    })
+    next = page.nextCursor
+  }
+
+  const results = await context.sdk({ kind: 'companySearchHits', companyId: request.companyId, query: request.query, tab,
+    ...(request.fileType ? { fileType: request.fileType } : {}), rooms: targets, hits })
+
+  if (!Array.isArray(results)) {throw new Error('matrix_company_search_unavailable')}
+
+  return {
+    schemaVersion: 1,
+    companyId: request.companyId,
+    query: request.query,
+    coverage: { eligibleRooms: targets.length, searchedRooms: targets.length,
+      // A hit the SDK could not confirm (left meanwhile, or a file outside loaded history) is not shown.
+      truncated: partial || results.length < hits.length, source: 'server' },
+    results: (results as Array<{ snippet?: unknown }>).map(row => typeof row.snippet === 'string' ? { ...row, snippet: snippetOf(row.snippet) } : row),
+    ...(next ? { nextBatch: `${SHELL_CURSOR}${next}` } : {})
+  }
 }
 
 type Refusal = { ok: false; error: MatrixCompanyErrorCode }
@@ -215,6 +315,13 @@ function errorResult(error: unknown): Refusal {
     return { ok: false, error: 'authentication' }
   }
 
+  if (error instanceof MatrixCompanyNativeError) {
+    const code = (['authentication', 'denied', 'missing', 'conflict', 'limit', 'invalid', 'cancelled'] as const)
+      .find(value => value === error.code)
+
+    return { ok: false, error: code ?? 'unavailable' }
+  }
+
   return error instanceof MatrixCompanyError
     ? { ok: false, error: error.code }
     : { ok: false, error: 'unavailable' }
@@ -231,16 +338,37 @@ export async function handleMatrixCompanySearch(
   try {
     const request = parseMatrixCompanySearchRequest(input)
     const parsed = parseMatrixCompanySearchQuery(request.query)
-    const before = targets(await context.channels(request.companyId), await context.conversations?.(request.companyId))
+    const before = matrixCompanySearchTargets(await context.channels(request.companyId), await context.conversations?.(request.companyId))
 
     const senderUserId = parsed.from && /^@[a-z][a-z0-9_]{2,31}$/u.test(parsed.from) && context.resolveHandle
       ? await context.resolveHandle(parsed.from.slice(1))
       : null
 
-    const raw = await context.sdk({ kind: 'companyMessageSearch', ...request,
+    const tab = request.tab ?? 'messages'
+    const continuesShell = request.nextBatch?.startsWith(SHELL_CURSOR) === true
+    const served = context.wave2 ? await context.wave2.capabilities() : undefined
+
+    const shell = Boolean(served && (tab === 'messages' ? served.messageSearch
+      : served.fileSearch && parseMatrixCompanySearchQuery(request.query).serverTerm.length > 0))
+
+    // A page is continued by the search that began it; capabilities that changed meanwhile restart it.
+    if (continuesShell !== shell && request.nextBatch) {
+      return { ok: false, error: 'cancelled' }
+    }
+
+    let raw: unknown
+
+    try {
+      raw = shell && context.wave2 ? await shellSearch(request, before, context, context.wave2) : undefined
+    } catch (error) {
+      if (!teamSpaceWave2NotServed(error) || continuesShell) {throw error}
+      context.wave2?.invalidate()
+    }
+
+    raw ??= await context.sdk({ kind: 'companyMessageSearch', ...request,
       ...(senderUserId ? { senderUserId } : {}), rooms: before })
 
-    const after = targets(await context.channels(request.companyId), await context.conversations?.(request.companyId))
+    const after = matrixCompanySearchTargets(await context.channels(request.companyId), await context.conversations?.(request.companyId))
 
     if (fingerprint(before) !== fingerprint(after)) {
       return { ok: false, error: 'cancelled' }
@@ -263,7 +391,7 @@ export async function handleMatrixCompanySearchOpen(
   try {
     const request = parseMatrixCompanySearchOpenRequest(input)
 
-    const read = async () => targets(await context.channels(request.companyId), await context.conversations?.(request.companyId))
+    const read = async () => matrixCompanySearchTargets(await context.channels(request.companyId), await context.conversations?.(request.companyId))
       .find(room => room.channelId === request.channelId && room.roomId === request.roomId)
 
     const before = await read()

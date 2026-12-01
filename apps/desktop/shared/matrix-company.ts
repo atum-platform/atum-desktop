@@ -6,8 +6,8 @@ import type { MatrixCompanyBrainRequest, MatrixCompanyBrainValue } from './matri
 import type { MatrixCompanyMessageSearchBridge } from './matrix-company-search'
 import type {
   MatrixCompanyRefusalReason,
-  TeamSpaceReadAction,
   TeamSpaceEphemeralAction,
+  TeamSpaceReadAction,
   TeamSpaceRequest,
   TeamSpaceValue
 } from './matrix-company-team-space'
@@ -328,6 +328,6 @@ export interface MatrixCompanyBridge extends MatrixCompanyMessageSearchBridge {
   avatar?(roomId: string): Promise<MatrixCompanyAvatarMedia | null>
   /** Release B Company AI, funding, board and project-brain native calls. */
   native?: MatrixCompanyNativeBridge
-  /** Scheduled posts, once the platform serves them (absent today: every schedule surface stays hidden). */
+  /** Scheduled posts on the Shell (wire 1.13); surfaces show only while `available()` answers true. */
   scheduledPosts?: MatrixScheduledPostsBridge
 }

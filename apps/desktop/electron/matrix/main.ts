@@ -543,6 +543,12 @@ import { createPresentationDispatch, createRoomCommandGuard } from './company-ro
 import { CompanyChannelConfirmations, companyChannelOpenFailedLine, companyChannelSelectedLine } from './company-room-guard'
 import { FileCompanyStoreJournal, requestMatrixCompanyStore } from './company-store'
 import { MatrixCompanyStoreBridgeController } from './company-store-bridge'
+import {
+  handleTeamSpaceScheduled,
+  teamSpaceWave2CapabilityCache,
+  type TeamSpaceWave2Route,
+  teamSpaceWave2Routes
+} from './company-team-space-wave2'
 import { matrixConfigurationKey, matrixGoogleFullPower } from './config'
 import {
   listMatrixModelCatalog,
@@ -791,7 +797,7 @@ import {
   handleMatrixCompanyPending
 } from './main-company'
 import { handleMatrixCompanyDesktop } from './main-company-desktop'
-import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen } from './main-company-search'
+import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen, matrixCompanySearchTargets } from './main-company-search'
 import {
   admitMatrixEnrollmentSetup,
   matrixEnrollmentAuthority,
@@ -1929,6 +1935,11 @@ function ownerKeyChanged() {
 }
 
 let account: MatrixAccount
+
+// Team Space Wave 2 (Atum-Company-Wire 1.13): what the installed Shell serves, read at most every five minutes.
+const teamSpaceWave2 = teamSpaceWave2CapabilityCache(() =>
+  account.teamSpaceWave2('capabilities', teamSpaceWave2Routes.capabilities(), AbortSignal.timeout(15_000)))
+
 let stopAgentScreen: (() => void) | undefined
 let lastAgentScreenScope: string | undefined
 
@@ -21522,6 +21533,7 @@ async function start() {
         photo?: unknown
         companySearch?: unknown
         companySearchOpen?: unknown
+        companyScheduled?: unknown
         companyDesktop?: unknown
         aliasRequest?: unknown
         result?: unknown
@@ -21735,6 +21747,23 @@ async function start() {
         })
       }
 
+      if (request?.kind === 'company-scheduled') {
+        return handleTeamSpaceScheduled(request.companyScheduled, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          available: () => Boolean(state.identity && account.appScope()),
+          capabilities: () => teamSpaceWave2.get(),
+          targets: async (companyId: string) => matrixCompanySearchTargets(
+            await readCompanyChannelDirectory(account, companyId, AbortSignal.timeout(15_000)),
+            await account.company({ action: 'conversations', companyId }, AbortSignal.timeout(15_000)) as CompanyConversationDirectory15Response
+          ),
+          call: (companyId: string, route: TeamSpaceWave2Route) => account.teamSpaceWave2(companyId, route, AbortSignal.timeout(15_000))
+        })
+      }
+
       if (request?.kind === 'company-search' || request?.kind === 'company-search-open') {
         const context = {
           event,
@@ -21758,7 +21787,13 @@ async function start() {
               return null
             }
           },
-          sdk: (value: MatrixSdkCommand) => command(value, 30_000)
+          sdk: (value: MatrixSdkCommand) => command(value, 30_000),
+          wave2: {
+            capabilities: () => teamSpaceWave2.get(),
+            invalidate: () => teamSpaceWave2.invalidate(),
+            call: (companyId: string, route: TeamSpaceWave2Route) => account.teamSpaceWave2(companyId, route, AbortSignal.timeout(15_000)),
+            ownUserId: () => state.identity?.userId
+          }
         }
 
         return request.kind === 'company-search'

@@ -63,7 +63,6 @@ import { matrixCompanyNotesSelf, type MatrixNotesSelfSnapshot } from '../../shar
 import { matrixProfileMxc } from '../../shared/matrix-profile'
 import type { MatrixSavedMessagesSnapshot, MatrixSavedMessageView } from '../../shared/matrix-saved-messages'
 import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
-import { matrixScheduledPostsBridge } from '../../shared/matrix-team-space-scheduled'
 import type { TeamSpaceSidebarSnapshot } from '../../shared/matrix-team-space-sidebar'
 
 import { CompanyAIStatus } from './company-ai-status'
@@ -184,6 +183,7 @@ import {
 import { teamSpaceRevampCopy } from './team-space/revamp-copy'
 import { SavedMessagesView } from './team-space/saved-messages'
 import { savedMessagesCopy } from './team-space/saved-messages-copy'
+import { useScheduledPostsBridge } from './team-space/scheduled-availability'
 import {
   teamSpaceCategoryEntries,
   TeamSpaceCategorySection,
@@ -2617,8 +2617,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     />
   ) : undefined
 
-  // Scheduled posts appear only where the platform serves them (Mattermost's Scheduled tab).
-  const scheduledPosts = matrixScheduledPostsBridge(bridge)
+  // Scheduled posts appear only while the Shell advertises them (Mattermost's Scheduled tab).
+  const scheduledPosts = useScheduledPostsBridge(bridge)
+
   const draftsContent = showingDrafts && selectedCompanyId ? (
     <CompanyDraftsView
       drafts={{ ...drafts, records: authorizedDrafts }}

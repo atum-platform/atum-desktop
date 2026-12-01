@@ -151,7 +151,6 @@ import type { MatrixSavedMessagesSnapshot } from '../../shared/matrix-saved-mess
 import { isMatrixVerificationPending } from '../../shared/matrix-security'
 import { matrixFoldSubscriptionFallbacks, matrixLatestAnswerFallback } from '../../shared/matrix-subscription-fallback'
 import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
-import { matrixScheduledPostsBridge } from '../../shared/matrix-team-space-scheduled'
 import {
   isMatrixTransientLine,
   matrixHideEndedTransientLines,
@@ -583,6 +582,7 @@ import {
 import { teamSpaceReplyActions } from './team-space/reply-target'
 import { teamSpaceRevampCopy } from './team-space/revamp-copy'
 import { useSavedMessagesCopy } from './team-space/saved-messages-copy'
+import { useScheduledPostsBridge } from './team-space/scheduled-availability'
 import { ScheduleSendMenu } from './team-space/scheduled-posts'
 import { parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions, teamSpaceSlashSuggestions } from './team-space/slash-commands'
 import { slashCommandsCopy } from './team-space/slash-commands-copy'
@@ -2454,8 +2454,8 @@ function MatrixComposer({
   const companyConversation = isCompanyConversationRoom(room)
   // A company channel or conversation: Slack's formatting and mention affordances sit over the box.
   const teamSpaceBox = companyChannel || companyConversation
-  // Scheduled posts: only where main serves the platform's contract (absent today, so nothing shows).
-  const scheduledPosts = teamSpaceBox ? matrixScheduledPostsBridge(window.atumMatrix?.companies) : undefined
+  // Scheduled posts: only while the Shell advertises them (Atum-Company-Wire 1.13 `scheduledPosts`).
+  const scheduledPosts = useScheduledPostsBridge(window.atumMatrix?.companies, Boolean(teamSpaceBox))
   const scheduleCompanyId = room.companyChannel?.companyId ?? room.companyConversation?.companyId
   // The company's private Chief of Staff chat: an ordinary company-room send that names the Chief of Staff
   // (the SDK adds its mention), never the person's own assistant's path.

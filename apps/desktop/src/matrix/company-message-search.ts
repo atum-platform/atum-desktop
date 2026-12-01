@@ -1,9 +1,11 @@
 import { EventType, type MatrixClient, MatrixEvent, MsgType, type Room, SearchOrderBy } from 'matrix-js-sdk'
 
+import { MATRIX_COMPANY_FILE } from '../../shared/matrix-company-files'
 import type {
   MatrixCompanyMessageSearchSdkCommand,
   MatrixCompanyMessageSearchTarget,
-  MatrixCompanyMessageSearchValue
+  MatrixCompanyMessageSearchValue,
+  MatrixCompanySearchHit
 } from '../../shared/matrix-company-search'
 import { MATRIX_COMPANY_MESSAGE_SEARCH_SNIPPET_MAX } from '../../shared/matrix-company-search'
 import {
@@ -540,4 +542,114 @@ export function companyMessageRoom(
   }
 
   return boundCompanyRoom(client, command) ?? unavailable()
+}
+
+function hitFileId(content: Record<string, unknown>): string | undefined {
+  const file = content[MATRIX_COMPANY_FILE]
+
+  return record(file) && typeof file.file_id === 'string' ? file.file_id : undefined
+}
+
+/**
+ * Wave 2: the Shell searched the full history; this re-reads each hit from the joined, bound room and
+ * answers it as an ordinary result row (thread root, file metadata, sender and time from the event
+ * itself). Anything that is not a visible message of an authorized room any more is left out.
+ */
+export async function resolveCompanySearchHits(
+  client: MatrixClient,
+  command: Extract<MatrixCompanyMessageSearchSdkCommand, { kind: 'companySearchHits' }>,
+  active: () => boolean = () => true
+): Promise<MatrixCompanyMessageSearchValue['results']> {
+  const parsed = parseMatrixCompanySearchQuery(command.query)
+  const selectedFileType = command.fileType ?? 'all'
+
+  if (!active() || !UUID.test(command.companyId) || !['messages', 'files'].includes(command.tab) ||
+    !Array.isArray(command.rooms) || command.rooms.length > 100 ||
+    command.rooms.some(room => !validTarget(room, command.companyId)) ||
+    !Array.isArray(command.hits) || command.hits.length > 50) {
+    return unavailable()
+  }
+
+  const targets = new Map(command.rooms.map(target => [target.roomId, target]))
+  // Files: the person's `in:`, `-in:`, `from:` and date words still narrow the Shell's name/body match.
+  const leftOut = new Set(parsed.excludedIn.flatMap(name => channelTargets(command.rooms, name).map(target => target.roomId)))
+  const kept = new Set(channelTargets(command.rooms, parsed.in).map(target => target.roomId))
+  const ignored = new Set(client.getIgnoredUsers?.())
+  const results: MatrixCompanyMessageSearchValue['results'] = []
+  const seen = new Set<string>()
+
+  const eventOf = async (room: Room, hit: MatrixCompanySearchHit): Promise<MatrixEvent | undefined> => {
+    if ('fileId' in hit) {
+      return loadedEvents(room).find(event => {
+        const content = event.getContent()
+
+        return record(content) && hitFileId(content) === hit.fileId
+      })
+    }
+
+    if (!EVENT_ID.test(hit.eventId)) {return undefined}
+
+    return room.findEventById(hit.eventId) ?? new MatrixEvent(await client.fetchRoomEvent(room.roomId, hit.eventId))
+  }
+
+  for (const hit of command.hits) {
+    const target = targets.get(hit.roomId)
+    const room = target ? boundCompanyRoom(client, { ...target, companyId: command.companyId }) : null
+
+    if (!target || !room || (command.tab === 'files' && (!kept.has(target.roomId) || leftOut.has(target.roomId)))) {continue}
+
+    let event: MatrixEvent | undefined
+
+    try {
+      event = await eventOf(room, hit)
+    } catch {
+      // A message the homeserver no longer serves (redacted, purged, or the room left) is not a result.
+      continue
+    }
+
+    if (!active()) {return unavailable()}
+
+    const content = event?.getContent()
+    const eventId = event?.getId()
+    const sender = event?.getSender()
+    const at = event?.getTs() ?? -1
+
+    if (!event || !eventId || !EVENT_ID.test(eventId) || seen.has(eventId) || event.getRoomId() !== target.roomId ||
+      !sender || !USER_ID.test(sender) || ignored.has(sender) || !Number.isSafeInteger(at) || at < 0 || at > MAX_DATE_MS ||
+      event.getType() !== EventType.RoomMessage || event.getWireType() !== EventType.RoomMessage ||
+      event.isRedacted() || event.isDecryptionFailure() || !record(content) ||
+      !boundCompanyRoom(client, { ...target, companyId: command.companyId })) {
+      continue
+    }
+
+    const threadRootId = threadRoot(content)
+
+    if (threadRootId === null || threadRootId === eventId) {continue}
+
+    const base = { channelId: target.channelId, roomId: target.roomId, channelName: target.channelName, eventId, sender, at,
+      ...(threadRootId ? { threadRootId } : {}) }
+
+    if (command.tab === 'files') {
+      const file = fileMetadata(content)
+
+      if (!file || selectedFileType !== 'all' && file.type !== selectedFileType || !matrixCompanySearchDateMatches(at, parsed)) {continue}
+
+      seen.add(eventId)
+      results.push({ ...base, snippet: file.name, file })
+
+      continue
+    }
+
+    if (content.msgtype !== MsgType.Text || typeof content.body !== 'string') {continue}
+
+    // The Shell answers the latest applicable edit's text for the original message.
+    const visibleBody = historyMessageText(!('fileId' in hit) && hit.body !== undefined ? hit.body : content.body)
+
+    if (!visibleBody) {continue}
+
+    seen.add(eventId)
+    results.push({ ...base, snippet: searchSnippet(visibleBody, parsed.serverTerm) })
+  }
+
+  return results
 }

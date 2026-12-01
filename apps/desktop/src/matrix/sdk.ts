@@ -155,7 +155,7 @@ import {
 } from './company-channel-room'
 import { companyFileContext, companyFileReference, sendCompanyFile } from './company-files'
 import { matrixCompanyMentionsPage } from './company-mentions'
-import { companyMessageRoom, openCompanyMessage, searchCompanyMessages } from './company-message-search'
+import { companyMessageRoom, openCompanyMessage, resolveCompanySearchHits, searchCompanyMessages } from './company-message-search'
 import {createCompanyPrivateCosRoom,findCompanyPrivateCosRoom,finishCompanyPrivateCosRoom} from './company-private-cos-room'
 import {
   createCompanyProjectRoom,
@@ -3338,6 +3338,13 @@ export async function startMatrixSdk(
         }
 
         return searchCompanyMessages(client, command, () => !stopped && state === 'ready')
+
+      case 'companySearchHits':
+        if (state !== 'ready') {
+          throw new Error('matrix_company_search_unavailable')
+        }
+
+        return resolveCompanySearchHits(client, command, () => !stopped && state === 'ready')
 
       case 'peopleSearch':
         if (state !== 'ready') {

@@ -46,7 +46,7 @@ Mattermost reference: docs `end-user-guide/collaborate/search-for-messages.rst`,
   - Recent searches (5, newest first, per account and company) can each be removed.
   - The Messages and Files tabs, the file-type filter and jump-to-message already existed and are unchanged.
 - **Recent searches stay on this device** (`team-space/recent-searches.ts`, localStorage). They are a convenience and never leave the Mac. Mattermost syncs them as a preference. Syncing them would need one more account-data record, which is listed as a follow-up.
-- **Server.** The w2 platform stream had not published a search contract when this was written (the `ts-w2-platform` worktree holds no search spec). Search therefore still runs through Matrix `/search` over the joined rooms that main authorizes, behind the one existing module (`company-message-search.ts`). A full-history, server-indexed search (including document text) will replace that module's internals, and the box and grammar will not change.
+- **Server.** Superseded by the Wave 2 contract: see "Rebase onto wave 1 round 2" below. Where the Shell advertises message or file search, those tabs search there; otherwise Matrix `/search` over the joined rooms main authorizes carries on. The box and grammar are unchanged.
 
 ## 3 · Drafts (gap 13, row 49)
 
@@ -58,11 +58,11 @@ Added:
 - Mattermost's row actions: **Delete draft** (it asks first, then clears the record on every device), **Edit** (opens the room or thread), **Send now** (the same `send` command as the composer, then the draft is cleared), and **Schedule** where scheduled posts exist.
 - The Drafts sidebar row shows the count.
 
-## 4 · Scheduled posts (gap 14, row 50), capability-gated and stubbed
+## 4 · Scheduled posts (gap 14, row 50), capability-gated
 
 Mattermost reference: `api/v4/source/scheduled_post.yaml`, `server/public/model/scheduled_post.go` (error codes), webapp `send_button/send_post_options/core_menu_options.tsx` (quick times), `drafts/scheduled_post_list/*` and `edit_scheduled_post/*`.
 
-- **Contract.** `shared/matrix-team-space-scheduled.ts` defines the client side: `list`, `schedule` (with a `requestId`, so a retried request schedules once), `update` (body or time), `cancel` and `sendNow`, plus Mattermost's error codes and a strict parser. It is exposed as an optional `scheduledPosts` on the company bridge. **Main does not expose it yet, so every scheduling surface is hidden in the app today.** The platform stream owns durable delivery, checked at send time against membership, archive and posting rights. The shapes follow Mattermost's API so they can be adopted or amended in one review.
+- **Contract.** Now the Shell's `C/scheduled-posts` (Wave 2, wire 1.13); see "Rebase onto wave 1 round 2" below. Every scheduling surface shows only while the Shell advertises `scheduledPosts`.
 - **Composer.** Slack and Mattermost's split Send: an arrow beside Send in Team Space rooms. Its quick times follow `core_menu_options.tsx` exactly: Sunday offers tomorrow; Monday offers tomorrow and next Monday; Friday and Saturday offer Monday; Tuesday to Thursday offer tomorrow and Monday. All are at 9:00 local time. **Choose a custom time** opens a date and time dialog that refuses past times. Scheduling clears the box and the draft.
 - **Drafts view.** Drafts and Scheduled tabs, with counts. Each scheduled post shows its destination and "Send on …", or the reason it failed (Mattermost's error codes, worded). Its actions are Edit (inline), Reschedule, Copy text, Send now (it asks first) and Delete (it asks first). A failed post can't be rescheduled or sent now, as in Mattermost. A post whose room the directory no longer admits is not shown.
 
@@ -97,8 +97,8 @@ Mattermost reference: `api/v4/source/scheduled_post.yaml`, `server/public/model/
 | --- | --- |
 | Matrix account data, `/search`, read markers, `m.favourite`, room mute push rule | **Used.** Standard Matrix only. |
 | Company directory and channel admission (existing 1.4/1.5 wires) | **Used** for every authorization filter: categories, drafts, scheduled posts and search targets. |
-| Full-history indexed search, including document text (gaps 7 and 11) | **Stubbed by the existing module:** Matrix `/search` over joined, main-authorized rooms. No w2 platform search spec existed at the time of writing. |
-| Scheduled posts (gap 14): durable delivery, edit, cancel, send-now, error codes | **Stubbed:** the client contract is in `shared/matrix-team-space-scheduled.ts`, gated on `bridge.scheduledPosts`. Hidden until main serves it. |
+| Full-history message search and file search (gaps 7 and 11) | **Used when advertised:** `POST C/search` and `GET C/files/search` on wire 1.13. Matrix `/search` otherwise. |
+| Scheduled posts (gap 14): durable delivery, edit, cancel, failure reasons | **Used when advertised:** `C/scheduled-posts` on wire 1.13. Hidden otherwise. |
 | Channel bookmarks (row 60) | **Not built.** Needs a platform list and an edit grant. |
 | Moderation and granular grants (gap 15) | **Not built.** Needs a server-owned reviewer role first. |
 | Manual availability (`/away`, `/offline`) | **Not built.** Presence is main-owned by design. |
@@ -110,7 +110,7 @@ Mattermost reference: `api/v4/source/scheduled_post.yaml`, `server/public/model/
 2. `m.favourite` remains the source of Favorites (owner direction from wave 1 and the audit's Matrix-primitives table).
 3. `after:` is exclusive (Mattermost's `search_params.go`). This is a behaviour change from earlier Atum and is noted in the tests.
 4. Recent searches, recent emoji and skin tone are kept on this device. Syncing them is listed as a follow-up.
-5. Scheduled posts ship as a client contract only. No local timer and no client-side delivery, because delivery must be durable and checked by the server.
+5. Scheduled posts are delivered by the server only. No local timer and no client-side delivery, because delivery must be durable and checked by the server. "Send now" cancels the row and then sends through the ordinary path (the Shell has no send-now).
 6. `/header`, `/purpose` and `/rename` open the prefilled details dialog rather than writing directly, so the platform's metadata mutation (with its generation check) stays the only write path.
 7. `/away` and `/offline` respect main's ownership of presence.
 8. The emoji data is generated in-repo from Unicode data. No new npm dependency was added, because the lockfile and supply-chain policy make that a larger change.
@@ -130,3 +130,58 @@ Run from `apps/desktop`, with `node_modules` symlinked to the shared-deps checko
 Intentional test updates: the search input is now an ARIA combobox, so tests query `combobox` rather than `textbox`; `after:` is exclusive; and the Drafts row keeps "Drafts" as its accessible name next to the count.
 
 Not verified here: installed-app visuals (hover menus, drag feedback, picker layout, squircles), real cross-device convergence of the category record, and any scheduled-post flow against a server, which does not exist yet.
+
+## Rebase onto wave 1 round 2 (1 December 2026)
+
+Wave 2 now sits on wave 1 round 2 (`feat/team-space-w1-desktop` at `ac32a6e1`): `git rebase --onto ac32a6e1 97c258c4`.
+
+### Conflicts and how they were resolved
+
+Both sides' behaviour is kept in each.
+
+| File | Resolution |
+| --- | --- |
+| `electron/matrix/ipc-policy.ts` | Kept round 2's `companyThreadsMore` (company plus admitted room IDs through `companyRoomIds()`), and added wave 2's `teamSpaceSidebar`. `companyMarkRead` now takes the same shape as the other company reads: `companyId` plus the renderer's admitted room IDs. |
+| `electron/matrix/ipc-policy.test.ts` | Kept round 2's scoped-read, `@here` and `roomMention` cases, and added the sidebar change case, plus `companyMarkRead` with and without a company. |
+| `shared/matrix.ts` | Round 2's `companyMentions` (with `roomIds`) and `companyThreadsMore` (with `companyId`), plus wave 2's `teamSpaceSidebar` and the company-scoped `companyMarkRead`. |
+| `src/matrix/team-space/channel-dialogs.tsx` | One union: round 2's `visibility` dialog, and wave 2's prefilled `details` fields (`purpose`, `topic`, `name` and `value`, used by `/header`, `/purpose` and `/rename`). |
+
+The `slash-commands.test.ts` status stub was typed against `MatrixCustomStatus`, because round 2's presence types reject a bare `object`.
+
+### Wave 2 inside Shell admission
+
+Round 2 made the current Shell directory the only authority for what a Team Space room may show. Wave 2 follows it:
+
+- **Categories.** Rows come only from the directory's ready rooms: no invitations, archived channels or hidden conversations, and nothing before the directories answer, whatever the stored record names. A group DM converted moments ago, still named by both directories, is one channel row (`teamSpaceCategoryEntries`, tested in `sidebar-category-entries.test.ts`). **Mark category as read** sends the company and the room IDs of those rows. The SDK reads only rooms this window still projects as that company's rooms.
+- **Search.** Main already takes its targets from the Shell directory and re-reads it after the search (`main-company-search.ts`). Wave 1 round 2 did not change that, and the Shell path below keeps it.
+- **Drafts.** The view and its count use `authorizedCompanyDrafts` over the admitted rooms. Each action re-checks `companyDraftFence` first.
+- **Slash commands.** They run only in an open, admitted room's composer. `/join` opens Browse, the Shell directory's own list, and never a room directly. `/leave` and the metadata commands go through the existing workspace intents.
+- **Scheduled posts.** Main places each row in the room that the current directory gives its target. It refuses to schedule into a room the directory does not admit, and does not list rows whose target the directory no longer admits.
+
+### Contract alignment (Atum-Company-Wire 1.13)
+
+Source: `atum-platform` `spec/team-space-authority/v1/wave2.md` and `apps/shell/src/lib/team-space-wave2.ts` (`ts-w2-platform`, `4a8f27faa`).
+
+- **Transport.** `electron/matrix/company-team-space-wave2.ts` holds the routes, strict parsers and the scheduled-posts handler. `MatrixAccount.teamSpaceWave2` sends each call on the native domain grant, with one renewal on 401, as the other native families do. Message search also sends `X-Atum-Matrix-Authorization` with this session's Matrix token.
+- **Capabilities.** Main reads `GET /team-space/capabilities` at most every five minutes. A 404 from an older Shell, a 503, or a malformed or failed read counts as advertising nothing for one minute. A feature that answers 404 or 503 on a first page clears the cache and falls back.
+- **Message search.** When `messageSearch` is advertised, the Messages tab posts `{query, timeZone, limit, cursor}` to `C/search`. `from:me` is rewritten to the session's Matrix user ID, because the Shell has no `me`. Hits are kept to the directory's rooms, where target ID and room must match. The SDK then re-reads each hit with the new `companySearchHits` command, which gets the thread root, sender and time from the event itself and the text from the Shell's latest edit, so opening a result works as before. Shell cursors are marked `atum~…`, so a page always continues on the search that started it. Capabilities that changed between pages restart the search (`cancelled`).
+- **File search.** When `fileSearch` is advertised and the query has words, the Files tab uses `GET C/files/search`. A v1 hit names its message. A v2 hit names only its file and audience, so it is mapped to the audience's directory room and found in loaded history by `io.atum.company_file.file_id`. A v2 hit outside loaded history is not shown, and the coverage is marked truncated.
+- **Fallback.** Without the capability, or after a 404 or 503 on a first page, both tabs use Matrix `/search` exactly as before.
+- **Scheduled posts.** The bridge is now `available`, `list`, `schedule`, `update` and `cancel` over `C/scheduled-posts`. Edits and cancels name the row's `revision`, and an edit sends the whole draft again. Rows carry `state` (`scheduled`, `sending` or `failed`). A `sending` row offers no actions. The Shell's failure reasons are shown in the Mattermost wording the list already has: `destination_unavailable` as channel not found, `posting_denied` as no permission, `thread_unavailable` as thread deleted, and `encrypted_room` or `expired` as unable to send. The body limit is 12,000, as on the Shell. "Send now" cancels at the read revision and then uses the ordinary `send`. A refused cancel, such as a row already being delivered, sends nothing. The renderer shows scheduling only once `available()` answers true (`team-space/scheduled-availability.ts`, a nanostore re-checked every five minutes).
+- **Not used yet.** `channelModeration` (`H/moderation`) has no desktop surface in this round.
+
+### Verification (rebase round)
+
+Run from `apps/desktop`, with `node_modules` symlinked to shared-deps.
+
+| Check | Result |
+| --- | --- |
+| `npx vitest run electron/matrix/ipc-policy.test.ts electron/matrix/main-company-search.test.ts electron/matrix/company-team-space-wave2.test.ts electron/matrix/company-team-space-wave1.test.ts shared/ src/matrix/team-space/ src/matrix/team-space-categories.test.ts src/matrix/emoji-picker.test.tsx src/matrix/company-search-query.test.ts src/matrix/company-message-search.test.ts src/matrix/company-workspace.test.tsx src/matrix/company-mentions.test.ts src/matrix/threads.test.ts` | 2180 passed, 1 skipped, 1 failed: `shared/setup-methods.test.ts`, because this interpreter lacks Python `dotenv` (environmental, as before) |
+| `npx vitest run src/matrix/app.test.tsx` (on its own) | 492 passed |
+| `npx vitest run electron/matrix/company-desktop-preload.test.ts electron/matrix/account.test.ts electron/matrix/company-ai-contract.test.ts` | 77 passed |
+| `npm run typecheck`: `check:boundary`, plus `tsc` for `.`, `tsconfig.consumer-browser.json` and `tsconfig.electron.json` | clean |
+| `eslint` on every changed file | no errors from this change. The `import()` type error in `shared/matrix.ts:2208` predates it. |
+
+New tests: `company-team-space-wave2.test.ts` (wire and token headers, capability cache, scheduled list, schedule, edit and cancel, admission refusal, closed shapes), the Wave 2 block in `main-company-search.test.ts` (Shell search kept to the directory, `from:me`, cursor continuation, fallback on no capability and on 503, file hit mapping), the "Wave 2 Shell search hits" block in `company-message-search.test.ts` (re-read, edit text, purged and outside-directory hits dropped, v2 file lookup), `sidebar-category-entries.test.ts`, and the scheduled-posts test updated to revisions and send-now-as-cancel-then-send.
+
+Needs live verification against a 1.13 Shell: message search with the Matrix token header, file search on v2 files outside loaded history, scheduled delivery, `failed` reasons, and capability flips between pages.

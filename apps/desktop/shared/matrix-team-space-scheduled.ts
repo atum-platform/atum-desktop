@@ -1,15 +1,16 @@
 /**
- * Team Space scheduled posts (Mattermost's "Schedule message", audit gap 14): the client side of a
- * contract the platform owns. Delivery must be durable, keyed by author and request, and checked at
- * send time against membership, archive and posting rights, so it can only live on the server.
- *
- * STUB: the platform contract is not published yet (team-space wave 2 platform stream). Until main
- * exposes `scheduledPosts` on the company bridge, every surface here stays hidden. The shapes below
- * follow Mattermost's API (`/api/v4/posts/schedule`, `ScheduledPost` and its error codes,
- * server/public/model/scheduled_post.go) so the platform can adopt or amend them in one review.
+ * Team Space scheduled posts (Mattermost's "Schedule message", audit gap 14) on the platform's contract:
+ * spec/team-space-authority/v1/wave2.md, `C/scheduled-posts` on `Atum-Company-Wire: 1.13`. Delivery is
+ * durable on the server, as the original author, and checked at send time against admission, archive and
+ * posting rights. Main serves it only while the Shell advertises `scheduledPosts`; otherwise every surface
+ * here stays hidden. Main also places each row in the room the current Shell directory gives its target,
+ * so a row for a room the directory no longer admits is never shown.
  */
 
-/** Mattermost's reasons a scheduled post could not be sent (scheduled_post.go). */
+/**
+ * Why a post could not be sent, in Mattermost's words (scheduled_post.go). Main maps the Shell's reasons
+ * onto them (destination_unavailable, posting_denied, encrypted_room, thread_unavailable, expired).
+ */
 export const MATRIX_SCHEDULED_POST_ERRORS = [
   'unknown',
   'channel_archived',
@@ -24,7 +25,8 @@ export const MATRIX_SCHEDULED_POST_ERRORS = [
 
 export type MatrixScheduledPostError = (typeof MATRIX_SCHEDULED_POST_ERRORS)[number]
 
-export const MATRIX_SCHEDULED_POST_BODY_MAX = 16_000
+/** The Shell's limit on a scheduled body (12,000 characters). */
+export const MATRIX_SCHEDULED_POST_BODY_MAX = 12_000
 
 export interface MatrixScheduledPost {
   id: string
@@ -34,15 +36,19 @@ export interface MatrixScheduledPost {
   body: string
   /** When it goes out, epoch milliseconds. */
   scheduledAt: number
-  createdAt: number
-  updatedAt: number
-  /** Set when the server tried and could not send it; such a post is never retried (Mattermost). */
+  /** The Shell's row revision: every edit, reschedule or cancel names it. */
+  revision: number
+  /** `sending` has been claimed by the publisher: it can no longer be edited or cancelled. */
+  state: 'scheduled' | 'sending' | 'failed'
+  /** Set when the server tried and could not send it; it can then be edited or deleted. */
   error?: MatrixScheduledPostError
 }
 
 export type MatrixScheduledPostsResult<T> = { ok: true; value: T } | { ok: false; error: string }
 
 export interface MatrixScheduledPostsBridge {
+  /** Whether the Shell serves scheduled posts now (its `scheduledPosts` capability). */
+  available(): Promise<MatrixScheduledPostsResult<boolean>>
   list(input: { companyId: string }): Promise<MatrixScheduledPostsResult<MatrixScheduledPost[]>>
   schedule(input: {
     companyId: string
@@ -52,14 +58,21 @@ export interface MatrixScheduledPostsBridge {
     scheduledAt: number
     /** One request, one post: a retried request never schedules twice. */
     requestId: string
-  }): Promise<MatrixScheduledPostsResult<MatrixScheduledPost>>
-  update(input: { companyId: string; id: string; body?: string; scheduledAt?: number }): Promise<MatrixScheduledPostsResult<MatrixScheduledPost>>
-  cancel(input: { companyId: string; id: string }): Promise<MatrixScheduledPostsResult<null>>
-  /** Send it now instead (Mattermost's "Send now"). */
-  sendNow(input: { companyId: string; id: string }): Promise<MatrixScheduledPostsResult<null>>
+  }): Promise<MatrixScheduledPostsResult<MatrixScheduledPost | null>>
+  /** Edit or reschedule: the whole draft again, at the revision it was read at. */
+  update(input: {
+    companyId: string
+    id: string
+    expectedRevision: number
+    threadRootId?: string
+    body: string
+    scheduledAt: number
+    requestId: string
+  }): Promise<MatrixScheduledPostsResult<MatrixScheduledPost | null>>
+  cancel(input: { companyId: string; id: string; expectedRevision: number; requestId: string }): Promise<MatrixScheduledPostsResult<null>>
 }
 
-const ID = /^[A-Za-z0-9_-]{1,128}$/u
+const ID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
 const ROOM_ID = /^![!-9;-~]{1,255}:[!-~]{1,255}$/u
 const EVENT_ID = /^\$[!-~]{1,511}$/u
 
@@ -78,7 +91,8 @@ export function parseMatrixScheduledPost(value: unknown, companyId: string): Mat
     typeof row.roomId !== 'string' || !ROOM_ID.test(row.roomId) ||
     (row.threadRootId !== undefined && (typeof row.threadRootId !== 'string' || !EVENT_ID.test(row.threadRootId))) ||
     typeof row.body !== 'string' || !row.body.trim() || row.body.length > MATRIX_SCHEDULED_POST_BODY_MAX ||
-    !stamp(row.scheduledAt) || !stamp(row.createdAt) || !stamp(row.updatedAt) ||
+    !stamp(row.scheduledAt) || !Number.isSafeInteger(row.revision) || (row.revision as number) < 1 ||
+    !['scheduled', 'sending', 'failed'].includes(String(row.state)) ||
     (row.error !== undefined && !MATRIX_SCHEDULED_POST_ERRORS.includes(row.error as MatrixScheduledPostError))
   ) {
     return null
@@ -91,8 +105,8 @@ export function parseMatrixScheduledPost(value: unknown, companyId: string): Mat
     ...(row.threadRootId ? { threadRootId: row.threadRootId as string } : {}),
     body: row.body,
     scheduledAt: row.scheduledAt as number,
-    createdAt: row.createdAt as number,
-    updatedAt: row.updatedAt as number,
+    revision: row.revision as number,
+    state: row.state as MatrixScheduledPost['state'],
     ...(row.error ? { error: row.error as MatrixScheduledPostError } : {})
   }
 }
@@ -132,11 +146,11 @@ export function matrixScheduleChoices(now: Date): MatrixScheduleChoice[] {
   return [tomorrow, monday]
 }
 
-/** The bridge, when main serves it; absent means scheduled posts are not available yet. */
+/** The bridge main serves (it still answers `available: false` while the Shell does not advertise it). */
 export function matrixScheduledPostsBridge(value: unknown): MatrixScheduledPostsBridge | undefined {
   const bridge = (value as { scheduledPosts?: Partial<MatrixScheduledPostsBridge> } | undefined)?.scheduledPosts
 
-  return bridge && (['list', 'schedule', 'update', 'cancel', 'sendNow'] as const).every(name => typeof bridge[name] === 'function')
+  return bridge && (['available', 'list', 'schedule', 'update', 'cancel'] as const).every(name => typeof bridge[name] === 'function')
     ? bridge as MatrixScheduledPostsBridge
     : undefined
 }

@@ -19,6 +19,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { CalendarCheck, ChevronDown, Clock, Copy, Hash, Messages, Pencil, Send, Trash2 } from '@/lib/icons'
 
+import type { MatrixCommand } from '../../../shared/matrix'
 import {
   MATRIX_SCHEDULED_POST_BODY_MAX,
   matrixScheduleChoices,
@@ -27,6 +28,7 @@ import {
   parseMatrixScheduledPost
 } from '../../../shared/matrix-team-space-scheduled'
 import { focusDialogField, MatrixDialogHeader } from '../dialog-header'
+import { runMatrixCommand } from '../text-document-actions'
 
 import type { CompanyActivityRoomLabel } from './activity'
 import { type ScheduledPostsCopy, useScheduledPostsCopy } from './scheduled-posts-copy'
@@ -159,9 +161,11 @@ type Pending = { kind: 'delete' | 'send' | 'reschedule' | 'edit'; post: MatrixSc
  * Mattermost's Scheduled tab: each post with where and when it goes, and Edit, Reschedule, Copy text,
  * Send now and Delete. A post whose room the current directory no longer admits is not shown.
  */
-export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, rooms }: {
+export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, rooms, run = runMatrixCommand }: {
   bridge: MatrixScheduledPostsBridge
   companyId: string
+  /** The ordinary send path, for Send now; tests swap it. */
+  run?: (command: MatrixCommand) => Promise<unknown>
   onCount?(count: number, failed: number): void
   /** Bumped by the caller when it scheduled something, to read the list again. */
   refresh?: number
@@ -202,8 +206,36 @@ export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, ro
     setFailed(false)
     const result = await operation()
 
-    if (!result.ok) {throw new Error(result.error ?? 'scheduled_post_failed')}
+    if (!result.ok) {
+      // A stale revision or a row the publisher already claimed: show where it stands now.
+      setPosts(await load().catch(() => posts))
+      throw new Error(result.error ?? 'scheduled_post_failed')
+    }
+
     setPosts(await load())
+  }
+
+  // Every change names the revision it was read at, and the whole draft (the Shell's edit is a replacement).
+  const update = (post: MatrixScheduledPost, change: { body?: string; scheduledAt?: number }) => bridge.update({
+    companyId, id: post.id, expectedRevision: post.revision, body: change.body ?? post.body,
+    scheduledAt: change.scheduledAt ?? post.scheduledAt, ...(post.threadRootId ? { threadRootId: post.threadRootId } : {}),
+    requestId: globalThis.crypto.randomUUID()
+  })
+
+  const cancel = (post: MatrixScheduledPost) => bridge.cancel({
+    companyId, id: post.id, expectedRevision: post.revision, requestId: globalThis.crypto.randomUUID()
+  })
+
+  // Send now: the Shell has no "send now", so the row is cancelled first (a row already being delivered
+  // refuses, and nothing is sent twice) and the text then goes out through the ordinary send path.
+  const sendNow = async (post: MatrixScheduledPost) => {
+    const cancelled = await cancel(post)
+
+    if (!cancelled.ok) {return cancelled}
+
+    await run({ kind: 'send', roomId: post.roomId, body: post.body, ...(post.threadRootId ? { threadRootId: post.threadRootId } : {}) })
+
+    return cancelled
   }
 
   return (
@@ -239,7 +271,7 @@ export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, ro
                     const body = draft.trim()
 
                     if (!body) {return}
-                    void act(() => bridge.update({ companyId, id: post.id, body }))
+                    void act(() => update(post, { body }))
                       .then(() => setPending(undefined), () => setFailed(true))
                   }}>
                     <Textarea aria-label={copy.editPost} maxLength={MATRIX_SCHEDULED_POST_BODY_MAX} onChange={event => setDraft(event.target.value)}
@@ -252,7 +284,7 @@ export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, ro
                 ) : (
                   <span className="line-clamp-3 whitespace-pre-wrap break-words [font:var(--ak-t-chat)] text-(--ak-ink)">{post.body}</span>
                 )}
-                {!editing && (
+                {!editing && post.state !== 'sending' && (
                   <span className="flex gap-(--ak-s1) opacity-0 group-focus-within:opacity-100 group-hover:opacity-100" data-scheduled-post-actions>
                     {!post.error && (
                       <Tip label={copy.editPost}>
@@ -291,16 +323,16 @@ export function ScheduledPostsList({ bridge, companyId, onCount, refresh = 0, ro
       )}
       <ConfirmDialog confirmLabel={copy.delete} description={copy.deleteScheduledBody} destructive dismissOnConfirm
         onClose={() => setPending(undefined)}
-        onConfirm={() => pending ? act(() => bridge.cancel({ companyId, id: pending.post.id })) : undefined}
+        onConfirm={() => pending ? act(() => cancel(pending.post)) : undefined}
         open={pending?.kind === 'delete'} title={copy.deleteScheduledTitle} />
       <ConfirmDialog confirmLabel={copy.sendNow}
         description={pending?.kind === 'send' ? copy.sendNowBody(roomsById.get(pending.post.roomId)?.name ?? '') : undefined}
         dismissOnConfirm onClose={() => setPending(undefined)}
-        onConfirm={() => pending ? act(() => bridge.sendNow({ companyId, id: pending.post.id })) : undefined}
+        onConfirm={() => pending ? act(() => sendNow(pending.post)) : undefined}
         open={pending?.kind === 'send'} title={copy.sendNowTitle} />
       {pending?.kind === 'reschedule' && (
         <ScheduleTimeDialog copy={copy} initial={pending.post.scheduledAt} onClose={() => setPending(undefined)}
-          onSubmit={at => act(() => bridge.update({ companyId, id: pending.post.id, scheduledAt: at }))} title={copy.reschedule} />
+          onSubmit={at => act(() => update(pending.post, { scheduledAt: at }))} title={copy.reschedule} />
       )}
     </div>
   )
