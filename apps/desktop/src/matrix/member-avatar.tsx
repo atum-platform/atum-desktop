@@ -20,7 +20,7 @@ export function MatrixMemberAvatar({
   name,
   presence
 }: {
-  /** With `face`: the app's catalog accent, the ground under round artwork. */
+  /** With `face`: the app's catalog accent, the ground under the initial when it has no art. */
   accent?: string | null
   avatarMxc?: string | null
   className: string

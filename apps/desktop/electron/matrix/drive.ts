@@ -53,6 +53,7 @@ import {
   openMatrixDriveMarker
 } from './drive-folder'
 import { searchDriveNames } from './drive-search'
+import { isDrivePathVisible } from './drive-visibility'
 
 /**
  * `manual` is the person's "Turn on"; `launch` is the launch reconnect of a Drive the person turned
@@ -1880,6 +1881,7 @@ export class MatrixDrive {
 
     try {
       const directory = this.folder ? path.join(root, this.folder) : root
+      const relativeDirectory = path.relative(root, directory)
 
       if ((await realpath(directory)) !== directory || !this.current(revision)) {
         throw new Error('matrix_drive_listing_unavailable')
@@ -1892,7 +1894,10 @@ export class MatrixDrive {
 
       // A bounded page, with no hidden engine journal, custody, symlink or device rows.
       const visible = entries
-        .filter(entry => !entry.name.startsWith('.') && (entry.isFile() || entry.isDirectory()))
+        .filter(entry =>
+          (entry.isFile() || entry.isDirectory()) &&
+          isDrivePathVisible(path.join(relativeDirectory, entry.name), entry.isDirectory())
+        )
         .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
 
       for (const entry of visible.slice(0, 500)) {
@@ -1909,7 +1914,11 @@ export class MatrixDrive {
           continue
         }
 
-        if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) {
+        if (
+          stat.isSymbolicLink() ||
+          (!stat.isFile() && !stat.isDirectory()) ||
+          !isDrivePathVisible(path.relative(root, file), stat.isDirectory())
+        ) {
           continue
         }
 
@@ -3557,7 +3566,13 @@ export class MatrixDrive {
       throw new Error('matrix_drive_file_unavailable')
     }
 
-    this.folder = path.relative(this.requiredLocalBrowseRoot(), row.path)
+    const folder = path.relative(this.requiredLocalBrowseRoot(), row.path)
+
+    if (!isDrivePathVisible(folder, true)) {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    this.folder = folder
     this.cancelSearch()
 
     return this.read()

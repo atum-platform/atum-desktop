@@ -63,7 +63,7 @@ export function MatrixPresenceFace({
   presence: showPresence = true,
   userId
 }: {
-  /** With `face`: the app's accent, from a caller that already holds its catalog entry. */
+  /** With `face`: the app's accent (the initial's ground), from a caller that holds its catalog entry. */
   accent?: string | null
   children: ReactNode
   className: string
@@ -84,8 +84,8 @@ export function MatrixPresenceFace({
       // An app's chat identity (Moon, Andy) is a squircle here too (avatar-face.ts).
       data-face={face}
       data-person-avatar={userId}
-      // Round artwork with clear corners sits on the app's accent, so it still reads as a squircle;
-      // styles.css paints it under the masked photo, so the presence dot is never cut.
+      // The initial that stands in for missing art sits on the app's accent; artwork is never
+      // painted on it (styles.css), so its own clear corners show no coloured rim.
       style={face && accent ? ({ '--atum-face-accent': accent } as CSSProperties) : undefined}
       title={presence ? matrixPresenceLabel(presence, locale) : undefined}
     >

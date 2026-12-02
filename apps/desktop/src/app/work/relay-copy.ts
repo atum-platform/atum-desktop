@@ -50,6 +50,7 @@ const en: WorkRelayWords = {
   fallback: (model, why) => `${model} answered · ${why}`,
   fallbackWhy: {
     mac_off: () => 'your Mac was off',
+    mac_slow: () => 'your Mac didn’t answer in time',
     consent_off: plan => `${plan} wasn’t allowed`,
     switch_off: plan => `${plan} is off on your Mac`,
     limit: plan => `${plan} limit reached`,
@@ -94,6 +95,7 @@ const vi: WorkRelayWords = {
   fallback: (model, why) => `${model} trả lời · ${why}`,
   fallbackWhy: {
     mac_off: () => 'máy Mac của bạn đang tắt',
+    mac_slow: () => 'máy Mac của bạn chưa trả lời kịp',
     consent_off: plan => `${plan} chưa được cho phép`,
     switch_off: plan => `${plan} đang tắt trên máy Mac`,
     limit: plan => `${plan} hết lượt dùng`,

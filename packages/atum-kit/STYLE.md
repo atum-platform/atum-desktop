@@ -158,12 +158,16 @@ page with one group takes none. Settings is a sheet, so its page titles use
 - **People, assistants, agents and groups are circles.** Every avatar, every
   size, every surface.
 - **Apps are squircles**: the continuous-corner tile Apple uses for app icons. On
-  desktop and web it is one Kit token, `--ak-appicon-mask` (Apple's icon outline
-  traced as an SVG mask, from `tokens.json` `shape.appIconPath`), used by
-  `.ak-appicon` and by every app face; never a border radius and never
-  `corner-shape: squircle`, which is a boxier superellipse (owner, 2026-11-30: "I
-  want the squircle like apple app icons"). Phone: `appIconCornerRatio` with
-  continuous corners. That difference is how a list says "this row is an app" at a
+  desktop and web it is one Kit token, `--ak-appicon-mask`: Apple's continuous
+  corner (SwiftUI `RoundedRectangle(style: .continuous)`, straight edges easing into
+  circular corners) drawn by `scripts/squircle.mjs` from `tokens.json`
+  `shape.appIconCornerRatio` (0.2237, the phone's ratio) and
+  `shape.appIconCornerSmoothing` (0.6, Figma's iOS setting), used by `.ak-appicon`
+  and by every app face. Never a border radius, never `corner-shape: squircle` and
+  never a superellipse: both bow the edges and read slightly off (owner, 2026-11-30:
+  "I want the squircle like apple app icons"; 2026-12-01: "the precise squircle
+  iphone uses"). Phone: `appIconCornerRatio` with `.continuous` corners. An app's
+  artwork brings its own ground: nothing is painted under it. That difference is how a list says "this row is an app" at a
   glance. Store items are app tiles too. On desktop an app's face is a squircle on
   every surface: its catalog icon, its bot's Matrix photo in a chat row, title bar,
   info panel, members list or search result. One attribute draws it

@@ -213,7 +213,9 @@ describe('fallback reasons', () => {
   it.each([
     ['offline', 'mac_off'],
     ['mac_offline', 'mac_off'],
-    ['timeout', 'mac_off'],
+    ['mac_off', 'mac_off'],
+    ['timeout', 'mac_slow'],
+    ['unreachable', 'other'],
     ['plan_consent_off', 'consent_off'],
     ['plan_switch_off', 'switch_off'],
     ['rate_limited', 'limit'],
@@ -280,6 +282,10 @@ describe('the words (airy: one line, no cost, no relay, no token)', () => {
     expect(workRelayChipText(undefined, context)).toBeUndefined()
     expect(workRelayChipText({ kind: 'limit' }, context)).toBe('ChatGPT limit reached')
     expect(workRelayChipText({ kind: 'fallback', reason: 'mac_off' }, context)).toBe('GPT-6 Luna answered · your Mac was off')
+    // A Mac that was on but did not answer in time is never called off (owner 12-01).
+    expect(workRelayChipText({ kind: 'fallback', reason: 'mac_slow' }, context)).toBe('GPT-6 Luna answered · your Mac didn’t answer in time')
+    expect(workRelayChipText({ kind: 'fallback', reason: workRelayFallbackReason('timeout') }, { ...context, words: workRelayCopy('vi') })).toBe('GPT-6 Luna trả lời · máy Mac của bạn chưa trả lời kịp')
+    expect(workRelayChipText({ kind: 'fallback', reason: workRelayFallbackReason('unreachable') }, context)).toBe('GPT-6 Luna answered · ChatGPT couldn’t answer')
     expect(workRelayChipText({ kind: 'greyed', greyed: 'connect' }, context)).toBe('ChatGPT isn’t connected on any of your Macs')
     expect(workRelayUsageText({ kind: 'used', percent: 42 }, { words: context.words, now: 0, locale: 'en' })).toBe('42% used')
     const weeklyReset = Date.UTC(2026, 10, 29, 8, 14)

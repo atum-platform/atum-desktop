@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { appIconPath } from './squircle.mjs'
 import { t3Css, t3Theme } from './t3-theme.mjs'
 
 export const PACKAGE = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -75,7 +76,7 @@ export function cssDeclarations(tokens) {
     'ease-in': bezier(tokens.motion['ease-in']),
     ...Object.fromEntries(Object.entries(tokens.motion.duration).map(([step, ms]) => [`dur-${step}`, `${ms}ms`])),
     blur: `blur(${px(tokens.glass.blur)}) saturate(${tokens.glass.saturate}%)`,
-    'appicon-mask': svgMask(tokens.shape.appIconPath)
+    'appicon-mask': svgMask(appIconPath(tokens.shape))
   }
   for (const [role, token] of Object.entries(theme)) {
     if (typeof token.light !== 'string' || typeof token.dark !== 'string') throw new Error(`Theme token ${role} needs a light and a dark value`)

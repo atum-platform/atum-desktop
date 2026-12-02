@@ -1463,7 +1463,7 @@ const phoneScreensEn = {
   // `chipLimit` and `chipGreyed`; the plan's usage line (`usageUsed`, `usageLimit`, `usageUnknown`); and the
   // consent sheet's chats wording (`consentChatsLine`, `consentScheduled`). `plan` is the plan's product
   // name ("ChatGPT"), `model` the Atum model that answered, `at` a formatted time; with no `at` the words
-  // say so. relay-copy `greyed` and `fallbackWhy.mac_off` are formatters that never say the plan: here they are words.
+  // say so. relay-copy `greyed`, `fallbackWhy.mac_off` and `fallbackWhy.mac_slow` are formatters that never say the plan: here they are words.
   // Since #106 (connecting a plan covers every assistant) desktop still defines but no longer draws `greyed.allow`,
   // `chipGreyed.allow`, `fix.allow` (here `fixAllow`), `consentChatsLine` and `consentScheduled`.
   relay: {
@@ -1477,6 +1477,7 @@ const phoneScreensEn = {
     fallback: (model: string, why: string) => `${model} answered · ${why}`,
     fallbackWhy: {
       mac_off: 'your Mac was off',
+      mac_slow: 'your Mac didn’t answer in time',
       consent_off: (plan: string) => `${plan} wasn’t allowed`,
       switch_off: (plan: string) => `${plan} is off on your Mac`,
       limit: (plan: string) => `${plan} limit reached`,
@@ -1740,6 +1741,7 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
       fallback: (model: string, why: string) => `${model} trả lời · ${why}`,
       fallbackWhy: {
         mac_off: 'máy Mac của bạn đang tắt',
+        mac_slow: 'máy Mac của bạn chưa trả lời kịp',
         consent_off: (plan: string) => `${plan} chưa được cho phép`,
         switch_off: (plan: string) => `${plan} đang tắt trên máy Mac`,
         limit: (plan: string) => `${plan} hết lượt dùng`,
@@ -1985,6 +1987,7 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
       fallback: (model: string, why: string) => `${model} answered · ${why}`,
       fallbackWhy: {
         mac_off: 'your Mac was off',
+        mac_slow: 'your Mac didn’t answer in time',
         consent_off: (plan: string) => `${plan} wasn’t allowed`,
         switch_off: (plan: string) => `${plan} is off on your Mac`,
         limit: (plan: string) => `${plan} limit reached`,
@@ -2230,6 +2233,7 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
       fallback: (model: string, why: string) => `${model} answered · ${why}`,
       fallbackWhy: {
         mac_off: 'your Mac was off',
+        mac_slow: 'your Mac didn’t answer in time',
         consent_off: (plan: string) => `${plan} wasn’t allowed`,
         switch_off: (plan: string) => `${plan} is off on your Mac`,
         limit: (plan: string) => `${plan} limit reached`,
@@ -2475,6 +2479,7 @@ export const mobileScreensCopy: Record<Locale, typeof phoneScreensEn> = {
       fallback: (model: string, why: string) => `${model} answered · ${why}`,
       fallbackWhy: {
         mac_off: 'your Mac was off',
+        mac_slow: 'your Mac didn’t answer in time',
         consent_off: (plan: string) => `${plan} wasn’t allowed`,
         switch_off: (plan: string) => `${plan} is off on your Mac`,
         limit: (plan: string) => `${plan} limit reached`,
