@@ -131,6 +131,7 @@ import type {
   MatrixSubscriptionStart
 } from './matrix-subscriptions'
 import type { MatrixTaskFilesPromise } from './matrix-task-files'
+import type { TeamSpaceSidebarChange, TeamSpaceSidebarSnapshot } from './matrix-team-space-sidebar'
 import type { MatrixTerminalBridge, MatrixTerminalReadRequest, MatrixTerminalTab } from './matrix-terminal'
 import type {
   MatrixVideoConsentAllowResult,
@@ -667,10 +668,14 @@ export interface MatrixSnapshot {
   savedMessages?: MatrixSavedMessagesSnapshot
   /** Private per-account Team space composer drafts from ordinary Matrix account data. */
   drafts?: MatrixDraftsSnapshot
+  /** Private per-account Team Space sidebar categories, one record per company (account data). */
+  teamSpaceSidebar?: TeamSpaceSidebarSnapshot
   /** Matrix-native notes: legacy personal scope plus one independent room per company. */
   notesSelf?: MatrixNotesSelfSnapshot
   /** Bounded recent mentions and participated-thread replies from joined Team Space rooms. */
   companyActivity?: MatrixCompanyActivityItem[]
+  /** Messages deleted (redacted) since this session started, newest last, bounded: older Activity rows drop them. */
+  redactedEventIds?: string[]
   /** Bounded standard threads from joined Team Space channels and company conversations. */
   companyThreads?: MatrixCompanyThread[]
   /** Native account-generation fence for pet presentation and app-view retirement; not a credential. */
@@ -704,6 +709,9 @@ export interface MatrixSnapshot {
   firstRunGreetingReplyId?: string
   /** The room's `m.fully_read` event captured before this visit advances receipts. */
   readMarkerEventId?: string
+  /** Mattermost's "Mark as Unread" return point for this visit (`io.atum.unread_from.v1`, private room
+   * account data), captured with the read marker. The "New messages" line starts at this message. */
+  unreadFromEventId?: string
   /** Shared message pins for the selected eligible room. */
   pinnedMessages?: MatrixPinnedMessages
   /** Threads for the selected Team Space or human group room, newest activity first. */
@@ -1264,6 +1272,13 @@ export const MATRIX_TURN_QUOTE_MAX = 2000
 export const MATRIX_MESSAGE_MAX_BYTES = 40_000
 /** The longest prompt a turn hands Hermes, in characters: a message at that bound and its quote. */
 export const MATRIX_PROMPT_MAX = 48_000
+
+/**
+ * The most people one sent message names in standard `m.mentions.user_ids`. Large enough for `@here`
+ * in a busy channel (Mattermost's online cohort), small enough that the ids stay a few kilobytes of a
+ * 64 KiB event. The renderer refuses a send that would name more rather than dropping anyone.
+ */
+export const MATRIX_SEND_MENTIONS_MAX = 100
 /** Earlier builds' message limit, in characters: text they sent stays readable. */
 const MATRIX_LEGACY_TEXT_MAX = 16_000
 
@@ -1571,6 +1586,9 @@ export interface MatrixEnrollment {
   identity: MatrixEnrollmentIdentity | null
 }
 
+/** A company's joined channels and conversations, at most, in one Threads "load older" request. */
+export const MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX = 500
+
 export type MatrixCommand =
   | MatrixSecurityCommand
   | MatrixRosterSearchCommand
@@ -1653,7 +1671,17 @@ export type MatrixCommand =
   /** Revalidate and select one still-saved, still-accessible message. */
   | { kind: 'savedMessageOpen'; roomId: string; eventId: string }
   /** Save or clear one private Team space room/thread composer draft. */
-  | { kind: 'draft'; identity: MatrixIdentity; roomId: string; threadRootId?: string; text: string }
+  | {
+      kind: 'draft'
+      identity: MatrixIdentity
+      roomId: string
+      threadRootId?: string
+      text: string
+      /** Clear only if the draft is still the version seen (`updated_at`); a newer edit is kept. */
+      expectedUpdatedAt?: number
+      /** Clear only if the draft still holds exactly these words (what was just scheduled); other words are kept. */
+      expectedText?: string
+    }
   /** Delete chat: leave it (when still in it) and forget it, so it leaves the list on every
    * one of your devices. Others in it keep their copy. An official bot's chat is never left:
    * it is kept out of sight instead, and answers `AppBotDmHidden` (shared/matrix-app-bot-dm.ts). */
@@ -1662,8 +1690,24 @@ export type MatrixCommand =
   | { kind: 'typing'; roomId: string; typing: boolean }
   /** Mark a chat unread (standard `m.marked_unread`), or read again. */
   | { kind: 'markUnread'; roomId: string; unread: boolean }
+  /** Mattermost's "Mark as Unread" on one message: a private return point there plus the standard
+   * unread mark. Never rewinds a read receipt. */
+  | { kind: 'markUnreadFrom'; roomId: string; eventId: string }
   | { kind: 'threadFollow'; roomId: string; rootId: string; followed: boolean }
   | { kind: 'threadRead'; roomId: string; rootId: string }
+  /** One older page of each listed Team Space room's thread list (standard `/threads`), for the Threads
+   * inbox. Answers `{ hasMore: boolean }`. The renderer lists only rooms its company directory admits. */
+  /** `roomIds`: the rooms the renderer's current Shell directory admits for `companyId`. */
+  | { kind: 'companyThreadsMore'; companyId: string; roomIds: string[] }
+  /** Mattermost's Recent mentions beyond the synced tail: one page of this account's highlights from the
+   * homeserver, kept to one company's joined rooms. Answers `MatrixCompanyMentionsPage`. */
+  /** `roomIds` as above: only mentions in those rooms come back. */
+  | { kind: 'companyMentions'; companyId: string; roomIds: string[]; from?: string }
+  /** One change to this account's Team Space sidebar categories for one company (private account data). */
+  | { kind: 'teamSpaceSidebar'; companyId: string; change: TeamSpaceSidebarChange }
+  /** Mattermost's "Mark category as read": each listed room is read to its newest event. `roomIds` as
+   * above: only rooms the renderer's current Shell directory admits, still joined and bound to `companyId`. */
+  | { kind: 'companyMarkRead'; companyId: string; roomIds: string[] }
   | {
       kind: 'attach'
       roomId: string

@@ -76,6 +76,8 @@ function restoreChannels(accountKey: string, companyId: string): CompanyChannels
 // One sequence for every key, so an attempt number is never reused after a clear.
 let sequence = 0
 const attempts = new Map<string, number>()
+// Reconnect generation per account (see the unverified mark); a read started under an older one never lands.
+const generations = new Map<string, number>()
 
 export function clearCompanyChannels(accountKey: string, companyId?: string): void {
   if (companyId) {persistChannels(accountKey, companyId)}
@@ -90,6 +92,24 @@ export function clearCompanyChannels(accountKey: string, companyId?: string): vo
   }
 
   $companyChannels.set(Object.fromEntries(Object.entries($companyChannels.get()).filter(([key]) => !doomed(key))))
+}
+
+/**
+ * The window may have missed changes (it went offline, or slept): every company's list this account holds is pending
+ * validation until a read started after the reconnect answers. Not only the company on screen: another company's
+ * cached list must not come back as current when the person switches to it. Rows stay for recovery, marked stale, so
+ * they authorize nothing meanwhile. The account's generation moves on, so any read started before (for any company)
+ * is discarded when it lands.
+ */
+export function markCompanyChannelsUnverified(accountKey: string): void {
+  generations.set(accountKey, (generations.get(accountKey) ?? 0) + 1)
+  const prefix = `${accountKey}\n`
+
+  for (const [key, before] of Object.entries($companyChannels.get())) {
+    if (key.startsWith(prefix) && !before.error && !before.stale) {
+      $companyChannels.setKey(key, { ...before, stale: true })
+    }
+  }
 }
 
 /** The directory is about to be read: show the loader at once, keeping whatever list is on screen. */
@@ -137,6 +157,7 @@ export async function loadCompanyChannels(
   const key = teamSpaceKey(accountKey, companyId)
   const attempt = ++sequence
   attempts.set(key, attempt)
+  const generation = generations.get(accountKey) ?? 0
   const before = restoreChannels(accountKey, companyId)
 
   if (!options.quiet) {
@@ -171,7 +192,7 @@ export async function loadCompanyChannels(
       : { channels: [], loading: false, error: result.ok ? 'invalid' : result.error }
   }
 
-  if (attempts.get(key) !== attempt) {
+  if (attempts.get(key) !== attempt || (generations.get(accountKey) ?? 0) !== generation) {
     return $companyChannels.get()[key] ?? next
   }
 
@@ -199,11 +220,20 @@ const isLegacyItem = (item: unknown): item is Parameters<typeof channelViewFromL
 
 export function channelViewForRoom(
   state: CompanyChannelsState | undefined,
-  room: Pick<MatrixRoom, 'companyChannel'> | null | undefined
+  room: (Pick<MatrixRoom, 'companyChannel'> & Partial<Pick<MatrixRoom, 'id' | 'companyConversation'>>) | null | undefined
 ): CompanyChannelView | undefined {
   const channelId = room?.companyChannel?.channelId
 
-  return channelId && channelAuthority(state)
-    ? state.channels.find(channel => channel.id === channelId)
+  if (channelId) {
+    return channelAuthority(state) ? state.channels.find(channel => channel.id === channelId) : undefined
+  }
+
+  // A group DM converted into a private channel keeps its room and its ID (Team Space Wave 1). Its create event still
+  // says group DM, so only the channel directory naming this very room, ready, makes it a channel.
+  const convertedId = room?.companyConversation?.conversationId
+
+  return convertedId && room?.id && channelAuthority(state)
+    ? state.channels.find(channel =>
+      channel.id === convertedId && channel.room.state === 'ready' && channel.room.roomId === room.id)
     : undefined
 }

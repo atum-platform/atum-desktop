@@ -312,3 +312,25 @@ describe('looking again for a room the directory has not listed yet, with nobody
     }
   })
 })
+
+describe('owner-side admission fence for bulk commands (review round 4)', () => {
+  it('counts only the fence read or a later one, and an older read that answers late never replaces it', async () => {
+    const pending: Array<(value: unknown) => void> = []
+    const { confirmations } = make(() => new Promise(resolve => { pending.push(resolve) }))
+
+    confirmations.view([claim('!dm:test')])
+    const fenced = confirmations.fence(COMPANY)
+
+    pending[1]!(directory())
+    const since = await fenced
+    expect(confirmations.listsCurrently(COMPANY, CONVERSATION, '!dm:test', since)).toBe(false)
+
+    pending[0]!(directory({ id: CONVERSATION, roomId: '!dm:test' }))
+    await settle()
+    expect(confirmations.listsCurrently(COMPANY, CONVERSATION, '!dm:test', since)).toBe(false)
+
+    const again = confirmations.fence(COMPANY)
+    pending[2]!(directory({ id: CONVERSATION, roomId: '!dm:test' }))
+    expect(confirmations.listsCurrently(COMPANY, CONVERSATION, '!dm:test', await again)).toBe(true)
+  })
+})

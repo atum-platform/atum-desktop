@@ -1,9 +1,11 @@
 import { EventType, type MatrixClient, MatrixEvent, MsgType, type Room, SearchOrderBy } from 'matrix-js-sdk'
 
+import { MATRIX_COMPANY_FILE } from '../../shared/matrix-company-files'
 import type {
   MatrixCompanyMessageSearchSdkCommand,
   MatrixCompanyMessageSearchTarget,
-  MatrixCompanyMessageSearchValue
+  MatrixCompanyMessageSearchValue,
+  MatrixCompanySearchHit
 } from '../../shared/matrix-company-search'
 import { MATRIX_COMPANY_MESSAGE_SEARCH_SNIPPET_MAX } from '../../shared/matrix-company-search'
 import {
@@ -169,42 +171,94 @@ function fileMetadata(content: Record<string, unknown>): NonNullable<MatrixCompa
   }
 }
 
-function channelTargets(
-  targets: MatrixCompanyMessageSearchTarget[],
-  channel: string | undefined
-): MatrixCompanyMessageSearchTarget[] {
-  if (!channel) {return targets}
-  const wanted = foldSearchQuery(channel.slice(1))
+/** Runs `work` over `items` with at most `limit` in flight, answering in the items' order. */
+async function mapBounded<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length)
+  let next = 0
 
-  return targets.filter(target => foldSearchQuery(target.channelName) === wanted)
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await work(items[index]!)
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
+
+  return results
 }
 
+/** Matrix search reads at most this many rooms per request; a larger scope is searched in part and says so. */
+export const MATRIX_SEARCH_ROOM_CAP = 100
+
+/**
+ * The rooms an `in:` list names (an OR), in the forms the Shell accepts: a target UUID, a Matrix room ID, `#name`, a
+ * name or its hyphenated form. A DM peer's `@handle` is the Shell's to resolve; Matrix fallback matches nothing for it.
+ */
+function channelTargets(
+  targets: MatrixCompanyMessageSearchTarget[],
+  channels: string | readonly string[] | undefined
+): MatrixCompanyMessageSearchTarget[] {
+  const wanted = (typeof channels === 'string' ? [channels] : channels ?? []).filter(Boolean)
+
+  if (wanted.length === 0) {return targets}
+
+  const hyphen = (value: string) => foldSearchQuery(value).replace(/\s+/gu, '-')
+
+  return targets.filter(target => wanted.some(value => {
+    if (UUID.test(value)) {return target.channelId === value}
+
+    if (ROOM_ID.test(value)) {return target.roomId === value}
+
+    if (value.startsWith('@')) {return false}
+
+    const name = value.replace(/^#/u, '')
+
+    return foldSearchQuery(target.channelName) === foldSearchQuery(name) || hyphen(target.channelName) === hyphen(name)
+  }))
+}
+
+/** Matrix user IDs for a `from:` list (an OR). Undefined when there is no `from:`. */
 function senderIds(
   client: MatrixClient,
   targets: MatrixCompanyMessageSearchTarget[],
-  from: string | undefined,
-  resolved: string | undefined
+  from: string | readonly string[] | undefined,
+  resolved: readonly string[] | undefined
 ): string[] | undefined {
-  if (!from) {return undefined}
+  const asked = (typeof from === 'string' ? [from] : from ?? []).filter(Boolean)
 
-  if (from === 'me') {
-    const own = client.getUserId()
+  if (asked.length === 0) {return undefined}
 
-    return own && USER_ID.test(own) ? [own] : []
-  }
+  const matches = new Set<string>((resolved ?? []).filter(id => USER_ID.test(id)))
 
-  const wanted = foldSearchQuery(from.slice(1))
-  const matches = new Set<string>(resolved && USER_ID.test(resolved) ? [resolved] : [])
+  for (const value of asked) {
+    if (value === 'me') {
+      const own = client.getUserId()
 
-  for (const target of targets) {
-    const room = client.getRoom(target.roomId)
+      if (own && USER_ID.test(own)) {matches.add(own)}
 
-    for (const member of room?.getMembers() ?? []) {
-      const localpart = member.userId.startsWith('@') ? member.userId.slice(1).split(':', 1)[0]! : member.userId
+      continue
+    }
 
-      if ([localpart, member.name, member.rawDisplayName]
-        .some(candidate => foldSearchQuery(candidate.replace(/^@/u, '')) === wanted)) {
-        matches.add(member.userId)
+    // A full Matrix user ID names that person exactly.
+    if (USER_ID.test(value)) {
+      matches.add(value)
+
+      continue
+    }
+
+    const wanted = foldSearchQuery(value.replace(/^@/u, ''))
+
+    for (const target of targets) {
+      const room = client.getRoom(target.roomId)
+
+      for (const member of room?.getMembers() ?? []) {
+        const localpart = member.userId.startsWith('@') ? member.userId.slice(1).split(':', 1)[0]! : member.userId
+
+        if ([localpart, member.name, member.rawDisplayName]
+          .some(candidate => foldSearchQuery(candidate.replace(/^@/u, '')) === wanted)) {
+          matches.add(member.userId)
+        }
       }
     }
   }
@@ -230,7 +284,9 @@ function loadedSearch(
   client: MatrixClient,
   command: Extract<MatrixCompanyMessageSearchSdkCommand, { kind: 'companyMessageSearch' }>,
   admitted: MatrixCompanyMessageSearchTarget[],
-  senders: string[] | undefined
+  senders: string[] | undefined,
+  excludedSenders: ReadonlySet<string> = new Set(),
+  capped = false
 ): MatrixCompanyMessageSearchValue {
   const parsed = parseMatrixCompanySearchQuery(command.query)
   const tab = command.tab ?? 'messages'
@@ -253,7 +309,7 @@ function loadedSearch(
       if (!eventId || !EVENT_ID.test(eventId) || !sender || !USER_ID.test(sender) ||
         !Number.isSafeInteger(at) || at < 0 || at > MAX_DATE_MS || event.getType() !== EventType.RoomMessage ||
         event.getWireType() !== EventType.RoomMessage || event.isRedacted() || event.isDecryptionFailure() ||
-        !record(content) || ignored.has(sender) || allowedSenders && !allowedSenders.has(sender) ||
+        !record(content) || ignored.has(sender) || allowedSenders && !allowedSenders.has(sender) || excludedSenders.has(sender) ||
         !matrixCompanySearchDateMatches(at, parsed)) {
         continue
       }
@@ -287,7 +343,7 @@ function loadedSearch(
   }
 
   results.sort((left, right) => right.at - left.at || left.eventId.localeCompare(right.eventId))
-  const truncated = results.length > command.limit
+  const truncated = capped || results.length > command.limit
 
   return {
     schemaVersion: 1,
@@ -312,12 +368,13 @@ export async function searchCompanyMessages(
     [...command.query].length > 200 || (tab === 'messages' && [...command.query].length < 2) ||
     !['messages', 'files'].includes(tab) || !['all', 'images', 'pdfs', 'documents', 'other'].includes(selectedFileType) ||
     (command.nextBatch !== undefined && (command.nextBatch.length > 4096 || !/^[A-Za-z0-9._~-]+$/u.test(command.nextBatch))) ||
-    parsed.errors.length > 0 || (command.senderUserId !== undefined && (!parsed.from || parsed.from === 'me' ||
-      !USER_ID.test(command.senderUserId))) ||
+    parsed.errors.length > 0 || (command.senderUserIds !== undefined && (parsed.fromAll.length === 0 ||
+      !Array.isArray(command.senderUserIds) || command.senderUserIds.length > 20 ||
+      command.senderUserIds.some(id => typeof id !== 'string' || !USER_ID.test(id)))) ||
     !Number.isSafeInteger(command.limit) || command.limit < 1 || command.limit > 50 ||
-    // The frozen company directory parser admits at most 100 channels. A
-    // larger trusted command is contract drift, not partial search coverage.
-    !Array.isArray(command.rooms) || command.rooms.length > 100 ||
+    // Channels plus conversations can exceed Matrix's per-request room cap: that is partial coverage (narrow with
+    // `in:`), never a refusal. The bound here only rejects a malformed command.
+    !Array.isArray(command.rooms) || command.rooms.length > 2000 ||
     command.rooms.some(room => !validTarget(room, command.companyId)) ||
     new Set(command.rooms.map(room => room.channelId)).size !== command.rooms.length ||
     new Set(command.rooms.map(room => room.roomId)).size !== command.rooms.length) {
@@ -342,8 +399,14 @@ export async function searchCompanyMessages(
   const authorized = authorizedAll.flatMap(({ target }, index) =>
     plain[index] === true && !encrypted(target.roomId) &&
     boundCompanyRoom(client, { ...target, companyId: command.companyId }) ? [target] : [])
-  const admitted = channelTargets(authorized, parsed.in)
-  const senders = senderIds(client, admitted, parsed.from, command.senderUserId)
+  // Mattermost's `-in:` leaves those channels out; `-from:` leaves those people out.
+  const leftOut = new Set(parsed.excludedIn.flatMap(name => channelTargets(authorized, name).map(target => target.roomId)))
+  const scoped = channelTargets(authorized, parsed.inAll).filter(target => !leftOut.has(target.roomId))
+  // More rooms than one Matrix request reads: the first ones are searched and the answer says it is partial.
+  const capped = scoped.length > MATRIX_SEARCH_ROOM_CAP
+  const admitted = scoped.slice(0, MATRIX_SEARCH_ROOM_CAP)
+  const senders = senderIds(client, admitted, parsed.fromAll, command.senderUserIds)
+  const excludedSenders = new Set(parsed.excludedFrom.flatMap(name => senderIds(client, admitted, name, undefined) ?? []))
 
   if (admitted.length === 0) {
     return {
@@ -361,19 +424,20 @@ export async function searchCompanyMessages(
       schemaVersion: 1,
       companyId: command.companyId,
       query: command.query,
-      coverage: { eligibleRooms: command.rooms.length, searchedRooms: admitted.length, truncated: false,
+      coverage: { eligibleRooms: command.rooms.length, searchedRooms: admitted.length, truncated: capped,
         encryptedRooms, source: 'server' },
       results: []
     }
   }
 
   if (matrixCompanySearchNeedsLoadedHistory(parsed, tab)) {
-    return loadedSearch(client, command, admitted, senders)
+    return loadedSearch(client, command, admitted, senders, excludedSenders, capped)
   }
 
   const filter = {
     rooms: admitted.map(room => room.roomId),
     ...(senders ? { senders } : {}),
+    ...(excludedSenders.size ? { not_senders: [...excludedSenders].sort() } : {}),
     types: [EventType.RoomMessage],
     ...(tab === 'files' ? { contains_url: true } : {}),
     limit: command.limit
@@ -427,7 +491,7 @@ export async function searchCompanyMessages(
       return unavailable()
     }
 
-    if (seen.has(eventId) || ignored.has(sender) || encrypted(target.roomId)) {continue}
+    if (seen.has(eventId) || ignored.has(sender) || excludedSenders.has(sender) || encrypted(target.roomId)) {continue}
 
     const threadRootId = threadRoot(content)
 
@@ -475,7 +539,7 @@ export async function searchCompanyMessages(
     coverage: {
       eligibleRooms: command.rooms.length,
       searchedRooms: admitted.length,
-      truncated: Boolean(pageNext), encryptedRooms, source: 'server'
+      truncated: capped || Boolean(pageNext), encryptedRooms, source: 'server'
     },
     results,
     ...(pageNext ? { nextBatch: pageNext } : {})
@@ -535,4 +599,129 @@ export function companyMessageRoom(
   }
 
   return boundCompanyRoom(client, command) ?? unavailable()
+}
+
+function hitFileId(content: Record<string, unknown>): string | undefined {
+  const file = content[MATRIX_COMPANY_FILE]
+
+  return record(file) && typeof file.file_id === 'string' ? file.file_id : undefined
+}
+
+/**
+ * Wave 2: the Shell searched the full history; this re-reads each hit from the joined, bound room and
+ * answers it as an ordinary result row (thread root, file metadata, sender and time from the event
+ * itself). Anything that is not a visible message of an authorized room any more is left out.
+ */
+export async function resolveCompanySearchHits(
+  client: MatrixClient,
+  command: Extract<MatrixCompanyMessageSearchSdkCommand, { kind: 'companySearchHits' }>,
+  active: () => boolean = () => true
+): Promise<MatrixCompanyMessageSearchValue['results']> {
+  const parsed = parseMatrixCompanySearchQuery(command.query)
+  const selectedFileType = command.fileType ?? 'all'
+
+  if (!active() || !UUID.test(command.companyId) || !['messages', 'files'].includes(command.tab) ||
+    !Array.isArray(command.rooms) || command.rooms.length > 2000 ||
+    command.rooms.some(room => !validTarget(room, command.companyId)) ||
+    !Array.isArray(command.hits) || command.hits.length > 50) {
+    return unavailable()
+  }
+
+  const targets = new Map(command.rooms.map(target => [target.roomId, target]))
+  // Files: the person's `in:`, `-in:`, `from:` and date words still narrow the Shell's name/body match.
+  const leftOut = new Set(parsed.excludedIn.flatMap(name => channelTargets(command.rooms, name).map(target => target.roomId)))
+  const kept = new Set(channelTargets(command.rooms, parsed.inAll).map(target => target.roomId))
+  const ignored = new Set(client.getIgnoredUsers?.())
+  const results: MatrixCompanyMessageSearchValue['results'] = []
+  const seen = new Set<string>()
+
+  const eventOf = async (room: Room, hit: MatrixCompanySearchHit): Promise<MatrixEvent | undefined> => {
+    if ('fileId' in hit) {
+      return loadedEvents(room).find(event => {
+        const content = event.getContent()
+
+        return record(content) && hitFileId(content) === hit.fileId
+      })
+    }
+
+    if (!EVENT_ID.test(hit.eventId)) {return undefined}
+
+    return room.findEventById(hit.eventId) ?? new MatrixEvent(await client.fetchRoomEvent(room.roomId, hit.eventId))
+  }
+
+  // Files: `from:` and `-from:` narrow the Shell's name/body match by the message's sender, as they do elsewhere.
+  const fileSenders = command.tab === 'files' ? senderIds(client, command.rooms, parsed.fromAll, undefined) : undefined
+  const fileExcludedSenders = new Set(command.tab === 'files'
+    ? parsed.excludedFrom.flatMap(name => senderIds(client, command.rooms, name, undefined) ?? [])
+    : [])
+
+  // Cold hits are fetched a few at a time (bounded), not one after another, and never all at once.
+  const located = await mapBounded(command.hits, 4, async hit => {
+    const target = targets.get(hit.roomId)
+    const room = target ? boundCompanyRoom(client, { ...target, companyId: command.companyId }) : null
+
+    if (!target || !room || (command.tab === 'files' && (!kept.has(target.roomId) || leftOut.has(target.roomId)))) {return undefined}
+
+    try {
+      const event = await eventOf(room, hit)
+
+      return event ? { target, event } : undefined
+    } catch {
+      // A message the homeserver no longer serves (redacted, purged, or the room left) is not a result.
+      return undefined
+    }
+  })
+
+  if (!active()) {return unavailable()}
+
+  for (const found of located) {
+    if (!found) {continue}
+
+    const { target, event } = found
+
+    const content = event?.getContent()
+    const eventId = event?.getId()
+    const sender = event?.getSender()
+    const at = event?.getTs() ?? -1
+
+    if (!event || !eventId || !EVENT_ID.test(eventId) || seen.has(eventId) || event.getRoomId() !== target.roomId ||
+      !sender || !USER_ID.test(sender) || ignored.has(sender) || !Number.isSafeInteger(at) || at < 0 || at > MAX_DATE_MS ||
+      event.getType() !== EventType.RoomMessage || event.getWireType() !== EventType.RoomMessage ||
+      event.isRedacted() || event.isDecryptionFailure() || !record(content) ||
+      (fileSenders && !fileSenders.includes(sender)) || fileExcludedSenders.has(sender) ||
+      !boundCompanyRoom(client, { ...target, companyId: command.companyId })) {
+      continue
+    }
+
+    const threadRootId = threadRoot(content)
+
+    if (threadRootId === null || threadRootId === eventId) {continue}
+
+    const base = { channelId: target.channelId, roomId: target.roomId, channelName: target.channelName, eventId, sender, at,
+      ...(threadRootId ? { threadRootId } : {}) }
+
+    if (command.tab === 'files') {
+      const file = fileMetadata(content)
+
+      if (!file || selectedFileType !== 'all' && file.type !== selectedFileType || !matrixCompanySearchDateMatches(at, parsed)) {continue}
+
+      seen.add(eventId)
+      results.push({ ...base, snippet: file.name, file })
+
+      continue
+    }
+
+    if (content.msgtype !== MsgType.Text || typeof content.body !== 'string') {continue}
+
+    // The Shell answers the latest applicable edit's text for the original message.
+    const hit = command.hits[located.indexOf(found)]!
+    const visibleBody = historyMessageText(!('fileId' in hit) && hit.body !== undefined ? hit.body : content.body)
+
+    if (!visibleBody) {continue}
+
+    seen.add(eventId)
+    results.push({ ...base, snippet: searchSnippet(visibleBody, parsed.serverTerm) })
+  }
+
+  return results
 }

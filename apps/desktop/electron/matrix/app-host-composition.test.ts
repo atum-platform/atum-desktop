@@ -223,6 +223,7 @@ async function fixture(slug = 'river', launchProfile = 'atum.app-launch/1', botA
     ipcMain: { handle: () => {}, removeHandler: () => {} },
     hostWindow: () => ({
       isDestroyed: () => false,
+      isFocused: () => true,
       getContentBounds: () => ({ width: 1200, height: 800 }),
       contentView: { addChildView: () => {}, removeChildView: () => {} },
       webContents: { id: 1, send: (_channel, value) => publications.push(value) },

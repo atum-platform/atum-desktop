@@ -39,12 +39,14 @@ import {
   Flag,
   Forward,
   Info,
+  Mail,
   Messages,
   MoodSmile,
   MoreHorizontal,
   Pencil,
   Pin,
   PinOff,
+  Plus,
   Refresh,
   Search,
   Trash2
@@ -56,6 +58,8 @@ import type { MatrixReaction } from '../../shared/matrix'
 import { useChatCopy } from './chat-copy'
 import { type MatrixChatFailure, matrixChatFailureCopy } from './chat-error'
 import { useMatrixCopy } from './copy'
+import { MatrixEmojiPicker } from './emoji-picker'
+import { useEmojiPickerCopy } from './emoji-picker-copy'
 import { MatrixReportDialog } from './report-dialog'
 import { useMessageLinkCopy } from './team-space/message-link-copy'
 import { usePinnedMessagesCopy } from './team-space/pinned-copy'
@@ -127,11 +131,23 @@ export function MatrixReactionPicker({
   reactions?: readonly MatrixReaction[]
 }) {
   const copy = useChatCopy()
+  const emojiCopy = useEmojiPickerCopy()
   const [open, setOpen] = useState(false)
+  // Mattermost's and Slack's full picker opens from the last button of the quick row.
+  const [full, setFull] = useState(false)
   const mine = new Set((reactions ?? []).filter(reaction => reaction.own).map(reaction => reaction.key))
+  const choose = (key: string) => {
+    setOpen(false)
+    setFull(false)
+    onReact(key, !mine.has(key))
+  }
 
   return (
-    <Popover onOpenChange={setOpen} open={open}>
+    <Popover onOpenChange={value => {
+      setOpen(value)
+
+      if (!value) {setFull(false)}
+    }} open={open}>
       <Tip label={copy.react}>
         <PopoverTrigger asChild>
           <Button
@@ -153,23 +169,37 @@ export function MatrixReactionPicker({
         onOpenAutoFocus={event => event.preventDefault()}
         side="top"
       >
-        <div aria-label={copy.react} className="flex items-center gap-0.5" role="group">
-          {MATRIX_QUICK_REACTIONS.map(key => (
+        {full ? (
+          <div className="p-1"><MatrixEmojiPicker chosen={mine} onPick={choose} /></div>
+        ) : (
+          <div aria-label={copy.react} className="flex items-center gap-0.5" role="group">
+            {MATRIX_QUICK_REACTIONS.map(key => (
+              <button
+                aria-label={copy.reactWith(key)}
+                aria-pressed={mine.has(key)}
+                className="grid size-8 place-items-center rounded-(--atum-r-control) text-lg leading-none transition-transform duration-100 hover:scale-110 hover:bg-(--atum-hover) aria-pressed:bg-(--atum-pressed) motion-reduce:transition-none motion-reduce:hover:scale-100"
+                key={key}
+                onClick={() => choose(key)}
+                type="button"
+              >
+                <span aria-hidden>{key}</span>
+              </button>
+            ))}
             <button
-              aria-label={copy.reactWith(key)}
-              aria-pressed={mine.has(key)}
-              className="grid size-8 place-items-center rounded-(--atum-r-control) text-lg leading-none transition-transform duration-100 hover:scale-110 hover:bg-(--atum-hover) aria-pressed:bg-(--atum-pressed) motion-reduce:transition-none motion-reduce:hover:scale-100"
-              key={key}
-              onClick={() => {
-                setOpen(false)
-                onReact(key, !mine.has(key))
-              }}
+              aria-label={emojiCopy.moreReactions}
+              className="grid size-8 place-items-center rounded-(--atum-r-control) text-(--atum-ink-muted) hover:bg-(--atum-hover) hover:text-(--atum-ink)"
+              data-matrix-more-reactions
+              onClick={() => setFull(true)}
               type="button"
             >
-              <span aria-hidden>{key}</span>
+              {/* Slack's "add reaction": a smile with a small plus. */}
+              <span aria-hidden className="relative inline-grid">
+                <MoodSmile className="size-4" />
+                <Plus className="absolute -end-1 -bottom-1 size-2.5 rounded-full bg-(--ak-surface)" />
+              </span>
             </button>
-          ))}
-        </div>
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   )
@@ -385,6 +415,8 @@ interface MatrixMessageMenuItemsProps {
   onEdit?: () => void
   onFindAnswer?: () => void
   onForward?: () => void
+  /** Mattermost's "Mark as Unread": the channel reads unread from this message on. */
+  onMarkUnread?: () => void
   onPin?: () => void
   onRetry?: () => void
   pinned?: boolean
@@ -409,6 +441,7 @@ function MatrixMessageMenuItems({
   onEdit,
   onFindAnswer,
   onForward,
+  onMarkUnread,
   onPin,
   onRetry,
   pinned,
@@ -443,6 +476,12 @@ function MatrixMessageMenuItems({
         </Item>
       )}
       {link && <CopyButton appearance={copyAppearance} haptic={false} label={messageLink.copyLink} text={link} />}
+      {onMarkUnread && (
+        <Item data-matrix-mark-unread-from onSelect={onMarkUnread}>
+          <Mail aria-hidden />
+          {copy.markUnread}
+        </Item>
+      )}
       {saved && (
         <Item disabled={saved.busy} onSelect={saved.onSelect}>
           {saved.active ? <BookmarkFilled aria-hidden /> : <Bookmark aria-hidden />}
@@ -535,7 +574,7 @@ export function MatrixMessageMenu({
   const copy = useChatCopy()
   const inContextMenu = useContext(ContextMenuScope)
   const [confirming, setConfirming] = useState<'delete' | 'report' | null>(null)
-  const { link, onEdit, onFindAnswer, onForward, onPin, onRetry, readAloud, saved, text, toCard } = items
+  const { link, onEdit, onFindAnswer, onForward, onMarkUnread, onPin, onRetry, readAloud, saved, text, toCard } = items
   const { react } = items
 
   if (
@@ -547,6 +586,7 @@ export function MatrixMessageMenu({
     !onRetry &&
     !onFindAnswer &&
     !onForward &&
+    !onMarkUnread &&
     !onPin &&
     !readAloud &&
     !saved &&

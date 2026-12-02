@@ -86,6 +86,8 @@
     "shared/matrix-checkout.ts",
     "shared/matrix-check-ins.ts",
     "shared/matrix-drafts.ts",
+    "shared/matrix-team-space-scheduled.ts",
+    "shared/matrix-team-space-sidebar.ts",
     "shared/matrix-notes-self.ts",
     "shared/matrix-saved-messages.ts",
     "shared/matrix-company.ts",

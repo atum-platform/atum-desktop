@@ -3,6 +3,8 @@ import type { z } from 'zod'
 import {
   COMPANY_CHANNEL_COMMAND_PROFILE,
   COMPANY_CHANNEL_COMMAND_PROFILE_HEADER,
+  COMPANY_CHANNEL_PUBLISH_HISTORY_HEADER,
+  COMPANY_GROUP_DM_CONVERSION_HEADER,
   COMPANY_INVITES_PROFILE,
   COMPANY_INVITES_PROFILE_2,
   COMPANY_INVITES_PROFILE_3,
@@ -27,6 +29,10 @@ import {
   CompanyChannelCommand15ResponseSchema,
   CompanyChannelInvitation14ResponseSchema,
   CompanyChannelMembers14ResponseSchema,
+  CompanyChannelSetVisibility14RequestSchema,
+  CompanyChannelSetVisibility14ResponseSchema,
+  CompanyConversationConvert15RequestSchema,
+  CompanyConversationConvert15ResponseSchema,
   CompanyConversationDirectory15ResponseSchema,
   CompanyConversationExpand15RequestSchema,
   CompanyConversationHidden15RequestSchema,
@@ -449,6 +455,30 @@ export function teamSpaceRoute(request: TeamSpaceRequest): TeamSpaceRoute {
       }
     }
 
+    // Wave 1 visibility: exactly three keys on channel wire 1.4, never the direct-add profile header.
+    case 'channel-set-visibility': {
+      const { expectedChannelGeneration, requestId, visibility } = request
+
+      return {
+        method: 'POST',
+        path: `${company}/channels/${request.channelId}/set-visibility`,
+        wire: channels,
+        body: body(CompanyChannelSetVisibility14RequestSchema, { requestId, visibility, expectedChannelGeneration })
+      }
+    }
+
+    // Wave 1 group DM conversion on conversation wire 1.5: the same room becomes a private channel.
+    case 'conversation-convert': {
+      const { displayName, expectedConversationGeneration, memberRef, requestId } = request
+
+      return {
+        method: 'POST',
+        path: `${company}/conversations/${request.conversationId}/convert`,
+        wire: conversations,
+        body: body(CompanyConversationConvert15RequestSchema, { requestId, expectedConversationGeneration, displayName, memberRef })
+      }
+    }
+
     case 'set-avatar': {
       const { avatarUri, requestId } = request
 
@@ -491,7 +521,15 @@ function accept<S extends z.ZodType>(
  * the one the request named: a channel list for another company, or a receipt for another member,
  * is a refusal, not data.
  */
-export function parseTeamSpaceResponse(request: TeamSpaceRequest, json: unknown): TeamSpaceValue | null {
+/** A capability header the Shell sets to exactly `true`. */
+const advertised = (headers: TeamSpaceHeaders | undefined, name: string) => headers?.get(name)?.trim().toLowerCase() === 'true'
+
+/** The response headers a parse may read: capability flags only, never content. */
+export interface TeamSpaceHeaders {
+  get(name: string): string | null
+}
+
+export function parseTeamSpaceResponse(request: TeamSpaceRequest, json: unknown, headers?: TeamSpaceHeaders): TeamSpaceValue | null {
   switch (request.action) {
     case 'capabilities':
       return accept(CompanyCapabilities13ResponseSchema, json)
@@ -675,11 +713,32 @@ export function parseTeamSpaceResponse(request: TeamSpaceRequest, json: unknown)
         value => value.channels.every(item => item.channel.companyId === request.companyId)
       )
 
-    case 'read-admitted-channel':
-      return accept(
+    case 'read-admitted-channel': {
+      const value = accept(
         CompanyChannelAdmittedSnapshot14Schema,
         json,
-        value => value.channel.companyId === request.companyId && value.channel.id === request.channelId
+        snapshot => snapshot.channel.companyId === request.companyId && snapshot.channel.id === request.channelId
+      )
+
+      return value && advertised(headers, COMPANY_CHANNEL_PUBLISH_HISTORY_HEADER)
+        ? { ...value, publishExposesPriorHistory: true as const }
+        : value
+    }
+
+    // The receipt is this channel's, at the visibility asked for (a same-visibility request answers at the current one).
+    case 'channel-set-visibility':
+      return accept(
+        CompanyChannelSetVisibility14ResponseSchema,
+        json,
+        value => value.channelId === request.channelId && value.visibility === request.visibility
+      )
+
+    // The channel keeps the conversation's ID and its very room; any other answer is not this conversion.
+    case 'conversation-convert':
+      return accept(
+        CompanyConversationConvert15ResponseSchema,
+        json,
+        value => value.channelId === request.conversationId && value.roomId === request.sourceRoomId
       )
 
     case 'channel-members':
@@ -733,22 +792,28 @@ export function parseTeamSpaceResponse(request: TeamSpaceRequest, json: unknown)
       )
     }
 
-    case 'conversations':
-      return accept(
+    case 'conversations': {
+      const value = accept(
         CompanyConversationDirectory15ResponseSchema,
         json,
-        value => value.conversations.every(conversation => conversation.companyId === request.companyId && digestHolds(conversation))
+        directory => directory.conversations.every(conversation => conversation.companyId === request.companyId && digestHolds(conversation))
       )
 
-    case 'read-conversation':
-      return accept(
+      return value && advertised(headers, COMPANY_GROUP_DM_CONVERSION_HEADER) ? { ...value, groupDmConversion: true as const } : value
+    }
+
+    case 'read-conversation': {
+      const value = accept(
         CompanyConversationOpen15ResponseSchema,
         json,
-        value =>
-          value.conversation.companyId === request.companyId &&
-          value.conversation.id === request.conversationId &&
-          digestHolds(value.conversation)
+        read =>
+          read.conversation.companyId === request.companyId &&
+          read.conversation.id === request.conversationId &&
+          digestHolds(read.conversation)
       )
+
+      return value && advertised(headers, COMPANY_GROUP_DM_CONVERSION_HEADER) ? { ...value, groupDmConversion: true as const } : value
+    }
 
     // An open (or an expand) is the same atomic get-or-create: the answer must be for exactly the set asked
     // for, this caller included. A conversation of another company, another set or a broken digest is a

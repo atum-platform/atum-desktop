@@ -234,35 +234,93 @@ function TeamSpaceResizeHandle({ hidden, label, panel, reset, setWidth, width }:
   )
 }
 
-export function TeamSpaceSidebarSection({ action, children, defaultOpen = true, title }: {
+/** What a dragged sidebar row carries: its Matrix room id (Mattermost's drag between categories). */
+export const TEAM_SPACE_ROOM_DRAG_TYPE = 'application/x-atum-team-space-room'
+
+function droppedRoom(event: React.DragEvent): string | undefined {
+  const value = event.dataTransfer.getData(TEAM_SPACE_ROOM_DRAG_TYPE)
+
+  return value.startsWith('!') ? value : undefined
+}
+
+function dropZone(onDropRoom: ((roomId: string) => void) | undefined, setOver: (over: boolean) => void) {
+  if (!onDropRoom) {return {}}
+
+  return {
+    onDragLeave: () => setOver(false),
+    onDragOver: (event: React.DragEvent) => {
+      if (!event.dataTransfer.types.includes(TEAM_SPACE_ROOM_DRAG_TYPE)) {return}
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+      setOver(true)
+    },
+    onDrop: (event: React.DragEvent) => {
+      setOver(false)
+      const room = droppedRoom(event)
+
+      if (!room) {return}
+      event.preventDefault()
+      event.stopPropagation()
+      onDropRoom(room)
+    }
+  }
+}
+
+export function TeamSpaceSidebarSection({ action, children, defaultOpen = true, keepContent = false, menu, muted = false,
+    onDropRoom, onOpenChange, open: controlledOpen, title }: {
   action?: ReactNode
   children: ReactNode
   defaultOpen?: boolean
+  /** The rows were already chosen for a closed section (Mattermost keeps unread rows): draw them anyway. */
+  keepContent?: boolean
+  /** The category's options ("…"), beside the add action. */
+  menu?: ReactNode
+  /** Mattermost's muted category: the heading and its rows show at reduced weight. */
+  muted?: boolean
+  /** A row dragged onto the heading is filed at the end of this section. */
+  onDropRoom?: (roomId: string) => void
+  onOpenChange?: (open: boolean) => void
+  /** Controlled open state (a category's collapse follows the account). */
+  open?: boolean
   title: string
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  const [localOpen, setLocalOpen] = useState(defaultOpen)
+  const [over, setOver] = useState(false)
+  const open = controlledOpen ?? localOpen
 
   return (
-    <section className={styles.section} data-team-space-sidebar-section>
-      <div className={styles.sectionHeader}>
-        <button aria-expanded={open} className={styles.sectionToggle} onClick={() => setOpen(value => !value)}
-          type="button">
+    <section className={styles.section} data-drop-target={over || undefined} data-muted={muted || undefined}
+      data-team-space-sidebar-section>
+      <div className={styles.sectionHeader} {...dropZone(onDropRoom, setOver)}>
+        <button aria-expanded={open} className={styles.sectionToggle} onClick={() => {
+          setLocalOpen(!open)
+          onOpenChange?.(!open)
+        }} type="button">
           <ChevronDown aria-hidden className={styles.sectionChevron} />
           <FadingLabel>{title}</FadingLabel>
         </button>
+        {menu && <span className={styles.sectionMenu} data-team-space-section-menu>{menu}</span>}
         {action && <span className={styles.sectionAction} data-team-space-section-action>{action}</span>}
       </div>
-      {open && <div className={styles.sectionContent}>{children}</div>}
+      {(open || keepContent) && <div className={styles.sectionContent}>{children}</div>}
     </section>
   )
 }
 
-export function TeamSpaceSidebarRow({ ariaLabel, disabled = false, icon, label, onPrepare, onSelect, selected = false,
-    trailing, unread = false }: {
+export function TeamSpaceSidebarRow({ ariaLabel, disabled = false, dragRoomId, icon, label, menu, muted = false, onDropRoom,
+    onPrepare, onSelect, selected = false, trailing, unread = false }: {
   ariaLabel?: string
+  /** Muted (Mattermost's muted channel): the row is greyed out. */
+  muted?: boolean
   disabled?: boolean
+  /** The row can be dragged to another category or place (its Matrix room id). */
+  dragRoomId?: string
   icon?: ReactNode
   label: string
+  /** The row's options ("…"), shown on hover or focus as in Mattermost and Slack. */
+  menu?: ReactNode
+  /** A row dropped here lands just above this one. */
+  onDropRoom?: (roomId: string) => void
   onPrepare?: () => void
   onSelect(): void
   selected?: boolean
@@ -270,15 +328,24 @@ export function TeamSpaceSidebarRow({ ariaLabel, disabled = false, icon, label, 
   /** Something is waiting here: the label is bold, as in the personal chat list. */
   unread?: boolean
 }) {
+  const [over, setOver] = useState(false)
+
   return (
-    <div className={styles.row} data-selected={selected || undefined} data-team-space-sidebar-row
-      data-unread={unread || undefined}>
+    <div className={styles.row} data-drop-target={over || undefined} data-muted={muted || undefined}
+      data-selected={selected || undefined} data-team-space-sidebar-row data-unread={unread || undefined}
+      draggable={Boolean(dragRoomId && !disabled) || undefined}
+      onDragStart={dragRoomId ? event => {
+        event.dataTransfer.setData(TEAM_SPACE_ROOM_DRAG_TYPE, dragRoomId)
+        event.dataTransfer.effectAllowed = 'move'
+      } : undefined}
+      {...dropZone(onDropRoom, setOver)}>
       <Button aria-current={selected ? 'page' : undefined} aria-label={ariaLabel} className={styles.rowButton} disabled={disabled}
         onClick={onSelect} onFocus={onPrepare} onPointerEnter={onPrepare} size="sm" variant="ghost">
         <span aria-hidden className={styles.rowIcon}>{icon}</span>
         <FadingLabel className={styles.rowLabel}>{label}</FadingLabel>
         {trailing && <span className={styles.rowTrailing}>{trailing}</span>}
       </Button>
+      {menu && <span className={styles.rowMenu} data-team-space-row-menu>{menu}</span>}
     </div>
   )
 }

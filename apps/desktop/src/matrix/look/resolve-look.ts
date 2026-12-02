@@ -58,7 +58,10 @@ export function appearanceGround(pack: LookPackPublished, appearance: 'light' | 
   return appearance === 'dark' ? (backgrounds.dark ?? backgrounds.light) : backgrounds.light
 }
 
-export function appearanceDerived(pack: LookPackPublished, appearance: 'light' | 'dark'): LookPackDerivedGround | undefined {
+export function appearanceDerived(
+  pack: LookPackPublished,
+  appearance: 'light' | 'dark'
+): LookPackDerivedGround | undefined {
   return appearance === 'dark' ? (pack.derived.dark ?? pack.derived.light) : pack.derived.light
 }
 
@@ -94,6 +97,18 @@ export function groundStyle(
   }
 
   return style
+}
+
+/**
+ * The composer's glass over a chat ground, as the phone draws it (atum-mobile `Composer.swift` `LiveGlass`:
+ * system glass over the ground). On a dark ground that glass is a light veil the art shows through, so it
+ * reads as a tint of the ground itself; the Kit's dark glass (a grey plate) does not. On a light ground the
+ * Kit's light glass is already that material. Only the tone decides; no app or pack identity.
+ */
+export function chatGlassStyle(tone: LookPackGround['tone']): LookCssProperties {
+  return tone === 'dark'
+    ? { '--look-glass': 'rgba(255, 255, 255, 0.12)', '--look-glass-edge': 'rgba(255, 255, 255, 0.16)' }
+    : { '--look-glass': 'var(--ak-glass)', '--look-glass-edge': 'var(--ak-glass-edge)' }
 }
 
 const BUBBLE_RADII: Record<LookPackRadius, string> = {
@@ -218,6 +233,7 @@ export function resolveConversationLook({
     hasIdentityColors: Boolean(tokens || accent),
     style: {
       ...(ground ? groundStyle(ground, appearanceDerived(pack!, appearance)) : {}),
+      ...(ground ? chatGlassStyle(ground.tone) : {}),
       ...identityStyle(tokens, accent)
     },
     selection: accountData

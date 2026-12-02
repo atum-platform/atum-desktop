@@ -539,10 +539,21 @@ import {
 } from './company-file-controller'
 import { readCompanyFileV2, sendCompanyFileV2 } from './company-file-controller-v2'
 import { MatrixCompanyPrivateCosNotificationAuthority } from './company-private-cos-notification-authority'
+import {
+  admitSavedMessageRows,
+  type CompanyRoomAdmissionPorts,
+  runAdmittedCompanyCommand
+} from './company-room-admission'
 import { createPresentationDispatch, createRoomCommandGuard } from './company-room-dispatch'
 import { CompanyChannelConfirmations, companyChannelOpenFailedLine, companyChannelSelectedLine } from './company-room-guard'
 import { FileCompanyStoreJournal, requestMatrixCompanyStore } from './company-store'
 import { MatrixCompanyStoreBridgeController } from './company-store-bridge'
+import {
+  handleTeamSpaceScheduled,
+  teamSpaceWave2CapabilityCache,
+  type TeamSpaceWave2Route,
+  teamSpaceWave2Routes
+} from './company-team-space-wave2'
 import { matrixConfigurationKey, matrixGoogleFullPower } from './config'
 import {
   listMatrixModelCatalog,
@@ -791,7 +802,7 @@ import {
   handleMatrixCompanyPending
 } from './main-company'
 import { handleMatrixCompanyDesktop } from './main-company-desktop'
-import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen } from './main-company-search'
+import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen, matrixCompanySearchTargets } from './main-company-search'
 import {
   admitMatrixEnrollmentSetup,
   matrixEnrollmentAuthority,
@@ -981,6 +992,7 @@ import { parseMatrixVoiceRequest } from './voice'
 import { bindMatrixVoice, matrixVoiceFramePermission, type MatrixVoiceSource } from './voice-binding'
 import { MatrixWalletController, matrixWalletCursor } from './wallet'
 import { installMatrixWindow, matrixWindowOptions } from './window'
+import { MatrixFrontPolicy, type MatrixFrontReason } from './window-focus'
 import { matrixEndedSession, matrixHumanSnapshot, matrixSavedIdentity, matrixWindowChoice } from './window-launch'
 import { MatrixWindowedLog } from './windowed-log'
 import { MatrixWordDocument } from './word-document'
@@ -1068,6 +1080,37 @@ const lookAssets = config.domain
   : undefined
 
 let ui: BrowserWindow | undefined
+// Atum comes to the front only on the person's own action (window-focus.ts, owner report 12-03).
+const frontPolicy = new MatrixFrontPolicy()
+
+/** Brings the window forward when `reason` allows it; background work never does (window-focus.ts). */
+function raiseWindow(reason: MatrixFrontReason): boolean {
+  const action = frontPolicy.decide(reason)
+  // Closed codes only: the next "it jumped to the front" report is answered from main.log.
+  console.warn(`[Matrix] window raise reason=${reason} action=${action}`)
+
+  if (action === 'none' || !ui || ui.isDestroyed()) {
+    return false
+  }
+
+  if (ui.isMinimized()) {ui.restore()}
+  ui.show()
+  ui.focus()
+
+  if (action === 'steal' && process.platform === 'darwin') {
+    app.focus({ steal: true })
+  }
+
+  return true
+}
+
+/** The person is sent to the browser for a sign-in or connect: its return may take the screen back. */
+function openSignInBrowser(url: string, options?: Electron.OpenExternalOptions): Promise<void> {
+  frontPolicy.browserTripStarted()
+
+  return shell.openExternal(url, options)
+}
+
 let microphoneConsent: (() => boolean) | undefined
 const messageLinks = new MatrixMessageLinkBroker()
 const inviteLinks = new MatrixInviteLinkBroker()
@@ -1075,10 +1118,7 @@ const inviteLinks = new MatrixInviteLinkBroker()
 function publishMatrixMessageLink(target: MatrixMessageLinkTarget): void {
   if (ui && !ui.isDestroyed()) {
     ui.webContents.send(MATRIX_MESSAGE_LINK_IPC.opened, target)
-
-    if (ui.isMinimized()) {ui.restore()}
-    ui.show()
-    ui.focus()
+    raiseWindow('deep_link')
   }
 }
 
@@ -1096,10 +1136,7 @@ function deliverMatrixMessageLink(value: unknown): boolean {
 function publishMatrixInviteLink(token: string): void {
   if (ui && !ui.isDestroyed()) {
     ui.webContents.send(MATRIX_INVITE_LINK_IPC.opened, token)
-
-    if (ui.isMinimized()) {ui.restore()}
-    ui.show()
-    ui.focus()
+    raiseWindow('deep_link')
   }
 }
 
@@ -1893,8 +1930,7 @@ const deviceApproval = new MatrixDeviceApproval({
     })
 
     notice.on('click', () => {
-      ui?.show()
-      ui?.focus()
+      raiseWindow('notification')
     })
     notice.show()
   },
@@ -1929,6 +1965,11 @@ function ownerKeyChanged() {
 }
 
 let account: MatrixAccount
+
+// Team Space Wave 2 (Atum-Company-Wire 1.13): what the installed Shell serves, read at most every five minutes.
+const teamSpaceWave2 = teamSpaceWave2CapabilityCache(() =>
+  account.teamSpaceWave2('capabilities', teamSpaceWave2Routes.capabilities(), AbortSignal.timeout(15_000)))
+
 let stopAgentScreen: (() => void) | undefined
 let lastAgentScreenScope: string | undefined
 
@@ -5904,8 +5945,7 @@ const notifications = createMatrixNotifications<Host>({
   create: options => (Notification.isSupported() ? new Notification(options) : undefined),
   privateCosBoundRoom: roomId => privateCosNotificationAuthority.has(account?.appScope(), roomId),
   open: (host, roomId) => {
-    ui?.show()
-    ui?.focus()
+    raiseWindow('notification')
     void host.queue.command({ kind: 'select', roomId }).catch(() => {})
   }
 })
@@ -5948,11 +5988,8 @@ const appMenu = createMatrixAppMenu({
   updates: app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64',
   checkForUpdates: locale => void checkForUpdatesFromMenu(locale),
   howAtumWorks: () => {
-    if (ui && !ui.isDestroyed()) {
-      if (ui.isMinimized()) {ui.restore()}
-      ui.show()
-      ui.focus()
-      ui.webContents.send(MATRIX_ORIENTATION_IPC.replay)
+    if (raiseWindow('menu')) {
+      ui!.webContents.send(MATRIX_ORIENTATION_IPC.replay)
     }
   },
   website: () => void shell.openExternal(MATRIX_MENU_WEBSITE)
@@ -6927,6 +6964,23 @@ const guardRoomCommand = createRoomCommandGuard({
   directory: companyDirectory,
   confirmsConversation: room => companyConversationConfirmations.confirms(room)
 })
+
+/** Owner-side admission for bulk company reads: main's own recent directory reads, never the renderer's list. */
+const companyRoomAdmission: CompanyRoomAdmissionPorts = {
+  rooms: () => state.rooms,
+  channelListed: (companyId, channelId, roomId, since) =>
+    companyChannelConfirmations.listsCurrently(companyId, channelId, roomId, since),
+  conversationListed: (companyId, conversationId, roomId, since) =>
+    companyConversationConfirmations.listsCurrently(companyId, conversationId, roomId, since),
+  fence: async companyId => {
+    const [channels, conversations] = await Promise.all([
+      companyChannelConfirmations.fence(companyId),
+      companyConversationConfirmations.fence(companyId)
+    ])
+
+    return { channels, conversations }
+  }
+}
 
 /** `attend` and `typing`: presentation signals that skip the idle check but not the room guard. */
 const presentationCommand = createPresentationDispatch({
@@ -17644,18 +17698,17 @@ async function resumeChatAfterSave() {
   await startHost('human')
 }
 
-/** Back to the app after a browser trip, like the old atum:// return. */
-function bringToFront() {
-  if (closing || !ui || ui.isDestroyed()) {
+/**
+ * Back to the app after a browser trip, like the old atum:// return: only for a trip the person
+ * started in this session, within a few minutes (window-focus.ts). A background reconnect or
+ * credential renewal never takes the screen.
+ */
+function bringToFront(reason: 'browser_return' | 'sign_in_finished') {
+  if (closing) {
     return
   }
 
-  ui.show()
-  ui.focus()
-
-  if (process.platform === 'darwin') {
-    app.focus({ steal: true })
-  }
+  raiseWindow(reason)
 }
 
 /** The error a signed-out window keeps: the ended session's notice, while that account waits. */
@@ -18473,8 +18526,7 @@ async function start() {
           throw new Error('matrix_pet_overlay_unavailable')
         }
 
-        ui.show()
-        ui.focus()
+        raiseWindow('pet')
 
         if (action === 'change' || action === 'size' || action === 'store' || action === 'settings') {
           ui.webContents.send(MATRIX_PET_DISPLAY_ACTION, { target, action })
@@ -18678,7 +18730,7 @@ async function start() {
         publish({ ...state, signInBrowser: true })
       }
 
-      return shell.openExternal(url)
+      return openSignInBrowser(url)
     },
     async (home, agent) => {
       await stopHost(agent === undefined ? 'agent' : `agent:${agent}`)
@@ -18710,7 +18762,7 @@ async function start() {
       // browser is back, before the code is redeemed, and says it is signing in (no longer
       // "finish in your browser"); the rest of the trip plays behind it.
       returned: () => {
-        bringToFront()
+        bringToFront('browser_return')
 
         if (state.state === 'signing_in' && !state.signInReturned) {
           publish({ ...state, signInReturned: true })
@@ -18981,13 +19033,13 @@ async function start() {
     defaultFolder: path.join(app.getPath('home'), MATRIX_ATUM_FOLDER, 'Drive'),
     reachable: () => (driveEngine ? matrixDriveReachable(driveEngine.origin) : Promise.resolve(false)),
     open: () => (driveEngine ? matrixDriveOpen(driveEngine.origin) : Promise.resolve(false)),
-    openExternal: url => shell.openExternal(url),
+    openExternal: url => openSignInBrowser(url),
     // The engine runs with the person's own Atum account token, which the app refreshes; no
     // browser sign-in (atum.drive-app-credential/1). A rotation happens only for the token the
     // engine had refused and must still resolve to the identity it pinned. Null fails closed.
     credential: (refused, owner) => account.driveCredential(refused, owner),
     // Drive's browser sign-in came back (MAS's page says "returning to Atum"): Atum is in front.
-    returned: () => bringToFront(),
+    returned: () => bringToFront('browser_return'),
     openPath: file => shell.openPath(file),
     // Drive's folder panel Share: macOS's own share menu over the open folder, which main resolved.
     shareFolder: folder => {
@@ -20719,7 +20771,7 @@ async function start() {
       account,
       resource: config.domain.resource,
       views: () => appViews,
-      openExternal: url => shell.openExternal(url),
+      openExternal: url => openSignInBrowser(url),
       openAuthorize: request => openAppAuthSheet(request, ui ?? null),
       locale: windowLocale,
       changed: () => publish(state),
@@ -20738,14 +20790,7 @@ async function start() {
       },
       // The exact return came back: focus Atum while guarded auto-confirm settles.
       returned: () => {
-        if (ui && !ui.isDestroyed()) {
-          if (ui.isMinimized()) {
-            ui.restore()
-          }
-
-          ui.show()
-          ui.focus()
-        }
+        bringToFront('browser_return')
       },
       catalogChanged: ids => command({ kind: 'appCatalog', appIds: ids }),
       stopParticipants: slug => stopAppHosts(slug),
@@ -21522,6 +21567,7 @@ async function start() {
         photo?: unknown
         companySearch?: unknown
         companySearchOpen?: unknown
+        companyScheduled?: unknown
         companyDesktop?: unknown
         aliasRequest?: unknown
         result?: unknown
@@ -21735,6 +21781,23 @@ async function start() {
         })
       }
 
+      if (request?.kind === 'company-scheduled') {
+        return handleTeamSpaceScheduled(request.companyScheduled, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          available: () => Boolean(state.identity && account.appScope()),
+          capabilities: () => teamSpaceWave2.get(),
+          targets: async (companyId: string) => matrixCompanySearchTargets(
+            await readCompanyChannelDirectory(account, companyId, AbortSignal.timeout(15_000)),
+            await account.company({ action: 'conversations', companyId }, AbortSignal.timeout(15_000)) as CompanyConversationDirectory15Response
+          ),
+          call: (companyId: string, route: TeamSpaceWave2Route) => account.teamSpaceWave2(companyId, route, AbortSignal.timeout(15_000))
+        })
+      }
+
       if (request?.kind === 'company-search' || request?.kind === 'company-search-open') {
         const context = {
           event,
@@ -21758,7 +21821,13 @@ async function start() {
               return null
             }
           },
-          sdk: (value: MatrixSdkCommand) => command(value, 30_000)
+          sdk: (value: MatrixSdkCommand) => command(value, 30_000),
+          wave2: {
+            capabilities: () => teamSpaceWave2.get(),
+            invalidate: () => teamSpaceWave2.invalidate(),
+            call: (companyId: string, route: TeamSpaceWave2Route) => account.teamSpaceWave2(companyId, route, AbortSignal.timeout(15_000)),
+            ownUserId: () => state.identity?.userId
+          }
         }
 
         return request.kind === 'company-search'
@@ -25618,6 +25687,17 @@ async function start() {
         // One check for every membership command, here and in main's own (an app bot's invitation): see the guard.
         await guardRoomCommand(input.kind, 'roomId' in input ? input.roomId : undefined)
 
+        // Bulk company reads and Saved: main reads the company's directories again for this command (a fence) and keeps
+        // only rooms that read admits, before the homeserver is read and again on the answer (admission can end
+        // meanwhile). A confirmation from before a reconnect never counts. The renderer's list is a request.
+        if (input.kind === 'companyMentions' || input.kind === 'companyMarkRead' || input.kind === 'companyThreadsMore') {
+          return runAdmittedCompanyCommand(companyRoomAdmission, input, roomIds => command({ ...input, roomIds }))
+        }
+
+        if (input.kind === 'savedMessagesRead') {
+          return admitSavedMessageRows(companyRoomAdmission, await command(input))
+        }
+
         const commandRoom = 'roomId' in input ? state.rooms.find(room => room.id === input.roomId) : undefined
         const companyRoom = commandRoom?.roomType === MATRIX_COMPANY_CHANNEL_TYPE ? commandRoom : undefined
         const teamSpaceRoom = isTeamSpaceRoom(commandRoom) ? commandRoom : undefined
@@ -26234,7 +26314,7 @@ async function start() {
             desktopServices?.capture({ name: 'matrix_signin_finished', properties: { outcome: 'completed' } })
             // Already in front since the browser came back (the account's `returned`); again
             // here in case the person moved away meanwhile. Repeating it is harmless.
-            bringToFront()
+            bringToFront('sign_in_finished')
 
             if (config.domain) {
               startupState = { step: 'assistant', state: 'working' }
@@ -26625,12 +26705,12 @@ if (stagedRecovery === 'exiting') {
 
     if (invite) {deliverMatrixInviteLink(invite)}
 
-    ui?.show()
-    ui?.focus()
+    // A link in the argv raised the window above (`deep_link`). Without one, the binary was run by
+    // a sidecar or script (a Finder/Dock reopen arrives as `activate` on macOS): stay where we are.
+    raiseWindow('second_instance')
   })
   app.on('activate', () => {
-    ui?.show()
-    ui?.focus()
+    raiseWindow('dock')
   })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {

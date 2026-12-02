@@ -44,11 +44,54 @@ export function readRoomNotificationMode(client: MatrixClient, room: Room): Matr
 
   const defaultRule = client.pushRules.global.underride?.find(rule => rule.rule_id === defaultId)
 
+  const level = rules.room?.enabled ? (notifies(rules.room) ? 'all' : 'mentions') : 'inherit'
+  const muted = rules.off.some(rule => rule.enabled)
+
   return {
-    mode: rules.off.some(rule => rule.enabled)
-      ? 'nothing'
-      : rules.room?.enabled ? (notifies(rules.room) ? 'all' : 'mentions') : 'inherit',
-    defaultLevel: defaultRule?.enabled && notifies(defaultRule) ? 'all' : 'mentions'
+    mode: muted ? 'nothing' : level,
+    defaultLevel: defaultRule?.enabled && notifies(defaultRule) ? 'all' : 'mentions',
+    ...(muted ? { underlying: level } : {})
+  }
+}
+
+/**
+ * Mattermost's Mute as a switch over the level: muting adds Matrix's mute (an override with no
+ * actions, matched ahead of the room rule) and leaves the room's own rule in place; unmuting removes
+ * only that override, so the level picked before (All, Mentions, Default) comes back as it was.
+ * A rule already gone counts as cleared.
+ */
+export async function writeRoomMute(client: MatrixClient, roomId: string, muted: boolean, active: () => boolean) {
+  const rules = roomRules(await client.getPushRules(), roomId)
+
+  const requireActive = () => {
+    if (!active()) {
+      throw new Error('matrix_mute_unavailable')
+    }
+  }
+
+  requireActive()
+
+  if (muted) {
+    await client.addPushRule(GLOBAL, PushRuleKind.Override, roomId, {
+      conditions: [{ kind: ConditionKind.EventMatch, key: 'room_id', pattern: roomId }],
+      actions: []
+    })
+
+    if (rules.off.some(rule => rule.rule_id === roomId && !rule.enabled)) {
+      requireActive()
+      await client.setPushRuleEnabled(GLOBAL, PushRuleKind.Override, roomId, true)
+    }
+
+    return
+  }
+
+  for (const rule of rules.off) {
+    requireActive()
+    await client.deletePushRule(GLOBAL, PushRuleKind.Override, rule.rule_id).catch(error => {
+      if (error?.errcode !== 'M_NOT_FOUND') {
+        throw error
+      }
+    })
   }
 }
 

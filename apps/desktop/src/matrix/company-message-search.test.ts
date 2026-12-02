@@ -2,10 +2,11 @@ import { EventType, MatrixEvent, MsgType } from 'matrix-js-sdk'
 import { describe, expect, it, vi } from 'vitest'
 
 import { MATRIX_COMPANY_CHANNEL_BINDING, MATRIX_COMPANY_CHANNEL_TYPE } from '../../shared/matrix-company-channel-room'
+import { MATRIX_COMPANY_FILE } from '../../shared/matrix-company-files'
 import type { MatrixCompanyMessageSearchTarget } from '../../shared/matrix-company-search'
 import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
 
-import { companyMessageRoom, openCompanyMessage, searchCompanyMessages } from './company-message-search'
+import { companyMessageRoom, openCompanyMessage, resolveCompanySearchHits, searchCompanyMessages } from './company-message-search'
 
 const companyId = '00000000-0000-4000-8000-4423c334534f'
 const channelId = '00000000-0000-4000-8000-a6350151b493'
@@ -157,7 +158,7 @@ describe('company exact message search', () => {
     expect(searchRoomEvents).toHaveBeenCalledWith(expect.objectContaining({ term: 'launch plan' }))
   })
 
-  it('applies before: and after: to loaded message timestamps', async () => {
+  it('applies before: and after: to loaded message timestamps, each leaving its own day out (Mattermost)', async () => {
     const inside = event('$inside', roomId, 'Launch plan')
     inside.event.origin_server_ts = new Date(2026, 9, 30, 12).getTime()
     const outside = event('$outside', roomId, 'Launch plan')
@@ -168,9 +169,28 @@ describe('company exact message search', () => {
     })) } as never
 
     await expect(searchCompanyMessages(client, { kind: 'companyMessageSearch', companyId,
-      query: 'launch after:2026-10-30 before:2026-10-31', limit: 25, rooms: [target()] })).resolves.toMatchObject({
+      query: 'launch after:2026-10-29 before:2026-10-31', limit: 25, rooms: [target()] })).resolves.toMatchObject({
       coverage: { source: 'server' }, results: [{ eventId: '$inside' }]
     })
+    await expect(searchCompanyMessages(client, { kind: 'companyMessageSearch', companyId,
+      query: 'launch on:2026-10-31', limit: 25, rooms: [target()] })).resolves.toMatchObject({
+      results: [{ eventId: '$outside' }]
+    })
+  })
+
+  it('leaves out -from: people on the server and in the answer', async () => {
+    const joined = room(roomId, channelId)
+    const mine = event('$mine', roomId, 'Launch plan')
+    mine.event.sender = '@me:test'
+    const searchRoomEvents = vi.fn(async () => ({ results: [event(), mine].map(value => ({ context: { getEvent: () => value } })), highlights: [] }))
+    const client = { getRoom: () => joined, getUserId: () => '@me:test', searchRoomEvents } as never
+
+    const value = await searchCompanyMessages(client, {
+      kind: 'companyMessageSearch', companyId, query: 'launch -from:me', limit: 25, rooms: [target()]
+    })
+
+    expect(value.results.map(result => result.eventId)).not.toContain('$mine')
+    expect(searchRoomEvents).toHaveBeenCalledWith(expect.objectContaining({ filter: expect.objectContaining({ not_senders: ['@me:test'] }) }))
   })
 
   it('maps from: and in: onto Matrix sender and room filters when one plain term stays server-side', async () => {
@@ -180,7 +200,7 @@ describe('company exact message search', () => {
 
     await expect(searchCompanyMessages(client, {
       kind: 'companyMessageSearch', companyId, query: 'launch from:@lan in:#general', limit: 25,
-      senderUserId: '@avery:test', rooms: [target()]
+      senderUserIds: ['@avery:test'], rooms: [target()]
     })).resolves.toMatchObject({ results: [{ eventId: '$message' }], coverage: { source: 'server' } })
     expect(searchRoomEvents).toHaveBeenCalledWith(expect.objectContaining({
       term: 'launch', filter: expect.objectContaining({ rooms: [roomId], senders: ['@avery:test'] })
@@ -346,5 +366,69 @@ describe('company exact message search', () => {
     expect(() => companyMessageRoom({ getRoom: () => room(roomId, channelId, 'leave') } as never, {
       kind: 'companyMessageSelect', companyId, channelId, roomId
     })).toThrow('matrix_company_search_unavailable')
+  })
+})
+
+describe('Wave 2 Shell search hits', () => {
+  const fileId = '00000000-0000-4000-8000-00000000f11e'
+
+  const reply = new MatrixEvent({ type: EventType.RoomMessage, event_id: '$reply', room_id: roomId, sender: '@avery:test',
+    origin_server_ts: 200, content: { msgtype: MsgType.Text, body: 'old text', 'm.relates_to': { rel_type: 'm.thread', event_id: '$root' } } })
+
+  const upload = new MatrixEvent({ type: EventType.RoomMessage, event_id: '$upload', room_id: roomId, sender: '@avery:test',
+    origin_server_ts: 300, content: { msgtype: MsgType.File, body: 'budget.pdf', info: { mimetype: 'application/pdf', size: 10 },
+      [MATRIX_COMPANY_FILE]: { v: 2, file_id: fileId } } })
+
+  function client(fetched: Record<string, unknown> = {}) {
+    const joined = Object.assign(room(roomId, channelId, 'join', [upload]), {
+      findEventById: (id: string) => id === '$reply' ? reply : undefined
+    })
+
+    const left = Object.assign(room(otherRoomId, otherChannelId, 'leave'), { findEventById: () => undefined })
+
+    return {
+      getRoom: (id: string) => id === roomId ? joined : id === otherRoomId ? left : null,
+      fetchRoomEvent: vi.fn(async (_room: string, id: string) => {
+        if (!fetched[id]) {throw new Error('M_NOT_FOUND')}
+
+        return fetched[id]
+      })
+    }
+  }
+
+  it('re-reads message hits from the joined room: thread root from the event, text from the Shell', async () => {
+    const value = client({ $old: { type: EventType.RoomMessage, event_id: '$old', room_id: roomId, sender: '@me:test',
+      origin_server_ts: 50, content: { msgtype: MsgType.Text, body: 'launch plan' } } })
+
+    const results = await resolveCompanySearchHits(value as never, {
+      kind: 'companySearchHits', companyId, query: 'launch', tab: 'messages',
+      rooms: [target(), target(otherChannelId, otherRoomId)],
+      hits: [
+        { roomId, eventId: '$reply', body: 'launch text after an edit' },
+        { roomId, eventId: '$old' },
+        { roomId, eventId: '$purged' },
+        { roomId: otherRoomId, eventId: '$elsewhere' },
+        { roomId: '!not-in-directory:test', eventId: '$x' }
+      ]
+    })
+
+    expect(results).toEqual([
+      { channelId, roomId, channelName: 'general', eventId: '$reply', sender: '@avery:test', at: 200, threadRootId: '$root',
+        snippet: 'launch text after an edit' },
+      { channelId, roomId, channelName: 'general', eventId: '$old', sender: '@me:test', at: 50, snippet: 'launch plan' }
+    ])
+  })
+
+  it('finds a v2 file hit in loaded history by its file, and applies the file type', async () => {
+    const value = client()
+
+    const base = { kind: 'companySearchHits' as const, companyId, query: 'budget', tab: 'files' as const, rooms: [target()],
+      hits: [{ roomId, fileId }, { roomId, fileId: '00000000-0000-4000-8000-0000000000ff' }] }
+
+    await expect(resolveCompanySearchHits(value as never, base)).resolves.toEqual([
+      { channelId, roomId, channelName: 'general', eventId: '$upload', sender: '@avery:test', at: 300, snippet: 'budget.pdf',
+        file: { name: 'budget.pdf', type: 'pdfs', mimeType: 'application/pdf', size: 10 } }
+    ])
+    await expect(resolveCompanySearchHits(value as never, { ...base, fileType: 'images' })).resolves.toEqual([])
   })
 })

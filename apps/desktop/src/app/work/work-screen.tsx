@@ -89,7 +89,9 @@ export function WorkScreen({
 
   const sidebar = useWorkSidebar(bridge, active && view === 'ready')
   const settingsTrip = useWorkSettingsTrip(bridge, projection, active)
-  // The view fills this section from its left edge, so the list's edge in the view is its edge here.
+  // The view fills this section from its left edge, so the list's edge in the view is its edge here. The title
+  // bar's leading cluster spans the list and the thread's name starts over the thread's card, as Chats names the
+  // agent over its main card (styles.css, `--atum-left-panel-edge`, shared with Team space).
   const roster = sidebar?.open && sidebar.edge > 0 ? sidebar.edge : undefined
 
   // Coming back to the window re-reads the balance, so "Add Protons" leaves after a top-up.
@@ -136,7 +138,7 @@ export function WorkScreen({
             windowControls={windowControls}
           >
             <div className="flex min-w-0 items-center gap-3">
-              <WorkTitle copy={copy} />
+              <WorkTitle copy={copy} thread={projection.view === 'ready' ? sidebar?.thread : null} />
             </div>
           </AtumMainHeaderSurface>
           {owner && <MatrixGoogleWorkWriteProposals key={owner} owner={owner} />}

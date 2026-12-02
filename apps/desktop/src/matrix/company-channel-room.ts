@@ -22,6 +22,8 @@ import {
 
 import { findBoundRoom } from './joined-room-discovery'
 
+const ADOPTION = 'io.atum.company_channel_adoption'
+
 const denied = (): never => { throw new Error('matrix_company_channel_room_required') }
 const userId = (value: string) => /^@[!-9;-~]{1,255}:[!-~]{1,255}$/.test(value)
 const roomId = (value: string) => /^![!-9;-~]{1,255}:[!-~]{1,255}$/.test(value)
@@ -122,14 +124,28 @@ async function state(
 
   if (events.some(event => event.type === EventType.RoomEncryption && event.state_key === '')) {denied()}
   const creation = read(EventType.RoomCreate)
+  const adopted = input.adoption
   const binding = companyChannelRoomBinding(creation.content, creation.sender)
+  const origin = adopted && companyRoomTargetBinding(creation.content, creation.sender)
+  const originMatches = adopted && origin && origin.companyId === input.companyId &&
+    origin.managerUserId === input.managerUserId && origin.target.kind === 'conversation' &&
+    origin.target.conversationKind === 'group_dm' && origin.target.conversationId === input.channelId &&
+    origin.target.participantSetDigest === adopted.participantSetDigest
+  const adoptionEvents = events.filter(event => event.type === ADOPTION && event.state_key === '')
+  const marker = adoptionEvents[0]
+  const adoptionMarked = marker !== undefined
+
+  if (adoptionEvents.length > 1 || adoptionMarked && (!adopted || marker.sender !== input.managerUserId ||
+      marker.content.channelId !== input.channelId || marker.content.participantSetDigest !== adopted.participantSetDigest)) {
+    denied()
+  }
   const history = read(EventType.RoomHistoryVisibility).content.history_visibility
   const joinRule = read(EventType.RoomJoinRules).content.join_rule
   const guest = read(EventType.RoomGuestAccess).content.guest_access
   const power = read(EventType.RoomPowerLevels).content
   const expectedEventsDefault = posting === 'archived_read_only' ? 100 : 0
 
-  if (!binding || !sameBinding(binding, input) || creation.content.predecessor !== undefined ||
+  if (!(adopted ? originMatches : binding && sameBinding(binding, input)) || creation.content.predecessor !== undefined ||
       creation.content.additional_creators !== undefined || history !== 'shared' || joinRule !== 'invite' ||
       guest !== 'forbidden' || !object(power.users) || power.users[input.managerUserId] !== 100 ||
       Object.entries(power.users).some(([id, level]) =>
@@ -154,11 +170,14 @@ async function state(
 
   const roomDigest = await sha256([
     MATRIX_COMPANY_CHANNEL_ROOM_VERSION,
-    MATRIX_COMPANY_CHANNEL_TYPE,
+    adopted ? MATRIX_COMPANY_CONVERSATION_TYPE : MATRIX_COMPANY_CHANNEL_TYPE,
     input.companyId,
     input.channelId,
+    ...(adopted ? ['group_dm', adopted.participantSetDigest] : []),
     input.managerUserId
   ])
+
+  if (adopted && roomDigest !== adopted.roomDigest) {denied()}
 
   const policyWitness = await sha256([
     MATRIX_COMPANY_CHANNEL_ROOM_VERSION,
@@ -184,7 +203,7 @@ async function state(
   const topic = typeof topical?.content.topic === 'string' ? topical.content.topic : ''
   const avatar = typeof avatars[0]?.content.url === 'string' ? avatars[0].content.url : null
 
-  return { members, power, name, topic, avatarUri: avatar, witness: { roomId: input.roomId, roomDigest, policyWitness } }
+  return { members, power, name, topic, avatarUri: avatar, adoptionMarked, witness: { roomId: input.roomId, roomDigest, policyWitness } }
 }
 
 export async function createCompanyChannelRoom(
@@ -258,7 +277,7 @@ async function verifiedCompanyChannelRoom(
   const current = await state(client, input, active, input.posting)
   const allowed = new Set([input.managerUserId, ...input.memberUserIds])
 
-  if (current.members.some(event => ['join', 'invite', 'knock'].includes(String(event.content.membership)) &&
+  if ((input.adoption && !current.adoptionMarked) || current.members.some(event => ['join', 'invite', 'knock'].includes(String(event.content.membership)) &&
       !allowed.has(event.state_key)) || input.memberUserIds.some(id => !current.members.some(event =>
         event.state_key === id && ['join', 'invite'].includes(String(event.content.membership)))) ||
       input.bannedUserIds.some(id => !current.members.some(event =>
@@ -297,6 +316,15 @@ export async function reconcileCompanyChannelRoom(
 
   if (client.getUserId() !== input.managerUserId) {denied()}
   let current = await state(client, input, active)
+
+  if (input.adoption && !current.adoptionMarked) {
+    if (!active()) {denied()}
+    await client.sendStateEvent(input.roomId, ADOPTION as never, {
+      channelId: input.channelId, participantSetDigest: input.adoption.participantSetDigest
+    } as never, '')
+    current = await state(client, input, active)
+    if (!current.adoptionMarked) {denied()}
+  }
   const allowed = new Set([input.managerUserId, ...input.memberUserIds])
   const expectedEventsDefault = input.posting === 'archived_read_only' ? 100 : 0
 
@@ -461,7 +489,8 @@ async function conversationState(
 
     return found[0]!
   }
-  if (events.some(event => event.type === EventType.RoomEncryption && event.state_key === '')) {denied()}
+  if (events.some(event => (event.type === EventType.RoomEncryption || event.type === ADOPTION) &&
+    event.state_key === '')) {denied()}
   const creation = read(EventType.RoomCreate)
   const binding = companyRoomTargetBinding(creation.content, creation.sender)
   const history = read(EventType.RoomHistoryVisibility).content.history_visibility

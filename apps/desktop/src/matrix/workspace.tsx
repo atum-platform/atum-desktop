@@ -4,8 +4,8 @@ import { type ComponentProps, type ReactNode, useCallback, useEffect, useRef } f
 import { EmptyState } from '@/components/ui/empty-state'
 import { useI18n } from '@/i18n'
 
-import type { MatrixCompanyThread } from '../../shared/matrix'
-import type { MatrixCompanyActivityItem } from '../../shared/matrix-company-activity'
+import { MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX, type MatrixCompanyThread } from '../../shared/matrix'
+import { type MatrixCompanyActivityItem, type MatrixCompanyMentionsPage, parseMatrixCompanyMentionsPage } from '../../shared/matrix-company-activity'
 import type { MatrixCompanyMessageSearchResult } from '../../shared/matrix-company-search'
 import { matrixDraftKey, type MatrixDraftRecord } from '../../shared/matrix-drafts'
 import type { MatrixMessageLinkTarget } from '../../shared/matrix-message-link'
@@ -263,31 +263,79 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     })
   }, [accountKey, onOpenConversation, props.snapshot.drafts?.records, props.snapshot.rooms, selectCompanyRoom])
 
-  const purgeCompanyDraft = useCallback(async (draft: MatrixDraftRecord) => {
+  // 'pending': main queued the deletion on this device (offline), so the draft is still there for now (review round 6).
+  const purgeCompanyDraft = useCallback(async (draft: MatrixDraftRecord): Promise<'saved' | 'pending'> => {
     const fencedIdentity = props.snapshot.identity
 
     if (!fencedIdentity || accountKeyRef.current !== accountKey) {
       throw new Error('MATRIX_ACCOUNT_CHANGED')
     }
 
-    await runMatrixCommand({
+    const delivery = await runMatrixCommand({
       kind: 'draft',
       identity: fencedIdentity,
       roomId: draft.room_id,
       ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {}),
-      text: ''
+      text: '',
+      // Only the version this window saw: a newer edit from another device survives.
+      expectedUpdatedAt: draft.updated_at
     })
 
     if (accountKeyRef.current !== accountKey) {
       throw new Error('MATRIX_ACCOUNT_CHANGED')
     }
+
+    return (delivery as { status?: unknown } | null)?.status === 'pending' ? 'pending' : 'saved'
   }, [accountKey, props.snapshot.identity])
+
+  // Mattermost's "Send now" from Drafts: the same send a composer makes, to the draft's still-joined room or
+  // thread, then the draft is cleared on every device.
+  const sendCompanyDraft = useCallback(async (draft: MatrixDraftRecord) => {
+    const room = props.snapshot.rooms.find(value => value.id === draft.room_id)
+    const body = draft.text.trim()
+
+    if (!body || room?.membership !== 'join' || !(room.companyChannel ?? room.companyConversation) || accountKeyRef.current !== accountKey) {
+      throw new Error('MATRIX_COMPANY_DRAFT_UNAVAILABLE')
+    }
+
+    await runMatrixCommand({ kind: 'send', roomId: draft.room_id, body, ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {}) })
+    await purgeCompanyDraft(draft)
+  }, [accountKey, props.snapshot.rooms, purgeCompanyDraft])
 
   const readCompanyThread = useCallback(async (thread: MatrixCompanyThread, isCurrent?: () => boolean) => {
     if (!currentCompanyThreadRoom(thread, isCurrent) || isCurrent?.() === false) {return}
     await runMatrixCommand({ kind: 'threadRead', roomId: thread.roomId, rootId: thread.root.id })
     if (accountKeyRef.current !== accountKey) {throw new Error('MATRIX_ACCOUNT_CHANGED')}
   }, [accountKey, currentCompanyThreadRoom])
+
+  // Mattermost's Recent mentions, older than the synced tail: the SDK reads the server's highlights.
+  const loadOlderCompanyMentions = useCallback(async (
+    companyId: string,
+    roomIds: readonly string[],
+    from?: string
+  ): Promise<MatrixCompanyMentionsPage> => {
+    const ids = roomIds.slice(0, MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX)
+
+    if (!ids.length) {return { items: [] }}
+    const result = await runMatrixCommand({ kind: 'companyMentions', companyId, roomIds: ids, ...(from ? { from } : {}) })
+    if (accountKeyRef.current !== accountKey) {throw new Error('MATRIX_ACCOUNT_CHANGED')}
+    const page = parseMatrixCompanyMentionsPage(result)
+
+    if (!page) {throw new Error('MATRIX_COMPANY_ACTIVITY_UNAVAILABLE')}
+
+    return page
+  }, [accountKey])
+
+  // Older threads of the company's authorized rooms, one page each from the standard `/threads` list.
+  const loadOlderCompanyThreads = useCallback(async (companyId: string, roomIds: readonly string[]) => {
+    const ids = roomIds.slice(0, MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX)
+
+    if (!ids.length) {return false}
+    const result = await runMatrixCommand({ kind: 'companyThreadsMore', companyId, roomIds: ids })
+    if (accountKeyRef.current !== accountKey) {throw new Error('MATRIX_ACCOUNT_CHANGED')}
+
+    return Boolean(result && typeof result === 'object' && (result as { hasMore?: unknown }).hasMore === true)
+  }, [accountKey])
 
   const followCompanyThread = useCallback(async (
     thread: MatrixCompanyThread,
@@ -402,6 +450,8 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       onAcceptPrivateCosInvite={acceptPrivateCosInvitation}
       onChannelVisibilityChange={onChannelVisibilityChange}
       onFollowCompanyThread={followCompanyThread}
+      onLoadOlderCompanyMentions={loadOlderCompanyMentions}
+      onLoadOlderCompanyThreads={loadOlderCompanyThreads}
       onOpenActivityItem={openCompanyActivity}
       onOpenChannel={openCompanyChannel}
       onOpenCompanyDraft={openCompanyDraft}
@@ -417,6 +467,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       onPurgeCompanyDraft={purgeCompanyDraft}
       onReadCompanyThread={readCompanyThread}
       onRejectPrivateCosRoom={rejectPrivateCosRoom}
+      onSendCompanyDraft={sendCompanyDraft}
       preferredCompanyId={
         props.snapshot.rooms.find(room => room.id === props.snapshot.roomId)?.companyChannel?.companyId ??
         props.snapshot.rooms.find(room => room.id === props.snapshot.roomId)?.companyConversation?.companyId ??
@@ -426,9 +477,11 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       projectReaderEnabled={Boolean(props.snapshot.companyProjectReaderEnabled)}
       projectsEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
       projectSourcesEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
+      redactedEventIds={props.snapshot.redactedEventIds}
       rooms={props.snapshot.rooms}
       savedMessages={props.snapshot.savedMessages}
       searchEnabled
+      teamSpaceSidebar={props.snapshot.teamSpaceSidebar}
       threads={props.snapshot.companyThreads}
     />
   )
