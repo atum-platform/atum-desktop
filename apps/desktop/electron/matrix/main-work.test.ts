@@ -7,8 +7,10 @@ import type { IpcMainInvokeEvent } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkAttentionSnapshot, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
-import { workSessionPaths } from '../work/session'
+import { type OpenOwnerView, WorkSession, workSessionPaths } from '../work/session'
+import { WorkHost } from '../work/sidecar/host'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
+import { WorkT3McpPublication } from '../work/sidecar/t3-mcp'
 
 import { matrixRosterAgentAnswersInCloud } from './cloud-agent-placement'
 import { createMatrixWork, MATRIX_WORK_MODEL_ROLE, type MatrixWorkDeps, readWorkAccess, WORK_MIN_AVAILABLE_MICRO_PROTONS, WorkModelKeys } from './main-work'
@@ -405,6 +407,48 @@ describe('createMatrixWork', () => {
     // This fixture has no T3 executable, so the cleanup attempt reports a safe failure code.
     await work.revokeT3Mcp(deps.localDeviceServiceId()!)
     expect(logs).toEqual(['[atum-work] t3_mcp_native_revoke_failed'])
+  })
+
+  it('waits for the current Work incarnation to have an owner session before refreshing MCP', async () => {
+    const { work, deps } = build({
+      sessionFromPartition: () => ({ fetch: async () => new Response(null, { status: 401 }) }) as never
+    }, true)
+    const running = {
+      id: 'first', accountKey: deps.scope()!.accountKey, generation: 1, origin: 'http://127.0.0.1:8123',
+      home: deps.home, pid: 1, exited: new Promise<void>(() => {}), takePairingUrl: () => undefined
+    }
+    let finishPairing!: (outcome: OpenOwnerView) => void
+    const ownerView = vi.spyOn(WorkSession.prototype, 'openOwnerView')
+      .mockReturnValue(new Promise(resolve => {finishPairing = resolve}))
+    const current = vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(running)
+    const refresh = vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockResolvedValue(undefined)
+    const enableReporting = () => work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
+
+    try {
+      await work.activate()
+      const opening = handlers.get(MATRIX_WORK_IPC.request)!({}, { kind: 'open' })
+      expect(ownerView).toHaveBeenCalledOnce()
+
+      await enableReporting()
+      expect(refresh).not.toHaveBeenCalled()
+
+      finishPairing({ state: 'paired', incarnation: running, view: { onClosed: () => {} } as never })
+      await opening
+      expect(refresh).toHaveBeenCalledOnce()
+
+      await enableReporting()
+      expect(refresh).toHaveBeenCalledTimes(2)
+
+      current.mockReturnValue({ ...running, id: 'replacement' })
+      await enableReporting()
+      expect(refresh).toHaveBeenCalledTimes(2)
+    } finally {
+      finishPairing({ state: 'failed', reason: 'test_cleanup' })
+      await work.quit()
+      ownerView.mockRestore()
+      current.mockRestore()
+      refresh.mockRestore()
+    }
   })
 
   it('clears the remembered desktop link only when the owner turns Work back on', async () => {
