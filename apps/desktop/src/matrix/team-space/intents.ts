@@ -11,25 +11,43 @@ export type CompanyTarget = { slot: number } | { step: 1 | -1 }
  * pending-change journal, so a request is a note left here, never a second place that sends.
  */
 export type TeamSpaceIntent =
-  | { kind: 'browse-channels' }
+  /** `/join name`: that channel when the person is already in it, else Browse channels searched for the name. */
+  | { kind: 'browse-channels'; query?: string }
   | { kind: 'create-channel' }
   | { kind: 'invite-members' }
   /** `field` opens the details on that field (the channel intro's "Add a description"). */
-  | { kind: 'channel-details'; channelId: string; field?: 'purpose' }
+  | { kind: 'channel-details'; channelId: string; field?: 'purpose' | 'topic' | 'name'; value?: string }
   | { kind: 'channel-members'; channelId: string }
   | { kind: 'add-people'; channelId: string }
   | { kind: 'leave-channel'; channelId: string }
   | { kind: 'archive-channel'; channelId: string }
+  /** Wave 1: convert a channel between public and private. */
+  | { kind: 'channel-visibility'; channelId: string }
   | { kind: 'restore-channel'; channelId: string }
   | { kind: 'conversation-add-people'; conversationId: string }
   | { kind: 'conversation-hide'; conversationId: string }
   | { kind: 'switch-company'; to: CompanyTarget }
+  /** `/search words`: the company search pane, asked for those words. */
+  | { kind: 'search'; query: string }
+  /**
+   * `/msg @someone words`: the direct message with that person (New message with them chosen when there is none yet),
+   * and the words sent there once it is open (Mattermost's /msg). Words travel only through `handOffTeamSpaceIntent`.
+   */
+  | { kind: 'new-message'; handle?: string; message?: string }
   /** A Chief of Staff thread line said the company is out of Protons: the owner opens its wallet. */
   | { kind: 'open-wallet'; companyId: string }
+
+/** The workspace's answer to a hand-off: it took the words, could not take them, or already has a `/msg` waiting. */
+export type TeamSpaceHandOff = 'taken' | 'not_taken' | 'busy'
 
 export interface TeamSpaceIntentRequest {
   id: number
   intent: TeamSpaceIntent
+  /**
+   * Present on a hand-off (`handOffTeamSpaceIntent`): the workspace answers once. Returns whether it now owns the words
+   * (only for `taken`, and false once the sender has kept them).
+   */
+  settle?: (answer: TeamSpaceHandOff) => boolean
 }
 
 export const $teamSpaceIntent = atom<TeamSpaceIntentRequest | undefined>(undefined)
@@ -38,6 +56,31 @@ let sequence = 0
 
 export function requestTeamSpaceIntent(intent: TeamSpaceIntent): void {
   $teamSpaceIntent.set({ id: ++sequence, intent })
+}
+
+/**
+ * An intent that carries the person's words (`/msg @someone words`). Exactly one side owns the words at any time:
+ * resolves `taken` once the workspace has taken them; `not_taken` when it refused them or did not answer in time (no
+ * workspace on screen, a change being sent); `busy` while another `/msg` still waits to go. Unless taken the sender
+ * keeps them, and a late acceptance is refused.
+ */
+export function handOffTeamSpaceIntent(intent: TeamSpaceIntent, waitMs = 1_500): Promise<TeamSpaceHandOff> {
+  return new Promise(resolve => {
+    let open = true
+
+    const close = (answer: TeamSpaceHandOff) => {
+      if (!open) {return false}
+
+      open = false
+      clearTimeout(timer)
+      resolve(answer)
+
+      return answer === 'taken'
+    }
+
+    const timer = setTimeout(() => close('not_taken'), waitMs)
+    $teamSpaceIntent.set({ id: ++sequence, intent, settle: close })
+  })
 }
 
 /**

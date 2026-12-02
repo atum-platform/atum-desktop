@@ -31,10 +31,17 @@ export interface MatrixCompanyRoomTargetInput extends MatrixCompanyRoomTargetBin
   avatarUri?: string | null
 }
 
+/** Exact origin carried by the trusted platform lifecycle for a bound room. */
+export interface MatrixCompanyChannelAdoption {
+  participantSetDigest: string
+  roomDigest: string
+}
+
 export interface MatrixCompanyChannelRoomBinding {
   companyId: string
   channelId: string
   managerUserId: string
+  adoption?: MatrixCompanyChannelAdoption
 }
 
 /** Human members + readers a pass may invite, and exclusions + possible grants it must ban. */

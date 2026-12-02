@@ -316,9 +316,20 @@ describe('channel abilities', () => {
       // Invitation is how a private channel is joined; a public one is joined, not invited to.
       addPeople: false,
       removeMembers: true,
-      seeMembers: true
+      seeMembers: true,
+      makePrivate: true,
+      makePublic: false
     })
     expect(channelAbilities(full, 'member', channel({ visibility: 'private' })).addPeople).toBe(true)
+  })
+
+  it('changes visibility as the Wave 1 authority allows: creator or admin to private, admin only to public', () => {
+    expect(channelAbilities(full, 'member', channel({})).makePrivate).toBe(false)
+    expect(channelAbilities(full, 'admin', channel({})).makePrivate).toBe(true)
+    expect(channelAbilities(full, 'owner', channel({ systemKey: 'default' })).makePrivate).toBe(false)
+    expect(channelAbilities(full, 'member', channel({ visibility: 'private', ownedByViewer: true })).makePublic).toBe(false)
+    expect(channelAbilities(full, 'admin', channel({ visibility: 'private' })).makePublic).toBe(true)
+    expect(channelAbilities(full, 'admin', channel({ visibility: 'private', state: 'archived' })).makePublic).toBe(false)
   })
 
   it('#general is public, auto-joined and can be neither left nor archived, whatever the actions say', () => {

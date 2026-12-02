@@ -539,10 +539,21 @@ import {
 } from './company-file-controller'
 import { readCompanyFileV2, sendCompanyFileV2 } from './company-file-controller-v2'
 import { MatrixCompanyPrivateCosNotificationAuthority } from './company-private-cos-notification-authority'
+import {
+  admitSavedMessageRows,
+  type CompanyRoomAdmissionPorts,
+  runAdmittedCompanyCommand
+} from './company-room-admission'
 import { createPresentationDispatch, createRoomCommandGuard } from './company-room-dispatch'
 import { CompanyChannelConfirmations, companyChannelOpenFailedLine, companyChannelSelectedLine } from './company-room-guard'
 import { FileCompanyStoreJournal, requestMatrixCompanyStore } from './company-store'
 import { MatrixCompanyStoreBridgeController } from './company-store-bridge'
+import {
+  handleTeamSpaceScheduled,
+  teamSpaceWave2CapabilityCache,
+  type TeamSpaceWave2Route,
+  teamSpaceWave2Routes
+} from './company-team-space-wave2'
 import { matrixConfigurationKey, matrixGoogleFullPower } from './config'
 import {
   listMatrixModelCatalog,
@@ -791,7 +802,7 @@ import {
   handleMatrixCompanyPending
 } from './main-company'
 import { handleMatrixCompanyDesktop } from './main-company-desktop'
-import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen } from './main-company-search'
+import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen, matrixCompanySearchTargets } from './main-company-search'
 import {
   admitMatrixEnrollmentSetup,
   matrixEnrollmentAuthority,
@@ -1954,6 +1965,11 @@ function ownerKeyChanged() {
 }
 
 let account: MatrixAccount
+
+// Team Space Wave 2 (Atum-Company-Wire 1.13): what the installed Shell serves, read at most every five minutes.
+const teamSpaceWave2 = teamSpaceWave2CapabilityCache(() =>
+  account.teamSpaceWave2('capabilities', teamSpaceWave2Routes.capabilities(), AbortSignal.timeout(15_000)))
+
 let stopAgentScreen: (() => void) | undefined
 let lastAgentScreenScope: string | undefined
 
@@ -6948,6 +6964,23 @@ const guardRoomCommand = createRoomCommandGuard({
   directory: companyDirectory,
   confirmsConversation: room => companyConversationConfirmations.confirms(room)
 })
+
+/** Owner-side admission for bulk company reads: main's own recent directory reads, never the renderer's list. */
+const companyRoomAdmission: CompanyRoomAdmissionPorts = {
+  rooms: () => state.rooms,
+  channelListed: (companyId, channelId, roomId, since) =>
+    companyChannelConfirmations.listsCurrently(companyId, channelId, roomId, since),
+  conversationListed: (companyId, conversationId, roomId, since) =>
+    companyConversationConfirmations.listsCurrently(companyId, conversationId, roomId, since),
+  fence: async companyId => {
+    const [channels, conversations] = await Promise.all([
+      companyChannelConfirmations.fence(companyId),
+      companyConversationConfirmations.fence(companyId)
+    ])
+
+    return { channels, conversations }
+  }
+}
 
 /** `attend` and `typing`: presentation signals that skip the idle check but not the room guard. */
 const presentationCommand = createPresentationDispatch({
@@ -21534,6 +21567,7 @@ async function start() {
         photo?: unknown
         companySearch?: unknown
         companySearchOpen?: unknown
+        companyScheduled?: unknown
         companyDesktop?: unknown
         aliasRequest?: unknown
         result?: unknown
@@ -21747,6 +21781,23 @@ async function start() {
         })
       }
 
+      if (request?.kind === 'company-scheduled') {
+        return handleTeamSpaceScheduled(request.companyScheduled, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          available: () => Boolean(state.identity && account.appScope()),
+          capabilities: () => teamSpaceWave2.get(),
+          targets: async (companyId: string) => matrixCompanySearchTargets(
+            await readCompanyChannelDirectory(account, companyId, AbortSignal.timeout(15_000)),
+            await account.company({ action: 'conversations', companyId }, AbortSignal.timeout(15_000)) as CompanyConversationDirectory15Response
+          ),
+          call: (companyId: string, route: TeamSpaceWave2Route) => account.teamSpaceWave2(companyId, route, AbortSignal.timeout(15_000))
+        })
+      }
+
       if (request?.kind === 'company-search' || request?.kind === 'company-search-open') {
         const context = {
           event,
@@ -21770,7 +21821,13 @@ async function start() {
               return null
             }
           },
-          sdk: (value: MatrixSdkCommand) => command(value, 30_000)
+          sdk: (value: MatrixSdkCommand) => command(value, 30_000),
+          wave2: {
+            capabilities: () => teamSpaceWave2.get(),
+            invalidate: () => teamSpaceWave2.invalidate(),
+            call: (companyId: string, route: TeamSpaceWave2Route) => account.teamSpaceWave2(companyId, route, AbortSignal.timeout(15_000)),
+            ownUserId: () => state.identity?.userId
+          }
         }
 
         return request.kind === 'company-search'
@@ -25629,6 +25686,17 @@ async function start() {
         const sdkBusy = [...hosts.values()].some(host => host.queue.busy || host.renewing)
         // One check for every membership command, here and in main's own (an app bot's invitation): see the guard.
         await guardRoomCommand(input.kind, 'roomId' in input ? input.roomId : undefined)
+
+        // Bulk company reads and Saved: main reads the company's directories again for this command (a fence) and keeps
+        // only rooms that read admits, before the homeserver is read and again on the answer (admission can end
+        // meanwhile). A confirmation from before a reconnect never counts. The renderer's list is a request.
+        if (input.kind === 'companyMentions' || input.kind === 'companyMarkRead' || input.kind === 'companyThreadsMore') {
+          return runAdmittedCompanyCommand(companyRoomAdmission, input, roomIds => command({ ...input, roomIds }))
+        }
+
+        if (input.kind === 'savedMessagesRead') {
+          return admitSavedMessageRows(companyRoomAdmission, await command(input))
+        }
 
         const commandRoom = 'roomId' in input ? state.rooms.find(room => room.id === input.roomId) : undefined
         const companyRoom = commandRoom?.roomType === MATRIX_COMPANY_CHANNEL_TYPE ? commandRoom : undefined

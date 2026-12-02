@@ -383,7 +383,7 @@ describe('Matrix UI preload consumer browser bridge', () => {
     const companies = bridge().companies!
     const photo = { type: 'image/png' as const, bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) }
 
-    expect(Object.keys(companies).sort()).toEqual(['avatar', 'native', 'open', 'pending', 'request', 'search', 'uploadAvatar'])
+    expect(Object.keys(companies).sort()).toEqual(['avatar', 'native', 'open', 'pending', 'request', 'scheduledPosts', 'search', 'uploadAvatar'])
     await companies.uploadAvatar!(photo)
     await companies.avatar!('!company:matrix.test')
     expect(electron.invoke.mock.calls).toEqual([

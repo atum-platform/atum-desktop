@@ -83,6 +83,11 @@ export interface MatrixCompanyCitationOpenValue {
   threadRootEventId: string | null
 }
 
+/** One Shell search hit: an exact message, or (file search v2) a file of the room. */
+export type MatrixCompanySearchHit =
+  | { roomId: string; eventId: string; body?: string }
+  | { roomId: string; fileId: string }
+
 /** Trusted main → human SDK only. The renderer never supplies room targets. */
 export type MatrixCompanyMessageSearchSdkCommand =
   | {
@@ -93,9 +98,25 @@ export type MatrixCompanyMessageSearchSdkCommand =
       tab?: MatrixCompanySearchTab
       fileType?: MatrixCompanySearchFileType
       nextBatch?: string
-      /** Main-resolved public handle. The renderer cannot provide this authority-bearing value. */
-      senderUserId?: string
+      /** Main-resolved public handles of the `from:` list. The renderer cannot provide this authority-bearing value. */
+      senderUserIds?: string[]
       rooms: MatrixCompanyMessageSearchTarget[]
+    }
+  | {
+      /**
+       * Wave 2 (Atum-Company-Wire 1.13): hits the Shell's full-history message or file search named, already
+       * kept by main to `rooms` (the current Shell directory). The SDK re-reads each one from the joined,
+       * bound room and answers the same result rows as `companyMessageSearch`; a hit it cannot confirm is
+       * left out. A message hit carries the server's latest text; a v2 file hit names only its file, which
+       * is looked for in the room's loaded history.
+       */
+      kind: 'companySearchHits'
+      companyId: string
+      query: string
+      tab: MatrixCompanySearchTab
+      fileType?: MatrixCompanySearchFileType
+      rooms: MatrixCompanyMessageSearchTarget[]
+      hits: MatrixCompanySearchHit[]
     }
   | ({ kind: 'companyMessageOpen'; targetType?: 'channel' | 'conversation' } & MatrixCompanyMessageSearchOpenRequest)
   | ({ kind: 'companyCitationOpen' } & MatrixCompanyCitationOpenRequest)

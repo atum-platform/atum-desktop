@@ -126,6 +126,7 @@ import {
 import { requestMatrixCompanyFunding } from './company-funding'
 import { requestMatrixCompanyPrivateCos } from './company-private-cos'
 import { requestMatrixCompanyBrain } from './company-project-brain'
+import { requestTeamSpaceWave2, type TeamSpaceWave2Route } from './company-team-space-wave2'
 import { type MatrixConfig, matrixConfigurationKey } from './config'
 import type { MatrixDiskReserve } from './disk-reserve'
 import { ensureDomainAssistant, ownerLanguageReport, readDomainIdentity, readDomainJson } from './domain'
@@ -3944,7 +3945,7 @@ export class MatrixAccount {
     }
   }
 
-  private companyNativeJournalKey(family: MatrixCompanyNativeFamily | 'private-cos', companyId: string): string {
+  private companyNativeJournalKey(family: MatrixCompanyNativeFamily | 'private-cos' | 'team-space', companyId: string): string {
     const scope = this.appScope()
 
     if (!scope) {
@@ -3996,7 +3997,7 @@ export class MatrixAccount {
   }
 
   private async companyNative<T>(
-    family: MatrixCompanyNativeFamily | 'private-cos',
+    family: MatrixCompanyNativeFamily | 'private-cos' | 'team-space',
     companyId: string,
     run: (context: MatrixCompanyNativeContext) => Promise<T>,
     signal: AbortSignal
@@ -4050,6 +4051,15 @@ export class MatrixAccount {
 
       return run(make())
     }
+  }
+
+  /**
+   * One Team Space Wave 2 call (wire 1.13) on the domain grant, renewed once on 401 like the other native
+   * families. Message search also carries this session's Matrix access token, for the same user.
+   */
+  async teamSpaceWave2(companyId: string, route: TeamSpaceWave2Route, signal: AbortSignal): Promise<unknown> {
+    return this.companyNative('team-space', companyId, context =>
+      requestTeamSpaceWave2(context, route, route.matrix ? this.sdkConfiguration().accessToken : undefined), signal)
   }
 
   async companyAI(input: unknown, signal: AbortSignal) {

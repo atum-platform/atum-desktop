@@ -176,6 +176,13 @@ const bridge: MatrixUiBridge = {
     avatar: roomId => ipcRenderer.invoke(channel.ui, { kind: 'company-avatar-read', roomId }),
     search: companySearch => ipcRenderer.invoke(channel.ui, { kind: 'company-search', companySearch }),
     open: companySearchOpen => ipcRenderer.invoke(channel.ui, { kind: 'company-search-open', companySearchOpen }),
+    scheduledPosts: {
+      available: () => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'available' } }),
+      list: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'list', ...input } }),
+      schedule: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'schedule', ...input } }),
+      update: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'update', ...input } }),
+      cancel: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'cancel', ...input } })
+    },
     native: (family, request) =>
       ipcRenderer.invoke(channel.ui, {
         kind: 'company-native',

@@ -7,16 +7,17 @@ import { ChannelBrowserDialog } from './channel-browser-dialog'
 import { ChannelCreateDialog } from './channel-create-dialog'
 import { ChannelDetailsDialog } from './channel-details-dialog'
 import { ChannelMembersDialog } from './channel-members-dialog'
+import { ChannelVisibilityDialog } from './channel-visibility-dialog'
 import { runChannelCommand } from './commands'
 import { useTeamSpaceCopy } from './copy'
 import { outcomeText, type TeamSpaceMutate } from './outcome'
 import { channelFactsOf, type CompanyChannelView, isDefaultChannel, type RosterMember } from './views'
 
 export type ChannelDialog =
-  | { kind: 'browse' }
+  | { kind: 'browse'; query?: string }
   | { kind: 'create' }
-  | { kind: 'details'; channelId: string; field?: 'purpose' }
-  | { kind: 'members' | 'members-panel' | 'leave' | 'archive'; channelId: string }
+  | { kind: 'details'; channelId: string; field?: 'purpose' | 'topic' | 'name'; value?: string }
+  | { kind: 'members' | 'members-panel' | 'leave' | 'archive' | 'visibility'; channelId: string }
 
 export interface ChannelDialogsProps {
   accountKey: string
@@ -128,6 +129,7 @@ export function ChannelDialogs({
         accountKey={accountKey}
         bridge={bridge}
         companyId={companyId}
+        initialQuery={dialog?.kind === 'browse' ? dialog.query : undefined}
         mutate={mutate}
         onClose={close}
         onCreate={() => onDialog({ kind: 'create' })}
@@ -150,6 +152,7 @@ export function ChannelDialogs({
           onChanged={onChanged}
           onClose={close}
           open
+          prefill={dialog.value}
         />
       )}
       <ChannelMembersDialog
@@ -167,6 +170,18 @@ export function ChannelDialogs({
         presentation={dialog?.kind === 'members-panel' ? 'panel' : 'dialog'}
         roster={roster}
       />
+      {dialog?.kind === 'visibility' && channel && (
+        <ChannelVisibilityDialog
+          allowed={Boolean(channel.visibility === 'public' ? channelFacts(channel).makePrivate : channelFacts(channel).makePublic)}
+          bridge={bridge}
+          channel={channel}
+          companyId={companyId}
+          key={channel.id}
+          mutate={mutate}
+          onChanged={onChanged}
+          onClose={close}
+        />
+      )}
       {(dialog?.kind === 'leave' || dialog?.kind === 'archive') && channel && (
         <ConfirmDialog
           // Opened under one standing, still open under another: say so, and offer nothing to confirm.

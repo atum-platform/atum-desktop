@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
-import type { MatrixCompanyActivityItem } from '../../../shared/matrix-company-activity'
+import type { MatrixCompanyActivityItem, MatrixCompanyMentionsPage } from '../../../shared/matrix-company-activity'
 
-import { authorizedCompanyActivity, CompanyActivityView } from './activity'
+import { authorizedCompanyActivity, CompanyActivityView, mergeCompanyActivity } from './activity'
 import { activityCopy } from './activity-copy'
 
 afterEach(cleanup)
@@ -143,4 +143,154 @@ describe('Team Space Activity view', () => {
     expect(label).not.toContain(body)
     expect(label.length).toBeLessThan(170)
   })
+
+  it('reaches older mentions from the server, keeps this company, skips duplicates and opens the exact message', async () => {
+    const older = (eventId: string, body: string, sentAt: number, companyId = 'company-1'): MatrixCompanyActivityItem => ({
+      companyId, roomId: '!launch:test', eventId, kind: 'mention', body, senderId: '@minh:test', senderName: 'Minh', sentAt, unread: false
+    })
+    const onLoadOlderMentions = vi.fn<(from?: string) => Promise<MatrixCompanyMentionsPage>>()
+      // The first page holds only another company's mention (and a duplicate): the next page is read too.
+      .mockResolvedValueOnce({ items: [older('$x', 'Elsewhere', 5, 'company-2'), older('$mention', 'dup', 1)], next: 'p2' })
+      .mockResolvedValueOnce({ items: [older('$old', 'From last month', 10)], next: 'p3' })
+      .mockResolvedValueOnce({ items: [] })
+    const onOpen = vi.fn(async () => {})
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanyActivityView companyId="company-1" items={items} onLoadOlderMentions={onLoadOlderMentions} onOpen={onOpen} rooms={rooms} />
+      </I18nProvider>
+    )
+    const view = screen.getByRole('region', { name: 'Activity' })
+    expect(within(view).queryByRole('button', { name: 'Load older mentions' })).toBeNull()
+    fireEvent.click(within(view).getByRole('radio', { name: 'Mentions' }))
+
+    fireEvent.click(within(view).getByRole('button', { name: 'Load older mentions' }))
+    expect(await within(view).findByText('From last month')).toBeTruthy()
+    expect(onLoadOlderMentions.mock.calls.map(([from]) => from)).toEqual([undefined, 'p2'])
+    expect(within(view).queryByText('Elsewhere')).toBeNull()
+    expect(within(view).queryByText('dup')).toBeNull()
+
+    fireEvent.click(within(view).getByRole('button', { name: /From last month/ }))
+    await waitFor(() => expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ roomId: '!launch:test', eventId: '$old' })))
+
+    fireEvent.click(within(view).getByRole('button', { name: 'Load older mentions' }))
+    await waitFor(() => expect(within(view).queryByRole('button', { name: 'Load older mentions' })).toBeNull())
+    expect(onLoadOlderMentions).toHaveBeenLastCalledWith('p3')
+  })
+
+  it('merges synced and older entries newest first, the synced copy winning', () => {
+    const synced = items[0]!
+    const stale = { ...synced, body: 'stale', unread: false }
+    const older = { ...synced, eventId: '$older', sentAt: synced.sentAt - 1 }
+
+    expect(mergeCompanyActivity([synced], [stale, older]).map(item => [item.eventId, item.body])).toEqual([
+      ['$mention', 'Can you review this?'],
+      ['$older', 'Can you review this?']
+    ])
+  })
 })
+
+describe('older mentions are invalidated on deletion and withdrawal (review round 3)', () => {
+  it('drops an older row once its message is deleted', async () => {
+    const older: MatrixCompanyActivityItem = { companyId: 'company-1', roomId: '!launch:test', eventId: '$old', kind: 'mention',
+      body: 'From last month', senderId: '@minh:test', senderName: 'Minh', sentAt: 10, unread: false }
+    const onLoadOlderMentions = vi.fn(async () => ({ items: [older] }))
+    const view = (props: { redactedEventIds?: string[]; rooms?: typeof rooms }) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanyActivityView companyId="company-1" items={[]} onLoadOlderMentions={onLoadOlderMentions} onOpen={vi.fn(async () => {})}
+          redactedEventIds={props.redactedEventIds} rooms={props.rooms ?? rooms} />
+      </I18nProvider>
+    )
+    const rendered = render(view({}))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Mentions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older mentions' }))
+    expect(await screen.findByText('From last month')).toBeTruthy()
+
+    rendered.rerender(view({ redactedEventIds: ['$old'] }))
+    await waitFor(() => expect(screen.queryByText('From last month')).toBeNull())
+  })
+
+  it('does not bring an older row back after its room was withdrawn and admitted again', async () => {
+    const older: MatrixCompanyActivityItem = { companyId: 'company-1', roomId: '!launch:test', eventId: '$old2', kind: 'mention',
+      body: 'Private words', senderId: '@minh:test', senderName: 'Minh', sentAt: 10, unread: false }
+    const onLoadOlderMentions = vi.fn(async () => ({ items: [older] }))
+    const view = (shown: typeof rooms) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanyActivityView companyId="company-1" items={[]} onLoadOlderMentions={onLoadOlderMentions} onOpen={vi.fn(async () => {})}
+          rooms={shown} />
+      </I18nProvider>
+    )
+    const rendered = render(view(rooms))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Mentions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older mentions' }))
+    expect(await screen.findByText('Private words')).toBeTruthy()
+
+    rendered.rerender(view(rooms.filter(room => room.roomId !== '!launch:test')))
+    await waitFor(() => expect(screen.queryByText('Private words')).toBeNull())
+    rendered.rerender(view(rooms))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(screen.queryByText('Private words')).toBeNull()
+  })
+})
+
+describe('an older-mentions page that lands late (review round 4)', () => {
+  const older: MatrixCompanyActivityItem = { companyId: 'company-1', roomId: '!launch:test', eventId: '$late', kind: 'mention',
+    body: 'Late private words', senderId: '@minh:test', senderName: 'Minh', sentAt: 10, unread: false }
+
+  function slow() {
+    let release!: (page: MatrixCompanyMentionsPage) => void
+    const onLoadOlderMentions = vi.fn(() => new Promise<MatrixCompanyMentionsPage>(resolve => { release = resolve }))
+    const view = (props: { redactedEventIds?: string[]; rooms?: typeof rooms }) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <CompanyActivityView companyId="company-1" items={[]} onLoadOlderMentions={onLoadOlderMentions} onOpen={vi.fn(async () => {})}
+          redactedEventIds={props.redactedEventIds} rooms={props.rooms ?? rooms} />
+      </I18nProvider>
+    )
+
+    return { view, release: (page: MatrixCompanyMentionsPage) => release(page), onLoadOlderMentions }
+  }
+
+  it('never shows a message deleted while its page was being read', async () => {
+    const { view, release } = slow()
+    const rendered = render(view({}))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Mentions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older mentions' }))
+    rendered.rerender(view({ redactedEventIds: ['$late'] }))
+    release({ items: [older], next: 'more' })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Load older mentions' }).hasAttribute('disabled')).toBe(false))
+    expect(screen.queryByText('Late private words')).toBeNull()
+  })
+
+  it('drops a page read under an earlier admission, even when the room is admitted again before it lands', async () => {
+    const { view, release } = slow()
+    const rendered = render(view({}))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Mentions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older mentions' }))
+    rendered.rerender(view({ rooms: rooms.filter(room => room.roomId !== '!launch:test') }))
+    rendered.rerender(view({ rooms: rooms.slice().reverse() }))
+    release({ items: [older] })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Load older mentions' }).hasAttribute('disabled')).toBe(false))
+    expect(screen.queryByText('Late private words')).toBeNull()
+  })
+
+  it('drops a page when admission returns to the very same rooms in the same order before it lands (review round 5)', async () => {
+    const { view, release } = slow()
+    const rendered = render(view({}))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Mentions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load older mentions' }))
+    rendered.rerender(view({ rooms: rooms.filter(room => room.roomId !== '!launch:test') }))
+    rendered.rerender(view({ rooms: rooms.slice() }))
+    release({ items: [older] })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Load older mentions' }).hasAttribute('disabled')).toBe(false))
+    expect(screen.queryByText('Late private words')).toBeNull()
+  })
+})
+

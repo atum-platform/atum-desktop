@@ -19,6 +19,18 @@
         "licenseFiles": ["texts/Apache-2.0.txt"]
       },
       {
+        "id": "unicode-emoji-data",
+        "name": "Unicode emoji data (emoji-test.txt 16.0), as the reaction picker's emoji table",
+        "version": "16.0",
+        "license": "Unicode-3.0",
+        "copyright": ["Copyright © 1991-2024 Unicode, Inc."],
+        "source": "https://unicode.org/Public/emoji/16.0/emoji-test.txt",
+        "notes": [
+          "src/matrix/emoji-data.ts is generated from this file by apps/desktop/scripts/generate-emoji-data.py: the emoji, their CLDR short names, groups and which take a skin tone."
+        ],
+        "licenseFiles": ["texts/Unicode-3.0.txt"]
+      },
+      {
         "id": "block-buzz-app-team-space-sidebar",
         "name": "Block Buzz channel sidebar UI adapted for Atum Team Space",
         "version": "commit c2210b45bb6f539f1d236d18b284c16566e70602",

@@ -77,6 +77,17 @@ const channelDirectory = (companyId: string, names: string[] = []): MatrixCompan
   }))
 })
 
+/** One active channel whose Matrix room is ready, as the directory names an admitted room. */
+const readyChannelDirectory = (companyId: string, channelId: string, roomId: string, displayName: string): MatrixCompanyChannelDirectory => ({
+  schemaVersion: 1,
+  channels: [{
+    schemaVersion: 1,
+    channel: { id: channelId, companyId, displayName, visibility: 'company', state: 'active', projectId: null,
+      authorityGeneration: 1, channelGeneration: 1 },
+    memberPrincipals: [], room: { state: 'ready', roomId }
+  }]
+})
+
 const sourceDocument = (companyId: string, projectId: string): MatrixCompanyProjectSources => {
   const channelId = '00000000-0000-4000-8000-e70014261c8b'
 
@@ -161,7 +172,7 @@ async function openCompanySearch(company: string, query = 'la') {
   fireEvent.change(box, { target: { value: query } })
   fireEvent.keyDown(box, { key: 'Enter' })
 
-  return screen.findByRole('textbox', { name: 'Search company messages' })
+  return screen.findByRole('combobox', { name: 'Search company messages' })
 }
 
 async function openCompany(name: string) {
@@ -376,7 +387,7 @@ describe('MatrixCompanyWorkspace', () => {
     expect(tabs.map(tab => tab.textContent)).toEqual(expect.arrayContaining(['Workspace', 'AI']))
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true')
     expect(sheet.querySelector('[data-company-ai-setting]')).toBeNull()
-    expect(within(sheet).queryByRole('textbox', { name: 'Search company messages' })).toBeNull()
+    expect(within(sheet).queryByRole('combobox', { name: 'Search company messages' })).toBeNull()
 
     fireEvent.click(within(sections).getByRole('tab', { name: 'AI' }))
     expect(within(sections).getByRole('tab', { name: 'AI' }).getAttribute('aria-selected')).toBe('true')
@@ -492,7 +503,8 @@ describe('MatrixCompanyWorkspace', () => {
         ? { ok: true as const, value: directory([company]) }
         : input.action === 'read'
           ? { ok: true as const, value: snapshot(company.id, company.displayName) }
-          : { ok: true as const, value: channelDirectory(company.id, ['general']) }),
+          // The result's room is admitted: search shows results only from rooms the current directory names.
+          : { ok: true as const, value: readyChannelDirectory(company.id, channelId, '!general:test', 'general') }),
       search,
       open
     }
@@ -536,7 +548,7 @@ describe('MatrixCompanyWorkspace', () => {
         ? { ok: true as const, value: directory([company]) }
         : input.action === 'read'
           ? { ok: true as const, value: snapshot(company.id, company.displayName) }
-          : { ok: true as const, value: channelDirectory(company.id, ['general']) }),
+          : { ok: true as const, value: readyChannelDirectory(company.id, channelId, '!general:test', 'general') }),
       search,
       open: vi.fn(async () => ({ ok: true as const }))
     }
@@ -1336,6 +1348,51 @@ describe('MatrixCompanyWorkspace', () => {
     await act(async () => first.resolve({ ok: true, value: snapshot(companyA.id, companyA.displayName) }))
     expect(screen.queryByRole('heading', { name: 'Alpha' })).toBeNull()
     expect(screen.getByRole('heading', { name: 'Beta' })).toBeTruthy()
+  })
+
+  it('closes an open private transcript the moment Shell stops admitting it, while Matrix still has the room joined', async () => {
+    const company = { id: 'company-a', displayName: 'Alpha', role: 'member' as const, authorityGeneration: 1 }
+    const roomId = '!plans:test'
+    let admitted = true
+
+    const listed = (): MatrixCompanyChannelDirectory => ({
+      schemaVersion: 1,
+      channels: admitted ? [{
+        schemaVersion: 1,
+        channel: { id: '40000000-0000-4000-8000-00000000000a', companyId: company.id, displayName: 'Plans',
+          visibility: 'company', state: 'active', projectId: null, authorityGeneration: 1, channelGeneration: 1 },
+        memberPrincipals: [], room: { state: 'ready', roomId }
+      }] : []
+    })
+
+    const bridge: MatrixCompanyBridge = { pending: noPending, request: vi.fn(async input => {
+      if (input.action === 'list') {return { ok: true as const, value: directory([company]) }}
+
+      if (input.action === 'read') {return { ok: true as const, value: snapshot(company.id, company.displayName, 'member') }}
+
+      if (input.action === 'list-channels') {return { ok: true as const, value: listed() }}
+
+      return { ok: false as const, error: 'missing' as const }
+    }) }
+
+    const room: MatrixRoom = {
+      id: roomId, name: 'Plans', membership: 'join', encrypted: false,
+      companyChannel: { companyId: company.id, channelId: '40000000-0000-4000-8000-00000000000a' }
+    }
+
+    renderWorkspace({ activeRoomId: roomId, bridge, channelContent: <div>private plans transcript</div>,
+      preferredCompanyId: company.id, rooms: [room] })
+
+    expect(await screen.findByText('private plans transcript')).toBeTruthy()
+
+    // Reconnect: Shell has revoked the channel; Matrix membership has not caught up.
+    admitted = false
+    await waitFor(() => {
+      fireEvent(window, new Event('focus'))
+      expect(screen.queryByText('private plans transcript')).toBeNull()
+    }, { timeout: 3000 })
+    await chooseFromCompanyMenu('Company overview')
+    expect(screen.queryByText('private plans transcript')).toBeNull()
   })
 
   it('selects the active room company from its authority binding when several companies exist', async () => {

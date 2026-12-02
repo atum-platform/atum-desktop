@@ -13,6 +13,7 @@ import type { MatrixCompanyThread } from '../../../shared/matrix'
 import { MatrixMemberAvatar } from '../member-avatar'
 import { matrixAgo } from '../message-time'
 import { $matrixPresence } from '../presence-store'
+import { RosterBadge } from '../roster-badge'
 
 import type { CompanyActivityRoomLabel } from './activity'
 import { useCompanyThreadsCopy } from './company-threads-copy'
@@ -28,6 +29,8 @@ interface ThreadOverride {
 export interface CompanyThreadsViewProps {
   companyId: string
   onFollow(thread: MatrixCompanyThread, followed: boolean): Promise<void>
+  /** Pages older threads from the server (standard `/threads`); resolves whether more remain. */
+  onLoadOlder?: () => Promise<boolean>
   onOpen(thread: MatrixCompanyThread): Promise<void>
   onRead(thread: MatrixCompanyThread): Promise<void>
   pageSize?: number
@@ -47,6 +50,19 @@ function withBusyKey(current: ReadonlySet<string>, key: string, busy: boolean): 
   return next
 }
 
+/**
+ * What the Threads entry adds up to, as Mattermost counts it: only threads this person follows, their
+ * mentions as the number and anything else unread as the dot.
+ */
+export function companyThreadsAttention(threads: readonly MatrixCompanyThread[]): { mentions: number; unread: boolean } {
+  const followed = threads.filter(thread => thread.followed)
+
+  return {
+    mentions: followed.reduce((count, thread) => count + Math.max(0, thread.highlights), 0),
+    unread: followed.some(thread => thread.unread)
+  }
+}
+
 /** Recheck the selected company's current platform directory before any thread content is drawn. */
 export function authorizedCompanyThreads(
   threads: readonly MatrixCompanyThread[],
@@ -58,10 +74,14 @@ export function authorizedCompanyThreads(
   return threads.filter(thread => thread.companyId === companyId && allowed.has(thread.roomId))
 }
 
-/** A company-local, bounded view over the SDK's joined-room thread projection. */
+/**
+ * A company-local, bounded view over the SDK's joined-room thread projection. Mattermost's Threads view
+ * lists the threads you follow, with Unread among them; Recent (every known thread) stays as the last tab.
+ */
 export function CompanyThreadsView({
   companyId,
   onFollow,
+  onLoadOlder,
   onOpen,
   onRead,
   pageSize = 25,
@@ -70,7 +90,8 @@ export function CompanyThreadsView({
 }: CompanyThreadsViewProps) {
   const { locale } = useI18n()
   const copy = useCompanyThreadsCopy()
-  const [filter, setFilter] = useState<CompanyThreadFilter>('recent')
+  const [filter, setFilter] = useState<CompanyThreadFilter>('following')
+  const [older, setOlder] = useState<'idle' | 'loading' | 'done'>('idle')
   const [visible, setVisible] = useState(pageSize)
   const [opening, setOpening] = useState<ReadonlySet<string>>(new Set())
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
@@ -129,7 +150,7 @@ export function CompanyThreadsView({
   })
 
   const filtered = authorized.filter(thread =>
-    filter === 'following' ? thread.followed : filter === 'unread' ? thread.unread : true
+    filter === 'following' ? thread.followed : filter === 'unread' ? thread.followed && thread.unread : true
   )
   const shown = filtered.slice(0, visible)
   const date = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }), [locale])
@@ -166,9 +187,9 @@ export function CompanyThreadsView({
           label={copy.filterLabel}
           onChange={changeFilter}
           options={[
-            { id: 'recent', label: copy.recent },
             { id: 'following', label: copy.following },
-            { id: 'unread', label: copy.unread }
+            { id: 'unread', label: copy.unread },
+            { id: 'recent', label: copy.recent }
           ]}
           value={filter}
         />
@@ -216,7 +237,12 @@ export function CompanyThreadsView({
                         <Messages aria-hidden className="size-4 shrink-0" />
                       )}
                       <span className="truncate">{room.name}</span>
-                      {thread.unread && (
+                      {thread.highlights > 0 ? (
+                        <span className="ms-auto shrink-0" data-thread-mentions={thread.highlights}>
+                          <RosterBadge badge={{ kind: 'mention', count: thread.highlights }} />
+                          <span className="sr-only">{copy.mentions(thread.highlights)}</span>
+                        </span>
+                      ) : thread.unread && (
                         <>
                           <span aria-hidden className="ms-auto size-2 shrink-0 rounded-full bg-(--ak-ink)" />
                           <span className="sr-only">{copy.unread}</span>
@@ -305,10 +331,34 @@ export function CompanyThreadsView({
             })}
           </ul>
         )}
-        {visible < filtered.length && (
+        {visible < filtered.length ? (
           <div className="grid place-items-center p-(--ak-s4)">
             <Button onClick={() => setVisible(count => count + pageSize)} size="sm" variant="secondary">
               {copy.loadMore}
+            </Button>
+          </div>
+        ) : onLoadOlder && older !== 'done' && (
+          <div className="grid place-items-center p-(--ak-s4)">
+            <Button
+              data-company-threads-load-older
+              disabled={older === 'loading'}
+              onClick={() => {
+                setOlder('loading')
+                setFailed(false)
+                void onLoadOlder()
+                  .then(more => {
+                    setOlder(more ? 'idle' : 'done')
+                    setVisible(count => count + pageSize)
+                  })
+                  .catch(() => {
+                    setOlder('idle')
+                    setFailed(true)
+                  })
+              }}
+              size="sm"
+              variant="secondary"
+            >
+              {copy.loadOlder}
             </Button>
           </div>
         )}

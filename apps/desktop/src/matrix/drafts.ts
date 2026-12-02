@@ -25,6 +25,12 @@ declare module 'matrix-js-sdk' {
   }
 }
 
+/** A clear that applies only to the draft the caller saw: its version, or the exact words it acted on. */
+export interface MatrixDraftExpectation {
+  updatedAt?: number
+  text?: string
+}
+
 export function joinedTeamSpaceRoom(room: Room | null | undefined): room is Room {
   if (!room || room.getMyMembership() !== 'join') {
     return false
@@ -89,7 +95,12 @@ export function matrixDrafts(
     return result
   }
 
-  const changeOne = async (target: MatrixDraftTarget, text: string) => {
+  /**
+   * `expected` makes a clear conditional on the draft still being the one the caller saw (its `updated_at`), or still
+   * holding exactly the words the caller acted on (`text`, after scheduling them): a newer edit from another device,
+   * written after the caller decided to clear, is never erased by that decision.
+   */
+  const changeOne = async (target: MatrixDraftTarget, text: string, expected?: MatrixDraftExpectation) => {
     requireCurrent()
 
     const room = client.getRoom(target.roomId)
@@ -115,6 +126,21 @@ export function matrixDrafts(
 
     if (currentText === bounded) {
       return
+    }
+
+    if (expected?.text !== undefined && currentText !== boundedMatrixDraftText(expected.text)) {
+      return
+    }
+
+    if (expected?.updatedAt !== undefined) {
+      const legacyUpdatedAt = legacy()?.drafts.find(draft =>
+        matrixDraftKey({ roomId: draft.room_id, threadRootId: draft.thread_root_id }) === key
+      )?.updated_at
+      const currentUpdatedAt = existing?.target.updated_at ?? legacyUpdatedAt
+
+      if (currentUpdatedAt !== expected.updatedAt) {
+        return
+      }
     }
 
     const revision = existing?.revision ?? 0
@@ -155,24 +181,8 @@ export function matrixDrafts(
       return { records: content?.drafts ?? [], writable: ready }
     },
 
-    change(target: MatrixDraftTarget, text: string): Promise<void> {
-      return serialize(() => changeOne(target, text))
-    },
-
-    prune(): Promise<void> {
-      return serialize(async () => {
-        requireCurrent()
-        const joined = new Set(
-          client.getRooms().filter(room => joinedTeamSpaceRoom(room) || additionalRoom(room)).map(room => room.roomId)
-        )
-        const content = mergeMatrixDraftTargets(legacy(), targets())
-
-        for (const draft of content?.drafts ?? []) {
-          if (!joined.has(draft.room_id)) {
-            await changeOne({ roomId: draft.room_id, ...(draft.thread_root_id ? { threadRootId: draft.thread_root_id } : {}) }, '')
-          }
-        }
-      })
+    change(target: MatrixDraftTarget, text: string, expected?: MatrixDraftExpectation): Promise<void> {
+      return serialize(() => changeOne(target, text, expected))
     }
   }
 }

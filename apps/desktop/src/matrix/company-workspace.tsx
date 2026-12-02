@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -42,7 +42,7 @@ import type {
   MatrixCompanySnapshot11,
   MatrixCompanyValue
 } from '../../shared/matrix-company'
-import type { MatrixCompanyActivityItem } from '../../shared/matrix-company-activity'
+import type { MatrixCompanyActivityItem, MatrixCompanyMentionsPage } from '../../shared/matrix-company-activity'
 import { matrixCompanyBoardCopy } from '../../shared/matrix-company-board-copy'
 import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
 import {
@@ -63,6 +63,7 @@ import { matrixCompanyNotesSelf, type MatrixNotesSelfSnapshot } from '../../shar
 import { matrixProfileMxc } from '../../shared/matrix-profile'
 import type { MatrixSavedMessagesSnapshot, MatrixSavedMessageView } from '../../shared/matrix-saved-messages'
 import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
+import type { TeamSpaceSidebarSnapshot } from '../../shared/matrix-team-space-sidebar'
 
 import { CompanyAIStatus } from './company-ai-status'
 import { companyAIActivityStatusHidden } from './company-ai-thread-status'
@@ -99,14 +100,15 @@ import { type SendingStanding, sendVerdict } from './team-space/authorize'
 import { $companyBoardLinkRequest, clearCompanyBoardLink } from './team-space/board-links'
 import { type ChannelDialog, ChannelDialogs } from './team-space/channel-dialogs'
 import { type TeamSpaceChannelFacts, TeamSpaceChannelOverview } from './team-space/channel-overview'
-import { ChannelSections } from './team-space/channel-sections'
+import { ChannelSections, ChannelSidebarRow } from './team-space/channel-sections'
 import {
   $companyChannels,
   channelAuthority,
   clearCompanyChannels,
   failCompanyChannels,
   loadCompanyChannels,
-  markCompanyChannelsLoading
+  markCompanyChannelsLoading,
+  markCompanyChannelsUnverified
 } from './team-space/channels-store'
 import { runChannelCommand } from './team-space/commands'
 import { useCompanyAvatarUrls } from './team-space/company-avatar'
@@ -127,20 +129,22 @@ import {
   writeLastChannelId,
   writeLastCompanyId
 } from './team-space/company-switcher'
-import { authorizedCompanyThreads, companyThreadKey, CompanyThreadsView } from './team-space/company-threads'
+import { authorizedCompanyThreads, companyThreadKey, companyThreadsAttention, CompanyThreadsView } from './team-space/company-threads'
 import { companyThreadsCopy } from './team-space/company-threads-copy'
 import { ConversationDialog, type ConversationDialogMode } from './team-space/conversation-dialog'
-import { ConversationSections } from './team-space/conversation-sections'
+import { ConversationSections, ConversationSidebarRow } from './team-space/conversation-sections'
 import {
   $companyConversations,
   clearCompanyConversations,
   clearCompanySelfRefs,
+  conversationAddPeople,
   conversationAuthority,
   loadCompanyConversations,
+  markCompanyConversationsUnverified,
   publishCompanySelfRef
 } from './team-space/conversations-store'
 import { $teamSpaceDetailPane, TEAM_SPACE_DETAIL_PANE_CLASS, useTeamSpaceDetailPane } from './team-space/detail-pane'
-import { companyDirectoryCache } from './team-space/directory-store'
+import { companyDirectoryCache, companyDirectoryCheckedAt } from './team-space/directory-store'
 import {
   $teamSpaceDiscovery,
   $teamSpaceInviteReadiness,
@@ -149,7 +153,7 @@ import {
 } from './team-space/discovery-store'
 import { authorizedCompanyDrafts, CompanyDraftsView } from './team-space/drafts'
 import { draftsCopy } from './team-space/drafts-copy'
-import { $teamSpaceIntent, type CompanyTarget, type TeamSpaceIntent } from './team-space/intents'
+import { $teamSpaceIntent, type CompanyTarget, type TeamSpaceIntent, type TeamSpaceIntentRequest } from './team-space/intents'
 import {
   $companyInviteInbox,
   dismissCompanyInvitation,
@@ -167,6 +171,13 @@ import { teamSpaceLayoutCopy } from './team-space/layout-copy'
 import { type InvitationAction, type MemberAction, MembersPanel } from './team-space/members-panel'
 import { companyErrorText, type MutationOutcome, outcomeText } from './team-space/outcome'
 import { DirectAddPolicyControl, PolicyControl } from './team-space/policy-control'
+import {
+  channelDirectoryCurrent,
+  companyListCurrent,
+  conversationDirectoryCurrent,
+  crossCompanySavedRowAdmitted,
+  useAdmissionClock
+} from './team-space/presentation-admission'
 import { PrivateCosAutoJoin } from './team-space/private-cos-invite'
 import {
   $companyPrivateCos,
@@ -181,9 +192,18 @@ import {
 import { teamSpaceRevampCopy } from './team-space/revamp-copy'
 import { SavedMessagesView } from './team-space/saved-messages'
 import { savedMessagesCopy } from './team-space/saved-messages-copy'
+import { useScheduledPostsBridge } from './team-space/scheduled-availability'
+import {
+  teamSpaceCategoryEntries,
+  TeamSpaceCategorySection,
+  teamSpaceCategoryTitle,
+  useTeamSpaceCategories
+} from './team-space/sidebar-categories'
 import { teamSpaceSidebarEntryVisibility } from './team-space/sidebar-entry-visibility'
 import { clearCompanyStanding, publishCompanyStanding } from './team-space/standing-store'
+import { companyTranscriptAdmitted } from './team-space/transcript-admission'
 import { type CompanyChannelView, type CompanyConversationView, conversationTitle, type InvitationRow, isDefaultChannel, pendingInvitations, type RosterMember, rosterMembers, rosterName } from './team-space/views'
+import { runMatrixCommand } from './text-document-actions'
 
 export interface MatrixCompanyWorkspaceProps {
   /** Native bridge for the authenticated Matrix authority projection. */
@@ -208,12 +228,16 @@ export interface MatrixCompanyWorkspaceProps {
   rooms?: readonly MatrixRoom[]
   /** Bounded joined-room activity from the local Matrix SDK projection. */
   activity?: readonly MatrixCompanyActivityItem[]
+  /** Messages deleted this session: older Activity rows read before the deletion drop them. */
+  redactedEventIds?: readonly string[]
   /** Bounded joined-room standard threads from the local Matrix SDK projection. */
   threads?: readonly MatrixCompanyThread[]
   /** Private account-data Saved list; its view spans every company in this account. */
   savedMessages?: MatrixSavedMessagesSnapshot
   /** Private account-data room/thread drafts; the current platform directory filters the view. */
   drafts?: MatrixDraftsSnapshot
+  /** Private account-data sidebar categories (Mattermost's custom categories), one record per company. */
+  teamSpaceSidebar?: TeamSpaceSidebarSnapshot
   /** Matrix-native notes projection containing one independent lazy room per company. */
   notesSelf?: MatrixNotesSelfSnapshot
   /** The signed-in person's profile squircle, shared with the personal chat roster. */
@@ -259,6 +283,11 @@ export interface MatrixCompanyWorkspaceProps {
   onFollowCompanyThread?(thread: MatrixCompanyThread, followed: boolean, isCurrent?: () => boolean): Promise<void>
   /** Writes the existing private read receipt for this still-authorized thread. */
   onReadCompanyThread?(thread: MatrixCompanyThread, isCurrent?: () => boolean): Promise<void>
+  /** Pages older threads of these authorized rooms from the server; resolves whether more remain. */
+  /** `roomIds`: this company's rooms in the current Shell directory; the command reads no other room. */
+  onLoadOlderCompanyThreads?(companyId: string, roomIds: readonly string[]): Promise<boolean>
+  /** One older page of this account's mentions from the server, kept to one company. */
+  onLoadOlderCompanyMentions?(companyId: string, roomIds: readonly string[], from?: string): Promise<MatrixCompanyMentionsPage>
   /** Native has reauthorized and selected the room; switch surfaces and reveal the exact event. */
   onOpenSearchResult?(result: MatrixCompanyMessageSearchResult): Promise<void>
   /** Native has revalidated and selected this still-saved Matrix event. */
@@ -266,7 +295,10 @@ export interface MatrixCompanyWorkspaceProps {
   /** Selects a still-joined Team space room/thread holding this private draft. */
   onOpenCompanyDraft?(draft: MatrixDraftRecord, isCurrent?: () => boolean): Promise<void>
   /** Clears a draft whose current platform directory no longer admits its room. */
-  onPurgeCompanyDraft?(draft: MatrixDraftRecord): Promise<void>
+  /** 'pending': the deletion is queued on this device and the draft is still there for now. */
+  onPurgeCompanyDraft?(draft: MatrixDraftRecord): Promise<'saved' | 'pending' | void>
+  /** Mattermost's "Send now" from Drafts: sends the draft to its still-joined room or thread, then clears it. */
+  onSendCompanyDraft?(draft: MatrixDraftRecord): Promise<void>
   /** Opens the already-authorized Team Space thread named by a board card. */
   onOpenThread?(roomId: string, threadRootEventId: string): void
 }
@@ -368,14 +400,20 @@ function CompanyOverviewFrame({ children, overlay }: { children: ReactNode; over
  * A deliberately small C1 navigator. It only projects authority data returned
  * by the platform; selecting a company or project never grants access itself.
  */
-export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syncedActivity = [], bridge, fundingEnabled = false, projectSourcesEnabled = false,
+/** `/msg @someone words`: the words wait for that person's direct message to open, then go there once. */
+interface PendingMessage {
+  memberRef: string
+  body: string
+}
+
+export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syncedActivity = [], redactedEventIds, bridge, fundingEnabled = false, projectSourcesEnabled = false,
     projectReaderEnabled = false, projectsEnabled = false, rooms = [], searchEnabled = false,
-    overviewFallback = false, channelContent, channelFacts, notices, drafts = { records: [], writable: false }, notesSelf, notesSelfAvatar,
+    overviewFallback = false, channelContent, channelFacts, notices, drafts = { records: [], writable: false }, teamSpaceSidebar, notesSelf, notesSelfAvatar,
     onOpenNotesSelf, savedMessages = { records: [], writable: false }, citationSenderName,
     convergenceDelayMs = 1_500, convergenceAttempts = 8,
     onAcceptPrivateCosInvite, onChannelVisibilityChange, onFollowCompanyThread, onOpenActivityItem, onOpenChannel,
     onOpenCompanyDraft, onOpenCompanyThread, onOpenPinned,
-    onOpenSavedMessage, onOpenSearchResult, onOpenThread, onPurgeCompanyDraft, onReadCompanyThread,
+    onOpenSavedMessage, onOpenSearchResult, onOpenThread, onPurgeCompanyDraft, onSendCompanyDraft, onReadCompanyThread, onLoadOlderCompanyThreads, onLoadOlderCompanyMentions,
     onRejectPrivateCosRoom, preferredCompanyId,
     threads = [] }: MatrixCompanyWorkspaceProps) {
   const { locale } = useI18n()
@@ -486,11 +524,16 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const overviewButtonRef = useRef<HTMLButtonElement>(null)
   const backToChannelsRef = useRef<HTMLButtonElement>(null)
   const quietRef = useRef(false)
+  // Each quiet re-read is a round. A reconnect starts a new one even while an older round is busy, and the older
+  // round's answers no longer count: they were read before the connection came back.
+  const quietRoundRef = useRef(0)
+  // A reconnect that arrived while a change was being sent: the re-read runs as soon as the change settles.
+  const reconnectPendingRef = useRef(false)
+  const refreshHeldRef = useRef(false)
   // Companies this person has just left: the directory read still lists them for a moment, and none may be reopened.
   // Every switcher input reads it (the rail, the menu, the shortcuts, the first pick), so it is also state: a leave redraws.
   const leftCompanyIdsRef = useRef<Set<string>>(new Set())
   const [leftVersion, setLeftVersion] = useState(0)
-  const purgingDraftsRef = useRef<Set<string>>(new Set())
 
   const markCompanyLeft = useCallback((companyId: string) => {
     leftCompanyIdsRef.current.add(companyId)
@@ -622,8 +665,24 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   // 1.1 one (a private channel would read as a company-wide one); it waits for the read on the right wire.
   const expectedWire = profile.channels ? '1.4' : '1.1'
 
+  // One fail-closed presentation decision (review round 3): the account's company list and this company's
+  // directories must be current, recent answers. A restored list, one kept through a failed read, or one from before
+  // sleep or a reconnect is pending validation: its rows stay in the stores for recovery, but nothing here is drawn
+  // from them, so neither names nor content of a room the person may have lost reach the screen.
+  const admissionNow = useAdmissionClock()
+
+  const companyAdmissionCurrent = Boolean(selectedCompanyId) && companyListCurrent({
+    now: admissionNow,
+    companies: {
+      checkedAt: companyDirectoryCheckedAt(accountKey),
+      failed: Boolean(directoryError),
+      listsCompany: Boolean(directory?.accountKey === accountKey &&
+        directory.value.companies.some(company => company.id === selectedCompanyId))
+    }
+  })
+
   const channelViews: readonly CompanyChannelView[] | undefined =
-    channelsState && !channelsState.error && (channelsState.wire === expectedWire || (channelsState.stale === true && (!discovery || discovery.discovery.state === 'unknown'))) ? channelsState.channels : undefined
+    companyAdmissionCurrent && channelDirectoryCurrent(channelsState, expectedWire, admissionNow) ? channelsState!.channels : undefined
 
   const [transferTarget, setTransferTarget] = useState<{ memberRef: string; name: string }>()
   const [dialog, setDialog] = useState<ChannelDialog>()
@@ -872,7 +931,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   }, [accountKey, bridge, clearProjectSelection, directoryCache, inScope])
 
   const convergeToDefaultChannel = useCallback(async (companyId: string, preferredChannelId: string | null,
-    scope: number) => {
+    scope: number, options: { waitForPreferred?: boolean } = {}) => {
     convergeCompanyRef.current = companyId
     setConvergeNotice(false)
 
@@ -894,7 +953,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
             : undefined
 
           const seeded = state.channels.find(item => isDefaultChannel(item))
-          const target = preferred ?? seeded
+          // A channel just created or converted is waited for itself: the default channel is not a stand-in for it
+          // while the first refreshed list does not have it yet.
+          const target = options.waitForPreferred && preferredChannelId ? preferred : preferred ?? seeded
 
           if (target?.room.state === 'ready') { roomId = target.room.roomId }
         }
@@ -1062,7 +1123,6 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     setThreadsOpen(false)
     setSavedOpen(false)
     setDraftsOpen(false)
-    purgingDraftsRef.current.clear()
     setPendingCompanySetup(undefined)
     setNotAllowed(false)
     leftCompanyIdsRef.current = new Set()
@@ -1259,9 +1319,11 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
   // A quiet refresh: no spinners, no cleared screen. Manual "refresh" is gone
   // because convergence and this periodic/focus refresh keep the view honest.
-  const quietRefresh = useCallback(async (scope: number) => {
-    if (quietRef.current) {return}
+  const quietRefresh = useCallback(async (scope: number, options: { restart?: boolean } = {}) => {
+    if (quietRef.current && !options.restart) {return}
 
+    const round = ++quietRoundRef.current
+    const current = () => inScope(scope) && quietRoundRef.current === round
     quietRef.current = true
 
     try {
@@ -1269,7 +1331,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       const inboxTicket = issueCompanyInviteInboxTicket()
       const listed = await bridge.request({ action: 'list' })
 
-      if (!inScope(scope) || directoryAttemptRef.current !== attempt) {return}
+      if (!current() || directoryAttemptRef.current !== attempt) {return}
 
       if (!listed.ok || !isDirectory(listed.value)) {
         const error = listed.ok ? 'invalid' : listed.error
@@ -1301,7 +1363,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         loadCompanyConversations(bridge, accountKey, companyId, profileRef.current, { quiet: true })
       ])
 
-      if (!inScope(scope) || selectedCompanyIdRef.current !== companyId) {return}
+      if (!current() || selectedCompanyIdRef.current !== companyId) {return}
 
       if (read.ok && isSnapshot(read.value) && read.value.company.id === companyId) {
         setSnapshot({ accountKey, companyId, value: read.value })
@@ -1313,10 +1375,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       }
 
     } catch {
-      if (inScope(scope)) {setDirectoryError('unavailable')}
+      if (current()) {setDirectoryError('unavailable')}
       // Keep the last good projection visible, with the server failure marked.
     } finally {
-      quietRef.current = false
+      if (quietRoundRef.current === round) {quietRef.current = false}
     }
   }, [accountKey, bridge, clearProjectSelection, directoryCache, inScope])
 
@@ -1325,6 +1387,14 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const refreshAfterTeamSpace = useCallback((mutation: Mutation, scope: number) => {
     if (!('companyId' in mutation) || selectedCompanyIdRef.current !== mutation.companyId) {return}
 
+    // A converted group leaves the conversation directory and arrives in the channel directory, same room.
+    if (mutation.action === 'conversation-convert') {
+      void loadCompanyConversations(bridge, accountKey, mutation.companyId, profileRef.current, { quiet: true })
+      void loadCompanyChannels(bridge, accountKey, mutation.companyId, profileRef.current, { quiet: true })
+
+      return
+    }
+
     // Opening, widening or hiding a conversation changes the conversation directory only.
     if (mutation.action.startsWith('conversation-')) {
       void loadCompanyConversations(bridge, accountKey, mutation.companyId, profileRef.current, { quiet: true })
@@ -1332,8 +1402,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       return
     }
 
-    // A channel command changes who is in which channel: look at the directory again, quietly.
-    if (mutation.action === 'channel-command') {
+    // A channel command (or a visibility change) changes the channel directory: look at it again, quietly.
+    if (mutation.action === 'channel-command' || mutation.action === 'channel-set-visibility') {
       void loadCompanyChannels(bridge, accountKey, mutation.companyId, profileRef.current, { quiet: true })
 
       return
@@ -1599,7 +1669,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   }
 
   /** Opens one room of the company on screen. Told after every await whether it is still that company (`still`). */
-  const openRoom = async (roomId: string, fence: () => boolean = companyFence()) => {
+  /** Whether the room is now the one on screen: a failed or superseded open answers false. */
+  const openRoom = async (roomId: string, fence: () => boolean = companyFence()): Promise<boolean> => {
     const scope = scopeRef.current
     const sequence = (openSequenceRef.current += 1)
     const still = () => fence() && openSequenceRef.current === sequence
@@ -1629,7 +1700,11 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         if (companyId) {setOpenedChannel({ companyId, roomId })}
 
         if (compact) {setCompactPane('content')}
+
+        return true
       }
+
+      return false
     } catch {
       // The personal-chat owner rechecks membership. Keep this authority view
       // visible on failure and do not disclose transport or SDK details. A company left behind on the way
@@ -1640,6 +1715,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
         if (compact) {setCompactPane('content')}
       }
+
+      return false
     } finally {
       if (inScope(scope) && openSequenceRef.current === sequence) {setOpeningRoomId(undefined)}
     }
@@ -2002,7 +2079,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   }
 
   const channelCreated = (channelId: string) => {
-    if (visibleSnapshot) {void convergeToDefaultChannel(visibleSnapshot.company.id, channelId, scopeRef.current)}
+    if (visibleSnapshot) {void convergeToDefaultChannel(visibleSnapshot.company.id, channelId, scopeRef.current, { waitForPreferred: true })}
   }
 
   const channelLeft = (channelId: string) => {
@@ -2018,9 +2095,38 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   // `mutate` / `runMutation`, so the pending journal, Retry and error wording are the workspace's, once.
 
   const conversationViews: readonly CompanyConversationView[] | undefined =
-    conversationsState && !conversationsState.error ? conversationsState.conversations : undefined
+    companyAdmissionCurrent && conversationDirectoryCurrent(conversationsState, admissionNow)
+      ? conversationsState!.conversations
+      : undefined
 
   const selfMemberRef = roster.find(row => row.self)?.memberRef
+
+  const sidebarNeedle = sidebarQuery.trim().toLocaleLowerCase(locale)
+
+  const sidebarFilter = useMemo(() => sidebarNeedle
+    ? (entry: { title: string }) => entry.title.toLocaleLowerCase(locale).includes(sidebarNeedle)
+    : undefined, [locale, sidebarNeedle])
+
+  // Mattermost's custom sidebar categories (audit gap 10): this person's private record for this company.
+  const categories = useTeamSpaceCategories({
+    activeRoomId,
+    companyId: selectedCompanyId ?? '',
+    // The sidebar filter narrows every category alike.
+    entries: teamSpaceCategoryEntries({
+      channels: channelViews ?? [],
+      conversations: profile.conversations ? conversationViews ?? [] : [],
+      defaultChannelName: copy.defaultChannelName,
+      rooms,
+      selfMemberRef,
+      someone: copy.someone
+    }),
+    // The sidebar filter narrows what every category draws; category actions still act on whole categories.
+    filter: sidebarFilter,
+    locale,
+    names: { favorites: teamCopy.favorites, channels: copy.channels, directMessages: teamCopy.directMessages },
+    rooms,
+    snapshot: teamSpaceSidebar
+  })
 
   const conversationPeople = roster
     .filter(row => row.state === 'active' && !row.self)
@@ -2035,8 +2141,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
   // Opening a conversation brings it back if it was hidden, as Mattermost's does; the room opens either way, unless the
   // person has moved to another company in the meantime.
-  const openConversation = async (view: CompanyConversationView) => {
-    if (view.room.state !== 'ready') {return}
+  const openConversation = async (view: CompanyConversationView): Promise<boolean> => {
+    if (view.room.state !== 'ready') {return false}
 
     const still = companyFence()
     setActivityOpen(false)
@@ -2047,9 +2153,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
     if (view.hidden && !blocked && conversationsUsable) {await showConversationAgain(view.companyId, view.id)}
 
-    if (!still()) {return}
+    if (!still()) {return false}
 
-    await openRoom(view.room.roomId, still)
+    return openRoom(view.room.roomId, still)
   }
 
   const openPrivateCos = async () => {
@@ -2178,19 +2284,56 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
   // `still` was taken when Start was pressed, before the request: a create or an expand whose answer comes back after the
   // window moved to another company loads, joins and selects nothing of the old one.
+  // `/msg @someone words`: the words wait for that person's direct message to be open, then go there once. One at a
+  // time (review round 7): while one waits, another is refused as busy and stays in its box. Words that cannot be
+  // delivered after they were taken are not put back anywhere; the window says the conversation is not ready.
+  const pendingMessageRef = useRef<PendingMessage | undefined>(undefined)
+
+  const undelivered = (pending: PendingMessage | undefined) => {
+    if (pending) {setConversationNotice(true)}
+  }
+
+  const sendPendingMessage = async (opened: CompanyConversationView, pending = pendingMessageRef.current) => {
+    if (!pending) {return}
+
+    if (pendingMessageRef.current === pending) {pendingMessageRef.current = undefined}
+
+    // The conversation as the directory lists it now (its room may have become ready while it opened).
+    const view = $companyConversations.get()[teamSpaceKey(accountKey, opened.companyId)]?.conversations
+      .find(item => item.id === opened.id) ?? opened
+
+    if (view.kind !== 'dm' || view.room.state !== 'ready' ||
+      !view.participants.some(participant => participant.memberRef === pending.memberRef)) {
+      undelivered(pending)
+
+      return
+    }
+
+    try {
+      await runMatrixCommand({ kind: 'send', roomId: view.room.roomId, body: pending.body })
+    } catch {
+      undelivered(pending)
+    }
+  }
+
   const conversationOpened = (created: CompanyConversationView, still: () => boolean) => {
     const scope = scopeRef.current
+    // Taken now: the dialog closes right after, and a close drops whatever still waits.
+    const pending = pendingMessageRef.current
+    pendingMessageRef.current = undefined
 
     void (async () => {
-      if (!still()) {return}
+      if (!still()) {return undelivered(pending)}
 
       // The same people always open the same conversation: it may be one the person hid before.
       if (created.hidden) {await showConversationAgain(created.companyId, created.id)}
 
-      if (!still()) {return}
+      if (!still()) {return undelivered(pending)}
 
       await convergeToConversation(created, scope, still)
-    })()
+
+      if (still()) {await sendPendingMessage(created, pending)} else {undelivered(pending)}
+    })().catch(() => undelivered(pending))
   }
 
   const hideConversation = async (conversationId: string) => {
@@ -2247,7 +2390,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     if (next && next.id !== selectedCompanyIdRef.current) {selectCompany(next.id)}
   }
 
-  const runIntent = (intent: TeamSpaceIntent) => {
+  const runIntent = (intent: TeamSpaceIntent, settle?: TeamSpaceIntentRequest['settle']) => {
     if (intent.kind === 'switch-company') {
       switchCompany(intent.to)
 
@@ -2257,13 +2400,70 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     if (intent.kind === 'conversation-add-people') {
       const view = conversationViews?.find(item => item.id === intent.conversationId)
 
-      if (view && !blocked && conversationsUsable) {setConversationDialog({ kind: 'add', conversation: view })}
+      // A DM widens into a new group; a group DM becomes a private channel in place where the Shell says so.
+      const add = view && conversationAddPeople(view, conversationsState)
+
+      if (view && add && !blocked && conversationsUsable) {
+        setConversationDialog({ kind: add === 'convert' ? 'convert' : 'add', conversation: view })
+      }
 
       return
     }
 
     if (intent.kind === 'conversation-hide') {
       void hideConversation(intent.conversationId)
+
+      return
+    }
+
+    if (intent.kind === 'search') {
+      if (messageSearchReady && intent.query.trim()) {openSearchPane(intent.query.trim())}
+
+      return
+    }
+
+    if (intent.kind === 'new-message') {
+      const handle = intent.handle?.toLocaleLowerCase()
+      const person = handle ? roster.find(row => row.state === 'active' && !row.self && row.handle?.toLocaleLowerCase() === handle) : undefined
+      const existing = person ? conversationViews?.find(view => view.kind === 'dm' && view.room.state === 'ready' &&
+        view.participants.some(participant => participant.memberRef === person.memberRef)) : undefined
+
+      // Words are handed over (`handOffTeamSpaceIntent`): the composer empties its box only once they are taken here.
+      // Nothing to do with them (conversations off, a change being sent, someone not in the company): refused. Another
+      // /msg still waiting to go: busy (review round 7, one at a time). Either way they stay in the box they were typed
+      // in. Taken too late (the composer already kept them): nothing happens.
+      const words = intent.message && settle ? intent.message : undefined
+
+      if (!profile.conversations || blocked || (words && !person)) {
+        settle?.('not_taken')
+
+        return
+      }
+
+      if (words && pendingMessageRef.current) {
+        settle!('busy')
+
+        return
+      }
+
+      if (words && !settle!('taken')) {return}
+
+      // The words go out once the direct message is open (Mattermost's /msg), never before. A plain New message replaces
+      // a dialog that still held words; the window says they did not go.
+      if (!words) {undelivered(pendingMessageRef.current)}
+      pendingMessageRef.current = person && words ? { memberRef: person.memberRef, body: words } : undefined
+
+      if (existing) {
+        const pending = pendingMessageRef.current
+        const unopened = () => {
+          if (pendingMessageRef.current === pending) {pendingMessageRef.current = undefined}
+          undelivered(pending)
+        }
+
+        void openConversation(existing).then(opened => opened ? sendPendingMessage(existing, pending) : unopened(), unopened)
+      } else {
+        setConversationDialog({ kind: 'new', ...(person ? { preselect: person.memberRef } : {}) })
+      }
 
       return
     }
@@ -2296,7 +2496,15 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     if (!channelsMode) {return}
 
     switch (intent.kind) {
-      case 'browse-channels': setDialog({ kind: 'browse' });
+      case 'browse-channels': {
+        const wanted = intent.query?.toLocaleLowerCase(locale)
+        const named = wanted ? channelViews?.find(view => view.room.state === 'ready' && view.admission?.state !== 'invited' &&
+          channelLabel(view).toLocaleLowerCase(locale) === wanted &&
+          roomsById.get(view.room.roomId)?.membership === 'join') : undefined
+
+        // `/join` a channel the person is already in opens it; anything else is Browse channels, searched.
+        if (named) {openChannelById(named.id)} else {setDialog({ kind: 'browse', ...(intent.query ? { query: intent.query } : {}) })}
+      }
 
  return
 
@@ -2305,7 +2513,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
  return
 
       case 'channel-details':
-        setDialog({ kind: 'details', channelId: intent.channelId, ...(intent.field ? { field: intent.field } : {}) })
+        setDialog({ kind: 'details', channelId: intent.channelId, ...(intent.field ? { field: intent.field } : {}),
+          ...(intent.value !== undefined ? { value: intent.value } : {}) })
 
         return
 
@@ -2317,6 +2526,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
  return
 
+      case 'channel-visibility': setDialog({ kind: 'visibility', channelId: intent.channelId });
+
+ return
+
       case 'archive-channel': setDialog({ kind: 'archive', channelId: intent.channelId });
 
  return
@@ -2324,6 +2537,14 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       case 'restore-channel': void restoreChannel(intent.channelId)
     }
   }
+
+  // Team Space faces are squircles in its dialogs and menus too, which render in a portal outside this tree.
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.teamSpaceFaces = ''
+
+    return () => {delete root.dataset.teamSpaceFaces}
+  }, [])
 
   const intentRequest = useStore($teamSpaceIntent)
   const intentSeenRef = useRef(intentRequest?.id)
@@ -2335,7 +2556,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     if (!intentRequest || intentSeenRef.current === intentRequest.id) {return}
 
     intentSeenRef.current = intentRequest.id
-    runIntentRef.current(intentRequest.intent)
+    runIntentRef.current(intentRequest.intent, intentRequest.settle)
   }, [intentRequest])
 
   const visibleInvitations = (visibleDirectory?.invitations ?? []).filter(invitation =>
@@ -2350,37 +2571,6 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   const showingDrafts = draftsOpen && !showingOverview
   const activePrivateCosRoom = companyPrivateCosRoom(privateCosState, rooms)
   const activeChannelRoom = activeRoomId ? roomsById.get(activeRoomId) : undefined
-
-  const channelContentVerified = !isCompanyPrivateCosClaim(activeChannelRoom) ||
-    activePrivateCosRoom?.id === activeRoomId
-
-  const boundChannelSelected = Boolean(channelContent) &&
-    channelContentVerified &&
-    !showingOverview &&
-    (!preferredCompanyId || preferredCompanyId === selectedCompanyId)
-
-  const boundChannelVisible = boundChannelSelected && !showingActivity && !showingThreads && !showingSaved && !showingDrafts && activeCompanyTab === 'chat'
-
-  // Keep the transcript mounted while Board is selected; its draft and scroll
-  // belong to Chat and must survive a page switch. Visibility alone controls read attention.
-  // A channel that could not open says so where it was asked for, rather than leaving the previous
-  // channel on screen as if the click did nothing.
-  const channelOpenError = channelOpenFailure?.companyId === selectedCompanyId ? channelOpenFailure : undefined
-  const visibleChannelContent = boundChannelSelected && !channelOpenError ? channelContent : undefined
-
-  const savedContent = showingSaved ? (
-    <SavedMessagesView
-      accountKey={accountKey}
-      companies={orderedCompanies}
-      key={accountKey}
-      onOpen={async message => {
-        if (!onOpenSavedMessage) {throw new Error('matrix_saved_message_unavailable')}
-        await onOpenSavedMessage(message)
-        setSavedOpen(false)
-      }}
-      saved={savedMessages}
-    />
-  ) : undefined
 
   // The platform directories name only rooms this person may see in the selected company. Activity
   // is filtered through this list again before any row or badge count reaches the screen.
@@ -2405,71 +2595,105 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     })
   ]
 
-  const authorizedThreads = authorizedCompanyThreads(threads, selectedCompanyId ?? '', activityRooms)
-  const authorizedDrafts = authorizedCompanyDrafts(drafts.records, activityRooms)
+  // Search and Saved show content only from rooms the current directories admit (ready rooms, joined or not), and
+  // nothing while admission is pending. Re-read on every render, so a withdrawal retires shown rows at once.
+  const directoryAdmitted = Boolean(channelViews && (!profile.conversations || conversationViews))
 
-  const authorizedDraftRoomIds = new Set([
-    ...activityRooms.map(room => room.roomId),
-    ...(activePrivateCosRoom ? [activePrivateCosRoom.id] : [])
-  ])
+  const directoryRoomIds = directoryAdmitted ? [
+    ...(channelViews ?? []).flatMap(view => view.room.state === 'ready' && view.admission?.state !== 'invited' ? [view.room.roomId] : []),
+    ...(conversationViews ?? []).flatMap(view => view.room.state === 'ready' ? [view.room.roomId] : [])
+  ] : null
 
-  const draftDirectoryReady = Boolean(channelViews && (!profile.conversations || conversationViews))
+  const searchAdmittedRoomIds = useMemo(() => directoryRoomIds,
+    // The list's identity follows its contents, so a steady directory does not re-filter the pane.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [directoryRoomIds === null ? null : directoryRoomIds.join('\n')])
 
-  const inaccessibleDirectoryDrafts = draftDirectoryReady && selectedCompanyId
-    ? drafts.records.filter(draft => {
-        const room = roomsById.get(draft.room_id)
-
-        if (isCompanyPrivateCosClaim(room)) {
-          return false
-        }
-
-        const companyId = room?.companyChannel?.companyId ?? room?.companyConversation?.companyId ??
-          room?.companyPrivateCos?.companyId
-
-        return companyId === selectedCompanyId && !authorizedDraftRoomIds.has(draft.room_id)
-      })
-    : []
-
-  const inaccessiblePrivateCosDrafts = drafts.records.filter(draft => {
-    const room = roomsById.get(draft.room_id)
-
-    if (!isCompanyPrivateCosClaim(room)) {
-      return false
-    }
-
-    const companyId = room?.companyPrivateCos?.companyId
-
-    return !selectedCompanyId || companyId !== selectedCompanyId ||
-      Boolean(privateCosState && activePrivateCosRoom?.id !== room?.id)
+  // The open transcript follows Shell admission, not Matrix membership: a channel or conversation is shown
+  // only while the selected company's current directory names it. A refresh that removes it (leave,
+  // removal, a private channel revoked) closes the transcript at once, even while Matrix still has the
+  // room joined; nothing of it stays on screen from the SDK's cache.
+  const activeRoomAdmitted = companyTranscriptAdmitted({
+    room: activeChannelRoom,
+    companyId: selectedCompanyId,
+    admittedRoomIds: activityRooms.map(room => room.roomId),
+    directoryReady: Boolean(channelViews && (!profile.conversations || conversationViews))
   })
 
-  const inaccessibleDrafts = [...new Map(
-    [...inaccessibleDirectoryDrafts, ...inaccessiblePrivateCosDrafts]
-      .map(draft => [matrixDraftKey({ roomId: draft.room_id, threadRootId: draft.thread_root_id }), draft])
-  ).values()]
-
-  const inaccessibleDraftKeys = inaccessibleDrafts.map(draft =>
-    matrixDraftKey({ roomId: draft.room_id, threadRootId: draft.thread_root_id })
-  ).join('\n')
+  // A confirmed withdrawal of the open room (the current directories answer and no longer name it), as opposed to
+  // pending validation: the room-scoped overlays close, and the window moves to the default channel. Pending
+  // validation closes the transcript too (above) but moves nothing, so the room comes back as it was once confirmed.
+  const activeBinding = activeChannelRoom?.companyChannel ?? activeChannelRoom?.companyConversation
+  const activeRoomWithdrawn = Boolean(activeRoomId && activeBinding && activeBinding.companyId === selectedCompanyId &&
+    !isCompanyPrivateCosClaim(activeChannelRoom) && directoryRoomIds && !directoryRoomIds.includes(activeRoomId))
+  const withdrawnRoomRef = useRef<string | undefined>(undefined)
 
   useEffect(() => {
-    if (!onPurgeCompanyDraft) {
+    if (!activeRoomWithdrawn || !activeRoomId || !selectedCompanyId) {
+      withdrawnRoomRef.current = undefined
+
       return
     }
 
-    for (const draft of inaccessibleDrafts) {
-      const key = matrixDraftKey({ roomId: draft.room_id, threadRootId: draft.thread_root_id })
+    if (withdrawnRoomRef.current === activeRoomId) {return}
 
-      if (purgingDraftsRef.current.has(key)) {
-        continue
-      }
+    withdrawnRoomRef.current = activeRoomId
+    closeChannelInfoUnlessFor(null)
 
-      purgingDraftsRef.current.add(key)
-      void onPurgeCompanyDraft(draft).catch(() => purgingDraftsRef.current.delete(key))
-    }
-  // Stable keys avoid repeating clears while account-data sync catches up.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [accountKey, inaccessibleDraftKeys, onPurgeCompanyDraft])
+    if (['thread', 'pins'].includes($teamSpaceDetailPane.get() ?? '')) {$teamSpaceDetailPane.set(null)}
+
+    void convergeToDefaultChannel(selectedCompanyId, null, scopeRef.current)
+  }, [activeRoomId, activeRoomWithdrawn, closeChannelInfoUnlessFor, convergeToDefaultChannel, selectedCompanyId])
+
+  const channelContentVerified = (!isCompanyPrivateCosClaim(activeChannelRoom) ||
+    activePrivateCosRoom?.id === activeRoomId) && activeRoomAdmitted
+
+  const boundChannelSelected = Boolean(channelContent) &&
+    channelContentVerified &&
+    !showingOverview &&
+    (!preferredCompanyId || preferredCompanyId === selectedCompanyId)
+
+  const boundChannelVisible = boundChannelSelected && !showingActivity && !showingThreads && !showingSaved && !showingDrafts && activeCompanyTab === 'chat'
+
+  // Keep the transcript mounted while Board is selected; its draft and scroll
+  // belong to Chat and must survive a page switch. Visibility alone controls read attention.
+  // A channel that could not open says so where it was asked for, rather than leaving the previous
+  // channel on screen as if the click did nothing.
+  const channelOpenError = channelOpenFailure?.companyId === selectedCompanyId ? channelOpenFailure : undefined
+  const visibleChannelContent = boundChannelSelected && !channelOpenError ? channelContent : undefined
+
+  const savedContent = showingSaved ? (
+    <SavedMessagesView
+      accountKey={accountKey}
+      admissionKey={`${selectedCompanyId ?? ''}\n${searchAdmittedRoomIds?.join('\n') ?? 'pending'}`}
+      admitted={(message, readAt) => {
+        // The selected company: only rooms its current directories admit (nothing while pending). Another company:
+        // main admitted the row against a fresh read of that company's own directories (a fence per read), and the
+        // view reads again every minute. That answer counts only within the same admission window as this company's
+        // own directory, and the room must still be that company's joined room. An older answer shows nothing.
+        if (message.companyId === selectedCompanyId) {return Boolean(searchAdmittedRoomIds?.includes(message.room_id))}
+        return crossCompanySavedRowAdmitted({
+          companyId: message.companyId, room: roomsById.get(message.room_id), readAt, now: admissionNow
+        })
+      }}
+      companies={orderedCompanies}
+      key={accountKey}
+      onOpen={async message => {
+        if (!onOpenSavedMessage) {throw new Error('matrix_saved_message_unavailable')}
+        await onOpenSavedMessage(message)
+        setSavedOpen(false)
+      }}
+      saved={savedMessages}
+    />
+  ) : undefined
+
+  const authorizedThreads = authorizedCompanyThreads(threads, selectedCompanyId ?? '', activityRooms)
+  const authorizedDrafts = authorizedCompanyDrafts(drafts.records, activityRooms)
+
+  // Drafts are never deleted automatically (review round 4). A clear cannot yet be applied atomically against another
+  // device's newer edit or this device's queued one, so a draft whose room was withdrawn, left or is pending is only
+  // hidden: `authorizedDrafts` shows a draft only for a room the current directories admit. It comes back if the room
+  // does; the person can still delete one from Drafts, which names the version it saw.
 
   companyInboxAuthorizationRef.current = {
     companyId: selectedCompanyId,
@@ -2485,6 +2709,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       companyId={selectedCompanyId}
       items={activity}
       key={`${accountKey}:${selectedCompanyId}`}
+      onLoadOlderMentions={onLoadOlderCompanyMentions && activityRooms.length
+        ? from => onLoadOlderCompanyMentions(selectedCompanyId, activityRooms.map(room => room.roomId), from)
+        : undefined}
       onOpen={async item => {
         if (!onOpenActivityItem) {throw new Error('matrix_company_activity_unavailable')}
         // The clicked row can outlive a directory refresh while native selection is awaiting.
@@ -2496,6 +2723,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
         if (still()) {setActivityOpen(false)}
       }}
+      redactedEventIds={redactedEventIds}
       rooms={activityRooms}
     />
   ) : undefined
@@ -2511,6 +2739,9 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         if (!still()) {return}
         await onFollowCompanyThread(thread, followed, still)
       }}
+      onLoadOlder={onLoadOlderCompanyThreads && activityRooms.length
+        ? () => onLoadOlderCompanyThreads(selectedCompanyId, activityRooms.map(room => room.roomId))
+        : undefined}
       onOpen={async thread => {
         if (!onOpenCompanyThread) {throw new Error('matrix_company_thread_unavailable')}
         const still = companyInboxFence(thread, companyThreadKey(thread))
@@ -2532,10 +2763,18 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     />
   ) : undefined
 
+  // Scheduled posts appear only while the Shell advertises them (Mattermost's Scheduled tab).
+  const scheduledPosts = useScheduledPostsBridge(bridge, true, accountKey)
+
   const draftsContent = showingDrafts && selectedCompanyId ? (
     <CompanyDraftsView
       drafts={{ ...drafts, records: authorizedDrafts }}
       key={`${accountKey}:${selectedCompanyId}`}
+      onDelete={onPurgeCompanyDraft ? async draft => {
+        if (!companyDraftFence(draft)()) {throw new Error('matrix_company_draft_unavailable')}
+
+        return await onPurgeCompanyDraft(draft)
+      } : undefined}
       onOpen={async draft => {
         if (!onOpenCompanyDraft) {throw new Error('matrix_company_draft_unavailable')}
         const still = companyDraftFence(draft)
@@ -2545,7 +2784,12 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
         if (still()) {setDraftsOpen(false)}
       }}
+      onSendNow={onSendCompanyDraft ? async draft => {
+        if (!companyDraftFence(draft)()) {throw new Error('matrix_company_draft_unavailable')}
+        await onSendCompanyDraft(draft)
+      } : undefined}
       rooms={activityRooms}
+      scheduled={scheduledPosts ? { bridge: scheduledPosts, companyId: selectedCompanyId, accountKey } : undefined}
     />
   ) : undefined
 
@@ -2762,26 +3006,60 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     selectCompany(next.id, !preferred && activeCompanyId !== next.id)
   }, [accountKey, activeRoomId, leftVersion, locale, preferredCompanyId, selectCompany, selectedCompanyId, visibleDirectory])
 
+  const quietRefreshRef = useRef(quietRefresh)
+  quietRefreshRef.current = quietRefresh
+  refreshHeldRef.current = Boolean(pendingLoading || activeMutation)
+
+  // Back online: whatever changed while offline was missed, so the directories are pending validation (nothing
+  // private shows) until a read started after the reconnect answers. Their rows stay for recovery. Any read already in
+  // flight is discarded and a new round starts at once, even if an older one is busy. This listener stays attached
+  // while a change is being sent; the re-read then waits for the change to settle.
+  useEffect(() => {
+    const reconnected = () => {
+      // Every company this account holds, not only the one on screen: switching back to another must not find its
+      // pre-reconnect list current, and a read for it already in flight must not land.
+      markCompanyChannelsUnverified(accountKey)
+      markCompanyConversationsUnverified(accountKey)
+
+      if (refreshHeldRef.current) {
+        reconnectPendingRef.current = true
+
+        return
+      }
+
+      void quietRefreshRef.current(scopeRef.current, { restart: true })
+    }
+
+    window.addEventListener('online', reconnected)
+
+    return () => window.removeEventListener('online', reconnected)
+  }, [accountKey])
+
   useEffect(() => {
     if (pendingLoading || activeMutation) {return}
 
     const scope = scopeRef.current
 
+    if (reconnectPendingRef.current) {
+      reconnectPendingRef.current = false
+      void quietRefreshRef.current(scope, { restart: true })
+    }
+
+    // Through a ref: a re-render (the admission clock ticks every 15 s) must never restart the timer, or the minute's
+    // re-read would never come and every answer would age into "pending".
     const quiet = () => {
-      if (typeof document === 'undefined' || !document.hidden) {void quietRefresh(scope)}
+      if (typeof document === 'undefined' || !document.hidden) {void quietRefreshRef.current(scope)}
     }
 
     const timer = setInterval(quiet, directoryError || channelsState?.stale ? 15_000 : 60_000)
 
     window.addEventListener('focus', quiet)
-    window.addEventListener('online', quiet)
 
     return () => {
       clearInterval(timer)
       window.removeEventListener('focus', quiet)
-      window.removeEventListener('online', quiet)
     }
-  }, [activeMutation, pendingLoading, quietRefresh, directoryError, channelsState?.stale])
+  }, [activeMutation, pendingLoading, directoryError, channelsState?.stale])
 
   const channelLabel = (item: CompanyChannelView) =>
     isDefaultChannel(item) ? copy.defaultChannelName : item.displayName
@@ -2947,10 +3225,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     drafts: authorizedDrafts.length
   })
 
-  const threadsBadge = companyBadge({
-    mentions: visibleThreads.reduce((count, thread) => count + thread.highlights, 0),
-    unread: visibleThreads.some(thread => thread.unread)
-  })
+  // Mattermost counts the Threads entry from followed threads only.
+  const threadsBadge = companyBadge(companyThreadsAttention(visibleThreads))
 
   // The neutral right panel inside a channel (layout r2 §2): its overview, while no detail holds the pane
   // and the person keeps the panel open (open by default, remembered).
@@ -3003,6 +3279,169 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       onSelect: openInvite
     }] : [])
   ]
+
+  // The two default sections, drawn alone (before channel admission) or as categories of the person's sidebar.
+  type SidebarCategorized = Parameters<typeof ChannelSections>[0]['categorized']
+  const channelSectionsFor = (categorized?: SidebarCategorized) => (
+    <ChannelSections
+      abilities={abilities}
+      activeRoomId={activeRoomId}
+      bottom={channelStatus}
+      categorized={categorized}
+      onAcceptInvitation={view => void acceptChannelInvitation(view)}
+      onBrowse={() => setDialog({ kind: 'browse' })}
+      onCreate={() => setDialog({ kind: 'create' })}
+      onOpen={view => {
+        setOverviewCompanyId(undefined)
+        void openChannel(view)
+      }}
+      openingRoomId={openingRoomId}
+      query={sidebarQuery}
+      rooms={rooms}
+      showingOverview={showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts}
+      views={channelViews ?? []}
+    />
+  )
+  const conversationSectionsFor = (categorized?: SidebarCategorized) => (
+    <>
+      <ConversationSections
+        activeRoomId={activeRoomId}
+        busy={blocked || (profile.conversations && !conversationsUsable)}
+        categorized={categorized}
+        conversations={profile.conversations ? conversationViews ?? [] : []}
+        failed={profile.conversations && Boolean(conversationsState?.error || conversationsState?.stale)}
+        loading={profile.conversations && (conversationsState?.loading ?? !conversationsState)}
+        notesAccountKey={`${accountKey}:${selectedCompanyId}`}
+        notesSelf={matrixCompanyNotesSelf(notesSelf, selectedCompanyId)}
+        notesSelfAvatar={notesSelfAvatar}
+        onNew={profile.conversations ? () => setConversationDialog({ kind: 'new' }) : undefined}
+        onOpen={view => void openConversation(view)}
+        onOpenNotesSelf={onOpenNotesSelf ? async () => {
+          if (!selectedCompanyId) {return}
+          patchCompanySpacePreferences(activeCompanyScope, { tab: 'chat' })
+          await onOpenNotesSelf(selectedCompanyId)
+          setOverviewCompanyId(undefined)
+          setActivityOpen(false)
+          setThreadsOpen(false)
+          setSavedOpen(false)
+          setDraftsOpen(false)
+          setCompactPane('content')
+        } : undefined}
+        onOpenPrivateCos={privateCosState ? openPrivateCos : undefined}
+        onRetryPrivateCos={retryPrivateCos}
+        openingRoomId={openingRoomId}
+        privateCos={privateCosState}
+        privateCosAccountKey={`${accountKey}:${selectedCompanyId}`}
+        privateCosStatus={privateCosStatus}
+        query={sidebarQuery}
+        rooms={rooms}
+        selfMemberRef={selfMemberRef}
+        showingOverview={showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts}
+      />
+      {conversationNotice && (
+        <p className="px-2 text-xs text-(--atum-ink-muted)" data-matrix-company-conversation-notice role="status">
+          {teamCopy.conversationNotReady}
+        </p>
+      )}
+    </>
+  )
+  // Categories (Mattermost's custom sidebar) once channel admission is on; before it, the same keyed list
+  // with only the default sections, so nothing remounts (and no click is lost) when the directory arrives.
+  const categoriesOn = Boolean(channelsMode && visibleSnapshot)
+  const legacyChannels = listedCompanies?.length === 0 ? null : (
+    // No company yet: the page offers to make one; an empty Channels heading would say nothing.
+    <div data-matrix-company-channels>
+      <TeamSpaceSidebarSection
+        action={canCreateChannel ? (
+          <Button aria-expanded={channelComposerOpen} aria-label={copy.createChannel} onClick={() => {
+            setChannelComposerOpen(open => !open)
+            setChannelName('')
+          }} size="icon-xs" variant="ghost"><Plus aria-hidden /></Button>
+        ) : undefined}
+        title={copy.channels}
+      >
+        {channelStatus}
+        {channelViews && (channelViews.length === 0 ? (
+          <p className="px-2 py-1 text-sm text-(--atum-ink-muted)">{copy.noChannels}</p>
+        ) : channelViews.map(item => {
+          const label = channelLabel(item)
+          const selected = item.room.state === 'ready' && item.room.roomId === activeRoomId
+          const state = item.state === 'archived' ? 'archived' : item.room.state
+          const badge = item.room.state === 'ready' ? companyRoomBadge(roomsById.get(item.room.roomId)) : null
+
+          return (
+            <div data-matrix-company-channel-row key={item.id}>
+              <TeamSpaceSidebarRow
+                ariaLabel={item.room.state === 'ready' ? copy.openChannel(label) : undefined}
+                disabled={item.room.state !== 'ready'}
+                icon={<Hash />}
+                label={label}
+                muted={Boolean(item.room.state === 'ready' && roomsById.get(item.room.roomId)?.muted)}
+                onSelect={() => {
+                  setOverviewCompanyId(undefined)
+                  void openChannel(item)
+                }}
+                selected={selected && !showingOverview && !showingActivity && !showingThreads && !showingSaved && !showingDrafts}
+                trailing={state === 'ready' ? (badge ? <RosterBadge badge={badge} /> : undefined) : copy.channelState(state)}
+                unread={badge !== null}
+              />
+            </div>
+          )
+        }))}
+        {canCreateChannel && channelComposerOpen && visibleSnapshot && (
+          <form aria-label={copy.createChannel} className="grid gap-2 px-2 pt-2" onSubmit={event => {
+            event.preventDefault()
+            const displayName = channelName.trim()
+
+            if (displayName && !retryMutation) {void runMutation({ action: 'create-channel', companyId: visibleSnapshot.company.id,
+              requestId: requestId(), displayName })}
+          }}>
+            <Input aria-label={copy.channelName} autoFocus disabled={mutationPending} maxLength={160}
+              onChange={event => setChannelName(event.target.value)} value={channelName} />
+            <div className="flex gap-1">
+              <Button disabled={mutationPending || Boolean(retryMutation) || !channelName.trim()} size="sm" type="submit">{copy.createChannel}</Button>
+              <Button onClick={() => setChannelComposerOpen(false)} size="sm" type="button" variant="text">{copy.cancel}</Button>
+            </div>
+          </form>
+        )}
+      </TeamSpaceSidebarSection>
+    </div>
+  )
+  const sidebarSections = categories.layout.map(section => {
+    const chrome = categories.sectionChrome(section)
+    const categorized = categoriesOn ? { section: chrome, row: categories.rowFor } : undefined
+
+    if (section.category.kind === 'channels') {
+      return <Fragment key={section.category.id}>{channelsMode ? channelSectionsFor(categorized) : legacyChannels}</Fragment>
+    }
+
+    if (section.category.kind === 'direct_messages') {
+      return visibleSnapshot ? <Fragment key={section.category.id}>{conversationSectionsFor(categorized)}</Fragment> : null
+    }
+
+    if (!categoriesOn) {return null}
+
+    // Favorites shows only when something is in it (Mattermost); a custom category always shows.
+    if (section.category.kind === 'favorites' && section.entries.length === 0) {return null}
+
+    return (
+      <TeamSpaceCategorySection chrome={chrome} key={section.category.id} renderRow={entry => entry.view.type === 'channel' ? (
+        <ChannelSidebarRow chrome={categories.rowFor(entry.roomId)} key={entry.roomId} label={entry.title}
+          onOpen={view => {
+            setOverviewCompanyId(undefined)
+            void openChannel(view)
+          }} room={roomsById.get(entry.roomId)}
+          selected={entry.roomId === activeRoomId && !(showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts)}
+          view={entry.view.view} />
+      ) : (
+        <ConversationSidebarRow busy={blocked || (profile.conversations && !conversationsUsable)} chrome={categories.rowFor(entry.roomId)}
+          key={entry.roomId} onOpen={view => void openConversation(view)} room={roomsById.get(entry.roomId)}
+          selected={entry.roomId === activeRoomId && !(showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts)}
+          selfMemberRef={selfMemberRef} title={entry.title} view={entry.view.view} />
+      )} section={section}
+      title={teamSpaceCategoryTitle(section.category, { favorites: teamCopy.favorites, channels: copy.channels, directMessages: teamCopy.directMessages })} />
+    )
+  })
 
   return (
     <section aria-label={copy.title} className="relative flex min-h-0 flex-1 overflow-hidden" data-matrix-company-workspace>
@@ -3159,6 +3598,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         </div>}
         {sidebarEntries.drafts && <div data-matrix-drafts-entry>
           <TeamSpaceSidebarRow
+            ariaLabel={draftsCopy(locale).title}
             icon={<PencilLine />}
             label={draftsCopy(locale).title}
             onSelect={() => {
@@ -3172,127 +3612,11 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
               if (compact) {setCompactPane('content')}
             }}
             selected={showingDrafts}
+            trailing={authorizedDrafts.length ? String(authorizedDrafts.length) : undefined}
           />
         </div>}
-        {channelsMode ? (
-          <ChannelSections
-            abilities={abilities}
-            activeRoomId={activeRoomId}
-            bottom={channelStatus}
-            onAcceptInvitation={view => void acceptChannelInvitation(view)}
-            onBrowse={() => setDialog({ kind: 'browse' })}
-            onCreate={() => setDialog({ kind: 'create' })}
-            onOpen={view => {
-              setOverviewCompanyId(undefined)
-              void openChannel(view)
-            }}
-            openingRoomId={openingRoomId}
-            query={sidebarQuery}
-            rooms={rooms}
-            showingOverview={showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts}
-            views={channelViews ?? []}
-          />
-        ) : listedCompanies?.length === 0 ? null : (
-        // No company yet: the page offers to make one; an empty Channels heading would say nothing.
-        <div data-matrix-company-channels>
-          <TeamSpaceSidebarSection
-            action={canCreateChannel ? (
-              <Button aria-expanded={channelComposerOpen} aria-label={copy.createChannel} onClick={() => {
-                setChannelComposerOpen(open => !open)
-                setChannelName('')
-              }} size="icon-xs" variant="ghost"><Plus aria-hidden /></Button>
-            ) : undefined}
-            title={copy.channels}
-          >
-            {channelStatus}
-            {channelViews && (channelViews.length === 0 ? (
-              <p className="px-2 py-1 text-sm text-(--atum-ink-muted)">{copy.noChannels}</p>
-            ) : channelViews.map(item => {
-              const label = channelLabel(item)
-              const selected = item.room.state === 'ready' && item.room.roomId === activeRoomId
-              const state = item.state === 'archived' ? 'archived' : item.room.state
-              const badge = item.room.state === 'ready' ? companyRoomBadge(roomsById.get(item.room.roomId)) : null
-
-              return (
-                <div data-matrix-company-channel-row key={item.id}>
-                  <TeamSpaceSidebarRow
-                    ariaLabel={item.room.state === 'ready' ? copy.openChannel(label) : undefined}
-                    disabled={item.room.state !== 'ready'}
-                    icon={<Hash />}
-                    label={label}
-                    onSelect={() => {
-                      setOverviewCompanyId(undefined)
-                      void openChannel(item)
-                    }}
-                    selected={selected && !showingOverview && !showingActivity && !showingThreads && !showingSaved && !showingDrafts}
-                    trailing={state === 'ready' ? (badge ? <RosterBadge badge={badge} /> : undefined) : copy.channelState(state)}
-                    unread={badge !== null}
-                  />
-                </div>
-              )
-            }))}
-            {canCreateChannel && channelComposerOpen && visibleSnapshot && (
-              <form aria-label={copy.createChannel} className="grid gap-2 px-2 pt-2" onSubmit={event => {
-                event.preventDefault()
-                const displayName = channelName.trim()
-
-                if (displayName && !retryMutation) {void runMutation({ action: 'create-channel', companyId: visibleSnapshot.company.id,
-                  requestId: requestId(), displayName })}
-              }}>
-                <Input aria-label={copy.channelName} autoFocus disabled={mutationPending} maxLength={160}
-                  onChange={event => setChannelName(event.target.value)} value={channelName} />
-                <div className="flex gap-1">
-                  <Button disabled={mutationPending || Boolean(retryMutation) || !channelName.trim()} size="sm" type="submit">{copy.createChannel}</Button>
-                  <Button onClick={() => setChannelComposerOpen(false)} size="sm" type="button" variant="text">{copy.cancel}</Button>
-                </div>
-              </form>
-            )}
-          </TeamSpaceSidebarSection>
-        </div>
-        )}
-
-        {visibleSnapshot && (
-          <>
-            <ConversationSections
-              activeRoomId={activeRoomId}
-              busy={blocked || (profile.conversations && !conversationsUsable)}
-              conversations={profile.conversations ? conversationViews ?? [] : []}
-              failed={profile.conversations && Boolean(conversationsState?.error || conversationsState?.stale)}
-              loading={profile.conversations && (conversationsState?.loading ?? !conversationsState)}
-              notesAccountKey={`${accountKey}:${selectedCompanyId}`}
-              notesSelf={matrixCompanyNotesSelf(notesSelf, selectedCompanyId)}
-              notesSelfAvatar={notesSelfAvatar}
-              onNew={profile.conversations ? () => setConversationDialog({ kind: 'new' }) : undefined}
-              onOpen={view => void openConversation(view)}
-              onOpenNotesSelf={onOpenNotesSelf ? async () => {
-                if (!selectedCompanyId) {return}
-                patchCompanySpacePreferences(activeCompanyScope, { tab: 'chat' })
-                await onOpenNotesSelf(selectedCompanyId)
-                setOverviewCompanyId(undefined)
-                setActivityOpen(false)
-                setThreadsOpen(false)
-                setSavedOpen(false)
-                setDraftsOpen(false)
-                setCompactPane('content')
-              } : undefined}
-              onOpenPrivateCos={privateCosState ? openPrivateCos : undefined}
-              onRetryPrivateCos={retryPrivateCos}
-              openingRoomId={openingRoomId}
-              privateCos={privateCosState}
-              privateCosAccountKey={`${accountKey}:${selectedCompanyId}`}
-              privateCosStatus={privateCosStatus}
-              query={sidebarQuery}
-              rooms={rooms}
-              selfMemberRef={selfMemberRef}
-              showingOverview={showingOverview || showingActivity || showingThreads || showingSaved || showingDrafts}
-            />
-            {conversationNotice && (
-              <p className="px-2 text-xs text-(--atum-ink-muted)" data-matrix-company-conversation-notice role="status">
-                {teamCopy.conversationNotReady}
-              </p>
-            )}
-          </>
-        )}
+        {sidebarSections}
+        {categoriesOn && categories.dialogs}
       </TeamSpaceSidebar>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-matrix-company-content
@@ -3768,7 +4092,14 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
           </header>
           <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
             <CompanySearch
+              accountKey={accountKey}
+              admittedRoomIds={searchAdmittedRoomIds}
+              admittedTargetIds={searchAdmittedRoomIds ? [
+                ...(channelViews ?? []).filter(view => view.admission?.state !== 'invited').map(view => view.id),
+                ...(conversationViews ?? []).map(view => view.id)
+              ] : []}
               bridge={{ search: bridge.search!, open: bridge.open! }}
+              channels={(channelViews ?? []).filter(view => view.admission?.state !== 'invited').map(channelLabel)}
               companyId={visibleSnapshot.company.id}
               copy={copy}
               initialQuery={searchPane.query}
@@ -3780,6 +4111,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
                 if (compact) {setSearchPane(undefined)}
               }}
               pane
+              people={roster.flatMap(row => row.handle && row.state === 'active' ? [{ handle: row.handle, name: rosterName(row, copy.someone) }] : [])}
             />
           </div>
         </aside>
@@ -3926,7 +4258,15 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
           companyId={visibleSnapshot.company.id}
           mode={conversationDialog}
           mutate={mutate}
-          onClose={() => setConversationDialog(undefined)}
+          onClose={() => {
+            setConversationDialog(undefined)
+            // A /msg whose dialog was closed without opening anything sends nothing later (the person closed it).
+            pendingMessageRef.current = undefined
+          }}
+          onConverted={(channelId, still) => {
+            // Both directories are read again; the same room opens as the private channel once it is admitted and ready.
+            if (still()) {void convergeToDefaultChannel(visibleSnapshot.company.id, channelId, scopeRef.current, { waitForPreferred: true })}
+          }}
           onOpened={conversationOpened}
           open
           people={conversationPeople}

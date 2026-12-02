@@ -10,7 +10,7 @@ import {
 import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient-lines'
 
 import { conversationRoom } from './conversations'
-import { matrixPreviewLine, matrixRoomDialogue, matrixRoomPreview, matrixRoomUnread } from './room-preview'
+import { matrixMutedDirectMentions, matrixPreviewLine, matrixRoomDialogue, matrixRoomPreview, matrixRoomUnread } from './room-preview'
 import { teamSpaceKey } from './team-space/keys'
 import { $companyPrivateCos, type CompanyPrivateCosState } from './team-space/private-cos-store'
 
@@ -493,5 +493,56 @@ describe('whether anyone has spoken in an assistant’s chat (the first run’s 
     const people = fixture()
     await people.add(people.event(lan, { msgtype: 'm.text', body: 'Dinner?' }))
     expect(Object.hasOwn(conversationRoom(people.client, people.room), 'dialogue')).toBe(false)
+  })
+})
+
+describe('a muted Team Space room’s own mentions', () => {
+  it('counts direct mentions after the receipt, never channel-wide ones, @here or ignored senders', async () => {
+    const { room, event, add, receipt } = fixture()
+    const old = await add(event(lan, { msgtype: 'm.text', body: '@minh earlier', 'm.mentions': { user_ids: [me] } }))
+    receipt(old.getId()!)
+    await add(
+      // Your own message reads everything before it, as the server's receipts do.
+      event(me, { msgtype: 'm.text', body: 'my own @minh', 'm.mentions': { user_ids: [me] } }),
+      event(lan, { msgtype: 'm.text', body: 'plain chatter' }),
+      event(lan, { msgtype: 'm.text', body: '@minh look', 'm.mentions': { user_ids: [me] } }),
+      event(lan, { msgtype: 'm.text', body: '@channel all hands', 'm.mentions': { room: true } }),
+      event(lan, { msgtype: 'm.text', body: '@here standup', 'm.mentions': { user_ids: [me] } }),
+      event(bao, { msgtype: 'm.text', body: '@minh from bao', 'm.mentions': { user_ids: [me] } })
+    )
+
+    expect(matrixMutedDirectMentions(room, me)).toBe(2)
+    expect(matrixMutedDirectMentions(room, me, new Set([bao]))).toBe(1)
+  })
+
+  it('keeps a direct mention that shares a message with @here, and one that only quotes @here in code', async () => {
+    const { room, event, add } = fixture()
+    await add(
+      event(lan, { msgtype: 'm.text', body: `@here and [Minh](https://matrix.to/#/${encodeURIComponent(me)}) please`,
+        'm.mentions': { user_ids: [me, bao] } }),
+      event(lan, { msgtype: 'm.text', body: '@minh, type `@here` to ping', 'm.mentions': { user_ids: [me] } }),
+      event(lan, { msgtype: 'm.text', body: '@here standup', 'm.mentions': { user_ids: [me] } })
+    )
+
+    expect(matrixMutedDirectMentions(room, me)).toBe(2)
+  })
+
+  it('keeps a direct mention another client wrote without a link beside @here (review round 3)', async () => {
+    const { room, event, add } = fixture()
+    await add(
+      event(lan, { msgtype: 'm.text', body: '@here and @minh please review', 'm.mentions': { user_ids: [me, bao] } }),
+      event(lan, { msgtype: 'm.text', body: `@here ${me} too`, 'm.mentions': { user_ids: [me] } }),
+      event(lan, { msgtype: 'm.text', body: '@here and @minhx', 'm.mentions': { user_ids: [me] } })
+    )
+
+    expect(matrixMutedDirectMentions(room, me)).toBe(2)
+  })
+
+  it('clears once the newest message is read', async () => {
+    const { room, event, add, receipt } = fixture()
+    const last = await add(event(lan, { msgtype: 'm.text', body: '@minh look', 'm.mentions': { user_ids: [me] } }))
+    receipt(last.getId()!)
+
+    expect(matrixMutedDirectMentions(room, me)).toBe(0)
   })
 })

@@ -40,7 +40,7 @@ import {
 } from '../../shared/matrix-company-team-space'
 
 import type { NativeGrant } from './authorization'
-import { parseTeamSpaceRequest, parseTeamSpaceResponse, teamSpaceRoute } from './company-team-space'
+import { parseTeamSpaceRequest, parseTeamSpaceResponse, type TeamSpaceHeaders, teamSpaceRoute } from './company-team-space'
 import { readDomainJson } from './domain'
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
@@ -605,10 +605,10 @@ function parseCompanyResponse11(v: Record<string, unknown>, input: MatrixCompany
   invalid()
 }
 
-export function parseMatrixCompanyResponse(v: unknown, input: MatrixCompanyRequest): MatrixCompanyValue {
+export function parseMatrixCompanyResponse(v: unknown, input: MatrixCompanyRequest, headers?: TeamSpaceHeaders): MatrixCompanyValue {
   if (!object(v)) { invalid() }
 
-  if (isTeamSpaceAction(input.action)) { return parseTeamSpaceResponse(input as TeamSpaceRequest, v) ?? invalid() }
+  if (isTeamSpaceAction(input.action)) { return parseTeamSpaceResponse(input as TeamSpaceRequest, v, headers) ?? invalid() }
 
   if (input.action === 'project-reader') { return projectReaderStatus(v, input.companyId, input.projectId) }
 
@@ -798,7 +798,7 @@ export async function requestMatrixCompany(
     const data = await readDomainJson(response, 2 * 1024 * 1024)
     signal.throwIfAborted()
 
-    return parseMatrixCompanyResponse(data, input)
+    return parseMatrixCompanyResponse(data, input, response.headers)
   } catch {
     // A 200 may represent a committed mutation. An unreadable projection must
     // preserve the request as an uncertain outcome, not invite a fresh UUID.

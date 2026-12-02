@@ -154,6 +154,9 @@ export interface MatrixTeamSpaceCopy {
   mentionChannelConfirmTitle: (count: number) => string
   mentionChannelConfirmBody: string
   mentionChannelConfirm: string
+  /** `@here`: what the online-only audience is, before it is notified. */
+  mentionHereConfirmBody: (count: number) => string
+  mentionHereHint: string
   privateAttachments: string
   channelAttachments: string
   /** The quiet transcript lines for a person coming into, or no longer in, a channel (`you`: the viewer). */
@@ -222,6 +225,20 @@ export interface MatrixTeamSpaceCopy {
   conversationHide: string
   hiddenConversations: string
   conversationAddConfirm: string
+  /* Wave 1: Add people to a group DM turns it into a private channel, in place */
+  convertGroupHint: string
+  convertGroupHistory: string
+  convertGroupName: string
+  convertGroupPickOne: string
+  convertGroupConfirm: string
+  /* Wave 1: a channel changes between public and private */
+  channelMakePrivate: string
+  channelMakePublic: string
+  channelMakePrivateBody: string
+  channelMakePublicBody: string
+  channelMakePublicHistory: string
+  channelMakePrivateConfirm: string
+  channelMakePublicConfirm: string
   conversationsLoading: string
   conversationsFailed: string
   conversationAttachments: string
@@ -401,6 +418,8 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     mentionChannelConfirmTitle: count => `Notify ${count} people?`,
     mentionChannelConfirmBody: 'Everyone in this channel will get a mention notification.',
     mentionChannelConfirm: 'Notify channel',
+    mentionHereConfirmBody: count => `Only people online now will get a mention notification, up to ${count}.`,
+    mentionHereHint: 'Notify everyone online in this channel',
     privateAttachments: 'Files can’t be attached in private channels yet.',
     channelAttachments: 'Files aren’t available in this channel yet.',
     membershipJoined: (name, you) => (you ? 'You joined the channel' : `${name} joined the channel`),
@@ -452,7 +471,7 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     newMessageNobody: 'No one else is in this company yet.',
     peopleNoMatch: 'No one matches that.',
     newMessageStart: 'Start conversation',
-    newMessageLimit: 'A group can have up to 8 other people.',
+    newMessageLimit: 'A group can have up to 7 other people.',
     peopleSelected: count => `Selected: ${count}`,
     conversationGroup: count => `Group of ${count}`,
     conversationReadOnlyBanner: 'Read-only because someone left the company.',
@@ -461,6 +480,18 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     conversationHide: 'Hide conversation',
     hiddenConversations: 'Hidden',
     conversationAddConfirm: 'Start new conversation',
+    convertGroupHint: 'Adding someone turns this group into a private channel. Everyone here stays in it.',
+    convertGroupHistory: 'The person you add will be able to read earlier messages and files in this group.',
+    convertGroupName: 'Channel name',
+    convertGroupPickOne: 'Pick one person to add.',
+    convertGroupConfirm: 'Add and make a channel',
+    channelMakePrivate: 'Convert to private channel',
+    channelMakePublic: 'Convert to public channel',
+    channelMakePrivateBody: 'Only people who are invited can find and join it. Everyone in it now stays.',
+    channelMakePublicBody: 'Anyone in the company can find and join it.',
+    channelMakePublicHistory: 'People who join later can read earlier messages, including ones sent while it was private.',
+    channelMakePrivateConfirm: 'Make private',
+    channelMakePublicConfirm: 'Make public',
     conversationsLoading: 'Loading conversations…',
     conversationsFailed: 'Conversations couldn’t be loaded.',
     conversationAttachments: 'Files can’t be attached in direct messages yet.',
@@ -535,7 +566,7 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
       admission_generation_conflict: 'This channel changed while you were looking. Try again.',
       conversation_unavailable: 'This conversation isn’t available anymore.',
       participant_unavailable: 'One of the people you picked isn’t available. Check the list and try again.',
-      participant_limit: 'A group can have at most 9 people, including you.',
+      participant_limit: 'A group can have at most 8 people, including you.',
       participant_set_conflict: 'This group changed while you were choosing. Try again.',
       admission_epoch_conflict: 'Someone’s membership changed while you were choosing. Try again.',
       conversation_read_only: 'This conversation is read-only, so no one can be added.',
@@ -668,6 +699,8 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     mentionChannelConfirmTitle: count => `Thông báo cho ${count} người?`,
     mentionChannelConfirmBody: 'Mọi người trong kênh này sẽ nhận được thông báo nhắc đến.',
     mentionChannelConfirm: 'Thông báo cho kênh',
+    mentionHereConfirmBody: count => `Chỉ những người đang trực tuyến sẽ nhận được thông báo nhắc đến, tối đa ${count} người.`,
+    mentionHereHint: 'Thông báo cho mọi người đang trực tuyến trong kênh này',
     privateAttachments: 'Chưa đính kèm tệp được trong kênh riêng tư.',
     channelAttachments: 'Kênh này chưa gửi được tệp.',
     membershipJoined: (name, you) => (you ? 'Bạn đã tham gia kênh' : `${name} đã tham gia kênh`),
@@ -718,7 +751,7 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     newMessageNobody: 'Chưa có ai khác trong công ty.',
     peopleNoMatch: 'Không có ai khớp.',
     newMessageStart: 'Bắt đầu trò chuyện',
-    newMessageLimit: 'Một nhóm có tối đa 8 người khác.',
+    newMessageLimit: 'Một nhóm có tối đa 7 người khác.',
     peopleSelected: count => `Đã chọn: ${count}`,
     conversationGroup: count => `Nhóm ${count} người`,
     conversationReadOnlyBanner: 'Chỉ đọc vì có người đã rời công ty.',
@@ -727,6 +760,18 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     conversationHide: 'Ẩn cuộc trò chuyện',
     hiddenConversations: 'Đã ẩn',
     conversationAddConfirm: 'Tạo cuộc trò chuyện mới',
+    convertGroupHint: 'Thêm một người sẽ biến nhóm này thành kênh riêng tư. Mọi người hiện có vẫn ở lại.',
+    convertGroupHistory: 'Người được thêm sẽ đọc được các tin nhắn và tệp trước đây trong nhóm này.',
+    convertGroupName: 'Tên kênh',
+    convertGroupPickOne: 'Chọn một người để thêm.',
+    convertGroupConfirm: 'Thêm và tạo kênh',
+    channelMakePrivate: 'Chuyển thành kênh riêng tư',
+    channelMakePublic: 'Chuyển thành kênh công khai',
+    channelMakePrivateBody: 'Chỉ người được mời mới tìm thấy và tham gia được. Mọi người hiện có vẫn ở lại.',
+    channelMakePublicBody: 'Mọi người trong công ty đều tìm thấy và tham gia được.',
+    channelMakePublicHistory: 'Người tham gia sau sẽ đọc được tin nhắn cũ, kể cả tin gửi khi kênh còn riêng tư.',
+    channelMakePrivateConfirm: 'Chuyển riêng tư',
+    channelMakePublicConfirm: 'Chuyển công khai',
     conversationsLoading: 'Đang tải cuộc trò chuyện…',
     conversationsFailed: 'Không tải được các cuộc trò chuyện.',
     conversationAttachments: 'Chưa đính kèm tệp được trong tin nhắn trực tiếp.',
@@ -801,7 +846,7 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
       admission_generation_conflict: 'Kênh đã thay đổi trong lúc bạn xem. Hãy thử lại.',
       conversation_unavailable: 'Cuộc trò chuyện này không còn nữa.',
       participant_unavailable: 'Một trong những người bạn chọn hiện không khả dụng. Hãy kiểm tra danh sách và thử lại.',
-      participant_limit: 'Một nhóm có tối đa 9 người, tính cả bạn.',
+      participant_limit: 'Một nhóm có tối đa 8 người, tính cả bạn.',
       participant_set_conflict: 'Nhóm đã thay đổi trong lúc bạn chọn. Hãy thử lại.',
       admission_epoch_conflict: 'Tư cách thành viên của ai đó đã thay đổi trong lúc bạn chọn. Hãy thử lại.',
       conversation_read_only: 'Cuộc trò chuyện này chỉ để đọc nên không thể thêm người.',
@@ -934,6 +979,8 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     mentionChannelConfirmTitle: count => `${count} 人に通知しますか？`,
     mentionChannelConfirmBody: 'このチャンネルの全員にメンション通知が届きます。',
     mentionChannelConfirm: 'チャンネルに通知',
+    mentionHereConfirmBody: count => `今オンラインの人だけにメンション通知が届きます（最大 ${count} 人）。`,
+    mentionHereHint: 'このチャンネルでオンラインの全員に通知',
     privateAttachments: 'プライベートチャンネルには、まだファイルを添付できません。',
     channelAttachments: 'このチャンネルではまだファイルを送れません。',
     membershipJoined: (name, you) =>
@@ -988,7 +1035,7 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     newMessageNobody: '会社にほかのメンバーはまだいません。',
     peopleNoMatch: '一致する人がいません。',
     newMessageStart: '会話を始める',
-    newMessageLimit: 'グループには自分以外に最大8人まで入れられます。',
+    newMessageLimit: 'グループには自分以外に最大7人まで入れられます。',
     peopleSelected: count => `選択中: ${count}`,
     conversationGroup: count => `${count}人のグループ`,
     conversationReadOnlyBanner: '参加者が会社を離れたため読み取り専用です。',
@@ -997,6 +1044,18 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     conversationHide: '会話を非表示',
     hiddenConversations: '非表示',
     conversationAddConfirm: '新しい会話を始める',
+    convertGroupHint: 'メンバーを追加すると、このグループは非公開チャンネルになります。今いる人はそのまま残ります。',
+    convertGroupHistory: '追加した人は、このグループの過去のメッセージとファイルを読めるようになります。',
+    convertGroupName: 'チャンネル名',
+    convertGroupPickOne: '追加する人を1人選んでください。',
+    convertGroupConfirm: '追加してチャンネルにする',
+    channelMakePrivate: '非公開チャンネルに変更',
+    channelMakePublic: '公開チャンネルに変更',
+    channelMakePrivateBody: '招待された人だけが見つけて参加できます。今いる人はそのまま残ります。',
+    channelMakePublicBody: '会社の誰でも見つけて参加できます。',
+    channelMakePublicHistory: '後から参加した人も、非公開だった間のものを含め過去のメッセージを読めます。',
+    channelMakePrivateConfirm: '非公開にする',
+    channelMakePublicConfirm: '公開にする',
     conversationsLoading: '会話を読み込んでいます…',
     conversationsFailed: '会話を読み込めませんでした。',
     conversationAttachments: 'ダイレクトメッセージには、まだファイルを添付できません。',
@@ -1071,7 +1130,7 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
       admission_generation_conflict: '見ている間にチャンネルが変わりました。もう一度お試しください。',
       conversation_unavailable: 'この会話はもう利用できません。',
       participant_unavailable: '選んだ人のうち1人が利用できません。リストを確認してもう一度お試しください。',
-      participant_limit: 'グループは自分を含めて最大9人までです。',
+      participant_limit: 'グループは自分を含めて最大8人までです。',
       participant_set_conflict: '選んでいる間にグループが変わりました。もう一度お試しください。',
       admission_epoch_conflict: '選んでいる間にメンバーの状態が変わりました。もう一度お試しください。',
       conversation_read_only: 'この会話は読み取り専用のため、人を追加できません。',
@@ -1204,6 +1263,8 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     mentionChannelConfirmTitle: count => `通知 ${count} 人？`,
     mentionChannelConfirmBody: '此频道中的所有人都会收到提及通知。',
     mentionChannelConfirm: '通知频道',
+    mentionHereConfirmBody: count => `只有当前在线的人会收到提及通知，最多 ${count} 人。`,
+    mentionHereHint: '通知此频道中所有在线的人',
     privateAttachments: '私有频道暂时还不能附加文件。',
     channelAttachments: '此频道暂时不能发送文件。',
     membershipJoined: (name, you) => (you ? '你加入了频道' : `${name} 加入了频道`),
@@ -1254,7 +1315,7 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     newMessageNobody: '公司里还没有其他成员。',
     peopleNoMatch: '没有匹配的人。',
     newMessageStart: '开始对话',
-    newMessageLimit: '群聊最多可包含 8 位其他成员。',
+    newMessageLimit: '群聊最多可包含 7 位其他成员。',
     peopleSelected: count => `已选择：${count}`,
     conversationGroup: count => `${count} 人群聊`,
     conversationReadOnlyBanner: '有人离开公司，因此此对话只读。',
@@ -1263,6 +1324,18 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     conversationHide: '隐藏对话',
     hiddenConversations: '已隐藏',
     conversationAddConfirm: '开始新对话',
+    convertGroupHint: '添加成员后，此群聊会变成私有频道。现有成员都会保留。',
+    convertGroupHistory: '被添加的人将能看到此群聊之前的消息和文件。',
+    convertGroupName: '频道名称',
+    convertGroupPickOne: '请选择一位要添加的人。',
+    convertGroupConfirm: '添加并转为频道',
+    channelMakePrivate: '转为私有频道',
+    channelMakePublic: '转为公开频道',
+    channelMakePrivateBody: '只有受邀的人才能找到并加入。现有成员都会保留。',
+    channelMakePublicBody: '公司里的任何人都能找到并加入。',
+    channelMakePublicHistory: '之后加入的人可以看到之前的消息，包括频道私有期间发送的消息。',
+    channelMakePrivateConfirm: '设为私有',
+    channelMakePublicConfirm: '设为公开',
     conversationsLoading: '正在加载对话…',
     conversationsFailed: '无法加载对话。',
     conversationAttachments: '私信暂时还不能附加文件。',
@@ -1337,7 +1410,7 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
       admission_generation_conflict: '你查看期间频道发生了变化。请重试。',
       conversation_unavailable: '此对话已不可用。',
       participant_unavailable: '你选择的其中一位成员目前不可用。请检查列表后重试。',
-      participant_limit: '群聊最多 9 人（包括你）。',
+      participant_limit: '群聊最多 8 人（包括你）。',
       participant_set_conflict: '你选择期间群组发生了变化。请重试。',
       admission_epoch_conflict: '你选择期间有人的成员状态发生了变化。请重试。',
       conversation_read_only: '此对话为只读，无法添加成员。',
@@ -1470,6 +1543,8 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     mentionChannelConfirmTitle: count => `通知 ${count} 人？`,
     mentionChannelConfirmBody: '此頻道中的所有人都會收到提及通知。',
     mentionChannelConfirm: '通知頻道',
+    mentionHereConfirmBody: count => `只有目前在線的人會收到提及通知，最多 ${count} 人。`,
+    mentionHereHint: '通知此頻道中所有在線的人',
     privateAttachments: '私人頻道暫時還不能附加檔案。',
     channelAttachments: '此頻道暫時不能傳送檔案。',
     membershipJoined: (name, you) => (you ? '你加入了頻道' : `${name} 加入了頻道`),
@@ -1520,7 +1595,7 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     newMessageNobody: '公司裡還沒有其他成員。',
     peopleNoMatch: '沒有相符的人。',
     newMessageStart: '開始對話',
-    newMessageLimit: '群組最多可包含 8 位其他成員。',
+    newMessageLimit: '群組最多可包含 7 位其他成員。',
     peopleSelected: count => `已選擇：${count}`,
     conversationGroup: count => `${count} 人群組`,
     conversationReadOnlyBanner: '有人離開公司，因此此對話唯讀。',
@@ -1529,6 +1604,18 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
     conversationHide: '隱藏對話',
     hiddenConversations: '已隱藏',
     conversationAddConfirm: '開始新對話',
+    convertGroupHint: '新增成員後，此群組會變成私人頻道。現有成員都會保留。',
+    convertGroupHistory: '被新增的人將能看到此群組之前的訊息和檔案。',
+    convertGroupName: '頻道名稱',
+    convertGroupPickOne: '請選擇一位要新增的人。',
+    convertGroupConfirm: '新增並轉為頻道',
+    channelMakePrivate: '轉為私人頻道',
+    channelMakePublic: '轉為公開頻道',
+    channelMakePrivateBody: '只有受邀的人才能找到並加入。現有成員都會保留。',
+    channelMakePublicBody: '公司裡的任何人都能找到並加入。',
+    channelMakePublicHistory: '之後加入的人可以看到之前的訊息，包括頻道私人期間傳送的訊息。',
+    channelMakePrivateConfirm: '設為私人',
+    channelMakePublicConfirm: '設為公開',
     conversationsLoading: '正在載入對話…',
     conversationsFailed: '無法載入對話。',
     conversationAttachments: '私訊暫時還不能附加檔案。',
@@ -1603,7 +1690,7 @@ const copy: Record<string, MatrixTeamSpaceCopy> = {
       admission_generation_conflict: '你檢視期間頻道發生了變化。請再試一次。',
       conversation_unavailable: '此對話已無法使用。',
       participant_unavailable: '你選擇的其中一位成員目前無法使用。請檢查清單後再試一次。',
-      participant_limit: '群組最多 9 人（包括你）。',
+      participant_limit: '群組最多 8 人（包括你）。',
       participant_set_conflict: '你選擇期間群組發生了變化。請再試一次。',
       admission_epoch_conflict: '你選擇期間有人的成員狀態發生了變化。請再試一次。',
       conversation_read_only: '此對話為唯讀，無法新增成員。',

@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { Archive, ArchiveOff, Hash, LogOut, Messages, MoreHorizontal, Plus, Star, Users } from '@/lib/icons'
+import { Archive, ArchiveOff, Hash, Lock, LogOut, Messages, MoreHorizontal, Plus, Star, Users } from '@/lib/icons'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
@@ -21,7 +21,7 @@ import { useChatCopy } from './chat-copy'
 import { useRoomFlag } from './conversation-menu'
 import { focusDialogField, MatrixDialogHeader } from './dialog-header'
 import { MatrixMemberAvatar } from './member-avatar'
-import { MatrixRoomNotificationMenu } from './notification-level-menu'
+import { MatrixCompanyChannelNotificationMenu } from './notification-level-menu'
 import { requestTeamSpaceIntent } from './team-space/intents'
 import { teamSpaceAccountKey } from './team-space/keys'
 import { useCompanyChannelFacts } from './team-space/use-channel-facts'
@@ -254,11 +254,17 @@ function MatrixCompanyChannelMenuFor({
             <Star aria-hidden />
             {favourite.value ? team.unfavoriteChannel : team.favoriteChannel}
           </DropdownMenuItem>
-          <MatrixRoomNotificationMenu
+          <MatrixCompanyChannelNotificationMenu
             fail={fail}
             room={room}
             snapshot={snapshot}
           />
+          {admission && (abilities.makePrivate || abilities.makePublic) && (
+            <DropdownMenuItem onSelect={ask({ kind: 'channel-visibility', channelId: admission.id })}>
+              {abilities.makePrivate ? <Lock aria-hidden /> : <Hash aria-hidden />}
+              {abilities.makePrivate ? team.channelMakePrivate : team.channelMakePublic}
+            </DropdownMenuItem>
+          )}
           {exits && <DropdownMenuSeparator />}
           {admission && abilities.leave && (
             <DropdownMenuItem onSelect={ask({ kind: 'leave-channel', channelId: admission.id })} variant="destructive">
@@ -281,7 +287,7 @@ function MatrixCompanyChannelMenuFor({
         </DropdownMenuContent>
       </DropdownMenu>
       <ChannelDetails
-        companyId={room.companyChannel?.companyId ?? ''}
+        companyId={room.companyChannel?.companyId ?? room.companyConversation?.companyId ?? ''}
         onOpenChange={setDetails}
         open={details}
         title={title}
