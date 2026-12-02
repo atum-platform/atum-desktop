@@ -477,7 +477,7 @@ Run from `apps/desktop`, with `PATH=$HOME/.local/bin:/opt/homebrew/opt/node@22/b
 | `src/matrix/team-space/`, `app.test.tsx`, `company-workspace.test.tsx`, `company-workspace-v1-1.test.tsx` | 56 files, 1282 passed |
 | `npm run typecheck` | clean (exit 0) |
 | `eslint` on every changed file | 0 errors (exit 0), only existing-style warnings |
-| `python3 scripts/public_guard.py --base origin/main --head HEAD` | GUARD_RESULT |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | PASS, exit 0 checked directly (20 commits at `6029f7c1`) |
 
 New regression tests:
 
