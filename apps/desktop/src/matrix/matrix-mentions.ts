@@ -1,10 +1,11 @@
-import type { MatrixMember, MatrixMessage } from '../../shared/matrix'
+import { MATRIX_SEND_MENTIONS_MAX, type MatrixMember, type MatrixMessage } from '../../shared/matrix'
 
 import { matrixMemberLabel, type MatrixPeopleContext } from './person-name'
 
 const MATRIX_USER_ID = /^@[^:\s]+:[^\s]+$/u
 const SYSTEM_LOCALPART = /^@(agent|app|service|system)-/u
-const ROOM_TOKENS = ['@channel', '@room'] as const
+/** Rendered as a channel-wide pill when the event carries `m.mentions.room`. `@all` is Mattermost's alias. */
+const ROOM_TOKENS = ['@channel', '@all', '@room'] as const
 
 export interface MatrixHumanMention {
   avatarMxc?: string | null
@@ -111,8 +112,22 @@ function tokenPattern(token: string): RegExp {
   return new RegExp(`(^|[\\s([{])(${escaped(token)})(?=$|[\\s.,!?;:)\\]}])`, 'iu')
 }
 
+/**
+ * The words a mention can live in: fenced blocks and inline code are examples, never addresses, as
+ * the renderer and Mattermost's `specialMentionsInText` both treat them. Replaced by spaces so token
+ * boundaries around them still hold.
+ */
+export function matrixMentionScanText(text: string): string {
+  const blank = (value: string) => value.replace(/[^\n]/gu, ' ')
+
+  return text
+    .replace(/(?<=^|\n)[ \t]*(```|~~~)[^\n]*(?:\n[\s\S]*?)?\n[ \t]*\1[^\n]*/gu, blank)
+    .replace(/(?<=^|\n)[ \t]*(```|~~~)[\s\S]*$/gu, blank)
+    .replace(/(`+)[^`\n][\s\S]*?\1/gu, blank)
+}
+
 export function containsMatrixMention(text: string, token: string): boolean {
-  return tokenPattern(token).test(text)
+  return tokenPattern(token).test(matrixMentionScanText(text))
 }
 
 /** Selected identities remain exact when two people share a name. A uniquely named token also
@@ -140,15 +155,95 @@ export function matrixHumanMentionUserIds(
     .map(candidate => candidate.userId)
 }
 
-export function matrixRoomMentionRequested(text: string, allowed: boolean): boolean {
-  return allowed && containsMatrixMention(text, '@channel')
+/**
+ * Mattermost's special mentions (`specialMentionsInText`): `@channel` and its alias `@all` notify
+ * the whole channel, `@here` only the members who are online right now. Each one counts only where
+ * the sender may notify the channel (`allowed`); otherwise it is ordinary text.
+ */
+export interface MatrixBroadcastMentions {
+  all: boolean
+  channel: boolean
+  here: boolean
 }
 
-/** Twenty or more recipients is deliberately a speed bump, not a setting or enrollment flow. */
-export const MATRIX_ROOM_MENTION_CONFIRM_AT = 20
+export function matrixBroadcastMentions(text: string, allowed: boolean): MatrixBroadcastMentions {
+  return {
+    channel: allowed && containsMatrixMention(text, '@channel'),
+    all: allowed && containsMatrixMention(text, '@all'),
+    here: allowed && containsMatrixMention(text, '@here')
+  }
+}
 
-export function matrixRoomMentionNeedsConfirmation(roomMention: boolean, audience: number): boolean {
-  return roomMention && audience >= MATRIX_ROOM_MENTION_CONFIRM_AT
+/** `@channel` or `@all`: the standard `m.mentions.room` notification for everyone in the room. */
+export function matrixRoomMentionRequested(text: string, allowed: boolean): boolean {
+  const broadcast = matrixBroadcastMentions(text, allowed)
+
+  return broadcast.channel || broadcast.all
+}
+
+/**
+ * `@here` reaches only people online now, as Mattermost's server does (status online; away, DND and
+ * offline are left out). Matrix has no such audience, so the sender names them: their ids go into the
+ * standard `m.mentions.user_ids`, which every client and the push gateway already honour. A channel-wide
+ * mention already reaches them, so `@here` adds nobody then.
+ */
+export function matrixHereMentionUserIds(
+  text: string,
+  allowed: boolean,
+  candidates: readonly Pick<MatrixHumanMention, 'userId'>[],
+  online: (userId: string) => boolean
+): string[] {
+  const broadcast = matrixBroadcastMentions(text, allowed)
+
+  if (!broadcast.here || broadcast.channel || broadcast.all) {
+    return []
+  }
+
+  // Never trimmed: a send that would name more people than one message carries is refused whole
+  // (`matrixSendMentionsFit`), so nobody online is silently left out.
+  return [...new Set(candidates.map(candidate => candidate.userId).filter(online))]
+}
+
+/** The display projection keeps this many mentioned ids; a send never names more. */
+export const MATRIX_MENTION_USER_IDS_MAX = MATRIX_SEND_MENTIONS_MAX
+
+/** Whether one message can carry every person it names (the send bridge's own bound). */
+export function matrixSendMentionsFit(userIds: readonly string[]): boolean {
+  return new Set(userIds).size <= MATRIX_SEND_MENTIONS_MAX
+}
+
+/**
+ * The channel's current human audience for Mattermost's large-channel confirmation: joined people
+ * other than the sender, with agents, apps and the room's service identity left out. Counted from
+ * the room's membership itself, not from the @ menu's labelled list.
+ */
+export function matrixBroadcastAudience(
+  members: readonly MatrixMember[] | undefined,
+  ownUserId: string | undefined,
+  excluded: ReadonlySet<string>
+): string[] {
+  return [...new Set((members ?? [])
+    .filter(member => member.membership === 'join' && member.userId !== ownUserId &&
+      !excluded.has(member.userId) && !SYSTEM_LOCALPART.test(member.userId) && MATRIX_USER_ID.test(member.userId))
+    .map(member => member.userId))]
+}
+
+/**
+ * Mattermost's `Constants.NOTIFY_ALL_MEMBERS` (5): a channel-wide mention asks first when the
+ * channel has more members than this, the sender included (`use_submit.tsx`:
+ * `channelMembersCount > Constants.NOTIFY_ALL_MEMBERS && hasSpecialMentions`).
+ */
+export const MATRIX_BROADCAST_CONFIRM_ABOVE = 5
+
+/** `others` is everyone in the channel but the sender (Mattermost's `memberNotifyCount`). */
+export function matrixBroadcastNeedsConfirmation(broadcast: MatrixBroadcastMentions, others: number): boolean {
+  return (broadcast.channel || broadcast.all || broadcast.here) && others > 0 &&
+    others + 1 > MATRIX_BROADCAST_CONFIRM_ABOVE
+}
+
+/** Which confirmation to show: `@here` alone says "up to" its online audience, as Mattermost does. */
+export function matrixBroadcastConfirmationKind(broadcast: MatrixBroadcastMentions): 'channel' | 'here' {
+  return broadcast.here && !broadcast.channel && !broadcast.all ? 'here' : 'channel'
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -164,7 +259,7 @@ export function matrixMentionProjection(value: unknown): MatrixMessage['mentions
   const rawIds = value.user_ids
 
   const ids = Array.isArray(rawIds)
-    ? [...new Set(rawIds.filter((id): id is string => typeof id === 'string' && MATRIX_USER_ID.test(id)))].slice(0, 100)
+    ? [...new Set(rawIds.filter((id): id is string => typeof id === 'string' && MATRIX_USER_ID.test(id)))].slice(0, MATRIX_MENTION_USER_IDS_MAX)
     : []
 
   const room = value.room === true

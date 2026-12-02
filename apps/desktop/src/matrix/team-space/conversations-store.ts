@@ -26,6 +26,10 @@ export interface CompanyConversationsState {
    * authority: a stale directory opens no composer and offers no change until a read succeeds.
    */
   stale?: true
+  /** The Shell converts a group DM into a private channel in place (`Atum-Group-DM-Conversion: true`). */
+  groupDmConversion?: true
+  /** Wall-clock time of the last authoritative directory response. */
+  lastSuccessAt?: number
 }
 
 /** Refusals that end the authority outright; anything else (the network, a rate limit) may pass. */
@@ -41,6 +45,8 @@ export const $companyConversations = map<Record<string, CompanyConversationsStat
 // One sequence for every key, so an attempt number is never reused after a clear.
 let sequence = 0
 const attempts = new Map<string, number>()
+// Reconnect generation per account (see the unverified mark); a read started under an older one never lands.
+const generations = new Map<string, number>()
 
 export function clearCompanyConversations(accountKey: string, companyId?: string): void {
   const doomed = (key: string) =>
@@ -58,6 +64,24 @@ export function clearCompanyConversations(accountKey: string, companyId?: string
 }
 
 /**
+ * The window may have missed changes (it went offline, or slept): every company's list this account holds is pending
+ * validation until a read started after the reconnect answers. Not only the company on screen: another company's
+ * cached list must not come back as current when the person switches to it. Rows stay for recovery, marked stale, so
+ * they authorize nothing meanwhile. The account's generation moves on, so any read started before (for any company)
+ * is discarded when it lands.
+ */
+export function markCompanyConversationsUnverified(accountKey: string): void {
+  generations.set(accountKey, (generations.get(accountKey) ?? 0) + 1)
+  const prefix = `${accountKey}\n`
+
+  for (const [key, before] of Object.entries($companyConversations.get())) {
+    if (key.startsWith(prefix) && !before.error && !before.stale) {
+      $companyConversations.setKey(key, { ...before, stale: true })
+    }
+  }
+}
+
+/**
  * Read one company's directory. A newer read supersedes an older one. A failed foreground read clears
  * the list and says why; a failed quiet read keeps the last good list. Privacy never widens: a directory
  * is replaced wholesale by the next one, never merged, so a conversation that left the answer (a removed
@@ -68,7 +92,7 @@ export async function loadCompanyConversations(
   accountKey: string,
   companyId: string,
   profile: Pick<TeamSpaceProfile, 'conversations'>,
-  options: { quiet?: boolean } = {}
+  options: { quiet?: boolean; now?: () => number } = {}
 ): Promise<CompanyConversationsState | undefined> {
   const key = teamSpaceKey(accountKey, companyId)
 
@@ -83,6 +107,7 @@ export async function loadCompanyConversations(
 
   const attempt = ++sequence
   attempts.set(key, attempt)
+  const generation = generations.get(accountKey) ?? 0
   const before = $companyConversations.get()[key]
 
   if (!options.quiet) {
@@ -97,10 +122,15 @@ export async function loadCompanyConversations(
   const result = await requestTeamSpace(bridge, { action: 'conversations', companyId })
 
   const next: CompanyConversationsState = result.ok
-    ? { conversations: result.value.conversations.map(conversationViewFrom15), loading: false }
+    ? {
+        conversations: result.value.conversations.map(conversationViewFrom15),
+        loading: false,
+        lastSuccessAt: options.now?.() ?? Date.now(),
+        ...(result.value.groupDmConversion ? { groupDmConversion: true as const } : {})
+      }
     : { conversations: [], loading: false, error: result.error }
 
-  if (attempts.get(key) !== attempt) {
+  if (attempts.get(key) !== attempt || (generations.get(accountKey) ?? 0) !== generation) {
     return $companyConversations.get()[key] ?? next
   }
 
@@ -153,4 +183,24 @@ export function clearCompanySelfRefs(accountKey: string): void {
   $companySelfRefs.set(
     Object.fromEntries(Object.entries($companySelfRefs.get()).filter(([key]) => !key.startsWith(`${accountKey}\n`)))
   )
+}
+
+/**
+ * What Add people does on this conversation, as Mattermost does it: a DM opens a new group with the larger set
+ * (`expand`); a group DM becomes a private channel in place, history included (`convert`), only where the Shell
+ * advertises it. A group is never re-created as a fresh room when conversion is unavailable: then nothing is offered.
+ */
+export function conversationAddPeople(
+  conversation: Pick<CompanyConversationView, 'kind' | 'state' | 'room'>,
+  state: Pick<CompanyConversationsState, 'groupDmConversion'> | undefined
+): 'expand' | 'convert' | undefined {
+  if (conversation.state !== 'active') {
+    return undefined
+  }
+
+  if (conversation.kind === 'dm') {
+    return 'expand'
+  }
+
+  return state?.groupDmConversion && conversation.room.state === 'ready' ? 'convert' : undefined
 }

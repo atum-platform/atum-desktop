@@ -18,7 +18,7 @@ import { useRoomFlag } from '../conversation-menu'
 import { MatrixTeammateAvatar } from '../member-avatar'
 import { runMatrixCommand } from '../text-document-actions'
 
-import { $companyConversations, $companySelfRefs, conversationViewForRoom } from './conversations-store'
+import { $companyConversations, $companySelfRefs, conversationAddPeople, conversationViewForRoom } from './conversations-store'
 import { useTeamSpaceCopy } from './copy'
 import { requestTeamSpaceIntent } from './intents'
 import { teamSpaceKey } from './keys'
@@ -64,7 +64,7 @@ function useConversationOf(accountKey: string, room: ConversationRoom) {
   const conversations = useStore($companyConversations, { keys: [key] })[key]
   const selfRef = useStore($companySelfRefs, { keys: [key] })[key]
 
-  return { conversation: conversationViewForRoom(conversations, room), selfRef }
+  return { conversation: conversationViewForRoom(conversations, room), conversations, selfRef }
 }
 
 /** The header's mark: one person or several. */
@@ -143,14 +143,14 @@ export function ConversationMenu({ accountKey, fail, onBackground, room }: {
 }) {
   const chat = useChatCopy()
   const { team } = useTeamSpaceCopy()
-  const { conversation } = useConversationOf(accountKey, room)
+  const { conversation, conversations } = useConversationOf(accountKey, room)
   const mute = useRoomFlag(Boolean(room.muted))
 
   if (!conversation) {
     return null
   }
 
-  const addable = conversation.state === 'active'
+  const addable = conversationAddPeople(conversation, conversations) !== undefined
 
   return (
     <DropdownMenu>

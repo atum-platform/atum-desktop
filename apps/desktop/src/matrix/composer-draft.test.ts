@@ -14,6 +14,34 @@ afterEach(() => {
 })
 
 describe('composer draft writer', () => {
+  it('after scheduling, never writes this box’s pending words: another device’s newer words survive the clear (review round 5)', async () => {
+    vi.useFakeTimers()
+    // The synced draft as the server holds it: the phone saved newer words while this box still had its own queued.
+    let server = 'Phone words'
+    const writes: Array<[string, string | undefined]> = []
+    const writer = createMatrixDraftWriter(async (text, expectedText) => {
+      writes.push([text, expectedText])
+      if (expectedText === undefined || server === expectedText) {server = text}
+    }, '', 500)
+
+    writer.schedule('Ship it')
+    await writer.clearIf('Ship it')
+    await vi.advanceTimersByTimeAsync(500)
+
+    expect(writes).toEqual([['', 'Ship it']])
+    expect(server).toBe('Phone words')
+  })
+
+  it('after scheduling, clears the synced draft when it still holds exactly the scheduled words', async () => {
+    let server = 'Ship it'
+    const writer = createMatrixDraftWriter(async (text, expectedText) => {
+      if (expectedText === undefined || server === expectedText) {server = text}
+    }, 'Ship it', 500)
+
+    await writer.clearIf('Ship it')
+    expect(server).toBe('')
+  })
+
   it('debounces writes and makes the successful-send clear win', async () => {
     vi.useFakeTimers()
     const writes: string[] = []

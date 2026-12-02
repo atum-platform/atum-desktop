@@ -99,6 +99,29 @@
   transform: rotate(-90deg);
 }
 
+.sectionMenu {
+  display: inline-flex;
+  opacity: 0;
+  transition: opacity var(--ak-dur-1) var(--ak-ease);
+}
+
+/* Slack's category "…": present on hover or focus, and while its menu is open. */
+.sectionHeader:is(:hover, :focus-within) .sectionMenu,
+.sectionMenu:has([data-state="open"]) {
+  opacity: 1;
+}
+
+/* Mattermost's muted category: the heading and its rows at reduced opacity. */
+.section[data-muted] {
+  opacity: 0.6;
+}
+
+/* Where a dragged row will land. */
+.section[data-drop-target] > .sectionHeader,
+.row[data-drop-target] {
+  box-shadow: inset 0 2px 0 var(--ak-focus, var(--atum-accent));
+}
+
 .sectionAction {
   opacity: 1;
   transition: opacity var(--ak-dur-1) var(--ak-ease);
@@ -188,6 +211,12 @@
   font-weight: 600;
 }
 
+/* Mattermost's muted channel: greyed out; a direct mention's badge still shows. */
+.row[data-muted] .rowLabel,
+.row[data-muted] .rowIcon {
+  color: var(--atum-ink-muted);
+}
+
 .rowLabel[data-overflowing] {
   -webkit-mask-image: linear-gradient(to right, black calc(100% - 1.25rem), transparent);
   mask-image: linear-gradient(to right, black calc(100% - 1.25rem), transparent);
@@ -237,6 +266,26 @@
 .addTile svg {
   width: 1rem;
   height: 1rem;
+}
+
+.rowMenu {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0.25rem;
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  transition: opacity var(--ak-dur-1) var(--ak-ease);
+}
+
+.row:is(:hover, :focus-within) .rowMenu,
+.rowMenu:has([data-state="open"]) {
+  opacity: 1;
+}
+
+/* The "…" takes the badge's place while it shows, so the two never overlap. */
+.row:has(.rowMenu):is(:hover, :focus-within) .rowTrailing {
+  visibility: hidden;
 }
 
 .rowTrailing {

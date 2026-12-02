@@ -39,7 +39,7 @@ import { matrixMarkedUnread } from './message-commands'
 import { matrixReadableRoomName } from './person-name'
 import { plainRoomAnswer } from './plain-room'
 import { readRoomNotificationMode } from './room-notification-mode'
-import { matrixRoomDialogue, matrixRoomPreview, matrixRoomUnread } from './room-preview'
+import { matrixMutedDirectMentions, matrixRoomDialogue, matrixRoomPreview, matrixRoomUnread } from './room-preview'
 import { roomPredecessor, roomSuccessor } from './room-upgrade'
 import { teamSpaceAccountKey, teamSpaceKey } from './team-space/keys'
 import { $companyPrivateCos } from './team-space/private-cos-store'
@@ -346,7 +346,11 @@ export function conversationRoom(client: MatrixClient, room: Room): MatrixRoom {
     legacyAppBotMoved: legacyAppBotMoved(room),
     // The server's counts, threads included (the SDK keeps a thread's apart once threads are on).
     unreadNotifications: room.getUnreadNotificationCount(NotificationCountType.Total),
-    highlights: room.getUnreadNotificationCount(NotificationCountType.Highlight),
+    // A muted Team Space room has no server highlight count (Matrix's mute silences everything); its
+    // direct mentions still badge, as in a Mattermost muted channel.
+    highlights: (companyChannel || companyConversation) && notificationMode?.mode === 'nothing' && own
+      ? matrixMutedDirectMentions(room, own, ignored, timelineEvents)
+      : room.getUnreadNotificationCount(NotificationCountType.Highlight),
     ...(companyChannel && own && canMentionMatrixRoom(room, own) ? { canMentionRoom: true } : {}),
     unread: own ? matrixRoomUnread(room, own, ignored, timelineEvents) : false,
     favourite: Object.hasOwn(room.tags, 'm.favourite'),

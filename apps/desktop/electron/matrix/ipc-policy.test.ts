@@ -486,6 +486,26 @@ describe('Matrix boundary', () => {
       threadRootId: '$root',
       text: 'Keep this private'
     })
+    // A clear may name the draft version it saw (review round 3); only a clear may, and only a whole number.
+    expect(parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: '', expectedUpdatedAt: 42
+    })).toMatchObject({ text: '', expectedUpdatedAt: 42 })
+    expect(() => parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: 'words', expectedUpdatedAt: 42
+    })).toThrow('matrix_command_invalid')
+    expect(() => parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: '', expectedUpdatedAt: 1.5
+    })).toThrow('matrix_command_invalid')
+    // After scheduling, a clear may name the exact words it scheduled (review round 4); again only a clear may.
+    expect(parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: '', expectedText: 'Ship it'
+    })).toMatchObject({ text: '', expectedText: 'Ship it' })
+    expect(() => parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: 'words', expectedText: 'Ship it'
+    })).toThrow('matrix_command_invalid')
+    expect(() => parseMatrixCommand({
+      kind: 'draft', identity: { userId: '@owner:test', deviceId: 'DEVICE' }, roomId: '!r:test', text: '', expectedText: 7
+    })).toThrow('matrix_command_invalid')
     // A family emoji is several code points, still one reaction.
     expect(
       parseMatrixCommand({ kind: 'react', roomId: '!r:test', eventId: '$m', key: '👨‍👩‍👧‍👦', reacted: false })
@@ -511,6 +531,49 @@ describe('Matrix boundary', () => {
       roomId: '!r:test',
       unread: false
     })
+    expect(parseMatrixCommand({ kind: 'companyMentions', companyId: 'c1', roomIds: ['!a:test'], from: 't1', extra: 1 })).toEqual({
+      kind: 'companyMentions', companyId: 'c1', roomIds: ['!a:test'], from: 't1'
+    })
+    expect(parseMatrixCommand({ kind: 'companyMentions', companyId: 'c1', roomIds: ['!a:test'] }))
+      .toEqual({ kind: 'companyMentions', companyId: 'c1', roomIds: ['!a:test'] })
+    expect(parseMatrixCommand({ kind: 'companyThreadsMore', companyId: 'c1', roomIds: ['!a:test', '!b:test'] })).toEqual({
+      kind: 'companyThreadsMore',
+      companyId: 'c1',
+      roomIds: ['!a:test', '!b:test']
+    })
+    // Company reads name the current admitted rooms; none, or a company left out, is refused.
+    for (const command of [
+      { kind: 'companyMentions', companyId: 'c1' },
+      { kind: 'companyMentions', companyId: 'c1', roomIds: [] },
+      { kind: 'companyThreadsMore', roomIds: ['!a:test'] },
+      { kind: 'companyThreadsMore', companyId: 'c1', roomIds: ['!a:test', '!a:test'] }
+    ]) {
+      expect(() => parseMatrixCommand(command)).toThrow('matrix_command_invalid')
+    }
+    // `@here` in a busy channel names every online person; `@channel` crosses as a request.
+    const online = Array.from({ length: 11 }, (_, i) => `@a${i}:test`)
+    expect(parseMatrixCommand({ kind: 'send', roomId: '!r:test', body: '@here', mentions: online, roomMention: true })).toEqual({
+      kind: 'send', roomId: '!r:test', body: '@here', mentions: online, roomMention: true
+    })
+    expect(parseMatrixCommand({ kind: 'send', roomId: '!r:test', body: 'hi', roomMention: 'yes' }))
+      .toEqual({ kind: 'send', roomId: '!r:test', body: 'hi' })
+    expect(parseMatrixCommand({
+      kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'move', roomIds: ['!a:test'], categoryId: 'design', before: '!b:test', extra: 1 }
+    })).toEqual({ kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'move', roomIds: ['!a:test'], categoryId: 'design', before: '!b:test' } })
+    expect(parseMatrixCommand({ kind: 'companyMarkRead', companyId: 'c1', roomIds: ['!a:test'] }))
+      .toEqual({ kind: 'companyMarkRead', companyId: 'c1', roomIds: ['!a:test'] })
+    // Mark category read is a company read too: the company and its admitted rooms, or nothing.
+    for (const command of [
+      { kind: 'companyMarkRead', roomIds: ['!a:test'] },
+      { kind: 'companyMarkRead', companyId: 'c1', roomIds: [] }
+    ]) {
+      expect(() => parseMatrixCommand(command)).toThrow('matrix_command_invalid')
+    }
+    expect(parseMatrixCommand({ kind: 'markUnreadFrom', roomId: '!r:test', eventId: '$m', extra: true })).toEqual({
+      kind: 'markUnreadFrom',
+      roomId: '!r:test',
+      eventId: '$m'
+    })
 
     for (const command of [
       { kind: 'send', roomId: '!r:test', body: 'Yes', replyTo: 'm' },
@@ -518,7 +581,7 @@ describe('Matrix boundary', () => {
       { kind: 'send', roomId: '!r:test', body: 'Yes', threadRootId: 'root' },
       { kind: 'send', roomId: '!r:test', body: 'Yes', mentions: 'atum' },
       { kind: 'send', roomId: '!r:test', body: 'Yes', mentions: ['Atum'] },
-      { kind: 'send', roomId: '!r:test', body: 'Yes', mentions: Array.from({ length: 11 }, (_, i) => `@a${i}:test`) },
+      { kind: 'send', roomId: '!r:test', body: 'Yes', mentions: Array.from({ length: 101 }, (_, i) => `@a${i}:test`) },
       { kind: 'edit', roomId: '!r:test', eventId: '$m', body: '   ' },
       { kind: 'edit', roomId: '!r:test', eventId: '~local', body: 'New' },
       { kind: 'edit', roomId: '!r:test', eventId: '$m', body: 'x'.repeat(16001) },
@@ -536,6 +599,21 @@ describe('Matrix boundary', () => {
       { kind: 'forget', roomId: '#alias:test' },
       { kind: 'typing', roomId: '!r:test', typing: 'yes' },
       { kind: 'markUnread', roomId: '!r:test' },
+      { kind: 'markUnreadFrom', roomId: '!r:test', eventId: '~local' },
+      { kind: 'companyThreadsMore', roomIds: [] },
+      { kind: 'companyMentions' },
+      { kind: 'companyMentions', companyId: 'c1', from: '' },
+      { kind: 'companyThreadsMore', roomIds: ['#alias:test'] },
+      { kind: 'companyThreadsMore', roomIds: ['!a:test', '!a:test'] },
+      { kind: 'companyThreadsMore', roomIds: Array.from({ length: 501 }, (_, i) => `!r${i}:test`) },
+      { kind: 'markUnreadFrom', roomId: '!r:test' },
+      { kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'create', id: 'x', name: '   ' } },
+      { kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'move', roomIds: ['#alias:test'], categoryId: 'x' } },
+      { kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'dmLimit', limit: 7 } },
+      { kind: 'teamSpaceSidebar', companyId: 'c1', change: { kind: 'erase' } },
+      { kind: 'teamSpaceSidebar', change: { kind: 'delete', categoryId: 'x' } },
+      { kind: 'companyMarkRead', roomIds: [] },
+      { kind: 'companyMarkRead', roomIds: ['!a:test', '!a:test'] },
       { kind: 'threadFollow', roomId: '!r:test', rootId: '$root', followed: 'yes' },
       { kind: 'threadFollow', roomId: '!r:test', rootId: '~local', followed: true },
       { kind: 'threadRead', roomId: '!r:test', rootId: 'root' },

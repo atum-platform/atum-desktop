@@ -288,7 +288,7 @@ const copy: Record<string, MatrixCompanyCopy> = {
     searchOperators: '検索フィルター', searchMessagesTab: 'メッセージ', searchFilesTab: 'ファイル', searchFileType: 'ファイルの種類',
     searchFileTypes: { all: 'すべて', images: '画像', pdfs: 'PDF', documents: '書類', other: 'その他' },
     searchNoFiles: '検索可能な履歴に一致するファイルはありません。',
-    searchSuggestions: { from: '送信者', in: 'チャンネル', before: '指定日より前', after: '指定日以降', phrase: '完全一致の語句' },
+    searchSuggestions: { from: '送信者', in: 'チャンネル', before: '指定日より前', after: '指定日より後', phrase: '完全一致の語句' },
     openSearchResult: channel => `# ${channel} で結果を開く`,
     openFileResult: (name, channel) => `# ${channel} で ${name} を開く`,
     projects: 'プロジェクト', createProject: 'プロジェクトを作成', projectName: 'プロジェクト名', createProjectAction: 'プロジェクトを作成',

@@ -23,8 +23,10 @@ export interface ChannelDetailsDialogProps {
   companyId: string
   channel: CompanyChannelView | undefined
   abilities: Pick<ChannelAbilities, 'edit'>
-  /** Open on the description rather than the name (the channel intro's "Add a description"). */
-  focusField?: 'purpose'
+  /** Open on this field rather than the name (the channel intro's "Add a description", `/header`, `/purpose`). */
+  focusField?: 'purpose' | 'topic' | 'name'
+  /** `/header text`, `/purpose text`, `/rename name`: the focused field starts with the words typed (Save still sends). */
+  prefill?: string
   mutate: TeamSpaceMutate
   onChanged(): void
 }
@@ -44,14 +46,17 @@ export function ChannelDetailsDialog({
   mutate,
   onChanged,
   onClose,
-  open
+  open,
+  prefill
 }: ChannelDetailsDialogProps) {
   const { company, team } = useTeamSpaceCopy()
   // The parent mounts this dialog afresh for each channel it opens, so the fields start from it and a
   // directory refresh underneath never overwrites what is being typed.
-  const [name, setName] = useState(channel?.displayName ?? '')
-  const [topic, setTopic] = useState(channel?.topic ?? '')
-  const [purpose, setPurpose] = useState(channel?.purpose ?? '')
+  const start = (field: NonNullable<ChannelDetailsDialogProps['focusField']>, value: string | undefined) =>
+    prefill !== undefined && focusField === field ? prefill : value ?? ''
+  const [name, setName] = useState(() => start('name', channel?.displayName))
+  const [topic, setTopic] = useState(() => start('topic', channel?.topic))
+  const [purpose, setPurpose] = useState(() => start('purpose', channel?.purpose))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
 
@@ -120,8 +125,8 @@ export function ChannelDetailsDialog({
         data-matrix-company-channel-details
         onOpenAutoFocus={event => {
           const purposeField =
-            focusField === 'purpose' && event.currentTarget instanceof HTMLElement
-              ? event.currentTarget.querySelector<HTMLElement>('[data-matrix-channel-purpose]:not([disabled])')
+            focusField && focusField !== 'name' && event.currentTarget instanceof HTMLElement
+              ? event.currentTarget.querySelector<HTMLElement>(`[data-matrix-channel-${focusField}]:not([disabled])`)
               : null
 
           if (!purposeField) {
@@ -155,7 +160,7 @@ export function ChannelDetailsDialog({
               </label>
               <label className="grid gap-1 text-sm">
                 <span className="text-(--atum-ink-muted)">{team.channelTopicLabel}</span>
-                <Input disabled={busy} maxLength={300} onChange={event => setTopic(event.target.value)} value={topic} />
+                <Input data-matrix-channel-topic disabled={busy} maxLength={300} onChange={event => setTopic(event.target.value)} value={topic} />
               </label>
               <label className="grid gap-1 text-sm">
                 <span className="text-(--atum-ink-muted)">{team.channelPurposeLabel}</span>

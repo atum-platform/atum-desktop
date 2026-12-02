@@ -22,7 +22,45 @@ function unavailable(): never {
   throw new Error('matrix_company_file_unavailable')
 }
 
-function companyRoomContext(room: Room, threadRootId?: string, replyTo?: string): MatrixCompanyFileContext {
+/** The room-manager's marker that a group DM's room was adopted as a private channel (Team Space Wave 1). */
+export const MATRIX_COMPANY_CHANNEL_ADOPTION = 'io.atum.company_channel_adoption'
+
+/**
+ * The private channel a group DM's room now is, when the room's own manager wrote the adoption marker for this very
+ * group: the same ID, the same participant set. The create event keeps its group DM type for ever, so this marker is
+ * what room validation reads; which list the room shows in still follows Shell admission.
+ */
+export function adoptedCompanyChannelId(room: Room): string | undefined {
+  const creation = room.currentState.getStateEvents(EventType.RoomCreate, '')
+  const binding = creation && companyRoomTargetBinding(creation.getContent(), creation.getSender())
+
+  if (binding?.target.kind !== 'conversation' || binding.target.conversationKind !== 'group_dm') {
+    return undefined
+  }
+
+  const found: unknown = room.currentState.getStateEvents(MATRIX_COMPANY_CHANNEL_ADOPTION)
+  const markers: MatrixEvent[] = Array.isArray(found) ? found as MatrixEvent[] : []
+  const marker = markers.length === 1 && markers[0]!.getStateKey() === '' ? markers[0] : undefined
+  const content = marker?.getContent()
+
+  return binding?.target.kind === 'conversation' && binding.target.conversationKind === 'group_dm' && marker &&
+    marker.getSender() === binding.managerUserId && content?.channelId === binding.target.conversationId &&
+    content?.participantSetDigest === binding.target.participantSetDigest
+    ? binding.target.conversationId
+    : undefined
+}
+
+/**
+ * The audience a file in this room carries. `existing` reads an older reference: a converted group's files keep their
+ * original conversation audience (the platform resolves them through current channel admission). A new upload uses the
+ * channel audience once the room is adopted.
+ */
+function companyRoomContext(
+  room: Room,
+  threadRootId?: string,
+  replyTo?: string,
+  existing = false
+): MatrixCompanyFileContext {
   if (room.getMyMembership() !== 'join') {
     return unavailable()
   }
@@ -30,11 +68,16 @@ function companyRoomContext(room: Room, threadRootId?: string, replyTo?: string)
   // `m.room.create` is immutable. Its current state copy is the local SDK's
   // view of that server event; no display projection or account data is trust.
   const creation = room.currentState.getStateEvents(EventType.RoomCreate, '')
-  const binding = creation && companyRoomTargetBinding(creation.getContent(), creation.getSender())
+  const original = creation && companyRoomTargetBinding(creation.getContent(), creation.getSender())
 
-  if (!binding || creation.getRoomId() !== room.roomId) {
+  if (!original || creation.getRoomId() !== room.roomId) {
     return unavailable()
   }
+
+  const adopted = existing ? undefined : adoptedCompanyChannelId(room)
+  const binding = adopted
+    ? { ...original, target: { kind: 'channel' as const, channelId: adopted } }
+    : original
 
   if (threadRootId === undefined) {
     if (replyTo !== undefined) {
@@ -126,6 +169,7 @@ export async function companyFileReference(
   }
 
   const context = companyRoomContext(room)
+  const original = companyRoomContext(room, undefined, undefined, true)
   const raw = await client.fetchRoomEvent(room.roomId, eventId).catch(() => unavailable())
   const event = new MatrixEvent(raw)
 
@@ -141,7 +185,8 @@ export async function companyFileReference(
     return unavailable()
   }
 
-  const file = matrixCompanyFileContent(event.getContent(), context)
+  // A converted group's older files keep their conversation audience; newer ones carry the channel's.
+  const file = matrixCompanyFileContent(event.getContent(), context) ?? matrixCompanyFileContent(event.getContent(), original)
 
   if (!file) {
     return unavailable()

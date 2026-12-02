@@ -4,6 +4,7 @@ import { MATRIX_ROOM_PREVIEW_MAX, type MatrixRoomPreview } from '../../shared/ma
 import { matrixCompanyPresentationClaimed } from '../../shared/matrix-company-presentation'
 import { matrixProgressMarker } from '../../shared/matrix-progress-marker'
 
+import { matrixMentionScanText } from './matrix-mentions'
 import { companyPresentationOf, removedWorkingLine, shownContent } from './message'
 import { isOpaqueMatrixId, matrixPersonName } from './person-name'
 import { matrixPollStart } from './poll/model'
@@ -253,4 +254,66 @@ export function matrixRoomUnread(
   }
 
   return false
+}
+
+/** How far back a muted room's own mentions are looked for: the same loaded tail the unread dot reads. */
+export const MATRIX_MUTED_MENTION_LOOK_BACK = 200
+
+const HERE_TOKEN = /(^|[\s([{])@here(?=$|[\s.,!?;:)\]}])/iu
+
+/**
+ * Mattermost's muted channel: no alert anywhere and no unread weight, but a message that names this
+ * person directly still shows its mention badge ("doesn't appear bold ... unless you're @mentioned in
+ * that channel directly"). Matrix's mute (an override with no actions) also removes the server's
+ * highlight count, so the badge is counted here from the messages after this account's own receipt.
+ * Channel-wide mentions (`m.mentions.room`, and `@here`'s online audience) are ignored, as Mattermost
+ * ignores them in a muted channel by default. Display only: nothing is acknowledged or sent.
+ */
+export function matrixMutedDirectMentions(
+  room: Room,
+  ownUserId: string,
+  ignored: ReadonlySet<string> = new Set(),
+  events: MatrixEvent[] = matrixRoomTimelineEvents(room)
+): number {
+  let count = 0
+
+  for (let index = events.length - 1; index >= Math.max(0, events.length - MATRIX_MUTED_MENTION_LOOK_BACK); index--) {
+    const event = events[index]!
+    const id = event.getId()
+
+    // Each message on its own receipt (the main timeline's or its thread's): a read in one thread
+    // never hides a still-unread direct mention elsewhere.
+    if (id && room.hasUserReadEvent(ownUserId, id)) {
+      continue
+    }
+
+    const sender = event.getSender()
+
+    if (!sender || sender === ownUserId || ignored.has(sender) || event.getType() !== EventType.RoomMessage ||
+      event.isRelation(RelationType.Replace) || event.isRedacted()) {
+      continue
+    }
+
+    const { content } = shownContent(event)
+    const mentions = content['m.mentions'] as { user_ids?: unknown } | undefined
+    const named = Array.isArray(mentions?.user_ids) && mentions.user_ids.includes(ownUserId)
+    // `@here` names its online audience in the same list. A message with a live `@here` (not one quoted
+    // in code) counts as direct only when it also links this person by name, as the composer's pills do.
+    const body = typeof content.body === 'string' ? content.body : ''
+    const here = HERE_TOKEN.test(matrixMentionScanText(body))
+    const linked = [body, typeof content.formatted_body === 'string' ? content.formatted_body : '']
+      .some(text => text.includes(`matrix.to/#/${encodeURIComponent(ownUserId)}`) || text.includes(`matrix.to/#/${ownUserId}`))
+    // A client that names this person in plain text (`@localpart` or the full user ID) without a link still names
+    // them directly: the `@here` audience in the same list does not hide that.
+    const localpart = ownUserId.slice(1).split(':', 1)[0] ?? ''
+    const scanned = matrixMentionScanText(body)
+    const spelled = scanned.includes(ownUserId) || (localpart.length > 0 &&
+      new RegExp(`(^|[\\s([{])@${localpart.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(?=$|[\\s.,!?;:)\\]}])`, 'iu').test(scanned))
+
+    if (named && (!here || linked || spelled)) {
+      count++
+    }
+  }
+
+  return count
 }

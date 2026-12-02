@@ -63,9 +63,19 @@ export function companyRoomsBadge(rooms: readonly MatrixRoom[], companyId?: stri
   return scoped.length ? matrixRosterBadge(matrixAgentCounts(scoped)) : null
 }
 
-/** One channel's badge, by the personal roster's rules. */
+/**
+ * One channel's badge, by the personal roster's rules. A muted channel follows Mattermost: it is never
+ * bold for ordinary unread messages, only its direct mentions badge (and the person's own unread mark
+ * still shows, since they set it).
+ */
 export function companyRoomBadge(room: MatrixRoom | undefined): MatrixRosterBadge {
-  return room ? matrixRosterBadge(matrixRoomCounts(room)) : null
+  if (!room) {
+    return null
+  }
+
+  const counts = matrixRoomCounts(room)
+
+  return counts.muted ? matrixRosterBadge({ ...counts, activity: false, notifications: 0 }) : matrixRosterBadge(counts)
 }
 
 /**

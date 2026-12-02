@@ -112,3 +112,18 @@ export function useMatrixTeammatePresence(person: MatrixTeammateIdentity): Matri
     [handleState, person.displayName, person.handle, person.memberRef, state]
   )
 }
+
+/**
+ * Who `@here` reaches: people whose presence says online and who have not turned on Do not disturb,
+ * as Mattermost's server keeps `@here` to status `online` (away, DND and offline are left out).
+ */
+export function matrixPresenceOnline(
+  userId: string,
+  state: MatrixPresenceState = $matrixPresence.get(),
+  now = Date.now()
+): boolean {
+  const user = state.users[userId]
+  const dnd = Boolean(user?.status?.dnd && (user.status.expiresAt === undefined || user.status.expiresAt > now))
+
+  return user?.state === 'online' && !dnd
+}

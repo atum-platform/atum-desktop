@@ -9,7 +9,8 @@ import { MATRIX_TIMELINE_EVENT_BOUND, MATRIX_TIMELINE_SEARCH_PAGES, type MatrixT
 export interface MatrixHistoryReveal {
   roomId: string
   eventId: string
-  owner?: 'company' | 'pinned' | 'roster'
+  /** `unread`: a Mark as Unread return point older than the loaded window; it gives up quietly. */
+  owner?: 'company' | 'pinned' | 'roster' | 'unread'
   threadRootId?: string
   accountKey?: string
 }
@@ -20,7 +21,7 @@ export const $matrixHistoryReveal = atom<MatrixHistoryReveal | null>(null)
 export function revealMatrixHistoryMessage(
   roomId: string,
   eventId: string,
-  owner: 'chat' | 'company' | 'pinned' | 'roster' = 'chat',
+  owner: 'chat' | 'company' | 'pinned' | 'roster' | 'unread' = 'chat',
   threadRootId?: string,
   accountKey?: string
 ): void {

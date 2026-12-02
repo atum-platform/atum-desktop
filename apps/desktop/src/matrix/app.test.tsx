@@ -74,7 +74,7 @@ import { MATRIX_LAUNCH_HOLD_MS } from './startup-screen'
 import { hubSkillRequest } from './store/hub-skill'
 import { $matrixStoreDraft } from './store/store-try'
 import { $matrixStoreHubRequest, $matrixStoreShelfRequest } from './store/top-up'
-import { $teamSpaceIntent } from './team-space/intents'
+import { $teamSpaceIntent, type TeamSpaceHandOff } from './team-space/intents'
 import { clearCompanyPrivateCos } from './team-space/private-cos-store'
 import { runMatrixCommand } from './text-document-actions'
 
@@ -885,6 +885,116 @@ describe('Team Space shared pins', () => {
     fireEvent.click(within(panel).getByText('Jump to message'))
     await waitFor(() => expect(view.container.querySelector('[data-matrix-pinned-panel]')).toBeNull())
     await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
+  })
+})
+
+describe('Team Space /msg in the box (review rounds 6 and 7)', () => {
+  const room: MatrixRoom = {
+    id: '!launch:test', name: 'launch', membership: 'join', encrypted: false,
+    roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+    companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' },
+    participants: [{ userId: '@owner:test', membership: 'join' }]
+  }
+
+  const open = async () => {
+    const { emit } = fixture(undefined, 'en', undefined, vi.fn(async () => null), undefined,
+      companyWorkspaceWithChannel('!launch:test'))
+
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    emit({
+      ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'OWNER' },
+      companyWorkspaceEnabled: true, roomId: room.id, rooms: [room], messages: [],
+      members: [{ userId: '@owner:test', name: 'You', membership: 'join', canRemove: false }]
+    })
+
+    return await screen.findByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+  }
+
+  /** Sends `/msg` and returns the hand-off's answer, taken off the note before the workspace sees it. */
+  const sendMsg = async (composer: HTMLTextAreaElement, text = '/msg @bao Hello there') => {
+    let settle: ((answer: TeamSpaceHandOff) => boolean) | undefined
+
+    const stop = $teamSpaceIntent.listen(request => {
+      if (request?.settle) {
+        settle = request.settle
+        $teamSpaceIntent.set(undefined)
+      }
+    })
+
+    fireEvent.change(composer, { target: { value: text } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(settle).toBeTruthy())
+    stop()
+
+    return settle!
+  }
+
+  it('keeps the words in the box until taken, and never overwrites words typed meanwhile', async () => {
+    const composer = await open()
+    const settle = await sendMsg(composer)
+
+    await waitFor(() => expect(composer.value).toBe('/msg @bao Hello there'))
+    fireEvent.change(composer, { target: { value: 'Something newer' } })
+    act(() => void settle('not_taken'))
+
+    expect(await screen.findByText('Couldn’t open that message right now. Your words are still here.')).toBeTruthy()
+    expect(composer.value).toBe('Something newer')
+  })
+
+  it('empties the box when taken only if it still holds exactly the command', async () => {
+    const composer = await open()
+    const taken = await sendMsg(composer)
+
+    await waitFor(() => expect(composer.value).toBe('/msg @bao Hello there'))
+    act(() => void taken('taken'))
+    await waitFor(() => expect(composer.value).toBe(''))
+
+    const later = await sendMsg(composer)
+    await waitFor(() => expect(composer.value).toBe('/msg @bao Hello there'))
+    fireEvent.change(composer, { target: { value: 'Next thought' } })
+    act(() => void later('taken'))
+    await act(async () => { await Promise.resolve() })
+    expect(composer.value).toBe('Next thought')
+  })
+
+  const busyLine = 'Finish the first message before starting another. Your words are still here.'
+
+  // The reviewer's interleaving (round 6 verify): /msg @bao first is taken while Bao's direct message is slow to open,
+  // then /msg @lan second goes from the same box. Nothing may come back into the box, and Lan's command stays exactly
+  // as typed, so a second Send can never carry Bao's words.
+  it('leaves a second /msg exactly as typed when the workspace is still busy with the first (review round 7)', async () => {
+    const composer = await open()
+    const bao = await sendMsg(composer, '/msg @bao first')
+    act(() => void bao('taken'))
+    await waitFor(() => expect(composer.value).toBe(''))
+
+    const lan = await sendMsg(composer, '/msg @lan second')
+    await waitFor(() => expect(composer.value).toBe('/msg @lan second'))
+    act(() => void lan('busy'))
+
+    expect(await screen.findByText(busyLine)).toBeTruthy()
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    expect(composer.value).toBe('/msg @lan second')
+  })
+
+  it('refuses a second /msg from the box while the first is still being handed over (review round 7)', async () => {
+    const composer = await open()
+    const bao = await sendMsg(composer, '/msg @bao first')
+    const handOffs: unknown[] = []
+    const stop = $teamSpaceIntent.listen(request => { if (request?.settle) {handOffs.push(request)} })
+
+    fireEvent.change(composer, { target: { value: '/msg @lan second' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    expect(await screen.findByText(busyLine)).toBeTruthy()
+    expect(composer.value).toBe('/msg @lan second')
+    expect(handOffs).toEqual([])
+    stop()
+
+    // The first is taken later: the box holds other words now, so it is left alone.
+    act(() => void bao('taken'))
+    await act(async () => { await Promise.resolve() })
+    expect(composer.value).toBe('/msg @lan second')
   })
 })
 
@@ -3788,7 +3898,8 @@ describe('isolated Matrix composition', () => {
       'Open threads',
       'Channel details',
       'Add to favorites',
-      'Notifications'
+      'Notifications',
+      'Mute channel'
     ])
     expect(window.document.querySelector('[data-matrix-chat-awareness]')).toBeNull()
     fireEvent.keyDown(window.document.activeElement ?? window, { key: 'Escape' })
@@ -4017,12 +4128,11 @@ describe('isolated Matrix composition', () => {
         rooms: [controlsState.rooms[0]!, launch()]
       })
       await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
-      await waitFor(() => expect(window.document.querySelector('[data-matrix-channel-loading]')).toBeTruthy())
 
+      // Until the Shell directory admits the room, no part of its transcript is drawn: no box, no banner, no error.
       expect(screen.queryByRole('textbox', { name: COMPOSER })).toBeNull()
       expect(screen.queryByRole('button', { name: 'Send' })).toBeNull()
-      // A quiet line, not an error and not the archived banner.
-      expect(window.document.querySelector('[data-matrix-channel-loading]')?.textContent).toBe('Loading channels…')
+      expect(screen.queryByRole('button', { name: 'Conversation options' })).toBeNull()
       expect(window.document.querySelector('[data-matrix-channel-archived]')).toBeNull()
       expect(
         within(window.document.querySelector('[data-matrix-company-workspace]') as HTMLElement).queryByRole('alert')
@@ -4061,7 +4171,7 @@ describe('isolated Matrix composition', () => {
         roomId: '!launch:test',
         rooms: [controlsState.rooms[0]!, launch()]
       })
-      await waitFor(() => expect(window.document.querySelector('[data-matrix-channel-loading]')).toBeTruthy())
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
       expect(screen.queryByRole('textbox', { name: COMPOSER })).toBeNull()
 
       release()
@@ -4127,17 +4237,17 @@ describe('isolated Matrix composition', () => {
         ]
       })
 
+      // Unknown: the whole transcript, its thread pane included, is withheld; nothing can be posted anywhere.
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
+      expect(screen.queryByRole('button', { name: 'Conversation options' })).toBeNull()
+      expect(screen.queryByRole('textbox', { name: THREAD_COMPOSER })).toBeNull()
+
+      release()
       fireEvent.keyDown(await screen.findByRole('button', { name: 'Conversation options' }), { key: 'Enter' })
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Open threads' }))
       const panel = window.document.querySelector<HTMLElement>('[data-matrix-thread-panel]')!
       fireEvent.click(await within(panel).findByRole('button', { name: /Launch plan/ }))
 
-      await waitFor(() => expect(panel.querySelector('[data-matrix-channel-loading]')).toBeTruthy())
-      expect(within(panel).queryByRole('textbox', { name: THREAD_COMPOSER })).toBeNull()
-      expect(within(panel).queryByRole('button', { name: 'Send' })).toBeNull()
-      expect(within(panel).queryByRole('alert')).toBeNull()
-
-      release()
       await waitFor(() => expect(panel.querySelector('[data-matrix-channel-archived]')).toBeTruthy())
       expect(panel.querySelector('[data-matrix-channel-loading]')).toBeNull()
       expect(within(panel).queryByRole('textbox', { name: THREAD_COMPOSER })).toBeNull()
@@ -4222,10 +4332,11 @@ describe('isolated Matrix composition', () => {
         roomId: '!dm:test',
         rooms: [controlsState.rooms[0]!, dm()]
       })
-      await waitFor(() => expect(window.document.querySelector('[data-matrix-channel-loading]')).toBeTruthy())
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-company-workspace]')).toBeTruthy())
 
+      // Not listed yet: the conversation's transcript is withheld, not drawn with a closed box.
       expect(screen.queryByRole('textbox', { name: COMPOSER })).toBeNull()
-      expect(window.document.querySelector('[data-matrix-channel-loading]')?.textContent).toBe('Loading conversations…')
+      expect(screen.queryByRole('button', { name: 'Conversation options' })).toBeNull()
       expect(window.document.querySelector('[data-matrix-conversation-read-only]')).toBeNull()
 
       release()
@@ -15671,8 +15782,12 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
 
     await waitFor(() => expect(panel.querySelector('[data-matrix-progress-line]')?.textContent).toBe('Reading the board.'))
 
-    // Nothing arrives: once the newest revision is older than 540000 ms the line is gone, by its own timer.
-    await act(async () => void vi.advanceTimersByTime(start + 540_001 - Date.now()))
+    // Nothing arrives: once the newest revision is older than 540000 ms the line is gone, by its own timer. Time passes
+    // a minute at a time, as in an open window, so the workspace's minute re-read keeps Team Space admission current
+    // (one 9-minute jump is a sleeping Mac, which closes every transcript until the directory answers again).
+    while (Date.now() < start + 540_001) {
+      await act(async () => void vi.advanceTimersByTime(Math.min(60_000, start + 540_001 - Date.now())))
+    }
     await waitFor(() => expect(panel.querySelector('[data-matrix-agent-working]')).toBeNull())
     // Hidden, not finished: no transcript row, and nothing the user could read as done.
     expect(panel.querySelector('[data-matrix-message-id="$line"]')).toBeNull()
