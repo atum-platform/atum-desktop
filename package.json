@@ -80,7 +80,7 @@
     "undici@^7": "7.30.1",
     "postcss": "8.5.29",
     "postcss-selector-parser": "7.1.6",
-    "tar": "7.5.21",
+    "tar": "8.0.2",
     "node-forge": "1.4.4",
     "source-map-js": "1.2.2",
     "yaml": "2.9.1",
