@@ -18,8 +18,12 @@ shader). The approved look is the "Atum Launch Motion" artifact (Totality).
 - **Inputs:** the phone's launch facts map onto `EclipseInputs`: five checks (`settled`,
   `current`), `blocked`, then `lit` and `leaving`. Use the same timing (`ECLIPSE_TIMING`):
   hold 0.9 s, the short finale for launches ready within 1.2 s.
-- **Landing:** fly to the assistant's face in the chat header and dissolve into it over the
-  last 300 ms, as on the desktop (the face hidden until then).
+- **Landing:** the desktop flies to the permanent Atum mark at the left of the title bar
+  (`landing.ts`, owner 2026-12-01; it used to be the assistant's face in the chat header).
+  That mark is bare (ring and dot, no tile), so the eclipse lands with its moon cut out
+  (`cut`, no round face) and dissolves as the window's reveal lifts the night, the mark hidden
+  until then. Land on the phone's own permanent Atum mark the same way; with no mark on screen,
+  fade where it is.
 - **Reduce Motion** (`accessibilityReduceMotion`): no travel, still corona, a fade.
 
 ## Done when

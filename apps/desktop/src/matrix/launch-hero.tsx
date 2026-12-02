@@ -38,7 +38,7 @@ export interface LaunchFlight {
  * The eclipse: sun, moon, corona and rays, three orbits, and one electron per launch check.
  * A passed check leaves its orbit and rests on the corona; a blocked one stops where it is.
  * When all have passed they converge into the bead, the ring flashes, and the eclipse
- * flies to the mark in the chat's header. Only opacity and transform animate.
+ * flies to the Atum mark in the title bar. Only opacity and transform animate.
  */
 export function LaunchHero({
   current,

@@ -2791,13 +2791,16 @@ describe('a plan that cannot answer now (owner 2026-11-11)', () => {
   })
 
   it.each([
-    ['en', 'Model: GPT-6 Sol · ChatGPT was offline', 'ChatGPT was offline'],
-    ['vi', 'Mô hình: GPT-6 Sol · Lúc đó ChatGPT không kết nối được', 'Lúc đó ChatGPT không kết nối được']
-  ] as const)('marks the chip when the last turn fell back (%s): the same red glyph, one line, never a cost', async (locale, name, why) => {
+    ['en', 'offline', 'Model: GPT-6 Sol · ChatGPT was offline', 'ChatGPT was offline'],
+    ['vi', 'offline', 'Mô hình: GPT-6 Sol · Lúc đó ChatGPT không kết nối được', 'Lúc đó ChatGPT không kết nối được'],
+    // The Mac was on but did not answer in time (owner 12-01): never "offline".
+    ['en', 'timeout', 'Model: GPT-6 Sol · ChatGPT didn’t answer in time', 'ChatGPT didn’t answer in time'],
+    ['vi', 'timeout', 'Mô hình: GPT-6 Sol · ChatGPT không trả lời kịp', 'ChatGPT không trả lời kịp']
+  ] as const)('marks the chip when the last turn fell back (%s, %s): the same red glyph, one line, never a cost', async (locale, reason, name, why) => {
     const { command, modelDestinations } = cloudPicker('online', {
       locale,
       cloudChoice: solChoice({ relayPresence: 'online' }),
-      lastFallback: { plan: 'chatgpt', reason: 'offline', servedBy: 'nguyet-thuc' }
+      lastFallback: { plan: 'chatgpt', reason, servedBy: 'nguyet-thuc' }
     })
 
     const chip = screen.getByRole('button', { name })

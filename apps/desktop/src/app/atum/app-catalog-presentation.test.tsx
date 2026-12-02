@@ -6,7 +6,7 @@ import { I18nProvider } from '@/i18n'
 import type { AppDescriptor } from '../../../shared/app-catalog'
 import { matrixAppCopy } from '../../matrix/app-copy'
 
-import { AppCatalogIdentity, AppCatalogList } from './app-catalog-presentation'
+import { AppCatalogAvatar, AppCatalogIdentity, AppCatalogList } from './app-catalog-presentation'
 
 const river: AppDescriptor = {
   app: 'river',
@@ -34,6 +34,21 @@ describe('AppCatalogIdentity', () => {
 
     expect(avatar.classList.contains('atum-avatar')).toBe(true)
     expect([...avatar.classList].some(name => name.startsWith('ring'))).toBe(false)
+  })
+
+  it('paints no accent under app artwork, so its own clear corners show no coloured rim, and keeps it for an initial', () => {
+    // Owner 2026-12-01: Moon's navy squircle art showed its orange accent at the four corners.
+    const { container, rerender } = render(<AppCatalogAvatar app={river} locale="en" />)
+    const art = container.querySelector<HTMLImageElement>('img[data-app-catalog-avatar]')!
+
+    expect(art.getAttribute('data-face')).toBe('app')
+    expect(art.style.background).toBe('')
+    expect(art.style.backgroundColor).toBe('')
+
+    // Without art the tile stands in, drawn on the app's accent as before.
+    rerender(<AppCatalogAvatar app={{ ...river, icon: null }} locale="en" tile />)
+    const tile = container.querySelector<HTMLElement>('[data-app-catalog-tile]')!
+    expect(tile.style.background).toContain('linear-gradient')
   })
 
   it("keeps a verified partner a partner, and draws its tier in the roster and in detail", () => {

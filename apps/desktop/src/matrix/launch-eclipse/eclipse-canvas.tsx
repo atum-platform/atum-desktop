@@ -9,9 +9,9 @@ import {
   type EclipseDirection,
   eclipseFrame,
   type EclipseInputs,
-  type EclipsePoint,
-  MARK
+  type EclipsePoint
 } from './engine'
+import { landingPoint } from './landing'
 import { createEclipseRenderer, type EclipseRenderer } from './renderer'
 
 /** The sun is 35.556% of the hero box (the brand's ratios, as the CSS hero has them). */
@@ -28,24 +28,19 @@ function homeOf(box: HTMLElement | null): EclipsePoint | null {
   return rect?.width ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, r: (rect.width * HERO_SUN) / 2 } : null
 }
 
-/** A mark on screen the eclipse lands on (its round face fills the element). */
-function pointOf(selector: string): EclipsePoint | undefined {
-  const rect = window.document.querySelector<HTMLElement>(selector)?.getBoundingClientRect()
-
-  return rect?.width ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, r: rect.width / 2 / MARK.face } : undefined
-}
-
 /**
  * The live eclipse: the hero box keeps its place in the layout, and a canvas over the window
  * draws the eclipse there and carries it to the mark it lands on (`landOn`), which waits hidden
  * (styles.css) until the eclipse dissolves into it. Where WebGL is missing or lost, `fallback`
- * stands in. Shared by the launch and the first-launch story, so both are one piece of motion.
+ * stands in. Shared by the launch (onto the title bar's mark) and the first-launch story (onto
+ * the sign-in's mark), so both are one piece of motion.
  */
 export function EclipseCanvas({
   className,
   direction,
   facts,
   fallback,
+  landBare = false,
   landOn,
   layer
 }: {
@@ -54,8 +49,10 @@ export function EclipseCanvas({
   /** Read every frame, so a parent can script the facts by time without re-rendering. */
   facts: () => EclipseFacts
   fallback: ReactNode
-  /** The selector of the mark to land on, measured once as the flight begins. */
+  /** The selector of the mark to land on, measured from its rect on screen through the flight. */
   landOn: string
+  /** The mark is a bare glyph (no round tile): the eclipse lands with its moon cut out. */
+  landBare?: boolean
   /** The canvas's stacking layer: just above the overlay it belongs to (styles.css default 1201). */
   layer?: number
 }) {
@@ -84,6 +81,7 @@ export function EclipseCanvas({
     let raf = 0
     let last = performance.now()
     let dest: EclipsePoint | undefined
+    let measured = false
     let size = ''
 
     const frame = (now: number) => {
@@ -100,9 +98,15 @@ export function EclipseCanvas({
       const home = homeOf(box.current)
       const now_ = read.current()
 
-      // The mark is measured once, as the flight begins: the screen under it is laid out by then.
-      if (now_.phase === 'leaving' && !dest) {
-        dest = pointOf(landOn)
+      // The mark is measured from its real rect as the flight begins, and again every frame of
+      // the flight so a window resized mid-flight still lands on it. No mark on screen as the
+      // flight begins (layout still settling): the eclipse fades where it is rather than flying
+      // late or to the wrong place; a mark lost mid-flight keeps its last place.
+      if (now_.phase === 'leaving' && (!measured || dest)) {
+        const marks = window.document.querySelectorAll(landOn)
+        const point = landingPoint(marks, { height, width }, { bare: landBare, reduced: now_.reduced })
+        dest = measured ? (point ?? dest) : point
+        measured = true
       }
 
       if (home) {
@@ -136,7 +140,7 @@ export function EclipseCanvas({
       renderer.dispose()
       delete root.dataset.atumLaunchMark
     }
-  }, [direction, landOn])
+  }, [direction, landBare, landOn])
 
   // A lost GPU context: the fallback takes over rather than leaving a blank night.
   useEffect(() => {

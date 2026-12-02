@@ -4213,15 +4213,13 @@ body:has(.atum-shell) [data-slot='sheet-overlay'] {
 
 /* A member's face that is an app's (presence-view.tsx): a mask clips everything it covers, and the
    presence dot overhangs the frame at small sizes, so the frame stays unmasked and the photo inside
-   wears the squircle, on the app's accent (--atum-face-accent: round artwork with clear corners
-   still reads as the app's squircle). With a dot, the dot's notch is cut from the same squircle. */
+   wears the squircle. An app's artwork brings its own ground: nothing is painted under it, so art
+   that carries its own rounded, clear corners never shows a coloured rim inside the mask (owner
+   2026-12-01: orange corners on Moon). Only the initial that stands in for missing art sits on the
+   app's accent (--atum-face-accent). With a dot, the dot's notch is cut from the same squircle. */
 .atum-person-face[data-face='app'] > [data-person-avatar-image] > :first-child {
   -webkit-mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
   mask: var(--ak-appicon-mask) center / 100% 100% no-repeat;
-}
-
-.atum-person-face[data-face='app'][style*='--atum-face-accent'] > [data-person-avatar-image] > img:first-child {
-  background: var(--atum-face-accent);
 }
 
 .atum-person-face[data-face='app'][style*='--atum-face-accent'] > [data-person-avatar-image] > :first-child:not(img) {
@@ -5692,7 +5690,7 @@ body:has(.atum-shell) .notice-band:focus-visible {
   }
 }
 
-/* Then the eclipse flies to the mark in the chat's header as the night lifts. */
+/* Then the eclipse flies to the Atum mark in the title bar as the night lifts. */
 .atum-launch-eclipse {
   transform-origin: 50% 50%;
   transition:
@@ -8936,13 +8934,13 @@ body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-edito
   pointer-events: none;
 }
 
-/* The header's face glyph during the launch: hidden while the eclipse flies to it, then
-   dissolved in as the eclipse dissolves out on top of it (launch-eclipse/). */
-[data-matrix-header-mark] > * {
+/* The title bar's Atum mark during the launch: hidden while the eclipse flies to it, then
+   dissolved in as the eclipse dissolves out on top of it and the night lifts (launch-eclipse/). */
+[data-atum-titlebar-mark] [data-atum-glyph] {
   transition: opacity 300ms ease;
 }
 
-:root[data-atum-launch-mark='hidden'] [data-matrix-header-mark] > * {
+:root[data-atum-launch-mark='hidden'] [data-atum-titlebar-mark] [data-atum-glyph] {
   opacity: 0;
 }
 

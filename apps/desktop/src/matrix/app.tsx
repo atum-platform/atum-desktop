@@ -9821,88 +9821,78 @@ function MatrixAccountView({
                       const identity = (
                         <>
                           {teamSpaceChannelHeaded && !driveActive && !appDestination && room && (
-                            // The launch's eclipse lands here when this is Atum's own chat.
-                            <span
-                              className="contents"
-                              data-matrix-header-mark={
-                                room.assistant && roomView.assistant?.userId === snapshot.assistant?.userId
-                                  ? true
-                                  : undefined
-                              }
-                            >
-                              {notesSelfBound ? (
-                                <Tip label={matrixTeamSpaceCopy(locale).personalNotes}>
-                                  <span className="grid size-[22px] shrink-0 place-items-center">
-                                    <OwnAvatar
-                                      className="size-[22px] rounded-(--atum-r-avatar) text-xs"
-                                      snapshot={snapshot}
-                                    />
-                                  </span>
-                                </Tip>
-                              ) : room.companyChannel ? (
-                                // Slack's "# name": the mark in the name's ink, no tile.
-                                <span
-                                  aria-hidden
-                                  className="-me-1.5 grid size-[22px] shrink-0 place-items-center text-(--atum-ink)"
-                                  data-matrix-channel-glyph
-                                >
-                                  <ChannelGlyphFor
-                                    accountKey={teamSpaceAccountKey(snapshot.identity)}
-                                    className="size-3.5"
-                                    room={room}
+                            notesSelfBound ? (
+                              <Tip label={matrixTeamSpaceCopy(locale).personalNotes}>
+                                <span className="grid size-[22px] shrink-0 place-items-center">
+                                  <OwnAvatar
+                                    className="size-[22px] rounded-(--atum-r-avatar) text-xs"
+                                    snapshot={snapshot}
                                   />
                                 </span>
-                              ) : isCompanyPrivateCosClaim(room) ? (
-                                // The company's Chief of Staff: its workspace row's face (an assistant: a circle).
-                                <span
-                                  aria-hidden
-                                  className="grid size-[22px] shrink-0 place-items-center"
-                                  data-matrix-private-cos-face
-                                >
-                                  <PrivateCosFaceFor
-                                    accountKey={teamSpaceAccountKey(snapshot.identity)}
-                                    className="size-[22px] text-[0.625rem] leading-none"
-                                    room={room}
-                                  />
-                                </span>
-                              ) : isCompanyConversationRoom(room) ? (
-                                <span
-                                  aria-hidden
-                                  className="grid size-[22px] shrink-0 place-items-center text-(--atum-ink-muted)"
-                                  data-matrix-conversation-glyph
-                                >
-                                  <ConversationFaceFor
-                                    accountKey={teamSpaceAccountKey(snapshot.identity)}
-                                    className="size-[22px] text-[0.625rem] leading-none"
-                                    room={room}
-                                  />
-                                </span>
-                              ) : roomBot ? (
-                                <AppCatalogAvatar
-                                  app={roomBot}
-                                  className="size-[22px] shrink-0 rounded-lg text-xs"
-                                  locale={locale}
+                              </Tip>
+                            ) : room.companyChannel ? (
+                              // Slack's "# name": the mark in the name's ink, no tile.
+                              <span
+                                aria-hidden
+                                className="-me-1.5 grid size-[22px] shrink-0 place-items-center text-(--atum-ink)"
+                                data-matrix-channel-glyph
+                              >
+                                <ChannelGlyphFor
+                                  accountKey={teamSpaceAccountKey(snapshot.identity)}
+                                  className="size-3.5"
+                                  room={room}
                                 />
-                              ) : profileAgent ? (
-                                <MatrixProfileAvatar
-                                  avatarUrl={profileAgent.avatarUrl}
-                                  brand={profileAgent.isDefault}
-                                  className="size-[22px] shrink-0 rounded-lg text-xs"
-                                  id={profileAgent.principal}
-                                  mark={profileAgent.mark}
-                                  name={matrixRosterAgentName(profileAgent, shell.assistantName)}
-                                  profile={profileAgent.profile}
-                                  scopeKey={`${snapshot.identity?.userId}/${snapshot.identity?.deviceId}`}
-                                  target={{ kind: 'agent', principal: profileAgent.principal }}
+                              </span>
+                            ) : isCompanyPrivateCosClaim(room) ? (
+                              // The company's Chief of Staff: its workspace row's face (an assistant: a circle).
+                              <span
+                                aria-hidden
+                                className="grid size-[22px] shrink-0 place-items-center"
+                                data-matrix-private-cos-face
+                              >
+                                <PrivateCosFaceFor
+                                  accountKey={teamSpaceAccountKey(snapshot.identity)}
+                                  className="size-[22px] text-[0.625rem] leading-none"
+                                  room={room}
                                 />
-                              ) : (
-                                <AtumAssistantAvatar
-                                  className="size-[22px] shrink-0 rounded-lg text-xs"
-                                  id={room.agentPrincipal ?? room.id}
-                                  name={room.name}
+                              </span>
+                            ) : isCompanyConversationRoom(room) ? (
+                              <span
+                                aria-hidden
+                                className="grid size-[22px] shrink-0 place-items-center text-(--atum-ink-muted)"
+                                data-matrix-conversation-glyph
+                              >
+                                <ConversationFaceFor
+                                  accountKey={teamSpaceAccountKey(snapshot.identity)}
+                                  className="size-[22px] text-[0.625rem] leading-none"
+                                  room={room}
                                 />
-                              )}
-                            </span>
+                              </span>
+                            ) : roomBot ? (
+                              <AppCatalogAvatar
+                                app={roomBot}
+                                className="size-[22px] shrink-0 rounded-lg text-xs"
+                                locale={locale}
+                              />
+                            ) : profileAgent ? (
+                              <MatrixProfileAvatar
+                                avatarUrl={profileAgent.avatarUrl}
+                                brand={profileAgent.isDefault}
+                                className="size-[22px] shrink-0 rounded-lg text-xs"
+                                id={profileAgent.principal}
+                                mark={profileAgent.mark}
+                                name={matrixRosterAgentName(profileAgent, shell.assistantName)}
+                                profile={profileAgent.profile}
+                                scopeKey={`${snapshot.identity?.userId}/${snapshot.identity?.deviceId}`}
+                                target={{ kind: 'agent', principal: profileAgent.principal }}
+                              />
+                            ) : (
+                              <AtumAssistantAvatar
+                                className="size-[22px] shrink-0 rounded-lg text-xs"
+                                id={room.agentPrincipal ?? room.id}
+                                name={room.name}
+                              />
+                            )
                           )}
                           {/* Drive's lead is Finder's: ‹ › and the open folder's name (drive.tsx). */}
                           {driveActive && <MatrixDriveTitle />}

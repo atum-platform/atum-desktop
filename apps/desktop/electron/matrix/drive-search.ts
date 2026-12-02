@@ -2,6 +2,8 @@ import type { Dir, Stats } from 'node:fs'
 import { lstat, opendir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 
+import { isDrivePathVisible } from './drive-visibility'
+
 export interface DriveNameMatch {
   path: string
   name: string
@@ -41,7 +43,8 @@ export async function searchDriveNames(root: string, start: string, query: strin
     path.resolve(root) !== root ||
     !inside(start) ||
     path.resolve(start) !== start ||
-    !validDriveSearchQuery(query)
+    !validDriveSearchQuery(query) ||
+    !isDrivePathVisible(path.relative(root, start), true)
   ) {
     throw new Error('matrix_drive_search_invalid')
   }
@@ -162,16 +165,19 @@ export async function searchDriveNames(root: string, start: string, query: strin
             break
           }
 
-          if (entry.name.startsWith('.') || (!entry.isFile() && !entry.isDirectory())) {
+          const file = path.join(directory, entry.name)
+          const relative = path.relative(root, file)
+
+          if ((!entry.isFile() && !entry.isDirectory()) || !isDrivePathVisible(relative, entry.isDirectory())) {
             continue
           }
 
-          const file = path.join(directory, entry.name)
           const stat = await io(() => lstat(file))
 
           if (
             stat.isSymbolicLink() ||
             (!stat.isFile() && !stat.isDirectory()) ||
+            !isDrivePathVisible(relative, stat.isDirectory()) ||
             (await io(() => realpath(file))) !== file
           ) {
             continue

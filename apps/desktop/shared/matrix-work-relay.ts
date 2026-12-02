@@ -114,7 +114,7 @@ export type WorkRelayReceipt =
  * failed preflight has no receipt), so it travels with the reply's presentation notice. See `workRelayFallbackReason` for the
  * codes it may arrive as.
  */
-export type WorkRelayFallbackReason = 'mac_off' | 'consent_off' | 'switch_off' | 'limit' | 'other'
+export type WorkRelayFallbackReason = 'mac_off' | 'mac_slow' | 'consent_off' | 'switch_off' | 'limit' | 'other'
 
 /**
  * The one line a turn shows, and where. `message`: under the owner's own message (held, stopped, or ended with no answer). `reply`: under

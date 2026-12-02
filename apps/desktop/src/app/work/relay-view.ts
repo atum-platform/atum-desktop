@@ -112,6 +112,10 @@ const NONE: WorkRelayTurnChrome = { kind: 'none' }
 /**
  * Map a fallback code to the owner's short reason. Accepts the relay's own codes, the gate's 1.2/1.3 refusal reasons and the
  * agent-turns/1.7 fallback reasons; anything else is `other`. A stale snapshot is not "consent off": it reads as `other`.
+ *
+ * `mac_off` is only a Mac known to be offline or asleep. `timeout` (owner 12-01) is a Mac that was on but did not answer in time:
+ * `mac_slow`, never "off". `unreachable` is the relay's transport failure (an ambiguous receipt, not a presence fact), so the Mac
+ * may well be on: it reads as the neutral `other`, like any unknown code.
  */
 export function workRelayFallbackReason(code: string): WorkRelayFallbackReason {
   switch (code) {
@@ -120,11 +124,10 @@ export function workRelayFallbackReason(code: string): WorkRelayFallbackReason {
     case 'mac_offline':
 
     case 'offline':
-
-    case 'unreachable':
+      return 'mac_off'
 
     case 'timeout':
-      return 'mac_off'
+      return 'mac_slow'
 
     case 'consent_off':
 
