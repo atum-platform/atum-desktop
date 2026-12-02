@@ -119,3 +119,11 @@ From the desktop workspace:
 ATUM_BENCH_DRIVE_LIST=1 ../../node_modules/.bin/vitest run --project electron electron/matrix/drive.test.ts -t 'measures a warm'
 node scripts/bench-matrix-startup.mjs --drive-list /path/to/baseline/dist-matrix dist-matrix
 ```
+
+## Dead code and duplicate workspace declarations
+
+The repository's `legacy-dependency-closure.mjs` identified one retained legacy Electron module outside its conservative source closure. A separate repository-wide search found the restart timing parser used only by its own test, and no caller for its host diagnostics function. Removed `electron/update-timing.ts` and that test. The live updater continues to log restart phases in its own main-process path. The closure scan now reports zero candidates within its legacy Electron scope; it does not cover all unused declarations in the repository.
+
+Removed two repeated model-client workspace declarations from the package manifest and synchronized lockfile metadata. npm enumerated the same nine workspaces before and after, and a structural comparison verified every locked package and dependency edge stayed the same.
+
+The inventory now follows the SDK window's generated JavaScript back to its TypeScript entry. It also records unresolved relative imports per import, even when an earlier import in the file resolved. Comparing to the canonical SDK bundle's source map found 183 local compiled sources. The old product closure missed 70 of them; the corrected closure contains all 183.
