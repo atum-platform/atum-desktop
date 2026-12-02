@@ -6,6 +6,8 @@ import {
   ComposerPrimitive,
   type ComposerRuntime,
   MessagePrimitive,
+  type ThreadMessage,
+  type ThreadMessageLike,
   useAssistantRuntime,
   useAuiState,
   useExternalStoreRuntime
@@ -630,6 +632,14 @@ const initialWindowFacts: MatrixWindowFacts = {
   overlayWidth: 0
 }
 
+// The composer owns the draft. The adjacent transcript owns the displayed history.
+const EMPTY_COMPOSER_MESSAGES: readonly ThreadMessage[] = []
+
+// assistant-ui keys its conversion cache by this function and each source message.
+function asThreadMessage(message: ThreadMessageLike): ThreadMessageLike {
+  return message
+}
+
 function useTranscriptFormats(locale: string) {
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
@@ -796,24 +806,45 @@ function MatrixMembershipRow({ line }: { line: MatrixMembershipLine }) {
   )
 }
 
-function MatrixMessageBubble() {
-  const history = useAuiState(state => state.message.metadata.custom?.appHistory) as MatrixAppHistoryEntry | undefined
-  const membership = useAuiState(state => state.message.metadata.custom?.membership) as MatrixMembershipLine | undefined
-  const matrix = useAuiState(state => state.message.metadata.custom?.matrix) as MatrixMessage | undefined
+interface MatrixEventMetadata {
+  matrix: MatrixMessage
+  consecutiveReply: boolean
+  runStart: boolean
+  runEnd: boolean
+  dayStart: boolean
+  local?: MatrixTranscriptEntry['local']
+  reply?: MatrixMessage
+  question?: MatrixMessage
+  answered?: boolean
+  threadReplies?: number
+  appBotOutcome?: AppBotMessageOutcome
+}
 
-  if (membership) {
-    return <MatrixMembershipRow line={membership} />
+type MatrixRowMetadata =
+  | MatrixEventMetadata
+  | { membership: MatrixMembershipLine }
+  | { appHistory: MatrixAppHistoryEntry }
+
+function MatrixMessageBubble() {
+  const row = useAuiState(state => state.message.metadata.custom) as MatrixRowMetadata
+
+  if ('membership' in row) {
+    return <MatrixMembershipRow line={row.membership} />
   }
 
-  if (matrix?.googleSwitch && !matrix.redacted) {
+  if ('appHistory' in row) {
+    return <AppHistoryMessageBubble entry={row.appHistory} />
+  }
+
+  if (row.matrix.googleSwitch && !row.matrix.redacted) {
     return (
       <MessagePrimitive.Root data-slot="aui_system-message-root">
-        <GoogleSwitchLine switched={matrix.googleSwitch} timestamp={matrix.timestamp} />
+        <GoogleSwitchLine switched={row.matrix.googleSwitch} timestamp={row.matrix.timestamp} />
       </MessagePrimitive.Root>
     )
   }
 
-  return history ? <AppHistoryMessageBubble entry={history} /> : <MatrixEventMessageBubble />
+  return <MatrixEventMessageBubble row={row} />
 }
 
 const MatrixTimestamp = memo(function MatrixTimestamp({
@@ -843,7 +874,7 @@ const MatrixTimestamp = memo(function MatrixTimestamp({
  * replies quote what they answer, an edited message says so and a deleted one keeps its place
  * as one line. Everyone but you writes markdown. Everyone's words are bubbles: in a group a
  * sender's name opens each run, and their photo sits beside its last bubble. */
-function MatrixEventMessageBubble() {
+function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   const copy = useMatrixCopy()
   const chat = useChatCopy()
   const savedCopy = useSavedMessagesCopy()
@@ -859,21 +890,11 @@ function MatrixEventMessageBubble() {
   const privateCosState = privateCosRecords[privateCosKey]
   // Senders, replies, receipts and mentions in a message: names only, never a public @handle.
   const people = useMatrixChatPeople(action?.members, action?.ownerUserId)
-  const message = useAuiState(state => state.message.metadata.custom?.matrix) as MatrixMessage
-  const local = useAuiState(state => state.message.metadata.custom?.local) as MatrixTranscriptEntry['local']
-  const reply = useAuiState(state => state.message.metadata.custom?.reply) as MatrixMessage | undefined
-  const consecutiveReply = useAuiState(state => state.message.metadata.custom?.consecutiveReply) as boolean
-  // Display grouping and correlation only (Conversation computes them from the transcript).
-  const runStart = useAuiState(state => state.message.metadata.custom?.runStart) as boolean | undefined
-  const runEnd = useAuiState(state => state.message.metadata.custom?.runEnd) as boolean | undefined
-  const question = useAuiState(state => state.message.metadata.custom?.question) as MatrixMessage | undefined
-  const answered = useAuiState(state => state.message.metadata.custom?.answered) as boolean | undefined
-  const dayStart = useAuiState(state => state.message.metadata.custom?.dayStart) as boolean | undefined
-  const threadReplies = useAuiState(state => state.message.metadata.custom?.threadReplies) as number | undefined
 
-  const appBotOutcome = useAuiState(state => state.message.metadata.custom?.appBotOutcome) as
-    | AppBotMessageOutcome
-    | undefined
+  const {
+    matrix: message, local, reply, consecutiveReply, runStart, runEnd, question, answered,
+    dayStart, threadReplies, appBotOutcome
+  } = row
 
   // A bot-api message is drawn only when the sender is that app's official bot (and, in an
   // encrypted room, native pinned-device evidence says so). Everything else keeps today's UI.
@@ -3136,18 +3157,6 @@ function MatrixComposer({
   const disabled = channelArchived || channelUnknown || closedForRoom ||
     (room.roomType === MATRIX_NOTES_SELF_ROOM_TYPE && !notesSelfRoom)
 
-  const messages = useMemo(
-    () =>
-      snapshot.messages.map(message => ({
-        id: message.id,
-        role: message.own ? ('user' as const) : ('assistant' as const),
-        content: [{ type: 'text' as const, text: message.body }],
-        createdAt: new Date(message.timestamp),
-        metadata: { custom: { matrix: message } }
-      })),
-    [snapshot.messages]
-  )
-
   // A send that did not go out says what happened, in this chat's terms (chat-error.ts
   // `matrixSendFailure`): an assistant that can't start on this Mac or can't be reached is named,
   // never "finishing another step". Where pressing Send again can help, the band offers Try
@@ -3695,8 +3704,7 @@ function MatrixComposer({
   }
 
   const runtime = useExternalStoreRuntime({
-    messages,
-    convertMessage: message => message,
+    messages: EMPTY_COMPOSER_MESSAGES,
     isDisabled: disabled,
     isRunning: sending,
     onNew: async message => {
@@ -4657,7 +4665,7 @@ function threadTranscriptMessages(root: MatrixMessage, replies: readonly MatrixM
           // The first message says how many replies follow it (Slack's line under a thread's root).
           ...(index === 0 ? { threadReplies: replies.length } : {}),
           ...(replied ? { reply: replied } : {})
-        }
+        } satisfies MatrixEventMetadata
       }
     }
   })
@@ -4763,7 +4771,7 @@ function MatrixThreadDetail({
 
   const transcript = useExternalStoreRuntime({
     messages,
-    convertMessage: message => message,
+    convertMessage: asThreadMessage,
     isRunning: false,
     isDisabled: true,
     onNew: async () => {}
@@ -5694,7 +5702,7 @@ function Conversation({
             ...(local ? { local } : {}),
             ...(appBotOutcomes[message.id] ? { appBotOutcome: appBotOutcomes[message.id] } : {}),
             ...(replied ? { reply: replied } : {})
-          }
+          } satisfies MatrixEventMetadata
         }
       }
     })
@@ -5783,7 +5791,7 @@ function Conversation({
 
   const transcript = useExternalStoreRuntime({
     messages: transcriptMessages,
-    convertMessage: (message: (typeof messages)[number]) => message,
+    convertMessage: asThreadMessage,
     isRunning: false,
     isDisabled: true,
     onNew: async () => {}

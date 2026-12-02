@@ -23,6 +23,7 @@ function installFixture() {
     error: null, roomId
   }
   let publish
+  window.benchmarkSends = []
   window.atumMatrix = {
     snapshot: async () => snapshot,
     subscribe: listener => {
@@ -33,7 +34,12 @@ function installFixture() {
     windowFacts: async () => ({ platform: 'darwin', isFullscreen: false, windowButtonPosition: null, overlayWidth: 0 }),
     setWindowMode: async () => {},
     setWindowAppearance: async () => {},
-    command: async () => {},
+    command: async command => {
+      if (command.kind === 'edit' || command.kind === 'send') {
+        window.benchmarkSends.push(command)
+        return '$sent'
+      }
+    },
     retryReadiness: async () => {}
   }
   window.refreshBenchmarkHistory = (revision, language = 'vi') => {
@@ -101,6 +107,20 @@ async function measureTimeline(page) {
       return clock?.textContent === expected.format(209_000)
     }, { language, timezoneId }, { timeout: 5_000 })
   }
+  const composer = page.locator('#matrix-composer')
+  await composer.press('ArrowUp')
+  await page.waitForFunction(() => document.querySelector('#matrix-composer').value === 'Tail revision 33')
+  await composer.fill('Edited fixture tail')
+  await composer.press('Enter')
+  await page.waitForFunction(() => window.benchmarkSends.length === 1)
+  await composer.fill('New fixture message')
+  await composer.press('Enter')
+  await page.waitForFunction(() => window.benchmarkSends.length === 2)
+  const [edit, send] = await page.evaluate(() => window.benchmarkSends)
+  assert.deepEqual(edit, { kind: 'edit', roomId: '!chat:test', eventId: '$row199', body: 'Edited fixture tail' })
+  assert.equal(send.kind, 'send')
+  assert.equal(send.roomId, '!chat:test')
+  assert.equal(send.body, 'New fixture message')
   return timings
 }
 

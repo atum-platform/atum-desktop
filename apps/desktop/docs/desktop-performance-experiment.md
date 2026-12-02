@@ -70,3 +70,11 @@ node apps/desktop/scripts/bench-matrix-startup.mjs --timeline /path/to/baseline/
 Both builds updated the displayed clock when Chromium switched from New York to Ho Chi Minh City and when the account language switched from English to Vietnamese. The focused tooltip displayed the full expected local date and time. Screenshots of the updated conversation matched pixel for pixel. The canonical build and 62 focused UI tests passed.
 
 A separate 300-update candidate run kept one document, 5,272 DOM nodes and 2,028 JavaScript event listeners throughout. After forced garbage collection, JS heap usage was 78.0 MB initially, 85.5 MB at update 50 and 86.1 MB at update 300. This short single-room run does not establish long-session process memory usage.
+
+## Composer and transcript ownership
+
+Against `be350305`, the Matrix composer stops mapping every message into a second assistant-ui thread. It uses the native composer with an empty history. Matrix still supplies the selected room, reply and edit targets, attachment context, mentions and send destination. The displayed room and thread panel each keep their own transcript. Both pass a stable conversion function to assistant-ui, whose native external-store runtime resets its converter cache when that function changes. Each display row subscribes once to its projected metadata, including its read state, grouping and reply context.
+
+In three alternating browser runs per build, each fresh 200-message chat received 20 identical snapshots, 20 last-message edits and 20 typed characters. The median of the run medians was 148 to 134 ms from edit to displayed frame, and 148 to 136 ms to settle after an identical delivery. Typing remained at 33 ms to the measured frame. Chromium renderer task time per character fell from 16.5 to 12.2 ms. Post-GC JavaScript heap fell from 86.3 to 78.8 MB. Timings include the two animation frames used by the fixture. Heap measurements cover the renderer after this sequence.
+
+The retained `--timeline` check also presses Arrow Up, edits the last outgoing event by its original ID, and sends a fresh message to the same room. Keyboard focus, localized timestamps, and the final conversation screenshot were checked against the parent build. Redundant full-snapshot delivery remains expensive even after removing the duplicate composer history.
