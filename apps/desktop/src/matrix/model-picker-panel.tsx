@@ -167,6 +167,8 @@ export interface ModelPickerPanelProps {
   children: ReactNode
   /** Pinned under the list: a refused pick, a notice. */
   footer?: ReactNode
+  /** Pinned at the top of the list column, above the models: a plan's "Runs on" row. */
+  header?: ReactNode
   /** Beside the list, on the right: the current model's thinking column. */
   aside?: ReactNode
   /** One step the chosen row asks for (ChatGPT's one-time confirmation): it takes the list
@@ -187,6 +189,7 @@ export function ModelPickerPanel({
   keys,
   children,
   footer,
+  header,
   aside,
   takeover
 }: ModelPickerPanelProps) {
@@ -215,6 +218,8 @@ export function ModelPickerPanel({
             value={query}
           />
         </div>
+
+        {header}
 
         <div
           aria-label={words.modelList}

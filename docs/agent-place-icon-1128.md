@@ -129,3 +129,9 @@ The full signed candidate build was not run. This is a public repo with free CI,
 | `npx eslint` on touched files | 0 errors, and no warnings on changed lines |
 | Renderer brand gate, as round 1 | "Atum branding verified in all three desktop renderers", rc 0 |
 | `python3 scripts/public_guard.py --base origin/train/desktop-1128 --head HEAD` | rc 0 |
+
+## Later: Mac choice (2026-12-03)
+
+The icon no longer guesses "this Mac" when two serving Macs are online. It follows the agent's `io.atum.served` receipt
+(agent-turns/1.7), else the Mac the owner chose, else the platform's Automatic order. The tooltips are now short: "Mac mini ·
+Automatic", "MacBook Pro · asleep", "Cloud · MacBook Pro asleep". See `apps/desktop/docs/mac-choice-2026-12-03.md`.

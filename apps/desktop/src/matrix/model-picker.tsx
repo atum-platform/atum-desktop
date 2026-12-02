@@ -94,6 +94,7 @@ import {
   failAgentPlansWrite,
   settleAgentPlansRead
 } from './agent-plans-store'
+import { $agentServed } from './agent-served-store'
 import { ChatGptTrainingConfirm } from './chatgpt-training-confirm'
 import { agentModelName, keepAgentModelLabel, lastAgentModelLabel } from './model-names'
 import { useModelPickerCopy } from './model-picker-copy'
@@ -115,6 +116,7 @@ import {
   readMatrixModelPickerPreferences,
   writeMatrixModelPickerPreferences
 } from './model-picker-preferences'
+import { ModelPickerRunsOn, runsOnNow, runsOnShown } from './model-picker-runs-on'
 import {
   type PickerFilter,
   type PickerProvider,
@@ -307,6 +309,11 @@ export interface MatrixModelPickerRelay {
   fix?(fix: WorkRelayFix): void
   /** The plan's models as T3 advertises them, when the account read does not carry them. */
   models?: readonly { id: string; displayName: string }[]
+  /**
+   * The Mac choice (work-route/1.5), only on the plan the saved selection names: a Mac choice rides that selection.
+   * `mac` is the chosen Mac's id, undefined for Automatic; `chooseMac(null)` is Automatic.
+   */
+  runsOn?: { mac?: string; now?: string | undefined; chooseMac(mac: string | null): Promise<void> }
 }
 
 export function MatrixModelPicker({
@@ -431,6 +438,8 @@ export function MatrixModelPicker({
   const agentPlans: WorkAgentPlans | null | undefined = agentPlansEntry?.value
   // A pick in flight in either picker is named at once, and stays named through the picker closing.
   const shownPlanSelection = agentPlansShownSelection(agentPlansEntry)
+  // Where this agent's latest turn ran (agent-turns/1.7), for the "Runs on" row's "Now:" line.
+  const agentServed = useStore($agentServed)[agentPrincipal ?? '']
 
   // Re-read on focus so the chip catches a selection saved on another device.
   // Local Work status changes still cover the hidden Work startup.
@@ -474,6 +483,29 @@ export function MatrixModelPicker({
           ...(agentPlans?.machines?.[plan] ? { machines: agentPlans.machines[plan] } : {}),
           ...(agentPlans?.efforts ? { efforts: agentPlans.efforts } : {}),
           ...(shownPlanSelection?.plan === plan && shownPlanSelection.effort ? { effort: shownPlanSelection.effort } : {}),
+          ...(shownPlanSelection?.plan === plan
+            ? {
+                runsOn: {
+                  ...(shownPlanSelection.deviceServiceId ? { mac: shownPlanSelection.deviceServiceId } : {}),
+                  now: runsOnNow(agentPlans?.machines?.[plan], shownPlanSelection.model, agentServed),
+                  chooseMac: async (mac: string | null) => {
+                    const { model, effort } = shownPlanSelection
+                    const write = plansKey ? beginAgentPlansWrite(plansKey, { kind: 'select', plan, model, mac }) : undefined
+                    let saved: Awaited<ReturnType<typeof selectAgentPlan>>
+
+                    try {
+                      saved = await selectAgentPlan(agentPrincipal, model, plan, effort, mac)
+                    } catch (error) {
+                      if (write) {failAgentPlansWrite(write)}
+
+                      throw error
+                    }
+
+                    if (write) {acknowledgeAgentPlanSelection(write, saved)}
+                  }
+                }
+              }
+            : {}),
           select: async (model: string, effort?: MatrixEffort) => {
             // Numbered before it goes, so a later Atum write acknowledged first keeps the plan cleared;
             // its intent is every picker's pick until it settles.
@@ -1423,6 +1455,11 @@ export function MatrixModelPicker({
 
   // A plan connected nowhere, chosen in the rail, with nothing of its own to list: one Connect state instead of the list.
   const railPlan = shownFilter.favoritesOnly ? undefined : accountPlanOfPickerProvider(shownFilter.source)
+
+  // The plan chosen in the rail, when it is a Mac plan; its "Runs on" row needs two or more Macs serving it.
+  const railRelay = shownFilter.favoritesOnly
+    ? undefined
+    : workRelay?.find(each => WORK_RELAY_PROVIDER[each.view.plan].picker === shownFilter.source)
 
   const connectPlan =
     railPlan &&
@@ -2999,6 +3036,17 @@ export function MatrixModelPicker({
                 </p>
               )}
             </>
+          }
+          header={
+            railRelay?.runsOn && runsOnShown(railRelay.machines) && !connectPlan && !query.trim() ? (
+              <ModelPickerRunsOn
+                chosen={railRelay.runsOn.mac}
+                disabled={switching}
+                macs={railRelay.machines}
+                now={railRelay.runsOn.now}
+                onChoose={railRelay.runsOn.chooseMac}
+              />
+            ) : undefined
           }
           keys={keys}
           listRef={list}

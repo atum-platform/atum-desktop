@@ -20,6 +20,20 @@ export interface DeviceServicePlatformOptions {
   fetch?: typeof fetch
 }
 
+/**
+ * `atum.work-route/1.5` (Mac choice): this client reads and writes `deviceServiceId` on the Work selection and reads the
+ * ranked `machines` of the plan eligibility read. Without it the Shell strips both, so older builds keep parsing strictly.
+ * The Mac's own sync pull never sends it: the agent picks the server, the Mac gate does not need the choice.
+ */
+export const WORK_SELECTION_DEVICE_HEADER = 'x-atum-work-selection-device'
+
+const WORK_SELECTION_DEVICE_OPERATIONS = new Set([
+  'work_selection_read',
+  'work_selection_set',
+  'work_plan_eligibility_read',
+  'work_power_report'
+])
+
 export function deviceServiceCall(options: DeviceServicePlatformOptions) {
   const doFetch = options.fetch ?? fetch
 
@@ -30,7 +44,8 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${await options.bearer()}`,
-        ...(operation === 'work_selection_read' ? { 'x-atum-work-selection-effort': '1' } : {})
+        ...(operation === 'work_selection_read' ? { 'x-atum-work-selection-effort': '1' } : {}),
+        ...(WORK_SELECTION_DEVICE_OPERATIONS.has(operation) ? { [WORK_SELECTION_DEVICE_HEADER]: '1' } : {})
       },
       body: JSON.stringify({ operation, ...body }),
       signal: AbortSignal.timeout(20_000)
@@ -60,6 +75,65 @@ export async function reportSubscription(call: ReturnType<typeof deviceServiceCa
     reply.data.observedAt !== report.observedAt
   ) {
     throw Object.assign(new Error('device_services_bad_reply'), { status: 502 })
+  }
+}
+
+/**
+ * device-service 1.8 / work-route 1.5 `work_power_report`: whether this Mac keeps itself awake (its own keep-awake
+ * setting), one boolean the platform's Automatic ranking reads. The reply must name this Mac; anything else is not an
+ * acknowledgement and the report stays owed.
+ */
+export async function reportPower(call: ReturnType<typeof deviceServiceCall>, deviceServiceId: string, keepAwake: boolean): Promise<void> {
+  const reply = await call('work_power_report', { deviceServiceId, keepAwake })
+
+  if (
+    !reply ||
+    typeof reply !== 'object' ||
+    Object.keys(reply).length !== 1 ||
+    (reply as Record<string, unknown>).deviceServiceId !== deviceServiceId
+  ) {
+    throw Object.assign(new Error('device_services_bad_reply'), { status: 502 })
+  }
+}
+
+/**
+ * Sends the keep-awake fact once per account, Mac and value: again only when one of them changes, or after a failure.
+ * Concurrent reports of the same fact share one request.
+ */
+export function createPowerReporter() {
+  let sent: string | undefined
+  let pending: { key: string; done: Promise<void> } | undefined
+
+  return {
+    report(call: ReturnType<typeof deviceServiceCall>, scope: string, deviceServiceId: string, keepAwake: boolean): Promise<void> {
+      const key = `${scope}\0${deviceServiceId}\0${keepAwake}`
+
+      if (sent === key) {return Promise.resolve()}
+
+      if (pending?.key === key) {return pending.done}
+
+      const done = reportPower(call, deviceServiceId, keepAwake).then(
+        () => {
+          sent = key
+        },
+        error => {
+          if (sent === key) {sent = undefined}
+
+          throw error
+        }
+      ).finally(() => {
+        if (pending?.done === done) {pending = undefined}
+      })
+
+      pending = { key, done }
+
+      return done
+    },
+    /** Sign-out or a new account: the next report goes again. */
+    forget(): void {
+      sent = undefined
+      pending = undefined
+    }
   }
 }
 

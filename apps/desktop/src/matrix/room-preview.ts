@@ -1,6 +1,7 @@
 import { EventType, M_POLL_START, type MatrixEvent, MsgType, RelationType, type Room } from 'matrix-js-sdk'
 
-import { MATRIX_ROOM_PREVIEW_MAX, type MatrixRoomPreview } from '../../shared/matrix'
+import { MATRIX_ROOM_PREVIEW_MAX, type MatrixRoomPreview, type MatrixRoomServed } from '../../shared/matrix'
+import { matrixAgentServed } from '../../shared/matrix-agent-served'
 import { matrixCompanyPresentationClaimed } from '../../shared/matrix-company-presentation'
 import { matrixProgressMarker } from '../../shared/matrix-progress-marker'
 
@@ -193,6 +194,41 @@ export function matrixRoomPreview(
 
     if (preview) {
       return preview
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Where the latest turn in this chat ran, from the newest agent message carrying `io.atum.served`
+ * (agent-turns/1.7: the answer, the fallback notice, or the progress line while a turn runs, read
+ * as its latest edit). Your own messages never count. Display only, never an authority.
+ */
+export function matrixRoomServed(
+  room: Room,
+  ownUserId: string,
+  events: MatrixEvent[] = matrixRoomTimelineEvents(room)
+): MatrixRoomServed | undefined {
+  for (let index = events.length - 1; index >= Math.max(0, events.length - LOOK_BACK); index--) {
+    const event = events[index]!
+    const sender = event.getSender()
+
+    if (
+      !sender ||
+      sender === ownUserId ||
+      event.getType() !== EventType.RoomMessage ||
+      event.isRelation(RelationType.Replace) ||
+      event.isRedacted() ||
+      event.isDecryptionFailure()
+    ) {
+      continue
+    }
+
+    const served = matrixAgentServed(shownContent(event, room).content)
+
+    if (served) {
+      return { ...served, at: event.getTs() }
     }
   }
 

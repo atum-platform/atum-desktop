@@ -180,7 +180,7 @@ export type MatrixWorkRequest =
   | ({ kind: 'openRelayApproval' } & WorkRelayApprovalTarget)
   | { kind: 'setSurfaceMode'; projectId: string; mode: 'work' | 'code' }
   | { kind: 'readAgentPlans'; principal: string }
-  | { kind: 'selectRelay'; principal: string; model: string; plan?: WorkRelayPlan; effort?: WorkRelayEffort }
+  | { kind: 'selectRelay'; principal: string; model: string; plan?: WorkRelayPlan; effort?: WorkRelayEffort; mac?: string | null }
   | { kind: 'read' }
   | { kind: 'open' }
   | { kind: 'retry' }
@@ -215,7 +215,8 @@ export interface MatrixWorkBridge {
   getAttention?(): Promise<WorkAttentionSnapshot | null>
   onAttentionChanged?(listener: (snapshot: WorkAttentionSnapshot | null) => void): () => void
   readAgentPlans?(principal: string): Promise<WorkAgentPlans | null>
-  selectRelay?(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort): Promise<WorkRelaySelection>
+  /** `mac`: a device service id names the Mac the plan runs on, `null` is Automatic, absent keeps the stored Mac. */
+  selectRelay?(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort, mac?: string | null): Promise<WorkRelaySelection>
   /** Null: Work is not available for this account on this build, so the rail has no Work entry. */
   read(): Promise<MatrixWorkProjection | null>
   /** Start Work immediately, without waiting for background prewarm. */
@@ -317,8 +318,16 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
 
       if (row.effort !== undefined && !effort) {return null}
 
-      return keys.length === 3 + ('plan' in row ? 1 : 0) + ('effort' in row ? 1 : 0) && typeof row.principal === 'string' && UUID.test(row.principal) && typeof row.model === 'string' && row.model.length > 0 && row.model.length <= 200
-        ? { kind: 'selectRelay', principal: row.principal, model: row.model, ...(relayPlan ? { plan: relayPlan } : {}), ...(effort ? { effort } : {}) } : null
+      // atum.work-route/1.5: a Mac's device service id, or null for Automatic; absent keeps the stored Mac.
+      const hasMac = 'mac' in row
+
+      if (hasMac && row.mac !== null && !(typeof row.mac === 'string' && UUID.test(row.mac))) {return null}
+
+      return keys.length === 3 + ('plan' in row ? 1 : 0) + ('effort' in row ? 1 : 0) + (hasMac ? 1 : 0) && typeof row.principal === 'string' && UUID.test(row.principal) && typeof row.model === 'string' && row.model.length > 0 && row.model.length <= 200
+        ? {
+            kind: 'selectRelay', principal: row.principal, model: row.model, ...(relayPlan ? { plan: relayPlan } : {}), ...(effort ? { effort } : {}),
+            ...(hasMac ? { mac: row.mac as string | null } : {})
+          } : null
     }
 
     case 'read':

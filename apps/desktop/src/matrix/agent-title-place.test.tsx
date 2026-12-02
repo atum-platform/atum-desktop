@@ -142,8 +142,8 @@ describe('the title bar place icon', () => {
   })
 
   it.each([
-    ['Mac mini', mini, 'mac-mini', 'Working on Mac mini'],
-    ['MacBook Air', air, 'laptop', 'Working on MacBook Air']
+    ['Mac mini', mini, 'mac-mini', 'Mac mini · Automatic'],
+    ['MacBook Air', air, 'laptop', 'MacBook Air · Automatic']
   ])('draws the %s it is working on with the picker’s machine icon', async (_name, machine, kind, label) => {
     plans(onPlan([machine]))
     titleBar(agent())
@@ -159,7 +159,7 @@ describe('the title bar place icon', () => {
 
     await waitFor(() => expect(slot().querySelector('[data-agent-place-online="false"]')).toBeTruthy())
     expect(slot().querySelector('svg')?.getAttribute('class')).toContain('opacity-40')
-    expect(document.getElementById('matrix-header-agent-place')?.textContent).toMatch(/Mac mini, which is off/)
+    expect(document.getElementById('matrix-header-agent-place')?.textContent).toBe('Mac mini · asleep')
   })
 
   it('draws nothing while the place is unknown (the plan read failed)', async () => {
@@ -171,20 +171,12 @@ describe('the title bar place icon', () => {
     expect(slot().childElementCount).toBe(0)
   })
 
-  it('shows this Mac when it is one of two serving Macs that are on', async () => {
+  it('shows the first Mac in the platform’s order when two serving Macs are on, never this Mac for being this one (Mac choice 2026-12-03)', async () => {
     plans(onPlan([mini, { ...air, thisMac: true }]))
     titleBar(agent())
 
-    await waitFor(() => expect(slot().querySelector('[data-agent-place-machine="laptop"]')).toBeTruthy())
-    expect(document.getElementById('matrix-header-agent-place')?.textContent).toBe('Working on MacBook Air')
-  })
-
-  it('shows a generic Mac, "Working on your Macs", when two serving Macs are on and neither is this one', async () => {
-    plans(onPlan([mini, air]))
-    titleBar(agent())
-
-    await waitFor(() => expect(slot().querySelector('[data-agent-place="macs"]')).toBeTruthy())
-    expect(document.getElementById('matrix-header-agent-place')?.textContent).toBe('Working on your Macs')
+    await waitFor(() => expect(slot().querySelector('[data-agent-place-machine="mac-mini"]')).toBeTruthy())
+    expect(document.getElementById('matrix-header-agent-place')?.textContent).toBe('Mac mini · Automatic')
   })
 
   it('is the move-era popover trigger for a Mac home, still one icon, with the Mac’s own glyph', async () => {

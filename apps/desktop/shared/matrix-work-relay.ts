@@ -21,6 +21,11 @@ export interface WorkRelaySelection {
    * the model's own default. Only set once the read advertises levels (`WorkAgentPlans.efforts`).
    */
   effort?: WorkRelayEffort
+  /**
+   * The Mac the owner chose for this plan (`atum.work-route/1.5`), its device service id. Absent is
+   * Automatic: the platform's ranked Macs, best online first.
+   */
+  deviceServiceId?: string
   revision: number
 }
 

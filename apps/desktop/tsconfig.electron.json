@@ -66,6 +66,7 @@
     "shared/matrix-model-choice.ts",
     "shared/matrix-device.ts",
     "shared/matrix-agent-actions.ts",
+    "shared/matrix-agent-served.ts",
     "shared/awareness",
     "shared/matrix-agent-signals.ts",
     "shared/matrix-presentation-signals.ts",

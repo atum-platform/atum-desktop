@@ -7284,6 +7284,8 @@ export function MatrixApp({
         // tears them down before anything renders for the next one.
         bindMatrixHandleOwnerFromSnapshot(next)
         bindMatrixAppFacesFromSnapshot(next)
+        // Where each assistant's latest turn ran (agent-turns/1.7), for the place icon wherever it is drawn.
+        bindAgentServedFromSnapshot(next)
         // Atum's models are named by what the offer says they serve, never by a built-in name.
         learnSnapshotModelNames(next)
 
@@ -7302,6 +7304,7 @@ export function MatrixApp({
 
           bindMatrixHandleOwnerFromSnapshot(next)
           bindMatrixAppFacesFromSnapshot(next)
+          bindAgentServedFromSnapshot(next)
 
           // As the subscription does: the first rows' plan reads then belong to this account's session.
           if (next.identity) {

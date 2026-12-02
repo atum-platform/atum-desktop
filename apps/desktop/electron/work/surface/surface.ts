@@ -28,7 +28,7 @@ import { projectWorkConsent, workPlanConnectPath } from './projection'
 export interface WorkSurfaceParts {
   relay?: {
     readPlans(principal: string): Promise<WorkAgentPlans | null>
-    select(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort): Promise<WorkRelaySelection>
+    select(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort, mac?: string | null): Promise<WorkRelaySelection>
   }
   session: { openOwnerView(createView: (incarnation: WorkIncarnation) => Promise<OwnerViewPort>, signal: AbortSignal): Promise<OpenOwnerView> }
   /** S's per-account Work off marker (§8.5). Off: nothing starts, the page says so. */
@@ -196,10 +196,10 @@ export class WorkSurface {
     return generation === this.generation ? plans ?? null : null
   }
 
-  async selectRelay(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort): Promise<WorkRelaySelection> {
+  async selectRelay(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort, mac?: string | null): Promise<WorkRelaySelection> {
     if (!this.parts?.relay) {throw new Error('work_relay_unavailable')}
 
-    return this.parts.relay.select(principal, model, plan, effort)
+    return mac === undefined ? this.parts.relay.select(principal, model, plan, effort) : this.parts.relay.select(principal, model, plan, effort, mac)
   }
 
   async retry(): Promise<void> {

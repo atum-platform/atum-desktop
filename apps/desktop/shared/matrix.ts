@@ -31,6 +31,7 @@ import type { DesktopLocale } from './desktop-locale'
 import type { MatrixExecutionPolicyBridge, MatrixExecutionPolicyView } from './execution-policy'
 import type { LookPackPublished, LookRoomAccountData } from './look-pack'
 import type { MatrixAgentDeskBridge } from './matrix-agent-desk'
+import type { MatrixAgentServed } from './matrix-agent-served'
 import type { MatrixAgentSourcesBridge } from './matrix-agent-sources'
 import type { MatrixAliasBridge } from './matrix-aliases'
 import type { MatrixAppConnectionState } from './matrix-apps'
@@ -301,6 +302,8 @@ export interface MatrixRoom {
   unread?: boolean
   /** The latest message, as the chat list previews it (Element's room list). Display only. */
   preview?: MatrixRoomPreview
+  /** An assistant room's latest `io.atum.served` (agent-turns/1.7): where its latest turn ran. Display only. */
+  served?: MatrixRoomServed
   /**
    * Whether anyone has spoken in an assistant's chat, from the history this device has loaded:
    * `started` (a message of either side, readable or not) or `none` (the loaded history reaches the
@@ -336,6 +339,9 @@ export interface MatrixRoomPreview {
   text?: string
   at: number
 }
+
+/** Where an assistant's latest turn ran (agent-turns/1.7 `io.atum.served`), and when that message was sent. */
+export type MatrixRoomServed = MatrixAgentServed & { at: number }
 
 /** The longest preview line the SDK hands the chat list; the row's ellipsis does the rest. */
 export const MATRIX_ROOM_PREVIEW_MAX = 140

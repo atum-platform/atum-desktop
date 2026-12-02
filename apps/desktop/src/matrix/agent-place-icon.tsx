@@ -20,6 +20,7 @@ import {
   failAgentPlansRead,
   settleAgentPlansRead
 } from './agent-plans-store'
+import { $agentServed } from './agent-served-store'
 import { MachineIcon } from './machine-icon'
 
 /** The scope every picker keys its plan read by (composer chip, card Model row, agent desk). */
@@ -68,7 +69,9 @@ export function useAgentPlace(
     )
   }, [agent.principal, key, needsRead, read, token])
 
-  return agentPlace({ agent, plans: entry?.value, selection: agentPlansShownSelection(entry) })
+  const served = useStore($agentServed)[agent.principal]
+
+  return agentPlace({ agent, plans: entry?.value, selection: agentPlansShownSelection(entry), served })
 }
 
 /**

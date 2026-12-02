@@ -16,11 +16,12 @@ import {
   resetAgentPlansForTests,
   settleAgentPlansRead
 } from './agent-plans-store'
+import { $agentServed } from './agent-served-store'
 import { MatrixRosterConversations } from './roster-conversations'
 
 const owner = '@owner:test'
-const mini: WorkRelayMachine = { id: 'svc-mini', name: 'Mac mini', kind: 'mac-mini', online: true }
-const air: WorkRelayMachine = { id: 'svc-air', name: 'MacBook Air', kind: 'laptop', online: true }
+const mini: WorkRelayMachine = { id: '00000000-0000-4000-8000-0000000000a2', name: 'Mac mini', kind: 'mac-mini', online: true }
+const air: WorkRelayMachine = { id: '00000000-0000-4000-8000-0000000000a1', name: 'MacBook Air', kind: 'laptop', online: true }
 
 function plansFor(selection: WorkAgentPlans['selection'], machines: readonly WorkRelayMachine[]): WorkAgentPlans {
   return { published: true, plans: { claude: { state: 'connected' } }, selection, machines: { claude: machines } }
@@ -37,6 +38,7 @@ function bridge(readAgentPlans: (principal: string) => Promise<WorkAgentPlans | 
 }
 
 beforeEach(() => {
+  $agentServed.set({})
   resetAgentPlansForTests()
   resetAgentPlaceReadsForTests()
 })
@@ -75,10 +77,10 @@ describe('AgentPlaceFor', () => {
     expect(icon.dataset.agentPlaceMachine).toBe('mac-mini')
     expect(icon.dataset.agentPlaceOnline).toBe('false')
     expect(icon.querySelector('svg')?.getAttribute('class')).toContain('opacity-40')
-    expect(view.container.querySelector('#place')?.textContent).toBe('Works on Mac mini, which is off')
+    expect(view.container.querySelector('#place')?.textContent).toBe('Mac mini · asleep')
   })
 
-  it('draws nothing before the read, then a generic Mac for two Macs on (owner 2026-11-29: every agent)', async () => {
+  it('draws nothing before the read, then the first Mac in the platform’s order for two Macs on (Mac choice 2026-12-03)', async () => {
     let settle: (value: WorkAgentPlans | null) => void = () => undefined
     bridge(() => new Promise(resolve => (settle = resolve)))
     const view = render(wrap(<AgentPlaceFor accountUserId={owner} agent={agent('moon')} labelId="place" />))
@@ -88,9 +90,19 @@ describe('AgentPlaceFor', () => {
 
     const icon = view.container.querySelector<HTMLElement>('[data-agent-place]')
 
-    expect(icon?.dataset.agentPlace).toBe('macs')
-    expect(icon?.dataset.agentPlaceMachine).toBe('desktop')
-    expect(view.container.querySelector('#place')?.textContent).toBe('Working on your Macs')
+    expect(icon?.dataset.agentPlace).toBe('mac')
+    expect(icon?.dataset.agentPlaceMachine).toBe('mac-mini')
+    expect(view.container.querySelector('#place')?.textContent).toBe('Mac mini · Automatic')
+  })
+
+  it('follows the latest served receipt in the agent’s chat (agent-turns/1.7), not the viewing Mac', async () => {
+    bridge(async () => plansFor(onPlan('opus'), [mini, { ...air, thisMac: true }]))
+    const view = render(wrap(<AgentPlaceFor accountUserId={owner} agent={agent('moon')} labelId="place" />))
+
+    await waitFor(() => expect(view.container.querySelector('#place')?.textContent).toBe('Mac mini · Automatic'))
+    act(() => $agentServed.set({ moon: { place: 'mac', deviceServiceId: air.id, at: 2 } }))
+    expect(view.container.querySelector('#place')?.textContent).toBe('MacBook Air · Automatic')
+    expect(view.container.querySelector<HTMLElement>('[data-agent-place]')?.dataset.agentPlaceMachine).toBe('laptop')
   })
 
   it('draws nothing after a failed read', async () => {
@@ -325,7 +337,8 @@ describe('the roster row', () => {
 
     const button = row('mini').querySelector<HTMLElement>('[data-roster-row]')!
     const described = (button.getAttribute('aria-describedby') ?? '').split(' ').map(id => window.document.getElementById(id)?.textContent)
-    expect(described).toContain('Working on Mac mini')
+    expect(described).toContain('Mac mini · Automatic')
     // Icon only: the words are for screen readers, never shown in the row.
-    expect(row('mini').querySelector('[data-roster-place] .sr-only')?.textContent).toBe('Working on Mac mini')  })
+    expect(row('mini').querySelector('[data-roster-place] .sr-only')?.textContent).toBe('Mac mini · Automatic')
+  })
 })

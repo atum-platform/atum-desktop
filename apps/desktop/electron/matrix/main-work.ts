@@ -39,7 +39,7 @@ import { watchWorkModelDefault } from '../work/surface/model-default'
 import { projectPlanCapabilities, projectPlanLabels } from '../work/surface/plan-capabilities'
 import { type PlanCapabilities, WorkPlanFacts } from '../work/surface/plan-facts'
 import { readPlanUsage } from '../work/surface/plan-usage'
-import { createWorkConsentClient, deviceServiceCall } from '../work/surface/platform'
+import { createPowerReporter, createWorkConsentClient, deviceServiceCall } from '../work/surface/platform'
 import { readWorkProviders } from '../work/surface/provider-config'
 import { createOwnerRelay } from '../work/surface/relay'
 
@@ -120,6 +120,8 @@ export interface MatrixWorkDeps {
   plannedUpdate?: { work: StagedWorkUpdate | null; selection?: WorkUpdateSelection }
   /** Main's `closing`: nothing starts while the app quits. */
   closing(): boolean
+  /** This Mac's keep-awake setting (main's `keep-awake.json`), reported to the platform for the Automatic ranking. */
+  keepAwake?(): boolean
   log(line: string): void
 }
 
@@ -137,6 +139,8 @@ export interface MatrixWork {
   setMacPlanFactsEnabled(deviceServiceId: string, enabled: boolean): Promise<void>
   /** App quit: not a revocation. */
   quit(): Promise<void>
+  /** The keep-awake setting changed: report it now (`work_power_report`). */
+  reportKeepAwake(): void
   /** The local keys Work's gateways present to the model proxy, in `MatrixManagedModel`'s `keys()` shape. */
   modelKeys(): [key: string, role: string][]
   modelRoute(): 'open' | 'refused'
@@ -447,6 +451,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     })
 
   const deviceCall = (...args: Parameters<typeof deviceOptions>) => deviceServiceCall(deviceOptions(...args))
+  const power = createPowerReporter()
 
   const planFactTarget = (bound: WorkAccount, deviceServiceId: string, current?: () => boolean) => {
     const endpoint = deps.deviceServicesEndpoint()
@@ -650,7 +655,31 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     await reporter.refresh(target, async () => currentNativePlans(active)?.capabilities ?? {})
   }
 
+  /**
+   * device-service 1.8 / work-route 1.5: this Mac's keep-awake setting goes to the platform (`work_power_report`), so
+   * Automatic ranks an always-awake Mac first. Sent while Work publishes this Mac's plans (the only time it can serve a
+   * plan), once per account, Mac and value, and again on every toggle (`reportKeepAwake`). A failure stays owed and
+   * the next publication refresh sends it.
+   */
+  const reportKeepAwake = () => {
+    const keepAwake = deps.keepAwake?.()
+    const active = account()
+    const scope = deps.scope()
+    const deviceServiceId = deps.deviceServiceId()
+    const endpoint = deps.deviceServicesEndpoint()
+
+    if (keepAwake === undefined || !active || !scope || !deviceServiceId || !endpoint || !host.enabled() || workStopping ||
+        revokedDevices.has(deviceServiceId) || active.key !== scope.accountKey || active.generation !== scope.generation) {return}
+
+    void power.report(
+      deviceCall(endpoint, scope, () => deps.deviceServiceId() === deviceServiceId),
+      `${scope.accountKey}\0${scope.generation}`, deviceServiceId, keepAwake
+    ).catch(() => deps.log('[keep-awake] report_failed'))
+  }
+
   const refreshWorkPublication = () => {
+    reportKeepAwake()
+
     const running = host.current()
 
     if (running && nativeOwner === running && host.enabled() && !workStopping &&
@@ -931,6 +960,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     },
     retire: async (deviceServiceId = deps.deviceServiceId()) => {
       stopT3Mcp()
+      power.forget()
       modelKeys.forget()
       closeConnector()
       const scope = deps.scope() ?? owner
@@ -1016,6 +1046,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       resumed = true
       startingUpdate = false
     },
+    reportKeepAwake,
     modelKeys: () => modelKeys.keys(),
     modelRoute: () => account() ? 'open' : 'refused'
   }

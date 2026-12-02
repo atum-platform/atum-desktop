@@ -9,8 +9,9 @@ import { agentPlaceLabel } from './agent-place-copy'
 
 const cloudAgent = { answering: 'cloud' as const }
 
-const mini: WorkRelayMachine = { id: 'svc-mini', name: 'Mac mini', kind: 'mac-mini', online: true }
-const air: WorkRelayMachine = { id: 'svc-air', name: 'MacBook Air', kind: 'laptop', online: true }
+const mini: WorkRelayMachine = { id: '00000000-0000-4000-8000-0000000000a2', name: 'Mac mini', kind: 'mac-mini', online: true }
+const air: WorkRelayMachine = { id: '00000000-0000-4000-8000-0000000000a1', name: 'MacBook Air', kind: 'laptop', online: true }
+const pro: WorkRelayMachine = { id: '00000000-0000-4000-8000-0000000000a3', name: 'MacBook Pro', kind: 'laptop', online: true }
 
 function plans(machines: readonly WorkRelayMachine[], plan: 'codex' | 'claude' = 'claude'): WorkAgentPlans {
   return { published: true, plans: { [plan]: { state: 'connected' } }, selection: null, machines: { [plan]: machines } }
@@ -23,19 +24,20 @@ describe('agentPlace', () => {
     expect(agentPlace({ agent: cloudAgent, plans: plans([mini]), selection: null })).toEqual({ kind: 'cloud' })
   })
 
-  it('is the one Mac that serves the selected plan model', () => {
+  it('is the one Mac that serves the selected plan model, picked by Automatic', () => {
     expect(agentPlace({ agent: cloudAgent, plans: plans([mini]), selection: onClaude })).toEqual({
       kind: 'mac',
       name: 'Mac mini',
       machine: 'mac-mini',
-      online: true
+      online: true,
+      automatic: true
     })
   })
 
   it('picks the Mac that is on when another serving Mac is off', () => {
     const place = agentPlace({ agent: cloudAgent, plans: plans([{ ...mini, online: false }, air]), selection: onClaude })
 
-    expect(place).toEqual({ kind: 'mac', name: 'MacBook Air', machine: 'laptop', online: true })
+    expect(place).toEqual({ kind: 'mac', name: 'MacBook Air', machine: 'laptop', online: true, automatic: true })
   })
 
   it('skips a Mac that lists models without the selected one', () => {
@@ -49,22 +51,83 @@ describe('agentPlace', () => {
       kind: 'mac',
       name: 'Mac mini',
       machine: 'mac-mini',
-      online: false
+      online: false,
+      automatic: true
     })
   })
 
-  it('is this Mac when it is one of two serving Macs that are on (owner 2026-11-29: an icon on every agent)', () => {
-    const place = agentPlace({ agent: cloudAgent, plans: plans([mini, { ...air, thisMac: true }]), selection: onClaude })
+  // Regression (Mac choice, 2026-12-03): the icon once picked the Mac the window runs on whenever two serving Macs were
+  // online. That is the Mac you are viewing from, not the one doing the work.
+  it('never shows the viewing Mac when both are online: the receipt names the Mac, else the platform order does', () => {
+    const viewing = { ...air, thisMac: true as const }
 
-    expect(place).toEqual({ kind: 'mac', name: 'MacBook Air', machine: 'laptop', online: true })
+    // No receipt: the first online Mac in the platform's Automatic order (the mini ranks first), never this Mac.
+    expect(agentPlace({ agent: cloudAgent, plans: plans([mini, viewing]), selection: onClaude })).toEqual({
+      kind: 'mac',
+      name: 'Mac mini',
+      machine: 'mac-mini',
+      online: true,
+      automatic: true
+    })
+    // The receipt says the mini served the latest turn, even though this Mac is listed first.
+    expect(
+      agentPlace({
+        agent: cloudAgent,
+        plans: plans([viewing, mini]),
+        selection: onClaude,
+        served: { place: 'mac', deviceServiceId: mini.id }
+      })
+    ).toMatchObject({ kind: 'mac', name: 'Mac mini' })
   })
 
-  it('is "your Macs" when two serving Macs are on and neither is this one (no receipt names the Mac)', () => {
-    expect(agentPlace({ agent: cloudAgent, plans: plans([mini, air]), selection: onClaude })).toEqual({ kind: 'macs', online: true })
-    // This Mac off does not win over a Mac that is on.
+  it('a served receipt beats the prediction', () => {
     expect(
-      agentPlace({ agent: cloudAgent, plans: plans([mini, air, { ...air, id: 'svc-pro', thisMac: true, online: false }]), selection: onClaude })
-    ).toEqual({ kind: 'macs', online: true })
+      agentPlace({ agent: cloudAgent, plans: plans([mini, air]), selection: onClaude, served: { place: 'mac', deviceServiceId: air.id } })
+    ).toEqual({ kind: 'mac', name: 'MacBook Air', machine: 'laptop', online: true, automatic: true })
+  })
+
+  it('shows the Mac the owner chose, dimmed while it sleeps, and not as Automatic', () => {
+    const chosen = { ...onClaude, deviceServiceId: pro.id }
+
+    expect(agentPlace({ agent: cloudAgent, plans: plans([mini, { ...pro, online: false }]), selection: chosen })).toEqual({
+      kind: 'mac',
+      name: 'MacBook Pro',
+      machine: 'laptop',
+      online: false
+    })
+    // A receipt from another Mac is from before the switch: the chosen Mac shows.
+    expect(
+      agentPlace({ agent: cloudAgent, plans: plans([mini, pro]), selection: chosen, served: { place: 'mac', deviceServiceId: mini.id } })
+    ).toEqual({ kind: 'mac', name: 'MacBook Pro', machine: 'laptop', online: true })
+  })
+
+  it('shows the cloud when the chosen Mac slept and the turn fell back, and the Mac again once it is awake', () => {
+    const chosen = { ...onClaude, deviceServiceId: pro.id }
+    const cloud = { place: 'cloud' as const }
+    const place = agentPlace({ agent: cloudAgent, plans: plans([mini, { ...pro, online: false }]), selection: chosen, served: cloud })
+
+    expect(place).toEqual({ kind: 'cloud', asleep: { name: 'MacBook Pro' } })
+    expect(agentPlaceLabel(place!, 'en')).toBe('Cloud · MacBook Pro asleep')
+    expect(agentPlace({ agent: cloudAgent, plans: plans([mini, pro]), selection: chosen, served: cloud })).toMatchObject({
+      kind: 'mac',
+      name: 'MacBook Pro',
+      online: true
+    })
+  })
+
+  it('under Automatic, a cloud receipt stands only while every serving Mac is asleep', () => {
+    const cloud = { place: 'cloud' as const }
+    const off = [{ ...mini, online: false }, { ...air, online: false }]
+
+    expect(agentPlace({ agent: cloudAgent, plans: plans(off), selection: onClaude, served: cloud })).toEqual({ kind: 'cloud', asleep: {} })
+    expect(agentPlace({ agent: cloudAgent, plans: plans([{ ...mini, online: false }]), selection: onClaude, served: cloud })).toEqual({
+      kind: 'cloud',
+      asleep: { name: 'Mac mini' }
+    })
+    expect(agentPlace({ agent: cloudAgent, plans: plans([mini, air]), selection: onClaude, served: cloud })).toMatchObject({
+      kind: 'mac',
+      name: 'Mac mini'
+    })
   })
 
   it('is "your Macs", dimmed, when every one of several serving Macs is off', () => {
@@ -110,16 +173,24 @@ describe('agentPlace', () => {
 describe('agentPlaceLabel', () => {
   it('says where in words, for the tooltip and screen readers', () => {
     expect(agentPlaceLabel({ kind: 'cloud' }, 'en')).toBe('Working in the cloud')
-    expect(agentPlaceLabel({ kind: 'mac', name: 'Mac mini', machine: 'mac-mini', online: true }, 'en')).toBe('Working on Mac mini')
-    expect(agentPlaceLabel({ kind: 'mac', name: 'Mac mini', machine: 'mac-mini', online: false }, 'en')).toBe(
-      'Works on Mac mini, which is off'
+    // The DESIGN's tooltips (Mac choice §1.2).
+    expect(agentPlaceLabel({ kind: 'mac', name: 'Mac mini', machine: 'mac-mini', online: true, automatic: true }, 'en')).toBe(
+      'Mac mini · Automatic'
     )
-    expect(agentPlaceLabel({ kind: 'mac', name: '', machine: 'desktop', online: true }, 'en')).toBe('Working on a Mac')
+    expect(agentPlaceLabel({ kind: 'mac', name: 'MacBook Pro', machine: 'laptop', online: true }, 'en')).toBe('MacBook Pro')
+    expect(agentPlaceLabel({ kind: 'mac', name: 'MacBook Pro', machine: 'laptop', online: false }, 'en')).toBe('MacBook Pro · asleep')
+    expect(agentPlaceLabel({ kind: 'cloud', asleep: { name: 'MacBook Pro' } }, 'en')).toBe('Cloud · MacBook Pro asleep')
+    expect(agentPlaceLabel({ kind: 'cloud', asleep: {} }, 'en')).toBe('Cloud · your Macs asleep')
+    expect(agentPlaceLabel({ kind: 'mac', name: '', machine: 'desktop', online: true }, 'en')).toBe('a Mac')
     expect(agentPlaceLabel({ kind: 'cloud' }, 'vi')).toBe('Đang làm việc trên đám mây')
     expect(agentPlaceLabel({ kind: 'macs', online: true }, 'en')).toBe('Working on your Macs')
     expect(agentPlaceLabel({ kind: 'macs', online: false }, 'en')).toBe('Works on your Macs, which are off')
     for (const locale of ['vi', 'ja', 'zh', 'zh-hant'] as const) {
       expect(agentPlaceLabel({ kind: 'macs', online: true }, locale)).not.toBe('Working on your Macs')
+      expect(agentPlaceLabel({ kind: 'mac', name: 'Mac mini', machine: 'mac-mini', online: true, automatic: true }, locale)).not.toBe(
+        'Mac mini · Automatic'
+      )
+      expect(agentPlaceLabel({ kind: 'cloud', asleep: { name: 'Mac mini' } }, locale)).toContain('Mac mini')
     }
   })
 })

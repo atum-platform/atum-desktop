@@ -10,7 +10,7 @@ import {
 import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient-lines'
 
 import { conversationRoom } from './conversations'
-import { matrixPreviewLine, matrixRoomDialogue, matrixRoomPreview, matrixRoomUnread } from './room-preview'
+import { matrixPreviewLine, matrixRoomDialogue, matrixRoomPreview, matrixRoomServed, matrixRoomUnread } from './room-preview'
 import { teamSpaceKey } from './team-space/keys'
 import { $companyPrivateCos, type CompanyPrivateCosState } from './team-space/private-cos-store'
 
@@ -493,5 +493,83 @@ describe('whether anyone has spoken in an assistant’s chat (the first run’s 
     const people = fixture()
     await people.add(people.event(lan, { msgtype: 'm.text', body: 'Dinner?' }))
     expect(Object.hasOwn(conversationRoom(people.client, people.room), 'dialogue')).toBe(false)
+  })
+})
+
+describe('where an assistant’s latest turn ran (agent-turns/1.7 io.atum.served)', () => {
+  const mini = '00000000-0000-4000-8000-0000000000a2'
+  const pro = '00000000-0000-4000-8000-0000000000a3'
+
+  it('is the newest agent message carrying the marker: an answer, a fallback notice, or the progress line as edited', async () => {
+    const { room, event, add } = fixture()
+
+    expect(matrixRoomServed(room, me)).toBeUndefined()
+
+    const answer = await add(
+      event(lan, { msgtype: 'm.text', body: 'Done.', 'io.atum.served': { version: 1, place: 'mac', deviceServiceId: mini } })
+    )
+
+    expect(matrixRoomServed(room, me)).toEqual({ place: 'mac', deviceServiceId: mini, at: answer.getTs() })
+
+    // A later turn fell back to the cloud.
+    await add(event(lan, { msgtype: 'm.notice', body: '', 'io.atum.served': { version: 1, place: 'cloud' } }))
+    expect(matrixRoomServed(room, me)).toMatchObject({ place: 'cloud' })
+
+    // Your own message names nothing, and a message without the marker leaves the last receipt standing.
+    await add(event(me, { msgtype: 'm.text', body: 'Again?', 'io.atum.served': { version: 1, place: 'mac', deviceServiceId: pro } }))
+    await add(event(lan, { msgtype: 'm.text', body: 'Hello' }))
+    expect(matrixRoomServed(room, me)).toMatchObject({ place: 'cloud' })
+
+    // The running turn's progress line names its Mac in its latest edit.
+    const progress = await add(event(lan, { msgtype: 'm.notice', body: 'Working…' }))
+    await add(
+      event(lan, {
+        msgtype: 'm.notice',
+        body: '* Working…',
+        'm.new_content': { msgtype: 'm.notice', body: 'Working…', 'io.atum.served': { version: 1, place: 'mac', deviceServiceId: pro } },
+        'm.relates_to': { rel_type: 'm.replace', event_id: progress.getId() }
+      })
+    )
+    expect(matrixRoomServed(room, me)).toMatchObject({ place: 'mac', deviceServiceId: pro })
+  })
+
+  it('reads only the exact 1.7 shape (fail closed)', async () => {
+    const { room, event, add } = fixture()
+
+    for (const marker of [
+      { version: 2, place: 'cloud' },
+      { version: 1, place: 'mac' },
+      { version: 1, place: 'mac', deviceServiceId: 'svc-mini' },
+      { version: 1, place: 'cloud', name: 'Mac mini' },
+      'cloud'
+    ]) {
+      await add(event(lan, { msgtype: 'm.text', body: 'x', 'io.atum.served': marker }))
+    }
+
+    expect(matrixRoomServed(room, me)).toBeUndefined()
+  })
+})
+
+describe('the room view’s served receipt', () => {
+  it('is projected for an assistant’s chat only', async () => {
+    const assistant = fixture()
+    const create = new MatrixEvent({
+      type: EventType.RoomCreate,
+      state_key: '',
+      event_id: '$create-served',
+      sender: me,
+      room_id: assistant.room.roomId,
+      origin_server_ts: 500,
+      content: { creator: me, type: MATRIX_ASSISTANT_ROOM_TYPE }
+    })
+    assistant.room.currentState.setStateEvents([create])
+    const marker = { msgtype: 'm.text', body: 'Done.', 'io.atum.served': { version: 1, place: 'cloud' } }
+    await assistant.add(assistant.event(lan, marker))
+
+    expect(conversationRoom(assistant.client, assistant.room).served).toMatchObject({ place: 'cloud' })
+
+    const group = fixture()
+    await group.add(group.event(lan, marker))
+    expect(conversationRoom(group.client, group.room).served).toBeUndefined()
   })
 })
