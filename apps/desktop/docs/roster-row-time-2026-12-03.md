@@ -59,5 +59,9 @@ time on the name line at the icon's right edge. The fixture's rows now carry rea
 - `npx vitest run src/matrix/message-time.test.ts src/matrix/roster-conversations.test.tsx`
   (formatter today/week/older in en and vi, future clock, no time; rows: people and assistant rows
   show the clock, an empty chat none, the Founder's stand-in none, the atom replaces the time).
+- `npx vitest run src/matrix/agent-place-icon.test.tsx`: the assistant row's second line reads
+  preview, badge, place icon (the badge sits right before the icon slot, which stays last; the preview
+  still truncates). This test used to expect the place right after the preview with the badge beside
+  the name (fb6f474a); it now asserts the layout above.
 - `npm run typecheck`, eslint on the changed files.
 - `node scripts/roster-place-shots.mjs` against Vite: all layout checks pass.
