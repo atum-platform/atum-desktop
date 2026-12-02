@@ -63,7 +63,13 @@ async function startServer(root: string) {
   const lines = createInterface({ input: child.stdout! })
 
   const url = await new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('no pairing line')), 30_000)
+    const fail = (error: Error) => {
+      clearTimeout(timer)
+      reject(error)
+    }
+    const timer = setTimeout(() => fail(new Error('no pairing line')), 30_000)
+    child.once('error', fail)
+    child.once('exit', code => fail(new Error(`Work exited before pairing (status ${code ?? 'unknown'})`)))
     lines.on('line', line => {
       const match = /^\s*pairingUrl:\s*(\S+)\s*$/u.exec(line)
 

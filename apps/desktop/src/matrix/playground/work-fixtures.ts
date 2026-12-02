@@ -130,7 +130,7 @@ export function playgroundWork(params: URLSearchParams): { work?: MatrixWorkBrid
           ? { ...ACCOUNT_CONNECTIONS_FIXTURE, connections: ACCOUNT_CONNECTIONS_FIXTURE.connections.filter(row => row.id === 'claude') }
           : null,
         readAgentPlans: async (principal: string): Promise<WorkAgentPlans> => ({
-          published: true, selection: selections.get(principal) ?? null,
+          published: true, selection: selections.get(principal) ?? null, selectionRevision: selections.get(principal)?.revision ?? 0,
           plans: {
             ...(firstRunLabels.claude?.state === 'ready' ? { claude: { state: 'connected', models: [{ id: 'claude-sonnet-5-5', displayName: 'Sonnet' }] } } : {}),
             ...(firstRunLabels.codex?.state === 'ready' ? { codex: { state: 'connected', models: [{ id: 'gpt-6.2-sol', displayName: 'Sol' }] } } : {})

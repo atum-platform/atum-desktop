@@ -16390,14 +16390,17 @@ function createLocalTurns(agentRuntime: MatrixAgentRuntime = defaultAgent): Matr
     scope: () => {
       const human = account?.identity()
 
+      if (!human) {return null}
+
       // S1: a cloud agent has no enrollment on this Mac; the roster names it.
-      if (human && isCloudAgent(agentRuntime) && agentRuntime.userId && agentRuntime.agentPrincipal) {
+      if (isCloudAgent(agentRuntime) && agentRuntime.userId && agentRuntime.agentPrincipal) {
         return { human, agentUserId: agentRuntime.userId, agentPrincipal: agentRuntime.agentPrincipal }
       }
 
+      if (!config?.domain) {return null}
       const enrolled = enrollmentOf(agentRuntime)
 
-      return human && enrolled?.state === 'ready' && enrolled.identity
+      return enrolled.state === 'ready' && enrolled.identity
         ? { human, agentUserId: enrolled.identity.userId, agentPrincipal: enrolled.identity.agentPrincipal }
         : null
     },

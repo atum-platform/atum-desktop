@@ -385,7 +385,7 @@ async function pass({ agents, subscriptions, work, writeSubscription }: FirstRun
           continue
         }
 
-        const saved = await work.selectRelay(agent.principal, pick.model, pick.plan)
+        const saved = await work.selectRelay(agent.principal, pick.model, pick.plan, undefined, plans.selectionRevision)
 
         if (owner !== generation) {break}
         record = { ...record, auto: { ...record.auto, [agent.principal]: { kind: 'plan', plan: pick.plan, model: pick.model, revision: saved.revision } } }

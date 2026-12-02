@@ -50,6 +50,7 @@ function fakeWork(input: {
         input.connected[plan] ? { state: 'connected' as const, models: input.connected[plan] } : { state: 'disconnected' as const }
       ])
     ),
+    selectionRevision: selections[principal]?.revision ?? 0,
     selection: selections[principal] ?? null
   })
 
@@ -102,6 +103,7 @@ describe('first-run automatic pick', () => {
     const result = await runFirstRunAutoPick({ work: work.bridge, agents: AGENTS })
 
     expect(result).toMatchObject({ status: 'done', pick: { kind: 'plan', plan: 'claude', model: 'claude-sonnet-5-5' }, wrote: [PRIMARY, SECOND] })
+    expect(work.bridge.selectRelay).toHaveBeenNthCalledWith(1, PRIMARY, 'claude-sonnet-5-5', 'claude', undefined, 0)
     expect(work.bridge.setPlanConsent).toHaveBeenCalledWith({ agents: [PRIMARY, SECOND], macs: ['mac-1'], alsoWhenScheduled: true }, 'claude')
     expect(work.bridge.selectRelay.mock.calls.map(call => call[0])).toEqual([PRIMARY, SECOND])
     expect($firstRunPick.get()).toEqual({ kind: 'plan', plan: 'claude', model: 'claude-sonnet-5-5' })

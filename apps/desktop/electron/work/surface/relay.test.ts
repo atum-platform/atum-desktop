@@ -53,12 +53,14 @@ function ownerRelay(
     return queue.shift() ?? new Response(null, { status: 500 })
   })
 
+  const bearer = vi.fn(async () => 'synthetic-test-bearer')
   const relay = createOwnerRelay(async () => catalogValue as typeof catalog, () => ({
-    endpoint: 'https://example.test/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher
+    endpoint: 'https://example.test/device-services', bearer, fetch: fetcher
   }), () => NOW, undefined, () => thisDevice)
 
   return {
     relay,
+    bearer,
     fetcher,
     requests: () => fetcher.mock.calls
       .map(([, init]) => JSON.parse(init?.body as string) as { operation: string })
@@ -72,9 +74,27 @@ describe('owner plan selection', () => {
     const saved = { ...codex, revision: 3 }
     const { relay, requests } = ownerRelay([Response.json(snapshot), Response.json(snapshot), Response.json(saved)])
 
-    expect(await relay.readPlans(principal)).toEqual({ ...catalog, selection: { ...claude, revision: 2 } })
+    expect(await relay.readPlans(principal)).toEqual({ ...catalog, selection: { ...claude, revision: 2 }, selectionRevision: 2 })
     expect(await relay.select(principal, codex.model)).toEqual(saved)
     expect(requests()).toEqual([read, read, write(2)])
+  })
+
+  it.each([0, 7])('writes a first-run selection against the observed empty revision %i', async revision => {
+    const saved = { ...codex, revision: revision + 1 }
+    const { relay, requests, bearer } = ownerRelay([Response.json({ selection: null, revision }), Response.json(saved)])
+    const plans = await relay.readPlans(principal)
+
+    expect(bearer).toHaveBeenCalledOnce()
+    expect(plans?.selectionRevision).toBe(revision)
+    expect(await relay.select(principal, codex.model, 'codex', undefined, plans?.selectionRevision)).toEqual(saved)
+    expect(requests()).toEqual([read, write(revision)])
+  })
+
+  it('leaves a newer selection alone when the first-run conditional write conflicts', async () => {
+    const { relay, requests } = ownerRelay([new Response(null, { status: 409 })])
+
+    await expect(relay.select(principal, codex.model, 'codex', undefined, 2)).rejects.toMatchObject({ status: 409 })
+    expect(requests()).toEqual([write(2)])
   })
 
   it.each([200, 409])('re-reads and retries a conflict once, then handles HTTP %s', async status => {
@@ -178,7 +198,7 @@ describe('the owner\u2019s Macs on each plan', () => {
   it('still reads the selection when the account\u2019s plan facts cannot be read', async () => {
     const { relay } = ownerRelay([Response.json({ revision: 2, selection: claude })])
 
-    expect(await relay.readPlans(principal)).toEqual({ ...catalog, selection: { ...claude, revision: 2 } })
+    expect(await relay.readPlans(principal)).toEqual({ ...catalog, selection: { ...claude, revision: 2 }, selectionRevision: 2 })
   })
 })
 

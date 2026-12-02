@@ -814,6 +814,17 @@ describe('registerMatrixWorkIpc', () => {
     expect(surface.read).not.toHaveBeenCalled()
   })
 
+  it('passes an observed revision of zero and refuses malformed conditional writes', async () => {
+    const { call, surface } = registered()
+    const request = { kind: 'selectRelay', principal: '00000000-0000-4000-8000-00000000b001', model: 'test-model', plan: 'codex' }
+    await call({ ...request, expectedRevision: 0 })
+    expect(surface.selectRelay).toHaveBeenCalledExactlyOnceWith(request.principal, request.model, request.plan, undefined, 0)
+    for (const invalid of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '0', null]) {
+      await expect(call({ ...request, expectedRevision: invalid })).rejects.toThrow()
+    }
+    expect(surface.selectRelay).toHaveBeenCalledOnce()
+  })
+
   it('routes each request and refuses anything else rather than trimming it', async () => {
     const { call, surface } = registered()
 
