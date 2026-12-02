@@ -54,3 +54,19 @@ node apps/desktop/scripts/bench-matrix-startup.mjs /path/to/baseline/dist-matrix
 Set `CHROMIUM_PATH` to use an existing Chromium executable. A single build directory runs the same functional check and reports its own timings.
 
 The canonical build's renderer branding check and 11 focused branding, composition and source-map tests passed. A separate 200-message fixture took about 199 ms median to paint a single updated tail message across 30 cloned snapshots, making transcript refresh the next profiling target.
+
+## Painting a changed message
+
+The baseline for this comparison is `76ec267a`. A CPU profile of a 200-message conversation showed repeated ICU formatter construction in the bubble clock and its tooltip. Each room or thread now shares three native formatters for the current locale and device time zone. The bubble reuses its short clock in the tooltip. React can skip an unchanged timestamp subtree while Radix continues to handle tooltip focus and hover.
+
+The renderer benchmark delivers a freshly cloned snapshot, changes only the last message, and measures to two animation frames after its text arrives in the DOM. Across three alternating runs of 30 updates per build, median latency fell from **249.2 to 198.1 ms** and the 90th percentile from **327.7 to 281.9 ms**. Run medians varied with host load (221–277 ms baseline, 182–274 ms candidate). The remaining paint time is noticeable; these timings describe a full transcript refresh in a browser fixture.
+
+Run the same fixture from the repository root:
+
+```sh
+node apps/desktop/scripts/bench-matrix-startup.mjs --timeline /path/to/baseline/dist-matrix apps/desktop/dist-matrix
+```
+
+Both builds updated the displayed clock when Chromium switched from New York to Ho Chi Minh City and when the account language switched from English to Vietnamese. The focused tooltip displayed the full expected local date and time. Screenshots of the updated conversation matched pixel for pixel. The canonical build and 62 focused UI tests passed.
+
+A separate 300-update candidate run kept one document, 5,272 DOM nodes and 2,028 JavaScript event listeners throughout. After forced garbage collection, JS heap usage was 78.0 MB initially, 85.5 MB at update 50 and 86.1 MB at update 300. This short single-room run does not establish long-session process memory usage.

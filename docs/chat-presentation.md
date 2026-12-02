@@ -12,7 +12,7 @@ Owner asks (2026-11-18), on PR #82 (`feat/chat-message-actions`):
 
 - `apps/desktop/src/matrix/app.tsx` (`MatrixEventMessageBubble`) builds one
   corner per bubble: "edited" (if any), `<time>` from the Matrix event
-  timestamp (`matrixClock` / `matrixFullTime` tooltip, unchanged), then on your
+  timestamp (short clock with a full local date in the tooltip), then on your
   own messages the sending clock (`role=status`, "Sending") while the message is
   still going, and nothing after the time once the server has it.
 - Placement: inside the text bubble (absolute, bottom right); on the size line of

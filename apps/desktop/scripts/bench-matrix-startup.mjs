@@ -5,7 +5,8 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromium } from '@playwright/test'
 
-const builds = process.argv.slice(2)
+const timeline = process.argv[2] === '--timeline'
+const builds = process.argv.slice(timeline ? 3 : 2)
 if (!builds.length || builds.length > 2) {
   throw new Error('Pass one or two dist-matrix directories.')
 }
@@ -35,6 +36,17 @@ function installFixture() {
     command: async () => {},
     retryReadiness: async () => {}
   }
+  window.refreshBenchmarkHistory = (revision, language = 'vi') => {
+    const messages = Array.from({ length: 200 }, (_, i) => ({
+      ...snapshot.messages[0], id: '$row' + i, sender: i % 2 ? '@me:test' : '@you:test',
+      own: Boolean(i % 2), timestamp: 10_000 + i * 1_000, body: 'History item ' + i
+    }))
+    messages.at(-1).body = 'Tail revision ' + revision
+    publish(structuredClone({ ...snapshot, messages, displayPreferences: {
+      appearance: { value: 'system', writable: true }, textSize: { value: 100, writable: true },
+      language: { value: language, writable: true }
+    } }))
+  }
   window.showBenchmarkCode = () => publish({ ...snapshot, messages: [
     { ...snapshot.messages[0], body: 'Benchmark transcript\n\n```js\nconst answer = 42\n```' }
   ] })
@@ -46,6 +58,50 @@ function installFixture() {
     }
   })
   observer.observe(document, { childList: true, subtree: true })
+}
+
+async function measureTimeline(page) {
+  async function refresh(revision, language = 'vi') {
+    const painted = await page.evaluate(async ({ revision, language }) => {
+      const start = performance.now()
+      const nextPaint = new Promise(resolve => {
+        const timer = setTimeout(() => { observer.disconnect(); resolve(null) }, 10_000)
+        const observer = new MutationObserver(() => {
+          const tail = document.querySelector('[data-matrix-message-id="$row199"]')
+          if (tail?.textContent.includes('Tail revision ' + revision)) {
+            clearTimeout(timer)
+            observer.disconnect()
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - start)))
+          }
+        })
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+      })
+      window.refreshBenchmarkHistory(revision, language)
+      return nextPaint
+    }, { revision, language })
+    assert.ok(painted !== null, 'The updated tail message must paint.')
+    return painted
+  }
+
+  await refresh(0)
+  const timings = []
+  for (let revision = 1; revision <= 30; revision++) {
+    timings.push(await refresh(revision))
+  }
+
+  const cdp = await page.context().newCDPSession(page)
+  for (const [revision, language, timezoneId] of [
+    [31, 'en', 'America/New_York'], [32, 'en', 'Asia/Ho_Chi_Minh'], [33, 'vi', 'Asia/Ho_Chi_Minh']
+  ]) {
+    await cdp.send('Emulation.setTimezoneOverride', { timezoneId })
+    await refresh(revision, language)
+    await page.waitForFunction(({ language, timezoneId }) => {
+      const clock = document.querySelector('[data-matrix-message-id="$row199"] time')
+      const expected = new Intl.DateTimeFormat(language, { timeZone: timezoneId, hour: 'numeric', minute: '2-digit' })
+      return clock?.textContent === expected.format(209_000)
+    }, { language, timezoneId }, { timeout: 5_000 })
+  }
+  return timings
 }
 
 async function measure(directory) {
@@ -60,6 +116,11 @@ async function measure(directory) {
     await page.goto(pathToFileURL(path.resolve(directory, 'matrix.html')).href)
     await page.waitForFunction(() => window.chatReadyMs, undefined, { timeout: 10_000 })
     const latency = await page.evaluate(() => window.chatReadyMs)
+    if (timeline) {
+      const timings = await measureTimeline(page)
+      assert.deepEqual(errors, [])
+      return timings
+    }
 
     // Exercise the generated Shiki chunks as well as the initial bundle. A valid build
     // and passing source tests previously coexisted with a broken generated import.
@@ -70,19 +131,19 @@ async function measure(directory) {
     await composer.fill('Fixture draft')
     assert.equal(await composer.inputValue(), 'Fixture draft')
     assert.deepEqual(errors, [])
-    return latency
+    return [latency]
   } finally {
     await browser.close()
   }
 }
 
 const samples = new Map(builds.map(directory => [directory, []]))
-for (let run = 0; run < 9; run++) {
+for (let run = 0; run < (timeline ? 3 : 9); run++) {
   for (const directory of run % 2 ? builds.toReversed() : builds) {
-    samples.get(directory).push(await measure(directory))
+    samples.get(directory).push(...await measure(directory))
   }
 }
 for (const [directory, timings] of samples) {
   const sorted = timings.toSorted((a, b) => a - b)
-  console.log(JSON.stringify({ directory, samplesMs: timings, medianMs: sorted[4] }))
+  console.log(JSON.stringify({ directory, samplesMs: timings, medianMs: (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2 }))
 }

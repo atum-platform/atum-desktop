@@ -14,6 +14,7 @@ import { useStore } from '@nanostores/react'
 import {
   type ChangeEvent,
   createContext,
+  memo,
   type MutableRefObject,
   type ReactNode,
   useCallback,
@@ -413,7 +414,7 @@ import {
   MatrixSenderLine
 } from './message-actions'
 import { matrixRoomShowsSenders, matrixRunBreak } from './message-runs'
-import { matrixClock, matrixDateTime, matrixFullTime, matrixNewDay } from './message-time'
+import { matrixDateTime, matrixNewDay, matrixTranscriptFormats } from './message-time'
 import { mobileChatCopy, useMobileCopy } from './mobile-copy'
 import { MatrixMobileSetup } from './mobile-setup'
 import { bindModelNamesAccount, learnSnapshotModelNames } from './model-names'
@@ -629,7 +630,14 @@ const initialWindowFacts: MatrixWindowFacts = {
   overlayWidth: 0
 }
 
+function useTranscriptFormats(locale: string) {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
+  return useMemo(() => matrixTranscriptFormats(locale, timeZone), [locale, timeZone])
+}
+
 const ConversationActions = createContext<{
+  formats: ReturnType<typeof matrixTranscriptFormats>
   room: MatrixRoom
   accountKey?: string
   cloud?: boolean
@@ -808,7 +816,7 @@ function MatrixMessageBubble() {
   return history ? <AppHistoryMessageBubble entry={history} /> : <MatrixEventMessageBubble />
 }
 
-function MatrixTimestamp({
+const MatrixTimestamp = memo(function MatrixTimestamp({
   className,
   full,
   timestamp,
@@ -826,7 +834,7 @@ function MatrixTimestamp({
       </time>
     </Tip>
   )
-}
+})
 
 /** Stable message component: activity and command state remain scoped to its Matrix event.
  * Every message has a floating toolbar on hover or focus (React, Reply, and a "…" with Copy,
@@ -887,10 +895,7 @@ function MatrixEventMessageBubble() {
   const [toCardAdded, setToCardAdded] = useState<string>()
   const recovery = useResultRecovery(action?.room.id, message.id)
 
-  const messageTime = useMemo(
-    () => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }),
-    [locale]
-  )
+  const formats = action!.formats
 
   const settled = !message.decryptionFailed && !message.pending && !message.failed
   const companyAnswer = companyAIAnswerProjection(message)
@@ -970,7 +975,7 @@ function MatrixEventMessageBubble() {
   const menuLabel = [
     t.matrixShell.messageActions,
     t.matrixShell.messagePosition(position),
-    Number.isFinite(message.timestamp) ? messageTime.format(message.timestamp) : ''
+    Number.isFinite(message.timestamp) ? formats.menu.format(message.timestamp) : ''
   ]
     .filter(Boolean)
     .join(' · ')
@@ -1271,8 +1276,8 @@ function MatrixEventMessageBubble() {
   const showAvatar = group && !message.own && !status && (person || agent) && runEnd !== false
   // Slack's run header: your own name too, since every message sits on the same side.
   const flatName = message.own ? (senderMember?.name ?? t.dm.you) : (name ?? message.sender)
-  const time = Number.isFinite(message.timestamp) ? matrixClock(message.timestamp, locale) : ''
-  const fullTime = time ? matrixFullTime(message.timestamp, locale) : ''
+  const time = Number.isFinite(message.timestamp) ? formats.clock.format(message.timestamp) : ''
+  const fullTime = time ? `${time} · ${formats.fullDate.format(message.timestamp)}` : ''
 
   const timestamp = time ? (
     <MatrixTimestamp
@@ -1289,8 +1294,8 @@ function MatrixEventMessageBubble() {
   const editTime = personEdited && message.editedAt !== undefined
     ? chat.editedAt(
         matrixNewDay(message.timestamp, message.editedAt)
-          ? matrixFullTime(message.editedAt, locale)
-          : matrixClock(message.editedAt, locale)
+          ? `${formats.clock.format(message.editedAt)} · ${formats.fullDate.format(message.editedAt)}`
+          : formats.clock.format(message.editedAt)
       )
     : undefined
 
@@ -4680,6 +4685,7 @@ function MatrixThreadDetail({
   snapshot: MatrixSnapshot
 }) {
   const { locale } = useI18n()
+  const formats = useTranscriptFormats(locale)
   const chat = useChatCopy()
   const forwarding = useMatrixForwarding(snapshot)
   const copy = matrixThreadCopy(locale)
@@ -4873,6 +4879,7 @@ function MatrixThreadDetail({
         <AssistantRuntimeProvider runtime={transcript}>
           <ConversationActions.Provider
             value={{
+              formats,
               room,
               offline: snapshot.state === 'offline',
               accountKey,
@@ -5337,6 +5344,7 @@ function Conversation({
   const appCopy = useAppCopy()
   const conversationCopy = useConversationCopy()
   const { locale, t } = useI18n()
+  const formats = useTranscriptFormats(locale)
   const room = snapshot.rooms.find(value => value.id === snapshot.roomId)
   const appHistory = useAppBotHistory(snapshot, room)
   const selectedRoomId = room?.id
@@ -5965,6 +5973,7 @@ function Conversation({
           )}
           <ConversationActions.Provider
             value={{
+              formats,
               room,
               offline: snapshot.state === 'offline',
               accountKey: teamSpaceAccountKey(snapshot.identity),
