@@ -13185,6 +13185,20 @@ describe("Home's chat (launch night, second wave)", () => {
       setSourcePreferences: vi.fn(async () => ({ status: { sources: [], available: true } }))
     }
 
+    it('sends the welcome to the primary cloud room without a local assistant session', async () => {
+      const fresh: MatrixSnapshot = {
+        ...cloudFresh, assistant: undefined,
+        rooms: cloudFresh.rooms.map(room => room.id === cloudFresh.roomId ? { ...room, agentPrincipal: cloudFresh.agents![0]!.principal } : room),
+        agents: cloudFresh.agents!.map(agent => ({ ...agent, answering: 'cloud' }))
+      }
+      const { bridge, emit } = fixture(async () => fresh)
+      emit(fresh)
+      await waitFor(() => expect(bridge.command).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'send', roomId: fresh.roomId, body: 'io.atum.first-run.greeting/1 en Minh'
+      })))
+      expect(bridge.sendTurn).not.toHaveBeenCalled()
+    })
+
     it('opens its first chat on the same welcome and Atum asks card', async () => {
       const firstRun = { allow: vi.fn(async () => {}), decline: vi.fn(async () => {}), finish: vi.fn(async () => {}) }
       const { bridge, emit } = fixture(async () => cloudFresh)

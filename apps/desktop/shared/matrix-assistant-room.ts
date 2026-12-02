@@ -46,6 +46,11 @@ export function matrixPrimaryAgent(
   )
 }
 
+/** A cloud-only primary has a roster identity even on a Mac with no local agent session. */
+export function matrixAssistantChatUserId(snapshot: Pick<MatrixSnapshot, 'assistant' | 'agents'>): string | undefined {
+  return snapshot.assistant?.userId ?? snapshot.agents?.find(agent => agent.isDefault && agent.answering === 'cloud')?.userId
+}
+
 /**
  * A company's private Chief of Staff room (private-cos/1.1) is made with the assistant room type
  * too, but it is the company's and never one of the person's own assistants: its marker wins over

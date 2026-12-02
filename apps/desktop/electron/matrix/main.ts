@@ -13732,14 +13732,14 @@ function assistantHomeRoom(agentRuntime: MatrixAgentRuntime = defaultAgent): str
 function pendingConversationHome(agentRuntime: MatrixAgentRuntime): string | undefined {
   const override = conversationHomes.get(agentRuntime)
 
-  const pendingProjection =
-    override?.scope === petScopeToken() && override.revision === conversationProjectionRevision(agentRuntime)
+  if (!override) {return undefined}
 
-  if (override && !pendingProjection) {
-    conversationHomes.delete(agentRuntime)
+  if (override.scope === petScopeToken() && override.revision === conversationProjectionRevision(agentRuntime)) {
+    return override.main
   }
 
-  return pendingProjection ? override.main : undefined
+  conversationHomes.delete(agentRuntime)
+  return undefined
 }
 
 /** Whether this Mac runs the agent's scheduled jobs. The Mac that is always on does; a

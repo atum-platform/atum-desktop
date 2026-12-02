@@ -122,6 +122,7 @@ import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import {
   assistantOpeningBlocksRoom,
   isAssistantRoom,
+  matrixAssistantChatUserId,
   usableAgentRoom,
   withoutPersonalAgent
 } from '../../shared/matrix-assistant-room'
@@ -5819,8 +5820,9 @@ function Conversation({
 
   const channelArchived = channelFacts.archived
   const activity = snapshot.hermesActivity
-  const assistantEligible = isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId)
-  const conversationAgent = snapshot.agents?.find(agent => agent.userId === snapshot.assistant?.userId)
+  const assistantUserId = matrixAssistantChatUserId(snapshot)
+  const assistantEligible = isAssistantRoom(room, snapshot.identity?.userId, assistantUserId)
+  const conversationAgent = snapshot.agents?.find(agent => agent.userId === assistantUserId)
   const defaultAssistantChat = Boolean(settled && assistantEligible && conversationAgent?.isDefault)
 
   // The new account's first chat: the assistant's welcome opens it, wherever the assistant answers.
@@ -5984,7 +5986,7 @@ function Conversation({
               accountKey: teamSpaceAccountKey(snapshot.identity),
               captureCard,
               cloud: Boolean(cloudAgent),
-              assistantUserId: snapshot.assistant?.userId,
+              assistantUserId,
               ownerUserId: snapshot.identity?.userId,
               ownerDeviceId: snapshot.identity?.deviceId,
               members: snapshot.members,
