@@ -74,9 +74,7 @@ import { MATRIX_LAUNCH_HOLD_MS } from './startup-screen'
 import { hubSkillRequest } from './store/hub-skill'
 import { $matrixStoreDraft } from './store/store-try'
 import { $matrixStoreHubRequest, $matrixStoreShelfRequest } from './store/top-up'
-import { $composerRestore, composerRestoreKey, restoreComposerText } from './team-space/composer-restore'
-import { $teamSpaceIntent } from './team-space/intents'
-import { teamSpaceAccountKey } from './team-space/keys'
+import { $teamSpaceIntent, type TeamSpaceHandOff } from './team-space/intents'
 import { clearCompanyPrivateCos } from './team-space/private-cos-store'
 import { runMatrixCommand } from './text-document-actions'
 
@@ -890,7 +888,7 @@ describe('Team Space shared pins', () => {
   })
 })
 
-describe('Team Space /msg in the box (review round 6)', () => {
+describe('Team Space /msg in the box (review rounds 6 and 7)', () => {
   const room: MatrixRoom = {
     id: '!launch:test', name: 'launch', membership: 'join', encrypted: false,
     roomType: MATRIX_COMPANY_CHANNEL_TYPE,
@@ -913,8 +911,8 @@ describe('Team Space /msg in the box (review round 6)', () => {
   }
 
   /** Sends `/msg` and returns the hand-off's answer, taken off the note before the workspace sees it. */
-  const sendMsg = async (composer: HTMLTextAreaElement) => {
-    let settle: ((accepted: boolean) => boolean) | undefined
+  const sendMsg = async (composer: HTMLTextAreaElement, text = '/msg @bao Hello there') => {
+    let settle: ((answer: TeamSpaceHandOff) => boolean) | undefined
 
     const stop = $teamSpaceIntent.listen(request => {
       if (request?.settle) {
@@ -923,7 +921,7 @@ describe('Team Space /msg in the box (review round 6)', () => {
       }
     })
 
-    fireEvent.change(composer, { target: { value: '/msg @bao Hello there' } })
+    fireEvent.change(composer, { target: { value: text } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(settle).toBeTruthy())
     stop()
@@ -937,7 +935,7 @@ describe('Team Space /msg in the box (review round 6)', () => {
 
     await waitFor(() => expect(composer.value).toBe('/msg @bao Hello there'))
     fireEvent.change(composer, { target: { value: 'Something newer' } })
-    act(() => void settle(false))
+    act(() => void settle('not_taken'))
 
     expect(await screen.findByText('Couldn’t open that message right now. Your words are still here.')).toBeTruthy()
     expect(composer.value).toBe('Something newer')
@@ -948,15 +946,55 @@ describe('Team Space /msg in the box (review round 6)', () => {
     const taken = await sendMsg(composer)
 
     await waitFor(() => expect(composer.value).toBe('/msg @bao Hello there'))
-    act(() => void taken(true))
+    act(() => void taken('taken'))
     await waitFor(() => expect(composer.value).toBe(''))
 
     const later = await sendMsg(composer)
     await waitFor(() => expect(composer.value).toBe('/msg @bao Hello there'))
     fireEvent.change(composer, { target: { value: 'Next thought' } })
-    act(() => void later(true))
+    act(() => void later('taken'))
     await act(async () => { await Promise.resolve() })
     expect(composer.value).toBe('Next thought')
+  })
+
+  const busyLine = 'Finish the first message before starting another. Your words are still here.'
+
+  // The reviewer's interleaving (round 6 verify): /msg @bao first is taken while Bao's direct message is slow to open,
+  // then /msg @lan second goes from the same box. Nothing may come back into the box, and Lan's command stays exactly
+  // as typed, so a second Send can never carry Bao's words.
+  it('leaves a second /msg exactly as typed when the workspace is still busy with the first (review round 7)', async () => {
+    const composer = await open()
+    const bao = await sendMsg(composer, '/msg @bao first')
+    act(() => void bao('taken'))
+    await waitFor(() => expect(composer.value).toBe(''))
+
+    const lan = await sendMsg(composer, '/msg @lan second')
+    await waitFor(() => expect(composer.value).toBe('/msg @lan second'))
+    act(() => void lan('busy'))
+
+    expect(await screen.findByText(busyLine)).toBeTruthy()
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    expect(composer.value).toBe('/msg @lan second')
+  })
+
+  it('refuses a second /msg from the box while the first is still being handed over (review round 7)', async () => {
+    const composer = await open()
+    const bao = await sendMsg(composer, '/msg @bao first')
+    const handOffs: unknown[] = []
+    const stop = $teamSpaceIntent.listen(request => { if (request?.settle) {handOffs.push(request)} })
+
+    fireEvent.change(composer, { target: { value: '/msg @lan second' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    expect(await screen.findByText(busyLine)).toBeTruthy()
+    expect(composer.value).toBe('/msg @lan second')
+    expect(handOffs).toEqual([])
+    stop()
+
+    // The first is taken later: the box holds other words now, so it is left alone.
+    act(() => void bao('taken'))
+    await act(async () => { await Promise.resolve() })
+    expect(composer.value).toBe('/msg @lan second')
   })
 })
 
@@ -11426,24 +11464,6 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
       expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!assistant:test', body: 'Hello' })
     )
     expect(bridge.sendTurn).not.toHaveBeenCalled()
-  })
-
-  it('takes back words a flow could not deliver, after what is already in the box (review round 4)', async () => {
-    await openChat(ready)
-    const composer = await screen.findByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
-    fireEvent.change(composer, { target: { value: 'Half a thought' } })
-
-    const place = { accountKey: teamSpaceAccountKey(ready.identity), roomId: '!assistant:test' }
-    // Words for another account signed in to the same room, or for a thread of it, are not this box's.
-    act(() => restoreComposerText({ ...place, accountKey: '@other:test:OTHER' }, 'Not mine'))
-    act(() => restoreComposerText({ ...place, threadRootId: '$root' }, 'Thread words'))
-    act(() => restoreComposerText(place, '/msg @bao Hello there'))
-
-    await waitFor(() => expect(composer.value).toBe('Half a thought\n/msg @bao Hello there'))
-    expect($composerRestore.get()[composerRestoreKey(place)]).toBeUndefined()
-    expect($composerRestore.get()[composerRestoreKey({ ...place, accountKey: '@other:test:OTHER' })]).toBe('Not mine')
-    expect($composerRestore.get()[composerRestoreKey({ ...place, threadRootId: '$root' })]).toBe('Thread words')
-    $composerRestore.set({})
   })
 
   it('pauses the composer while degraded, with a banner, and keeps the draft', async () => {

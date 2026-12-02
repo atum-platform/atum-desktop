@@ -131,7 +131,6 @@ import {
 } from './team-space/company-switcher'
 import { authorizedCompanyThreads, companyThreadKey, companyThreadsAttention, CompanyThreadsView } from './team-space/company-threads'
 import { companyThreadsCopy } from './team-space/company-threads-copy'
-import { type ComposerPlace, restoreComposerText } from './team-space/composer-restore'
 import { ConversationDialog, type ConversationDialogMode } from './team-space/conversation-dialog'
 import { ConversationSections, ConversationSidebarRow } from './team-space/conversation-sections'
 import {
@@ -154,7 +153,7 @@ import {
 } from './team-space/discovery-store'
 import { authorizedCompanyDrafts, CompanyDraftsView } from './team-space/drafts'
 import { draftsCopy } from './team-space/drafts-copy'
-import { $teamSpaceIntent, type CompanyTarget, type TeamSpaceIntent } from './team-space/intents'
+import { $teamSpaceIntent, type CompanyTarget, type TeamSpaceIntent, type TeamSpaceIntentRequest } from './team-space/intents'
 import {
   $companyInviteInbox,
   dismissCompanyInvitation,
@@ -401,11 +400,10 @@ function CompanyOverviewFrame({ children, overlay }: { children: ReactNode; over
  * A deliberately small C1 navigator. It only projects authority data returned
  * by the platform; selecting a company or project never grants access itself.
  */
-/** `/msg @someone words`: the words wait for that person's direct message to open (review round 4: never lost). */
+/** `/msg @someone words`: the words wait for that person's direct message to open, then go there once. */
 interface PendingMessage {
   memberRef: string
   body: string
-  origin?: ComposerPlace & { text: string }
 }
 
 export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syncedActivity = [], redactedEventIds, bridge, fundingEnabled = false, projectSourcesEnabled = false,
@@ -2286,13 +2284,13 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
   // `still` was taken when Start was pressed, before the request: a create or an expand whose answer comes back after the
   // window moved to another company loads, joins and selects nothing of the old one.
-  // `/msg @someone words`: the words wait for that person's direct message to be open, then go there once.
-  // Words that cannot be delivered are never lost (review round 4): they go back to the box the command was typed in,
-  // or, once the direct message is open, into that conversation's box.
+  // `/msg @someone words`: the words wait for that person's direct message to be open, then go there once. One at a
+  // time (review round 7): while one waits, another is refused as busy and stays in its box. Words that cannot be
+  // delivered after they were taken are not put back anywhere; the window says the conversation is not ready.
   const pendingMessageRef = useRef<PendingMessage | undefined>(undefined)
 
-  const returnPendingMessage = (pending: PendingMessage | undefined) => {
-    if (pending?.origin) {restoreComposerText(pending.origin, pending.origin.text)}
+  const undelivered = (pending: PendingMessage | undefined) => {
+    if (pending) {setConversationNotice(true)}
   }
 
   const sendPendingMessage = async (opened: CompanyConversationView, pending = pendingMessageRef.current) => {
@@ -2306,7 +2304,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
     if (view.kind !== 'dm' || view.room.state !== 'ready' ||
       !view.participants.some(participant => participant.memberRef === pending.memberRef)) {
-      returnPendingMessage(pending)
+      undelivered(pending)
 
       return
     }
@@ -2314,28 +2312,28 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     try {
       await runMatrixCommand({ kind: 'send', roomId: view.room.roomId, body: pending.body })
     } catch {
-      restoreComposerText({ accountKey, roomId: view.room.roomId }, pending.body)
+      undelivered(pending)
     }
   }
 
   const conversationOpened = (created: CompanyConversationView, still: () => boolean) => {
     const scope = scopeRef.current
-    // Taken now: the dialog closes right after, and a close with words still waiting returns them.
+    // Taken now: the dialog closes right after, and a close drops whatever still waits.
     const pending = pendingMessageRef.current
     pendingMessageRef.current = undefined
 
     void (async () => {
-      if (!still()) {return returnPendingMessage(pending)}
+      if (!still()) {return undelivered(pending)}
 
       // The same people always open the same conversation: it may be one the person hid before.
       if (created.hidden) {await showConversationAgain(created.companyId, created.id)}
 
-      if (!still()) {return returnPendingMessage(pending)}
+      if (!still()) {return undelivered(pending)}
 
       await convergeToConversation(created, scope, still)
 
-      if (still()) {await sendPendingMessage(created, pending)} else {returnPendingMessage(pending)}
-    })().catch(() => returnPendingMessage(pending))
+      if (still()) {await sendPendingMessage(created, pending)} else {undelivered(pending)}
+    })().catch(() => undelivered(pending))
   }
 
   const hideConversation = async (conversationId: string) => {
@@ -2392,7 +2390,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     if (next && next.id !== selectedCompanyIdRef.current) {selectCompany(next.id)}
   }
 
-  const runIntent = (intent: TeamSpaceIntent, settle?: (accepted: boolean) => boolean) => {
+  const runIntent = (intent: TeamSpaceIntent, settle?: TeamSpaceIntentRequest['settle']) => {
     if (intent.kind === 'switch-company') {
       switchCompany(intent.to)
 
@@ -2431,29 +2429,35 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         view.participants.some(participant => participant.memberRef === person.memberRef)) : undefined
 
       // Words are handed over (`handOffTeamSpaceIntent`): the composer empties its box only once they are taken here.
-      // Nothing to do with them (conversations off, a change being sent, someone not in the company): refused, and they
-      // stay in the box they were typed in. Taken too late (the composer already kept them): nothing happens.
-      const words = intent.message && intent.origin && settle ? intent.message : undefined
+      // Nothing to do with them (conversations off, a change being sent, someone not in the company): refused. Another
+      // /msg still waiting to go: busy (review round 7, one at a time). Either way they stay in the box they were typed
+      // in. Taken too late (the composer already kept them): nothing happens.
+      const words = intent.message && settle ? intent.message : undefined
 
       if (!profile.conversations || blocked || (words && !person)) {
-        settle?.(false)
+        settle?.('not_taken')
 
         return
       }
 
-      if (words && !settle!(true)) {return}
+      if (words && pendingMessageRef.current) {
+        settle!('busy')
 
-      // The words go out once the direct message is open (Mattermost's /msg), never before.
-      returnPendingMessage(pendingMessageRef.current)
-      pendingMessageRef.current = person && words
-        ? { memberRef: person.memberRef, body: words, ...(intent.origin ? { origin: intent.origin } : {}) }
-        : undefined
+        return
+      }
+
+      if (words && !settle!('taken')) {return}
+
+      // The words go out once the direct message is open (Mattermost's /msg), never before. A plain New message replaces
+      // a dialog that still held words; the window says they did not go.
+      if (!words) {undelivered(pendingMessageRef.current)}
+      pendingMessageRef.current = person && words ? { memberRef: person.memberRef, body: words } : undefined
 
       if (existing) {
         const pending = pendingMessageRef.current
         const unopened = () => {
           if (pendingMessageRef.current === pending) {pendingMessageRef.current = undefined}
-          returnPendingMessage(pending)
+          undelivered(pending)
         }
 
         void openConversation(existing).then(opened => opened ? sendPendingMessage(existing, pending) : unopened(), unopened)
@@ -4256,8 +4260,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
           mutate={mutate}
           onClose={() => {
             setConversationDialog(undefined)
-            // A /msg whose dialog was closed without opening anything sends nothing later; its words go back to the box.
-            returnPendingMessage(pendingMessageRef.current)
+            // A /msg whose dialog was closed without opening anything sends nothing later (the person closed it).
             pendingMessageRef.current = undefined
           }}
           onConverted={(channelId, still) => {

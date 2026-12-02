@@ -1,8 +1,7 @@
 import type { MatrixCommand } from '../../../shared/matrix'
 import { MATRIX_STATUS_EXPIRY_MAX_MS, type MatrixPresenceSnapshot } from '../../../shared/matrix-presence'
 
-import type { ComposerPlace } from './composer-restore'
-import { handOffTeamSpaceIntent } from './intents'
+import { handOffTeamSpaceIntent, type TeamSpaceHandOff } from './intents'
 
 /**
  * Mattermost's built-in slash commands that have a Team Space meaning (the audit's "slash shortcuts",
@@ -55,9 +54,6 @@ export function teamSpaceSlashSuggestions(text: string): TeamSpaceSlashName[] {
 /** What the composer's room is, for commands that act on it. */
 export interface TeamSpaceSlashRoom {
   roomId: string
-  /** The box the command was typed in, for words that must go back to it: its account and thread. */
-  accountKey: string
-  threadRootId?: string
   muted: boolean
   channelId?: string
   conversationId?: string
@@ -77,24 +73,21 @@ export interface TeamSpaceSlashActions {
     | { kind: 'search'; query: string }
     | { kind: 'new-message'; handle?: string }
   ): void
-  /**
-   * `/msg @someone words`: hands the words to the workspace. True once it has taken them (then it delivers them or
-   * puts them back in `origin`); false and the words stay with the composer.
-   */
-  message(intent: { kind: 'new-message'; handle: string; message: string; origin: ComposerPlace & { text: string } }): Promise<boolean>
+  /** `/msg @someone words`: hands the words to the workspace; unless `taken`, they stay with the composer. */
+  message(intent: { kind: 'new-message'; handle: string; message: string }): Promise<TeamSpaceHandOff>
 }
 
 /**
  * Runs one command. Answers what happened: `done`; `not_here` when it needs a channel (the text then
  * stays in the box); `automatic` for /away and /offline, because Atum's availability follows the Mac
  * itself and the window may not choose another one (main owns presence, shared/matrix.ts
- * `setOwnPresence`).
+ * `setOwnPresence`); for `/msg` words, `not_taken` or `busy` (another `/msg` still waiting) and the text stays.
  */
 export async function runTeamSpaceSlash(
   command: Extract<TeamSpaceSlash, { kind: 'command' }>,
   room: TeamSpaceSlashRoom,
   actions: TeamSpaceSlashActions
-): Promise<'done' | 'not_here' | 'automatic' | 'not_taken'> {
+): Promise<'done' | 'not_here' | 'automatic' | 'not_taken' | 'busy'> {
   const { args, name } = command
 
   switch (name) {
@@ -152,14 +145,10 @@ export async function runTeamSpaceSlash(
         return 'done'
       }
 
-      // The box empties only once the workspace has taken the words; if they then cannot be delivered they come back to
-      // this very box (`origin`: account, room and thread).
-      const origin = {
-        accountKey: room.accountKey, roomId: room.roomId,
-        ...(room.threadRootId ? { threadRootId: room.threadRootId } : {}), text: `/msg ${args.trim()}`
-      }
+      // The box empties only once the workspace has taken the words (review rounds 6 and 7).
+      const answer = await actions.message({ kind: 'new-message', handle, message })
 
-      return await actions.message({ kind: 'new-message', handle, message, origin }) ? 'done' : 'not_taken'
+      return answer === 'taken' ? 'done' : answer
     }
   }
 }

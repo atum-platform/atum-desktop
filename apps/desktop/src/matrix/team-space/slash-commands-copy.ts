@@ -11,6 +11,8 @@ export interface SlashCommandsCopy {
   automatic: string
   /** `/msg` words the window could not take over right now; they stay in the box. */
   notTaken: string
+  /** A second `/msg` while the first is still on its way (one at a time); it stays in the box. */
+  busy: string
 }
 
 const en: SlashCommandsCopy = {
@@ -24,7 +26,8 @@ const en: SlashCommandsCopy = {
   unknown: name => `/${name} isn’t a command. Start with // to send it as a message.`,
   notHere: name => `/${name} works in a channel.`,
   automatic: 'Away and offline follow your Mac on their own. Use /dnd to pause notifications.',
-  notTaken: 'Couldn’t open that message right now. Your words are still here.'
+  notTaken: 'Couldn’t open that message right now. Your words are still here.',
+  busy: 'Finish the first message before starting another. Your words are still here.'
 }
 
 const vi: SlashCommandsCopy = {
@@ -38,7 +41,8 @@ const vi: SlashCommandsCopy = {
   unknown: name => `/${name} không phải là lệnh. Bắt đầu bằng // để gửi như tin nhắn.`,
   notHere: name => `/${name} chỉ dùng trong kênh.`,
   automatic: 'Trạng thái vắng mặt và ngoại tuyến tự theo máy Mac của bạn. Dùng /dnd để tạm dừng thông báo.',
-  notTaken: 'Chưa mở được tin nhắn đó. Nội dung của bạn vẫn còn ở đây.'
+  notTaken: 'Chưa mở được tin nhắn đó. Nội dung của bạn vẫn còn ở đây.',
+  busy: 'Hãy hoàn tất tin nhắn đầu tiên trước khi gửi tin khác. Nội dung của bạn vẫn còn ở đây.'
 }
 
 const ja: SlashCommandsCopy = {
@@ -52,7 +56,8 @@ const ja: SlashCommandsCopy = {
   unknown: name => `/${name} はコマンドではありません。メッセージとして送るには // で始めてください。`,
   notHere: name => `/${name} はチャンネルで使えます。`,
   automatic: '離席中とオフラインは Mac に合わせて自動で切り替わります。通知を止めるには /dnd を使ってください。',
-  notTaken: '今はそのメッセージを開けません。入力した内容はそのまま残っています。'
+  notTaken: '今はそのメッセージを開けません。入力した内容はそのまま残っています。',
+  busy: '先のメッセージが終わってから次を送ってください。入力した内容はそのまま残っています。'
 }
 
 const zh: SlashCommandsCopy = {
@@ -66,7 +71,8 @@ const zh: SlashCommandsCopy = {
   unknown: name => `/${name} 不是命令。以 // 开头可将其作为消息发送。`,
   notHere: name => `/${name} 仅可在频道中使用。`,
   automatic: '离开和离线会跟随你的 Mac 自动切换。可用 /dnd 暂停通知。',
-  notTaken: '暂时无法打开该消息。你输入的内容仍在这里。'
+  notTaken: '暂时无法打开该消息。你输入的内容仍在这里。',
+  busy: '请先完成第一条消息再发送下一条。你输入的内容仍在这里。'
 }
 
 const zhHant: SlashCommandsCopy = {
@@ -80,7 +86,8 @@ const zhHant: SlashCommandsCopy = {
   unknown: name => `/${name} 不是指令。以 // 開頭可將其作為訊息傳送。`,
   notHere: name => `/${name} 僅可在頻道中使用。`,
   automatic: '離開和離線會隨你的 Mac 自動切換。可用 /dnd 暫停通知。',
-  notTaken: '暫時無法開啟該訊息。你輸入的內容仍在這裡。'
+  notTaken: '暫時無法開啟該訊息。你輸入的內容仍在這裡。',
+  busy: '請先完成第一則訊息再傳送下一則。你輸入的內容仍在這裡。'
 }
 
 export function slashCommandsCopy(locale: string): SlashCommandsCopy {

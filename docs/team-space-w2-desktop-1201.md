@@ -436,3 +436,52 @@ New behaviour tests:
 - `scheduled-posts.test.tsx`: while the draft deletion is pending, scheduling the same row replays the same request ID, and once it is confirmed the next schedule is new.
 
 Not verified here: the installed app, two real devices, and a live 1.13 Shell.
+
+## Review round 7 (2 December 2026)
+
+The verify review of round 6 (`6154fa6e`) confirmed the three round 5 fixes and found one new blocker that round 6 created.
+
+### Finding
+
+- **A second `/msg` could carry the first one's private words.** Send `/msg @bao first` while Bao's direct message is slow to open, then `/msg @lan second` from the same box. When the workspace took Lan's command, it pushed Bao's pending command back into the composer, which appended it to Lan's still-visible text. The success guard then skipped the clear, because the text had changed. Lan got "second", and pressing Send on the leftover box sent "second" again with Bao's line attached.
+
+### Fix (owner rule: cut glue, remove machinery)
+
+Since round 6, a command's words stay in the box until the workspace takes them, so the separate "put returned words back" path was redundant. It is deleted.
+
+- **Refused or timed out:** the notice shows and the box is untouched. **Taken:** the box empties only if it still holds exactly that command (`src/matrix/app.tsx`, `submitBox`).
+- **One `/msg` at a time.** The composer refuses a second `/msg` while its first hand-off is unanswered (`messageInFlight`, `src/matrix/app.tsx`). The workspace refuses words while an earlier `/msg` still waits for its conversation to open, and answers `busy` (`src/matrix/company-workspace.tsx`, `runIntent` `new-message`). Either way the new line "Finish the first message before starting another. Your words are still here." shows and the box is left exactly as typed. The hand-off answers `'taken' | 'not_taken' | 'busy'` instead of a boolean (`src/matrix/team-space/intents.ts`).
+- **The interleaving cannot recur:** nothing writes into a composer from outside any more, so Lan's box can only hold what the person typed. Lan's command is refused as busy, and only "first" is ever sent.
+- **Words that cannot be delivered after they were taken** (the direct message does not open or become ready, or its send fails) are no longer put back into any box. The workspace shows its existing "This conversation is still being set up." line. Closing New message drops the pending words, because the person closed it. A plain New message that replaces a dialog still holding words shows the same line.
+
+### Machinery removed
+
+- `src/matrix/team-space/composer-restore.ts`: the `$composerRestore` store, `restoreComposerText`, `takeComposerRestore`, `composerRestoreKey` and the `ComposerPlace` type.
+- The composer's recovery effect that appended returned words to the box.
+- The workspace's `returnPendingMessage` and every call that pushed a pending command back into a composer.
+- `origin` (account, room, thread and command text) on the `new-message` intent and on `/msg`, plus `accountKey` and `threadRootId` on `TeamSpaceSlashRoom`. They existed only to address the restore.
+- Tests that only covered the restore path: the composer "takes back words" test (`app.test.tsx`), "returns the command when New message is dismissed", and the restore-key assertions in `team-space-conversations-fences.test.tsx` and `slash-commands.test.ts`.
+
+### Known limits (deferred)
+
+- Words that were taken and then could not be delivered are gone. The person sees the "still being set up" line and retypes. That is the owner's chosen trade for removing the restore path.
+- One `/msg` per window while a conversation is opening, not one per composer. That is the simplest rule.
+
+### Verification (round 7)
+
+Run from `apps/desktop`, with `PATH=$HOME/.local/bin:/opt/homebrew/opt/node@22/bin:$PATH`.
+
+| Check | Result |
+| --- | --- |
+| New regression tests against the `6154fa6e` sources (sources swapped back temporarily, tests kept) | all 3 fail |
+| `src/matrix/team-space/`, `app.test.tsx`, `company-workspace.test.tsx`, `company-workspace-v1-1.test.tsx` | 56 files, 1282 passed |
+| `npm run typecheck` | clean (exit 0) |
+| `eslint` on every changed file | 0 errors (exit 0), only existing-style warnings |
+| `python3 scripts/public_guard.py --base origin/main --head HEAD` | GUARD_RESULT |
+
+New regression tests:
+
+- `team-space-conversations-fences.test.tsx`: the reviewer's interleaving at the workspace. `/msg @bao first` is taken while Bao's direct message is slow to open. `/msg @lan_nguyen second` is answered `busy`. Once Bao's conversation opens, only "first" is sent, and "second" never is.
+- `app.test.tsx`: at the composer, Bao's command is taken and the box empties. Lan's command answered `busy` shows the notice, and the box holds exactly `/msg @lan second`, with nothing appended. A second `/msg` sent while the first hand-off is unanswered is refused in the box, without a second hand-off.
+
+Not verified here: the installed app, two real devices, and a live 1.13 Shell.

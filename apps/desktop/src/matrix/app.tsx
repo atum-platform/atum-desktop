@@ -531,7 +531,6 @@ import {
 } from './team-space/channel-chrome'
 import { ChannelIntroFor } from './team-space/channel-intro'
 import { $companyChannels } from './team-space/channels-store'
-import { $composerRestore, composerRestoreKey, takeComposerRestore } from './team-space/composer-restore'
 import {
   ConversationFaceFor,
   ConversationMenu,
@@ -2583,6 +2582,7 @@ function MatrixComposer({
   const [mentionCursor, setMentionCursor] = useState(initialDraft.length)
   // Mattermost's built-in slash commands in Team Space: what a command could not do is said here.
   const [slashNotice, setSlashNotice] = useState<string | null>(null)
+  const messageInFlight = useRef(false)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [selectedHumanMentions, setSelectedHumanMentions] = useState<ReadonlySet<string>>(() => new Set())
   // What was in the box before an edit took it over; it comes back when the edit ends.
@@ -2732,23 +2732,6 @@ function MatrixComposer({
     const settled = () => reconcileLocalMatrixDraft(identity, localTarget, '')
     void (draftWriter ? draftWriter.clearIf(scheduled) : Promise.resolve()).then(settled, settled)
   }, [draftWriter, localTarget, snapshot.identity])
-
-  // Words a flow could not deliver from here (a `/msg` that did not open or send) come back into this very box (this
-  // account, this room, this thread), after anything already in it (review rounds 4 and 5).
-  useEffect(() => {
-    const place = { accountKey: scheduleAccountKey, roomId: room.id, ...(threadRootId ? { threadRootId } : {}) }
-    const key = composerRestoreKey(place)
-
-    return $composerRestore.subscribe(held => {
-      if (held[key] === undefined || !composer.current) {return}
-
-      const text = takeComposerRestore(place) ?? ''
-      const current = composer.current.getState().text
-      const next = current.trim() ? `${current}\n${text}` : text
-      composer.current.setText(next)
-      updateDraftText(next)
-    })
-  }, [room.id, scheduleAccountKey, threadRootId, updateDraftText])
 
   const mentionMatch = teamSpaceBox ? matrixMentionMatch(draftText, mentionCursor) : null
 
@@ -3838,14 +3821,27 @@ function MatrixComposer({
       composer.current?.setText(typed)
       updateDraftText(typed)
 
+      // One `/msg` at a time from this box (review round 7): a second one while the first is still being handed over is
+      // refused here, and the workspace refuses one while an earlier one waits for its conversation to open.
+      const message = slash.name === 'msg'
+      const lines = slashCommandsCopy(locale)
+
+      if (message && messageInFlight.current) {
+        setSlashNotice(lines.busy)
+
+        return
+      }
+
+      if (message) {messageInFlight.current = true}
+
       const outcome = await runTeamSpaceSlash(slash, {
         roomId: room.id,
-        accountKey: scheduleAccountKey,
-        ...(threadRootId ? { threadRootId } : {}),
         muted: Boolean(room.muted),
         ...(room.companyChannel ? { channelId: room.companyChannel.channelId } : {}),
         ...(room.companyConversation ? { conversationId: room.companyConversation.conversationId } : {})
-      }, teamSpaceSlashActions(snapshot, runMatrixCommand, requestTeamSpaceIntent))
+      }, teamSpaceSlashActions(snapshot, runMatrixCommand, requestTeamSpaceIntent)).finally(() => {
+        if (message) {messageInFlight.current = false}
+      })
 
       if (outcome === 'done') {
         if (composer.current?.getState().text === typed) {
@@ -3853,8 +3849,7 @@ function MatrixComposer({
           clearDraftText()
         }
       } else {
-        const lines = slashCommandsCopy(locale)
-        setSlashNotice(outcome === 'automatic' ? lines.automatic : outcome === 'not_taken' ? lines.notTaken : lines.notHere(slash.name))
+        setSlashNotice({ automatic: lines.automatic, not_taken: lines.notTaken, busy: lines.busy, not_here: lines.notHere(slash.name) }[outcome])
       }
 
       return

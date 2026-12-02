@@ -1,7 +1,6 @@
 import { atom } from 'nanostores'
 
 import { COMPANY_SHORTCUT_SLOTS } from './company-switcher'
-import type { ComposerPlace } from './composer-restore'
 
 /** Which company to move to: the Nth in the shown order (1-9), or a step before or after the current one. */
 export type CompanyTarget = { slot: number } | { step: 1 | -1 }
@@ -34,24 +33,21 @@ export type TeamSpaceIntent =
    * `/msg @someone words`: the direct message with that person (New message with them chosen when there is none yet),
    * and the words sent there once it is open (Mattermost's /msg). Words travel only through `handOffTeamSpaceIntent`.
    */
-  | {
-      kind: 'new-message'
-      handle?: string
-      message?: string
-      /** Where the command was typed, and its text: it goes back into that box if the words cannot be delivered. */
-      origin?: ComposerPlace & { text: string }
-    }
+  | { kind: 'new-message'; handle?: string; message?: string }
   /** A Chief of Staff thread line said the company is out of Protons: the owner opens its wallet. */
   | { kind: 'open-wallet'; companyId: string }
+
+/** The workspace's answer to a hand-off: it took the words, could not take them, or already has a `/msg` waiting. */
+export type TeamSpaceHandOff = 'taken' | 'not_taken' | 'busy'
 
 export interface TeamSpaceIntentRequest {
   id: number
   intent: TeamSpaceIntent
   /**
-   * Present on a hand-off (`handOffTeamSpaceIntent`): the workspace answers whether it takes the words. `true` returns
-   * whether it now owns them (false once the sender has kept them); `false` leaves them with the sender.
+   * Present on a hand-off (`handOffTeamSpaceIntent`): the workspace answers once. Returns whether it now owns the words
+   * (only for `taken`, and false once the sender has kept them).
    */
-  settle?: (accepted: boolean) => boolean
+  settle?: (answer: TeamSpaceHandOff) => boolean
 }
 
 export const $teamSpaceIntent = atom<TeamSpaceIntentRequest | undefined>(undefined)
@@ -64,24 +60,25 @@ export function requestTeamSpaceIntent(intent: TeamSpaceIntent): void {
 
 /**
  * An intent that carries the person's words (`/msg @someone words`). Exactly one side owns the words at any time:
- * resolves true once the workspace has taken them, and false when it refused them or did not answer in time (no
- * workspace on screen, a change being sent). After false the sender keeps them, and a late acceptance is refused.
+ * resolves `taken` once the workspace has taken them; `not_taken` when it refused them or did not answer in time (no
+ * workspace on screen, a change being sent); `busy` while another `/msg` still waits to go. Unless taken the sender
+ * keeps them, and a late acceptance is refused.
  */
-export function handOffTeamSpaceIntent(intent: TeamSpaceIntent, waitMs = 1_500): Promise<boolean> {
+export function handOffTeamSpaceIntent(intent: TeamSpaceIntent, waitMs = 1_500): Promise<TeamSpaceHandOff> {
   return new Promise(resolve => {
     let open = true
 
-    const close = (accepted: boolean) => {
+    const close = (answer: TeamSpaceHandOff) => {
       if (!open) {return false}
 
       open = false
       clearTimeout(timer)
-      resolve(accepted)
+      resolve(answer)
 
-      return accepted
+      return answer === 'taken'
     }
 
-    const timer = setTimeout(() => close(false), waitMs)
+    const timer = setTimeout(() => close('not_taken'), waitMs)
     $teamSpaceIntent.set({ id: ++sequence, intent, settle: close })
   })
 }
