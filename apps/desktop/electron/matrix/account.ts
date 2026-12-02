@@ -129,6 +129,13 @@ import { requestMatrixCompanyBrain } from './company-project-brain'
 import { type MatrixConfig, matrixConfigurationKey } from './config'
 import type { MatrixDiskReserve } from './disk-reserve'
 import { ensureDomainAssistant, ownerLanguageReport, readDomainIdentity, readDomainJson } from './domain'
+import {
+  MatrixDriveShareHttpError,
+  type MatrixDriveShareOperation,
+  matrixDriveShareOutboxEntry,
+  type MatrixDriveShareOutboxEntry,
+  requestMatrixDriveShare
+} from './drive-share'
 import type { NativeCloudFileGrant } from './drive-task'
 import {
   agentCredential,
@@ -4175,6 +4182,88 @@ export class MatrixAccount {
 
     live()
     return result
+  }
+
+  /** identity-forward/1's grantor outbox, per account: entries live from before prepare until confirm. */
+  driveShareOutbox(): MatrixDriveShareOutboxEntry[] {
+    const raw = this.store.getItem(`matrix-drive-share-outbox:${this.driveShareScope()}`)
+
+    if (raw === null || this.store.failureCode()) {
+      return []
+    }
+
+    try {
+      const value = JSON.parse(raw) as unknown
+
+      return Array.isArray(value) ? value.filter(matrixDriveShareOutboxEntry).slice(0, 50) : []
+    } catch {
+      return []
+    }
+  }
+
+  writeDriveShareOutbox(entries: MatrixDriveShareOutboxEntry[]): void {
+    const key = `matrix-drive-share-outbox:${this.driveShareScope()}`
+
+    if (entries.length) {
+      this.store.setItem(key, JSON.stringify(entries.filter(matrixDriveShareOutboxEntry).slice(0, 50)))
+    } else {
+      this.store.removeItem(key)
+    }
+
+    if (this.store.failureCode()) {
+      throw new Error('matrix_drive_share_unavailable')
+    }
+  }
+
+  private driveShareScope(): string {
+    const scope = this.appScope()
+
+    if (!scope) {
+      throw new Error('matrix_domain_signed_out')
+    }
+
+    return scope.accountKey
+  }
+
+  /** One identity-forward/1 Shell call under this account's domain bearer, with one rotation on a 401. */
+  async driveShare(operation: MatrixDriveShareOperation, signal: AbortSignal): Promise<unknown> {
+    signal.throwIfAborted()
+    const generation = this.generation
+    const owner = this.domainOwner()
+    let grant = await this.agentGrant()
+
+    const live = () => {
+      signal.throwIfAborted()
+      const current = this.domainOwner()
+
+      if (generation !== this.generation || current.storageKey !== owner.storageKey ||
+          current.domain?.sessionId !== grant.sessionId) {
+        throw new Error('matrix_drive_share_cancelled')
+      }
+    }
+
+    const request = () => requestMatrixDriveShare(this.config.domain!.resource, grant, operation, signal)
+    live()
+
+    try {
+      const result = await request()
+      live()
+
+      return result
+    } catch (error) {
+      if (!(error instanceof MatrixDriveShareHttpError) || error.status !== 401) {
+        throw error
+      }
+
+      live()
+      const current = this.domainOwner().domain!
+      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
+      live()
+      const result = await request()
+      live()
+
+      return result
+    }
   }
 
   /** The additive 1.2 audience-scoped family. A 404 is an explicit unsupported capability, never a media fallback. */

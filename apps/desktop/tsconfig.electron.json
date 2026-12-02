@@ -70,6 +70,7 @@
     "shared/matrix-agent-signals.ts",
     "shared/matrix-presentation-signals.ts",
     "shared/matrix-drive.ts",
+    "shared/matrix-drive-share.ts",
     "shared/matrix-drive-import-copy.ts",
     "shared/matrix-task-files.ts",
     "shared/matrix-wallet.ts",

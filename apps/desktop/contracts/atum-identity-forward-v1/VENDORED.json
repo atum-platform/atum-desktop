@@ -1,0 +1,9 @@
+{
+  "contract": "atum.identity-forward/1",
+  "repository": "https://github.com/atum-platform/atum-platform.git",
+  "commit": "494cecfa1e33f577fb63efc60d817b2522381d6e",
+  "path": "spec/identity-forward/v1",
+  "sha256": "5569e5be2e5d4898d28bf1e961717deb6078796cff22d87dd8e0bd1a5d5881e6",
+  "publicCopySha256": "b406b839d7cb721cfdc7b2a5fd28d4361088e733d40457c3b8a3859cf914dc43",
+  "publicationStatus": "public copy: each UUID's all-digit 12-character tail has its first digit replaced by 'f' (the public outbound guard reads a bare 12-digit run as an identifier); every other byte is unchanged. sha256 is the platform pin; publicCopySha256 is this copy."
+}

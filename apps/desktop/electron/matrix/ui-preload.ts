@@ -30,6 +30,7 @@ import { MATRIX_AGENT_SOURCES_IPC } from '../../shared/matrix-agent-sources'
 import { MATRIX_CLIPBOARD_IPC } from '../../shared/matrix-clipboard'
 import type { MatrixCompanyDesktopRequest } from '../../shared/matrix-company-desktop'
 import { MATRIX_DRIVE_IPC, type MatrixDriveView } from '../../shared/matrix-drive'
+import { MATRIX_DRIVE_SHARE_IPC } from '../../shared/matrix-drive-share'
 import { MATRIX_FOLDER_ACCESS_IPC } from '../../shared/matrix-folder-access'
 import { MATRIX_GOOGLE_CONNECTION_IPC, MATRIX_GOOGLE_WRITE_IPC } from '../../shared/matrix-google-connections'
 import { MATRIX_INVITE_LINK_IPC } from '../../shared/matrix-invite-link'
@@ -91,6 +92,15 @@ const bridge: MatrixUiBridge = {
   ownerLocation: {
     read: () => invoke('ownerLocationRead'),
     setEnabled: enabled => ipcRenderer.invoke(channel.ui, { kind: 'ownerLocationSetEnabled', enabled })
+  },
+  driveShares: {
+    available: () => ipcRenderer.invoke(MATRIX_DRIVE_SHARE_IPC, { kind: 'available' }),
+    share: input => ipcRenderer.invoke(MATRIX_DRIVE_SHARE_IPC, { kind: 'share', ...input }),
+    sendCopy: input => ipcRenderer.invoke(MATRIX_DRIVE_SHARE_IPC, { kind: 'sendCopy', ...input }),
+    receipt: grantId => ipcRenderer.invoke(MATRIX_DRIVE_SHARE_IPC, { kind: 'receipt', grantId }),
+    open: grantId => ipcRenderer.invoke(MATRIX_DRIVE_SHARE_IPC, { kind: 'open', grantId }),
+    revoke: grantId => ipcRenderer.invoke(MATRIX_DRIVE_SHARE_IPC, { kind: 'revoke', grantId }),
+    sharedByMe: () => ipcRenderer.invoke(MATRIX_DRIVE_SHARE_IPC, { kind: 'sharedByMe' })
   },
   drive: {
     read: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'read' }),
