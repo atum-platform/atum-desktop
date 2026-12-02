@@ -25,6 +25,7 @@ import { bindMatrixAppFacesFromSnapshot } from './avatar-face'
 import { type ConversationRoomProjection, resolveProjectedConversation } from './conversation-marker'
 import { $founderDraftOpen, closeFounderDraft } from './founder/founder-store'
 import { $matrixMemberAvatars } from './member-avatars'
+import { matrixClock } from './message-time'
 import { bindMatrixHandleOwner, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 import { matrixAgentDot, matrixListenerStatus, MatrixRosterConversations } from './roster-conversations'
 import { matrixAgentConversationRoom } from './roster-preview'
@@ -1611,23 +1612,42 @@ describe('MatrixRosterConversations', () => {
     expect(people.querySelector('[data-roster-time]')).toBeNull()
   })
 
-  it('shows no time on a row (Atum Kit: name, one line and a badge)', () => {
+  it('dates each row by its latest message at the top right, people and assistants alike, in the window language', () => {
+    const at = Date.now()
     const snapshot = readySnapshot()
-    snapshot.rooms = [{ ...snapshot.rooms[3]!, lastActiveAt: Date.now() - 30_000 }]
-    render(
-      <I18nProvider configClient={null} initialLocale="vi">
-        <MatrixRosterConversations
-          assistantOpening={false}
-          fail={vi.fn()}
-          onOpen={vi.fn()}
-          openAgentChat={vi.fn()}
-          openAssistant={vi.fn()}
-          snapshot={snapshot}
-        />
-      </I18nProvider>
+    snapshot.rooms = snapshot.rooms.map(room =>
+      room.id === '!people:test' || room.id === '!moon:test'
+        ? { ...room, lastActiveAt: at, preview: { own: false, sender: 'Eve', kind: 'text' as const, text: 'Hi', at } }
+        : room
     )
+    const { view } = setup(snapshot, '', 'vi')
+    const clock = matrixClock(at, 'vi')
 
-    expect(window.document.querySelector('[data-roster-time]')).toBeNull()
+    const people = roomRow('!people:test')
+    expect(people.querySelector('[data-roster-time]')?.textContent).toBe(clock)
+    expect(people.querySelector('[data-roster-time]')?.getAttribute('dateTime')).toBe(new Date(at).toISOString())
+    const moon = view.container.querySelector<HTMLElement>('[data-matrix-agent="moon"]')!
+    expect(moon.querySelector('[data-roster-time]')?.textContent).toBe(clock)
+    // A chat nobody has written in has no time.
+    const atum = view.container.querySelector<HTMLElement>('[data-matrix-agent="default"]')!
+    expect(atum.querySelector('[data-roster-time]')).toBeNull()
+  })
+
+  it('puts the atom in the time’s place while an assistant is at work', () => {
+    const at = Date.now()
+    const snapshot = readySnapshot()
+    snapshot.agents = snapshot.agents!.map(agent => (agent.principal === 'moon' ? { ...agent, hermes: 'running' } : agent))
+    snapshot.rooms = snapshot.rooms.map(room =>
+      room.id === '!moon:test'
+        ? { ...room, lastActiveAt: at, preview: { own: true, kind: 'text' as const, text: 'Go', at } }
+        : room
+    )
+    snapshot.hermesActivity = { roomId: '!moon:test', invocationId: 'turn', state: 'running', text: 'Reading…', tools: [] }
+    const { view } = setup(snapshot)
+    const moon = view.container.querySelector<HTMLElement>('[data-matrix-agent="moon"]')!
+
+    expect(moon.querySelectorAll('[data-roster-working]')).toHaveLength(1)
+    expect(moon.querySelector('[data-roster-time]')).toBeNull()
   })
 })
 
