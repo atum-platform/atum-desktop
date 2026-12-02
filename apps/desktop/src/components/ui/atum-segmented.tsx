@@ -10,8 +10,11 @@ export function AtumSegmented<T extends string>({
 }: {
   label: string
   onChange(next: T): void
-  /** A badge says what is not shipped yet; a disabled option stays visible but cannot be chosen. */
-  options: ReadonlyArray<{ id: T; label: string; badge?: string; disabled?: boolean }>
+  /**
+   * A badge says what is not shipped yet; a disabled option stays visible but cannot be chosen. A dimmed option is
+   * drawn in faint ink and stays selectable (an asleep Mac in the model picker's "Runs on" row).
+   */
+  options: ReadonlyArray<{ id: T; label: string; badge?: string; disabled?: boolean; dimmed?: boolean }>
   value: T
   disabled?: boolean
 }) {
@@ -28,8 +31,11 @@ export function AtumSegmented<T extends string>({
             'flex items-center justify-center gap-1.5 rounded-[7px] px-3.5 transition-colors disabled:cursor-not-allowed disabled:opacity-50',
             option.id === value
               ? 'bg-(--atum-glass-strong) font-medium text-(--atum-ink) shadow-[0_1px_3px_rgba(23,25,31,0.12)]'
-              : 'text-(--atum-ink-muted) hover:text-(--atum-ink)'
+              : option.dimmed
+                ? 'text-(--atum-ink-faint) hover:text-(--atum-ink-muted)'
+                : 'text-(--atum-ink-muted) hover:text-(--atum-ink)'
           )}
+          data-dimmed={option.dimmed ? '' : undefined}
           disabled={disabled || option.disabled}
           key={option.id}
           onClick={() => onChange(option.id)}

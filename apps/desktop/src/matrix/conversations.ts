@@ -39,7 +39,7 @@ import { matrixMarkedUnread } from './message-commands'
 import { matrixReadableRoomName } from './person-name'
 import { plainRoomAnswer } from './plain-room'
 import { readRoomNotificationMode } from './room-notification-mode'
-import { matrixRoomDialogue, matrixRoomPreview, matrixRoomUnread } from './room-preview'
+import { matrixRoomDialogue, matrixRoomPreview, matrixRoomServed, matrixRoomUnread } from './room-preview'
 import { roomPredecessor, roomSuccessor } from './room-upgrade'
 import { teamSpaceAccountKey, teamSpaceKey } from './team-space/keys'
 import { $companyPrivateCos } from './team-space/private-cos-store'
@@ -394,10 +394,12 @@ export function conversationRoom(client: MatrixClient, room: Room): MatrixRoom {
     : undefined
 
   const preview = own ? matrixRoomPreview(room, own, ignored, timelineEvents, companyAgent) : undefined
+  // Where the agent's latest turn ran (agent-turns/1.7 `io.atum.served`), for its place icon. Assistant rooms only.
+  const served = own && room.getType() === MATRIX_ASSISTANT_ROOM_TYPE ? matrixRoomServed(room, own, timelineEvents) : undefined
 
   // A chat is as recent as its latest message, as Element orders it: a reaction, an edit or
   // someone joining does not move it up the list.
-  return { ...view, ...(preview ? { preview, lastActiveAt: preview.at } : {}) }
+  return { ...view, ...(preview ? { preview, lastActiveAt: preview.at } : {}), ...(served ? { served } : {}) }
 }
 
 /**

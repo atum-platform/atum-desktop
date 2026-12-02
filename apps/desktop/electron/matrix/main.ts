@@ -6119,6 +6119,8 @@ function registerAtumKeepAwake(): void {
     }
     writeMatrixKeepAwakePreference()
     atumKeepAwake.setEnabled(enabled)
+    // The platform's Automatic ranking reads this Mac's keep-awake setting (work-route 1.5 `work_power_report`).
+    work?.reportKeepAwake()
     // The row off takes this Mac out of every chain; on puts it back (FC D3, power-save.ts).
     scheduleExecutionPolicyReconcile()
     scheduleContinuousListening()
@@ -20967,6 +20969,8 @@ async function start() {
       openProtons: () => shell.openExternal(`${domain.resource}/payments/protons`),
       publish: (channel, projection) => ui?.webContents.send(channel, projection),
       closing: () => closing,
+      // The keep-awake setting itself (Settings row, on by default), not whether power is held at this moment.
+      keepAwake: () => keepAwakePreference.on,
       log: line => console.warn(line)
     })
   }

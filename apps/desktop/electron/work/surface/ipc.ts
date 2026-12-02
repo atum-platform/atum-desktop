@@ -57,7 +57,7 @@ export function registerMatrixWorkIpc(
 
       case 'readAgentPlans': return surface.readAgentPlans(request.principal)
 
-      case 'selectRelay': return surface.selectRelay(request.principal, request.model, request.plan, request.effort)
+      case 'selectRelay': return surface.selectRelay(request.principal, request.model, request.plan, request.effort, request.mac)
 
 
       case 'read':

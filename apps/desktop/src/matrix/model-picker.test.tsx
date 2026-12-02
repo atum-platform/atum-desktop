@@ -32,6 +32,7 @@ import type { MatrixSubscriptionFallback } from '../../shared/matrix-subscriptio
 import type { MatrixChatGptTrainingStatus } from '../../shared/matrix-subscriptions'
 import type { WorkAgentPlans } from '../../shared/matrix-work'
 
+import { $agentServed } from './agent-served-store'
 import { bindModelNamesAccount, learnAgentModelNames } from './model-names'
 import { MatrixModelPicker, type MatrixModelPickerRelay } from './model-picker'
 import { readMatrixModelPickerPreferences, writeMatrixModelPickerPreferences } from './model-picker-preferences'
@@ -3341,5 +3342,143 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     const card = await openOn(cardRow)
     expect(icons(card, SOL)).toEqual([{ kind: 'laptop', online: 'true' }, { kind: 'mac-mini', online: 'false' }])
     expect(card.querySelector('[data-matrix-model-effort-level="high"]')?.getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+describe('the "Runs on" row: which Mac a plan runs on (Mac choice, 2026-12-03)', () => {
+  const AGENT = '00000000-0000-4000-8000-bd7662a5ee02'
+  const pro = { id: '00000000-0000-4000-8000-0000000000a3', name: 'MacBook Pro', kind: 'laptop' as const, online: true }
+  const mini = { id: '00000000-0000-4000-8000-0000000000a2', name: 'Mac mini', kind: 'mac-mini' as const, online: true }
+  let scopeCount = 0
+
+  const plansWith = (extra: Partial<WorkAgentPlans> = {}): WorkAgentPlans => ({
+    published: true,
+    plans: { codex: { state: 'connected', models: [{ id: 'gpt-6-sol', displayName: 'GPT-6 Sol' }] } },
+    selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', revision: 2 },
+    ...extra
+  })
+
+  /** The server: reads answer with the stored selection; a write stores what it names (absent keeps the Mac). */
+  const mount = (initial: WorkAgentPlans) => {
+    let stored = initial
+
+    const selectRelay = vi.fn(async (_agent: string, model: string, plan: 'codex', effort?: string, mac?: string | null) => {
+      const kept = mac === undefined ? stored.selection?.deviceServiceId : mac ?? undefined
+      const saved = { provider: 'atum-work' as const, plan, model, ...(kept ? { deviceServiceId: kept } : {}), revision: (stored.selection?.revision ?? 0) + 1 }
+      stored = { ...stored, selection: saved }
+
+      return saved
+    })
+
+    const readAgentPlans = vi.fn(async () => stored)
+
+    window.atumMatrix = {
+      command: vi.fn(async () => null),
+      work: { readAgentPlans, selectRelay } as unknown as NonNullable<MatrixUiBridge['work']>
+    } as unknown as MatrixUiBridge
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixModelPicker
+          agentPrincipal={AGENT}
+          cloud
+          cloudChoice={{ offered: ['default'], current: 'default', revision: 1 }}
+          disabled={false}
+          fail={vi.fn()}
+          here="cloud"
+          preferenceScope={`account:runs-on-${++scopeCount}`}
+          room={ROOM}
+        />
+      </I18nProvider>
+    )
+
+    return { selectRelay, readAgentPlans }
+  }
+
+  const openOn = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: /^Model: GPT-6 Sol/ }))
+    const card = await screen.findByRole('dialog', { name: 'Model' })
+    await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
+    fireEvent.click(rail(card, 'openai-codex'))
+
+    return card
+  }
+
+  const segments = (card: HTMLElement) =>
+    Array.from(card.querySelectorAll<HTMLButtonElement>('[data-matrix-model-runs-on] [role="radio"]'))
+
+  beforeEach(() => $agentServed.set({}))
+
+  it('is absent with one Mac serving the plan: there is nothing to choose', async () => {
+    mount(plansWith({ machines: { codex: [mini] } }))
+    const card = await openOn()
+
+    expect(card.querySelector('[data-matrix-model-runs-on]')).toBeNull()
+  })
+
+  it('offers Automatic and each Mac with two, Automatic chosen by default, saying which Mac it is now', async () => {
+    mount(plansWith({ machines: { codex: [mini, { ...pro, online: false }] } }))
+    const card = await openOn()
+
+    expect(segments(card).map(each => each.textContent)).toEqual(['Automatic', 'Mac mini', 'MacBook Proasleep'])
+    expect(segments(card)[0]?.getAttribute('aria-checked')).toBe('true')
+    expect(card.querySelector('[data-matrix-model-runs-on-now]')?.textContent).toBe('Now: Mac mini')
+    // The asleep Mac is dimmed but stays a choice.
+    expect(segments(card)[2]?.hasAttribute('data-dimmed')).toBe(true)
+    expect(segments(card)[2]?.disabled).toBe(false)
+    // It sits above the model list, in the list column.
+    const runsOn = card.querySelector('[data-matrix-model-runs-on]')!
+    expect(runsOn.compareDocumentPosition(card.querySelector('[data-matrix-model-list]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('names the Mac that served the latest turn under Automatic', async () => {
+    mount(plansWith({ machines: { codex: [mini, pro] } }))
+    act(() => $agentServed.set({ [AGENT]: { place: 'mac', deviceServiceId: pro.id, at: 3 } }))
+    const card = await openOn()
+
+    expect(card.querySelector('[data-matrix-model-runs-on-now]')?.textContent).toBe('Now: MacBook Pro')
+  })
+
+  it('saves a chosen Mac with the same model, shows it chosen after reopening, and sends null for Automatic', async () => {
+    const { selectRelay } = mount(plansWith({ machines: { codex: [mini, { ...pro, online: false }] } }))
+    let card = await openOn()
+
+    // An asleep Mac can be chosen.
+    fireEvent.click(segments(card)[2]!)
+    await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(AGENT, 'gpt-6-sol', 'codex', undefined, pro.id))
+    await waitFor(() => expect(segments(card)[2]?.getAttribute('aria-checked')).toBe('true'))
+    expect(card.querySelector('[data-matrix-model-runs-on-now]')).toBeNull()
+
+    // Close and reopen: the server's read names the Mac.
+    fireEvent.keyDown(card, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull())
+    card = await openOn()
+    expect(segments(card)[2]?.getAttribute('aria-checked')).toBe('true')
+
+    fireEvent.click(segments(card)[0]!)
+    await waitFor(() => expect(selectRelay).toHaveBeenLastCalledWith(AGENT, 'gpt-6-sol', 'codex', undefined, null))
+    await waitFor(() => expect(segments(card)[0]?.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('keeps the Mac when a model is picked (a model pick sends no Mac)', async () => {
+    const { selectRelay } = mount(plansWith({
+      plans: { codex: { state: 'connected', models: [{ id: 'gpt-6-sol', displayName: 'GPT-6 Sol' }, { id: 'gpt-6-luna', displayName: 'GPT-6 Luna' }] } },
+      selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', deviceServiceId: pro.id, revision: 2 },
+      machines: { codex: [mini, pro] }
+    }))
+    const card = await openOn()
+
+    fireEvent.click(row(card, 'openai-codex:gpt-6-luna'))
+    await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(AGENT, 'gpt-6-luna', 'codex'))
+  })
+
+  it('becomes a pop-up button with four Macs or more', async () => {
+    const macs = [mini, pro, { ...pro, id: '00000000-0000-4000-8000-0000000000a4', name: 'Mac Studio', kind: 'mac-studio' as const },
+      { ...pro, id: '00000000-0000-4000-8000-0000000000a5', name: 'iMac', kind: 'desktop' as const }]
+    mount(plansWith({ machines: { codex: macs } }))
+    const card = await openOn()
+
+    expect(segments(card)).toHaveLength(0)
+    expect(within(card.querySelector<HTMLElement>('[data-matrix-model-runs-on]')!).getByRole('combobox', { name: 'Runs on' })).toBeTruthy()
   })
 })

@@ -12,6 +12,8 @@ export const WorkRelaySelectionSchema = z.object({
   model: z.string().min(1).max(200),
   // Read when the platform keeps a thinking level with the plan selection; absent is the model's default.
   effort: z.enum(WORK_RELAY_EFFORTS).optional(),
+  // atum.work-route/1.5: the owner's chosen Mac, read once the request says it knows the field; absent is Automatic.
+  deviceServiceId: uuid.optional(),
   revision: positive
 }).strict()
 

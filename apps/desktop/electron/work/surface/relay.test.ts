@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { parseMatrixWorkRequest } from '../../../shared/matrix-work'
+
 import { createOwnerRelay } from './relay'
 
 const principal = '00000000-0000-4000-8000-00000000b001'
@@ -37,7 +39,9 @@ function ownerRelay(
   replies: Response[],
   account: Partial<Record<string, unknown>> = {},
   catalogValue: typeof catalog | Record<string, unknown> = catalog,
-  thisDevice?: string
+  thisDevice?: string,
+  /** The plan eligibility read's ranked `machines` (work-route/1.5); absent answers 404, as an older Shell's would not list them. */
+  order?: Partial<Record<string, readonly string[]>>
 ) {
   const queue = [...replies]
 
@@ -48,6 +52,12 @@ function ownerRelay(
       const reply = body.provider ? account[body.provider] : undefined
 
       return reply ? Response.json(reply) : new Response(null, { status: 404 })
+    }
+
+    if (body.operation === 'work_plan_eligibility_read') {
+      return order
+        ? Response.json({ plans: ['codex', 'claude', 'antigravity'].map(plan => ({ plan, status: 'selectable', machines: order[plan] ?? [] })) })
+        : new Response(null, { status: 404 })
     }
 
     return queue.shift() ?? new Response(null, { status: 500 })
@@ -62,7 +72,7 @@ function ownerRelay(
     fetcher,
     requests: () => fetcher.mock.calls
       .map(([, init]) => JSON.parse(init?.body as string) as { operation: string })
-      .filter(body => body.operation !== 'work_subscription_read')
+      .filter(body => body.operation !== 'work_subscription_read' && body.operation !== 'work_plan_eligibility_read')
   }
 }
 
@@ -208,5 +218,84 @@ describe('a thinking level with a plan selection', () => {
 
     expect(requests()).toEqual([read, write(0)])
     expect((await ownerRelay([Response.json({ revision: 0, selection: null })]).relay.readPlans(principal))?.efforts).toBeUndefined()
+  })
+})
+
+describe('choosing the Mac a plan runs on (atum.work-route/1.5)', () => {
+  it('lists the Macs in the platform\u2019s Automatic order, the order the agent tries them in', async () => {
+    const { relay } = ownerRelay([Response.json({ revision: 1, selection: null })], {
+      codex: accountRead('codex', [
+        { deviceServiceId: laptop, status: 'connected', observedAt: NOW, displayName: 'MacBook Air' },
+        { deviceServiceId: mini, status: 'connected', observedAt: NOW, displayName: 'Mac mini' }
+      ])
+    }, catalog, laptop, { codex: [mini, laptop] })
+
+    expect((await relay.readPlans(principal))?.machines?.codex?.map(machine => machine.id)).toEqual([mini, laptop])
+  })
+
+  it('keeps the account read\u2019s order when the Shell lists no ranking', async () => {
+    const { relay } = ownerRelay([Response.json({ revision: 1, selection: null })], {
+      codex: accountRead('codex', [
+        { deviceServiceId: laptop, status: 'connected', observedAt: NOW, displayName: 'MacBook Air' },
+        { deviceServiceId: mini, status: 'connected', observedAt: NOW, displayName: 'Mac mini' }
+      ])
+    })
+
+    expect((await relay.readPlans(principal))?.machines?.codex?.map(machine => machine.id)).toEqual([laptop, mini])
+  })
+
+  it('reads the chosen Mac and says it knows the field on the selection reads and writes', async () => {
+    const saved = { ...codex, deviceServiceId: mini, revision: 3 }
+
+    const { relay, requests, fetcher } = ownerRelay([
+      Response.json({ revision: 2, selection: { ...codex, deviceServiceId: laptop } }),
+      Response.json({ revision: 2, selection: { ...codex, deviceServiceId: laptop } }),
+      Response.json(saved)
+    ])
+
+    expect((await relay.readPlans(principal))?.selection).toEqual({ ...codex, deviceServiceId: laptop, revision: 2 })
+    expect(await relay.select(principal, codex.model, 'codex', undefined, mini)).toEqual(saved)
+    expect(requests().at(-1)).toEqual({ ...write(2), selection: { ...codex, deviceServiceId: mini } })
+
+    const headers = fetcher.mock.calls.map(([, init]) => {
+      const body = JSON.parse(init?.body as string) as { operation: string }
+
+      return [body.operation, new Headers(init?.headers).get('x-atum-work-selection-device')]
+    })
+
+    for (const [operation, header] of headers) {
+      expect(header).toBe(operation === 'work_subscription_read' ? null : '1')
+    }
+  })
+
+  it('writes null for Automatic, and leaves the Mac out of a model pick so the stored Mac stays', async () => {
+    const { relay, requests } = ownerRelay([
+      Response.json({ revision: 1, selection: null }), Response.json({ ...codex, revision: 2 }),
+      Response.json({ revision: 2, selection: codex }), Response.json({ ...codex, revision: 3 })
+    ])
+
+    await relay.select(principal, codex.model, 'codex', undefined, null)
+    await relay.select(principal, codex.model, 'codex')
+
+    expect(requests()).toEqual([
+      read, { ...write(1), selection: { ...codex, deviceServiceId: null } },
+      read, write(2)
+    ])
+  })
+})
+
+describe('the window’s Mac-choice request', () => {
+  const base = { kind: 'selectRelay', principal, model: codex.model, plan: 'codex' }
+
+  it('carries a Mac’s device service id, or null for Automatic, and nothing when the Mac stays', () => {
+    expect(parseMatrixWorkRequest({ ...base, mac: mini })).toEqual({ ...base, mac: mini })
+    expect(parseMatrixWorkRequest({ ...base, mac: null })).toEqual({ ...base, mac: null })
+    expect(parseMatrixWorkRequest(base)).toEqual(base)
+  })
+
+  it('refuses anything else in the Mac slot', () => {
+    for (const mac of ['', 'svc-mini', 7, {}, true]) {
+      expect(parseMatrixWorkRequest({ ...base, mac })).toBeNull()
+    }
   })
 })

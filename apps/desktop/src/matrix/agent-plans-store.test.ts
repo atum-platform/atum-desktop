@@ -139,3 +139,31 @@ describe('the shared Mac-plan view', () => {
     })
   })
 })
+
+describe('the Mac a pick in flight names (work-route/1.5)', () => {
+  const mac = '00000000-0000-4000-8000-0000000000a3'
+  const shown = () => agentPlansShownSelection($agentPlans.get()[KEY])
+
+  it('keeps the chosen Mac through a model pick on the same plan, and drops it on another plan', () => {
+    settleAgentPlansRead(beginAgentPlansRead(KEY), plans({ ...astra(1), deviceServiceId: mac }))
+
+    const model = beginAgentPlansWrite(KEY, { kind: 'select', plan: 'codex', model: 'gpt-6.2-sol' })
+    expect(shown()).toMatchObject({ model: 'gpt-6.2-sol', deviceServiceId: mac })
+    failAgentPlansWrite(model)
+
+    const other = beginAgentPlansWrite(KEY, { kind: 'select', plan: 'claude', model: 'claude-opus-5-5' })
+    expect(shown()?.deviceServiceId).toBeUndefined()
+    failAgentPlansWrite(other)
+  })
+
+  it('names the Mac being chosen at once, and Automatic as no Mac', () => {
+    settleAgentPlansRead(beginAgentPlansRead(KEY), plans(astra(1)))
+
+    const choose = beginAgentPlansWrite(KEY, { kind: 'select', plan: 'codex', model: 'gpt-6.2-astra', mac })
+    expect(shown()).toMatchObject({ deviceServiceId: mac })
+    acknowledgeAgentPlanSelection(choose, { ...astra(2), deviceServiceId: mac })
+
+    beginAgentPlansWrite(KEY, { kind: 'select', plan: 'codex', model: 'gpt-6.2-astra', mac: null })
+    expect(shown()?.deviceServiceId).toBeUndefined()
+  })
+})

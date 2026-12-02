@@ -48,6 +48,30 @@ export function workRelayMachines(state: WorkSubscriptionState, now: number, thi
     }))
 }
 
+/** The plan eligibility read, only for its ranked `machines` (each plan row's other fields are not this read's concern). */
+const machineOrder = z.object({
+  plans: z.array(z.object({
+    plan: z.string(),
+    machines: z.array(z.uuid()).max(16).optional()
+  }).loose())
+}).loose()
+
+/**
+ * The Macs in the platform's Automatic order: ranked ones first as ranked, then any the ranking does not list, in the
+ * account read's order. Without a ranking the rows stay as they came.
+ */
+export function rankWorkRelayMachines(rows: WorkRelayMachine[], order: readonly string[] | undefined): WorkRelayMachine[] {
+  if (!order?.length) {return rows}
+
+  const rank = new Map(order.map((id, index) => [id, index]))
+
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((left, right) =>
+      (rank.get(left.row.id) ?? order.length + left.index) - (rank.get(right.row.id) ?? order.length + right.index))
+    .map(({ row }) => row)
+}
+
 /** The native plan catalog and the existing owner-scoped selection protocol. */
 export function createOwnerRelay(
   readCatalog: () => Promise<Omit<WorkAgentPlans, 'selection'> | null>,
@@ -78,6 +102,31 @@ export function createOwnerRelay(
     return new Map(rows.filter(row => row !== undefined))
   }
 
+  /**
+   * The platform's one Automatic order of each plan's Macs (`atum.work-route/1.5` `machines`, best first), the same
+   * order the agent tries them in. Undefined for a Shell without it (an older deploy, a failed read): the rows keep
+   * the account read's order and nothing else changes.
+   */
+  async function readMachineOrder(call: ReturnType<typeof deviceServiceCall>, principal: string) {
+    try {
+      const parsed = machineOrder.safeParse(await call('work_plan_eligibility_read', { agentPrincipal: principal }))
+
+      if (!parsed.success) {return undefined}
+
+      const order = new Map<WorkRelayPlan, readonly string[]>()
+
+      for (const row of parsed.data.plans) {
+        const plan = WORK_RELAY_PLANS.find(each => each === row.plan)
+
+        if (plan && row.machines) {order.set(plan, row.machines)}
+      }
+
+      return order
+    } catch {
+      return undefined
+    }
+  }
+
   return {
     async readPlans(principal: string): Promise<WorkAgentPlans | null> {
       const catalog = await readCatalog()
@@ -85,13 +134,17 @@ export function createOwnerRelay(
       if (!catalog) {return null}
 
       const call = deviceServiceCall(platform())
-      const [{ revision, selection, efforts }, account] = await Promise.all([readSelection(call, principal), readAccountPlans(call)])
+
+      const [{ revision, selection, efforts }, account, order] = await Promise.all([
+        readSelection(call, principal), readAccountPlans(call), readMachineOrder(call, principal)
+      ])
+
       const at = now()
       const device = thisDevice?.()
       const machines: NonNullable<WorkAgentPlans['machines']> = {}
 
       for (const [plan, state] of account) {
-        const rows = workRelayMachines(state, at, device)
+        const rows = rankWorkRelayMachines(workRelayMachines(state, at, device), order?.get(plan))
 
         if (rows.length) {machines[plan] = rows}
       }
@@ -103,7 +156,11 @@ export function createOwnerRelay(
         ...(efforts && efforts.length > 1 ? { efforts } : {})
       }
     },
-    async select(principal: string, model: string, plan: WorkRelayPlan = 'codex', effort?: WorkRelayEffort) {
+    /**
+     * `mac` (atum.work-route/1.5): a device service id names the Mac, `null` is Automatic, absent keeps whatever Mac the
+     * platform has stored (a model pick never changes the Mac).
+     */
+    async select(principal: string, model: string, plan: WorkRelayPlan = 'codex', effort?: WorkRelayEffort, mac?: string | null) {
       await beforeSelect?.()
       const options = platform()
       // The read, write and possible retry all belong to the same signed-in owner.
@@ -112,7 +169,9 @@ export function createOwnerRelay(
 
       const write = async (expectedRevision: number) => WorkRelaySelectionSchema.parse(
         await call('work_selection_set', {
-          agentPrincipal: principal, expectedRevision, selection: { provider: 'atum-work', plan, model, ...(effort ? { effort } : {}) }
+          agentPrincipal: principal,
+          expectedRevision,
+          selection: { provider: 'atum-work', plan, model, ...(effort ? { effort } : {}), ...(mac !== undefined ? { deviceServiceId: mac } : {}) }
         })
       )
 

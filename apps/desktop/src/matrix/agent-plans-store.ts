@@ -30,7 +30,11 @@ import type { WorkRelayPlan, WorkRelaySelection } from '../../shared/matrix-work
  * started, or settling while it is still out) is dropped: such a read can only carry the server's
  * state from before the write. The latest-started write in flight is the one shown.
  */
-export type AgentPlansIntent = { kind: 'select'; plan: WorkRelayPlan; model: string } | { kind: 'clear' }
+/**
+ * `mac` (work-route/1.5): a device service id names the Mac, `null` is Automatic, absent keeps the Mac the selection
+ * already names (a model pick never changes the Mac).
+ */
+export type AgentPlansIntent = { kind: 'select'; plan: WorkRelayPlan; model: string; mac?: string | null } | { kind: 'clear' }
 
 export interface AgentPlansEntry {
   value: WorkAgentPlans | null
@@ -180,7 +184,16 @@ export function agentPlansShownSelection(entry: AgentPlansEntry | undefined): Wo
   }
 
   if (pending?.kind === 'select') {
-    return { provider: 'atum-work', plan: pending.plan, model: pending.model, revision: (entry?.value?.selection?.revision ?? 0) + 1 }
+    const known = entry?.value?.selection
+    const mac = pending.mac === undefined ? (known?.plan === pending.plan ? known.deviceServiceId : undefined) : pending.mac
+
+    return {
+      provider: 'atum-work',
+      plan: pending.plan,
+      model: pending.model,
+      ...(mac ? { deviceServiceId: mac } : {}),
+      revision: (known?.revision ?? 0) + 1
+    }
   }
 
   return entry?.value?.selection ?? null
