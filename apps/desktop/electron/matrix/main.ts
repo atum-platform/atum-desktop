@@ -992,6 +992,7 @@ import { parseMatrixVoiceRequest } from './voice'
 import { bindMatrixVoice, matrixVoiceFramePermission, type MatrixVoiceSource } from './voice-binding'
 import { MatrixWalletController, matrixWalletCursor } from './wallet'
 import { installMatrixWindow, matrixWindowOptions } from './window'
+import { MatrixFrontPolicy, type MatrixFrontReason } from './window-focus'
 import { matrixEndedSession, matrixHumanSnapshot, matrixSavedIdentity, matrixWindowChoice } from './window-launch'
 import { MatrixWindowedLog } from './windowed-log'
 import { MatrixWordDocument } from './word-document'
@@ -1079,6 +1080,37 @@ const lookAssets = config.domain
   : undefined
 
 let ui: BrowserWindow | undefined
+// Atum comes to the front only on the person's own action (window-focus.ts, owner report 12-03).
+const frontPolicy = new MatrixFrontPolicy()
+
+/** Brings the window forward when `reason` allows it; background work never does (window-focus.ts). */
+function raiseWindow(reason: MatrixFrontReason): boolean {
+  const action = frontPolicy.decide(reason)
+  // Closed codes only: the next "it jumped to the front" report is answered from main.log.
+  console.warn(`[Matrix] window raise reason=${reason} action=${action}`)
+
+  if (action === 'none' || !ui || ui.isDestroyed()) {
+    return false
+  }
+
+  if (ui.isMinimized()) {ui.restore()}
+  ui.show()
+  ui.focus()
+
+  if (action === 'steal' && process.platform === 'darwin') {
+    app.focus({ steal: true })
+  }
+
+  return true
+}
+
+/** The person is sent to the browser for a sign-in or connect: its return may take the screen back. */
+function openSignInBrowser(url: string, options?: Electron.OpenExternalOptions): Promise<void> {
+  frontPolicy.browserTripStarted()
+
+  return shell.openExternal(url, options)
+}
+
 let microphoneConsent: (() => boolean) | undefined
 const messageLinks = new MatrixMessageLinkBroker()
 const inviteLinks = new MatrixInviteLinkBroker()
@@ -1086,10 +1118,7 @@ const inviteLinks = new MatrixInviteLinkBroker()
 function publishMatrixMessageLink(target: MatrixMessageLinkTarget): void {
   if (ui && !ui.isDestroyed()) {
     ui.webContents.send(MATRIX_MESSAGE_LINK_IPC.opened, target)
-
-    if (ui.isMinimized()) {ui.restore()}
-    ui.show()
-    ui.focus()
+    raiseWindow('deep_link')
   }
 }
 
@@ -1107,10 +1136,7 @@ function deliverMatrixMessageLink(value: unknown): boolean {
 function publishMatrixInviteLink(token: string): void {
   if (ui && !ui.isDestroyed()) {
     ui.webContents.send(MATRIX_INVITE_LINK_IPC.opened, token)
-
-    if (ui.isMinimized()) {ui.restore()}
-    ui.show()
-    ui.focus()
+    raiseWindow('deep_link')
   }
 }
 
@@ -1904,8 +1930,7 @@ const deviceApproval = new MatrixDeviceApproval({
     })
 
     notice.on('click', () => {
-      ui?.show()
-      ui?.focus()
+      raiseWindow('notification')
     })
     notice.show()
   },
@@ -5920,8 +5945,7 @@ const notifications = createMatrixNotifications<Host>({
   create: options => (Notification.isSupported() ? new Notification(options) : undefined),
   privateCosBoundRoom: roomId => privateCosNotificationAuthority.has(account?.appScope(), roomId),
   open: (host, roomId) => {
-    ui?.show()
-    ui?.focus()
+    raiseWindow('notification')
     void host.queue.command({ kind: 'select', roomId }).catch(() => {})
   }
 })
@@ -5964,11 +5988,8 @@ const appMenu = createMatrixAppMenu({
   updates: app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64',
   checkForUpdates: locale => void checkForUpdatesFromMenu(locale),
   howAtumWorks: () => {
-    if (ui && !ui.isDestroyed()) {
-      if (ui.isMinimized()) {ui.restore()}
-      ui.show()
-      ui.focus()
-      ui.webContents.send(MATRIX_ORIENTATION_IPC.replay)
+    if (raiseWindow('menu')) {
+      ui!.webContents.send(MATRIX_ORIENTATION_IPC.replay)
     }
   },
   website: () => void shell.openExternal(MATRIX_MENU_WEBSITE)
@@ -17677,18 +17698,17 @@ async function resumeChatAfterSave() {
   await startHost('human')
 }
 
-/** Back to the app after a browser trip, like the old atum:// return. */
-function bringToFront() {
-  if (closing || !ui || ui.isDestroyed()) {
+/**
+ * Back to the app after a browser trip, like the old atum:// return: only for a trip the person
+ * started in this session, within a few minutes (window-focus.ts). A background reconnect or
+ * credential renewal never takes the screen.
+ */
+function bringToFront(reason: 'browser_return' | 'sign_in_finished') {
+  if (closing) {
     return
   }
 
-  ui.show()
-  ui.focus()
-
-  if (process.platform === 'darwin') {
-    app.focus({ steal: true })
-  }
+  raiseWindow(reason)
 }
 
 /** The error a signed-out window keeps: the ended session's notice, while that account waits. */
@@ -18506,8 +18526,7 @@ async function start() {
           throw new Error('matrix_pet_overlay_unavailable')
         }
 
-        ui.show()
-        ui.focus()
+        raiseWindow('pet')
 
         if (action === 'change' || action === 'size' || action === 'store' || action === 'settings') {
           ui.webContents.send(MATRIX_PET_DISPLAY_ACTION, { target, action })
@@ -18711,7 +18730,7 @@ async function start() {
         publish({ ...state, signInBrowser: true })
       }
 
-      return shell.openExternal(url)
+      return openSignInBrowser(url)
     },
     async (home, agent) => {
       await stopHost(agent === undefined ? 'agent' : `agent:${agent}`)
@@ -18743,7 +18762,7 @@ async function start() {
       // browser is back, before the code is redeemed, and says it is signing in (no longer
       // "finish in your browser"); the rest of the trip plays behind it.
       returned: () => {
-        bringToFront()
+        bringToFront('browser_return')
 
         if (state.state === 'signing_in' && !state.signInReturned) {
           publish({ ...state, signInReturned: true })
@@ -19014,13 +19033,13 @@ async function start() {
     defaultFolder: path.join(app.getPath('home'), MATRIX_ATUM_FOLDER, 'Drive'),
     reachable: () => (driveEngine ? matrixDriveReachable(driveEngine.origin) : Promise.resolve(false)),
     open: () => (driveEngine ? matrixDriveOpen(driveEngine.origin) : Promise.resolve(false)),
-    openExternal: url => shell.openExternal(url),
+    openExternal: url => openSignInBrowser(url),
     // The engine runs with the person's own Atum account token, which the app refreshes; no
     // browser sign-in (atum.drive-app-credential/1). A rotation happens only for the token the
     // engine had refused and must still resolve to the identity it pinned. Null fails closed.
     credential: (refused, owner) => account.driveCredential(refused, owner),
     // Drive's browser sign-in came back (MAS's page says "returning to Atum"): Atum is in front.
-    returned: () => bringToFront(),
+    returned: () => bringToFront('browser_return'),
     openPath: file => shell.openPath(file),
     // Drive's folder panel Share: macOS's own share menu over the open folder, which main resolved.
     shareFolder: folder => {
@@ -20752,7 +20771,7 @@ async function start() {
       account,
       resource: config.domain.resource,
       views: () => appViews,
-      openExternal: url => shell.openExternal(url),
+      openExternal: url => openSignInBrowser(url),
       openAuthorize: request => openAppAuthSheet(request, ui ?? null),
       locale: windowLocale,
       changed: () => publish(state),
@@ -20771,14 +20790,7 @@ async function start() {
       },
       // The exact return came back: focus Atum while guarded auto-confirm settles.
       returned: () => {
-        if (ui && !ui.isDestroyed()) {
-          if (ui.isMinimized()) {
-            ui.restore()
-          }
-
-          ui.show()
-          ui.focus()
-        }
+        bringToFront('browser_return')
       },
       catalogChanged: ids => command({ kind: 'appCatalog', appIds: ids }),
       stopParticipants: slug => stopAppHosts(slug),
@@ -26302,7 +26314,7 @@ async function start() {
             desktopServices?.capture({ name: 'matrix_signin_finished', properties: { outcome: 'completed' } })
             // Already in front since the browser came back (the account's `returned`); again
             // here in case the person moved away meanwhile. Repeating it is harmless.
-            bringToFront()
+            bringToFront('sign_in_finished')
 
             if (config.domain) {
               startupState = { step: 'assistant', state: 'working' }
@@ -26693,12 +26705,12 @@ if (stagedRecovery === 'exiting') {
 
     if (invite) {deliverMatrixInviteLink(invite)}
 
-    ui?.show()
-    ui?.focus()
+    // A link in the argv raised the window above (`deep_link`). Without one, the binary was run by
+    // a sidecar or script (a Finder/Dock reopen arrives as `activate` on macOS): stay where we are.
+    raiseWindow('second_instance')
   })
   app.on('activate', () => {
-    ui?.show()
-    ui?.focus()
+    raiseWindow('dock')
   })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
