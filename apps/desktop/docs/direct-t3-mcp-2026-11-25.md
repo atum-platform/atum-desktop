@@ -75,3 +75,46 @@ Network or tunnel failures preserve the last publication. A pending bearer is
 published only after discovery accepts it, and a lost acknowledgment can still
 retry the same bearer. The bearer stays in the existing encrypted Work store.
 Legacy receipts rotate once because they contain only session metadata.
+
+## December 2 mini startup and Luna relay
+
+The mini's installed Desktop 0.20.57 logged nine `t3_mcp_refresh_failed`
+events, each 0.187–0.641 seconds after the sidecar reported ready. On
+December 1 at 10:40:05.757 UTC the refresh failed, the owner browser
+session was issued at 10:40:15.365, and the relay session was issued at
+10:40:25.945. The 15:07 startup also logged the failure before its owner
+browser session existed. The mini's historical HTTP traces had already
+rotated. An unauthenticated GET against the installed mini's loopback
+link-state endpoint returned 401, matching the November 26 trace above.
+
+The server-ready callback starts the minute timer before the owner view
+has paired. The MCP publisher uses that view's session for
+`GET /api/connect/link-state`. Publication now checks the same current
+incarnation's owner pairing that native provider probes already use.
+The pairing callback refreshes immediately and the timer handles later
+renewals. A replacement sidecar waits for its own owner session.
+
+The mini's native relay session was unrevoked during inspection and its
+Connect tunnel registered again on December 2 at 04:27:13 UTC. The local
+encrypted index has a publication entry. That entry can hold pending or
+acknowledged state, so cloud staging and an actual Luna relay turn still
+need verification. Direct T3 MCP dispatches through native T3. The local
+gate ledger tracks the earlier relay path.
+
+To enroll a Mac, use the owner's Atum account, keep Work enabled in
+**Settings > Devices & Macs**, and connect the desired plan under
+**Settings > Connections > AI plans** on that Mac. The chat model picker's
+**Connect** menu also opens the plan's Connect flow. That flow attempts to
+record assistant consent and add this Mac where the account uses named
+devices. Work then links native Connect and publishes an authenticated
+credential to Shell. Luna's model picker saves a plan and model. The cloud
+runtime uses the conversation's Mac pin or the first staged endpoint by
+name. It falls back to the everyday model when that Mac is unavailable.
+
+The regression failed on the original code because the publisher was
+called before pairing. With the guard, it passed alongside the other five
+focused desktop suites (165 tests total). Verification used Node 24 and
+the lockfile's Vitest 4.1.12 with one worker. The tests ran from a scratch
+copy on the internal disk after the external-volume install stalled.
+The changed source and test files were compared byte for byte before testing.
+Targeted ESLint and `git diff --check` passed.

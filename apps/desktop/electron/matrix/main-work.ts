@@ -520,7 +520,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     const deviceServiceId = deps.deviceServiceId()
     const endpoint = deps.deviceServicesEndpoint()
 
-    if (!running || !active || !scope || !deviceServiceId || !endpoint || workStopping || !host.enabled() || revokedDevices.has(deviceServiceId) ||
+    // Connect's link-state request needs the owner cookie for this Work server.
+    if (!running || nativeOwner !== running || !active || !scope || !deviceServiceId || !endpoint ||
+        workStopping || !host.enabled() || revokedDevices.has(deviceServiceId) ||
         running.accountKey !== scope.accountKey || running.generation !== scope.generation) {return}
 
     const current = () => {
@@ -782,10 +784,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         async openOwnerView(createView, signal) {
           const outcome = await session.openOwnerView(createView, signal)
 
-          // First launch needs the freshly paired owner cookie; the server-ready tick may have preceded it.
           if (outcome.state !== 'failed') {
             const running = outcome.incarnation
-            // The initial server-ready tick can precede the owner cookie on a fresh install.
+            // Pairing makes the owner-authenticated publication and provider reads ready.
             nativeOwner = running
             refreshWorkPublication()
 
