@@ -76,27 +76,19 @@ export function matrixDriveImportPatterns(patterns: readonly string[] = snapshot
 
 /** The import/engine rules, including an excluded ancestor. A directory-only rule must not
  * accidentally label a regular file with that name. */
-let localOnlySignature = ''
-let localOnlyRules: { matcher: RegExp; directoryOnly: boolean }[] = []
+export function createDriveLocalOnlyMatcher(patterns?: readonly string[]) {
+  const rules = matrixDriveImportPatterns(patterns).map(rule => ({
+    matcher: new RegExp(rule.expression, 'iu'), directoryOnly: rule.directoryOnly
+  }))
 
-export function matrixDriveLocalOnly(relative: string, directory: boolean, patterns?: readonly string[]): boolean {
-  const signature = JSON.stringify(patterns ?? snapshot.patterns)
+  return (relative: string, directory: boolean): boolean => {
+    const parts = relative.split('/')
 
-  if (localOnlySignature !== signature) {
-    localOnlyRules = matrixDriveImportPatterns(patterns).map(rule => ({
-      matcher: new RegExp(rule.expression, 'iu'),
-      directoryOnly: rule.directoryOnly
-    }))
-    localOnlySignature = signature
-  }
-
-  const parts = relative.split('/')
-
-  return localOnlyRules.some(rule =>
-    parts.some((_, index) => {
+    return parts.some((_, index) => {
       const isDirectory = index < parts.length - 1 || directory
+      const ancestor = index === parts.length - 1 ? relative : parts.slice(0, index + 1).join('/')
 
-      return (!rule.directoryOnly || isDirectory) && rule.matcher.test(parts.slice(0, index + 1).join('/'))
+      return rules.some(rule => (!rule.directoryOnly || isDirectory) && rule.matcher.test(ancestor))
     })
-  )
+  }
 }

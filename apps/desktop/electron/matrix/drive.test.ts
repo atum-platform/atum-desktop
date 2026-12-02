@@ -3294,3 +3294,43 @@ it('debounces launch and route-switch offline frames, publishes sustained failur
     expect(f.options.spawn).toHaveBeenCalledTimes(1)
   } finally {vi.useRealTimers()}
 })
+
+it('keeps a new listing handle valid when a concurrent Work file open finishes', async () => {
+  const f = fixture()
+  await f.enrolled()
+  const file = path.join(f.root, 'report.txt')
+  writeFileSync(file, 'Fixture')
+  let finish!: (value: string) => void
+  f.options.openPath.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const opening = f.drive.openWorkDeliverable('report.txt', lstatSync(file))
+  expect(f.options.openPath).toHaveBeenCalledWith(file)
+  const listing = await f.drive.read()
+  const row = listing.rows.find(item => item.name === 'report.txt')!
+  finish('')
+  await opening
+
+  await expect(f.drive.open(row.id)).resolves.toBeUndefined()
+  expect(f.options.openPath).toHaveBeenCalledTimes(2)
+})
+
+it.skipIf(!process.env.ATUM_BENCH_DRIVE_LIST)('measures a warm 500-file local directory read', async () => {
+  const f = fixture()
+
+  for (let i = 0; i < 500; i++) {
+    writeFileSync(path.join(f.root, 'Report ' + i + '.txt'), 'Fixture')
+  }
+
+  const first = await f.enrolled()
+  expect(first.rows).toHaveLength(500)
+  const samples = []
+
+  for (let i = 0; i < 18; i++) {
+    const start = performance.now()
+    const view = await f.drive.read()
+    samples.push(performance.now() - start)
+    expect(view.listingStatus).toBe('current')
+    expect(view.rows).toEqual(first.rows)
+  }
+
+  process.stdout.write(`Directory read median ms ${samples.slice(3).toSorted((a, b) => a - b)[7]}\n`)
+})

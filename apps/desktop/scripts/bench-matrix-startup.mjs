@@ -6,13 +6,13 @@ import { pathToFileURL } from 'node:url'
 import { chromium } from '@playwright/test'
 
 const mode = process.argv[2]
-const interactive = mode === '--timeline' || mode === '--roster'
+const interactive = ['--timeline', '--roster', '--drive-list'].includes(mode)
 const builds = process.argv.slice(interactive ? 3 : 2)
 if (!builds.length || builds.length > 2) {
   throw new Error('Pass one or two dist-matrix directories.')
 }
 
-function installFixture() {
+function installFixture(mode) {
   const roomId = '!chat:test'
   const snapshot = {
     state: 'ready',
@@ -42,6 +42,18 @@ function installFixture() {
       }
     },
     retryReadiness: async () => {}
+  }
+  if (mode === '--drive-list') {
+    window.localStorage.setItem('io.atum.drive.layout', 'list')
+    const today = new Date().setHours(12, 30, 0, 0)
+    const rows = Array.from({ length: 500 }, (_, i) => ({
+      id: 'f' + i, name: 'Report ' + i + '.txt', kind: i % 20 ? 'file' : 'folder',
+      size: (i + 1) * 10 ** (i % 9), modifiedAt: i % 2 ? today : 1_700_000_000_000 + i
+    }))
+    window.atumMatrix.drive = {
+      read: async () => ({ state: 'ready', revision: 1, rows, canGoBack: false, truncated: false }),
+      subscribe: () => () => {}
+    }
   }
   window.refreshBenchmarkHistory = (revision, language = 'vi') => {
     const messages = Array.from({ length: 200 }, (_, i) => ({
@@ -146,6 +158,33 @@ async function measureTimeline(page) {
   return timings
 }
 
+async function measureDriveList(page, directory) {
+  const result = await page.evaluate(async () => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const opening = performance.now()
+    document.querySelector('button[aria-label="Atum Drive"]').click()
+    while (!document.querySelector('[data-matrix-drive-item="f499"]')) {
+      if (performance.now() - opening > 10_000) {throw new Error('Drive list did not open')}
+      await frame()
+    }
+    await frame()
+    const openingMs = performance.now() - opening
+    const samples = []
+    for (let index = 1; index <= 16; index++) {
+      const row = document.querySelector('[data-matrix-drive-item="f' + index + '"]')
+      const start = performance.now()
+      row.click()
+      await frame()
+      if (row.getAttribute('aria-selected') !== 'true') {throw new Error('Drive selection did not move')}
+      if (index > 1) {samples.push(performance.now() - start)}
+    }
+    return { openingMs, samples }
+  })
+  assert.equal(await page.getByRole('option').count(), 500)
+  console.log(JSON.stringify({ directory, openingMs: result.openingMs }))
+  return result.samples
+}
+
 async function measure(directory) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH,
     args: ['--allow-file-access-from-files'] })
@@ -154,12 +193,13 @@ async function measure(directory) {
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
     await page.route(/^https?:/, route => route.abort())
-    await page.addInitScript(installFixture)
+    await page.addInitScript(installFixture, mode)
     await page.goto(pathToFileURL(path.resolve(directory, 'matrix.html')).href)
     await page.waitForFunction(() => window.chatReadyMs, undefined, { timeout: 10_000 })
     const latency = await page.evaluate(() => window.chatReadyMs)
     if (interactive) {
-      const timings = mode === '--roster' ? await measureRoster(page) : await measureTimeline(page)
+      const measureInteraction = { '--roster': measureRoster, '--timeline': measureTimeline, '--drive-list': measureDriveList }[mode]
+      const timings = await measureInteraction(page, directory)
       assert.deepEqual(errors, [])
       return timings
     }

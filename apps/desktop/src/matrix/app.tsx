@@ -7536,8 +7536,6 @@ function MatrixAccountView({
   const [driveActive, setDriveActive] = useState(false)
   const [driveDestination, setDriveDestination] = useState<MatrixDriveDestination>('recents')
   const [drivePreviewRequest, setDrivePreviewRequest] = useState<MatrixDrivePreviewRequest>()
-  // Drive is a principal destination. The page itself owns unavailable/setup states.
-  const driveAvailable = true
   // Workplace opens on its list, or straight on a page (the model picker's Advanced options).
   const [workplacePage, setWorkplacePage] = useState<MatrixPageId>()
   // A page Settings › Advanced opened: whose it is, and that its back control returns to Settings
@@ -9931,15 +9929,11 @@ function MatrixAccountView({
                         : null
                     )
                   }}
-                  onOpenDrive={
-                    driveAvailable
-                      ? () => {
-                          setWorkplacePage(undefined)
-                          setWorkplaceActive(false)
-                          setDriveActive(true)
-                        }
-                      : undefined
-                  }
+                  onOpenDrive={() => {
+                    setWorkplacePage(undefined)
+                    setWorkplaceActive(false)
+                    setDriveActive(true)
+                  }}
                   // Routines live on the assistant's own card, which has no page of its own to land on.
                   onOpenRoutines={
                     window.atumMatrix.routines
@@ -10151,16 +10145,12 @@ function MatrixAccountView({
               onClose={closeWorkspace}
               onDriveRequestClose={() => setDrivePreviewRequest(undefined)}
               onExpand={setWorkspaceExpanded}
-              onOpenDrive={
-                driveAvailable
-                  ? () => {
-                      setSettingsTrip(undefined)
-                      setWorkplacePage(undefined)
-                      setWorkplaceActive(false)
-                      setDriveActive(true)
-                    }
-                  : undefined
-              }
+              onOpenDrive={() => {
+                setSettingsTrip(undefined)
+                setWorkplacePage(undefined)
+                setWorkplaceActive(false)
+                setDriveActive(true)
+              }}
               onPercentChange={setWorkspacePercent}
               onTabCountChange={reportWorkspaceTabs}
               percent={workspacePercent}

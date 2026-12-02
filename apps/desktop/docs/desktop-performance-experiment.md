@@ -1,6 +1,6 @@
 # Desktop performance experiment
 
-The experiment starts from desktop 0.20.58 at `8d2658b5`. The objective is to make desktop interactions faster and more reliable while preserving their layout and behavior. Measurements below use disposable fixtures on macOS. They establish costs for these operations. The first startup measurement below covers renderer navigation with a local authenticated-room fixture. Full Electron process launch, production sync and long-session memory require separate evidence.
+The experiment starts from desktop 0.20.58 at `8d2658b5`. The objective is to make desktop interactions faster and more reliable while preserving their layout and behavior. The experiment also removes dead code and unwanted duplicates after tracing production, tooling, test and shared-workspace usage. Measurements below use disposable fixtures on macOS. They establish costs for these operations. The first startup measurement below covers renderer navigation with a local authenticated-room fixture. Full Electron process launch, production sync and long-session memory require separate evidence.
 
 ## Dependency audit
 
@@ -101,4 +101,21 @@ From the desktop workspace:
 ```sh
 ATUM_BENCH_ROSTER=1 ../../node_modules/.bin/vitest run --project ui src/matrix/sdk-conversations.test.ts -t 'measures roster'
 node scripts/bench-matrix-startup.mjs --roster /path/to/baseline/dist-matrix dist-matrix
+```
+
+## Drive directory reads and list selection
+
+Against `70888387`, rereading a warm local directory of 500 real files fell from **21.1 to 6.0 ms** on macOS. This is the median of three alternating run medians, each with three warm-ups and fifteen timed reads. The test checks every row, its order and its opaque handle on each read. Main now reads metadata in batches of 16, matches prior handles by path, device and inode, and applies the latest engine exclusion facts together before publication. Each scan keeps the existing root and child checks, listing cap and partial-listing behavior.
+
+A separate production Chromium fixture opens Drive from the chat rail and displays 500 files and folders with different sizes and timestamps. Median opening time was **214.2 to 176.3 ms** over three alternating launches per build. Changing the selected row took **66.3 to 34.0 ms** across 45 measured selections per build, including two animation frames. The renderer reuses its sorted listing and native date and number formatters. Drive, the consumer file browser, Google write cards and chat attachments share the localized unit formatter; their existing byte scales, precision and fallback behavior remain distinct. All 500 size and date labels matched reference output after locale and time-zone changes, and the final screenshots matched pixel for pixel.
+
+The concurrent-open regression used a real temporary file and a deferred native opener. A directory read could publish the temporary Work open handle and then lose it when Work finished. Work now passes the revalidated file directly to the native opener, and only the directory publisher owns listing handles. The new test failed on the parent and passed after the change.
+
+The old Drive availability hook and its private tests had no runtime or tooling consumers. The current app always offers Drive and tests its unavailable and recovery pages. Removed the unused hook, the constant-true navigation branches, the test-only Recents sorter and the status wrapper that only indexed the copy table. The Recents test continues to assert order and preview through the actual view. The focused native and UI suites passed 604 tests, and the application shell passed 22 additional Drive cases.
+
+From the desktop workspace:
+
+```sh
+ATUM_BENCH_DRIVE_LIST=1 ../../node_modules/.bin/vitest run --project electron electron/matrix/drive.test.ts -t 'measures a warm'
+node scripts/bench-matrix-startup.mjs --drive-list /path/to/baseline/dist-matrix dist-matrix
 ```

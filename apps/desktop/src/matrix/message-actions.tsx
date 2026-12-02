@@ -29,6 +29,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { formatFileUnit } from '@/lib/format'
 import {
   ArrowBackUp,
   Bookmark,
@@ -735,9 +736,7 @@ export function matrixFileSize(bytes: number, locale: string): string {
         ? [Math.max(1, Math.round(bytes / 1024)), 'kilobyte']
         : [Math.round((bytes / (1024 * 1024)) * 10) / 10, 'megabyte']
 
-  return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short', maximumFractionDigits: 1 }).format(
-    value
-  )
+  return formatFileUnit(value, locale, unit, 1)
 }
 
 /** A file: its name and size on a card, and Save (received) or Remove (staged). */
