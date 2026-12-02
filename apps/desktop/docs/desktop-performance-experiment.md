@@ -1,6 +1,6 @@
 # Desktop performance experiment
 
-The experiment starts from desktop 0.20.58 at `8d2658b5`. The objective is to make desktop interactions faster and more reliable while preserving their layout and behavior. Measurements below use disposable fixtures on macOS. They establish costs for these operations. Cold launch, authenticated first paint, scrolling during sync, and long-session memory are still unmeasured.
+The experiment starts from desktop 0.20.58 at `8d2658b5`. The objective is to make desktop interactions faster and more reliable while preserving their layout and behavior. Measurements below use disposable fixtures on macOS. They establish costs for these operations. The first startup measurement below covers renderer navigation with a local authenticated-room fixture. Full Electron process launch, production sync and long-session memory require separate evidence.
 
 ## Dependency audit
 
@@ -35,3 +35,22 @@ ATUM_BENCH_ROOM=1 ../../node_modules/.bin/vitest run --project ui src/matrix/sdk
 A deferred avatar body read reproduced a stale result when its SDK session ended between receipt of HTTP headers and completion of the body read. The shared download now rechecks session liveness before encoding or caching the body. The regression test failed before the fix and passed afterward.
 
 The desktop typecheck, canonical unsigned build and 266 tests across ten focused files passed during the experiment. The browser fixture exercised selection and photo preparation separately from the SDK command benchmark. Installed-client acceptance, release signing and deployment are outside this branch experiment.
+
+
+## Chat renderer startup
+
+The canonical chat build now uses Vite's esbuild minifier on the split JavaScript output. Existing hidden source maps and the original stylesheet are preserved. The shared default for the pages and pet renderers still applies. No new runtime or build dependency was needed.
+
+Against the experimental parent `943d90eb`, the ten JavaScript files referenced by the chat page's script and module-preload tags fell from 11,855,944 to 6,752,453 bytes. In nine alternating fresh-profile Chromium launches per build, median renderer navigation to a visible conversation and writable composer fell from **378.7 to 334.3 ms** (44.4 ms, 11.7%). The OS file cache was warm. Both versions loaded a deterministic in-memory snapshot, with network requests blocked. The clock begins when renderer navigation starts and ends after the composer and transcript appear and two animation frame callbacks have run.
+
+Each launch then rendered a JavaScript code fence, verified Shiki's highlighted tokens and accepted a typed draft. Separate 1100 × 800 screenshots after the draft and code fence rendered were pixel-identical. This covers the previously documented black-window failure in generated code. Main-process initialization, account restoration and real server latency are outside this measurement.
+
+With Playwright Chromium installed, run from the repository root:
+
+```sh
+node apps/desktop/scripts/bench-matrix-startup.mjs /path/to/baseline/dist-matrix apps/desktop/dist-matrix
+```
+
+Set `CHROMIUM_PATH` to use an existing Chromium executable. A single build directory runs the same functional check and reports its own timings.
+
+The canonical build's renderer branding check and 11 focused branding, composition and source-map tests passed. A separate 200-message fixture took about 199 ms median to paint a single updated tail message across 30 cloned snapshots, making transcript refresh the next profiling target.
