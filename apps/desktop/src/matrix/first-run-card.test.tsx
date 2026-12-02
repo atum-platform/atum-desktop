@@ -339,8 +339,11 @@ describe('the welcome and the one Connections list', () => {
     expect(screen.queryByText('Atum isn’t answering yet.')).toBeNull()
   })
 
-  it('Google is one browser trip from its own row, and the first connected source admits first learning once', async () => {
+  it.each(['account', 'source'])('Google takes one browser trip with %s confirmation and admits first learning once', async confirmation => {
     const { google, set, start } = bridge()
+    if (confirmation === 'account') {
+      google.connect.mockResolvedValue({ status: { available: true, accountState: 'ready', sources: [] } })
+    }
     show()
 
     await choose()
@@ -354,6 +357,18 @@ describe('the welcome and the one Connections list', () => {
     await waitFor(() => expect(set).toHaveBeenCalledWith('folders', true))
     expect(start).toHaveBeenCalledOnce()
     expect(google.connect).toHaveBeenCalledOnce()
+  })
+
+  it('keeps Google available to retry when the last connected status is degraded', async () => {
+    const { google, set, start } = bridge()
+    const { status } = await google.status()
+    google.connect.mockResolvedValue({ status: { ...status, degraded: true } })
+    show()
+    await choose()
+    fireEvent.click(within(row('google')!).getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(row('google')!.textContent).toContain('Not available'))
+    expect(set).not.toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
   })
 
   it('Skip the rest marks the open rows skipped and declines learning when nothing was connected', async () => {

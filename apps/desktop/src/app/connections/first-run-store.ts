@@ -16,7 +16,7 @@ import type { MatrixWorkBridge, WorkAgentPlans } from '../../../shared/matrix-wo
 import { WORK_RELAY_PLANS, type WorkRelayPlan, type WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
 import { resetFirstRunAskForTests } from './first-run-controller'
-import { grantAccountPlanUse } from './store'
+import { grantAccountPlanUse, resetAccountConnections } from './store'
 
 /**
  * First-run automatic pick (owner 2026-11-27): while the launch screen shows, read what this Mac already has, choose the
@@ -111,6 +111,7 @@ export function bindFirstRunAccount(next: string | null): void {
     return
   }
 
+  if (account !== null) {resetAccountConnections()}
   generation++
   pending = undefined
   running = undefined

@@ -709,6 +709,19 @@ describe('WorkSurface: native Connect and account consent', () => {
     expect(await surface.readConnections()).toBe(view)
   })
 
+  it('keeps the latest provider screen when ChatGPT preparation finishes late', async () => {
+    const { loads, parts, surface } = navigable()
+    let prepared!: () => void
+    const pending = new Promise<void>(resolve => { prepared = resolve })
+    surface.attach({ ...parts, prepareChatGptConnect: () => pending })
+    await surface.open()
+    const first = surface.openPlanConnect('codex')
+    await surface.openPlanConnect('claude')
+    prepared()
+    await first
+    expect(loads).toEqual(['http://127.0.0.1:61275/settings/providers?instanceId=claudeAgent'])
+  })
+
   it('keeps the setup offer and waits for custody retirement before navigating', async () => {
     const { loads, parts, surface } = navigable()
 

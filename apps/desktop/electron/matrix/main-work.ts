@@ -34,13 +34,13 @@ import {
   type WorkSurfaceParts
 } from '../work/surface'
 import { readAccountConnections } from '../work/surface/account-connections'
-import { readLocalPlanStates, setupWorkLocalPlan } from '../work/surface/local-plans'
+import { projectLocalPlanStates, setupWorkLocalPlan } from '../work/surface/local-plans'
 import { watchWorkModelDefault } from '../work/surface/model-default'
 import { projectPlanCapabilities, projectPlanLabels } from '../work/surface/plan-capabilities'
 import { type PlanCapabilities, WorkPlanFacts } from '../work/surface/plan-facts'
-import { readPlanUsage } from '../work/surface/plan-usage'
+import { projectPlanUsage } from '../work/surface/plan-usage'
 import { createWorkConsentClient, deviceServiceCall } from '../work/surface/platform'
-import { readWorkProviders } from '../work/surface/provider-config'
+import { readCurrentWorkProviders, readWorkProviders } from '../work/surface/provider-config'
 import { createOwnerRelay } from '../work/surface/relay'
 
 import type { WorkDeliverables } from './work-deliverable'
@@ -777,6 +777,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
     const consentFor = () => createWorkConsentClient(options())
 
+    const readProviders = () => readCurrentWorkProviders(
+      bound,
+      () => !workStopping && host.enabled() ? host.current() : null,
+      deps.sessionFromPartition(partitionFor(bound.key))
+    )
+
     return {
       session: {
         async openOwnerView(createView, signal) {
@@ -808,15 +814,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       },
       enabled: () => !workStopping && host.enabled(),
       readAccess: () => readWorkAccess(deps.model, deps.wallet),
-      async readPlanUsage() {
-        const running = host.current()
-
-        if (!running || !host.enabled()) {return []}
-
-        const reports = await readPlanUsage(running.origin, deps.sessionFromPartition(partitionFor(running.accountKey)))
-
-        return host.current() === running ? reports : []
-      },
+      readPlanUsage: async () => projectPlanUsage(await readProviders(), Date.now()),
       prepareChatGptConnect: () => deps.prepareChatGptConnect(),
       readConnections: () => readAccountConnections({
         endpoint: () => deps.deviceServicesEndpoint(),
@@ -826,9 +824,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       }),
       // First run: the four connections and T3's plan names. Local to this Mac; never reported to the account.
       readPlanLabels: async () => currentNativePlans(bound)?.labels ?? {},
-      readLocalPlans: () => readLocalPlanStates(
-        host.current(), bound, deps.sessionFromPartition(partitionFor(bound.key)), () => host.current()
-      ),
+      readLocalPlans: async () => projectLocalPlanStates(await readProviders()),
       async setupLocalPlan(plan, action) {
         const running = host.current()
 

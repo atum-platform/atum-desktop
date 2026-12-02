@@ -8,6 +8,7 @@ import {
   matrixFolderAccessSelection,
   type MatrixFolderAccessView
 } from '../../shared/matrix-folder-access'
+import { firstRunGoogleConnected } from '../../shared/matrix-google-connections'
 import { type MatrixGoogleAssistantAccess, matrixGoogleConnectOffered } from '../../shared/matrix-google-tools'
 import type { MatrixPermissionsSnapshot } from '../../shared/matrix-permissions'
 
@@ -289,9 +290,8 @@ export function useFirstRunSources({
 
       if (row.kind === 'google' && matrixGoogleConnectOffered(googleAssistant)) {
         const result = await bridge.googleConnections?.connect('google')
-        const connected = result?.status?.sources.some(item => item.state === 'connected' && item.enabled)
 
-        if (!connected) {
+        if (!firstRunGoogleConnected(result?.status)) {
           step(gate, result?.error === 'cancelled' || result?.error === 'denied' ? 'denied' : 'unavailable')
 
           return

@@ -49,6 +49,12 @@ export interface MatrixGoogleConnectionStatus {
   degraded?: boolean
 }
 
+/** First-run confirmation from the account service or a connected source on an older host. */
+export function firstRunGoogleConnected(status: MatrixGoogleConnectionStatus | null | undefined): boolean {
+  return Boolean(status && !status.degraded && (status.accountState === 'ready' ||
+    status.sources.some(source => source.state === 'connected' && source.enabled)))
+}
+
 export type MatrixGoogleConnectionResult =
   | { status: MatrixGoogleConnectionStatus; error?: undefined }
   | { status: null; error: MatrixGoogleConnectionError }

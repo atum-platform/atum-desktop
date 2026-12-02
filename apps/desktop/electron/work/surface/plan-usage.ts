@@ -2,8 +2,6 @@ import { z } from 'zod'
 
 import type { WorkRelayLimit } from '../../../shared/matrix-work-relay'
 
-import { readWorkProviders } from './provider-config'
-
 const usageWindow = z.object({
   usedPercent: z.number().min(0).max(100),
   resetsAt: z.string().optional(),
@@ -61,8 +59,4 @@ export function projectPlanUsage(providers: unknown, now: number): WorkRelayLimi
       observedAt, usedPercent, resetsAt
     }]
   })
-}
-
-export async function readPlanUsage(origin: string, owner: Parameters<typeof readWorkProviders>[1]): Promise<WorkRelayLimit[]> {
-  return projectPlanUsage(await readWorkProviders(origin, owner), Date.now())
 }

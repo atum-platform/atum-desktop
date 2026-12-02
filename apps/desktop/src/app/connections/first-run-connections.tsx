@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
+import { $work } from '@/app/work/store'
 import { useI18n } from '@/i18n'
 import { Check, CheckCircle2, ChevronRight, Laptop } from '@/lib/icons'
 import { cn } from '@/lib/utils'
@@ -37,8 +38,9 @@ import {
 } from './first-run-controller'
 import { FIRST_RUN_PROVIDER_NAMES, firstRunConnectionsCopy, type FirstRunConnectionsWords } from './first-run-copy'
 import { $firstRunJustReady, $firstRunLabels, $firstRunOpenCodeGo, requestFirstRunRepick } from './first-run-store'
-import { $accountConnections, $accountConnectProgress, type AccountConnectProgress, continueAccountConnect } from './store'
-import { accountPlanRow, accountPlanUse } from './view'
+import { $accountConnectProgress, type AccountConnectProgress, continueAccountConnect } from './store'
+import { useAccountConnections } from './use-account-connections'
+import { accountPlanMacNames, accountPlanRow, accountPlanUse } from './view'
 
 /** The owner's order (2026-11-27): ChatGPT, Claude, Antigravity, OpenCode. Ready rows rise to the top, as in T3's Agents list. */
 const ROW_ORDER: readonly FirstRunProvider[] = ['codex', 'claude', 'antigravity', 'opencode']
@@ -71,10 +73,14 @@ export function firstRunRows(
   const rows = ROW_ORDER.map((provider): FirstRunRow => {
     const fact = labels?.[provider]
 
-    const ready =
-      provider === 'opencode' ? opencodeGo : accountPlanUse(accountPlanRow(account, provider), fact) === 'ready'
+    const row = provider === 'opencode' ? undefined : accountPlanRow(account, provider)
+    const ready = row ? accountPlanUse(row, fact) === 'ready' : opencodeGo
 
     if (ready) {
+      if (row?.state === 'stale' && fact?.state !== 'ready') {
+        return { provider, state: 'ready', line: copy.lastSeen(accountPlanMacNames(row, copy.groups.mac)) }
+      }
+
       const label = provider === 'opencode' && opencodeGo ? 'OpenCode Go' : fact?.label
       const free = provider !== 'opencode' && firstRunTier(provider, fact?.label) === 'free'
 
@@ -456,7 +462,7 @@ export function FirstRunConnections({
   const opencodeGo = useStore($firstRunOpenCodeGo)
   const progress = useStore($accountConnectProgress)
   const justReady = useStore($firstRunJustReady)
-  const account = useStore($accountConnections)
+  const account = useAccountConnections(useStore($work)?.planStatusRevision)
   const [keySheet, setKeySheet] = useState(false)
   const settingsWords = settingsIndexCopy(locale)
   const googleNotice = usesAtumFree ? matrixGoogleFreeWarning(locale) : undefined

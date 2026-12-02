@@ -11,7 +11,7 @@ import type { MatrixWorkPlanConsent } from '../../../shared/matrix-work'
 import { AccountSubscriptionsSection } from './connections-section'
 import { FirstRunConnections } from './first-run-connections'
 import { $firstRunOpenCodeGo, bindFirstRunAccount, resetFirstRunForTests } from './first-run-store'
-import { $accountConnections, $accountConnectProgress, resetAccountConnectionsForTest } from './store'
+import { $accountConnections, $accountConnectProgress, resetAccountConnections } from './store'
 import { accountPlanRow, accountPlanUse } from './view'
 
 /**
@@ -62,7 +62,7 @@ const settingsAction = (plan: string) =>
 
 beforeEach(() => {
   resetFirstRunForTests()
-  resetAccountConnectionsForTest()
+  resetAccountConnections()
   window.localStorage.clear()
   bindFirstRunAccount('@lan:atum.chat')
   $matrixSettingsRequest.set(null)
@@ -94,6 +94,7 @@ describe('one account projection', () => {
 
     await waitFor(() => expect(settingsUse('claude')).toBe('ready'))
     expect(firstChatState('claude')).toBe('ready')
+    expect(within(firstChat()).getByText('Last seen on Mac mini')).toBeTruthy()
     expect(firstChatState('codex')).toBe('ready')
     expect(settingsUse('codex')).toBe('ready')
     expect(firstChatState('antigravity')).toBe('connect')

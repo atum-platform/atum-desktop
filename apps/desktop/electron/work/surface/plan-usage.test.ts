@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 
 import { expect, it, vi } from 'vitest'
 
-import { projectPlanUsage, readPlanUsage } from './plan-usage'
+import { projectPlanUsage } from './plan-usage'
+import { readWorkProviders } from './provider-config'
 
 const frames = JSON.parse(readFileSync(new URL('./fixtures/t3-plan-config.json', import.meta.url), 'utf8'))
 const now = Date.UTC(2026, 10, 23, 8)
@@ -61,7 +62,7 @@ it('exchanges the pinned plan config frames using the loopback owner ticket', as
   vi.spyOn(Date, 'now').mockReturnValue(now)
 
   try {
-    expect(await readPlanUsage(origin, owner)).toMatchObject([{ plan: 'codex', usedPercent: 45 }])
+    expect(projectPlanUsage(await readWorkProviders(origin, owner), now)).toMatchObject([{ plan: 'codex', usedPercent: 45 }])
     expect(owner.fetch).toHaveBeenCalledWith(`${origin}/api/auth/websocket-ticket/rpc`,
       expect.objectContaining({ method: 'POST', credentials: 'include', redirect: 'error' }))
     expect(connect).toHaveBeenCalledWith('ws://127.0.0.1:8137/ws?orchestrationProtocol=2&wsTicket=fixture-ticket')

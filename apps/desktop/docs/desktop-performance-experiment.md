@@ -180,3 +180,33 @@ Native Work status labeling and relay eligibility share the same subscription-lo
 Remaining acceptance includes a newly registered account completing a real provider authorization and first provider-backed response, accurate freshness for stale remote-Mac connections, and end-to-end latency through the installed Desktop and Work pair. The companion source is inspected at the pinned revision; this change lands in Desktop's integration and onboarding code.
 
 Verification used the packaged 0.1.26 Work executable with a verified binary digest, a temporary empty home, and loopback pairing. Desktop read the real Work provider inventory, saw Codex in the inventory, and correctly offered no subscription-backed default on that clean home. A separate fixture verified late paid-plan discovery, coalesced notifications, no duplicate consent, and primary-before-secondary selection. The full renderer suite passed 12,279 cases with one existing jsdom tooltip-focus skip. The first-run/Work focused run passed 333 cases before the additional greeting-order and custom-endpoint assertions. The complete installed signup-to-paid-reply journey still needs a disposable authorized provider account. The older full-window playground scenario did not expose the Connections list after orientation in the baseline either; the pixel checks here exercise the real Connections component directly.
+
+### Work reads and first-signup acceptance
+
+The two Desktop consumers of Work provider status (plan usage and local plan availability) now share an in-flight read for the same paired Work process. A later request opens a new ticket, an account or process change discards the old response, and an explicit provider refresh always runs its own probe. That refresh uses the pinned Work API's on-demand workspace option. Desktop needs provider auth, models and usage for this screen. The Work executable and its revision stay at 0.1.26.
+
+| Simultaneous callers | Previous median | Shared read median | Owner requests |
+| --- | ---: | ---: | ---: |
+| 2 | 13.6 ms | 8.7 ms | 2 → 1 |
+| 10 | 45.2 ms | 7.4 ms | 10 → 1 |
+
+Each measurement timed the whole batch on the same packaged Work process with a paired, empty temporary home. Three warm-ups preceded ten timed batches per implementation and concurrency level, alternating order. Every response contained the Codex provider. Ten concurrent callers are a stress case. The two-caller case represents the two consumers overlapping. In a separate single-read experiment, a compact config stream took 7.66 ms versus 7.52 ms for the existing RPC. Desktop retains the existing RPC.
+
+Connect now checks for a sign-in immediately after the provider screen opens. An already-connected plan can complete on the first response, saving the previous fixed three-second wait. An outstanding sign-in keeps its existing polling interval. Switching accounts clears the plan registry, sheet and pending consent work. A superseded provider screen or late consent response cannot replace the current one. First chat and Settings read the same account registry. A plan last seen only on another Mac now names that Mac in the first chat while retaining the account's saved connection.
+
+Google onboarding and the native Desktop connection handler share the same confirmation rule. They accept a confirmed account even when the legacy per-service list is empty. A degraded response leaves Connect available for retry. The older per-service confirmation still works. The first chat uses the existing account consent and first-learning flow.
+
+The full-window playground now models the cloud primary assistant, a reply to the actual welcome seed and the Work selection bridge. Its screenshot runner drives orientation, the greeting and “Choose what to connect” on fresh storage. It checks Claude only, ChatGPT only, both paid, neither, free only, sign-in in progress, a remote last-seen plan, Vietnamese, and Google account confirmation with no legacy sources. All nine scenarios passed in both light and dark mode with network requests disabled. On seven comparable cases per theme, all 14 Connections blocks matched the previous renderer pixel for pixel. Twelve whole windows also matched exactly. In the other two, fewer than 750 of 5,184,000 pixels differed, on icon and panel edges outside the block.
+
+The paid accounts, Google consent and welcome reply in the window runs are fixtures. The Work pairing and provider inventory in the binary test are real. A newly registered account completing live provider authorization and receiving a paid-model reply remains unverified. The measured speedups apply to provider-status reads and removal of the initial polling delay.
+
+For the paid-Claude full-window fixture, the median from renderer navigation through orientation dismissal, the greeting and a visible ready plan was 1,394.3 ms at `7b79d1cb` and 1,393.4 ms on this change, with the same window fixture for both. Each used nine measured fresh profiles after three warm-ups in alternating order. The matching times describe the renderer path with a fixture reply.
+
+To repeat the real binary contract and offline window checks from `apps/desktop`:
+
+```sh
+ATUM_WORK_T3_BIN=/path/to/work-runtime/t3 ../../node_modules/.bin/vitest run --project electron electron/work/session/real-t3.integration.test.ts
+node scripts/first-run-connections-shots.mjs file:///path/to/built-playground /tmp/atum-first-run-shots /path/to/chromium
+```
+
+The complete desktop UI suite passed 12,282 tests, including the ten real-crypto device approval cases, with three skips. The focused Work, Google and first-run run passed 471 cases. Its two opt-in packaged sidecar cases passed separately with the installed resources and a disposable OS home. The packaged test fixture now waits for child exit before deleting its temporary home after an observed teardown race. Desktop typechecking, the production Matrix build and changed-file lint error checks passed.

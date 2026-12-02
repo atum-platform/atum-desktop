@@ -10,13 +10,13 @@ import { FirstRunConnections, firstRunEffectivePresentation, firstRunJoin, first
 import { $firstRunAsk } from './first-run-controller'
 import { FIRST_RUN_CONNECTIONS_COPY, firstRunConnectionsCopy } from './first-run-copy'
 import { $firstRunLabels, $firstRunOpenCodeGo, resetFirstRunForTests } from './first-run-store'
-import { $accountConnectProgress, resetAccountConnectionsForTest } from './store'
+import { $accountConnectProgress, resetAccountConnections } from './store'
 
 const en = firstRunConnectionsCopy('en')
 
 beforeEach(() => {
   resetFirstRunForTests()
-  resetAccountConnectionsForTest()
+  resetAccountConnections()
 })
 
 describe('first-run Connections rows', () => {
@@ -96,7 +96,7 @@ describe('first-run Connections rows', () => {
   it('has every new list line in all five languages, each under 60 characters', () => {
     for (const words of Object.values(FIRST_RUN_CONNECTIONS_COPY)) {
       const lines = [
-        words.greetingRetrying, words.greetingQuiet('Atum'), words.tryAgain, words.groups.plans, words.groups.accounts,
+        words.lastSeen('Mac mini'), words.greetingRetrying, words.greetingQuiet('Atum'), words.tryAgain, words.groups.plans, words.groups.accounts,
         words.groups.mac, words.cloudLine('Atum'), words.skipRest, words.skipped, words.connecting, words.notAllowed,
         words.unavailable, words.openSettings, words.restart, words.failed, words.macReach('Atum'), words.macReachLine,
         words.macReachPassword, words.fullDiskLine

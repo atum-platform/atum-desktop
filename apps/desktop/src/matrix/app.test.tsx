@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FIRST_RUN_GREETING_RETRY_MS } from '@/app/connections/first-run-controller'
 import { $firstRunPick, resetFirstRunForTests } from '@/app/connections/first-run-store'
-import { resetAccountConnectionsForTest } from '@/app/connections/store'
+import { resetAccountConnections } from '@/app/connections/store'
 import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
 import { $appViewOverlayCount } from '@/store/app-view-overlay'
 import { $bindings, resetAllBindings, setBinding } from '@/store/keybinds'
@@ -438,7 +438,7 @@ function promotedMainSnapshot(): MatrixSnapshot {
 
 beforeEach(() => {
   resetAllBindings()
-  resetAccountConnectionsForTest()
+  resetAccountConnections()
   // The first-run automatic pick and the greeting's once-per-room marker start fresh.
   resetFirstRunForTests()
   resetFirstRunGreetingForTests()

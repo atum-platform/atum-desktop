@@ -8,14 +8,14 @@ import type { MatrixWorkPlanConsent } from '../../../shared/matrix-work'
 
 import { AccountSubscriptionsSection } from './connections-section'
 import { $firstRunAutoEnabled, $firstRunRepick, bindFirstRunAccount, resetFirstRunForTests } from './first-run-store'
-import { $accountConnections, resetAccountConnectionsForTest } from './store'
+import { $accountConnections, resetAccountConnections } from './store'
 
 const on: MatrixWorkPlanConsent = { state: 'on', agents: [], eligible: [], macs: [], alsoWhenScheduled: true, grantedAt: 1 }
 const off: MatrixWorkPlanConsent = { ...on, state: 'off' }
 
 beforeEach(() => {
   resetFirstRunForTests()
-  resetAccountConnectionsForTest()
+  resetAccountConnections()
   window.localStorage.clear()
   bindFirstRunAccount('@an:atum.chat')
 })
