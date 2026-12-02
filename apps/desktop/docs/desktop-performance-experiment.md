@@ -127,3 +127,11 @@ The repository's `legacy-dependency-closure.mjs` identified one retained legacy 
 Removed two repeated model-client workspace declarations from the package manifest and synchronized lockfile metadata. npm enumerated the same nine workspaces before and after, and a structural comparison verified every locked package and dependency edge stayed the same.
 
 The inventory now follows the SDK window's generated JavaScript back to its TypeScript entry. It also records unresolved relative imports per import, even when an earlier import in the file resolved. Comparing to the canonical SDK bundle's source map found 183 local compiled sources. The old product closure missed 70 of them; the corrected closure contains all 183.
+
+## Retired Matrix presentation code
+
+Starting from `6cd35aa3`, checked modules outside the corrected Matrix build graph against references in other workspaces, fixtures, generated catalogs and design tests. Removed the disconnected agent-content dialog and summary, the old alias settings screen, the unused cloud enrollment error mapper and a pet-engine re-export shim. The mobile design contract consumes the agent-content copy table, and the native importer still uses the shared content types. Both remain available.
+
+The live profile and assistant card use `MatrixHandleEditor`. Its tests now exercise the editor directly, retaining the checks for personal and assistant handle edits, confirmation, pending-intent recovery and late replies after switching targets or accounts. The pet tests now import the shared engine directly.
+
+The canonical build and desktop typecheck passed. Fifteen focused suites passed 1,028 tests. The chat entry matched the parent bundle byte-for-byte after substituting the stylesheet filename. The stylesheet diff removed two utility rules formerly detected in the retired sources; neither class occurs in any emitted JavaScript entry or chunk. Screenshots of the built conversation fixture matched after locale and time-zone changes. This cleanup reduces maintenance surface; there is no measured runtime speedup attributed to it.

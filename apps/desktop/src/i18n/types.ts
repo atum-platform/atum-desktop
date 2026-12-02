@@ -66,7 +66,7 @@ export interface Translations {
     title: string
     /** Settings' one switch: whether assistants may use this Mac (enrolls it; 0.19.4 Q4). */
     allowMac: string
-    /** "Let assistants use this Mac" did not enroll it: what to do (src/matrix/cloud-failure.ts). */
+    /** "Let assistants use this Mac" did not enroll it: what to do. */
     enrollFailure: {
       signed_out: string
       not_ready: string
