@@ -41,6 +41,7 @@ import { $founderDraftOpen, closeFounderDraft, openFounderDraft, openFounderProf
 import { FounderProfileSheet } from './founder/profile-sheet'
 import { useLaunchCopy } from './launch-copy'
 import { MatrixMemberAvatar } from './member-avatar'
+import { matrixDateTime, matrixRosterTime } from './message-time'
 import { directPartner } from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
 import { chatRowHandle, personHandleText } from './person-handle-line'
@@ -156,14 +157,19 @@ function RosterWorking({ id, label }: { id?: string; label: string }) {
 interface RosterLinesProps {
   /** Drawn right after the name, never cut off with it: a verification mark. */
   adornment?: ReactNode
+  /**
+   * When the chat last spoke (its latest message's time), at the first line's right edge, as
+   * iMessage and Telegram show it (owner 2026-12-03). Absent for a chat with no messages and for
+   * a stand-in line, which is no one's message.
+   */
+  at?: number
   badge: MatrixRosterBadge
   badgeId?: string
   invited?: boolean
   muted?: boolean
   /**
-   * Where an assistant works (owner 2026-11-29): the second line's right edge, under the badge,
-   * which moves up beside the name. The preview truncates before it; it holds the corner on its
-   * own when there is no preview. Rows without a place keep the badge on the second line.
+   * Where an assistant works (owner 2026-11-29): the second line's right edge, with the badge just
+   * before it (Telegram: time top right, badge bottom right). The preview truncates before both.
    */
   place?: ReactNode
   preview?: string
@@ -172,6 +178,8 @@ interface RosterLinesProps {
   previewId?: string
   title: ReactNode
   titleClassName?: string
+  /** The roster clock's minute, so "14:32" becomes "Mon" once the day turns. */
+  now?: number
   /** Who is at work here, when an assistant's turn is running: the atom takes the time's place. */
   working?: string
   /** The current step replaces the stale latest-message preview while work is running. */
@@ -179,13 +187,15 @@ interface RosterLinesProps {
   workingId?: string
 }
 
-/** A chat's row: name and time on top, its latest message and badge under them. */
+/** A chat's row: name and time on top, its latest message and badge under them (Telegram). */
 function RosterLines({
   adornment,
+  at,
   badge,
   badgeId,
   invited,
   muted,
+  now,
   place,
   preview,
   previewHandle,
@@ -196,12 +206,24 @@ function RosterLines({
   workingPreview,
   workingId
 }: RosterLinesProps) {
+  const { locale } = useI18n()
   const conversation = useConversationCopy()
   const roster = useRosterCopy()
   const unread = badge !== null
+  const time = at === undefined ? undefined : matrixRosterTime(at, locale, now)
 
-  // A row carries no time (Atum Kit, FlowChat): only an assistant at work shows its atom there.
-  const clock = working ? <RosterWorking id={workingId} label={working} /> : null
+  // The latest message's time at the top right; an assistant at work shows its atom there instead.
+  const clock = working ? (
+    <RosterWorking id={workingId} label={working} />
+  ) : time ? (
+    <time
+      className="shrink-0 text-(length:--atum-t-label) leading-(--atum-lh-label) text-(--atum-ink-muted) tabular-nums"
+      data-roster-time
+      dateTime={matrixDateTime(at!)}
+    >
+      {time}
+    </time>
+  ) : null
 
   const marks = (
     <>
@@ -247,7 +269,6 @@ function RosterLines({
           name
         )}
         {clock}
-        {place && (badge || muted || invited) && <span className="flex shrink-0 items-center gap-1.5 self-center">{marks}</span>}
       </span>
       {(place || workingPreview || preview || badge || muted || invited) && (
         <span className="flex min-h-(--atum-unread-pill) min-w-0 items-center gap-1.5">
@@ -259,13 +280,12 @@ function RosterLines({
           >
             {workingPreview ?? preview}
           </span>
-          {place ? (
-            // As wide as the one-digit badge above it, sharing its right edge, so the icon sits under it.
+          {marks}
+          {place && (
+            // As wide as a one-digit badge, so every assistant's icon keeps one right edge.
             <span className="flex w-(--atum-unread-pill) shrink-0 items-center justify-center" data-roster-place>
               {place}
             </span>
-          ) : (
-            marks
           )}
         </span>
       )}
@@ -407,6 +427,8 @@ function MatrixRoomRow({
   const latest = matrixRosterPreview(room, roster, chat.messageDeleted)
   const handleLine = subtitle ? undefined : chatRowHandle({ handle, hasMessages: Boolean(room.preview), name: title, searching })
   const preview = subtitle ?? handleLine ?? latest ?? emptyPreview
+  // The time dates the latest message, so it shows only while that message is the second line.
+  const at = latest && preview === latest ? room.preview?.at : undefined
   // Someone Atum marks (an official or verified account), by their exact id: never a name.
   const partner = snapshot.identity ? directPartner(room, snapshot.identity.userId) : undefined
   const tier = partner ? accountVerificationTier(snapshot.officialAccounts, partner) : null
@@ -449,14 +471,15 @@ function MatrixRoomRow({
             ))}
           <RosterLines
             adornment={mark}
+            at={at}
             badge={badge}
             badgeId={badgeId}
             invited={room.membership === 'invite'}
             muted={room.muted}
+            now={now}
             preview={preview}
             previewHandle={Boolean(handleLine)}
             previewId={previewId}
-            // A stand-in line (the Founder's "Atum founder") is no one's message: no time beside it.
             title={
               <>
                 {title}
@@ -562,9 +585,11 @@ function MatrixAppBotRow({
           )}
           <RosterLines
             adornment={tier ? <VerifiedMark subject="app" tier={tier} /> : undefined}
+            at={latest && preview === latest ? shown?.preview?.at : undefined}
             badge={badge}
             badgeId={badgeId}
             muted={shown?.muted}
+            now={now}
             preview={preview}
             previewId={previewId}
             title={app.bot.display_name}
@@ -1229,8 +1254,11 @@ export function MatrixRosterConversations({
                     <RosterAgentLines
                       accountUserId={snapshot.identity?.userId}
                       agent={agent}
+                      // Its chat's latest message, even under a status line: the row still dates it.
+                      at={searchHandle ? undefined : spoken?.preview?.at}
                       badge={badge}
                       badgeId={badgeId}
+                      now={now}
                       placeId={placeId}
                       preview={searchHandle ?? pausedHire?.[0] ?? statusLine ?? preview ?? agent.title}
                       previewId={statusId ?? previewId}
