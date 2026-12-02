@@ -159,3 +159,11 @@ Built the experiment's original renderer from the committed `8d2658b5` source ar
 | Select a file in that list | 53.2 ms | 33.9 ms | 1.57× |
 
 The nine-launch startup run and three-run interaction comparisons include the browser and render frame boundaries described above. They exclude the Electron main process, remote services and real-account restoration. None of these end-to-end renderer medians reached 10×. Timeline updates still consumed the most time among measured interactions after startup and opening Drive.
+
+## Renderer regression sweep and assistant-ui repository adapter
+
+The full renderer suite on `742e02cf` completed all 941 files, including the separately scheduled device-approval integration. It passed 12,272 cases. The three skipped cases were two opt-in timing fixtures and a jsdom tooltip-focus case.
+
+The retained desktop chat view uses an adapter for branchable assistant-ui repositories. Its implementation repeated native capability calculation, adapter state updates, optimistic-message construction and subscriber notifications, including casts to private runtime fields. The pinned assistant-ui core (0.2.19) already performs those operations. The adapter now delegates them to core and keeps a fast clear for a new repository with no messages in common with the previous session. An unchanged repository or an ordinary append avoids the disjoint-history check. An overlap anywhere in the repository leaves reconciliation to core.
+
+A local comparison exercised seven transitions, including a branch change, running state, an optimistic answer, an empty session and a switch to a disjoint transcript. Visible and exported messages agreed across the old adapter, stock core and the reduced adapter. In a separate 500-message switch fixture, the previous adapter and reduced adapter took roughly 0.9 ms each; stock core took about 6 ms. These are runtime-core operations. The canonical Matrix renderer uses the stock array adapter already, so this cleanup carries no Matrix paint-time speedup claim. The adapter shrank from 207 to 80 lines. A retained regression covers overlapping branches and persistence across a pending answer and a session switch.
