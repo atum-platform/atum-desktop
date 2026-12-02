@@ -55,9 +55,20 @@
   color: var(--atum-ink);
 }
 
-/** Preserve user-visible identity, state and recovery behavior across connection changes. */
+/* The day line on a ground is the phone's (atum-mobile `DayDividerRow.swift`): Atum's own ground in the
+   column's Kit tone as the pill, the Kit hairline across, soft caption words. Not the pack's ground or ramp:
+   a navy pill with a bright rim read as part of the art. */
 .atum-shell [data-atum-chat][data-atum-look='pack'] .atum-divider {
-  --divider-ground: var(--look-scrim, var(--look-base));
+  --divider-ground: var(--ak-ground);
+}
+
+.atum-shell [data-atum-chat][data-atum-look='pack'] .atum-divider-line {
+  background: var(--ak-line);
+}
+
+.atum-shell [data-atum-chat][data-atum-look='pack'] .atum-divider-pill {
+  border-color: var(--ak-line);
+  color: var(--ak-ink-2);
 }
 
 /* A notice on a ground is window UI on its own opaque material, never ink on the ground. */
@@ -110,12 +121,23 @@
   color: var(--atum-ink-muted);
 }
 
-/* On a ground the composer is the kit's own glass in the ground's tone: the chat column carries
-   `.ak-dark` or `.ak-light` (app.tsx), so `--ak-glass` is already the right material (FlowAppLook:
-   dark glass on a dark ground). Its radius, type, rim, shadow and blur stay Atum's; its plate is
-   the kit glass instead of the window composer's white. */
+/* On a ground the composer is the phone's glass (owner 2026-12-03; atum-mobile `Composer.swift`
+   `LiveGlass`): a veil over the art, so the ground shows through it. On a dark ground that is a light
+   tint (`--look-glass`, resolve-look.ts `chatGlassStyle`), never the Kit's grey dark plate; on a light
+   ground it is the Kit's light glass. Words keep the column's Kit tone (app.tsx), so the input and its
+   placeholder are light on a dark ground. Radius, type, shadow and blur stay Atum's. */
 .atum-shell [data-atum-chat][data-atum-look='pack'] [data-matrix-kit-composer] [data-slot='composer-surface'] {
-  background: var(--ak-glass);
+  background: var(--look-glass, var(--ak-glass));
+  box-shadow:
+    inset 0 0 0 0.5px var(--look-glass-edge, var(--ak-glass-edge)),
+    inset 0 1px 0 var(--ak-glass-rim),
+    var(--ak-shadow-2);
+  -webkit-backdrop-filter: var(--ak-blur);
+  backdrop-filter: var(--ak-blur);
+}
+
+.atum-shell [data-atum-chat][data-atum-look='pack'] [data-matrix-kit-composer] [data-slot='composer-fill'] {
+  background: transparent;
 }
 
 .atum-shell [data-atum-look-colors] [data-matrix-kit-composer] .ak-iconbtn--primary {
@@ -208,6 +230,11 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
+  .atum-shell [data-atum-chat][data-atum-look='pack'] [data-matrix-kit-composer] [data-slot='composer-surface'] {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
   .atum-shell [data-atum-chat][data-atum-look='pack'] [data-matrix-kit-composer] [data-slot='composer-fill'] {
     background: var(--ak-raised) !important;
     -webkit-backdrop-filter: none;
