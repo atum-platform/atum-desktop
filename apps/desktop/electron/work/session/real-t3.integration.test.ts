@@ -7,6 +7,9 @@ import { createInterface } from 'node:readline'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { pickWorkSubscription, projectPlanLabels } from '../surface/plan-capabilities'
+import { readWorkProviders } from '../surface/provider-config'
+
 import { workSessionPaths } from './paths'
 import { resetAuth } from './reset'
 import { createPairingGrantLookup, createT3AuthCli } from './t3-auth'
@@ -108,6 +111,31 @@ async function waitUp(origin: string) {
 }
 
 describe.skipIf(!T3)('against the real pinned t3 binary', () => {
+  it('reads native provider status through the Desktop bridge on a fresh Work home', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-first-signup-'))
+    dirs.push(root)
+    mkdirSync(join(root, 'os'), { recursive: true })
+    const server = await startServer(root)
+    try {
+      await waitUp(server.origin)
+      const grant = new URLSearchParams(new URL(server.url).hash.slice(1)).get('token')!
+      const session = await exchange(server.origin, grant)
+      expect(session.status).toBe(200)
+      expect(session.cookie).toBeTruthy()
+      const providers = await readWorkProviders(server.origin, {
+        fetch: (input, init) => fetch(input, { ...init, headers: { cookie: session.cookie! } })
+      })
+      expect(Array.isArray(providers)).toBe(true)
+      if (!Array.isArray(providers)) {throw new Error('Work provider inventory unavailable')}
+      expect(providers.map(provider => provider.instanceId)).toContain('codex')
+      expect(Object.values(projectPlanLabels(providers)).some(row => row.state === 'ready')).toBe(false)
+      expect(pickWorkSubscription(providers)).toBeUndefined()
+    } finally {
+      server.child.kill('SIGTERM')
+      await server.exited
+    }
+  }, 60_000)
+
   it('finds the hidden startup grant by its token, revokes it while the server runs, and resets a stopped home', async () => {
     const root = mkdtempSync(join(tmpdir(), 'work-real-t3-'))
     dirs.push(root)

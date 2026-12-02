@@ -66,6 +66,7 @@ export const $firstRunAutoEnabled = atom<boolean>(true)
 /** Rows that just turned Ready after a Connect, for their brief tint. */
 export const $firstRunJustReady = atom<ReadonlySet<FirstRunProvider>>(new Set())
 
+let generation = 0
 let account: string | null = null
 let record: FirstRunRecord = { ...EMPTY }
 
@@ -110,7 +111,13 @@ export function bindFirstRunAccount(next: string | null): void {
     return
   }
 
+  generation++
+  pending = undefined
+  running = undefined
   account = next
+  $firstRunLabels.set(undefined)
+  $firstRunOpenCodeGo.set(false)
+  $firstRunJustReady.set(new Set())
   record = next ? load(next) : { ...EMPTY, manual: [], auto: {} }
   $firstRunAutoEnabled.set(record.enabled)
   $firstRunPick.set(undefined)
@@ -147,7 +154,9 @@ function flagJustReady(before: FirstRunLabels | undefined, after: FirstRunLabels
   }
 
   $firstRunJustReady.set(new Set([...$firstRunJustReady.get(), ...turned]))
+  const owner = generation
   setTimeout(() => {
+    if (owner !== generation) {return}
     const left = new Set($firstRunJustReady.get())
     turned.forEach(provider => left.delete(provider))
     $firstRunJustReady.set(left)
@@ -173,7 +182,10 @@ export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 
   }
 
   try {
+    const owner = generation
     const next = parseFirstRunLabels(await bridge.readPlanLabels())
+
+    if (owner !== generation) {return {}}
     flagJustReady($firstRunLabels.get(), next)
     $firstRunLabels.set(next)
 
@@ -187,7 +199,10 @@ export async function loadFirstRunOpenCodeGo(
   subscriptions: { status(): Promise<MatrixSubscriptionsStatus> } | undefined
 ): Promise<{ connected: boolean; models: FirstRunModel[] }> {
   try {
+    const owner = generation
     const status = subscriptions ? await subscriptions.status() : undefined
+
+    if (owner !== generation) {return { connected: false, models: [] }}
     const row = status?.providers.find(each => each.id === 'opencode-go')
     const connected = row?.connected === true
 
@@ -241,10 +256,11 @@ function facts(plans: WorkAgentPlans | null, labels: FirstRunLabels, opencode: F
 }
 
 /** Resolve the pick, recording consent for a plan first. A plan the owner stopped (or that cannot be granted) is skipped. */
-async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts): Promise<FirstRunPick> {
+async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts, current: () => boolean): Promise<FirstRunPick> {
   const stopped = new Set<FirstRunProvider>()
 
   for (;;) {
+    if (!current()) {return { kind: 'atum' }}
     const pick = firstRunPick(input, stopped)
 
     if (pick.kind !== 'plan') {
@@ -254,12 +270,14 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts): Prom
     try {
       const consent = await work.readPlanConsent(pick.plan)
 
+      if (!current()) {return { kind: 'atum' }}
+
       if (consent.state === 'on') {
         return pick
       }
 
       // A revoke keeps `grantedAt`: the owner pressed Stop using, so it is never re-granted automatically.
-      if (consent.grantedAt === undefined && (await grantAccountPlanUse(work, pick.plan))) {
+      if (consent.grantedAt === undefined && (await grantAccountPlanUse(work, pick.plan, consent))) {
         return pick
       }
     } catch {
@@ -282,53 +300,73 @@ export function firstRunOrder(agents: readonly FirstRunAgent[]): FirstRunAgent[]
 }
 
 let running: Promise<FirstRunAutoPickResult> | undefined
+let pending: FirstRunAutoPickDeps | undefined
 
-/** One automatic pass. Concurrent callers share the pass in flight. */
+/** Serialize writes and consume the latest readiness/roster change received during a pass. */
 export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRunAutoPickResult> {
-  running ??= pass(deps).finally(() => {
-    running = undefined
+  pending = deps
+
+  if (running) {return running}
+
+  const owner = generation
+  running = Promise.resolve().then(async () => {
+    let result: FirstRunAutoPickResult = { status: 'unavailable', wrote: [] }
+
+    try {
+      while (owner === generation && pending) {
+        const latest = pending
+        pending = undefined
+        result = await pass(latest, owner)
+      }
+
+      return result
+    } finally {
+      if (owner === generation) {running = undefined}
+    }
   })
 
   return running
 }
 
-async function pass({ agents, subscriptions, work, writeSubscription }: FirstRunAutoPickDeps): Promise<FirstRunAutoPickResult> {
+async function pass({ agents, subscriptions, work, writeSubscription }: FirstRunAutoPickDeps, owner: number): Promise<FirstRunAutoPickResult> {
+  const current = () => owner === generation && !pending && record.enabled
   const order = firstRunOrder(agents)
-  const [labels, opencode] = await Promise.all([loadFirstRunLabels(work), loadFirstRunOpenCodeGo(subscriptions)])
+  const first = order[0]
+
+  const [labels, opencode, firstPlans] = await Promise.all([
+    loadFirstRunLabels(work),
+    loadFirstRunOpenCodeGo(subscriptions),
+    first && record.enabled && work?.readAgentPlans
+      ? work.readAgentPlans(first.principal).catch(() => null)
+      : null
+  ])
 
   if (!record.enabled) {
     return { status: 'off', wrote: [] }
   }
 
-  if (!work || !order.length) {
+  if (!current() || !work || !first) {
     return { status: 'unavailable', wrote: [] }
   }
 
-  const first = order[0]!
-  let firstPlans: WorkAgentPlans | null = null
-
-  try {
-    firstPlans = (await work.readAgentPlans?.(first.principal)) ?? null
-  } catch {
-    firstPlans = null
-  }
-
-  const pick = await resolvePick(work, facts(firstPlans, labels, opencode))
+  const pick = await resolvePick(work, facts(firstPlans, labels, opencode), current)
   const wrote: string[] = []
 
-  $firstRunPick.set(pick)
+  if (!current()) {return { status: 'unavailable', wrote }}
 
   if (pick.kind === 'atum') {
+    $firstRunPick.set(pick)
+
     return { status: 'done', pick, wrote }
   }
 
   for (const agent of order) {
-    if (!record.enabled || record.manual.includes(agent.principal)) {
-      continue
-    }
-
     try {
+      if (!current() || record.manual.includes(agent.principal)) {continue}
+
       const plans = agent === first ? firstPlans : ((await work.readAgentPlans?.(agent.principal)) ?? null)
+
+      if (!current() || record.manual.includes(agent.principal)) {continue}
       const selection = plans?.selection ?? null
       const mine = record.auto[agent.principal]
       const subscription = agent.cloudModel?.subscription
@@ -347,6 +385,8 @@ async function pass({ agents, subscriptions, work, writeSubscription }: FirstRun
         }
 
         const saved = await work.selectRelay(agent.principal, pick.model, pick.plan)
+
+        if (owner !== generation) {break}
         record = { ...record, auto: { ...record.auto, [agent.principal]: { kind: 'plan', plan: pick.plan, model: pick.model, revision: saved.revision } } }
         save()
         acknowledgeAgentPlanSelectionForAgent(agent.principal, saved)
@@ -359,6 +399,8 @@ async function pass({ agents, subscriptions, work, writeSubscription }: FirstRun
 
         const result = await writeSubscription(agent.principal, 'opencode_go', pick.model, 'medium')
 
+        if (owner !== generation) {break}
+
         if (result.status === 'saved') {
           record = { ...record, auto: { ...record.auto, [agent.principal]: { kind: 'opencode_go', model: pick.model } } }
           save()
@@ -367,6 +409,9 @@ async function pass({ agents, subscriptions, work, writeSubscription }: FirstRun
       }
     } catch {
       // One assistant failing never stops the rest; its turns answer on Atum's model as before.
+    } finally {
+      // The greeting can start once the primary's selection settles, before updating other agents.
+      if (agent === first && current()) {$firstRunPick.set(pick)}
     }
   }
 
@@ -375,6 +420,8 @@ async function pass({ agents, subscriptions, work, writeSubscription }: FirstRun
 
 /** Tests only. */
 export function resetFirstRunForTests(): void {
+  generation++
+  pending = undefined
   account = null
   record = { ...EMPTY, manual: [], auto: {} }
   running = undefined

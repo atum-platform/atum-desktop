@@ -90,9 +90,13 @@ export function closeAccountConnect(): void {
  * included (Q2). Best effort: a failure here never blocks the plan, which still works in Work, and
  * a cloud turn that cannot use it answers on Atum's everyday model.
  */
-export async function grantAccountPlanUse(bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'>, plan: AccountPlan): Promise<boolean> {
+export async function grantAccountPlanUse(
+  bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'>,
+  plan: AccountPlan,
+  knownConsent?: Awaited<ReturnType<ConnectionsBridge['readPlanConsent']>>
+): Promise<boolean> {
   try {
-    const consent = await bridge.readPlanConsent(plan)
+    const consent = knownConsent ?? await bridge.readPlanConsent(plan)
 
     // Reader-first rollout: retain the server's all-owner scope without sending "all" yet.
     if (consent.state === 'on' && consent.allOwnerAgents) {

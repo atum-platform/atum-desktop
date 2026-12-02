@@ -22,6 +22,18 @@ const nativeProvider = z.object({
   models: z.array(z.unknown())
 })
 
+const labeledProvider = nativeProvider.extend({ auth: nativeProvider.shape.auth.extend({ label: z.string().optional() }) })
+
+function isPlanLogin(provider: AccountPlanProvider, auth: z.infer<typeof nativeProvider.shape.auth>): boolean {
+  switch (provider) {
+    case 'codex': return auth.type === 'chatgpt' || (auth.type === undefined && auth.subscriptionSharing === true)
+
+    case 'claude': return auth.type !== 'apiKey' && auth.type !== 'bedrock' && auth.type !== 'customEndpoint'
+
+    case 'antigravity': return auth.type === 'oauth-personal'
+  }
+}
+
 /** Project T3's native status into device capabilities. Only built-in model names cross the account boundary. */
 export function projectPlanCapabilities(
   providers: unknown,
@@ -53,13 +65,7 @@ export function projectPlanCapabilities(
       continue
     }
 
-    const planLogin = {
-      codex: auth.type === 'chatgpt' || (auth.type === undefined && auth.subscriptionSharing === true),
-      claude: auth.type !== 'apiKey' && auth.type !== 'bedrock',
-      antigravity: auth.type === 'oauth-personal'
-    }[provider]
-
-    if (!planLogin) {
+    if (!isPlanLogin(provider, auth)) {
       result[provider] = { state: 'disconnected' }
       reasons[provider] = 'different_login_type'
 
@@ -98,9 +104,7 @@ export function projectPlanCapabilities(
 
 /** T3's built-in instances for the four first-run connections (OpenCode is T3's own `opencode` driver). */
 const FIRST_RUN_INSTANCE = {
-  claudeAgent: 'claude',
-  codex: 'codex',
-  antigravity: 'antigravity',
+  ...PLAN_PROVIDER_BY_INSTANCE,
   opencode: 'opencode'
 } as const satisfies Record<string, FirstRunProvider>
 
@@ -110,7 +114,7 @@ const planLabel = /^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,59}$/u
 /**
  * This Mac's four connections as T3 reports them, for the first chat's Connections rows and the automatic pick. Local only:
  * it stays on this Mac (main → its own window). The account email T3 also holds is never read.
- * - `ready`: installed and signed in (any login kind; the pick decides what may be used);
+ * - `ready`: installed with a working plan login (OpenCode reports the local driver login);
  * - `signed_out`: installed or configured, not signed in;
  * - `not_installed`: T3 cannot find the client.
  * A provider T3 does not list, or whose probe has not answered, is left out (the row reads Connect).
@@ -121,7 +125,7 @@ export function projectPlanLabels(providers: unknown): FirstRunLabels {
   if (!Array.isArray(providers)) {return result}
 
   for (const value of providers) {
-    const parsed = nativeProvider.extend({ auth: nativeProvider.shape.auth.extend({ label: z.string().optional() }) }).safeParse(value)
+    const parsed = labeledProvider.safeParse(value)
 
     if (!parsed.success) {continue}
 
@@ -135,7 +139,7 @@ export function projectPlanLabels(providers: unknown): FirstRunLabels {
       result[provider] = { state: 'not_installed' }
     } else if (!enabled || status === 'disabled' || auth.status === 'unauthenticated') {
       result[provider] = { state: 'signed_out' }
-    } else if (auth.status === 'authenticated') {
+    } else if (status !== 'error' && auth.status === 'authenticated' && (provider === 'opencode' || isPlanLogin(provider, auth))) {
       const label = auth.label?.trim()
 
       result[provider] = { state: 'ready', ...(label && planLabel.test(label) ? { label } : {}) }

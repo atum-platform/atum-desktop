@@ -207,3 +207,52 @@ describe('first-run automatic pick', () => {
     expect(result).toMatchObject({ status: 'done', pick: { kind: 'atum' }, wrote: [] })
   })
 })
+
+it('rechecks the latest roster once when Work becomes ready during discovery', async () => {
+  const work = fakeWork({ labels: { codex: { state: 'ready', label: 'ChatGPT Plus' } }, connected: { codex: CODEX_MODELS } })
+  let finish!: (plans: WorkAgentPlans) => void
+  work.bridge.readAgentPlans.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const deps = { work: work.bridge, agents: AGENTS }
+  const first = runFirstRunAutoPick({ ...deps, agents: [AGENTS[2]!] })
+  await vi.waitFor(() => expect(work.bridge.readAgentPlans).toHaveBeenCalledOnce())
+  const ready = runFirstRunAutoPick(deps)
+  const roster = runFirstRunAutoPick(deps)
+  finish({ published: false, plans: {}, selection: null })
+
+  expect(await first).toMatchObject({ pick: { kind: 'plan', plan: 'codex' }, wrote: [PRIMARY, SECOND] })
+  await Promise.all([ready, roster])
+  expect(work.bridge.readPlanLabels).toHaveBeenCalledTimes(2)
+  expect(work.bridge.readPlanConsent).toHaveBeenCalledTimes(1)
+  expect(work.bridge.setPlanConsent).toHaveBeenCalledOnce()
+  expect(work.bridge.selectRelay.mock.calls.map(call => call[0])).toEqual([PRIMARY, SECOND])
+})
+
+it('ignores a late consent read after switching accounts', async () => {
+  const work = fakeWork({ labels: { codex: { state: 'ready', label: 'ChatGPT Plus' } }, connected: { codex: CODEX_MODELS } })
+  let finish!: (value: MatrixWorkPlanConsent) => void
+  work.bridge.readPlanConsent.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const previous = runFirstRunAutoPick({ work: work.bridge, agents: AGENTS })
+  await vi.waitFor(() => expect(work.bridge.readPlanConsent).toHaveBeenCalledOnce())
+  bindFirstRunAccount('@next:test')
+  const other = fakeWork({ labels: {}, connected: {} })
+  await runFirstRunAutoPick({ work: other.bridge, agents: AGENTS })
+  finish(consent('off'))
+  await previous
+
+  expect($firstRunPick.get()).toEqual({ kind: 'atum' })
+  expect($firstRunLabels.get()).toEqual({})
+  expect(work.bridge.setPlanConsent).not.toHaveBeenCalled()
+  expect(work.bridge.selectRelay).not.toHaveBeenCalled()
+})
+
+it('releases the welcome after the primary relay write settles', async () => {
+  const work = fakeWork({ labels: { codex: { state: 'ready', label: 'ChatGPT Plus' } }, connected: { codex: CODEX_MODELS } })
+  let finish!: (value: WorkRelaySelection) => void
+  work.bridge.selectRelay.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const pass = runFirstRunAutoPick({ work: work.bridge, agents: AGENTS })
+  await vi.waitFor(() => expect(work.bridge.selectRelay).toHaveBeenCalledOnce())
+  expect($firstRunPick.get()).toBeUndefined()
+  finish({ provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-sol', revision: 1 })
+  await pass
+  expect($firstRunPick.get()).toEqual({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' })
+})

@@ -38,6 +38,11 @@ describe('first-run Connections rows', () => {
     expect(rows.find(row => row.provider === 'opencode')).toEqual({ provider: 'opencode', state: 'ready', line: 'OpenCode Go' })
   })
 
+  it('keeps Connect available for a local OpenCode login until account Go is connected', () => {
+    const rows = firstRunRows({ opencode: { state: 'ready', label: 'OpenCode' } }, false, null, en)
+    expect(rows.find(row => row.provider === 'opencode')).toEqual({ provider: 'opencode', state: 'connect', line: 'OpenCode · This Mac' })
+  })
+
   it('shows "Finish in your browser" while that provider sign-in is open', () => {
     const rows = firstRunRows({}, false, { plan: 'antigravity', phase: 'signing_in' }, en)
 

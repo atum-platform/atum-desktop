@@ -72,7 +72,7 @@ export function firstRunRows(
     const fact = labels?.[provider]
 
     const ready =
-      provider === 'opencode' ? opencodeGo || fact?.state === 'ready' : accountPlanUse(accountPlanRow(account, provider), fact) === 'ready'
+      provider === 'opencode' ? opencodeGo : accountPlanUse(accountPlanRow(account, provider), fact) === 'ready'
 
     if (ready) {
       const label = provider === 'opencode' && opencodeGo ? 'OpenCode Go' : fact?.label
@@ -83,6 +83,10 @@ export function firstRunRows(
 
     if (progress?.plan === provider && progress.phase === 'signing_in') {
       return { provider, state: 'signing_in', line: copy.finishInBrowser }
+    }
+
+    if (provider === 'opencode' && fact?.state === 'ready') {
+      return { provider, state: 'connect', line: [fact.label ?? 'OpenCode', copy.groups.mac].join(' · ') }
     }
 
     return { provider, state: 'connect' }

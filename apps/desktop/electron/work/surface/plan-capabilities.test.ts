@@ -67,6 +67,20 @@ describe('projecting T3 plan capabilities', () => {
 })
 
 describe('projectPlanLabels (first run)', () => {
+  it('never presents a failed probe, API key or Bedrock login as a locally ready subscription', async () => {
+    const { pickWorkSubscription, projectPlanLabels } = await import('./plan-capabilities')
+    for (const [driver, type, status] of [
+      ['codex', 'apiKey', 'ready'], ['claudeAgent', 'bedrock', 'ready'],
+      ['claudeAgent', 'apiKey', 'ready'], ['claudeAgent', 'customEndpoint', 'ready'], ['codex', 'chatgpt', 'error']
+    ]) {
+      const rows = [{ instanceId: driver, driver, enabled: true, installed: true, status,
+        models: [{ slug: 'claude-sonnet-5-5', name: 'Claude Sonnet', isCustom: false }],
+        auth: { status: 'authenticated', type } }]
+      expect(projectPlanLabels(rows)).toEqual({})
+      expect(pickWorkSubscription(rows)).toBeUndefined()
+    }
+  })
+
   it('reads the four connections and T3 plan names, never an address', async () => {
     const { projectPlanLabels } = await import('./plan-capabilities')
     const provider = (instanceId: string, extra: Record<string, unknown>) => ({
