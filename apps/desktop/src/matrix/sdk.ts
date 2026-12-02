@@ -70,6 +70,7 @@ import {
   MATRIX_COMPANY_CONVERSATION_TYPE
 } from '../../shared/matrix-company-channel-room'
 import { MATRIX_COMPANY_FILE } from '../../shared/matrix-company-files'
+import { DRIVE_SHARE_EVENT_KEY } from '../../shared/matrix-drive-share'
 import type { MatrixGoogleFenceObservation } from '../../shared/matrix-google-fence'
 import { MATRIX_GOOGLE_PROVENANCE_KEY } from '../../shared/matrix-google-tools'
 import { MATRIX_GROUP_AGENT_LIMIT } from '../../shared/matrix-group-room'
@@ -186,6 +187,7 @@ import {
 import { initializeMatrixDeviceIsolation } from './device-isolation'
 import { matrixDisplayPreferences } from './display-preferences'
 import { matrixDrafts } from './drafts'
+import { sendDriveShareEvent } from './drive-share-send'
 import { watchEarlierConversations } from './earlier-watch'
 import { matrixFirstRunOnboarding } from './first-run-onboarding'
 import { matrixForwardContent, matrixForwardTransactionId } from './forward-content'
@@ -4144,6 +4146,9 @@ export async function startMatrixSdk(
 
       case 'companyFileReference':
         return companyFileReference(client, joinedRoom(command.roomId), command.eventId)
+
+      case 'driveShareSend':
+        return sendDriveShareEvent(client, joinedRoom(command.roomId), command)
       case 'threadRead': {
         const room = client.getRoom(command.roomId)
 
@@ -5175,6 +5180,8 @@ export async function startMatrixSdk(
           sourceEvent.isDecryptionFailure() ||
           sourceEvent.status !== null ||
           Object.hasOwn(sourceEvent.getOriginalContent(), MATRIX_COMPANY_FILE) ||
+          // A Drive share's marker is never forwarded onward (identity-forward/1 section 5).
+          Object.hasOwn(sourceEvent.getOriginalContent(), DRIVE_SHARE_EVENT_KEY) ||
           !targetRoom.maySendMessage() ||
           appBotDmMarker(targetRoom, configuration.userId)
         ) {

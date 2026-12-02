@@ -3603,6 +3603,48 @@ export class MatrixDrive {
     }
   }
 
+  /** Main-only: one row's bytes for "Send a copy" (identity-forward/1 section 2), bounded and rechecked. */
+  copyFile(id: string, maximum: number): { name: string; bytes: Uint8Array } {
+    this.activate()
+    const row = this.resolve(id)
+
+    if (row.kind !== 'file') {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    let handle: number | undefined
+
+    try {
+      handle = openSync(row.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+      const stat = fstatSync(handle)
+
+      if (!stat.isFile() || stat.dev !== row.dev || stat.ino !== row.ino || stat.size > maximum) {
+        throw new Error('matrix_drive_file_unavailable')
+      }
+
+      const bytes = new Uint8Array(stat.size)
+      let offset = 0
+
+      while (offset < stat.size) {
+        const read = readSync(handle, bytes, offset, stat.size - offset, offset)
+
+        if (read <= 0) {
+          throw new Error('matrix_drive_file_unavailable')
+        }
+
+        offset += read
+      }
+
+      return { name: path.basename(row.path), bytes }
+    } catch {
+      throw new Error('matrix_drive_file_unavailable')
+    } finally {
+      if (handle !== undefined) {
+        closeSync(handle)
+      }
+    }
+  }
+
   /** Main-only. Resolve a revalidated Work receipt using the same opaque row and native opener. */
   async openWorkDeliverable(relativePath: string, identity: { dev: number; ino: number }): Promise<void> {
     this.activate()

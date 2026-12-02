@@ -137,6 +137,7 @@ import { isCompanyPrivateCosClaim } from '../../shared/matrix-company-private-co
 import { matrixMessageBackupAvailable, matrixMessageDecryptionReason } from '../../shared/matrix-decryption-reason'
 import { matrixDisplayMode } from '../../shared/matrix-display-preferences'
 import { type MatrixDraftTarget, matrixDraftText } from '../../shared/matrix-drafts'
+import type { MatrixDriveRow } from '../../shared/matrix-drive'
 import { matrixMessageLink, validMatrixMessageLinkTarget } from '../../shared/matrix-message-link'
 import {
   MATRIX_NOTES_SELF_ROOM_TYPE,
@@ -329,6 +330,9 @@ import {
   setMatrixDriveTaskScope
 } from './drive-selection'
 import type { MatrixDriveTaskScope } from './drive-selection'
+import { MatrixDriveShareCard } from './drive-share-card'
+import { MatrixDriveSendDialog } from './drive-share-dialog'
+import { useDriveShareAvailable } from './drive-share-store'
 import { MatrixExecutionPolicyControl } from './execution-policy-control'
 import { executionPolicyOffersChoice } from './execution-policy-trigger'
 import { firstLanguageNeeded, MatrixFirstLanguage, pendingFirstLanguage } from './first-language'
@@ -984,7 +988,9 @@ function MatrixEventMessageBubble() {
 
   const ready = Boolean(action?.composer?.ready)
   const assistantChat = Boolean(action?.room.assistant && action.assistantEligible)
-  const text = botApi?.photo || message.attachment || message.redacted ? '' : message.body
+  const driveShareAvailable = useDriveShareAvailable()
+  const driveShare = message.driveShare && driveShareAvailable && !message.decryptionFailed ? message.driveShare : undefined
+  const text = botApi?.photo || message.attachment || message.redacted || driveShare ? '' : message.body
 
   // Matrix's own features act on a message the server has (never a local echo, a local turn
   // still on its way, an unreadable or a deleted message), in a chat you are in, encrypted or
@@ -1178,7 +1184,7 @@ function MatrixEventMessageBubble() {
   const forwardableKind = message.own || person || (agent && !status && !message.interim && !(message.checkIn && ownAssistant))
 
   const onForward = action?.forward && actionable && forwardableKind && !message.notice && !message.progress &&
-    !message.companyFile && (Boolean(text) || message.attachment) && !(botApi?.photo && !message.attachment)
+    !message.companyFile && !message.driveShare && (Boolean(text) || message.attachment) && !(botApi?.photo && !message.attachment)
     ? () => action.forward?.(message, message.own ? t.dm.you : (name ?? message.sender))
     : undefined
 
@@ -1472,6 +1478,8 @@ function MatrixEventMessageBubble() {
               <MatrixDeletedMessage />
               {bubbleMeta && <div className="flex justify-end" data-matrix-meta-after>{bubbleMeta}</div>}
             </>
+          ) : driveShare ? (
+            <MatrixDriveShareCard grantId={driveShare.grantId} meta={bubbleMeta} />
           ) : nativeApproval && action ? (
             <MatrixNativeApprovalCard approval={nativeApproval} eventId={message.id} roomId={action.room.id} />
           ) : botApi?.photo && botApp ? (
@@ -7519,6 +7527,9 @@ function MatrixAccountView({
   const [driveActive, setDriveActive] = useState(false)
   const [driveDestination, setDriveDestination] = useState<MatrixDriveDestination>('recents')
   const [drivePreviewRequest, setDrivePreviewRequest] = useState<MatrixDrivePreviewRequest>()
+  // identity-forward/1: the Drive item "Send to…" opens the Forward picker, only while advertised.
+  const [driveSend, setDriveSend] = useState<{ row: MatrixDriveRow; revision: number }>()
+  const driveShareAvailable = useDriveShareAvailable()
   // Drive is a principal destination. The page itself owns unavailable/setup states.
   const driveAvailable = true
   // Workplace opens on its list, or straight on a page (the model picker's Advanced options).
@@ -9834,6 +9845,7 @@ function MatrixAccountView({
                 />
               )}
               {driveActive ? (
+                <>
                 <MatrixDrive
                   bridge={window.atumMatrix.drive}
                   destination={driveDestination}
@@ -9847,6 +9859,9 @@ function MatrixAccountView({
                     }))
                     openWorkspace()
                   }}
+                  onSendTo={driveShareAvailable && window.atumMatrix.driveShares
+                    ? (row, revision) => setDriveSend({ row, revision })
+                    : undefined}
                   onUseInConversation={
                     driveTaskScope
                       ? () => {
@@ -9857,6 +9872,20 @@ function MatrixAccountView({
                   }
                   taskScope={driveTaskScope}
                 />
+                {driveSend && driveShareAvailable && window.atumMatrix.driveShares && (
+                  <MatrixDriveSendDialog
+                    bridge={window.atumMatrix.driveShares}
+                    defaultAssistantName={t.matrixShell.assistantName}
+                    driveRevision={driveSend.revision}
+                    key={`${driveSend.row.id}:${driveSend.revision}`}
+                    onClose={() => setDriveSend(undefined)}
+                    ownerName={t.dm.you}
+                    ownerUserId={snapshot.identity?.userId}
+                    rooms={snapshot.rooms}
+                    row={driveSend.row}
+                  />
+                )}
+                </>
               ) : workplaceActive ? (
                 <MatrixWorkspace
                   channelContent={companyChannelContentAuthorized || notesSelfBound ? conversationContent : undefined}

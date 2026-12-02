@@ -28,6 +28,7 @@ import {
   matrixCompanyPrivateCosRoomBinding
 } from '../../shared/matrix-company-private-cos-claim'
 import { matrixDecryptionReason } from '../../shared/matrix-decryption-reason'
+import { driveShareEventGrant } from '../../shared/matrix-drive-share'
 import { matrixInterimMarker } from '../../shared/matrix-interim-marker'
 import { parseMatrixPetReply } from '../../shared/matrix-pet-intent'
 import { matrixProgressMarker, matrixProgressPresentation } from '../../shared/matrix-progress-marker'
@@ -567,6 +568,10 @@ export function matrixMessage(
   // The agent's interim remark (agent-turns/1.4, or 1.6): a real message that is not the answer.
   const interim = !failed && !own && (companyClaimed ? company?.stream === 'interim' : matrixInterimMarker(content))
 
+  // identity-forward/1: a Drive share names only its grant. Read from the original content, so an edit
+  // never turns another message into one, or one into another grant.
+  const driveShare = !failed ? driveShareEventGrant(original) : undefined
+
   // The agent's fallback notice (agent-turns/1.7): it marks the answer it replies to, never shown itself.
   const subscriptionFallback = !failed && !own ? matrixSubscriptionFallback(original) : undefined
   // The once-per-conversation Google switch line (S2): drawn as one quiet line, not a bubble.
@@ -591,6 +596,7 @@ export function matrixMessage(
     ...(rich && (rich.kind === 'location' || file && !protectedFile) ? { rich } : {}),
     ...(poll ? { rich: { kind: 'poll' as const, poll } } : {}),
     ...(protectedFile ? { companyFile: true as const } : {}),
+    ...(driveShare ? { driveShare: { grantId: driveShare.grantId } } : {}),
     ...(size !== undefined ? { attachmentSize: size } : {}),
     ...(!failed && replyTo ? { replyTo } : {}),
     ...(mentions ? { mentions } : {}),

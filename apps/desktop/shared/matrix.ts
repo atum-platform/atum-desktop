@@ -62,6 +62,7 @@ import type { MatrixDeviceIsolation } from './matrix-device-isolation'
 import type { MatrixDisplayPreferenceChange, MatrixDisplayPreferences } from './matrix-display-preferences'
 import type { MatrixDraftsSnapshot } from './matrix-drafts'
 import type { MatrixDriveBridge } from './matrix-drive'
+import type { MatrixDriveShareBridge, MatrixDriveShareSdkCommand } from './matrix-drive-share'
 import type { MatrixFirstLearningProgress } from './matrix-first-learning'
 import type { MatrixFolderAccessBridge } from './matrix-folder-access'
 import type {
@@ -415,6 +416,9 @@ export interface MatrixMessage {
   rich?: MatrixRichMessage
   /** Strict company-Drive reference; display/routing hint only, native re-reads the event. */
   companyFile?: true
+  /** identity-forward/1: the grant this message names (and only that). The card reads the name and
+   * state from the platform; the event's text is a constant fallback and is never shown with it. */
+  driveShare?: { grantId: string }
   /** The file's size from its own event, when it says (display only). */
   attachmentSize?: number
   /** Public `m.read` receipts that sit on this exact event, never private ones, SDK-synthesized
@@ -1543,6 +1547,8 @@ export interface MatrixDomainIdentity {
   principal: string
   /** Present only when the platform names this account a beta account (shared/beta-features.ts). */
   betaFeatures?: true
+  /** Present only while `/me` answers `Atum-Identity-Forward: 1` (shared/matrix-drive-share.ts). */
+  identityForward?: true
 }
 
 export interface MatrixEnrollmentIdentity extends MatrixDomainIdentity, MatrixIdentity {
@@ -1782,6 +1788,7 @@ export type MatrixSdkCommand =
   | MatrixCompanyPrivateCosRoomCommand
   | MatrixCompanyMessageSearchSdkCommand
   | MatrixCompanyFileSdkCommand
+  | MatrixDriveShareSdkCommand
   | MatrixCompanyRoomCommand
   | MatrixPeopleSearchSdkCommand
   | MatrixProfileSdkCommand
@@ -2182,6 +2189,8 @@ export interface MatrixUiBridge {
   /** Whether this account has beta features (shared/beta-features.ts); null when it cannot be read now. */
   betaFeatures?(): Promise<boolean | null>
   drive?: MatrixDriveBridge
+  /** identity-forward/1: share access to a Drive file, or a copy (shared/matrix-drive-share.ts). */
+  driveShares?: MatrixDriveShareBridge
   /** Self-work slice A: the owner's Work view and "Assistants can start work here" (shared/matrix-work.ts). */
   work?: MatrixWorkBridge
   companies?: MatrixCompanyBridge

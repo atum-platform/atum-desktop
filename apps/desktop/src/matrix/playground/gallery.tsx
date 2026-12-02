@@ -19,6 +19,7 @@ import { MatrixStoreSidebar } from '../store/store-sidebar'
 import type { DiscoverShelf } from '../store/top-up'
 
 import { AwarenessGallery } from './awareness-gallery'
+import { PlaygroundDriveShare } from './drive-share-gallery'
 import { PLAYGROUND_SCENARIOS, scenarioSnapshot } from './fixtures'
 import { PlaygroundGoogleSettings } from './google-fixtures'
 import { LISTING_HIRE_VIEWS, PlaygroundListingHire } from './listing-hire-fixtures'
@@ -58,6 +59,8 @@ export const PLAYGROUND_VIEWS = [
   'settings-google',
   'settings-work',
   'relay',
+  'drive-share',
+  'drive-share-picker',
   'work-google-write',
   'account-menu',
   'loaders',
@@ -270,6 +273,10 @@ export function PlaygroundGallery({ view }: { view: PlaygroundView }) {
   // Relay R1's picker rows and chip, the plan's usage and the consent: `&relay=…` (relay-gallery.tsx).
   if (view === 'work-google-write') {
     return <PlaygroundWorkGoogleWrite />
+  }
+
+  if (view === 'drive-share' || view === 'drive-share-picker') {
+    return <PlaygroundDriveShare picker={view === 'drive-share-picker'} />
   }
 
   if (view === 'relay') {

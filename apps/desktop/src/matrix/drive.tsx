@@ -98,6 +98,7 @@ import {
   validMatrixDriveLeafName
 } from './drive-selection'
 import type { MatrixDriveTaskScope } from './drive-selection'
+import { useDriveShareCopy } from './drive-share-copy'
 import { setMatrixNavLocal } from './navigation-history'
 import { MatrixPanelSearch, MatrixPanelSearchRow } from './panel-search'
 import { MatrixPlusMenu, type MatrixPlusMenuItem, plusMenuCopy } from './plus-menu'
@@ -609,10 +610,13 @@ export function MatrixDrive({
   onDestinationChange,
   onAskAbout,
   onPreview,
+  onSendTo,
   onUseInConversation,
   taskScope
 }: {
   bridge?: MatrixDriveBridge
+  /** identity-forward/1's "Send to…" for a file; absent while the platform does not advertise it. */
+  onSendTo?(row: MatrixDriveRow, driveRevision: number): void
   destination?: MatrixDriveDestination
   onDestinationChange?(destination: MatrixDriveDestination): void
   /** The folder panel's "Ask Atum about it": these words go into Atum's own chat. */
@@ -623,6 +627,7 @@ export function MatrixDrive({
 }) {
   const { locale } = useI18n()
   const copy = matrixDriveCopy[locale]
+  const shareCopy = useDriveShareCopy()
   const [view, setView] = useState(initial)
   const [loading, setLoading] = useState(Boolean(bridge))
   const [activeAction, setActiveAction] = useState<'refresh' | 'other' | null>(null)
@@ -1182,6 +1187,14 @@ export function MatrixDrive({
 
   // What the assistant may do with an item in this chat: read or edit a file, save a result into a folder.
   const taskActions = (row: MatrixDriveRow): MatrixDriveItemAction[] => {
+    const send = onSendTo && row.kind === 'file' && !row.localOnly && view.state === 'ready'
+      ? [{ label: shareCopy.sendTo, run: () => onSendTo(row, view.revision) }]
+      : []
+
+    return [...send, ...assistantActions(row)]
+  }
+
+  const assistantActions = (row: MatrixDriveRow): MatrixDriveItemAction[] => {
     if (!taskReady || selected.length >= 4) {
       return []
     }
@@ -1203,7 +1216,7 @@ export function MatrixDrive({
         ]
   }
 
-  const selectedActions = selectedRow ? taskActions(selectedRow) : []
+  const selectedActions = selectedRow ? assistantActions(selectedRow) : []
 
   const viewProps = {
     formatDate: (at: number) => formatModified(at, locale),

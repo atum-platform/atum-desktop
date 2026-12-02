@@ -162,6 +162,7 @@ import type { MatrixDeviceIsolation } from '../../shared/matrix-device-isolation
 import { matrixDeviceIsolationCopy } from '../../shared/matrix-device-isolation-copy'
 import { MATRIX_DRIVE_IPC } from '../../shared/matrix-drive'
 import { MATRIX_DRIVE_IMPORT_LABELS } from '../../shared/matrix-drive-import-copy'
+import { DRIVE_SHARE_COPY_MAX_BYTES } from '../../shared/matrix-drive-share'
 import {
   MATRIX_FIRST_LEARNING_JOB_ID,
   type MatrixFirstLearningProgress,
@@ -645,6 +646,8 @@ import { selectMatrixDriveEngine } from './drive-engine'
 import { matrixDriveFolderPrompt } from './drive-folder'
 import { MatrixDriveImport } from './drive-import'
 import { registerMatrixDriveIpc } from './drive-ipc'
+import { matrixDriveShareContentUrl, matrixDriveShareItemId, MatrixDriveShares } from './drive-share'
+import { registerMatrixDriveShareIpc } from './drive-share-ipc'
 import { sendDriveTask } from './drive-task'
 import { MatrixEnrollmentRateLimited, sameMatrixEnrollment } from './enrollment'
 import { executionDeviceNamesProjectionChanged, MatrixExecutionDeviceNames } from './execution-device-names'
@@ -19188,6 +19191,92 @@ async function start() {
       }
     },
     driveImport
+  )
+
+  // identity-forward/1: share access to one Drive file in a two-person chat, or send a copy. Everything is
+  // off until `/me` advertises `Atum-Identity-Forward: 1`; the platform is the authority for every step.
+  const driveShareHost = () => {
+    const human = hosts.get('human')
+
+    if (closing || !human || !matrixHumanSdkReady(state.state, human) || !config.domain) {
+      throw new Error('matrix_drive_share_unavailable')
+    }
+
+    return human
+  }
+
+  let driveSharesResumed = false
+  const driveShares = new MatrixDriveShares({
+    platform: (operation, signal) => account.driveShare(operation, signal),
+    sendEvent: ({ roomId, content, matrixTransactionId }) =>
+      observeMessage(async () => (await driveShareHost().queue.command({
+        kind: 'driveShareSend', roomId, content, matrixTransactionId
+      }, 60_000)) as string),
+    outbox: { read: () => account.driveShareOutbox(), write: entries => account.writeDriveShareOutbox(entries) }
+  })
+
+  registerMatrixDriveShareIpc(
+    ipcMain,
+    event => {
+      requireMatrixCaller(event, ui?.webContents, UI_URL)
+
+      return true
+    },
+    {
+      available: async () => {
+        if (closing || !config.domain) {
+          return closing ? null : false
+        }
+
+        try {
+          const advertised = (await account.readDomain(false)).identityForward === true
+
+          // The first time the capability is seen this run, finish any share a restart interrupted:
+          // same request ID, same transaction ID, so nothing is created twice.
+          if (advertised && !driveSharesResumed) {
+            driveSharesResumed = true
+            void Promise.resolve().then(() => driveShareHost())
+              .then(() => driveShares.resume(AbortSignal.timeout(120_000)))
+              .catch(() => { driveSharesResumed = false })
+          }
+
+          return advertised
+        } catch {
+          return null
+        }
+      },
+      shares: () => driveShares,
+      itemId: async (rowId, driveRevision) => {
+        const metadata = await drive!.metadata(rowId, 'read', driveRevision)
+
+        return matrixDriveShareItemId(metadata.resource)
+      },
+      directWith: (roomId, recipientMatrixUser) => {
+        const room = state.rooms.find(item => item.id === roomId)
+        const self = state.identity?.userId
+        const members = (room?.participants ?? []).filter(member => ['join', 'invite'].includes(member.membership))
+
+        return Boolean(room && self && room.membership === 'join' && room.direct && !room.assistant && !room.appGroup &&
+          !room.companyConversation && !room.companyChannel && recipientMatrixUser !== self && members.length === 2 &&
+          members.some(member => member.userId === self) && members.some(member => member.userId === recipientMatrixUser))
+      },
+      sendCopy: async (rowId, roomId) => {
+        const human = driveShareHost()
+        const file = drive!.copyFile(rowId, DRIVE_SHARE_COPY_MAX_BYTES)
+        const eventId = await observeMessage(async () => (await human.queue.command({
+          kind: 'attach', roomId, name: file.name, contentType: 'application/octet-stream', bytes: file.bytes
+        }, 150_000)) as string)
+
+        if (typeof eventId !== 'string' || !eventId.startsWith('$')) {
+          throw new Error('matrix_drive_share_unavailable')
+        }
+
+        return eventId
+      },
+      contentUrl: grantId => matrixDriveShareContentUrl(config.domain!.resource, grantId),
+      downloads: () => app.getPath('downloads'),
+      openPath: file => shell.openPath(file)
+    }
   )
   const brainProcess = selectMatrixLocalBrainProcess(app.isPackaged, runtime)
 

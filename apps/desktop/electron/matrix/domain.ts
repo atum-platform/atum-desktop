@@ -2,6 +2,7 @@ import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import { readBetaFeatures } from '../../shared/beta-features'
 import { type DesktopLocale, isDesktopLocale } from '../../shared/desktop-locale'
 import type { MatrixDomainIdentity } from '../../shared/matrix'
+import { IDENTITY_FORWARD_WIRE, IDENTITY_FORWARD_WIRE_HEADER } from '../../shared/matrix-drive-share'
 
 import type { NativeGrant } from './authorization'
 import { currentIanaTimeZone, TIME_ZONE_REQUEST_HEADER } from './time-zone'
@@ -50,7 +51,9 @@ export async function readDomainIdentity(resource: string, grant: NativeGrant): 
     issuer: data.issuer,
     subject: data.subject,
     principal: data.principal,
-    ...(readBetaFeatures(data) ? { betaFeatures: true as const } : {})
+    ...(readBetaFeatures(data) ? { betaFeatures: true as const } : {}),
+    // identity-forward/1: the capability is a response header on `/me`, absent while it is off.
+    ...(response.headers.get(IDENTITY_FORWARD_WIRE_HEADER) === IDENTITY_FORWARD_WIRE ? { identityForward: true as const } : {})
   }
 }
 

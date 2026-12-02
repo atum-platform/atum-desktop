@@ -34,6 +34,7 @@ import { useChatCopy } from './chat-copy'
 import { matrixChatDate, matrixChatTitle } from './chat-title'
 import { MatrixMembers } from './conversation-controls'
 import { useMatrixChatActions } from './conversation-menu'
+import { MatrixDriveSharedByMe } from './drive-shared-by-me'
 import { MatrixFileGlyph } from './file-glyph'
 import { openMatrixMarkdownLink } from './markdown-host'
 import { MatrixMemberAvatar } from './member-avatar'
@@ -217,6 +218,7 @@ function InfoHome({
       <SharedPreview copy={copy} onSeeAll={onSeeAll} room={room} section="media" snapshot={snapshot} />
       <SharedPreview copy={copy} onSeeAll={onSeeAll} room={room} section="files" snapshot={snapshot} />
       <SharedPreview copy={copy} onSeeAll={onSeeAll} room={room} section="links" snapshot={snapshot} />
+      {info.kind === 'person' && info.userId && <MatrixDriveSharedByMe userId={info.userId} />}
       {(reportable || actions.person || actions.end) && (
         <div className="ak-group ak-group--plain mt-4" data-matrix-person-info-actions>
           {reportable && (
