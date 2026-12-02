@@ -135,3 +135,27 @@ Starting from `6cd35aa3`, checked modules outside the corrected Matrix build gra
 The live profile and assistant card use `MatrixHandleEditor`. Its tests now exercise the editor directly, retaining the checks for personal and assistant handle edits, confirmation, pending-intent recovery and late replies after switching targets or accounts. The pet tests now import the shared engine directly.
 
 The canonical build and desktop typecheck passed. Fifteen focused suites passed 1,028 tests. The chat entry matched the parent bundle byte-for-byte after substituting the stylesheet filename. The stylesheet diff removed two utility rules formerly detected in the retired sources; neither class occurs in any emitted JavaScript entry or chunk. Screenshots of the built conversation fixture matched after locale and time-zone changes. This cleanup reduces maintenance surface; there is no measured runtime speedup attributed to it.
+
+## Chat compiler trial and closed overlays
+
+Against `90312d54`, tried the web workspace's pinned React Compiler and Rolldown Babel plugin on the Matrix event bubble alone. The compiler initially bailed on an optional-chain comparison inside a ternary. Naming the comparison separately allowed compilation. Across three alternating runs, edited-message paint was 144.7 ms on the baseline and 149.3 ms with the compiler (median of run medians). Retained renderer JS heap increased from 78.8 to 79.8 MB. The compiler configuration and workaround were discarded.
+
+The retained change mounts each row's delete/report dialog on first request and keeps it mounted after closing so Radix can manage the exit and focus lifecycle. The quick-reaction buttons and ownership lookup now live inside the popover content, which Radix mounts on demand. The two copies of the received-message options menu were consolidated, retaining the check that permits reporting only another sender.
+
+The standard `--timeline` fixture measured 90 changed-message updates per build. Median latency went from 144.7 to 138.6 ms; the 90th percentile went from 165.8 to 163.9 ms. In a second paired run that included typing and duplicate snapshots, post-GC JavaScript heap fell from 78.8 to 74.5 MB. Both measurements used a 200-message conversation.
+
+The built-renderer comparison opened, cancelled, reopened and confirmed both dialog types against a synthetic bridge, checking exactly one command per confirmed action and matching dialog text and focus targets. An open reaction picker tracked a synced change, rendered a pixel-identical screenshot and sent the expected removal for that event. The report-dialog regression also checks that cancelling a draft reason clears it on reopening. The desktop build, typecheck and 520 focused UI cases passed.
+
+## Cumulative renderer comparison
+
+Built the experiment's original renderer from the committed `8d2658b5` source archive, using its own Vite configuration and the same installed dependency tree as the experiment. The current benchmark drove both outputs with the same local bridge fixtures. Each row below measures the complete interaction independently. Ratios are calculated directly from these paired builds.
+
+| Renderer interaction | Original median | Current median | Speedup |
+| --- | ---: | ---: | ---: |
+| Navigation to usable chat | 385.2 ms | 341.3 ms | 1.13× |
+| Paint an edit in a 200-message chat | 204.3 ms | 136.4 ms | 1.50× |
+| Paint an update in a 500-chat roster | 78.6 ms | 33.9 ms | 2.32× |
+| Open a 500-entry Drive list from chat | 219.8 ms | 174.0 ms | 1.26× |
+| Select a file in that list | 53.2 ms | 33.9 ms | 1.57× |
+
+The nine-launch startup run and three-run interaction comparisons include the browser and render frame boundaries described above. They exclude the Electron main process, remote services and real-account restoration. None of these end-to-end renderer medians reached 10×. Timeline updates still consumed the most time among measured interactions after startup and opening Drive.

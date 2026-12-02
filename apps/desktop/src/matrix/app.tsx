@@ -1243,43 +1243,34 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
       />
     ) : undefined
 
+  const otherSender = message.sender !== action?.ownerUserId
+
   const reportMenu =
-    person && action && actionable && message.sender !== action.ownerUserId ? (
+    person && action && actionable && (otherSender || text) ? (
       <MatrixMessageMenu
         kind="report"
         label={menuLabel}
         link={stableMessageLink}
         onForward={onForward}
         onPin={onPin}
-        onReport={reason =>
-          window.atumMatrix
-            .command({
-              kind: 'reportEvent',
-              roomId: action.room.id,
-              eventId: message.id,
-              userId: message.sender,
-              ...(reason ? { reason } : {})
-            })
-            .then(() => setReported(true))
+        onReport={
+          otherSender
+            ? reason =>
+                window.atumMatrix
+                  .command({
+                    kind: 'reportEvent',
+                    roomId: action.room.id,
+                    eventId: message.id,
+                    userId: message.sender,
+                    ...(reason ? { reason } : {})
+                  })
+                  .then(() => setReported(true))
+            : undefined
         }
         pinned={pinned}
         pinning={pinning}
         react={reactAction}
         reported={reported}
-        saved={savedAction}
-        text={text}
-        toCard={toCard}
-      />
-    ) : person && action && actionable && text ? (
-      <MatrixMessageMenu
-        kind="report"
-        label={menuLabel}
-        link={stableMessageLink}
-        onForward={onForward}
-        onPin={onPin}
-        pinned={pinned}
-        pinning={pinning}
-        react={reactAction}
         saved={savedAction}
         text={text}
         toCard={toCard}

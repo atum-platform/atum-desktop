@@ -113,6 +113,31 @@ function MatrixReactRow({ onReact, reactions, surface }: MatrixMessageReactActio
   )
 }
 
+function QuickReactionButtons({ reactions, onReact }: {
+  reactions?: readonly MatrixReaction[]
+  onReact(key: string, reacted: boolean): void
+}) {
+  const copy = useChatCopy()
+  const mine = new Set((reactions ?? []).filter(reaction => reaction.own).map(reaction => reaction.key))
+
+  return (
+    <div aria-label={copy.react} className="flex items-center gap-0.5" role="group">
+      {MATRIX_QUICK_REACTIONS.map(key => (
+        <button
+          aria-label={copy.reactWith(key)}
+          aria-pressed={mine.has(key)}
+          className="grid size-8 place-items-center rounded-(--atum-r-control) text-lg leading-none transition-transform duration-100 hover:scale-110 hover:bg-(--atum-hover) aria-pressed:bg-(--atum-pressed) motion-reduce:transition-none motion-reduce:hover:scale-100"
+          key={key}
+          onClick={() => onReact(key, !mine.has(key))}
+          type="button"
+        >
+          <span aria-hidden>{key}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
 /** React: the quick reactions in a small popover. Each one toggles yours. `align`: the side
  * of the trigger the row lines up with (the end inside a message's toolbar, so it stays in the
  * transcript's column). */
@@ -129,7 +154,6 @@ export function MatrixReactionPicker({
 }) {
   const copy = useChatCopy()
   const [open, setOpen] = useState(false)
-  const mine = new Set((reactions ?? []).filter(reaction => reaction.own).map(reaction => reaction.key))
 
   return (
     <Popover onOpenChange={setOpen} open={open}>
@@ -154,23 +178,13 @@ export function MatrixReactionPicker({
         onOpenAutoFocus={event => event.preventDefault()}
         side="top"
       >
-        <div aria-label={copy.react} className="flex items-center gap-0.5" role="group">
-          {MATRIX_QUICK_REACTIONS.map(key => (
-            <button
-              aria-label={copy.reactWith(key)}
-              aria-pressed={mine.has(key)}
-              className="grid size-8 place-items-center rounded-(--atum-r-control) text-lg leading-none transition-transform duration-100 hover:scale-110 hover:bg-(--atum-hover) aria-pressed:bg-(--atum-pressed) motion-reduce:transition-none motion-reduce:hover:scale-100"
-              key={key}
-              onClick={() => {
-                setOpen(false)
-                onReact(key, !mine.has(key))
-              }}
-              type="button"
-            >
-              <span aria-hidden>{key}</span>
-            </button>
-          ))}
-        </div>
+        <QuickReactionButtons
+          onReact={(key, reacted) => {
+            setOpen(false)
+            onReact(key, reacted)
+          }}
+          reactions={reactions}
+        />
       </PopoverContent>
     </Popover>
   )
@@ -535,7 +549,8 @@ export function MatrixMessageMenu({
 }) {
   const copy = useChatCopy()
   const inContextMenu = useContext(ContextMenuScope)
-  const [confirming, setConfirming] = useState<'delete' | 'report' | null>(null)
+  // Mount a row's dialog on its first request, then let Radix own closing and focus restoration.
+  const [confirming, setConfirming] = useState<'delete' | 'report' | 'closed'>()
   const { link, onEdit, onFindAnswer, onForward, onPin, onRetry, readAloud, saved, text, toCard } = items
   const { react } = items
 
@@ -589,13 +604,13 @@ export function MatrixMessageMenu({
           <MatrixMessageMenuItems {...menuItems} surface="context" />
         </ContextMenuContent>
       )}
-      {onDelete && (
+      {onDelete && confirming !== undefined && (
         <ConfirmDialog
           cancelLabel={copy.cancel}
           confirmLabel={copy.delete}
           description={deleteNote ? `${copy.deleteMessageBody} ${deleteNote}` : copy.deleteMessageBody}
           destructive
-          onClose={() => setConfirming(null)}
+          onClose={() => setConfirming('closed')}
           onConfirm={async () => {
             try {
               await onDelete()
@@ -607,10 +622,10 @@ export function MatrixMessageMenu({
           title={copy.deleteMessageTitle}
         />
       )}
-      {onReport && (
+      {onReport && confirming !== undefined && (
         <MatrixReportDialog
           body={copy.reportBody}
-          onOpenChange={value => !value && setConfirming(null)}
+          onOpenChange={value => !value && setConfirming('closed')}
           onReport={onReport}
           open={confirming === 'report'}
           title={copy.reportTitle}
