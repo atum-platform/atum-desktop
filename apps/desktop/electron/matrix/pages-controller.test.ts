@@ -116,6 +116,7 @@ function harness(
     retired?: (scope: Scope) => void
     request?: (scope: Scope, request: any) => Promise<unknown>
     opened?: (input: any, result: unknown, ms: number) => void
+    focused?: boolean
   } = {}
 ) {
   electron.handlers.clear()
@@ -135,6 +136,7 @@ function harness(
 
   const window = {
     isDestroyed: () => false,
+    isFocused: () => options.focused ?? true,
     getContentBounds: () => ({ width: 1200, height: 800 }),
     contentView: {
       addChildView: (view: any) => attached.push(view),
@@ -338,6 +340,22 @@ describe('MatrixPagesController', () => {
     const reply = await working.call(MATRIX_PAGES_IPC.open, { sender: working.ui, senderFrame: working.ui.mainFrame }, input)
     expect(reply).toEqual({ viewId: expect.any(String) })
     expect(opened).toHaveBeenLastCalledWith(input, reply, expect.any(Number))
+  })
+
+  it('gives a ready page keyboard focus only while the window already has focus', async () => {
+    for (const focused of [true, false]) {
+      const h = harness({ focused })
+      const event = { sender: h.ui, senderFrame: h.ui.mainFrame }
+
+      const opened = (await h.call(MATRIX_PAGES_IPC.open, event, { page: 'scheduled', locale: 'vi', appearance: 'dark' })) as {
+        viewId: string
+      }
+
+      await expect(h.call(MATRIX_PAGES_IPC.focus, event, opened.viewId)).resolves.toEqual({ ok: true })
+      // On macOS focusing the page activates Atum: a page that turns ready while the person is in
+      // another app must not pull the window in front of it.
+      expect(electron.guests[0]!.webContents.focus).toHaveBeenCalledTimes(focused ? 1 : 0)
+    }
   })
 
   it('uses an isolated bundled page and hides it while a shell overlay is active', async () => {
