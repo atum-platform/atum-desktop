@@ -44,6 +44,7 @@ import {
 import { assertSafeBrowserRequestUrl, clampBrowserBounds, scaleBrowserBounds } from '../../shared/browser/policy'
 import { ATUM_SHELL_HEADER_HEIGHT } from '../atum-window-mode'
 import { nextPopupWindow } from '../consumer-browser/lifecycle'
+import { mayFocusViewContents } from '../matrix/window-focus'
 
 import { type AppViewEgress, createAppViewEgress, type EgressSession } from './egress'
 import { appViewPartition, type DirectoryEntry, discoverAppViewPartitions, forEachBounded, isAppId } from './partitions'
@@ -141,6 +142,8 @@ export interface AppViewLike {
 
 export interface HostWindowLike {
   isDestroyed: () => boolean
+  /** Whether the window is the focused one: a view takes keyboard focus only then (window-focus.ts). */
+  isFocused: () => boolean
   getContentBounds: () => { width: number; height: number }
   contentView: {
     // Electron's concrete `View` has framework event members beyond the small
@@ -1130,7 +1133,10 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
           })
         }
 
-        record.view.webContents.focus()
+        // On macOS focusing the contents activates Atum: only while the window already has focus.
+        if (mayFocusViewContents(deps.hostWindow())) {
+          record.view.webContents.focus()
+        }
 
         return { viewId: existing }
       }
@@ -1289,7 +1295,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
       const contents = record?.view.webContents
 
-      if (record && !record.closing && record.attached && contents && !contents.isDestroyed()) {
+      // A view that finished loading while the person is in another app must not pull Atum forward.
+      if (record && !record.closing && record.attached && contents && !contents.isDestroyed() &&
+        mayFocusViewContents(deps.hostWindow())) {
         contents.focus()
       }
     },
