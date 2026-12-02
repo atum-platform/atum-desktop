@@ -342,8 +342,8 @@ import {
   matrixFirstRunPlace,
   MatrixFolderAccessRecovery
 } from './first-run-card'
-import { firstRunGreetingSeed, firstRunGreetingSent, withoutFirstRunGreetingSeed } from './first-run-greeting'
-import { $firstRunGreetingFailed, FirstRunGreetingSender } from './first-run-greeting-sender'
+import { $firstRunGreetingFailed, firstRunGreetingSeed, firstRunGreetingSent, sendFirstRunGreeting, withoutFirstRunGreetingSeed } from './first-run-greeting'
+import { FirstRunGreetingSender } from './first-run-greeting-sender'
 import { MatrixForwardDialog } from './forward-dialog'
 import {
   matrixForwardNeedsLocalInvocation,
@@ -5840,15 +5840,21 @@ function Conversation({
 
   // The hidden opening intent goes once, through the route the composer uses for this room: the local turn on this Mac,
   // else the ordinary Matrix send to the cloud-placed assistant (<FirstRunGreetingSender>, below).
-  const greetingSend = firstRunHere && !greetingSeedSent && messages.length === 0 ? room.id : null
+  const startGreeting = !greetingSeedSent && !greetingFailed.has(room.id) && messages.length === 0
 
   const greetingLocal = Boolean(
     room.assistant && snapshot.assistantPath !== 'server' && snapshot.readiness && !snapshot.linkedDocument && !cloudRoomAgent(snapshot, room)
   )
 
+  const greetingWaitingFor = greetingLocal
+    ? snapshot.readiness?.phase === 'ready' ? 'nothing' : 'local-runtime'
+    : window.atumMatrix.work ? 'cloud-plan' : 'nothing'
+
   // The route the composer uses for this room: the local turn on this Mac, else the ordinary Matrix send.
-  const sendGreeting = (roomId: string, body: string) =>
-    greetingLocal ? window.atumMatrix.sendTurn(roomId, body) : runMatrixCommand({ kind: 'send', roomId, body })
+  const sendGreeting = (body: string) =>
+    greetingLocal ? window.atumMatrix.sendTurn(room.id, body) : runMatrixCommand({ kind: 'send', roomId: room.id, body })
+
+  const welcomeSeed = firstRunHere ? firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName) : undefined
 
   const firstRunSkippedHere = Boolean(
     room.assistant &&
@@ -6027,11 +6033,12 @@ function Conversation({
                   {rosterSearchCopy.latest}
                 </Button>
               )}
-              {greetingSend && (
+              {welcomeSeed && startGreeting && (
                 <FirstRunGreetingSender
-                  roomId={greetingSend}
-                  seed={firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName)}
-                  send={body => sendGreeting(greetingSend, body)}
+                  roomId={room.id}
+                  seed={welcomeSeed}
+                  send={sendGreeting}
+                  waitingFor={greetingWaitingFor}
                 />
               )}
               {appHistory.loading && appHistory.entries.length === 0 && (
@@ -6062,7 +6069,7 @@ function Conversation({
                       greeting={greetingReply?.body}
                       greetingPending={firstRunHere && (greetingSeedSent || greetingFailed.has(room.id)) && !greetingReply}
                       key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
-                      resendGreeting={firstRunHere ? () => sendGreeting(room.id, firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName)) : undefined}
+                      resendGreeting={welcomeSeed ? () => sendFirstRunGreeting(room.id, welcomeSeed, sendGreeting, true) : undefined}
                       roomId={room.id}
                       skipped={firstRunSkippedHere}
                       snapshot={snapshot}

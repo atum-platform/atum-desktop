@@ -18,7 +18,12 @@ const nativeProvider = z.object({
   enabled: z.boolean(),
   installed: z.boolean(),
   status: z.enum(['ready', 'warning', 'error', 'disabled']),
-  auth: z.object({ status: z.enum(['authenticated', 'unauthenticated', 'unknown']), type: z.string().optional(), subscriptionSharing: z.boolean().optional() }),
+  auth: z.object({
+    status: z.enum(['authenticated', 'unauthenticated', 'unknown']),
+    type: z.string().optional(),
+    endpoint: z.string().optional(),
+    subscriptionSharing: z.boolean().optional()
+  }),
   models: z.array(z.unknown())
 })
 
@@ -26,7 +31,9 @@ const labeledProvider = nativeProvider.extend({ auth: nativeProvider.shape.auth.
 
 function isPlanLogin(provider: AccountPlanProvider, auth: z.infer<typeof nativeProvider.shape.auth>): boolean {
   switch (provider) {
-    case 'codex': return auth.type === 'chatgpt' || (auth.type === undefined && auth.subscriptionSharing === true)
+    case 'codex':
+      // Work sets endpoint when Codex sends model requests to a custom origin, even with a saved ChatGPT login.
+      return auth.endpoint === undefined && (auth.type === 'chatgpt' || (auth.type === undefined && auth.subscriptionSharing === true))
 
     case 'claude': return auth.type !== 'apiKey' && auth.type !== 'bedrock' && auth.type !== 'customEndpoint'
 

@@ -222,3 +222,21 @@ The renderer now passes the revision it observed during plan discovery to the pl
 The retained cold-start regression launches the built app, chooses English and waits for the real sign-in screen. It needs a built `dist-matrix` and `ATUM_TEST_ELECTRON` pointing at the matching Electron executable. The real Work fixture also reports a failed executable launch or early process exit directly.
 
 All 737 focused cases passed with the real Electron and pinned Work binaries enabled. The production build, Desktop typecheck and changed-source lint error checks passed. The 18 full-window signup cases passed again and every Connections block was pixel-identical to the preceding checkpoint. The disposable test realm is stopped and its account was retained for the paid-provider acceptance run.
+
+### Time to the first welcome
+
+The chat now waits for the dependency that can change its first reply. A ready local assistant can accept the greeting immediately. A starting local assistant gets the readiness window. A cloud assistant waits for automatic model selection when the Work bridge is available and the setting is on. Turning that setting off releases a waiting greeting. The existing six-second fallback still applies to a slow selection or startup.
+
+| Built-window case | Welcome request, before → after | Visible welcome action, before → after |
+| --- | ---: | ---: |
+| Work bridge unavailable | 6,361 → 342 ms | 6,412 → 540 ms |
+| Automatic selection off, paid plan available | 6,345 → 334 ms | 6,810 → 539 ms |
+| Automatic selection on, paid Claude plan selected | 422 → 417 ms | 636 → 578 ms |
+
+Measurements compare `f29335cd` with this change. Each cell is the median of three fresh Chromium profiles per build, with alternating launch order. Time starts at renderer navigation. The harness records the welcome request's local marker, dismisses orientation and observes the first visible “Choose what to connect” action. Both builds used the same deterministic assistant reply. The paid fixture selected Claude Sonnet in every enabled run. Live model and network response times are outside these measurements.
+
+The signed-in language provider now initializes from the first-language choice or the saved account preference. This matters for an immediate welcome: the previous first frame could send a Vietnamese request before applying an English account preference. The greeting sender also keeps one record of overlapping attempts. A late failure cannot erase a successful retry, and a remount after failure leaves the next attempt to the existing retry controls. Coverage includes immediate, delayed, failed, overlapping and explicit sends. The full-window screenshot runner now includes the disabled and unavailable cases in both themes.
+
+The pinned Work executable also distinguishes a stored ChatGPT login from the endpoint actually receiving Codex requests. In a disposable home, a deterministic Codex CLI fixture reported the same Plus account and model on two routes. Through the real Work 0.1.26 owner socket, the native route yielded a ready plan and selected Sol. The custom route carried Work's endpoint marker. Desktop now excludes it from plan discovery and automatic selection. A fresh local disconnection also overrides an older connected fact for that same Mac during account synchronization. A second Mac that still serves the plan keeps its own models. These checks exercised provider classification and did not perform paid inference.
+
+The full renderer suite passed 12,287 tests with three skips. The native Work, relay and cold-start checks passed 100 tests, including the packaged Work runtime and built Electron window. Typechecking, changed-source lint error checks and the production build passed. All 22 full-window cases passed. The 18 Connections blocks with reference screenshots remained pixel-identical.

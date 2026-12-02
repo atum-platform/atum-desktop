@@ -31,7 +31,9 @@ const selectionSnapshot = z.object({
 export const WORK_RELAY_MACHINE_FRESH_MS = 90 * 60_000
 
 /** The owner's Macs that report one plan, as the picker shows them: non-secret identity and state only. */
-export function workRelayMachines(state: WorkSubscriptionState, now: number, thisDevice?: string): WorkRelayMachine[] {
+function workRelayMachines(
+  state: WorkSubscriptionState, now: number, thisDevice: string | undefined, disconnectedHere: boolean
+): WorkRelayMachine[] {
   const consent = state.consent
   // Once the owner chose which Macs may answer with the plan, only those serve it.
   const allowed = consent.state === 'on' && consent.devices.length ? new Set(consent.devices) : undefined
@@ -42,7 +44,8 @@ export function workRelayMachines(state: WorkSubscriptionState, now: number, thi
       id: fact.deviceServiceId,
       name: fact.displayName ?? '',
       kind: workRelayMachineKind(fact.displayName),
-      online: fact.status === 'connected' && (fact.observedAt === undefined || now - fact.observedAt <= WORK_RELAY_MACHINE_FRESH_MS),
+      online: fact.status === 'connected' && !(disconnectedHere && fact.deviceServiceId === thisDevice) &&
+        (fact.observedAt === undefined || now - fact.observedAt <= WORK_RELAY_MACHINE_FRESH_MS),
       ...(fact.models ? { models: fact.models.map(model => model.id) } : {}),
       ...(thisDevice && fact.deviceServiceId === thisDevice ? { thisMac: true as const } : {})
     }))
@@ -97,7 +100,7 @@ export function createOwnerRelay(
       const machines: NonNullable<WorkAgentPlans['machines']> = {}
 
       for (const [plan, state] of account) {
-        const rows = workRelayMachines(state, at, device)
+        const rows = workRelayMachines(state, at, device, catalog.plans[plan]?.state === 'disconnected')
 
         if (rows.length) {machines[plan] = rows}
       }

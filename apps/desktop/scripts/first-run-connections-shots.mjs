@@ -16,6 +16,8 @@ const shots = [
   { name: 'r2-03-several-plans', firstRun: 'several', ready: ['codex', 'claude'], plan: 'claude' },
   { name: 'r2-03-remote', firstRun: 'remote', ready: ['claude'] },
   { name: 'r2-google-account', firstRun: 'none', ready: [], google: 'account' },
+  { name: 'welcome-without-work', firstRun: 'none', ready: [], withoutWork: true },
+  { name: 'welcome-automatic-off', firstRun: 'one', ready: ['claude'], automaticOff: true },
   { name: 'r2-04-none', firstRun: 'none', ready: [] },
   { name: 'r2-05-signing-in', firstRun: 'none', ready: [], signing: 'codex' },
   { name: 'r2-08-free-only', firstRun: 'free', ready: ['codex'] },
@@ -41,6 +43,12 @@ try {
         scenario: 'first-run-chat', work: 'ready', page: 'chat', theme: colorScheme,
         evidence: '1', firstRun: shot.firstRun, lang: shot.lang ?? 'en', signing: shot.signing ?? ''
       }).toString()
+      if (shot.withoutWork) {url.searchParams.delete('work')}
+      if (shot.automaticOff) {
+        await page.addInitScript(() => {
+          localStorage.setItem('atum.first-run-auto.v1:@minh:atum.chat', JSON.stringify({ enabled: false, manual: [], auto: {} }))
+        })
+      }
       if (shot.google) {
         url.searchParams.set('firstRunSources', 'fresh')
         url.searchParams.set('google', shot.google)
@@ -59,7 +67,8 @@ try {
         assert.equal(states[id], shot.ready.includes(id) ? 'ready' : shot.signing === id ? 'connecting' : 'connect', shot.name)
       }
       if (shot.firstRun === 'remote') {await block.getByText('Last seen on Mac mini', { exact: true }).waitFor()}
-      const selected = await page.evaluate(async () => (await window.atumMatrix.work.readAgentPlans('agent-atum')).selection)
+      assert.equal(await page.evaluate(() => Boolean(window.atumMatrix.work)), !shot.withoutWork, shot.name)
+      const selected = shot.withoutWork ? null : await page.evaluate(async () => (await window.atumMatrix.work.readAgentPlans('agent-atum')).selection)
       assert.deepEqual(selected, shot.plan ? {
         provider: 'atum-work', plan: shot.plan, model: shot.plan === 'codex' ? 'gpt-6.2-sol' : 'claude-sonnet-5-5', revision: 1
       } : null, shot.name)

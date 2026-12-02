@@ -81,6 +81,21 @@ describe('projectPlanLabels (first run)', () => {
     }
   })
 
+  it('uses the native Codex route when classifying a cached ChatGPT subscription', async () => {
+    const { pickWorkSubscription, projectPlanLabels } = await import('./plan-capabilities')
+    const codex = provider('codex', 'chatgpt')
+    const native = {
+      ...codex, auth: { ...codex.auth, label: 'ChatGPT Plus Subscription' },
+      models: [{ ...model, slug: 'gpt-6.2-sol' }]
+    }
+    const redirected = { ...native, auth: { ...native.auth, endpoint: 'https://custom.example.test' } }
+
+    expect(pickWorkSubscription([native])).toEqual({ instanceId: 'codex', model: 'gpt-6.2-sol' })
+    expect(pickWorkSubscription([redirected])).toBeUndefined()
+    expect(projectPlanLabels([redirected])).toEqual({})
+    expect(projectPlanCapabilities([redirected])).toEqual({ codex: { state: 'disconnected' } })
+  })
+
   it('reads the four connections and T3 plan names, never an address', async () => {
     const { projectPlanLabels } = await import('./plan-capabilities')
     const provider = (instanceId: string, extra: Record<string, unknown>) => ({

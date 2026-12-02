@@ -195,6 +195,18 @@ describe('the owner\u2019s Macs on each plan', () => {
     expect(plans?.plans.codex).toEqual({ state: 'connected', models: [sol] })
   })
 
+  it.each([false, true])('honors a local sign-out while its connected account fact is still fresh (remote available: %s)', async remote => {
+    const connected = { deviceServiceId: laptop, status: 'connected', observedAt: NOW, models: [sol] }
+    const others = remote ? [{ ...connected, deviceServiceId: mini, models: [opus] }] : []
+    const { relay } = ownerRelay([Response.json({ revision: 0, selection: null })], {
+      claude: accountRead('claude', [connected, ...others])
+    }, { published: true, plans: { claude: { state: 'disconnected' } } }, laptop)
+
+    const plans = await relay.readPlans(principal)
+    expect(plans?.machines?.claude?.find(mac => mac.thisMac)?.online).toBe(false)
+    expect(plans?.plans.claude).toEqual(remote ? { state: 'connected', models: [opus] } : { state: 'disconnected' })
+  })
+
   it('still reads the selection when the account\u2019s plan facts cannot be read', async () => {
     const { relay } = ownerRelay([Response.json({ revision: 2, selection: claude })])
 

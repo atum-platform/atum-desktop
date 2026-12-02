@@ -1,3 +1,5 @@
+import { atom } from 'nanostores'
+
 import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { isFirstRunGreetingSeed } from '../../shared/matrix-first-run-greeting'
 
@@ -79,39 +81,51 @@ function markSent(roomId: string): void {
   }
 }
 
-const inFlight = new Set<string>()
+/** A failed opening request belongs to the welcome card's timed and explicit retries for this window. */
+export const $firstRunGreetingFailed = atom<ReadonlySet<string>>(new Set())
 
-/**
- * Send the opening intent once for this room. `send` is the route the composer would use for this room (the local turn on this
- * Mac, else the ordinary Matrix send to the cloud-placed assistant). The marker is written before sending, so a crash or a second
- * window never sends twice from this Mac; a failed send clears it so the next launch can try again.
- */
-export async function sendFirstRunGreetingOnce(roomId: string, seed: string, send: (body: string) => Promise<unknown>): Promise<'sent' | 'skipped' | 'failed'> {
-  if (!isFirstRunGreetingSeed(seed) || inFlight.has(roomId) || firstRunGreetingSent(roomId)) {
+const inFlight = new Map<string, { pending: number; delivered: boolean }>()
+
+/** The card can retry a slow send. Keep the marker while any attempt is pending or has succeeded. */
+export async function sendFirstRunGreeting(
+  roomId: string, seed: string, send: (body: string) => Promise<unknown>, retry = false
+): Promise<'sent' | 'skipped' | 'failed'> {
+  const sent = firstRunGreetingSent(roomId)
+  const active = inFlight.get(roomId)
+  if (!isFirstRunGreetingSeed(seed) || (!retry && (sent || active || $firstRunGreetingFailed.get().has(roomId)))) {
     return 'skipped'
   }
 
-  inFlight.add(roomId)
+  const attempts = active ?? { pending: 0, delivered: sent }
+  inFlight.set(roomId, attempts)
+  attempts.pending++
   markSent(roomId)
 
   try {
     await send(seed)
+    attempts.delivered = true
 
     return 'sent'
   } catch {
-    try {
-      storage()?.removeItem(SENT_PREFIX + roomId)
-    } catch {
-      // Nothing more to undo.
-    }
-
     return 'failed'
   } finally {
-    inFlight.delete(roomId)
+    attempts.pending--
+    if (attempts.pending === 0) {
+      inFlight.delete(roomId)
+      if (!attempts.delivered) {
+        $firstRunGreetingFailed.set(new Set([...$firstRunGreetingFailed.get(), roomId]))
+        try {
+          storage()?.removeItem(SENT_PREFIX + roomId)
+        } catch {
+          // The failure still reaches the retry UI if storage is unavailable.
+        }
+      }
+    }
   }
 }
 
 /** Tests only. */
 export function resetFirstRunGreetingForTests(): void {
   inFlight.clear()
+  $firstRunGreetingFailed.set(new Set())
 }

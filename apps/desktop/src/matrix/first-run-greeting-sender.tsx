@@ -1,34 +1,27 @@
-import { atom } from 'nanostores'
+import { computed } from 'nanostores'
 import { useEffect } from 'react'
 
-import { $firstRunPick } from '@/app/connections/first-run-store'
+import { $firstRunAutoEnabled, $firstRunPick } from '@/app/connections/first-run-store'
 
-import { sendFirstRunGreetingOnce } from './first-run-greeting'
+import { sendFirstRunGreeting } from './first-run-greeting'
 
-/** How long the greeting waits for the launch pick before it goes anyway (the assistant then names the model it has). */
+/** Maximum wait for a cloud selection or a starting local runtime. */
 export const FIRST_RUN_GREETING_WAIT_MS = 6_000
 
-/**
- * Rooms whose first welcome request failed to send. The first chat counts the wait for them as if it had gone out, so the same
- * retry ("Taking a little longer…") and quiet line with Try again follow, instead of a typing bubble that never ends.
- */
-export const $firstRunGreetingFailed = atom<ReadonlySet<string>>(new Set())
-
-function markGreetingFailed(roomId: string) {
-  $firstRunGreetingFailed.set(new Set([...$firstRunGreetingFailed.get(), roomId]))
-}
+const $planSettled = computed([$firstRunAutoEnabled, $firstRunPick], (enabled, pick) => !enabled || pick !== undefined)
 
 /**
- * Sends the hidden opening intent once for the first-run room, after the launch pick settled (or `FIRST_RUN_GREETING_WAIT_MS`),
- * so the assistant's welcome names the model it actually starts on. Renders nothing.
+ * Send through the room’s active route as soon as the local runtime or cloud model selection is ready.
  */
 export function FirstRunGreetingSender({
   roomId,
   seed,
-  send
+  send,
+  waitingFor = 'cloud-plan'
 }: {
   roomId: string
   seed: string
+  waitingFor?: 'cloud-plan' | 'local-runtime' | 'nothing'
   /** The route the composer uses for this room. */
   send: (body: string) => Promise<unknown>
 }) {
@@ -42,23 +35,19 @@ export function FirstRunGreetingSender({
       unsubscribe?.()
 
       if (!cancelled) {
-        void sendFirstRunGreetingOnce(roomId, seed, send).then(result => {
-          if (result === 'failed') {
-            markGreetingFailed(roomId)
-          }
-        })
+        void sendFirstRunGreeting(roomId, seed, send)
       }
     }
 
-    if ($firstRunPick.get() !== undefined) {
+    if (waitingFor === 'nothing' || (waitingFor === 'cloud-plan' && $planSettled.get())) {
       go()
     } else {
       timer = setTimeout(go, FIRST_RUN_GREETING_WAIT_MS)
-      unsubscribe = $firstRunPick.listen(pick => {
-        if (pick !== undefined) {
-          go()
-        }
-      })
+      if (waitingFor === 'cloud-plan') {
+        unsubscribe = $planSettled.listen(settled => {
+          if (settled) {go()}
+        })
+      }
     }
 
     return () => {
@@ -68,7 +57,7 @@ export function FirstRunGreetingSender({
     }
     // One attempt per room and seed; `send` is a fresh closure every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roomId, seed])
+  }, [roomId, seed, waitingFor])
 
   return null
 }

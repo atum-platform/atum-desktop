@@ -59,8 +59,7 @@ import { resolveProjectedConversation } from './conversation-marker'
 import { conversationRoom } from './conversations'
 import { $matrixDesktopServices } from './desktop-services'
 import { $matrixDriveTaskSelection, selectMatrixDriveFile, setMatrixDriveTaskScope } from './drive-selection'
-import { resetFirstRunGreetingForTests } from './first-run-greeting'
-import { $firstRunGreetingFailed } from './first-run-greeting-sender'
+import { $firstRunGreetingFailed, resetFirstRunGreetingForTests } from './first-run-greeting'
 import { requestFounderChat } from './founder/founder-store'
 import { $matrixLastChatByAccount } from './last-chat'
 import { $outgoingEchoes } from './outgoing-echo'
@@ -446,7 +445,6 @@ beforeEach(() => {
   // The first launch's story has its own tests; everything else starts past it.
   window.localStorage.setItem('io.atum.welcome.played', '1')
   window.localStorage.removeItem('io.atum.desktop.language.first')
-  $firstRunGreetingFailed.set(new Set())
   // Chat's right panel opens by default (layout r2 §2, its own test below); everything else starts closed.
   setMatrixRightPanel('chat', false)
   vi.stubGlobal('innerWidth', 1220)
