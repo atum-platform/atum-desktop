@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { AtumWindowControlsSurface } from '@/app/atum/shell-surface'
 import { I18nProvider, type Locale } from '@/i18n'
 import { $matrixSettingsRequest, $workSettingsTrip, endWorkSettingsTrip, startWorkSettingsTrip } from '@/matrix/settings-requests'
 import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
@@ -157,10 +158,10 @@ describe('WorkScreen: the title band (spec §1.4, §8.2)', () => {
 
     const code = await screen.findByRole('button', { name: 'Code' })
 
-    // Layout r1 B and C (owner 2026-11-27): the name stays visible at the left, the switch sits in the
-    // band's right cluster, where every screen with modes wears its switch.
+    // Layout r1 B and C: the switch sits in the band's right cluster, where every screen with modes wears it.
+    // Owner 2026-12-01: the switch already says Work, so with no thread named the page's name is for assistive tech.
     const heading = screen.getByRole('heading', { name: 'Work' })
-    expect(heading.className).not.toContain('sr-only')
+    expect(heading.className).toContain('sr-only')
     const header = heading.closest('[data-atum-main-header]')!
     const right = header.lastElementChild!
     expect(right.contains(screen.getByRole('group', { name: 'Mode' }))).toBe(true)
@@ -177,7 +178,55 @@ describe('WorkScreen: the title band (spec §1.4, §8.2)', () => {
     // A project with no mode to switch (nothing open) shows no switch at all.
     act(() => report?.(null))
     expect(screen.queryByRole('group', { name: 'Mode' })).toBeNull()
-    expect(screen.getByRole('heading', { name: 'Work' }).className).not.toContain('sr-only')
+    expect(screen.getByRole('heading', { name: 'Work' }).className).toContain('sr-only')
+  })
+
+  // Owner 2026-12-01: the view's "No project / Untitled" line moves up into the title bar, where "Work" was.
+  it('names the open thread as project / thread in B once the view reports it', async () => {
+    const work = Object.assign(bridge(), {
+      getSidebar: vi.fn(async () => ({ open: true, edge: 280, thread: { title: 'Untitled', repo: 'No project' } })),
+      onSidebarChanged: vi.fn(() => () => {})
+    })
+
+    show({}, { work })
+
+    const heading = await screen.findByRole('heading', { name: 'No project / Untitled' })
+    expect(heading.className).not.toContain('sr-only')
+    expect(screen.queryByRole('heading', { name: 'Work' })).toBeNull()
+  })
+
+  // Owner 2026-12-01 round 2: the Atum mark and name stay at the left as on every screen, and the thread's name
+  // starts over the thread's card, as Chats names the agent over its main card. The leading cluster spans the
+  // view's list by the list's reported edge (the shared left-panel rule in styles.css); the name follows it.
+  it('keeps the Atum mark in the leading cluster and names the thread after it, by the list edge', async () => {
+    const work = Object.assign(bridge(), {
+      getSidebar: vi.fn(async () => ({ open: true, edge: 280, thread: { title: 'Untitled', repo: 'No project' } })),
+      onSidebarChanged: vi.fn(() => () => {})
+    })
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <WorkScreen
+          active
+          bridge={work}
+          leadsRow
+          onAddProtons={vi.fn()}
+          projection={READY}
+          windowControls={<AtumWindowControlsSurface onToggleSidebar={() => {}} reserveLights sidebarLabel="Hide sidebar" />}
+        />
+      </I18nProvider>
+    )
+
+    const heading = await screen.findByRole('heading', { name: 'No project / Untitled' })
+    const header = heading.closest('[data-atum-main-header]')!
+    const leading = header.firstElementChild!
+    expect(leading.querySelector('[data-atum-titlebar-mark]')?.textContent).toBe('Atum')
+    expect(leading.contains(heading)).toBe(false)
+    expect(leading.nextElementSibling!.contains(heading)).toBe(true)
+
+    const section = heading.closest<HTMLElement>('[data-atum-work]')!
+    expect(section.hasAttribute('data-atum-work-roster')).toBe(true)
+    expect(section.style.getPropertyValue('--atum-work-roster-edge')).toBe('280px')
   })
 
   // Owner 2026-11-28: the band's plus opened the same menu as the view list's own plus. New lives on
