@@ -35,11 +35,13 @@ export function matrixRoomTimelineEvents(
 
   if (events.length === 0) {return events}
 
+  const threads = room.getThreads()
+  if (threads.length === 0) {return events}
+
   const oldest = events[0]!.getTs()
   const newest = timeline === room.getLiveTimeline() ? Infinity : (events.at(-1)?.getTs() ?? 0)
   const ids = new Set(events.flatMap(event => event.getId() ? [event.getId()!] : []))
-  const threadEvents = room
-    .getThreads()
+  const threadEvents = threads
     .flatMap(thread => thread.events)
     .filter(event => {
       const id = event.getId()

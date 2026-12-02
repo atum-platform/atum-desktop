@@ -1,5 +1,5 @@
 import { Attachment, EncryptedAttachment } from '@matrix-org/matrix-sdk-crypto-wasm'
-import { EventType, type IContent, type MatrixClient, MatrixEvent, Method } from 'matrix-js-sdk'
+import { encodeBase64, EventType, type IContent, type MatrixClient, MatrixEvent, Method } from 'matrix-js-sdk'
 
 import { MATRIX_MEDIA_TIMEOUT_MS } from '../../shared/matrix'
 import {
@@ -182,13 +182,7 @@ function dataUrl(bytes: Uint8Array): string | null {
     return null
   }
 
-  let binary = ''
-
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
-  }
-
-  return `data:${type};base64,${btoa(binary)}`
+  return `data:${type};base64,${encodeBase64(bytes)}`
 }
 
 /**

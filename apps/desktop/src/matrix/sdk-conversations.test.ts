@@ -55,7 +55,7 @@ import type { GroupRecentTarget } from '../../shared/room-participation/recent'
 import { conversationRoom } from './conversations'
 import { boundedMatrixFetch } from './media'
 import { READ_SETTLE_MS } from './read-receipts'
-import { publicReaders } from './read-state'
+import { publicReaderLookup } from './read-state'
 import { roomSelection } from './room-navigation'
 import {
   MATRIX_ASSISTANT_INVITE_WAIT_MS,
@@ -2604,26 +2604,26 @@ it('sends the person’s own reason with a message report', async () => {
 
 it('projects only real public receipts on the exact message they name, never a send, private receipt or unknown event', async () => {
   const { selected, first, last, receipt, latest } = await readFixture()
-  expect(publicReaders(selected, first)).toEqual([]) // only the SDK's own synthesized receipt exists
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([]) // only the SDK's own synthesized receipt exists
   receipt(bob, '$last', true)
-  expect(publicReaders(selected, first)).toEqual([])
-  expect(publicReaders(selected, last)).toEqual([]) // Bob wrote it
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([])
+  expect(publicReaderLookup(selected)(last.getId()!)).toEqual([]) // Bob wrote it
   receipt(bob, '$last', false, 'm.read.private')
-  expect(publicReaders(selected, first)).toEqual([])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([])
   // An unknown event proves nothing about this one.
   receipt(bob, '$unknown')
-  expect(publicReaders(selected, first)).toEqual([])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([])
 
   // Exactly where Bob's public receipt sits.
   receipt(bob, '$first')
-  expect(publicReaders(selected, first)).toEqual([bob])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([bob])
   await vi.waitFor(() => expect(latest().messages[0].readBy).toEqual([bob]))
 
   // A later receipt moves the avatar; it never smears over every earlier message.
   receipt(bob, '$last')
   expect(selected.getReadReceiptForUserId(bob, true)?.eventId).toBe('$last')
   expect(selected.getJoinedMembers().map(member => member.userId)).toContain(bob)
-  expect(publicReaders(selected, first)).toEqual([])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([])
   await vi.waitFor(() => expect(latest().messages[0].readBy).toEqual([]))
 })
 
@@ -2675,12 +2675,12 @@ it('loads a room member avatar through authenticated media, and refuses anyone o
 it("projects an assistant's receipt on your message as read by it, past the SDK's own receipt for its later answer", async () => {
   // Bob answered after Alice's message, so the SDK keeps a made-up receipt for him on that answer.
   const { selected, first, receipt, latest } = await readFixture()
-  expect(publicReaders(selected, first)).toEqual([])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([])
 
   // Exactly what an agent sends once it took the message up (agent-turns v1.1 P2): a public
   // `m.read` with no `thread_id`, on that message itself.
   receipt(bob, '$first')
-  expect(publicReaders(selected, first)).toEqual([bob])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([bob])
   await vi.waitFor(() => expect(latest().messages[0].readBy).toEqual([bob]))
 })
 
@@ -3574,4 +3574,31 @@ it("forwards main's quiet agent verification through the SDK to the native secur
     f.sdk.command({ kind: 'agentVerificationStart', userId: '@agent:test', deviceId: 'AGENT' })
   ).resolves.toBeNull()
   expect(crypto.requestDeviceVerification).toHaveBeenCalledWith('@agent:test', 'AGENT')
+})
+
+it.skipIf(!process.env.ATUM_BENCH_ROOM)('benchmarks selected-room projection with real SDK room state', async () => {
+  const f = await fixture()
+  const room = f.client.getRoom('!first:test')!
+  const users = Array.from({ length: 200 }, (_, i) => '@reader' + i + ':test')
+  room.currentState.setStateEvents(users.map(user => new MatrixEvent({
+    type: EventType.RoomMember, room_id: room.roomId, state_key: user, sender: user, content: { membership: 'join' }
+  })))
+  const events = Array.from({ length: 200 }, (_, i) => new MatrixEvent({
+    type: EventType.RoomMessage, room_id: room.roomId, event_id: '$bench' + i,
+    sender: i % 2 ? alice : bob, origin_server_ts: 1000 + i, content: { msgtype: 'm.text', body: String(i) }
+  }))
+  await room.addLiveEvents(events, { addToState: true })
+  for (const [i, user] of users.entries()) {
+    room.addReceipt(new MatrixEvent({ type: EventType.Receipt, content: {
+      '$bench199': { 'm.read': { [user]: { ts: i + 1 } } }
+    } }))
+  }
+  const samples: number[] = []
+  for (let i = 0; i < 35; i++) {
+    const before = performance.now()
+    await f.sdk.command({ kind: 'select', roomId: room.roomId })
+    samples.push(performance.now() - before)
+    expect(f.latest().messages.at(-1)?.readBy).toEqual(users)
+  }
+  process.stdout.write(`Room selection median ms ${samples.slice(5).sort((a, b) => a - b)[15]}\n`)
 })

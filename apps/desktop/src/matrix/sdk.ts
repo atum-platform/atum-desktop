@@ -240,7 +240,7 @@ import { prepareMatrixResult, publishMatrixGroupNotice, publishMatrixNotice, pub
 import { readMatrixInvocation } from './read-invocation'
 import { matrixReadReceipts } from './read-receipts'
 import { readMatrixResult } from './read-result'
-import { publicReaders } from './read-state'
+import { publicReaderLookup } from './read-state'
 import { readMatrixReplyQuote } from './reply-quote'
 import { matrixRichMedia } from './rich-media'
 import { roomSelection } from './room-navigation'
@@ -1186,6 +1186,7 @@ export async function startMatrixSdk(
       }
     }
 
+    let readers: ReturnType<typeof publicReaderLookup> | undefined
     const messages =
       room && history
         ? matrixRoomTimelineEvents(
@@ -1199,9 +1200,10 @@ export async function startMatrixSdk(
             .filter((m): m is MatrixMessage => m !== null)
             .filter(value => value.thread !== true)
             .map(value => {
-              const event = value.own ? room.findEventById(value.id) : undefined
+              if (!value.own) {return { ...value, readBy: [] }}
 
-              return { ...value, readBy: event ? publicReaders(room, event) : [] }
+              readers ??= publicReaderLookup(room)
+              return { ...value, readBy: readers(value.id) }
             })
         : []
 

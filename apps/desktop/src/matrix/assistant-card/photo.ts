@@ -1,3 +1,5 @@
+import { encodeBase64 } from 'matrix-js-sdk/lib/base64'
+
 import { MATRIX_PROFILE_PHOTO_MAX_BYTES } from '../../../shared/matrix-profile'
 
 /** The longest side of a picture as it is uploaded: plenty for an 88 px face at 3×. */
@@ -96,11 +98,5 @@ export async function prepareBitmapPhoto(bitmap: ImageBitmap, crop: PhotoCrop): 
  * `blob:` (main.ts img-src), so an object URL renders as a broken image there.
  */
 export function photoPreviewUrl(photo: Pick<PreparedPhoto, 'bytes' | 'type'>): string {
-  const bytes = Uint8Array.from(photo.bytes)
-  let binary = ''
-  for (let index = 0; index < bytes.length; index += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
-  }
-
-  return `data:${photo.type};base64,${btoa(binary)}`
+  return `data:${photo.type};base64,${encodeBase64(photo.bytes)}`
 }

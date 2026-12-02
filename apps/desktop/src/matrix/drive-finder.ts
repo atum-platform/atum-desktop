@@ -177,9 +177,12 @@ export function typeSelectDriveRow(rows: readonly Pick<MatrixDriveRow, 'name'>[]
   return prefix ? rows.findIndex(row => row.name.toLocaleLowerCase(locale).startsWith(prefix)) : -1
 }
 
+let segmenter: Intl.Segmenter | undefined
+
 function graphemes(value: string): string[] {
   if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
-    return [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)].map(part => part.segment)
+    segmenter ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    return Array.from(segmenter.segment(value), part => part.segment)
   }
 
   return Array.from(value)
@@ -187,6 +190,9 @@ function graphemes(value: string): string[] {
 
 /** Finder cuts a long name in the middle, so its start and its type both stay readable. */
 export function middleTruncateDriveName(name: string, max: number): string {
+  // A grapheme occupies at least one UTF-16 code unit.
+  if (name.length <= max) {return name}
+
   const characters = graphemes(name)
 
   if (characters.length <= max) {
