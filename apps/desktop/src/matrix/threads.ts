@@ -20,9 +20,10 @@ import { matrixThreadRoom, matrixThreadRoomKind } from './thread-room'
 export function matrixRoomTimelineEvents(
   room: Room,
   timeline: EventTimeline = room.getLiveTimeline(),
-  events: MatrixEvent[] = timeline.getEvents()
+  events: MatrixEvent[] = timeline.getEvents(),
+  directRooms?: ReadonlySet<string>
 ): MatrixEvent[] {
-  const kind = matrixThreadRoomKind(room)
+  const kind = matrixThreadRoomKind(room, directRooms)
 
   if (events.length === 0 || kind === 'team') {
     return events

@@ -34,6 +34,7 @@ import {
 import { matrixProfileMxc } from '../../shared/matrix-profile'
 
 import { APP_BOT_DM_MARKER, appBotDmMarker, appBotDmUsable } from './app-bot-dm'
+import { listedDirect } from './assistant-room'
 import { privateCosPresentationBinding } from './company-presentation-binding'
 import { matrixMarkedUnread } from './message-commands'
 import { matrixReadableRoomName } from './person-name'
@@ -249,11 +250,14 @@ function directPeerAvatarMxc(
   return peer ? matrixProfileMxc(peer.getMxcAvatarUrl()) : undefined
 }
 
-export function conversationRoom(client: MatrixClient, room: Room): MatrixRoom {
+export function conversationRoom(
+  client: MatrixClient,
+  room: Room,
+  roster?: { directRooms: ReadonlySet<string>; ignored: ReadonlySet<string> }
+): MatrixRoom {
   const notificationMode = readRoomNotificationMode(client, room)
   const rawChoice = room.getAccountData(MATRIX_MODEL_ACCOUNT_DATA)?.getContent()
   const choice = readMatrixModelChoice(rawChoice)
-  const directAccountData = client.getAccountData(EventType.Direct)?.getContent<Record<string, unknown>>() ?? {}
   const favourite = room.tags['m.favourite']
   const order: unknown = favourite?.order
   const creation = room.currentState.getStateEvents(EventType.RoomCreate, '')
@@ -309,12 +313,13 @@ export function conversationRoom(client: MatrixClient, room: Room): MatrixRoom {
   const botChat = own ? appBotDmMarker(room, own) : null
   const direct =
     Boolean(room.getDMInviter()) ||
-    Object.values(directAccountData).some(ids => Array.isArray(ids) && ids.includes(room.roomId)) ||
+    listedDirect(client, room.roomId, roster?.directRooms) ||
     Boolean(own && botChat && appBotDmUsable(room, own, botChat.appId, botChat.botUserId))
-  const ignored = new Set(client.getIgnoredUsers())
+  const ignored = roster?.ignored ?? new Set(client.getIgnoredUsers())
   // Preview, dialogue and unread are three views of one loaded room snapshot. Compute the
   // compatibility timeline once so thread enumeration is not repeated for every row field.
-  const timelineEvents = matrixRoomTimelineEvents(room)
+  const timeline = room.getLiveTimeline()
+  const timelineEvents = matrixRoomTimelineEvents(room, timeline, timeline.getEvents(), roster?.directRooms)
   // Whether anyone has spoken in an assistant's chat: the first run's one test of a new account.
   const dialogue = room.getType() === MATRIX_ASSISTANT_ROOM_TYPE ? matrixRoomDialogue(room, timelineEvents) : undefined
 

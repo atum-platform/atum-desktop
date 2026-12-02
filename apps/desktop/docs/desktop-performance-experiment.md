@@ -78,3 +78,27 @@ Against `be350305`, the Matrix composer stops mapping every message into a secon
 In three alternating browser runs per build, each fresh 200-message chat received 20 identical snapshots, 20 last-message edits and 20 typed characters. The median of the run medians was 148 to 134 ms from edit to displayed frame, and 148 to 136 ms to settle after an identical delivery. Typing remained at 33 ms to the measured frame. Chromium renderer task time per character fell from 16.5 to 12.2 ms. Post-GC JavaScript heap fell from 86.3 to 78.8 MB. Timings include the two animation frames used by the fixture. Heap measurements cover the renderer after this sequence.
 
 The retained `--timeline` check also presses Arrow Up, edits the last outgoing event by its original ID, and sends a fresh message to the same room. Keyboard focus, localized timestamps, and the final conversation screenshot were checked against the parent build. Redundant full-snapshot delivery remains expensive even after removing the duplicate composer history.
+
+## Large chat rosters
+
+The SDK previously scanned every entry in the account's `m.direct` event for every roster room, both for its direct-chat flag and for its timeline presentation. A snapshot now builds one set of listed room IDs from the SDK event. The room view and thread classifier share that lookup. Room previews, unread indicators and invitation filtering use one ignored-user set. Every new snapshot reads current account data. Standalone commands still consult the SDK at execution time. Membership checks and the distinction between a room's direct-chat hint and a private chat with at most two members still apply.
+
+Against `b13242f7`, three alternating comparisons used real SDK rooms, each with a create event, a loaded message and a separate direct-chat entry. Each measurement covers a room-selection command through publication of the full snapshot. Numbers are medians of three run medians, each with three warm-ups and nine measured selections.
+
+| Direct-chat entries | Parent | Experiment |
+| ---: | ---: | ---: |
+| 10 | 0.26 ms | 0.24 ms |
+| 100 | 1.41 ms | 0.99 ms |
+| 500 | 10.03 ms | 4.48 ms |
+| 1,000 | 25.95 ms | 7.13 ms |
+
+In the renderer, a closed roster context menu used to calculate pin limits, reporting eligibility and other actions for every row. Some of these checks sorted the full roster. The existing Radix portal now mounts those calculations when it shows the menu. Optimistic pin, mute and unread state stays with the row between openings.
+
+In a separate built Chromium fixture, changing the last room's name in a 500-row roster took **81.5 ms before and 37.9 ms after**, measured from snapshot publication through two animation frames following the DOM change. Both builds ran three times in alternating order, eight updates per run. The open-menu screenshot matched pixel for pixel; Shift-F10 opened it and Escape restored row focus. An integration test verifies that unpinning elsewhere while the menu is open reenables the pin action. A real SDK thread fixture also verifies that adding and clearing a direct-chat entry changes both the room classification and the reply shown in its preview.
+
+From the desktop workspace:
+
+```sh
+ATUM_BENCH_ROSTER=1 ../../node_modules/.bin/vitest run --project ui src/matrix/sdk-conversations.test.ts -t 'measures roster'
+node scripts/bench-matrix-startup.mjs --roster /path/to/baseline/dist-matrix dist-matrix
+```

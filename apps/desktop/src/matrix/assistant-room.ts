@@ -698,8 +698,26 @@ export async function readGroupRoom(
   return { members: present }
 }
 
+/** Reverse lookup for a batch of room projections from one SDK snapshot. */
+export function directRoomIds(client: MatrixClient): Set<string> {
+  const direct = client.getAccountData(EventType.Direct)?.getContent<Record<string, unknown>>() ?? {}
+  const result = new Set<string>()
+
+  for (const rooms of Object.values(direct)) {
+    if (Array.isArray(rooms)) {
+      for (const id of rooms) {
+        if (typeof id === 'string') {result.add(id)}
+      }
+    }
+  }
+
+  return result
+}
+
 /** The room is in this account's own list of direct chats (`m.direct`). */
-function listedDirect(client: MatrixClient, roomId: string): boolean {
+export function listedDirect(client: MatrixClient, roomId: string, directRooms?: ReadonlySet<string>): boolean {
+  if (directRooms) {return directRooms.has(roomId)}
+
   const direct = client.getAccountData(EventType.Direct)?.getContent<Record<string, unknown>>() ?? {}
 
   return Object.values(direct).some(rooms => Array.isArray(rooms) && rooms.includes(roomId))
@@ -711,13 +729,13 @@ function listedDirect(client: MatrixClient, roomId: string): boolean {
  * more than two people in it. An assistant's private chat from before private rooms had their
  * type looks like a group otherwise; its keys and its turns keep their private-room rules.
  */
-export function isMatrixPrivateChat(client: MatrixClient, room: Room): boolean {
+export function isMatrixPrivateChat(client: MatrixClient, room: Room, directRooms?: ReadonlySet<string>): boolean {
   if (room.getInvitedAndJoinedMemberCount() > 2) {
     return false
   }
 
   return (
-    listedDirect(client, room.roomId) ||
+    listedDirect(client, room.roomId, directRooms) ||
     Boolean(room.getDMInviter()) ||
     room.getMembers().some(member => member.events.member?.getContent().is_direct === true)
   )

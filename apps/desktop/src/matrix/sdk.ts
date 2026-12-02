@@ -109,6 +109,7 @@ import { appShortcuts } from './app-shortcuts'
 import {
   adoptAssistantRoomInvitation,
   AssistantRoomAdoptionUncertainError,
+  directRoomIds,
   findAssistantRoom,
   inviteAgentToGroup,
   isMatrixPrivateChat,
@@ -1102,9 +1103,11 @@ export async function startMatrixSdk(
       return
     }
 
+    const ignoredUsers = client.getIgnoredUsers()
+    const ignored = new Set(ignoredUsers)
     let room = roomId ? client.getRoom(roomId) : null
 
-    if (room && ignoredInvitation(client, room)) {
+    if (room && ignoredInvitation(client, room, ignored)) {
       room = null
       roomId = null
       destination = null
@@ -1135,11 +1138,10 @@ export async function startMatrixSdk(
 
     const threadEvents = focus?.threadRootId ? focus.timeline.getEvents() : []
     const threadEnd = rosterSearchWindowEnd(threadEvents, focus?.eventId)
-    const ignoredUsers = client.getIgnoredUsers()
-    const ignored = new Set(ignoredUsers)
     activityIgnored = ignored
 
-    const threadKind = room?.getMyMembership() === 'join' ? matrixThreadRoomKind(room) : undefined
+    const roster = { directRooms: directRoomIds(client), ignored }
+    const threadKind = room?.getMyMembership() === 'join' ? matrixThreadRoomKind(room, roster.directRooms) : undefined
     const showThreads = threadKind === 'team' || threadKind === 'group'
 
     for (const threaded of threadRooms) {
@@ -1160,12 +1162,12 @@ export async function startMatrixSdk(
     const projectedRooms = client
       .getRooms()
       .filter(r => r.roomId === roomId || (!replaced.has(r.roomId) && ['join', 'invite'].includes(r.getMyMembership())))
-      .filter(r => !ignoredInvitation(client, r))
+      .filter(r => !ignoredInvitation(client, r, ignored))
       .map(r => {
         const appBot = appBots.get(r.roomId)
 
         return {
-          ...conversationRoom(client, r),
+          ...conversationRoom(client, r, roster),
           conversation: projectedConversationMarker(r, configuration.userId),
           conversationOwnerId: configuration.userId,
           ...(appBot ? { appBot } : {})
@@ -1193,7 +1195,8 @@ export async function startMatrixSdk(
             room,
             history.timeline,
             // Cut the room window first. Compatibility replies may only fill gaps inside it.
-            visibleHistory
+            visibleHistory,
+            roster.directRooms
           )
             .concat(focus ? [] : pending)
             .map(event => message(event, ignored, room, threadKind === 'group'))
@@ -1207,6 +1210,7 @@ export async function startMatrixSdk(
             })
         : []
 
+    const activityCacheKey = `${activityProjectionRevision}\0${ignoredUsers.toSorted().join('\0')}`
     const hasVisibleMessages = messages.some(value => !value.transientRemoved || value.own)
 
     publish({
@@ -1232,7 +1236,7 @@ export async function startMatrixSdk(
         id => client.getRoom(id),
         configuration.userId,
         activityMessage,
-        `${activityProjectionRevision}\0${ignoredUsers.toSorted().join('\0')}`
+        activityCacheKey
       ),
       companyThreads: matrixCompanyThreads(
         projectedRooms,
@@ -1240,7 +1244,7 @@ export async function startMatrixSdk(
         configuration.userId,
         activityMessage,
         MATRIX_COMPANY_THREADS_MAX,
-        `${activityProjectionRevision}\0${ignoredUsers.toSorted().join('\0')}`
+        activityCacheKey
       ),
       roomId,
       destination: roomId ? { kind: 'room', roomId } : destination,

@@ -5,8 +5,9 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { chromium } from '@playwright/test'
 
-const timeline = process.argv[2] === '--timeline'
-const builds = process.argv.slice(timeline ? 3 : 2)
+const mode = process.argv[2]
+const interactive = mode === '--timeline' || mode === '--roster'
+const builds = process.argv.slice(interactive ? 3 : 2)
 if (!builds.length || builds.length > 2) {
   throw new Error('Pass one or two dist-matrix directories.')
 }
@@ -53,6 +54,13 @@ function installFixture() {
       language: { value: language, writable: true }
     } }))
   }
+  window.refreshBenchmarkRoster = revision => {
+    const rooms = Array.from({ length: 500 }, (_, i) => ({
+      ...snapshot.rooms[0], id: i === 0 ? roomId : '!r' + i + ':test', name: 'Chat ' + i, lastActiveAt: (500 - i) * 1000
+    }))
+    rooms.at(-1).name = 'Changed ' + revision
+    publish(structuredClone({ ...snapshot, rooms }))
+  }
   window.showBenchmarkCode = () => publish({ ...snapshot, messages: [
     { ...snapshot.messages[0], body: 'Benchmark transcript\n\n```js\nconst answer = 42\n```' }
   ] })
@@ -66,33 +74,47 @@ function installFixture() {
   observer.observe(document, { childList: true, subtree: true })
 }
 
-async function measureTimeline(page) {
-  async function refresh(revision, language = 'vi') {
-    const painted = await page.evaluate(async ({ revision, language }) => {
-      const start = performance.now()
-      const nextPaint = new Promise(resolve => {
-        const timer = setTimeout(() => { observer.disconnect(); resolve(null) }, 10_000)
-        const observer = new MutationObserver(() => {
-          const tail = document.querySelector('[data-matrix-message-id="$row199"]')
-          if (tail?.textContent.includes('Tail revision ' + revision)) {
-            clearTimeout(timer)
-            observer.disconnect()
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - start)))
-          }
-        })
-        observer.observe(document.body, { childList: true, subtree: true, characterData: true })
-      })
-      window.refreshBenchmarkHistory(revision, language)
-      return nextPaint
-    }, { revision, language })
-    assert.ok(painted !== null, 'The updated tail message must paint.')
-    return painted
-  }
+async function refresh(page, revision, language = 'vi') {
+  const painted = await page.evaluate(({ mode, revision, language }) => new Promise((resolve, reject) => {
+    const start = performance.now()
+    const timer = setTimeout(() => { observer.disconnect(); reject(new Error('Update did not paint')) }, 10_000)
+    const observer = new MutationObserver(() => {
+      const shown = mode === '--roster'
+        ? document.querySelector('[data-roster-row][aria-label="Changed ' + revision + '"]')
+        : document.querySelector('[data-matrix-message-id="$row199"]')?.textContent.includes('Tail revision ' + revision)
+      if (shown) {
+        clearTimeout(timer)
+        observer.disconnect()
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(performance.now() - start)))
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: mode === '--roster' })
+    if (mode === '--roster') {window.refreshBenchmarkRoster(revision)}
+    else {window.refreshBenchmarkHistory(revision, language)}
+  }), { mode, revision, language })
+  return painted
+}
 
-  await refresh(0)
+async function measureRoster(page) {
+  await refresh(page, 0)
+  const timings = []
+  for (let revision = 1; revision <= 8; revision++) {
+    timings.push(await refresh(page, revision))
+  }
+  assert.equal(await page.locator('[data-matrix-room]').count(), 500)
+  const row = page.locator('[data-roster-row][aria-label="Changed 8"]')
+  await row.press('Shift+F10')
+  await page.getByRole('menuitem').first().waitFor()
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Changed 8')
+  return timings
+}
+
+async function measureTimeline(page) {
+  await refresh(page, 0)
   const timings = []
   for (let revision = 1; revision <= 30; revision++) {
-    timings.push(await refresh(revision))
+    timings.push(await refresh(page, revision))
   }
 
   const cdp = await page.context().newCDPSession(page)
@@ -100,7 +122,7 @@ async function measureTimeline(page) {
     [31, 'en', 'America/New_York'], [32, 'en', 'Asia/Ho_Chi_Minh'], [33, 'vi', 'Asia/Ho_Chi_Minh']
   ]) {
     await cdp.send('Emulation.setTimezoneOverride', { timezoneId })
-    await refresh(revision, language)
+    await refresh(page, revision, language)
     await page.waitForFunction(({ language, timezoneId }) => {
       const clock = document.querySelector('[data-matrix-message-id="$row199"] time')
       const expected = new Intl.DateTimeFormat(language, { timeZone: timezoneId, hour: 'numeric', minute: '2-digit' })
@@ -136,8 +158,8 @@ async function measure(directory) {
     await page.goto(pathToFileURL(path.resolve(directory, 'matrix.html')).href)
     await page.waitForFunction(() => window.chatReadyMs, undefined, { timeout: 10_000 })
     const latency = await page.evaluate(() => window.chatReadyMs)
-    if (timeline) {
-      const timings = await measureTimeline(page)
+    if (interactive) {
+      const timings = mode === '--roster' ? await measureRoster(page) : await measureTimeline(page)
       assert.deepEqual(errors, [])
       return timings
     }
@@ -158,7 +180,7 @@ async function measure(directory) {
 }
 
 const samples = new Map(builds.map(directory => [directory, []]))
-for (let run = 0; run < (timeline ? 3 : 9); run++) {
+for (let run = 0; run < (interactive ? 3 : 9); run++) {
   for (const directory of run % 2 ? builds.toReversed() : builds) {
     samples.get(directory).push(...await measure(directory))
   }

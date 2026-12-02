@@ -831,13 +831,17 @@ describe('MatrixRosterConversations', () => {
         favourite: true
       }))
     ]
-    const { command } = setup(snapshot, 'eve')
+    const { command, search } = setup(snapshot, 'eve')
     rightClick(rowButton('!people:test'))
     const pin = screen.getByRole('menuitem', { name: 'Pin up to 5 chats' })
 
     expect(pin.getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(pin)
     expect(command).not.toHaveBeenCalled()
+
+    // While this menu stays open, another device unpins a chat outside the search results.
+    search('eve', { ...snapshot, rooms: snapshot.rooms.filter(room => room.id !== '!pin-4:test') })
+    expect(screen.getByRole('menuitem', { name: 'Pin' }).hasAttribute('aria-disabled')).toBe(false)
   })
 
   it('gives every assistant a dot: live when it can answer, needs-you when the person can mend it, off otherwise', () => {

@@ -1,10 +1,12 @@
 import { type AccountDataEvents, EventType, type MatrixClient, Method, type Room } from 'matrix-js-sdk'
 
 /** Projection only: the SDK retains history and the homeserver owns membership. */
-export function ignoredInvitation(client: MatrixClient, room: Room): boolean {
+export function ignoredInvitation(client: MatrixClient, room: Room, ignored?: ReadonlySet<string>): boolean {
+  if (room.getMyMembership() !== 'invite') {return false}
+
   const inviter = room.currentState.getStateEvents(EventType.RoomMember, client.getSafeUserId())?.getSender()
 
-  return room.getMyMembership() === 'invite' && Boolean(inviter && client.isUserIgnored(inviter))
+  return Boolean(inviter && (ignored ? ignored.has(inviter) : client.isUserIgnored(inviter)))
 }
 
 /** Standard SDK HTTP/auth + account-data API, not a new ignore store/protocol. */

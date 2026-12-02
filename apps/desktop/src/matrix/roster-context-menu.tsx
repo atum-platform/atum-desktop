@@ -220,6 +220,11 @@ interface RosterMenuAction {
   opensDialog(): void
 }
 
+// Radix mounts the menu content on open. Keep item construction inside that subtree.
+function RosterMenuItems({ items, action }: { items(action: RosterMenuAction): ReactNode; action: RosterMenuAction }) {
+  return items(action)
+}
+
 /**
  * One row's context menu: a right-click opens it at the pointer; the context-menu key or
  * Shift-F10 opens it under the row; a long press opens it on a touch screen (and the tap that
@@ -306,7 +311,7 @@ function RosterContextMenu({
           dialog.current = false
         }}
       >
-        {items(action)}
+        <RosterMenuItems action={action} items={items} />
       </ContextMenuContent>
     </ContextMenu>
   )
@@ -347,155 +352,157 @@ export function RosterRoomMenu({
     return children
   }
 
-  const ready = snapshot.state === 'ready'
-  const pinCount = snapshot.rooms.filter(value => value.membership === 'join' && value.favourite).length
-  const pinLimited = !pin.value && pinCount >= MATRIX_PIN_LIMIT
-  const actions = personalChatActions(room, snapshot)
-  const blocked = Boolean(actions.person && snapshot.ignoredUsers?.includes(actions.person))
-  const reportable = reportablePerson(room, snapshot, actions.person)
-  const lowable = lowPriorityEligible(room, snapshot)
-  const markable = unread.value || room.id !== snapshot.roomId
-  const roomId = room.id
+  const items = (action: RosterMenuAction) => {
+    const ready = snapshot.state === 'ready'
+    const pinCount = snapshot.rooms.filter(value => value.membership === 'join' && value.favourite).length
+    const pinLimited = !pin.value && pinCount >= MATRIX_PIN_LIMIT
+    const actions = personalChatActions(room, snapshot)
+    const blocked = Boolean(actions.person && snapshot.ignoredUsers?.includes(actions.person))
+    const reportable = reportablePerson(room, snapshot, actions.person)
+    const lowable = lowPriorityEligible(room, snapshot)
+    const markable = unread.value || room.id !== snapshot.roomId
+    const roomId = room.id
 
-  return (
-    <RosterContextMenu
-      items={action => (
-        <>
-          {profile && (
-            <>
-              <ContextMenuItem
-                data-matrix-view-profile
-                onSelect={() => {
-                  action.opensDialog()
-                  profile.open()
-                }}
-              >
-                <UserCircle aria-hidden />
-                {profile.label}
-              </ContextMenuItem>
-              <ContextMenuSeparator />
-            </>
-          )}
-          {markable && (
+    return (
+      <>
+        {profile && (
+          <>
             <ContextMenuItem
-              data-matrix-mark-unread={unread.value ? 'read' : 'unread'}
-              disabled={!ready || unread.busy}
-              onSelect={() =>
-                unread.change(
-                  !unread.value,
-                  () => runMatrixCommand({ kind: 'markUnread', roomId, unread: !unread.value }),
-                  fail
-                )
-              }
+              data-matrix-view-profile
+              onSelect={() => {
+                action.opensDialog()
+                profile.open()
+              }}
             >
-              {unread.value ? <MailOpened aria-hidden /> : <Mail aria-hidden />}
-              {unread.value ? chat.markRead : chat.markUnread}
+              <UserCircle aria-hidden />
+              {profile.label}
             </ContextMenuItem>
-          )}
+            <ContextMenuSeparator />
+          </>
+        )}
+        {markable && (
+          <ContextMenuItem
+            data-matrix-mark-unread={unread.value ? 'read' : 'unread'}
+            disabled={!ready || unread.busy}
+            onSelect={() =>
+              unread.change(
+                !unread.value,
+                () => runMatrixCommand({ kind: 'markUnread', roomId, unread: !unread.value }),
+                fail
+              )
+            }
+          >
+            {unread.value ? <MailOpened aria-hidden /> : <Mail aria-hidden />}
+            {unread.value ? chat.markRead : chat.markUnread}
+          </ContextMenuItem>
+        )}
+        <ContextMenuItem
+          disabled={!ready}
+          onSelect={() => {
+            action.opensDialog()
+            host.rename(room, title, Boolean(personalGroupDetails(room, snapshot)?.name))
+          }}
+        >
+          <Pencil aria-hidden />
+          {chat.rename}
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={!ready || pin.busy || pinLimited}
+          onSelect={() =>
+            pin.change(!pin.value, () => runMatrixCommand({ kind: 'favourite', roomId, favourite: !pin.value }), fail)
+          }
+        >
+          {pin.value ? <PinOff aria-hidden /> : <Pin aria-hidden />}
+          {pinLimited ? t.atum.roster.pinLimit : pin.value ? chat.unpin : chat.pin}
+        </ContextMenuItem>
+        {lowable && (
+          <ContextMenuItem
+            data-matrix-low-priority={low.value ? 'remove' : 'mark'}
+            disabled={!ready || low.busy}
+            onSelect={() =>
+              low.change(
+                !low.value,
+                () => runMatrixCommand({ kind: 'lowPriority', roomId, lowPriority: !low.value }),
+                fail
+              )
+            }
+          >
+            {low.value ? <ArrowUp aria-hidden /> : <ArrowDown aria-hidden />}
+            {low.value ? chat.removeLowPriority : chat.lowPriority}
+          </ContextMenuItem>
+        )}
+        <ContextMenuItem
+          disabled={!ready || mute.busy}
+          onSelect={() =>
+            mute.change(!mute.value, () => runMatrixCommand({ kind: 'mute', roomId, muted: !mute.value }), fail)
+          }
+        >
+          {mute.value ? <Bell aria-hidden /> : <BellOff aria-hidden />}
+          {mute.value ? chat.unmute : chat.mute}
+        </ContextMenuItem>
+        {reportable && (
+          <ContextMenuItem
+            data-matrix-report-person
+            disabled={!ready}
+            onSelect={() => {
+              action.opensDialog()
+              host.report(room, actions.person!, action.returnTo())
+            }}
+          >
+            <Flag aria-hidden />
+            {chat.reportPerson}
+          </ContextMenuItem>
+        )}
+        {actions.person && (
+          <ContextMenuItem
+            disabled={!ready}
+            onSelect={() => {
+              if (blocked) {
+                void runMatrixCommand({ kind: 'ignore', userId: actions.person!, ignored: false }).catch(fail)
+              } else {
+                action.opensDialog()
+                host.end(room, 'block', action.returnTo(), actions.person)
+              }
+            }}
+            variant="destructive"
+          >
+            <UserCircle aria-hidden />
+            {blocked ? chat.unblockPerson : chat.blockPerson}
+          </ContextMenuItem>
+        )}
+        {actions.end && <ContextMenuSeparator />}
+        {actions.end === 'leave' && (
           <ContextMenuItem
             disabled={!ready}
             onSelect={() => {
               action.opensDialog()
-              host.rename(room, title, Boolean(personalGroupDetails(room, snapshot)?.name))
+              host.end(room, 'leave', action.returnTo())
             }}
+            variant="destructive"
           >
-            <Pencil aria-hidden />
-            {chat.rename}
+            <LogOut aria-hidden />
+            {chat.leave}
           </ContextMenuItem>
+        )}
+        {actions.end === 'delete' && (
           <ContextMenuItem
-            disabled={!ready || pin.busy || pinLimited}
-            onSelect={() =>
-              pin.change(!pin.value, () => runMatrixCommand({ kind: 'favourite', roomId, favourite: !pin.value }), fail)
-            }
+            disabled={!ready}
+            onSelect={() => {
+              action.opensDialog()
+              host.end(room, 'delete', action.returnTo())
+            }}
+            variant="destructive"
           >
-            {pin.value ? <PinOff aria-hidden /> : <Pin aria-hidden />}
-            {pinLimited ? t.atum.roster.pinLimit : pin.value ? chat.unpin : chat.pin}
+            <Trash2 aria-hidden />
+            {chat.deleteChat}
           </ContextMenuItem>
-          {lowable && (
-            <ContextMenuItem
-              data-matrix-low-priority={low.value ? 'remove' : 'mark'}
-              disabled={!ready || low.busy}
-              onSelect={() =>
-                low.change(
-                  !low.value,
-                  () => runMatrixCommand({ kind: 'lowPriority', roomId, lowPriority: !low.value }),
-                  fail
-                )
-              }
-            >
-              {low.value ? <ArrowUp aria-hidden /> : <ArrowDown aria-hidden />}
-              {low.value ? chat.removeLowPriority : chat.lowPriority}
-            </ContextMenuItem>
-          )}
-          <ContextMenuItem
-            disabled={!ready || mute.busy}
-            onSelect={() =>
-              mute.change(!mute.value, () => runMatrixCommand({ kind: 'mute', roomId, muted: !mute.value }), fail)
-            }
-          >
-            {mute.value ? <Bell aria-hidden /> : <BellOff aria-hidden />}
-            {mute.value ? chat.unmute : chat.mute}
-          </ContextMenuItem>
-          {reportable && (
-            <ContextMenuItem
-              data-matrix-report-person
-              disabled={!ready}
-              onSelect={() => {
-                action.opensDialog()
-                host.report(room, actions.person!, action.returnTo())
-              }}
-            >
-              <Flag aria-hidden />
-              {chat.reportPerson}
-            </ContextMenuItem>
-          )}
-          {actions.person && (
-            <ContextMenuItem
-              disabled={!ready}
-              onSelect={() => {
-                if (blocked) {
-                  void runMatrixCommand({ kind: 'ignore', userId: actions.person!, ignored: false }).catch(fail)
-                } else {
-                  action.opensDialog()
-                  host.end(room, 'block', action.returnTo(), actions.person)
-                }
-              }}
-              variant="destructive"
-            >
-              <UserCircle aria-hidden />
-              {blocked ? chat.unblockPerson : chat.blockPerson}
-            </ContextMenuItem>
-          )}
-          {actions.end && <ContextMenuSeparator />}
-          {actions.end === 'leave' && (
-            <ContextMenuItem
-              disabled={!ready}
-              onSelect={() => {
-                action.opensDialog()
-                host.end(room, 'leave', action.returnTo())
-              }}
-              variant="destructive"
-            >
-              <LogOut aria-hidden />
-              {chat.leave}
-            </ContextMenuItem>
-          )}
-          {actions.end === 'delete' && (
-            <ContextMenuItem
-              disabled={!ready}
-              onSelect={() => {
-                action.opensDialog()
-                host.end(room, 'delete', action.returnTo())
-              }}
-              variant="destructive"
-            >
-              <Trash2 aria-hidden />
-              {chat.deleteChat}
-            </ContextMenuItem>
-          )}
-        </>
-      )}
-    >
+        )}
+      </>
+    )
+  }
+
+  return (
+    <RosterContextMenu items={items}>
       {children}
     </RosterContextMenu>
   )

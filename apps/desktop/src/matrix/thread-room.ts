@@ -6,7 +6,7 @@ import { MATRIX_COMPANY_PRIVATE_COS_STATE_EVENT } from '../../shared/matrix-comp
 import { appBotDmMarker } from './app-bot-dm'
 import { isMatrixPrivateChat } from './assistant-room'
 
-export function matrixThreadRoomKind(room: Room): 'team' | 'group' | 'direct' | undefined {
+export function matrixThreadRoomKind(room: Room, directRooms?: ReadonlySet<string>): 'team' | 'group' | 'direct' | undefined {
   const type = room.getType()
 
   if (type === MATRIX_COMPANY_CHANNEL_TYPE || type === MATRIX_COMPANY_CONVERSATION_TYPE) {
@@ -23,7 +23,7 @@ export function matrixThreadRoomKind(room: Room): 'team' | 'group' | 'direct' | 
     return undefined
   }
 
-  return isMatrixPrivateChat(room.client, room) ? 'direct' : 'group'
+  return isMatrixPrivateChat(room.client, room, directRooms) ? 'direct' : 'group'
 }
 
 export function matrixThreadRoom(room: Room): boolean {

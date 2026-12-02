@@ -3602,3 +3602,63 @@ it.skipIf(!process.env.ATUM_BENCH_ROOM)('benchmarks selected-room projection wit
   }
   process.stdout.write(`Room selection median ms ${samples.slice(5).sort((a, b) => a - b)[15]}\n`)
 })
+
+it('refreshes the roster and thread preview when the account adds or clears a direct chat', async () => {
+  const f = await fixture()
+  const target = f.client.getRoom('!first:test')!
+  target.currentState.setStateEvents([new MatrixEvent({
+    type: EventType.RoomCreate, room_id: target.roomId, state_key: '', sender: alice, content: { creator: alice }
+  })])
+  await target.addLiveEvents([new MatrixEvent({
+    type: EventType.RoomMessage, event_id: '$root', room_id: target.roomId, sender: alice,
+    origin_server_ts: 1000, content: { msgtype: 'm.text', body: 'Root' }
+  })], { addToState: true })
+  const reply = new MatrixEvent({
+    type: EventType.RoomMessage, event_id: '$reply', room_id: target.roomId, sender: bob,
+    origin_server_ts: 2000, content: { msgtype: 'm.text', body: 'Reply',
+      'm.relates_to': { rel_type: 'm.thread', event_id: '$root' } }
+  })
+  vi.spyOn(f.client, 'supportsThreads').mockReturnValue(true)
+  target.createThread('$root', target.findEventById('$root'), [reply], false)
+
+  for (const listed of [false, true, false]) {
+    f.client.store.storeAccountDataEvents([new MatrixEvent({
+      type: EventType.Direct, content: { [bob]: listed ? [target.roomId, target.roomId, null] : [], malformed: target.roomId }
+    })])
+    await f.sdk.command({ kind: 'select', roomId: '!other:test' })
+    expect(f.latest().rooms.find(item => item.id === target.roomId)).toMatchObject({
+      direct: listed, preview: { text: listed ? 'Reply' : 'Root' }
+    })
+  }
+})
+
+it.skipIf(!process.env.ATUM_BENCH_ROSTER)('measures roster snapshot publication across account sizes', async () => {
+  const f = await fixture()
+  const direct: Record<string, string[]> = {}
+  let count = 0
+  for (const size of [10, 100, 500, 1000]) {
+    while (count < size) {
+      const id = '!roster' + count + ':test'
+      const selected = room(f.client, id)
+      selected.currentState.setStateEvents([new MatrixEvent({
+        type: EventType.RoomCreate, room_id: id, state_key: '', sender: alice, content: { creator: alice }
+      })])
+      await selected.addLiveEvents([new MatrixEvent({
+        type: EventType.RoomMessage, room_id: id, event_id: '$latest' + count, sender: alice,
+        origin_server_ts: 1000 + count, content: { msgtype: 'm.text', body: 'Fixture' }
+      })], { addToState: true })
+      direct['@peer' + count + ':test'] = [id]
+      count++
+    }
+    f.client.store.storeAccountDataEvents([new MatrixEvent({ type: EventType.Direct, content: { ...direct } })])
+    const samples: number[] = []
+    for (let iteration = 0; iteration < 12; iteration++) {
+      f.snapshots.length = 0
+      const start = performance.now()
+      await f.sdk.command({ kind: 'select', roomId: '!first:test' })
+      samples.push(performance.now() - start)
+      expect(f.latest().rooms.filter(item => item.direct)).toHaveLength(size)
+    }
+    process.stdout.write(`Direct rooms ${size}, median ms ${samples.slice(3).toSorted((a, b) => a - b)[4]}\n`)
+  }
+}, 60_000)
