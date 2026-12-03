@@ -50,7 +50,8 @@ export function pickerEffortChoice(input: {
         ? MATRIX_DEFAULT_EFFORT
         : undefined
 
-  const selected = input.value === undefined ? defaultLevel : levels.find(level => level === input.value)
+  const savedLevel = levels.find(level => level === input.value)
+  const selected = savedLevel ?? (input.value === undefined || !input.native ? defaultLevel : undefined)
 
   return { levels, ...(defaultLevel ? { defaultLevel } : {}), ...(selected ? { selected } : {}) }
 }

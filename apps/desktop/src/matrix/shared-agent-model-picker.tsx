@@ -136,7 +136,7 @@ export function SharedAgentModelPicker({
             <Combobox filter={null} inline items={[...byKey.keys()]} onValueChange={choose} open value={selected ? keyFor(selected) : null}>
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 <div data-matrix-model-search>
-                  <ComboboxSearchInput onChange={event => onQueryChange(event.target.value)}
+                  <ComboboxSearchInput aria-label={words.searchPlaceholder} onChange={event => onQueryChange(event.target.value)}
                     placeholder={words.searchPlaceholder} ref={searchRef} value={query} />
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto" data-matrix-model-list>

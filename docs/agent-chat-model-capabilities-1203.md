@@ -78,3 +78,18 @@ replacement counts before changing three user-facing strings. The renderer
 guard still scans the complete bundle. It recognizes only the four machine
 values documented in the vendor README, scoped to that file. Upstream
 checksums and bundled license texts remain unchanged.
+
+## Client test parity
+
+The hosted run exposed 11 failures in three suites. The Vietnamese shared
+search now has the same localized accessible name as its hint, using the
+kit’s combobox role. Card tests exercise the actual option, provider and
+favorite controls. They still verify destination-scoped writes, subscription
+dispatch, and restoring the previous model after a refusal.
+
+Unrecognized native overrides stay visibly unselected. Conversation-level
+controls keep their existing default display and reconciliation behavior.
+The Mac placement fixture verifies the expanded managed Atum capability
+and the Medium default. All three affected suites passed locally against
+the vendored kit. This update also incorporates the latest Desktop main
+with the macOS activation fix.
