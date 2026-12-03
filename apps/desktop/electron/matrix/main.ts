@@ -1080,18 +1080,29 @@ const lookAssets = config.domain
   : undefined
 
 let ui: BrowserWindow | undefined
-// Atum comes to the front only on the person's own action (window-focus.ts, owner report 12-03).
 const frontPolicy = new MatrixFrontPolicy()
+let startupPresentationPending = false
 
-/** Brings the window forward when `reason` allows it; background work never does (window-focus.ts). */
+// Register before readiness so window presentation can observe a cold foreground launch and a
+// subsequent switch to another app while the renderer is loading.
+app.on('did-become-active', () => {
+  frontPolicy.setMacAppActive(true)
+
+  if (startupPresentationPending) {
+    raiseWindow('startup')
+  }
+})
+app.on('did-resign-active', () => frontPolicy.setMacAppActive(false))
+
 function raiseWindow(reason: MatrixFrontReason): boolean {
-  const action = frontPolicy.decide(reason)
-  // Closed codes only: the next "it jumped to the front" report is answered from main.log.
+  const action = ui && !ui.isDestroyed() && !closing ? frontPolicy.decide(reason) : 'none'
   console.warn(`[Matrix] window raise reason=${reason} action=${action}`)
 
-  if (action === 'none' || !ui || ui.isDestroyed()) {
+  if (action === 'none' || !ui) {
     return false
   }
+
+  startupPresentationPending = false
 
   if (ui.isMinimized()) {ui.restore()}
   ui.show()
@@ -1114,11 +1125,14 @@ function openSignInBrowser(url: string, options?: Electron.OpenExternalOptions):
 let microphoneConsent: (() => boolean) | undefined
 const messageLinks = new MatrixMessageLinkBroker()
 const inviteLinks = new MatrixInviteLinkBroker()
+let revealStartupLink = false
 
 function publishMatrixMessageLink(target: MatrixMessageLinkTarget): void {
   if (ui && !ui.isDestroyed()) {
     ui.webContents.send(MATRIX_MESSAGE_LINK_IPC.opened, target)
     raiseWindow('deep_link')
+  } else {
+    revealStartupLink = true
   }
 }
 
@@ -1137,6 +1151,8 @@ function publishMatrixInviteLink(token: string): void {
   if (ui && !ui.isDestroyed()) {
     ui.webContents.send(MATRIX_INVITE_LINK_IPC.opened, token)
     raiseWindow('deep_link')
+  } else {
+    revealStartupLink = true
   }
 }
 
@@ -26614,14 +26630,20 @@ async function start() {
     ui.setBounds(restoredUpdateBounds(previousUpdateBounds, screen.getDisplayMatching(previousUpdateBounds).workArea))
   }
 
-  if (deviceLaunch !== 'login_hidden') {
-    ui.show()
+  if (revealStartupLink) {
+    revealStartupLink = false
+    raiseWindow('deep_link')
+  } else if (deviceLaunch !== 'login_hidden' && !ui.isVisible()) {
+    // On macOS showInactive() can still order a window above the foreground app.
+    // Keep the initial window hidden until AppKit activates Atum.
+    startupPresentationPending = true
+    raiseWindow('startup')
   }
 
-  // Time from the process's start to a visible window: the part of a cold start before the
-  // readiness gate's own steps, where a Keychain prompt waits (G1-13, G1-30).
+  const launchVisibility = ui.isVisible() ? 'window' : startupPresentationPending ? 'deferred' : 'hidden'
+  // Time from process start to the renderer's first presentation decision.
   console.warn(
-    `[Matrix] launch ${deviceLaunch === 'login_hidden' ? 'hidden' : 'window'} ms=${Math.round(process.uptime() * 1000)}`
+    `[Matrix] launch ${launchVisibility} ms=${Math.round(process.uptime() * 1000)}`
   )
 
   try {
@@ -26653,7 +26675,7 @@ async function start() {
 
     if (app.isPackaged && process.platform === 'darwin') {
       confirmHealthyStart({
-        hidden: deviceLaunch === 'login_hidden',
+        hidden: deviceLaunch === 'login_hidden' || startupPresentationPending,
         canRetire: canRetireBackup,
         home: app.getPath('home'),
         id: STAGED_APP_ID,
@@ -26705,12 +26727,12 @@ if (stagedRecovery === 'exiting') {
 
     if (invite) {deliverMatrixInviteLink(invite)}
 
-    // A link in the argv raised the window above (`deep_link`). Without one, the binary was run by
-    // a sidecar or script (a Finder/Dock reopen arrives as `activate` on macOS): stay where we are.
+    // A validated link has its own presentation path. On macOS a duplicate process alone does
+    // not establish any reason to change which app is frontmost.
     raiseWindow('second_instance')
   })
   app.on('activate', () => {
-    raiseWindow('dock')
+    raiseWindow('mac_reopen')
   })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
