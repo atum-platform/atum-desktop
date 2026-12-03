@@ -50,6 +50,7 @@ function lifecycle(overrides: Partial<MatrixAgentLifecycleDeps> = {}, shared = v
     }),
     define: vi.fn(async () => void order.push('define')),
     runtime: vi.fn(() => void order.push('runtime')),
+    isCloudOnly: () => false,
     room: vi.fn(async () => {
       order.push('room')
 
@@ -304,6 +305,38 @@ describe('creating another agent', () => {
       expect(deps.setUp).toHaveBeenCalledWith(AGENT.principal)
     }
   )
+
+  it('finishes an interrupted capacity fallback when the roster now assigns it to cloud only', async () => {
+    const first = lifecycle({
+      createOnPlatform: async () => ({ ...AGENT, cloudPlacement: 'capacity' }),
+      setUp: async () => false
+    })
+    await expect(first.lifecycle.create('Cedar', '')).rejects.toThrow('matrix_agent_unavailable')
+    expect(saved(first.vault)[0]?.step).toBe('enroll')
+
+    const next = lifecycle({ isCloudOnly: principal => principal === AGENT.principal }, first.vault)
+    next.lifecycle.resume()
+    await vi.waitFor(() => expect(saved(first.vault)).toEqual([]))
+    expect(next.deps.createOnPlatform).not.toHaveBeenCalled()
+    expect(next.deps.setUp).not.toHaveBeenCalled()
+    expect(next.deps.connect).not.toHaveBeenCalled()
+    expect(next.deps.started).not.toHaveBeenCalled()
+  })
+
+  it('preserves an explicitly requested import when capacity returns before local setup finishes', async () => {
+    const first = lifecycle({
+      createOnPlatform: async () => ({ ...AGENT, cloudPlacement: 'capacity' }),
+      importProfile: async () => { throw new Error('interrupted') }
+    })
+    const profile = { prepared: '/private/prepared', sha256: 'a'.repeat(64) }
+    await expect(first.lifecycle.create('Cedar', '', profile)).rejects.toThrow('interrupted')
+
+    const next = lifecycle({ isCloudOnly: () => true, importProfile: vi.fn() }, first.vault)
+    await expect(next.lifecycle.create('Cedar', '', profile)).rejects.toThrow('matrix_profile_import_unavailable')
+    expect(next.deps.importProfile).not.toHaveBeenCalled()
+    expect(next.deps.setUp).not.toHaveBeenCalled()
+    expect(saved(first.vault)).toEqual([expect.objectContaining({ step: 'import', profileImport: profile })])
+  })
 
   it('keeps a placement across a failed persona write and resumes into the cloud, never the room', async () => {
     const first = lifecycle({
