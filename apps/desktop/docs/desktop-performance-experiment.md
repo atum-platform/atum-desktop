@@ -314,3 +314,11 @@ A read of the deployed host showed that the supervisor recorded the canary stop 
 The local proof used the real bridge and Shell reader over mutual TLS with a disposable certificate chain and fixture database facts. It reproduced the missing-reader response, retrieved a synthetic session with the reader wired, and refused a stale generation before forwarding it. Nine existing bridge tests and two installer tests passed. The installer verifies the certificate paths, private custody and rollback while preserving the existing model reader.
 
 The production executor still needs the dedicated TLS inputs and its Matrix-session reader configured through the activation workflow. That shared bridge change and a fresh managed first-reply canary remain open. This diagnostic made no production change and left the local lab stopped.
+
+### Matrix reader availability and retry classification
+
+The public Shell hostname presented a valid server certificate for its hostname. Its observed TLS handshake did not request a client certificate. The public route probe therefore establishes reachability and application-level refusal for an anonymous request. The production release still needs the certified reader transport and its dedicated TLS inputs.
+
+The existing bridge classified a missing Matrix reader as an invalid request. The host's actual wire adapter treated that response as a permanent refusal. A private Platform candidate returns a retryable dependency failure after checking the request, the authenticated host and the exact live runtime binding. The candidate retains the refusal for malformed requests, missing credentials and stale generations. The regression failed against the original bridge. All 38 focused bridge and host-reader checks passed with the candidate, including the local mutual-TLS and stale-binding proofs.
+
+The candidate is prepared locally. The shared production bridge and its TLS settings were not changed, and no new canary was opened.
