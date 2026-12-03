@@ -364,3 +364,13 @@ Platform migration 0594 passed all eight hosted checks and was applied independe
 The verified account created a second assistant without a paid hire. Its durable creation record showed a capacity refusal from the platform, a local room and an unfinished local enrollment. In a regression test using that record shape, Desktop resumed local setup even after the assistant became cloud-only. Desktop now checks the current execution policy before continuing an unfinished capacity fallback. It completes an ordinary creation in the cloud and retains a requested profile import for a later local attempt. An available local execution path still uses the existing enrollment and connection steps.
 
 All 41 lifecycle tests, Desktop typechecking and the canonical Matrix build passed. The recovered-capacity transition was exercised locally. A model-generated response in the production Desktop window remains unverified.
+
+### Live managed reply on the experimental Desktop
+
+The same production signup account returned to Desktop without another human challenge. The QA operator assigned one temporary slot to its second assistant, Cedar. The platform prepared the managed room, issued its Matrix session and admitted the runtime. A provider spending guard limited this test to ten US cents of daily model usage.
+
+On the experimental build at `067eb01a`, the test waited for the signed-in owner, Cedar's cloud roster entry and the exact assigned room. It selected that room, typed a unique short prompt into the visible composer and pressed Enter once. The acceptance check required the owner's sent event, a new event from Cedar's Matrix identity with the expected answer, and that exact answer visible in the window. All three checks passed. Send to visible confirmation took **21.0 seconds** in this single live run. The original default assistant's automatic signup welcome remains unverified end to end.
+
+Final provider settlement was **$0.001867**. The test retired its provider key, revoked the runtime session and native sign-in grants, stopped its container and both backup timers, deleted its test disk, and removed its storage escrow and four backup object versions. The final audit reported zero active QA keys, running QA runtimes, enabled placement hosts, admission windows or canary schedules. The isolated Desktop profile was removed. The deletion request for the disposable account was accepted for delivery; account erasure is pending confirmation.
+
+The two packaged Work integration tests ran against the installed Work binary in a disposable home. Across the Work, assistant lifecycle, welcome and first-run controller suites, all 73 tests passed.
