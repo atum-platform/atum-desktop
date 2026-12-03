@@ -30,7 +30,8 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${await options.bearer()}`,
-        ...(operation === 'work_selection_read' ? { 'x-atum-work-selection-effort': '1' } : {})
+        ...(operation === 'work_selection_read' || operation === 'work_selection_set'
+          ? { 'x-atum-work-selection-effort': '2', 'x-atum-work-selection-device': '1' } : {})
       },
       body: JSON.stringify({ operation, ...body }),
       signal: AbortSignal.timeout(20_000)
@@ -48,9 +49,21 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
 export async function reportSubscription(call: ReturnType<typeof deviceServiceCall>, report: WorkSubscriptionReport): Promise<void> {
   // Contract 1.2 `work.mac.subscription`: the reply must be the platform's record of THIS Mac's fact; anything else is not an
   // acknowledgement and the caller keeps the fact owed.
-  const reply = WorkSubscriptionReportReplySchema.safeParse(
-    await call('work_subscription_report', report as unknown as Record<string, unknown>)
-  )
+  const send = (models: WorkSubscriptionReport['models']) =>
+    call('work_subscription_report', { ...report, models })
+
+  let value: unknown
+  try {
+    value = await send(report.models)
+  } catch (error) {
+    // A pre-upgrade server validates the model rows strictly. Publish availability there too.
+    if (!(error instanceof Error && 'status' in error && error.status === 400) ||
+        !report.models?.some(model => model.efforts)) {throw error}
+
+    value = await send(report.models.map(({ id, displayName }) => ({ id, displayName })))
+  }
+
+  const reply = WorkSubscriptionReportReplySchema.safeParse(value)
 
   if (
     !reply.success ||

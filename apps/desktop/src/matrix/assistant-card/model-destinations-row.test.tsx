@@ -213,8 +213,15 @@ function SheetHarness({ children }: { children: ReactNode }) {
 
 const dialog = () => screen.findByRole('dialog', { name: 'Mô hình' })
 
-const modelRow = (card: HTMLElement, id: string) =>
-  card.querySelector<HTMLButtonElement>(`[data-matrix-model-route="${id}"]`)!
+const modelRow = (card: HTMLElement, id: string) => {
+  const row = card.querySelector<HTMLElement>(`[data-matrix-model-route="${id}"]`)
+  if (!row) {throw new Error(`Missing picker route: ${id}`)}
+
+  return within(row).getByRole('option')
+}
+
+const providerRail = (card: HTMLElement, id: string) =>
+  card.querySelector<HTMLButtonElement>(`[data-model-picker-provider="${id}"] button`)
 
 const destinationButton = (kind: 'cloud' | 'mac') =>
   window.document.querySelector<HTMLButtonElement>(`[data-assistant-card-model-destination="${kind}"]`)!
@@ -323,7 +330,7 @@ describe('the assistant card’s model rows', () => {
 
     fireEvent.click(cloud)
     const card = await dialog()
-    expect(modelRow(card, matrixModelRouteId('atum-openrouter', 'opus')).getAttribute('aria-current')).toBe('true')
+    expect(modelRow(card, matrixModelRouteId('atum-openrouter', 'opus')).getAttribute('aria-selected')).toBe('true')
   })
 
   it('shows exactly one Model row for a cloud assistant, with no Mac names or recommendation badge', async () => {
@@ -364,7 +371,7 @@ describe('the assistant card’s model rows', () => {
     const card = await dialog()
 
     expect(card.querySelector('[data-matrix-model-rail]')).toBeTruthy()
-    expect(within(card).getByRole('textbox', { name: 'Tìm mô hình…' })).toBeTruthy()
+    expect(within(card).getByRole('combobox', { name: 'Tìm mô hình…' })).toBeTruthy()
     expect(
       [...card.querySelectorAll('[data-matrix-model-route]')].filter(row =>
         row.getAttribute('data-matrix-model-route')?.startsWith('atum:')
@@ -400,7 +407,7 @@ describe('the assistant card’s model rows', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Mô hình/ }))
     const card = await dialog()
 
-    expect(card.querySelector('[data-matrix-model-rail-item="openrouter"]')).toBeNull()
+    expect(providerRail(card, 'openrouter')).toBeNull()
     expect(card.textContent).not.toContain('Private Model')
   })
 
@@ -410,7 +417,7 @@ describe('the assistant card’s model rows', () => {
     const card = await dialog()
 
     expect(card.querySelector('[data-matrix-model-rail]')).toBeTruthy()
-    expect(modelRow(card, NHAT).getAttribute('aria-current')).toBe('true')
+    expect(modelRow(card, NHAT).getAttribute('aria-selected')).toBe('true')
 
     fireEvent.click(modelRow(card, NGUYET))
 
@@ -427,19 +434,20 @@ describe('the assistant card’s model rows', () => {
     fireEvent.click(destinationButton('mac'))
     const card = await dialog()
     expect(card.className).toMatch(/pointer-events-auto/u)
-    const search = within(card).getByRole('textbox', { name: 'Tìm mô hình…' })
+    const search = within(card).getByRole('combobox', { name: 'Tìm mô hình…' })
 
     fireEvent.pointerDown(search)
     fireEvent.click(search)
     fireEvent.change(search, { target: { value: 'nguyet thuc' } })
     expect(await dialog()).toBe(card)
 
-    const star = card
-      .querySelector<HTMLButtonElement>(`[data-matrix-model-route="${NGUYET}"]`)!
-      .parentElement!.querySelector<HTMLButtonElement>('[data-matrix-model-favorite]')!
+    const luna = modelRow(card, NGUYET)
+    expect(card.querySelector(`[data-matrix-model-route="${NHAT}"]`)).toBeNull()
+    const star = within(luna).getByRole('button', { name: 'Thêm vào yêu thích' })
 
     fireEvent.pointerDown(star)
     fireEvent.click(star)
+    expect(within(luna).getByRole('button', { name: 'Bỏ khỏi yêu thích' })).toBeTruthy()
     expect(await dialog()).toBe(card)
 
     fireEvent.pointerDown(modelRow(card, NGUYET))
@@ -470,7 +478,7 @@ describe('the assistant card’s model rows', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Mô hình/ }))
     const card = await dialog()
 
-    expect(modelRow(card, NHAT).disabled).toBe(true)
+    expect(modelRow(card, NHAT).getAttribute('aria-disabled')).toBe('true')
     expect(modelRow(card, NHAT).textContent).toMatch(/Sắp có/)
     fireEvent.click(modelRow(card, NHAT))
     expect(write).not.toHaveBeenCalled()
@@ -525,7 +533,7 @@ describe('the assistant card’s model rows', () => {
     let card = await dialog()
 
     const chatGptRail = await waitFor(() => {
-      const button = card.querySelector<HTMLButtonElement>('[data-matrix-model-rail-item="openai-codex"]')
+      const button = providerRail(card, 'openai-codex')
       expect(button).toBeTruthy()
 
       return button!
@@ -563,7 +571,7 @@ describe('the assistant card’s model rows', () => {
 
     // Providers are separated: the card opens on Atum; ChatGPT's models are under its own icon.
     const cloudChatGpt = await waitFor(() => {
-      const button = card.querySelector<HTMLButtonElement>('[data-matrix-model-rail-item="openai-codex"]')
+      const button = providerRail(card, 'openai-codex')
       expect(button).toBeTruthy()
 
       return button!
@@ -587,7 +595,7 @@ describe('the assistant card’s model rows', () => {
     fireEvent.click(destinationButton('mac'))
     const card = await dialog()
 
-    fireEvent.click(card.querySelector<HTMLButtonElement>('[data-matrix-model-rail-item="favorites"]')!)
+    fireEvent.click(providerRail(card, 'favorites')!)
     expect(
       [...card.querySelectorAll('[data-matrix-model-route]')].map(row => row.getAttribute('data-matrix-model-route'))
     ).toEqual([NGUYET])

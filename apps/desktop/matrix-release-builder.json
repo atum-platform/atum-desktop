@@ -79,6 +79,11 @@
       {
         "from": "third-party/licenses",
         "to": "licenses"
+      },
+      {
+        "from": "vendor/t3-picker-kit",
+        "to": "licenses/work-picker-kit",
+        "filter": ["LICENSE", "PHOSPHOR-LICENSE", "third-party-licenses.json", "SOURCE_COMMIT"]
       }
     ],
     "signIgnore": [

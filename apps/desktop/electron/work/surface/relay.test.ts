@@ -118,6 +118,28 @@ describe('the owner\u2019s Macs on each plan', () => {
   const sol = { id: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' }
   const opus = { id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' }
 
+  it('combines catalogs and only offers common levels for Macs serving the same model', async () => {
+    const first = { ...opus, efforts: ['low', 'high', 'max'], defaultEffort: 'high' }
+    const second = { ...opus, efforts: ['low', 'high', 'xhigh'], defaultEffort: 'low' }
+    const haiku = { id: 'claude-haiku-5-5', displayName: 'Claude Haiku 5.5', efforts: ['high', 'max'], defaultEffort: 'max' }
+    const account = {
+      claude: accountRead('claude', [
+        { deviceServiceId: laptop, status: 'connected', observedAt: NOW, models: [first] },
+        { deviceServiceId: mini, status: 'connected', observedAt: NOW, models: [second, haiku] }
+      ], [laptop, mini])
+    }
+    const { relay } = ownerRelay([Response.json({ revision: 0, selection: null })], account,
+      { published: true, plans: { claude: { state: 'connected', models: [first] } } }, laptop)
+
+    expect((await relay.readPlans(principal))?.plans.claude?.models).toEqual([
+      { ...opus, efforts: ['low', 'high'] },
+      haiku
+    ])
+
+    const pinned = ownerRelay([Response.json({ revision: 1, selection: { ...claude, deviceServiceId: mini } })], account)
+    expect((await pinned.relay.readPlans(principal))?.plans.claude?.models).toEqual([second, haiku])
+  })
+
   it('lists every Mac that reports a plan, on while it reported within the hour and off once it went quiet', async () => {
     const { relay } = ownerRelay([Response.json({ revision: 1, selection: null })], {
       codex: accountRead('codex', [
@@ -172,7 +194,7 @@ describe('the owner\u2019s Macs on each plan', () => {
     const plans = await relay.readPlans(principal)
 
     expect(plans?.plans.claude).toEqual({ state: 'connected', models: [opus] })
-    expect(plans?.plans.codex).toEqual({ state: 'connected', models: [sol] })
+    expect(plans?.plans.codex).toEqual({ state: 'connected', models: [sol, { id: 'other', displayName: 'Other' }] })
   })
 
   it('still reads the selection when the account\u2019s plan facts cannot be read', async () => {
@@ -195,10 +217,39 @@ describe('a thinking level with a plan selection', () => {
     const plans = await relay.readPlans(principal)
 
     expect(plans?.efforts).toEqual(['low', 'medium', 'high'])
-    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('x-atum-work-selection-effort')).toBe('1')
+    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('x-atum-work-selection-effort')).toBe('2')
     expect(plans?.selection).toEqual({ ...codex, effort: 'low', revision: 2 })
     expect(await relay.select(principal, codex.model, 'codex', 'high')).toEqual(saved)
     expect(requests().at(-1)).toEqual({ ...write(2), selection: { ...codex, effort: 'high' } })
+  })
+
+  it('keeps the explicit Mac on both the Max write and the native-default clear', async () => {
+    const selection = { ...codex, deviceServiceId: laptop }
+    const { relay, requests } = ownerRelay([
+      Response.json({ revision: 1, selection }),
+      Response.json({ ...selection, revision: 2, effort: 'max' }),
+      Response.json({ revision: 2, selection: { ...selection, effort: 'max' } }),
+      Response.json({ ...selection, revision: 3 })
+    ])
+    await relay.select(principal, codex.model, 'codex', 'max')
+    await relay.select(principal, codex.model, 'codex')
+
+    expect(requests()).toEqual([
+      read, { ...write(1), selection: { ...selection, effort: 'max' } },
+      read, { ...write(2), selection }
+    ])
+  })
+
+  it('does not retry a write against a different Mac after a concurrent pin change', async () => {
+    const selection = { ...codex, deviceServiceId: laptop }
+    const { relay, requests } = ownerRelay([
+      Response.json({ revision: 1, selection }),
+      new Response(null, { status: 409 }),
+      Response.json({ revision: 2, selection: { ...selection, deviceServiceId: mini } })
+    ])
+
+    await expect(relay.select(principal, codex.model, 'codex', 'max')).rejects.toMatchObject({ status: 409 })
+    expect(requests()).toEqual([read, { ...write(1), selection: { ...selection, effort: 'max' } }, read])
   })
 
   it('writes no level when none was chosen, so today\u2019s platform takes the pick unchanged', async () => {

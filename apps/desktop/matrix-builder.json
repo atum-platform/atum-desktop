@@ -54,7 +54,12 @@
       { "from": "assets/macos/ja.lproj/InfoPlist.strings", "to": "ja.lproj/InfoPlist.strings" },
       { "from": "assets/macos/zh_CN.lproj/InfoPlist.strings", "to": "zh_CN.lproj/InfoPlist.strings" },
       { "from": "assets/macos/zh_TW.lproj/InfoPlist.strings", "to": "zh_TW.lproj/InfoPlist.strings" },
-      { "from": "third-party/licenses", "to": "licenses" }
+      { "from": "third-party/licenses", "to": "licenses" },
+      {
+        "from": "vendor/t3-picker-kit",
+        "to": "licenses/work-picker-kit",
+        "filter": ["LICENSE", "PHOSPHOR-LICENSE", "third-party-licenses.json", "SOURCE_COMMIT"]
+      }
     ]
   }
 }

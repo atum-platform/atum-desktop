@@ -873,7 +873,7 @@ describe('setting this Mac up for an assistant', () => {
       source: 'atum',
       providerLabel: 'Atum',
       state: 'available',
-      models: [{ model: 'nguyet-thuc', modelLabel: 'GPT-6 Luna', efforts: ['medium'], defaultEffort: 'medium' }]
+      models: [{ model: 'nguyet-thuc', modelLabel: 'GPT-6 Luna', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }]
     })
   })
 
