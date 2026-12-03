@@ -100,15 +100,10 @@ import {
 import { ChatGptTrainingConfirm } from './chatgpt-training-confirm'
 import { agentModelName, keepAgentModelLabel, lastAgentModelLabel } from './model-names'
 import { useModelPickerCopy } from './model-picker-copy'
-import { ModelPickerEffortColumn, pickerEffortChoice } from './model-picker-effort-column'
+import { pickerEffortChoice } from './model-picker-effort-column'
 import { type PickerFilterSource } from './model-picker-filter'
-import { ModelPickerList, PickerRouteMark, shelfPrice } from './model-picker-list'
-import {
-  MODEL_PICKER_CARD,
-  MODEL_PICKER_CARD_COMPACT,
-  ModelPickerPanel,
-  useModelPickerKeys
-} from './model-picker-panel'
+import { PickerRouteMark, shelfPrice } from './model-picker-list'
+import { MODEL_PICKER_CARD, MODEL_PICKER_CARD_COMPACT } from './model-picker-panel'
 import { matrixHomeModelProvider as homeProvider } from './model-picker-popover'
 import {
   matrixModelEffortReconciliation,
@@ -125,6 +120,7 @@ import {
   pickerSections
 } from './model-picker-sections'
 import { MODEL_PICKER_VARS, PICKER_NOTE, PICKER_ROW, PICKER_TRIGGER } from './model-picker-style'
+import { SharedAgentModelEffort, SharedAgentModelPicker } from './shared-agent-model-picker'
 import { MATRIX_FALLBACK_WHY } from './subscription-fallback-line'
 import { SubscriptionConnectFlow } from './subscriptions'
 
@@ -508,7 +504,6 @@ export function MatrixModelPicker({
   const shown = useRef(false)
   const content = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
-  const list = useRef<HTMLDivElement>(null)
   const catalogRead = useRef(0)
   const subscriptionRead = useRef(0)
   // A selection continuation belongs to one room/scope/open lifetime. Any lifecycle change
@@ -2589,7 +2584,7 @@ export function MatrixModelPicker({
   // The model that answers is on screen when the card opens, however long the list is.
   useEffect(() => {
     if (open && settled) {
-      list.current?.querySelector('[aria-current="true"]')?.scrollIntoView?.({ block: 'nearest' })
+      content.current?.querySelector('[role="option"][aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' })
     }
   }, [open, settled])
 
@@ -2597,8 +2592,6 @@ export function MatrixModelPicker({
     changeOpen(false)
     onSubscriptions?.()
   }
-
-  const keys = useModelPickerKeys(list, search, text => setQuery(previous => previous + text))
 
   const disconnectedForView =
     filter.source === undefined ? disconnectedAccounts : disconnectedAccounts.filter(each => each.id === filter.source)
@@ -2907,7 +2900,14 @@ export function MatrixModelPicker({
         align="end"
         aria-label={copy.modelPicker}
         className={cn(effortColumn ? MODEL_PICKER_CARD : MODEL_PICKER_CARD_COMPACT, contentClassName)}
-        onKeyDown={keys.shortcutKeyDown}
+        onKeyDown={event => {
+          if (event.target === event.currentTarget && event.key.length === 1 && event.key !== ' ' &&
+              !event.metaKey && !event.ctrlKey && !event.altKey) {
+            event.preventDefault()
+            if (event.key !== '/') {setQuery(previous => previous + event.key)}
+            search.current?.focus()
+          }
+        }}
         // A card opened by a click focuses itself (DESIGN.md), never the search field or a row.
         onOpenAutoFocus={event => {
           event.preventDefault()
@@ -2919,10 +2919,10 @@ export function MatrixModelPicker({
         style={MODEL_PICKER_VARS}
         tabIndex={-1}
       >
-        <ModelPickerPanel
+        <SharedAgentModelPicker
           aside={
             effortColumn ? (
-              <ModelPickerEffortColumn
+              <SharedAgentModelEffort
                 choice={effortColumn.choice}
                 // A plan model that cannot answer now (its Mac is offline) shows its levels, read only.
                 disabled={
@@ -2940,10 +2940,11 @@ export function MatrixModelPicker({
                       ? chooseHomeEffort(level)
                       : chooseEffort(level)
                 }
-                onLeave={keys.toList}
               />
             ) : undefined
           }
+          busy={switching || Boolean(pendingEffort)}
+          favorites={preferences.favorites}
           filter={shownFilter}
           footer={
             <>
@@ -3018,8 +3019,8 @@ export function MatrixModelPicker({
               )}
             </>
           }
-          keys={keys}
-          listRef={list}
+          isCurrent={isCurrent}
+          onChoose={chooseRoute}
           onConnect={showConnections ? openConnections : undefined}
           onFilterChange={next => {
             setFilterTouched(true)
@@ -3027,8 +3028,10 @@ export function MatrixModelPicker({
             setConfirming(null)
           }}
           onQueryChange={setQuery}
+          onToggleFavorite={toggleFavorite}
           query={query}
           searchRef={search}
+          sections={connectPlan ? [] : sections}
           sources={filterSources}
           takeover={
             freeSignIn ? (
@@ -3067,6 +3070,7 @@ export function MatrixModelPicker({
               />
             ) : undefined
           }
+          tooltip={rowTooltip}
         >
           {connectPlan ? (
             <AccountPlanConnectState
@@ -3078,15 +3082,6 @@ export function MatrixModelPicker({
             />
           ) : managed || listable || atumRoutes.length ? (
             <>
-              <ModelPickerList
-                busy={switching || Boolean(pendingEffort)}
-                favorites={preferences.favorites}
-                isCurrent={isCurrent}
-                onChoose={chooseRoute}
-                onToggleFavorite={toggleFavorite}
-                sections={sections}
-                tooltip={rowTooltip}
-              />
               {catalogState}
               {catalogReady && sections.length === 0 && emptyState && (
                 <div className="px-2 py-3">{emptyState}</div>
@@ -3112,7 +3107,7 @@ export function MatrixModelPicker({
               </span>
             </div>
           ) : null}
-        </ModelPickerPanel>
+        </SharedAgentModelPicker>
       </PopoverContent>
       {connecting && (
         <SubscriptionConnectFlow

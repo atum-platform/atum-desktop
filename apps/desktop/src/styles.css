@@ -1,3 +1,5 @@
+@layer picker-kit-theme, theme, base, picker-kit, components, utilities;
+@import '../vendor/t3-picker-kit/picker-kit.css';
 @import 'tailwindcss';
 @plugin '@tailwindcss/typography';
 @import 'tw-shimmer';

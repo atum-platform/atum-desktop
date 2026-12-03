@@ -30,3 +30,19 @@ Desktop 0.20.59 pins Work 0.1.26. Work's independent 0.1.27 archive train owns t
 Antigravity runtime update and the titlebar. Work #39 keeps thread model
 observations from replacing the account catalog. The picker kit follows its own
 documented artifact and provenance path.
+
+## Shared Work picker host
+
+The agent chat's existing route and selection controller passes its rows,
+status, and effort choices to the Work #29 kit. Desktop's panel still owns
+Atum's notices and recovery prompts. The kit hosts the provider rail, combobox
+search, model rows and reasoning column. The generic local-model popover
+continues to use its distinct local-only host.
+
+This checkpoint requires the exact kit generated at `c0a249fe`. The hosted
+artifact branch is `ci/picker-kit-artifact-1203` in atum-work. The shared
+adapter typechecks against the unchanged exported API. Verify both the Work
+bare-host suite and the Desktop renderer with the actual artifact before
+shipping. The new test exercises host selection and Max from the shared view.
+The existing Desktop model-picker fixtures also need to run against the kit's
+real DOM and use its option and provider semantics.
