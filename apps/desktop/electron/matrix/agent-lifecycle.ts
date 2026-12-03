@@ -99,6 +99,8 @@ export interface MatrixAgentLifecycleDeps {
   define(creation: MatrixCreatedAgent): Promise<void>
   /** The agent's runtime exists (made once) and knows its roster entry. */
   runtime(creation: MatrixCreatedAgent): void
+  /** Current roster and execution policy assign this agent exclusively to the cloud. */
+  isCloudOnly(principal: string): boolean
   /** The owner's private room with the agent: the existing one, else a new one. */
   room(creation: MatrixCreatedAgent): Promise<string>
   /** A selected profile into a newly enrolled, stopped executor home, before setup. */
@@ -318,7 +320,14 @@ export class MatrixAgentLifecycle {
 
     // The platform placed it: it owns the room, the executor enrollment and the connect. The
     // persona above is revision-fenced and still lands; no profile import runs either.
-    if (created.step === 'cloud') {
+    // Capacity can recover while an unfinished local creation is on disk. The current
+    // execution policy owns that decision. Keep any explicitly selected import pending.
+    const capacityRecovered = created.cloudPlacement === 'capacity' && this.deps.isCloudOnly(created.principal)
+    if (capacityRecovered && created.profileImport) {
+      throw new Error('matrix_profile_import_unavailable')
+    }
+
+    if (created.step === 'cloud' || capacityRecovered) {
       this.write(
         MATRIX_AGENT_CREATIONS,
         this.list<MatrixAgentCreation>(MATRIX_AGENT_CREATIONS).filter(each => each.requestId !== created.requestId)

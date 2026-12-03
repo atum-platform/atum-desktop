@@ -11983,6 +11983,7 @@ function createLifecycle(): MatrixAgentLifecycle {
       agentRuntime.matrixUser = creation.matrixUser
       publish(state)
     },
+    isCloudOnly: principal => isCloudOnlyAgent(agents.get(principal)),
     room: creation => agentRoom(creation),
     importProfile: async creation => {
       const agentRuntime = agents.get(creation.principal)

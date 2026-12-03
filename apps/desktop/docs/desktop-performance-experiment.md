@@ -356,3 +356,11 @@ psql -X -v ON_ERROR_STOP=1 -f scripts/preflight-managed-welcome.sql
 The check uses a read-only transaction. On a disposable PostgreSQL 17 instance it accepted the function definition from Platform main and rejected the wrong login, a missing function, missing schema access and missing execute permission. On production it reported the missing function. A pass covers this billing dependency. The end-to-end acceptance criterion remains a generated greeting visible in Desktop from the assigned assistant in the managed room.
 
 Cleanup revoked the QA runtime session and placement, removed the temporary disk and mailbox, and confirmed zero active QA runtimes, model keys, backup timers or admission schedules. Observed and settled model usage were both zero. The disposable user and its isolated sign-in remain available for the retry.
+
+### Resuming assistant creation after cloud capacity returns
+
+Platform migration 0594 passed all eight hosted checks and was applied independently to production. Using its normal database role, the billing worker accepted the saved QA owner and assistant and refused missing identities. The account-deletion migration remained held.
+
+The verified account created a second assistant without a paid hire. Its durable creation record showed a capacity refusal from the platform, a local room and an unfinished local enrollment. In a regression test using that record shape, Desktop resumed local setup even after the assistant became cloud-only. Desktop now checks the current execution policy before continuing an unfinished capacity fallback. It completes an ordinary creation in the cloud and retains a requested profile import for a later local attempt. An available local execution path still uses the existing enrollment and connection steps.
+
+All 41 lifecycle tests, Desktop typechecking and the canonical Matrix build passed. The recovered-capacity transition was exercised locally. A model-generated response in the production Desktop window remains unverified.
