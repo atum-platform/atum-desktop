@@ -95,3 +95,5 @@ the vendored kit. This update also incorporates the latest Desktop main
 with the macOS activation fix.
 
 Integrated the Work 0.1.27 pin from main for combined hosted checks.
+
+OSV flagged DOMPurify 3.4.17 (GHSA-qm7q-q8h9-jg8q). Updated the root override and locked tarball to the fixed 3.4.18; npm ci dry run and registry archive integrity verification passed.
