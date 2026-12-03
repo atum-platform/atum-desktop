@@ -109,5 +109,11 @@
   ],
   "src/themes/presets.ts": [
     "nous"
+  ],
+  "vendor/t3-picker-kit/picker-kit.js": [
+    "t3",
+    "t3-acp-registry-icons-v1",
+    "t3-launcher",
+    "t3code_no_provider"
   ]
 }

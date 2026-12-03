@@ -11,9 +11,21 @@ artifact 15727441996. The artifact archive digest was
 That build ran Work's bare React host tests. `UPSTREAM-SHA256SUMS` records the
 published artifact's file digests. `SHA256SUMS` verifies the vendored files.
 
-The public notice retains all 24 entries and their license terms. The only
-content change removes the direct contact address from the clsx copyright
-line, retaining its author's name and published website. To reproduce that
-representation after verifying the upstream files, run
+The Work library build keeps several shared provider descriptors and schemas.
+The Desktop adaptation changes three exact user-facing strings, using the
+Device support replacement and product-name rule from Work’s brand map. The
+Codex directory hint becomes a neutral description. Reproduce these changes
+by running `node apps/desktop/scripts/brand-picker-kit.mjs` with the extracted
+`picker-kit.js` and the desired output path. The script verifies the upstream
+bundle digest and each replacement count.
+
+The renderer verifier still checks the vendor file. Its four exact
+exceptions are the branch-name default, ACP registry cache namespace,
+launcher schema discriminator and no-provider sentinel. Their runtime values
+remain unchanged. User-facing copy has no exception.
+
+The public notice retains all 24 entries and their license terms. It omits
+the direct contact address from the clsx copyright line, retaining the
+author and published website. To reproduce it, run
 `node apps/desktop/scripts/public-picker-kit-notices.mjs` with the extracted
 notice file and the desired output path.

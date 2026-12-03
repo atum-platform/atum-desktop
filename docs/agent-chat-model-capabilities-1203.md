@@ -68,3 +68,13 @@ owner’s behalf. Use model default sends an effort-free selection and keeps
 the Mac pin. An explicit Max still sends `effort: max`. The device-service
 fixture checks both writes and the picker fixture covers unsupported Medium
 and a model available only on the other Mac.
+
+## Production branding check
+
+The Work library build retained provider settings labels and shared schema
+constants even though the agent chat uses only the picker components. The
+Desktop brand recipe verifies the original bundle digest and the exact
+replacement counts before changing three user-facing strings. The renderer
+guard still scans the complete bundle. It recognizes only the four machine
+values documented in the vendor README, scoped to that file. Upstream
+checksums and bundled license texts remain unchanged.
