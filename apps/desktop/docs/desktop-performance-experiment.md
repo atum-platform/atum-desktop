@@ -322,3 +322,7 @@ The public Shell hostname presented a valid server certificate for its hostname.
 The existing bridge classified a missing Matrix reader as an invalid request. The host's actual wire adapter treated that response as a permanent refusal. A private Platform candidate returns a retryable dependency failure after checking the request, the authenticated host and the exact live runtime binding. The candidate retains the refusal for malformed requests, missing credentials and stale generations. The regression failed against the original bridge. All 38 focused bridge and host-reader checks passed with the candidate, including the local mutual-TLS and stale-binding proofs.
 
 The candidate is prepared locally. The shared production bridge and its TLS settings were not changed, and no new canary was opened.
+
+### Production Matrix reader activation
+
+Platform PR 1001 merged after all eight checks passed on its final revision. The private gateway accepted the executor’s dedicated client certificate, forwarded the Matrix session route to Shell, and rejected requests without the certificate or with the wrong method or path. The activation installer verified the bridge, edge and tunnel and recorded a rollback snapshot. A credential-free executor probe then received HTTP 401 from the configured reader path. A successful live welcome still requires the new account to finish registration and its runtime to retrieve a session and answer in the managed room.
