@@ -5,6 +5,7 @@ import { setWorkActive } from '@/app/work/store'
 import type { AccountConnectionsView, AccountPlan } from '../../../shared/account-connections'
 import { parseAccountConnectionsView } from '../../../shared/account-connections'
 import type { MatrixWorkBridge } from '../../../shared/matrix-work'
+import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
 import { accountPlanRow } from './view'
 
@@ -96,7 +97,7 @@ export function closeAccountConnect(): void {
  */
 export async function grantAccountPlanUse(
   bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'>,
-  plan: AccountPlan,
+  plan: WorkRelayPlan,
   knownConsent?: Awaited<ReturnType<ConnectionsBridge['readPlanConsent']>>,
   current?: () => boolean
 ): Promise<boolean> {
@@ -119,7 +120,7 @@ export async function grantAccountPlanUse(
 
     const macs = [...new Set([...(consent.state === 'on' ? consent.macs.filter(mac => mac.named).map(mac => mac.id) : []), thisMac.id])]
 
-    await bridge.setPlanConsent({ agents, macs, alsoWhenScheduled: true }, plan)
+    await bridge.setPlanConsent({ agents, macs, alsoWhenScheduled: plan !== 'opencode-go' }, plan)
 
     return true
   } catch {

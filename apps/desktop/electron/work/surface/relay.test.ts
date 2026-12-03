@@ -227,7 +227,9 @@ describe('a thinking level with a plan selection', () => {
     const plans = await relay.readPlans(principal)
 
     expect(plans?.efforts).toEqual(['low', 'medium', 'high'])
-    expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('x-atum-work-selection-effort')).toBe('1')
+    const headers = new Headers(fetcher.mock.calls[0]?.[1]?.headers)
+    expect(headers.get('x-atum-work-selection-effort')).toBe('1')
+    expect(headers.get('x-atum-work-opencode-go')).toBe('1')
     expect(plans?.selection).toEqual({ ...codex, effort: 'low', revision: 2 })
     expect(await relay.select(principal, codex.model, 'codex', 'high')).toEqual(saved)
     expect(requests().at(-1)).toEqual({ ...write(2), selection: { ...codex, effort: 'high' } })

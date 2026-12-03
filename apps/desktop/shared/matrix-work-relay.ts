@@ -1,10 +1,11 @@
 /** Plans available to the cloud relay. Copilot and Kiro are interactive Work only. */
-export const WORK_RELAY_PLANS = ['codex', 'claude', 'antigravity'] as const
+export const WORK_RELAY_PLANS = ['codex', 'claude', 'antigravity', 'opencode-go'] as const
 export type WorkRelayPlan = (typeof WORK_RELAY_PLANS)[number]
 export const WORK_RELAY_PROVIDER = {
   codex: { picker: 'openai-codex', notice: 'chatgpt' },
   claude: { picker: 'claude-plan', notice: 'claude' },
-  antigravity: { picker: 'antigravity', notice: 'antigravity' }
+  antigravity: { picker: 'antigravity', notice: 'antigravity' },
+  'opencode-go': { picker: 'opencode-go', notice: 'opencode_go' }
 } as const
 
 export function workRelayNoticePlan(notice: string | undefined): WorkRelayPlan | undefined {

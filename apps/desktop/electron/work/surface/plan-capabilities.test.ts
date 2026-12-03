@@ -11,6 +11,15 @@ const provider = (driver: string, type: string) => ({
 })
 
 describe('projecting T3 plan capabilities', () => {
+  it('publishes only native Go models from the authenticated built-in OpenCode instance', () => {
+    const go = { ...model, slug: 'opencode-go/deepseek-v4.1-flash' }
+    const row = { ...provider('opencode', 'oauth'), models: [model, go, { ...go, slug: 'opencode-go/custom', isCustom: true }] }
+    expect(projectPlanCapabilities([row])).toEqual({ 'opencode-go': { state: 'connected',
+      models: [{ id: go.slug, displayName: go.name }] } })
+    expect(projectPlanCapabilities([{ ...row, instanceId: 'custom' }])).toEqual({})
+    expect(projectPlanCapabilities([{ ...row, models: [model] }])).toEqual({ 'opencode-go': { state: 'disconnected' } })
+  })
+
   it('uses the three built-in authenticated instances and publishes only native model ids and labels', () => {
     const codex = provider('codex', 'chatgpt')
     const custom = { slug: 'custom-model', name: 'Custom', isCustom: true }
@@ -61,7 +70,8 @@ describe('projecting T3 plan capabilities', () => {
     expect(log.mock.calls).toEqual([
       ['codex', 'unknown', 'native_status_missing'],
       ['claude', 'disconnected', 'signed_out'],
-      ['antigravity', 'unknown', 'probe_error']
+      ['antigravity', 'unknown', 'probe_error'],
+      ['opencode-go', 'unknown', 'native_status_missing']
     ])
   })
 })

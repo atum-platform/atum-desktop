@@ -37,6 +37,7 @@ function isPlanLogin(provider: AccountPlanProvider, auth: z.infer<typeof nativeP
 
     case 'claude': return auth.type !== 'apiKey' && auth.type !== 'bedrock' && auth.type !== 'customEndpoint'
 
+    case 'opencode-go': return true // The Go catalog below identifies the connected plan.
     case 'antigravity': return auth.type === 'oauth-personal'
   }
 }
@@ -88,11 +89,17 @@ export function projectPlanCapabilities(
 
       const { slug, name } = model.data
 
+      if (provider === 'opencode-go' && !/^opencode-go\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slug)) {continue}
       catalog.set(slug, modelLabel.test(name) ? name : slug.slice(0, 120))
 
       if (catalog.size >= MODEL_LIMIT) {break}
     }
 
+    if (provider === 'opencode-go' && !catalog.size) {
+      if (models.length) {result[provider] = { state: 'disconnected' }}
+      reasons[provider] = models.length ? 'go_catalog_absent' : 'catalog_pending'
+      continue
+    }
     // An authenticated native client can temporarily have no catalog. Leaving models absent preserves
     // the last list while still reporting the login and refreshing the observation.
     result[provider] = {
@@ -170,22 +177,11 @@ export function pickWorkSubscription(providers: unknown[]) {
 
   const plans = Object.fromEntries(Object.values(PLAN_PROVIDER_BY_INSTANCE).map(plan => [plan, {
     connected: capabilities[plan]?.state === 'connected',
-    label: labels[plan]?.label,
+    label: labels[plan === 'opencode-go' ? 'opencode' : plan]?.label,
     models: capabilities[plan]?.models ?? []
   }]))
 
-  const openCode = usable.find(({ provider }) => provider.instanceId === 'opencode' && provider.driver === 'opencode')
-
-  const openCodeModels = labels.opencode?.state === 'ready'
-    ? (openCode?.provider.models ?? []).flatMap(value => {
-      const model = nativeModel.safeParse(value)
-
-      return model.success && !model.data.isCustom && model.data.slug.startsWith('opencode-go/')
-        ? [{ id: model.data.slug, displayName: model.data.name }] : []
-    }) : []
-
-  // Local sessions already have direct access to these plans and need no relay publication.
-  const pick = firstRunPick({ published: true, plans, opencodeGo: { connected: openCodeModels.length > 0, models: openCodeModels } })
+  const pick = firstRunPick({ published: true, plans, opencodeGo: { connected: false, models: [] } })
 
   if (pick.kind === 'atum') {return undefined}
 

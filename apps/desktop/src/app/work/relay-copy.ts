@@ -136,7 +136,8 @@ export function workRelayCopy(locale: string): WorkRelayWords {
 export const WORK_RELAY_PLAN_NAMES: Record<WorkRelayPlan, string> = {
   codex: 'ChatGPT',
   claude: 'Claude',
-  antigravity: 'Antigravity'
+  antigravity: 'Antigravity',
+  'opencode-go': 'OpenCode Go'
 }
 
 /** A time the owner reads: the clock today, the weekday and clock within a week, else the date. */

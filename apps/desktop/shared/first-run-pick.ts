@@ -87,15 +87,15 @@ export function newestInFamily(models: readonly FirstRunModel[], family: RegExp,
     .sort((left, right) => newer(version(left), version(right)))[0]
 }
 
-const FAMILY: Record<WorkRelayPlan, { family: RegExp; exclude?: RegExp }> = {
+const FAMILY: Record<Exclude<WorkRelayPlan, 'opencode-go'>, { family: RegExp; exclude?: RegExp }> = {
   claude: { family: /sonnet/iu },
   codex: { family: /\bsol\b/iu },
   antigravity: { family: /gemini.*flash/iu, exclude: /lite/iu }
 }
 
-const PLAN_ORDER: readonly WorkRelayPlan[] = ['claude', 'codex', 'antigravity']
+const PLAN_ORDER: readonly Exclude<WorkRelayPlan, 'opencode-go'>[] = ['claude', 'codex', 'antigravity']
 
-export function firstRunPick(facts: FirstRunFacts, stopped: ReadonlySet<FirstRunProvider> = new Set()): FirstRunPick {
+export function firstRunPick(facts: FirstRunFacts, stopped: ReadonlySet<FirstRunProvider | WorkRelayPlan> = new Set()): FirstRunPick {
   if (facts.published) {
     for (const plan of PLAN_ORDER) {
       const fact = facts.plans[plan]
@@ -110,6 +110,12 @@ export function firstRunPick(facts: FirstRunFacts, stopped: ReadonlySet<FirstRun
         return { kind: 'plan', plan, model }
       }
     }
+  }
+
+  const nativeGo = facts.plans['opencode-go']
+  if (facts.published && nativeGo?.connected && !stopped.has('opencode-go')) {
+    const model = newestInFamily(nativeGo.models, /deepseek.*flash/iu, /free/iu)
+    if (model) {return { kind: 'plan', plan: 'opencode-go', model }}
   }
 
   if (facts.opencodeGo.connected && !stopped.has('opencode')) {

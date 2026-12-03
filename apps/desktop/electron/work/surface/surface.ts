@@ -1,4 +1,4 @@
-import type { AccountConnectionsView, AccountPlan } from '../../../shared/account-connections'
+import type { AccountConnectionsView } from '../../../shared/account-connections'
 import type { FirstRunLabels } from '../../../shared/first-run-labels'
 import type {
   MatrixWorkGuest,
@@ -245,7 +245,7 @@ export class WorkSurface {
     return ++this.navigationRequest
   }
 
-  async openPlanConnect(plan: AccountPlan = 'codex'): Promise<void> {
+  async openPlanConnect(plan: WorkRelayPlan = 'codex'): Promise<void> {
     const parts = this.parts
 
     if (!parts?.enabled()) {

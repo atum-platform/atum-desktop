@@ -45,7 +45,7 @@ function fakeWork(input: {
   const plans = (principal: string): WorkAgentPlans => ({
     published: true,
     plans: Object.fromEntries(
-      (['codex', 'claude', 'antigravity'] as const).map(plan => [
+      (['codex', 'claude', 'antigravity', 'opencode-go'] as const).map(plan => [
         plan,
         input.connected[plan] ? { state: 'connected' as const, models: input.connected[plan] } : { state: 'disconnected' as const }
       ])
@@ -184,6 +184,17 @@ describe('first-run automatic pick', () => {
     expect(work.selections[PRIMARY]).toMatchObject({ plan: 'claude', model: 'claude-sonnet-5-5' })
   })
 
+  it('uses the existing Mac Go login for the primary without a cloud key or scheduled consent', async () => {
+    const model = 'opencode-go/deepseek-v4.1-flash'
+    const work = fakeWork({ labels: { opencode: { state: 'ready' } },
+      connected: { 'opencode-go': [{ id: model, displayName: 'DeepSeek Flash' }] } })
+    const result = await runFirstRunAutoPick({ agents: AGENTS, work: work.bridge })
+    expect(result.pick).toEqual({ kind: 'plan', plan: 'opencode-go', model })
+    expect(result.wrote[0]).toBe(PRIMARY)
+    expect(work.bridge.setPlanConsent).toHaveBeenCalledWith(expect.objectContaining({ alsoWhenScheduled: false }), 'opencode-go')
+    expect(work.selections[PRIMARY]).toMatchObject({ plan: 'opencode-go', model })
+  })
+
   it('writes OpenCode Go through the cloud model choice when it is the only paid connection', async () => {
     const work = fakeWork({ labels: {}, connected: {} })
     const writeSubscription = vi.fn(async (_agent: string, _source: 'opencode_go', _model: string, _effort: 'low' | 'medium' | 'high') => ({ status: 'saved' as const }))
@@ -245,6 +256,26 @@ it('ignores a late consent read after switching accounts', async () => {
   expect($firstRunLabels.get()).toEqual({})
   expect(work.bridge.setPlanConsent).not.toHaveBeenCalled()
   expect(work.bridge.selectRelay).not.toHaveBeenCalled()
+})
+
+it('discards an old owner’s native Go selection receipt after an account switch', async () => {
+  const model = 'opencode-go/deepseek-v4.1-flash'
+  const first = fakeWork({ labels: { opencode: { state: 'ready' } },
+    connected: { 'opencode-go': [{ id: model, displayName: 'DeepSeek Flash' }] } })
+  let settle!: (value: WorkRelaySelection) => void
+  first.bridge.selectRelay.mockImplementationOnce(() => new Promise(resolve => { settle = resolve }))
+  const previous = runFirstRunAutoPick({ agents: AGENTS, work: first.bridge })
+  await vi.waitFor(() => expect(first.bridge.selectRelay).toHaveBeenCalledOnce())
+
+  bindFirstRunAccount('@second:fixture.test')
+  const second = fakeWork({ labels: {}, connected: {} })
+  await runFirstRunAutoPick({ agents: AGENTS, work: second.bridge })
+  settle({ provider: 'atum-work', plan: 'opencode-go', model, revision: 3 })
+  expect((await previous).wrote).toEqual([])
+  expect($firstRunPick.get()).toEqual({ kind: 'atum' })
+  expect(first.bridge.selectRelay).toHaveBeenCalledTimes(1)
+  expect(second.bridge.setPlanConsent).not.toHaveBeenCalled()
+  expect(second.bridge.selectRelay).not.toHaveBeenCalled()
 })
 
 it('releases the welcome after the primary relay write settles', async () => {
