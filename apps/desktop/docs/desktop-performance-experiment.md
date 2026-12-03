@@ -409,3 +409,9 @@ The native comparison used the real settings projection and account source synch
 All 22 Connections panel screenshots matched pixel for pixel against the parent. Twenty of 22 full-window images also matched exactly. The two Google cases differed outside the panel in the clock and lower window chrome, including the animated pet. The 113 focused native tests included both installed Work binary checks. Desktop typechecking, the canonical build and changed-file lint passed.
 
 With the simulated lookup delay removed, the same alternating browser comparison reached the visible welcome in **525 ms before and 502 ms after** (seven measured profiles each). The 3.38× result applies when an unrelated account lookup is slow. The full renderer suite on this change passed **12,295 tests across 941 files**, with three skipped.
+
+### Google readiness arriving after Mac setup starts
+
+A renderer regression delivered Google’s existing-account confirmation while the automatic Mac source write was pending. The previous first-run controller skipped Google for the remainder of the window. Desktop now finishes the initial write, then checks the current Google row once if the first-run ask is still open. The follow-up uses the existing account source switch. It skips rows already connected, skipped, denied or unavailable, and does not run the Google browser flow or the Mac setup again.
+
+The regression failed on the parent revision and passed with the change. An additional controller check covers a confirmation arriving after “Not now.” The focused first-run controller, Connections, plan selection and chat-window suites passed 542 tests. All 22 light and dark browser fixture scenarios passed. These are client checks with a simulated Google confirmation.

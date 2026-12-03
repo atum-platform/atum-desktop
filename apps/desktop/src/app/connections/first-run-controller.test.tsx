@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $firstRunAsk,
-  claimFirstRunAutoPass,
   FIRST_RUN_GREETING_RETRY_MS,
   firstRunAskOpen,
   type FirstRunAskRunner,
@@ -15,6 +14,7 @@ import {
   type FirstRunSureStep,
   registerFirstRunAskRunner,
   resetFirstRunAskForTests,
+  runFirstRunAutoPass,
   runFirstRunGoogle,
   runFirstRunSure,
   useFirstRunGreetingPhase
@@ -196,8 +196,12 @@ describe('the conversational ask', () => {
     expect(firstRunNextStep(2, ['mac-reach'])).toBeUndefined()
   })
 
-  it('runs the automatic pass once per window', () => {
-    expect(claimFirstRunAutoPass()).toBe(true)
-    expect(claimFirstRunAutoPass()).toBe(false)
+  it('runs the initial pass once and respects Not now when Google becomes ready later', async () => {
+    const connect = vi.fn(async () => {})
+    await runFirstRunAutoPass(false, connect)
+    await runFirstRunAutoPass(false, connect)
+    await firstRunNotNow(0)
+    await runFirstRunAutoPass(true, connect)
+    expect(connect).toHaveBeenCalledExactlyOnceWith(false)
   })
 })

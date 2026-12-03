@@ -116,11 +116,11 @@ export interface FirstRunAskState {
   ran: FirstRunSureStep[]
   /** Choose what to connect opened the full list. */
   choosing: boolean
-  /** The automatic pass already ran in this window. */
-  autoRan: boolean
+  /** Only a late Google confirmation can extend the initial prompt-free pass. */
+  autoPass: 'new' | 'running' | 'waiting-for-google' | 'done'
 }
 
-const ASK_START: FirstRunAskState = { phase: 'ask', ran: [], choosing: false, autoRan: false }
+const ASK_START: FirstRunAskState = { phase: 'ask', ran: [], choosing: false, autoPass: 'new' }
 
 export const $firstRunAsk = atom<FirstRunAskState>(ASK_START)
 
@@ -177,9 +177,9 @@ function currentRunner(waitMs: number): Promise<FirstRunAskRunner | null> {
 
 /** Ends a run in `phase`, dropping the progress line's steps. */
 function settleAsk(phase: FirstRunAskPhase): void {
-  const { autoRan, choosing, ran } = $firstRunAsk.get()
+  const { autoPass, choosing, ran } = $firstRunAsk.get()
 
-  $firstRunAsk.set({ phase, ran, choosing, autoRan })
+  $firstRunAsk.set({ phase, ran, choosing, autoPass })
 }
 
 /** Pure: the step after `from` that is still pending (Google last), for the progress line. */
@@ -229,8 +229,8 @@ export async function runFirstRunGoogle(waitMs = FIRST_RUN_RUNNER_WAIT_MS): Prom
     return
   }
 
-  const { autoRan, choosing, ran } = $firstRunAsk.get()
-  $firstRunAsk.set({ phase: 'running', step: 'google', ran: [...ran, 'google'], choosing, autoRan })
+  const { autoPass, choosing, ran } = $firstRunAsk.get()
+  $firstRunAsk.set({ phase: 'running', step: 'google', ran: [...ran, 'google'], choosing, autoPass })
 
   const runner = await currentRunner(waitMs)
   await runner?.run('google').catch(() => undefined)
@@ -261,15 +261,19 @@ export function firstRunChoose(): void {
   $firstRunAsk.set({ ...$firstRunAsk.get(), choosing: true })
 }
 
-/** The automatic pass runs once per window, wherever the list first mounts (the panel, the card or the chat). */
-export function claimFirstRunAutoPass(): boolean {
-  if ($firstRunAsk.get().autoRan) {
-    return false
-  }
+export function runFirstRunAutoPass(
+  googleReady: boolean,
+  connect: (onlyGoogle: boolean) => Promise<void>
+): Promise<void> | undefined {
+  const { phase, autoPass } = $firstRunAsk.get()
+  const initial = autoPass === 'new' && (phase === 'ask' || phase === 'running')
+  const onlyGoogle = autoPass === 'waiting-for-google' && googleReady && phase === 'ask'
+  if (!initial && !onlyGoogle) {return}
 
-  $firstRunAsk.set({ ...$firstRunAsk.get(), autoRan: true })
-
-  return true
+  $firstRunAsk.set({ ...$firstRunAsk.get(), autoPass: 'running' })
+  return connect(onlyGoogle).finally(() => {
+    $firstRunAsk.set({ ...$firstRunAsk.get(), autoPass: googleReady ? 'done' : 'waiting-for-google' })
+  })
 }
 
 /** Pure: the ask holds other first-chat notices until it is answered. */

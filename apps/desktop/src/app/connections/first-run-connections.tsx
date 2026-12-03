@@ -26,13 +26,13 @@ import type { MatrixNativeMacBridge, MatrixNativeSshAction, MatrixNativeSshView 
 import {
   $firstRunAsk,
   $firstRunListOpen,
-  claimFirstRunAutoPass,
   firstRunAskOpen,
   type FirstRunAskState,
   firstRunChoose,
   firstRunNotNow,
   type FirstRunSureStep,
   registerFirstRunAskRunner,
+  runFirstRunAutoPass,
   runFirstRunGoogle,
   runFirstRunSure
 } from './first-run-controller'
@@ -583,13 +583,12 @@ export function FirstRunConnections({
     })
   }, [firstRun])
 
-  // Automatic first: whatever needs no prompt connects as soon as the facts are read, once per window, while the first run is
-  // open (a dismissed welcome already said Not now).
+  // A late Google confirmation runs after the initial pass, with the current rows and consent state.
   useEffect(() => {
-    if (firstRun && learningOffered && sources.settled && claimFirstRunAutoPass()) {
-      void sources.autoConnect()
+    if (firstRun && learningOffered && sources.settled) {
+      void runFirstRunAutoPass(googleAssistant?.state === 'ready', sources.autoConnect)?.catch(() => undefined)
     }
-  }, [firstRun, learningOffered, sources])
+  }, [firstRun, learningOffered, sources, googleAssistant?.state])
 
   if (presentation === 'hidden') {
     return null

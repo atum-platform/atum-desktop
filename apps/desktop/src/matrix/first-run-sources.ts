@@ -525,12 +525,13 @@ export function useFirstRunSources({
    * The automatic pass: connects every open row that needs no action from the person (`firstRunAutoConnectable`), without
    * admitting first learning. The assistant's welcome then names what it found; the person's answer to the ask admits learning.
    */
-  const autoConnect = useCallback(async () => {
+  const autoConnect = useCallback(async (onlyGoogle: boolean) => {
     if (!bridge?.agentSources) {
       return
     }
 
-    const permission = rows.some(row => row.kind === 'messages' && row.state === 'connect')
+    const candidates = onlyGoogle ? rows.filter(row => row.kind === 'google' && !row.note) : rows
+    const permission = candidates.some(row => row.kind === 'messages' && row.state === 'connect')
       ? await bridge.permissions?.status().catch(() => null)
       : null
     const shared = folderView?.folders.filter(folder => folder.shared) ?? []
@@ -541,7 +542,7 @@ export function useFirstRunSources({
       googleConnected: googleAssistant?.state === 'ready'
     }
 
-    const gates = rows.filter(row => firstRunAutoConnectable(row, facts)).map(row => row.gate)
+    const gates = candidates.filter(row => firstRunAutoConnectable(row, facts)).map(row => row.gate)
     if (!live.current || !gates.length) {return}
 
     if (bridge.agentSources.enable && gates.length > 1) {

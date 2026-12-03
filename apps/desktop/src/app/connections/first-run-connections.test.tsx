@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
@@ -285,6 +285,35 @@ describe('the automatic pass', () => {
       expect(enable).toHaveBeenCalledExactlyOnceWith(['google', 'location'])
     })
     expect(set).not.toHaveBeenCalled()
+  })
+
+  it('picks up late Google access after an in-flight Mac setup without repeating either choice', async () => {
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [],
+      sources: [['google.mail', 'google'], ['mac.location', 'location']].map(([kind, optOutGate]) =>
+        ({ kind, optOutGate, grantable: true, status: 'ready', availability: 'available' }))
+    }
+    let finishMac!: () => void
+    const macPending = new Promise<void>(resolve => { finishMac = resolve })
+    const set = vi.fn(async (gate: string) => {
+      if (gate === 'location') {await macPending}
+      return { ...initial, gates: { ...initial.gates, location: true, google: gate === 'google' } }
+    })
+    const bridge = { agentSources: { read: async () => initial, set } }
+    const panel = (ready: boolean) => <I18nProvider initialLocale="en">
+      <FirstRunConnections bridge={bridge} googleAssistant={ready ? { state: 'ready' } : undefined}
+        learningOffered presentation="hidden" />
+    </I18nProvider>
+    const view = render(panel(false))
+    await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith('location', true))
+    view.rerender(panel(true))
+    expect(set).toHaveBeenCalledTimes(1)
+    await act(async () => { finishMac(); await macPending })
+    await waitFor(() => expect(set.mock.calls).toEqual([['location', true], ['google', true]]))
+    view.rerender(panel(false))
+    view.rerender(panel(true))
+    expect(set).toHaveBeenCalledTimes(2)
   })
 
   it('never imports the browser by itself, and never reconnects a row the person skipped', () => {
