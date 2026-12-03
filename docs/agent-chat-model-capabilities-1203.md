@@ -53,3 +53,18 @@ copy the kit's generated licenses into Resources.
 
 The Work picker kit and the Work runtime are independent pins. The 0.1.27
 runtime candidate is covered by the separate Work archive train.
+
+## Mac pins and default effort
+
+A selected Mac now constrains every model in the selected plan. A model
+offered only on another Mac shows an availability reason and cannot be
+chosen. The relay sends the same Mac in same-plan selection writes and
+rejects a race that changed the pin. Selecting another plan explicitly
+returns to Automatic routing for that plan.
+
+When the saved override is absent from the chosen model’s supported levels,
+the picker explains the mismatch without checking a different level on the
+owner’s behalf. Use model default sends an effort-free selection and keeps
+the Mac pin. An explicit Max still sends `effort: max`. The device-service
+fixture checks both writes and the picker fixture covers unsupported Medium
+and a model available only on the other Mac.

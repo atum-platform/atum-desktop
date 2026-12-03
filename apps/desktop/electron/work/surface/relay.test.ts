@@ -223,6 +223,35 @@ describe('a thinking level with a plan selection', () => {
     expect(requests().at(-1)).toEqual({ ...write(2), selection: { ...codex, effort: 'high' } })
   })
 
+  it('keeps the explicit Mac on both the Max write and the native-default clear', async () => {
+    const selection = { ...codex, deviceServiceId: laptop }
+    const { relay, requests } = ownerRelay([
+      Response.json({ revision: 1, selection }),
+      Response.json({ ...selection, revision: 2, effort: 'max' }),
+      Response.json({ revision: 2, selection: { ...selection, effort: 'max' } }),
+      Response.json({ ...selection, revision: 3 })
+    ])
+    await relay.select(principal, codex.model, 'codex', 'max')
+    await relay.select(principal, codex.model, 'codex')
+
+    expect(requests()).toEqual([
+      read, { ...write(1), selection: { ...selection, effort: 'max' } },
+      read, { ...write(2), selection }
+    ])
+  })
+
+  it('does not retry a write against a different Mac after a concurrent pin change', async () => {
+    const selection = { ...codex, deviceServiceId: laptop }
+    const { relay, requests } = ownerRelay([
+      Response.json({ revision: 1, selection }),
+      new Response(null, { status: 409 }),
+      Response.json({ revision: 2, selection: { ...selection, deviceServiceId: mini } })
+    ])
+
+    await expect(relay.select(principal, codex.model, 'codex', 'max')).rejects.toMatchObject({ status: 409 })
+    expect(requests()).toEqual([read, { ...write(1), selection: { ...selection, effort: 'max' } }, read])
+  })
+
   it('writes no level when none was chosen, so today\u2019s platform takes the pick unchanged', async () => {
     const { relay, requests } = ownerRelay([Response.json({ revision: 0, selection: null }), Response.json({ ...codex, revision: 1 })])
 

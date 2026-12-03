@@ -3328,6 +3328,44 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(AGENT, 'claude-sonnet-5-5', 'claude', 'max'))
   })
 
+  it('keeps another Mac’s model unavailable when the selected plan is pinned', async () => {
+    const { selectRelay } = mount(plansWith({
+      plans: { codex: { state: 'connected', models: [
+        { id: 'gpt-6-sol', displayName: 'GPT-6 Sol' }, { id: 'other-model', displayName: 'Other Model' }
+      ] } },
+      machines: { codex: [
+        { ...laptop, models: ['gpt-6-sol'] }, { ...mini, online: true, models: ['other-model'] }
+      ] },
+      selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', deviceServiceId: laptop.id, revision: 2 }
+    }))
+    const card = await openOn(await screen.findByRole('button', { name: /Model: GPT-6 Sol/u }))
+    const other = row(card, 'openai-codex:other-model')
+
+    expect(disabledRow(other)).toBe(true)
+    expect(other.textContent).toContain('This Mac doesn’t offer this model')
+    expect(other.textContent).not.toContain('Your Macs are off')
+    fireEvent.click(other)
+    expect(selectRelay).not.toHaveBeenCalled()
+  })
+
+  it('identifies unsupported saved Medium and restores the default without specifying Max', async () => {
+    const { selectRelay } = mount(plansWith({
+      efforts: ['low', 'medium', 'high', 'max'],
+      plans: { codex: { state: 'connected', models: [{
+        id: 'gpt-6-sol', displayName: 'GPT-6 Sol', efforts: ['low', 'max'], defaultEffort: 'max'
+      }] } },
+      selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', effort: 'medium', revision: 2 }
+    }))
+    const card = await openOn(await screen.findByRole('button', { name: /Model: GPT-6 Sol/u }))
+    const defaultButton = within(card).getByRole('button', { name: 'Use model default' })
+
+    expect(within(card).getByRole('status').textContent).toContain('doesn’t offer Medium')
+    expect(card.querySelector('[data-effort-level="Max"]')?.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(defaultButton)
+    await waitFor(() => expect(selectRelay).toHaveBeenCalledExactlyOnceWith(AGENT, 'gpt-6-sol', 'codex'))
+    await waitFor(() => expect(card.querySelector('[data-effort-level="Max"]')?.getAttribute('aria-checked')).toBe('true'))
+  })
+
   it('offers no thinking column for Hydrogen when its model advertises no levels', async () => {
     mount(plansWith({
       efforts: ['low', 'medium', 'high', 'xhigh', 'max'],

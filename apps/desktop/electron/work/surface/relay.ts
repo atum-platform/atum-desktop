@@ -120,16 +120,25 @@ export function createOwnerRelay(
       const bearer = await options.bearer()
       const call = deviceServiceCall({ ...options, bearer: async () => bearer })
 
-      const write = async (expectedRevision: number) => WorkRelaySelectionSchema.parse(
-        await call('work_selection_set', {
-          agentPrincipal: principal, expectedRevision, selection: { provider: 'atum-work', plan, model, ...(effort ? { effort } : {}) }
-        })
-      )
+      const snapshot = await readSelection(call, principal)
+      const pin = snapshot.selection?.deviceServiceId
+      const deviceServiceId = pin ? (snapshot.selection?.plan === plan ? pin : null) : undefined
+      const write = async (expectedRevision: number) => {
+        const saved = WorkRelaySelectionSchema.parse(await call('work_selection_set', {
+          agentPrincipal: principal, expectedRevision,
+          selection: { provider: 'atum-work', plan, model, ...(effort ? { effort } : {}),
+            ...(deviceServiceId === undefined ? {} : { deviceServiceId }) }
+        }))
+        if (saved.plan !== plan || saved.model !== model || saved.effort !== effort ||
+            saved.deviceServiceId !== (deviceServiceId ?? undefined)) {
+          throw new Error('work_selection_receipt_mismatch')
+        }
 
-      const { revision } = await readSelection(call, principal)
+        return saved
+      }
 
       try {
-        return await write(revision)
+        return await write(snapshot.revision)
       } catch (error) {
         // The selection write's only 409 is a revision conflict. A concurrent pick can win again.
         if (!(error instanceof Error && 'status' in error && error.status === 409)) {
@@ -138,7 +147,9 @@ export function createOwnerRelay(
 
         const latest = await readSelection(call, principal)
 
-        if (latest.revision === revision) {
+        if (latest.revision === snapshot.revision ||
+            latest.selection?.deviceServiceId !== pin ||
+            (pin && latest.selection?.plan !== snapshot.selection?.plan)) {
           throw error
         }
 
@@ -177,11 +188,13 @@ function withAccountModels(
 
     const eligible = serving.filter(machine => facts.get(machine.id)?.status !== 'disconnected')
     const advertised = [...models.values()].map(({ id, displayName }): WorkPlanModel => {
-      const pinned = selection?.plan === plan && selection.model === id ? selection.deviceServiceId : undefined
+      const pinned = selection?.plan === plan ? selection.deviceServiceId : undefined
       const candidates = eligible.flatMap(machine => {
         if (pinned && machine.id !== pinned) {return []}
         const catalog = facts.get(machine.id)?.models
-        if (catalog?.length && !catalog.some(model => model.id === id)) {return []}
+        if (pinned ? !catalog?.some(model => model.id === id) : catalog?.length && !catalog.some(model => model.id === id)) {
+          return []
+        }
 
         const fact = catalog?.find(model => model.id === id)
         const native = machine.thisMac ? own?.models?.find(model => model.id === id) : undefined

@@ -104,6 +104,8 @@ interface ModelPickerCopy {
   aMac: string
   /** A plan model every Mac that serves it is off for: the row waits, greyed. */
   macsOff: string
+  modelUnavailableOnMac: string
+  useModelDefault: string
   keyAccount: string
   thisMac: string
   /** Exactly what a pick changes. */
@@ -250,6 +252,8 @@ const en: ModelPickerCopy = {
   machineOff: mac => `${mac} is off`,
   aMac: 'A Mac',
   macsOff: 'Your Macs are off',
+  modelUnavailableOnMac: 'This Mac doesn’t offer this model',
+  useModelDefault: 'Use model default',
   keyAccount: 'API key',
   thisMac: 'This Mac',
   changesAssistant: agent => `${agent} on this Mac`,
@@ -355,6 +359,8 @@ const vi: ModelPickerCopy = {
   machineOff: mac => `${mac} đang tắt`,
   aMac: 'Một máy Mac',
   macsOff: 'Các máy Mac của bạn đang tắt',
+  modelUnavailableOnMac: 'Máy Mac này không có mô hình này',
+  useModelDefault: 'Dùng mức mặc định của mô hình',
   keyAccount: 'Khóa API',
   thisMac: 'Máy này',
   changesAssistant: agent => `${agent} trên máy này`,
@@ -459,6 +465,8 @@ const ja: ModelPickerCopy = {
   machineOff: mac => `${mac} はオフ`,
   aMac: 'Mac',
   macsOff: 'お使いの Mac はすべてオフです',
+  modelUnavailableOnMac: 'この Mac ではこのモデルを使えません',
+  useModelDefault: 'モデルの既定値を使う',
   keyAccount: 'API キー',
   thisMac: 'この Mac',
   changesAssistant: agent => `${agent}・この Mac`,
@@ -563,6 +571,8 @@ const zh: ModelPickerCopy = {
   machineOff: mac => `${mac} 已关闭`,
   aMac: '一台 Mac',
   macsOff: '你的 Mac 都已关闭',
+  modelUnavailableOnMac: '这台 Mac 不提供此模型',
+  useModelDefault: '使用模型默认值',
   keyAccount: 'API 密钥',
   thisMac: '这台 Mac',
   changesAssistant: agent => `${agent} · 这台 Mac`,
@@ -666,6 +676,8 @@ const zhHant: ModelPickerCopy = {
   machineOff: mac => `${mac} 已關閉`,
   aMac: '一台 Mac',
   macsOff: '你的 Mac 都已關閉',
+  modelUnavailableOnMac: '這台 Mac 不提供此模型',
+  useModelDefault: '使用模型預設值',
   keyAccount: 'API 金鑰',
   thisMac: '這台 Mac',
   changesAssistant: agent => `${agent} · 這台 Mac`,

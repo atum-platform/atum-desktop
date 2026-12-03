@@ -577,7 +577,7 @@ export function MatrixModelPicker({
   const savedEffort = managed && cloud && here !== 'this_mac' ? cloudChoice?.effort : room.effort
   const [pendingEffort, setPendingEffort] = usePendingPick<MatrixEffort>(savedEffort)
   // A cloud plan's thinking level, saved with its model (`atum.model-choice/1.4`), held until sync.
-  const [pendingPlanEffort, setPendingPlanEffort] = usePendingPick<WorkRelayEffort>(shownPlanSelection?.effort ?? cloudSubscription?.effort)
+  const [pendingPlanEffort, setPendingPlanEffort] = usePendingPick<WorkRelayEffort | null>((shownPlanSelection ? shownPlanSelection.effort : cloudSubscription?.effort) ?? null)
   const [pendingConnected, setPendingConnected] = useState<{ route: MatrixModelRoute; saved: boolean } | null>(null)
 
   const [pendingCloudSubscription, setPendingCloudSubscription] = useState<{
@@ -1096,18 +1096,20 @@ export function MatrixModelPicker({
     // The Macs that list this model (a Mac that lists no models serves the whole plan). With Macs
     // known and every one of them off, the row waits: nothing could answer with it now.
     const machines = (each.machines ?? []).filter(machine => !machine.models || machine.models.includes(model.id))
-    const eligible = each.view.currentModel === model.id && each.deviceServiceId
-      ? machines.filter(machine => machine.id === each.deviceServiceId)
+    const eligible = each.deviceServiceId
+      ? machines.filter(machine => machine.id === each.deviceServiceId && machine.models?.includes(model.id))
       : machines
+    const unavailableOnMac = Boolean(each.deviceServiceId && !eligible.length)
     const macsOff = eligible.length > 0 && eligible.every(machine => !machine.online)
-    const ready = each.view.rows === 'selectable' && !macsOff
+    const ready = each.view.rows === 'selectable' && !unavailableOnMac && !macsOff
 
     return {
     relayPlan: plan,
     relayDefaultEffort: model.defaultEffort,
     relayEfforts: (model.efforts ?? []).filter(level => each.efforts?.includes(level)),
-    ...(machines.length ? { machines } : {}),
-    ...(each.view.rows === 'selectable' && macsOff ? { reason: words.macsOff } : {}),
+    ...(eligible.length ? { machines: eligible } : {}),
+    ...(each.view.rows === 'selectable' && unavailableOnMac ? { reason: words.modelUnavailableOnMac } :
+      each.view.rows === 'selectable' && macsOff ? { reason: words.macsOff } : {}),
     route: {
       id: matrixModelRouteId(provider, model.id),
       provider,
@@ -1500,18 +1502,22 @@ export function MatrixModelPicker({
     ? cloudSubscriptionRoutes.find(({ route }) => isCurrent(route))
     : undefined
 
+  const relayEffort = currentPlan?.relayPlan
+    ? relays.find(each => each.view.plan === currentPlan.relayPlan)?.effort
+    : undefined
+  const displayedPlanEffort = pendingPlanEffort
+    ? pendingPlanEffort.value ?? undefined
+    : currentPlan?.relayPlan ? relayEffort
+      : !pendingCloudSubscription && cloudSubscription?.model === currentPlan?.route.model ? cloudSubscription?.effort
+        : undefined
+  const unsupportedRelayEffort = currentPlan?.relayPlan && displayedPlanEffort &&
+    !currentPlan.relayEfforts?.includes(displayedPlanEffort) ? displayedPlanEffort : undefined
   const planEffortChoice = currentPlan
     ? pickerEffortChoice({
         efforts: currentPlan.relayPlan ? currentPlan.relayEfforts : currentPlan.route.efforts,
         defaultEffort: currentPlan.relayPlan ? currentPlan.relayDefaultEffort : currentPlan.defaultEffort,
         native: Boolean(currentPlan.relayPlan),
-        value:
-          pendingPlanEffort?.value ??
-          (currentPlan.relayPlan
-            ? relays.find(each => each.view.plan === currentPlan.relayPlan)?.effort
-            : !pendingCloudSubscription && cloudSubscription?.model === currentPlan.route.model
-              ? cloudSubscription.effort
-              : undefined)
+        value: displayedPlanEffort
       })
     : undefined
 
@@ -2240,15 +2246,15 @@ export function MatrixModelPicker({
   }
 
   /** A Mac plan's new level: the same selection write with the same model and the level beside it. */
-  const chooseRelayEffort = (plan: PickerRoute, level: WorkRelayEffort) => {
+  const chooseRelayEffort = (plan: PickerRoute, level?: WorkRelayEffort) => {
     const target = relays.find(each => each.view.plan === plan.relayPlan)
 
-    if (!target || !plan.relayEfforts?.includes(level) || switching || pendingPlanEffort?.saved === false) {
+    if (!target || !plan.route.ready || (level && !plan.relayEfforts?.includes(level)) || switching || pendingPlanEffort?.saved === false) {
       return
     }
 
     const context = beginSelection()
-    setPendingPlanEffort({ value: level, saved: false })
+    setPendingPlanEffort({ value: level ?? null, saved: false })
 
     void target.select(plan.route.model, level).then(
       result => {
@@ -2263,7 +2269,7 @@ export function MatrixModelPicker({
           return
         }
 
-        setPendingPlanEffort({ value: level, saved: true })
+        setPendingPlanEffort({ value: level ?? null, saved: true })
       },
       () => {
         if (context.current()) {
@@ -2956,6 +2962,19 @@ export function MatrixModelPicker({
           filter={shownFilter}
           footer={
             <>
+              {effortOnCurrentList && currentPlan?.relayPlan && relayEffort && (
+                <div className="shrink-0 border-t border-(--atum-line) px-2 py-1.5" data-matrix-relay-effort-override>
+                  {unsupportedRelayEffort && (
+                    <p className="text-xs text-(--atum-ink-muted)" role="status">
+                      {words.effortUnsupported(words.efforts[unsupportedRelayEffort])}
+                    </p>
+                  )}
+                  <Button disabled={!currentPlan.route.ready || switching || pendingPlanEffort?.saved === false}
+                    onClick={() => chooseRelayEffort(currentPlan)} size="sm" type="button" variant="ghost">
+                    {words.useModelDefault}
+                  </Button>
+                </div>
+              )}
               {!managed && !homeMode && !effortIssue.supported && chosenEffort && (
                 <div
                   className="shrink-0 border-t border-(--atum-line) px-2 py-1.5"
