@@ -24,8 +24,10 @@ import { matrixKnowledgeSourcesCopy } from '../../../shared/matrix-knowledge-sou
 import type { MatrixNativeMacBridge, MatrixNativeSshAction, MatrixNativeSshView } from '../../../shared/matrix-native-mac'
 
 import {
+  $firstRunAccountVersion,
   $firstRunAsk,
   $firstRunListOpen,
+  captureFirstRunAccount,
   firstRunAskOpen,
   type FirstRunAskState,
   firstRunChoose,
@@ -418,7 +420,12 @@ export function firstRunEffectivePresentation(
  * chrome, never an agent message: it keeps role alternation and the agent writes no canned text. It stays in the chat's history.
  * The first source that connects admits first learning (first-run-sources.ts).
  */
-export function FirstRunConnections({
+export function FirstRunConnections(props: Parameters<typeof AccountFirstRunConnections>[0]) {
+  const accountVersion = useStore($firstRunAccountVersion)
+  return <AccountFirstRunConnections key={accountVersion} {...props} />
+}
+
+function AccountFirstRunConnections({
   assistantName = 'Atum',
   bridge = typeof window === 'undefined' ? undefined : window.atumMatrix,
   browserImport = typeof window === 'undefined' ? undefined : window.atumBrowserImport,
@@ -469,7 +476,8 @@ export function FirstRunConnections({
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set())
   const list = useRef<HTMLElement | null>(null)
   const plans = firstRunRows(labels, opencodeGo, progress, copy, account)
-  const sources = useFirstRunSources({ bridge, browserImport, googleAssistant, learningOffered, locale, roomId })
+  const [currentAccount] = useState(captureFirstRunAccount)
+  const sources = useFirstRunSources({ bridge, browserImport, currentAccount, googleAssistant, learningOffered, locale, roomId })
   const mac = useMatrixNativeMac(Boolean(nativeMac), nativeMac)
   const macRow = firstRunMacReachRow(mac, skipped.has('mac-reach'))
 
@@ -554,7 +562,7 @@ export function FirstRunConnections({
   latest.current = { pending, sources, mac, macRow, skipRest }
 
   useEffect(() => {
-    if (!firstRun) {
+    if (!firstRun || !currentAccount()) {
       return
     }
 
@@ -581,14 +589,14 @@ export function FirstRunConnections({
       admitLearning: () => latest.current.sources.admitLearning(),
       notNow: () => latest.current.skipRest()
     })
-  }, [firstRun])
+  }, [currentAccount, firstRun])
 
   // A late Google confirmation runs after the initial pass, with the current rows and consent state.
   useEffect(() => {
-    if (firstRun && learningOffered && sources.settled) {
+    if (currentAccount() && firstRun && learningOffered && sources.settled) {
       void runFirstRunAutoPass(googleAssistant?.state === 'ready', sources.autoConnect)?.catch(() => undefined)
     }
-  }, [firstRun, learningOffered, sources, googleAssistant?.state])
+  }, [currentAccount, firstRun, learningOffered, sources, googleAssistant?.state])
 
   if (presentation === 'hidden') {
     return null

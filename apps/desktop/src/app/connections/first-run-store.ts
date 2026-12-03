@@ -15,7 +15,7 @@ import type { MatrixSubscriptionsStatus } from '../../../shared/matrix-subscript
 import type { MatrixWorkBridge, WorkAgentPlans } from '../../../shared/matrix-work'
 import { WORK_RELAY_PLANS, type WorkRelayPlan, type WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
-import { resetFirstRunAskForTests } from './first-run-controller'
+import { captureFirstRunAccount, resetFirstRunAsk } from './first-run-controller'
 import { grantAccountPlanUse, resetAccountConnections } from './store'
 
 /**
@@ -66,7 +66,6 @@ export const $firstRunAutoEnabled = atom<boolean>(true)
 /** Rows that just turned Ready after a Connect, for their brief tint. */
 export const $firstRunJustReady = atom<ReadonlySet<FirstRunProvider>>(new Set())
 
-let generation = 0
 let account: string | null = null
 let record: FirstRunRecord = { ...EMPTY }
 
@@ -112,7 +111,7 @@ export function bindFirstRunAccount(next: string | null): void {
   }
 
   if (account !== null) {resetAccountConnections()}
-  generation++
+  resetFirstRunAsk()
   pending = undefined
   running = undefined
   account = next
@@ -155,9 +154,9 @@ function flagJustReady(before: FirstRunLabels | undefined, after: FirstRunLabels
   }
 
   $firstRunJustReady.set(new Set([...$firstRunJustReady.get(), ...turned]))
-  const owner = generation
+  const sameAccount = captureFirstRunAccount()
   setTimeout(() => {
-    if (owner !== generation) {return}
+    if (!sameAccount()) {return}
     const left = new Set($firstRunJustReady.get())
     turned.forEach(provider => left.delete(provider))
     $firstRunJustReady.set(left)
@@ -183,10 +182,10 @@ export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 
   }
 
   try {
-    const owner = generation
+    const sameAccount = captureFirstRunAccount()
     const next = parseFirstRunLabels(await bridge.readPlanLabels())
 
-    if (owner !== generation) {return {}}
+    if (!sameAccount()) {return {}}
     flagJustReady($firstRunLabels.get(), next)
     $firstRunLabels.set(next)
 
@@ -200,10 +199,10 @@ export async function loadFirstRunOpenCodeGo(
   subscriptions: { status(): Promise<MatrixSubscriptionsStatus> } | undefined
 ): Promise<{ connected: boolean; models: FirstRunModel[] }> {
   try {
-    const owner = generation
+    const sameAccount = captureFirstRunAccount()
     const status = subscriptions ? await subscriptions.status() : undefined
 
-    if (owner !== generation) {return { connected: false, models: [] }}
+    if (!sameAccount()) {return { connected: false, models: [] }}
     const row = status?.providers.find(each => each.id === 'opencode-go')
     const connected = row?.connected === true
 
@@ -311,31 +310,31 @@ export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRu
 
   if (running) {return running}
 
-  const owner = generation
+  const sameAccount = captureFirstRunAccount()
   running = Promise.resolve().then(async () => {
     let result: FirstRunAutoPickResult = { status: 'unavailable', wrote: [] }
 
     try {
-      while (owner === generation && pending) {
+      while (sameAccount() && pending) {
         const latest = pending
         pending = undefined
         const accountGo = loadFirstRunOpenCodeGo(latest.subscriptions)
-        const [selection] = await Promise.all([pass(latest, owner, accountGo), accountGo])
+        const [selection] = await Promise.all([pass(latest, sameAccount, accountGo), accountGo])
         result = selection
       }
 
       return result
     } finally {
-      if (owner === generation) {running = undefined}
+      if (sameAccount()) {running = undefined}
     }
   })
 
   return running
 }
 
-async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, owner: number,
+async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, sameAccount: () => boolean,
   accountGo: Promise<FirstRunFacts['opencodeGo']>): Promise<FirstRunAutoPickResult> {
-  const current = () => owner === generation && !pending && record.enabled
+  const current = () => sameAccount() && !pending && record.enabled
   const order = firstRunOrder(agents)
   const first = order[0]
 
@@ -391,7 +390,7 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, o
 
         const saved = await work.selectRelay(agent.principal, pick.model, pick.plan, undefined, plans.selectionRevision)
 
-        if (owner !== generation) {break}
+        if (!sameAccount()) {break}
         record = { ...record, auto: { ...record.auto, [agent.principal]: { kind: 'plan', plan: pick.plan, model: pick.model, revision: saved.revision } } }
         save()
         acknowledgeAgentPlanSelectionForAgent(agent.principal, saved)
@@ -404,7 +403,7 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, o
 
         const result = await writeSubscription(agent.principal, 'opencode_go', pick.model, 'medium')
 
-        if (owner !== generation) {break}
+        if (!sameAccount()) {break}
 
         if (result.status === 'saved') {
           record = { ...record, auto: { ...record.auto, [agent.principal]: { kind: 'opencode_go', model: pick.model } } }
@@ -425,7 +424,6 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, o
 
 /** Tests only. */
 export function resetFirstRunForTests(): void {
-  generation++
   pending = undefined
   account = null
   record = { ...EMPTY, manual: [], auto: {} }
@@ -435,5 +433,5 @@ export function resetFirstRunForTests(): void {
   $firstRunPick.set(undefined)
   $firstRunAutoEnabled.set(true)
   $firstRunJustReady.set(new Set())
-  resetFirstRunAskForTests()
+  resetFirstRunAsk()
 }

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 import { $work } from '@/app/work/store'
 
@@ -39,7 +39,7 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
   latest.current = agents
 
   // Bound before the pass below (effects run in order), so each account reads its own record.
-  useEffect(() => {
+  useLayoutEffect(() => {
     bindFirstRunAccount(userId)
   }, [userId])
 

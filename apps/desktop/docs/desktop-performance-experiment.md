@@ -415,3 +415,9 @@ With the simulated lookup delay removed, the same alternating browser comparison
 A renderer regression delivered Google’s existing-account confirmation while the automatic Mac source write was pending. The previous first-run controller skipped Google for the remainder of the window. Desktop now finishes the initial write, then checks the current Google row once if the first-run ask is still open. The follow-up uses the existing account source switch. It skips rows already connected, skipped, denied or unavailable, and does not run the Google browser flow or the Mac setup again.
 
 The regression failed on the parent revision and passed with the change. An additional controller check covers a confirmation arriving after “Not now.” The focused first-run controller, Connections, plan selection and chat-window suites passed 542 tests. All 22 light and dark browser fixture scenarios passed. These are client checks with a simulated Google confirmation.
+
+### Changing accounts during first-run permissions
+
+A regression reproduced an outgoing owner's “Sure” sequence continuing into the next account's Messages step after sign-out. Desktop now resets the onboarding choices when the Matrix identity changes. The Connections panel and the Work plan picker share the same account version. A delayed permission, plan or Google sign-in result must still belong to its original account before it can advance onboarding. Moving the Connections panel within the same account preserves its progress.
+
+One test switches accounts with a Mac permission outstanding and verifies that the next account receives neither a prompt nor first-learning authorization. Another completes a simulated Google sign-in after an account switch and verifies that it cannot enable a source for the new account.

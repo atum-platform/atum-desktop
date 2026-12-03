@@ -123,6 +123,13 @@ export interface FirstRunAskState {
 const ASK_START: FirstRunAskState = { phase: 'ask', ran: [], choosing: false, autoPass: 'new' }
 
 export const $firstRunAsk = atom<FirstRunAskState>(ASK_START)
+export const $firstRunAccountVersion = atom(0)
+
+/** A prompt can outlive its window. Only its original account may take the next step. */
+export function captureFirstRunAccount(): () => boolean {
+  const version = $firstRunAccountVersion.get()
+  return () => $firstRunAccountVersion.get() === version
+}
 
 /** What the mounted list can do for the ask. The list registers one while it is on screen. */
 export interface FirstRunAskRunner {
@@ -196,11 +203,13 @@ export async function runFirstRunSure(waitMs = FIRST_RUN_RUNNER_WAIT_MS): Promis
     return
   }
 
+  const current = captureFirstRunAccount()
   $firstRunAsk.set({ ...$firstRunAsk.get(), phase: 'running', choosing: false })
 
   for (const [index, step] of FIRST_RUN_SURE_ORDER.entries()) {
     const runner = await currentRunner(waitMs)
 
+    if (!current()) {return}
     if (!runner) {
       break
     }
@@ -214,13 +223,15 @@ export async function runFirstRunSure(waitMs = FIRST_RUN_RUNNER_WAIT_MS): Promis
     const state = $firstRunAsk.get()
     $firstRunAsk.set({ ...state, step, next: firstRunNextStep(index, pending), ran: [...state.ran, step] })
     await runner.run(step).catch(() => undefined)
+    if (!current()) {return}
   }
 
   const runner = await currentRunner(waitMs)
+  if (!current()) {return}
   // Everything may have connected automatically: Sure is then the yes for learning on it.
   await runner?.admitLearning().catch(() => undefined)
 
-  settleAsk(runner?.pending().includes('google') ? 'google' : 'done')
+  if (current()) {settleAsk(runner?.pending().includes('google') ? 'google' : 'done')}
 }
 
 /** The one tap for Google's browser sign-in, last. */
@@ -229,12 +240,14 @@ export async function runFirstRunGoogle(waitMs = FIRST_RUN_RUNNER_WAIT_MS): Prom
     return
   }
 
+  const current = captureFirstRunAccount()
   const { autoPass, choosing, ran } = $firstRunAsk.get()
   $firstRunAsk.set({ phase: 'running', step: 'google', ran: [...ran, 'google'], choosing, autoPass })
 
   const runner = await currentRunner(waitMs)
+  if (!current()) {return}
   await runner?.run('google').catch(() => undefined)
-  settleAsk('done')
+  if (current()) {settleAsk('done')}
 }
 
 /** Not now, from the ask or from the Google tap. Nothing else is asked; the way back stays one tap away. */
@@ -251,9 +264,10 @@ export async function firstRunNotNow(waitMs = FIRST_RUN_RUNNER_WAIT_MS): Promise
     return
   }
 
+  const current = captureFirstRunAccount()
   $firstRunAsk.set({ ...$firstRunAsk.get(), phase: 'later', choosing: false })
   const runner = await currentRunner(waitMs)
-  await runner?.notNow().catch(() => undefined)
+  if (current()) {await runner?.notNow().catch(() => undefined)}
 }
 
 /** Choose what to connect: the full list, row by row, in place of the ask row. */
@@ -270,9 +284,10 @@ export function runFirstRunAutoPass(
   const onlyGoogle = autoPass === 'waiting-for-google' && googleReady && phase === 'ask'
   if (!initial && !onlyGoogle) {return}
 
+  const current = captureFirstRunAccount()
   $firstRunAsk.set({ ...$firstRunAsk.get(), autoPass: 'running' })
   return connect(onlyGoogle).finally(() => {
-    $firstRunAsk.set({ ...$firstRunAsk.get(), autoPass: googleReady ? 'done' : 'waiting-for-google' })
+    if (current()) {$firstRunAsk.set({ ...$firstRunAsk.get(), autoPass: googleReady ? 'done' : 'waiting-for-google' })}
   })
 }
 
@@ -281,7 +296,9 @@ export function firstRunAskOpen(state: FirstRunAskState): boolean {
   return !state.choosing && (state.phase === 'ask' || state.phase === 'running' || state.phase === 'google')
 }
 
-export function resetFirstRunAskForTests(): void {
-  $firstRunAsk.set(ASK_START)
+export function resetFirstRunAsk(): void {
+  $firstRunAccountVersion.set($firstRunAccountVersion.get() + 1)
   $runner.set(null)
+  $firstRunListOpen.set(false)
+  $firstRunAsk.set(ASK_START)
 }

@@ -116,6 +116,7 @@ function fullDiskAskable(snapshot: MatrixPermissionsSnapshot | null | undefined)
 export function useFirstRunSources({
   bridge,
   browserImport,
+  currentAccount,
   googleAssistant,
   learningOffered,
   locale,
@@ -123,6 +124,7 @@ export function useFirstRunSources({
 }: {
   bridge?: FirstRunSourcesBridge
   browserImport?: MatrixBrowserImportBridge
+  currentAccount(): boolean
   googleAssistant?: MatrixGoogleAssistantAccess
   /** The first run still waits on the person's yes (snapshot.firstRun === 'offer'). */
   learningOffered: boolean
@@ -209,7 +211,7 @@ export function useFirstRunSources({
   const projected = useMemo(() => (view ? projectMatrixKnowledgeSourceRows(view) : []), [view])
 
   const startLearning = useCallback(async () => {
-    if (learningStarted.current || !learningOffered || !bridge?.firstRun) {
+    if (!currentAccount() || learningStarted.current || !learningOffered || !bridge?.firstRun) {
       return
     }
 
@@ -221,6 +223,7 @@ export function useFirstRunSources({
         await bridge.ownerLocation.setEnabled(true).catch(() => undefined)
       }
 
+      if (!currentAccount()) {return}
       if (bridge.firstRun.start) {
         await bridge.firstRun.start({ locale, ending: 'done', ...(roomId ? { roomId } : {}) })
       } else {
@@ -233,16 +236,17 @@ export function useFirstRunSources({
         setFailed(true)
       }
     }
-  }, [bridge?.firstRun, bridge?.ownerLocation, learningOffered, locale, projected, roomId])
+  }, [bridge?.firstRun, bridge?.ownerLocation, currentAccount, learningOffered, locale, projected, roomId])
 
   /** `admit: false` (the automatic pass) connects without starting first learning: that would close the welcome before it arrives. */
   const setGate = useCallback(async (gate: MatrixAgentSourceGate, admit = true) => {
-    if (!bridge?.agentSources) {
+    if (!currentAccount() || !bridge?.agentSources) {
       return false
     }
 
     try {
       const next = await bridge.agentSources.set(gate, true)
+      if (!currentAccount()) {return false}
 
       if (live.current) {
         setView(next)
@@ -261,12 +265,12 @@ export function useFirstRunSources({
 
       return false
     }
-  }, [bridge?.agentSources, startLearning, step])
+  }, [bridge?.agentSources, currentAccount, startLearning, step])
 
   const connect = useCallback(async (gate: MatrixAgentSourceGate) => {
     const row = projected.find(item => item.gate === gate)
 
-    if (!row || !bridge?.agentSources || steps[gate] === 'working') {
+    if (!currentAccount() || !row || !bridge?.agentSources || steps[gate] === 'working') {
       return
     }
 
@@ -316,6 +320,7 @@ export function useFirstRunSources({
       if (row.kind === 'messages') {
         const permission = (await bridge.permissions?.status().catch(() => null)) ?? null
 
+        if (!currentAccount()) {return}
         if (!fullDiskGranted(permission)) {
           if (fullDiskAskable(permission) && bridge.permissions) {
             // macOS has no prompt for Full Disk Access, only its System Settings pane. The step settles when the person
@@ -346,7 +351,7 @@ export function useFirstRunSources({
         setFailed(true)
       }
     }
-  }, [bridge, browserImport, folderView, googleAssistant, projected, setGate, step, steps])
+  }, [bridge, browserImport, currentAccount, folderView, googleAssistant, projected, setGate, step, steps])
 
   const settleFullDisk = useCallback(() => {
     fullDiskSettle.current?.()
@@ -543,12 +548,12 @@ export function useFirstRunSources({
     }
 
     const gates = candidates.filter(row => firstRunAutoConnectable(row, facts)).map(row => row.gate)
-    if (!live.current || !gates.length) {return}
+    if (!live.current || !currentAccount() || !gates.length) {return}
 
     if (bridge.agentSources.enable && gates.length > 1) {
       try {
         const next = await bridge.agentSources.enable(gates)
-        if (!live.current) {return}
+        if (!live.current || !currentAccount()) {return}
         setView(next)
         for (const gate of gates) {
           if (next.gates[gate]) {connectedHere.current++}
@@ -563,7 +568,7 @@ export function useFirstRunSources({
     for (const gate of gates) {
       if (live.current) {await setGate(gate, false)}
     }
-  }, [bridge?.agentSources, bridge?.permissions, folderView, googleAssistant?.state, rows, setGate])
+  }, [bridge?.agentSources, bridge?.permissions, currentAccount, folderView, googleAssistant?.state, rows, setGate])
 
   return {
     rows,

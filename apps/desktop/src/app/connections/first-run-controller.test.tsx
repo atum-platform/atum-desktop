@@ -13,16 +13,17 @@ import {
   firstRunStage,
   type FirstRunSureStep,
   registerFirstRunAskRunner,
-  resetFirstRunAskForTests,
+  resetFirstRunAsk,
   runFirstRunAutoPass,
   runFirstRunGoogle,
   runFirstRunSure,
   useFirstRunGreetingPhase
 } from './first-run-controller'
+import { bindFirstRunAccount } from './first-run-store'
 
 afterEach(() => {
   vi.useRealTimers()
-  resetFirstRunAskForTests()
+  resetFirstRunAsk()
 })
 
 /** A runner whose steps record their order and the progress line's step/next at the time each one ran. */
@@ -146,6 +147,26 @@ describe('the conversational ask', () => {
 
     expect(second.run).toHaveBeenCalledExactlyOnceWith('messages')
     expect($firstRunAsk.get().phase).toBe('done')
+  })
+
+  it('ends the outgoing account’s Sure sequence when a Mac permission returns after sign-out', async () => {
+    bindFirstRunAccount('@first:test')
+    let finish!: () => void
+    const permission = new Promise<void>(resolve => { finish = resolve })
+    const first = runner(['folders', 'messages'])
+    first.run = vi.fn(async () => { await permission })
+    registerFirstRunAskRunner(first)
+    const done = runFirstRunSure()
+    await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce())
+    bindFirstRunAccount(null)
+    bindFirstRunAccount('@second:test')
+    const second = runner(['messages'])
+    registerFirstRunAskRunner(second)
+    finish()
+    await done
+    expect(second.run).not.toHaveBeenCalled()
+    expect(second.admitLearning).not.toHaveBeenCalled()
+    expect($firstRunAsk.get()).toMatchObject({ phase: 'ask', ran: [], autoPass: 'new' })
   })
 
   it('Sure and Not now answer once; Not now hands the rest to the list', async () => {

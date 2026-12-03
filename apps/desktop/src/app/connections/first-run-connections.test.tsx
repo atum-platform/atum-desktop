@@ -10,7 +10,7 @@ import type { MatrixNativeSshView } from '../../../shared/matrix-native-mac'
 import { FirstRunConnections, firstRunEffectivePresentation, firstRunJoin, firstRunMacReachRow, firstRunPendingSteps, firstRunProgressLine, firstRunRows } from './first-run-connections'
 import { $firstRunAsk } from './first-run-controller'
 import { FIRST_RUN_CONNECTIONS_COPY, firstRunConnectionsCopy } from './first-run-copy'
-import { $firstRunLabels, $firstRunOpenCodeGo, resetFirstRunForTests } from './first-run-store'
+import { $firstRunLabels, $firstRunOpenCodeGo, bindFirstRunAccount, resetFirstRunForTests } from './first-run-store'
 import { $accountConnectProgress, resetAccountConnections } from './store'
 
 const en = firstRunConnectionsCopy('en')
@@ -314,6 +314,31 @@ describe('the automatic pass', () => {
     view.rerender(panel(false))
     view.rerender(panel(true))
     expect(set).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards a Google confirmation returned after changing accounts', async () => {
+    bindFirstRunAccount('@first:test')
+    let finish!: () => void
+    const browser = new Promise<void>(resolve => { finish = resolve })
+    const connect = vi.fn(async () => {
+      await browser
+      return { status: { accountState: 'ready' as const, sources: [], available: true } }
+    })
+    const set = vi.fn()
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [], sources: [{ kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }]
+    }
+    render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read: async () => initial, set },
+        googleConnections: { connect, status: vi.fn(), disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+      googleAssistant={{ state: 'connect' }} /></I18nProvider>)
+    const google = await screen.findByText('Google', { exact: true })
+    fireEvent.click(within(google.closest('li')!).getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(connect).toHaveBeenCalledOnce())
+    act(() => bindFirstRunAccount('@second:test'))
+    await act(async () => { finish(); await browser })
+    expect(set).not.toHaveBeenCalled()
   })
 
   it('never imports the browser by itself, and never reconnects a row the person skipped', () => {
