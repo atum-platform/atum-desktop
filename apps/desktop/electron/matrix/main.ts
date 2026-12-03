@@ -1080,17 +1080,25 @@ const lookAssets = config.domain
   : undefined
 
 let ui: BrowserWindow | undefined
-// Atum comes to the front only on the person's own action (window-focus.ts, owner report 12-03).
 const frontPolicy = new MatrixFrontPolicy()
 
-/** Brings the window forward when `reason` allows it; background work never does (window-focus.ts). */
+// Register before readiness so window presentation can observe a cold foreground launch and a
+// subsequent switch to another app while the renderer is loading.
+app.on('did-become-active', () => frontPolicy.setMacAppActive(true))
+app.on('did-resign-active', () => frontPolicy.setMacAppActive(false))
+
 function raiseWindow(reason: MatrixFrontReason): boolean {
-  const action = frontPolicy.decide(reason)
-  // Closed codes only: the next "it jumped to the front" report is answered from main.log.
+  const action = ui && !ui.isDestroyed() && !closing ? frontPolicy.decide(reason) : 'none'
   console.warn(`[Matrix] window raise reason=${reason} action=${action}`)
 
-  if (action === 'none' || !ui || ui.isDestroyed()) {
+  if (action === 'none' || !ui) {
     return false
+  }
+
+  if (action === 'show_inactive') {
+    ui.showInactive()
+
+    return true
   }
 
   if (ui.isMinimized()) {ui.restore()}
@@ -1114,11 +1122,14 @@ function openSignInBrowser(url: string, options?: Electron.OpenExternalOptions):
 let microphoneConsent: (() => boolean) | undefined
 const messageLinks = new MatrixMessageLinkBroker()
 const inviteLinks = new MatrixInviteLinkBroker()
+let revealStartupLink = false
 
 function publishMatrixMessageLink(target: MatrixMessageLinkTarget): void {
   if (ui && !ui.isDestroyed()) {
     ui.webContents.send(MATRIX_MESSAGE_LINK_IPC.opened, target)
     raiseWindow('deep_link')
+  } else {
+    revealStartupLink = true
   }
 }
 
@@ -1137,6 +1148,8 @@ function publishMatrixInviteLink(token: string): void {
   if (ui && !ui.isDestroyed()) {
     ui.webContents.send(MATRIX_INVITE_LINK_IPC.opened, token)
     raiseWindow('deep_link')
+  } else {
+    revealStartupLink = true
   }
 }
 
@@ -26614,8 +26627,11 @@ async function start() {
     ui.setBounds(restoredUpdateBounds(previousUpdateBounds, screen.getDisplayMatching(previousUpdateBounds).workArea))
   }
 
-  if (deviceLaunch !== 'login_hidden') {
-    ui.show()
+  if (revealStartupLink) {
+    revealStartupLink = false
+    raiseWindow('deep_link')
+  } else if (deviceLaunch !== 'login_hidden' && !ui.isVisible()) {
+    raiseWindow('startup')
   }
 
   // Time from the process's start to a visible window: the part of a cold start before the
@@ -26705,12 +26721,12 @@ if (stagedRecovery === 'exiting') {
 
     if (invite) {deliverMatrixInviteLink(invite)}
 
-    // A link in the argv raised the window above (`deep_link`). Without one, the binary was run by
-    // a sidecar or script (a Finder/Dock reopen arrives as `activate` on macOS): stay where we are.
+    // A validated link has its own presentation path. On macOS a duplicate process alone does
+    // not establish any reason to change which app is frontmost.
     raiseWindow('second_instance')
   })
   app.on('activate', () => {
-    raiseWindow('dock')
+    raiseWindow('mac_reopen')
   })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {
