@@ -4,8 +4,8 @@ import { setWorkActive } from '@/app/work/store'
 
 import type { AccountConnectionsView, AccountPlan } from '../../../shared/account-connections'
 import { parseAccountConnectionsView } from '../../../shared/account-connections'
-import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 import type { MatrixWorkBridge } from '../../../shared/matrix-work'
+import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
 import { accountPlanRow } from './view'
 

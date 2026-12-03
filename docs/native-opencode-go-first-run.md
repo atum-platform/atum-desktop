@@ -15,3 +15,5 @@ cd apps/desktop
 Typecheck passed and the focused suites passed 118 tests. The runtime must support the negotiated fourth relay plan before a remote assistant can use it.
 
 The first-run suite also checks that a native Go receipt arriving after an account switch cannot select the model or change consent for the new owner. All 15 cases in the first-run store suite passed.
+
+The onboarding base pinned the development dependency tar at 7.5.21. This branch includes the repository's existing 8.0.2 packaging fix. OSV Scanner v2.3.8 reported no issues scanning uv.lock and package-lock.json. ESLint passed on the changed renderer and Electron files after correcting import order. All 119 focused tests passed.

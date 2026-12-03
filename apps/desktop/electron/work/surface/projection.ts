@@ -1,5 +1,5 @@
-import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 import type { MatrixWorkPlanConsent } from '../../../shared/matrix-work'
+import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 import { PLAN_PROVIDER_BY_INSTANCE } from '../plan-providers'
 
 import type { WorkSubscriptionState } from './plan-contract'
