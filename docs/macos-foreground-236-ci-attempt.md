@@ -49,3 +49,14 @@ This run verifies that the hosted runner can expose a usable GUI. It does not
 establish a product failure from the offline package startup or complete
 foreground acceptance. The prior isolated background stacking proof still
 stands. Product code and the product PR remained unchanged.
+
+## Paired package diagnostic
+
+The next scratch run uses the repository's Electron Builder configuration and
+the same arm64 Electron payload for base and candidate. It omits the normal
+release resource staging hooks and supplies a signed-out loopback configuration.
+Independent cold launch, cold link, and background-then-reopen cases capture
+window transitions, main logs, and redirected stdout and stderr. Either
+variant runs even if the other fails. This tests the window behavior only if
+the base starts in the reduced package; a shared startup dependency belongs
+in normal release-candidate acceptance.

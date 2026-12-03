@@ -7,13 +7,14 @@ permissions:
 jobs:
   foreground:
     runs-on: macos-15
-    timeout-minutes: 18
+    timeout-minutes: 20
     env:
+      BASE_REVISION: db74cf92bc5f01f763560016066444b5cc962386
       PRODUCT_REVISION: 7188f6529cb7e040bf17d922b49a5626d4e59aa0
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          fetch-depth: 4
+          fetch-depth: 16
           persist-credentials: false
       - name: Verify the disposable GUI and select the exact product revision
         run: |
@@ -25,8 +26,8 @@ jobs:
           "$RUNNER_TEMP/foreground-236-gui" capabilities
           open -a Finder "$RUNNER_TEMP"
           "$RUNNER_TEMP/foreground-236-gui" require-desktop
-          git switch --detach "$PRODUCT_REVISION"
-          test "$(git rev-parse HEAD)" = "$PRODUCT_REVISION"
+          git cat-file -e "$BASE_REVISION^{commit}"
+          git cat-file -e "$PRODUCT_REVISION^{commit}"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
@@ -34,23 +35,25 @@ jobs:
         run: |
           npm ci --ignore-scripts
           node node_modules/electron/install.js
-      - name: Run the existing foreground and background probe
-        id: probe
+      - name: Build and exercise the offline baseline package
+        id: baseline
         continue-on-error: true
         run: |
-          open -a Finder "$RUNNER_TEMP"
-          node apps/desktop/scripts/window-focus-mac.mjs --foreground
-      - name: Build exact product code for an offline app bundle
-        run: npm run build --workspace apps/desktop
-      - name: Exercise the packaged launch and available GUI actions
-        id: packaged
+          git switch --detach "$BASE_REVISION"
+          npm run build --workspace apps/desktop
+          EXPECTED_REVISION="$BASE_REVISION" ACCEPTANCE_VARIANT=baseline node "$RUNNER_TEMP/foreground-236-packaged.mjs"
+      - name: Build and exercise the offline candidate package
+        id: candidate
         continue-on-error: true
-        run: node "$RUNNER_TEMP/foreground-236-packaged.mjs"
-      - name: Propagate probe or packaged test failures
+        run: |
+          git switch --detach "$PRODUCT_REVISION"
+          npm run build --workspace apps/desktop
+          EXPECTED_REVISION="$PRODUCT_REVISION" ACCEPTANCE_VARIANT=candidate node "$RUNNER_TEMP/foreground-236-packaged.mjs"
+      - name: Propagate variant test failures
         if: always()
         env:
-          PROBE: ${{ steps.probe.outcome }}
-          PACKAGED: ${{ steps.packaged.outcome }}
+          BASELINE: ${{ steps.baseline.outcome }}
+          CANDIDATE: ${{ steps.candidate.outcome }}
         run: |
-          printf 'Existing probe: %s; packaged checks: %s\n' "$PROBE" "$PACKAGED"
-          test "$PROBE" = success && test "$PACKAGED" = success
+          printf 'Baseline: %s; candidate: %s\n' "$BASELINE" "$CANDIDATE"
+          test "$BASELINE" = success && test "$CANDIDATE" = success

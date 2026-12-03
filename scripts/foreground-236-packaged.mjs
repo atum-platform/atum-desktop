@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -8,135 +8,161 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
 assert.equal(process.platform, 'darwin')
+const revision = process.env.EXPECTED_REVISION
+const variant = process.env.ACCEPTANCE_VARIANT
+assert(['baseline', 'candidate'].includes(variant))
 const temp = process.env.RUNNER_TEMP
 const require = createRequire(path.join(process.cwd(), 'package.json'))
-const appDir = path.resolve('apps/desktop/dist-matrix')
-const title = 'Atum 236 Foreground QA'
-const app = path.join(temp, `${title}.app`)
-const bundleID = 'com.atum.foreground-236-qa'
-const resources = path.join(app, 'Contents', 'Resources')
-const plist = path.join(app, 'Contents', 'Info.plist')
+const desktop = path.resolve('apps/desktop')
+const appDir = path.join(desktop, 'dist-matrix')
+const title = `Atum Foreground ${variant}`
+const bundleID = `com.atum.foreground-236-${variant}`
 const gui = path.join(temp, 'foreground-236-gui')
 const logs = path.join(homedir(), 'Library', 'Logs', 'Atum Matrix Candidate', 'main.log')
-const run = (file, args) => execFileSync(file, args, { encoding: 'utf8', timeout: 10_000 }).trim()
-const probe = (...args) => run(gui, [...args, bundleID])
+const run = (file, args) => execFileSync(file, args, { encoding: 'utf8', timeout: 15_000 }).trim()
+const probe = command => run(gui, [command, bundleID])
 const state = () => JSON.parse(probe('state'))
-const logText = () => existsSync(logs) ? readFileSync(logs, 'utf8') : ''
-const finder = () => run('/usr/bin/open', ['-a', 'Finder', temp])
-const result = (test, status, evidence) => console.log(JSON.stringify({ test, status, evidence }))
+const read = file => existsSync(file) ? readFileSync(file, 'utf8') : ''
+const result = (scenario, outcome, evidence) => console.log(JSON.stringify({ variant, scenario, outcome, evidence }))
 
 const stamp = JSON.parse(readFileSync(path.join(appDir, 'matrix-build-stamp.json')))
-assert.equal(stamp.commit, process.env.PRODUCT_REVISION)
+assert.equal(stamp.commit, revision)
 assert.equal(stamp.dirty, false)
-run('/bin/cp', ['-cR', path.resolve(require('electron'), '../../..'), app])
-for (const command of [
-  `Set :CFBundleIdentifier ${bundleID}`,
-  `Set :CFBundleName ${title}`,
-  'Delete :CFBundleURLTypes',
-  'Add :CFBundleURLTypes array',
-  'Add :CFBundleURLTypes:0 dict',
-  'Add :CFBundleURLTypes:0:CFBundleURLName string AtumForegroundProbe',
-  'Add :CFBundleURLTypes:0:CFBundleURLSchemes array',
-  'Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string atum',
-]) {
-  try {
-    run('/usr/libexec/PlistBuddy', ['-c', command, plist])
-  } catch (error) {
-    if (!command.startsWith('Delete') && !command.startsWith('Set :CFBundleName')) throw error
-  }
-}
-run('/usr/bin/plutil', ['-replace', 'CFBundleDisplayName', '-string', title, plist])
-const { createPackage } = require('@electron/asar')
-await createPackage(appDir, path.join(resources, 'app.asar'))
-writeFileSync(path.join(resources, 'matrix-public-config.json'), JSON.stringify({
-  issuer: 'https://auth.example.invalid/',
-  server: 'https://matrix.example.invalid',
+const output = path.join(temp, `package-${variant}`)
+mkdirSync(output)
+const configPath = path.join(output, 'matrix-public-config.json')
+const config = {
+  issuer: 'http://127.0.0.1:9/',
+  server: 'http://127.0.0.1:9',
   nativeClientId: 'foreground-ci',
-}))
-// This is a throwaway offline package of the shipped app code. No release runtime
-// resources, Developer ID, update feed, or live service credentials are supplied.
-result('package', 'BUILT', { commit: stamp.commit, type: 'offline app.asar test bundle' })
-const marker = (position, pattern) => logText().slice(position).includes(pattern)
-async function waitFor(description, predicate) {
-  const deadline = Date.now() + 18_000
-  do {
-    const current = state()
-    if (predicate(current)) return current
-    await delay(200)
-  } while (Date.now() < deadline)
-  const safeLines = logText().split('\n').filter(line =>
-    /\[Matrix\] (launch (window|hidden|deferred) ms=|window raise reason=|message link (accepted|invalid)$)/u.test(line)).slice(-12)
-  throw new Error(`${description}: state=${JSON.stringify(state())}, focus logs=${JSON.stringify(safeLines)}`)
+}
+writeFileSync(configPath, JSON.stringify(config))
+const { build, Platform, Arch } = require('electron-builder')
+const builderConfig = JSON.parse(readFileSync(path.join(desktop, 'matrix-builder.json')))
+delete builderConfig.beforePack
+delete builderConfig.afterPack
+await build({
+  projectDir: desktop,
+  targets: Platform.MAC.createTarget(['dir'], Arch.arm64),
+  publish: 'never',
+  config: {
+    ...builderConfig,
+    appId: bundleID,
+    productName: title,
+    electronDist: path.resolve(require('electron'), '../../../..'),
+    directories: { ...builderConfig.directories, output },
+    mac: {
+      ...builderConfig.mac,
+      extendInfo: { ...builderConfig.mac.extendInfo, CFBundleDisplayName: title },
+      extraResources: [{ from: configPath, to: 'matrix-public-config.json' }],
+    },
+  },
+})
+const app = path.join(output, 'mac-arm64', `${title}.app`)
+assert(existsSync(path.join(app, 'Contents', 'Resources', 'app.asar')))
+result('package', 'BUILT', {
+  sha: stamp.commit,
+  package: 'electron-builder arm64 directory with local offline configuration',
+  omitted: 'release-only staging hooks and service resources',
+})
+
+function finder() {
+  run('/usr/bin/open', ['-a', 'Finder', temp])
+  run(gui, ['require-desktop'])
 }
 
+async function waitFor(condition, timeout = 10_000) {
+  const deadline = Date.now() + timeout
+  let observations = []
+  let previous = ''
+  do {
+    const current = state()
+    const key = JSON.stringify(current)
+    if (previous !== key) {
+      previous = key
+      observations.push(current)
+    }
+    if (condition(current)) return { ok: true, observations }
+    await delay(250)
+  } while (Date.now() < deadline)
+  return { ok: false, observations }
+}
+
+async function stop() {
+  const current = state()
+  if (!current.running) return
+  process.kill(current.pid, 'SIGTERM')
+  const stopped = await waitFor(s => !s.running, 6000)
+  assert(stopped.ok, 'the isolated test app remained running after SIGTERM')
+}
+
+const visible = s => s.active && s.onScreen
+const behind = s => s.running && !s.active && !s.onScreen
+const payload = Buffer.from(JSON.stringify({
+  companyId: 'a0000000-0000-4000-8000-a00000000001',
+  roomId: '!foreground-ci:matrix.example.invalid',
+  eventId: '$foreground-ci',
+})).toString('base64url')
+const link = `atum://message/v1/${payload}`
 let failures = 0
-async function check(name, fn) {
+
+function closedDiagnostics(logPosition, stderr, stdout) {
+  return {
+    mainLog: read(logs).slice(logPosition).split('\n').filter(line =>
+      /\[Matrix\]|\[updates\]|\[matrix\]|Error|failed/iu.test(line)).slice(-30),
+    stderr: read(stderr).trim().slice(-6000),
+    stdout: read(stdout).trim().slice(-2800),
+  }
+}
+
+async function scenario(name, perform) {
+  const stderr = path.join(output, `${name}.stderr`)
+  const stdout = path.join(output, `${name}.stdout`)
+  const logPosition = read(logs).length
+  const logContains = message => read(logs).slice(logPosition).includes(message)
   try {
-    result(name, 'PASS', await fn())
+    await stop()
+    finder()
+    const launch = ({ background = false, url } = {}) => run('/usr/bin/open', [
+      ...(background ? ['-g'] : []), '-n', '-a', app,
+      '--stdout', stdout, '--stderr', stderr, '--env', 'ELECTRON_RUN_AS_NODE=',
+      ...(url ? [url] : []), '--args', `--matrix-profile=${variant}-${name}`,
+    ])
+    const evidence = await perform({ launch, logContains })
+    if (!evidence.ok) failures++
+    result(name, evidence.ok ? 'PASS' : 'FAIL', { ...evidence, ...closedDiagnostics(logPosition, stderr, stdout) })
   } catch (error) {
     failures++
-    result(name, 'FAIL', error.message)
+    result(name, 'FAIL', { error: error.message, state: state(), ...closedDiagnostics(logPosition, stderr, stdout) })
+  } finally {
+    await stop()
   }
 }
-const visible = appState => appState.active && appState.onScreen
-const hidden = appState => appState.running && appState.hidden && !appState.active && !appState.onScreen
-async function hide() {
-  probe('hide')
+
+await scenario('cold-foreground', async ({ launch }) => {
+  launch()
+  return waitFor(visible, 25_000)
+})
+await scenario('cold-validated-link', async ({ launch, logContains }) => {
+  launch({ background: true, url: link })
+  return waitFor(s => visible(s) && logContains('message link accepted'), 25_000)
+})
+await scenario('background-then-reopen', async ({ launch, logContains }) => {
+  launch({ background: true })
+  const initial = await waitFor(s => s.running && (
+    logContains('[Matrix] launch ') || (s.onScreen && s.active)
+  ), 25_000)
+  const before = state()
   finder()
-  return waitFor('hidden with Finder in front', hidden)
-}
-const start = logText().length
-run('/usr/bin/open', ['-a', app])
-await check('packaged cold foreground launch', () => waitFor('foreground window after renderer startup', s =>
-  visible(s) && marker(start, 'reason=startup action=show')))
-if (state().running) {
-  await check('packaged background reopen', async () => {
-    await hide()
-    const position = logText().length
-    run('/usr/bin/open', ['-g', '-a', app])
-    return waitFor('background reopen refused without stacking', s =>
-      hidden(s) && marker(position, 'reason=mac_reopen action=none'))
-  })
-  const permission = state()
-  if (!permission.canPost || !permission.accessibility) {
-    for (const test of ['packaged hidden Dock click', 'packaged minimized Dock click']) {
-      result(test, 'NOT RUN', { canPost: permission.canPost, accessibility: permission.accessibility })
-    }
-  } else {
-    await check('packaged hidden Dock click', async () => {
-      await hide()
-      const position = logText().length
-      console.log(run(gui, ['dock-click', bundleID, title]))
-      return waitFor('Dock revealed hidden candidate', s => visible(s) && marker(position, 'reason=mac_reopen action=show'))
-    })
-    await check('packaged minimized Dock click', async () => {
-      if (!visible(state())) {
-        run('/usr/bin/open', ['-a', app])
-        await waitFor('visible setup for minimize', visible)
-      }
-      probe('minimize')
-      finder()
-      await waitFor('candidate minimized', s => s.minimized && !s.onScreen)
-      const position = logText().length
-      console.log(run(gui, ['dock-click', bundleID, title]))
-      return waitFor('Dock restored minimized candidate', s => visible(s) && !s.minimized &&
-        marker(position, 'reason=mac_reopen action=show'))
-    })
+  run('/usr/bin/open', ['-a', app])
+  const reopened = await waitFor(visible)
+  return {
+    ok: reopened.ok,
+    expectedInactiveLaunch: behind(before),
+    initial: initial.observations,
+    before,
+    reopened: reopened.observations,
   }
-  await check('packaged validated deep-link foreground', async () => {
-    await hide()
-    const position = logText().length
-    const payload = Buffer.from(JSON.stringify({
-      companyId: 'a0000000-0000-4000-8000-a00000000001',
-      roomId: '!foreground-ci:matrix.example.invalid',
-      eventId: '$foreground-ci',
-    })).toString('base64url')
-    run('/usr/bin/open', ['-g', '-a', app, `atum://message/v1/${payload}`])
-    return waitFor('validated URL revealed candidate', s => visible(s) &&
-      marker(position, 'message link accepted') && marker(position, 'reason=deep_link action=show'))
-  })
-} else {
-  result('packaged background, Dock, and links', 'NOT RUN', 'candidate process did not survive foreground startup')
-}
-result('packaged notification click', 'NOT RUN', 'Signed-out offline bundle has no live device or message notification source')
-process.exitCode = failures === 0 ? 0 : 1
+})
+result('notification', 'NOT RUN', 'Offline signed-out fixture has no authenticated notification source')
+process.exitCode = failures ? 1 : 0
