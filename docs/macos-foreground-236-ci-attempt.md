@@ -74,3 +74,26 @@ SIGTERM and therefore never reached either variant's later scenarios. Different
 ad hoc signatures also reused Electron's Atum Safe Storage Keychain service.
 The next comparison retires only the test bundle's own PID and gives each
 scenario a fresh runner-local Keychain so those inputs cannot leak between cases.
+
+[Run 47145070769](https://github.com/atum-platform/atum-desktop/actions/runs/47145070769)
+passed with fresh Keychains and isolated process teardown. Aqua, event-posting
+permission, and Finder's on-screen window were available. The base and
+candidate source revisions were verified from their build stamps.
+
+| Case | Base `db74cf92` | Candidate `7188f652` |
+| --- | --- | --- |
+| Cold foreground launch | Active before its window appeared. Logged `launch window ms=2320`. | Active before its window appeared. Logged `reason=startup action=show` and `launch window ms=1859`. |
+| Cold validated link | Link accepted in stderr, window frontmost. | Link accepted in stderr, logged `reason=deep_link action=show`, window frontmost. |
+| Foreground reopen from Finder | The running window returned to the foreground. | The running window returned to the foreground. |
+| Inactive startup and deferred reveal | LaunchServices activated the app despite `open -g`. No inactive launch was observed. | LaunchServices activated the app despite `open -g`. No inactive launch was observed. |
+| Native Dock and notification input | Unrun. | Unrun. |
+
+The initial blank candidate did not reproduce after isolating process and
+Keychain state. This change does not prove which of those fixture conditions
+caused the earlier stall. Both variants reported missing release runtime and
+Drive resources and a signed-out domain. Those shared messages did not prevent
+the sign-in window from appearing. The successful candidate caught activation
+before presenting its first window; the run found no missed-activation
+failure. The earlier exact-head background stacking proof and isolated
+foreground reopen evidence still apply. Packaged hidden/minimized Dock clicks
+and authenticated notification clicks remain normal release-candidate checks.
