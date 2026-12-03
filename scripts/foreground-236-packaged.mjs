@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -58,7 +58,13 @@ await build({
     },
   },
 })
-const app = path.join(output, 'mac-arm64', `${title}.app`)
+const appOutput = path.join(output, 'mac-arm64')
+const bundles = readdirSync(appOutput).filter(name => name.endsWith('.app'))
+assert.equal(bundles.length, 1, 'expected exactly one test app bundle')
+const app = path.join(appOutput, bundles[0])
+assert.equal(run('/usr/libexec/PlistBuddy', [
+  '-c', 'Print :CFBundleIdentifier', path.join(app, 'Contents', 'Info.plist'),
+]), bundleID)
 assert(existsSync(path.join(app, 'Contents', 'Resources', 'app.asar')))
 result('package', 'BUILT', {
   sha: stamp.commit,

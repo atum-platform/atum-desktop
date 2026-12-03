@@ -60,3 +60,8 @@ window transitions, main logs, and redirected stdout and stderr. Either
 variant runs even if the other fails. This tests the window behavior only if
 the base starts in the reduced package; a shared startup dependency belongs
 in normal release-candidate acceptance.
+
+[Run 47143160641](https://github.com/atum-platform/atum-desktop/actions/runs/47143160641)
+built and ad hoc signed both bundles. Electron Builder used the configured
+executable name for the bundle directory. The launch test now discovers the
+single built bundle and verifies its identifier before opening it.
