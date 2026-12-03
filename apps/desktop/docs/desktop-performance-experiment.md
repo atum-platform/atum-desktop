@@ -374,3 +374,9 @@ On the experimental build at `067eb01a`, the test waited for the signed-in owner
 Final provider settlement was **$0.001867**. The test retired its provider key, revoked the runtime session and native sign-in grants, stopped its container and both backup timers, deleted its test disk, and removed its storage escrow and four backup object versions. The final audit reported zero active QA keys, running QA runtimes, enabled placement hosts, admission windows or canary schedules. The isolated Desktop profile was removed. The deletion request for the disposable account was accepted for delivery; account erasure is pending confirmation.
 
 The two packaged Work integration tests ran against the installed Work binary in a disposable home. Across the Work, assistant lifecycle, welcome and first-run controller suites, all 73 tests passed.
+
+### Automatic welcome in the browser fixture
+
+The offline Connections screenshot run now waits for the generated welcome before opening Connections. In every fresh browser profile it checks that Desktop sent exactly one greeting seed with the expected language and owner name, selected the default assistant's room, and displayed the body of that assistant's reply to the seed event. The fixture replies only when the send targets its configured first-run room.
+
+All eleven scenarios passed in both light and dark mode with network requests blocked. The two focused room-routing tests also passed, including the case where a fallback room already exists. This covers the automatic Desktop interaction with a deterministic reply. The live production result above covers a user-initiated message to a second assistant.

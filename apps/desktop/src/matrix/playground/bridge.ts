@@ -901,7 +901,8 @@ export function playgroundBridge(store: PlaygroundStore): MatrixUiBridge {
         store.sent(command.body, command.replyTo)
 
         // The fixture's assistant answers the real seed; the product renderer owns the welcome and connection actions.
-        if (store.scenario === 'first-run-chat' && isFirstRunGreetingSeed(command.body) && store.current.assistant) {
+        if (store.scenario === 'first-run-chat' && command.roomId === FIRST_RUN_ROOM.id &&
+          isFirstRunGreetingSeed(command.body) && store.current.assistant) {
           const seed = store.current.messages.at(-1)!
           const body = store.locale === 'vi' ? 'Mình có thể kết nối những gì để giúp bạn?' : 'What would you like me to connect?'
           store.emit({ ...store.current, messages: [...store.current.messages, {

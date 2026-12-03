@@ -6,6 +6,8 @@ import path from 'node:path'
 
 import { chromium } from 'playwright'
 
+import { firstRunGreetingSeed, isFirstRunGreetingSeed } from '../shared/matrix-first-run-greeting.ts'
+
 const base = process.argv[2] ?? 'http://127.0.0.1:5197'
 const out = process.argv[3] ?? 'first-run-shots'
 await mkdir(out, { recursive: true })
@@ -55,6 +57,18 @@ try {
       }
       await page.goto(url.href)
       await page.locator('.atum-orient-skip').click()
+      const greeting = page.locator('[data-matrix-first-run-greeting="generated"]')
+      await greeting.waitFor({ state: 'visible' })
+      const snapshot = await page.evaluate(() => window.atumMatrix.snapshot())
+      const seeds = snapshot.messages.filter(message => message.own && isFirstRunGreetingSeed(message.body))
+      assert.equal(seeds.length, 1, shot.name)
+      assert.equal(seeds[0].body, firstRunGreetingSeed(shot.lang ?? 'en', snapshot.ownProfile?.displayName), shot.name)
+      const primary = snapshot.agents.find(agent => agent.isDefault)
+      assert.ok(primary?.userId, shot.name)
+      assert.equal(snapshot.rooms.find(room => room.id === snapshot.roomId)?.agentPrincipal, primary.principal, shot.name)
+      const replies = snapshot.messages.filter(message => message.sender === primary.userId && message.replyTo === seeds[0].id)
+      assert.equal(replies.length, 1, shot.name)
+      assert.equal((await greeting.innerText()).trim(), replies[0].body, shot.name)
       await page.locator('[data-atum-first-run-choose]').click()
       const block = page.locator('[data-atum-first-run-connections]').first()
       const rows = block.locator('[data-atum-first-run-row]')
