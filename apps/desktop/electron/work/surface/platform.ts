@@ -30,6 +30,7 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${await options.bearer()}`,
+        'x-atum-work-opencode-go': '1',
         ...(operation === 'work_selection_read' ? { 'x-atum-work-selection-effort': '1' } : {})
       },
       body: JSON.stringify({ operation, ...body }),

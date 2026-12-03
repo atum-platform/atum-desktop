@@ -247,7 +247,7 @@ function facts(plans: WorkAgentPlans | null, labels: FirstRunLabels, opencode: F
         plan,
         {
           connected: plans?.plans[plan]?.state === 'connected',
-          ...(labels[plan]?.label ? { label: labels[plan].label } : {}),
+          label: labels[plan === 'opencode-go' ? 'opencode' : plan]?.label,
           models: plans?.plans[plan]?.models ?? []
         }
       ])
@@ -258,7 +258,7 @@ function facts(plans: WorkAgentPlans | null, labels: FirstRunLabels, opencode: F
 
 /** Resolve the pick, recording consent for a plan first. A plan the owner stopped (or that cannot be granted) is skipped. */
 async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts, current: () => boolean): Promise<FirstRunPick> {
-  const stopped = new Set<FirstRunProvider>()
+  const stopped = new Set<FirstRunProvider | WorkRelaySelection['plan']>()
 
   for (;;) {
     if (!current()) {return { kind: 'atum' }}

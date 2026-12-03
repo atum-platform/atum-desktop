@@ -45,7 +45,7 @@ function fakeWork(input: {
   const plans = (principal: string): WorkAgentPlans => ({
     published: true,
     plans: Object.fromEntries(
-      (['codex', 'claude', 'antigravity'] as const).map(plan => [
+      (['codex', 'claude', 'antigravity', 'opencode-go'] as const).map(plan => [
         plan,
         input.connected[plan] ? { state: 'connected' as const, models: input.connected[plan] } : { state: 'disconnected' as const }
       ])
@@ -182,6 +182,17 @@ describe('first-run automatic pick', () => {
     expect($firstRunJustReady.get().has('claude')).toBe(true)
     expect(result.wrote).toEqual([PRIMARY, SECOND])
     expect(work.selections[PRIMARY]).toMatchObject({ plan: 'claude', model: 'claude-sonnet-5-5' })
+  })
+
+  it('uses the existing Mac Go login for the primary without a cloud key or scheduled consent', async () => {
+    const model = 'opencode-go/deepseek-v4.1-flash'
+    const work = fakeWork({ labels: { opencode: { state: 'ready' } },
+      connected: { 'opencode-go': [{ id: model, displayName: 'DeepSeek Flash' }] } })
+    const result = await runFirstRunAutoPick({ agents: AGENTS, work: work.bridge })
+    expect(result.pick).toEqual({ kind: 'plan', plan: 'opencode-go', model })
+    expect(result.wrote[0]).toBe(PRIMARY)
+    expect(work.bridge.setPlanConsent).toHaveBeenCalledWith(expect.objectContaining({ alsoWhenScheduled: false }), 'opencode-go')
+    expect(work.selections[PRIMARY]).toMatchObject({ plan: 'opencode-go', model })
   })
 
   it('writes OpenCode Go through the cloud model choice when it is the only paid connection', async () => {

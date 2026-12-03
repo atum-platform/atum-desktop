@@ -459,7 +459,7 @@ export function MatrixModelPicker({
 
   const workRelay: readonly MatrixModelPickerRelay[] | undefined = providedWorkRelay ?? (
     readAgentPlans && selectAgentPlan && agentPrincipal && agentPlans !== undefined
-      ? WORK_RELAY_PLANS.map(plan => ({
+      ? WORK_RELAY_PLANS.filter(plan => plan !== 'opencode-go' || agentPlans?.plans[plan]?.models?.length || shownPlanSelection?.plan === plan).map(plan => ({
           view: workRelayPickerView({
             plan,
             published: agentPlans?.published === true,
@@ -472,7 +472,7 @@ export function MatrixModelPicker({
           }),
           models: agentPlans?.plans[plan]?.models ?? [],
           ...(agentPlans?.machines?.[plan] ? { machines: agentPlans.machines[plan] } : {}),
-          ...(agentPlans?.efforts ? { efforts: agentPlans.efforts } : {}),
+          ...(plan !== 'opencode-go' && agentPlans?.efforts ? { efforts: agentPlans.efforts } : {}),
           ...(shownPlanSelection?.plan === plan && shownPlanSelection.effort ? { effort: shownPlanSelection.effort } : {}),
           select: async (model: string, effort?: MatrixEffort) => {
             // Numbered before it goes, so a later Atum write acknowledged first keeps the plan cleared;
@@ -493,7 +493,7 @@ export function MatrixModelPicker({
 
             return { status: 'saved' }
           },
-          fix: () => openAccountConnect(plan, 'connect')
+          fix: () => plan === 'opencode-go' ? window.atumMatrix.work?.openPlanConnect(plan) : openAccountConnect(plan, 'connect')
         }))
       : undefined
   )
