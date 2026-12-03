@@ -13,3 +13,5 @@ cd apps/desktop
 ```
 
 Typecheck passed and the focused suites passed 118 tests. The runtime must support the negotiated fourth relay plan before a remote assistant can use it.
+
+The first-run suite also checks that a native Go receipt arriving after an account switch cannot select the model or change consent for the new owner. All 15 cases in the first-run store suite passed.
