@@ -1,0 +1,11 @@
+# Desktop 0.20.59 handoff session, 2026-12-03
+
+The two failures in run 46994535986 came from the N-1 fixture's first dashboard launch. The health check at that point runs before the fixture publishes the target or invokes `hermes update`. The CI shell runner clears `HERMES_E2E_UPGRADE_BASE`, so the fixture resolved the reachable Atum `v0.20.58` tag. The two preceding main jobs reported seven skips in the N-1 column. From the Atum release tag to the candidate, the npm lock differs only in the desktop workspace version.
+
+The old fixture assembled a legacy venv and prepared Node dependencies separately. It left the web product to the first dashboard launch, which rejected the staged dependency receipt with lazy installs disabled. Both columns now run the installer from the same revision they clone from their isolated origin. The installer publishes the actual launcher and explicitly prepares and compiles the web and TUI products. The fixture verifies the installed commit before it starts the fleet, then publishes the target at the existing point in the scenario. The checkout stays on N-1 until the updater runs. Lazy installs stay disabled.
+
+The production source-update completion already refreshes workspace dependencies explicitly with the target's lock. This failure occurred in test setup and supplies no evidence of the same failure on a normal release upgrade. The CI logs did not identify the specific dependency receipt input or manifest that failed validation.
+
+Local verification used the existing Python and Node toolchains. The installer selection and target publication probe passed with two local fixture revisions. The Node receipt probe reused a complete tree and refused both a missing package manifest and a changed lockfile with installs disabled. Focused update routing, post-commit follow-up and build-environment tests passed with 33 passes and one PowerShell skip. All seven N-1 E2E cases require Linux bubblewrap and were skipped on macOS.
+
+The fix is based on the 0.20.59 release candidate for the existing release PR. The release coordinator can fast-forward the release branch to this commit and use the hosted handoff job for end-to-end verification before merging.
