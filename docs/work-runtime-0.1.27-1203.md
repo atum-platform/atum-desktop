@@ -24,3 +24,5 @@ Desktop verification resolved the archive through the normal release-input
 lookup, verified the assembly receipt, and ran the ARM64 Work stager. It
 checked the staged version, executable signatures, server digest, supervisor
 and theme, and rejected mismatched and changed archive bytes.
+
+Refreshed against main after the desktop focus update for required integration checks. The Work archive pin and digest are unchanged.
