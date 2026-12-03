@@ -23,6 +23,8 @@ jobs:
           cp scripts/foreground-236-{gui.swift,packaged.mjs} "$RUNNER_TEMP/"
           xcrun swiftc "$RUNNER_TEMP/foreground-236-gui.swift" -o "$RUNNER_TEMP/foreground-236-gui"
           "$RUNNER_TEMP/foreground-236-gui" capabilities
+          open -a Finder "$RUNNER_TEMP"
+          "$RUNNER_TEMP/foreground-236-gui" require-desktop
           git switch --detach "$PRODUCT_REVISION"
           test "$(git rev-parse HEAD)" = "$PRODUCT_REVISION"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020

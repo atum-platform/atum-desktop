@@ -45,11 +45,24 @@ let canAX = AXIsProcessTrusted()
 let front = NSWorkspace.shared.frontmostApplication
 if command == "capabilities" {
     let aqua = CGSessionCopyCurrentDictionary() as? [String: Any] ?? [:]
-    let console = aqua["kCGSessionOnConsoleKey"] as? Bool ?? false
-    emit(["aquaConsole": console, "frontmostPID": front?.processIdentifier ?? 0,
+    // The SDK macro kCGSessionOnConsoleKey expands to this dictionary key.
+    let console = aqua["kCGSSessionOnConsoleKey"] as? Bool
+    emit(["aquaConsole": console.map { $0 as Any } ?? NSNull(), "frontmostPID": front?.processIdentifier ?? 0,
           "onScreenNormalWindows": onScreenOwners().count, "canPost": canPost, "accessibility": canAX])
-    guard console && front != nil && CGMainDisplayID() != 0 else { stop("runner lacks an active Aqua desktop") }
     exit(0)
+}
+
+if command == "require-desktop" {
+    for _ in 0..<40 {
+        if let finder = NSWorkspace.shared.frontmostApplication,
+           finder.bundleIdentifier == "com.apple.finder",
+           onScreenOwners().contains(finder.processIdentifier) {
+            print("Finder is frontmost and its window is present in the on-screen stack")
+            exit(0)
+        }
+        Thread.sleep(forTimeInterval: 0.25)
+    }
+    stop("runner did not expose a frontmost on-screen Finder window")
 }
 
 guard arguments.count >= 2 else { stop("missing fixture identity") }
