@@ -334,3 +334,9 @@ A fresh signup completed its human challenge and email verification. Desktop's s
 After the welcome retry, the running QA agent attempted its configured model. The model client reported a connection error and an HTTP 503. The host model listener recorded process-verification failures in that window. The disposable owner had no legacy Matrix executor or controller enrollment. This narrows the next investigation to the native model listener's process binding for fresh managed agents. A visible assistant reply remains unverified.
 
 The QA placement and timers were stopped, the provider key retired, the native grants and runtime session revoked, and the test mailbox, temporary disk, storage escrow and backup probe objects removed. Final model usage and settlement were both zero. The deletion request for the disposable account was accepted for delivery.
+
+### Production model-listener fix
+
+The host now verifies a fresh managed assistant against its current host-issued process credential, owner, agent, computer and runtime generation. The model listener uses the existing device verifier when a legacy executor exists. The release also fixes the mode of public systemd files created under the supervisor’s restrictive umask and repairs previously affected files after validating their ownership, contents and link count.
+
+All hosted checks cleared and the reviewed change merged. A baseline comparison found differences between the deployed authority bundle and a fresh build of the parent revision. The rollout applied only the reviewed compiled additions, preserving those differences. An isolated copy of the resulting production bundle accepted the fresh identity fixture and rejected mismatched and revoked identities. After activation, both services were active with a fresh supervisor heartbeat and all six original managed containers running. A new public signup receiving a visible managed model reply remains the outstanding acceptance check.
