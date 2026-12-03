@@ -31,6 +31,7 @@ import { matrixModelDisplayName } from '../../shared/matrix-model-display-name'
 import {
   MATRIX_DEFAULT_EFFORT,
   MATRIX_DEFAULT_MODEL,
+  MATRIX_MODEL_EFFORTS,
   MATRIX_MODEL_LINEUP,
   MATRIX_MODEL_NAME_PENDING,
   matrixCloudModelAlias,
@@ -78,6 +79,8 @@ import type { WorkAgentPlans } from '../../shared/matrix-work'
 import {
   WORK_RELAY_PLANS,
   WORK_RELAY_PROVIDER,
+  type WorkPlanModel,
+  type WorkRelayEffort,
   type WorkRelayMachine,
   workRelayNoticePlan
 } from '../../shared/matrix-work-relay'
@@ -296,17 +299,18 @@ export interface MatrixModelPickerRelay {
    * Writes the selection (`work_selection_set`), with a thinking level once the platform keeps one.
    * Anything but `saved` keeps the pick retryable.
    */
-  select(model: string, effort?: MatrixEffort): Promise<{ status: string } | undefined>
+  select(model: string, effort?: WorkRelayEffort): Promise<{ status: string } | undefined>
   /** The owner's Macs that report this plan (`work_subscription_read`), each on or off. */
   machines?: readonly WorkRelayMachine[]
+  deviceServiceId?: string
   /** The levels the platform keeps with a plan selection; absent offers no thinking column. */
-  efforts?: readonly MatrixEffort[]
+  efforts?: readonly WorkRelayEffort[]
   /** The saved selection's level, when it names this plan and carries one. */
-  effort?: MatrixEffort
+  effort?: WorkRelayEffort
   /** The greyed rows' one action (Connect: the plan's Connect step; Allow: the consent sheet). */
   fix?(fix: WorkRelayFix): void
   /** The plan's models as T3 advertises them, when the account read does not carry them. */
-  models?: readonly { id: string; displayName: string }[]
+  models?: readonly WorkPlanModel[]
 }
 
 export function MatrixModelPicker({
@@ -474,7 +478,9 @@ export function MatrixModelPicker({
           ...(agentPlans?.machines?.[plan] ? { machines: agentPlans.machines[plan] } : {}),
           ...(agentPlans?.efforts ? { efforts: agentPlans.efforts } : {}),
           ...(shownPlanSelection?.plan === plan && shownPlanSelection.effort ? { effort: shownPlanSelection.effort } : {}),
-          select: async (model: string, effort?: MatrixEffort) => {
+          ...(shownPlanSelection?.plan === plan && shownPlanSelection.deviceServiceId
+            ? { deviceServiceId: shownPlanSelection.deviceServiceId } : {}),
+          select: async (model: string, effort?: WorkRelayEffort) => {
             // Numbered before it goes, so a later Atum write acknowledged first keeps the plan cleared;
             // its intent is every picker's pick until it settles.
             const write = plansKey ? beginAgentPlansWrite(plansKey, { kind: 'select', plan, model }) : undefined
@@ -576,7 +582,7 @@ export function MatrixModelPicker({
   const savedEffort = managed && cloud && here !== 'this_mac' ? cloudChoice?.effort : room.effort
   const [pendingEffort, setPendingEffort] = usePendingPick<MatrixEffort>(savedEffort)
   // A cloud plan's thinking level, saved with its model (`atum.model-choice/1.4`), held until sync.
-  const [pendingPlanEffort, setPendingPlanEffort] = usePendingPick<MatrixEffort>(cloudSubscription?.effort)
+  const [pendingPlanEffort, setPendingPlanEffort] = usePendingPick<WorkRelayEffort>(shownPlanSelection?.effort ?? cloudSubscription?.effort)
   const [pendingConnected, setPendingConnected] = useState<{ route: MatrixModelRoute; saved: boolean } | null>(null)
 
   const [pendingCloudSubscription, setPendingCloudSubscription] = useState<{
@@ -818,7 +824,7 @@ export function MatrixModelPicker({
                 )
               : cloud
                 ? [...(cloudChoice?.models?.find(row => matrixCloudModelAlias(row.alias) === model)?.efforts ?? [])]
-                : [],
+                : [...MATRIX_MODEL_EFFORTS[model]],
             current: homeMode
               ? Boolean(homeOption && sameHomeModel(homeOption, currentHomeOption))
               : model === managedCurrent,
@@ -1036,7 +1042,7 @@ export function MatrixModelPicker({
       (chatgptProvider.models ?? []).map(model => ({
         id: model,
         displayName: matrixModelDisplayName(model),
-        efforts: ['low', 'medium', 'high'] as MatrixEffort[],
+        efforts: [] as MatrixEffort[],
         defaultEffort: 'medium' as MatrixEffort
       })))
     : []
@@ -1071,7 +1077,7 @@ export function MatrixModelPicker({
   const planClearWrite = (applies: boolean) =>
     applies && plansKey ? beginAgentPlansWrite(plansKey, { kind: 'clear' }) : undefined
 
-  const modelsFor = (each: MatrixModelPickerRelay) => each.models ??
+  const modelsFor = (each: MatrixModelPickerRelay): readonly WorkPlanModel[] => each.models ??
     (each.view.plan === 'codex' && !readAgentPlans ? chatgptModels : accountPickerPlans(accountConnections).flatMap(
       pick => pick.plan === each.view.plan && pick.kind !== 'connect' ? pick.models : []
     ))
@@ -1095,11 +1101,16 @@ export function MatrixModelPicker({
     // The Macs that list this model (a Mac that lists no models serves the whole plan). With Macs
     // known and every one of them off, the row waits: nothing could answer with it now.
     const machines = (each.machines ?? []).filter(machine => !machine.models || machine.models.includes(model.id))
-    const macsOff = machines.length > 0 && machines.every(machine => !machine.online)
+    const eligible = each.view.currentModel === model.id && each.deviceServiceId
+      ? machines.filter(machine => machine.id === each.deviceServiceId)
+      : machines
+    const macsOff = eligible.length > 0 && eligible.every(machine => !machine.online)
     const ready = each.view.rows === 'selectable' && !macsOff
 
     return {
     relayPlan: plan,
+    relayDefaultEffort: model.defaultEffort,
+    relayEfforts: (model.efforts ?? []).filter(level => each.efforts?.includes(level)),
     ...(machines.length ? { machines } : {}),
     ...(each.view.rows === 'selectable' && macsOff ? { reason: words.macsOff } : {}),
     route: {
@@ -1112,7 +1123,7 @@ export function MatrixModelPicker({
       connection: 'plan' as const,
       target: 'agent_default' as const,
       destination: 'cloud' as const,
-      efforts: [...(each.efforts ?? [])],
+      efforts: [],
       current: selectedRelay?.view.plan === plan && relayCurrent === model.id,
       ready
     },
@@ -1496,8 +1507,9 @@ export function MatrixModelPicker({
 
   const planEffortChoice = currentPlan
     ? pickerEffortChoice({
-        efforts: currentPlan.route.efforts,
-        defaultEffort: currentPlan.defaultEffort,
+        efforts: currentPlan.relayPlan ? currentPlan.relayEfforts : currentPlan.route.efforts,
+        defaultEffort: currentPlan.relayPlan ? currentPlan.relayDefaultEffort : currentPlan.defaultEffort,
+        native: Boolean(currentPlan.relayPlan),
         value:
           pendingPlanEffort?.value ??
           (currentPlan.relayPlan
@@ -1508,15 +1520,16 @@ export function MatrixModelPicker({
       })
     : undefined
 
-  const managedEffortRoute = !homeMode && managed && cloud && !currentPlan && !savedCloudPlan
-    ? atumRoutes.find(({ route }) => route.model === managedCurrent)?.route
+  const managedEffortRoute = !homeMode && managed && (!connected || !macAnswers) && !currentPlan && !savedCloudPlan
+    ? [...atumRoutes, ...shelfRoutes].find(({ route }) => route.current && route.ready)?.route
     : undefined
 
   const managedEffortChoice = managedEffortRoute
     ? pickerEffortChoice({
         efforts: managedEffortRoute.efforts,
         value: chosenEffort,
-        defaultEffort: cloudChoice?.models?.find(row => row.alias === managedCurrent)?.defaultEffort
+        defaultEffort: cloudChoice?.models?.find(row => row.alias === managedCurrent)?.defaultEffort ??
+          cloudChoice?.shelf?.find(row => row.alias === managedCurrent)?.defaultEffort
       })
     : undefined
 
@@ -2076,6 +2089,7 @@ export function MatrixModelPicker({
     setRetryPick(null)
     setPendingCloudSubscription({ route: picked.route, saved: false })
 
+    setPendingPlanEffort(null)
     void target.select(picked.route.model).then(
       result => {
         if (!context.current()) {
@@ -2184,7 +2198,7 @@ export function MatrixModelPicker({
   }
 
   /** A new thinking level for the cloud plan model that answers now: the same plan write, same model. */
-  const chooseCloudPlanEffort = (plan: PickerRoute, level: MatrixEffort) => {
+  const chooseCloudPlanEffort = (plan: PickerRoute, level: WorkRelayEffort) => {
     if (plan.relayPlan) {
       chooseRelayEffort(plan, level)
 
@@ -2192,8 +2206,9 @@ export function MatrixModelPicker({
     }
 
     const write = window.atumMatrix.modelDestinations?.writeSubscription
+    const effort = parseMatrixEffort(level)
 
-    if (!write || !agentPrincipal || switching || pendingPlanEffort?.saved === false) {
+    if (!write || !effort || !agentPrincipal || switching || pendingPlanEffort?.saved === false) {
       return
     }
 
@@ -2204,7 +2219,7 @@ export function MatrixModelPicker({
       agentPrincipal,
       plan.route.provider === 'openai-codex' ? 'chatgpt_plan' : 'opencode_go',
       plan.route.model,
-      level
+      effort
     ).then(
       result => {
         if (!context.current()) {
@@ -2230,10 +2245,10 @@ export function MatrixModelPicker({
   }
 
   /** A Mac plan's new level: the same selection write with the same model and the level beside it. */
-  const chooseRelayEffort = (plan: PickerRoute, level: MatrixEffort) => {
+  const chooseRelayEffort = (plan: PickerRoute, level: WorkRelayEffort) => {
     const target = relays.find(each => each.view.plan === plan.relayPlan)
 
-    if (!target || switching || pendingPlanEffort?.saved === false) {
+    if (!target || !plan.relayEfforts?.includes(level) || switching || pendingPlanEffort?.saved === false) {
       return
     }
 
@@ -2269,7 +2284,10 @@ export function MatrixModelPicker({
    * through the owner-authoritative placement path. Main refuses a level the home's catalog does
    * not advertise for that model, and the pending pick clears when the projection carries it.
    */
-  const chooseHomeEffort = (level: MatrixEffort) => {
+  const chooseHomeEffort = (value: WorkRelayEffort) => {
+    const level = parseMatrixEffort(value)
+    if (!level) {return}
+
     if (
       !homeMode ||
       !homeBridge ||

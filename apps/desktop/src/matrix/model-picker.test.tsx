@@ -1170,13 +1170,14 @@ describe('the T3-layout conversation model picker', () => {
 })
 
 describe('the thinking column only where a level can be chosen', () => {
-  it('has no thinking column and no speed toggle for Atum’s own models, which take one level', async () => {
-    picker(ROOM, { managed: true })
+  it('saves the Atum conversation’s selected effort without a speed toggle', async () => {
+    const { command } = picker(ROOM, { managed: true })
     const card = await open('Model: GPT-6 Luna')
 
     expect(rowIds(card)).toEqual([NGUYET_THUC_ROUTE, NHAT_THUC_ROUTE])
-    expect(card.querySelector('[data-matrix-model-effort-column]')).toBeNull()
-    expect(within(card).queryByRole('radiogroup')).toBeNull()
+    const column = within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Luna' })
+    fireEvent.click(within(column).getByRole('radio', { name: 'High' }))
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'setModel', roomId: ROOM.id, effort: 'high' }))
     // No backend accepts a speed (fast/standard) choice yet, so there is no control for one.
     expect(within(card).queryByText(/^(Fast|Standard)$/u)).toBeNull()
   })
@@ -1339,6 +1340,9 @@ describe('account subscriptions in the model picker', () => {
             id: 'openai-codex' as const,
             connected: true,
             models: chatgpt,
+            ...(chatgpt.length === 1 && chatgpt[0] === 'gpt-6-sol' ? { modelDetails: [
+              { id: 'gpt-6-sol', displayName: 'GPT-6 Sol', efforts: ['low', 'medium', 'high'] as const, defaultEffort: 'medium' as const }
+            ] } : {}),
             relay: { state: 'enabled' as const, thisMac: true, revision: 1 }
           }
         : { id: 'openai-codex' as const, connected: false },
@@ -2640,6 +2644,10 @@ describe('a plan that cannot answer now (owner 2026-11-11)', () => {
           connected: state === 'enabled',
           localConnected: false,
           models: ['gpt-5.6-luna', 'gpt-6-sol'],
+          modelDetails: [
+            { id: 'gpt-5.6-luna', displayName: 'GPT-5.6 Luna', efforts: ['medium'] as const, defaultEffort: 'medium' as const },
+            { id: 'gpt-6-sol', displayName: 'GPT-6 Sol', efforts: ['low', 'medium', 'high'] as const, defaultEffort: 'medium' as const }
+          ],
           relay: { state, thisMac: false, revision: 4, ...(presence ? { presence } : {}) }
         },
         { id: 'opencode-go' as const, connected: false }
@@ -3201,7 +3209,8 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
 
   const plansWith = (extra: Partial<WorkAgentPlans> = {}): WorkAgentPlans => ({
     published: true,
-    plans: { codex: { state: 'connected', models: [{ id: 'gpt-6-sol', displayName: 'GPT-6 Sol' }] } },
+    plans: { codex: { state: 'connected', models: [{ id: 'gpt-6-sol', displayName: 'GPT-6 Sol',
+      efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }] } },
     selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', revision: 2 },
     ...extra
   })
@@ -3252,11 +3261,11 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     return { selectRelay }
   }
 
-  const openOn = async (trigger: HTMLElement) => {
+  const openOn = async (trigger: HTMLElement, provider = 'openai-codex') => {
     fireEvent.click(trigger)
     const card = await screen.findByRole('dialog', { name: 'Model' })
-    await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
-    fireEvent.click(rail(card, 'openai-codex'))
+    await waitFor(() => expect(rail(card, provider)).toBeTruthy())
+    fireEvent.click(rail(card, provider))
 
     return card
   }
@@ -3313,6 +3322,32 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(AGENT, 'gpt-6-sol', 'codex', 'high'))
     await waitFor(() =>
       expect(column.querySelector('[data-matrix-model-effort-level="high"]')?.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('offers the selected Claude model’s native default and Max, with no unsupported choices', async () => {
+    const { selectRelay } = mount(plansWith({
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      plans: { claude: { state: 'connected', models: [{
+        id: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5', efforts: ['high', 'xhigh', 'max'], defaultEffort: 'high'
+      }] } },
+      selection: { provider: 'atum-work', plan: 'claude', model: 'claude-sonnet-5-5', revision: 2 }
+    }))
+    const card = await openOn(await screen.findByRole('button', { name: 'Model: Sonnet 5.5' }), 'claude-plan')
+    expect(card.querySelector('[data-matrix-model-effort-level="high"]')?.getAttribute('aria-checked')).toBe('true')
+    expect(card.querySelector('[data-matrix-model-effort-level="medium"]')).toBeNull()
+    expect(card.querySelector('[data-matrix-model-effort-level="xhigh"]')).toBeTruthy()
+    fireEvent.click(card.querySelector<HTMLElement>('[data-matrix-model-effort-level="max"]')!)
+    await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(AGENT, 'claude-sonnet-5-5', 'claude', 'max'))
+  })
+
+  it('offers no thinking column for Hydrogen when its model advertises no levels', async () => {
+    mount(plansWith({
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      plans: { antigravity: { state: 'connected', models: [{ id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen' }] } },
+      selection: { provider: 'atum-work', plan: 'antigravity', model: 'gemini-4-hydrogen', revision: 2 }
+    }))
+    const card = await openOn(await screen.findByRole('button', { name: 'Model: Gemini 4 Hydrogen' }), 'antigravity')
+    expect(card.querySelector('[data-matrix-model-effort-column]')).toBeNull()
   })
 
   it('offers no thinking column for a plan model while the platform keeps no level', async () => {

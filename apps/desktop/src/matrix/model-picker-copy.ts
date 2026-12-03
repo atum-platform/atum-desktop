@@ -2,6 +2,7 @@ import { type Locale, useI18n } from '@/i18n'
 
 import type { MatrixConnectedModelProblem, MatrixEffort } from '../../shared/matrix-models'
 import type { MatrixShelfRetention } from '../../shared/matrix-shelf-models'
+import type { WorkRelayEffort } from '../../shared/matrix-work-relay'
 
 import { taglines } from './model-picker-labels.json'
 
@@ -17,10 +18,9 @@ interface ModelPickerCopy {
   taglines: Record<'everyday' | 'hard' | 'flagship', string>
   effort: string
   /**
-   * Every thinking level's label, by the provider's own word (PROVIDER_EFFORT_LABELS). This picker draws
-   * `low`, `medium` and `high` (MATRIX_EFFORTS); the others are Work's, and the phone export reads them here.
+   * Thinking labels shared by the picker and the phone export.
    */
-  efforts: Record<MatrixEffort | 'none' | 'minimal' | 'xhigh' | 'max', string>
+  efforts: Record<WorkRelayEffort, string>
   effortHelp: Record<MatrixEffort, string>
   /** Under Kỹ, for Atum's models only. */
   effortProtons: string
@@ -145,7 +145,9 @@ const PROVIDER_EFFORT_LABELS: ModelPickerCopy['efforts'] = {
   medium: 'Medium',
   high: 'High',
   xhigh: 'Extra High',
-  max: 'Max'
+  max: 'Max',
+  ultra: 'Ultra',
+  ultrathink: 'Ultrathink'
 }
 
 const THINKING_HEADING: Record<Locale, string> = {

@@ -355,13 +355,12 @@ export function parseMatrixEffort(value: unknown): MatrixEffort | undefined {
 }
 
 /**
- * The levels the picker offers for each of Atum's models: one, out of the box (2026-10-17).
- * The gateway's rows keep `low`, `medium` and `high`, so the dial can return by widening
- * this client list, with no gateway change.
+ * The local managed-model proxy uses the gateway's supported conversation levels.
+ * Cloud placements use the server's per-alias offer.
  */
 export const MATRIX_MODEL_EFFORTS: Readonly<Record<MatrixModelId, readonly MatrixEffort[]>> = {
-  'nguyet-thuc': ['medium'],
-  'nhat-thuc': ['medium']
+  'nguyet-thuc': MATRIX_EFFORTS,
+  'nhat-thuc': MATRIX_EFFORTS
 }
 
 /**

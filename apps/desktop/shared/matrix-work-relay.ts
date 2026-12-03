@@ -21,12 +21,22 @@ export interface WorkRelaySelection {
    * the model's own default. Only set once the read advertises levels (`WorkAgentPlans.efforts`).
    */
   effort?: WorkRelayEffort
+  /** An explicitly selected Mac, when the platform has one. */
+  deviceServiceId?: string
   revision: number
 }
 
-/** The conversation levels a plan selection can carry (the same three every Atum picker saves). */
-export const WORK_RELAY_EFFORTS = ['low', 'medium', 'high'] as const
+/** Native options the Work relay can carry when advertised by a model. */
+export const WORK_RELAY_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultrathink'] as const
 export type WorkRelayEffort = (typeof WORK_RELAY_EFFORTS)[number]
+
+export interface WorkPlanModel {
+  id: string
+  displayName: string
+  /** Native levels this model takes on the reporting device, limited to the relay contract. */
+  efforts?: readonly WorkRelayEffort[]
+  defaultEffort?: WorkRelayEffort
+}
 
 /**
  * T3's machine kinds (packages/contracts EnvironmentMachineKind), as the picker draws them. A Mac's

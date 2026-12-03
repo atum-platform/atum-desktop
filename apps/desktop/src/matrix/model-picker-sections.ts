@@ -1,6 +1,6 @@
 import type { MatrixModelRoute } from '../../shared/matrix-models'
 import type { MatrixShelfModelView } from '../../shared/matrix-shelf-models'
-import type { WorkRelayMachine, WorkRelayPlan } from '../../shared/matrix-work-relay'
+import type { WorkRelayEffort, WorkRelayMachine, WorkRelayPlan } from '../../shared/matrix-work-relay'
 
 import { matrixModelRouteMatches, matrixModelRoutesForFacet } from './model-picker-preferences'
 
@@ -20,6 +20,8 @@ export type PickerBadge = 'default'
 export interface PickerRoute {
   route: MatrixModelRoute
   relayPlan?: WorkRelayPlan
+  relayEfforts?: readonly WorkRelayEffort[]
+  relayDefaultEffort?: WorkRelayEffort
   note?: 'default' | 'soon'
   disabled?: boolean
   badges?: readonly PickerBadge[]
