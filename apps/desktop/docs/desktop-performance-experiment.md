@@ -306,3 +306,11 @@ The Desktop roster now carries the default assistant's managed room ID. For an u
 A renderer regression reproduced the canary's two-room shape. It verified that the fallback receives no welcome while placement is pending and that the first welcome request is sent to the managed room. All 107 focused native and shared checks and all 494 chat-window tests passed. Desktop typechecking, changed-file lint and the production build passed. The rebuilt Electron app opened the sign-in screen on a fresh profile.
 
 The canary teardown audit found two active backup timers for the disposable assistant. Both were disabled and both jobs stopped. One scoped backup readiness object existed and was removed with its object version. Its presence shows that backup preparation reached the storage check at least once. The canary's host still reported owner-data-protection and account-preparation failures, so the cause of the runtime exit needs separate verification before another live signup test.
+
+### Missing Matrix-session reader on the managed executor
+
+A read of the deployed host showed that the supervisor recorded the canary stop intent before either preparation alert. The deployed dynamic bridge has its model-key reader configured, but has no Shell Matrix-session reader. Its well-formed synthetic Matrix-session request returned the missing-reader HTTP 400. The separate production Shell route is reachable and rejected an unauthenticated request with HTTP 401. Secret custody metadata showed that the executor's three dedicated Matrix-reader TLS inputs are absent. No secret values were read.
+
+The local proof used the real bridge and Shell reader over mutual TLS with a disposable certificate chain and fixture database facts. It reproduced the missing-reader response, retrieved a synthetic session with the reader wired, and refused a stale generation before forwarding it. Nine existing bridge tests and two installer tests passed. The installer verifies the certificate paths, private custody and rollback while preserving the existing model reader.
+
+The production executor still needs the dedicated TLS inputs and its Matrix-session reader configured through the activation workflow. That shared bridge change and a fresh managed first-reply canary remain open. This diagnostic made no production change and left the local lab stopped.
