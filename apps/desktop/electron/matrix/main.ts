@@ -11913,6 +11913,9 @@ function syncAgents(): Promise<MatrixReadinessCheck> {
       // Creations and retirements a quit interrupted.
       lifecycle.resume()
       setAgentRosterReadiness('ready')
+      if (primary.cloudSignupPending !== undefined) {
+        agentRoster.retrySignup(primary.cloudSignupPending, () => closing ? null : account.appScope(), () => void syncAgents())
+      }
 
       for (const each of allAgents()) {
         const host = hosts.get(each.role)

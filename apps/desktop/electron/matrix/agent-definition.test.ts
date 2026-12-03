@@ -279,6 +279,24 @@ describe('Matrix agent-definition client', () => {
     expect(older.map(agent => agent.answering)).toEqual([undefined, undefined])
   })
 
+  it.each([
+    ['pending_trust', true],
+    ['capacity', true],
+    ['placed', false],
+    ['no_offer', false],
+    ['consent_mismatch', false],
+    ['future_status', undefined],
+    [undefined, undefined]
+  ])('only recognizes retryable cloud signup status %s on the default roster row', async (status, expected) => {
+    vi.stubGlobal('fetch', vi.fn(async () => json([
+      record({ cloud_signup: status }),
+      record({ id: OTHER_ASSISTANT, principal: OTHER_PRINCIPAL, is_default: false, cloud_signup: 'pending_trust' })
+    ])))
+
+    const roster = await listMatrixAgentDefinitions(resource, grant, new AbortController().signal)
+    expect(roster.map(agent => agent.cloudSignupPending)).toEqual([expected, undefined])
+  })
+
   it('requires the requested assistant and principal projection, never accepting another agent record', async () => {
     vi.stubGlobal(
       'fetch',
