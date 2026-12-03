@@ -46,7 +46,7 @@ describe('Work’s shared picker in the agent chat host', () => {
           onToggleFavorite={() => {}}
           query=""
           searchRef={search}
-          sections={[{ id: 'claude', rows: [sonnet] }]}
+          sections={[{ current: false, id: 'claude', rows: [sonnet] }]}
           sources={[{ id: 'claude-plan', label: 'Claude', ready: true }]}
           tooltip={() => 'Changes this assistant'}
         />

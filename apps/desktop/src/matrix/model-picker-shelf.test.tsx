@@ -116,7 +116,7 @@ const open = async (name: string | RegExp) => {
 }
 
 const rail = (card: HTMLElement, id: string) =>
-  card.querySelector<HTMLButtonElement>(`[data-matrix-model-rail-item="${id}"]`)
+  card.querySelector<HTMLButtonElement>(`[data-model-picker-provider="${id}"] button`)
 
 const rowIds = (card: HTMLElement) =>
   Array.from(card.querySelectorAll<HTMLButtonElement>('[data-matrix-model-route]')).map(
@@ -124,7 +124,7 @@ const rowIds = (card: HTMLElement) =>
   )
 
 const row = (card: HTMLElement, id: string) =>
-  card.querySelector<HTMLButtonElement>(`[data-matrix-model-route="${id}"]`)!
+  card.querySelector<HTMLButtonElement>(`[data-matrix-model-route="${id}"] [role="option"]`)!
 
 describe('the OpenRouter shelf in the model picker', () => {
   it('has no OpenRouter rail or row while the platform offers no active shelf model (prod today)', async () => {
@@ -149,8 +149,8 @@ describe('the OpenRouter shelf in the model picker', () => {
     expect(row(card, OPUS_ROUTE).textContent).toContain('Claude Opus 5.5')
     // The maker's mark names the maker; the price follows the name on the same line.
     expect(row(card, OPUS_ROUTE).querySelector('[data-matrix-model-shelf-price]')?.textContent).toBe('162,000 / 810,000 Protons')
-    expect(row(card, OPUS_ROUTE).querySelector('[data-provider-mark="claude"]')).toBeTruthy()
-    expect(row(card, OPUS_ROUTE).getAttribute('aria-label')).toContain('Anthropic')
+    expect(row(card, OPUS_ROUTE).querySelector('svg')).toBeTruthy()
+    expect(row(card, OPUS_ROUTE).textContent).toContain('Anthropic')
     expect(row(card, GLM_ROUTE).querySelector('[data-matrix-model-shelf-price]')?.textContent).toBe('1,357 / 3,362 Protons')
   })
 
@@ -161,7 +161,7 @@ describe('the OpenRouter shelf in the model picker', () => {
     fireEvent.click(rail(card, RAIL)!)
     expect(row(card, OPUS_ROUTE).querySelector('[data-matrix-model-shelf-costly]')?.textContent).toBe('Costs more')
     expect(row(card, GLM_ROUTE).querySelector('[data-matrix-model-shelf-costly]')).toBeNull()
-    expect(row(card, OPUS_ROUTE).getAttribute('aria-label')).toMatch(/Costs more/)
+    expect(row(card, OPUS_ROUTE).textContent).toMatch(/Costs more/)
 
     // One click writes the choice; nothing asks again.
     fireEvent.click(row(card, OPUS_ROUTE))
@@ -178,12 +178,12 @@ describe('the OpenRouter shelf in the model picker', () => {
 
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'setModel', roomId: ROOM.id, model: 'glm' }))
     expect(screen.getByRole('button', { name: 'Model: GLM 5.3 Flash' })).toBeTruthy()
-    expect(row(card, GLM_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(row(card, GLM_ROUTE).getAttribute('aria-selected')).toBe('true')
 
     // The server's snapshot catches up: still one current row, and it is the shelf model.
     rerender(offer('glm'))
     expect(card.querySelectorAll('[data-matrix-model-route][aria-current="true"]')).toHaveLength(1)
-    expect(row(card, GLM_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(row(card, GLM_ROUTE).getAttribute('aria-selected')).toBe('true')
   })
 
   it('opens on the OpenRouter list when a shelf model is the saved cloud choice, with no Atum row checked', async () => {
@@ -191,10 +191,10 @@ describe('the OpenRouter shelf in the model picker', () => {
     const card = await open('Model: Claude Opus 5.5')
 
     expect(rail(card, RAIL)?.getAttribute('aria-pressed')).toBe('true')
-    expect(row(card, OPUS_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(row(card, OPUS_ROUTE).getAttribute('aria-selected')).toBe('true')
 
     fireEvent.click(rail(card, 'atum')!)
-    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-current')).toBeNull()
+    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-selected')).not.toBe('true')
   })
 
   it('offers no shelf model where this Mac answers: shelf models run in the cloud only', async () => {

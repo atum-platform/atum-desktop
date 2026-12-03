@@ -107,12 +107,7 @@ export function SharedAgentModelPicker({
       event.preventDefault()
       searchRef.current?.focus()
     }
-    if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !/^[1-9]$/u.test(event.key)) {return}
-    const picked = rows[Number(event.key) - 1]
-    if (picked && !busy && !picked.disabled && picked.route.ready) {
-      event.preventDefault()
-      choose(keyFor(picked))
-    }
+
   }
 
   let index = 0
@@ -120,7 +115,7 @@ export function SharedAgentModelPicker({
   return (
     <PickerKitI18nProvider locale={locale}>
       <div className="flex h-full min-h-0 min-w-0" data-matrix-model-panel onKeyDown={shortcuts}>
-        <div className="flex min-h-0 shrink-0 flex-col border-r border-(--atum-line)">
+        <div className="flex min-h-0 shrink-0 flex-col border-r border-(--atum-line)" data-matrix-model-rail>
           <div className="min-h-0 flex-1 overflow-y-auto">
             <ModelPickerSidebar
               instanceEntries={entries}
@@ -140,8 +135,10 @@ export function SharedAgentModelPicker({
           <>
             <Combobox filter={null} inline items={[...byKey.keys()]} onValueChange={choose} open value={selected ? keyFor(selected) : null}>
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                <ComboboxSearchInput onChange={event => onQueryChange(event.target.value)}
-                  placeholder={words.searchPlaceholder} ref={searchRef} value={query} />
+                <div data-matrix-model-search>
+                  <ComboboxSearchInput onChange={event => onQueryChange(event.target.value)}
+                    placeholder={words.searchPlaceholder} ref={searchRef} value={query} />
+                </div>
                 <div className="min-h-0 flex-1 overflow-y-auto" data-matrix-model-list>
                   <ComboboxList className="px-2 py-1.5">
                     {sections.map(section => (
@@ -159,11 +156,11 @@ export function SharedAgentModelPicker({
                           ].filter(Boolean).join(' · ')
 
                           return (
-                            <div data-matrix-model-route={route.id} key={route.id}
+                            <div aria-current={isCurrent(route) || undefined} data-matrix-model-route={route.id} key={route.id}
                               title={machines?.length ? [reason, pickerMachinesLine(machines, words)].filter(Boolean).join(' · ') : reason}>
                               <ModelListRow
                                 disabledReason={picked.disabled || !route.ready ? reason : busy ? words.modelLoading : null}
-                                driverKind={driverFor(route.provider)}
+                                driverKind={driverFor(shelf?.maker.id ?? route.provider)}
                                 index={order}
                                 instanceId={route.provider}
                                 isFavorite={favorites.includes(route.id)}
@@ -171,7 +168,7 @@ export function SharedAgentModelPicker({
                                 jumpLabel={order < 9 && route.ready && !picked.disabled ? `⌘${order + 1}` : null}
                                 name={route.name}
                                 onToggleFavorite={() => onToggleFavorite(route.id)}
-                                providerDisplayName={route.providerLabel}
+                                providerDisplayName={shelf?.maker.label ?? route.providerLabel}
                                 showInstanceBadge={false}
                                 slug={route.id}
                                 subtitle={picked.reason || meta || price ? (
@@ -180,7 +177,12 @@ export function SharedAgentModelPicker({
                                     {shelf?.costly && <span className="ms-2" data-matrix-model-shelf-costly>{words.shelfCostly}</span>}
                                   </span>
                                 ) : undefined}
-                                trailing={machines?.length ? <MachineIcons machines={machines} /> : undefined}
+                                trailing={machines?.length ? (
+                                  <>
+                                    <MachineIcons machines={machines} />
+                                    <span className="sr-only">{pickerMachinesLine(machines, words)}</span>
+                                  </>
+                                ) : undefined}
                               />
                             </div>
                           )
@@ -237,7 +239,7 @@ export function SharedAgentModelEffort({
         levels={levels}
         levelsLabel={`${words.effort}: ${model}`}
         locked={disabled}
-        modelLabel={model}
+        modelLabel={<span data-matrix-model-effort-model>{model}</span>}
         onSelect={id => {
           const level = WORK_RELAY_EFFORTS.find(value => value === id)
           if (level) {onChange(level)}

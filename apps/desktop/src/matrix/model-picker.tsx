@@ -2901,6 +2901,14 @@ export function MatrixModelPicker({
         aria-label={copy.modelPicker}
         className={cn(effortColumn ? MODEL_PICKER_CARD : MODEL_PICKER_CARD_COMPACT, contentClassName)}
         onKeyDown={event => {
+          if (!event.defaultPrevented && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+              /^[1-9]$/u.test(event.key) && !confirming && !freeSignIn && !connectPlan) {
+            const picked = sections.flatMap(section => section.rows)[Number(event.key) - 1]
+            if (picked?.route.ready && !picked.disabled) {
+              event.preventDefault()
+              chooseRoute(picked)
+            }
+          }
           if (event.target === event.currentTarget && event.key.length === 1 && event.key !== ' ' &&
               !event.metaKey && !event.ctrlKey && !event.altKey) {
             event.preventDefault()

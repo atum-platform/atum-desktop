@@ -5227,7 +5227,7 @@ describe('isolated Matrix composition', () => {
     const rows = Array.from(card.querySelectorAll<HTMLButtonElement>('[data-matrix-model-route]'))
     expect(rows.map(row => row.getAttribute('aria-current'))).toEqual(['true', null])
     // A row the server does not offer yet is aria-disabled (focusable, never chosen).
-    expect(rows[1].getAttribute('aria-disabled')).toBe('true')
+    expect(rows[1].querySelector('[role="option"]')?.getAttribute('aria-disabled')).toBe('true')
     expect(rows[1].textContent).toMatch(/Coming soon/)
     const subscription = within(card).getByRole('button', { name: CONNECTIONS })
     fireEvent.click(subscription)
@@ -5372,15 +5372,15 @@ describe('isolated Matrix composition', () => {
     // The picker follows the answering home. This Mac's two ChatGPT routes are the whole list;
     // the cloud's separate Atum choice is edited only in the agent card's per-machine rows.
     await waitFor(() => expect(card.querySelectorAll('[data-matrix-model-route]')).toHaveLength(2))
-    expect(card.querySelector('[data-matrix-model-rail-item="openai-codex"]')?.getAttribute('aria-pressed')).toBe(
+    expect(card.querySelector('[data-model-picker-provider="openai-codex"] button')?.getAttribute('aria-pressed')).toBe(
       'true'
     )
-    expect(card.querySelector('[data-matrix-model-rail-item="atum"]')).toBeNull()
+    expect(card.querySelector('[data-model-picker-provider="atum"] button')).toBeNull()
     expect(card.querySelectorAll('[data-matrix-model-route][aria-current="true"]')).toHaveLength(1)
     expect(card.querySelector('[data-matrix-model-section-header]')).toBeNull()
     expect(card.querySelector('[data-matrix-model-target]')).toBeNull()
 
-    fireEvent.click(card.querySelector<HTMLButtonElement>(`[data-matrix-model-route="${gpt6Route}"]`)!)
+    fireEvent.click(card.querySelector<HTMLButtonElement>(`[data-matrix-model-route="${gpt6Route}"] [role="option"]`)!)
     expect(selectModelRoute).toHaveBeenCalledExactlyOnceWith('!assistant:test', gpt6Route, 'agent_default')
     expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'setModel' }))
     expect(await screen.findByRole('button', { name: 'Model: ChatGPT · GPT-6 Luna' })).toBeTruthy()

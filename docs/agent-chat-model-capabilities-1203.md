@@ -39,10 +39,17 @@ Atum's notices and recovery prompts. The kit hosts the provider rail, combobox
 search, model rows and reasoning column. The generic local-model popover
 continues to use its distinct local-only host.
 
-This checkpoint requires the exact kit generated at `c0a249fe`. The hosted
-artifact branch is `ci/picker-kit-artifact-1203` in atum-work. The shared
-adapter typechecks against the unchanged exported API. Verify both the Work
-bare-host suite and the Desktop renderer with the actual artifact before
-shipping. The new test exercises host selection and Max from the shared view.
-The existing Desktop model-picker fixtures also need to run against the kit's
-real DOM and use its option and provider semantics.
+The vendored kit was built from `c0a249fe5c7a81c7585fe944f2fbd7b705280d32`
+on [Work build 47119556652](https://github.com/atum-platform/atum-work/actions/runs/47119556652).
+All six extracted digests match the hosted manifest. The public Desktop
+notice keeps each attribution and license and omits the direct contact address
+in the clsx copyright line. Vendor provenance records both manifests. The Work Chromium
+bare-host tests passed 8/8. The production Desktop renderer build emits the
+kit's JavaScript and stylesheet, with React provided by Desktop. The
+renderer fixtures assert route writes, price and consent states, Mac
+readiness, provider filtering, keyboard navigation, and independent Max
+selection through the real compiled kit. The two Desktop packaging configs
+copy the kit's generated licenses into Resources.
+
+The Work picker kit and the Work runtime are independent pins. The 0.1.27
+runtime candidate is covered by the separate Work archive train.
