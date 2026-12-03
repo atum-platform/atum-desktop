@@ -51,7 +51,7 @@ describe('MatrixFrontPolicy', () => {
     const policy = new MatrixFrontPolicy(() => 1_000, 'darwin')
 
     expect(policy.decide('mac_reopen')).toBe('none')
-    expect(policy.decide('startup')).toBe('show_inactive')
+    expect(policy.decide('startup')).toBe('none')
 
     policy.setMacAppActive(true)
     expect(policy.decide('mac_reopen')).toBe('show')
@@ -59,7 +59,7 @@ describe('MatrixFrontPolicy', () => {
 
     policy.setMacAppActive(false)
     expect(policy.decide('mac_reopen')).toBe('none')
-    expect(policy.decide('startup')).toBe('show_inactive')
+    expect(policy.decide('startup')).toBe('none')
   })
 
   it('a background reconnect hours after a sign-in stays behind the active app', () => {

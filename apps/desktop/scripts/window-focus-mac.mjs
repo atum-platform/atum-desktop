@@ -21,14 +21,22 @@ const env = { ...process.env }
 delete env.ELECTRON_RUN_AS_NODE
 const run = (file, args) => execFileSync(file, args, { env, encoding: 'utf8' })
 const front = () => run('/usr/bin/lsappinfo', ['front']).trim()
+const visibleWindowOwners = () => JSON.parse(run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `
+  ObjC.import('CoreGraphics')
+  const list = $.CGWindowListCopyWindowInfo(
+    $.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID
+  )
+  const windows = ObjC.deepUnwrap(ObjC.castRefToObject(list))
+  JSON.stringify(windows.filter(window => window.kCGWindowLayer === 0).map(window => window.kCGWindowOwnerPID))
+`]))
 let probePid
 
-async function waitFor(event) {
+async function waitFor(event, action) {
   for (let attempt = 0; attempt < 80; attempt++) {
     const lines = readFileSync(events, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
     const ready = lines.find(line => line.event === 'ready')
     if (ready) probePid = ready.pid
-    const match = lines.find(line => line.event === event)
+    const match = lines.find(line => line.event === event && (action === undefined || action === line.action))
     if (match) return match
     await delay(100)
   }
@@ -55,6 +63,15 @@ function launch(background, mode) {
   ])
 }
 
+function assertPresentation(result, foreground, previous) {
+  assert.equal(result.visible, foreground)
+  assert.equal(result.focused, foreground)
+  assert.equal(front() === previous, !foreground)
+  const owners = visibleWindowOwners()
+  assert(owners.length, 'The GUI session must have an on-screen window to verify stacking.')
+  assert.equal(owners.includes(probePid), foreground, 'Probe window presence in the WindowServer stack')
+}
+
 try {
   const electron = require('electron')
   run('/bin/cp', ['-cR', path.resolve(electron, '../../..'), bundle])
@@ -77,20 +94,28 @@ try {
       ${JSON.stringify(events)}, JSON.stringify({ event, ...values }) + '\\n'
     )
     let window
+    let startupPending = false
     const present = reason => {
       if (!window) return
       const action = policy.decide(reason)
-      if (action === 'show') { window.show(); window.focus() }
-      if (action === 'show_inactive') window.showInactive()
+      if (action === 'show') { startupPending = false; window.show(); window.focus() }
       record(reason, { action, visible: window.isVisible(), focused: window.isFocused() })
     }
-    app.on('did-become-active', () => policy.setMacAppActive(true))
+    app.on('did-become-active', () => {
+      policy.setMacAppActive(true)
+      if (startupPending) present('startup')
+    })
     app.on('did-resign-active', () => policy.setMacAppActive(false))
     app.on('activate', () => present('mac_reopen'))
     app.whenReady().then(() => {
       window = new BrowserWindow({ show: false })
       record('ready', { pid: process.pid })
-      if (process.argv.includes('--probe-startup')) setTimeout(() => present('startup'), 300)
+      if (process.argv.includes('--probe-startup')) {
+        setTimeout(() => {
+          startupPending = true
+          present('startup')
+        }, 300)
+      }
     })
     setTimeout(() => app.exit(0), 20_000)
   `)
@@ -101,20 +126,29 @@ try {
   run('/usr/bin/open', [...(foreground ? [] : ['-g']), '-a', bundle])
   const reopen = await waitFor('mac_reopen')
   assert.equal(reopen.action, foreground ? 'show' : 'none')
-  assert.equal(reopen.visible, foreground)
-  assert.equal(reopen.focused, foreground)
-  assert.equal(front() === previous, !foreground)
+  assertPresentation(reopen, foreground, previous)
   console.log(`${foreground ? 'Foreground' : 'Background'} reopen:`, reopen)
   await stop()
 
   const beforeStartup = front()
-  launch(!foreground, 'startup')
-  const startup = await waitFor('startup')
-  assert.equal(startup.action, foreground ? 'show' : 'show_inactive')
-  assert.equal(startup.visible, true)
-  assert.equal(startup.focused, foreground)
-  assert.equal(front() === beforeStartup, !foreground)
-  console.log(`${foreground ? 'Foreground' : 'Background'} startup:`, startup)
+  launch(true, 'startup')
+  const startup = await waitFor('startup', 'none')
+  assertPresentation(startup, false, beforeStartup)
+  console.log('Background startup:', startup)
+
+  if (foreground) {
+    run('/usr/bin/open', ['-a', bundle])
+    const resumed = await waitFor('startup', 'show')
+    assertPresentation(resumed, true, beforeStartup)
+    console.log('Deferred startup after activation:', resumed)
+    await stop()
+
+    const beforeColdLaunch = front()
+    launch(false, 'startup')
+    const cold = await waitFor('startup', 'show')
+    assertPresentation(cold, true, beforeColdLaunch)
+    console.log('Cold foreground startup:', cold)
+  }
 } finally {
   try {
     await stop()

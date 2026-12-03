@@ -1081,10 +1081,17 @@ const lookAssets = config.domain
 
 let ui: BrowserWindow | undefined
 const frontPolicy = new MatrixFrontPolicy()
+let startupPresentationPending = false
 
 // Register before readiness so window presentation can observe a cold foreground launch and a
 // subsequent switch to another app while the renderer is loading.
-app.on('did-become-active', () => frontPolicy.setMacAppActive(true))
+app.on('did-become-active', () => {
+  frontPolicy.setMacAppActive(true)
+
+  if (startupPresentationPending) {
+    raiseWindow('startup')
+  }
+})
 app.on('did-resign-active', () => frontPolicy.setMacAppActive(false))
 
 function raiseWindow(reason: MatrixFrontReason): boolean {
@@ -1095,11 +1102,7 @@ function raiseWindow(reason: MatrixFrontReason): boolean {
     return false
   }
 
-  if (action === 'show_inactive') {
-    ui.showInactive()
-
-    return true
-  }
+  startupPresentationPending = false
 
   if (ui.isMinimized()) {ui.restore()}
   ui.show()
@@ -26631,13 +26634,16 @@ async function start() {
     revealStartupLink = false
     raiseWindow('deep_link')
   } else if (deviceLaunch !== 'login_hidden' && !ui.isVisible()) {
+    // On macOS showInactive() can still order a window above the foreground app.
+    // Keep the initial window hidden until AppKit activates Atum.
+    startupPresentationPending = true
     raiseWindow('startup')
   }
 
-  // Time from the process's start to a visible window: the part of a cold start before the
-  // readiness gate's own steps, where a Keychain prompt waits (G1-13, G1-30).
+  const launchVisibility = ui.isVisible() ? 'window' : startupPresentationPending ? 'deferred' : 'hidden'
+  // Time from process start to the renderer's first presentation decision.
   console.warn(
-    `[Matrix] launch ${deviceLaunch === 'login_hidden' ? 'hidden' : 'window'} ms=${Math.round(process.uptime() * 1000)}`
+    `[Matrix] launch ${launchVisibility} ms=${Math.round(process.uptime() * 1000)}`
   )
 
   try {
@@ -26669,7 +26675,7 @@ async function start() {
 
     if (app.isPackaged && process.platform === 'darwin') {
       confirmHealthyStart({
-        hidden: deviceLaunch === 'login_hidden',
+        hidden: deviceLaunch === 'login_hidden' || startupPresentationPending,
         canRetire: canRetireBackup,
         home: app.getPath('home'),
         id: STAGED_APP_ID,

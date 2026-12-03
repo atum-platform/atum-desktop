@@ -18,7 +18,7 @@ export type MatrixFrontReason =
   /** A duplicate process launch without a link. */
   | 'second_instance'
 
-export type MatrixFrontAction = 'none' | 'show_inactive' | 'show' | 'steal'
+export type MatrixFrontAction = 'none' | 'show' | 'steal'
 
 /** A sign-in page waits up to 180 s for the person; redeeming the code takes a little longer. */
 export const MATRIX_BROWSER_RETURN_WINDOW_MS = 5 * 60_000
@@ -42,7 +42,7 @@ export function matrixFrontAction(reason: MatrixFrontReason, context: MatrixFron
   }
 
   if (reason === 'startup') {
-    return context.platform === 'darwin' && !context.macAppActive ? 'show_inactive' : 'show'
+    return context.platform === 'darwin' && !context.macAppActive ? 'none' : 'show'
   }
 
   if (DIRECT_ACTIONS.has(reason)) {
