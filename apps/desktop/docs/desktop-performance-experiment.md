@@ -421,3 +421,9 @@ The regression failed on the parent revision and passed with the change. An addi
 A regression reproduced an outgoing owner's “Sure” sequence continuing into the next account's Messages step after sign-out. Desktop now resets the onboarding choices when the Matrix identity changes. The Connections panel and the Work plan picker share the same account version. A delayed permission, plan or Google sign-in result must still belong to its original account before it can advance onboarding. Moving the Connections panel within the same account preserves its progress.
 
 One test switches accounts with a Mac permission outstanding and verifies that the next account receives neither a prompt nor first-learning authorization. Another completes a simulated Google sign-in after an account switch and verifies that it cannot enable a source for the new account.
+
+### Default welcome received across cold first sync in the local realm
+
+The runtime candidate repeated the production ordering against local MAS and Synapse. A new owner joined the default assistant’s private room and sent the welcome intent and its retry before the assistant started. On its first sync the candidate dispatched the latest intent once through the normal Matrix dispatcher. The owner observed one fixture reply linked to that event. A separate SQLite restart test interrupted the process after it saved the batch and before dispatch, then verified recovery with both rooms’ original event boundaries intact.
+
+This verifies delivery through cold first sync with a deterministic reply handler. Production acceptance still requires the matching provisioning code and runtime image, followed by a fresh signup displaying the automatic welcome without a reload. The local test used no paid inference and the VM was stopped.
