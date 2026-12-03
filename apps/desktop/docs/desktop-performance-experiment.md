@@ -326,3 +326,11 @@ The candidate is prepared locally. The shared production bridge and its TLS sett
 ### Production Matrix reader activation
 
 Platform PR 1001 merged after all eight checks passed on its final revision. The private gateway accepted the executor’s dedicated client certificate, forwarded the Matrix session route to Shell, and rejected requests without the certificate or with the wrong method or path. The activation installer verified the bridge, edge and tunnel and recorded a rollback snapshot. A credential-free executor probe then received HTTP 401 from the configured reader path. A successful live welcome still requires the new account to finish registration and its runtime to retrieve a session and answer in the managed room.
+
+### Managed room and runtime verified in a fresh Desktop signup
+
+A fresh signup completed its human challenge and email verification. Desktop's selected room matched the platform placement. Both automatic welcome events were in that room. Runtime preparation exposed a repeatable permissions conflict: the supervisor's restrictive umask had left two backup result drop-ins and the new owner's systemd slice at 0600, while the idempotent writer required 0644. The operator verified the exact non-secret contents, root ownership, regular file type and single hard link before correcting those three modes. Owner and backup preparation passed afterward, and the QA container started.
+
+After the welcome retry, the running QA agent attempted its configured model. The model client reported a connection error and an HTTP 503. The host model listener recorded process-verification failures in that window. The disposable owner had no legacy Matrix executor or controller enrollment. This narrows the next investigation to the native model listener's process binding for fresh managed agents. A visible assistant reply remains unverified.
+
+The QA placement and timers were stopped, the provider key retired, the native grants and runtime session revoked, and the test mailbox, temporary disk, storage escrow and backup probe objects removed. Final model usage and settlement were both zero. The deletion request for the disposable account was accepted for delivery.
