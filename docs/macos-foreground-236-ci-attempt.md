@@ -27,3 +27,25 @@ published with the push workflow skipped to preserve the single-run budget.
 The corrected preflight is authorized to run on a new disposable runner. The
 checkout includes the original product commit so the build can select and
 verify it before packaging.
+
+[Run 47141167864](https://github.com/atum-platform/atum-desktop/actions/runs/47141167864)
+on macOS 15.8.2 passed the corrected preflight. Aqua reported an active console,
+accessibility and event-posting permission. Finder became the frontmost app and
+its window was present in the WindowServer stack. Checkout and the clean build
+stamp verified the expected product revision, and the offline bundle assembled.
+
+| Case | Observed result |
+| --- | --- |
+| Electron foreground reopen | Passed. The reopen produced `show`, visible and focused. |
+| Electron background startup | Failed its expected-state wait. The next `open -g` produced `startup/show`, visible and focused, indicating the probe had already received activation. The run did not establish why. |
+| Electron activation after a deferred start and cold foreground start | Unreached after the background setup failed. |
+| Offline packaged cold foreground launch | The process was alive and active, with no normal candidate window in the on-screen stack and no matching startup/focus log within 18 seconds. The harness did not capture startup stderr, so the cause remains unknown. |
+| Offline packaged background reopen | The harness could not hide the candidate, so it never sent the background reopen. |
+| Offline packaged Dock click from hidden or minimized state | Hide failed and the window for minimization was unavailable. No Dock click was posted. |
+| Offline packaged validated link | Hide failed before the URL was sent. |
+| Offline packaged notification click | Unrun because the signed-out offline bundle had no live message or device notification source. |
+
+This run verifies that the hosted runner can expose a usable GUI. It does not
+establish a product failure from the offline package startup or complete
+foreground acceptance. The prior isolated background stacking proof still
+stands. Product code and the product PR remained unchanged.
