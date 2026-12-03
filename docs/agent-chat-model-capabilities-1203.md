@@ -93,3 +93,5 @@ The Mac placement fixture verifies the expanded managed Atum capability
 and the Medium default. All three affected suites passed locally against
 the vendored kit. This update also incorporates the latest Desktop main
 with the macOS activation fix.
+
+Integrated the Work 0.1.27 pin from main for combined hosted checks.
