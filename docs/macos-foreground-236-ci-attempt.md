@@ -65,3 +65,12 @@ in normal release-candidate acceptance.
 built and ad hoc signed both bundles. Electron Builder used the configured
 executable name for the bundle directory. The launch test now discovers the
 single built bundle and verifies its identifier before opening it.
+
+[Run 47143909981](https://github.com/atum-platform/atum-desktop/actions/runs/47143909981)
+opened the base sign-in window. The candidate started, briefly became active,
+and stalled before the renderer's presentation decision. Both logged the same
+missing bundled runtime warning. The test could not retire the base process with
+SIGTERM and therefore never reached either variant's later scenarios. Different
+ad hoc signatures also reused Electron's Atum Safe Storage Keychain service.
+The next comparison retires only the test bundle's own PID and gives each
+scenario a fresh runner-local Keychain so those inputs cannot leak between cases.

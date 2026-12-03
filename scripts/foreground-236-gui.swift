@@ -77,6 +77,7 @@ case "state":
     let occlusion = onScreenOwners()
     let minimized = canAX && windows(app).contains { attr($0, kAXMinimizedAttribute) as? Bool == true }
     emit(["running": true, "pid": app.processIdentifier, "active": front?.processIdentifier == app.processIdentifier,
+          "frontmostBundle": front?.bundleIdentifier ?? "",
           "hidden": app.isHidden, "onScreen": occlusion.contains(app.processIdentifier),
           "topNormal": occlusion.first == app.processIdentifier, "minimized": minimized,
           "canPost": canPost, "accessibility": canAX])

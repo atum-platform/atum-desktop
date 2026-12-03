@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
@@ -98,7 +99,11 @@ async function stop() {
   const current = state()
   if (!current.running) return
   process.kill(current.pid, 'SIGTERM')
-  const stopped = await waitFor(s => !s.running, 6000)
+  let stopped = await waitFor(s => !s.running, 3000)
+  if (!stopped.ok && state().pid === current.pid) {
+    process.kill(current.pid, 'SIGKILL')
+    stopped = await waitFor(s => !s.running, 6000)
+  }
   assert(stopped.ok, 'the isolated test app remained running after SIGTERM')
 }
 
@@ -111,6 +116,35 @@ const payload = Buffer.from(JSON.stringify({
 })).toString('base64url')
 const link = `atum://message/v1/${payload}`
 let failures = 0
+const security = (...args) => {
+  try {
+    return execFileSync('/usr/bin/security', args, {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim()
+  } catch {
+    // The ephemeral keychain password appears in two command argument lists.
+    throw new Error(`runner keychain setup failed: ${args[0]}`)
+  }
+}
+const keychainList = () => [...security('list-keychains', '-d', 'user').matchAll(/"([^"]+)"/gu)].map(value => value[1])
+const originalKeychains = keychainList()
+const originalDefault = security('default-keychain', '-d', 'user').replace(/^"|"$/gu, '')
+
+function freshKeychain(name) {
+  const file = path.join(output, `${name}.keychain-db`)
+  const password = randomBytes(18).toString('hex')
+  security('create-keychain', '-p', password, file)
+  security('unlock-keychain', '-p', password, file)
+  security('list-keychains', '-d', 'user', '-s', file)
+  security('default-keychain', '-d', 'user', '-s', file)
+  return file
+}
+
+function restoreKeychain(file) {
+  security('list-keychains', '-d', 'user', '-s', ...originalKeychains)
+  security('default-keychain', '-d', 'user', '-s', originalDefault)
+  security('delete-keychain', file)
+}
 
 function closedDiagnostics(logPosition, stderr, stdout) {
   return {
@@ -125,10 +159,12 @@ async function scenario(name, perform) {
   const stderr = path.join(output, `${name}.stderr`)
   const stdout = path.join(output, `${name}.stdout`)
   const logPosition = read(logs).length
-  const logContains = message => read(logs).slice(logPosition).includes(message)
+  const logContains = message => read(logs).slice(logPosition).includes(message) || read(stderr).includes(message)
+  let keychain
   try {
     await stop()
     finder()
+    keychain = freshKeychain(name)
     const launch = ({ background = false, url } = {}) => run('/usr/bin/open', [
       ...(background ? ['-g'] : []), '-n', '-a', app,
       '--stdout', stdout, '--stderr', stderr, '--env', 'ELECTRON_RUN_AS_NODE=',
@@ -141,7 +177,11 @@ async function scenario(name, perform) {
     failures++
     result(name, 'FAIL', { error: error.message, state: state(), ...closedDiagnostics(logPosition, stderr, stdout) })
   } finally {
-    await stop()
+    try {
+      await stop()
+    } finally {
+      if (keychain) restoreKeychain(keychain)
+    }
   }
 }
 
