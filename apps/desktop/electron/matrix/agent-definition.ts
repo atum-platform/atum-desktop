@@ -72,6 +72,8 @@ export interface MatrixAgentDefinitionRecord extends AtumPortableAssistantRecord
   runtime?: 'hermes'
   /** Whether the platform can advance the default assistant's cloud signup on another roster read. */
   cloudSignupPending?: boolean
+  /** The managed default's private room, or null while the platform prepares it. */
+  managedSignupRoomId?: string | null
   /** Its hire (atum.agent-hire/1): absent when free, else `active` or `paused` with the price. */
   hire?: MatrixAgentHire
 }
@@ -677,6 +679,9 @@ function parseAgentRecord(value: unknown, label?: string, allowRetired = false):
     : row.cloud_signup === 'placed' || row.cloud_signup === 'no_offer' || row.cloud_signup === 'consent_mismatch'
       ? false
       : undefined
+  const managedSignupRoomId = typeof row.roomId === 'string' && /^![^\s\p{Cc}]{1,1023}$/u.test(row.roomId)
+    ? row.roomId
+    : cloudSignupPending === true ? null : undefined
 
   return {
     ...assistant,
@@ -686,6 +691,9 @@ function parseAgentRecord(value: unknown, label?: string, allowRetired = false):
     ...(row.answering === 'cloud' || row.answering === 'local' ? { answering: row.answering } : {}),
     ...(row.runtime === 'hermes' ? { runtime: 'hermes' as const } : {}),
     ...(assistant.isDefault && cloudSignupPending !== undefined ? { cloudSignupPending } : {}),
+    ...(assistant.isDefault && (row.runtime === 'hermes' || cloudSignupPending !== undefined) && managedSignupRoomId !== undefined
+      ? { managedSignupRoomId }
+      : {}),
     ...(hire === undefined ? {} : { hire })
   }
 }

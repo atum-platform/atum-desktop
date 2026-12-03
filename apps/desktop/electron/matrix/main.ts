@@ -7436,6 +7436,11 @@ function cloudModelView(principal: string) {
 
 /** The person's agents for the window, the default first (§2.4). */
 function agentViews(): MatrixAgentView[] {
+  const scope = account.appScope()
+  const signupAgent = scope && hireRoster?.scope.accountKey === scope.accountKey && hireRoster.scope.generation === scope.generation
+    ? hireRoster.roster.find(record => record.isDefault && record.status === 'active')
+    : undefined
+
   return allAgents().flatMap(each => {
     // A retired physical root remains only as inert local custody for historical rooms.
     if (each.closed) {
@@ -7480,6 +7485,10 @@ function agentViews(): MatrixAgentView[] {
             ...(each.hire ? { hire: each.hire } : {}),
             ...(hosts.get(each.role)?.profile?.userId === userId ? { profile: hosts.get(each.role)!.profile } : {}),
             isDefault: each === productAgent(),
+            ...(isCloudAgent(each) && macRole !== 'answering' &&
+              signupAgent?.principal === principal && signupAgent.managedSignupRoomId !== undefined
+              ? { managedSignupRoomId: signupAgent.managedSignupRoomId }
+              : {}),
             ready: matrixAgentAnswerReady({
               cloudRoute: isCloudAgent(each),
               role: macRole,

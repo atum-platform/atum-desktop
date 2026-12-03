@@ -6914,9 +6914,13 @@ function MatrixRoster({
       // A chat holding unread messages comes first: that is where the nudge points. Before
       // the one-conversation feature is enabled, preserve the existing fresh-chat behaviour.
       const preferred = agentRooms.find(room => room.id === preferredRoomId)?.id
+      const signupRoom = !fresh && agent?.isDefault && !connectsHere && snapshot.firstRunMarker === 'unseen' &&
+        (snapshot.firstRunWelcome === 'unseen' || snapshot.firstRunWelcome === 'open')
+        ? agentRooms.find(room => room.id === agent.managedSignupRoomId)?.id
+        : undefined
 
       const existingRoomId =
-        fresh && agentResolution.source === 'legacy' ? undefined : (preferred ?? pendingRoomId ?? agentRoom?.id)
+        fresh && agentResolution.source === 'legacy' ? undefined : (preferred ?? signupRoom ?? pendingRoomId ?? agentRoom?.id)
 
       if (existingRoomId) {
         await runMatrixCommand({ kind: 'select', roomId: existingRoomId })
@@ -7008,6 +7012,18 @@ function MatrixRoster({
       landed.current = true
       void runMatrixCommand({ kind: 'select', roomId: lastChat }).catch(() => {})
 
+      return
+    }
+
+    // Let a first managed signup use its own joined room before opening a fallback.
+    // The shell and its Connections remain available while the room catches up.
+    if (
+      primaryAgent?.answering === 'cloud' && primaryAgent.macRole !== 'answering' &&
+      primaryAgent.managedSignupRoomId !== undefined && snapshot.firstRunMarker === 'unseen' &&
+      (snapshot.firstRunWelcome === 'unseen' || snapshot.firstRunWelcome === 'open') &&
+      !snapshot.rooms.some(room => room.id === primaryAgent.managedSignupRoomId &&
+        isAssistantRoom(room, snapshot.identity?.userId, primaryAgent.userId))
+    ) {
       return
     }
 

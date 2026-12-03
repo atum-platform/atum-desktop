@@ -29,6 +29,17 @@ export function matrixFirstRunPlace(snapshot: MatrixSnapshot, roomId?: string): 
   }
 
   const chats = snapshot.rooms.filter(room => isAssistantRoom(room, snapshot.identity?.userId, assistant))
+  const managedRoomId = primary?.answering === 'cloud' && primary.macRole !== 'answering'
+    ? primary.managedSignupRoomId
+    : undefined
+
+  if (managedRoomId !== undefined) {
+    // A fallback chat can remain visible while the authoritative room arrives in Matrix sync.
+    // Never address the welcome to it on the managed route.
+    return roomId
+      ? roomId === managedRoomId && chats.some(chat => chat.id === roomId)
+      : chats.length === 0
+  }
 
   return roomId ? chats.length === 1 && chats[0]!.id === roomId : chats.length === 0
 }

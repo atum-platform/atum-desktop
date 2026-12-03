@@ -31,6 +31,7 @@ import type { DesktopLocale } from './desktop-locale'
 import type { MatrixExecutionPolicyBridge, MatrixExecutionPolicyView } from './execution-policy'
 import type { LookPackPublished, LookRoomAccountData } from './look-pack'
 import type { MatrixAgentDeskBridge } from './matrix-agent-desk'
+import type { MatrixAgentScreenBridge } from './matrix-agent-screen'
 import type { MatrixAgentSourcesBridge } from './matrix-agent-sources'
 import type { MatrixAliasBridge } from './matrix-aliases'
 import type { MatrixAppConnectionState } from './matrix-apps'
@@ -185,6 +186,8 @@ export interface MatrixRoom {
   plainAgent?: boolean
   /** Immutable standard m.room.create type, projected by the SDK. */
   roomType?: string
+  /** Display classification for the platform's untyped, verified private signup room. */
+  managedSignupRoom?: true
   /** A plain Team Space channel's creation binding; display hint only (native rechecks the room).
    * `managerUserId` is the immutable create-event sender: the declared service identity stays out
    * of people surfaces. Optional only for compatibility with older desktop snapshots. */
@@ -976,6 +979,8 @@ export interface MatrixAgentHomeBridge {
  * §2.4), for display: the default agent first. */
 export interface MatrixAgentView {
   conversation?: MatrixConversationView
+  /** The platform's private signup room, or null while its first placement is pending. */
+  managedSignupRoomId?: string | null
   principal: string
   userId: string
   /** Current owner-authorized domain record, for per-agent Store delivery. */
@@ -2173,7 +2178,7 @@ export interface MatrixSubscriptionsBridge {
 }
 
 export interface MatrixUiBridge {
-  agentScreen?: import('./matrix-agent-screen').MatrixAgentScreenBridge
+  agentScreen?: MatrixAgentScreenBridge
   /** Closed renderer failure diagnostics written by main to main.log; never message text or ids. */
   windowFailureDiagnostic?(value: MatrixWindowFailureDiagnostic): void
   awareness?: MatrixAwarenessBridge

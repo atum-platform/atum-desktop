@@ -53,6 +53,23 @@ describe('whether an account is new, for its first run', () => {
     expect(matrixFirstRunEligibility({ ...fresh, rooms: [chat('!primary:test', 'started')] })).toBe('existing')
   })
 
+  it('keeps the managed welcome off a fallback chat before and after the platform room arrives', () => {
+    const fallback = chat('!fallback:test', 'none')
+    const managed = chat('!managed:test', 'none')
+    const open: MatrixSnapshot = {
+      ...account, firstRunOpen: true, firstRunWelcome: 'open', rooms: [fallback],
+      agents: [{ ...account.agents![0]!, answering: 'cloud', managedSignupRoomId: null }]
+    }
+    expect(matrixFirstRunPlace(open, fallback.id)).toBe(false)
+    const placed = {
+      ...open,
+      rooms: [fallback, managed],
+      agents: [{ ...open.agents![0]!, managedSignupRoomId: managed.id }]
+    }
+    expect(matrixFirstRunPlace(placed, fallback.id)).toBe(false)
+    expect(matrixFirstRunPlace(placed, managed.id)).toBe(true)
+  })
+
   it('is an existing account once its primary has any dialogue, so the welcome never lands above history', () => {
     // A cloud-first account from before the welcome existed: no folder answer, a week of chat.
     expect(matrixFirstRunEligibility({ ...account, rooms: [chat('!first:test', 'started')] })).toBe('existing')

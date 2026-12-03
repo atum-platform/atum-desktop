@@ -13199,6 +13199,35 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(bridge.sendTurn).not.toHaveBeenCalled()
     })
 
+    it('sends the managed welcome only to the platform room when a fallback chat already exists', async () => {
+      const agent = { ...cloudFresh.agents![0]!, answering: 'cloud' as const, managedSignupRoomId: null }
+      const fallback = {
+        ...cloudFresh.rooms.find(room => room.id === cloudFresh.roomId)!,
+        agentPrincipal: agent.principal
+      }
+      const pending: MatrixSnapshot = {
+        ...cloudFresh, assistant: undefined, rooms: [fallback], roomId: fallback.id, agents: [agent]
+      }
+      const { bridge, emit } = fixture(async () => pending)
+      const seed = 'io.atum.first-run.greeting/1 en Minh'
+      emit(pending)
+      act(() => $firstRunPick.set({ kind: 'atum' }))
+      await screen.findByRole('textbox', { name: 'Message Atum Bot' })
+      expect(seedSends(bridge, seed)).toHaveLength(0)
+
+      const managed = {
+        ...fallback, id: '!managed:test', roomType: undefined,
+        encrypted: false, plainAgent: true, managedSignupRoom: true as const
+      }
+      emit({ ...pending, rooms: [fallback, managed], roomId: managed.id,
+        agents: [{ ...agent, managedSignupRoomId: managed.id }] })
+      await waitFor(() => expect(bridge.command).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'send', roomId: managed.id, body: seed })
+      ))
+      expect(seedSends(bridge, seed)).toHaveLength(1)
+      expect(bridge.sendTurn).not.toHaveBeenCalled()
+    })
+
     it('opens its first chat on the same welcome and Atum asks card', async () => {
       const firstRun = { allow: vi.fn(async () => {}), decline: vi.fn(async () => {}), finish: vi.fn(async () => {}) }
       const { bridge, emit } = fixture(async () => cloudFresh)
