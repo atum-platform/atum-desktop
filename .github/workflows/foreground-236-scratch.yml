@@ -1,0 +1,54 @@
+name: macOS foreground acceptance for 236
+on:
+  push:
+    branches: [test/macos-foreground-236-20261203]
+permissions:
+  contents: read
+jobs:
+  foreground:
+    runs-on: macos-15
+    timeout-minutes: 18
+    env:
+      PRODUCT_REVISION: 7188f6529cb7e040bf17d922b49a5626d4e59aa0
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the disposable GUI and select the exact product revision
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sw_vers
+          df -h "$RUNNER_TEMP"
+          cp scripts/foreground-236-{gui.swift,packaged.mjs} "$RUNNER_TEMP/"
+          xcrun swiftc "$RUNNER_TEMP/foreground-236-gui.swift" -o "$RUNNER_TEMP/foreground-236-gui"
+          "$RUNNER_TEMP/foreground-236-gui" capabilities
+          git switch --detach "$PRODUCT_REVISION"
+          test "$(git rev-parse HEAD)" = "$PRODUCT_REVISION"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install locked client dependencies
+        run: |
+          npm ci --ignore-scripts
+          node node_modules/electron/install.js
+      - name: Run the existing foreground and background probe
+        id: probe
+        continue-on-error: true
+        run: |
+          open -a Finder "$RUNNER_TEMP"
+          node apps/desktop/scripts/window-focus-mac.mjs --foreground
+      - name: Build exact product code for an offline app bundle
+        run: npm run build --workspace apps/desktop
+      - name: Exercise the packaged launch and available GUI actions
+        id: packaged
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/foreground-236-packaged.mjs"
+      - name: Propagate probe or packaged test failures
+        if: always()
+        env:
+          PROBE: ${{ steps.probe.outcome }}
+          PACKAGED: ${{ steps.packaged.outcome }}
+        run: |
+          printf 'Existing probe: %s; packaged checks: %s\n' "$PROBE" "$PACKAGED"
+          test "$PROBE" = success && test "$PACKAGED" = success
