@@ -52,6 +52,19 @@ describe('the Work store', () => {
     expect($work.get()?.view).toBe('off')
   })
 
+  it.each(['old snapshot', 'failure'])('keeps a provider update ahead of a late initial %s', async outcome => {
+    const work = bridge(async () => {
+      if (outcome === 'failure') {throw new Error('unavailable')}
+      return { ...READY, view: 'starting' }
+    })
+    const disconnect = connectWorkBridge(work.value)
+    const ready = { ...READY, plansReady: true, planStatusRevision: 2 }
+    work.emit(ready)
+    await Promise.resolve()
+    expect($work.get()).toBe(ready)
+    disconnect()
+  })
+
   it('closes the band when the page closes', () => {
     setWorkActive(true)
     setWorkActive(false)

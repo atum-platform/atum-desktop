@@ -199,6 +199,13 @@ export function useFirstRunSources({
     }
   }, [bridge?.agentSources, bridge?.folderAccess, read])
 
+  useEffect(() => {
+    if (!readFailed || !bridge?.agentSources) {return}
+    const retry = () => { void read() }
+    window.addEventListener('focus', retry)
+    return () => window.removeEventListener('focus', retry)
+  }, [bridge?.agentSources, read, readFailed])
+
   const projected = useMemo(() => (view ? projectMatrixKnowledgeSourceRows(view) : []), [view])
 
   const startLearning = useCallback(async () => {
@@ -428,7 +435,7 @@ export function useFirstRunSources({
 
   const rows = useMemo<FirstRunSourceRow[]>(() => {
     const folders = folderView?.folders
-      .filter(folder => matrixFolderAccessSelection(folderView).has(folder.id))
+      .filter(folder => folder.shared)
       .map(folder => ({ kind: folder.kind, ...(folder.name ? { name: folder.name } : {}) }))
 
     return projected
@@ -523,7 +530,9 @@ export function useFirstRunSources({
       return
     }
 
-    const permission = (await bridge.permissions?.status().catch(() => null)) ?? null
+    const permission = rows.some(row => row.kind === 'messages' && row.state === 'connect')
+      ? await bridge.permissions?.status().catch(() => null)
+      : null
     const shared = folderView?.folders.filter(folder => folder.shared) ?? []
 
     const facts: FirstRunAutoFacts = {
@@ -532,26 +541,39 @@ export function useFirstRunSources({
       googleConnected: googleAssistant?.state === 'ready'
     }
 
-    for (const row of rows) {
-      if (live.current && firstRunAutoConnectable(row, facts)) {
-        await setGate(row.gate, false)
+    const gates = rows.filter(row => firstRunAutoConnectable(row, facts)).map(row => row.gate)
+    if (!live.current || !gates.length) {return}
+
+    if (bridge.agentSources.enable && gates.length > 1) {
+      try {
+        const next = await bridge.agentSources.enable(gates)
+        if (!live.current) {return}
+        setView(next)
+        for (const gate of gates) {
+          if (next.gates[gate]) {connectedHere.current++}
+          step(gate, next.gates[gate] ? 'done' : 'unavailable')
+        }
+      } catch {
+        for (const gate of gates) {step(gate, 'unavailable')}
       }
+      return
+    }
+
+    for (const gate of gates) {
+      if (live.current) {await setGate(gate, false)}
     }
   }, [bridge?.agentSources, bridge?.permissions, folderView, googleAssistant?.state, rows, setGate])
 
   return {
     rows,
-    loading: Boolean(bridge?.agentSources) && !view && !readFailed,
     /** The rows and this Mac's folder facts are read: the automatic pass can decide. */
-    settled: (!bridge?.agentSources || Boolean(view) || readFailed) && (!bridge?.folderAccess || folderSettled),
-    readFailed,
+    settled: (!bridge?.agentSources || Boolean(view)) && (!bridge?.folderAccess || folderSettled),
     failed,
     connect,
     autoConnect,
     admitLearning,
     openFullDiskSettings,
     relaunch,
-    skipRest,
-    retryRead: read
+    skipRest
   }
 }

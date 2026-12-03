@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { firstRunAutoConnectable } from '@/matrix/first-run-sources'
 
+import type { MatrixAgentSourcesView } from '../../../shared/matrix-agent-sources'
 import type { MatrixNativeSshView } from '../../../shared/matrix-native-mac'
 
 import { FirstRunConnections, firstRunEffectivePresentation, firstRunJoin, firstRunMacReachRow, firstRunPendingSteps, firstRunProgressLine, firstRunRows } from './first-run-connections'
@@ -260,6 +261,30 @@ describe('the automatic pass', () => {
 
     expect(firstRunAutoConnectable({ kind: 'unknown', state: 'connect', status: 'ready' }, none)).toBe(true)
     expect(firstRunAutoConnectable({ kind: 'unknown', state: 'connect', status: 'not_connected' }, all)).toBe(false)
+  })
+
+  it('recovers a failed source read on focus and automatically enables only authorized rows', async () => {
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [],
+      sources: [['google.mail', 'google'], ['mac.location', 'location'], ['mac.browser-history', 'browser']].map(
+        ([kind, optOutGate]) => ({ kind, optOutGate, grantable: true, status: 'ready', availability: 'available' })
+      )
+    }
+    const read = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(initial)
+    const enable = vi.fn(async () => ({ ...initial, gates: { ...initial.gates, google: true, location: true } }))
+    const set = vi.fn()
+    render(<I18nProvider initialLocale="en">
+      <FirstRunConnections bridge={{ agentSources: { read, enable, set } }} googleAssistant={{ state: 'ready' }}
+        learningOffered presentation="hidden" />
+    </I18nProvider>)
+    await waitFor(() => expect(read).toHaveBeenCalledOnce())
+    expect(enable).not.toHaveBeenCalled()
+    await waitFor(() => {
+      fireEvent.focus(window)
+      expect(enable).toHaveBeenCalledExactlyOnceWith(['google', 'location'])
+    })
+    expect(set).not.toHaveBeenCalled()
   })
 
   it('never imports the browser by itself, and never reconnects a row the person skipped', () => {

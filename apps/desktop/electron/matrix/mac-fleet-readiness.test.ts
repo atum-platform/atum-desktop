@@ -17,7 +17,7 @@ it('projects the real reads-disabled advertisement into native FDA status and un
   }, 100_001)
   const settings = new MatrixAgentSourceSettings({ scope: () => ({ accountKey: 'account', generation: 1 }),
     gates: () => ({ ...consent, team_spaces: true }), facts: () => ({ mac: true, fullDisk: 'not-granted', googleConnected: true }),
-    macs: () => macs, commit: () => { throw new Error('read-only fixture') }, sync: () => {} })
+    macs: () => macs, save: async () => { throw new Error('read-only fixture') } })
   const view = await settings.read()
   expect(view.sources.find(source => source.optOutGate === 'messages')).toMatchObject({ status: 'needs_permission', permission: 'fullDisk' })
   expect(view.macs.find(mac => mac.id === 'unknown')?.state).toBe('not_connected')

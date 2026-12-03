@@ -132,7 +132,7 @@ import {
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import type { MatrixHostAgentControl } from '../../shared/matrix-agent-desk'
 import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
-import { MATRIX_AGENT_SOURCES_IPC } from '../../shared/matrix-agent-sources'
+import { MATRIX_AGENT_SOURCES_IPC, type MatrixAgentSourceGate } from '../../shared/matrix-agent-sources'
 import { matrixAgentStatusText, matrixCheckingLine } from '../../shared/matrix-agent-status-copy'
 import { appBotTurnRefusal } from '../../shared/matrix-app-bot-failure'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
@@ -13521,23 +13521,27 @@ function commitMacSourceConsent(source: Parameters<MacSourcesConsentStore['set']
   return saved
 }
 
-function commitPendingMacSourceOff(gate: Parameters<MatrixAccountSourceGates['set']>[0]): void {
+function commitPendingMacSourceOff(gate: MatrixAgentSourceGate): void {
   const source = gate === 'team_spaces' ? 'teamSpaces' : gate
   commitMacSourceConsent(source, false)
   macSourcesConsentStore().queueNarrow(source)
 }
 
-async function setMacSourceConsent(source: Parameters<MacSourcesConsentStore['set']>[0], enabled: boolean) {
-  const gate = source === 'teamSpaces' ? 'team_spaces' : source
-
-  if (sourceGateSync) {await sourceGateSync.set(gate, enabled)}
-  else if (!enabled) {commitPendingMacSourceOff(gate)}
-  else {
-    commitMacSourceConsent(source, true)
-    macSourcesConsentStore().clearPendingNarrow([source])
+async function saveAccountSourceChoice(gate: MatrixAgentSourceGate | MatrixAgentSourceGate[], enabled: boolean) {
+  if (sourceGateSync) {
+    await sourceGateSync.set(gate, enabled)
+    return
   }
 
-  return macSourcesConsentStore().read()
+  for (const item of Array.isArray(gate) ? gate : [gate]) {
+    if (enabled) {
+      const source = item === 'team_spaces' ? 'teamSpaces' : item
+      commitMacSourceConsent(source, true)
+      macSourcesConsentStore().clearPendingNarrow([source])
+    } else {
+      commitPendingMacSourceOff(item)
+    }
+  }
 }
 
 function shownOnThisMac(): boolean {
@@ -19796,7 +19800,10 @@ async function start() {
   registerMatrixMacSourcesIpc(ipcMain, {
     assertTrusted: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
     read: () => macSourcesConsentStore().read(),
-    set: setMacSourceConsent
+    set: async (source, enabled) => {
+      await saveAccountSourceChoice(source === 'teamSpaces' ? 'team_spaces' : source, enabled)
+      return macSourcesConsentStore().read()
+    }
   })
   registerMatrixFolderAccessIpc(ipcMain, {
     assertTrusted: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
@@ -19850,14 +19857,7 @@ async function start() {
         announceSourceChoicesChanged()
         void reconcileDeviceControl(true)
       },
-      commit: (gate, enabled) => macSourceGates(commitMacSourceConsent(
-        gate === 'team_spaces' ? 'teamSpaces' : gate,
-        enabled
-      )),
-      save: async (gate, enabled) => {
-        await setMacSourceConsent(gate === 'team_spaces' ? 'teamSpaces' : gate, enabled)
-      },
-      sync: () => sourceGateSync?.reconcile()
+      save: saveAccountSourceChoice
     })
   })
   registerMatrixPermissions(ipcMain, {

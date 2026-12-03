@@ -109,6 +109,23 @@ describe('first-run automatic pick', () => {
     expect($firstRunPick.get()).toEqual({ kind: 'plan', plan: 'claude', model: 'claude-sonnet-5-5' })
   })
 
+  it('selects a confirmed native subscription while the lower-priority account lookup is pending', async () => {
+    const work = fakeWork({ labels: { codex: { state: 'ready', label: 'ChatGPT Plus' } }, connected: { codex: CODEX_MODELS } })
+    let release!: () => void
+    const accountRead = new Promise<void>(resolve => { release = resolve })
+    const run = runFirstRunAutoPick({
+      work: work.bridge, agents: AGENTS,
+      subscriptions: { status: async () => { await accountRead; return { scope: 'account', providers: [] } } }
+    })
+    try {
+      await vi.waitFor(() => expect($firstRunPick.get()).toEqual({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' }))
+      expect(work.selections[PRIMARY]?.plan).toBe('codex')
+    } finally {
+      release()
+      await run
+    }
+  })
+
   it('moves every mounted picker chip for the agent at once', async () => {
     const key = agentPlansKey('room-1', PRIMARY)
     settleAgentPlansRead(beginAgentPlansRead(key), { published: true, plans: {}, selection: null })

@@ -244,7 +244,7 @@ export class MatrixAccountSourceGates {
 
     return { id, snapshot, current }
   }
-  async set(gate: AgentSourceGate, enabled: boolean): Promise<void> {
+  async set(gate: AgentSourceGate | AgentSourceGate[], enabled: boolean): Promise<void> {
     this.mutations++
 
     try {
@@ -255,10 +255,11 @@ export class MatrixAccountSourceGates {
       if (!this.mutations && this.deps.pending().length) {this.reconcile()}
     }
   }
-  private async setChoice(gate: AgentSourceGate, enabled: boolean): Promise<void> {
+  private async setChoice(gate: AgentSourceGate | AgentSourceGate[], enabled: boolean): Promise<void> {
+    if (Array.isArray(gate) && !enabled) {throw new Error('source_gates_invalid')}
     this.stop()
 
-    if (!enabled) {
+    if (!enabled && !Array.isArray(gate)) {
       this.deps.off(gate)
       this.deps.changed?.()
       this.reconcile()
@@ -268,19 +269,23 @@ export class MatrixAccountSourceGates {
 
     const abort = new AbortController()
     this.active = abort
+    const choices = Array.isArray(gate) ? gate : [gate]
     const state = await this.refresh(abort.signal, ++this.generation)
 
+    const gates = { ...(state?.snapshot.gates ?? this.deps.gates()) }
+    for (const choice of choices) {gates[choice] = true}
+
     if (!state) {
-      // First run without an assistant: retain the local choice for later import.
-      this.deps.clearPending([gate])
-      this.deps.apply({ ...this.deps.gates(), [gate]: true })
+      // First run without an assistant: retain the local choices for later import.
+      this.deps.clearPending(choices)
+      this.deps.apply(gates)
       this.deps.changed?.()
 
       return
     }
 
     await this.deps.write(state.id, { profile: 'atum.agent-source-gates/2', requestId: randomUUID(),
-      expectedRevision: state.snapshot.revision, mode: 'set', gates: { ...state.snapshot.gates, [gate]: true } }, abort.signal)
+      expectedRevision: state.snapshot.revision, mode: 'set', gates }, abort.signal)
 
     state.current()
     const result = await this.deps.read(state.id, abort.signal)
@@ -292,6 +297,6 @@ export class MatrixAccountSourceGates {
     this.deps.apply(result.gates)
     this.deps.changed?.()
 
-    if (!result.gates[gate]) {throw new Error('source_gates_set_refused')}
+    if (!Array.isArray(gate) && !result.gates[gate]) {throw new Error('source_gates_set_refused')}
   }
 }

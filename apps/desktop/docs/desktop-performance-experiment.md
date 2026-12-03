@@ -390,3 +390,20 @@ Before signup, one temporary slot was held on the existing executor with general
 **Recovery after reopening the window passed.** The operator reloaded the same signed-in Desktop window after runtime startup. No message was typed and the Retry button was never pressed. Desktop sent a third automatic intent. The generated card appeared, and the room contained a welcome from the exact default assistant with a Matrix reply relation to an automatic intent. That response introduced the assistant and asked whether the person wanted help building a profile. This test establishes the recovery path; closing the cold-start defect requires delivery of the pending welcome across the first-sync boundary.
 
 Model settlement was **$0.004315**. The runtime, disk, model key, escrow, both backup timers and four backup object versions were removed or retired. The provider APIs confirmed mailbox teardown. Final admission and usage checks showed zero enabled placement hosts, active QA keys, running QA runtimes, admission schedules and windows. QA sign-in grants and the browser session were revoked, the local profile was removed, and the disposable account deletion request was accepted for delivery.
+
+### Desktop first-run subscription detection and source setup
+
+The primary assistant now settles on an eligible native Work subscription as soon as its local plan, consent and selection are confirmed. The account's OpenCode Go lookup starts concurrently and still supplies both the Connections status and the fallback when higher-priority routes are unavailable. A late initial Work projection or a failed initial read cannot replace a newer provider update. Completing a provider sign-in refreshes the account connection view once at the transition.
+
+For already-authorized sources the first-run panel sends the eligible choices together through the existing trusted IPC handler. Main updates the account's existing full source record with its observed revision and confirms the resulting choices. Manual switches and older bridges retain the single-switch path. Google authorization, folder selection, Full Disk Access and Remote Login still use their existing user-facing flows. A failed initial source read leaves the automatic pass available and a window-focus event retries the read. The folder list reads each row's saved sharing flag directly. The settings projection now uses the same production save callback throughout.
+
+| Measured Desktop path | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Paid ChatGPT detected, navigation through orientation dismissal to visible automatic welcome | 1,794 ms | 531 ms | 3.38× |
+| Enable five already-authorized sources and return their confirmed native settings | 169 ms | 34 ms | 4.95× |
+
+The browser comparison used the renderer at `dce80421` and the candidate, fresh Chromium profiles, one warm-up and seven measured launches per build in alternating order. A fixture delayed the lower-priority account subscription lookup by 1,200 ms. Both builds selected the same Codex Sol model and displayed the fixture assistant's own welcome. These timings cover Desktop orchestration under that delay. Identity-provider latency, human consent time and live inference are outside the measurement.
+
+The native comparison used the real settings projection and account source synchronizer with a five-millisecond simulated service operation. Both paths ended with exactly the same five switches enabled and browser import off. The sequential and grouped paths used 35 and seven service calls respectively, with nine samples per path.
+
+All 22 Connections panel screenshots matched pixel for pixel against the parent. Twenty of 22 full-window images also matched exactly. The two Google cases differed outside the panel in the clock and lower window chrome, including the animated pet. The 113 focused native tests included both installed Work binary checks. Desktop typechecking, the canonical build and changed-file lint passed.

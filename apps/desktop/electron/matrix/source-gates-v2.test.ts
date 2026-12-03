@@ -46,6 +46,16 @@ describe('account gate takeover', () => {
     expect(h.write.mock.calls.filter(call => call[1].mode === 'narrow')).toHaveLength(1)
     expect(h.write.mock.calls.filter(call => call[1].mode === 'set').every(call => call[1].mergeId === undefined)).toBe(true)
   })
+  it('enables several first-run gates in one versioned write and keeps unrelated opt-outs', async () => {
+    const h = harness()
+    await h.service.set('browser', false)
+    await h.service.refreshRead()
+    await h.service.set(['google', 'folders', 'messages'], true)
+    const writes = h.write.mock.calls.filter(([, input]) => input.mode === 'set')
+    expect(writes).toHaveLength(1)
+    expect(writes[0][1].gates).toMatchObject({ google: true, folders: true, messages: true, browser: false })
+    expect(h.applied.at(-1)).toEqual(writes[0][1].gates)
+  })
   it('turns OFF immediately offline and flushes pending narrowing before any server apply', async () => {
     vi.useFakeTimers()
     const h = harness()

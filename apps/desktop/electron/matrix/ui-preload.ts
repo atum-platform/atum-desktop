@@ -334,6 +334,7 @@ const bridge: MatrixUiBridge = {
     read: () => ipcRenderer.invoke(MATRIX_AGENT_SOURCES_IPC.read),
     presented: () => ipcRenderer.invoke(MATRIX_AGENT_SOURCES_IPC.presented),
     set: (gate, enabled) => ipcRenderer.invoke(MATRIX_AGENT_SOURCES_IPC.set, gate, enabled),
+    enable: gates => ipcRenderer.invoke(MATRIX_AGENT_SOURCES_IPC.set, gates, true),
     subscribe: listener => {
       const receive = () => listener()
       ipcRenderer.on(MATRIX_AGENT_SOURCES_IPC.changed, receive)

@@ -44,7 +44,7 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
   }, [userId])
 
   const connectDone = progress?.phase === 'done'
-  const workView = work ? JSON.stringify(work.view) : ''
+  const workView = work?.view
   const planStatusRevision = work?.planStatusRevision
 
   useEffect(() => {
@@ -59,11 +59,11 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
       writeSubscription: bridge?.modelDestinations?.writeSubscription,
       agents: latest.current
     }).catch(() => undefined)
-
-    if (connectDone) {
-      void loadAccountConnections()
-    }
   }, [userId, rosterKey, workView, planStatusRevision, repick, enabled, connectDone])
+
+  useEffect(() => {
+    if (userId && connectDone) {void loadAccountConnections()}
+  }, [userId, connectDone])
 
   useEffect(() => {
     if (!userId) {

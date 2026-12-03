@@ -239,7 +239,7 @@ export interface FirstRunAutoPickResult {
   wrote: string[]
 }
 
-function facts(plans: WorkAgentPlans | null, labels: FirstRunLabels, opencode: FirstRunFacts['opencodeGo']): FirstRunFacts {
+function nativeFacts(plans: WorkAgentPlans | null, labels: FirstRunLabels): FirstRunFacts {
   return {
     published: plans?.published === true,
     plans: Object.fromEntries(
@@ -252,12 +252,13 @@ function facts(plans: WorkAgentPlans | null, labels: FirstRunLabels, opencode: F
         }
       ])
     ),
-    opencodeGo: opencode
+    opencodeGo: { connected: false, models: [] }
   }
 }
 
 /** Resolve the pick, recording consent for a plan first. A plan the owner stopped (or that cannot be granted) is skipped. */
-async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts, current: () => boolean): Promise<FirstRunPick> {
+async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
+  accountGo: Promise<FirstRunFacts['opencodeGo']>, current: () => boolean): Promise<FirstRunPick> {
   const stopped = new Set<FirstRunProvider | WorkRelaySelection['plan']>()
 
   for (;;) {
@@ -265,7 +266,8 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts, curre
     const pick = firstRunPick(input, stopped)
 
     if (pick.kind !== 'plan') {
-      return pick
+      // Only the fallback depends on the cloud account lookup. Native login and consent win first.
+      return firstRunPick({ ...input, opencodeGo: await accountGo }, stopped)
     }
 
     try {
@@ -278,7 +280,7 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts, curre
       }
 
       // A revoke keeps `grantedAt`: the owner pressed Stop using, so it is never re-granted automatically.
-      if (consent.grantedAt === undefined && (await grantAccountPlanUse(work, pick.plan, consent))) {
+      if (consent.grantedAt === undefined && (await grantAccountPlanUse(work, pick.plan, consent, current))) {
         return pick
       }
     } catch {
@@ -317,7 +319,9 @@ export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRu
       while (owner === generation && pending) {
         const latest = pending
         pending = undefined
-        result = await pass(latest, owner)
+        const accountGo = loadFirstRunOpenCodeGo(latest.subscriptions)
+        const [selection] = await Promise.all([pass(latest, owner, accountGo), accountGo])
+        result = selection
       }
 
       return result
@@ -329,14 +333,14 @@ export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRu
   return running
 }
 
-async function pass({ agents, subscriptions, work, writeSubscription }: FirstRunAutoPickDeps, owner: number): Promise<FirstRunAutoPickResult> {
+async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, owner: number,
+  accountGo: Promise<FirstRunFacts['opencodeGo']>): Promise<FirstRunAutoPickResult> {
   const current = () => owner === generation && !pending && record.enabled
   const order = firstRunOrder(agents)
   const first = order[0]
 
-  const [labels, opencode, firstPlans] = await Promise.all([
+  const [labels, firstPlans] = await Promise.all([
     loadFirstRunLabels(work),
-    loadFirstRunOpenCodeGo(subscriptions),
     first && record.enabled && work?.readAgentPlans
       ? work.readAgentPlans(first.principal).catch(() => null)
       : null
@@ -350,7 +354,7 @@ async function pass({ agents, subscriptions, work, writeSubscription }: FirstRun
     return { status: 'unavailable', wrote: [] }
   }
 
-  const pick = await resolvePick(work, facts(firstPlans, labels, opencode), current)
+  const pick = await resolvePick(work, nativeFacts(firstPlans, labels), accountGo, current)
   const wrote: string[] = []
 
   if (!current()) {return { status: 'unavailable', wrote }}
