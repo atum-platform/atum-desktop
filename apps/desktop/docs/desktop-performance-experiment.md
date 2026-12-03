@@ -340,3 +340,19 @@ The QA placement and timers were stopped, the provider key retired, the native g
 The host now verifies a fresh managed assistant against its current host-issued process credential, owner, agent, computer and runtime generation. The model listener uses the existing device verifier when a legacy executor exists. The release also fixes the mode of public systemd files created under the supervisor’s restrictive umask and repairs previously affected files after validating their ownership, contents and link count.
 
 All hosted checks cleared and the reviewed change merged. A baseline comparison found differences between the deployed authority bundle and a fresh build of the parent revision. The rollout applied only the reviewed compiled additions, preserving those differences. An isolated copy of the resulting production bundle accepted the fresh identity fixture and rejected mismatched and revoked identities. After activation, both services were active with a fresh supervisor heartbeat and all six original managed containers running. A new public signup receiving a visible managed model reply remains the outstanding acceptance check.
+
+### Resume production onboarding checks from a verified account
+
+The next public registration completed with one human CAPTCHA. The disposable mailbox initially bounced. After the mailbox became reachable, the operator requeued the original delivery job once for that pending registration. The authentication service sent a new code to the same address. Email verification and the original Desktop callback then completed. A second Electron process restored the same account from the isolated Desktop profile and reached ready without another signup. Keep that profile for downstream retries. The Platform repository's `deploy/chat/signup-proof/run.sh` exercises fresh registration unattended against a local mail sink.
+
+The production account received its default assistant and a prepared room with a sealed session. The billing worker then failed before issuing a model key. Its deployed code calls `atum_private.hermes_runtime_enrollment_allowed(uuid,uuid,text)`. A check using the worker's actual database role reproduced PostgreSQL's undefined-function error. The function is part of Platform migration 0573 in the held account-deletion release. The earlier model-listener change has yet to receive a live first-reply test on this account.
+
+Before opening the public signup page or allocating a test disk, run the enrollment check with the billing worker's existing database connection from the desktop workspace.
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -f scripts/preflight-managed-welcome.sql
+```
+
+The check uses a read-only transaction. On a disposable PostgreSQL 17 instance it accepted the function definition from Platform main and rejected the wrong login, a missing function, missing schema access and missing execute permission. On production it reported the missing function. A pass covers this billing dependency. The end-to-end acceptance criterion remains a generated greeting visible in Desktop from the assigned assistant in the managed room.
+
+Cleanup revoked the QA runtime session and placement, removed the temporary disk and mailbox, and confirmed zero active QA runtimes, model keys, backup timers or admission schedules. Observed and settled model usage were both zero. The disposable user and its isolated sign-in remain available for the retry.
