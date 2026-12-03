@@ -407,3 +407,5 @@ The browser comparison used the renderer at `dce80421` and the candidate, fresh 
 The native comparison used the real settings projection and account source synchronizer with a five-millisecond simulated service operation. Both paths ended with exactly the same five switches enabled and browser import off. The sequential and grouped paths used 35 and seven service calls respectively, with nine samples per path.
 
 All 22 Connections panel screenshots matched pixel for pixel against the parent. Twenty of 22 full-window images also matched exactly. The two Google cases differed outside the panel in the clock and lower window chrome, including the animated pet. The 113 focused native tests included both installed Work binary checks. Desktop typechecking, the canonical build and changed-file lint passed.
+
+With the simulated lookup delay removed, the same alternating browser comparison reached the visible welcome in **525 ms before and 502 ms after** (seven measured profiles each). The 3.38× result applies when an unrelated account lookup is slow. The full renderer suite on this change passed **12,295 tests across 941 files**, with three skipped.
