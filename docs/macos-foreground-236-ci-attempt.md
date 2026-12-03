@@ -21,3 +21,9 @@ whether this runner can run foreground tests. No packaged action was attempted.
 For a future authorized attempt the gate uses the SDK's actual key for the
 diagnostic and checks for a real on-screen Finder window. This correction is
 published with the push workflow skipped to preserve the single-run budget.
+
+## Corrected run
+
+The corrected preflight is authorized to run on a new disposable runner. The
+checkout includes the original product commit so the build can select and
+verify it before packaging.
