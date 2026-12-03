@@ -709,6 +709,19 @@ describe('WorkSurface: native Connect and account consent', () => {
     expect(await surface.readConnections()).toBe(view)
   })
 
+  it('keeps the latest provider screen when ChatGPT preparation finishes late', async () => {
+    const { loads, parts, surface } = navigable()
+    let prepared!: () => void
+    const pending = new Promise<void>(resolve => { prepared = resolve })
+    surface.attach({ ...parts, prepareChatGptConnect: () => pending })
+    await surface.open()
+    const first = surface.openPlanConnect('codex')
+    await surface.openPlanConnect('claude')
+    prepared()
+    await first
+    expect(loads).toEqual(['http://127.0.0.1:61275/settings/providers?instanceId=claudeAgent'])
+  })
+
   it('keeps the setup offer and waits for custody retirement before navigating', async () => {
     const { loads, parts, surface } = navigable()
 
@@ -799,6 +812,17 @@ describe('registerMatrixWorkIpc', () => {
     })
     await expect(call({ kind: 'read' })).rejects.toThrow('matrix_ui_sender_invalid')
     expect(surface.read).not.toHaveBeenCalled()
+  })
+
+  it('passes an observed revision of zero and refuses malformed conditional writes', async () => {
+    const { call, surface } = registered()
+    const request = { kind: 'selectRelay', principal: '00000000-0000-4000-8000-00000000b001', model: 'test-model', plan: 'codex' }
+    await call({ ...request, expectedRevision: 0 })
+    expect(surface.selectRelay).toHaveBeenCalledExactlyOnceWith(request.principal, request.model, request.plan, undefined, 0)
+    for (const invalid of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '0', null]) {
+      await expect(call({ ...request, expectedRevision: invalid })).rejects.toThrow()
+    }
+    expect(surface.selectRelay).toHaveBeenCalledOnce()
   })
 
   it('routes each request and refuses anything else rather than trimming it', async () => {

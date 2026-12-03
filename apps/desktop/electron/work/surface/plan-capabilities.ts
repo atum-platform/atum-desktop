@@ -18,9 +18,29 @@ const nativeProvider = z.object({
   enabled: z.boolean(),
   installed: z.boolean(),
   status: z.enum(['ready', 'warning', 'error', 'disabled']),
-  auth: z.object({ status: z.enum(['authenticated', 'unauthenticated', 'unknown']), type: z.string().optional(), subscriptionSharing: z.boolean().optional() }),
+  auth: z.object({
+    status: z.enum(['authenticated', 'unauthenticated', 'unknown']),
+    type: z.string().optional(),
+    endpoint: z.string().optional(),
+    subscriptionSharing: z.boolean().optional()
+  }),
   models: z.array(z.unknown())
 })
+
+const labeledProvider = nativeProvider.extend({ auth: nativeProvider.shape.auth.extend({ label: z.string().optional() }) })
+
+function isPlanLogin(provider: AccountPlanProvider, auth: z.infer<typeof nativeProvider.shape.auth>): boolean {
+  switch (provider) {
+    case 'codex':
+      // Work sets endpoint when Codex sends model requests to a custom origin, even with a saved ChatGPT login.
+      return auth.endpoint === undefined && (auth.type === 'chatgpt' || (auth.type === undefined && auth.subscriptionSharing === true))
+
+    case 'claude': return auth.type !== 'apiKey' && auth.type !== 'bedrock' && auth.type !== 'customEndpoint'
+
+    case 'opencode-go': return true // The Go catalog below identifies the connected plan.
+    case 'antigravity': return auth.type === 'oauth-personal'
+  }
+}
 
 /** Project T3's native status into device capabilities. Only built-in model names cross the account boundary. */
 export function projectPlanCapabilities(
@@ -53,13 +73,7 @@ export function projectPlanCapabilities(
       continue
     }
 
-    const planLogin = {
-      codex: auth.type === 'chatgpt' || (auth.type === undefined && auth.subscriptionSharing === true),
-      claude: auth.type !== 'apiKey' && auth.type !== 'bedrock',
-      antigravity: auth.type === 'oauth-personal'
-    }[provider]
-
-    if (!planLogin) {
+    if (!isPlanLogin(provider, auth)) {
       result[provider] = { state: 'disconnected' }
       reasons[provider] = 'different_login_type'
 
@@ -75,11 +89,17 @@ export function projectPlanCapabilities(
 
       const { slug, name } = model.data
 
+      if (provider === 'opencode-go' && !/^opencode-go\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slug)) {continue}
       catalog.set(slug, modelLabel.test(name) ? name : slug.slice(0, 120))
 
       if (catalog.size >= MODEL_LIMIT) {break}
     }
 
+    if (provider === 'opencode-go' && !catalog.size) {
+      if (models.length) {result[provider] = { state: 'disconnected' }}
+      reasons[provider] = models.length ? 'go_catalog_absent' : 'catalog_pending'
+      continue
+    }
     // An authenticated native client can temporarily have no catalog. Leaving models absent preserves
     // the last list while still reporting the login and refreshing the observation.
     result[provider] = {
@@ -98,9 +118,7 @@ export function projectPlanCapabilities(
 
 /** T3's built-in instances for the four first-run connections (OpenCode is T3's own `opencode` driver). */
 const FIRST_RUN_INSTANCE = {
-  claudeAgent: 'claude',
-  codex: 'codex',
-  antigravity: 'antigravity',
+  ...PLAN_PROVIDER_BY_INSTANCE,
   opencode: 'opencode'
 } as const satisfies Record<string, FirstRunProvider>
 
@@ -110,7 +128,7 @@ const planLabel = /^[A-Za-z0-9][A-Za-z0-9 ._()+:/-]{0,59}$/u
 /**
  * This Mac's four connections as T3 reports them, for the first chat's Connections rows and the automatic pick. Local only:
  * it stays on this Mac (main → its own window). The account email T3 also holds is never read.
- * - `ready`: installed and signed in (any login kind; the pick decides what may be used);
+ * - `ready`: installed with a working plan login (OpenCode reports the local driver login);
  * - `signed_out`: installed or configured, not signed in;
  * - `not_installed`: T3 cannot find the client.
  * A provider T3 does not list, or whose probe has not answered, is left out (the row reads Connect).
@@ -121,7 +139,7 @@ export function projectPlanLabels(providers: unknown): FirstRunLabels {
   if (!Array.isArray(providers)) {return result}
 
   for (const value of providers) {
-    const parsed = nativeProvider.extend({ auth: nativeProvider.shape.auth.extend({ label: z.string().optional() }) }).safeParse(value)
+    const parsed = labeledProvider.safeParse(value)
 
     if (!parsed.success) {continue}
 
@@ -135,7 +153,7 @@ export function projectPlanLabels(providers: unknown): FirstRunLabels {
       result[provider] = { state: 'not_installed' }
     } else if (!enabled || status === 'disabled' || auth.status === 'unauthenticated') {
       result[provider] = { state: 'signed_out' }
-    } else if (auth.status === 'authenticated') {
+    } else if (status !== 'error' && auth.status === 'authenticated' && (provider === 'opencode' || isPlanLogin(provider, auth))) {
       const label = auth.label?.trim()
 
       result[provider] = { state: 'ready', ...(label && planLabel.test(label) ? { label } : {}) }
@@ -159,22 +177,11 @@ export function pickWorkSubscription(providers: unknown[]) {
 
   const plans = Object.fromEntries(Object.values(PLAN_PROVIDER_BY_INSTANCE).map(plan => [plan, {
     connected: capabilities[plan]?.state === 'connected',
-    label: labels[plan]?.label,
+    label: labels[plan === 'opencode-go' ? 'opencode' : plan]?.label,
     models: capabilities[plan]?.models ?? []
   }]))
 
-  const openCode = usable.find(({ provider }) => provider.instanceId === 'opencode' && provider.driver === 'opencode')
-
-  const openCodeModels = labels.opencode?.state === 'ready'
-    ? (openCode?.provider.models ?? []).flatMap(value => {
-      const model = nativeModel.safeParse(value)
-
-      return model.success && !model.data.isCustom && model.data.slug.startsWith('opencode-go/')
-        ? [{ id: model.data.slug, displayName: model.data.name }] : []
-    }) : []
-
-  // Local sessions already have direct access to these plans and need no relay publication.
-  const pick = firstRunPick({ published: true, plans, opencodeGo: { connected: openCodeModels.length > 0, models: openCodeModels } })
+  const pick = firstRunPick({ published: true, plans, opencodeGo: { connected: false, models: [] } })
 
   if (pick.kind === 'atum') {return undefined}
 

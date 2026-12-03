@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 
 import { isDesktopLocale } from '../../shared/desktop-locale'
-import type {
-  MatrixGoogleConnectionBridge,
-  MatrixGoogleConnectionContext,
-  MatrixGoogleConnectionResult,
-  MatrixGoogleConnectionStatus
+import {
+  firstRunGoogleConnected,
+  type MatrixGoogleConnectionBridge,
+  type MatrixGoogleConnectionContext,
+  type MatrixGoogleConnectionResult,
+  type MatrixGoogleConnectionStatus
 } from '../../shared/matrix-google-connections'
 import { type MatrixGoogleFence, parseMatrixGoogleFence } from '../../shared/matrix-google-fence'
 import {
@@ -85,8 +86,7 @@ async function observeFirstRun(
   context: MatrixGoogleConnectionContext | null,
   connected: MatrixGoogleConnectionIpcHandlerOptions<unknown>['firstRunConnected']
 ): Promise<MatrixGoogleConnectionResult> {
-  if (context && !result.status?.degraded && (result.status?.accountState === 'ready' ||
-      result.status?.sources.some(source => source.state === 'connected' && source.enabled))) {
+  if (context && result.status && firstRunGoogleConnected(result.status)) {
     await connected?.(context, result.status)
   }
 

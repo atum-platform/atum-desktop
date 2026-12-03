@@ -70,6 +70,10 @@ export interface MatrixAgentDefinitionRecord extends AtumPortableAssistantRecord
   answering?: 'local' | 'cloud'
   /** Public owner-roster capability, published only for enrolled host-runtime agents. */
   runtime?: 'hermes'
+  /** Whether the platform can advance the default assistant's cloud signup on another roster read. */
+  cloudSignupPending?: boolean
+  /** The managed default's private room, or null while the platform prepares it. */
+  managedSignupRoomId?: string | null
   /** Its hire (atum.agent-hire/1): absent when free, else `active` or `paused` with the price. */
   hire?: MatrixAgentHire
 }
@@ -667,6 +671,18 @@ function parseAgentRecord(value: unknown, label?: string, allowRetired = false):
     throw invalid()
   }
 
+  const hire = parseHire(row.hire)
+  // The outcome may be absent on the next server instance. Only a known outcome can
+  // start the retry or end it before its bounded budget is exhausted.
+  const cloudSignupPending = row.cloud_signup === 'pending_trust' || row.cloud_signup === 'capacity'
+    ? true
+    : row.cloud_signup === 'placed' || row.cloud_signup === 'no_offer' || row.cloud_signup === 'consent_mismatch'
+      ? false
+      : undefined
+  const managedSignupRoomId = typeof row.roomId === 'string' && /^![^\s\p{Cc}]{1,1023}$/u.test(row.roomId)
+    ? row.roomId
+    : cloudSignupPending === true ? null : undefined
+
   return {
     ...assistant,
     principal: row.principal,
@@ -674,7 +690,11 @@ function parseAgentRecord(value: unknown, label?: string, allowRetired = false):
     // A value this client does not know reads as local: the platform's fences decide anyway.
     ...(row.answering === 'cloud' || row.answering === 'local' ? { answering: row.answering } : {}),
     ...(row.runtime === 'hermes' ? { runtime: 'hermes' as const } : {}),
-    ...(parseHire(row.hire) === undefined ? {} : { hire: parseHire(row.hire) })
+    ...(assistant.isDefault && cloudSignupPending !== undefined ? { cloudSignupPending } : {}),
+    ...(assistant.isDefault && (row.runtime === 'hermes' || cloudSignupPending !== undefined) && managedSignupRoomId !== undefined
+      ? { managedSignupRoomId }
+      : {}),
+    ...(hire === undefined ? {} : { hire })
   }
 }
 

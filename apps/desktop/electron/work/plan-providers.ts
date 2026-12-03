@@ -16,8 +16,9 @@ export const LOCAL_PLAN_PROVIDER_DEFAULTS = {
 export const PLAN_PROVIDER_BY_INSTANCE = {
   codex: 'codex',
   claudeAgent: 'claude',
-  antigravity: 'antigravity'
-} as const satisfies Record<keyof typeof PLAN_PROVIDER_DEFAULTS, string>
+  antigravity: 'antigravity',
+  opencode: 'opencode-go'
+} as const
 
 export type AccountPlanProvider = (typeof PLAN_PROVIDER_BY_INSTANCE)[keyof typeof PLAN_PROVIDER_BY_INSTANCE]
 export const ACCOUNT_PLAN_PROVIDERS = Object.values(PLAN_PROVIDER_BY_INSTANCE)

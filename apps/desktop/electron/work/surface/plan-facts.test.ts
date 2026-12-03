@@ -126,7 +126,7 @@ describe('native Work plan facts', () => {
     await reporter.refresh(target, read)
 
     expect(read).not.toHaveBeenCalled()
-    expect(bodies.map(body => body.provider)).toEqual(['codex', 'claude', 'antigravity'])
+    expect(bodies.map(body => body.provider)).toEqual(['codex', 'claude', 'antigravity', 'opencode-go'])
     expect(bodies.every(body => body.state === 'disconnected' && body.routeEpoch === 7)).toBe(true)
     reporter.setEnabled(true)
 

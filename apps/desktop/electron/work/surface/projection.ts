@@ -1,11 +1,11 @@
-import type { AccountPlan } from '../../../shared/account-connections'
 import type { MatrixWorkPlanConsent } from '../../../shared/matrix-work'
+import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 import { PLAN_PROVIDER_BY_INSTANCE } from '../plan-providers'
 
 import type { WorkSubscriptionState } from './plan-contract'
 
 /** The same screen on each plan's built-in instance (`PLAN_PROVIDER_BY_INSTANCE`, reversed). */
-export function workPlanConnectPath(plan: AccountPlan = 'codex'): string {
+export function workPlanConnectPath(plan: WorkRelayPlan = 'codex'): string {
   const instance = (Object.keys(PLAN_PROVIDER_BY_INSTANCE) as (keyof typeof PLAN_PROVIDER_BY_INSTANCE)[]).find(
     id => PLAN_PROVIDER_BY_INSTANCE[id] === plan
   )

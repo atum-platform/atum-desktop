@@ -279,6 +279,39 @@ describe('Matrix agent-definition client', () => {
     expect(older.map(agent => agent.answering)).toEqual([undefined, undefined])
   })
 
+  it.each([
+    ['pending_trust', true],
+    ['capacity', true],
+    ['placed', false],
+    ['no_offer', false],
+    ['consent_mismatch', false],
+    ['future_status', undefined],
+    [undefined, undefined]
+  ])('only recognizes retryable cloud signup status %s on the default roster row', async (status, expected) => {
+    vi.stubGlobal('fetch', vi.fn(async () => json([
+      record({ cloud_signup: status }),
+      record({ id: OTHER_ASSISTANT, principal: OTHER_PRINCIPAL, is_default: false, cloud_signup: 'pending_trust' })
+    ])))
+
+    const roster = await listMatrixAgentDefinitions(resource, grant, new AbortController().signal)
+    expect(roster.map(agent => agent.cloudSignupPending)).toEqual([expected, undefined])
+  })
+
+  it.each([
+    [{ runtime: 'hermes', roomId: '!placement:test' }, '!placement:test'],
+    [{ cloud_signup: 'pending_trust', roomId: '!placement:test' }, '!placement:test'],
+    [{ cloud_signup: 'capacity' }, null],
+    [{ cloud_signup: 'pending_trust', roomId: '/bad' }, null],
+    [{ roomId: '!unrelated:test' }, undefined]
+  ])('reads the signup destination only from the managed default (%o)', async (fields, expected) => {
+    vi.stubGlobal('fetch', vi.fn(async () => json([
+      record(fields),
+      record({ ...fields, id: OTHER_ASSISTANT, principal: OTHER_PRINCIPAL, is_default: false })
+    ])))
+    const roster = await listMatrixAgentDefinitions(resource, grant, new AbortController().signal)
+    expect(roster.map(agent => agent.managedSignupRoomId)).toEqual([expected, undefined])
+  })
+
   it('requires the requested assistant and principal projection, never accepting another agent record', async () => {
     vi.stubGlobal(
       'fetch',

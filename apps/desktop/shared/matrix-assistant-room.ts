@@ -46,6 +46,11 @@ export function matrixPrimaryAgent(
   )
 }
 
+/** A cloud-only primary has a roster identity even on a Mac with no local agent session. */
+export function matrixAssistantChatUserId(snapshot: Pick<MatrixSnapshot, 'assistant' | 'agents'>): string | undefined {
+  return snapshot.assistant?.userId ?? snapshot.agents?.find(agent => agent.isDefault && agent.answering === 'cloud')?.userId
+}
+
 /**
  * A company's private Chief of Staff room (private-cos/1.1) is made with the assistant room type
  * too, but it is the company's and never one of the person's own assistants: its marker wins over
@@ -81,13 +86,28 @@ export function isAssistantRoom(room: MatrixRoom, ownerId?: string, agentId?: st
   return (
     Boolean(ownerId && agentId) &&
     !companyPrivateCosMarked(room) &&
-    room.roomType === MATRIX_ASSISTANT_ROOM_TYPE &&
+    (room.roomType === MATRIX_ASSISTANT_ROOM_TYPE || room.managedSignupRoom === true) &&
     (room.encrypted || room.plainAgent === true) &&
     room.membership === 'join' &&
     ownerId !== agentId &&
     members.length === 2 &&
     members.some(m => m.userId === ownerId && m.membership === 'join') &&
     members.some(m => m.userId === agentId && ['join', 'invite'].includes(m.membership))
+  )
+}
+
+/** Apply only to the exact room ID in the current owner's authenticated signup roster. */
+export function isManagedSignupRoom(room: MatrixRoom, ownerId: string | undefined, agentId: string): boolean {
+  return Boolean(
+    ownerId && ownerId !== agentId &&
+    room.roomType === undefined && !room.encrypted && room.membership === 'join' &&
+    room.joinRule === 'invite' && room.historyVisibility === 'joined' &&
+    !room.appBot && !room.appGroup && !room.companyChannel && !room.companyConversation &&
+    !companyPrivateCosMarked(room) &&
+    room.participants?.length === 2 &&
+    room.participants.every(member => member.membership === 'join') &&
+    room.participants.some(member => member.userId === ownerId) &&
+    room.participants.some(member => member.userId === agentId)
   )
 }
 

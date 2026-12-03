@@ -2,6 +2,7 @@ import type { DesktopLocale } from '../../../shared/desktop-locale'
 import type { MatrixMessage, MatrixSnapshot, MatrixUiBridge } from '../../../shared/matrix'
 import { matrixActionCopy } from '../../../shared/matrix-action-copy'
 import type { MatrixDesktopServicesStatus } from '../../../shared/matrix-desktop-services'
+import { isFirstRunGreetingSeed } from '../../../shared/matrix-first-run-greeting'
 import {
   type MatrixModelCatalog,
   type MatrixModelRoute,
@@ -898,6 +899,17 @@ export function playgroundBridge(store: PlaygroundStore): MatrixUiBridge {
 
       if (command.kind === 'send') {
         store.sent(command.body, command.replyTo)
+
+        // The fixture's assistant answers the real seed; the product renderer owns the welcome and connection actions.
+        if (store.scenario === 'first-run-chat' && command.roomId === FIRST_RUN_ROOM.id &&
+          isFirstRunGreetingSeed(command.body) && store.current.assistant) {
+          const seed = store.current.messages.at(-1)!
+          const body = store.locale === 'vi' ? 'Mình có thể kết nối những gì để giúp bạn?' : 'What would you like me to connect?'
+          store.emit({ ...store.current, messages: [...store.current.messages, {
+            ...seed, id: '$fixture-welcome', sender: store.current.assistant.userId, own: false,
+            body, replyTo: seed.id, timestamp: seed.timestamp + 1
+          }] })
+        }
       }
 
       if (command.kind === 'forward') {

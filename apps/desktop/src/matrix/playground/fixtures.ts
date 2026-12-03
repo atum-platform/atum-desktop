@@ -2406,8 +2406,14 @@ export function scenarioSnapshot(scenario: PlaygroundScenario): MatrixSnapshot {
     case 'first-run':
       return firstRunSnapshot({ phase: 'starting', step: 'signed_in', since: Date.now() })
 
-    case 'first-run-chat':
-      return firstRunSnapshot({ phase: 'ready', since: NOW }, FIRST_RUN_ROOM)
+    case 'first-run-chat': {
+      const fresh = firstRunSnapshot({ phase: 'ready', since: NOW }, FIRST_RUN_ROOM)
+
+      return {
+        ...fresh, assistantPath: 'server', firstRun: undefined, googleAssistant: { state: 'connect' },
+        agents: fresh.agents?.map(agent => ({ ...agent, answering: 'cloud' }))
+      }
+    }
 
     case 'first-run-blocked':
       return { ...firstRunSnapshot({ phase: 'ready', since: NOW }, FIRST_RUN_ROOM), firstRun: 'blocked' }

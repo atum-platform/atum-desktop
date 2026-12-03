@@ -1,5 +1,5 @@
 import type { MatrixSnapshot } from './matrix'
-import { isAssistantRoom, matrixPrimaryAgent } from './matrix-assistant-room'
+import { isAssistantRoom, matrixAssistantChatUserId, matrixPrimaryAgent } from './matrix-assistant-room'
 
 /**
  * Whether the account is new, for the first run's welcome. Main asks it once per account (the
@@ -23,7 +23,7 @@ export type MatrixFirstRunEligibility = 'new' | 'existing' | 'unknown'
 
 export function matrixFirstRunEligibility(snapshot: MatrixSnapshot): MatrixFirstRunEligibility {
   const owner = snapshot.identity?.userId
-  const assistant = snapshot.assistant?.userId
+  const assistant = matrixAssistantChatUserId(snapshot)
   const primary = matrixPrimaryAgent(snapshot)
 
   if (snapshot.state !== 'ready' || snapshot.degraded || !owner || !assistant || (primary && primary.userId !== assistant)) {

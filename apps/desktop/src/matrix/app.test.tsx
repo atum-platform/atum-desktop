@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FIRST_RUN_GREETING_RETRY_MS } from '@/app/connections/first-run-controller'
 import { $firstRunPick, resetFirstRunForTests } from '@/app/connections/first-run-store'
-import { resetAccountConnectionsForTest } from '@/app/connections/store'
+import { resetAccountConnections } from '@/app/connections/store'
 import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
 import { $appViewOverlayCount } from '@/store/app-view-overlay'
 import { $bindings, resetAllBindings, setBinding } from '@/store/keybinds'
@@ -59,8 +59,7 @@ import { resolveProjectedConversation } from './conversation-marker'
 import { conversationRoom } from './conversations'
 import { $matrixDesktopServices } from './desktop-services'
 import { $matrixDriveTaskSelection, selectMatrixDriveFile, setMatrixDriveTaskScope } from './drive-selection'
-import { resetFirstRunGreetingForTests } from './first-run-greeting'
-import { $firstRunGreetingFailed } from './first-run-greeting-sender'
+import { $firstRunGreetingFailed, resetFirstRunGreetingForTests } from './first-run-greeting'
 import { requestFounderChat } from './founder/founder-store'
 import { $matrixLastChatByAccount } from './last-chat'
 import { $outgoingEchoes } from './outgoing-echo'
@@ -438,7 +437,7 @@ function promotedMainSnapshot(): MatrixSnapshot {
 
 beforeEach(() => {
   resetAllBindings()
-  resetAccountConnectionsForTest()
+  resetAccountConnections()
   // The first-run automatic pick and the greeting's once-per-room marker start fresh.
   resetFirstRunForTests()
   resetFirstRunGreetingForTests()
@@ -446,7 +445,6 @@ beforeEach(() => {
   // The first launch's story has its own tests; everything else starts past it.
   window.localStorage.setItem('io.atum.welcome.played', '1')
   window.localStorage.removeItem('io.atum.desktop.language.first')
-  $firstRunGreetingFailed.set(new Set())
   // Chat's right panel opens by default (layout r2 §2, its own test below); everything else starts closed.
   setMatrixRightPanel('chat', false)
   vi.stubGlobal('innerWidth', 1220)
@@ -13297,6 +13295,49 @@ describe("Home's chat (launch night, second wave)", () => {
       disconnect: vi.fn(async () => ({ status: { sources: [], available: true } })),
       setSourcePreferences: vi.fn(async () => ({ status: { sources: [], available: true } }))
     }
+
+    it('sends the welcome to the primary cloud room without a local assistant session', async () => {
+      const fresh: MatrixSnapshot = {
+        ...cloudFresh, assistant: undefined,
+        rooms: cloudFresh.rooms.map(room => room.id === cloudFresh.roomId ? { ...room, agentPrincipal: cloudFresh.agents![0]!.principal } : room),
+        agents: cloudFresh.agents!.map(agent => ({ ...agent, answering: 'cloud' }))
+      }
+      const { bridge, emit } = fixture(async () => fresh)
+      emit(fresh)
+      await waitFor(() => expect(bridge.command).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'send', roomId: fresh.roomId, body: 'io.atum.first-run.greeting/1 en Minh'
+      })))
+      expect(bridge.sendTurn).not.toHaveBeenCalled()
+    })
+
+    it('sends the managed welcome only to the platform room when a fallback chat already exists', async () => {
+      const agent = { ...cloudFresh.agents![0]!, answering: 'cloud' as const, managedSignupRoomId: null }
+      const fallback = {
+        ...cloudFresh.rooms.find(room => room.id === cloudFresh.roomId)!,
+        agentPrincipal: agent.principal
+      }
+      const pending: MatrixSnapshot = {
+        ...cloudFresh, assistant: undefined, rooms: [fallback], roomId: fallback.id, agents: [agent]
+      }
+      const { bridge, emit } = fixture(async () => pending)
+      const seed = 'io.atum.first-run.greeting/1 en Minh'
+      emit(pending)
+      act(() => $firstRunPick.set({ kind: 'atum' }))
+      await screen.findByRole('textbox', { name: 'Message Atum Bot' })
+      expect(seedSends(bridge, seed)).toHaveLength(0)
+
+      const managed = {
+        ...fallback, id: '!managed:test', roomType: undefined,
+        encrypted: false, plainAgent: true, managedSignupRoom: true as const
+      }
+      emit({ ...pending, rooms: [fallback, managed], roomId: managed.id,
+        agents: [{ ...agent, managedSignupRoomId: managed.id }] })
+      await waitFor(() => expect(bridge.command).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'send', roomId: managed.id, body: seed })
+      ))
+      expect(seedSends(bridge, seed)).toHaveLength(1)
+      expect(bridge.sendTurn).not.toHaveBeenCalled()
+    })
 
     it('opens its first chat on the same welcome and Atum asks card', async () => {
       const firstRun = { allow: vi.fn(async () => {}), decline: vi.fn(async () => {}), finish: vi.fn(async () => {}) }

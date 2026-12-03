@@ -10,8 +10,8 @@ import {
   type WorkRelayPlan
 } from '../../../shared/matrix-work-relay'
 
-import { WorkRelaySelectionSchema, type WorkSubscriptionState, WorkSubscriptionStateSchema } from './plan-contract'
-import { deviceServiceCall, type DeviceServicePlatformOptions } from './platform'
+import { WorkRelaySelectionSchema, type WorkSubscriptionState } from './plan-contract'
+import { createWorkConsentClient, deviceServiceCall, type DeviceServicePlatformOptions } from './platform'
 
 /**
  * The selection read. `efforts` (the levels the platform keeps with a plan selection) is read when
@@ -31,7 +31,9 @@ const selectionSnapshot = z.object({
 export const WORK_RELAY_MACHINE_FRESH_MS = 90 * 60_000
 
 /** The owner's Macs that report one plan, as the picker shows them: non-secret identity and state only. */
-export function workRelayMachines(state: WorkSubscriptionState, now: number, thisDevice?: string): WorkRelayMachine[] {
+function workRelayMachines(
+  state: WorkSubscriptionState, now: number, thisDevice: string | undefined, disconnectedHere: boolean
+): WorkRelayMachine[] {
   const consent = state.consent
   // Once the owner chose which Macs may answer with the plan, only those serve it.
   const allowed = consent.state === 'on' && consent.devices.length ? new Set(consent.devices) : undefined
@@ -42,7 +44,8 @@ export function workRelayMachines(state: WorkSubscriptionState, now: number, thi
       id: fact.deviceServiceId,
       name: fact.displayName ?? '',
       kind: workRelayMachineKind(fact.displayName),
-      online: fact.status === 'connected' && (fact.observedAt === undefined || now - fact.observedAt <= WORK_RELAY_MACHINE_FRESH_MS),
+      online: fact.status === 'connected' && !(disconnectedHere && fact.deviceServiceId === thisDevice) &&
+        (fact.observedAt === undefined || now - fact.observedAt <= WORK_RELAY_MACHINE_FRESH_MS),
       ...(fact.models ? { models: fact.models.map(model => model.id) } : {}),
       ...(thisDevice && fact.deviceServiceId === thisDevice ? { thisMac: true as const } : {})
     }))
@@ -61,15 +64,19 @@ export function createOwnerRelay(
     return selectionSnapshot.parse(await call('work_selection_read', { agentPrincipal: principal }))
   }
 
-  /** Each plan's account read. A plan whose read fails shows no Macs; nothing else changes. */
-  async function readAccountPlans(call: ReturnType<typeof deviceServiceCall>) {
+  /** All operations in one read or write belong to the same signed-in owner. */
+  async function ownerOptions() {
+    const options = platform()
+    const bearer = await options.bearer()
+
+    return { ...options, bearer: async () => bearer }
+  }
+
+  async function readAccountPlans(options: DeviceServicePlatformOptions) {
+    const consent = createWorkConsentClient(options)
     const rows = await Promise.all(WORK_RELAY_PLANS.map(async plan => {
       try {
-        const state = WorkSubscriptionStateSchema.parse(await call('work_subscription_read', { provider: plan }))
-
-        return state.consent.provider === plan && state.facts.every(fact => fact.provider === plan)
-          ? [plan, state] as const
-          : undefined
+        return [plan, await consent.read(plan)] as const
       } catch {
         return undefined
       }
@@ -84,37 +91,40 @@ export function createOwnerRelay(
 
       if (!catalog) {return null}
 
-      const call = deviceServiceCall(platform())
-      const [{ revision, selection, efforts }, account] = await Promise.all([readSelection(call, principal), readAccountPlans(call)])
+      const options = await ownerOptions()
+      const [{ revision, selection, efforts }, account] = await Promise.all([
+        readSelection(deviceServiceCall(options), principal), readAccountPlans(options)
+      ])
       const at = now()
       const device = thisDevice?.()
       const machines: NonNullable<WorkAgentPlans['machines']> = {}
 
       for (const [plan, state] of account) {
-        const rows = workRelayMachines(state, at, device)
+        const rows = workRelayMachines(state, at, device, catalog.plans[plan]?.state === 'disconnected')
 
         if (rows.length) {machines[plan] = rows}
       }
 
       return {
         ...withAccountModels(catalog, account, machines),
+        selectionRevision: revision,
         selection: selection && { ...selection, revision },
         ...(machines && Object.keys(machines).length ? { machines } : {}),
         ...(efforts && efforts.length > 1 ? { efforts } : {})
       }
     },
-    async select(principal: string, model: string, plan: WorkRelayPlan = 'codex', effort?: WorkRelayEffort) {
+    async select(principal: string, model: string, plan: WorkRelayPlan = 'codex', effort?: WorkRelayEffort, expectedRevision?: number) {
       await beforeSelect?.()
-      const options = platform()
-      // The read, write and possible retry all belong to the same signed-in owner.
-      const bearer = await options.bearer()
-      const call = deviceServiceCall({ ...options, bearer: async () => bearer })
+      const call = deviceServiceCall(await ownerOptions())
 
-      const write = async (expectedRevision: number) => WorkRelaySelectionSchema.parse(
+      const write = async (revision: number) => WorkRelaySelectionSchema.parse(
         await call('work_selection_set', {
-          agentPrincipal: principal, expectedRevision, selection: { provider: 'atum-work', plan, model, ...(effort ? { effort } : {}) }
+          agentPrincipal: principal, expectedRevision: revision, selection: { provider: 'atum-work', plan, model, ...(effort ? { effort } : {}) }
         })
       )
+
+      // An automatic choice may replace only what the onboarding pass observed.
+      if (expectedRevision !== undefined) {return write(expectedRevision)}
 
       const { revision } = await readSelection(call, principal)
 

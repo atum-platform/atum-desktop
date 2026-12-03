@@ -4,6 +4,7 @@ import {
   companyPrivateCosMarked,
   isAgentCreatedAssistantInvitation,
   isAssistantRoom,
+  isManagedSignupRoom,
   MATRIX_ASSISTANT_ROOM_TYPE,
   withoutPersonalAgent
 } from '../../shared/matrix-assistant-room'
@@ -15,6 +16,8 @@ export interface AssistantInviteProjection {
   hiddenRoomId: string
   mainRoomId?: string
 }
+
+type RosterAgent = { principal: string; userId: string; managedSignupRoomId?: string | null }
 
 /**
  * Reader identity is enrollment metadata, not the liveness of its SDK process. Each of the
@@ -29,7 +32,7 @@ export interface AssistantInviteProjection {
 export function assistantRooms(
   rooms: MatrixRoom[],
   assistant?: MatrixIdentity,
-  agents: ReadonlyArray<{ principal: string; userId: string }> = [],
+  agents: readonly RosterAgent[] = [],
   ownerId?: string
 ): MatrixRoom[] {
   const agentIds = new Set([
@@ -48,7 +51,13 @@ export function assistantRooms(
       return { ...withoutPersonalAgent(room), assistant: false }
     }
 
-    const agent = agents.find(each => isAssistantRoom(room, ownerId, each.userId))
+    const agent = agents.find(each =>
+      isAssistantRoom(room, ownerId, each.userId) ||
+      (each.managedSignupRoomId === room.id && isManagedSignupRoom(room, ownerId, each.userId))
+    )
+    if (agent && agent.managedSignupRoomId === room.id && room.roomType === undefined) {
+      return { ...room, assistant: true, agentPrincipal: agent.principal, managedSignupRoom: true, plainAgent: true, canInvite: false }
+    }
     const participants = (room.participants ?? []).filter(member => ['join', 'invite'].includes(member.membership))
 
     return {
@@ -90,7 +99,7 @@ export function projectAssistantRooms(
   rooms: MatrixRoom[],
   selectedRoomId: string | null,
   assistant?: MatrixIdentity,
-  agents: ReadonlyArray<{ principal: string; userId: string }> = [],
+  agents: readonly RosterAgent[] = [],
   ownerId?: string
 ): { rooms: MatrixRoom[]; roomId: string | null; hiddenInvite?: AssistantInviteProjection } {
   const projected = assistantRooms(rooms, assistant, agents, ownerId)

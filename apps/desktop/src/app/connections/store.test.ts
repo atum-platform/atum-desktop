@@ -15,7 +15,7 @@ import {
   grantAccountPlanUse,
   loadAccountConnections,
   openAccountConnect,
-  resetAccountConnectionsForTest
+  resetAccountConnections
 } from './store'
 
 const THIS_MAC = ACCOUNT_CONNECTIONS_FIXTURE.thisDevice!
@@ -33,6 +33,12 @@ const CONSENT: MatrixWorkPlanConsent = {
   eligible: [RIN, LUNA],
   macs: [{ id: THIS_MAC, thisMac: true, named: false }],
   alsoWhenScheduled: false
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
 }
 
 function bridge(reads: AccountConnectionsView[]) {
@@ -66,12 +72,12 @@ it('finishes Allow with an existing all-owner grant', async () => {
 
 beforeEach(() => {
   vi.useFakeTimers()
-  resetAccountConnectionsForTest()
+  resetAccountConnections()
   resetWorkStoreForTests()
 })
 
 afterEach(() => {
-  resetAccountConnectionsForTest()
+  resetAccountConnections()
   vi.useRealTimers()
 })
 
@@ -86,7 +92,7 @@ describe('the one connect flow', () => {
     expect(port.openPlanConnect).toHaveBeenCalledWith('codex')
     expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'signing_in' })
 
-    await vi.advanceTimersByTimeAsync(ACCOUNT_CONNECT_POLL_MS * 3)
+    await vi.advanceTimersByTimeAsync(ACCOUNT_CONNECT_POLL_MS * 2)
     expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'done' })
     // Q1: the connect sentence is the consent: every assistant Work knows, this Mac, scheduled work too; this Mac's switch on.
     expect(port.setPlanConsent).toHaveBeenCalledWith({ agents: [RIN, LUNA], macs: [THIS_MAC], alsoWhenScheduled: true }, 'codex')
@@ -110,7 +116,7 @@ describe('the one connect flow', () => {
     port.readConnections.mockResolvedValue(claudeHere)
 
     await continueAccountConnect({ plan: 'claude' }, port)
-    await vi.advanceTimersByTimeAsync(ACCOUNT_CONNECT_POLL_MS)
+    await vi.advanceTimersByTimeAsync(0)
 
     expect(port.openPlanConnect).toHaveBeenCalledWith('claude')
     expect($accountConnectProgress.get()).toEqual({ plan: 'claude', phase: 'done' })
@@ -158,12 +164,54 @@ describe('the one connect flow', () => {
 })
 
 describe('loadAccountConnections', () => {
+  it('discards a late account read without clearing the new account’s pending request', async () => {
+    const old = deferred<AccountConnectionsView>()
+    const fresh = deferred<AccountConnectionsView>()
+    const port = bridge([])
+    port.readConnections.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
+    const first = loadAccountConnections(port)
+    resetAccountConnections()
+    const second = loadAccountConnections(port)
+    old.resolve(ACCOUNT_CONNECTIONS_FIXTURE)
+    expect(await first).toBeNull()
+    expect($accountConnections.get()).toBeUndefined()
+    expect(loadAccountConnections(port)).toBe(second)
+    fresh.resolve(NOTHING)
+    expect(await second).toEqual(NOTHING)
+    expect(port.readConnections).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops an old consent response after switching accounts', async () => {
+    const old = deferred<MatrixWorkPlanConsent>()
+    const port = bridge([])
+    port.readPlanConsent.mockReturnValueOnce(old.promise)
+    const first = continueAccountConnect({ plan: 'codex', mode: 'allow' }, port)
+    resetAccountConnections()
+    old.resolve(CONSENT)
+    await first
+    expect(port.setPlanConsent).not.toHaveBeenCalled()
+    expect($accountConnectProgress.get()).toBeNull()
+  })
+
+  it('does not start a second poll when a superseded sign-in screen finally opens', async () => {
+    const old = deferred<void>()
+    const port = bridge([NOTHING])
+    port.openPlanConnect.mockReturnValueOnce(old.promise)
+    const first = continueAccountConnect({ plan: 'codex' }, port)
+    await continueAccountConnect({ plan: 'claude' }, port)
+    old.resolve()
+    await first
+    await vi.advanceTimersByTimeAsync(ACCOUNT_CONNECT_POLL_MS)
+    expect(port.readConnections).toHaveBeenCalledTimes(2)
+    expect($accountConnectProgress.get()).toEqual({ plan: 'claude', phase: 'signing_in' })
+  })
+
   it('keeps the last good read when a later one fails, and answers null when nothing can be read', async () => {
     await loadAccountConnections({ readConnections: async () => ACCOUNT_CONNECTIONS_FIXTURE })
     await loadAccountConnections({ readConnections: async () => { throw new Error('offline') } })
     expect($accountConnections.get()).toEqual(ACCOUNT_CONNECTIONS_FIXTURE)
 
-    resetAccountConnectionsForTest()
+    resetAccountConnections()
     await loadAccountConnections({})
     expect($accountConnections.get()).toBeNull()
   })

@@ -5,7 +5,7 @@ import { $work, resetWorkStoreForTests } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 
 import { AccountConnectProgress, AccountConnectSheet } from './connect-sheet'
-import { $accountConnectProgress, openAccountConnect, resetAccountConnectionsForTest } from './store'
+import { $accountConnectProgress, openAccountConnect, resetAccountConnections } from './store'
 
 const port = () => ({
   readConnections: vi.fn(async () => null),
@@ -23,13 +23,13 @@ function show(node: React.ReactNode, locale: 'en' | 'vi' = 'en') {
 }
 
 beforeEach(() => {
-  resetAccountConnectionsForTest()
+  resetAccountConnections()
   resetWorkStoreForTests()
 })
 
 afterEach(() => {
   cleanup()
-  resetAccountConnectionsForTest()
+  resetAccountConnections()
 })
 
 describe('AccountConnectSheet: Ask', () => {

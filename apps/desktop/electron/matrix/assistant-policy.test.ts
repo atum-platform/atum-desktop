@@ -30,6 +30,21 @@ const room = {
 }
 
 describe('native assistant boundary independent of SDK liveness', () => {
+  it('recognizes only the authenticated signup room and only while it has the private joined pair', () => {
+    const managed = { ...room, roomType: undefined, encrypted: false, joinRule: 'invite', historyVisibility: 'joined' }
+    const agents = [{ principal: 'default-principal', userId: assistant.userId, managedSignupRoomId: room.id }]
+    const invalid = [
+      { ...managed, id: '!unrelated:test' },
+      { ...managed, joinRule: 'public' },
+      { ...managed, historyVisibility: 'shared' },
+      { ...managed, participants: [...room.participants, { userId: '@third:test', membership: 'leave' }] }
+    ]
+    const [actual, ...rest] = assistantRooms([managed, ...invalid], undefined, agents, '@owner:test')
+    expect(actual).toMatchObject({ assistant: true, managedSignupRoom: true, plainAgent: true, agentPrincipal: 'default-principal' })
+    expect(rest.every(each => !each.assistant && !each.agentPrincipal)).toBe(true)
+    expect(assistantRooms([managed], undefined, agents, '@another:test')[0]?.assistant).toBe(false)
+  })
+
   it('keeps enrolled rooms labeled when the SDK is down, including rooms with another reader', () => {
     expect(assistantRooms([room], assistant)[0].assistant).toBe(true)
     expect(

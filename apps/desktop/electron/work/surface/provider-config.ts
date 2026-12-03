@@ -1,3 +1,5 @@
+import type { WorkIncarnation } from '../sidecar/process'
+
 export interface OwnerFetch {
   fetch(input: string, init: RequestInit): Promise<Response>
 }
@@ -22,6 +24,24 @@ export async function workOwnerSocketUrl(origin: string, owner: OwnerFetch, sign
   return url
 }
 
+const pending = new WeakMap<WorkIncarnation, Promise<unknown>>()
+
+/** Concurrent Settings and Work reads share the owner RPC only while that incarnation is answering. */
+export async function readCurrentWorkProviders(
+  bound: { key: string; generation: number }, current: () => WorkIncarnation | null | undefined, owner: OwnerFetch
+): Promise<unknown> {
+  const running = current()
+  if (!running || running.accountKey !== bound.key || running.generation !== bound.generation) {return undefined}
+
+  let read = pending.get(running)
+  if (!read) {
+    read = readWorkProviders(running.origin, owner).finally(() => pending.delete(running))
+    pending.set(running, read)
+  }
+  const providers = await read
+  return current() === running ? providers : undefined
+}
+
 /** Read-only Work owner RPC. The pinned T3 exposes authentication and usage in server.getConfig.
  * The ticket and Effect RPC frame shapes are exercised by fixtures/t3-plan-config.json.
  */
@@ -44,8 +64,8 @@ export async function readWorkProviders(origin: string, owner: OwnerFetch, refre
 
       socket.addEventListener('open', () => {
         const tag = refresh ? 'server.refreshProviders' : 'server.getConfig'
-
-        socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag, payload: {}, headers: [] }))
+        const payload = refresh ? { workspaceSnapshotsOnDemand: true } : {}
+        socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag, payload, headers: [] }))
       }, { once: true })
       socket.addEventListener('message', event => {
         if (typeof event.data !== 'string' || event.data.length > 4_000_000) {return finish()}

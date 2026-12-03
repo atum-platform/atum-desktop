@@ -20,6 +20,11 @@ export interface DeviceServicePlatformOptions {
   fetch?: typeof fetch
 }
 
+const nativePlanOperations = new Set([
+  'work_subscription_report', 'work_subscription_read', 'work_consent_set', 'work_consent_revoke',
+  'work_selection_read', 'work_selection_set', 'work_plan_eligibility_read', 'work_sync_pull'
+])
+
 export function deviceServiceCall(options: DeviceServicePlatformOptions) {
   const doFetch = options.fetch ?? fetch
 
@@ -30,6 +35,7 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${await options.bearer()}`,
+        ...(nativePlanOperations.has(operation) ? { 'x-atum-work-opencode-go': '1' } : {}),
         ...(operation === 'work_selection_read' ? { 'x-atum-work-selection-effort': '1' } : {})
       },
       body: JSON.stringify({ operation, ...body }),

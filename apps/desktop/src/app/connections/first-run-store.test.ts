@@ -45,11 +45,12 @@ function fakeWork(input: {
   const plans = (principal: string): WorkAgentPlans => ({
     published: true,
     plans: Object.fromEntries(
-      (['codex', 'claude', 'antigravity'] as const).map(plan => [
+      (['codex', 'claude', 'antigravity', 'opencode-go'] as const).map(plan => [
         plan,
         input.connected[plan] ? { state: 'connected' as const, models: input.connected[plan] } : { state: 'disconnected' as const }
       ])
     ),
+    selectionRevision: selections[principal]?.revision ?? 0,
     selection: selections[principal] ?? null
   })
 
@@ -102,6 +103,7 @@ describe('first-run automatic pick', () => {
     const result = await runFirstRunAutoPick({ work: work.bridge, agents: AGENTS })
 
     expect(result).toMatchObject({ status: 'done', pick: { kind: 'plan', plan: 'claude', model: 'claude-sonnet-5-5' }, wrote: [PRIMARY, SECOND] })
+    expect(work.bridge.selectRelay).toHaveBeenNthCalledWith(1, PRIMARY, 'claude-sonnet-5-5', 'claude', undefined, 0)
     expect(work.bridge.setPlanConsent).toHaveBeenCalledWith({ agents: [PRIMARY, SECOND], macs: ['mac-1'], alsoWhenScheduled: true }, 'claude')
     expect(work.bridge.selectRelay.mock.calls.map(call => call[0])).toEqual([PRIMARY, SECOND])
     expect($firstRunPick.get()).toEqual({ kind: 'plan', plan: 'claude', model: 'claude-sonnet-5-5' })
@@ -182,6 +184,17 @@ describe('first-run automatic pick', () => {
     expect(work.selections[PRIMARY]).toMatchObject({ plan: 'claude', model: 'claude-sonnet-5-5' })
   })
 
+  it('uses the existing Mac Go login for the primary without a cloud key or scheduled consent', async () => {
+    const model = 'opencode-go/deepseek-v4.1-flash'
+    const work = fakeWork({ labels: { opencode: { state: 'ready' } },
+      connected: { 'opencode-go': [{ id: model, displayName: 'DeepSeek Flash' }] } })
+    const result = await runFirstRunAutoPick({ agents: AGENTS, work: work.bridge })
+    expect(result.pick).toEqual({ kind: 'plan', plan: 'opencode-go', model })
+    expect(result.wrote[0]).toBe(PRIMARY)
+    expect(work.bridge.setPlanConsent).toHaveBeenCalledWith(expect.objectContaining({ alsoWhenScheduled: false }), 'opencode-go')
+    expect(work.selections[PRIMARY]).toMatchObject({ plan: 'opencode-go', model })
+  })
+
   it('writes OpenCode Go through the cloud model choice when it is the only paid connection', async () => {
     const work = fakeWork({ labels: {}, connected: {} })
     const writeSubscription = vi.fn(async (_agent: string, _source: 'opencode_go', _model: string, _effort: 'low' | 'medium' | 'high') => ({ status: 'saved' as const }))
@@ -206,4 +219,73 @@ describe('first-run automatic pick', () => {
 
     expect(result).toMatchObject({ status: 'done', pick: { kind: 'atum' }, wrote: [] })
   })
+})
+
+it('rechecks the latest roster once when Work becomes ready during discovery', async () => {
+  const work = fakeWork({ labels: { codex: { state: 'ready', label: 'ChatGPT Plus' } }, connected: { codex: CODEX_MODELS } })
+  let finish!: (plans: WorkAgentPlans) => void
+  work.bridge.readAgentPlans.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const deps = { work: work.bridge, agents: AGENTS }
+  const first = runFirstRunAutoPick({ ...deps, agents: [AGENTS[2]!] })
+  await vi.waitFor(() => expect(work.bridge.readAgentPlans).toHaveBeenCalledOnce())
+  const ready = runFirstRunAutoPick(deps)
+  const roster = runFirstRunAutoPick(deps)
+  finish({ published: false, plans: {}, selection: null })
+
+  expect(await first).toMatchObject({ pick: { kind: 'plan', plan: 'codex' }, wrote: [PRIMARY, SECOND] })
+  await Promise.all([ready, roster])
+  expect(work.bridge.readPlanLabels).toHaveBeenCalledTimes(2)
+  expect(work.bridge.readPlanConsent).toHaveBeenCalledTimes(1)
+  expect(work.bridge.setPlanConsent).toHaveBeenCalledOnce()
+  expect(work.bridge.selectRelay.mock.calls.map(call => call[0])).toEqual([PRIMARY, SECOND])
+})
+
+it('ignores a late consent read after switching accounts', async () => {
+  const work = fakeWork({ labels: { codex: { state: 'ready', label: 'ChatGPT Plus' } }, connected: { codex: CODEX_MODELS } })
+  let finish!: (value: MatrixWorkPlanConsent) => void
+  work.bridge.readPlanConsent.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const previous = runFirstRunAutoPick({ work: work.bridge, agents: AGENTS })
+  await vi.waitFor(() => expect(work.bridge.readPlanConsent).toHaveBeenCalledOnce())
+  bindFirstRunAccount('@next:test')
+  const other = fakeWork({ labels: {}, connected: {} })
+  await runFirstRunAutoPick({ work: other.bridge, agents: AGENTS })
+  finish(consent('off'))
+  await previous
+
+  expect($firstRunPick.get()).toEqual({ kind: 'atum' })
+  expect($firstRunLabels.get()).toEqual({})
+  expect(work.bridge.setPlanConsent).not.toHaveBeenCalled()
+  expect(work.bridge.selectRelay).not.toHaveBeenCalled()
+})
+
+it('discards an old owner’s native Go selection receipt after an account switch', async () => {
+  const model = 'opencode-go/deepseek-v4.1-flash'
+  const first = fakeWork({ labels: { opencode: { state: 'ready' } },
+    connected: { 'opencode-go': [{ id: model, displayName: 'DeepSeek Flash' }] } })
+  let settle!: (value: WorkRelaySelection) => void
+  first.bridge.selectRelay.mockImplementationOnce(() => new Promise(resolve => { settle = resolve }))
+  const previous = runFirstRunAutoPick({ agents: AGENTS, work: first.bridge })
+  await vi.waitFor(() => expect(first.bridge.selectRelay).toHaveBeenCalledOnce())
+
+  bindFirstRunAccount('@second:fixture.test')
+  const second = fakeWork({ labels: {}, connected: {} })
+  await runFirstRunAutoPick({ agents: AGENTS, work: second.bridge })
+  settle({ provider: 'atum-work', plan: 'opencode-go', model, revision: 3 })
+  expect((await previous).wrote).toEqual([])
+  expect($firstRunPick.get()).toEqual({ kind: 'atum' })
+  expect(first.bridge.selectRelay).toHaveBeenCalledTimes(1)
+  expect(second.bridge.setPlanConsent).not.toHaveBeenCalled()
+  expect(second.bridge.selectRelay).not.toHaveBeenCalled()
+})
+
+it('releases the welcome after the primary relay write settles', async () => {
+  const work = fakeWork({ labels: { codex: { state: 'ready', label: 'ChatGPT Plus' } }, connected: { codex: CODEX_MODELS } })
+  let finish!: (value: WorkRelaySelection) => void
+  work.bridge.selectRelay.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const pass = runFirstRunAutoPick({ work: work.bridge, agents: AGENTS })
+  await vi.waitFor(() => expect(work.bridge.selectRelay).toHaveBeenCalledOnce())
+  expect($firstRunPick.get()).toBeUndefined()
+  finish({ provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-sol', revision: 1 })
+  await pass
+  expect($firstRunPick.get()).toEqual({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' })
 })

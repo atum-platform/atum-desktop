@@ -28,6 +28,9 @@ export class MatrixRosterRecovery<T> {
   private wanted = true
   private running?: Promise<MatrixRosterSync<T>>
   private abort?: AbortController
+  private signupRetry?: ReturnType<typeof setTimeout>
+  private signupRetryScope?: MatrixRosterScope
+  private signupRetriesRemaining = 0
 
   /** Ask for a new authoritative read; normal watch ticks are no-ops once it succeeds. */
   request(): void {
@@ -40,6 +43,48 @@ export class MatrixRosterRecovery<T> {
     this.generation += 1
     this.wanted = true
     this.abort?.abort()
+    clearTimeout(this.signupRetry)
+    this.signupRetry = undefined
+    this.signupRetryScope = undefined
+  }
+
+  /** A roster read lets the platform resume a deferred signup. Its retry gate is 20 seconds.
+   * Give a new account three extra reads while it waits, then leave the ordinary refresh in place. */
+  retrySignup(pending: boolean, scope: () => MatrixRosterScope | null, refresh: () => void): void {
+    const owner = scope()
+    const sameOwner = sameScope(this.signupRetryScope ?? null, owner)
+
+    if (!sameOwner || !pending) {
+      clearTimeout(this.signupRetry)
+      this.signupRetry = undefined
+    }
+
+    if (!pending || !owner) {
+      return
+    }
+
+    if (!sameOwner) {
+      this.signupRetryScope = owner
+      this.signupRetriesRemaining = 3
+    }
+
+    if (this.signupRetry || this.signupRetriesRemaining === 0) {
+      return
+    }
+
+    this.signupRetry = setTimeout(() => {
+      this.signupRetry = undefined
+
+      if (!sameScope(owner, scope())) {
+        return
+      }
+
+      this.signupRetriesRemaining -= 1
+      this.request()
+      this.retrySignup(true, scope, refresh)
+      refresh()
+    }, 21_000)
+    this.signupRetry.unref?.()
   }
 
   isCurrent(result: Extract<MatrixRosterSync<T>, { state: 'synced' }>, scope: MatrixRosterScope | null): boolean {

@@ -5,6 +5,7 @@ import { setWorkActive } from '@/app/work/store'
 import type { AccountConnectionsView, AccountPlan } from '../../../shared/account-connections'
 import { parseAccountConnectionsView } from '../../../shared/account-connections'
 import type { MatrixWorkBridge } from '../../../shared/matrix-work'
+import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
 import { accountPlanRow } from './view'
 
@@ -36,6 +37,7 @@ function workBridge(): ConnectionsBridge | undefined {
   return typeof window === 'undefined' ? undefined : window.atumMatrix?.work
 }
 
+let ownerGeneration = 0
 let reading: Promise<AccountConnectionsView | null> | undefined
 
 /** Read the account's connections once (concurrent callers share it). A failed read keeps the last good one. */
@@ -48,10 +50,12 @@ export function loadAccountConnections(bridge: Partial<Pick<MatrixWorkBridge, 'r
     return Promise.resolve($accountConnections.get() ?? null)
   }
 
+  const owner = ownerGeneration
   reading ??= bridge
     .readConnections()
     .then(
       value => {
+        if (owner !== ownerGeneration) {return null}
         const view = value === null ? null : parseAccountConnectionsView(value)
 
         if (view || $accountConnections.get() === undefined) {
@@ -61,6 +65,7 @@ export function loadAccountConnections(bridge: Partial<Pick<MatrixWorkBridge, 'r
         return $accountConnections.get() ?? null
       },
       () => {
+        if (owner !== ownerGeneration) {return null}
         if ($accountConnections.get() === undefined) {
           $accountConnections.set(null)
         }
@@ -69,7 +74,7 @@ export function loadAccountConnections(bridge: Partial<Pick<MatrixWorkBridge, 'r
       }
     )
     .finally(() => {
-      reading = undefined
+      if (owner === ownerGeneration) {reading = undefined}
     })
 
   return reading
@@ -90,9 +95,16 @@ export function closeAccountConnect(): void {
  * included (Q2). Best effort: a failure here never blocks the plan, which still works in Work, and
  * a cloud turn that cannot use it answers on Atum's everyday model.
  */
-export async function grantAccountPlanUse(bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'>, plan: AccountPlan): Promise<boolean> {
+export async function grantAccountPlanUse(
+  bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'>,
+  plan: WorkRelayPlan,
+  knownConsent?: Awaited<ReturnType<ConnectionsBridge['readPlanConsent']>>,
+  current?: () => boolean
+): Promise<boolean> {
   try {
-    const consent = await bridge.readPlanConsent(plan)
+    const consent = knownConsent ?? await bridge.readPlanConsent(plan)
+
+    if (current && !current()) {return false}
 
     // Reader-first rollout: retain the server's all-owner scope without sending "all" yet.
     if (consent.state === 'on' && consent.allOwnerAgents) {
@@ -108,7 +120,7 @@ export async function grantAccountPlanUse(bridge: Pick<ConnectionsBridge, 'readP
 
     const macs = [...new Set([...(consent.state === 'on' ? consent.macs.filter(mac => mac.named).map(mac => mac.id) : []), thisMac.id])]
 
-    await bridge.setPlanConsent({ agents, macs, alsoWhenScheduled: true }, plan)
+    await bridge.setPlanConsent({ agents, macs, alsoWhenScheduled: plan !== 'opencode-go' }, plan)
 
     return true
   } catch {
@@ -120,7 +132,13 @@ export const ACCOUNT_CONNECT_POLL_MS = 3_000
 export const ACCOUNT_CONNECT_WAIT_MS = 10 * 60_000
 export const ACCOUNT_CONNECT_DONE_MS = 2_500
 
-let watch: { stop(): void } | undefined
+let attempt = 0
+let progressTimer: ReturnType<typeof setTimeout> | undefined
+
+function cancelAttempt(): void {
+  attempt++
+  clearTimeout(progressTimer)
+}
 
 function connectedHere(view: AccountConnectionsView | null | undefined, plan: AccountPlan): boolean {
   return accountPlanRow(view, plan).here
@@ -135,15 +153,17 @@ export async function continueAccountConnect(
   bridge: ConnectionsBridge | undefined = workBridge()
 ): Promise<void> {
   closeAccountConnect()
-  watch?.stop()
+  cancelAttempt()
+  const id = attempt
+  const current = () => id === attempt
 
   if (!bridge) {
     return
   }
 
   if (request.mode === 'allow') {
-    const granted = await grantAccountPlanUse(bridge, request.plan)
-    finish(request.plan, granted ? 'done' : 'failed')
+    const granted = await grantAccountPlanUse(bridge, request.plan, undefined, current)
+    if (current()) {finish(request.plan, granted ? 'done' : 'failed')}
 
     return
   }
@@ -154,50 +174,44 @@ export async function continueAccountConnect(
   try {
     await bridge.openPlanConnect(request.plan)
   } catch {
-    finish(request.plan, 'failed')
+    if (current()) {finish(request.plan, 'failed')}
 
     return
   }
 
+  if (!current()) {return}
   const started = Date.now()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let stopped = false
-  const current = { stop: () => { stopped = true; clearTimeout(timer) } }
-  watch = current
-
   const check = async () => {
     const view = await loadAccountConnections(bridge)
 
-    if (stopped) {
+    if (!current()) {
       return
     }
 
     if (connectedHere(view, request.plan)) {
-      current.stop()
-      await grantAccountPlanUse(bridge, request.plan)
-      finish(request.plan, 'done')
+      await grantAccountPlanUse(bridge, request.plan, undefined, current)
+      if (current()) {finish(request.plan, 'done')}
 
       return
     }
 
     if (Date.now() - started >= ACCOUNT_CONNECT_WAIT_MS) {
-      current.stop()
       finish(request.plan, 'failed')
 
       return
     }
 
-    timer = setTimeout(() => void check(), ACCOUNT_CONNECT_POLL_MS)
+    progressTimer = setTimeout(() => void check(), ACCOUNT_CONNECT_POLL_MS)
   }
 
-  timer = setTimeout(() => void check(), ACCOUNT_CONNECT_POLL_MS)
+  void check()
 }
 
 function finish(plan: AccountPlan, phase: 'done' | 'failed'): void {
   $accountConnectProgress.set({ plan, phase })
 
   if (phase === 'done') {
-    setTimeout(() => {
+    progressTimer = setTimeout(() => {
       const now = $accountConnectProgress.get()
 
       if (now?.plan === plan && now.phase === 'done') {
@@ -208,14 +222,14 @@ function finish(plan: AccountPlan, phase: 'done' | 'failed'): void {
 }
 
 export function dismissAccountConnectProgress(): void {
-  watch?.stop()
+  cancelAttempt()
   $accountConnectProgress.set(null)
 }
 
-/** Tests only: forget the in-flight read and the watcher. */
-export function resetAccountConnectionsForTest(): void {
-  watch?.stop()
-  watch = undefined
+/** Drop the departing account’s registry, pending reads and connection flow. */
+export function resetAccountConnections(): void {
+  cancelAttempt()
+  ownerGeneration++
   reading = undefined
   $accountConnections.set(undefined)
   $accountConnect.set(null)
