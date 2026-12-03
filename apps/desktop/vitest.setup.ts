@@ -68,3 +68,12 @@ if (typeof window !== 'undefined') {
     resetAgentPlansForTests()
   })
 }
+
+// Base UI observes native transitions to know when to release popup state.
+// jsdom has no Web Animations API.
+if (typeof Element !== 'undefined' && !Element.prototype.getAnimations) {
+  Element.prototype.getAnimations = () => []
+}
+if (typeof Element !== 'undefined' && !Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {}
+}

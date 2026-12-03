@@ -8,14 +8,19 @@ import {
   mayFocusViewContents
 } from './window-focus'
 
-const DIRECT: MatrixFrontReason[] = ['notification', 'menu', 'dock', 'deep_link', 'pet']
+const DIRECT: MatrixFrontReason[] = ['notification', 'menu', 'deep_link', 'pet']
 const RETURNS: MatrixFrontReason[] = ['browser_return', 'sign_in_finished']
 
 describe('matrixFrontAction', () => {
-  it("brings the window forward, without taking the screen, for the person's own clicks and links", () => {
+  it('shows the window for explicit clicks and links even while another app is active', () => {
     for (const reason of DIRECT) {
-      expect(matrixFrontAction(reason, { now: 1_000 })).toBe('show')
+      expect(matrixFrontAction(reason, { now: 1_000, platform: 'darwin', macAppActive: false })).toBe('show')
     }
+  })
+
+  it('presents the window normally at startup on other platforms', () => {
+    expect(matrixFrontAction('startup', { now: 1_000, platform: 'win32' })).toBe('show')
+    expect(matrixFrontAction('startup', { now: 1_000, platform: 'linux' })).toBe('show')
   })
 
   it('on macOS never raises for our binary run again by a sidecar or script', () => {
@@ -42,6 +47,21 @@ describe('matrixFrontAction', () => {
 })
 
 describe('MatrixFrontPolicy', () => {
+  it('handles a macOS reopen only when AppKit has activated the app', () => {
+    const policy = new MatrixFrontPolicy(() => 1_000, 'darwin')
+
+    expect(policy.decide('mac_reopen')).toBe('none')
+    expect(policy.decide('startup')).toBe('none')
+
+    policy.setMacAppActive(true)
+    expect(policy.decide('mac_reopen')).toBe('show')
+    expect(policy.decide('startup')).toBe('show')
+
+    policy.setMacAppActive(false)
+    expect(policy.decide('mac_reopen')).toBe('none')
+    expect(policy.decide('startup')).toBe('none')
+  })
+
   it('a background reconnect hours after a sign-in stays behind the active app', () => {
     let now = 10_000
     const policy = new MatrixFrontPolicy(() => now, 'darwin')
@@ -55,7 +75,6 @@ describe('MatrixFrontPolicy', () => {
 
     now += 4 * 60 * 60_000
     expect(policy.decide('browser_return')).toBe('none')
-    expect(policy.decide('dock')).toBe('show')
     expect(policy.decide('second_instance')).toBe('none')
   })
 })

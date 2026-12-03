@@ -37,6 +37,27 @@ describe('projecting T3 plan capabilities', () => {
     })
   })
 
+  it('projects only the matching native reasoning option and its advertised default', () => {
+    const descriptor = {
+      id: 'effort', type: 'select', currentValue: 'high',
+      options: [{ id: 'medium' }, { id: 'high' }, { id: 'xhigh' }, { id: 'max' }]
+    }
+    const withNative = { ...model, slug: 'claude-sonnet-5-5',
+      capabilities: { optionDescriptors: [descriptor, { id: 'fastMode', type: 'boolean' }] } }
+    const withNoLevels = { ...model, slug: 'claude-legacy', capabilities: null }
+
+    expect(projectPlanCapabilities([
+      { ...provider('claudeAgent', 'pro'), models: [withNative, withNoLevels] },
+      { ...provider('antigravity', 'oauth-personal'), models: [withNative] }
+    ])).toEqual({
+      claude: { state: 'connected', models: [
+        { id: 'claude-sonnet-5-5', displayName: 'Model Name', efforts: ['medium', 'high', 'xhigh', 'max'], defaultEffort: 'high' },
+        { id: 'claude-legacy', displayName: 'Model Name' }
+      ] },
+      antigravity: { state: 'connected', models: [{ id: 'claude-sonnet-5-5', displayName: 'Model Name' }] }
+    })
+  })
+
   it('takes sign-out and disablement from native status even if T3 still lists models', () => {
     const codex = provider('codex', 'chatgpt')
 

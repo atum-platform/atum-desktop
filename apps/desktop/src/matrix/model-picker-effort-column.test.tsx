@@ -25,9 +25,17 @@ describe('which thinking levels the picker offers for a model', () => {
     expect(pickerEffortChoice({ efforts: ['low', 'high'] })?.defaultLevel).toBeUndefined()
   })
 
-  it('selects the saved level, and the default when nothing (or an unoffered level) was saved', () => {
+  it('keeps the conversation fallback for a missing or unavailable saved level', () => {
     expect(pickerEffortChoice({ efforts: ['low', 'medium', 'high'], value: 'low' })?.selected).toBe('low')
     expect(pickerEffortChoice({ efforts: ['low', 'medium', 'high'] })?.selected).toBe('medium')
     expect(pickerEffortChoice({ efforts: ['low', 'high'], defaultEffort: 'low', value: 'medium' })?.selected).toBe('low')
+  })
+
+  it('does not show a native model default as selected when a saved override is unavailable', () => {
+    const input = { efforts: ['low', 'max'], defaultEffort: 'max', native: true } as const
+
+    expect(pickerEffortChoice(input)?.selected).toBe('max')
+    expect(pickerEffortChoice({ ...input, value: 'medium' })?.selected).toBeUndefined()
+    expect(pickerEffortChoice({ ...input, value: 'low' })?.selected).toBe('low')
   })
 })

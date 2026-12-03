@@ -11,31 +11,33 @@ import { Tip } from '@/components/ui/tooltip'
 import { Check } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
-import { MATRIX_DEFAULT_EFFORT, MATRIX_EFFORTS, type MatrixEffort } from '../../shared/matrix-models'
+import { MATRIX_DEFAULT_EFFORT, MATRIX_EFFORTS, parseMatrixEffort } from '../../shared/matrix-models'
+import { WORK_RELAY_EFFORTS, type WorkRelayEffort } from '../../shared/matrix-work-relay'
 
 import { useModelPickerCopy } from './model-picker-copy'
 
 /** The levels one model takes, in order from quicker to more thorough, with its default and the saved level. */
 export interface PickerEffortChoice {
-  levels: readonly MatrixEffort[]
-  defaultLevel?: MatrixEffort
-  selected?: MatrixEffort
+  levels: readonly WorkRelayEffort[]
+  defaultLevel?: WorkRelayEffort
+  selected?: WorkRelayEffort
 }
 
 /**
  * What the column shows for a model, or nothing. A model that takes one level (or none) has no
  * choice to make, so it gets no column: never a control that does nothing. The default is the
  * model's own when it advertises one, else Medium when offered. Absent means the model's own
- * default, so the default level reads as selected. Only the levels a choice can be saved with
- * (low/medium/high) are offered: no backend takes Extra High, and `max` is not a conversation level.
+ * default, so the default level reads as selected. The caller supplies the model's savable levels.
  */
 export function pickerEffortChoice(input: {
   /** What the model advertises; a level the conversation cannot save (`max`) is left out. */
   efforts: readonly string[] | undefined
-  defaultEffort?: MatrixEffort
-  value?: MatrixEffort
+  defaultEffort?: WorkRelayEffort
+  /** Native plans may use a different default or one outside the conversation vocabulary. */
+  native?: boolean
+  value?: WorkRelayEffort
 }): PickerEffortChoice | undefined {
-  const levels = MATRIX_EFFORTS.filter(level => input.efforts?.includes(level))
+  const levels = (input.native ? WORK_RELAY_EFFORTS : MATRIX_EFFORTS).filter(level => input.efforts?.includes(level))
 
   if (levels.length < 2) {
     return undefined
@@ -44,11 +46,12 @@ export function pickerEffortChoice(input: {
   const defaultLevel =
     input.defaultEffort && levels.includes(input.defaultEffort)
       ? input.defaultEffort
-      : levels.includes(MATRIX_DEFAULT_EFFORT)
+      : !input.native && levels.includes(MATRIX_DEFAULT_EFFORT)
         ? MATRIX_DEFAULT_EFFORT
         : undefined
 
-  const selected = input.value && levels.includes(input.value) ? input.value : defaultLevel
+  const savedLevel = levels.find(level => level === input.value)
+  const selected = savedLevel ?? (input.value === undefined || !input.native ? defaultLevel : undefined)
 
   return { levels, ...(defaultLevel ? { defaultLevel } : {}), ...(selected ? { selected } : {}) }
 }
@@ -89,7 +92,7 @@ export interface ModelPickerEffortColumnProps {
   model: string
   choice: PickerEffortChoice
   disabled?: boolean
-  onChange: (effort: MatrixEffort) => void
+  onChange: (effort: WorkRelayEffort) => void
   /** Left arrow from a level returns focus to the list. */
   onLeave?: () => void
 }
@@ -123,9 +126,10 @@ export function ModelPickerEffortColumn({ model, choice, disabled, onChange, onL
         {choice.levels.map(level => {
           const selected = level === choice.selected
           const isDefault = level === choice.defaultLevel
+          const conversationEffort = parseMatrixEffort(level)
 
           return (
-            <Tip key={level} label={words.effortHelp[level]} side="right">
+            <Tip key={level} label={conversationEffort ? words.effortHelp[conversationEffort] : undefined} side="right">
               <button
                 aria-checked={selected}
                 className={COLUMN_ROW}

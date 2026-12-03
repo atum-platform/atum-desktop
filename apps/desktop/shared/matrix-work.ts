@@ -2,7 +2,7 @@ import { type AccountConnectionsView } from './account-connections'
 import type { FirstRunLabels } from './first-run-labels'
 import { WORK_RELAY_PLANS, type WorkRelayPlan } from './matrix-work-relay'
 import { WORK_RELAY_EFFORTS } from './matrix-work-relay'
-import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayLimit, WorkRelayMachine, WorkRelaySelection } from './matrix-work-relay'
+import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayLimit, WorkRelayMachine, WorkPlanModel, WorkRelaySelection } from './matrix-work-relay'
 
 /**
  * The Work surface (self-work slice A, lane DW): what the Matrix window may know about Work on this Mac.
@@ -66,7 +66,7 @@ export interface WorkAgentPlans {
   published: boolean
   plans: Partial<Record<WorkRelayPlan, {
     state: 'connected' | 'disconnected'
-    models?: readonly { id: string; displayName: string }[]
+    models?: readonly WorkPlanModel[]
   }>>
   /** Revision of the selection read, including an empty selection. Older bridges omit it. */
   selectionRevision?: number
