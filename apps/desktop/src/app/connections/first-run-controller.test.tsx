@@ -248,4 +248,50 @@ describe('the conversational ask', () => {
     resetFirstRunAsk()
     expect($firstRunAsk.get().connectedGates).toEqual([])
   })
+
+  it('runs Not now at once and waits at most once when source discovery is unready', async () => {
+    vi.useFakeTimers()
+    const hung = {
+      ...runner(['mac-reach']),
+      ready: () => false
+    }
+    registerFirstRunAskRunner(hung)
+
+    await firstRunNotNow(5_000)
+    expect(hung.notNow).toHaveBeenCalledOnce()
+
+    resetFirstRunAsk()
+    registerFirstRunAskRunner(hung)
+    const done = runFirstRunSure(1_000)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(hung.run).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await done
+    expect(hung.run).toHaveBeenCalledExactlyOnceWith('mac-reach')
+    expect(hung.admitLearning).toHaveBeenCalledOnce()
+    expect($firstRunAsk.get().phase).toBe('done')
+  })
+
+  it('resumes Sure as soon as source discovery becomes ready', async () => {
+    vi.useFakeTimers()
+    registerFirstRunAskRunner({
+      ...runner([]),
+      ready: () => false
+    })
+
+    const done = runFirstRunSure(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect($firstRunAsk.get().phase).toBe('running')
+
+    const settled = {
+      ...runner(['folders']),
+      ready: () => true
+    }
+    registerFirstRunAskRunner(settled)
+    await done
+
+    expect(settled.run).toHaveBeenCalledExactlyOnceWith('folders')
+    expect(settled.admitLearning).toHaveBeenCalledOnce()
+    expect($firstRunAsk.get().phase).toBe('done')
+  })
 })

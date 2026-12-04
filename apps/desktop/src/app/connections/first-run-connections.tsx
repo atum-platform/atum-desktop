@@ -558,16 +558,19 @@ function AccountFirstRunConnections({
     return sources.skipRest()
   }
 
+  const sourcesReady = sources.settled || sources.failed
+
   // The ask's runner reads this render's rows (first-run-controller.ts runs Sure even while the list moves).
-  const latest = useRef({ pending, sources, mac, macRow, skipRest })
-  latest.current = { pending, sources, mac, macRow, skipRest }
+  const latest = useRef({ pending, sources, sourcesReady, mac, macRow, skipRest })
+  latest.current = { pending, sources, sourcesReady, mac, macRow, skipRest }
 
   useEffect(() => {
-    if (!firstRun || !currentAccount() || !sources.settled) {
+    if (!firstRun || !currentAccount()) {
       return
     }
 
     return registerFirstRunAskRunner({
+      ready: () => latest.current.sourcesReady,
       pending: () => latest.current.pending,
       run: async step => {
         const { mac: reach, macRow: reachRow, sources: now } = latest.current
@@ -590,7 +593,7 @@ function AccountFirstRunConnections({
       admitLearning: () => latest.current.sources.admitLearning(),
       notNow: () => latest.current.skipRest()
     })
-  }, [currentAccount, firstRun, sources.settled])
+  }, [currentAccount, firstRun, sourcesReady])
 
   // A late Google confirmation runs after the initial pass, with the current rows and consent state.
   useEffect(() => {

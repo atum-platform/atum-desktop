@@ -63,6 +63,7 @@ import { $matrixDriveTaskSelection, selectMatrixDriveFile, setMatrixDriveTaskSco
 import { $firstRunGreetingFailed, $firstRunGreetingSent, resetFirstRunGreetingForTests } from './first-run-greeting'
 import { requestFounderChat } from './founder/founder-store'
 import { $matrixLastChatByAccount } from './last-chat'
+import { resetMatrixMacSourcesNotice } from './mac-sources-notice'
 import { $outgoingEchoes } from './outgoing-echo'
 import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
@@ -1106,6 +1107,7 @@ afterEach(() => {
   }
 
   resetAllBindings()
+  resetMatrixMacSourcesNotice()
   $assistantNameOverrides.set({})
   $matrixLastChatByAccount.set({})
   setMatrixDriveTaskScope(null, null)
@@ -13643,9 +13645,25 @@ describe("Home's chat (launch night, second wave)", () => {
         ledger: emptyMatrixCheckInLedger(),
         writable: true
       }
-      const firstRun = { allow: vi.fn(async () => {}), decline: vi.fn(async () => {}), finish: vi.fn(async () => {}) }
       const initial = greeted({ ...cloudFresh, checkIns })
-      const { bridge, emit } = fixture(async () => initial)
+      let emitSnapshot!: (snapshot: MatrixSnapshot) => void
+      const firstRun = {
+        allow: vi.fn(async () => {}),
+        decline: vi.fn(async () => {
+          emitSnapshot({ ...initial, firstRunOpen: undefined, firstRunMarker: 'answered', firstRunWelcome: 'dismissed' })
+        }),
+        finish: vi.fn(async () => {})
+      }
+      const agentSources = {
+        read: vi.fn(async () => ({
+          gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+          macs: [],
+          sources: [{ kind: 'mac.files' as const, optOutGate: 'folders' as const, grantable: true, status: 'not_connected' as const, availability: 'unavailable' as const }]
+        })),
+        set: vi.fn()
+      }
+      const { bridge, emit } = fixture(async () => initial, 'en', undefined, undefined, undefined, undefined, agentSources)
+      emitSnapshot = emit
       bridge.firstRun = firstRun
       bridge.googleConnections = google
       emit(initial)
@@ -13658,7 +13676,7 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(screen.queryByText(intro)).toBeNull()
 
       fireEvent.click(within(card).getByRole('button', { name: 'Not now' }))
-      emit({ ...initial, firstRunOpen: undefined, firstRunMarker: 'answered', firstRunWelcome: 'dismissed' })
+      await waitFor(() => expect(firstRun.decline).toHaveBeenCalledOnce())
       await waitFor(() => expect(welcome()).toBeNull())
       expect(await screen.findByText(intro)).toBeTruthy()
     })
@@ -13698,6 +13716,7 @@ describe("Home's chat (launch night, second wave)", () => {
       let sourceView = {
         gates: { google: false, folders: false, messages: false, browser: false, location: true, team_spaces: false },
         macs: [],
+        notice: { sources: ['messages' as const] },
         sources: [
           { kind: 'mac.location', optOutGate: 'location', grantable: true, status: 'ready' as const, availability: 'available' as const },
           { kind: 'mac.files', optOutGate: 'folders', grantable: true, status: 'not_connected' as const, availability: 'unavailable' as const },
@@ -13726,6 +13745,7 @@ describe("Home's chat (launch night, second wave)", () => {
         return welcome()!
       })
       expect(screen.queryByText(intro)).toBeNull()
+      expect(window.document.querySelector('[data-matrix-mac-sources-notice]')).toBeNull()
 
       fireEvent.click(await within(card).findByRole('button', { name: 'Sure' }))
 
@@ -13736,16 +13756,59 @@ describe("Home's chat (launch night, second wave)", () => {
       )
       expect(window.document.querySelector('[data-matrix-google-free-warning]')).not.toBeNull()
       expect(await screen.findByText('Connected Mac folders')).toBeTruthy()
-      // Check-ins intro stays held while the ask is still open at the Google step.
+      // Both Check-ins intro and Mac sources notice stay held while the ask is still open at the Google step.
       expect(screen.queryByText(intro)).toBeNull()
+      expect(window.document.querySelector('[data-matrix-mac-sources-notice]')).toBeNull()
 
       fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
       await waitFor(() =>
         expect(window.document.querySelector('[data-atum-first-run-ask]')?.getAttribute('data-atum-first-run-ask')).toBe('done')
       )
       expect(window.document.querySelector('[data-atum-first-run-summary]')?.textContent).toBe('Connected Mac folders')
-      // Once the ask settles to done, Check-ins intro may appear.
+      // Once the ask settles to done, both Check-ins intro and Mac sources notice may appear.
       expect(await screen.findByText(intro)).toBeTruthy()
+      await waitFor(() =>
+        expect(window.document.querySelector('[data-matrix-mac-sources-notice]')?.textContent).toContain('Messages')
+      )
+    })
+
+    it('keeps check-ins and Mac sources notices visible for a returning account with historical Connections rows', async () => {
+      const intro = matrixCheckInsCopy.en.intro('8:00 AM')
+      const checkIns = {
+        settings: defaultMatrixCheckInSettings(),
+        feedback: { muted: [], snoozed: [], ackAt: 0 },
+        ledger: emptyMatrixCheckInLedger(),
+        writable: true
+      }
+      const returned = {
+        ...greeted(cloudFresh),
+        checkIns,
+        firstRunOpen: undefined,
+        firstRunMarker: 'answered' as const,
+        firstRunWelcome: 'done' as const,
+        messages: [
+          ...greeted(cloudFresh).messages,
+          message('$owner-turn', { body: 'Hello again', timestamp: 3 })
+        ]
+      }
+      const agentSources = {
+        read: vi.fn(async () => ({
+          gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: true },
+          macs: [],
+          notice: { sources: ['messages' as const] },
+          sources: [{ kind: 'mac.files' as const, optOutGate: 'folders' as const, grantable: true, status: 'not_connected' as const, availability: 'unavailable' as const }]
+        })),
+        set: vi.fn()
+      }
+      const { bridge, emit } = fixture(async () => returned, 'en', undefined, undefined, undefined, undefined, agentSources)
+      bridge.googleConnections = google
+      emit(returned)
+
+      expect(await screen.findByText(intro)).toBeTruthy()
+      await waitFor(() =>
+        expect(window.document.querySelector('[data-matrix-mac-sources-notice]')?.textContent).toContain('Messages')
+      )
+      expect(window.document.querySelector('[data-atum-first-run-connections]')).not.toBeNull()
     })
 
     it('sends the hidden greeting intent once, never shows it, and shows the generated welcome above Connections', async () => {

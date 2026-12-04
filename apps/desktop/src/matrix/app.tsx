@@ -724,6 +724,7 @@ const ConversationActions = createContext<{
     googleAssistant?: MatrixSnapshot['googleAssistant']
     learningOffered: boolean
     roomId?: string
+    trackOpen?: boolean
     usesAtumFree: boolean
   }
   /** Your newest message: nothing under it says "Sent" any more, but the composer keeps its
@@ -1777,7 +1778,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
         <WorkRelayMessageLine chrome={message.relayTurn} className={underText} plan={workRelayNoticePlan(message.answeredByFallback?.plan)} />
       )}
       {action?.firstRunGreetingReplyId === message.id && !message.own && (
-        <FirstRunConnections className="mt-(--ak-s2) max-w-[32.5rem]" presentation="ask" trackOpen {...action.firstRunConnections} />
+        <FirstRunConnections className="mt-(--ak-s2) max-w-[32.5rem]" presentation="ask" {...action.firstRunConnections} />
       )}
       {savedScope && saved && (
         <Tip label={savedCopy.marker}>
@@ -6222,6 +6223,13 @@ function Conversation({
   const assistantName = conversationAgent
     ? matrixRosterAgentName(conversationAgent, t.matrixShell.assistantName)
     : t.matrixShell.assistantName
+  const firstRunTrackingHere = Boolean(
+    firstRunHere ||
+    (defaultAssistantChat &&
+      snapshot.firstRunGreetingReplyId &&
+      (snapshot.firstRunOpen === true || firstRunAsk.phase !== 'ask' || firstRunAsk.choosing))
+  )
+
   // The one Connections list, wherever it stays in the primary assistant's chat (first-run-connections.tsx).
   const firstRunConnectionsFacts = {
     assistantName,
@@ -6229,6 +6237,7 @@ function Conversation({
     // While the account's welcome is still open, the first Connect admits first learning.
     learningOffered: snapshot.firstRunOpen === true,
     roomId: room.id,
+    trackOpen: firstRunTrackingHere,
     usesAtumFree: accountUsesAtumFree(snapshot.agents)
   }
 

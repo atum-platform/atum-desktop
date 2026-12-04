@@ -145,6 +145,8 @@ export function captureFirstRunAccount(): () => boolean {
 
 /** What the mounted list can do for the ask. The list registers one while it is on screen. */
 export interface FirstRunAskRunner {
+  /** Whether the list's source discovery has settled or failed. */
+  ready?(): boolean
   /** The steps still waiting on the person, in any order (rows on Connect that Sure may run). */
   pending(): readonly FirstRunSureStep[]
   /** Runs one step and settles when the person has answered it (granted, denied, skipped or left). Never rejects on a no. */
@@ -171,21 +173,21 @@ export function registerFirstRunAskRunner(runner: FirstRunAskRunner): () => void
 /** How long Sure waits for the list to come back after it moved (the welcome card closing), before it settles. */
 export const FIRST_RUN_RUNNER_WAIT_MS = 5_000
 
-function currentRunner(waitMs: number): Promise<FirstRunAskRunner | null> {
+function currentRunner(waitMs: number, requireReady = false): Promise<FirstRunAskRunner | null> {
   const now = $runner.get()
 
-  if (now) {
+  if (now && (!requireReady || now.ready?.() !== false)) {
     return Promise.resolve(now)
   }
 
   return new Promise(resolve => {
     const timer = setTimeout(() => {
       stop()
-      resolve(null)
+      resolve(requireReady ? $runner.get() : null)
     }, waitMs)
 
     const stop = $runner.listen(next => {
-      if (next) {
+      if (next && (!requireReady || next.ready?.() !== false)) {
         clearTimeout(timer)
         stop()
         resolve(next)
@@ -216,14 +218,19 @@ export async function runFirstRunSure(waitMs = FIRST_RUN_RUNNER_WAIT_MS): Promis
   }
 
   const current = captureFirstRunAccount()
+  const waitedForReady = new WeakSet<FirstRunAskRunner>()
   $firstRunAsk.set({ ...$firstRunAsk.get(), phase: 'running', choosing: false })
 
   for (const [index, step] of FIRST_RUN_SURE_ORDER.entries()) {
-    const runner = await currentRunner(waitMs)
+    const existing = $runner.get()
+    const runner = await currentRunner(waitMs, !existing || !waitedForReady.has(existing))
 
     if (!current()) {return}
     if (!runner) {
       break
+    }
+    if (runner.ready?.() === false) {
+      waitedForReady.add(runner)
     }
 
     const pending = runner.pending()
