@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises'
+
 import type { AccountConnectionsView } from '../../../shared/account-connections'
 import type { FirstRunLabels } from '../../../shared/first-run-labels'
 import type {
@@ -13,7 +15,7 @@ import type {
   WorkSidebarSnapshot,
   WorkSurfaceModeSnapshot
 } from '../../../shared/matrix-work'
-import { WORK_SETTINGS_PAGES } from '../../../shared/matrix-work'
+import { WORK_SETTINGS_PAGES, WORK_STARTUP_PLAN_WAIT_MS } from '../../../shared/matrix-work'
 import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 import type { WorkLocalPlan, WorkLocalPlanAction, WorkLocalPlanAuthAction, WorkLocalPlanStates } from '../../../shared/work-local-plans'
 import type { OwnerViewPort } from '../session/pairing'
@@ -79,6 +81,10 @@ export interface WorkSurfaceOptions {
 const HEALTHY_RUN_MS = 60_000
 const PREWARM_CHECK_MS = 2_000
 const PREWARM_MAX_LOAD_WAIT_MS = 30_000
+const COLD_START_RETRY_MS = 250
+const COLD_START_RETRY_ERRORS = new Set([
+  'work_start_failed', 'work_desktop_control_unavailable', 'work_listener_unavailable'
+])
 
 const PROTONS: Record<WorkAccess, MatrixWorkProjection['protons']> = {
   allowed: 'ok',
@@ -562,24 +568,37 @@ export class WorkSurface {
 
     let outcome: OpenOwnerView
 
+    const open = () => parts.session.openOwnerView(async incarnation => {
+      if (signal.aborted || !parts.enabled()) {throw new Error('work_open_cancelled')}
+
+      const view = await this.options.createView(incarnation, signal, guest => {
+        this.guest = guest
+        this.publish()
+      })
+
+      if (signal.aborted || !parts.enabled()) {
+        view.close()
+        throw new Error('work_open_cancelled')
+      }
+
+      this.view = view
+
+      return view
+    }, signal)
+
     try {
-      outcome = await parts.session.openOwnerView(async incarnation => {
-        if (signal.aborted || !parts.enabled()) {throw new Error('work_open_cancelled')}
+      outcome = await open().catch(async (error: unknown) => {
+        if (this.view || this.recovering || signal.aborted ||
+            Date.now() - startedAt + COLD_START_RETRY_MS >= WORK_STARTUP_PLAN_WAIT_MS ||
+            !(error instanceof Error) || !COLD_START_RETRY_ERRORS.has(error.message)) {throw error}
 
-        const view = await this.options.createView(incarnation, signal, guest => {
-          this.guest = guest
-          this.publish()
-        })
+        // Keep the first plan decision pending while giving the stopped process one fresh start.
+        await delay(COLD_START_RETRY_MS, undefined, { signal })
+        if (generation !== this.generation || !parts.enabled()) {throw error}
 
-        if (signal.aborted || !parts.enabled()) {
-          view.close()
-          throw new Error('work_open_cancelled')
-        }
-
-        this.view = view
-
-        return view
-      }, signal)
+        this.options.log?.('[atum-work] retrying_cold_start')
+        return open()
+      })
     } catch (error) {
       outcome = { state: 'failed', reason: (error as { code?: string }).code ?? 'open_failed' }
     }

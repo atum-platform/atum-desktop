@@ -773,3 +773,17 @@ Six more fresh profiles used the same two revisions and the same signup fixture,
 | Interactive welcome | 20,394 ms | 11,747 ms |
 
 The candidate confirmed the Work catalog by the time the adapter received the opening in all three trials. The baseline reached its bounded fallback with the catalog still unconfirmed in all three trials. Interactive timings were **20,341, 20,394 and 20,673 ms** before and **10,651, 11,747 and 11,887 ms** after. The median fell **42% (1.74×)**. The local containers, database volumes, proxy and disposable Desktop profiles were removed after the comparisons.
+
+### Keep onboarding pending through a cold Work process exit
+
+Three timestamped starts of packaged Work 0.1.26 measured a median **1,461 ms** between spawning the Work process and its first native keybindings startup log. Three starts with the normal logging reached a verified listener in a median **1,974 ms** in the isolated sidecar fixture. Each start exchanged its credential through the real local browser-session route. The traced gap ends at the first native startup message.
+
+A local signup injected one supervisor exit before the Work listener opened. On `4e1a5cfa`, Desktop reported Work unavailable and sent its opening **4,598 ms** after the Matrix callback with no Codex selection. The paid-plan fixture refused that opening.
+
+Desktop now gives an early Work startup, control-pipe or listener failure one retry after **250 ms** while the view remains in its starting state. Sign-out, account replacement and switching off Work cancel that retry. Work still uses its existing pairing and crash recovery for failures after a view exists. A failure outside the startup wait or a refused update goes directly to the existing unavailable state.
+
+In three local fault-injection runs, Desktop started Work exactly twice, saved Codex Sol and sent one opening before rendering one correlated and interactive welcome. Callback-to-interactive times were **9,213, 10,230 and 10,873 ms** with a simulated provider and reply. These runs show recovery from a cold-start failure.
+
+A separate final-build run overlapped the build verification jobs. Work started on its second attempt, but the catalog remained unconfirmed when Desktop sent the fallback opening at **22,417 ms**. The paid-plan fixture rejected that opening. This run records a remaining failure under concurrent load.
+
+With the other verification jobs finished, the final build used exactly two starts, saved Codex Sol at **7,657 ms** and reached the interactive welcome at **11,271 ms**. All 365 focused native tests and 165 renderer tests passed. The canonical build, typecheck and changed-file lint passed. The disposable signup services, TLS proxy, runtime overlays and profiles were removed.

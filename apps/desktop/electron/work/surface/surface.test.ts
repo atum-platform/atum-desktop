@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { MATRIX_WORK_IPC, type MatrixWorkGuest, type MatrixWorkProjection } from '../../../shared/matrix-work'
+import { MATRIX_WORK_IPC, type MatrixWorkGuest, type MatrixWorkProjection, WORK_STARTUP_PLAN_WAIT_MS } from '../../../shared/matrix-work'
 import type { OwnerViewPort } from '../session/pairing'
 import type { OpenOwnerView } from '../session/session'
 import type { WorkIncarnation } from '../sidecar/process'
@@ -264,6 +264,60 @@ describe('WorkSurface', () => {
     await surface.open()
     expect(surface.projection()?.view).toBe('ready')
     surface.attach(undefined)
+  })
+
+  it('retries a cold Work process exit without publishing an unavailable catalog', async () => {
+    const { surface, parts, published, session } = harness()
+    const failedStart = new Error('work_start_failed')
+    session.openOwnerView.mockRejectedValueOnce(failedStart)
+
+    surface.attach(parts)
+    try {
+      await surface.open()
+      expect(session.openOwnerView).toHaveBeenCalledTimes(2)
+      expect(published.some(snapshot => snapshot?.view === 'unavailable')).toBe(false)
+      expect(surface.projection()?.view).toBe('ready')
+    } finally {
+      surface.attach(undefined)
+    }
+  })
+
+  it.each([
+    ['work_listener_unavailable', 0, 2],
+    ['work_update_rolled_back', 0, 1],
+    ['work_desktop_control_unavailable', WORK_STARTUP_PLAN_WAIT_MS, 1]
+  ])('uses a bounded cold-start retry for %s after %d ms', async (reason, elapsed, attempts) => {
+    const { surface, parts, session } = harness()
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    session.openOwnerView.mockImplementation(async () => {
+      clock.mockReturnValue(now + elapsed)
+      throw new Error(reason)
+    })
+
+    surface.attach(parts)
+    try {
+      await surface.open()
+      expect(session.openOwnerView).toHaveBeenCalledTimes(attempts)
+      expect(surface.projection()?.view).toBe('unavailable')
+    } finally {
+      surface.attach(undefined)
+      clock.mockRestore()
+    }
+  })
+
+  it('cancels a cold-start retry when the account detaches', async () => {
+    const { surface, parts, session } = harness()
+    session.openOwnerView.mockRejectedValueOnce(new Error('work_desktop_control_unavailable'))
+
+    surface.attach(parts)
+    const opening = surface.open()
+    await Promise.resolve()
+    surface.attach(undefined)
+
+    await opening
+    expect(session.openOwnerView).toHaveBeenCalledOnce()
+    expect(surface.projection()).toBeNull()
   })
 
   it('publishes one mount descriptor during pairing and keeps it when ready', async () => {
