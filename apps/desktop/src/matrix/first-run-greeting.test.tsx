@@ -1,9 +1,11 @@
 import { act, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $firstRunPick, resetFirstRunForTests, setFirstRunAutoEnabled } from '@/app/connections/first-run-store'
+import { resetFirstRunForTests, setFirstRunAutoEnabled, settleFirstRunPickForTests } from '@/app/connections/first-run-store'
+import { $work, resetWorkStoreForTests } from '@/app/work/store'
 
 import type { MatrixMessage, MatrixRoom } from '../../shared/matrix'
+import { WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
 
 import {
   firstRunGreetingSeed,
@@ -32,6 +34,7 @@ function message(id: string, over: Partial<MatrixMessage> = {}): MatrixMessage {
 }
 
 beforeEach(() => {
+  resetWorkStoreForTests()
   resetFirstRunForTests()
   resetFirstRunGreetingForTests()
   window.localStorage.clear()
@@ -142,11 +145,41 @@ describe('first-run greeting intent', () => {
 
     expect(send).not.toHaveBeenCalled()
     await act(async () => {
-      $firstRunPick.set({ kind: 'plan', plan: 'claude', model: 'claude-sonnet-5-5' })
+      settleFirstRunPickForTests({ kind: 'plan', plan: 'claude', model: 'claude-sonnet-5-5' })
     })
     view.rerender(<FirstRunGreetingSender roomId="!a" seed="io.atum.first-run.greeting/1 en" send={send} />)
     expect(send).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledWith('io.atum.first-run.greeting/1 en')
+  })
+
+  it('holds the welcome for the current Work decision after a prior fallback', async () => {
+    vi.useFakeTimers()
+    const send = vi.fn(async () => {})
+    settleFirstRunPickForTests({ kind: 'atum' })
+    $work.set({ view: 'starting', plansReady: false, planStatusRevision: 1, protons: 'ok' })
+    render(<FirstRunGreetingSender roomId="!work:local" seed="io.atum.first-run.greeting/1 en" send={send} />)
+
+    await vi.advanceTimersByTimeAsync(FIRST_RUN_GREETING_WAIT_MS)
+    expect(send).not.toHaveBeenCalled()
+    await act(async () => { $work.set({ view: 'ready', plansReady: true, planStatusRevision: 2, protons: 'ok' }) })
+    expect(send).not.toHaveBeenCalled()
+    await act(async () => { settleFirstRunPickForTests({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' }) })
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('allows one fallback when Work starts late and exhausts its startup wait', async () => {
+    vi.useFakeTimers()
+    const send = vi.fn(async () => {})
+    render(<FirstRunGreetingSender roomId="!late-work:local" seed="io.atum.first-run.greeting/1 en" send={send} />)
+
+    await vi.advanceTimersByTimeAsync(100)
+    $work.set({ view: 'starting', plansReady: false, protons: 'ok' })
+    await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_WAIT_MS - 101)
+    expect(send).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(send).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_WAIT_MS)
+    expect(send).toHaveBeenCalledOnce()
   })
 
   it('sends immediately when the route cannot use a cloud plan', async () => {

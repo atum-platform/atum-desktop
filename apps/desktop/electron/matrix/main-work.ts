@@ -36,7 +36,7 @@ import {
 import { readAccountConnections } from '../work/surface/account-connections'
 import { projectLocalPlanStates, setupWorkLocalPlan } from '../work/surface/local-plans'
 import { watchWorkModelDefault } from '../work/surface/model-default'
-import { projectPlanCapabilities, projectPlanLabels } from '../work/surface/plan-capabilities'
+import { pickPublishedWorkSubscription, projectPlanCapabilities, projectPlanLabels } from '../work/surface/plan-capabilities'
 import { type PlanCapabilities, WorkPlanFacts } from '../work/surface/plan-facts'
 import { projectPlanUsage } from '../work/surface/plan-usage'
 import { createWorkConsentClient, deviceServiceCall } from '../work/surface/platform'
@@ -418,6 +418,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     incarnation: NonNullable<ReturnType<WorkHost['current']>>
     capabilities: PlanCapabilities
     labels: ReturnType<typeof projectPlanLabels>
+    ready: boolean
   } | undefined
   let nativeRefresh: { incarnation: NonNullable<ReturnType<WorkHost['current']>>; at: number } | undefined
   let nativeOwner: NonNullable<ReturnType<WorkHost['current']>> | undefined
@@ -616,7 +617,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     return nativePlans
   }
 
-  const observeNativePlans = (running: NonNullable<ReturnType<WorkHost['current']>>, providers: unknown) => {
+  const observeNativePlans = (running: NonNullable<ReturnType<WorkHost['current']>>, providers: unknown, probeFinished = false) => {
     const active = account()
 
     if (!active || host.current() !== running || !host.enabled() || workStopping ||
@@ -629,9 +630,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     if (!Array.isArray(providers)) {return}
     const labels = projectPlanLabels(providers)
     const previous = currentNativePlans(active)
+    // The config stream starts with cached or unchecked rows. A usable subscription can
+    // settle early; otherwise wait for the native refresh to confirm the fallback.
+    const ready = Boolean(previous?.ready || probeFinished || pickPublishedWorkSubscription(capabilities, labels))
 
-    if (previous && JSON.stringify([previous.capabilities, previous.labels]) === JSON.stringify([capabilities, labels])) {return}
-    nativePlans = { incarnation: running, capabilities, labels }
+    if (previous?.ready === ready && JSON.stringify([previous.capabilities, previous.labels]) === JSON.stringify([capabilities, labels])) {return}
+    nativePlans = { incarnation: running, capabilities, labels, ready }
     surface.planStatusChanged()
     void refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
   }
@@ -661,7 +665,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       void readWorkProviders(running.origin, deps.sessionFromPartition(partitionFor(running.accountKey)), true)
         .then(providers => {
           if (!Array.isArray(providers) && nativeRefresh?.incarnation === running) {nativeRefresh = undefined}
-          observeNativePlans(running, providers)
+          observeNativePlans(running, providers, Array.isArray(providers))
         })
     }
 
@@ -837,8 +841,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         return setupWorkLocalPlan(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), plan, action, scope.signal)
       },
       deviceServiceId: () => deps.deviceServiceId(),
-      // The first provider read for this server sets nativePlans and publishes (planStatusChanged).
-      plansReady: () => Boolean(currentNativePlans(bound)),
+      plansReady: () => currentNativePlans(bound)?.ready === true,
       relay: createOwnerRelay(async () => {
         const deviceServiceId = deps.deviceServiceId()
 

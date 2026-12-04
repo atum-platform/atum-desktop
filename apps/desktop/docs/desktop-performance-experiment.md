@@ -610,3 +610,13 @@ Four alternating local runs per build used the real Desktop Work surface, consen
 The packaged Work 0.1.26 binary detected the existing isolated QA ChatGPT login and its eight-model catalog without an interactive sign-in. One disposable Work thread requested Codex Sol, verified the expected live reply and was removed with the temporary Work profile. The existing QA subscription funded the reply. The production Desktop signup relay still needs a live check.
 
 All 585 focused renderer tests and 62 focused native tests passed, including the two packaged Work cases. The canonical build, typecheck and changed-file lint passed.
+
+### Send the managed welcome with the current Work plan
+
+A fresh signup reproduced an opening sent while Work was still probing, followed by a valid Codex plan selection after the opening. The welcome now waits for a decision tied to the current Work catalog and plan revision. A starting Work catalog shares the launch's existing 15-second limit. Work's initial cached or unchecked inventory leaves the plan pending until a usable subscription arrives or the native refresh finishes. A new Work revision refreshes the decision before the welcome sends, and a stalled provider still has a bounded fallback.
+
+The integrated local run used real MAS, Synapse, the Desktop renderer and native Work sidecar, and the released cold-start Matrix intake. The fixture supplied a local device admission, Connect publication receipt and idle host condition. The existing QA ChatGPT login backed the Work turn. The Codex Sol selection was saved **9,806 ms** after the Matrix callback, the live model turn took **6,368 ms**, and the correlated welcome became interactive after **16,765 ms**. One opening and one reply reached the assigned chat. This sample verifies native signup, automatic plan selection and a live paid reply behind the local authority fixture.
+
+A read-only check of the production executor during this run confirmed that its activation seeder still lacks the welcome stanza. Production signup through the deployed relay and a production-wide speed result remain open.
+
+All 617 focused tests, the canonical build, typecheck and changed-file lint passed. The fixture services, database and disposable profiles were removed after the check.

@@ -1,14 +1,14 @@
-import { computed } from 'nanostores'
 import { useEffect } from 'react'
 
-import { $firstRunAutoEnabled, $firstRunPick } from '@/app/connections/first-run-store'
+import { $firstRunPlanSettled } from '@/app/connections/first-run-store'
+import { $work } from '@/app/work/store'
+
+import { WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
 
 import { sendFirstRunGreeting } from './first-run-greeting'
 
-/** Maximum wait for a cloud selection or a starting local runtime. */
+/** Maximum wait when there is no active Work catalog to wait for. */
 export const FIRST_RUN_GREETING_WAIT_MS = 6_000
-
-const $planSettled = computed([$firstRunAutoEnabled, $firstRunPick], (enabled, pick) => !enabled || pick !== undefined)
 
 /**
  * Send through the room’s active route as soon as the local runtime or cloud model selection is ready.
@@ -29,22 +29,35 @@ export function FirstRunGreetingSender({
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let unsubscribe: (() => void) | undefined
+    let unsubscribeWork: (() => void) | undefined
 
     const go = () => {
       clearTimeout(timer)
       unsubscribe?.()
+      unsubscribeWork?.()
 
       if (!cancelled) {
         void sendFirstRunGreeting(roomId, seed, send)
       }
     }
 
-    if (waitingFor === 'nothing' || (waitingFor === 'cloud-plan' && $planSettled.get())) {
+    if (waitingFor === 'nothing' || (waitingFor === 'cloud-plan' && $firstRunPlanSettled.get())) {
       go()
     } else {
       timer = setTimeout(go, FIRST_RUN_GREETING_WAIT_MS)
       if (waitingFor === 'cloud-plan') {
-        unsubscribe = $planSettled.listen(settled => {
+        const started = Date.now()
+        const extendForWork = (work: ReturnType<typeof $work.get>) => {
+          if (work?.view !== 'starting' && work?.view !== 'ready') {return}
+
+          clearTimeout(timer)
+          timer = setTimeout(go, Math.max(0, started + WORK_STARTUP_PLAN_WAIT_MS - Date.now()))
+          unsubscribeWork?.()
+        }
+
+        unsubscribeWork = $work.listen(extendForWork)
+        extendForWork($work.get())
+        unsubscribe = $firstRunPlanSettled.listen(settled => {
           if (settled) {go()}
         })
       }
@@ -54,6 +67,7 @@ export function FirstRunGreetingSender({
       cancelled = true
       clearTimeout(timer)
       unsubscribe?.()
+      unsubscribeWork?.()
     }
     // One attempt per room and seed; `send` is a fresh closure every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps

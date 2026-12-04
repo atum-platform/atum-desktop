@@ -16,6 +16,7 @@ import {
 } from '../../shared/matrix'
 import { matrixAgentAnswersInCloud } from '../../shared/matrix-agent-actions'
 import { matrixFirstRunCopy } from '../../shared/matrix-first-run-copy'
+import { WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
 
 import { useAccountStepCopy } from './account-step-copy'
 import { useAppCopy } from './app-copy'
@@ -237,7 +238,7 @@ export const MATRIX_LAUNCH_START_WAIT_MS = 20_000
  * "keep Work loading behind loading screen in the beginning until it's up"). Work can start late on
  * a busy Mac, so after this the window opens and its model chips stay neutral until Work answers.
  */
-export const MATRIX_LAUNCH_WORK_WAIT_MS = 15_000
+export const MATRIX_LAUNCH_WORK_WAIT_MS = WORK_STARTUP_PLAN_WAIT_MS
 
 /**
  * `waitedMs`: how long this launch screen has been up (omitted means just shown). `workPlansReady`:

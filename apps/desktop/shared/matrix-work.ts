@@ -18,6 +18,9 @@ export const MATRIX_WORK_IPC = {
   attentionChanged: 'matrix:work:attention-changed'
 } as const
 
+/** The launch and welcome share the same upper bound for a starting Work catalog. */
+export const WORK_STARTUP_PLAN_WAIT_MS = 15_000
+
 /** The owner's own Work view, which fills the page. */
 export type MatrixWorkViewState =
   /** The server is starting or the view is signing in. */

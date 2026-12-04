@@ -1,5 +1,6 @@
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
+import { $work, workPlansSettled } from '@/app/work/store'
 import { acknowledgeAgentPlanSelectionForAgent } from '@/matrix/agent-plans-store'
 
 import { type FirstRunLabels, parseFirstRunLabels } from '../../../shared/first-run-labels'
@@ -12,7 +13,7 @@ import {
 } from '../../../shared/first-run-pick'
 import type { MatrixCloudModelChoiceView } from '../../../shared/matrix-models'
 import type { MatrixSubscriptionsStatus } from '../../../shared/matrix-subscriptions'
-import type { MatrixWorkBridge, WorkAgentPlans } from '../../../shared/matrix-work'
+import type { MatrixWorkBridge, MatrixWorkProjection, WorkAgentPlans } from '../../../shared/matrix-work'
 import { WORK_RELAY_PLANS, type WorkRelayPlan, type WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
 import { captureFirstRunAccount, resetFirstRunAsk } from './first-run-controller'
@@ -59,10 +60,17 @@ const EMPTY: FirstRunRecord = { enabled: true, manual: [], auto: {} }
 export const $firstRunLabels = atom<FirstRunLabels | undefined>(undefined)
 /** The account-wide OpenCode Go key connection, from the subscriptions read. */
 export const $firstRunOpenCodeGo = atom<boolean>(false)
-/** The last pick the automatic step made (the chip already shows it; kept for the Connections rows and tests). */
-export const $firstRunPick = atom<FirstRunPick | undefined>(undefined)
+function workPlanKey(work: MatrixWorkProjection | null | undefined): string {
+  return `${work?.view ?? ''}:${work?.plansReady ?? ''}:${work?.planStatusRevision ?? 0}`
+}
+
+const $firstRunDecision = atom<{ pick: FirstRunPick; workKey: string } | undefined>(undefined)
+export const $firstRunPick = computed($firstRunDecision, decision => decision?.pick)
 /** Settings › Connections › "Pick the best plan automatically". */
 export const $firstRunAutoEnabled = atom<boolean>(true)
+/** The welcome uses a decision made for the provider catalog the account can currently use. */
+export const $firstRunPlanSettled = computed([$firstRunAutoEnabled, $firstRunDecision, $work], (enabled, decision, work) =>
+  !enabled || (decision?.workKey === workPlanKey(work) && workPlansSettled(work)))
 /** Rows that just turned Ready after a Connect, for their brief tint. */
 export const $firstRunJustReady = atom<ReadonlySet<FirstRunProvider>>(new Set())
 
@@ -122,7 +130,7 @@ export function bindFirstRunAccount(next: string | null): void {
   $firstRunJustReady.set(new Set())
   record = next ? load(next) : { ...EMPTY, manual: [], auto: {} }
   $firstRunAutoEnabled.set(record.enabled)
-  $firstRunPick.set(undefined)
+  $firstRunDecision.set(undefined)
 }
 
 /** The picker's hand pick for this assistant: the automatic step never touches it again. */
@@ -351,7 +359,8 @@ export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRu
 
 async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, sameAccount: () => boolean,
   accountGo: Promise<FirstRunFacts['opencodeGo']>): Promise<FirstRunAutoPickResult> {
-  const current = () => sameAccount() && !pending && record.enabled
+  const workKey = workPlanKey($work.get())
+  const current = () => sameAccount() && !pending && record.enabled && workKey === workPlanKey($work.get())
   const order = firstRunOrder(agents)
   const first = order[0]
 
@@ -376,7 +385,7 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, s
   if (!current()) {return { status: 'unavailable', wrote }}
 
   if (pick.kind === 'atum') {
-    $firstRunPick.set(pick)
+    $firstRunDecision.set({ pick, workKey })
 
     return { status: 'done', pick, wrote }
   }
@@ -432,7 +441,7 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, s
       // One assistant failing never stops the rest; its turns answer on Atum's model as before.
     } finally {
       // The greeting can start once the primary's selection settles, before updating other agents.
-      if (agent === first && current()) {$firstRunPick.set(pick)}
+      if (agent === first && current()) {$firstRunDecision.set({ pick, workKey })}
     }
   }
 
@@ -449,8 +458,13 @@ export function resetFirstRunForTests(): void {
   running = undefined
   $firstRunLabels.set(undefined)
   $firstRunOpenCodeGo.set(false)
-  $firstRunPick.set(undefined)
+  $firstRunDecision.set(undefined)
   $firstRunAutoEnabled.set(true)
   $firstRunJustReady.set(new Set())
   resetFirstRunAsk()
+}
+
+/** Tests only. */
+export function settleFirstRunPickForTests(pick: FirstRunPick): void {
+  $firstRunDecision.set({ pick, workKey: workPlanKey($work.get()) })
 }

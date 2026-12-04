@@ -3,7 +3,7 @@ import { createClient, EventType, MatrixEvent, Room } from 'matrix-js-sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FIRST_RUN_GREETING_RETRY_MS } from '@/app/connections/first-run-controller'
-import { $firstRunPick, resetFirstRunForTests } from '@/app/connections/first-run-store'
+import { resetFirstRunForTests, settleFirstRunPickForTests } from '@/app/connections/first-run-store'
 import { resetAccountConnections } from '@/app/connections/store'
 import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
 import { $appViewOverlayCount } from '@/store/app-view-overlay'
@@ -13245,7 +13245,7 @@ describe("Home's chat (launch night, second wave)", () => {
       const { bridge, emit } = fixture(async () => pending)
       const seed = 'io.atum.first-run.greeting/1 en Minh'
       emit(pending)
-      act(() => $firstRunPick.set({ kind: 'atum' }))
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
       await screen.findByRole('textbox', { name: 'Message Atum Bot' })
       expect(seedSends(bridge, seed)).toHaveLength(0)
 
@@ -13315,7 +13315,7 @@ describe("Home's chat (launch night, second wave)", () => {
       bridge.googleConnections = google
       emit(cloudFresh)
       await waitFor(() => expect(welcome()).not.toBeNull())
-      act(() => $firstRunPick.set({ kind: 'atum' }))
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
       await waitFor(() => expect(seedSends(bridge, 'io.atum.first-run.greeting/1 vi Minh')).toHaveLength(1))
       expect(seedSends(bridge, 'io.atum.first-run.greeting/1 en Minh')).toHaveLength(0)
     })
@@ -13342,7 +13342,7 @@ describe("Home's chat (launch night, second wave)", () => {
       })
       emit(cloudFresh)
       await waitFor(() => expect(welcome()).not.toBeNull())
-      act(() => $firstRunPick.set({ kind: 'atum' }))
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
       await waitFor(() => expect(seedSends(bridge, seed)).toHaveLength(1))
       // The send failed: the typing bubble now counts its wait like a request that went out.
       await waitFor(() => expect($firstRunGreetingFailed.get().has(cloudFresh.roomId!)).toBe(true))
@@ -13364,7 +13364,7 @@ describe("Home's chat (launch night, second wave)", () => {
       emit(cloudFresh)
       await waitFor(() => expect(welcome()).not.toBeNull())
       // The launch pick settles (here: nothing to adopt), so the intent goes at once.
-      act(() => $firstRunPick.set({ kind: 'atum' }))
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
 
       const seed = 'io.atum.first-run.greeting/1 en Minh'
 
@@ -13420,7 +13420,7 @@ describe("Home's chat (launch night, second wave)", () => {
       bridge.googleConnections = google
       emit(fresh)
       await waitFor(() => expect(welcome()).not.toBeNull())
-      act(() => $firstRunPick.set({ kind: 'atum' }))
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
 
       const seed = 'io.atum.first-run.greeting/1 vi Minh'
       await waitFor(() => expect([
