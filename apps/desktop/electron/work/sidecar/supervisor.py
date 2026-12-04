@@ -220,6 +220,11 @@ def work_provider_instances(saved, defaults, brokers):
     codex = instances["codex"]
     if isinstance(codex, dict) and codex.get("driver") == "codex" and codex.get("config") == {"setupMode": "managed"}:
         instances["codex"] = {**codex, "config": {"setupMode": "existing"}}
+    free_router = instances.get("openrouter-free")
+    # Older profiles need the same native per-instance environment as new ones.
+    # Work's Free driver changes that environment to enforce its own provider policy.
+    if isinstance(free_router, dict) and free_router.get("driver") == "opencode" and not free_router.get("environment"):
+        instances["openrouter-free"] = {**free_router, "environment": defaults["openrouter-free"]["environment"]}
     return instances
 
 
