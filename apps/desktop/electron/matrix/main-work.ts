@@ -113,6 +113,8 @@ export interface MatrixWorkDeps {
   /** The Matrix user of the active agent with this principal (`account.agents()`), or null. */
   agentMatrixUser(principal: string): Promise<string | null>
   primaryWorkAssistant?(): string | undefined
+  /** The signed-in account has a first welcome that uses the cloud assistant's Work plan. */
+  firstRunNeedsWork?(): boolean
   /** The signed-in owner’s active assistants, from the account roster. */
   eligiblePlanAgents(): Promise<string[]>
   /** The owner's top-up page (what `openTopUp` opens). */
@@ -733,7 +735,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   })
 
   const surface = new WorkSurface({
-    canPrewarm: () => !deps.plannedUpdate || Boolean(deps.plannedUpdate.work),
+    canPrewarm: () => !updatePrepared && (!deps.plannedUpdate || Boolean(deps.plannedUpdate.work)),
     isHostBusy: () => loadavg()[0] >= availableParallelism(),
     getSurfaceMode: () => host.getSurfaceMode(),
     getSidebar: () => host.sidebar(),
@@ -940,7 +942,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       await lifecycle.activate()
 
-      // WorkSurface preloads one hidden view after launch, through WorkSession's recovery door.
+      if (deps.firstRunNeedsWork?.()) {surface.startForFirstRun()}
     },
     retire: async (deviceServiceId = deps.deviceServiceId()) => {
       stopT3Mcp()

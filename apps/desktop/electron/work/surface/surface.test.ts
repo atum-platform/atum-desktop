@@ -219,6 +219,36 @@ describe('WorkSurface', () => {
     } finally {vi.useRealTimers()}
   })
 
+  it('starts one owner view when a first welcome needs Work on a busy host', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { surface, parts, session } = harness({}, undefined, { isHostBusy: () => true })
+      surface.attach(parts)
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(session.openOwnerView).not.toHaveBeenCalled()
+
+      surface.startForFirstRun()
+      surface.startForFirstRun()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(session.openOwnerView).toHaveBeenCalledOnce()
+      expect(surface.projection()?.view).toBe('ready')
+      surface.attach(undefined)
+    } finally {vi.useRealTimers()}
+  })
+
+  it('keeps Work off and honors the update gate during a first welcome', () => {
+    const off = harness({ enabled: () => false })
+    const updating = harness({}, undefined, { canPrewarm: () => false })
+
+    for (const { surface, parts, session } of [off, updating]) {
+      surface.attach(parts)
+      surface.startForFirstRun()
+      expect(session.openOwnerView).not.toHaveBeenCalled()
+      surface.attach(undefined)
+    }
+  })
+
   it('cancels pending warm-up on sign-out and Work off while waiting for host load', async () => {
     vi.useFakeTimers()
 

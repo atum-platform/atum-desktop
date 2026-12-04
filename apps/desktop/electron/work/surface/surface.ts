@@ -161,6 +161,13 @@ export class WorkSurface {
     this.prewarmTimer.unref?.()
   }
 
+  /** A verified first welcome needs the catalog before the startup wait expires. */
+  startForFirstRun(): void {
+    if (this.phase === 'idle' && this.parts?.enabled() && this.options.canPrewarm?.() !== false) {
+      void this.open()
+    }
+  }
+
   projection(): MatrixWorkProjection | null {
     const parts = this.parts
 

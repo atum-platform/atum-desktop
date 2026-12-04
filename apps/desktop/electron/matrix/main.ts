@@ -21039,6 +21039,8 @@ async function start() {
 
         return primary && isCloudOnlyAgent(primary) ? cloudPrincipal(primary) : undefined
       },
+      firstRunNeedsWork: () => state.state === 'ready' && state.firstRunOpen === true && state.firstRunWelcome === 'open' &&
+        (config.assistantPath === 'server' || isCloudOnlyAgent(productAgent())),
       eligiblePlanAgents: async () => (await account.agents(AbortSignal.timeout(15_000)))
         .filter(agent => agent.status === 'active').map(agent => agent.principal).sort().slice(0, 256),
       openProtons: () => shell.openExternal(`${domain.resource}/payments/protons`),

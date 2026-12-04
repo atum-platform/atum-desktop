@@ -836,3 +836,18 @@ Three fresh local signups per build compared `0e3cecf5` and the candidate. The c
 The interactive samples were **8,366, 10,076 and 10,579 ms** before and **8,741, 9,106 and 15,266 ms** after. The slow candidate took **6,581 ms** to expose its Work listener and still completed the paid-plan welcome. The sample shows a lower median, with startup variation still present. The local signup services, disposable profiles, compiler probes and temporary builds were retired.
 
 All 373 focused native tests passed, including cancellation, duplicate warm requests and replacement of a stale cache. The canonical Desktop build, typecheck and changed-file lint passed.
+
+### Give Work priority when the first welcome needs it
+
+Work could defer its speculative launch for **30 seconds** while a Mac reported high load. The first welcome could use its **15-second** fallback before Work had tried to find a subscription. Once the account confirms an open first welcome for a cloud assistant, Desktop now starts Work through its existing session path. Work-off and update gates still apply. Returning accounts with settled onboarding keep the normal load deferral.
+
+Three fresh local signups per version compared `4f20dc93` with the new startup order. The fixture forced the busy-host check, supplied the same admitted device and simulated ChatGPT Plus login, and used the real local MAS and Synapse services. The baseline sent its opening while the catalog was still unconfirmed in all three runs. The candidate started Work and confirmed Codex Sol before sending in all three runs. Every profile reached one interactive welcome with a deterministic reply.
+
+| Median from the Matrix callback | Before | After |
+| --- | ---: | ---: |
+| Opening received by the welcome adapter | 16,103 ms | 5,806 ms |
+| Interactive welcome | 20,149 ms | 8,609 ms |
+
+The interactive samples were **20,014, 20,149 and 20,157 ms** before and **8,325, 8,609 and 8,881 ms** after. The median fell **57% (2.34×)** in the forced-deferral fixture. Mac Access started in every run. These timings measure the scheduling change with controlled inputs. Live host contention, real device enrollment delays and the overall 3× target remain open.
+
+The final build, including the prepared-update gate, repeated the busy-host signup. It saved Codex Sol and reached one interactive welcome after **8,811 ms**. All 375 focused native tests passed, including ordinary load deferral, one owner view per first run, and Work-off and update gating. The canonical build, typecheck and changed-file lint passed. The disposable signup services, TLS proxy and profiles were removed.
