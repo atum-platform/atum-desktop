@@ -7506,6 +7506,11 @@ function cloudModelView(principal: string) {
 
 /** The person's agents for the window, the default first (§2.4). */
 function agentViews(): MatrixAgentView[] {
+  const scope = account.appScope()
+  const signupAgent = scope && hireRoster?.scope.accountKey === scope.accountKey && hireRoster.scope.generation === scope.generation
+    ? hireRoster.roster.find(record => record.isDefault && record.status === 'active')
+    : undefined
+
   return allAgents().flatMap(each => {
     // A retired physical root remains only as inert local custody for historical rooms.
     if (each.closed) {
@@ -7550,6 +7555,10 @@ function agentViews(): MatrixAgentView[] {
             ...(each.hire ? { hire: each.hire } : {}),
             ...(hosts.get(each.role)?.profile?.userId === userId ? { profile: hosts.get(each.role)!.profile } : {}),
             isDefault: each === productAgent(),
+            ...(isCloudAgent(each) && macRole !== 'answering' &&
+              signupAgent?.principal === principal && signupAgent.managedSignupRoomId !== undefined
+              ? { managedSignupRoomId: signupAgent.managedSignupRoomId }
+              : {}),
             ready: matrixAgentAnswerReady({
               cloudRoute: isCloudAgent(each),
               role: macRole,
@@ -11983,6 +11992,9 @@ function syncAgents(): Promise<MatrixReadinessCheck> {
       // Creations and retirements a quit interrupted.
       lifecycle.resume()
       setAgentRosterReadiness('ready')
+      if (primary.cloudSignupPending !== undefined) {
+        agentRoster.retrySignup(primary.cloudSignupPending, () => closing ? null : account.appScope(), () => void syncAgents())
+      }
 
       for (const each of allAgents()) {
         const host = hosts.get(each.role)
@@ -12041,6 +12053,7 @@ function createLifecycle(): MatrixAgentLifecycle {
       agentRuntime.matrixUser = creation.matrixUser
       publish(state)
     },
+    isCloudOnly: principal => isCloudOnlyAgent(agents.get(principal)),
     room: creation => agentRoom(creation),
     importProfile: async creation => {
       const agentRuntime = agents.get(creation.principal)
@@ -13802,14 +13815,14 @@ function assistantHomeRoom(agentRuntime: MatrixAgentRuntime = defaultAgent): str
 function pendingConversationHome(agentRuntime: MatrixAgentRuntime): string | undefined {
   const override = conversationHomes.get(agentRuntime)
 
-  const pendingProjection =
-    override?.scope === petScopeToken() && override.revision === conversationProjectionRevision(agentRuntime)
+  if (!override) {return undefined}
 
-  if (override && !pendingProjection) {
-    conversationHomes.delete(agentRuntime)
+  if (override.scope === petScopeToken() && override.revision === conversationProjectionRevision(agentRuntime)) {
+    return override.main
   }
 
-  return pendingProjection ? override.main : undefined
+  conversationHomes.delete(agentRuntime)
+  return undefined
 }
 
 /** Whether this Mac runs the agent's scheduled jobs. The Mac that is always on does; a
@@ -16460,14 +16473,17 @@ function createLocalTurns(agentRuntime: MatrixAgentRuntime = defaultAgent): Matr
     scope: () => {
       const human = account?.identity()
 
+      if (!human) {return null}
+
       // S1: a cloud agent has no enrollment on this Mac; the roster names it.
-      if (human && isCloudAgent(agentRuntime) && agentRuntime.userId && agentRuntime.agentPrincipal) {
+      if (isCloudAgent(agentRuntime) && agentRuntime.userId && agentRuntime.agentPrincipal) {
         return { human, agentUserId: agentRuntime.userId, agentPrincipal: agentRuntime.agentPrincipal }
       }
 
+      if (!config?.domain) {return null}
       const enrolled = enrollmentOf(agentRuntime)
 
-      return human && enrolled?.state === 'ready' && enrolled.identity
+      return enrolled.state === 'ready' && enrolled.identity
         ? { human, agentUserId: enrolled.identity.userId, agentPrincipal: enrolled.identity.agentPrincipal }
         : null
     },

@@ -1,9 +1,8 @@
 import { z } from 'zod'
 
 import { isWorkLocalPlan, WORK_LOCAL_PLANS, type WorkLocalPlan, type WorkLocalPlanAuthAction, type WorkLocalPlanStates } from '../../../shared/work-local-plans'
-import type { WorkIncarnation } from '../sidecar/process'
 
-import { type OwnerFetch, readWorkProviders, workOwnerSocketUrl } from './provider-config'
+import { type OwnerFetch, workOwnerSocketUrl } from './provider-config'
 
 const nativeStatus = z.object({
   instanceId: z.string(), driver: z.string(), enabled: z.boolean(), installed: z.boolean(),
@@ -32,19 +31,6 @@ export function projectLocalPlanStates(providers: unknown): WorkLocalPlanStates 
   }
 
   return states
-}
-
-export async function readLocalPlanStates(
-  running: WorkIncarnation | null | undefined,
-  account: { key: string; generation: number },
-  owner: OwnerFetch,
-  current: () => WorkIncarnation | null | undefined
-) {
-  if (!running || running.accountKey !== account.key || running.generation !== account.generation) {return {}}
-
-  const providers = await readWorkProviders(running.origin, owner)
-
-  return current() === running ? projectLocalPlanStates(providers) : {}
 }
 
 interface AuthFrame {

@@ -7,6 +7,10 @@ import { createInterface } from 'node:readline'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import type { WorkIncarnation } from '../sidecar/process'
+import { pickWorkSubscription, projectPlanLabels } from '../surface/plan-capabilities'
+import { readCurrentWorkProviders } from '../surface/provider-config'
+
 import { workSessionPaths } from './paths'
 import { resetAuth } from './reset'
 import { createPairingGrantLookup, createT3AuthCli } from './t3-auth'
@@ -19,15 +23,16 @@ import { createPairingGrantLookup, createT3AuthCli } from './t3-auth'
  */
 const T3 = process.env.ATUM_WORK_T3_BIN
 const dirs: string[] = []
-const servers: ChildProcess[] = []
+const servers: { child: ChildProcess; exited: Promise<void> }[] = []
 
-afterEach(() => {
-  for (const child of servers.splice(0)) {
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map(({ child, exited }) => {
     child.kill('SIGKILL')
-  }
+    return exited
+  }))
 
   for (const dir of dirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
   }
 })
 
@@ -53,12 +58,18 @@ async function startServer(root: string) {
     stdio: ['ignore', 'pipe', 'ignore']
   })
 
-  servers.push(child)
   const exited = new Promise<void>(resolve => child.once('close', () => resolve()))
+  servers.push({ child, exited })
   const lines = createInterface({ input: child.stdout! })
 
   const url = await new Promise<string>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('no pairing line')), 30_000)
+    const fail = (error: Error) => {
+      clearTimeout(timer)
+      reject(error)
+    }
+    const timer = setTimeout(() => fail(new Error('no pairing line')), 30_000)
+    child.once('error', fail)
+    child.once('exit', code => fail(new Error(`Work exited before pairing (status ${code ?? 'unknown'})`)))
     lines.on('line', line => {
       const match = /^\s*pairingUrl:\s*(\S+)\s*$/u.exec(line)
 
@@ -108,6 +119,50 @@ async function waitUp(origin: string) {
 }
 
 describe.skipIf(!T3)('against the real pinned t3 binary', () => {
+  it('reads native provider status through the Desktop bridge on a fresh Work home', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-first-signup-'))
+    dirs.push(root)
+    mkdirSync(join(root, 'os'), { recursive: true })
+    const server = await startServer(root)
+    try {
+      await waitUp(server.origin)
+      const grant = new URLSearchParams(new URL(server.url).hash.slice(1)).get('token')!
+      const session = await exchange(server.origin, grant)
+      expect(session.status).toBe(200)
+      expect(session.cookie).toBeTruthy()
+      const account = { key: 'fixture', generation: 1 }
+      const running: WorkIncarnation = {
+        id: 'fixture', accountKey: account.key, generation: account.generation, origin: server.origin,
+        home: root, pid: server.child.pid!, exited: server.exited, takePairingUrl: () => undefined
+      }
+      let current: WorkIncarnation | undefined = running
+      let tickets = 0
+      const owner = {
+        fetch: (input: string, init: RequestInit) => {
+          tickets++
+          return fetch(input, { ...init, headers: { cookie: session.cookie! } })
+        }
+      }
+      const read = () => readCurrentWorkProviders(account, () => current, owner)
+      const results = await Promise.all(Array.from({ length: 10 }, read))
+      const providers = results[0]
+      expect(tickets).toBe(1)
+      expect(results.every(value => value === providers)).toBe(true)
+      const superseded = read()
+      current = undefined
+      expect(await superseded).toBeUndefined()
+      expect(tickets).toBe(2)
+      expect(Array.isArray(providers)).toBe(true)
+      if (!Array.isArray(providers)) {throw new Error('Work provider inventory unavailable')}
+      expect(providers.map(provider => provider.instanceId)).toContain('codex')
+      expect(Object.values(projectPlanLabels(providers)).some(row => row.state === 'ready')).toBe(false)
+      expect(pickWorkSubscription(providers)).toBeUndefined()
+    } finally {
+      server.child.kill('SIGTERM')
+      await server.exited
+    }
+  }, 60_000)
+
   it('finds the hidden startup grant by its token, revokes it while the server runs, and resets a stopped home', async () => {
     const root = mkdtempSync(join(tmpdir(), 'work-real-t3-'))
     dirs.push(root)

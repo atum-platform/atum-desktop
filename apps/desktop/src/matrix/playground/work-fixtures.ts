@@ -1,12 +1,15 @@
 import { $accountConnectProgress, openAccountConnect } from '@/app/connections/store'
 import { $workActive } from '@/app/work/store'
 
+import { ACCOUNT_CONNECTIONS_FIXTURE } from '../../../shared/account-connections'
 import type { FirstRunLabels } from '../../../shared/first-run-labels'
 import type {
   MatrixWorkBridge,
   MatrixWorkPlanConsent,
-  MatrixWorkProjection
+  MatrixWorkProjection,
+  WorkAgentPlans
 } from '../../../shared/matrix-work'
+import type { WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
 const STATES: Record<string, Partial<MatrixWorkProjection>> = {
   ready: {},
@@ -90,6 +93,8 @@ export function playgroundWork(params: URLSearchParams): { work?: MatrixWorkBrid
     $accountConnectProgress.set({ plan: signing, phase: 'signing_in' })
   }
 
+  const selections = new Map<string, WorkRelaySelection>()
+  let revision = 0
   const firstRunLabels = FIRST_RUN_LABELS[params.get('firstRun') ?? ''] ?? FIRST_RUN_LABELS.none!
 
   return {
@@ -120,6 +125,23 @@ export function playgroundWork(params: URLSearchParams): { work?: MatrixWorkBrid
         return true
       },
       readPlanLabels: async () => firstRunLabels,
+      ...(params.has('firstRun') ? {
+        readConnections: async () => params.get('firstRun') === 'remote'
+          ? { ...ACCOUNT_CONNECTIONS_FIXTURE, connections: ACCOUNT_CONNECTIONS_FIXTURE.connections.filter(row => row.id === 'claude') }
+          : null,
+        readAgentPlans: async (principal: string): Promise<WorkAgentPlans> => ({
+          published: true, selection: selections.get(principal) ?? null, selectionRevision: selections.get(principal)?.revision ?? 0,
+          plans: {
+            ...(firstRunLabels.claude?.state === 'ready' ? { claude: { state: 'connected', models: [{ id: 'claude-sonnet-5-5', displayName: 'Sonnet' }] } } : {}),
+            ...(firstRunLabels.codex?.state === 'ready' ? { codex: { state: 'connected', models: [{ id: 'gpt-6.2-sol', displayName: 'Sol' }] } } : {})
+          }
+        }),
+        selectRelay: async (principal: string, model: string, plan: WorkRelayPlan = 'codex') => {
+          const saved = { provider: 'atum-work' as const, plan, model, revision: ++revision }
+          selections.set(principal, saved)
+          return saved
+        }
+      } : {}),
       readPlanConsent: async () => consent,
       setPlanConsent: async input => {
         consent = {

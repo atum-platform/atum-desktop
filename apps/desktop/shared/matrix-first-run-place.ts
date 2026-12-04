@@ -1,5 +1,5 @@
 import type { MatrixSnapshot } from './matrix'
-import { isAssistantRoom, matrixPrimaryAgent } from './matrix-assistant-room'
+import { isAssistantRoom, matrixAssistantChatUserId, matrixPrimaryAgent } from './matrix-assistant-room'
 
 /**
  * Where the first run belongs: the new account's primary assistant chat, or the panel before that
@@ -15,7 +15,7 @@ import { isAssistantRoom, matrixPrimaryAgent } from './matrix-assistant-room'
  * gets the same welcome and card as one answering on this Mac.
  */
 export function matrixFirstRunPlace(snapshot: MatrixSnapshot, roomId?: string): boolean {
-  const assistant = snapshot.assistant?.userId
+  const assistant = matrixAssistantChatUserId(snapshot)
   const primary = matrixPrimaryAgent(snapshot)
 
   if (
@@ -29,6 +29,17 @@ export function matrixFirstRunPlace(snapshot: MatrixSnapshot, roomId?: string): 
   }
 
   const chats = snapshot.rooms.filter(room => isAssistantRoom(room, snapshot.identity?.userId, assistant))
+  const managedRoomId = primary?.answering === 'cloud' && primary.macRole !== 'answering'
+    ? primary.managedSignupRoomId
+    : undefined
+
+  if (managedRoomId !== undefined) {
+    // A fallback chat can remain visible while the authoritative room arrives in Matrix sync.
+    // Never address the welcome to it on the managed route.
+    return roomId
+      ? roomId === managedRoomId && chats.some(chat => chat.id === roomId)
+      : chats.length === 0
+  }
 
   return roomId ? chats.length === 1 && chats[0]!.id === roomId : chats.length === 0
 }

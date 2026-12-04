@@ -30,7 +30,7 @@ export interface PlaygroundSettingsOptions {
   recovery?: 'on' | 'off' | 'kept' | 'quiet'
   ignored: number
   ownModel: boolean
-  google?: 'empty' | 'connected' | 'error'
+  google?: 'empty' | 'connected' | 'error' | 'account'
   login: 'off' | 'on' | 'approval' | 'unavailable'
   permissionsFail: boolean
   aliasNone: boolean
@@ -49,7 +49,7 @@ export function playgroundSettingsOptions(params: URLSearchParams): PlaygroundSe
       recovery === 'on' || recovery === 'off' || recovery === 'kept' || recovery === 'quiet' ? recovery : undefined,
     ignored: Math.max(0, Math.min(6, Number(params.get('ignored')) || 0)),
     ownModel: params.get('model') === 'own',
-    google: google === 'empty' || google === 'connected' || google === 'error' ? google : undefined,
+    google: google === 'empty' || google === 'connected' || google === 'error' || google === 'account' ? google : undefined,
     login: login === 'on' || login === 'approval' || login === 'unavailable' ? login : 'off',
     permissionsFail: params.get('permissions') === 'error',
     aliasNone: params.get('alias') === 'none',
@@ -247,7 +247,10 @@ export function playgroundGoogleConnections(
 
       return { status }
     },
-    connect: async () => ({ status }),
+    connect: async () => {
+      if (options.google === 'account') {status = { ...status, accountState: 'ready' }}
+      return { status }
+    },
     disconnect: async groupId => {
       status = { ...status, sources: status.sources.filter(source => source.groupId !== groupId) }
 

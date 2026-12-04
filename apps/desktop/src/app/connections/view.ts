@@ -84,7 +84,8 @@ export function accountPlanRows(view: AccountConnectionsView | null | undefined)
 }
 
 export function accountPlanRow(view: AccountConnectionsView | null | undefined, plan: AccountPlan): AccountPlanRow {
-  return accountPlanRows(view).find(row => row.plan === plan) ?? planRow(undefined, plan)
+  const connection = view?.connections.findLast((row): row is AccountPlanConnection => row.kind === 'plan' && row.id === plan)
+  return planRow(connection, plan, view)
 }
 
 /**

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { MatrixRoom, MatrixSnapshot } from './matrix'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from './matrix-assistant-room'
 import { matrixFirstRunEligibility } from './matrix-first-run-eligibility'
+import { matrixFirstRunPlace } from './matrix-first-run-place'
 
 const owner = { userId: '@minh:test', deviceId: 'MAC' }
 const atum = { userId: '@atum:test', deviceId: 'ATUM' }
@@ -42,6 +43,31 @@ describe('whether an account is new, for its first run', () => {
   it('is new while its primary has no chat yet, or a chat whose history reaches its creation with no message', () => {
     expect(matrixFirstRunEligibility(account)).toBe('new')
     expect(matrixFirstRunEligibility({ ...account, rooms: [chat('!first:test', 'none')] })).toBe('new')
+  })
+
+  it('opens the empty primary cloud chat on a Mac without a local assistant session', () => {
+    const fresh: MatrixSnapshot = { ...account, assistant: undefined, rooms: [chat('!primary:test', 'none')],
+      agents: account.agents!.map(agent => ({ ...agent, answering: 'cloud' })) }
+    expect(matrixFirstRunEligibility(fresh)).toBe('new')
+    expect(matrixFirstRunPlace({ ...fresh, firstRunOpen: true, firstRunWelcome: 'open' }, '!primary:test')).toBe(true)
+    expect(matrixFirstRunEligibility({ ...fresh, rooms: [chat('!primary:test', 'started')] })).toBe('existing')
+  })
+
+  it('keeps the managed welcome off a fallback chat before and after the platform room arrives', () => {
+    const fallback = chat('!fallback:test', 'none')
+    const managed = chat('!managed:test', 'none')
+    const open: MatrixSnapshot = {
+      ...account, firstRunOpen: true, firstRunWelcome: 'open', rooms: [fallback],
+      agents: [{ ...account.agents![0]!, answering: 'cloud', managedSignupRoomId: null }]
+    }
+    expect(matrixFirstRunPlace(open, fallback.id)).toBe(false)
+    const placed = {
+      ...open,
+      rooms: [fallback, managed],
+      agents: [{ ...open.agents![0]!, managedSignupRoomId: managed.id }]
+    }
+    expect(matrixFirstRunPlace(placed, fallback.id)).toBe(false)
+    expect(matrixFirstRunPlace(placed, managed.id)).toBe(true)
   })
 
   it('is an existing account once its primary has any dialogue, so the welcome never lands above history', () => {

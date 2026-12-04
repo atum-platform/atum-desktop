@@ -20,6 +20,11 @@ export interface DeviceServicePlatformOptions {
   fetch?: typeof fetch
 }
 
+const nativePlanOperations = new Set([
+  'work_subscription_report', 'work_subscription_read', 'work_consent_set', 'work_consent_revoke',
+  'work_selection_read', 'work_selection_set', 'work_plan_eligibility_read', 'work_sync_pull'
+])
+
 export function deviceServiceCall(options: DeviceServicePlatformOptions) {
   const doFetch = options.fetch ?? fetch
 
@@ -30,6 +35,7 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${await options.bearer()}`,
+        ...(nativePlanOperations.has(operation) ? { 'x-atum-work-opencode-go': '1' } : {}),
         ...(operation === 'work_selection_read' || operation === 'work_selection_set'
           ? { 'x-atum-work-selection-effort': '2', 'x-atum-work-selection-device': '1' } : {})
       },
@@ -78,7 +84,7 @@ export async function reportSubscription(call: ReturnType<typeof deviceServiceCa
 
 /** The owner's consent for background use of a plan (gate 4b-2). Only the owner's own app writes it. */
 export interface WorkConsentClient {
-  read(provider?: WorkRelayPlan): Promise<WorkSubscriptionState>
+  read(provider?: WorkRelayPlan, modelEfforts?: boolean): Promise<WorkSubscriptionState>
   /** Names assistants and Macs (never "all"); the same scope again changes nothing on the platform. */
   set(input: { provider?: WorkRelayPlan; agents: string[]; devices: string[]; alsoWhenScheduled: boolean }): Promise<WorkConsentRecord>
   revoke(provider?: WorkRelayPlan): Promise<WorkConsentRecord>
@@ -102,9 +108,18 @@ export function createWorkConsentClient(options: DeviceServicePlatformOptions): 
   }
 
   return {
-    async read(provider) {
+    async read(provider, modelEfforts = false) {
       const plan = provider ?? 'codex'
-      const parsed = WorkSubscriptionStateSchema.safeParse(await call('work_subscription_read', provider ? { provider } : {}))
+      const input = provider ? { provider } : {}
+      let value: unknown
+      try {
+        value = await call('work_subscription_read', modelEfforts ? { ...input, modelEfforts: true } : input)
+      } catch (error) {
+        if (!modelEfforts || !(error instanceof Error && 'status' in error && error.status === 400)) {throw error}
+
+        value = await call('work_subscription_read', input)
+      }
+      const parsed = WorkSubscriptionStateSchema.safeParse(value)
 
       if (!parsed.success || parsed.data.consent.provider !== plan || parsed.data.facts.some(fact => fact.provider !== plan)) {
         throw Object.assign(new Error('device_services_bad_reply'), { status: 502 })

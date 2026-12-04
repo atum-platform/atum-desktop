@@ -4,6 +4,59 @@ import { MatrixRosterRecovery, refreshMatrixRosterOnWake } from './roster-recove
 
 const scope = { accountKey: 'owner', generation: 1 }
 
+it('rechecks deferred signup after the server retry gate and bounds repeated pending reads', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const recovery = new MatrixRosterRecovery<string[]>()
+    const options = { scope: () => scope, fetch: vi.fn(async () => ['default']) }
+    await recovery.sync(options)
+
+    const refresh = vi.fn(() => void recovery.sync(options))
+    recovery.retrySignup(true, options.scope, refresh)
+    recovery.retrySignup(true, options.scope, refresh)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(options.fetch).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(options.fetch).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(120_000)
+    recovery.retrySignup(true, options.scope, refresh)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(refresh).toHaveBeenCalledTimes(3)
+    expect(options.fetch).toHaveBeenCalledTimes(4)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it.each(['settled', 'replaced', 'signed out'] as const)('cancels the signup retry when %s', async reason => {
+  vi.useFakeTimers()
+
+  try {
+    const recovery = new MatrixRosterRecovery<string[]>()
+    let owner: typeof scope | null = scope
+    const readScope = () => owner
+    const refresh = vi.fn()
+    recovery.retrySignup(true, readScope, refresh)
+    await vi.advanceTimersByTimeAsync(21_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    if (reason === 'settled') {
+      recovery.retrySignup(false, readScope, refresh)
+    } else if (reason === 'signed out') {
+      recovery.invalidate()
+    } else {
+      owner = { ...scope, generation: 2 }
+    }
+
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(refresh).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('does not fetch without an authenticated scope and retains the pending read', async () => {
   const recovery = new MatrixRosterRecovery<string[]>()
   const fetch = vi.fn(async () => ['current'])

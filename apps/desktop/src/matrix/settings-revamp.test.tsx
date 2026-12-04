@@ -3,7 +3,7 @@ import { atom } from 'nanostores'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $accountConnect, resetAccountConnectionsForTest } from '@/app/connections/store'
+import { $accountConnect, resetAccountConnections } from '@/app/connections/store'
 import { I18nProvider } from '@/i18n'
 
 import { ACCOUNT_CONNECTIONS_FIXTURE, type AccountConnectionsView } from '../../shared/account-connections'
@@ -686,7 +686,7 @@ describe('Settings › Connections', () => {
 
   const plan = (id: string) => within(window.document.querySelector<HTMLElement>(`[data-atum-connection="${id}"]`)!)
 
-  beforeEach(() => resetAccountConnectionsForTest())
+  beforeEach(() => resetAccountConnections())
 
   it('lists every plan, connected or not, with one Connect each, and no Subscriptions pane anywhere else', async () => {
     useSubscriptions()

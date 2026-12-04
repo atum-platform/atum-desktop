@@ -1,4 +1,4 @@
-import type { AccountConnectionsView, AccountPlan } from '../../../shared/account-connections'
+import type { AccountConnectionsView } from '../../../shared/account-connections'
 import type { FirstRunLabels } from '../../../shared/first-run-labels'
 import type {
   MatrixWorkGuest,
@@ -28,7 +28,7 @@ import { projectWorkConsent, workPlanConnectPath } from './projection'
 export interface WorkSurfaceParts {
   relay?: {
     readPlans(principal: string): Promise<WorkAgentPlans | null>
-    select(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort): Promise<WorkRelaySelection>
+    select(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort, expectedRevision?: number): Promise<WorkRelaySelection>
   }
   session: { openOwnerView(createView: (incarnation: WorkIncarnation) => Promise<OwnerViewPort>, signal: AbortSignal): Promise<OpenOwnerView> }
   /** S's per-account Work off marker (§8.5). Off: nothing starts, the page says so. */
@@ -106,6 +106,7 @@ export class WorkSurface {
   private planLimits: MatrixWorkProjection['planLimits']
   private generation = 0
   private planStatusRevision = 0
+  private navigationRequest = 0
   /** T3’s own provider setup screen, opened once the view is painted. */
   private pendingPath: string | undefined
   /** Settings › Work: one of T3's own Settings pages, opened once the view is painted. */
@@ -125,8 +126,7 @@ export class WorkSurface {
     this.generation++
     this.closeView()
     this.parts = parts
-    this.pendingPath = undefined
-    this.pendingSettings = undefined
+    this.beginNavigation()
     this.phase = 'idle'
     this.protons = 'unknown'
     this.publish()
@@ -196,10 +196,10 @@ export class WorkSurface {
     return generation === this.generation ? plans ?? null : null
   }
 
-  async selectRelay(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort): Promise<WorkRelaySelection> {
+  async selectRelay(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort, expectedRevision?: number): Promise<WorkRelaySelection> {
     if (!this.parts?.relay) {throw new Error('work_relay_unavailable')}
 
-    return this.parts.relay.select(principal, model, plan, effort)
+    return this.parts.relay.select(principal, model, plan, effort, expectedRevision)
   }
 
   async retry(): Promise<void> {
@@ -237,19 +237,28 @@ export class WorkSurface {
     return this.options.setSurfaceMode(projectId, mode)
   }
 
-  async openPlanConnect(plan: AccountPlan = 'codex'): Promise<void> {
+  /** A newer provider or Settings action supersedes a still-preparing navigation. */
+  private beginNavigation(): number {
+    this.pendingPath = undefined
+    this.pendingSettings = undefined
+
+    return ++this.navigationRequest
+  }
+
+  async openPlanConnect(plan: WorkRelayPlan = 'codex'): Promise<void> {
     const parts = this.parts
 
     if (!parts?.enabled()) {
       return
     }
 
+    const request = this.beginNavigation()
     // Only ChatGPT ever had a cloud copy (S2 carry); Claude and Antigravity open their screen at once.
     if (plan === 'codex') {
       await parts.prepareChatGptConnect?.()
     }
 
-    if (this.parts !== parts || !parts.enabled()) {
+    if (this.parts !== parts || !parts.enabled() || this.navigationRequest !== request) {
       return
     }
 
@@ -273,8 +282,7 @@ export class WorkSurface {
       return
     }
 
-    // The latest request wins: a Settings page asked for after a connect screen replaces it.
-    this.pendingPath = undefined
+    this.beginNavigation()
     this.pendingSettings = page
 
     if (this.phase === 'ready') {
@@ -320,7 +328,10 @@ export class WorkSurface {
 
   /** The account's connections. Null while no account's Work is attached here (nothing to read with). */
   async readConnections(): Promise<AccountConnectionsView | null> {
-    return (await this.parts?.readConnections?.()) ?? null
+    const parts = this.parts
+    const view = await parts?.readConnections?.()
+
+    return this.parts === parts ? view ?? null : null
   }
 
   /** First run: this Mac's four connections. Empty while no account's Work is attached or T3 has not answered. */
@@ -342,6 +353,7 @@ export class WorkSurface {
     const parts = this.parts
 
     if (action === 'manage') {
+      this.beginNavigation()
       this.pendingPath = `/settings/providers?instanceId=${plan}`
       if (this.phase === 'ready') {await this.followPendingPath()}
 
@@ -403,6 +415,7 @@ export class WorkSurface {
     }
 
     if (!on) {
+      this.beginNavigation()
       clearTimeout(this.prewarmTimer)
       this.cancelRecovery()
       this.closeView()
@@ -428,6 +441,7 @@ export class WorkSurface {
   }
 
   private async followPendingSettings(): Promise<void> {
+    const request = this.navigationRequest
     const page = this.pendingSettings
     const port = this.view
 
@@ -445,7 +459,7 @@ export class WorkSurface {
       this.options.log?.('[work-surface] settings_route_failed')
     }
 
-    if (this.view !== port) {
+    if (this.view !== port || this.navigationRequest !== request) {
       return
     }
 

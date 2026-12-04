@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $accountConnect, $accountConnections, resetAccountConnectionsForTest } from '@/app/connections/store'
+import { $accountConnect, $accountConnections, resetAccountConnections } from '@/app/connections/store'
 import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 
@@ -37,7 +37,7 @@ import { MatrixModelPicker, type MatrixModelPickerRelay } from './model-picker'
 import { readMatrixModelPickerPreferences, writeMatrixModelPickerPreferences } from './model-picker-preferences'
 
 beforeEach(() => {
-  resetAccountConnectionsForTest()
+  resetAccountConnections()
   resetWorkStoreForTests()
   window.localStorage.clear()
   vi.stubGlobal(

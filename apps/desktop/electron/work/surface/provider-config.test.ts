@@ -29,6 +29,6 @@ it('asks Work to re-probe its native providers on the periodic refresh', async (
 
   expect(await readWorkProviders('http://127.0.0.1:8137', owner, true)).toEqual(providers)
   expect(send).toHaveBeenCalledExactlyOnceWith({
-    _tag: 'Request', id: '1', tag: 'server.refreshProviders', payload: {}, headers: []
+    _tag: 'Request', id: '1', tag: 'server.refreshProviders', payload: { workspaceSnapshotsOnDemand: true }, headers: []
   })
 })

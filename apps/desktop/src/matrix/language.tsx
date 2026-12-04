@@ -51,21 +51,27 @@ const rowControl =
 /** One i18n scope per human/device: old optimistic config writes cannot roll back a new account. */
 export function MatrixLanguageProvider({ snapshot, children }: { snapshot: MatrixSnapshot; children: ReactNode }) {
   const signedOutConfig = useMemo(() => matrixLanguageConfig(localStorage), [])
+  const identityKey = snapshot.identity ? JSON.stringify(snapshot.identity) : undefined
+  const first = useMemo(() => identityKey ? pendingFirstLanguage() : undefined, [identityKey])
 
   return (
-    <I18nProvider configClient={snapshot.identity ? null : signedOutConfig} key={JSON.stringify(snapshot.identity)}>
-      {snapshot.identity && <MatrixLanguageProjection snapshot={snapshot} />}
+    <I18nProvider
+      configClient={snapshot.identity ? null : signedOutConfig}
+      initialLocale={snapshot.identity ? first ?? snapshot.displayPreferences?.language?.value : undefined}
+      key={identityKey}
+    >
+      {snapshot.identity && <MatrixLanguageProjection initialFirst={first} snapshot={snapshot} />}
       {children}
     </I18nProvider>
   )
 }
 
-function MatrixLanguageProjection({ snapshot }: { snapshot: MatrixSnapshot }) {
+function MatrixLanguageProjection({ initialFirst, snapshot }: { initialFirst: ReturnType<typeof pendingFirstLanguage>; snapshot: MatrixSnapshot }) {
   const { applyLocale } = useI18n()
   // The first screen's choice (first-language.tsx) speaks from the first signed-in frame, and is
   // written to the account once it can take it: the app, the account and the assistants then
   // all use it. Only that one choice, once, seeds an account; never the signed-out window key.
-  const [first, setFirst] = useState(pendingFirstLanguage)
+  const [first, setFirst] = useState(initialFirst)
   const saved = snapshot.displayPreferences?.language
   const language = first ?? saved?.value ?? DEFAULT_LOCALE
   const identity = snapshot.identity

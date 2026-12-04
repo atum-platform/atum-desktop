@@ -119,6 +119,7 @@ import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import {
   assistantOpeningBlocksRoom,
   isAssistantRoom,
+  matrixAssistantChatUserId,
   usableAgentRoom,
   withoutPersonalAgent
 } from '../../shared/matrix-assistant-room'
@@ -340,8 +341,8 @@ import {
   matrixFirstRunPlace,
   MatrixFolderAccessRecovery
 } from './first-run-card'
-import { firstRunGreetingSeed, firstRunGreetingSent, withoutFirstRunGreetingSeed } from './first-run-greeting'
-import { $firstRunGreetingFailed, FirstRunGreetingSender } from './first-run-greeting-sender'
+import { $firstRunGreetingFailed, firstRunGreetingSeed, firstRunGreetingSent, sendFirstRunGreeting, withoutFirstRunGreetingSeed } from './first-run-greeting'
+import { FirstRunGreetingSender } from './first-run-greeting-sender'
 import { MatrixForwardDialog } from './forward-dialog'
 import {
   matrixForwardNeedsLocalInvocation,
@@ -6036,8 +6037,9 @@ function Conversation({
 
   const channelArchived = channelFacts.archived
   const activity = snapshot.hermesActivity
-  const assistantEligible = isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId)
-  const conversationAgent = snapshot.agents?.find(agent => agent.userId === snapshot.assistant?.userId)
+  const assistantUserId = matrixAssistantChatUserId(snapshot)
+  const assistantEligible = isAssistantRoom(room, snapshot.identity?.userId, assistantUserId)
+  const conversationAgent = snapshot.agents?.find(agent => agent.userId === assistantUserId)
   const defaultAssistantChat = Boolean(settled && assistantEligible && conversationAgent?.isDefault)
 
   // The new account's first chat: the assistant's welcome opens it, wherever the assistant answers.
@@ -6057,15 +6059,21 @@ function Conversation({
 
   // The hidden opening intent goes once, through the route the composer uses for this room: the local turn on this Mac,
   // else the ordinary Matrix send to the cloud-placed assistant (<FirstRunGreetingSender>, below).
-  const greetingSend = firstRunHere && !greetingSeedSent && messages.length === 0 ? room.id : null
+  const startGreeting = !greetingSeedSent && !greetingFailed.has(room.id) && messages.length === 0
 
   const greetingLocal = Boolean(
     room.assistant && snapshot.assistantPath !== 'server' && snapshot.readiness && !snapshot.linkedDocument && !cloudRoomAgent(snapshot, room)
   )
 
+  const greetingWaitingFor = greetingLocal
+    ? snapshot.readiness?.phase === 'ready' ? 'nothing' : 'local-runtime'
+    : window.atumMatrix.work ? 'cloud-plan' : 'nothing'
+
   // The route the composer uses for this room: the local turn on this Mac, else the ordinary Matrix send.
-  const sendGreeting = (roomId: string, body: string) =>
-    greetingLocal ? window.atumMatrix.sendTurn(roomId, body) : runMatrixCommand({ kind: 'send', roomId, body })
+  const sendGreeting = (body: string) =>
+    greetingLocal ? window.atumMatrix.sendTurn(room.id, body) : runMatrixCommand({ kind: 'send', roomId: room.id, body })
+
+  const welcomeSeed = firstRunHere ? firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName) : undefined
 
   const firstRunSkippedHere = Boolean(
     room.assistant &&
@@ -6194,7 +6202,7 @@ function Conversation({
               accountKey: teamSpaceAccountKey(snapshot.identity),
               captureCard,
               cloud: Boolean(cloudAgent),
-              assistantUserId: snapshot.assistant?.userId,
+              assistantUserId,
               ownerUserId: snapshot.identity?.userId,
               ownerDeviceId: snapshot.identity?.deviceId,
               members: snapshot.members,
@@ -6243,11 +6251,12 @@ function Conversation({
                   {rosterSearchCopy.latest}
                 </Button>
               )}
-              {greetingSend && (
+              {welcomeSeed && startGreeting && (
                 <FirstRunGreetingSender
-                  roomId={greetingSend}
-                  seed={firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName)}
-                  send={body => sendGreeting(greetingSend, body)}
+                  roomId={room.id}
+                  seed={welcomeSeed}
+                  send={sendGreeting}
+                  waitingFor={greetingWaitingFor}
                 />
               )}
               {appHistory.loading && appHistory.entries.length === 0 && (
@@ -6278,7 +6287,7 @@ function Conversation({
                       greeting={greetingReply?.body}
                       greetingPending={firstRunHere && (greetingSeedSent || greetingFailed.has(room.id)) && !greetingReply}
                       key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
-                      resendGreeting={firstRunHere ? () => sendGreeting(room.id, firstRunGreetingSeed(snapshot.ownerLanguage ?? locale, snapshot.ownProfile?.displayName)) : undefined}
+                      resendGreeting={welcomeSeed ? () => sendFirstRunGreeting(room.id, welcomeSeed, sendGreeting, true) : undefined}
                       roomId={room.id}
                       skipped={firstRunSkippedHere}
                       snapshot={snapshot}
@@ -7124,9 +7133,13 @@ function MatrixRoster({
       // A chat holding unread messages comes first: that is where the nudge points. Before
       // the one-conversation feature is enabled, preserve the existing fresh-chat behaviour.
       const preferred = agentRooms.find(room => room.id === preferredRoomId)?.id
+      const signupRoom = !fresh && agent?.isDefault && !connectsHere && snapshot.firstRunMarker === 'unseen' &&
+        (snapshot.firstRunWelcome === 'unseen' || snapshot.firstRunWelcome === 'open')
+        ? agentRooms.find(room => room.id === agent.managedSignupRoomId)?.id
+        : undefined
 
       const existingRoomId =
-        fresh && agentResolution.source === 'legacy' ? undefined : (preferred ?? pendingRoomId ?? agentRoom?.id)
+        fresh && agentResolution.source === 'legacy' ? undefined : (preferred ?? signupRoom ?? pendingRoomId ?? agentRoom?.id)
 
       if (existingRoomId) {
         await runMatrixCommand({ kind: 'select', roomId: existingRoomId })
@@ -7218,6 +7231,18 @@ function MatrixRoster({
       landed.current = true
       void runMatrixCommand({ kind: 'select', roomId: lastChat }).catch(() => {})
 
+      return
+    }
+
+    // Let a first managed signup use its own joined room before opening a fallback.
+    // The shell and its Connections remain available while the room catches up.
+    if (
+      primaryAgent?.answering === 'cloud' && primaryAgent.macRole !== 'answering' &&
+      primaryAgent.managedSignupRoomId !== undefined && snapshot.firstRunMarker === 'unseen' &&
+      (snapshot.firstRunWelcome === 'unseen' || snapshot.firstRunWelcome === 'open') &&
+      !snapshot.rooms.some(room => room.id === primaryAgent.managedSignupRoomId &&
+        isAssistantRoom(room, snapshot.identity?.userId, primaryAgent.userId))
+    ) {
       return
     }
 

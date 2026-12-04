@@ -1,7 +1,7 @@
 import { act, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $firstRunPick, resetFirstRunForTests } from '@/app/connections/first-run-store'
+import { $firstRunPick, resetFirstRunForTests, setFirstRunAutoEnabled } from '@/app/connections/first-run-store'
 
 import type { MatrixMessage, MatrixRoom } from '../../shared/matrix'
 
@@ -10,7 +10,7 @@ import {
   firstRunGreetingSent,
   isFirstRunGreetingSeed,
   resetFirstRunGreetingForTests,
-  sendFirstRunGreetingOnce,
+  sendFirstRunGreeting,
   withoutFirstRunGreetingSeed
 } from './first-run-greeting'
 import { FIRST_RUN_GREETING_WAIT_MS, FirstRunGreetingSender } from './first-run-greeting-sender'
@@ -72,14 +72,27 @@ describe('first-run greeting intent', () => {
   it('sends once per room, and lets the next launch retry after a failed send', async () => {
     const send = vi.fn(async () => undefined)
 
-    expect(await sendFirstRunGreetingOnce('!a', 'io.atum.first-run.greeting/1 en', send)).toBe('sent')
-    expect(await sendFirstRunGreetingOnce('!a', 'io.atum.first-run.greeting/1 en', send)).toBe('skipped')
+    expect(await sendFirstRunGreeting('!a', 'io.atum.first-run.greeting/1 en', send)).toBe('sent')
+    expect(await sendFirstRunGreeting('!a', 'io.atum.first-run.greeting/1 en', send)).toBe('skipped')
     expect(send).toHaveBeenCalledTimes(1)
     expect(firstRunGreetingSent('!a')).toBe(true)
 
     const failing = vi.fn(async () => Promise.reject(new Error('offline')))
-    expect(await sendFirstRunGreetingOnce('!b', 'io.atum.first-run.greeting/1 vi', failing)).toBe('failed')
+    expect(await sendFirstRunGreeting('!b', 'io.atum.first-run.greeting/1 vi', failing)).toBe('failed')
     expect(firstRunGreetingSent('!b')).toBe(false)
+    expect(await sendFirstRunGreeting('!b', 'io.atum.first-run.greeting/1 vi', send)).toBe('skipped')
+    expect(await sendFirstRunGreeting('!b', 'io.atum.first-run.greeting/1 vi', send, true)).toBe('sent')
+    expect(firstRunGreetingSent('!b')).toBe(true)
+  })
+
+  it('keeps the marker when an earlier send fails after its retry succeeds', async () => {
+    const seed = firstRunGreetingSeed('en')
+    let fail!: (error: Error) => void
+    const initial = sendFirstRunGreeting('!overlap', seed, () => new Promise((_, reject) => { fail = reject }))
+    expect(await sendFirstRunGreeting('!overlap', seed, async () => {}, true)).toBe('sent')
+    fail(new Error('reply lost'))
+    expect(await initial).toBe('failed')
+    expect(firstRunGreetingSent('!overlap')).toBe(true)
   })
 
   it('waits for the launch pick, then sends once even across re-renders', async () => {
@@ -93,6 +106,41 @@ describe('first-run greeting intent', () => {
     view.rerender(<FirstRunGreetingSender roomId="!a" seed="io.atum.first-run.greeting/1 en" send={send} />)
     expect(send).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledWith('io.atum.first-run.greeting/1 en')
+  })
+
+  it('sends immediately when the route cannot use a cloud plan', async () => {
+    vi.useFakeTimers()
+    const send = vi.fn(async () => {})
+    render(<FirstRunGreetingSender roomId="!local" seed="io.atum.first-run.greeting/1 en" send={send} waitingFor="nothing" />)
+
+    expect(send).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(FIRST_RUN_GREETING_WAIT_MS)
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('waits for a starting local runtime even if cloud picking is off', () => {
+    vi.useFakeTimers()
+    setFirstRunAutoEnabled(false)
+    const props = { roomId: '!starting', seed: 'io.atum.first-run.greeting/1 en', send: vi.fn(async () => {}) }
+    const view = render(<FirstRunGreetingSender {...props} waitingFor="local-runtime" />)
+    expect(props.send).not.toHaveBeenCalled()
+    view.rerender(<FirstRunGreetingSender {...props} waitingFor="nothing" />)
+    expect(props.send).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])('sends without a pick when automatic selection is disabled (initially enabled: %s)', async enabled => {
+    vi.useFakeTimers()
+    setFirstRunAutoEnabled(enabled)
+    const send = vi.fn(async () => {})
+    render(<FirstRunGreetingSender roomId="!manual" seed="io.atum.first-run.greeting/1 en" send={send} />)
+    if (enabled) {
+      expect(send).not.toHaveBeenCalled()
+      act(() => setFirstRunAutoEnabled(false))
+    }
+
+    expect(send).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(FIRST_RUN_GREETING_WAIT_MS)
+    expect(send).toHaveBeenCalledOnce()
   })
 
   it('goes anyway after a short wait when the pick is slow', async () => {

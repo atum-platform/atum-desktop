@@ -33,9 +33,9 @@ import {
   $accountConnections,
   $accountConnectProgress,
   type ConnectionsBridge,
-  loadAccountConnections,
   openAccountConnect
 } from './store'
+import { useAccountConnections } from './use-account-connections'
 import {
   accountPlanMacNames,
   type AccountPlanRow,
@@ -88,21 +88,6 @@ function usePlansInUse(bridge: Partial<Pick<ConnectionsBridge, 'readPlanConsent'
   }, [refresh])
 
   return { inUse, refresh }
-}
-
-function useAccountConnections(planStatusRevision?: number) {
-  const view = useStore($accountConnections)
-
-  useEffect(() => {
-    const refresh = () => void loadAccountConnections()
-
-    refresh()
-    window.addEventListener('focus', refresh)
-
-    return () => window.removeEventListener('focus', refresh)
-  }, [planStatusRevision])
-
-  return view
 }
 
 /**

@@ -19,6 +19,7 @@ export interface FirstRunConnectionsWords {
   header: string
   ready: string
   connect: string
+  lastSeen(names: string): string
   /** A free plan's sub-line under a Ready row. */
   freeLine(plan: string): string
   /** While the provider's own sign-in is open. */
@@ -75,6 +76,7 @@ const en: FirstRunConnectionsWords = {
   header: 'Connections',
   ready: 'Ready',
   connect: 'Connect',
+  lastSeen: names => `Last seen on ${names}`,
   freeLine: plan => `${plan} · used for small tasks`,
   finishInBrowser: 'Finish in your browser',
   connected: 'Connected',
@@ -117,6 +119,7 @@ const vi: FirstRunConnectionsWords = {
   header: 'Kết nối',
   ready: 'Sẵn sàng',
   connect: 'Kết nối',
+  lastSeen: names => `Lần cuối trên ${names}`,
   freeLine: plan => `${plan} · dùng cho việc nhỏ`,
   finishInBrowser: 'Hoàn tất trên trình duyệt',
   connected: 'Đã kết nối',
@@ -159,6 +162,7 @@ const ja: FirstRunConnectionsWords = {
   header: '接続',
   ready: '準備完了',
   connect: '接続',
+  lastSeen: names => `最後に確認した場所：${names}`,
   freeLine: plan => `${plan}・小さな作業に使用`,
   finishInBrowser: 'ブラウザで完了してください',
   connected: '接続しました',
@@ -201,6 +205,7 @@ const zh: FirstRunConnectionsWords = {
   header: '连接',
   ready: '已就绪',
   connect: '连接',
+  lastSeen: names => `上次在 ${names} 上检测到`,
   freeLine: plan => `${plan} · 用于小任务`,
   finishInBrowser: '请在浏览器中完成',
   connected: '已连接',
@@ -243,6 +248,7 @@ const zhHant: FirstRunConnectionsWords = {
   header: '連線',
   ready: '已就緒',
   connect: '連線',
+  lastSeen: names => `上次在 ${names} 上偵測到`,
   freeLine: plan => `${plan} · 用於小任務`,
   finishInBrowser: '請在瀏覽器中完成',
   connected: '已連線',
