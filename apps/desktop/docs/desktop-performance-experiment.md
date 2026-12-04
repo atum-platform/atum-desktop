@@ -459,3 +459,9 @@ All 45 terminal and workbench tests passed, including an immediate read and clos
 Both document panes now use one on-demand loader for the rich Markdown editor. Matrix starts loading the editor alongside its existing Markdown file read. The document lease, recovery and save paths continue to own the document state.
 
 Compared with `1c825d30`, the playground entry and its static imports loaded **1.03 MB less JavaScript**. Median time to the usable welcome went from **1,058 ms to 1,028 ms** with a fast lookup and **1,020 ms to 987 ms** with the delayed lookup. Both versions already start the native plan path independently of the account lookup. The canonical build, lint, typecheck, and all 105 document pane and workbench tests passed.
+
+### Defer Team Space on the personal signup path
+
+The company workspace now loads when an eligible user opens Team Space. Personal settings and the Team Space eligibility decision use the existing routes. The company module shows the existing localized loading indicator during import.
+
+Compared with `a804ac38`, the first-run playground loaded **583 KB less initial JavaScript**. Median time to the usable welcome fell from **982 ms to 947 ms** with a fast lookup and **996 ms to 963 ms** with the delayed lookup. Both versions retain the orientation handoff and the earlier plan selection fix. The benchmark ran seven measured fresh profiles per build for each condition. All 83 company and workspace tests passed, along with the canonical build, typecheck and lint.
