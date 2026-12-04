@@ -534,3 +534,9 @@ A local benchmark ran the actual Desktop startup and roster functions from `7975
 For an entirely managed roster, cloud placement comes from the authenticated roster and the host retains execution custody. Desktop now publishes roster readiness while execution policy requests populate the settings view. Rosters with a legacy assistant continue to wait for policy because that policy can determine whether this Mac keeps a local runtime.
 
 The local startup fixture used 150 ms each for the roster read and Mac Access startup, with five measured runs per version. Compared with `8e2ca3a5`, the median time to the ready roster went from **354 ms to 153 ms** with a 200 ms simulated policy read and from **603 ms to 152 ms** with a 450 ms simulated policy read. Both variants requested the same policies. All 75 focused native tests passed, including the managed and mixed roster regressions. The canonical build, typecheck, and changed-file lint error checks passed.
+
+### Open the provider's sign-in browser from embedded Work
+
+The Mac mini's installed Atum 0.20.59 pairs a Work renderer that calls `atumWork.openProviderSignIn` with a Desktop preload that lacks the method. Antigravity reached the code-entry flow, but the browser button failed before opening Google. The same missing method also serves Work's native Codex and Claude sign-in buttons.
+
+Desktop now opens provider sign-in from the current top-level Work owner view through a dedicated IPC. The allowed destinations are provider sign-in endpoints, including Antigravity's Google code and loopback variants. Work still exchanges the code and owns its sign-in state. All 52 focused Work tests passed, including the current view, stale owner, foreign origin and disallowed URL checks. The canonical build, lint and typecheck passed. A compiled-preload check confirmed the provider and original URL reach the same IPC registered by main.
