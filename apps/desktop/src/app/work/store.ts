@@ -2,6 +2,8 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { useEffect } from 'react'
 
+import { $firstRunAccountVersion } from '@/app/connections/first-run-controller'
+
 import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
 
 /** Main's projection of Work on this Mac. `undefined`: not read yet; `null`: no Work for this account here. */
@@ -82,14 +84,23 @@ export function workPlansSettled(projection: MatrixWorkProjection | null | undef
   return projection.plansReady ?? projection.view === 'ready'
 }
 
-/** Set once the grace has run out for this window, so every surface stops waiting together. */
+/** Set once the current account's grace has run out, so every surface stops waiting together. */
 const $workPlansGraceOver = atom(false)
 let graceTimer: ReturnType<typeof setTimeout> | undefined
+
+function resetWorkPlansGrace(): void {
+  clearTimeout(graceTimer)
+  graceTimer = undefined
+  $workPlansGraceOver.set(false)
+}
+
+$firstRunAccountVersion.listen(resetWorkPlansGrace)
 
 /** `workPlansSettled`, or the grace (from the first surface that asks) has run out. */
 export function useWorkPlansSettled(): boolean {
   const settled = workPlansSettled(useStore($work))
   const graceOver = useStore($workPlansGraceOver)
+  const accountVersion = useStore($firstRunAccountVersion)
 
   useEffect(() => {
     if (settled || graceOver || graceTimer) {
@@ -97,7 +108,7 @@ export function useWorkPlansSettled(): boolean {
     }
 
     graceTimer = setTimeout(() => $workPlansGraceOver.set(true), WORK_PLANS_GRACE_MS)
-  }, [graceOver, settled])
+  }, [accountVersion, graceOver, settled])
 
   return settled || graceOver
 }
@@ -105,7 +116,5 @@ export function useWorkPlansSettled(): boolean {
 export function resetWorkStoreForTests(): void {
   $work.set(undefined)
   $workActive.set(false)
-  $workPlansGraceOver.set(false)
-  clearTimeout(graceTimer)
-  graceTimer = undefined
+  resetWorkPlansGrace()
 }

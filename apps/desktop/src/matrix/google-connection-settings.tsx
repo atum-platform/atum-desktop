@@ -22,6 +22,7 @@ import {
   matrixGoogleToolsUsable
 } from '../../shared/matrix-google-tools'
 
+import { recheckHostedGoogleStatus } from './first-run-sources'
 import { SettingsRow, SettingsSection } from './settings-row'
 
 interface GoogleConnectionsCopy {
@@ -404,6 +405,7 @@ export function MatrixGoogleConnectionSettings({
   const lifetime = useRef(0)
   const request = useRef(0)
   const mounted = useRef(false)
+  const connectRequested = useRef(false)
   // A failed action is not new connection truth. Keep the last successful
   // projection for this identity so a transient bridge failure cannot erase
   // controls the user needs to recover or revoke access.
@@ -452,6 +454,7 @@ export function MatrixGoogleConnectionSettings({
       }
 
       lastGoodStatus.current = result.status
+      if (result.status.accountState !== 'disconnected') {connectRequested.current = false}
       setStatus(result.status)
       setState(result.status.available ? 'ready' : 'unavailable')
       setError(null)
@@ -461,7 +464,7 @@ export function MatrixGoogleConnectionSettings({
     [accepts, retainLastGoodStatus]
   )
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (onFocus = false) => {
     if (!active || !bridge) {
       return
     }
@@ -472,7 +475,13 @@ export function MatrixGoogleConnectionSettings({
     setError(null)
 
     try {
-      apply(await bridge.status(), started, currentLifetime)
+      const result = await bridge.status()
+      if (apply(result, started, currentLifetime) && onFocus && connectRequested.current &&
+          result.status?.accountState === 'disconnected') {
+        const current = () => accepts(started, currentLifetime)
+        const confirmed = await recheckHostedGoogleStatus(bridge, current)
+        if (confirmed) {apply(confirmed, started, currentLifetime)}
+      }
     } catch {
       if (accepts(started, currentLifetime)) {
         retainLastGoodStatus('network')
@@ -484,6 +493,7 @@ export function MatrixGoogleConnectionSettings({
     lifetime.current++
     request.current++
     mounted.current = active
+    connectRequested.current = false
     setStatus(null)
     lastGoodStatus.current = null
     setPending(null)
@@ -517,7 +527,7 @@ export function MatrixGoogleConnectionSettings({
       return
     }
 
-    const focus = () => void refresh()
+    const focus = () => void refresh(true)
     window.addEventListener('focus', focus)
 
     return () => window.removeEventListener('focus', focus)
@@ -533,6 +543,7 @@ export function MatrixGoogleConnectionSettings({
     const action: PendingAction = 'connect:google'
     const started = ++request.current
     const currentLifetime = lifetime.current
+    connectRequested.current = true
     setPending(action)
     setError(null)
 

@@ -40,6 +40,7 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
 
   // Bound before the pass below (effects run in order), so each account reads its own record.
   useLayoutEffect(() => {
+    lastFocus.current = 0
     bindFirstRunAccount(userId)
   }, [userId])
 
