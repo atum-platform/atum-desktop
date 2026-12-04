@@ -777,6 +777,7 @@ const bridge: MatrixUiBridge = {
   attend: roomId => ipcRenderer.invoke(channel.ui, { kind: 'command', command: { kind: 'attend', roomId } }),
   typing: (roomId, typing) =>
     ipcRenderer.invoke(channel.ui, { kind: 'command', command: { kind: 'typing', roomId, typing } }),
+  cacheRoster: rows => ipcRenderer.invoke(channel.ui, { kind: 'command', command: { kind: 'cacheRoster', rows } }),
   openLink: url => ipcRenderer.invoke(channel.ui, { kind: 'openLink', url }),
   openSourceNotices: title => ipcRenderer.invoke(channel.ui, { kind: 'openSourceNotices', title }),
   subscribe: listener => {

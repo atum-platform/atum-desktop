@@ -1074,10 +1074,7 @@ export async function startMatrixSdk(
         }
 
         plainVerdicts.set(room.roomId, plain)
-
-        if (plain) {
-          changed()
-        }
+        changed()
       })
     }
 
@@ -1224,9 +1221,11 @@ export async function startMatrixSdk(
       .map(r => {
         const appBot = appBots.get(r.roomId)
         const roomTyping = r.getMyMembership() === 'join' ? typingIn(r, ignored) : undefined
+        const plain = plainConfirmed(r)
+        const encryptionPending = !plain && !r.hasEncryptionStateEvent() && plainVerdicts.get(r.roomId) !== false
 
         return {
-          ...conversationRoom(client, r, { ...roster, plainConfirmed: plainConfirmed(r) }),
+          ...conversationRoom(client, r, { ...roster, plainConfirmed: plain, encryptionPending }),
           conversation: projectedConversationMarker(r, configuration.userId),
           conversationOwnerId: configuration.userId,
           ...(roomTyping?.length ? { typing: roomTyping } : {}),

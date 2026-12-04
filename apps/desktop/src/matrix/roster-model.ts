@@ -232,12 +232,15 @@ export function projectMatrixRoster(snapshot: MatrixSnapshot): MatrixRosterProje
 
   // Drawn in its bot's row, or deleted by the person: never an ordinary chat row. Since 0.20 the
   // bot's chat is plain; an encrypted one from before is never the room its row opens, so it is
-  // listed as an ordinary chat (and in ⌘K): its history stays one click away.
+  // listed as an ordinary chat (and in ⌘K): its history stays one click away. A room whose
+  // crypto-store plain check is still pending stays suppressed so plain bot chats never flash
+  // into `rest` on startup before `plainRoomAnswer` settles.
   const inBotRow = (room: MatrixRoom) =>
     Boolean(
       room.appBot &&
       (room.appBot.hidden ||
-        ((!room.encrypted || room.appBot.current) && apps.some(({ app }) => isAppBotRoom(room, app))))
+        ((!room.encrypted || room.encryptionPending || room.appBot.current) &&
+          apps.some(({ app }) => isAppBotRoom(room, app))))
     )
 
   const notesSelf = snapshot.notesSelf?.state === 'ready'

@@ -189,6 +189,11 @@ export interface MatrixRoom {
   /** The room has end-to-end encryption: always the truth, never stretched to mean "Atum may use
    * this room" (that is `encrypted || plainAgent` for agent and bot rooms). */
   encrypted: boolean
+  /** True only while `m.room.encryption` is absent and the crypto store has not yet answered
+   * whether the room is plain (`plainRoomAnswer`). `encrypted` stays fail-closed (`true`) until
+   * answered; presentation layers may use this only to avoid flashing plain app-bot rows into
+   * ordinary chats before the first lookup settles. */
+  encryptionPending?: true
   /** An agent's or an official bot's chat without end-to-end encryption (`plainAgentRoom`,
    * shared/matrix-assistant-room.ts), as the SDK projects it; absent means no. Display hint only. */
   plainAgent?: boolean
@@ -2582,6 +2587,8 @@ export interface MatrixUiBridge {
   attend?(roomId: string | null): Promise<unknown>
   /** The `typing` command: a presentation signal, like `attend`, never an operation. */
   typing?(roomId: string, typing: boolean): Promise<unknown>
+  /** Persists the live roster's display rows for the next cold launch; never a user command. */
+  cacheRoster?(rows: MatrixCachedRosterRow[]): Promise<MatrixCacheRosterResult>
   /** Opens a web link in the default browser (http(s) only), or an email to one of Atum's own
    * role mailboxes in the mail app (Settings › Delete my account). */
   openLink(url: string): Promise<void>

@@ -604,6 +604,16 @@ describe('official bots in the roster', () => {
     expect(view.rest.map(room => room.id).sort()).toEqual(['!friend:test', '!moon-earlier:test'])
   })
 
+  it('suppresses a non-current app-bot chat while its crypto-store plain check is still pending', () => {
+    const pendingPlain = moonChat('!moon-empty:test', {}, { encrypted: true, encryptionPending: true })
+    const invited = moonChat('!moon-history:test', { current: true }, { membership: 'invite', encrypted: true })
+    const view = projectMatrixRoster(withMoon([friend, pendingPlain, invited]))
+
+    expect(view.apps).toEqual([{ app: moonApp }])
+    expect(view.requests.map(room => room.id)).toEqual(['!moon-history:test'])
+    expect(view.rest.map(room => room.id)).toEqual(['!friend:test'])
+  })
+
   it('keeps the row, with no chat, before Moon has one', () => {
     const view = projectMatrixRoster(withMoon([friend]))
 

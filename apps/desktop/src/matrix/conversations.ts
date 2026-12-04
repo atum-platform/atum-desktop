@@ -254,7 +254,12 @@ function directPeerAvatarMxc(
 export function conversationRoom(
   client: MatrixClient,
   room: Room,
-  roster?: { directRooms?: ReadonlySet<string>; ignored?: ReadonlySet<string>; plainConfirmed?: boolean }
+  roster?: {
+    directRooms?: ReadonlySet<string>
+    ignored?: ReadonlySet<string>
+    plainConfirmed?: boolean
+    encryptionPending?: boolean
+  }
 ): MatrixRoom {
   const notificationMode = readRoomNotificationMode(client, room)
   const rawChoice = room.getAccountData(MATRIX_MODEL_ACCOUNT_DATA)?.getContent()
@@ -328,6 +333,7 @@ export function conversationRoom(
   const predecessor = roomPredecessor(client, room)
 
   const encrypted = room.hasEncryptionStateEvent() || roster?.plainConfirmed === false
+  const encryptionPending = encrypted && !room.hasEncryptionStateEvent() && roster?.encryptionPending === true
 
   const view: MatrixRoom = {
     id: room.roomId,
@@ -338,6 +344,7 @@ export function conversationRoom(
     ...(inviterName && inviterName !== inviterId ? { inviterName } : {}),
     canSend: room.maySendMessage(),
     encrypted,
+    ...(encryptionPending ? { encryptionPending: true as const } : {}),
     plainAgent: !encrypted && plainAgentRoom(room),
     roomType: room.getType(),
     ...(typeof roomVersion === 'string' ? { roomVersion } : {}),

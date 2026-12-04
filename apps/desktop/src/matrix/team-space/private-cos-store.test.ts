@@ -463,7 +463,8 @@ describe('classification and owner controls', () => {
       ]
     } as MatrixSnapshot)
 
-    expect(roster.rest.map(room => room.id)).toEqual(['!person:test', '!unmarked-lookalike:test'])
+    expect(roster.rest.map(room => room.id)).toEqual(['!person:test'])
+    expect(roster.requests.map(room => room.id)).toEqual(['!unmarked-lookalike:test'])
     expect(roster.groups.flatMap(group => group.rooms)).toEqual([])
     expect(classified.companyConversation).toBeUndefined()
     expect(classified.companyChannel).toBeUndefined()

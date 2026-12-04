@@ -7591,12 +7591,15 @@ function MatrixRoster({
           fail={fail}
           filter={rosterFilter}
           onAppInfo={onAppInfo}
-          onCacheRoster={rows =>
-            runMatrixCommand({ kind: 'cacheRoster', rows }).then(
-              (result): MatrixCacheRosterResult => ({
-                saved: Boolean(result && typeof result === 'object' && (result as { saved?: unknown }).saved === true)
-              })
-            )
+          onCacheRoster={
+            window.atumMatrix?.cacheRoster
+              ? rows =>
+                  window.atumMatrix.cacheRoster!(rows).then(
+                    (result): MatrixCacheRosterResult => ({
+                      saved: Boolean(result && typeof result === 'object' && result.saved === true)
+                    })
+                  )
+              : undefined
           }
           onEditAgent={onEditAgent}
           onOpen={() => {
