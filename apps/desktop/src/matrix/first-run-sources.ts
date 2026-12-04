@@ -11,7 +11,12 @@ import {
   matrixFolderAccessSelection,
   type MatrixFolderAccessView
 } from '../../shared/matrix-folder-access'
-import { firstRunGoogleConnected, type MatrixGoogleConnectionBridge, type MatrixGoogleConnectionResult } from '../../shared/matrix-google-connections'
+import {
+  firstRunGoogleConnected,
+  type MatrixGoogleConnectionBridge,
+  type MatrixGoogleConnectionResult,
+  type MatrixGoogleConnectionStatus
+} from '../../shared/matrix-google-connections'
 import type { MatrixGoogleAssistantAccess } from '../../shared/matrix-google-tools'
 import type { MatrixPermissionsSnapshot } from '../../shared/matrix-permissions'
 
@@ -26,7 +31,7 @@ export type FirstRunSourcesBridge = Pick<
 export type FirstRunRowState = 'connect' | 'connecting' | 'connected' | 'ready' | 'skipped' | 'settings' | 'restart'
 
 /** Why an unconnected row is back on Connect. */
-export type FirstRunRowNote = 'notAllowed' | 'unavailable' | 'fullDisk'
+export type FirstRunRowNote = 'notAllowed' | 'unavailable' | 'fullDisk' | 'googleMismatch'
 
 export interface FirstRunSourceRow {
   key: string
@@ -85,7 +90,11 @@ export function firstRunAutoConnectable(row: Pick<FirstRunSourceRow, 'kind' | 's
   }
 }
 
-type Step = 'working' | 'done' | 'denied' | 'unavailable' | 'settings' | 'restart'
+type Step = 'working' | 'done' | 'denied' | 'unavailable' | 'googleMismatch' | 'settings' | 'restart'
+
+function googleNeedsMismatchNote(status: MatrixGoogleConnectionStatus | null | undefined): boolean {
+  return status?.accountState === 'attention' || status?.accountNotice === 'google_account_mismatch'
+}
 
 const ACCOUNT_KINDS: ReadonlySet<MatrixKnowledgeSourceKind> = new Set(['google'])
 
@@ -130,7 +139,12 @@ async function connectFirstRunGoogle(
   try {
     const opened = await bridge.connect('google')
 
-    if (opened.status?.accountState !== 'disconnected' || signal.aborted || !currentAccount()) {
+    if (
+      opened.status?.accountState !== 'disconnected' ||
+      opened.status?.accountNotice === 'google_account_mismatch' ||
+      signal.aborted ||
+      !currentAccount()
+    ) {
       return opened
     }
 
@@ -163,7 +177,7 @@ export async function recheckHostedGoogleStatus(
 
     const result = await Promise.resolve(bridge.status()).catch(() => undefined)
     if (!waiting()) {return}
-    if (firstRunGoogleConnected(result?.status) || result?.status?.accountState === 'attention') {return result}
+    if (firstRunGoogleConnected(result?.status) || googleNeedsMismatchNote(result?.status)) {return result}
     if (result?.error && result.error !== 'network') {return}
   }
 }
@@ -368,15 +382,28 @@ export function useFirstRunSources({
     const current = () => live.current && currentAccount() && !recheck.signal.aborted
 
     void (confirmed ? Promise.resolve(confirmed) : recheckHostedGoogleStatus(google, current)).then(async result => {
-      if (firstRunGoogleConnected(result?.status)) {await enableHostedGoogle(gate, current)}
+      if (googleNeedsMismatchNote(result?.status)) {
+        googleConsentGate.current = null
+        step(gate, 'googleMismatch')
+      } else if (firstRunGoogleConnected(result?.status)) {
+        await enableHostedGoogle(gate, current)
+      }
     }).finally(() => {
       if (googleRecheck.current === recheck) {googleRecheck.current = null}
     })
-  }, [currentAccount, enableHostedGoogle])
+  }, [currentAccount, enableHostedGoogle, step])
 
   const reconcileHostedGoogle = useEffectEvent((google: MatrixGoogleConnectionBridge, result?: MatrixGoogleConnectionResult) => {
     const gate = googleConsentGate.current
-    if (result && firstRunGoogleConnected(result.status)) {
+    const targetGate = gate ?? googleRow?.gate
+
+    if (googleNeedsMismatchNote(result?.status)) {
+      googleConsentGate.current = null
+
+      if (targetGate) {
+        step(targetGate, 'googleMismatch')
+      }
+    } else if (result && firstRunGoogleConnected(result.status)) {
       if (gate) {
         recheckGoogle(google, gate, result)
       } else {
@@ -557,7 +584,10 @@ export function useFirstRunSources({
           const result = google ? await connectFirstRunGoogle(google, signal, currentAccount) : undefined
           if (!current()) {return}
 
-          if (firstRunGoogleConnected(result?.status)) {
+          if (googleNeedsMismatchNote(result?.status)) {
+            googleConsentGate.current = null
+            step(gate, 'googleMismatch')
+          } else if (firstRunGoogleConnected(result?.status)) {
             await enableHostedGoogle(gate, current)
           } else if (google && result?.status?.accountState === 'disconnected') {
             step(gate, undefined)
@@ -663,7 +693,9 @@ export function useFirstRunSources({
               ? 'notAllowed'
               : current === 'unavailable'
                 ? 'unavailable'
-                : undefined
+                : current === 'googleMismatch'
+                  ? 'googleMismatch'
+                  : undefined
 
         return {
           key: row.key,

@@ -1,5 +1,7 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $appViewOverlayCount } from '@/store/app-view-overlay'
 
 import { matrixOrientationDecision, MatrixOrientationGate } from './orientation-gate'
 
@@ -77,18 +79,34 @@ describe('MatrixOrientationGate', () => {
     expect(screen.getByRole('dialog')).toBeTruthy()
   })
 
-  it('replays from Help › How Atum works, whatever the account', () => {
+  it('replays from Help › How Atum works, whatever the account, without showing the first-run greeting hint', () => {
     window.localStorage.setItem(SEEN, 'true')
     const { bridge, replay, unsubscribe } = replayBridge()
+    const onOpenChange = vi.fn()
 
     const view = render(
-      <MatrixOrientationGate bridge={bridge} settled snapshot={{ identity, firstRunWelcome: 'done' }} />
+      <MatrixOrientationGate
+        bridge={bridge}
+        onOpenChange={onOpenChange}
+        settled
+        snapshot={{ identity, firstRunWelcome: 'done' }}
+      />
     )
 
     expect(screen.queryByRole('dialog')).toBeNull()
+    expect($appViewOverlayCount.get()).toBe(0)
     replay()
     expect(screen.getByRole('dialog', { name: 'How Atum works' })).toBeTruthy()
+    expect($appViewOverlayCount.get()).toBe(1)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(window.document.querySelector('.atum-orient-hint')).toBeNull()
+    expect(onOpenChange).toHaveBeenLastCalledWith(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
+
     view.unmount()
+    expect($appViewOverlayCount.get()).toBe(0)
     expect(unsubscribe).toHaveBeenCalledOnce()
   })
 

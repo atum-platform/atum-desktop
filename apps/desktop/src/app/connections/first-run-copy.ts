@@ -47,6 +47,8 @@ export interface FirstRunConnectionsWords {
   connecting: string
   notAllowed: string
   unavailable: string
+  /** Another Google account tried to connect or needs attention (matches google-connection-settings.tsx). */
+  googleAccountMismatch: string
   openSettings: string
   restart: string
   failed: string
@@ -95,6 +97,7 @@ const en: FirstRunConnectionsWords = {
   connecting: 'Connecting…',
   notAllowed: 'Not allowed',
   unavailable: 'Not available',
+  googleAccountMismatch: 'This Google account isn’t the one connected to Atum.',
   openSettings: 'Open Settings',
   restart: 'Restart Atum',
   failed: 'Couldn’t finish that. Try again.',
@@ -138,6 +141,7 @@ const vi: FirstRunConnectionsWords = {
   connecting: 'Đang kết nối…',
   notAllowed: 'Chưa cho phép',
   unavailable: 'Chưa dùng được',
+  googleAccountMismatch: 'Đây không phải tài khoản Google đã kết nối với Atum.',
   openSettings: 'Mở Cài đặt',
   restart: 'Mở lại Atum',
   failed: 'Chưa hoàn tất được. Hãy thử lại.',
@@ -181,6 +185,7 @@ const ja: FirstRunConnectionsWords = {
   connecting: '接続中…',
   notAllowed: '許可されていません',
   unavailable: '利用できません',
+  googleAccountMismatch: 'この Google アカウントは Atum に接続されているものではありません。',
   openSettings: '設定を開く',
   restart: 'Atum を再起動',
   failed: '完了できませんでした。もう一度お試しください。',
@@ -224,6 +229,7 @@ const zh: FirstRunConnectionsWords = {
   connecting: '正在连接…',
   notAllowed: '未允许',
   unavailable: '暂不可用',
+  googleAccountMismatch: '这不是已连接到 Atum 的 Google 帐号。',
   openSettings: '打开设置',
   restart: '重新启动 Atum',
   failed: '未能完成，请重试。',
@@ -267,6 +273,7 @@ const zhHant: FirstRunConnectionsWords = {
   connecting: '正在連線…',
   notAllowed: '未允許',
   unavailable: '暫不可用',
+  googleAccountMismatch: '這不是已連接到 Atum 的 Google 帳號。',
   openSettings: '開啟設定',
   restart: '重新啟動 Atum',
   failed: '未能完成，請重試。',

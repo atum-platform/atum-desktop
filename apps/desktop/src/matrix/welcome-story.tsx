@@ -50,6 +50,75 @@ export function markWelcomePlayed(storage: Pick<Storage, 'setItem'> | undefined 
   }
 }
 
+/** Hands keyboard focus to MatrixSignIn's primary action once the story clears its inert wrapper. */
+function focusMatrixSignIn() {
+  const target = document.querySelector<HTMLElement>(
+    '[data-matrix-sign-in]:not(:disabled), [data-matrix-ways-in] button:not(:disabled)'
+  )
+
+  if (target && !target.closest('[inert]')) {
+    target.focus({ preventScroll: true })
+  }
+}
+
+/** Shared modal dialog lifecycle for both welcome-story renderers: mount focus, guarded Escape, and sign-in focus handoff. */
+function useWelcomeStoryDialog({
+  durationMs,
+  onDone,
+  reduce
+}: {
+  durationMs: number
+  onDone(): void
+  reduce: boolean
+}) {
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const completedRef = useRef(false)
+  const onDoneRef = useRef(onDone)
+  onDoneRef.current = onDone
+  const [skipped, setSkipped] = useState(false)
+  const [skipOffered, setSkipOffered] = useState(false)
+
+  useEffect(() => {
+    dialogRef.current?.focus({ focusVisible: false } as FocusOptions)
+
+    return () => {
+      if (completedRef.current) {
+        focusMatrixSignIn()
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setSkipOffered(true), reduce ? REDUCED_SKIP_AFTER_MS : SKIP_AFTER_MS)
+
+    return () => window.clearTimeout(id)
+  }, [reduce])
+
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      completedRef.current = true
+      onDoneRef.current()
+    }, skipped ? SKIP_MS : durationMs)
+
+    return () => window.clearTimeout(id)
+  }, [durationMs, skipped])
+
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+        event.preventDefault()
+        setSkipped(true)
+      }
+    }
+
+    window.addEventListener('keydown', escape)
+
+    return () => window.removeEventListener('keydown', escape)
+  }, [])
+
+  return { dialogRef, skipOffered, skipped, skip: () => setSkipped(true) }
+}
+
 /**
  * The first launch, once per install, before sign-in: out of Nun a spark, the atom, the
  * eclipse, the first word as a diamond ring, then "Speak, and it becomes." The mark then
@@ -74,22 +143,15 @@ function EclipseWelcomeStory({ onDone }: { onDone(): void }) {
   const { t } = useI18n()
   const shell = t.matrixShell
   const reduce = useReducedMotion()
-  const [skipped, setSkipped] = useState(false)
-  const [skipOffered, setSkipOffered] = useState(false)
+
+  const { dialogRef, skip, skipOffered, skipped } = useWelcomeStoryDialog({
+    durationMs: (reduce ? REDUCED_STORY.done : STORY.done) * 1000,
+    onDone,
+    reduce
+  })
+
   const [landing, setLanding] = useState(false)
   const [start] = useState(() => performance.now())
-
-  useEffect(() => {
-    const id = window.setTimeout(() => setSkipOffered(true), reduce ? REDUCED_SKIP_AFTER_MS : SKIP_AFTER_MS)
-
-    return () => window.clearTimeout(id)
-  }, [reduce])
-
-  useEffect(() => {
-    const id = window.setTimeout(onDone, skipped ? SKIP_MS : (reduce ? REDUCED_STORY.done : STORY.done) * 1000)
-
-    return () => window.clearTimeout(id)
-  }, [onDone, reduce, skipped])
 
   // The night lifts as the mark sets off for the sign-in screen's mark.
   useEffect(() => {
@@ -101,18 +163,6 @@ function EclipseWelcomeStory({ onDone }: { onDone(): void }) {
 
     return () => window.clearTimeout(id)
   }, [reduce, skipped])
-
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setSkipped(true)
-      }
-    }
-
-    window.addEventListener('keydown', escape)
-
-    return () => window.removeEventListener('keydown', escape)
-  }, [])
 
   // A skip fades the eclipse with the story (styles.css), wherever it is in its motion.
   useEffect(() => {
@@ -132,12 +182,17 @@ function EclipseWelcomeStory({ onDone }: { onDone(): void }) {
   return (
     <div className="dark">
       <div
-        className="atum-shell atum-story fixed inset-0 z-[1300]"
+        aria-label={shell.welcomeLine}
+        aria-modal="true"
+        className="atum-shell atum-story fixed inset-0 z-[1300] outline-none"
         data-eclipse
         data-landing={landing || undefined}
         data-reduced={reduce || undefined}
         data-skipped={skipped || undefined}
         data-slot="matrix-welcome"
+        ref={dialogRef}
+        role="dialog"
+        tabIndex={-1}
       >
         <div aria-hidden className="atum-launch-nun" />
         <div aria-hidden className="atum-story-scene">
@@ -174,7 +229,7 @@ function EclipseWelcomeStory({ onDone }: { onDone(): void }) {
           {shell.welcomeLine} {shell.welcomeSub}
         </p>
         {skipOffered && (
-          <button className="atum-story-skip" onClick={() => setSkipped(true)} type="button">
+          <button className="atum-story-skip" onClick={skip} type="button">
             {shell.welcomeSkip}
           </button>
         )}
@@ -190,22 +245,15 @@ function CssWelcomeStory({ onDone }: { onDone(): void }) {
   const { t } = useI18n()
   const shell = t.matrixShell
   const reduce = useReducedMotion()
-  const [skipped, setSkipped] = useState(false)
-  const [skipOffered, setSkipOffered] = useState(false)
+
+  const { dialogRef, skip, skipOffered, skipped } = useWelcomeStoryDialog({
+    durationMs: reduce ? REDUCED_MS : STORY_MS,
+    onDone,
+    reduce
+  })
+
   const [landing, setLanding] = useState(false)
   const hero = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    const id = window.setTimeout(() => setSkipOffered(true), reduce ? REDUCED_SKIP_AFTER_MS : SKIP_AFTER_MS)
-
-    return () => window.clearTimeout(id)
-  }, [reduce])
-
-  useEffect(() => {
-    const id = window.setTimeout(onDone, skipped ? SKIP_MS : reduce ? REDUCED_MS : STORY_MS)
-
-    return () => window.clearTimeout(id)
-  }, [onDone, reduce, skipped])
 
   // The landing: the mark flies to the sign-in screen's mark and becomes it. Measured
   // when it starts, since the screen below is laid out by then; without a target (or
@@ -255,26 +303,19 @@ function CssWelcomeStory({ onDone }: { onDone(): void }) {
     return () => window.clearTimeout(id)
   }, [reduce, skipped])
 
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setSkipped(true)
-      }
-    }
-
-    window.addEventListener('keydown', escape)
-
-    return () => window.removeEventListener('keydown', escape)
-  }, [])
-
   return (
     <div className="dark">
       <div
-        className="atum-shell atum-story fixed inset-0 z-[1300]"
+        aria-label={shell.welcomeLine}
+        aria-modal="true"
+        className="atum-shell atum-story fixed inset-0 z-[1300] outline-none"
         data-landing={landing || undefined}
         data-reduced={reduce || undefined}
         data-skipped={skipped || undefined}
         data-slot="matrix-welcome"
+        ref={dialogRef}
+        role="dialog"
+        tabIndex={-1}
       >
         <div aria-hidden className="atum-launch-nun" />
         <div aria-hidden className="atum-story-dusk" />
@@ -339,7 +380,7 @@ function CssWelcomeStory({ onDone }: { onDone(): void }) {
         </p>
         {/* Not in the page until offered: never a focusable control nobody can see. */}
         {skipOffered && (
-          <button className="atum-story-skip" onClick={() => setSkipped(true)} type="button">
+          <button className="atum-story-skip" onClick={skip} type="button">
             {shell.welcomeSkip}
           </button>
         )}

@@ -1154,3 +1154,77 @@ it('keeps a failed roster on the existing launch with a retry instead of claimin
   expect(screen.queryByText(/isn.t set up/)).toBeNull()
   expect(matrixStartupBlocking(failed, 120_000)).toBe(false)
 })
+
+describe('startup screen accessibility', () => {
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('consolidates eclipse checking status into a single role=status live region', () => {
+    vi.spyOn(eclipseRenderer, 'launchEclipseSupported').mockReturnValue(true)
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixStartupScreen
+          onDone={vi.fn()}
+          snapshot={{
+            ...base,
+            state: 'connecting',
+            readiness: { phase: 'starting', step: 'signed_in', since: 1 }
+          }}
+        />
+      </I18nProvider>
+    )
+
+    const statuses = screen.getAllByRole('status')
+    expect(statuses).toHaveLength(1)
+    expect(statuses[0]!.textContent).toContain('Getting Atum ready')
+    expect(statuses[0]!.textContent).toContain('Signing you in…')
+  })
+
+  it('moves focus to the blocking action when needsPerson becomes true, and falls back to the heading when no action exists', () => {
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixStartupScreen
+          onDone={vi.fn()}
+          snapshot={{
+            ...base,
+            state: 'connecting',
+            readiness: { phase: 'starting', step: 'signed_in', since: 1 }
+          }}
+        />
+      </I18nProvider>
+    )
+
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixStartupScreen
+          onDone={vi.fn()}
+          snapshot={{
+            ...base,
+            readiness: { phase: 'blocked', step: 'signed_in', code: 'chat_unreachable', since: 1 }
+          }}
+        />
+      </I18nProvider>
+    )
+
+    expect(window.document.activeElement).toBe(screen.getByRole('button', { name: 'Try again' }))
+
+    cleanup()
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixStartupScreen
+          onDone={vi.fn()}
+          snapshot={{
+            ...base,
+            state: 'connecting',
+            readiness: { phase: 'starting', step: 'signed_in', code: 'rate_limited', retryAt: Date.now() + 60_000, since: 1 }
+          }}
+        />
+      </I18nProvider>
+    )
+
+    expect(window.document.activeElement).toBe(screen.getByRole('heading'))
+  })
+})

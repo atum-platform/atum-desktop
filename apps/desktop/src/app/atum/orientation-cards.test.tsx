@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { I18nProvider } from '@/i18n'
+import { $appViewOverlayCount } from '@/store/app-view-overlay'
+
 import {
   AtumOrientationCards,
   calculateOrientationTransit,
@@ -175,5 +178,49 @@ describe('AtumOrientationCards', () => {
       y: -174,
       scale: 40 / 24
     })
+  })
+
+  it('holds the native app-view overlay while mounted and releases it on unmount', () => {
+    expect($appViewOverlayCount.get()).toBe(0)
+    const view = render(<AtumOrientationCards greetingReady={false} onComplete={vi.fn()} />)
+    expect($appViewOverlayCount.get()).toBe(1)
+    view.unmount()
+    expect($appViewOverlayCount.get()).toBe(0)
+  })
+
+  it('hides the greeting status hint when showGreetingStatus is false (replay)', () => {
+    render(<AtumOrientationCards greetingReady={false} onComplete={vi.fn()} showGreetingStatus={false} />)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(window.document.querySelector('.atum-orient-hint')).toBeNull()
+  })
+
+  it('announces step progress, title, and description in a single polite live region', () => {
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AtumOrientationCards greetingReady={false} onComplete={vi.fn()} showGreetingStatus={false} />
+      </I18nProvider>
+    )
+
+    const liveRegions = view.container.querySelectorAll('[aria-live="polite"]')
+    expect(liveRegions).toHaveLength(1)
+    const live = liveRegions[0]!
+    expect(live.textContent).toContain('1 of 4')
+    expect(live.textContent).toContain('Your assistants')
+    expect(live.textContent).toContain('Talk to them like people. They get things done for you.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(live.textContent).toContain('2 of 4')
+    expect(live.textContent).toContain('Work')
+    expect(live.textContent).toContain('Documents and tasks, done with your assistant on your Mac.')
+
+    view.unmount()
+
+    const viView = render(
+      <I18nProvider configClient={null} initialLocale="vi">
+        <AtumOrientationCards greetingReady={false} onComplete={vi.fn()} showGreetingStatus={false} />
+      </I18nProvider>
+    )
+
+    expect(viView.container.querySelector('[aria-live="polite"]')?.textContent).toContain('1 / 4')
   })
 })
