@@ -12,6 +12,7 @@ import {
   firstRunNotNow,
   firstRunStage,
   type FirstRunSureStep,
+  recordFirstRunConnectedGates,
   registerFirstRunAskRunner,
   resetFirstRunAsk,
   runFirstRunAutoPass,
@@ -93,9 +94,11 @@ describe('the first run’s one sequencer', () => {
     expect(noRoute.result.current.phase).toBe('quiet')
   })
 
-  it('holds other first-chat notices while the welcome is pending or the list has open rows', () => {
+  it('holds other first-chat notices while the welcome is pending, the list has open rows, or the ask is still open', () => {
     expect(firstRunHoldsNotices({ firstRunHere: true, listOpen: false })).toBe(true)
     expect(firstRunHoldsNotices({ firstRunHere: false, listOpen: true })).toBe(true)
+    expect(firstRunHoldsNotices({ firstRunHere: false, listOpen: false, askOpen: true })).toBe(true)
+    expect(firstRunHoldsNotices({ firstRunHere: false, listOpen: false, askOpen: false })).toBe(false)
     expect(firstRunHoldsNotices({ firstRunHere: false, listOpen: false })).toBe(false)
   })
 })
@@ -224,5 +227,71 @@ describe('the conversational ask', () => {
     await firstRunNotNow(0)
     await runFirstRunAutoPass(true, connect)
     expect(connect).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
+  it('records connected gates without duplicates across ask phases and clears them on resetFirstRunAsk', async () => {
+    const steps = runner(['folders', 'google'])
+    registerFirstRunAskRunner(steps)
+
+    recordFirstRunConnectedGates(['team_spaces', 'folders'])
+    recordFirstRunConnectedGates(['folders', 'messages'])
+    expect($firstRunAsk.get().connectedGates).toEqual(['team_spaces', 'folders', 'messages'])
+
+    await runFirstRunSure()
+    expect($firstRunAsk.get().phase).toBe('google')
+    expect($firstRunAsk.get().connectedGates).toEqual(['team_spaces', 'folders', 'messages'])
+
+    await runFirstRunGoogle()
+    expect($firstRunAsk.get().phase).toBe('done')
+    expect($firstRunAsk.get().connectedGates).toEqual(['team_spaces', 'folders', 'messages'])
+
+    resetFirstRunAsk()
+    expect($firstRunAsk.get().connectedGates).toEqual([])
+  })
+
+  it('runs Not now at once and waits at most once when source discovery is unready', async () => {
+    vi.useFakeTimers()
+    const hung = {
+      ...runner(['mac-reach']),
+      ready: () => false
+    }
+    registerFirstRunAskRunner(hung)
+
+    await firstRunNotNow(5_000)
+    expect(hung.notNow).toHaveBeenCalledOnce()
+
+    resetFirstRunAsk()
+    registerFirstRunAskRunner(hung)
+    const done = runFirstRunSure(1_000)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(hung.run).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await done
+    expect(hung.run).toHaveBeenCalledExactlyOnceWith('mac-reach')
+    expect(hung.admitLearning).toHaveBeenCalledOnce()
+    expect($firstRunAsk.get().phase).toBe('done')
+  })
+
+  it('resumes Sure as soon as source discovery becomes ready', async () => {
+    vi.useFakeTimers()
+    registerFirstRunAskRunner({
+      ...runner([]),
+      ready: () => false
+    })
+
+    const done = runFirstRunSure(5_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect($firstRunAsk.get().phase).toBe('running')
+
+    const settled = {
+      ...runner(['folders']),
+      ready: () => true
+    }
+    registerFirstRunAskRunner(settled)
+    await done
+
+    expect(settled.run).toHaveBeenCalledExactlyOnceWith('folders')
+    expect(settled.admitLearning).toHaveBeenCalledOnce()
+    expect($firstRunAsk.get().phase).toBe('done')
   })
 })

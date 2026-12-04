@@ -3,7 +3,7 @@ import { useEffect } from 'react'
 import { $firstRunAutoEnabled, $firstRunPlanSettled } from '@/app/connections/first-run-store'
 import { $work } from '@/app/work/store'
 
-import { WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
+import { WORK_STARTUP_PLAN_READY_WAIT_MS, WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
 
 import { sendFirstRunGreeting } from './first-run-greeting'
 
@@ -51,7 +51,8 @@ export function FirstRunGreetingSender({
     if (waitingFor === 'nothing' || (waitingFor === 'cloud-plan' && planReady())) {
       go()
     } else {
-      timer = setTimeout(go, waitingFor === 'cloud-plan' && enrollmentPending ? WORK_STARTUP_PLAN_WAIT_MS : FIRST_RUN_GREETING_WAIT_MS)
+      let budget = waitingFor === 'cloud-plan' && enrollmentPending ? WORK_STARTUP_PLAN_WAIT_MS : FIRST_RUN_GREETING_WAIT_MS
+      timer = setTimeout(go, budget)
       if (waitingFor === 'cloud-plan') {
         const started = Date.now()
         const onPlanChange = () => {
@@ -59,10 +60,15 @@ export function FirstRunGreetingSender({
         }
         const onWorkChange = (work: ReturnType<typeof $work.get>) => {
           if (cancelled) {return}
-          if (work?.view === 'starting' || work?.view === 'ready') {
+          const nextBudget = work?.view === 'starting' ? WORK_STARTUP_PLAN_WAIT_MS
+            : work?.view === 'ready' && work.plansReady === false ? WORK_STARTUP_PLAN_READY_WAIT_MS
+            : work?.view === 'ready' ? Math.max(budget, WORK_STARTUP_PLAN_WAIT_MS)
+            : budget
+
+          if (nextBudget !== budget) {
+            budget = nextBudget
             clearTimeout(timer)
-            timer = setTimeout(go, Math.max(0, started + WORK_STARTUP_PLAN_WAIT_MS - Date.now()))
-            unsubscribeWork?.()
+            timer = setTimeout(go, Math.max(0, started + budget - Date.now()))
           }
           onPlanChange()
         }
@@ -81,7 +87,7 @@ export function FirstRunGreetingSender({
       unsubscribeWork?.()
       unsubscribeAuto?.()
     }
-    // Keep one deadline per room and seed when enrollment status or the send closure changes.
+    // Keep the same start time when enrollment status or the send closure changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomId, seed, waitingFor])
 

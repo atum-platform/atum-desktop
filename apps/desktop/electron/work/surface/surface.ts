@@ -100,6 +100,8 @@ type ViewPhase = 'idle' | 'starting' | 'ready' | 'unavailable'
 export class WorkSurface {
   private parts: WorkSurfaceParts | undefined
   private view?: OwnerViewPort
+  /** The paired run remains owned here if its guest closes before the process exit is reported. */
+  private pairedView?: OwnerViewPort
   private guest?: MatrixWorkGuest
   private openingGuest?: AbortController
   private prewarmTimer?: ReturnType<typeof setTimeout>
@@ -578,6 +580,7 @@ export class WorkSurface {
     const open = () => parts.session.openOwnerView(async incarnation => {
       if (signal.aborted || !parts.enabled()) {throw new Error('work_open_cancelled')}
 
+      incarnation.delegateRecoveryToSurface?.()
       const view = await this.options.createView(incarnation, signal, guest => {
         this.guest = guest
         this.publish()
@@ -631,11 +634,12 @@ export class WorkSurface {
     }
 
     const view = this.view
+    this.pairedView = outcome.view
     this.phase = 'ready'
     this.recovering = false
     const readyAt = Date.now()
     void outcome.incarnation.unexpectedExit?.then(unexpected => {
-      if (unexpected && this.view === view && generation === this.generation) {
+      if (unexpected && this.pairedView === outcome.view && generation === this.generation) {
         // Only a healthy run earns a fresh backoff; a view that pairs and dies at once keeps backing off.
         if (Date.now() - readyAt >= HEALTHY_RUN_MS) {this.recoveryFailures = 0}
         this.closeView()
@@ -680,6 +684,7 @@ export class WorkSurface {
   private closeView(): void {
     const view = this.view
     this.view = undefined
+    this.pairedView = undefined
     this.guest = undefined
     this.settingsTrip = undefined
     this.settingsRoute = false

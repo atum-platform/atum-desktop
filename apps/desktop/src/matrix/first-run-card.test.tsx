@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,6 +12,7 @@ import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import type { MatrixGoogleConnectionBridge } from '../../shared/matrix-google-connections'
 
 import { MatrixFirstRunCard, matrixFirstRunPlace, MatrixFolderAccessRecovery } from './first-run-card'
+import { $firstRunGreetingSent, firstRunGreetingSeed, resetFirstRunGreetingForTests, sendFirstRunGreeting } from './first-run-greeting'
 import { AssistantGreeting } from './greeting'
 
 const owner = { userId: '@minh:test', deviceId: 'MAC' }
@@ -239,6 +241,8 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   resetFirstRunForTests()
+  resetFirstRunGreetingForTests()
+  window.localStorage.clear()
   Reflect.deleteProperty(window, 'atumMatrix')
 })
 
@@ -339,6 +343,44 @@ describe('the welcome and the one Connections list', () => {
 
     expect(screen.getByText(WELCOME)).toBeTruthy()
     expect(screen.queryByText('Atum isn’t answering yet.')).toBeNull()
+  })
+
+  it('arms the retry and quiet timers reactively when $firstRunGreetingSent fires without a new snapshot', () => {
+    vi.useFakeTimers()
+    bridge()
+    const roomId = '!reactive:test'
+    const seed = firstRunGreetingSeed('en', 'Minh')
+    const resend = vi.fn(async () => {})
+
+    function ReactiveHost() {
+      const sent = useStore($firstRunGreetingSent)
+
+      return (
+        <I18nProvider configClient={null} initialLocale="en">
+          <MatrixFirstRunCard greetingPending={sent.has(roomId)} resendGreeting={resend} roomId={roomId} snapshot={base} />
+        </I18nProvider>
+      )
+    }
+
+    const view = render(<ReactiveHost />)
+    expect(view.container.querySelector('[data-matrix-first-run-greeting="pending"]')).not.toBeNull()
+
+    // Before sendFirstRunGreeting fires, no timer is armed.
+    act(() => void vi.advanceTimersByTime(FIRST_RUN_GREETING_RETRY_MS))
+    expect(resend).not.toHaveBeenCalled()
+
+    // Trigger sendFirstRunGreeting with a hanging send: $firstRunGreetingSent flips reactively and arms the 20s timer.
+    act(() => {
+      void sendFirstRunGreeting(roomId, seed, () => new Promise(() => {}))
+    })
+
+    act(() => void vi.advanceTimersByTime(FIRST_RUN_GREETING_RETRY_MS))
+    expect(resend).toHaveBeenCalledOnce()
+    expect(screen.getByText('Taking a little longer…')).toBeTruthy()
+
+    act(() => void vi.advanceTimersByTime(FIRST_RUN_GREETING_RETRY_MS))
+    expect(screen.getByText('Atum isn’t answering yet.')).toBeTruthy()
+    expect(view.container.querySelector('[data-atum-first-run-connections]')).not.toBeNull()
   })
 
   it.each(['account', 'source'])('Google takes one browser trip with %s confirmation and admits first learning once', async confirmation => {

@@ -60,9 +60,10 @@ import { resolveProjectedConversation } from './conversation-marker'
 import { conversationRoom } from './conversations'
 import { $matrixDesktopServices } from './desktop-services'
 import { $matrixDriveTaskSelection, selectMatrixDriveFile, setMatrixDriveTaskScope } from './drive-selection'
-import { $firstRunGreetingFailed, resetFirstRunGreetingForTests } from './first-run-greeting'
+import { $firstRunGreetingFailed, $firstRunGreetingSent, resetFirstRunGreetingForTests } from './first-run-greeting'
 import { requestFounderChat } from './founder/founder-store'
 import { $matrixLastChatByAccount } from './last-chat'
+import { resetMatrixMacSourcesNotice } from './mac-sources-notice'
 import { $outgoingEchoes } from './outgoing-echo'
 import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
@@ -1106,6 +1107,7 @@ afterEach(() => {
   }
 
   resetAllBindings()
+  resetMatrixMacSourcesNotice()
   $assistantNameOverrides.set({})
   $matrixLastChatByAccount.set({})
   setMatrixDriveTaskScope(null, null)
@@ -13599,6 +13601,214 @@ describe("Home's chat (launch night, second wave)", () => {
       await waitFor(() => expect(window.document.querySelector('[data-matrix-first-run-greeting="quiet"]')).not.toBeNull())
       expect(window.document.querySelector('[data-matrix-first-run-greeting="pending"]')).toBeNull()
       expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+    })
+
+    it('arms the greeting retry and quiet timers reactively after sending without waiting for a new snapshot', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      const seed = 'io.atum.first-run.greeting/1 en Minh'
+      const command = vi.fn(async (input: unknown) => {
+        if ((input as { body?: string }).body === seed) {
+          return new Promise(() => {})
+        }
+
+        return null
+      })
+      const { bridge, emit } = fixture(async () => cloudFresh, 'en', undefined, command)
+      bridge.googleConnections = google
+      vi.mocked(bridge.sendTurn).mockImplementation(async (_roomId, body) => {
+        if (body === seed) {
+          return new Promise(() => {})
+        }
+
+        return { turnId: '00000000-0000-4000-8000-11e594f481a5' }
+      })
+      emit(cloudFresh)
+      await waitFor(() => expect(welcome()).not.toBeNull())
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
+      await waitFor(() => expect(seedSends(bridge, seed)).toHaveLength(1))
+      expect($firstRunGreetingSent.get().has(cloudFresh.roomId!)).toBe(true)
+
+      await act(async () => vi.advanceTimersByTime(FIRST_RUN_GREETING_RETRY_MS))
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-first-run-greeting="retrying"]')).not.toBeNull())
+      expect(seedSends(bridge, seed)).toHaveLength(2)
+
+      await act(async () => vi.advanceTimersByTime(FIRST_RUN_GREETING_RETRY_MS))
+      await waitFor(() => expect(window.document.querySelector('[data-matrix-first-run-greeting="quiet"]')).not.toBeNull())
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+    })
+
+    it('keeps check-ins intro off the first-run welcome ask until onboarding settles', async () => {
+      const intro = matrixCheckInsCopy.en.intro('8:00 AM')
+      const checkIns = {
+        settings: defaultMatrixCheckInSettings(),
+        feedback: { muted: [], snoozed: [], ackAt: 0 },
+        ledger: emptyMatrixCheckInLedger(),
+        writable: true
+      }
+      const initial = greeted({ ...cloudFresh, checkIns })
+      let emitSnapshot!: (snapshot: MatrixSnapshot) => void
+      const firstRun = {
+        allow: vi.fn(async () => {}),
+        decline: vi.fn(async () => {
+          emitSnapshot({ ...initial, firstRunOpen: undefined, firstRunMarker: 'answered', firstRunWelcome: 'dismissed' })
+        }),
+        finish: vi.fn(async () => {})
+      }
+      const agentSources = {
+        read: vi.fn(async () => ({
+          gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+          macs: [],
+          sources: [{ kind: 'mac.files' as const, optOutGate: 'folders' as const, grantable: true, status: 'not_connected' as const, availability: 'unavailable' as const }]
+        })),
+        set: vi.fn()
+      }
+      const { bridge, emit } = fixture(async () => initial, 'en', undefined, undefined, undefined, undefined, agentSources)
+      emitSnapshot = emit
+      bridge.firstRun = firstRun
+      bridge.googleConnections = google
+      emit(initial)
+
+      const card = await waitFor(() => {
+        expect(welcome()).not.toBeNull()
+        return welcome()!
+      })
+      expect(await within(card).findByRole('button', { name: 'Sure' })).toBeTruthy()
+      expect(screen.queryByText(intro)).toBeNull()
+
+      fireEvent.click(within(card).getByRole('button', { name: 'Not now' }))
+      await waitFor(() => expect(firstRun.decline).toHaveBeenCalledOnce())
+      await waitFor(() => expect(welcome()).toBeNull())
+      expect(await screen.findByText(intro)).toBeTruthy()
+    })
+
+    it('preserves Atum Free Google warning, Connected summary, and notice hold across card-to-transcript handoff', async () => {
+      const intro = matrixCheckInsCopy.en.intro('8:00 AM')
+      const checkIns = {
+        settings: defaultMatrixCheckInSettings(),
+        feedback: { muted: [], snoozed: [], ackAt: 0 },
+        ledger: emptyMatrixCheckInLedger(),
+        writable: true
+      }
+      const freeAgent = {
+        ...cloudFresh.agents![0]!,
+        modelDestinations: {
+          recommended: 'nguyet-thuc' as const,
+          choices: [
+            {
+              id: 'cloud',
+              kind: 'cloud' as const,
+              current: 'nguyet-thuc' as const,
+              recommended: true,
+              models: ['nguyet-thuc' as const],
+              unavailable: [],
+              external: {
+                source: 'openrouter_free' as const,
+                providerLabel: 'Atum Free',
+                model: 'openrouter/free',
+                modelLabel: 'Atum Free',
+                effort: 'medium' as const
+              }
+            }
+          ]
+        }
+      }
+      const initial = greeted({ ...cloudFresh, agents: [freeAgent], checkIns })
+      let sourceView = {
+        gates: { google: false, folders: false, messages: false, browser: false, location: true, team_spaces: false },
+        macs: [],
+        notice: { sources: ['messages' as const] },
+        sources: [
+          { kind: 'mac.location', optOutGate: 'location', grantable: true, status: 'ready' as const, availability: 'available' as const },
+          { kind: 'mac.files', optOutGate: 'folders', grantable: true, status: 'not_connected' as const, availability: 'unavailable' as const },
+          { kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected' as const, availability: 'not_configured' as const }
+        ]
+      }
+      let emitSnapshot!: (snapshot: MatrixSnapshot) => void
+      const start = vi.fn(async () => {
+        emitSnapshot({ ...initial, firstRunOpen: undefined, firstRunMarker: 'answered', firstRunWelcome: 'done' })
+      })
+      const { bridge, emit } = fixture(async () => initial)
+      emitSnapshot = emit
+      bridge.firstRun = { start, allow: vi.fn(async () => {}), decline: vi.fn(async () => {}), finish: vi.fn(async () => {}) }
+      bridge.googleConnections = google
+      bridge.agentSources = {
+        read: vi.fn(async () => sourceView),
+        set: vi.fn(async (gate: keyof typeof sourceView.gates, enabled: boolean) => {
+          sourceView = { ...sourceView, gates: { ...sourceView.gates, [gate]: enabled } }
+          return sourceView
+        })
+      }
+
+      emit(initial)
+      const card = await waitFor(() => {
+        expect(welcome()).not.toBeNull()
+        return welcome()!
+      })
+      expect(screen.queryByText(intro)).toBeNull()
+      expect(window.document.querySelector('[data-matrix-mac-sources-notice]')).toBeNull()
+
+      fireEvent.click(await within(card).findByRole('button', { name: 'Sure' }))
+
+      // First connected source closes the welcome card and remounts Connections in the live transcript.
+      await waitFor(() => expect(welcome()).toBeNull())
+      await waitFor(() =>
+        expect(window.document.querySelector('[data-atum-first-run-ask]')?.getAttribute('data-atum-first-run-ask')).toBe('google')
+      )
+      expect(window.document.querySelector('[data-matrix-google-free-warning]')).not.toBeNull()
+      expect(await screen.findByText('Connected Mac folders')).toBeTruthy()
+      // Both Check-ins intro and Mac sources notice stay held while the ask is still open at the Google step.
+      expect(screen.queryByText(intro)).toBeNull()
+      expect(window.document.querySelector('[data-matrix-mac-sources-notice]')).toBeNull()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+      await waitFor(() =>
+        expect(window.document.querySelector('[data-atum-first-run-ask]')?.getAttribute('data-atum-first-run-ask')).toBe('done')
+      )
+      expect(window.document.querySelector('[data-atum-first-run-summary]')?.textContent).toBe('Connected Mac folders')
+      // Once the ask settles to done, both Check-ins intro and Mac sources notice may appear.
+      expect(await screen.findByText(intro)).toBeTruthy()
+      await waitFor(() =>
+        expect(window.document.querySelector('[data-matrix-mac-sources-notice]')?.textContent).toContain('Messages')
+      )
+    })
+
+    it('keeps check-ins and Mac sources notices visible for a returning account with historical Connections rows', async () => {
+      const intro = matrixCheckInsCopy.en.intro('8:00 AM')
+      const checkIns = {
+        settings: defaultMatrixCheckInSettings(),
+        feedback: { muted: [], snoozed: [], ackAt: 0 },
+        ledger: emptyMatrixCheckInLedger(),
+        writable: true
+      }
+      const returned = {
+        ...greeted(cloudFresh),
+        checkIns,
+        firstRunOpen: undefined,
+        firstRunMarker: 'answered' as const,
+        firstRunWelcome: 'done' as const,
+        messages: [
+          ...greeted(cloudFresh).messages,
+          message('$owner-turn', { body: 'Hello again', timestamp: 3 })
+        ]
+      }
+      const agentSources = {
+        read: vi.fn(async () => ({
+          gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: true },
+          macs: [],
+          notice: { sources: ['messages' as const] },
+          sources: [{ kind: 'mac.files' as const, optOutGate: 'folders' as const, grantable: true, status: 'not_connected' as const, availability: 'unavailable' as const }]
+        })),
+        set: vi.fn()
+      }
+      const { bridge, emit } = fixture(async () => returned, 'en', undefined, undefined, undefined, undefined, agentSources)
+      bridge.googleConnections = google
+      emit(returned)
+
+      expect(await screen.findByText(intro)).toBeTruthy()
+      await waitFor(() =>
+        expect(window.document.querySelector('[data-matrix-mac-sources-notice]')?.textContent).toContain('Messages')
+      )
+      expect(window.document.querySelector('[data-atum-first-run-connections]')).not.toBeNull()
     })
 
     it('sends the hidden greeting intent once, never shows it, and shows the generated welcome above Connections', async () => {

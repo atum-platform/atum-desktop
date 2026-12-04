@@ -1,4 +1,7 @@
+import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+import { $firstRunAsk, recordFirstRunConnectedGates } from '@/app/connections/first-run-controller'
 
 import type { MatrixUiBridge } from '../../shared/matrix'
 import type { MatrixAgentSourceGate, MatrixAgentSourcesView } from '../../shared/matrix-agent-sources'
@@ -196,6 +199,7 @@ export function useFirstRunSources({
   const googleAttempt = useRef<AbortController | null>(null)
   const googleRecheck = useRef<AbortController | null>(null)
   const googleReadVersion = useRef(0)
+  const { connectedGates } = useStore($firstRunAsk)
   const [folderSettled, setFolderSettled] = useState(false)
   const [view, setView] = useState<MatrixAgentSourcesView | null>(null)
   const [readFailed, setReadFailed] = useState(false)
@@ -221,7 +225,12 @@ export function useFirstRunSources({
         return
       }
 
-      initiallyOn.current ??= new Set(Object.entries(next.gates).filter(([, on]) => on).map(([gate]) => gate))
+      const connectedInSession = new Set($firstRunAsk.get().connectedGates)
+      initiallyOn.current ??= new Set(
+        Object.entries(next.gates)
+          .filter(([gate, on]) => on && !connectedInSession.has(gate))
+          .map(([gate]) => gate)
+      )
       setView(next)
     } catch {
       if (live.current) {
@@ -330,6 +339,7 @@ export function useFirstRunSources({
       }
 
       connectedHere.current += 1
+      recordFirstRunConnectedGates([gate])
       step(gate, 'done')
 
       if (admit) {
@@ -583,7 +593,7 @@ export function useFirstRunSources({
 
         // Google’s default sharing choice can be on before the account has an actual grant.
         const state: FirstRunRowState = row.checked && (row.kind !== 'google' || row.status === 'ready' || googleReady)
-          ? initiallyOn.current?.has(gate) && current !== 'done'
+          ? initiallyOn.current?.has(gate) && !connectedGates.includes(gate) && current !== 'done'
             ? 'ready'
             : 'connected'
           : current === 'working'
@@ -619,11 +629,11 @@ export function useFirstRunSources({
           state
         }
       })
-  }, [folderView, googleReady, projected, skipped, steps])
+  }, [connectedGates, folderView, googleReady, projected, skipped, steps])
 
   /** Admits first learning on what is connected here (the automatic pass waits for the person's answer to the ask). */
   const admitLearning = useCallback(async () => {
-    if (connectedHere.current > 0) {
+    if (connectedHere.current > 0 || $firstRunAsk.get().connectedGates.length > 0) {
       await startLearning()
     }
   }, [startLearning])
@@ -644,7 +654,7 @@ export function useFirstRunSources({
     }
     setSkipped(nextSkipped)
 
-    if (connectedHere.current > 0) {
+    if (connectedHere.current > 0 || $firstRunAsk.get().connectedGates.length > 0) {
       await startLearning()
 
       return
@@ -692,7 +702,10 @@ export function useFirstRunSources({
     if (bridge.agentSources.enable && gates.length > 1) {
       try {
         const next = await bridge.agentSources.enable(gates)
-        if (!live.current || !currentAccount()) {return}
+        if (!currentAccount()) {return}
+        const enabled = gates.filter(gate => next.gates[gate])
+        recordFirstRunConnectedGates(enabled)
+        if (!live.current) {return}
         setView(next)
         for (const gate of gates) {
           if (next.gates[gate]) {connectedHere.current++}

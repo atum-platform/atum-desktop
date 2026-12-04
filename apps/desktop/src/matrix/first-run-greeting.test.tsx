@@ -1,13 +1,15 @@
 import { act, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { resetFirstRunForTests, setFirstRunAutoEnabled, settleFirstRunPickForTests } from '@/app/connections/first-run-store'
+import { $firstRunPick, resetFirstRunForTests, setFirstRunAutoEnabled, settleFirstRunPickForTests } from '@/app/connections/first-run-store'
 import { $work, resetWorkStoreForTests } from '@/app/work/store'
 
 import type { MatrixMessage, MatrixRoom } from '../../shared/matrix'
-import { WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
+import { WORK_STARTUP_PLAN_READY_WAIT_MS, WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
 
 import {
+  $firstRunGreetingFailed,
+  $firstRunGreetingSent,
   firstRunGreetingSeed,
   firstRunGreetingSent,
   isFirstRunGreetingSeed,
@@ -139,6 +141,33 @@ describe('first-run greeting intent', () => {
     expect(firstRunGreetingSent('!overlap')).toBe(true)
   })
 
+  it('publishes sent rooms reactively in $firstRunGreetingSent while in-flight and clears on failure or reset', async () => {
+    const seed = firstRunGreetingSeed('en')
+    const events: boolean[] = []
+    const stop = $firstRunGreetingSent.listen(rooms => events.push(rooms.has('!hang')))
+
+    let rejectSend!: (error: Error) => void
+    const pending = sendFirstRunGreeting('!hang', seed, () => new Promise((_, reject) => { rejectSend = reject }))
+
+    expect($firstRunGreetingSent.get().has('!hang')).toBe(true)
+    expect(firstRunGreetingSent('!hang')).toBe(true)
+    expect(events).toEqual([true])
+
+    rejectSend(new Error('timeout'))
+    expect(await pending).toBe('failed')
+    expect($firstRunGreetingFailed.get().has('!hang')).toBe(true)
+    expect($firstRunGreetingSent.get().has('!hang')).toBe(false)
+    expect(firstRunGreetingSent('!hang')).toBe(false)
+    expect(events).toEqual([true, false])
+
+    expect(await sendFirstRunGreeting('!hang', seed, async () => {}, true)).toBe('sent')
+    expect($firstRunGreetingSent.get().has('!hang')).toBe(true)
+
+    resetFirstRunGreetingForTests()
+    expect($firstRunGreetingSent.get().size).toBe(0)
+    stop()
+  })
+
   it('waits for the launch pick, then sends once even across re-renders', async () => {
     const send = vi.fn(async () => undefined)
     const view = render(<FirstRunGreetingSender roomId="!a" seed="io.atum.first-run.greeting/1 en" send={send} />)
@@ -259,5 +288,52 @@ describe('first-run greeting intent', () => {
       vi.advanceTimersByTime(FIRST_RUN_GREETING_WAIT_MS)
     })
     expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits past 15 seconds for a paid plan when Work pairs at 12 seconds', async () => {
+    vi.useFakeTimers()
+    const starting = { view: 'starting', plansReady: false, protons: 'ok' } as const
+    const probing = { ...starting, view: 'ready' } as const
+    const paid = { kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' } as const
+    $work.set(starting)
+    const routed = vi.fn()
+    const seed = firstRunGreetingSeed('en')
+    render(<FirstRunGreetingSender roomId="!paid:local" seed={seed} send={async body => routed(body, $firstRunPick.get())} />)
+    settleFirstRunPickForTests({ kind: 'atum' })
+
+    await vi.advanceTimersByTimeAsync(12_000)
+    act(() => $work.set(probing))
+    await vi.advanceTimersByTimeAsync(7_000)
+    expect(routed).not.toHaveBeenCalled()
+
+    act(() => $work.set({ ...probing, plansReady: true, planStatusRevision: 1 }))
+    expect(routed).not.toHaveBeenCalled()
+    act(() => settleFirstRunPickForTests(paid))
+    expect(routed).toHaveBeenCalledExactlyOnceWith(seed, paid)
+    await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_READY_WAIT_MS)
+    expect(routed).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { state: 'starting', deadline: WORK_STARTUP_PLAN_WAIT_MS },
+    { state: 'ready', deadline: WORK_STARTUP_PLAN_READY_WAIT_MS }
+  ])('sends once at the fixed deadline when Work stays $state', async ({ state, deadline }) => {
+    vi.useFakeTimers()
+    const starting = { view: 'starting', plansReady: false, protons: 'ok' } as const
+    const probing = { ...starting, view: 'ready' } as const
+    $work.set(starting)
+    const send = vi.fn(async () => {})
+    const seed = firstRunGreetingSeed('en')
+    render(<FirstRunGreetingSender roomId="!stalled:local" seed={seed} send={send} />)
+
+    await vi.advanceTimersByTimeAsync(12_000)
+    if (state === 'ready') {act(() => $work.set(probing))}
+    await vi.advanceTimersByTimeAsync(deadline - 12_001)
+    act(() => $work.set({ ...$work.get()!, planStatusRevision: 1 }))
+    expect(send).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(send).toHaveBeenCalledExactlyOnceWith(seed)
+    await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_READY_WAIT_MS)
+    expect(send).toHaveBeenCalledOnce()
   })
 })

@@ -8,6 +8,9 @@ import { type OwnerFetch, WORK_PROVIDER_REFRESH, workOwnerSocketUrl } from './pr
 const atum = { instanceId: ATUM_WORK_PROVIDER, model: ATUM_WORK_MODEL }
 const SUBSCRIBE_ID = '1'
 const REFRESH_ID = '2'
+const STARTUP_RETRY_MS = [250, 750, 1_500, 3_000]
+const RECONNECT_MAX_MS = 30_000
+const HEALTHY_RUN_MS = 60_000
 type Selection = typeof atum
 
 function sameModel(value: unknown, expected: Selection): boolean {
@@ -38,18 +41,30 @@ interface RpcFrame {
 export function watchWorkModelDefault(
   origin: string, owner: OwnerFetch, signal: AbortSignal, current: () => boolean, onProviders?: (providers: unknown[]) => void
 ): { ready: Promise<void>; refresh: Promise<unknown[] | undefined> } {
-  let markReady!: () => void
+  let resolveReady!: () => void
   let markRefresh!: (providers: unknown[] | undefined) => void
-  const ready = new Promise<void>(resolve => {markReady = resolve})
+  const ready = new Promise<void>(resolve => {resolveReady = resolve})
   const refresh = new Promise<unknown[] | undefined>(resolve => {markRefresh = resolve})
+  const viewTimer = setTimeout(() => resolveReady(), 2_000)
+  const markReady = () => {
+    clearTimeout(viewTimer)
+    resolveReady()
+  }
+  const active = () => !signal.aborted && current()
   let automatic: Selection = atum
+  let hasConnected = false
+  let refreshSettled = false
+  const settleRefresh = (result: unknown[] | undefined) => {
+    if (refreshSettled) {return}
+    refreshSettled = true
+    markRefresh(result)
+  }
 
-  const watch = (url: URL, canRetry: boolean) =>
+  const watch = (url: URL, retryRefresh: boolean) =>
     new Promise<boolean>(resolve => {
       const socket = new WebSocket(url)
-      const viewTimer = setTimeout(markReady, 2_000)
-      const refreshTimer = setTimeout(() => {
-        if (canRetry) {close()} else {finishRefresh(undefined)}
+      const refreshTimer = refreshSettled ? undefined : setTimeout(() => {
+        if (retryRefresh || !receivedConfig) {close()} else {finishRefresh(undefined)}
       }, WORK_PROVIDER_REFRESH.timeoutMs)
       let saved: unknown
       let providers: unknown
@@ -57,18 +72,14 @@ export function watchWorkModelDefault(
       let writing: { id: string; selection: Selection } | undefined
       let defaultWriteAllowed = true
       let streamFinished = false
-      let refreshFinished = false
+      let refreshFinished = refreshSettled
+      let receivedConfig = false
       let closed = false
 
-      const viewReady = () => {
-        clearTimeout(viewTimer)
-        markReady()
-      }
-
       const finishRefresh = (result: unknown[] | undefined) => {
-        clearTimeout(refreshTimer)
+        if (refreshTimer !== undefined) {clearTimeout(refreshTimer)}
         refreshFinished = true
-        markRefresh(result)
+        settleRefresh(result)
         if (streamFinished) {close()}
       }
 
@@ -76,10 +87,10 @@ export function watchWorkModelDefault(
         if (closed) {return}
         closed = true
         signal.removeEventListener('abort', close)
-        clearTimeout(refreshTimer)
-        viewReady()
+        if (refreshTimer !== undefined) {clearTimeout(refreshTimer)}
+        markReady()
         socket.close()
-        resolve(refreshFinished)
+        resolve(receivedConfig || refreshFinished)
       }
 
       const request = (id: string, tag: string, payload: object) => {
@@ -91,7 +102,7 @@ export function watchWorkModelDefault(
         const next = pickWorkSubscription(providers) ?? atum
 
         if (!sameModel(saved, automatic) || sameModel(saved, next)) {
-          viewReady()
+          markReady()
 
           return
         }
@@ -102,12 +113,18 @@ export function watchWorkModelDefault(
 
       signal.addEventListener('abort', close, { once: true })
       socket.addEventListener('open', () => {
-        if (signal.aborted || !current()) {return close()}
-        request(SUBSCRIBE_ID, 'subscribeServerConfig', { workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true })
-        request(REFRESH_ID, WORK_PROVIDER_REFRESH.tag, WORK_PROVIDER_REFRESH.payload)
+        if (closed || !active()) {return close()}
+        try {
+          request(SUBSCRIBE_ID, 'subscribeServerConfig', { workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true })
+          if (!refreshSettled) {
+            request(REFRESH_ID, WORK_PROVIDER_REFRESH.tag, WORK_PROVIDER_REFRESH.payload)
+          }
+        } catch {
+          close()
+        }
       }, { once: true })
       socket.addEventListener('message', event => {
-        if (closed || signal.aborted || !current() || typeof event.data !== 'string' || event.data.length > 4_000_000) {return close()}
+        if (closed || !active() || typeof event.data !== 'string' || event.data.length > 4_000_000) {return close()}
 
         try {
           const frame = JSON.parse(event.data) as RpcFrame
@@ -129,17 +146,20 @@ export function watchWorkModelDefault(
             }
 
             socket.send(JSON.stringify({ _tag: 'Ack', requestId: SUBSCRIBE_ID }))
+            receivedConfig = true
+            hasConnected = true
             if (providersChanged && Array.isArray(providers)) {onProviders?.(providers)}
             reconcile()
           } else if (frame._tag === 'Exit' && frame.requestId === REFRESH_ID) {
             const result = frame.exit?._tag === 'Success' ? frame.exit.value?.providers : undefined
-            if (!Array.isArray(result) && canRetry && !refreshFinished) {return close()}
+            if (!Array.isArray(result) && !refreshFinished && (retryRefresh || !receivedConfig)) {return close()}
+            if (Array.isArray(result)) {hasConnected = true}
             finishRefresh(Array.isArray(result) ? result : undefined)
           } else if (frame._tag === 'Exit' && writing && frame.requestId === writing.id) {
             if (frame.exit?._tag !== 'Success' || !sameModel(frame.exit.value?.defaultModelSelection, writing.selection)) {
               defaultWriteAllowed = false
               writing = undefined
-              viewReady()
+              markReady()
               return
             }
 
@@ -150,7 +170,7 @@ export function watchWorkModelDefault(
             reconcile()
           } else if (frame._tag === 'Exit' && frame.requestId === SUBSCRIBE_ID) {
             streamFinished = true
-            viewReady()
+            markReady()
             if (refreshFinished) {close()}
           }
         } catch {
@@ -162,20 +182,34 @@ export function watchWorkModelDefault(
     })
 
   void (async () => {
+    let startupRetry = 0
+    let refreshAttempt = 0
+    let reconnectMs = STARTUP_RETRY_MS[0]
+
     try {
-      for (let attempt = 0; attempt < 2 && !signal.aborted && current(); attempt++) {
+      while (active()) {
+        const startedAt = Date.now()
         const url = await workOwnerSocketUrl(origin, owner, signal).catch(() => undefined)
-        if (signal.aborted || !current()) {return}
-        if (url && await watch(url, attempt === 0).catch(() => false)) {return}
+        if (!active()) {return}
+        const retryRefresh = !refreshSettled && refreshAttempt < STARTUP_RETRY_MS.length
+        const connected = Boolean(url && await watch(url, retryRefresh).catch(() => false))
 
         markReady()
-        if (attempt === 0 && !signal.aborted && current()) {
-          await delay(250, undefined, { signal })
+        if (!active()) {return}
+        if (!refreshSettled) {
+          refreshAttempt++
+          if (refreshAttempt > STARTUP_RETRY_MS.length) {settleRefresh(undefined)}
         }
+        if (connected && Date.now() - startedAt >= HEALTHY_RUN_MS) {reconnectMs = STARTUP_RETRY_MS[0]}
+        // An unreachable startup has a finite retry budget. After a reply, keep recovering the live watch for this owner.
+        const wait = hasConnected ? reconnectMs : STARTUP_RETRY_MS[startupRetry++]
+        if (wait === undefined) {return}
+        if (hasConnected) {reconnectMs = Math.min(RECONNECT_MAX_MS, reconnectMs * 2)}
+        await delay(wait, undefined, { signal, ref: false })
       }
     } finally {
       markReady()
-      markRefresh(undefined)
+      settleRefresh(undefined)
     }
   })().catch(() => undefined)
 

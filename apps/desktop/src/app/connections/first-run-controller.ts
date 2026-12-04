@@ -9,7 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
  *    `FIRST_RUN_GREETING_RETRY_MS` the welcome request goes once more ("retrying"); with still no answer, one quiet line and
  *    Try again ("quiet"). No ready-made greeting ever stands in (owner rule: agents speak for themselves).
  * 2. The one Connections list, once the welcome is there or the quiet state shows, so nobody is stuck behind a silent agent.
- * 3. Other first-chat notices (the Mac sources notice) wait until the list is answered.
+ * 3. Other first-chat notices (check-ins intro and the Mac sources notice) wait until the list or ask is answered.
  *
  * The 48 hours themselves are sequenced by the agent runtime's own cron; the welcome request is the handoff.
  */
@@ -79,9 +79,9 @@ export function useFirstRunGreetingPhase({
 /** True while a first-run Connections list is on screen with rows still unanswered. */
 export const $firstRunListOpen = atom(false)
 
-/** Pure: the first chat's other notices wait for the welcome and for the Connections list to be answered. */
-export function firstRunHoldsNotices(input: { firstRunHere: boolean; listOpen: boolean }): boolean {
-  return input.firstRunHere || input.listOpen
+/** Pure: the first chat's other notices wait for the welcome and for the Connections list or ask to be answered. */
+export function firstRunHoldsNotices(input: { firstRunHere: boolean; listOpen: boolean; askOpen?: boolean }): boolean {
+  return input.firstRunHere || input.listOpen || Boolean(input.askOpen)
 }
 
 /*
@@ -114,16 +114,28 @@ export interface FirstRunAskState {
   next?: FirstRunSureStep
   /** The steps Sure ran (for the summary line). */
   ran: FirstRunSureStep[]
+  /** Source gates connected during this account's first-run session (preserved across card -> transcript remount). */
+  connectedGates: readonly string[]
   /** Choose what to connect opened the full list. */
   choosing: boolean
   /** Only a late Google confirmation can extend the initial prompt-free pass. */
   autoPass: 'new' | 'running' | 'waiting-for-google' | 'done'
 }
 
-const ASK_START: FirstRunAskState = { phase: 'ask', ran: [], choosing: false, autoPass: 'new' }
+const ASK_START: FirstRunAskState = { phase: 'ask', ran: [], connectedGates: [], choosing: false, autoPass: 'new' }
 
 export const $firstRunAsk = atom<FirstRunAskState>(ASK_START)
 export const $firstRunAccountVersion = atom(0)
+
+/** Records source gates connected during this account's first run so a card -> transcript remount keeps them as Connected. */
+export function recordFirstRunConnectedGates(gates: readonly string[]): void {
+  const state = $firstRunAsk.get()
+  const added = gates.filter(gate => !state.connectedGates.includes(gate))
+
+  if (added.length > 0) {
+    $firstRunAsk.set({ ...state, connectedGates: [...state.connectedGates, ...added] })
+  }
+}
 
 /** A prompt can outlive its window. Only its original account may take the next step. */
 export function captureFirstRunAccount(): () => boolean {
@@ -133,6 +145,8 @@ export function captureFirstRunAccount(): () => boolean {
 
 /** What the mounted list can do for the ask. The list registers one while it is on screen. */
 export interface FirstRunAskRunner {
+  /** Whether the list's source discovery has settled or failed. */
+  ready?(): boolean
   /** The steps still waiting on the person, in any order (rows on Connect that Sure may run). */
   pending(): readonly FirstRunSureStep[]
   /** Runs one step and settles when the person has answered it (granted, denied, skipped or left). Never rejects on a no. */
@@ -159,21 +173,21 @@ export function registerFirstRunAskRunner(runner: FirstRunAskRunner): () => void
 /** How long Sure waits for the list to come back after it moved (the welcome card closing), before it settles. */
 export const FIRST_RUN_RUNNER_WAIT_MS = 5_000
 
-function currentRunner(waitMs: number): Promise<FirstRunAskRunner | null> {
+function currentRunner(waitMs: number, requireReady = false): Promise<FirstRunAskRunner | null> {
   const now = $runner.get()
 
-  if (now) {
+  if (now && (!requireReady || now.ready?.() !== false)) {
     return Promise.resolve(now)
   }
 
   return new Promise(resolve => {
     const timer = setTimeout(() => {
       stop()
-      resolve(null)
+      resolve(requireReady ? $runner.get() : null)
     }, waitMs)
 
     const stop = $runner.listen(next => {
-      if (next) {
+      if (next && (!requireReady || next.ready?.() !== false)) {
         clearTimeout(timer)
         stop()
         resolve(next)
@@ -184,9 +198,9 @@ function currentRunner(waitMs: number): Promise<FirstRunAskRunner | null> {
 
 /** Ends a run in `phase`, dropping the progress line's steps. */
 function settleAsk(phase: FirstRunAskPhase): void {
-  const { autoPass, choosing, ran } = $firstRunAsk.get()
+  const { autoPass, choosing, connectedGates, ran } = $firstRunAsk.get()
 
-  $firstRunAsk.set({ phase, ran, choosing, autoPass })
+  $firstRunAsk.set({ phase, ran, connectedGates, choosing, autoPass })
 }
 
 /** Pure: the step after `from` that is still pending (Google last), for the progress line. */
@@ -204,14 +218,19 @@ export async function runFirstRunSure(waitMs = FIRST_RUN_RUNNER_WAIT_MS): Promis
   }
 
   const current = captureFirstRunAccount()
+  const waitedForReady = new WeakSet<FirstRunAskRunner>()
   $firstRunAsk.set({ ...$firstRunAsk.get(), phase: 'running', choosing: false })
 
   for (const [index, step] of FIRST_RUN_SURE_ORDER.entries()) {
-    const runner = await currentRunner(waitMs)
+    const existing = $runner.get()
+    const runner = await currentRunner(waitMs, !existing || !waitedForReady.has(existing))
 
     if (!current()) {return}
     if (!runner) {
       break
+    }
+    if (runner.ready?.() === false) {
+      waitedForReady.add(runner)
     }
 
     const pending = runner.pending()
@@ -241,8 +260,8 @@ export async function runFirstRunGoogle(waitMs = FIRST_RUN_RUNNER_WAIT_MS): Prom
   }
 
   const current = captureFirstRunAccount()
-  const { autoPass, choosing, ran } = $firstRunAsk.get()
-  $firstRunAsk.set({ phase: 'running', step: 'google', ran: [...ran, 'google'], choosing, autoPass })
+  const { autoPass, choosing, connectedGates, ran } = $firstRunAsk.get()
+  $firstRunAsk.set({ phase: 'running', step: 'google', ran: [...ran, 'google'], connectedGates, choosing, autoPass })
 
   const runner = await currentRunner(waitMs)
   if (!current()) {return}
