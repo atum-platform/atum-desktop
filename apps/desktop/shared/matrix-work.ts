@@ -234,14 +234,15 @@ export interface MatrixWorkBridge {
    */
   leaveSettings?(): Promise<boolean>
   readPlanConsent(plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent>
-  setPlanConsent(consent: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent>
+  /** The platform confirms the write. A separate read loads the detailed view. */
+  setPlanConsent(consent: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>>
   readConnections?(): Promise<AccountConnectionsView | null>
   /** First run: this Mac's four connections (ChatGPT, Claude, Antigravity, OpenCode) and T3's plan names. */
   readPlanLabels?(): Promise<FirstRunLabels>
   readLocalPlans?(): Promise<WorkLocalPlanStates>
   localPlanAction?(plan: WorkLocalPlan, action: WorkLocalPlanAction): Promise<string | void>
   /** One tap, every Mac: revoke the platform's account-wide consent record. */
-  revokePlanConsent(plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent>
+  revokePlanConsent(plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>>
   /** Turn Work on or off on this Mac. Off stops what runs and refuses to start it; on lets it start again. */
   setWork(on: boolean): Promise<void>
   subscribe(listener: (projection: MatrixWorkProjection | null) => void): () => void

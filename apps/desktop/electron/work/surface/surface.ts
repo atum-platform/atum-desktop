@@ -131,24 +131,24 @@ export class WorkSurface {
     this.protons = 'unknown'
     this.publish()
 
-    if (parts) {this.schedulePrewarm(performance.now() + PREWARM_MAX_LOAD_WAIT_MS)}
+    if (parts) {this.schedulePrewarm(performance.now() + PREWARM_MAX_LOAD_WAIT_MS, 0)}
   }
 
   /** One hidden owner view, using the same pairing, account teardown and crash recovery as a visible open. */
-  private schedulePrewarm(loadDeadline: number): void {
+  private schedulePrewarm(loadDeadline: number, delayMs: number): void {
     clearTimeout(this.prewarmTimer)
     this.prewarmTimer = setTimeout(() => {
       if (!this.parts?.enabled()) {return}
 
       if (this.options.canPrewarm?.() === false ||
           (performance.now() < loadDeadline && this.options.isHostBusy?.())) {
-        this.schedulePrewarm(loadDeadline)
+        this.schedulePrewarm(loadDeadline, PREWARM_CHECK_MS)
 
         return
       }
 
       void this.open()
-    }, PREWARM_CHECK_MS)
+    }, delayMs)
     this.prewarmTimer.unref?.()
   }
 
@@ -384,25 +384,28 @@ export class WorkSurface {
   }
 
   /** Express opt-in: the owner named these assistants and Macs. Main sends nothing the page did not name. */
-  async setPlanConsent(input: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent> {
+  async setPlanConsent(input: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>> {
     const parts = this.parts
     const consent = this.consentDoor()
-    await consent.set({ ...(plan ? { provider: plan } : {}), agents: input.agents, devices: input.macs, alsoWhenScheduled: input.alsoWhenScheduled })
-    if (this.parts !== parts) {throw new Error('work_account_changed')}
+    const receipt = await consent.set({
+      ...(plan ? { provider: plan } : {}), agents: input.agents, devices: input.macs, alsoWhenScheduled: input.alsoWhenScheduled
+    })
 
-    return this.readPlanConsent(plan)
+    if (this.parts !== parts) {throw new Error('work_account_changed')}
+    if (receipt.state !== 'on') {throw new Error('work_consent_not_confirmed')}
+
+    return { state: receipt.state }
   }
 
-  async revokePlanConsent(plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent> {
+  async revokePlanConsent(plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>> {
     const parts = this.parts
     const consent = this.consentDoor()
-
-    if (plan) {await consent.revoke(plan)}
-    else {await consent.revoke()}
+    const receipt = plan ? await consent.revoke(plan) : await consent.revoke()
 
     if (this.parts !== parts) {throw new Error('work_account_changed')}
+    if (receipt.state !== 'off') {throw new Error('work_consent_not_confirmed')}
 
-    return this.readPlanConsent(plan)
+    return { state: receipt.state }
   }
 
   /**

@@ -6,6 +6,7 @@ import type { OpenOwnerView } from '../session/session'
 import type { WorkIncarnation } from '../sidecar/process'
 
 import { registerMatrixWorkIpc } from './ipc'
+import type { WorkConsentRecord } from './plan-contract'
 import { projectWorkConsent } from './projection'
 import { WorkSurface, type WorkSurfaceOptions, type WorkSurfaceParts } from './surface'
 
@@ -157,15 +158,14 @@ describe('WorkSurface', () => {
     expect(await surface.read()).toBeNull()
   })
 
-  it('preloads one hidden view after launch and reuses it on open', async () => {
+  it('preloads one hidden view on the next tick of an idle host and reuses it on open', async () => {
     vi.useFakeTimers()
 
     try {
       const { surface, parts, session } = harness({}, undefined, { isHostBusy: () => false })
       surface.attach(parts)
-      await vi.advanceTimersByTimeAsync(1_999)
       expect(session.openOwnerView).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(1)
+      await vi.advanceTimersByTimeAsync(0)
       expect(session.openOwnerView).toHaveBeenCalledTimes(1)
       expect(surface.projection()?.guest?.src).toBe('about:blank#1')
       await surface.open()
@@ -197,9 +197,9 @@ describe('WorkSurface', () => {
       const isHostBusy = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
       const { surface, parts, session } = harness({}, undefined, { isHostBusy })
       surface.attach(parts)
-      await vi.advanceTimersByTimeAsync(2_000)
+      await vi.advanceTimersByTimeAsync(1_999)
       expect(session.openOwnerView).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(2_000)
+      await vi.advanceTimersByTimeAsync(1)
       expect(session.openOwnerView).toHaveBeenCalledOnce()
       surface.attach(undefined)
     } finally {vi.useRealTimers()}
@@ -737,29 +737,37 @@ describe('WorkSurface: native Connect and account consent', () => {
     expect(loads).toEqual(['http://127.0.0.1:61275/settings/providers?instanceId=codex'])
   })
 
-  it('reads, sets and revokes the consent through the owner\'s client, naming this Mac by its id', async () => {
+  it('uses the owner consent acknowledgments without rereading the account after a write', async () => {
     const off = { provider: 'codex' as const, state: 'off' as const, agents: [], devices: [], alsoWhenScheduled: false, revision: 0 }
 
     const consent = {
       readAgentPlans: vi.fn(),
       selectRelay: vi.fn(),
       read: vi.fn(async () => ({ issuedAt: 1, consent: off, facts: [] })),
-      set: vi.fn(async () => ({ ...off, state: 'on' as const, revision: 1 })),
+      set: vi.fn(async (): Promise<WorkConsentRecord> => ({ ...off, state: 'on', revision: 1 })),
       revoke: vi.fn(async () => off)
     }
 
-    const { parts, surface } = harness({ consent, deviceServiceId: () => MAC })
+    const eligiblePlanAgents = vi.fn(async () => [])
+    const { parts, surface } = harness({ consent, deviceServiceId: () => MAC, eligiblePlanAgents })
 
     surface.attach(parts)
     expect((await surface.readPlanConsent()).macs).toEqual([{ id: MAC, thisMac: true, named: false }])
-    await surface.setPlanConsent({ agents: ['00000000-0000-4000-8000-00000000b001'], macs: [MAC], alsoWhenScheduled: false })
+    await expect(surface.setPlanConsent({ agents: ['00000000-0000-4000-8000-00000000b001'], macs: [MAC], alsoWhenScheduled: false }))
+      .resolves.toEqual({ state: 'on' })
     expect(consent.set).toHaveBeenCalledWith({
       agents: ['00000000-0000-4000-8000-00000000b001'],
       devices: [MAC],
       alsoWhenScheduled: false
     })
-    await surface.revokePlanConsent()
+    await expect(surface.revokePlanConsent()).resolves.toEqual({ state: 'off' })
     expect(consent.revoke).toHaveBeenCalledOnce()
+    expect(consent.read).toHaveBeenCalledOnce()
+    expect(eligiblePlanAgents).toHaveBeenCalledOnce()
+
+    consent.set.mockResolvedValueOnce(off)
+    await expect(surface.setPlanConsent({ agents: ['00000000-0000-4000-8000-00000000b001'], macs: [MAC], alsoWhenScheduled: false }))
+      .rejects.toThrow('work_consent_not_confirmed')
 
     const none = harness()
     none.surface.attach(none.parts)

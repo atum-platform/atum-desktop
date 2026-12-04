@@ -120,9 +120,9 @@ export async function grantAccountPlanUse(
 
     const macs = [...new Set([...(consent.state === 'on' ? consent.macs.filter(mac => mac.named).map(mac => mac.id) : []), thisMac.id])]
 
-    await bridge.setPlanConsent({ agents, macs, alsoWhenScheduled: plan !== 'opencode-go' }, plan)
+    const receipt = await bridge.setPlanConsent({ agents, macs, alsoWhenScheduled: plan !== 'opencode-go' }, plan)
 
-    return true
+    return receipt.state === 'on' && (current?.() ?? true)
   } catch {
     return false
   }
@@ -161,9 +161,13 @@ export async function continueAccountConnect(
     return
   }
 
-  if (request.mode === 'allow') {
+  const finishGrant = async () => {
     const granted = await grantAccountPlanUse(bridge, request.plan, undefined, current)
     if (current()) {finish(request.plan, granted ? 'done' : 'failed')}
+  }
+
+  if (request.mode === 'allow') {
+    await finishGrant()
 
     return
   }
@@ -189,8 +193,7 @@ export async function continueAccountConnect(
     }
 
     if (connectedHere(view, request.plan)) {
-      await grantAccountPlanUse(bridge, request.plan, undefined, current)
-      if (current()) {finish(request.plan, 'done')}
+      await finishGrant()
 
       return
     }

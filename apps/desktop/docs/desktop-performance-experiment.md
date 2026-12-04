@@ -600,3 +600,13 @@ The local signup also exposed an untyped room case. Desktop previously projected
 The timing comparison used local MAS, Synapse and a deterministic reply from the released intake adapter. Both versions used the repaired room projection and renderer. With **8,500 ms** injected at Mac Access startup, the median native callback-to-interactive welcome fell from **10,115 ms to 4,965 ms (2.04×)** over three fresh profiles per version. The corresponding sign-in operation fell from **8,911 ms to 679 ms**. All three revised runs reached the welcome before Mac Access completed. With no injected delay, the single smoke pair measured **4,903 ms and 4,895 ms**. Each sample waited for orientation to leave and checked that the welcome's Connections button could receive a click. These are controlled local measurements.
 
 The canonical build, typecheck and changed-file lint passed. All 574 focused renderer tests and 189 focused native tests passed. One opt-in retirement test skipped because it requires a private live SQL receipt. The local services, database and disposable profiles were removed after the runs.
+
+### Start Work on the first idle tick and use the confirmed consent receipt
+
+An attached Work account now schedules its hidden owner view on the next event-loop tick. A busy host or blocked update still uses the existing check interval and startup policy. The consent write and revoke return the platform's confirmed state directly. The detailed consent screen still has its read path. A provider sign-in followed by a refused or superseded grant leaves the Connect flow unsuccessful so it cannot report permission the account lacks.
+
+Four alternating local runs per build used the real Desktop Work surface, consent and relay code, and automatic plan selection. With a simulated 150 ms owner-view startup and 200 ms service responses, the median from Work attachment to a saved Codex Sol selection fell from about **3.19 s to 0.98 s (3.24×)**. The path made five subscription reads and one roster read, down from six and two. The no-added-network-delay fixture measured **2.18 s to 0.18 s**. These figures cover the Work plan stage and include simulated service responses.
+
+The packaged Work 0.1.26 binary detected the existing isolated QA ChatGPT login and its eight-model catalog without an interactive sign-in. One disposable Work thread requested Codex Sol, verified the expected live reply and was removed with the temporary Work profile. The existing QA subscription funded the reply. The production Desktop signup relay still needs a live check.
+
+All 585 focused renderer tests and 62 focused native tests passed, including the two packaged Work cases. The canonical build, typecheck and changed-file lint passed.
