@@ -379,6 +379,8 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
   const matrixCopy = useMatrixCopy()
   const reduce = useReducedMotion()
   const hero = useRef<HTMLDivElement>(null)
+  const blockedRef = useRef<HTMLDivElement>(null)
+  const blockedHeadingRef = useRef<HTMLHeadingElement>(null)
   const [pending, setPending] = useState(false)
   const [finale, setFinale] = useState<'lit' | 'leaving' | null>(null)
   const [revealing, setRevealing] = useState(false)
@@ -430,6 +432,8 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
   // Without an assistant (no readiness) only the old setup steps apply.
   const legacy = snapshot.state === 'ready' ? snapshot.startup : undefined
 
+  const deviceRepair = Boolean(snapshot.deviceDamaged || snapshot.ownerDeviceRepair)
+
   const needsPerson =
     unreachable ||
     Boolean(blocked || readiness?.code || readiness?.retryAt) ||
@@ -450,6 +454,25 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
   const [revealedAt, setRevealedAt] = useState<number | null>(() =>
     window.innerWidth >= PRODUCT_WIDTH_PX ? Date.now() : null
   )
+
+  useEffect(() => {
+    if (!shown || gone || deviceRepair || !needsPerson || revealedAt === null) {
+      return
+    }
+
+    const container = blockedRef.current
+
+    if (!container || (window.document.activeElement instanceof HTMLElement && container.contains(window.document.activeElement))) {
+      return
+    }
+
+    const target =
+      container.querySelector<HTMLElement>(
+        '.atum-launch-action:not(:disabled), .atum-launch-card input:not(:disabled), .atum-launch-card button:not(:disabled)'
+      ) ?? blockedHeadingRef.current
+
+    target?.focus({ preventScroll: true })
+  }, [deviceRepair, gone, needsPerson, revealedAt, shown])
 
   const [held, setHeld] = useState(false)
   const holdMs = reduce ? REDUCED_HOLD_MS : eclipse ? ECLIPSE_TIMING.holdMs : MATRIX_LAUNCH_HOLD_MS
@@ -844,13 +867,15 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
               <LaunchHero current={index} flight={flight} phase={phase} settled={Math.min(index, LAUNCH_STEPS.length)} />
             )}
           </div>
-          {snapshot.deviceDamaged || snapshot.ownerDeviceRepair ? (
+          {deviceRepair ? (
             <div className="atum-launch-card">
               <MatrixOwnerDeviceRepairNotice snapshot={snapshot} />
             </div>
           ) : needsPerson ? (
-            <div className="atum-launch-blocked" data-slot="matrix-startup-action">
-              <h1 className="atum-launch-title">{title}</h1>
+            <div className="atum-launch-blocked" data-slot="matrix-startup-action" ref={blockedRef}>
+              <h1 className="atum-launch-title outline-none" ref={blockedHeadingRef} tabIndex={-1}>
+                {title}
+              </h1>
               {help && <p className="atum-launch-help">{help}</p>}
               {longWait && (
                 <p className="atum-launch-help" data-slot="matrix-startup-help">
@@ -907,7 +932,7 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
           ) : eclipse ? (
             // The live eclipse shows the checks itself (a bead on the moon's edge for each): under
             // it, one quiet line (Atum Kit board, Getting ready), with no percentage or checklist.
-            // The progress stays readable to assistive tech.
+            // The progress and active step stay readable to assistive tech through one live region.
             <div className="atum-launch-stream" data-matrix-launch-quiet data-slot="matrix-startup-stream">
               <p aria-live="polite" className="atum-launch-still" role="status">
                 {phase === 'checking' && elapsed >= LONG_AFTER_MS
@@ -915,6 +940,7 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
                   : phase === 'checking' && elapsed >= STILL_AFTER_MS
                     ? shell.launchStill
                     : matrixFirstRunCopy(locale).gettingReady}
+                {blocking && title && <span className="sr-only"> · {title}</span>}
               </p>
               <div
                 aria-label={shell.launchProgress}
@@ -954,7 +980,7 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
             </div>
           )}
         </div>
-        {blocking && !firstRunGettingReady && (
+        {blocking && !firstRunGettingReady && !(eclipse && !needsPerson && !deviceRepair) && (
           <p aria-live="polite" className="sr-only" role="status">
             {title}
           </p>

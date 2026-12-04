@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 import { Check, CheckCircle2, ChevronRight, Laptop } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { type FirstRunRowNote, type FirstRunRowState, type FirstRunSourceRow, type FirstRunSourcesBridge, isFirstRunAccountRow, useFirstRunSources } from '@/matrix/first-run-sources'
-import { matrixGoogleFreeWarning } from '@/matrix/google-connection-settings'
+import { matrixGoogleAccountMismatch, matrixGoogleFreeWarning, matrixGoogleReconnect } from '@/matrix/google-connection-settings'
 import { MatrixKnowledgeSourceIcon } from '@/matrix/knowledge-sources-settings'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
 import { useMatrixNativeMac } from '@/matrix/native-mac-reach'
@@ -22,6 +22,7 @@ import type { MatrixBrowserImportBridge } from '../../../shared/matrix-browser-i
 import type { MatrixGoogleAssistantAccess } from '../../../shared/matrix-google-tools'
 import { matrixKnowledgeSourcesCopy } from '../../../shared/matrix-knowledge-sources-copy'
 import type { MatrixNativeMacBridge, MatrixNativeSshAction, MatrixNativeSshView } from '../../../shared/matrix-native-mac'
+import { matrixNativeMacCopy } from '../../../shared/matrix-native-mac-copy'
 
 import {
   $firstRunAccountVersion,
@@ -310,6 +311,7 @@ function Group({ children, label }: { children: ReactNode; label: string }) {
 
 const ASK_BUTTON = 'ak-btn ak-btn--sm h-7 shrink-0 rounded-[0.5rem] px-3.5 text-[0.8125rem] font-medium'
 const ASK_LINE = 'min-w-0 truncate text-[0.8125rem] leading-[1.125rem] text-(--atum-ink-muted)'
+const ASK_NOTE = 'min-w-0 px-0.5 text-[0.75rem] leading-[1.125rem] text-(--atum-ink-muted)'
 
 /**
  * The one action row under the assistant's own ask (storyboard frames 08a–08h). UI chrome only: the assistant writes the
@@ -318,6 +320,7 @@ const ASK_LINE = 'min-w-0 truncate text-[0.8125rem] leading-[1.125rem] text-(--a
 function AskRow({
   copy,
   googleNotice,
+  googleRecoveryNotice,
   line,
   progress,
   state,
@@ -326,6 +329,8 @@ function AskRow({
   copy: FirstRunConnectionsWords
   /** Said before the Google tap when connecting it pauses an assistant on Atum Free (google-connection-settings.tsx). */
   googleNotice?: string
+  /** Localized Google wrong-account refusal or reconnect guidance surfaced right inside the ask row. */
+  googleRecoveryNotice?: string
   /** The quiet line under the row (the cloud disclosure, or what is connected so far). */
   line?: string
   progress?: string
@@ -347,7 +352,7 @@ function AskRow({
 
   return (
     <div className="flex w-full flex-col gap-1" data-atum-first-run-ask={phase}>
-      <div className="flex min-h-7 w-full items-center gap-(--ak-s2)">
+      <div className="flex min-h-7 w-full flex-wrap items-center gap-(--ak-s2)">
         {phase === 'ask' && (
           <>
             <button className={cn(ASK_BUTTON, 'ak-btn--primary')} data-atum-first-run-sure onClick={() => void runFirstRunSure()} type="button">
@@ -382,9 +387,14 @@ function AskRow({
         )}
         {choose}
       </div>
-      {(phase === 'ask' || phase === 'google') && line && <span className={cn(ASK_LINE, 'px-0.5 text-[0.75rem]')}>{line}</span>}
+      {(phase === 'ask' || phase === 'google') && line && <span className={ASK_NOTE}>{line}</span>}
+      {(phase === 'google' || phase === 'done') && googleRecoveryNotice && (
+        <span className={ASK_NOTE} data-matrix-google-recovery-notice role="status">
+          {googleRecoveryNotice}
+        </span>
+      )}
       {phase === 'google' && googleNotice && (
-        <span className={cn(ASK_LINE, 'px-0.5 text-[0.75rem]')} data-matrix-google-free-warning>
+        <span className={ASK_NOTE} data-matrix-google-free-warning>
           {googleNotice}
         </span>
       )}
@@ -467,6 +477,7 @@ function AccountFirstRunConnections({
   const { locale } = useI18n()
   const copy = firstRunConnectionsCopy(locale)
   const sourceCopy = matrixKnowledgeSourcesCopy[locale] ?? matrixKnowledgeSourcesCopy.en
+  const nativeMacCopy = matrixNativeMacCopy[locale] ?? matrixNativeMacCopy.en
   const labels = useStore($firstRunLabels)
   const opencodeGo = useStore($firstRunOpenCodeGo)
   const progress = useStore($accountConnectProgress)
@@ -521,7 +532,17 @@ function AccountFirstRunConnections({
   }
 
   const noteLine = (note: FirstRunRowNote | undefined) =>
-    note === 'notAllowed' ? copy.notAllowed : note === 'unavailable' ? copy.unavailable : note === 'fullDisk' ? copy.fullDiskLine : undefined
+    note === 'notAllowed'
+      ? copy.notAllowed
+      : note === 'unavailable'
+        ? copy.unavailable
+        : note === 'fullDisk'
+          ? copy.fullDiskLine
+          : note === 'googleMismatch'
+            ? matrixGoogleAccountMismatch(locale)
+            : note === 'googleReconnect'
+              ? matrixGoogleReconnect(locale)
+              : undefined
 
   const sourceLine = (row: FirstRunSourceRow) =>
     noteLine(row.note) ??
@@ -644,13 +665,22 @@ function AccountFirstRunConnections({
     ]
 
     const summary = connectedNames.length ? copy.ask.connected(firstRunJoin(locale, connectedNames)) : undefined
+    const googleRow = accountRows.find(row => row.kind === 'google')
+
+    const googleRecoveryNotice =
+      sources.googleMismatchNotice || googleRow?.note === 'googleMismatch'
+        ? matrixGoogleAccountMismatch(locale)
+        : googleRow?.note === 'googleReconnect'
+          ? matrixGoogleReconnect(locale)
+          : undefined
 
     return (
       <section aria-label={copy.header} className={cn('w-full text-start', className)} data-atum-first-run-connections="ask" ref={list}>
         <AskRow
           copy={copy}
           googleNotice={googleNotice}
-          line={ask.phase === 'google' ? summary : sources.rows.length > 0 ? copy.cloudLine(assistantName) : undefined}
+          googleRecoveryNotice={googleRecoveryNotice}
+          line={ask.phase === 'google' ? summary : bridge?.agentSources ? copy.cloudLine(assistantName) : undefined}
           progress={
             ask.step
               ? firstRunProgressLine({ step: ask.step, next: ask.next, folders: folderNames, macAction: macRow?.action }, copy, stepNames, locale)
@@ -696,7 +726,11 @@ function AccountFirstRunConnections({
               dataProps={{ 'data-atum-first-run-row': 'mac-reach' }}
               line={
                 noteLine(macRow.note) ??
-                (macRow.state === 'connecting' && macRow.action === 'enable_remote_login' ? copy.macReachPassword : copy.macReachLine)
+                (macRow.state === 'settings'
+                  ? nativeMacCopy.mac.remoteLoginManual
+                  : macRow.state === 'connecting' && macRow.action === 'enable_remote_login'
+                    ? copy.macReachPassword
+                    : copy.macReachLine)
               }
               mark={<span className="ak-appicon ak-appicon--sm flex items-center justify-center"><Laptop aria-hidden className="size-3.5" /></span>}
               name={copy.macReach(assistantName)}

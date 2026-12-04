@@ -33,15 +33,20 @@ export function matrixOrientationDecision(snapshot: GateSnapshot): boolean | nul
  */
 export function MatrixOrientationGate({
   bridge = window.atumMatrix,
+  onOpenChange,
   settled,
   snapshot
 }: {
   bridge?: Pick<MatrixUiBridge, 'orientation'>
+  /** Notifies the window while the orientation modal covers the shell underneath. */
+  onOpenChange?: (open: boolean) => void
   /** Main's first snapshot has arrived. */
   settled: boolean
   snapshot: GateSnapshot
 }) {
   const [open, setOpen] = useState(false)
+  const [handoff, setHandoff] = useState(false)
+  const [replaying, setReplaying] = useState(false)
   const decided = useRef(false)
   const decision = matrixOrientationDecision(snapshot)
 
@@ -55,13 +60,37 @@ export function MatrixOrientationGate({
     if (decision && atumWelcomeShouldPlay()) {
       // Seen once it shows: quitting halfway does not bring it back (Help replays it).
       markAtumWelcomeSeen()
+      setReplaying(false)
+      setHandoff(false)
       setOpen(true)
     }
   }, [decision, settled])
 
-  useEffect(() => bridge?.orientation?.onReplay(() => setOpen(true)), [bridge])
+  useEffect(() => bridge?.orientation?.onReplay(() => {
+    setReplaying(true)
+    setHandoff(false)
+    setOpen(true)
+  }), [bridge])
+
+  useEffect(() => {
+    onOpenChange?.(open && !handoff)
+
+    return () => onOpenChange?.(false)
+  }, [handoff, onOpenChange, open])
 
   return open ? (
-    <AtumOrientationCards greetingReady={Boolean(snapshot.firstRunGreetingReplyId)} onComplete={() => setOpen(false)} />
+    <AtumOrientationCards
+      greetingReady={Boolean(snapshot.firstRunGreetingReplyId)}
+      onComplete={() => {
+        setOpen(false)
+        setHandoff(false)
+        setReplaying(false)
+      }}
+      onHandoff={() => {
+        setHandoff(true)
+        onOpenChange?.(false)
+      }}
+      showGreetingStatus={!replaying && snapshot.firstRunWelcome === 'open'}
+    />
   ) : null
 }

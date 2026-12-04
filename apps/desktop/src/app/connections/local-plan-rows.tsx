@@ -1,11 +1,26 @@
 import { useEffect, useState } from 'react'
 
 import { setWorkActive } from '@/app/work/store'
+import { useI18n } from '@/i18n'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
 import { SettingsRow } from '@/matrix/settings-row'
 
 import type { MatrixWorkBridge } from '../../../shared/matrix-work'
 import { WORK_LOCAL_PLANS, type WorkLocalPlan, type WorkLocalPlanAuthAction, type WorkLocalPlanStates } from '../../../shared/work-local-plans'
+
+import { connectionsCopy, type ConnectionsWords } from './copy'
+
+const FREE_REQUESTS_LEFT_TODAY = /^(\d+) free requests left today$/u
+
+function formatAllowance(allowance: string | undefined, words: ConnectionsWords['localPlans']): string {
+  if (!allowance) {
+    return words.connectedOnThisMac
+  }
+
+  const match = FREE_REQUESTS_LEFT_TODAY.exec(allowance)
+
+  return match ? words.freeRequestsLeftToday(Number(match[1])) : allowance
+}
 
 interface LocalPlanRowsProps {
   bridge?: Pick<MatrixWorkBridge, 'readLocalPlans' | 'localPlanAction'> & Partial<Pick<MatrixWorkBridge, 'subscribe'>>
@@ -14,6 +29,9 @@ interface LocalPlanRowsProps {
 }
 
 export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsProps) {
+  const { locale } = useI18n()
+  const copy = connectionsCopy(locale)
+  const words = copy.localPlans
   const [states, setStates] = useState<WorkLocalPlanStates>({})
   const [busy, setBusy] = useState<WorkLocalPlan>()
   const [failed, setFailed] = useState<{ plan: WorkLocalPlan; detail: string }>()
@@ -49,7 +67,7 @@ export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsPro
       if (detail) {setFailed({ plan, detail })}
       else {setStates(await bridge.readLocalPlans?.() ?? {})}
     } catch {
-      setFailed({ plan, detail: action === 'logout' ? 'Couldn’t sign out. Try again.' : 'Setup didn’t finish. Try again.' })
+      setFailed({ plan, detail: action === 'logout' ? words.signOutFailed : words.setupFailed })
     } finally {
       setBusy(undefined)
     }
@@ -64,11 +82,11 @@ export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsPro
     const openRouter = plan === 'openrouter-free'
     const ready = state === 'ready'
     const line = failed?.plan === plan ? failed.detail
-      : state === 'ready' ? status?.allowance ?? 'Connected on this Mac'
-        : state === 'installing' ? 'Working on your connection…'
-          : openRouter && state === 'signed_out' ? 'For a few chats a day. Use a workspace without upstream provider keys.'
-            : state === 'not_installed' ? 'Install to use in Work'
-              : state === 'signed_out' ? 'Sign in to use in Work' : 'Checking availability…'
+      : state === 'ready' ? formatAllowance(status?.allowance, words)
+        : state === 'installing' ? words.working
+          : openRouter && state === 'signed_out' ? words.openRouterFreeHelp
+            : state === 'not_installed' ? words.installToUseInWork
+              : state === 'signed_out' ? words.signInToUseInWork : words.checkingAvailability
 
     return (
       <SettingsRow
@@ -77,10 +95,10 @@ export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsPro
             {plan === 'kiro' && !ready && state !== 'installing' ? (
               <>
                 <button className="ak-btn ak-btn--sm" disabled={busy !== undefined} onClick={() => void runAuth(plan, 'setup-google')} type="button">
-                  Sign in with Google
+                  {words.signInWithGoogle}
                 </button>
                 <button className="ak-btn ak-btn--sm" disabled={busy !== undefined} onClick={() => void runAuth(plan, 'setup-github')} type="button">
-                  Sign in with GitHub
+                  {words.signInWithGitHub}
                 </button>
               </>
             ) : (
@@ -95,13 +113,13 @@ export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsPro
                 }}
                 type="button"
               >
-                {ready ? manageLabel : state === 'installing' ? 'Setting up…'
-                  : state === 'not_installed' ? 'Install & sign in' : openRouter ? 'Connect' : 'Sign in'}
+                {ready ? manageLabel : state === 'installing' ? words.settingUp
+                  : state === 'not_installed' ? words.installAndSignIn : openRouter ? copy.connect : words.signIn}
               </button>
             )}
             {plan === 'copilot' && ready ? (
               <button className="ak-btn ak-btn--sm ak-btn--plain" disabled={busy !== undefined} onClick={() => void runAuth(plan, 'logout')} type="button">
-                Sign out
+                {words.signOut}
               </button>
             ) : null}
           </div>

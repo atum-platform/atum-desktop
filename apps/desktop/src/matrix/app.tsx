@@ -7813,13 +7813,16 @@ export function MatrixApp({
   // steps finish or the person chooses to continue.
   const identityId = snapshot.identity?.userId ?? null
   const [startupDoneFor, setStartupDoneFor] = useState<string | null>(null)
+  const [orientationOpen, setOrientationOpen] = useState(false)
   useEffect(() => {
     if (!identityId) {
       setStartupDoneFor(null)
+      setOrientationOpen(false)
     }
   }, [identityId])
   const finishStartup = useCallback(() => setStartupDoneFor(identityId), [identityId])
   const startupActive = Boolean(receivedSnapshot && identityId && startupDoneFor !== identityId)
+  const shellOrientationOpen = Boolean(identityId && !startupActive && orientationOpen)
 
   // The compact window is the auth step only; a signed-in account has the product window.
   useMatrixWindowMode({ identity: identityId, settled: receivedSnapshot })
@@ -7834,13 +7837,21 @@ export function MatrixApp({
         cloudOnly={cloudOnly}
         facts={facts}
         key={JSON.stringify(snapshot.identity)}
+        orientationOpen={shellOrientationOpen}
         settled={receivedSnapshot}
         snapshot={snapshot}
         startupActive={startupActive}
       />
       {startupActive && <MatrixStartupScreen onDone={finishStartup} snapshot={snapshot} />}
       {/* The first-run orientation, over the first chat once the launch hands over (orientation-gate.tsx). */}
-      {identityId && !startupActive && <MatrixOrientationGate key={identityId} settled={receivedSnapshot} snapshot={snapshot} />}
+      {identityId && !startupActive && (
+        <MatrixOrientationGate
+          key={identityId}
+          onOpenChange={setOrientationOpen}
+          settled={receivedSnapshot}
+          snapshot={snapshot}
+        />
+      )}
     </MatrixLanguageProvider>
   )
 }
@@ -7858,12 +7869,15 @@ interface MatrixPageTrip {
 function MatrixAccountView({
   cloudOnly,
   facts,
+  orientationOpen = false,
   settled,
   snapshot: projectedSnapshot,
   startupActive = false
 }: {
   cloudOnly: boolean
   facts: MatrixWindowFacts
+  /** The orientation modal is over the window: the shell underneath is inert. */
+  orientationOpen?: boolean
   settled: boolean
   snapshot: MatrixSnapshot
   /** The launch screen is over the window: nothing behind it is reachable or shown natively. */
@@ -9875,6 +9889,7 @@ function MatrixAccountView({
         inert={
           settingsOpen ||
           startupActive ||
+          orientationOpen ||
           profileEditorOpen ||
           assistantCardOpen ||
           paletteVisible ||

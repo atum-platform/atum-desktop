@@ -1,10 +1,15 @@
-import { act, fireEvent, render, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { I18nProvider, type Locale } from '@/i18n'
 
 import type { MatrixWorkProjection } from '../../../shared/matrix-work'
 import { WORK_LOCAL_PLANS, type WorkLocalPlan } from '../../../shared/work-local-plans'
 
+import { connectionsCopy } from './copy'
 import { LocalPlanRows } from './local-plan-rows'
+
+afterEach(cleanup)
 
 describe('local Work plans', () => {
   it('reads local providers after the first Work startup', async () => {
@@ -81,4 +86,105 @@ describe('local Work plans', () => {
     expect(localPlanAction).toHaveBeenCalledWith('copilot', 'logout')
     expect(await ui.findByRole('button', { name: 'Sign in' })).toBeTruthy()
   })
+
+  it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)('localizes all LocalPlanRows copy in %s', async (locale: Locale) => {
+    const copy = connectionsCopy(locale)
+    const words = copy.localPlans
+    let resolveRead!: (value: Partial<Record<WorkLocalPlan, { state: 'ready' | 'not_installed' | 'signed_out' }>>) => void
+
+    const pendingRead = new Promise<Partial<Record<WorkLocalPlan, { state: 'ready' | 'not_installed' | 'signed_out' }>>>(resolve => {
+      resolveRead = resolve
+    })
+
+    const readLocalPlans = vi.fn()
+      .mockReturnValueOnce(pendingRead)
+      .mockResolvedValue({
+        kiro: { state: 'not_installed' },
+        copilot: { state: 'ready' },
+        'openrouter-free': { state: 'signed_out' }
+      })
+
+    const localPlanAction = vi.fn()
+      .mockRejectedValueOnce(new Error('setup_boom'))
+      .mockRejectedValueOnce(new Error('logout_boom'))
+
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale={locale}>
+        <LocalPlanRows bridge={{ localPlanAction, readLocalPlans }} manageLabel={copy.manage} />
+      </I18nProvider>
+    )
+
+    const kiro = within(container.querySelector<HTMLElement>('[data-atum-connection="kiro"]')!)
+    const copilot = within(container.querySelector<HTMLElement>('[data-atum-connection="copilot"]')!)
+    const openrouter = within(container.querySelector<HTMLElement>('[data-atum-connection="openrouter-free"]')!)
+
+    // Initial checking state
+    expect(copilot.getByText(words.checkingAvailability)).toBeTruthy()
+    expect(kiro.getByRole('button', { name: words.signInWithGoogle })).toBeTruthy()
+    expect(kiro.getByRole('button', { name: words.signInWithGitHub })).toBeTruthy()
+    expect(openrouter.getByRole('button', { name: copy.connect })).toBeTruthy()
+
+    await act(async () => {
+      resolveRead({
+        kiro: { state: 'not_installed' },
+        copilot: { state: 'not_installed' },
+        'openrouter-free': { state: 'signed_out' }
+      })
+      await pendingRead
+    })
+
+    expect(openrouter.getByText(words.openRouterFreeHelp)).toBeTruthy()
+    expect(copilot.getByText(words.installToUseInWork)).toBeTruthy()
+    expect(copilot.getByRole('button', { name: words.installAndSignIn })).toBeTruthy()
+
+    // Rejected setup shows localized setupFailed copy
+    await act(async () => {
+      fireEvent.click(copilot.getByRole('button', { name: words.installAndSignIn }))
+    })
+    expect(copilot.getByText(words.setupFailed)).toBeTruthy()
+
+    // Focus refresh transitions copilot to ready; rejected logout shows localized signOutFailed copy
+    await act(async () => {
+      fireEvent.focus(window)
+    })
+    expect(copilot.getByRole('button', { name: words.signOut })).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(copilot.getByRole('button', { name: words.signOut }))
+    })
+    expect(copilot.getByText(words.signOutFailed)).toBeTruthy()
+
+    // Non-English locales must not fall back to English strings
+    if (locale !== 'en') {
+      expect(words.checkingAvailability).not.toBe(connectionsCopy('en').localPlans.checkingAvailability)
+      expect(words.installAndSignIn).not.toBe(connectionsCopy('en').localPlans.installAndSignIn)
+      expect(words.signInWithGoogle).not.toBe(connectionsCopy('en').localPlans.signInWithGoogle)
+      expect(words.signInWithGitHub).not.toBe(connectionsCopy('en').localPlans.signInWithGitHub)
+      expect(words.setupFailed).not.toBe(connectionsCopy('en').localPlans.setupFailed)
+    }
+  })
+
+  it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)(
+    'localizes OpenRouter Free daily request allowance in %s',
+    async (locale: Locale) => {
+      const copy = connectionsCopy(locale)
+
+      const readLocalPlans = vi.fn().mockResolvedValue({
+        'openrouter-free': { state: 'ready', allowance: '8 free requests left today' }
+      })
+
+      const { container } = render(
+        <I18nProvider configClient={null} initialLocale={locale}>
+          <LocalPlanRows bridge={{ localPlanAction: vi.fn(), readLocalPlans }} manageLabel={copy.manage} />
+        </I18nProvider>
+      )
+
+      const openrouter = within(container.querySelector<HTMLElement>('[data-atum-connection="openrouter-free"]')!)
+
+      expect(await openrouter.findByText(copy.localPlans.freeRequestsLeftToday(8))).toBeTruthy()
+
+      if (locale !== 'en') {
+        expect(copy.localPlans.freeRequestsLeftToday(8)).not.toBe('8 free requests left today')
+      }
+    }
+  )
 })

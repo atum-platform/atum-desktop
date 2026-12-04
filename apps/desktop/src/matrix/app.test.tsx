@@ -444,8 +444,9 @@ beforeEach(() => {
   resetFirstRunForTests()
   resetFirstRunGreetingForTests()
   Object.keys(window.localStorage).filter(key => key.startsWith('atum.first-run')).forEach(key => window.localStorage.removeItem(key))
-  // The first launch's story has its own tests; everything else starts past it.
+  // The first launch's story and first-run orientation have their own tests; everything else starts past them.
   window.localStorage.setItem('io.atum.welcome.played', '1')
+  window.localStorage.setItem('hermes.desktop.atum.welcomeSeen', 'true')
   window.localStorage.removeItem('io.atum.desktop.language.first')
   // Chat's right panel opens by default (layout r2 §2, its own test below); everything else starts closed.
   setMatrixRightPanel('chat', false)
@@ -10319,13 +10320,16 @@ describe("the first launch's story", () => {
     window.localStorage.removeItem('io.atum.welcome.played')
     fixture()
     await waitFor(() => expect(story()).not.toBeNull())
-    const signIn = screen.getByRole('button', { name: 'Continue with Google' })
+    const dialog = screen.getByRole('dialog', { name: 'Speak, and it becomes.' })
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    const signIn = window.document.querySelector<HTMLButtonElement>('[data-matrix-sign-in]')!
     expect(signIn.closest('[inert]')).toBeTruthy()
     // Skip is offered once the story has begun, never as an invisible control.
     expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull()
     fireEvent.click(await screen.findByRole('button', { name: 'Skip' }, { timeout: 3_000 }))
     await waitFor(() => expect(story()).toBeNull())
     expect(signIn.closest('[inert]')).toBeNull()
+    expect(window.document.activeElement).toBe(signIn)
     expect(window.localStorage.getItem('io.atum.welcome.played')).toBe('1')
     cleanup()
     fixture()
@@ -10333,12 +10337,74 @@ describe("the first launch's story", () => {
     expect(story()).toBeNull()
   })
 
-  it('skips with Escape', async () => {
+  it('skips with Escape, ignores composing or already-handled Escape, and hands focus to sign-in', async () => {
     window.localStorage.removeItem('io.atum.welcome.played')
     fixture()
     await waitFor(() => expect(story()).not.toBeNull())
-    fireEvent.keyDown(window, { key: 'Escape' })
+    const signIn = window.document.querySelector<HTMLButtonElement>('[data-matrix-sign-in]')!
+
+    const composing = new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, cancelable: true })
+    window.dispatchEvent(composing)
+    expect(story()?.hasAttribute('data-skipped')).toBe(false)
+
+    const handled = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    handled.preventDefault()
+    window.dispatchEvent(handled)
+    expect(story()?.hasAttribute('data-skipped')).toBe(false)
+
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    window.dispatchEvent(escape)
+    expect(escape.defaultPrevented).toBe(true)
     await waitFor(() => expect(story()).toBeNull())
+    expect(window.document.activeElement).toBe(signIn)
+  })
+
+  it('marks the shell layer inert while the orientation modal is open and restores it on dismiss', async () => {
+    let replay: (() => void) | undefined
+
+    const harness = fixture(async () => ({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'D' },
+      assistant: { userId: '@atum:test', deviceId: 'ATUM' },
+      domainEnabled: true,
+      hermes: 'ready',
+      assistantPath: 'local',
+      readiness: { phase: 'ready', since: 1 },
+      agentRoster: { state: 'ready', since: 1 },
+      firstRunWelcome: 'done',
+      roomId: '!room:test',
+      rooms: [
+        {
+          id: '!room:test',
+          name: 'Atum',
+          membership: 'join',
+          encrypted: true,
+          direct: true,
+          assistant: true
+        }
+      ],
+      messages: []
+    }))
+
+    harness.bridge.orientation = {
+      onReplay: listener => {
+        replay = listener
+
+        return () => { replay = undefined }
+      }
+    }
+
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-shell-layer]')?.hasAttribute('inert')).toBe(false), LAUNCH_OPENS)
+    expect(replay).toBeDefined()
+
+    act(() => replay?.())
+    expect(await screen.findByRole('dialog', { name: 'How Atum works' })).toBeTruthy()
+    expect(window.document.querySelector('[data-matrix-shell-layer]')?.hasAttribute('inert')).toBe(true)
+    expect(screen.queryByRole('status')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-shell-layer]')?.hasAttribute('inert')).toBe(false))
   })
 
   it('never plays for a signed-in start, a sign-in error, or before the first snapshot', async () => {

@@ -257,6 +257,14 @@ export function matrixGoogleFreeWarning(locale: Locale): string {
   return copy[locale].freeWarning
 }
 
+export function matrixGoogleAccountMismatch(locale: Locale): string {
+  return copy[locale].accountMismatch
+}
+
+export function matrixGoogleReconnect(locale: Locale): string {
+  return copy[locale].reconnect
+}
+
 export function MatrixGoogleFreeWarning({ className }: { className: string }) {
   const { locale } = useI18n()
 
