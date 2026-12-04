@@ -1147,6 +1147,20 @@ it('opens the shell after the bounded roster wait', () => {
   expect(matrixStartupBlocking(ready, 120_000)).toBe(false)
 })
 
+it('paints the saved roster during initial sync and removes it when the SDK is ready', () => {
+  const cachedRoster = [{ roomId: '!saved:test', slot: 'chat' as const, name: 'Saved chat' }]
+  const draw = (state: MatrixSnapshot['state']) => (
+    <I18nProvider configClient={null} initialLocale="en">
+      <MatrixStartupScreen onDone={vi.fn()} snapshot={{ ...base, state, cachedRoster: state === 'ready' ? undefined : cachedRoster }} />
+    </I18nProvider>
+  )
+  const view = render(draw('connecting'))
+  expect(screen.getByText('Saved chats · Syncing…')).toBeTruthy()
+  expect(screen.getByText('Saved chat')).toBeTruthy()
+  view.rerender(draw('ready'))
+  expect(screen.queryByText('Saved chat')).toBeNull()
+})
+
 it('keeps a failed roster on the existing launch with a retry instead of claiming missing setup', () => {
   const failed: MatrixSnapshot = { ...base, readiness: { phase: 'ready', since: 1 }, agentRoster: { state: 'unavailable', since: 1 } }
   render(<I18nProvider configClient={null} initialLocale="en"><MatrixStartupScreen onDone={vi.fn()} snapshot={failed} /></I18nProvider>)

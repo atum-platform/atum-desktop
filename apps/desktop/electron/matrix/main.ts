@@ -138,7 +138,7 @@ import { appBotTurnRefusal } from '../../shared/matrix-app-bot-failure'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import { matrixApprovalCopy } from '../../shared/matrix-approval-copy'
 import { checkAssistantName, isAssistantNameLocked } from '../../shared/matrix-assistant-name'
-import { isAssistantRoom, usableAgentRoom } from '../../shared/matrix-assistant-room'
+import { isAssistantRoom, MATRIX_ASSISTANT_ROOM_TYPE, usableAgentRoom } from '../../shared/matrix-assistant-room'
 import { matrixAuxiliaryConfirmationCopy } from '../../shared/matrix-auxiliary-copy'
 import {
   MATRIX_CHECK_IN_JOB_ID,
@@ -174,6 +174,7 @@ import { MATRIX_GOOGLE_PROTECTED_MODEL } from '../../shared/matrix-google-tools'
 import { matrixGroupAudience, matrixGroupMode } from '../../shared/matrix-group-room'
 import { formatMatrixHandleDiagnostic } from '../../shared/matrix-handle-diagnostic'
 import { MatrixInterimMessages } from '../../shared/matrix-interim-messages'
+import { matrixBlockableInviter } from '../../shared/matrix-invitation'
 import {
   isMatrixInviteDeepLinkCandidate,
   MATRIX_INVITE_LINK_IPC
@@ -938,6 +939,7 @@ import { fetchMatrixReporting } from './reporting-transport'
 import { recoverMatrixResult } from './result-recovery'
 import { MatrixRetiredAgentRooms } from './retired-agent-rooms'
 import { MatrixRosterRecovery, type MatrixRosterScope, refreshMatrixRosterOnWake } from './roster-recovery'
+import { MatrixRosterSnapshotCache } from './roster-snapshot-cache'
 import { drainMatrixRuntimes, MATRIX_RUNTIME_DRAIN_TIMEOUT_MS } from './runtime-drain'
 import { matrixRuntimeFailureCode, selectMatrixHermesRuntime, selectMatrixLocalBrainProcess } from './runtime-selection'
 import {
@@ -5419,6 +5421,18 @@ let agentCleanupRequired = false
 /** Set once this launch, or this sign-in, has tried to finish an old sign-out's revocations. */
 let orphanedEnrollmentsTried = false
 let state: MatrixSnapshot = { state: 'signed_out', identity: null, rooms: [], roomId: null, messages: [], error: null }
+let rosterSnapshotCache: MatrixRosterSnapshotCache | undefined
+let cachedRoster: MatrixSnapshot['cachedRoster']
+
+/** Saved roster rows for a cold launch. A launch's signed-out first frames keep them; an ended
+ * session, a pending sign-out or another account erases them (an explicit sign-out clears them first). */
+function cachedRosterView(snapshot: MatrixSnapshot): MatrixSnapshot['cachedRoster'] {
+  if (['matrix_session_ended', 'matrix_account_mismatch', 'matrix_sign_out_pending'].includes(snapshot.error ?? '')) {
+    rosterSnapshotCache?.clear()
+  }
+
+  return rosterSnapshotCache?.view(snapshot)
+}
 let protectedFolderDeniedOwner: string | undefined
 
 function noteProtectedFolderDenied(): void {
@@ -7399,6 +7413,7 @@ function publish(next: MatrixSnapshot) {
     officialAccounts: official?.accounts,
     founder: matrixFounderView(official, next.founderChat, next.identity?.userId)
   }
+  cachedRoster = cachedRosterView(state)
 
   if (!state.identity && !closing && account) {
     emailSignIn.want()
@@ -7428,7 +7443,7 @@ function publish(next: MatrixSnapshot) {
   if (ui && !ui.isDestroyed()) {
     applyMatrixDisplayZoom(ui.webContents, state)
     // Main keeps the rooms' own claims; the window only sees a company channel the directory confirms.
-    ui.webContents.send(channel.snapshot, companyProjection(state))
+    ui.webContents.send(channel.snapshot, { ...companyProjection(state), cachedRoster })
   }
 
   if (state.identity && state.state === 'ready') {
@@ -18280,6 +18295,11 @@ async function start() {
     new EncryptedStore(path.join(app.getPath('userData'), 'device', 'device-isolation.json'), safeStorage)
   )
   outcomeStore = new EncryptedStore(path.join(app.getPath('userData'), 'outcomes.json'), safeStorage)
+  if (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend?.() !== 'basic_text') {
+    rosterSnapshotCache = new MatrixRosterSnapshotCache(
+      new EncryptedStore(path.join(app.getPath('userData'), 'device', 'matrix-roster.json'), safeStorage)
+    )
+  }
   pendingMatrixDrafts = new PendingMatrixDrafts(
     new EncryptedStore(path.join(app.getPath('userData'), 'drafts.pending.json'), safeStorage)
   )
@@ -22717,6 +22737,7 @@ async function start() {
         // The pull answers with the same projection as the push (a reload must not unhide a spoof).
         return {
           ...companyProjection(state),
+          cachedRoster,
           domainEnabled: Boolean(config.domain),
           companyWorkspaceEnabled: Boolean(config.companyWorkspace && config.domain),
           companyDriveFilesEnabled: Boolean(config.companyDriveFiles && config.companyWorkspace && config.domain),
@@ -25816,6 +25837,24 @@ async function start() {
 
         const input = parseMatrixCommand(request.command)
 
+        // Presentation rows for the next cold launch: main scopes them to its own ready account
+        // and verifies room ownership and encryption status against live room state before persisting.
+        if (input.kind === 'cacheRoster') {
+          const saved = rosterSnapshotCache?.save(state, input.rows) ?? false
+
+          return { saved }
+        }
+
+        if (
+          input.kind === 'declineAndBlock' &&
+          ((officialAccounts && !officialAccounts.snapshot()) ||
+            !matrixBlockableInviter(state, input.userId) ||
+            allAgents().some(each => each.userId === input.userId) ||
+            state.rooms.find(room => room.id === input.roomId)?.roomType === MATRIX_ASSISTANT_ROOM_TYPE)
+        ) {
+          throw new Error('matrix_block_refused')
+        }
+
         if (input.kind === 'rosterMessageSearch') {
           const owner = hosts.get('human')
 
@@ -25913,7 +25952,8 @@ async function start() {
           input.kind === 'discoverApps' ||
           input.kind === 'notesSelfOpen' ||
           ((input.kind === 'select' || input.kind === 'selectSearchEvent') && input.roomId !== state.roomId) ||
-          ((input.kind === 'leave' || input.kind === 'forget') && input.roomId === state.roomId)
+          ((input.kind === 'leave' || input.kind === 'declineAndBlock' || input.kind === 'forget') &&
+            input.roomId === state.roomId)
         ) {
           documents.closePreviews()
         }
@@ -26112,7 +26152,7 @@ async function start() {
           return changeAgentConversation(agent, input.action, input.roomId)
         }
 
-        if (AGENT_ONE_CONVERSATION && (input.kind === 'leave' || input.kind === 'forget')) {
+        if (AGENT_ONE_CONVERSATION && (input.kind === 'leave' || input.kind === 'declineAndBlock' || input.kind === 'forget')) {
           const agent = agentOfRoom(input.roomId)
 
           if (agent && owner) {
@@ -26611,6 +26651,8 @@ async function start() {
           }
 
           case 'signOut': {
+            // The saved roster goes first: a sign-out that fails later is retried, never left readable.
+            rosterSnapshotCache?.clear()
             ownerDeviceRepair = undefined
             resetDeviceControlReadyChecks()
             deviceControlOwner = undefined
@@ -26782,6 +26824,7 @@ async function start() {
         if (request.kind === 'signOut') {
           // Vault read/write can fail before closeDevice is reached. Local SDK
           // access still closes; never let its next snapshot undo pending logout.
+          rosterSnapshotCache?.clear()
           await retireWork()
           await stopSdk()
           await forgetAgents()
@@ -26841,6 +26884,7 @@ async function start() {
     // A session the sign-in server ended opens straight on the compact sign-in, saying so.
     state = matrixSessionEndedSnapshot(state)
   }
+  cachedRoster = cachedRosterView({ ...state, homeserver: config.server })
 
   await ui.loadURL(UI_URL)
   // Shown once the renderer has drawn that first screen and asked for its size (compact for
@@ -26965,7 +27009,10 @@ if (stagedRecovery === 'exiting') {
   // Known the moment a quit is asked for, before the quit handler's asynchronous shutdown
   // sets `closing`: a launch the person or macOS ends is not a failure (startup-end.ts).
   const quitRequested = trackMatrixQuit(app)
-  app.on('before-quit', () => workspaceStartup?.stop())
+  app.on('before-quit', () => {
+    workspaceStartup?.stop()
+    rosterSnapshotCache?.flush()
+  })
   app.on(
     'before-quit',
     createMatrixQuitHandler(

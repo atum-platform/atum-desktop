@@ -12,7 +12,7 @@ import type { MatrixExecutionPolicyView } from '../../shared/execution-policy'
 import { parseExecutionPolicySnapshot, parseExecutionStatusSnapshot } from '../../shared/execution-policy'
 import policyFixture from '../../shared/execution-policy/fixtures/execution-policy/v1/fixtures/policy-saved.response.json'
 import statusFixture from '../../shared/execution-policy/fixtures/execution-policy/v1/fixtures/status-working.response.json'
-import type { MatrixRoom, MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
+import type { MatrixCachedRosterRow, MatrixRoom, MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import { PRIMARY_ASSISTANT_KEEPS_NAME } from '../../shared/matrix-assistant-name'
@@ -154,6 +154,312 @@ function rightClick(element: HTMLElement) {
 }
 
 describe('MatrixRosterConversations', () => {
+  it('starts Requests expanded with triage details, anti-spoof assistant badges, preserved marks, and filter hiding', () => {
+    bindMatrixHandleOwner(owner)
+    rememberMatrixHandle('@carol:test', 'carol_design')
+    const snapshot = readySnapshot()
+    snapshot.officialAccounts = [{ userId: '@moon:test', tier: 'official' }]
+    snapshot.rooms.push(
+      {
+        id: '!human:test',
+        name: 'Design sync',
+        membership: 'invite',
+        encrypted: false,
+        inviterId: '@carol:test',
+        inviterName: 'Carol'
+      },
+      {
+        id: '!spoof:test',
+        name: 'Federated spoof',
+        membership: 'invite',
+        encrypted: false,
+        inviterId: '@agent-friend:evil.org',
+        inviterName: 'Fake Assistant'
+      },
+      {
+        id: '!agent:test',
+        name: 'Assistant request',
+        membership: 'invite',
+        encrypted: false,
+        inviterId: '@moon:test'
+      }
+    )
+    const { command, view } = setup(snapshot)
+    const disclosure = view.container.querySelector('details[data-matrix-requests]') as HTMLElement
+    expect(disclosure.hasAttribute('open')).toBe(true)
+    expect(within(disclosure).getByText('Requests (3)')).toBeTruthy()
+    // Human invites show sender name + @handle or MXID for triage.
+    expect(within(disclosure).getByText('Carol · @carol_design')).toBeTruthy()
+    expect(within(disclosure).getByText('Fake Assistant · @agent-friend:evil.org')).toBeTruthy()
+    // Only known local registered agents/bots earn "From an assistant", never federated @agent-* lookalikes.
+    const badges = within(disclosure).getAllByText('From an assistant')
+    expect(badges).toHaveLength(1)
+    expect(badges[0]?.className).not.toContain('bg-amber-500/15')
+    // Official/verified mark is preserved alongside the attribution badge.
+    const agentRow = disclosure.querySelector('[data-matrix-room="!agent:test"]')!
+    expect(agentRow.querySelector('[data-request-attribution]')).toBeTruthy()
+    expect(agentRow.querySelector('[data-verified-mark]')).toBeTruthy()
+
+    fireEvent.click(within(disclosure).getByRole('button', { name: 'Assistant request' }))
+    expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: '!agent:test' })
+  })
+
+  it('hides Requests under incompatible filters like Favourites', () => {
+    const snapshot = readySnapshot()
+    snapshot.rooms[0]!.favourite = true
+    snapshot.rooms.push({
+      id: '!human:test',
+      name: 'Human request',
+      membership: 'invite',
+      encrypted: false,
+      inviterId: '@bob:test'
+    })
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixRosterConversations
+          assistantOpening={false}
+          fail={vi.fn()}
+          filter="favourites"
+          onOpen={vi.fn()}
+          openAgentChat={vi.fn()}
+          openAssistant={vi.fn()}
+          snapshot={snapshot}
+        />
+      </I18nProvider>
+    )
+    expect(view.container.querySelector('details[data-matrix-requests]')).toBeNull()
+  })
+
+  it('renders cached rows in the live MatrixRoomRow layout without actions, labels a failed sync, and replaces them with live rows', () => {
+    const live = readySnapshot()
+    const cachedRoster = [
+      {
+        roomId: '!cached:test',
+        slot: 'chat' as const,
+        name: 'Cached conversation',
+        unreadNotifications: 2,
+        preview: { at: 1, kind: 'text' as const, own: false, text: 'Saved last message' }
+      }
+    ]
+    const connecting: MatrixSnapshot = { ...live, state: 'connecting', rooms: [], cachedRoster }
+    const roster = setup(connecting, '')
+    expect(screen.getByText('Saved chats · Syncing…')).toBeTruthy()
+    expect(screen.getByText('Saved last message')).toBeTruthy()
+    const cachedButton = screen.getByRole('button', { name: 'Cached conversation' })
+    expect(cachedButton.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(cachedButton)
+    expect(roster.command).not.toHaveBeenCalled()
+
+    roster.search('does not match', { ...connecting, state: 'error', error: 'matrix_sdk_start_failed' })
+    expect(screen.getByText('Saved chats · Sync unavailable')).toBeTruthy()
+    expect(screen.queryByText('No results')).toBeNull()
+    roster.search('', { ...live, cachedRoster })
+    expect(screen.queryByText('Cached conversation')).toBeNull()
+  })
+
+  it('persists live display rows through onCacheRoster without encrypted preview text', () => {
+    const snapshot = readySnapshot()
+    snapshot.rooms.push({
+      id: '!secret:test',
+      name: 'Secret chat',
+      membership: 'join',
+      encrypted: true,
+      lastActiveAt: 100,
+      preview: { kind: 'text', own: false, at: 100, text: 'Top secret text', sender: 'Bob' }
+    })
+    const onCacheRoster = vi.fn(async (_rows: MatrixCachedRosterRow[]) => ({ saved: true }))
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixRosterConversations
+          assistantOpening={false}
+          fail={vi.fn()}
+          onCacheRoster={onCacheRoster}
+          onOpen={vi.fn()}
+          openAgentChat={vi.fn()}
+          openAssistant={vi.fn()}
+          snapshot={snapshot}
+        />
+      </I18nProvider>
+    )
+    expect(onCacheRoster).toHaveBeenCalledOnce()
+    const saved = onCacheRoster.mock.calls[0]?.[0] ?? []
+    const secret = saved.find(row => row.roomId === '!secret:test')
+    expect(secret).toBeTruthy()
+    expect(secret?.preview?.text).toBeUndefined()
+    expect(secret?.preview?.sender).toBeUndefined()
+  })
+
+  it('retries persisting the same roster payload after a transient cacheRoster rejection', async () => {
+    const snapshot = readySnapshot()
+    const persisted: unknown[] = []
+    const onCacheRoster = vi
+      .fn<(rows: unknown[]) => Promise<{ saved: boolean }>>()
+      .mockRejectedValueOnce(new Error('matrix_not_ready'))
+      .mockImplementation(async rows => {
+        persisted.push(rows)
+
+        return { saved: true }
+      })
+
+    const renderView = (nextSnapshot: MatrixSnapshot) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixRosterConversations
+          assistantOpening={false}
+          fail={vi.fn()}
+          onCacheRoster={onCacheRoster}
+          onOpen={vi.fn()}
+          openAgentChat={vi.fn()}
+          openAssistant={vi.fn()}
+          snapshot={nextSnapshot}
+        />
+      </I18nProvider>
+    )
+
+    const view = render(renderView(snapshot))
+    expect(onCacheRoster).toHaveBeenCalledTimes(1)
+
+    // Let the first transient rejection settle; payload must NOT be recorded as persisted.
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(persisted).toHaveLength(0)
+
+    // Next render with the identical roster payload retries cleanly and persists once.
+    view.rerender(renderView({ ...snapshot }))
+    await waitFor(() => expect(onCacheRoster).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(persisted).toHaveLength(1))
+
+    // Once resolved cleanly, subsequent renders with the same payload do not re-send.
+    view.rerender(renderView({ ...snapshot }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(onCacheRoster).toHaveBeenCalledTimes(2)
+  })
+
+  it('reconciles an A -> B -> A transition while B is in flight so A is persisted after B settles', async () => {
+    const makeSnapshot = (name: string): MatrixSnapshot => {
+      const base = readySnapshot()
+
+      return {
+        ...base,
+        rooms: [
+          ...base.rooms,
+          { id: '!chat:test', name, membership: 'join', encrypted: false, lastActiveAt: 100 }
+        ]
+      }
+    }
+
+    const deferreds: Array<{ rows: MatrixCachedRosterRow[]; resolve: (result: { saved: boolean }) => void }> = []
+    const persistedNames: string[] = []
+    const onCacheRoster = vi.fn((rows: MatrixCachedRosterRow[]) => new Promise<{ saved: boolean }>(resolve => {
+      deferreds.push({
+        rows,
+        resolve: result => {
+          if (result.saved) {
+            const chat = rows.find(row => row.roomId === '!chat:test')
+            if (chat) {
+              persistedNames.push(chat.name)
+            }
+          }
+          resolve(result)
+        }
+      })
+    }))
+
+    const renderView = (nextSnapshot: MatrixSnapshot) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixRosterConversations
+          assistantOpening={false}
+          fail={vi.fn()}
+          onCacheRoster={onCacheRoster}
+          onOpen={vi.fn()}
+          openAgentChat={vi.fn()}
+          openAssistant={vi.fn()}
+          snapshot={nextSnapshot}
+        />
+      </I18nProvider>
+    )
+
+    // 1. Main accepts A.
+    const view = render(renderView(makeSnapshot('Chat A')))
+    expect(onCacheRoster).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      deferreds[0]!.resolve({ saved: true })
+      await Promise.resolve()
+    })
+    expect(persistedNames).toEqual(['Chat A'])
+
+    // 2. Renderer submits B (stays in flight).
+    view.rerender(renderView(makeSnapshot('Chat B')))
+    expect(onCacheRoster).toHaveBeenCalledTimes(2)
+
+    // 3. Before B resolves, roster reverts back to A: single in-flight writer waits for B.
+    view.rerender(renderView(makeSnapshot('Chat A')))
+    expect(onCacheRoster).toHaveBeenCalledTimes(2)
+
+    // 4. B resolves saved: true -> reconciliation immediately persists A next.
+    await act(async () => {
+      deferreds[1]!.resolve({ saved: true })
+      await Promise.resolve()
+    })
+    expect(persistedNames).toEqual(['Chat A', 'Chat B'])
+    expect(onCacheRoster).toHaveBeenCalledTimes(3)
+    expect(deferreds[2]!.rows.find(row => row.roomId === '!chat:test')?.name).toBe('Chat A')
+
+    await act(async () => {
+      deferreds[2]!.resolve({ saved: true })
+      await Promise.resolve()
+    })
+    expect(persistedNames).toEqual(['Chat A', 'Chat B', 'Chat A'])
+    expect(onCacheRoster).toHaveBeenCalledTimes(3)
+  })
+
+  it('retries when main returns saved: false after skipping an unhealthy snapshot', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const snapshot = readySnapshot()
+      const onCacheRoster = vi
+        .fn<(rows: MatrixCachedRosterRow[]) => Promise<{ saved: boolean }>>()
+        .mockResolvedValueOnce({ saved: false })
+        .mockResolvedValueOnce({ saved: true })
+
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <MatrixRosterConversations
+            assistantOpening={false}
+            fail={vi.fn()}
+            onCacheRoster={onCacheRoster}
+            onOpen={vi.fn()}
+            openAgentChat={vi.fn()}
+            openAssistant={vi.fn()}
+            snapshot={snapshot}
+          />
+        </I18nProvider>
+      )
+
+      expect(onCacheRoster).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      // Backoff timer retries cleanly because saved: false did not advance lastAcceptedKey.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000)
+      })
+      expect(onCacheRoster).toHaveBeenCalledTimes(2)
+
+      // Once saved: true is returned, no further retries fire.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      expect(onCacheRoster).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('shows an assistant handle below its name in search and finds it by handle', () => {
     bindMatrixHandleOwner(owner)
     rememberMatrixHandle('@moon:test', 'wendy_helper_bot')

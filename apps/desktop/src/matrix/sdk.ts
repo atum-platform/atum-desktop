@@ -200,7 +200,7 @@ import { matrixGoogleFencePublisher, observeMatrixGoogleFence } from './google-f
 import { readGroupRecent } from './group-recent'
 import { readGroupSettled } from './group-settled'
 import { watchMatrixGroupTurns } from './group-turns'
-import { changeIgnoredUser, ignoredInvitation } from './ignore'
+import { changeIgnoredUser, ignoredInvitation, matrixInvitationSender } from './ignore'
 import { scanMatrixInvocations, watchMatrixInvocations } from './invocation-listener'
 import { discoveryReport } from './joined-room-discovery'
 import { matrixLinkPreviews } from './link-preview-media'
@@ -1034,7 +1034,12 @@ export async function startMatrixSdk(
       // IPC preserves send order. Publish current membership/preferences before
       // an alert, rather than making native consume the prior 40ms projection.
       snapshot()
-      offerNotification({ ...hint, sound: hint.sound && displayPreferences.snapshot(true).sound?.value === true })
+      // An invitation and an invited room's timeline stay silent: only a joined chat may chime.
+      offerNotification({
+        ...hint,
+        sound: hint.sound && client.getRoom(hint.roomId)?.getMyMembership() === 'join' &&
+          displayPreferences.snapshot(true).sound?.value === true
+      })
     },
     () => notificationPolicy.snapshot(state === 'ready'),
     id => privateCosNotificationRoomIds.has(id)
@@ -1053,9 +1058,13 @@ export async function startMatrixSdk(
   const threadRooms = new Set<Room>()
 
   const plainConfirmed = (room: Room): boolean => {
+    if (!plainRoom(room)) {
+      return false
+    }
+
     const known = plainVerdicts.get(room.roomId)
 
-    if (known === undefined && plainRoom(room)) {
+    if (known === undefined) {
       plainVerdicts.set(room.roomId, 'asking')
       void plainRoomAnswer(client, room).then(plain => {
         if (plain === undefined) {
@@ -1065,10 +1074,7 @@ export async function startMatrixSdk(
         }
 
         plainVerdicts.set(room.roomId, plain)
-
-        if (plain) {
-          changed()
-        }
+        changed()
       })
     }
 
@@ -1215,9 +1221,11 @@ export async function startMatrixSdk(
       .map(r => {
         const appBot = appBots.get(r.roomId)
         const roomTyping = r.getMyMembership() === 'join' ? typingIn(r, ignored) : undefined
+        const plain = plainConfirmed(r)
+        const encryptionPending = !plain && !r.hasEncryptionStateEvent() && plainVerdicts.get(r.roomId) !== false
 
         return {
-          ...conversationRoom(client, r, roster),
+          ...conversationRoom(client, r, { ...roster, plainConfirmed: plain, encryptionPending }),
           conversation: projectedConversationMarker(r, configuration.userId),
           conversationOwnerId: configuration.userId,
           ...(roomTyping?.length ? { typing: roomTyping } : {}),
@@ -1355,7 +1363,7 @@ export async function startMatrixSdk(
       room && history && state === 'ready' && !degraded && !focus && !hasVisibleMessages &&
       projected && isAssistantRoom(projected, configuration.userId, peer?.userId) &&
       !timelineReachesStart(historyEvents, history.limit, history.timeline.getPaginationToken(Direction.Backward)) &&
-      (projected.encrypted || plainConfirmed(room))
+      (room.hasEncryptionStateEvent() || plainConfirmed(room) || plainVerdicts.get(room.roomId) === false)
     ) {
       void recoverEmptyAssistantTimeline(room, history).catch(() => {})
     }
@@ -4011,6 +4019,7 @@ export async function startMatrixSdk(
         snapshot()
 
         return null
+      case 'declineAndBlock':
       case 'leave': {
         const revision = selectionRevision
         const room = client.getRoom(command.roomId)
@@ -4019,7 +4028,38 @@ export async function startMatrixSdk(
           throw new Error('matrix_membership_required')
         }
 
-        await client.leave(command.roomId)
+        if (command.kind === 'declineAndBlock') {
+          const current = () => !stopped && state === 'ready' && client.getRoom(command.roomId) === room &&
+            matrixInvitationSender(client, room) === command.userId
+
+          if (changingIgnore || !current()) {
+            throw new Error('matrix_ignore_unavailable')
+          }
+
+          // Self or an assistant's room is never answered by blocking (main refuses known agents/bots/officials too).
+          if (command.userId === client.getSafeUserId() || room.getType() === MATRIX_ASSISTANT_ROOM_TYPE) {
+            throw new Error('matrix_block_refused')
+          }
+
+          changingIgnore = true
+
+          try {
+            // Block first: if declining then fails, protection against this sender still holds.
+            await changeIgnoredUser(client, command.userId, true, current)
+
+            if (!current()) {
+              throw new Error('matrix_invitation_blocked_not_declined')
+            }
+
+            await client.leave(command.roomId).catch(() => {
+              throw new Error('matrix_invitation_blocked_not_declined')
+            })
+          } finally {
+            changingIgnore = false
+          }
+        } else {
+          await client.leave(command.roomId)
+        }
 
         if (!stopped && selectionRevision === revision && roomId === command.roomId) {
           roomId = null

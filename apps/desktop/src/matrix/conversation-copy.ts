@@ -1,5 +1,7 @@
 import { type Locale, useI18n } from '@/i18n'
 
+import { DEFAULT_DESKTOP_LOCALE, isDesktopLocale } from '../../shared/desktop-locale'
+
 const en = {
   /** Someone who set no name and whose @handle is not known here. */
   unnamed: 'Atum user',
@@ -13,6 +15,12 @@ const en = {
   confirmLeave: 'Confirm leave',
   decline: 'Decline invitation',
   confirmDecline: 'Confirm decline',
+  declineAndBlock: 'Decline & block',
+  confirmDeclineAndBlock: 'Decline & block sender?',
+  declineAndBlockNotice: (sender: string) =>
+    `Decline this invitation and block ${sender}? You won’t see their messages or future invites, and they aren’t told.`,
+  declineAndBlockPartial:
+    'The sender is now blocked and their invitations are hidden here, but declining the invitation failed. You can manage blocked people in Settings.',
   accept: 'Accept invitation',
   historyNotice: 'Leaving or removal stops future participation. Messages already received cannot be taken back.',
   noMembership: 'You are no longer a member. Previously received messages remain readable.',
@@ -36,6 +44,12 @@ const copies: Record<Locale, typeof en> = {
     confirmLeave: 'Xác nhận rời',
     decline: 'Từ chối lời mời',
     confirmDecline: 'Xác nhận từ chối',
+    declineAndBlock: 'Từ chối và chặn',
+    confirmDeclineAndBlock: 'Từ chối và chặn người gửi?',
+    declineAndBlockNotice: sender =>
+      `Từ chối lời mời này và chặn ${sender}? Bạn sẽ không thấy tin nhắn hay lời mời sau này của họ, và họ không được thông báo.`,
+    declineAndBlockPartial:
+      'Người gửi đã bị chặn và lời mời của họ đã được ẩn tại đây, nhưng chưa từ chối được lời mời. Bạn có thể quản lý người đã chặn trong Cài đặt.',
     accept: 'Chấp nhận lời mời',
     historyNotice: 'Rời hoặc bị xóa sẽ ngừng tham gia về sau. Không thể thu hồi tin nhắn đã nhận.',
     noMembership: 'Bạn không còn là thành viên. Vẫn có thể đọc tin nhắn đã nhận trước đó.',
@@ -56,6 +70,12 @@ const copies: Record<Locale, typeof en> = {
     confirmLeave: '退出を確定',
     decline: '招待を辞退',
     confirmDecline: '辞退を確定',
+    declineAndBlock: '辞退してブロック',
+    confirmDeclineAndBlock: '辞退して送信者をブロックしますか？',
+    declineAndBlockNotice: sender =>
+      `この招待を辞退し、${sender} をブロックしますか？相手のメッセージや今後の招待は表示されず、相手には通知されません。`,
+    declineAndBlockPartial:
+      '送信者はブロックされ、招待はここで非表示になりましたが、招待の辞退に失敗しました。ブロックした相手は設定から管理できます。',
     accept: '招待を承認',
     historyNotice: '退出や削除で今後の参加は停止します。受信済みのメッセージは取り消せません。',
     noMembership: 'この会話のメンバーではありません。受信済みのメッセージは引き続き読めます。',
@@ -76,6 +96,12 @@ const copies: Record<Locale, typeof en> = {
     confirmLeave: '确认离开',
     decline: '拒绝邀请',
     confirmDecline: '确认拒绝',
+    declineAndBlock: '拒绝并屏蔽',
+    confirmDeclineAndBlock: '拒绝并屏蔽发送者？',
+    declineAndBlockNotice: sender =>
+      `拒绝此邀请并屏蔽 ${sender}？你将看不到对方的消息和后续邀请，对方也不会收到通知。`,
+    declineAndBlockPartial:
+      '已屏蔽发送者并在此隐藏其邀请，但拒绝邀请失败。你可以在设置中管理已屏蔽的人。',
     accept: '接受邀请',
     historyNotice: '离开或移除会停止今后的参与。已收到的消息无法收回。',
     noMembership: '您已不再是成员，仍可阅读以前收到的消息。',
@@ -95,6 +121,12 @@ const copies: Record<Locale, typeof en> = {
     confirmLeave: '確認離開',
     decline: '拒絕邀請',
     confirmDecline: '確認拒絕',
+    declineAndBlock: '拒絕並封鎖',
+    confirmDeclineAndBlock: '拒絕並封鎖寄件者？',
+    declineAndBlockNotice: sender =>
+      `拒絕此邀請並封鎖 ${sender}？你將看不到對方的訊息和後續邀請，對方也不會收到通知。`,
+    declineAndBlockPartial:
+      '已封鎖寄件者並在此隱藏其邀請，但拒絕邀請失敗。你可以在設定中管理已封鎖的人。',
     accept: '接受邀請',
     historyNotice: '離開或移除會停止今後的參與。已收到的訊息無法收回。',
     noMembership: '您已不再是成員，仍可閱讀以前收到的訊息。',
@@ -102,6 +134,10 @@ const copies: Record<Locale, typeof en> = {
     error: '無法完成操作。輸入已保留，請檢查連線後重試。',
     directMapping: '對話已建立，但私訊標籤未能儲存。請使用現有房間，不要再次建立。'
   }
+}
+
+export function conversationCopy(locale: string) {
+  return copies[isDesktopLocale(locale) ? locale : DEFAULT_DESKTOP_LOCALE]
 }
 
 export function useConversationCopy() {

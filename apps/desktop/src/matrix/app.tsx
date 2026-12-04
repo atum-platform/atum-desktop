@@ -104,6 +104,7 @@ import {
   MATRIX_MAX_FILE_BYTES,
   MATRIX_MAX_TURN_INPUTS,
   type MatrixAgentView,
+  type MatrixCacheRosterResult,
   type MatrixInvocationResult,
   type MatrixMember,
   type MatrixMembershipLine,
@@ -519,7 +520,7 @@ import {
 } from './roster-filter'
 import { MatrixRosterFilterButton } from './roster-filter-button'
 import { type MatrixRosterHit, MatrixRosterMessageResults, useRosterSearchCopy } from './roster-message-results'
-import { matrixPrimaryAgentName, matrixRosterAgentName, projectMatrixRoster } from './roster-model'
+import { matrixPrimaryAgentName, matrixRosterAgentName, type MatrixRosterProjection, projectMatrixRoster } from './roster-model'
 import { matrixAgentConversationRoom } from './roster-preview'
 import { roomTypingUsers } from './roster-working'
 import { $matrixDeviceToShow, VerificationPrompt } from './security-panel'
@@ -6374,7 +6375,9 @@ function Conversation({
               typing={Boolean(agentTyping)}
             />
           )}
-          {room.membership !== 'join' && <ConversationMembership room={room} snapshot={snapshot} />}
+          {room.membership !== 'join' && (
+            <ConversationMembership onPartialFailure={fail} room={room} snapshot={snapshot} />
+          )}
           {room.membership === 'join' && !notesSelfKnownRoom && (room.successor || room.predecessor) && (
             <RoomUpgradeBand key={room.id} room={room} snapshot={snapshot} />
           )}
@@ -7573,7 +7576,7 @@ function MatrixRoster({
                   <span className="line-clamp-2 block text-sm text-(--atum-ink)">{result.file?.name ?? result.snippet}</span></span>
               </button>)}
             </section>}
-            {searchScope === 'device' && activeSearch && !globalSearching && !hits.length && (
+            {searchScope === 'device' && activeSearch && snapshot.state === 'ready' && !globalSearching && !hits.length && (
               <EmptyState className="min-h-32 px-3 text-(--atum-ink)" description={t.atum.roster.emptySearchHint}
                 title={t.atum.roster.emptySearch} />
             )}
@@ -7597,6 +7600,16 @@ function MatrixRoster({
           fail={fail}
           filter={rosterFilter}
           onAppInfo={onAppInfo}
+          onCacheRoster={
+            window.atumMatrix?.cacheRoster
+              ? rows =>
+                  window.atumMatrix.cacheRoster!(rows).then(
+                    (result): MatrixCacheRosterResult => ({
+                      saved: Boolean(result && typeof result === 'object' && result.saved === true)
+                    })
+                  )
+              : undefined
+          }
           onEditAgent={onEditAgent}
           onOpen={() => {
             onNavigate()
@@ -8123,8 +8136,17 @@ function MatrixAccountView({
     setWorkplaceActive(true)
   }, [inviteJoinSerial, readyAccountKey])
 
-  // A failure belongs to the chat it happened in.
-  useEffect(() => setError(null), [snapshot.roomId])
+  // A failure belongs to the chat it happened in, except a partial decline-and-block failure:
+  // the ignore step clears or replaces the selected invitation before leave() settles, so that
+  // guidance stays visible until dismissed or the account changes.
+  useEffect(
+    () => setError(current => (current === 'invitation_blocked_not_declined' ? current : null)),
+    [snapshot.roomId]
+  )
+  useEffect(
+    () => setError(current => (current === 'invitation_blocked_not_declined' ? null : current)),
+    [snapshot.identity?.userId]
+  )
   // Another device asking this one to approve it: from the indicator, or by itself while this
   // window is in front (attention-indicator.tsx, owner decision D1).
   const approvalSheet = useMatrixApprovalSheet(snapshot.security?.approval)
@@ -9326,7 +9348,9 @@ function MatrixAccountView({
     void runMatrixCommand({ kind: 'select', roomId }).catch(fail)
   }
 
-  const paletteRoster = paletteVisible ? projectMatrixRoster(snapshot) : { groups: [], rest: [] }
+  const paletteRoster: MatrixRosterProjection = paletteVisible
+    ? projectMatrixRoster(snapshot)
+    : { groups: [], rest: [], requests: [] }
 
   // The company's channels are offered only while Workplace is on screen: Home stays Home.
   const paletteChannels: MatrixPaletteAction[] =
@@ -9800,7 +9824,10 @@ function MatrixAccountView({
         />
       )}
       {(error || (snapshot.error && snapshot.error !== 'matrix_disk_full')) && (
-        <NoticeBand role="status" tone="notice">
+        <NoticeBand
+          role={error === 'invitation_blocked_not_declined' ? 'alert' : 'status'}
+          tone={error === 'invitation_blocked_not_declined' ? 'failure' : 'notice'}
+        >
           <span className="flex items-start gap-2" data-matrix-failure={error ?? undefined}>
             <span className="min-w-0 flex-1">{notice}</span>
             {error && !snapshot.error && failureRetry && (

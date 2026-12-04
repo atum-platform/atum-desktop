@@ -30,6 +30,7 @@ export interface MatrixRosterApp {
 export interface MatrixRosterProjection {
   groups: MatrixRosterAgentGroup[]
   rest: MatrixRoom[]
+  requests: MatrixRoom[]
   /** Reserved personal notes row. The room is removed from recency so it is projected once. */
   notesSelf?: MatrixRoom
   /** This account's Founder chat (founder/roster-founder.ts), pinned first under Chats and never
@@ -139,6 +140,7 @@ export function filterMatrixRoster(
   return {
     groups,
     rest: projection.rest.filter(roomMatches),
+    requests: projection.requests.filter(roomMatches),
     ...(projection.notesSelf ? { notesSelf: projection.notesSelf } : {}),
     ...(founder ? { founder } : {}),
     ...(founderDraft ? { founderDraft } : {}),
@@ -190,7 +192,9 @@ export function projectMatrixRoster(snapshot: MatrixSnapshot): MatrixRosterProje
         ]
 
   // Never an assistant's history, whatever its members: the Founder chat is pinned on its own.
-  const homeRooms = snapshot.rooms.filter(room => !isTeamSpaceRoom(room))
+  const personalRooms = snapshot.rooms.filter(room => !isTeamSpaceRoom(room))
+  const homeRooms = personalRooms.filter(room => room.membership === 'join')
+  const requests = personalRooms.filter(room => room.membership === 'invite').sort(newestFirst)
   const founder = founderRoom({ ...snapshot, rooms: homeRooms })
   // A draft only while no chat exists: main offers one from the official-accounts read, and the
   // first message (not this row) makes the room.
@@ -228,12 +232,15 @@ export function projectMatrixRoster(snapshot: MatrixSnapshot): MatrixRosterProje
 
   // Drawn in its bot's row, or deleted by the person: never an ordinary chat row. Since 0.20 the
   // bot's chat is plain; an encrypted one from before is never the room its row opens, so it is
-  // listed as an ordinary chat (and in ⌘K): its history stays one click away.
+  // listed as an ordinary chat (and in ⌘K): its history stays one click away. A room whose
+  // crypto-store plain check is still pending stays suppressed so plain bot chats never flash
+  // into `rest` on startup before `plainRoomAnswer` settles.
   const inBotRow = (room: MatrixRoom) =>
     Boolean(
       room.appBot &&
       (room.appBot.hidden ||
-        ((!room.encrypted || room.appBot.current) && apps.some(({ app }) => isAppBotRoom(room, app))))
+        ((!room.encrypted || room.encryptionPending || room.appBot.current) &&
+          apps.some(({ app }) => isAppBotRoom(room, app))))
     )
 
   const notesSelf = snapshot.notesSelf?.state === 'ready'
@@ -242,6 +249,7 @@ export function projectMatrixRoster(snapshot: MatrixSnapshot): MatrixRosterProje
 
   return {
     groups,
+    requests,
     rest: sortConversations(
       homeRooms.filter(room =>
         (!assigned.has(room.id) || room.id === founder?.id) &&

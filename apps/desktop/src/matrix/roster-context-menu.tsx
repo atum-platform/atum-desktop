@@ -348,7 +348,7 @@ export function RosterRoomMenu({
   const mute = useRoomFlag(Boolean(room.muted))
   const unread = useRoomFlag(matrixRoomHasUnread(room))
 
-  if (room.membership !== 'join') {
+  if (room.membership !== 'join' || !snapshot.rooms.some(each => each.id === room.id)) {
     return children
   }
 

@@ -178,6 +178,10 @@ export interface MatrixRoom {
   id: string
   name: string
   membership: string
+  /** Sender of this account's current invite membership event. */
+  inviterId?: string
+  /** That sender's profile name from the invite's state, when it has one. Display only. */
+  inviterName?: string
   /** User IDs currently typing via native `m.typing`, excluding self and ignored users. Omitted when empty. Display only. */
   typing?: string[]
   /** Whether this account's current room power allows a message. Display hint only; main rechecks. */
@@ -185,6 +189,11 @@ export interface MatrixRoom {
   /** The room has end-to-end encryption: always the truth, never stretched to mean "Atum may use
    * this room" (that is `encrypted || plainAgent` for agent and bot rooms). */
   encrypted: boolean
+  /** True only while `m.room.encryption` is absent and the crypto store has not yet answered
+   * whether the room is plain (`plainRoomAnswer`). `encrypted` stays fail-closed (`true`) until
+   * answered; presentation layers may use this only to avoid flashing plain app-bot rows into
+   * ordinary chats before the first lookup settles. */
+  encryptionPending?: true
   /** An agent's or an official bot's chat without end-to-end encryption (`plainAgentRoom`,
    * shared/matrix-assistant-room.ts), as the SDK projects it; absent means no. Display hint only. */
   plainAgent?: boolean
@@ -346,6 +355,38 @@ export interface MatrixRoomPreview {
 
 /** The longest preview line the SDK hands the chat list; the row's ellipsis does the rest. */
 export const MATRIX_ROOM_PREVIEW_MAX = 140
+
+/** Cold-start presentation only, in the live roster's own order and sections (the renderer's
+ * projection decides `slot`). These rows never appear in the authority-bearing rooms list. */
+export interface MatrixCachedRosterRow {
+  roomId: string
+  slot: 'chat' | 'request' | 'founder' | 'app'
+  /** The title the live row showed. */
+  name: string
+  appId?: string
+  /** A direct chat's other member, for its face and mark. */
+  partner?: string
+  inviterId?: string
+  inviterName?: string
+  peerAvatarMxc?: string
+  direct?: true
+  encrypted?: true
+  favourite?: true
+  lowPriority?: true
+  muted?: true
+  /** An encrypted room's preview never keeps its text or sender at rest. */
+  preview?: MatrixRoomPreview
+  unreadNotifications?: number
+  highlights?: number
+  unread?: true
+  markedUnread?: true
+}
+
+/** Explicit acceptance outcome of main's `cacheRoster` command: true only when persisted or
+ * scheduled against a healthy ready snapshot, false when main skipped the write. */
+export interface MatrixCacheRosterResult {
+  saved: boolean
+}
 
 /** One reaction key on a message: each person counts once, whatever their clients sent. */
 export interface MatrixReaction {
@@ -624,6 +665,7 @@ export interface MatrixNewSignIn {
 }
 
 export interface MatrixSnapshot {
+  cachedRoster?: readonly MatrixCachedRosterRow[]
   /** SDK-confirmed account marker; unknown/offline never means a new account. */
   starterMarker?: 'unknown' | 'unseen' | 'seen'
   /** Native ledger allowance, in integer micro-Protons, while its marker is unseen. */
@@ -1648,6 +1690,9 @@ export type MatrixCommand =
    * opens it once its create event confirms it points back; never automatic. */
   | { kind: 'joinSuccessor'; roomId: string }
   | { kind: 'leave'; roomId: string }
+  | { kind: 'declineAndBlock'; roomId: string; userId: string }
+  /** Main-only: the live roster's display rows for the encrypted cold-launch cache. Answers `MatrixCacheRosterResult`. */
+  | { kind: 'cacheRoster'; rows: MatrixCachedRosterRow[] }
   | { kind: 'invite' | 'removeMember' | 'ban' | 'unban'; roomId: string; userId: string }
   | { kind: 'ignore'; userId: string; ignored: boolean }
   /** `replyTo`: a standard rich reply (`m.in_reply_to`) to that event of the same room.
@@ -2542,6 +2587,8 @@ export interface MatrixUiBridge {
   attend?(roomId: string | null): Promise<unknown>
   /** The `typing` command: a presentation signal, like `attend`, never an operation. */
   typing?(roomId: string, typing: boolean): Promise<unknown>
+  /** Persists the live roster's display rows for the next cold launch; never a user command. */
+  cacheRoster?(rows: MatrixCachedRosterRow[]): Promise<MatrixCacheRosterResult>
   /** Opens a web link in the default browser (http(s) only), or an email to one of Atum's own
    * role mailboxes in the mail app (Settings › Delete my account). */
   openLink(url: string): Promise<void>

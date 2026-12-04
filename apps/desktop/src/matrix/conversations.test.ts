@@ -362,6 +362,17 @@ describe('Matrix-owned conversations', () => {
 
     const people = fixture({ encrypted: false })
     expect(conversationRoom(people.client, people.room)).toMatchObject({ encrypted: false, plainAgent: false })
+
+    // When the crypto store reports the room as encrypted (or has not confirmed plain) even though
+    // `m.room.encryption` has not synced yet, the projection fails closed as encrypted.
+    expect(conversationRoom(plainAgent.client, plainAgent.room, { plainConfirmed: false })).toMatchObject({
+      encrypted: true,
+      plainAgent: false
+    })
+    expect(conversationRoom(people.client, people.room, { plainConfirmed: false })).toMatchObject({
+      encrypted: true,
+      plainAgent: false
+    })
   })
   it('acts in any room this account is in, with encryption or without, and in none it is not in', () => {
     const plain = fixture({ encrypted: false })

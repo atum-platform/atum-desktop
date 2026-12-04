@@ -63,8 +63,9 @@ function mainCode(name: string, context: Record<string, unknown>, ipc = false, h
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
   }).outputText
   const sandbox = {
-    // Optional Mac service is absent in these Electron-free lifecycle fixtures.
+    // Optional Mac service and roster cache are absent unless a fixture supplies them.
     nativeMacSsh: undefined,
+    rosterSnapshotCache: undefined,
     ...context,
     logNotesSelfOpenFailures,
     Error,
@@ -445,6 +446,7 @@ describe('main app chat open, while its room is on its way', () => {
       clearDevice: vi.fn(async () => {}),
       forgetAgents: vi.fn(async () => {}),
       outcomeStore: { clear: vi.fn() },
+      rosterSnapshotCache: { clear: vi.fn() },
       signedOutNotice: () => null,
       deviceIdentity: undefined,
       ownPresence: { offline: vi.fn(async () => {}) },
@@ -590,6 +592,7 @@ describe('main app chat open, while its room is on its way', () => {
 
     // Not refused as a pending operation: the open holds nothing.
     await expect(f.invoke(f.event, { kind: 'signOut' })).resolves.toBeUndefined()
+    expect(f.context.rosterSnapshotCache.clear).toHaveBeenCalledOnce()
     expect(f.context.account.signOut).toHaveBeenCalledOnce()
     expect(f.signedIn()).toBeNull()
 

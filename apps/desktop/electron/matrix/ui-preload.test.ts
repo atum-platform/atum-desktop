@@ -688,3 +688,13 @@ it('Drive import forwards only bare chooser intent and opaque plan IDs on the ex
     ['matrix:drive:request', { kind: 'importCancel', planId }]
   ])
 })
+
+it('forwards cacheRoster on its dedicated bridge method using the existing command channel', async () => {
+  electron.invoke.mockClear()
+  const rows = [{ roomId: '!chat:test', slot: 'chat' as const, name: 'Lan' }]
+
+  await bridge().cacheRoster!(rows)
+  expect(electron.invoke.mock.calls).toEqual([
+    ['matrix:ui', { kind: 'command', command: { kind: 'cacheRoster', rows } }]
+  ])
+})

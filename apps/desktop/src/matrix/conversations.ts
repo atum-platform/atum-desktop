@@ -36,6 +36,7 @@ import { matrixProfileMxc } from '../../shared/matrix-profile'
 import { APP_BOT_DM_MARKER, appBotDmMarker, appBotDmUsable } from './app-bot-dm'
 import { listedDirect } from './assistant-room'
 import { privateCosPresentationBinding } from './company-presentation-binding'
+import { matrixInvitationSender } from './ignore'
 import { matrixMarkedUnread } from './message-commands'
 import { matrixReadableRoomName } from './person-name'
 import { plainRoomAnswer } from './plain-room'
@@ -253,7 +254,12 @@ function directPeerAvatarMxc(
 export function conversationRoom(
   client: MatrixClient,
   room: Room,
-  roster?: { directRooms: ReadonlySet<string>; ignored: ReadonlySet<string> }
+  roster?: {
+    directRooms?: ReadonlySet<string>
+    ignored?: ReadonlySet<string>
+    plainConfirmed?: boolean
+    encryptionPending?: boolean
+  }
 ): MatrixRoom {
   const notificationMode = readRoomNotificationMode(client, room)
   const rawChoice = room.getAccountData(MATRIX_MODEL_ACCOUNT_DATA)?.getContent()
@@ -298,6 +304,8 @@ export function conversationRoom(
     : undefined
   const appGroup = creation ? appGroupBinding(creation.getContent(), creation.getSender()) : undefined
   const own = client.getUserId()
+  const inviterId = matrixInvitationSender(client, room)
+  const inviterName = inviterId ? room.getMember(inviterId)?.rawDisplayName?.trim().slice(0, 200) : undefined
   const topicEvent = room.currentState.getStateEvents(EventType.RoomTopic, '')
   const topic = topicEvent && !Array.isArray(topicEvent) ? matrixGroupTopic(topicEvent.getContent()?.topic) : undefined
   // Who may rename the room or set its topic is the room's own power levels (display hint; the SDK
@@ -324,14 +332,20 @@ export function conversationRoom(
   const successor = roomSuccessor(client, room)
   const predecessor = roomPredecessor(client, room)
 
+  const encrypted = room.hasEncryptionStateEvent() || roster?.plainConfirmed === false
+  const encryptionPending = encrypted && !room.hasEncryptionStateEvent() && roster?.encryptionPending === true
+
   const view: MatrixRoom = {
     id: room.roomId,
     // Never a member's ID standing in for a name (ledger AC8).
     name: matrixReadableRoomName(room.name),
     membership: room.getMyMembership(),
+    ...(inviterId ? { inviterId } : {}),
+    ...(inviterName && inviterName !== inviterId ? { inviterName } : {}),
     canSend: room.maySendMessage(),
-    encrypted: room.hasEncryptionStateEvent(),
-    plainAgent: plainAgentRoom(room),
+    encrypted,
+    ...(encryptionPending ? { encryptionPending: true as const } : {}),
+    plainAgent: !encrypted && plainAgentRoom(room),
     roomType: room.getType(),
     ...(typeof roomVersion === 'string' ? { roomVersion } : {}),
     ...(typeof joinedBy === 'string' ? { joinRule: joinedBy } : {}),

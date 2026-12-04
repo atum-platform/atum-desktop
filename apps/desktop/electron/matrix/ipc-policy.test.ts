@@ -779,6 +779,36 @@ describe('Matrix boundary', () => {
       kind: 'leave',
       roomId: '!r:test'
     })
+    expect(parseMatrixCommand({ kind: 'declineAndBlock', roomId: '!r:test', userId: '@bob:test', ignored: false })).toEqual({
+      kind: 'declineAndBlock',
+      roomId: '!r:test',
+      userId: '@bob:test'
+    })
+    expect(
+      parseMatrixCommand({
+        kind: 'cacheRoster',
+        rows: [
+          {
+            roomId: '!r:test',
+            slot: 'chat',
+            name: 'Encrypted chat',
+            encrypted: true,
+            preview: { kind: 'text', own: false, at: 10, text: 'Secret', sender: 'Bob' }
+          }
+        ]
+      })
+    ).toEqual({
+      kind: 'cacheRoster',
+      rows: [
+        {
+          roomId: '!r:test',
+          slot: 'chat',
+          name: 'Encrypted chat',
+          encrypted: true,
+          preview: { kind: 'text', own: false, at: 10 }
+        }
+      ]
+    })
     expect(parseMatrixCommand({ kind: 'create', invite: ['@bob:test'], direct: true })).toEqual({
       kind: 'create',
       name: '',
@@ -789,6 +819,10 @@ describe('Matrix boundary', () => {
 
     for (const value of [
       { kind: 'invite', roomId: '!r:test', userId: '@invalid' },
+      { kind: 'declineAndBlock', roomId: '!r:test', userId: '@invalid' },
+      { kind: 'cacheRoster', rows: 'not-an-array' },
+      { kind: 'cacheRoster', rows: [{ roomId: 'bad', slot: 'chat', name: 'Bad' }] },
+      { kind: 'cacheRoster', rows: [{ roomId: '!r:test', slot: 'unknown', name: 'Bad' }] },
       { kind: 'removeMember', roomId: '!r:test', userId: '@bob:test extra' },
       { kind: 'create', name: 'DM', invite: [], direct: true },
       { kind: 'create', name: 'DM', invite: ['@bob:test', '@carol:test'], direct: true },

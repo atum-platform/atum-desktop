@@ -79,6 +79,8 @@ export function filterMatrixRosterByKind(
 
   return {
     groups,
+    // Pending invitations stay visible under All and Unread, never under incompatible filters (e.g. Favourites).
+    requests: filter === 'unread' ? projection.requests : [],
     rest: projection.rest.filter(keeps),
     ...(projection.notesSelf ? { notesSelf: projection.notesSelf } : {}),
     ...(founder ? { founder } : {}),
@@ -89,6 +91,7 @@ export function filterMatrixRosterByKind(
 function hasRows(projection: MatrixRosterProjection): boolean {
   return (
     projection.groups.length > 0 ||
+    projection.requests.length > 0 ||
     projection.rest.length > 0 ||
     Boolean(projection.founder) ||
     (projection.apps?.length ?? 0) > 0

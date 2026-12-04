@@ -26,7 +26,7 @@ export interface RoomCommandGuardPorts {
  * - leave, forget, invite, removal and bans on a directory-confirmed company channel;
  * - the same on a joined company conversation, which has no Personal-style membership at all;
  * - any command on a room that claims to be a company conversation the platform does not list, except
- *   declining its invitation.
+ *   declining its invitation (with or without blocking its sender).
  */
 export function createRoomCommandGuard(ports: RoomCommandGuardPorts) {
   return async (kind: MatrixCommand['kind'], roomId: string | undefined): Promise<void> => {
@@ -43,7 +43,9 @@ export function createRoomCommandGuard(ports: RoomCommandGuardPorts) {
       throw new Error('matrix_company_private_cos_managed')
     }
 
-    if (room && isCompanyConversationRoom(room) && !ports.confirmsConversation(room) && !(kind === 'leave' && room.membership === 'invite')) {
+    const declining = (kind === 'leave' || kind === 'declineAndBlock') && room?.membership === 'invite'
+
+    if (room && isCompanyConversationRoom(room) && !ports.confirmsConversation(room) && !declining) {
       throw new Error('matrix_company_conversation_unconfirmed')
     }
   }

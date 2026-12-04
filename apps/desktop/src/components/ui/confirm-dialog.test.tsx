@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfirmDialog } from './confirm-dialog'
@@ -68,5 +68,44 @@ describe('ConfirmDialog when the action stops being available', () => {
 
     await act(async () => void fireEvent.click(screen.getByRole('button', { name: /confirm/i })))
     expect(onConfirm).toHaveBeenCalledOnce()
+  })
+})
+
+describe('ConfirmDialog keyboard activation', () => {
+  afterEach(cleanup)
+
+  it.each(['Enter', ' '])('lets %j on focused Cancel cancel instead of confirming', key => {
+    const onConfirm = vi.fn(async () => {})
+    const onClose = vi.fn()
+
+    render(
+      <ConfirmDialog
+        cancelLabel="Cancel"
+        confirmLabel="Decline & block"
+        destructive
+        onClose={onClose}
+        onConfirm={onConfirm}
+        open
+        title="Decline & block sender?"
+      />
+    )
+
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    cancel.focus()
+
+    const event = createEvent.keyDown(cancel, { key, bubbles: true, cancelable: true })
+    fireEvent(cancel, event)
+
+    // Dialog key handler must not preventDefault or confirm when an interactive control has focus.
+    expect(event.defaultPrevented).toBe(false)
+    expect(onConfirm).not.toHaveBeenCalled()
+
+    // Native button activation runs on non-prevented Enter/Space and cancels the dialog.
+    if (!event.defaultPrevented) {
+      fireEvent.click(cancel)
+    }
+
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(onConfirm).not.toHaveBeenCalled()
   })
 })

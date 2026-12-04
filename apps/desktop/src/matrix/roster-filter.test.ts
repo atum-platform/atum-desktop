@@ -89,6 +89,18 @@ describe('Chat roster filter', () => {
     expect(rows('lowPriority')).toEqual({ agents: [], chats: ['!quiet:test'] })
   })
 
+  it('keeps pending Requests under All and Unread and hides them under incompatible filters', () => {
+    const invite = room('!invite:test', ['@bob:test'], { membership: 'invite', inviterId: '@bob:test' })
+    const withRequest = projectMatrixRoster(snapshot([assistant, moon, friend, quiet, team, invite]))
+
+    expect(filterMatrixRosterByKind(withRequest, 'all', owner).requests.map(r => r.id)).toEqual(['!invite:test'])
+    expect(filterMatrixRosterByKind(withRequest, 'unread', owner).requests.map(r => r.id)).toEqual(['!invite:test'])
+
+    for (const incompatible of ['favourites', 'lowPriority', 'assistants', 'people', 'groups'] as const) {
+      expect(filterMatrixRosterByKind(withRequest, incompatible, owner).requests).toEqual([])
+    }
+  })
+
   it('offers only the filters that would show something', () => {
     const bare = projectMatrixRoster(snapshot([assistant, { ...team, favourite: false }]))
 

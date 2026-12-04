@@ -50,6 +50,20 @@ function snapshot(rooms: MatrixRoom[]): MatrixSnapshot {
 }
 
 describe('Matrix roster projection', () => {
+  it('puts personal invitations in Requests and admits only joined rooms to Chats', () => {
+    const joined = privateRoom('!joined:test', '@atum:test')
+    const human = privateRoom('!human:test', '@human:test', { name: 'Human request', membership: 'invite', lastActiveAt: 1 })
+    const assistant = privateRoom('!agent:test', '@atum:test', { name: 'Assistant request', membership: 'invite', lastActiveAt: 2 })
+    const left = privateRoom('!left:test', '@atum:test', { membership: 'leave' })
+    const team = { ...human, id: '!team:test', companyChannel: { companyId: 'company', channelId: 'channel' } }
+    const projection = projectMatrixRoster(snapshot([human, left, joined, assistant, team]))
+
+    expect(projection.requests).toEqual([assistant, human])
+    expect(projection.groups.flatMap(group => group.rooms)).toEqual([joined])
+    expect(projection.rest).toEqual([])
+    expect(filterMatrixRoster(projection, 'human', 'Atum').requests).toEqual([human])
+  })
+
   it('nests only validated private histories, latest first, and leaves every other room once', () => {
     const defaultOlder = privateRoom('!default-old:test', '@atum:test', { lastActiveAt: 1 })
     const defaultLatest = privateRoom('!default-new:test', '@atum:test', { lastActiveAt: 9 })
@@ -353,7 +367,7 @@ describe('Matrix roster filtering', () => {
   it.each(['private-id-only', 'private-principal-only', 'private-user-only', 'test'])(
     'does not add room IDs, principals or hidden Matrix user IDs to name search: %j',
     query => {
-      expect(filterMatrixRoster(searchableRoster(), query, 'Atum')).toEqual({ groups: [], rest: [] })
+      expect(filterMatrixRoster(searchableRoster(), query, 'Atum')).toEqual({ groups: [], rest: [], requests: [] })
     }
   )
 
@@ -588,6 +602,16 @@ describe('official bots in the roster', () => {
 
     expect(view.apps).toEqual([{ app: moonApp }])
     expect(view.rest.map(room => room.id).sort()).toEqual(['!friend:test', '!moon-earlier:test'])
+  })
+
+  it('suppresses a non-current app-bot chat while its crypto-store plain check is still pending', () => {
+    const pendingPlain = moonChat('!moon-empty:test', {}, { encrypted: true, encryptionPending: true })
+    const invited = moonChat('!moon-history:test', { current: true }, { membership: 'invite', encrypted: true })
+    const view = projectMatrixRoster(withMoon([friend, pendingPlain, invited]))
+
+    expect(view.apps).toEqual([{ app: moonApp }])
+    expect(view.requests.map(room => room.id)).toEqual(['!moon-history:test'])
+    expect(view.rest.map(room => room.id)).toEqual(['!friend:test'])
   })
 
   it('keeps the row, with no chat, before Moon has one', () => {

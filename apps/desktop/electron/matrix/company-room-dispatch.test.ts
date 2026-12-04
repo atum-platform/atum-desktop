@@ -94,4 +94,17 @@ describe('presentation commands (attend, typing) go through the same room guard'
     await expect(dispatch({ kind: 'typing', roomId: '!plain:test' })).rejects.toThrow('matrix_command_invalid')
     expect(run).not.toHaveBeenCalled()
   })
+
+  it('gives declineAndBlock the same invitation escape hatch as leave on unconfirmed company claims', async () => {
+    const invitedClaim: MatrixRoom = { ...claim('!spoof:test'), membership: 'invite', inviterId: '@bob:test' }
+    const guard = createRoomCommandGuard({
+      rooms: () => [invitedClaim, claim('!joined:test')],
+      directory: async () => ({}),
+      confirmsConversation: () => false
+    })
+
+    await expect(guard('leave', '!spoof:test')).resolves.toBeUndefined()
+    await expect(guard('declineAndBlock', '!spoof:test')).resolves.toBeUndefined()
+    await expect(guard('declineAndBlock', '!joined:test')).rejects.toThrow('matrix_company_room_managed')
+  })
 })

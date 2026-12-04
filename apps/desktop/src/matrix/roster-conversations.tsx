@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 
 import { AppCatalogAvatar, AppCatalogRow } from '@/app/atum/app-catalog-presentation'
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
@@ -15,11 +15,18 @@ import { cn } from '@/lib/utils'
 
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import { type AppDescriptor, appLocalizedCopy } from '../../shared/app-catalog'
-import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
+import type {
+  MatrixAgentView,
+  MatrixCachedRosterRow,
+  MatrixCacheRosterResult,
+  MatrixRoom,
+  MatrixSnapshot
+} from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { matrixAgentAccessPausedLabel } from '../../shared/matrix-agent-access-band-copy'
 import { matrixAgentNeedsLocalSetup } from '../../shared/matrix-agent-actions'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
+import { matrixAssistantInviter } from '../../shared/matrix-invitation'
 import { accountVerificationTier, appVerificationTier } from '../../shared/verification'
 
 import { matrixAgentAttention, useMatrixAttentionNow } from './agent-attention'
@@ -27,6 +34,7 @@ import { AgentPlaceIcon, useAgentPlace } from './agent-place-icon'
 import { agentStatus } from './agent-roster'
 import { useAppCopy } from './app-copy'
 import { $matrixAppFaceUsers, matrixRoomAvatarFace } from './avatar-face'
+import { matrixCachedRosterProjection, matrixCachedRosterRows, type MatrixRosterChatEntry } from './cached-roster'
 import { useChatCopy } from './chat-copy'
 import { matrixChatTitle } from './chat-title'
 import { matrixAgentAccessEnded, useMatrixCloudAccess } from './cloud-access'
@@ -107,6 +115,8 @@ interface MatrixRosterConversationsProps {
   openingApp?: string | null
   /** An app's read-only card (its row's "Info"). */
   onAppInfo?(app: AppDescriptor): void
+  /** Persists the live roster's display rows for the next cold launch. */
+  onCacheRoster?(rows: MatrixCachedRosterRow[]): Promise<MatrixCacheRosterResult> | MatrixCacheRosterResult
   /** Composed after the apps, outside search. */
   children?: ReactNode
 }
@@ -356,6 +366,7 @@ function MatrixRoomRow({
   now,
   onOpen,
   profile,
+  requestAttribution,
   room,
   searching = false,
   selected,
@@ -383,6 +394,7 @@ function MatrixRoomRow({
   onOpen(): void
   /** View profile, first in the row's menu. */
   profile?: { label: string; open(): void }
+  requestAttribution?: string
   room: MatrixRoom
   /** Finding someone: the handle shows even once the chat has messages. */
   searching?: boolean
@@ -410,7 +422,8 @@ function MatrixRoomRow({
   const at = latest && preview === latest ? room.preview?.at : undefined
   // Someone Atum marks (an official or verified account), by their exact id: never a name.
   const partner = snapshot.identity ? directPartner(room, snapshot.identity.userId) : undefined
-  const tier = partner ? accountVerificationTier(snapshot.officialAccounts, partner) : null
+  const verifiedUserId = partner ?? (room.membership === 'invite' ? room.inviterId : undefined)
+  const tier = verifiedUserId ? accountVerificationTier(snapshot.officialAccounts, verifiedUserId) : null
   const mark = adornment ?? (tier ? <VerifiedMark tier={tier} /> : undefined)
   const showTyping = Boolean(typing && !searching && !subtitle && room.membership === 'join')
   const typingId = showTyping ? `${ids}-typing` : undefined
@@ -419,6 +432,22 @@ function MatrixRoomRow({
   const pinnedId = room.favourite ? `${ids}-pinned` : undefined
   // Low priority shows only where the chat sits (last), as Pin does (first); a reader hears it.
   const lowId = room.lowPriority && !room.favourite ? `${ids}-low` : undefined
+  const attributionId = requestAttribution ? `${ids}-inviter` : undefined
+  const rowAdornment =
+    mark || requestAttribution ? (
+      <>
+        {mark}
+        {requestAttribution && (
+          <span
+            className="shrink-0 rounded-full bg-(--atum-warn)/12 px-1.5 text-(length:--atum-t-label) leading-(--atum-lh-label) font-medium text-(--atum-warn)"
+            data-request-attribution
+            id={attributionId}
+          >
+            {requestAttribution}
+          </span>
+        )}
+      </>
+    ) : undefined
 
   // Element's row: the face, the name (bold while unread) and when it last spoke, then one
   // line of its latest message (or compact typing indicator) with the badge.
@@ -432,7 +461,7 @@ function MatrixRoomRow({
       >
         <button
           aria-current={selected ? 'page' : undefined}
-          aria-describedby={[pinnedId, lowId, typingId, previewId, badgeId].filter(Boolean).join(' ') || undefined}
+          aria-describedby={[pinnedId, lowId, typingId, previewId, badgeId, attributionId].filter(Boolean).join(' ') || undefined}
           aria-label={title}
           className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-[inherit] ps-2 pe-2 text-left"
           data-roster-row
@@ -449,7 +478,7 @@ function MatrixRoomRow({
               <RoomFace room={room} title={title} />
             ))}
           <RosterLines
-            adornment={mark}
+            adornment={rowAdornment}
             at={at}
             badge={badge}
             badgeId={badgeId}
@@ -935,6 +964,42 @@ export function matrixAgentStatusLine(
  * private pair remains a normal Matrix conversation below. A row's actions are its context
  * menu; there is no chevron and no "…".
  */
+function rosterChatEntries(
+  rest: readonly MatrixRoom[],
+  apps: readonly NonNullable<ReturnType<typeof projectMatrixRoster>['apps']>[number][]
+): MatrixRosterChatEntry[] {
+  const appByRoom = new Map(apps.flatMap(entry => (entry.room ? [[entry.room.id, entry] as const] : [])))
+
+  return [
+    ...sortConversations([...rest, ...apps.flatMap(entry => (entry.room ? [entry.room] : []))]).map(room => {
+      const app = appByRoom.get(room.id)
+
+      return app ? { kind: 'app' as const, ...app } : { kind: 'room' as const, room }
+    }),
+    ...apps.filter(entry => !entry.room).map(entry => ({ kind: 'app' as const, ...entry }))
+  ]
+}
+
+/** Triage line for a human invitation in Requests: sender name and @handle (or MXID). */
+function requestInviterSubtitle(
+  room: Pick<MatrixRoom, 'inviterId' | 'inviterName'>,
+  title: string,
+  handle?: string
+): string | undefined {
+  if (!room.inviterId) {
+    return undefined
+  }
+
+  const address = personHandleText(handle) ?? room.inviterId
+  const name = room.inviterName?.trim()
+
+  return name && name !== title.trim() && name !== address ? `${name} · ${address}` : address
+}
+
+/**
+ * The chat list: one row per assistant, then the chats (Founder, people, groups, apps) in
+ * recency order.
+ */
 export function MatrixRosterConversations({
   agentActions,
   assistantOpening,
@@ -945,6 +1010,7 @@ export function MatrixRosterConversations({
   fail,
   filter = 'all',
   onAppInfo,
+  onCacheRoster,
   onEditAgent,
   onOpen,
   onOpenApp,
@@ -962,7 +1028,12 @@ export function MatrixRosterConversations({
   const founderCopy = useFounderCopy()
   const appWords = useAppCopy()
   const ids = useId()
-  const projectionAll = projectMatrixRoster(snapshot)
+  const ready = snapshot.state === 'ready'
+  const usingCache = Boolean(!ready && !snapshot.rooms.length && snapshot.cachedRoster?.length)
+  const liveProjectionAll = projectMatrixRoster(snapshot)
+  const projectionAll = usingCache
+    ? matrixCachedRosterProjection(liveProjectionAll, snapshot.cachedRoster!, snapshot.identity?.userId)
+    : liveProjectionAll
   const founderHandle = snapshot.founder?.handle
   const handles = useMatrixHandles(snapshot.identity?.userId)
   const roomPartner = (room: MatrixRoom) => (snapshot.identity ? directPartner(room, snapshot.identity.userId) : undefined)
@@ -970,10 +1041,15 @@ export function MatrixRosterConversations({
     const partner = roomPartner(room)
     return partner ? handles[partner] : undefined
   }
-  // Include assistants without a room: finding them must not depend on a chat existing.
+  // Include assistants without a room and pending inviters so handles resolve for triage.
   useMatrixHandleContacts(
     snapshot.identity?.userId,
-    [...snapshot.rooms.map(roomPartner), ...(snapshot.agents ?? []).map(agent => agent.userId), ...(projectionAll.apps ?? []).map(entry=>entry.app.bot?.user_id)],
+    [
+      ...snapshot.rooms.map(roomPartner),
+      ...snapshot.rooms.map(room => room.inviterId),
+      ...(snapshot.agents ?? []).map(agent => agent.userId),
+      ...(projectionAll.apps ?? []).map(entry => entry.app.bot?.user_id)
+    ],
     Boolean(snapshot.domainEnabled)
   )
 
@@ -1002,18 +1078,12 @@ export function MatrixRosterConversations({
   const searching = Boolean(normalizeMatrixRosterQuery(query))
   const attentionNow = useMatrixAttentionNow(snapshot)
   const groups = new Map(projectionAll.groups.map(group => [group.agent.principal, group]))
-  const appByRoom = new Map(apps.flatMap(entry => entry.room ? [[entry.room.id, entry] as const] : []))
-  const chatEntries = [
-    ...sortConversations([...rest, ...apps.flatMap(entry => entry.room ? [entry.room] : [])]).map(room => {
-      const app = appByRoom.get(room.id)
-      return app ? { kind: 'app' as const, ...app } : { kind: 'room' as const, room }
-    }),
-    ...apps.filter(entry => !entry.room).map(entry => ({ kind: 'app' as const, ...entry }))
-  ]
+  const chatEntries = rosterChatEntries(rest, apps)
 
   // An assistant is one row, its one conversation: never a count of its rooms.
   const resultCount =
     projection.groups.length +
+    projection.requests.length +
     rest.length +
     (founder ? 1 : 0) +
     (projection.founderDraft ? 1 : 0) +
@@ -1035,10 +1105,150 @@ export function MatrixRosterConversations({
     app.availability !== 'available' ||
     Boolean(app.bot && (app.bot.state !== 'active' || !app.bot.device))
 
-  const ready = snapshot.state === 'ready'
   const now = useMinuteClock()
   const workingCopy = useWorkingCopy()
   const workingRooms = matrixWorkingRooms(snapshot)
+  const [requestsOpen, setRequestsOpen] = useState(true)
+  const requestsExpanded = requestsOpen || searching || projection.requests.some(room => room.id === snapshot.roomId)
+  const lastAcceptedKeyRef = useRef('')
+  const inFlightCacheRef = useRef(false)
+  const latestPayloadRef = useRef<{ key: string; rows: MatrixCachedRosterRow[] } | null>(null)
+  const onCacheRosterRef = useRef(onCacheRoster)
+  const retryKeyRef = useRef('')
+  const cacheFailuresRef = useRef(0)
+  const cacheRetryTimerRef = useRef<number | undefined>(undefined)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+
+    return () => {
+      mountedRef.current = false
+      window.clearTimeout(cacheRetryTimerRef.current)
+      cacheRetryTimerRef.current = undefined
+    }
+  }, [])
+
+  useEffect(() => {
+    onCacheRosterRef.current = onCacheRoster
+    window.clearTimeout(cacheRetryTimerRef.current)
+    cacheRetryTimerRef.current = undefined
+
+    if (!snapshot.identity) {
+      lastAcceptedKeyRef.current = ''
+    }
+
+    if (!onCacheRoster || !ready || snapshot.degraded || snapshot.error || !snapshot.identity) {
+      latestPayloadRef.current = null
+
+      return
+    }
+
+    const allRest = liveProjectionAll.rest.filter(room => room.id !== liveProjectionAll.founder?.id)
+    const allEntries = rosterChatEntries(allRest, liveProjectionAll.apps ?? [])
+    const rows = matrixCachedRosterRows(
+      liveProjectionAll,
+      allEntries,
+      room => matrixChatTitle(room, { locale, untitled: t.atum.roster.untitledChat, chatOn: chat.chatOn }, now),
+      snapshot.identity.userId
+    )
+    const key = JSON.stringify([snapshot.homeserver ?? '', snapshot.identity.userId, rows])
+    latestPayloadRef.current = { key, rows }
+
+    const scheduleRetry = (retryKey: string) => {
+      if (retryKeyRef.current !== retryKey) {
+        retryKeyRef.current = retryKey
+        cacheFailuresRef.current = 0
+      }
+
+      const delay = Math.min(30_000, 1_000 * 2 ** Math.min(cacheFailuresRef.current, 5))
+      cacheFailuresRef.current += 1
+      window.clearTimeout(cacheRetryTimerRef.current)
+      cacheRetryTimerRef.current = window.setTimeout(() => {
+        cacheRetryTimerRef.current = undefined
+        if (mountedRef.current) {
+          pump()
+        }
+      }, delay)
+    }
+
+    const pump = () => {
+      if (!mountedRef.current || inFlightCacheRef.current) {
+        return
+      }
+
+      const writer = onCacheRosterRef.current
+      const target = latestPayloadRef.current
+
+      if (!writer || !target || target.key === lastAcceptedKeyRef.current) {
+        return
+      }
+
+      window.clearTimeout(cacheRetryTimerRef.current)
+      cacheRetryTimerRef.current = undefined
+      inFlightCacheRef.current = true
+      const { key: sentKey, rows: sentRows } = target
+
+      let pending: Promise<MatrixCacheRosterResult>
+
+      try {
+        pending = Promise.resolve(writer(sentRows))
+      } catch (error) {
+        pending = Promise.reject(error)
+      }
+
+      const settle = (saved: boolean) => {
+        inFlightCacheRef.current = false
+
+        if (!mountedRef.current) {
+          return
+        }
+
+        const latest = latestPayloadRef.current
+
+        if (saved) {
+          lastAcceptedKeyRef.current = sentKey
+          retryKeyRef.current = ''
+          cacheFailuresRef.current = 0
+
+          // Reconcile against the latest desired payload (including A -> B -> A while B was in flight).
+          if (latest && latest.key !== lastAcceptedKeyRef.current) {
+            pump()
+          }
+
+          return
+        }
+
+        // Main skipped the write (e.g. unhealthy snapshot) or IPC rejected: never mark as accepted;
+        // reconcile immediately if superseded by a different payload, otherwise back off cleanly.
+        if (latest && latest.key !== sentKey && latest.key !== lastAcceptedKeyRef.current) {
+          pump()
+        } else if (latest && latest.key !== lastAcceptedKeyRef.current) {
+          scheduleRetry(latest.key)
+        }
+      }
+
+      void pending.then(
+        outcome => settle(Boolean(outcome && typeof outcome === 'object' && outcome.saved === true)),
+        () => settle(false)
+      )
+    }
+
+    pump()
+  }, [
+    chat.chatOn,
+    liveProjectionAll,
+    locale,
+    now,
+    onCacheRoster,
+    ready,
+    snapshot.degraded,
+    snapshot.error,
+    snapshot.homeserver,
+    snapshot.identity,
+    t.atum.roster.untitledChat
+  ])
+
   const openRoomPeople = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
   const knownPeopleNames = new Map(knownPeople(snapshot).map(person => [person.userId, person.name] as const))
   const appBotNames = new Map(
@@ -1122,7 +1332,7 @@ export function MatrixRosterConversations({
     }
 
     const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-roster-row]')].filter(
-      row => !row.disabled && !row.closest('[inert]')
+      row => !row.disabled && !row.closest('[inert], details:not([open])')
     )
 
     const index = rows.indexOf(target as HTMLButtonElement)
@@ -1143,17 +1353,72 @@ export function MatrixRosterConversations({
   }
 
   return (
-    <nav aria-label={copy.title} className="flex flex-col gap-0.5" data-matrix-roster-conversations onKeyDown={walk}>
+    <nav
+      aria-label={copy.title}
+      className="flex flex-col gap-0.5"
+      data-matrix-cached-roster={usingCache ? '' : undefined}
+      data-matrix-roster-conversations
+      onKeyDown={walk}
+    >
       <RosterMenuHost>
+        {!ready && snapshot.identity && (
+          <p className="px-2 py-1 text-xs text-(--atum-ink-muted)" role="status">
+            {usingCache
+              ? snapshot.state === 'connecting'
+                ? roster.cachedSyncing
+                : roster.cachedUnavailable
+              : snapshot.state === 'connecting'
+                ? roster.syncing
+                : roster.syncUnavailable}
+          </p>
+        )}
         <span aria-atomic aria-live="polite" className="sr-only" data-matrix-roster-results>
           {searching ? t.atum.roster.results(totalResultCount) : ''}
         </span>
-        {searching && !externalSearching && totalResultCount === 0 && (
+        {ready && searching && !externalSearching && totalResultCount === 0 && (
           <EmptyState
             className="min-h-32 px-3 text-(--atum-ink)"
             description={t.atum.roster.emptySearchHint}
             title={t.atum.roster.emptySearch}
           />
+        )}
+        {projection.requests.length > 0 && (
+          <details
+            data-matrix-requests
+            onToggle={event => setRequestsOpen(event.currentTarget.open)}
+            open={requestsExpanded}
+          >
+            <summary className="mx-2 my-1 flex w-fit cursor-pointer items-center gap-1.5 rounded-full bg-(--atum-attention)/12 px-2.5 py-1 text-(length:--atum-t-label) font-semibold text-(--atum-attention)">
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-(--atum-attention)" />
+              {roster.requests(projection.requests.length)}
+            </summary>
+            {projection.requests.map(room => {
+              const assistant = matrixAssistantInviter(snapshot, room.inviterId)
+              const title = matrixChatTitle(
+                room,
+                { locale, untitled: t.atum.roster.untitledChat, chatOn: chat.chatOn },
+                now
+              )
+              const inviterLine = !assistant
+                ? requestInviterSubtitle(room, title, room.inviterId ? handles[room.inviterId] : undefined)
+                : undefined
+
+              return (
+                <MatrixRoomRow
+                  disabled={!ready}
+                  fail={fail}
+                  key={room.id}
+                  now={now}
+                  onOpen={() => selectRoom(room.id)}
+                  requestAttribution={assistant ? roster.assistantRequest : undefined}
+                  room={room}
+                  selected={room.id === snapshot.roomId}
+                  snapshot={snapshot}
+                  subtitle={inviterLine}
+                />
+              )
+            })}
+          </details>
         )}
         {projection.groups.length > 0 && (
           <h2 className="px-2 pt-2 pb-1 text-(length:--atum-t-label) font-medium tracking-wide text-(--atum-ink-muted)">

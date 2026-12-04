@@ -14,6 +14,8 @@ import { AlertCircle, EyeOff, Flag, MoreHorizontal, Plus, Trash2, Users } from '
 
 import { appLocalizedCopy } from '../../shared/app-catalog'
 import type { MatrixCommand, MatrixMember, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
+import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
+import { matrixBlockableInviter } from '../../shared/matrix-invitation'
 import { accountVerificationTier } from '../../shared/verification'
 
 import { MatrixAddMembers } from './add-members'
@@ -167,11 +169,34 @@ function MatrixAppBotInvites({ room, snapshot }: { room: MatrixRoom; snapshot: M
 }
 
 /** An invitation, answered right in the conversation; a room you left says so. */
-export function ConversationMembership({ room, snapshot }: { room: MatrixRoom; snapshot: MatrixSnapshot }) {
+export function ConversationMembership({
+  onPartialFailure,
+  room,
+  snapshot
+}: {
+  onPartialFailure?: (cause: unknown) => void
+  room: MatrixRoom
+  snapshot: MatrixSnapshot
+}) {
   const copy = useConversationCopy()
   const action = useConversationAction()
   const [declining, setDeclining] = useState(false)
+  const [blocking, setBlocking] = useState(false)
   const ready = snapshot.state === 'ready' && !action.pending
+  const canDeclineAndBlock =
+    room.membership === 'invite' &&
+    room.roomType !== MATRIX_ASSISTANT_ROOM_TYPE &&
+    matrixBlockableInviter(snapshot, room.inviterId)
+  const inviterLabel =
+    room.inviterName && room.inviterId && room.inviterName !== room.inviterId
+      ? `${room.inviterName} (${room.inviterId})`
+      : (room.inviterId ?? '')
+
+  useEffect(() => {
+    if (blocking && !canDeclineAndBlock) {
+      setBlocking(false)
+    }
+  }, [blocking, canDeclineAndBlock])
 
   if (room.membership !== 'invite') {
     return <NoticeBand tone="notice">{copy.noMembership}</NoticeBand>
@@ -201,10 +226,48 @@ export function ConversationMembership({ room, snapshot }: { room: MatrixRoom; s
           {copy.decline}
         </Button>
       )}
+      {canDeclineAndBlock && (
+        <Button disabled={!ready} onClick={() => setBlocking(true)} size="sm" variant="textDestructive">
+          {copy.declineAndBlock}
+        </Button>
+      )}
       {action.error && (
         <NoticeBand role="alert" tone="failure">
           {copy.error}
         </NoticeBand>
+      )}
+      {blocking && canDeclineAndBlock && (
+        <ConfirmDialog
+          cancelLabel={copy.cancel}
+          confirmLabel={copy.declineAndBlock}
+          description={copy.declineAndBlockNotice(inviterLabel)}
+          destructive
+          onClose={() => setBlocking(false)}
+          onConfirm={async () => {
+            try {
+              await runMatrixCommand({ kind: 'declineAndBlock', roomId: room.id, userId: room.inviterId! })
+            } catch (error) {
+              const message = error instanceof Error ? error.message : ''
+
+              if (message.includes('matrix_invitation_blocked_not_declined')) {
+                // Ignore sync can clear and unmount this invitation pane before leave() rejects;
+                // hand off to the surviving host notice so localized guidance stays visible.
+                if (onPartialFailure) {
+                  setBlocking(false)
+                  onPartialFailure(error)
+
+                  return
+                }
+
+                throw new Error(copy.declineAndBlockPartial)
+              }
+
+              throw new Error(copy.error)
+            }
+          }}
+          open
+          title={copy.confirmDeclineAndBlock}
+        />
       )}
     </section>
   )

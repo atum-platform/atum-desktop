@@ -119,7 +119,7 @@ export async function adoptAssistantRoomInvitation(
   const deadline = Date.now() + Math.max(0, input.waitMs ?? 0)
   const attemptedRooms = new Set<string>()
 
-  while (active()) {
+  while (active() && !client.isUserIgnored?.(creator)) {
     const rooms = client
       .getRooms()
       .filter(candidate => !attemptedRooms.has(candidate.roomId) && assistantRoomInvitation(candidate, input, creator))
@@ -145,6 +145,10 @@ export async function adoptAssistantRoomInvitation(
 
       if (!active()) {
         throw new Error('matrix_sdk_stopped')
+      }
+
+      if (client.isUserIgnored?.(creator)) {
+        return null
       }
 
       if (!(await joinAssistantRoom(client, room.roomId, active))) {

@@ -648,8 +648,13 @@ describe('saving a file', () => {
 
 describe('showing a plain file', () => {
   it('shows it once the crypto store answers, and asks again after an answer that did not come', async () => {
-    const answers = [Promise.reject(new Error('store busy')), Promise.resolve(false)]
+    const answers = [
+      Promise.reject(new Error('store busy')),
+      Promise.reject(new Error('store busy')),
+      Promise.resolve(false)
+    ]
     answers[0]!.catch(() => {})
+    answers[1]!.catch(() => {})
     const asked = vi.fn((_roomId: string) => answers.shift() ?? Promise.resolve(false))
 
     const f = await sdkFor(owner, client => {
@@ -659,6 +664,11 @@ describe('showing a plain file', () => {
         isEncryptionEnabledInRoom: asked
       } as unknown as ReturnType<MatrixClient['getCrypto']>)
     })
+
+    // SyncState.Prepared already projected the room fail-closed as encrypted and failed its first lookup.
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1))
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(f.latest().rooms.find(room => room.id === '!room:test')?.encrypted).toBe(true)
 
     await f.client.getRoom('!room:test')!.addLiveEvents(
       [
@@ -679,14 +689,15 @@ describe('showing a plain file', () => {
     // Counted as encrypted while the store has not answered, and after it failed to.
     await f.sdk.command({ kind: 'select', roomId: '!room:test' })
     expect(shown()).toBe(false)
-    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2))
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(shown()).toBe(false)
 
     // The next projection asks again; the store's answer shows the file.
     await f.sdk.command({ kind: 'select', roomId: '!room:test' })
     await vi.waitFor(() => expect(shown()).toBe(true))
-    expect(asked).toHaveBeenCalledTimes(2)
+    expect(f.latest().rooms.find(room => room.id === '!room:test')?.encrypted).toBe(false)
+    expect(asked).toHaveBeenCalledTimes(3)
   })
 
   it('never shows it where the crypto store has the room as encrypted, and does not ask again', async () => {
