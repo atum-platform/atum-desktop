@@ -224,6 +224,7 @@ it('reconnects a live catalog with capped backoff and cancels backoff on sign-ou
 
     await vi.advanceTimersByTimeAsync(30_000)
     expect(work.messages.filter(message => message.tag === 'subscribeServerConfig').map(message => message.socket)).toEqual([1, 2])
+    expect(work.messages.filter(message => message.tag === 'server.refreshProviders').map(message => message.socket)).toEqual([1])
     await work.chunk({ type: 'snapshot', config: { settings: { defaultModelSelection: atum }, providers: [] } })
     await work.chunk({ type: 'providerStatuses', payload: { providers } })
     expect(work.statuses).toHaveBeenLastCalledWith(providers)
@@ -236,6 +237,65 @@ it('reconnects a live catalog with capped backoff and cancels backoff on sign-ou
     await vi.advanceTimersByTimeAsync(60_000)
     expect(work.ticket).toHaveBeenCalledTimes(attempts)
     expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    work.close()
+    vi.useRealTimers()
+  }
+})
+
+it('backs off a flapping socket, skips repeat refreshes after settling, and resets backoff after a healthy run', async () => {
+  vi.useFakeTimers()
+  const work = connect()
+
+  try {
+    await work.chunk({ type: 'snapshot', config: { settings: { defaultModelSelection: atum }, providers: [] } })
+    expect(await work.refresh).toEqual([])
+
+    work.disconnect()
+    await vi.advanceTimersByTimeAsync(250)
+    expect(work.ticket).toHaveBeenCalledTimes(2)
+    await work.chunk({ type: 'snapshot', config: { settings: { defaultModelSelection: atum }, providers: [] } })
+    work.disconnect()
+
+    await vi.advanceTimersByTimeAsync(250)
+    expect(work.ticket).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(250)
+    expect(work.ticket).toHaveBeenCalledTimes(3)
+    expect(work.messages.filter(message => message.tag === 'server.refreshProviders').map(message => message.socket)).toEqual([1])
+
+    await work.chunk({ type: 'snapshot', config: { settings: { defaultModelSelection: atum }, providers: [] } })
+    await vi.advanceTimersByTimeAsync(60_000)
+    work.disconnect()
+    await vi.advanceTimersByTimeAsync(249)
+    expect(work.ticket).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(work.ticket).toHaveBeenCalledTimes(4)
+  } finally {
+    work.close()
+    vi.useRealTimers()
+  }
+})
+
+it('settles monitor.refresh after a post-snapshot drop with failing reconnects while continuing live watch', async () => {
+  vi.useFakeTimers()
+  const work = connect({ stallRefresh: true })
+  const providers = [provider('codex', 'chatgpt', 'ChatGPT Plus', codex.model)]
+
+  try {
+    await work.chunk({ type: 'snapshot', config: { settings: { defaultModelSelection: atum }, providers: [] } })
+    for (let i = 0; i < 4; i++) {
+      work.ticket.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    }
+    work.disconnect()
+
+    await vi.advanceTimersByTimeAsync(3_750)
+    expect(await work.refresh).toBeUndefined()
+    expect(work.ticket).toHaveBeenCalledTimes(5)
+
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(work.ticket).toHaveBeenCalledTimes(6)
+    await work.chunk({ type: 'providerStatuses', payload: { providers } })
+    expect(work.statuses).toHaveBeenLastCalledWith(providers)
   } finally {
     work.close()
     vi.useRealTimers()
