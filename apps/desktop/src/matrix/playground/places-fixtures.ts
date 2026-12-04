@@ -635,6 +635,7 @@ function appsBridge(snapshot: () => MatrixSnapshot): NonNullable<MatrixUiBridge[
     botRevoke: async () => ({ profile: 'atum.app-bot-status/1', consent: { state: 'revoked', disclosure_version: 1 }, link: { state: 'never_linked', ready: false, available: false } }),
     botOutcome: async () => ({ profile: 'atum.app-bot-outcome/1', state: 'none', code: null, action: null, locale: 'en' }),
     botApiMedia: async () => null,
+    botIntakeSetup: async () => 'ready',
     botIntakeStatus: async () => ({ complete: true, fields: [] }),
     botIntakeSubmit: async () => ({ complete: true, fields: [] }),
     send: async () => ({ eventId: '$app', result: { state: 'published' } }),

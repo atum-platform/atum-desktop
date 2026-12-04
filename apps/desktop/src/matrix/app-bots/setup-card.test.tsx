@@ -446,7 +446,9 @@ it.each([
     </I18nProvider>
   )
 
-  await waitFor(() => expect(botIntakeStatus).toHaveBeenCalledWith(linkedApp.app_id))
+  await waitFor(() => expect(botIntakeStatus).toHaveBeenCalledWith(linkedApp.app_id, {
+    appVersionId: linkedApp.app_version_id, profile: null, locale: 'en', owner: linkedSnapshot.identity
+  }))
   await waitFor(() => expect(view.queryByText('Chat with Moon')).toBeNull())
   expect(refresh).not.toHaveBeenCalled()
   expect(onReadyChange).toHaveBeenLastCalledWith(true)
@@ -946,5 +948,90 @@ describe('no flash before there is something to ask', () => {
 
     expect(dialogs()).toHaveLength(0)
     expect(seen.every(count => count === 0)).toBe(true)
+  })
+})
+
+describe('catalog intake changes', () => {
+  const linked = {
+    profile: 'atum.app-bot-status/1',
+    consent: { state: 'accepted', disclosure_version: 1 },
+    link: { state: 'linked', ready: true, available: true }
+  }
+  const direct = 'atum.app-intake-direct/1'
+  const field = { name: 'focus', type: 'text', label: 'What would you like to focus on?', options: [], placeholder: null }
+
+  it('links a new account, waits for provider delivery and offers the provider form once ready', async () => {
+    const app = botApp(ACME, { intake_profile: direct })
+    botStatus.mockResolvedValue(status(1))
+    botConsent.mockResolvedValue({ ...status(1), consent: linked.consent })
+    const botIntakeSetup = vi.fn(async () => 'connect').mockResolvedValueOnce('connect')
+    const botIntakeStatus = vi.fn(async () => ({ complete: false, fields: [field], draft: { schemaRevision: 'generic-1', sessionId: 'test' } }))
+    Object.assign(window.atumMatrix.apps!, { botIntakeSetup, botIntakeStatus })
+    const view = render(card(app))
+    fireEvent.click(await screen.findByRole('button', { name: 'Start chat' }))
+    expect(await screen.findByText('Acme chats one-on-one only.')).toBeTruthy()
+    expect(connection).not.toHaveBeenCalled()
+    botStatus.mockResolvedValue({ ...status(1), consent: linked.consent })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Start chat' }).at(-1)!)
+    await waitFor(() => expect(connection).toHaveBeenCalledWith(app.app_id, 'begin', { autoConfirm: true }))
+
+    botStatus.mockResolvedValue({ ...linked, link: { ...linked.link, ready: false } })
+    botIntakeSetup.mockResolvedValue('waiting')
+    view.rerender(card(app, 'en', {
+      ...snapshot,
+      apps: { state: 'ready', apps: [app], connections: { [app.app]: { phase: 'confirming' } } }
+    } as MatrixSnapshot))
+    view.rerender(card(app, 'en', {
+      ...snapshot,
+      apps: { state: 'ready', apps: [app], connections: {
+        [app.app]: { phase: 'idle', connection: { state: 'linked', readiness: 'pending' } }
+      } }
+    } as MatrixSnapshot))
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
+    expect(botIntakeStatus).not.toHaveBeenCalled()
+
+    botStatus.mockResolvedValue(linked)
+    botIntakeSetup.mockResolvedValue('ready')
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
+    await screen.findByRole('button', { name: 'Continue' })
+    expect(screen.queryByLabelText(field.label)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByLabelText(field.label)).toBeTruthy()
+  })
+
+  it('keeps completed setup through catalog link refresh and checks again after unlink', async () => {
+    const app = botApp(ACME)
+    botStatus.mockResolvedValue(linked)
+    refresh.mockResolvedValue(undefined)
+    const botIntakeStatus = vi.fn(async () => ({ complete: true, fields: [] }))
+    Object.assign(window.atumMatrix.apps!, { botIntakeStatus })
+    const view = render(card(app))
+
+    await waitFor(() => expect(refresh).toHaveBeenCalledOnce())
+    view.rerender(card({ ...app, link: { mode: 'external_account', state: 'linked' } }))
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
+    expect(botStatus).toHaveBeenCalledOnce()
+    expect(botIntakeStatus).toHaveBeenCalledOnce()
+
+    botStatus.mockResolvedValue({ ...linked, link: { ...linked.link, state: 'unlinked', ready: false } })
+    view.rerender(card({ ...app, link: { mode: 'external_account', state: 'unlinked' } }))
+    expect(await screen.findByRole('button', { name: 'Connect app' })).toBeTruthy()
+    expect(botStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('drops an open legacy draft when the catalog activates direct intake', async () => {
+    const app = botApp(ACME, { link: { mode: 'external_account', state: 'linked' } })
+    botStatus.mockResolvedValue(linked)
+    const botIntakeStatus = vi.fn(async () => ({ complete: false, fields: [field] }))
+    const botIntakeSubmit = vi.fn()
+    const botIntakeSetup = vi.fn(async () => 'ready')
+    Object.assign(window.atumMatrix.apps!, { botIntakeStatus, botIntakeSubmit, botIntakeSetup })
+    const view = render(card(app))
+    fireEvent.change(await screen.findByLabelText(field.label), { target: { value: 'Old private draft' } })
+    botIntakeStatus.mockResolvedValue({ complete: true, fields: [] })
+    view.rerender(card({ ...app, app_version_id: 'new-version', intake_profile: direct }))
+    await waitFor(() => expect(botIntakeSetup).toHaveBeenCalled())
+    expect(screen.queryByLabelText(field.label)).toBeNull()
+    expect(botIntakeSubmit).not.toHaveBeenCalled()
   })
 })

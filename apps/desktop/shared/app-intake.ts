@@ -5,7 +5,24 @@ export const INTAKE_FIELD_NAME_PATTERN = /^[a-z][a-z0-9_]*$/
 export const MAX_INTAKE_FIELDS = 32
 export const MAX_INTAKE_FIELD_VALUE_LENGTH = 512
 
-const MAX_INTAKE_OPTIONS = 64
+export const MAX_INTAKE_OPTIONS = 64
+
+export const APP_INTAKE_DIRECT_PROFILE = 'atum.app-intake-direct/1'
+export const APP_INTAKE_NEGOTIATION_HEADER = 'Atum-App-Intake-Profile'
+
+export type AppBotIntakeSetupState = 'connect' | 'waiting' | 'ready'
+
+export interface AppBotIntakeTarget {
+  appVersionId: string
+  profile: string | null
+  locale: string
+  owner?: { userId: string; deviceId: string }
+}
+
+export interface AppIntakeDraft {
+  schemaRevision: string
+  sessionId: string
+}
 
 export type IntakeFieldType = 'date' | 'select' | 'text' | 'time'
 
@@ -25,11 +42,14 @@ export interface IntakeFieldSpec {
   label: string | null
   placeholder: string | null
   options: IntakeFieldOption[]
+  /** Legacy missing fields are required. Direct forms declare this explicitly. */
+  required?: boolean
 }
 
 export interface IntakeStatus {
   complete: boolean
   fields: IntakeFieldSpec[]
+  draft?: AppIntakeDraft
 }
 
 function record(value: unknown): Record<string, unknown> | null {

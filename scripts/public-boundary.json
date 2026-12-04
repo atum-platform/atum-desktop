@@ -97,6 +97,9 @@
   ],
   "max_blob_bytes": 10485760,
   "reviewed_blobs": {
+    "apps/desktop/src/matrix/app.test.tsx": "4b8f1c082b4509b4dd3b029d43561c8da4b0e2f5150f491ef81fd1f993f74e2c",
+    "apps/desktop/shared/fixtures/app-intake-direct-v1.json": "e0527f68e857367e357b803d2f5ad1e3bf81525de090822a7d5f8bc5b9c42d1f",
+    "apps/desktop/electron/matrix/account-domain.test.ts": "f979a0057a96f61cccbd36bcb0eb68dade3ca668176f8774094a7bc5249f59d8",
     "packages/mobile-design-exports/dist/Localizable.xcstrings": "58c6280d1febabdc201a099916a4671114113c74b54a7b427b46bd442bc66022",
     "apps/desktop/electron/matrix/source-gates-v2.test.ts": "847523a5eea79662834da4c5768fbb6f61180e2b5afb85b9942228c7af2adf2e",
     "packages/device-protocol/fixtures/device-fleet/fixtures/update-legacy.json": "cdaefb5b1c2229ed792b4edbd5c635a2f0833483647fca53c666d077396949b6",

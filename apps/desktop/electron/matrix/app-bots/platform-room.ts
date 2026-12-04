@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import type { MatrixSdkCommand } from '../../../shared/matrix'
 import {
   type AppBotDmOpened,
@@ -9,6 +11,7 @@ import {
   parseAppBotDmOpened
 } from '../../../shared/matrix-app-bot-dm'
 import type { AppBotFailureCode } from '../../../shared/matrix-app-bot-failure'
+import type { EncryptedStore } from '../../encrypted-store'
 
 import { type AppChatTarget, logSlug, type ResolveAppChatRoom } from './open-chat'
 
@@ -43,8 +46,9 @@ export interface PlatformRoomPort {
    * platform that cannot be asked while this device already has a chat, or a room it names that
    * this device cannot open as the bot's chat. Today's rule (`localAppChatRoom`). */
   fallback: ResolveAppChatRoom
-  /** A fresh UUID for one start attempt. */
+  /** The Start attempt's UUID. Direct intake supplies a durable per-attempt UUID. */
   requestId(): string
+  canonicalOnly?: boolean
   /** This Atum's version, as the route's compatibility hint. It grants nothing. */
   appVersion?: string
   /** False once the account this started for is gone. */
@@ -115,8 +119,35 @@ export function appBotStartLogLine(slug: string, step: 'first' | 'second', answe
   return `[Matrix] app bot start app=${logSlug(slug)} step=${step} answer=${answer.kind}${detail}`
 }
 
+class TerminalAppBotStartUnavailable extends Error {}
+
 const unavailable = (reason: string) =>
-  new Error(Object.hasOwn(UNAVAILABLE, reason) ? UNAVAILABLE[reason] : 'matrix_app_bot_unavailable')
+  new TerminalAppBotStartUnavailable(Object.hasOwn(UNAVAILABLE, reason) ? UNAVAILABLE[reason] : 'matrix_app_bot_unavailable')
+
+/** Start IDs are independent of the intake link. Persist the attempt before dispatch
+ * so an ambiguous result and a room binding continuation keep the same ID. A
+ * terminal unavailable ends the attempt, and a later user action starts a new one. */
+export function createIntakeRoomStart(store: Pick<EncryptedStore, 'getItem' | 'setItem' | 'removeItem'>) {
+  return async (accountKey: string, appId: string, sessionId: string, start: (requestId: string) => Promise<string>) => {
+    const key = JSON.stringify([accountKey, appId, sessionId])
+    const previous = store.getItem(key)
+    const requestId = previous ?? randomUUID()
+
+    if (previous === null) {
+      store.setItem(key, requestId)
+    }
+
+    try {
+      return await start(requestId)
+    } catch (error) {
+      if (error instanceof TerminalAppBotStartUnavailable && store.getItem(key) === requestId) {
+        store.removeItem(key)
+      }
+
+      throw error
+    }
+  }
+}
 
 /**
  * The resolver for an app's chat when the platform decides which room it is (`POST
@@ -236,7 +267,7 @@ export function platformAppChatRoom(port: PlatformRoomPort): ResolveAppChatRoom 
 
       return outcome ? { ...opened, outcome } : opened
     } catch (error) {
-      if (error instanceof Error && UNUSABLE_ROOM.test(error.message)) {
+      if (!port.canonicalOnly && error instanceof Error && UNUSABLE_ROOM.test(error.message)) {
         port.log?.(`[Matrix] app bot start app=${logSlug(app.app)} step=open answer=local`)
 
         return port.fallback(app)
@@ -299,7 +330,7 @@ export function platformAppChatRoom(port: PlatformRoomPort): ResolveAppChatRoom 
   }
 
   return async app => {
-    if (app.bot.transport_mode === 'bot_api') {
+    if (!port.canonicalOnly && app.bot.transport_mode === 'bot_api') {
       return port.fallback(app)
     }
 
@@ -310,12 +341,12 @@ export function platformAppChatRoom(port: PlatformRoomPort): ResolveAppChatRoom 
       const requestId = port.requestId()
       const first = await ask(app, 'first', request(requestId, offered))
 
-      if (first.kind === 'absent') {
+      if (!port.canonicalOnly && first.kind === 'absent') {
         return port.fallback(app)
       }
 
-      if (first.kind === 'later') {
-        if (found.roomId) {
+      if (first.kind === 'later' || first.kind === 'absent') {
+        if (!port.canonicalOnly && found.roomId) {
           return port.fallback(app)
         }
 
@@ -325,7 +356,7 @@ export function platformAppChatRoom(port: PlatformRoomPort): ResolveAppChatRoom 
       if (first.kind === 'refused') {
         // A room the platform will not keep (403) is asked again without it, and an id it saw with
         // other input (409) under a new one. A request it calls malformed (400) is never asked again.
-        if (attempt === 0 && ((first.status === 403 && offered) || first.status === 409)) {
+        if (!port.canonicalOnly && attempt === 0 && ((first.status === 403 && offered) || first.status === 409)) {
           offered = first.status === 403 ? undefined : offered
 
           continue

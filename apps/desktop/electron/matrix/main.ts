@@ -83,7 +83,7 @@ import {
   type AppDescriptor,
   appLocalizedCopy
 } from '../../shared/app-catalog'
-import { parseAppIntakeStatus } from '../../shared/app-intake'
+import { type AppBotIntakeTarget, INTAKE_FIELD_NAME_PATTERN } from '../../shared/app-intake'
 import { AppSurfaceError, appViewTransportFailure } from '../../shared/app-view/protocol'
 import { type AtumPersonalPet, parsePetBundle } from '../../shared/atum-account-pets'
 import type { AtumPetBinding } from '../../shared/atum-account-preferences'
@@ -134,6 +134,7 @@ import type { MatrixHostAgentControl } from '../../shared/matrix-agent-desk'
 import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import { MATRIX_AGENT_SOURCES_IPC } from '../../shared/matrix-agent-sources'
 import { matrixAgentStatusText, matrixCheckingLine } from '../../shared/matrix-agent-status-copy'
+import { parseAppBotDmFound, parseAppBotDmOpened } from '../../shared/matrix-app-bot-dm'
 import { appBotTurnRefusal } from '../../shared/matrix-app-bot-failure'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import { matrixApprovalCopy } from '../../shared/matrix-approval-copy'
@@ -398,7 +399,8 @@ import { hasStoredMatrixAgentTaskOutcome, invokeMatrixAgentTask } from './agent-
 import { backgroundAgentTrust, prepareMatrixAgentTrust, resumeAfterAgentTrust } from './agent-trust'
 import { switchAnsweringToCloud } from './answering-switch'
 import { openAppAuthSheet } from './app-auth-sheet'
-import { appBotIntakeAuthorized, appBotPinRequired, appBotSendAuthorized } from './app-bots/authority'
+import { appBotPinRequired, appBotSendAuthorized } from './app-bots/authority'
+import { appBotIntake, readAppIntakeSetup } from './app-bots/intake'
 import { canRetireLegacyAppCopy } from './app-bots/legacy-retirement'
 import {
   appBotChatHiddenLine,
@@ -408,7 +410,7 @@ import {
   logAppChatFailures,
   startAppChat
 } from './app-bots/open-chat'
-import { platformAppChatRoom } from './app-bots/platform-room'
+import { createIntakeRoomStart, platformAppChatRoom } from './app-bots/platform-room'
 import { appBotPinFailure, type AppBotTrustRecord, appBotTrustState, pinAppBotDevice } from './app-bots/trust'
 import { connectAppRoom, createAppConversation } from './app-conversation'
 import { AppIconDiskCache } from './app-icon'
@@ -18746,6 +18748,7 @@ async function start() {
     write: value => deviceTrust.setItem('device-ledger', value)
   })
   credentialStore = new EncryptedStore(path.join(app.getPath('userData'), 'credentials.json'), safeStorage)
+  const startIntakeRoom = createIntakeRoomStart(credentialStore.scope('app-intake-start:'))
 
   if (runtime) {
     // Every Mac-hosted assistant of the account reads the same OpenCode Go key from here.
@@ -21562,6 +21565,8 @@ async function start() {
         body?: unknown
         /** Declaration-driven official-bot intake values; account validates the closed shape. */
         values?: unknown
+        intakeTarget?: unknown
+        intakeDraft?: unknown
         /** Standard visible reply relation for an app-bot addressed message. */
         replyTo?: unknown
         /** Explicit app-bot quote; main requires it to equal `replyTo`. */
@@ -22602,6 +22607,7 @@ async function start() {
           'appBotRevoke',
           'appBotOutcome',
           'appBotMedia',
+          'appBotIntakeSetup',
           'appBotIntakeStatus',
           'appBotIntakeSubmit',
           'appBotInvite'
@@ -22620,6 +22626,7 @@ async function start() {
             'appBotRevoke',
             'appBotOutcome',
             'appBotMedia',
+            'appBotIntakeSetup',
             'appBotIntakeStatus',
             'appBotIntakeSubmit'
           ].includes(request.kind)
@@ -22738,20 +22745,84 @@ async function start() {
             return photo
           }
 
-          if (request.kind === 'appBotIntakeStatus' || request.kind === 'appBotIntakeSubmit') {
-            const status = await account.appBotRequest(descriptor.app, 'read')
+          if (request.kind === 'appBotIntakeSetup' || request.kind === 'appBotIntakeStatus' ||
+              request.kind === 'appBotIntakeSubmit') {
+            const human = hosts.get('human')
+            const scope = account.appScope()
+            const accountResource = config.domain?.resource
+            const draftOwner = (request.intakeTarget as Partial<AppBotIntakeTarget> | undefined)?.owner
 
-            if (!appBotIntakeAuthorized(status, appBotDisclosureVersion(descriptor))) {
-              throw new Error('matrix_app_bot_unavailable')
+            if (!human || !scope || !accountResource || state.state !== 'ready' || !state.identity || !draftOwner ||
+                state.identity.userId !== draftOwner.userId || state.identity.deviceId !== draftOwner.deviceId) {
+              throw new Error('matrix_not_ready')
+            }
+
+            const current = () => {
+              const owner = account.appScope()
+              const active = matrixApps!.snapshot().apps.find(app => app.app_id === id)
+              return !closing && state.state === 'ready' && hosts.get('human') === human &&
+                owner?.accountKey === scope.accountKey && owner.generation === scope.generation &&
+                active?.app_version_id === descriptor.app_version_id &&
+                active.intake_profile === descriptor.intake_profile &&
+                active.bot?.user_id === descriptor.bot!.user_id &&
+                active.bot?.disclosure_version === descriptor.bot!.disclosure_version &&
+                active.availability === 'available'
+            }
+            const sdk = (command: MatrixSdkCommand) => human.queue.command(command, matrixSdkCommandTimeout(command))
+            const intakeRoom = state.roomId
+            const intake = {
+              account, accountResource, app: descriptor, current,
+              start: (sessionId: string) => startIntakeRoom(scope.accountKey, id, sessionId, async requestId => {
+                if (state.roomId !== intakeRoom) {
+                  throw new Error('matrix_not_ready')
+                }
+                const roomId = await startAppChat({
+                  descriptor: () => matrixApps!.botChat(id),
+                  current,
+                  resolveRoom: platformAppChatRoom({
+                    start: (slug, body) => account.appBotStart(slug, body, current),
+                    command: sdk,
+                    fallback: localAppChatRoom(sdk),
+                    requestId: () => requestId,
+                    appVersion: app.getVersion(),
+                    canonicalOnly: true,
+                    current
+                  })
+                })
+                if (!roomId) {
+                  throw new Error('matrix_app_bot_unavailable')
+                }
+                return roomId
+              }),
+              open: async (roomId: string) => {
+                if (state.roomId === roomId || state.roomId !== intakeRoom) {
+                  return
+                }
+                const botUserId = descriptor.bot!.user_id
+                const found = parseAppBotDmFound(await sdk({ kind: 'findAppBotDm', appId: id, botUserId }))
+                if (!found || !current()) {
+                  throw new Error('matrix_app_bot_unavailable')
+                }
+                const opened = parseAppBotDmOpened(await sdk({
+                  kind: 'openAppBotRoom', appId: id, botUserId, roomId, selection: found.selection
+                }))
+                if (opened?.roomId !== roomId) {
+                  throw new Error('matrix_app_bot_unavailable')
+                }
+              }
+            }
+
+            if (request.kind === 'appBotIntakeSetup') {
+              // Setup status is metadata only. It may be read before consent; only
+              // an explicit disclosure action calls the existing consent handler.
+              return (await readAppIntakeSetup(intake, request.intakeTarget)).state
             }
 
             try {
-              return parseAppIntakeStatus(
-                await account.appIntakeRequest(
-                  descriptor.app,
-                  request.kind === 'appBotIntakeSubmit' ? 'submit' : 'read',
-                  request.kind === 'appBotIntakeSubmit' ? request.values : undefined
-                )
+              return await appBotIntake(
+                intake,
+                request.intakeTarget,
+                request.kind === 'appBotIntakeSubmit' ? { values: request.values, draft: request.intakeDraft } : undefined
               )
             } catch (error) {
               const failure = appViewTransportFailure(error)
@@ -22759,7 +22830,7 @@ async function start() {
 
               return {
                 error: failure?.code ?? 'app_surface_failed',
-                ...(field && /^[a-z][a-z0-9_]*$/.test(field) ? { field } : {})
+                ...(field && field.length <= 64 && INTAKE_FIELD_NAME_PATTERN.test(field) ? { field } : {})
               }
             }
           }

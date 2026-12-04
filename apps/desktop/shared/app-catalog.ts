@@ -68,6 +68,8 @@ export interface AppDescriptor {
   app: string
   app_id: string
   app_version_id: string
+  /** The approved version's native intake profile. Unknown declarations still block legacy intake. */
+  intake_profile?: string
   name: AppLocalizedCopy
   subtitle: AppLocalizedCopy | null
   description: AppLocalizedCopy | null
@@ -384,6 +386,7 @@ export function parseAppDescriptor(value: unknown): AppDescriptor {
   }
 
   const parsedLink = link(candidate.link)
+  const intakeProfile = candidate.intake_profile
   const parsedRosterState = rosterState(candidate.roster_state)
   const parsedLook = candidate.look === undefined ? undefined : decodeLookPack(candidate.look)
 
@@ -395,6 +398,7 @@ export function parseAppDescriptor(value: unknown): AppDescriptor {
       parsedBot !== null ||
       candidate.has_surface !== false ||
       candidate.has_history === true ||
+      intakeProfile !== undefined ||
       !Array.isArray(modes) ||
       modes.length > 0 ||
       (candidate.matrix_room_context !== undefined && candidate.matrix_room_context !== null) ||
@@ -405,6 +409,7 @@ export function parseAppDescriptor(value: unknown): AppDescriptor {
 
   if (
     typeof candidate.has_surface !== 'boolean' ||
+    (intakeProfile !== undefined && (typeof intakeProfile !== 'string' || !/^atum\.[a-z][a-z0-9-]*\/[1-9][0-9]*$/u.test(intakeProfile) || intakeProfile.length > 64)) ||
     (candidate.has_history !== undefined && typeof candidate.has_history !== 'boolean') ||
     !Array.isArray(modes) ||
     modes.length > 3
@@ -423,6 +428,7 @@ export function parseAppDescriptor(value: unknown): AppDescriptor {
     app,
     app_id: appId,
     app_version_id: appVersionId,
+    ...(typeof intakeProfile === 'string' ? { intake_profile: intakeProfile } : {}),
     name: localizedCopy(candidate.name),
     subtitle: nullableLocalizedCopy(candidate.subtitle),
     description: nullableLocalizedCopy(candidate.description),
@@ -525,6 +531,7 @@ function parseAppDescriptorV2(value: unknown): AppDescriptor {
     app: candidate.app,
     app_id: candidate.app_id,
     app_version_id: candidate.app_version_id,
+    intake_profile: candidate.intake_profile,
     name: candidate.name,
     subtitle: candidate.subtitle,
     description: candidate.description,

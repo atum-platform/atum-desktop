@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as AppSurfaces from '@/lib/atum-app-surfaces'
@@ -163,6 +163,42 @@ describe('DmIntakeDialog', () => {
 
     expect(await screen.findByLabelText('Birth city')).toBeTruthy()
     expect(screen.queryByLabelText('Dob')).toBeNull()
+    expect(onComplete).not.toHaveBeenCalled()
+  })
+
+  it('clears a provider draft on schema change and waits for another explicit submission', async () => {
+    const draft = { schemaRevision: 'first', sessionId: 'session' }
+    intakeStatus.mockResolvedValue({
+      complete: false, draft,
+      fields: [field('name', { label: 'Preferred name', required: true }), field('birth_time', { type: 'time', required: false })]
+    })
+    submitIntake.mockResolvedValueOnce({
+      complete: false, draft: { ...draft, schemaRevision: 'second' },
+      fields: [field('name', { label: 'New label', required: true })]
+    })
+    open()
+
+    fireEvent.change(await screen.findByLabelText('Preferred name'), { target: { value: 'Synthetic' } })
+    expect(screen.queryByText('An approximate time is okay.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Start conversation' }))
+
+    const replacement = await screen.findByLabelText('New label') as HTMLInputElement
+    expect(replacement.value).toBe('')
+    expect(screen.getByRole('alert').textContent).toContain('Review the fields')
+    expect(submitIntake).toHaveBeenCalledExactlyOnceWith('moon', { name: 'Synthetic' }, draft)
+    expect(onComplete).not.toHaveBeenCalled()
+  })
+
+  it('discards a pending draft response after the intake dialog closes', async () => {
+    let finish!: (value: IntakeStatus) => void
+    intakeStatus.mockResolvedValue({ complete: false, fields: [field('name')] })
+    submitIntake.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const view = open()
+    fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Synthetic' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start conversation' }))
+
+    view.rerender(<DmIntakeDialog appId="moon" appName="Moon" onComplete={onComplete} onOpenChange={onOpenChange} open={false} />)
+    await act(async () => { finish({ complete: true, fields: [] }) })
     expect(onComplete).not.toHaveBeenCalled()
   })
 

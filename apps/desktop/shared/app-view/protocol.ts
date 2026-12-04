@@ -175,7 +175,7 @@ function appLocalPath(value: unknown): string | null {
   }
 }
 
-function safeWebOriginText(value: unknown): string | null {
+export function safeWebOriginText(value: unknown): string | null {
   const raw = text(value, 2048)
 
   if (!raw) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -15,9 +15,10 @@ import {
   isAppSurfaceFailure
 } from '@/lib/atum-app-surfaces'
 
+import type { AppIntakeDraft } from '../../../shared/app-intake'
 import { appOnboardingCopy } from '../../../shared/matrix-app-onboarding-copy'
 
-import { intakeFieldLabel, type IntakeValues, missingIntakeValues, normalizeIntakeValues } from './dm-app-gate'
+import { intakeFieldLabel, intakeValue, type IntakeValues, missingIntakeValues, normalizeIntakeValues } from './dm-app-gate'
 
 type Phase = 'error' | 'form' | 'loading'
 
@@ -56,8 +57,12 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [formError, setFormError] = useState('')
   const [pending, setPending] = useState(false)
+  const [draft, setDraft] = useState<AppIntakeDraft>()
+  const attempt = useRef(0)
+  const submitting = useRef(false)
 
   const load = useCallback(async () => {
+    const ticket = ++attempt.current
     setPhase('loading')
     setFormError('')
 
@@ -66,8 +71,14 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
     try {
       result = await intakeClient.intakeStatus(appId)
     } catch {
-      setPhase('error')
+      if (ticket === attempt.current) {
+        setPhase('error')
+      }
 
+      return
+    }
+
+    if (ticket !== attempt.current) {
       return
     }
 
@@ -85,11 +96,12 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
     }
 
     setFields(result.fields)
+    setDraft(result.draft)
     setValues(current => {
       const next: IntakeValues = {}
 
       for (const field of result.fields) {
-        next[field.name] = current[field.name] ?? ''
+        next[field.name] = result.draft ? '' : intakeValue(current, field.name)
       }
 
       return next
@@ -98,15 +110,31 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
   }, [appId, intakeClient, onComplete, onOpenChange])
 
   useEffect(() => {
-    if (open) {
-      void load()
+    if (!open) {
+      setValues({})
+      setFields([])
+      setFieldErrors({})
+      setDraft(undefined)
+      setPending(false)
+      submitting.current = false
+      return
     }
+
+    void load()
+    return () => { attempt.current += 1 }
   }, [load, open])
+
+  const changeOpen = (next: boolean) => {
+    if (!next) {
+      attempt.current += 1
+    }
+    onOpenChange(next)
+  }
 
   const updateField = (name: string, value: string) => {
     setValues(current => ({ ...current, [name]: value }))
     setFieldErrors(current => {
-      if (!current[name]) {
+      if (!Object.hasOwn(current, name)) {
         return current
       }
 
@@ -120,6 +148,10 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (submitting.current) {
+      return
+    }
+    const ticket = attempt.current
 
     const blank = missingIntakeValues(fields, values)
 
@@ -129,6 +161,7 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
       return
     }
 
+    submitting.current = true
     setPending(true)
     setFieldErrors({})
     setFormError('')
@@ -136,14 +169,16 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
     let result: AppSurfaceResult<IntakeStatus>
 
     try {
-      result = await intakeClient.submitIntake(appId, normalizeIntakeValues(fields, values))
+      const payload = normalizeIntakeValues(fields, values, Boolean(draft))
+      result = draft ? await intakeClient.submitIntake(appId, payload, draft) : await intakeClient.submitIntake(appId, payload)
     } catch {
-      setPending(false)
-      setFormError(t.dm.intake.submitFailed)
-
-      return
+      result = { error: 'app_surface_failed' }
     }
 
+    if (ticket !== attempt.current) {
+      return
+    }
+    submitting.current = false
     setPending(false)
 
     if (isAppSurfaceFailure(result)) {
@@ -152,7 +187,7 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
       // copy is ours.
       if (result.field && fields.some(field => field.name === result.field)) {
         const errors = onboarding.intake.invalid
-        const message = Object.hasOwn(errors, result.field)
+        const message = !draft && Object.hasOwn(errors, result.field)
           ? errors[result.field as keyof Omit<typeof errors, 'generic'>]
           : errors.generic
 
@@ -171,15 +206,19 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
       return
     }
 
-    // Accepted, but the app still wants more. Re-render from its new answer
-    // rather than assuming the form we just submitted was the whole story.
     setFields(result.fields)
-    setFormError(t.dm.intake.submitFailed)
+    setDraft(result.draft)
+    if (result.draft) {
+      setValues({})
+      setFormError(t.dm.intake.schemaChanged)
+    } else {
+      setFormError(t.dm.intake.submitFailed)
+    }
   }
 
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
-      <DialogContent aria-busy={phase === 'loading' || pending} className="max-w-lg">
+    <Dialog onOpenChange={changeOpen} open={open}>
+      <DialogContent aria-busy={phase === 'loading' || pending} className="max-h-[min(44rem,calc(100vh-3rem))] max-w-lg overflow-y-auto">
         <DialogHeader>
           <p className="text-(length:--atum-t-caption) leading-(--atum-lh-caption) font-semibold uppercase tracking-[0.08em] text-(--atum-ink-faint)">
             {t.dm.intake.eyebrow}
@@ -208,9 +247,9 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
         {phase === 'form' && (
           <form className="grid gap-4 py-1" id="atum-app-intake-form" noValidate onSubmit={event => void submit(event)}>
             {fields.map(field => {
-              const error = fieldErrors[field.name]
+              const error = Object.hasOwn(fieldErrors, field.name) ? fieldErrors[field.name] : undefined
               const errorId = `atum-intake-${field.name}-error`
-              const help = field.name === 'birth_time' ? onboarding.intake.birthTimeHelp : ''
+              const help = !draft && field.name === 'birth_time' ? onboarding.intake.birthTimeHelp : ''
               const helpId = `atum-intake-${field.name}-help`
               const describedBy = [help ? helpId : '', error ? errorId : ''].filter(Boolean).join(' ') || undefined
               const label = intakeFieldLabel(field)
@@ -221,11 +260,12 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
                     {label}
                   </label>
                   {field.type === 'select' ? (
-                    <Select onValueChange={value => updateField(field.name, value)} value={values[field.name] ?? ''}>
+                    <Select disabled={pending} onValueChange={value => updateField(field.name, value)} value={intakeValue(values, field.name)}>
                       <SelectTrigger
                         aria-describedby={describedBy}
                         aria-invalid={Boolean(error)}
                         aria-label={label}
+                        aria-required={field.required !== false}
                         id={`atum-intake-${field.name}`}
                       >
                         <SelectValue placeholder={field.placeholder ?? t.dm.intake.choose} />
@@ -242,12 +282,14 @@ export function DmIntakeDialog({ appId, appName, client, open, onOpenChange, onC
                     <Input
                       aria-describedby={describedBy}
                       aria-invalid={Boolean(error)}
+                      aria-required={field.required !== false}
                       autoComplete="off"
+                      disabled={pending}
                       id={`atum-intake-${field.name}`}
                       onChange={event => updateField(field.name, event.target.value)}
                       placeholder={field.placeholder ?? undefined}
                       type={field.type}
-                      value={values[field.name] ?? ''}
+                      value={intakeValue(values, field.name)}
                     />
                   )}
                   {help && (

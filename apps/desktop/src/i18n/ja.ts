@@ -1195,6 +1195,7 @@ export const ja = defineLocale({
       submit: '会話を始める',
       submitting: '保存中…',
       submitFailed: '情報を保存できませんでした。もう一度お試しください。',
+      schemaChanged: 'フォームが変更されました。項目を確認してから再送信してください。',
       close: '閉じる'
     },
     connect: {

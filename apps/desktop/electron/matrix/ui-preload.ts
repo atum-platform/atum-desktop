@@ -500,8 +500,11 @@ const bridge: MatrixUiBridge = {
     botRevoke: appId => ipcRenderer.invoke(channel.ui, { kind: 'appBotRevoke', appId }),
     botOutcome: (appId, roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotOutcome', appId, roomId, eventId }),
     botApiMedia: input => ipcRenderer.invoke(channel.ui, { kind: 'appBotMedia', ...input }),
-    botIntakeStatus: appId => ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeStatus', appId }),
-    botIntakeSubmit: (appId, values) => ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeSubmit', appId, values }),
+    botIntakeSetup: (appId, target) => ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeSetup', appId, intakeTarget: target }),
+    botIntakeStatus: (appId, target) =>
+      ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeStatus', appId, intakeTarget: target }),
+    botIntakeSubmit: (appId, values, target, draft) =>
+      ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeSubmit', appId, values, intakeTarget: target, ...(draft ? { intakeDraft: draft } : {}) }),
     send: (appId, roomId, body, locale, replyTo, quote) =>
       ipcRenderer.invoke(channel.ui, { kind: 'appSend', appId, roomId, body, locale, replyTo, quote }),
     invoke: (appId, roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'appInvoke', appId, roomId, eventId }),

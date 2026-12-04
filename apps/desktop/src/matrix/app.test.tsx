@@ -11,6 +11,7 @@ import { $bindings, resetAllBindings, setBinding } from '@/store/keybinds'
 
 import { assistantRooms } from '../../electron/matrix/assistant-policy'
 import type { AppDescriptor } from '../../shared/app-catalog'
+import { ACME, botApp } from '../../shared/app-catalog.test-support'
 import type { MatrixExecutionPolicyBridge } from '../../shared/execution-policy'
 import {
   MATRIX_MAX_FILE_BYTES,
@@ -1520,12 +1521,13 @@ describe('isolated Matrix composition', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Start chat' }))
     await waitFor(() => expect(consent).toHaveBeenCalledWith(app.app_id, name === 'Moon' ? 2 : 1, 'en'))
-    await waitFor(() => expect(botIntakeStatus).toHaveBeenCalledWith(app.app_id))
+    const target = { appVersionId: app.app_version_id, profile: null, locale: 'en', owner: state.identity }
+    await waitFor(() => expect(botIntakeStatus).toHaveBeenCalledWith(app.app_id, target))
 
     if (name === 'Moon') {
       fireEvent.change(await screen.findByLabelText('Preferred name'), { target: { value: 'Minh' } })
       fireEvent.click(screen.getByRole('button', { name: 'Start conversation' }))
-      await waitFor(() => expect(botIntakeSubmit).toHaveBeenCalledWith(app.app_id, { preferred_name: 'Minh' }))
+      await waitFor(() => expect(botIntakeSubmit).toHaveBeenCalledWith(app.app_id, { preferred_name: 'Minh' }, target, undefined))
     } else {
       expect(screen.queryByRole('dialog', { name: /Finish setting up/ })).toBeNull()
       expect(botIntakeSubmit).not.toHaveBeenCalled()
@@ -2128,6 +2130,106 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(window.document.querySelector('[data-matrix-failure]')?.textContent).toContain('Moon is starting up'))
     expect(screen.queryByText('This assistant isn’t available right now. Try again in a moment.')).toBeNull()
     await waitFor(() => expect((composer as HTMLTextAreaElement).value).toBe('@Moon can you help?'))
+  })
+
+  it.each(['direct', 'Andy', 'Skinexa'] as const)('uses catalog setup from the Bot API roster (%s)', async kind => {
+    const f = fixture()
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    const direct = kind === 'direct'
+    const name = direct ? 'Acme' : kind
+    const slug = name.toLowerCase()
+    const profile = 'atum.app-intake-direct/1'
+    const registration = kind === 'Andy'
+      ? { appId: '00000000-0000-4000-8000-000000000003', versionId: 'd6f1862e-3910-47ca-8bd3-154cd8f4863d' }
+      : kind === 'Skinexa'
+        ? { appId: '337ead93-5add-4977-b4c9-88a6cdc531bc', versionId: '5314152a-a97a-4299-a9ba-f3fc728dc11c' }
+        : ACME
+    const app = botApp({ ...ACME, ...registration, slug, name },
+      direct ? { intake_profile: profile } : {}, { transport_mode: 'bot_api' })
+    const room: MatrixRoom = {
+      id: '!provider:test', name, membership: 'join', encrypted: false, direct: true,
+      participants: [
+        { userId: '@owner:test', membership: 'join' },
+        { userId: app.bot.user_id, membership: 'join' }
+      ]
+    }
+    const state: MatrixSnapshot = {
+      ...signedOut, state: 'ready', identity: { userId: '@owner:test', deviceId: 'OWNER' },
+      domainEnabled: true, apps: { state: 'ready', apps: [app], connections: {} },
+      rooms: [], roomId: null, messages: [], typing: []
+    }
+    const setup = vi.fn(async () => 'ready')
+    const bot = {
+      profile: 'atum.app-bot-status/1',
+      consent: { state: 'required', disclosure_version: 1 },
+      link: { state: 'linked', ready: true, available: true }
+    }
+    const botStatus = vi.fn(async () => bot)
+    const consent = vi.fn(async () => {
+      bot.consent.state = 'accepted'
+      return bot
+    })
+    const draft = { schemaRevision: 'alternate-1', sessionId: '33333333-3333-4333-8333-333333333334' }
+    const intakeStatus = vi.fn(async () => ({
+      complete: false, draft,
+      fields: [
+        { name: 'subject', type: 'text', label: 'What would you like to focus on?', required: true, options: [], placeholder: null },
+        { name: 'daily_time', type: 'time', label: 'Preferred reminder time', required: false, options: [], placeholder: null }
+      ]
+    }))
+    const submit = vi.fn(async () => ({ complete: true, fields: [] }))
+    const chat = vi.fn(async () => {
+      f.emit({
+        ...state, rooms: [room], roomId: room.id, destination: { kind: 'room', roomId: room.id },
+        members: [
+          { userId: '@owner:test', name: 'Owner', membership: 'join', canRemove: false },
+          { userId: app.bot.user_id, name, membership: 'join', canRemove: false }
+        ]
+      })
+      return room.id
+    })
+    f.bridge.apps = {
+      chat, botStatus, botConsent: consent, botIntakeSetup: setup, botIntakeStatus: intakeStatus,
+      botIntakeSubmit: submit, refresh: vi.fn(async () => {}),
+      menu: vi.fn(async () => ({ app, routes: [], actions: [] })), onReturn: () => () => {}
+    } as unknown as MatrixUiBridge['apps']
+    f.emit(state)
+    fireEvent.click(await screen.findByRole('button', { name: new RegExp(`^${name}`) }))
+    await waitFor(() => expect(chat).toHaveBeenCalledWith(app.app_id, 'en'))
+    await screen.findByRole('textbox', { name: COMPOSER })
+
+    if (!direct) {
+      expect(setup).not.toHaveBeenCalled()
+      expect(intakeStatus).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: 'Start chat' })).toBeNull()
+      return
+    }
+
+    const target = { profile, appVersionId: app.app_version_id, locale: 'en', owner: state.identity }
+    await waitFor(() => expect(setup).toHaveBeenCalledWith(app.app_id, target))
+    expect(consent).not.toHaveBeenCalled()
+    expect(intakeStatus).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByRole('button', { name: 'Start chat' }))
+    const disclosure = await screen.findByRole('dialog')
+    expect(disclosure.querySelector('[data-app-bot-disclosure]')).toBeTruthy()
+    expect(consent).not.toHaveBeenCalled()
+    fireEvent.click(within(disclosure).getByRole('button', { name: 'Start chat' }))
+    await waitFor(() => expect(consent).toHaveBeenCalledWith(app.app_id, 1, 'en'))
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    const answer = await screen.findByLabelText('What would you like to focus on?')
+    fireEvent.change(answer, { target: { value: 'Synthetic test answer' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start conversation' }))
+    await waitFor(() => expect(submit).toHaveBeenCalledWith(app.app_id, { subject: 'Synthetic test answer' }, target, draft))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Finish setting up/ })).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
+
+    const composer = await screen.findByRole('textbox', { name: COMPOSER })
+    fireEvent.change(composer, { target: { value: 'Hello Acme' } })
+    const send = screen.getByRole('button', { name: 'Send' })
+    await waitFor(() => expect(send.hasAttribute('disabled')).toBe(false))
+    fireEvent.click(send)
+    await waitFor(() => expect(f.bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: room.id, body: 'Hello Acme' }))
   })
 
   it('uses signed Bot API mode before the first reply, then trusts reply metadata for rendering', async () => {

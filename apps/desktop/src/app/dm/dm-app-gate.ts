@@ -69,17 +69,24 @@ export function mayShowIntake(input: {
 
 export type IntakeValues = Record<string, string>
 
-/** Blank required fields, in declaration order. Every declared field is required. */
+/** Blank required fields, in declaration order. Legacy fields default to required. */
 export function missingIntakeValues(fields: readonly IntakeFieldSpec[], values: IntakeValues): string[] {
-  return fields.filter(field => !(values[field.name] ?? '').trim()).map(field => field.name)
+  return fields.filter(field => field.required !== false && !intakeValue(values, field.name).trim()).map(field => field.name)
 }
 
-/** Trim on the way out; the app owns everything else about its own values. */
-export function normalizeIntakeValues(fields: readonly IntakeFieldSpec[], values: IntakeValues): IntakeValues {
+export function intakeValue(values: IntakeValues, name: string) {
+  return Object.hasOwn(values, name) ? values[name] : ''
+}
+
+/** Legacy values are trimmed. Direct values stay intact and blank optional fields are omitted. */
+export function normalizeIntakeValues(fields: readonly IntakeFieldSpec[], values: IntakeValues, direct = false): IntakeValues {
   const payload: IntakeValues = {}
 
   for (const field of fields) {
-    payload[field.name] = (values[field.name] ?? '').trim()
+    const value = intakeValue(values, field.name)
+    if (!direct || value.trim()) {
+      payload[field.name] = direct ? value : value.trim()
+    }
   }
 
   return payload

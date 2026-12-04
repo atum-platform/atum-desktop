@@ -10,27 +10,10 @@
  * the same posture `atum-account-client.ts` takes.
  */
 
+import type { AppIntakeDraft, IntakeStatus } from '../../shared/app-intake'
 import type { ParticipantDisplay } from '../../shared/atum-participants'
 
-export type IntakeFieldType = 'date' | 'select' | 'text' | 'time'
-
-export interface IntakeFieldOption {
-  value: string
-  label: string | null
-}
-
-export interface IntakeFieldSpec {
-  name: string
-  type: IntakeFieldType
-  label: string | null
-  placeholder: string | null
-  options: IntakeFieldOption[]
-}
-
-export interface IntakeStatus {
-  complete: boolean
-  fields: IntakeFieldSpec[]
-}
+export type { IntakeFieldOption, IntakeFieldSpec, IntakeFieldType, IntakeStatus } from '../../shared/app-intake'
 
 export type ConnectCandidateStatus = 'available' | 'dismissed' | 'linked' | 'none'
 export type ConnectLifecycleStatus = 'never_linked' | 'linked' | 'unlinked'
@@ -93,7 +76,7 @@ export interface AtumAppSurfaceClient {
   /** Routes the app declares, from the server-authored manifest main holds. */
   routes(app: string): Promise<AppSurfaceResult<AppRoutes>>
   intakeStatus(app: string): Promise<AppSurfaceResult<IntakeStatus>>
-  submitIntake(app: string, values: Record<string, string>): Promise<AppSurfaceResult<IntakeStatus>>
+  submitIntake(app: string, values: Record<string, string>, draft?: AppIntakeDraft): Promise<AppSurfaceResult<IntakeStatus>>
   connectStatus(app: string): Promise<AppSurfaceResult<AppConnectionStatus>>
   connectCandidate(app: string): Promise<AppSurfaceResult<{ status: ConnectCandidateStatus }>>
   /** Resolves once main has handed the authorize URL to the system browser. */
