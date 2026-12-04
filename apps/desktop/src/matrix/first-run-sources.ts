@@ -102,6 +102,12 @@ function fullDiskAskable(snapshot: MatrixPermissionsSnapshot | null | undefined)
   )
 }
 
+interface FirstRunFullDiskAttempt {
+  gate: MatrixAgentSourceGate
+  open(): Promise<void>
+  dispose(): void
+}
+
 /** The hosted flow returns the pre-consent projection once the browser opens. */
 async function connectFirstRunGoogle(
   bridge: MatrixGoogleConnectionBridge,
@@ -183,13 +189,10 @@ export function useFirstRunSources({
 }) {
   const live = useRef(true)
   const learningStarted = useRef(false)
-  const settingsOpened = useRef(false)
-  const leftForSettings = useRef(false)
   const initiallyOn = useRef<Set<string> | null>(null)
   /** Sources connected while this list is up, the automatic pass included (it does not admit learning by itself). */
   const connectedHere = useRef(0)
-  /** Settles the Messages step once the person has answered Full Disk Access (granted, refused, or back in Atum). */
-  const fullDiskSettle = useRef<(() => void) | null>(null)
+  const fullDiskAttempt = useRef<FirstRunFullDiskAttempt | null>(null)
   const googleAttempt = useRef<AbortController | null>(null)
   const googleRecheck = useRef<AbortController | null>(null)
   const googleReadVersion = useRef(0)
@@ -200,7 +203,6 @@ export function useFirstRunSources({
   const [folderView, setFolderView] = useState<MatrixFolderAccessView | null>(null)
   const [steps, setSteps] = useState<Partial<Record<string, Step>>>({})
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set())
-  const [waitingFullDisk, setWaitingFullDisk] = useState<MatrixAgentSourceGate | null>(null)
   const [hostedGoogleReady, setHostedGoogleReady] = useState(false)
 
   const step = useCallback((gate: string, next: Step | undefined) => {
@@ -254,8 +256,7 @@ export function useFirstRunSources({
       googleAttempt.current = null
       googleRecheck.current?.abort()
       googleRecheck.current = null
-      fullDiskSettle.current?.()
-      fullDiskSettle.current = null
+      fullDiskAttempt.current?.dispose()
     }
   }, [bridge?.agentSources, bridge?.folderAccess, read])
 
@@ -342,6 +343,106 @@ export function useFirstRunSources({
       return false
     }
   }, [bridge?.agentSources, currentAccount, startLearning, step])
+
+  const connectFullDisk = useCallback(async (gate: MatrixAgentSourceGate) => {
+    const permissions = bridge?.permissions
+    if (!permissions || fullDiskAttempt.current) {return}
+
+    let settle!: () => void
+    const answered = new Promise<void>(resolve => {settle = resolve})
+    let unwatch: (() => void) | undefined
+    let left = false
+    let returned = false
+    let opened = false
+    let opening = false
+    let reading = false
+    const current = () => live.current && currentAccount() && fullDiskAttempt.current === attempt
+
+    const detach = () => {
+      fullDiskAttempt.current = null
+      window.removeEventListener('blur', blur)
+      window.removeEventListener('focus', focus)
+      unwatch?.()
+    }
+
+    const takePermission = (snapshot: MatrixPermissionsSnapshot) => {
+      if (!current()) {return}
+      if (fullDiskGranted(snapshot)) {
+        // Claim this attempt before starting the asynchronous source write.
+        detach()
+        step(gate, 'working')
+        void setGate(gate).finally(settle)
+      } else if (!fullDiskAskable(snapshot)) {
+        step(gate, 'unavailable')
+        attempt.dispose()
+      }
+    }
+
+    const readOnReturn = () => {
+      if (reading || !current()) {return}
+      reading = true
+      void permissions.status().then(snapshot => {
+        takePermission(snapshot)
+        if (!current()) {return}
+        if (snapshot.permissions.fullDisk === 'not-granted') {step(gate, 'restart')}
+        settle()
+      }, () => {
+        if (!current()) {return}
+        setFailed(true)
+        settle()
+      }).finally(() => {reading = false})
+    }
+
+    const blur = () => {left = true}
+    const focus = () => {
+      if (!left || !current()) {return}
+      left = false
+      returned = true
+      if (opened) {readOnReturn()}
+    }
+
+    const attempt: FirstRunFullDiskAttempt = {
+      gate,
+      async open() {
+        if (opening) {return}
+        opening = true
+        try {
+          left = false
+          returned = false
+          opened = false
+          await permissions.openSettings('fullDisk')
+          if (!current()) {return}
+          opened = true
+          step(gate, 'settings')
+          if (returned) {readOnReturn()}
+        } finally {
+          opening = false
+        }
+      },
+      dispose() {
+        detach()
+        settle()
+      }
+    }
+
+    fullDiskAttempt.current = attempt
+    window.addEventListener('blur', blur)
+    window.addEventListener('focus', focus)
+    try {
+      unwatch = permissions.watch?.(takePermission)
+      if (current()) {
+        await Promise.race([attempt.open(), answered])
+      } else {
+        unwatch?.()
+      }
+      await answered
+    } catch (error) {
+      if (current()) {
+        attempt.dispose()
+        throw error
+      }
+    }
+  }, [bridge?.permissions, currentAccount, setGate, step])
 
   const connect = useCallback(async (gate: MatrixAgentSourceGate) => {
     const row = projected.find(item => item.gate === gate)
@@ -430,17 +531,7 @@ export function useFirstRunSources({
         if (!currentAccount()) {return}
         if (!fullDiskGranted(permission)) {
           if (fullDiskAskable(permission) && bridge.permissions) {
-            // macOS has no prompt for Full Disk Access, only its System Settings pane. The step settles when the person
-            // answers there (the grant finishes the row) or comes back to Atum, so the next step never opens over it.
-            const answered = new Promise<void>(resolve => {
-              fullDiskSettle.current = resolve
-            })
-
-            setWaitingFullDisk(gate)
-            await bridge.permissions.openSettings('fullDisk')
-            settingsOpened.current = true
-            step(gate, 'settings')
-            await answered
+            await connectFullDisk(gate)
           } else {
             step(gate, 'unavailable')
           }
@@ -451,91 +542,24 @@ export function useFirstRunSources({
 
       await setGate(gate)
     } catch {
-      fullDiskSettle.current = null
       step(gate, undefined)
 
       if (live.current) {
         setFailed(true)
       }
     }
-  }, [bridge, browserImport, currentAccount, folderView, googleReady, projected, setGate, step, steps])
-
-  const settleFullDisk = useCallback(() => {
-    fullDiskSettle.current?.()
-    fullDiskSettle.current = null
-  }, [])
-
-  // Full Disk Access is granted in System Settings: the waiting row finishes by itself, or asks for a restart.
-  const takePermission = useCallback((next: MatrixPermissionsSnapshot) => {
-    if (!live.current || !waitingFullDisk) {
-      return
-    }
-
-    if (fullDiskGranted(next)) {
-      const gate = waitingFullDisk
-      setWaitingFullDisk(null)
-      step(gate, 'working')
-      void setGate(gate).finally(settleFullDisk)
-    } else if (!fullDiskAskable(next)) {
-      step(waitingFullDisk, 'unavailable')
-      setWaitingFullDisk(null)
-      settleFullDisk()
-    }
-  }, [setGate, settleFullDisk, step, waitingFullDisk])
-
-  useEffect(() => {
-    if (!bridge?.permissions || !waitingFullDisk) {
-      return
-    }
-
-    const stop = bridge.permissions.watch?.(takePermission)
-
-    const blur = () => {
-      if (settingsOpened.current) {
-        leftForSettings.current = true
-      }
-    }
-
-    const focus = () => {
-      if (!settingsOpened.current || !leftForSettings.current) {
-        return
-      }
-
-      void bridge.permissions!.status().then(next => {
-        takePermission(next)
-
-        if (next.platform === 'macos' && next.permissions.fullDisk === 'not-granted') {
-          step(waitingFullDisk, 'restart')
-          settleFullDisk()
-        }
-      }, () => {
-        setFailed(true)
-        settleFullDisk()
-      })
-    }
-
-    window.addEventListener('blur', blur)
-    window.addEventListener('focus', focus)
-
-    return () => {
-      stop?.()
-      window.removeEventListener('blur', blur)
-      window.removeEventListener('focus', focus)
-    }
-  }, [bridge?.permissions, settleFullDisk, step, takePermission, waitingFullDisk])
+  }, [bridge, browserImport, connectFullDisk, currentAccount, folderView, googleReady, projected, setGate, step, steps])
 
   const openFullDiskSettings = useCallback(async () => {
-    if (!bridge?.permissions) {
-      return
-    }
+    const attempt = fullDiskAttempt.current
+    if (!attempt) {return}
 
     try {
-      await bridge.permissions.openSettings('fullDisk')
-      settingsOpened.current = true
+      await attempt.open()
     } catch {
-      setFailed(true)
+      if (live.current && currentAccount() && fullDiskAttempt.current === attempt) {setFailed(true)}
     }
-  }, [bridge?.permissions])
+  }, [currentAccount])
 
   const relaunch = useCallback(async () => {
     try {
@@ -611,9 +635,14 @@ export function useFirstRunSources({
   const skipRest = useCallback(async () => {
     googleRecheck.current?.abort()
     googleRecheck.current = null
-    setSkipped(new Set(rows.filter(row => row.state === 'connect').map(row => row.gate)))
-    setWaitingFullDisk(null)
-    settleFullDisk()
+    const nextSkipped = new Set(rows.filter(row => row.state === 'connect').map(row => row.gate))
+    const pending = fullDiskAttempt.current
+    if (pending) {
+      nextSkipped.add(pending.gate)
+      step(pending.gate, undefined)
+      pending.dispose()
+    }
+    setSkipped(nextSkipped)
 
     if (connectedHere.current > 0) {
       await startLearning()
@@ -634,7 +663,7 @@ export function useFirstRunSources({
         }
       }
     }
-  }, [bridge?.firstRun, learningOffered, rows, settleFullDisk, startLearning])
+  }, [bridge?.firstRun, learningOffered, rows, startLearning, step])
 
   /**
    * The automatic pass: connects every open row that needs no action from the person (`firstRunAutoConnectable`), without

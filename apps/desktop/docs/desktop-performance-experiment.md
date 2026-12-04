@@ -719,3 +719,13 @@ Returning to Desktop during the hosted Google token exchange can yield a disconn
 The regression test reproduced an early disconnected reply that previously left the Google source off. In built Chromium fixtures, a grant recorded 120 ms after focus was confirmed and applied after **259 ms in English** and **261 ms in Vietnamese**, with one browser open and one source write. The denial fixture kept Connect available. The pre-connection Google rows matched pixel for pixel in the 1,180 × 610 light and dark fixtures.
 
 All 194 focused renderer tests passed, including the delayed grant, retry, account switch and unmount cases. The canonical build, typecheck and changed-file lint passed. The temporary renderer bundles were removed.
+
+### Handle early returns from macOS Full Disk Access
+
+The first-run Messages step could miss a return that arrived before the native System Settings open call resolved. Repeated permission notifications could also start two source writes before React cleared the waiting state.
+
+One permission attempt now records blur and focus before requesting the native pane. It checks the current permission when the pane has opened and the person has returned. An ungranted read releases the guided step and keeps the existing native watch available for a later grant. A grant claims the attempt before starting the Messages write. Skip, account changes and unmount prevent a stale notification from acting on the source.
+
+Both regressions failed against `8221d2a7`. The built English and Vietnamese panels handled a focus return during the simulated open call and turned two grant notifications into one Messages write. The initial Messages rows matched pixel for pixel. All 209 focused renderer tests passed, including skipping Messages with a permission notification still queued.
+
+The canonical build, typecheck and changed-file lint passed. The temporary renderer bundles were removed.
