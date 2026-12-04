@@ -2,15 +2,19 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import type { IpcMainInvokeEvent } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkAttentionSnapshot, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
-import { type OpenOwnerView, WorkSession, workSessionPaths } from '../work/session'
+import { type OpenOwnerView, type OwnerViewPort, WorkSession, workSessionPaths } from '../work/session'
 import { WorkHost } from '../work/sidecar/host'
+import type { WorkIncarnation } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
 import { WorkT3McpPublication } from '../work/sidecar/t3-mcp'
+import * as modelDefault from '../work/surface/model-default'
+import * as providerConfig from '../work/surface/provider-config'
 
 import { matrixRosterAgentAnswersInCloud } from './cloud-agent-placement'
 import { createMatrixWork, MATRIX_WORK_MODEL_ROLE, type MatrixWorkDeps, readWorkAccess, WORK_MIN_AVAILABLE_MICRO_PROTONS, WorkModelKeys } from './main-work'
@@ -140,6 +144,7 @@ describe('createMatrixWork', () => {
 
   afterEach(() => {
     handlers.clear()
+    vi.restoreAllMocks()
 
     for (const root of roots.splice(0)) {
       rmSync(root, { force: true, recursive: true })
@@ -202,11 +207,128 @@ describe('createMatrixWork', () => {
 
   const read = () => handlers.get(MATRIX_WORK_IPC.request)!({} as IpcMainInvokeEvent, { kind: 'read' })
 
+  it.each([false, true])('publishes the shared startup catalog only while the Work owner is current (quit=%s)', async quit => {
+    const { work, published } = build({ deviceServicesEndpoint: () => undefined }, true)
+    const incarnation: WorkIncarnation = {
+      id: 'work-instance', accountKey: 'a'.repeat(64), generation: 1, origin: 'http://127.0.0.1:34291',
+      home: '/unused-fixture', pid: 123, exited: new Promise(() => {}), takePairingUrl: () => undefined
+    }
+    const view = { close: vi.fn(), onClosed: vi.fn() } as unknown as OwnerViewPort
+    const probe = vi.spyOn(providerConfig, 'readWorkProviders')
+    let finish!: (providers: unknown[]) => void
+    const refresh = new Promise<unknown[]>(resolve => {finish = resolve})
+    vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh })
+    vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+    vi.spyOn(WorkSession.prototype, 'openOwnerView').mockResolvedValue({ state: 'paired', incarnation, view })
+
+    try {
+      await work.activate()
+      await handlers.get(MATRIX_WORK_IPC.request)!({} as IpcMainInvokeEvent, { kind: 'open' })
+      expect(probe).not.toHaveBeenCalled()
+      expect(published.at(-1)).toMatchObject({ view: 'ready', plansReady: false })
+
+      if (quit) {
+        await work.quit()
+        finish([])
+        await delay(0)
+        expect(published.at(-1)).toBeNull()
+      } else {
+        finish([])
+        await vi.waitFor(() => expect(published.at(-1)).toMatchObject({ view: 'ready', plansReady: true }))
+      }
+      expect(probe).not.toHaveBeenCalled()
+    } finally {
+      await work.quit()
+    }
+  })
+
   it('registers the window\'s one Work channel at once, and answers "no Work here" until an account is bound', async () => {
     build()
 
     expect(handlers.has(MATRIX_WORK_IPC.request)).toBe(true)
     expect(await read()).toBeNull()
+  })
+
+  it('records consent and selection for a ready Antigravity plan while Claude is still reporting', async () => {
+    const { work, deps } = build({}, true)
+    const incarnation: WorkIncarnation = {
+      id: 'work-instance', accountKey: 'a'.repeat(64), generation: 1, origin: 'http://127.0.0.1:34291',
+      home: '/unused-fixture', pid: 123, exited: new Promise(() => {}), takePairingUrl: () => undefined
+    }
+    const view = { close: vi.fn(), onClosed: vi.fn() } as unknown as OwnerViewPort
+    const principal = '67000000-0000-4000-8000-0000000000a2'
+    const model = 'gemini-3-flash'
+    let finish!: () => void
+    const slowReport = new Promise<void>(resolve => {finish = resolve})
+    let claudeStarted = false
+    const writes: string[] = []
+    const fetcher = vi.fn<typeof fetch>(async (_, options) => {
+      const body = JSON.parse(String(options?.body))
+
+      switch (body.operation) {
+        case 'work_subscription_report': {
+          const { deviceServiceId, provider, observedAt, state } = body
+          if (body.provider === 'claude') {
+            claudeStarted = true
+            await slowReport
+          }
+          writes.push(`report:${provider}`)
+          return Response.json({ deviceServiceId, provider, observedAt, state, recordedAt: observedAt })
+        }
+
+        case 'work_consent_set': {
+          const { provider, agents, devices, alsoWhenScheduled } = body
+          writes.push('consent')
+          return Response.json({ provider, agents, devices, alsoWhenScheduled, state: 'on', revision: 1 })
+        }
+
+        case 'work_selection_set':
+          writes.push('selection')
+          return Response.json({ ...body.selection, revision: 1 })
+
+        default: return new Response(null, { status: 404 })
+      }
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const providers = [
+      {
+        instanceId: 'claudeAgent', driver: 'claudeAgent', enabled: true, installed: true, status: 'warning',
+        auth: { status: 'unauthenticated' }, models: []
+      },
+      {
+        instanceId: 'antigravity', driver: 'antigravity', enabled: true, installed: true, status: 'ready',
+        auth: { status: 'authenticated', type: 'oauth-personal', label: 'Google AI Pro' },
+        models: [{ slug: model, name: 'Gemini Flash', isCustom: false }]
+      }
+    ]
+    vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({
+      ready: Promise.resolve(), refresh: Promise.resolve(providers)
+    })
+    vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+    vi.spyOn(WorkSession.prototype, 'openOwnerView').mockResolvedValue({ state: 'paired', incarnation, view })
+
+    const invoke = (request: unknown) => handlers.get(MATRIX_WORK_IPC.request)!({} as IpcMainInvokeEvent, request)
+
+    try {
+      await work.activate()
+      await invoke({ kind: 'open' })
+      await vi.waitFor(() => expect(claudeStarted).toBe(true))
+      const result = invoke({
+        kind: 'setPlanConsent', plan: 'antigravity',
+        consent: { agents: [principal], macs: [deps.deviceServiceId()], alsoWhenScheduled: true }
+      }).then(async consent => ({
+        consent, selection: await invoke({ kind: 'selectRelay', principal, plan: 'antigravity', model, expectedRevision: 0 })
+      }))
+      await expect(result).resolves.toEqual({
+        consent: { state: 'on' },
+        selection: { provider: 'atum-work', plan: 'antigravity', model, revision: 1 }
+      })
+      expect(writes).toEqual(['report:antigravity', 'consent', 'selection'])
+    } finally {
+      finish()
+      await work.quit()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('removes both legacy manifest files when Desktop starts while signed out', () => {
@@ -316,6 +438,35 @@ describe('createMatrixWork', () => {
     quitting.state.closing = true
     await quitting.work.activate()
     expect(quitting.logs).toEqual([])
+  })
+
+  it('prepares the first-run process without exposing Work before device enrollment', async () => {
+    let device: string | undefined
+    const { work, deps } = build({
+      deviceServiceId: () => device,
+      localDeviceServiceId: () => device,
+      firstRunNeedsWork: () => true
+    }, true)
+    const incarnation: WorkIncarnation = {
+      id: 'prepared', accountKey: 'a'.repeat(64), generation: 1, origin: 'http://127.0.0.1:34291',
+      home: workSessionPaths({ root: join(deps.userData, 'work-accounts', 'a'.repeat(32)) }).home,
+      pid: 123, exited: new Promise(() => {}), takePairingUrl: () => undefined
+    }
+    const start = vi.spyOn(WorkSession.prototype, 'start').mockResolvedValue(incarnation)
+    const open = vi.spyOn(WorkSession.prototype, 'openOwnerView').mockResolvedValue({ state: 'failed', reason: 'fixture' })
+
+    try {
+      await work.activate()
+      expect(start).toHaveBeenCalledOnce()
+      expect(await read()).toBeNull()
+      expect(work.modelKeys()).toEqual([])
+      expect(open).not.toHaveBeenCalled()
+
+      device = '67000000-0000-4000-8000-0000000000d1'
+      await work.activate()
+      expect(open).toHaveBeenCalledOnce()
+      expect(start).toHaveBeenCalledOnce()
+    } finally {await work.quit()}
   })
 
   it('the installed composition recovers an update that crashed during its restore BEFORE any server opens the home', async () => {

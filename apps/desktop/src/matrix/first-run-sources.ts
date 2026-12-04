@@ -8,8 +8,8 @@ import {
   matrixFolderAccessSelection,
   type MatrixFolderAccessView
 } from '../../shared/matrix-folder-access'
-import { firstRunGoogleConnected } from '../../shared/matrix-google-connections'
-import { type MatrixGoogleAssistantAccess, matrixGoogleConnectOffered } from '../../shared/matrix-google-tools'
+import { firstRunGoogleConnected, type MatrixGoogleConnectionBridge } from '../../shared/matrix-google-connections'
+import type { MatrixGoogleAssistantAccess } from '../../shared/matrix-google-tools'
 import type { MatrixPermissionsSnapshot } from '../../shared/matrix-permissions'
 
 import { type MatrixKnowledgeSourceKind, type MatrixKnowledgeSourceRow, projectMatrixKnowledgeSourceRows } from './knowledge-source-projection'
@@ -102,6 +102,62 @@ function fullDiskAskable(snapshot: MatrixPermissionsSnapshot | null | undefined)
   )
 }
 
+interface FirstRunFullDiskAttempt {
+  gate: MatrixAgentSourceGate
+  open(): Promise<void>
+  dispose(): void
+}
+
+/** The hosted flow returns the pre-consent projection once the browser opens. */
+async function connectFirstRunGoogle(
+  bridge: MatrixGoogleConnectionBridge,
+  signal: AbortSignal,
+  currentAccount: () => boolean
+) {
+  let returned!: () => void
+  const focus = new Promise<void>(resolve => { returned = resolve })
+  // Listen before requesting the browser. The owner can return while the native open is still resolving.
+  window.addEventListener('focus', returned, { once: true })
+  signal.addEventListener('abort', returned, { once: true })
+
+  try {
+    const opened = await bridge.connect('google')
+
+    if (opened.status?.accountState !== 'disconnected' || signal.aborted || !currentAccount()) {
+      return opened
+    }
+
+    await focus
+
+    return !signal.aborted && currentAccount() ? await bridge.status() : opened
+  } finally {
+    window.removeEventListener('focus', returned)
+    signal.removeEventListener('abort', returned)
+  }
+}
+
+// Returning to Atum can precede the hosted token exchange. The Connect button
+// comes back immediately while these bounded status reads confirm a late grant.
+const GOOGLE_RETURN_RECHECK_DELAYS_MS = [250, 1_000, 4_000, 9_750]
+const GOOGLE_RETURN_RECHECK_WINDOW_MS = 16_000
+
+async function recheckFirstRunGoogle(bridge: MatrixGoogleConnectionBridge, signal: AbortSignal, current: () => boolean): Promise<boolean> {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(GOOGLE_RETURN_RECHECK_WINDOW_MS)])
+  for (const delayMs of GOOGLE_RETURN_RECHECK_DELAYS_MS) {
+    if (deadline.aborted || !current()) {return false}
+    const pause = AbortSignal.any([deadline, AbortSignal.timeout(delayMs)])
+    await new Promise<void>(resolve => pause.addEventListener('abort', () => resolve(), { once: true }))
+    if (deadline.aborted || !current()) {return false}
+
+    const result = await bridge.status().catch(() => undefined)
+    if (deadline.aborted || !current()) {return false}
+    if (firstRunGoogleConnected(result?.status)) {return true}
+    if (result?.status?.accountState === 'attention' || (result?.error && result.error !== 'network')) {return false}
+  }
+
+  return false
+}
+
 /**
  * The source rows of the one first-run Connections list (Google, then This Mac), from the same descriptor projection Settings
  * uses. Each row has its own Connect; macOS asks only from the row that needs it, one prompt at a time:
@@ -116,6 +172,7 @@ function fullDiskAskable(snapshot: MatrixPermissionsSnapshot | null | undefined)
 export function useFirstRunSources({
   bridge,
   browserImport,
+  currentAccount,
   googleAssistant,
   learningOffered,
   locale,
@@ -123,6 +180,7 @@ export function useFirstRunSources({
 }: {
   bridge?: FirstRunSourcesBridge
   browserImport?: MatrixBrowserImportBridge
+  currentAccount(): boolean
   googleAssistant?: MatrixGoogleAssistantAccess
   /** The first run still waits on the person's yes (snapshot.firstRun === 'offer'). */
   learningOffered: boolean
@@ -131,13 +189,13 @@ export function useFirstRunSources({
 }) {
   const live = useRef(true)
   const learningStarted = useRef(false)
-  const settingsOpened = useRef(false)
-  const leftForSettings = useRef(false)
   const initiallyOn = useRef<Set<string> | null>(null)
   /** Sources connected while this list is up, the automatic pass included (it does not admit learning by itself). */
   const connectedHere = useRef(0)
-  /** Settles the Messages step once the person has answered Full Disk Access (granted, refused, or back in Atum). */
-  const fullDiskSettle = useRef<(() => void) | null>(null)
+  const fullDiskAttempt = useRef<FirstRunFullDiskAttempt | null>(null)
+  const googleAttempt = useRef<AbortController | null>(null)
+  const googleRecheck = useRef<AbortController | null>(null)
+  const googleReadVersion = useRef(0)
   const [folderSettled, setFolderSettled] = useState(false)
   const [view, setView] = useState<MatrixAgentSourcesView | null>(null)
   const [readFailed, setReadFailed] = useState(false)
@@ -145,7 +203,7 @@ export function useFirstRunSources({
   const [folderView, setFolderView] = useState<MatrixFolderAccessView | null>(null)
   const [steps, setSteps] = useState<Partial<Record<string, Step>>>({})
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set())
-  const [waitingFullDisk, setWaitingFullDisk] = useState<MatrixAgentSourceGate | null>(null)
+  const [hostedGoogleReady, setHostedGoogleReady] = useState(false)
 
   const step = useCallback((gate: string, next: Step | undefined) => {
     if (live.current) {
@@ -194,15 +252,43 @@ export function useFirstRunSources({
 
     return () => {
       live.current = false
-      fullDiskSettle.current?.()
-      fullDiskSettle.current = null
+      googleAttempt.current?.abort()
+      googleAttempt.current = null
+      googleRecheck.current?.abort()
+      googleRecheck.current = null
+      fullDiskAttempt.current?.dispose()
     }
   }, [bridge?.agentSources, bridge?.folderAccess, read])
 
+  useEffect(() => {
+    if (!readFailed || !bridge?.agentSources) {return}
+    const retry = () => { void read() }
+    window.addEventListener('focus', retry)
+    return () => window.removeEventListener('focus', retry)
+  }, [bridge?.agentSources, read, readFailed])
+
   const projected = useMemo(() => (view ? projectMatrixKnowledgeSourceRows(view) : []), [view])
+  const googleRow = projected.find(row => row.kind === 'google' && !row.disabled)
+  const localGoogleReady = googleAssistant?.state === 'ready'
+  const googleReady = localGoogleReady || hostedGoogleReady
+  const checkHostedGoogle = Boolean(googleRow) && googleRow?.status !== 'ready' && !localGoogleReady
+
+  useEffect(() => {
+    if (!checkHostedGoogle || !bridge?.googleConnections) {return}
+    const version = ++googleReadVersion.current
+    let cancelled = false
+
+    void Promise.resolve(bridge.googleConnections.status()).then(result => {
+      if (!cancelled && version === googleReadVersion.current && currentAccount()) {
+        setHostedGoogleReady(firstRunGoogleConnected(result?.status))
+      }
+    }).catch(() => undefined)
+
+    return () => {cancelled = true}
+  }, [bridge?.googleConnections, checkHostedGoogle, currentAccount])
 
   const startLearning = useCallback(async () => {
-    if (learningStarted.current || !learningOffered || !bridge?.firstRun) {
+    if (!currentAccount() || learningStarted.current || !learningOffered || !bridge?.firstRun) {
       return
     }
 
@@ -214,6 +300,7 @@ export function useFirstRunSources({
         await bridge.ownerLocation.setEnabled(true).catch(() => undefined)
       }
 
+      if (!currentAccount()) {return}
       if (bridge.firstRun.start) {
         await bridge.firstRun.start({ locale, ending: 'done', ...(roomId ? { roomId } : {}) })
       } else {
@@ -226,16 +313,17 @@ export function useFirstRunSources({
         setFailed(true)
       }
     }
-  }, [bridge?.firstRun, bridge?.ownerLocation, learningOffered, locale, projected, roomId])
+  }, [bridge?.firstRun, bridge?.ownerLocation, currentAccount, learningOffered, locale, projected, roomId])
 
   /** `admit: false` (the automatic pass) connects without starting first learning: that would close the welcome before it arrives. */
   const setGate = useCallback(async (gate: MatrixAgentSourceGate, admit = true) => {
-    if (!bridge?.agentSources) {
+    if (!currentAccount() || !bridge?.agentSources) {
       return false
     }
 
     try {
       const next = await bridge.agentSources.set(gate, true)
+      if (!currentAccount()) {return false}
 
       if (live.current) {
         setView(next)
@@ -254,12 +342,112 @@ export function useFirstRunSources({
 
       return false
     }
-  }, [bridge?.agentSources, startLearning, step])
+  }, [bridge?.agentSources, currentAccount, startLearning, step])
+
+  const connectFullDisk = useCallback(async (gate: MatrixAgentSourceGate) => {
+    const permissions = bridge?.permissions
+    if (!permissions || fullDiskAttempt.current) {return}
+
+    let settle!: () => void
+    const answered = new Promise<void>(resolve => {settle = resolve})
+    let unwatch: (() => void) | undefined
+    let left = false
+    let returned = false
+    let opened = false
+    let opening = false
+    let reading = false
+    const current = () => live.current && currentAccount() && fullDiskAttempt.current === attempt
+
+    const detach = () => {
+      fullDiskAttempt.current = null
+      window.removeEventListener('blur', blur)
+      window.removeEventListener('focus', focus)
+      unwatch?.()
+    }
+
+    const takePermission = (snapshot: MatrixPermissionsSnapshot) => {
+      if (!current()) {return}
+      if (fullDiskGranted(snapshot)) {
+        // Claim this attempt before starting the asynchronous source write.
+        detach()
+        step(gate, 'working')
+        void setGate(gate).finally(settle)
+      } else if (!fullDiskAskable(snapshot)) {
+        step(gate, 'unavailable')
+        attempt.dispose()
+      }
+    }
+
+    const readOnReturn = () => {
+      if (reading || !current()) {return}
+      reading = true
+      void permissions.status().then(snapshot => {
+        takePermission(snapshot)
+        if (!current()) {return}
+        if (snapshot.permissions.fullDisk === 'not-granted') {step(gate, 'restart')}
+        settle()
+      }, () => {
+        if (!current()) {return}
+        setFailed(true)
+        settle()
+      }).finally(() => {reading = false})
+    }
+
+    const blur = () => {left = true}
+    const focus = () => {
+      if (!left || !current()) {return}
+      left = false
+      returned = true
+      if (opened) {readOnReturn()}
+    }
+
+    const attempt: FirstRunFullDiskAttempt = {
+      gate,
+      async open() {
+        if (opening) {return}
+        opening = true
+        try {
+          left = false
+          returned = false
+          opened = false
+          await permissions.openSettings('fullDisk')
+          if (!current()) {return}
+          opened = true
+          step(gate, 'settings')
+          if (returned) {readOnReturn()}
+        } finally {
+          opening = false
+        }
+      },
+      dispose() {
+        detach()
+        settle()
+      }
+    }
+
+    fullDiskAttempt.current = attempt
+    window.addEventListener('blur', blur)
+    window.addEventListener('focus', focus)
+    try {
+      unwatch = permissions.watch?.(takePermission)
+      if (current()) {
+        await Promise.race([attempt.open(), answered])
+      } else {
+        unwatch?.()
+      }
+      await answered
+    } catch (error) {
+      if (current()) {
+        attempt.dispose()
+        throw error
+      }
+    }
+  }, [bridge?.permissions, currentAccount, setGate, step])
 
   const connect = useCallback(async (gate: MatrixAgentSourceGate) => {
     const row = projected.find(item => item.gate === gate)
 
-    if (!row || !bridge?.agentSources || steps[gate] === 'working') {
+    if (!currentAccount() || !row || !bridge?.agentSources || steps[gate] === 'working') {
       return
     }
 
@@ -288,14 +476,45 @@ export function useFirstRunSources({
         }
       }
 
-      if (row.kind === 'google' && matrixGoogleConnectOffered(googleAssistant)) {
-        const result = await bridge.googleConnections?.connect('google')
+      if (row.kind === 'google' && row.status !== 'ready' && !googleReady) {
+        if (googleAttempt.current) {return}
+        googleRecheck.current?.abort()
+        googleRecheck.current = null
+        const attempt = new AbortController()
+        googleAttempt.current = attempt
+        googleReadVersion.current++
+
+        const result = await (bridge.googleConnections
+          ? connectFirstRunGoogle(bridge.googleConnections, AbortSignal.any([attempt.signal, AbortSignal.timeout(180_000)]), currentAccount)
+          : Promise.resolve(undefined)).finally(() => {
+          if (googleAttempt.current === attempt) {googleAttempt.current = null}
+        })
+
+        if (attempt.signal.aborted || !live.current || !currentAccount()) {return}
 
         if (!firstRunGoogleConnected(result?.status)) {
-          step(gate, result?.error === 'cancelled' || result?.error === 'denied' ? 'denied' : 'unavailable')
+          if (result?.status?.accountState === 'disconnected') {
+            step(gate, undefined)
+            if (bridge.googleConnections) {
+              googleRecheck.current = attempt
+              const current = () => live.current && currentAccount() && !attempt.signal.aborted && googleRecheck.current === attempt
+              void recheckFirstRunGoogle(bridge.googleConnections, attempt.signal, current).then(async ready => {
+                if (!ready || !current()) {return}
+
+                await setGate(gate)
+                if (current()) {setHostedGoogleReady(true)}
+              }).catch(() => undefined).finally(() => {
+                if (googleRecheck.current === attempt) {googleRecheck.current = null}
+              })
+            }
+          } else {
+            step(gate, result?.error === 'cancelled' || result?.error === 'denied' ? 'denied' : 'unavailable')
+          }
 
           return
         }
+
+        setHostedGoogleReady(true)
       }
 
       if (row.kind === 'browser') {
@@ -309,19 +528,10 @@ export function useFirstRunSources({
       if (row.kind === 'messages') {
         const permission = (await bridge.permissions?.status().catch(() => null)) ?? null
 
+        if (!currentAccount()) {return}
         if (!fullDiskGranted(permission)) {
           if (fullDiskAskable(permission) && bridge.permissions) {
-            // macOS has no prompt for Full Disk Access, only its System Settings pane. The step settles when the person
-            // answers there (the grant finishes the row) or comes back to Atum, so the next step never opens over it.
-            const answered = new Promise<void>(resolve => {
-              fullDiskSettle.current = resolve
-            })
-
-            setWaitingFullDisk(gate)
-            await bridge.permissions.openSettings('fullDisk')
-            settingsOpened.current = true
-            step(gate, 'settings')
-            await answered
+            await connectFullDisk(gate)
           } else {
             step(gate, 'unavailable')
           }
@@ -332,91 +542,24 @@ export function useFirstRunSources({
 
       await setGate(gate)
     } catch {
-      fullDiskSettle.current = null
       step(gate, undefined)
 
       if (live.current) {
         setFailed(true)
       }
     }
-  }, [bridge, browserImport, folderView, googleAssistant, projected, setGate, step, steps])
-
-  const settleFullDisk = useCallback(() => {
-    fullDiskSettle.current?.()
-    fullDiskSettle.current = null
-  }, [])
-
-  // Full Disk Access is granted in System Settings: the waiting row finishes by itself, or asks for a restart.
-  const takePermission = useCallback((next: MatrixPermissionsSnapshot) => {
-    if (!live.current || !waitingFullDisk) {
-      return
-    }
-
-    if (fullDiskGranted(next)) {
-      const gate = waitingFullDisk
-      setWaitingFullDisk(null)
-      step(gate, 'working')
-      void setGate(gate).finally(settleFullDisk)
-    } else if (!fullDiskAskable(next)) {
-      step(waitingFullDisk, 'unavailable')
-      setWaitingFullDisk(null)
-      settleFullDisk()
-    }
-  }, [setGate, settleFullDisk, step, waitingFullDisk])
-
-  useEffect(() => {
-    if (!bridge?.permissions || !waitingFullDisk) {
-      return
-    }
-
-    const stop = bridge.permissions.watch?.(takePermission)
-
-    const blur = () => {
-      if (settingsOpened.current) {
-        leftForSettings.current = true
-      }
-    }
-
-    const focus = () => {
-      if (!settingsOpened.current || !leftForSettings.current) {
-        return
-      }
-
-      void bridge.permissions!.status().then(next => {
-        takePermission(next)
-
-        if (next.platform === 'macos' && next.permissions.fullDisk === 'not-granted') {
-          step(waitingFullDisk, 'restart')
-          settleFullDisk()
-        }
-      }, () => {
-        setFailed(true)
-        settleFullDisk()
-      })
-    }
-
-    window.addEventListener('blur', blur)
-    window.addEventListener('focus', focus)
-
-    return () => {
-      stop?.()
-      window.removeEventListener('blur', blur)
-      window.removeEventListener('focus', focus)
-    }
-  }, [bridge?.permissions, settleFullDisk, step, takePermission, waitingFullDisk])
+  }, [bridge, browserImport, connectFullDisk, currentAccount, folderView, googleReady, projected, setGate, step, steps])
 
   const openFullDiskSettings = useCallback(async () => {
-    if (!bridge?.permissions) {
-      return
-    }
+    const attempt = fullDiskAttempt.current
+    if (!attempt) {return}
 
     try {
-      await bridge.permissions.openSettings('fullDisk')
-      settingsOpened.current = true
+      await attempt.open()
     } catch {
-      setFailed(true)
+      if (live.current && currentAccount() && fullDiskAttempt.current === attempt) {setFailed(true)}
     }
-  }, [bridge?.permissions])
+  }, [currentAccount])
 
   const relaunch = useCallback(async () => {
     try {
@@ -428,7 +571,7 @@ export function useFirstRunSources({
 
   const rows = useMemo<FirstRunSourceRow[]>(() => {
     const folders = folderView?.folders
-      .filter(folder => matrixFolderAccessSelection(folderView).has(folder.id))
+      .filter(folder => folder.shared)
       .map(folder => ({ kind: folder.kind, ...(folder.name ? { name: folder.name } : {}) }))
 
     return projected
@@ -438,7 +581,8 @@ export function useFirstRunSources({
         const gate = row.gate as MatrixAgentSourceGate
         const current = steps[gate]
 
-        const state: FirstRunRowState = row.checked
+        // Google’s default sharing choice can be on before the account has an actual grant.
+        const state: FirstRunRowState = row.checked && (row.kind !== 'google' || row.status === 'ready' || googleReady)
           ? initiallyOn.current?.has(gate) && current !== 'done'
             ? 'ready'
             : 'connected'
@@ -475,7 +619,7 @@ export function useFirstRunSources({
           state
         }
       })
-  }, [folderView, projected, skipped, steps])
+  }, [folderView, googleReady, projected, skipped, steps])
 
   /** Admits first learning on what is connected here (the automatic pass waits for the person's answer to the ask). */
   const admitLearning = useCallback(async () => {
@@ -489,9 +633,16 @@ export function useFirstRunSources({
    * ("Not now").
    */
   const skipRest = useCallback(async () => {
-    setSkipped(new Set(rows.filter(row => row.state === 'connect').map(row => row.gate)))
-    setWaitingFullDisk(null)
-    settleFullDisk()
+    googleRecheck.current?.abort()
+    googleRecheck.current = null
+    const nextSkipped = new Set(rows.filter(row => row.state === 'connect').map(row => row.gate))
+    const pending = fullDiskAttempt.current
+    if (pending) {
+      nextSkipped.add(pending.gate)
+      step(pending.gate, undefined)
+      pending.dispose()
+    }
+    setSkipped(nextSkipped)
 
     if (connectedHere.current > 0) {
       await startLearning()
@@ -512,46 +663,63 @@ export function useFirstRunSources({
         }
       }
     }
-  }, [bridge?.firstRun, learningOffered, rows, settleFullDisk, startLearning])
+  }, [bridge?.firstRun, learningOffered, rows, startLearning, step])
 
   /**
    * The automatic pass: connects every open row that needs no action from the person (`firstRunAutoConnectable`), without
    * admitting first learning. The assistant's welcome then names what it found; the person's answer to the ask admits learning.
    */
-  const autoConnect = useCallback(async () => {
+  const autoConnect = useCallback(async (onlyGoogle: boolean) => {
     if (!bridge?.agentSources) {
       return
     }
 
-    const permission = (await bridge.permissions?.status().catch(() => null)) ?? null
+    const candidates = onlyGoogle ? rows.filter(row => row.kind === 'google' && !row.note) : rows
+    const permission = candidates.some(row => row.kind === 'messages' && row.state === 'connect')
+      ? await bridge.permissions?.status().catch(() => null)
+      : null
     const shared = folderView?.folders.filter(folder => folder.shared) ?? []
 
     const facts: FirstRunAutoFacts = {
       foldersGranted: shared.length > 0 && shared.every(folder => folder.mac === 'granted'),
       fullDisk: fullDiskGranted(permission),
-      googleConnected: googleAssistant?.state === 'ready'
+      googleConnected: googleReady
     }
 
-    for (const row of rows) {
-      if (live.current && firstRunAutoConnectable(row, facts)) {
-        await setGate(row.gate, false)
+    const gates = candidates.filter(row => firstRunAutoConnectable(row, facts)).map(row => row.gate)
+    if (!live.current || !currentAccount() || !gates.length) {return}
+
+    if (bridge.agentSources.enable && gates.length > 1) {
+      try {
+        const next = await bridge.agentSources.enable(gates)
+        if (!live.current || !currentAccount()) {return}
+        setView(next)
+        for (const gate of gates) {
+          if (next.gates[gate]) {connectedHere.current++}
+          step(gate, next.gates[gate] ? 'done' : 'unavailable')
+        }
+      } catch {
+        for (const gate of gates) {step(gate, 'unavailable')}
       }
+      return
     }
-  }, [bridge?.agentSources, bridge?.permissions, folderView, googleAssistant?.state, rows, setGate])
+
+    for (const gate of gates) {
+      if (live.current) {await setGate(gate, false)}
+    }
+  }, [bridge?.agentSources, bridge?.permissions, currentAccount, folderView, googleReady, rows, setGate, step])
 
   return {
     rows,
-    loading: Boolean(bridge?.agentSources) && !view && !readFailed,
     /** The rows and this Mac's folder facts are read: the automatic pass can decide. */
-    settled: (!bridge?.agentSources || Boolean(view) || readFailed) && (!bridge?.folderAccess || folderSettled),
-    readFailed,
+    settled: (!bridge?.agentSources || Boolean(view)) && (!bridge?.folderAccess || folderSettled),
     failed,
+    googleReady,
     connect,
     autoConnect,
     admitLearning,
     openFullDiskSettings,
     relaunch,
-    skipRest,
-    retryRead: read
+    skipRest
   }
 }

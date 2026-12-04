@@ -1,14 +1,21 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { MatrixEvent } from 'matrix-js-sdk'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { I18nProvider, type Locale, useI18n } from '@/i18n'
 
+import type { AppDescriptor } from '../../shared/app-catalog'
 import type { MatrixMessage } from '../../shared/matrix'
 
 import { matrixAgentDeskNow } from './agent-desk-model'
 import { matrixMessage } from './message'
-import { MatrixAgentWorking } from './typing-indicator'
+import {
+  formatMatrixTypingLabel,
+  formatMatrixTypingNames,
+  MatrixAgentWorking,
+  MatrixTypingIndicator,
+  RosterTypingIndicator
+} from './typing-indicator'
 
 afterEach(cleanup)
 
@@ -136,5 +143,127 @@ describe('the agent desk words the same line', () => {
 
     expect(matrixAgentDeskNow(input(step, 'en'))).toMatchObject({ state: 'working', line: 'Running a task…' })
     expect(matrixAgentDeskNow(input(line({ 'io.atum.progress': working }), 'en'))).not.toHaveProperty('line')
+  })
+})
+
+describe('unified iMessage-style three-dot typing indicator', () => {
+  it('renders a clean incoming three-dot bubble with reduced-motion support and no spinning AtumAtom', () => {
+    show(line({ 'io.atum.progress': working, 'io.atum.presentation': { version: 1, code: 'tool_activity', args: { activity: 'read' } } }), 'en')
+
+    const status = screen.getByRole('status', { name: 'Working' })
+    const bubble = status.querySelector('[data-matrix-typing-bubble]')
+    const dots = bubble?.querySelectorAll('.atum-typing-dot')
+
+    expect(bubble).toBeTruthy()
+    expect(dots).toHaveLength(3)
+
+    for (const dot of dots ?? []) {
+      expect(dot.className).toContain('motion-reduce:animate-none')
+    }
+
+    expect(status.querySelector('[data-atum-atom]')).toBeNull()
+    expect(status.querySelector('[data-matrix-typing-names]')).toBeNull()
+    expect(status.querySelector('[data-matrix-typing-avatars]')).toBeNull()
+    // Optional quiet step line sits beneath the three-dot bubble.
+    expect(status.querySelector('[data-matrix-progress-line]')?.textContent).toBe('Reading…')
+  })
+
+  it('shows sender avatar and display name in group chats and compact multi-typer names for multiple participants', () => {
+    const moonApp: AppDescriptor = {
+      app: 'moon',
+      app_id: '00000000-0000-4000-8000-e79acd97ac88',
+      app_version_id: '00000000-0000-4000-8000-5ba39b7cfa53',
+      name: { en: 'Moon', vi: 'Moon' },
+      subtitle: null,
+      description: null,
+      icon: null,
+      accent: '#2a4d69',
+      affiliation: 'first_party',
+      verified: true,
+      availability: 'available',
+      roster_default: true,
+      roster_order: 1,
+      supported_modes: [],
+      matrix_room_context: 'addressed_only',
+      has_surface: true,
+      link: { mode: 'external_account', state: 'linked' },
+      bot: {
+        v: 1,
+        user_id: '@bot-opaque-1234:test',
+        handle: 'moon_bot',
+        display_name: 'Moon',
+        avatar: { url: '', sha256: '0'.repeat(64) },
+        device_generation: 1,
+        device: { device_id: 'MOON_1', ed25519: 'a'.repeat(43), curve25519: 'b'.repeat(43) },
+        state: 'active',
+        groups: true,
+        consent: 'accepted',
+        disclosure_version: 1,
+        open_route_id: 'chat',
+        open_shared_memory: true,
+        purchase_route_id: 'chat'
+      }
+    }
+
+    const { rerender } = render(
+      <I18nProvider initialLocale="en">
+        <MatrixTypingIndicator
+          label="Linh is typing…"
+          participants={[{ id: '@linh:test', name: 'Linh' }]}
+          showSenders
+        />
+      </I18nProvider>
+    )
+
+    const single = screen.getByRole('status', { name: 'Linh is typing…' })
+    expect(single.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+    expect(single.querySelector('[data-matrix-typing-names]')?.textContent).toBe('Linh')
+    expect(single.querySelector('[data-matrix-typing-avatar="@linh:test"]')).toBeTruthy()
+
+    rerender(
+      <I18nProvider initialLocale="en">
+        <MatrixTypingIndicator
+          label="Linh and Moon are typing…"
+          participants={[
+            { id: '@linh:test', name: 'Linh' },
+            { id: moonApp.bot!.user_id, name: 'Moon', app: moonApp }
+          ]}
+          showSenders
+        />
+      </I18nProvider>
+    )
+
+    const multi = screen.getByRole('status', { name: 'Linh and Moon are typing…' })
+    expect(multi.querySelector('[data-matrix-typing-names]')?.textContent).toBe('Linh, Moon')
+    expect(multi.querySelectorAll('[data-matrix-typing-avatar]')).toHaveLength(2)
+    expect(multi.textContent).not.toContain('@bot-opaque-1234:test')
+  })
+
+  it('renders a compact inline three-dot indicator for roster rows with screen-reader text', () => {
+    render(
+      <I18nProvider initialLocale="en">
+        <RosterTypingIndicator id="roster-typing-1" label="Linh is typing…" names="Linh" />
+      </I18nProvider>
+    )
+
+    const indicator = window.document.getElementById('roster-typing-1')!
+    expect(indicator.hasAttribute('data-roster-typing')).toBe(true)
+    expect(indicator.querySelectorAll('.atum-typing-dot')).toHaveLength(3)
+    expect(indicator.querySelector('[data-roster-typing-names]')?.textContent).toBe('Linh')
+    expect(indicator.querySelector('.sr-only')?.textContent).toBe('Linh is typing…')
+  })
+
+  it('formats accessible typing labels and compact group names cleanly', () => {
+    const copy = {
+      typingOne: (name: string) => `${name} is typing…`,
+      typingSome: (names: string) => `${names} are typing…`,
+      typingMany: 'Several people are typing…'
+    }
+
+    expect(formatMatrixTypingLabel([], copy, 'en')).toBe('')
+    expect(formatMatrixTypingLabel(['Linh'], copy, 'en')).toBe('Linh is typing…')
+    expect(formatMatrixTypingLabel(['Linh', 'Minh'], copy, 'en')).toBe('Linh and Minh are typing…')
+    expect(formatMatrixTypingLabel(['Linh', 'Minh', 'An', 'Bo'], copy, 'en')).toBe('Several people are typing…')
+    expect(formatMatrixTypingNames(['Linh', 'Minh', 'An', 'Bo'], 3)).toBe('Linh, Minh +2')
   })
 })

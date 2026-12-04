@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
 import { useReducedMotion } from '@/hooks/use-reduced-motion'
@@ -66,6 +66,7 @@ export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientat
   const markRef = useRef<HTMLSpanElement>(null)
   const nextRef = useRef<HTMLButtonElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+  const returnFocus = useRef<HTMLElement | null>(null)
   const closing = useRef(false)
   // The parent passes an inline callback; it must never restart the handoff timer.
   const onCompleteRef = useRef(onComplete)
@@ -101,9 +102,23 @@ export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientat
   const previous = useCallback(() => setIndex(current => Math.max(0, current - 1)), [])
 
   useEffect(() => {
+    const previous = document.activeElement
+    if (previous instanceof HTMLElement && previous !== document.body) {
+      returnFocus.current = previous
+    }
     // Focus for the keyboard without drawing a ring before anyone has pressed a key.
     nextRef.current?.focus({ focusVisible: false } as FocusOptions)
   }, [])
+
+  useLayoutEffect(() => {
+    if (!handoff) {return}
+
+    const previous = returnFocus.current
+    if (previous?.isConnected) {previous.focus({ preventScroll: true })}
+    if (document.activeElement !== previous) {
+      document.getElementById('matrix-composer')?.focus({ preventScroll: true })
+    }
+  }, [handoff])
 
   useEffect(() => {
     if (!handoff) {
@@ -156,13 +171,15 @@ export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientat
 
   return (
     <div
+      aria-hidden={handoff || undefined}
       aria-label={copy.label}
-      aria-modal="true"
+      aria-modal={handoff ? undefined : true}
       className="atum-orient"
       data-handoff={handoff || undefined}
       data-reduced={reduced || undefined}
       data-slot="atum-orientation"
       data-transit={transit ? true : undefined}
+      inert={handoff}
       ref={rootRef}
       role="dialog"
     >

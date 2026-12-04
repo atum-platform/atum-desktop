@@ -15,10 +15,10 @@ export function matrixInvitationSender(client: MatrixClient, room: Room): string
 }
 
 /** Projection only: the SDK retains history and the homeserver owns membership. */
-export function ignoredInvitation(client: MatrixClient, room: Room): boolean {
+export function ignoredInvitation(client: MatrixClient, room: Room, ignored?: ReadonlySet<string>): boolean {
   const inviter = matrixInvitationSender(client, room)
 
-  return Boolean(inviter && client.isUserIgnored(inviter))
+  return Boolean(inviter && (ignored ? ignored.has(inviter) : client.isUserIgnored(inviter)))
 }
 
 /** Standard SDK HTTP/auth + account-data API, not a new ignore store/protocol. */

@@ -1,8 +1,8 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 
 import { workRuntimeEnvironment } from './process'
 import { loginShellPath } from './shell-environment'
@@ -42,6 +42,33 @@ it('shares one login shell capture for the app run', async () => {
   expect(loginShellPath()).toBe(first)
   await first
   expect(loginShellPath()).toBe(first)
+})
+
+it.skipIf(process.platform === 'win32')('aborts the native shell before falling back to another shell', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'work-shell-stop-'))
+  const shell = join(home, 'slow-shell')
+  const controller = new AbortController()
+  let capture: Promise<string> | undefined
+
+  try {
+    await writeFile(shell, '#!/bin/sh\nprintf "%s" "$$" > "$HOME/shell.pid"\nexec /bin/sleep 15\n', { mode: 0o700 })
+    capture = loginShellPath({ HOME: home, SHELL: shell, PATH: '/usr/bin:/bin' }, controller.signal)
+    void capture.catch(() => undefined)
+    const pid = await vi.waitFor(async () => {
+      const value = Number(await readFile(join(home, 'shell.pid'), 'utf8'))
+      expect(value).toBeGreaterThan(0)
+
+      return value
+    })
+
+    controller.abort()
+    await expect(capture).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(/ESRCH/u))
+  } finally {
+    controller.abort()
+    await capture?.catch(() => undefined)
+    await rm(home, { recursive: true, force: true })
+  }
 })
 
 it.skipIf(process.platform !== 'darwin')('keeps common macOS CLI locations when Finder provides no shell PATH', () => {

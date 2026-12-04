@@ -1179,3 +1179,15 @@ it('marks the root while Team Space is mounted, so faces in its portalled dialog
   view.unmount()
   expect(document.documentElement.hasAttribute('data-team-space-faces')).toBe(false)
 })
+
+it('shows three-dot typing with aria-describedby on Team Space channel rows', async () => {
+  const typingRoom = { ...channelRoom(general.id, 'general'), typing: ['@linh:test'] }
+  renderTeamSpace(platform({ channels: [general] }), { rooms: [typingRoom] })
+
+  const button = await screen.findByRole('button', { name: 'Open # general' })
+  const channelRow = button.closest<HTMLElement>('[data-matrix-company-channel-row]')!
+  expect(channelRow.querySelector('[data-roster-typing]')).toBeTruthy()
+  const describedId = button.getAttribute('aria-describedby')
+  expect(describedId).toBeTruthy()
+  expect(document.getElementById(describedId!)?.textContent).toBe('Someone is typing…')
+})

@@ -1714,6 +1714,38 @@ describe('domain credentials within the main-owned account', () => {
     expect(open).not.toHaveBeenCalled()
     expect(oidc.refreshTokenGrant).not.toHaveBeenCalled()
   })
+  it('shares the active identity read for the same grant and checks the next read again', async () => {
+    const { account } = fixture()
+    const pending = deferred<typeof identity>()
+    vi.mocked(readDomainIdentity).mockReturnValueOnce(pending.promise)
+
+    const reads = [account.readDomain(false), account.readDomain(), account.readDomain(false)]
+    expect(readDomainIdentity).toHaveBeenCalledOnce()
+    pending.resolve(identity)
+
+    await expect(Promise.all(reads)).resolves.toEqual([identity, identity, identity])
+    await expect(account.readDomain(false)).resolves.toEqual(identity)
+    expect(readDomainIdentity).toHaveBeenCalledTimes(2)
+  })
+  it('fences the old identity read and keeps a new generation’s pending read', async () => {
+    const { account } = fixture()
+    const old = deferred<typeof identity>()
+    const current = deferred<typeof identity>()
+    vi.mocked(readDomainIdentity).mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise)
+
+    const oldRead = account.readDomain(false)
+    account.cancel()
+    const newRead = account.readDomain(false)
+    expect(readDomainIdentity).toHaveBeenCalledTimes(2)
+
+    old.resolve(identity)
+    await expect(oldRead).rejects.toThrow('matrix_login_cancelled')
+    const sharedRead = account.readDomain(false)
+    expect(readDomainIdentity).toHaveBeenCalledTimes(2)
+
+    current.resolve(identity)
+    await expect(Promise.all([newRead, sharedRead])).resolves.toEqual([identity, identity])
+  })
   it('preserves both rotations when Matrix and domain refresh finish concurrently', async () => {
     const { account, read, store } = fixture()
     store.setItem('matrix-account', JSON.stringify({ ...read(), domain: { ...read().domain, expiresAt: 1 } }))

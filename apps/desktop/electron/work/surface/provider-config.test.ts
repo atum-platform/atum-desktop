@@ -1,8 +1,26 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { readWorkProviders } from './provider-config'
+import { readWorkProviders, workOwnerSocketUrl } from './provider-config'
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('allows eight seconds for the owner ticket and forwards cancellation', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout')
+  const controller = new AbortController()
+  const owner = { fetch: vi.fn(async (_url: string, _init: RequestInit) => Response.json({ ticket: 'fixture' })) }
+
+  try {
+    const url = await workOwnerSocketUrl('http://127.0.0.1:8137', owner, controller.signal)
+    expect(timeout).toHaveBeenCalledExactlyOnceWith(8_000)
+    expect(owner.fetch).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:8137/api/auth/websocket-ticket/rpc',
+      { method: 'POST', credentials: 'include', redirect: 'error', signal: expect.any(AbortSignal) })
+    expect(url?.href).toBe('ws://127.0.0.1:8137/ws?orchestrationProtocol=2&wsTicket=fixture')
+    controller.abort()
+    expect(owner.fetch.mock.calls[0][1].signal?.aborted).toBe(true)
+  } finally {
+    timeout.mockRestore()
+  }
+})
 
 it('asks Work to re-probe its native providers on the periodic refresh', async () => {
   const providers = [{ driver: 'antigravity', auth: { status: 'authenticated', type: 'oauth-personal' } }]

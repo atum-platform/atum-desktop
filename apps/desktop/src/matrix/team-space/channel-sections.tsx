@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useId } from 'react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -11,9 +11,12 @@ import { Tip } from '@/components/ui/tooltip'
 import { Compass, Hash, Lock, Plus } from '@/lib/icons'
 
 import type { MatrixRoom } from '../../../shared/matrix'
+import { useChatCopy } from '../chat-copy'
 import { companyRoomBadge } from '../company-chrome'
 import { RosterBadge } from '../roster-badge'
+import { roomTypingUsers } from '../roster-working'
 import { TeamSpaceSidebarRow, TeamSpaceSidebarSection } from '../team-space-sidebar'
+import { RosterTypingIndicator } from '../typing-indicator'
 
 import type { CompanyAbilities } from './abilities'
 import { useTeamSpaceCopy } from './copy'
@@ -60,15 +63,35 @@ export interface ChannelSidebarRowProps {
 /** One channel in the sidebar: # or a lock, its name, and its badge (Slack's channel row). */
 export function ChannelSidebarRow({ chrome, label, onOpen, room, selected, view }: ChannelSidebarRowProps) {
   const { company, team } = useTeamSpaceCopy()
+  const chat = useChatCopy()
+  const typingId = useId()
   const ready = view.room.state === 'ready'
   const badge = ready ? companyRoomBadge(room) : null
+  const typingUsers = ready ? roomTypingUsers(room) : []
   const state = view.state === 'archived' ? 'archived' : view.room.state
   const Icon = view.visibility === 'private' ? Lock : Hash
+  const typingIndicator =
+    state === 'ready' && typingUsers.length > 0 ? (
+      <RosterTypingIndicator id={typingId} label={typingUsers.length === 1 ? chat.typingOne(company.someone) : chat.typingMany} />
+    ) : undefined
+
+  const trailing =
+    state !== 'ready'
+      ? company.channelState(state)
+      : typingIndicator && badge
+        ? (
+            <span className="inline-flex items-center gap-1.5">
+              {typingIndicator}
+              <RosterBadge badge={badge} />
+            </span>
+          )
+        : typingIndicator ?? (badge ? <RosterBadge badge={badge} /> : undefined)
 
   return (
     <div data-channel-visibility={view.visibility} data-matrix-company-channel-row>
       <TeamSpaceSidebarRow
         ariaLabel={ready ? (view.visibility === 'private' ? `${company.openChannel(label)} · ${team.privateChannel}` : company.openChannel(label)) : undefined}
+        describedBy={typingIndicator ? typingId : undefined}
         disabled={!ready}
         dragRoomId={ready && view.state !== 'archived' ? chrome?.dragRoomId : undefined}
         icon={<Icon />}
@@ -78,7 +101,7 @@ export function ChannelSidebarRow({ chrome, label, onOpen, room, selected, view 
         onDropRoom={chrome?.onDropRoom}
         onSelect={() => onOpen(view)}
         selected={selected}
-        trailing={state === 'ready' ? (badge ? <RosterBadge badge={badge} /> : undefined) : company.channelState(state)}
+        trailing={trailing}
         unread={badge !== null}
       />
     </div>

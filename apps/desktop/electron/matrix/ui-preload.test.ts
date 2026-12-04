@@ -256,14 +256,16 @@ describe('Matrix UI preload consumer browser bridge', () => {
     electron.on.mockClear()
     electron.removeListener.mockClear()
     const sources = bridge().agentSources!
-    expect(Object.keys(sources).sort()).toEqual(['presented', 'read', 'set', 'subscribe'])
+    expect(Object.keys(sources).sort()).toEqual(['enable', 'presented', 'read', 'set', 'subscribe'])
     await sources.presented?.()
     await sources.read()
     await sources.set('team_spaces', false)
+    await sources.enable?.(['folders', 'messages'])
     expect(electron.invoke.mock.calls).toEqual([
       [MATRIX_AGENT_SOURCES_IPC.presented],
       [MATRIX_AGENT_SOURCES_IPC.read],
-      [MATRIX_AGENT_SOURCES_IPC.set, 'team_spaces', false]
+      [MATRIX_AGENT_SOURCES_IPC.set, 'team_spaces', false],
+      [MATRIX_AGENT_SOURCES_IPC.set, ['folders', 'messages'], true]
     ])
 
     // A change announcement carries nothing from main; the listener just re-reads.

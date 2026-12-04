@@ -1,7 +1,14 @@
+import { WORK_STARTUP_PLAN_READY_WAIT_MS } from '../../../shared/matrix-work'
 import type { WorkIncarnation } from '../sidecar/process'
 
 export interface OwnerFetch {
   fetch(input: string, init: RequestInit): Promise<Response>
+}
+
+export const WORK_PROVIDER_REFRESH = {
+  tag: 'server.refreshProviders',
+  payload: { workspaceSnapshotsOnDemand: true },
+  timeoutMs: WORK_STARTUP_PLAN_READY_WAIT_MS
 }
 
 export async function workOwnerSocketUrl(origin: string, owner: OwnerFetch, signal?: AbortSignal): Promise<URL | undefined> {
@@ -9,7 +16,7 @@ export async function workOwnerSocketUrl(origin: string, owner: OwnerFetch, sign
 
   const ticket = await owner.fetch(`${origin}/api/auth/websocket-ticket/rpc`, {
     method: 'POST', credentials: 'include', redirect: 'error',
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(2_000)]) : AbortSignal.timeout(2_000)
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000)
   })
 
   const body = ticket.ok ? await ticket.json() as { ticket?: unknown } : undefined
@@ -60,11 +67,10 @@ export async function readWorkProviders(origin: string, owner: OwnerFetch, refre
         socket.close()
       }
 
-      const timer = setTimeout(finish, refresh ? 30_000 : 5_000)
+      const timer = setTimeout(finish, refresh ? WORK_PROVIDER_REFRESH.timeoutMs : 5_000)
 
       socket.addEventListener('open', () => {
-        const tag = refresh ? 'server.refreshProviders' : 'server.getConfig'
-        const payload = refresh ? { workspaceSnapshotsOnDemand: true } : {}
+        const { tag, payload } = refresh ? WORK_PROVIDER_REFRESH : { tag: 'server.getConfig', payload: {} }
         socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag, payload, headers: [] }))
       }, { once: true })
       socket.addEventListener('message', event => {

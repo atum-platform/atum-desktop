@@ -38,21 +38,23 @@ export function matrixNewDay(previous: number | undefined, current: number): boo
 }
 
 /** The short clock shown in a run or hover toolbar. */
-export function matrixClock(timestamp: number, locale: string, options: MatrixTimeFormatOptions = {}): string {
-  return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', ...options }).format(timestamp)
+function clockFormat(locale: string, options: MatrixTimeFormatOptions) {
+  return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', ...options })
 }
 
-/** A clock followed by the full local date, for a timestamp tip. */
-export function matrixFullTime(timestamp: number, locale: string, options: MatrixTimeFormatOptions = {}): string {
-  const date = new Intl.DateTimeFormat(locale, {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-    ...options
-  }).format(timestamp)
+export function matrixClock(timestamp: number, locale: string, options: MatrixTimeFormatOptions = {}): string {
+  return clockFormat(locale, options).format(timestamp)
+}
 
-  return `${matrixClock(timestamp, locale, options)} · ${date}`
+/** A transcript shares the same three formats across all its messages. */
+export function matrixTranscriptFormats(locale: string, timeZone: string) {
+  return {
+    clock: clockFormat(locale, { timeZone }),
+    fullDate: new Intl.DateTimeFormat(locale, {
+      weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone
+    }),
+    menu: new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium', timeZone })
+  }
 }
 
 /** "Today", "Yesterday", else the weekday and date, in the person's language. */

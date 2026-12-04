@@ -48,7 +48,7 @@ function bridge(reads: AccountConnectionsView[]) {
     readConnections: vi.fn(async () => reads[Math.min(index++, reads.length - 1)] ?? null),
     openPlanConnect: vi.fn(async () => {}),
     readPlanConsent: vi.fn(async () => CONSENT),
-    setPlanConsent: vi.fn(async () => ({ ...CONSENT, state: 'on' as const })),
+    setPlanConsent: vi.fn(async (): Promise<Pick<MatrixWorkPlanConsent, 'state'>> => ({ state: 'on' })),
   }
 }
 
@@ -57,6 +57,20 @@ it('keeps an all-owner grant intact during automatic Connect consent', async () 
   b.readPlanConsent.mockResolvedValue({ ...CONSENT, state: 'on', allOwnerAgents: true })
   await expect(grantAccountPlanUse(b, 'codex')).resolves.toBe(true)
   expect(b.setPlanConsent).not.toHaveBeenCalled()
+})
+
+it('requires the grant acknowledgment to be on and still belong to this attempt', async () => {
+  const b = bridge([])
+  b.setPlanConsent.mockResolvedValueOnce({ state: 'off' })
+  await expect(grantAccountPlanUse(b, 'codex')).resolves.toBe(false)
+
+  const pending = deferred<Pick<MatrixWorkPlanConsent, 'state'>>()
+  b.setPlanConsent.mockReturnValueOnce(pending.promise)
+  let current = true
+  const granting = grantAccountPlanUse(b, 'codex', CONSENT, () => current)
+  current = false
+  pending.resolve({ state: 'on' })
+  await expect(granting).resolves.toBe(false)
 })
 
 it('finishes Allow with an existing all-owner grant', async () => {
@@ -131,6 +145,18 @@ describe('the one connect flow', () => {
     await vi.advanceTimersByTimeAsync(ACCOUNT_CONNECT_WAIT_MS + ACCOUNT_CONNECT_POLL_MS)
 
     expect($accountConnectProgress.get()).toEqual({ plan: 'antigravity', phase: 'failed' })
+  })
+
+  it('reports a refused grant after Work confirms the native sign-in', async () => {
+    const port = bridge([ACCOUNT_CONNECTIONS_FIXTURE])
+    port.setPlanConsent.mockResolvedValueOnce({ state: 'off' })
+
+    await continueAccountConnect({ plan: 'codex' }, port)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(port.openPlanConnect).toHaveBeenCalledExactlyOnceWith('codex')
+    expect(port.setPlanConsent).toHaveBeenCalledOnce()
+    expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'failed' })
   })
 
   it('Allow (already connected) records the consent and finishes without opening a screen', async () => {

@@ -1,4 +1,4 @@
-import { EventType, type MatrixClient, Method } from 'matrix-js-sdk'
+import { encodeBase64, EventType, type MatrixClient, Method } from 'matrix-js-sdk'
 
 import type { MatrixCompanyAvatarMedia, MatrixCompanyAvatarPhoto } from '../../shared/matrix-company'
 import { companyChannelRoomBinding } from '../../shared/matrix-company-channel-room'
@@ -69,17 +69,11 @@ export function matrixMemberAvatars(client: MatrixClient, alive: () => boolean) 
       const bytes = new Uint8Array(await blob.arrayBuffer())
       const type = matrixProfilePhotoType(bytes)
 
-      if (!type) {
+      if (!alive() || !type) {
         throw new Error('matrix_member_avatar_unavailable')
       }
 
-      let binary = ''
-
-      for (let index = 0; index < bytes.length; index += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
-      }
-
-      const value = `data:${type};base64,${btoa(binary)}`
+      const value = `data:${type};base64,${encodeBase64(bytes)}`
       remember(mxc, value)
 
       return value

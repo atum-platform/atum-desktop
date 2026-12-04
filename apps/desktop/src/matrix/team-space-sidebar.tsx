@@ -307,9 +307,10 @@ export function TeamSpaceSidebarSection({ action, children, defaultOpen = true, 
   )
 }
 
-export function TeamSpaceSidebarRow({ ariaLabel, disabled = false, dragRoomId, icon, label, menu, muted = false, onDropRoom,
+export function TeamSpaceSidebarRow({ ariaLabel, describedBy, disabled = false, dragRoomId, icon, label, menu, muted = false, onDropRoom,
     onPrepare, onSelect, selected = false, trailing, unread = false }: {
   ariaLabel?: string
+  describedBy?: string
   /** Muted (Mattermost's muted channel): the row is greyed out. */
   muted?: boolean
   disabled?: boolean
@@ -339,7 +340,7 @@ export function TeamSpaceSidebarRow({ ariaLabel, disabled = false, dragRoomId, i
         event.dataTransfer.effectAllowed = 'move'
       } : undefined}
       {...dropZone(onDropRoom, setOver)}>
-      <Button aria-current={selected ? 'page' : undefined} aria-label={ariaLabel} className={styles.rowButton} disabled={disabled}
+      <Button aria-current={selected ? 'page' : undefined} aria-describedby={describedBy} aria-label={ariaLabel} className={styles.rowButton} disabled={disabled}
         onClick={onSelect} onFocus={onPrepare} onPointerEnter={onPrepare} size="sm" variant="ghost">
         <span aria-hidden className={styles.rowIcon}>{icon}</span>
         <FadingLabel className={styles.rowLabel}>{label}</FadingLabel>

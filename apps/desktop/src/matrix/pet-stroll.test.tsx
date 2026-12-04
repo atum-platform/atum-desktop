@@ -7,9 +7,9 @@ import type { MatrixPetDiagnostic } from '../../shared/matrix-pet-diagnostic'
 import type { PetInfo } from '../../shared/pet'
 import type { Rng } from '../../shared/pet-engine/behaviour'
 import { seeded } from '../../shared/pet-engine/fixtures/worlds'
+import { ROAM_CONTROL_GAP_PX, roamSize } from '../../shared/pet-engine/lane'
 
 import { COMPOSER_DOCK_Z } from './composer-dock'
-import { ROAM_CONTROL_GAP_PX, roamSize } from './pet-roam'
 import { MatrixPetStage, PET_STAGE_Z } from './pet/stage'
 import { holdPetPresentation } from './pet/store'
 

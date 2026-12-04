@@ -92,7 +92,7 @@ export function createWorkGuestHost(input: {
           input.log?.('view-created', Date.now() - startedAt)
 
           // Electron starts the inert URL just before did-attach-webview. Fence the guest now,
-          // and wait for that navigation to finish before WorkSession loads the pairing grant.
+          // and wait for that navigation to finish before WorkSession opens Work.
           const disposePolicy = installWorkViewPolicy(contents, session as unknown as Parameters<typeof installWorkViewPolicy>[1], {
             origin: incarnation.origin,
             onBlocked: input.onBlocked

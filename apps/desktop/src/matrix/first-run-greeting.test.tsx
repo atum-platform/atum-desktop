@@ -1,9 +1,11 @@
 import { act, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $firstRunPick, resetFirstRunForTests, setFirstRunAutoEnabled } from '@/app/connections/first-run-store'
+import { $firstRunPick, resetFirstRunForTests, setFirstRunAutoEnabled, settleFirstRunPickForTests } from '@/app/connections/first-run-store'
+import { $work, resetWorkStoreForTests } from '@/app/work/store'
 
 import type { MatrixMessage, MatrixRoom } from '../../shared/matrix'
+import { WORK_STARTUP_PLAN_READY_WAIT_MS, WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
 
 import {
   firstRunGreetingSeed,
@@ -32,6 +34,7 @@ function message(id: string, over: Partial<MatrixMessage> = {}): MatrixMessage {
 }
 
 beforeEach(() => {
+  resetWorkStoreForTests()
   resetFirstRunForTests()
   resetFirstRunGreetingForTests()
   window.localStorage.clear()
@@ -55,8 +58,10 @@ describe('first-run greeting intent', () => {
   it('hides the owner’s seed from the chat and the chat list, and names the assistant’s answer', () => {
     const seed = 'io.atum.first-run.greeting/1 en An'
     const rooms = [{ id: '!a', name: 'Atum', membership: 'join', preview: { own: true, kind: 'text', text: seed, at: 1 } } as MatrixRoom]
+
     const view = withoutFirstRunGreetingSeed({
       rooms,
+      assistant: { userId: '@atum:test', deviceId: 'agent' },
       messages: [message('$seed', { body: seed }), message('$reply', { own: false, sender: '@atum:test', body: 'Hi An.' })]
     })
 
@@ -67,6 +72,45 @@ describe('first-run greeting intent', () => {
     // Someone else's message that merely looks like a seed is not hidden; nothing to hide keeps the same object.
     const plain = { rooms: [], messages: [message('$x', { own: false, body: seed })] }
     expect(withoutFirstRunGreetingSeed(plain)).toBe(plain)
+  })
+
+  it('identifies the default assistant’s direct welcome through a retry and intervening messages', () => {
+    const seed = firstRunGreetingSeed('en')
+    const sender = '@atum:test'
+
+    const view = withoutFirstRunGreetingSeed({
+      rooms: [],
+      agents: [{ principal: 'default', userId: sender, isDefault: true, ready: true, hermes: 'ready', atumModel: true, answering: 'cloud' }],
+      messages: [
+        message('$seed', { body: seed }),
+        message('$status', { own: false, sender, notice: true, body: 'Starting up' }),
+        message('$unrelated', { own: false, sender, body: 'An earlier update.' }),
+        message('$retry', { body: seed }),
+        message('$other', { own: false, sender: '@other:test', replyTo: '$retry', body: 'Hello' }),
+        message('$welcome', { own: false, sender, replyTo: '$retry', body: 'Welcome to Atum.' })
+      ]
+    })
+
+    expect(view.firstRunGreetingReplyId).toBe('$welcome')
+    expect(view.messages.map(each => each.id)).toEqual(['$status', '$unrelated', '$other', '$welcome'])
+  })
+
+  it('leaves the welcome pending when the only other events are notices or unrelated replies', () => {
+    const seed = firstRunGreetingSeed('en')
+    const assistant = { userId: '@atum:test', deviceId: 'agent' }
+
+    const view = withoutFirstRunGreetingSeed({
+      rooms: [],
+      assistant,
+      messages: [
+        message('$seed', { body: seed }),
+        message('$notice', { own: false, sender: assistant.userId, notice: true, replyTo: '$seed', body: 'Starting up' }),
+        message('$other-thread', { own: false, sender: assistant.userId, replyTo: '$older', body: 'An answer to an earlier turn.' }),
+        message('$other', { own: false, sender: '@other:test', replyTo: '$seed', body: 'Welcome!' })
+      ]
+    })
+
+    expect(view.firstRunGreetingReplyId).toBeUndefined()
   })
 
   it('sends once per room, and lets the next launch retry after a failed send', async () => {
@@ -101,11 +145,73 @@ describe('first-run greeting intent', () => {
 
     expect(send).not.toHaveBeenCalled()
     await act(async () => {
-      $firstRunPick.set({ kind: 'plan', plan: 'claude', model: 'claude-sonnet-5-5' })
+      settleFirstRunPickForTests({ kind: 'plan', plan: 'claude', model: 'claude-sonnet-5-5' })
     })
     view.rerender(<FirstRunGreetingSender roomId="!a" seed="io.atum.first-run.greeting/1 en" send={send} />)
     expect(send).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledWith('io.atum.first-run.greeting/1 en')
+  })
+
+  it('holds the welcome for the current Work decision after a prior fallback', async () => {
+    vi.useFakeTimers()
+    const send = vi.fn(async () => {})
+    settleFirstRunPickForTests({ kind: 'atum' })
+    $work.set({ view: 'starting', plansReady: false, planStatusRevision: 1, protons: 'ok' })
+    render(<FirstRunGreetingSender roomId="!work:local" seed="io.atum.first-run.greeting/1 en" send={send} />)
+
+    await vi.advanceTimersByTimeAsync(FIRST_RUN_GREETING_WAIT_MS)
+    expect(send).not.toHaveBeenCalled()
+    await act(async () => { $work.set({ view: 'ready', plansReady: true, planStatusRevision: 2, protons: 'ok' }) })
+    expect(send).not.toHaveBeenCalled()
+    await act(async () => { settleFirstRunPickForTests({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' }) })
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('allows one fallback when Work starts late and exhausts its startup wait', async () => {
+    vi.useFakeTimers()
+    const send = vi.fn(async () => {})
+    render(<FirstRunGreetingSender roomId="!late-work:local" seed="io.atum.first-run.greeting/1 en" send={send} />)
+
+    await vi.advanceTimersByTimeAsync(100)
+    $work.set({ view: 'starting', plansReady: false, protons: 'ok' })
+    await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_WAIT_MS - 101)
+    expect(send).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(send).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_WAIT_MS)
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a pre-enrollment fallback pending until the current Work plan settles', async () => {
+    vi.useFakeTimers()
+    const send = vi.fn(async () => {})
+    const props = { roomId: '!enrolling:local', seed: firstRunGreetingSeed('en'), send }
+    $work.set(null)
+    settleFirstRunPickForTests({ kind: 'atum' })
+    const view = render(<FirstRunGreetingSender {...props} enrollmentPending />)
+    expect(send).not.toHaveBeenCalled()
+
+    // The Mac registered, but Work has not attached to the window yet.
+    view.rerender(<FirstRunGreetingSender {...props} />)
+    await vi.advanceTimersByTimeAsync(FIRST_RUN_GREETING_WAIT_MS + 100)
+    expect(send).not.toHaveBeenCalled()
+    await act(async () => {$work.set({ view: 'starting', plansReady: false, protons: 'ok' })})
+    await act(async () => {$work.set({ view: 'ready', plansReady: true, planStatusRevision: 1, protons: 'ok' })})
+    expect(send).not.toHaveBeenCalled()
+    await act(async () => {settleFirstRunPickForTests({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' })})
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the existing Work deadline when device enrollment never finishes', async () => {
+    vi.useFakeTimers()
+    const send = vi.fn(async () => {})
+    $work.set(null)
+    settleFirstRunPickForTests({ kind: 'atum' })
+    render(<FirstRunGreetingSender enrollmentPending roomId="!device-offline:local" seed={firstRunGreetingSeed('en')} send={send} />)
+    await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_WAIT_MS - 1)
+    expect(send).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(send).toHaveBeenCalledOnce()
   })
 
   it('sends immediately when the route cannot use a cloud plan', async () => {
@@ -128,11 +234,12 @@ describe('first-run greeting intent', () => {
     expect(props.send).toHaveBeenCalledOnce()
   })
 
-  it.each([true, false])('sends without a pick when automatic selection is disabled (initially enabled: %s)', async enabled => {
+  it.each([true, false])('sends during enrollment when automatic selection is disabled (initially enabled: %s)', async enabled => {
     vi.useFakeTimers()
     setFirstRunAutoEnabled(enabled)
     const send = vi.fn(async () => {})
-    render(<FirstRunGreetingSender roomId="!manual" seed="io.atum.first-run.greeting/1 en" send={send} />)
+    render(<FirstRunGreetingSender enrollmentPending roomId="!manual" seed="io.atum.first-run.greeting/1 en" send={send} />)
+
     if (enabled) {
       expect(send).not.toHaveBeenCalled()
       act(() => setFirstRunAutoEnabled(false))
@@ -152,5 +259,52 @@ describe('first-run greeting intent', () => {
       vi.advanceTimersByTime(FIRST_RUN_GREETING_WAIT_MS)
     })
     expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits past 15 seconds for a paid plan when Work pairs at 12 seconds', async () => {
+    vi.useFakeTimers()
+    const starting = { view: 'starting', plansReady: false, protons: 'ok' } as const
+    const probing = { ...starting, view: 'ready' } as const
+    const paid = { kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' } as const
+    $work.set(starting)
+    const routed = vi.fn()
+    const seed = firstRunGreetingSeed('en')
+    render(<FirstRunGreetingSender roomId="!paid:local" seed={seed} send={async body => routed(body, $firstRunPick.get())} />)
+    settleFirstRunPickForTests({ kind: 'atum' })
+
+    await vi.advanceTimersByTimeAsync(12_000)
+    act(() => $work.set(probing))
+    await vi.advanceTimersByTimeAsync(7_000)
+    expect(routed).not.toHaveBeenCalled()
+
+    act(() => $work.set({ ...probing, plansReady: true, planStatusRevision: 1 }))
+    expect(routed).not.toHaveBeenCalled()
+    act(() => settleFirstRunPickForTests(paid))
+    expect(routed).toHaveBeenCalledExactlyOnceWith(seed, paid)
+    await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_READY_WAIT_MS)
+    expect(routed).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { state: 'starting', deadline: WORK_STARTUP_PLAN_WAIT_MS },
+    { state: 'ready', deadline: WORK_STARTUP_PLAN_READY_WAIT_MS }
+  ])('sends once at the fixed deadline when Work stays $state', async ({ state, deadline }) => {
+    vi.useFakeTimers()
+    const starting = { view: 'starting', plansReady: false, protons: 'ok' } as const
+    const probing = { ...starting, view: 'ready' } as const
+    $work.set(starting)
+    const send = vi.fn(async () => {})
+    const seed = firstRunGreetingSeed('en')
+    render(<FirstRunGreetingSender roomId="!stalled:local" seed={seed} send={send} />)
+
+    await vi.advanceTimersByTimeAsync(12_000)
+    if (state === 'ready') {act(() => $work.set(probing))}
+    await vi.advanceTimersByTimeAsync(deadline - 12_001)
+    act(() => $work.set({ ...$work.get()!, planStatusRevision: 1 }))
+    expect(send).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(send).toHaveBeenCalledExactlyOnceWith(seed)
+    await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_READY_WAIT_MS)
+    expect(send).toHaveBeenCalledOnce()
   })
 })

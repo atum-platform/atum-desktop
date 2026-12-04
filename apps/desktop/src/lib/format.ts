@@ -22,3 +22,20 @@ export function compactNumber(value: null | number | undefined): string {
 
   return `${Math.round(num)}`
 }
+
+const fileUnitFormats = new Map<string, Intl.NumberFormat>()
+
+/** The caller chooses its file-size scale and precision. Share the native localized unit labels. */
+export function formatFileUnit(value: number, locale: string, unit: string, digits: number): string {
+  const key = `${locale}/${unit}/${digits}`
+  let format = fileUnitFormats.get(key)
+
+  if (!format) {
+    format = new Intl.NumberFormat(locale, {
+      style: 'unit', unit, unitDisplay: 'short', maximumFractionDigits: digits
+    })
+    fileUnitFormats.set(key, format)
+  }
+
+  return format.format(value)
+}

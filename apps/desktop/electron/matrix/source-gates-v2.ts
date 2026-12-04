@@ -75,6 +75,8 @@ export function parseSourceGateSnapshotV2(value: unknown): SourceGateSnapshotV2 
 interface Dependencies {
   scope(): MatrixSourceGateScope | null
   gates(): AgentSourceGates
+  /** Automatic import waits for defaults or a saved choice for this account. */
+  hasLocalConsent?(): boolean
   assistants(signal: AbortSignal): Promise<string[]>
   read(id: string, signal: AbortSignal): Promise<SourceGateSnapshotV2>
   write(id: string, input: SourceGateWriteV2, signal: AbortSignal): Promise<AgentSourceGateSnapshot>
@@ -89,6 +91,12 @@ interface Dependencies {
   apply(gates: AgentSourceGates): void
   changed?(): void
 }
+
+interface RosterSourceGateTarget {
+  scope: MatrixSourceGateScope
+  id?: string
+}
+
 /** Reads platform authority, with durable new OFF choices taking precedence until synced. */
 export class MatrixAccountSourceGates {
   private generation = 0
@@ -132,12 +140,13 @@ export class MatrixAccountSourceGates {
     this.reconcile()
     await this.work
   }
-  reconcile(): void {
-    if (this.work || this.mutations || this.retry) {return}
+  reconcile(target?: RosterSourceGateTarget): void {
+    if (this.work || this.mutations || this.retry || this.deps.hasLocalConsent?.() === false) {return}
+
     const abort = new AbortController()
     this.active = abort
 
-    const work = this.refresh(abort.signal, ++this.generation).then(() => {}).catch(() => {}).finally(() => {
+    const work = this.refresh(abort.signal, ++this.generation, target).then(() => {}).catch(() => {}).finally(() => {
       if (this.work === work) {this.work = undefined; this.retryPending()}
     })
 
@@ -160,7 +169,7 @@ export class MatrixAccountSourceGates {
     this.retry.unref?.()
   }
 
-  private async refresh(signal: AbortSignal, generation: number) {
+  private async refresh(signal: AbortSignal, generation: number, target?: RosterSourceGateTarget) {
     const scope = this.deps.scope()
 
     if (!scope) {throw new Error('source_gates_unavailable')}
@@ -175,7 +184,11 @@ export class MatrixAccountSourceGates {
     }
 
     const local = this.deps.gates()
-    const id = (await this.deps.assistants(signal))[0]
+
+    const id = target?.scope.accountKey === scope.accountKey && target.scope.generation === scope.generation
+      ? target.id
+      : (await this.deps.assistants(signal))[0]
+
     current()
 
     if (!id) {return undefined}
@@ -244,7 +257,7 @@ export class MatrixAccountSourceGates {
 
     return { id, snapshot, current }
   }
-  async set(gate: AgentSourceGate, enabled: boolean): Promise<void> {
+  async set(gate: AgentSourceGate | AgentSourceGate[], enabled: boolean): Promise<void> {
     this.mutations++
 
     try {
@@ -255,10 +268,11 @@ export class MatrixAccountSourceGates {
       if (!this.mutations && this.deps.pending().length) {this.reconcile()}
     }
   }
-  private async setChoice(gate: AgentSourceGate, enabled: boolean): Promise<void> {
+  private async setChoice(gate: AgentSourceGate | AgentSourceGate[], enabled: boolean): Promise<void> {
+    if (Array.isArray(gate) && !enabled) {throw new Error('source_gates_invalid')}
     this.stop()
 
-    if (!enabled) {
+    if (!enabled && !Array.isArray(gate)) {
       this.deps.off(gate)
       this.deps.changed?.()
       this.reconcile()
@@ -268,19 +282,23 @@ export class MatrixAccountSourceGates {
 
     const abort = new AbortController()
     this.active = abort
+    const choices = Array.isArray(gate) ? gate : [gate]
     const state = await this.refresh(abort.signal, ++this.generation)
 
+    const gates = { ...(state?.snapshot.gates ?? this.deps.gates()) }
+    for (const choice of choices) {gates[choice] = true}
+
     if (!state) {
-      // First run without an assistant: retain the local choice for later import.
-      this.deps.clearPending([gate])
-      this.deps.apply({ ...this.deps.gates(), [gate]: true })
+      // First run without an assistant: retain the local choices for later import.
+      this.deps.clearPending(choices)
+      this.deps.apply(gates)
       this.deps.changed?.()
 
       return
     }
 
     await this.deps.write(state.id, { profile: 'atum.agent-source-gates/2', requestId: randomUUID(),
-      expectedRevision: state.snapshot.revision, mode: 'set', gates: { ...state.snapshot.gates, [gate]: true } }, abort.signal)
+      expectedRevision: state.snapshot.revision, mode: 'set', gates }, abort.signal)
 
     state.current()
     const result = await this.deps.read(state.id, abort.signal)
@@ -292,6 +310,6 @@ export class MatrixAccountSourceGates {
     this.deps.apply(result.gates)
     this.deps.changed?.()
 
-    if (!result.gates[gate]) {throw new Error('source_gates_set_refused')}
+    if (!Array.isArray(gate) && !result.gates[gate]) {throw new Error('source_gates_set_refused')}
   }
 }

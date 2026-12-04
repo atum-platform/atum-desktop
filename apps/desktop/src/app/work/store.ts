@@ -22,21 +22,23 @@ export function connectWorkBridge(bridge: MatrixWorkBridge | undefined): () => v
   }
 
   let live = true
+  let receivedUpdate = false
 
   const unsubscribe = bridge.subscribe(projection => {
     if (live) {
+      receivedUpdate = true
       $work.set(projection)
     }
   })
 
   bridge.read().then(
     projection => {
-      if (live) {
+      if (live && !receivedUpdate) {
         $work.set(projection)
       }
     },
     () => {
-      if (live) {
+      if (live && !receivedUpdate) {
         $work.set(null)
       }
     }

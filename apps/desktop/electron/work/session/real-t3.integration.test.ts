@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { WorkIncarnation } from '../sidecar/process'
+import { issueT3McpSession } from '../sidecar/t3-mcp-session'
 import { pickWorkSubscription, projectPlanLabels } from '../surface/plan-capabilities'
 import { readCurrentWorkProviders } from '../surface/provider-config'
 
@@ -119,6 +120,39 @@ async function waitUp(origin: string) {
 }
 
 describe.skipIf(!T3)('against the real pinned t3 binary', () => {
+  it('uses the paired owner session to approve an OAuth client through native Work', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-native-mcp-'))
+    dirs.push(root)
+    mkdirSync(join(root, 'os'), { recursive: true })
+    const server = await startServer(root)
+    await waitUp(server.origin)
+    const grant = new URLSearchParams(new URL(server.url).hash.slice(1)).get('token')!
+    const session = await exchange(server.origin, grant)
+    expect(session.cookie).toBeTruthy()
+    const input = { origin: server.origin, name: 'Atum Work', access: 'full-access' }
+
+    await expect(issueT3McpSession({ ...input, ownerFetch: fetch })).rejects.toThrow('t3_pairing_code_unavailable')
+
+    const issued = await issueT3McpSession({
+      ...input,
+      ownerFetch: (url, init) => fetch(url, { ...init, headers: { ...init?.headers, cookie: session.cookie! } })
+    })
+    const version = '2026-07-28'
+    const discover = await fetch(`${server.origin}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${issued.token}`, accept: 'application/json, text/event-stream',
+        'content-type': 'application/json', 'mcp-method': 'server/discover', 'mcp-protocol-version': version
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'server/discover',
+        params: { _meta: { 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {},
+          'io.modelcontextprotocol/clientInfo': { name: 'Atum Work', version: '1.0.0' } } }
+      })
+    })
+    expect((await discover.json()).result?.supportedVersions).toContain(version)
+  }, 60_000)
+
   it('reads native provider status through the Desktop bridge on a fresh Work home', async () => {
     const root = mkdtempSync(join(tmpdir(), 'work-first-signup-'))
     dirs.push(root)

@@ -69,6 +69,58 @@ function ownerRelay(
 }
 
 describe('owner plan selection', () => {
+  it('shares one live account plan read across assistants and reads their selections independently', async () => {
+    const other = '00000000-0000-4000-8000-00000000b002'
+    const { relay, fetcher, requests } = ownerRelay([
+      Response.json({ selection: codex, revision: 1 }),
+      Response.json({ selection: claude, revision: 2 }),
+      Response.json({ selection: null, revision: 3 })
+    ])
+
+    const [first, second] = await Promise.all([relay.readPlans(principal, 5), relay.readPlans(other, 5)])
+
+    expect(first?.selection).toEqual({ ...codex, revision: 1 })
+    expect(second?.selection).toEqual({ ...claude, revision: 2 })
+    expect(requests()).toEqual([read, { ...read, agentPrincipal: other }])
+    expect(fetcher).toHaveBeenCalledTimes(6)
+
+    await relay.readPlans(principal, 5)
+    expect(fetcher).toHaveBeenCalledTimes(11)
+  })
+
+  it.each(['revision', 'bearer'] as const)('starts a separate account plan read when the %s changes', async key => {
+    const { relay, fetcher, bearer } = ownerRelay([
+      Response.json({ selection: null, revision: 1 }),
+      Response.json({ selection: null, revision: 2 }),
+      Response.json({ selection: null, revision: 3 })
+    ])
+    let finish!: () => void
+    const waiting = new Promise<void>(resolve => {finish = resolve})
+    const original = fetcher.getMockImplementation()!
+    fetcher.mockImplementation(async (...args) => {
+      const body = JSON.parse(args[1]?.body as string) as { operation: string }
+      if (body.operation === 'work_subscription_read') {await waiting}
+
+      return original(...args)
+    })
+
+    const first = relay.readPlans(principal, 5)
+    try {
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(5))
+      if (key === 'bearer') {bearer.mockResolvedValue('rotated-test-bearer')}
+      const second = relay.readPlans(principal, key === 'revision' ? 6 : 5)
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(10))
+      if (key === 'bearer') {bearer.mockResolvedValue('synthetic-test-bearer')}
+      const again = relay.readPlans(principal, 5)
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(11))
+      finish()
+      await Promise.all([second, again])
+    } finally {
+      finish()
+      await first
+    }
+  })
+
   it('negotiates model efforts for the legacy plans and keeps the Go catalog effort-free', async () => {
     const { relay, fetcher } = ownerRelay([Response.json({ selection: null, revision: 0 })])
 
@@ -242,6 +294,19 @@ describe('the owner\u2019s Macs on each plan', () => {
     const plans = await relay.readPlans(principal)
     expect(plans?.machines?.claude?.find(mac => mac.thisMac)?.online).toBe(false)
     expect(plans?.plans.claude).toEqual(remote ? { state: 'connected', models: [opus] } : { state: 'disconnected' })
+  })
+
+  it('excludes a locally signed-out Mac from another Mac’s model effort levels', async () => {
+    const remoteOpus = { ...opus, efforts: ['low', 'high'], defaultEffort: 'high' }
+    const { relay } = ownerRelay([Response.json({ revision: 0, selection: null })], {
+      claude: accountRead('claude', [
+        { deviceServiceId: laptop, status: 'connected', observedAt: NOW, models: [opus] },
+        { deviceServiceId: mini, status: 'connected', observedAt: NOW, models: [remoteOpus] }
+      ])
+    }, { published: true, plans: { claude: { state: 'disconnected' } } }, laptop)
+
+    const plans = await relay.readPlans(principal)
+    expect(plans?.plans.claude).toEqual({ state: 'connected', models: [remoteOpus] })
   })
 
   it('still reads the selection when the account\u2019s plan facts cannot be read', async () => {

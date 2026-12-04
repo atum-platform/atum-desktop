@@ -284,7 +284,10 @@ export class MatrixExecutionPolicyController {
         this.aborts.get(principal)?.abort()
         this.aborts.delete(principal)
         this.pending.delete(principal)
-        changed ||= this.entries.delete(principal)
+
+        if (this.entries.delete(principal)) {
+          changed = true
+        }
       }
     }
 
@@ -588,34 +591,14 @@ export class MatrixExecutionPolicyController {
       throw new Error('matrix_execution_policy_unavailable')
     }
 
-    let status: MatrixExecutionPolicyView['status']
-
-    try {
-      const statusResponse = await this.options.request(agentPrincipal, 'status', signal)
-      const parsed = statusResponse.status === 200 ? parseExecutionStatusSnapshot(statusResponse.value) : null
-
-      if (parsed && executionStatusMatchesPolicy(policy, parsed)) {
-        status = parsed
-      }
-    } catch {
-      // Policy remains authoritative; status is optional and retried on the next refresh.
-    }
-
-    // Only a saved policy has anything to turn off.
+    // These reads need the accepted policy but have no dependency on each other.
     const owner = this.owner
-    const off = policy.source === 'saved' && owner ? await this.offSupported(agentPrincipal, owner, signal) : false
 
-    // Real names (§9.4) are cosmetic: asked only when a Mac is in the order, and a registry that
-    // does not answer leaves the stable ordinal name rather than making the policy stale.
-    let deviceNames: Record<string, ExecutionDeviceName> | undefined
-
-    if (policy.order.some(id => id !== 'cloud') && this.options.deviceNames) {
-      try {
-        deviceNames = await this.options.deviceNames()
-      } catch {
-        // Kept absent.
-      }
-    }
+    const [status, off, deviceNames] = await Promise.all([
+      this.readStatus(policy, signal),
+      policy.source === 'saved' && owner ? this.offSupported(agentPrincipal, owner, signal) : false,
+      policy.order.some(id => id !== 'cloud') ? this.readDeviceNames() : undefined
+    ])
 
     return {
       policy,
@@ -623,6 +606,30 @@ export class MatrixExecutionPolicyController {
       stale: false,
       ...(off ? { off: true } : {}),
       ...(deviceNames && Object.keys(deviceNames).length ? { deviceNames } : {})
+    }
+  }
+
+  private async readStatus(
+    policy: MatrixExecutionPolicyView['policy'],
+    signal: AbortSignal
+  ): Promise<MatrixExecutionPolicyView['status']> {
+    try {
+      const statusResponse = await this.options.request(policy.agentPrincipal, 'status', signal)
+      const parsed = statusResponse.status === 200 ? parseExecutionStatusSnapshot(statusResponse.value) : null
+
+      if (parsed && executionStatusMatchesPolicy(policy, parsed)) {
+        return parsed
+      }
+    } catch {
+      // Policy remains authoritative; status is optional and retried on the next refresh.
+    }
+  }
+
+  private async readDeviceNames(): Promise<MatrixExecutionPolicyView['deviceNames']> {
+    try {
+      return await this.options.deviceNames?.()
+    } catch {
+      // The policy keeps the stable ordinal names if the registry does not answer.
     }
   }
 

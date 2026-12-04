@@ -9,7 +9,11 @@ export const LOCAL_PLAN_PROVIDER_DEFAULTS = {
     source: 'local', commandPath: 'copilot', commandArgs: ['--acp']
   } },
   kiro: { driver: 'kiro', enabled: true },
-  'openrouter-free': { driver: 'opencode', enabled: true, displayName: 'OpenRouter Free' }
+  'openrouter-free': {
+    driver: 'opencode', enabled: true, displayName: 'OpenRouter Free',
+    // Work clones the parent environment only when the instance supplies a setting.
+    environment: [{ name: 'OPENCODE_DISABLE_PROJECT_CONFIG', value: '1', sensitive: false }]
+  }
 }
 
 // The built-in T3 instances and the corresponding registry identifiers.

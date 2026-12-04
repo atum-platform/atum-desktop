@@ -34,7 +34,7 @@ describe('AtumOrientationCards', () => {
     const complete = vi.fn()
     render(<AtumOrientationCards greetingReady={false} onComplete={complete} />)
 
-    expect(screen.getByRole('dialog', { name: 'How Atum works' })).toBeTruthy()
+    const dialog = screen.getByRole('dialog', { name: 'How Atum works' })
     expect(title()).toBe('Your assistants')
     fireEvent.click(screen.getByRole('button', { name: 'Next' }))
     expect(title()).toBe('Work')
@@ -46,7 +46,7 @@ describe('AtumOrientationCards', () => {
     expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Start chatting' }))
-    expect(screen.getByRole('dialog').getAttribute('data-handoff')).toBe('true')
+    expect(dialog.getAttribute('data-handoff')).toBe('true')
     expect(complete).not.toHaveBeenCalled()
     act(() => vi.advanceTimersByTime(ORIENTATION_HANDOFF_MS))
     expect(complete).toHaveBeenCalledOnce()
@@ -93,17 +93,35 @@ describe('AtumOrientationCards', () => {
     expect(complete).toHaveBeenCalledOnce()
   })
 
+  it.each([false, true])('returns keyboard focus when Skip starts the handoff (replay=%s)', replay => {
+    const complete = vi.fn()
+    render(<><button>Help</button><textarea aria-label="Chat" id="matrix-composer" /></>)
+    const destination = replay ? screen.getByRole('button', { name: 'Help' }) : screen.getByRole('textbox', { name: 'Chat' })
+    if (replay) {destination.focus()}
+
+    render(<AtumOrientationCards greetingReady={false} onComplete={complete} />)
+    const dialog = screen.getByRole('dialog')
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Next' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+
+    expect(document.activeElement).toBe(destination)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(dialog.getAttribute('data-handoff')).toBe('true')
+    expect(dialog.hasAttribute('inert')).toBe(true)
+    expect(complete).not.toHaveBeenCalled()
+  })
+
   it('never waits for the greeting: the quiet line only says where it is', () => {
     const complete = vi.fn()
     const view = render(<AtumOrientationCards greetingReady={false} onComplete={complete} />)
 
     expect(screen.getByRole('status').textContent).toBe('Your assistant is writing its hello…')
+    view.rerender(<AtumOrientationCards greetingReady onComplete={complete} />)
+    expect(screen.getByRole('status').textContent).toBe('Your assistant said hello.')
+    view.rerender(<AtumOrientationCards greetingReady={false} onComplete={complete} />)
     fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
     act(() => vi.advanceTimersByTime(ORIENTATION_HANDOFF_MS))
     expect(complete).toHaveBeenCalledOnce()
-
-    view.rerender(<AtumOrientationCards greetingReady onComplete={complete} />)
-    expect(screen.getByRole('status').textContent).toBe('Your assistant said hello.')
   })
 
   it('shows the real specialists on the Discover card with what each one does', () => {
@@ -141,9 +159,10 @@ describe('AtumOrientationCards', () => {
     const complete = vi.fn()
     render(<AtumOrientationCards greetingReady={false} onComplete={complete} />)
 
-    expect(screen.getByRole('dialog').getAttribute('data-reduced')).toBe('true')
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.getAttribute('data-reduced')).toBe('true')
     fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
-    expect(screen.getByRole('dialog').getAttribute('data-transit')).toBeNull()
+    expect(dialog.getAttribute('data-transit')).toBeNull()
     act(() => vi.advanceTimersByTime(ORIENTATION_REDUCED_HANDOFF_MS - 1))
     expect(complete).not.toHaveBeenCalled()
     act(() => vi.advanceTimersByTime(1))

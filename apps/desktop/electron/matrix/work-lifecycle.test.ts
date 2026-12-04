@@ -1,12 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
+import { WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
 import type { WorkSurfaceParts } from '../work/surface'
 
 import { MatrixWorkLifecycle, type MatrixWorkLifecyclePorts, type WorkAccount, workAccountFor } from './work-lifecycle'
 
 const LUNA: WorkAccount = { key: 'k1', generation: 1, root: '/w/k1', accountId: '67000000-0000-4000-8000-0000000000a1' }
 
-function lab(initial: WorkAccount | null = LUNA) {
+function lab(initial: WorkAccount | null = LUNA, firstRun?: WorkAccount) {
   const events: string[] = []
   const state = { account: initial ?? undefined as WorkAccount | undefined, prepareFails: false }
 
@@ -14,6 +15,9 @@ function lab(initial: WorkAccount | null = LUNA) {
 
   const ports: MatrixWorkLifecyclePorts = {
     account: () => state.account,
+    prepareFirstRun: () => firstRun,
+    startFirstRun: () => void events.push('warm'),
+    retireFirstRun: async account => void events.push(`retire-warm:${account.key}.${account.generation}`),
     prepare: async () => {
       events.push('prepare')
 
@@ -63,6 +67,43 @@ describe('MatrixWorkLifecycle', () => {
     state.account = LUNA
     await lifecycle.activate()
     expect(events).toEqual(['prepare', 'attach:k1'])
+  })
+
+  it('starts a private runtime once and attaches its view only after enrollment', async () => {
+    const { events, lifecycle, state } = lab(null, LUNA)
+
+    await lifecycle.activate()
+    await lifecycle.activate()
+    expect(events).toEqual(['warm'])
+    expect(lifecycle.boundAccount()).toBeUndefined()
+    expect(lifecycle.preparingAccount()).toEqual(LUNA)
+
+    state.account = LUNA
+    await lifecycle.activate()
+    expect(events).toEqual(['warm', 'prepare', 'attach:k1'])
+    expect(lifecycle.preparingAccount()).toBeUndefined()
+    expect(lifecycle.boundAccount()).toEqual(LUNA)
+    await lifecycle.quit()
+  })
+
+  it('retires a private runtime when this Mac remains unenrolled through the first-welcome wait', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { events, lifecycle } = lab(null, LUNA)
+      await lifecycle.activate()
+      await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_WAIT_MS)
+      expect(events).toEqual(['warm', 'retire-warm:k1.1'])
+      expect(lifecycle.preparingAccount()).toBeUndefined()
+    } finally {vi.useRealTimers()}
+  })
+
+  it('retires a prepared runtime on sign-out even before Work had a view', async () => {
+    const { events, lifecycle } = lab(null, LUNA)
+    await lifecycle.activate()
+    expect(await lifecycle.retire()).toBe(true)
+    expect(await lifecycle.retire()).toBe(false)
+    expect(events).toEqual(['warm', 'retire-warm:k1.1'])
   })
 
   it('an account change retires the old one (page detached first) before the new one is built', async () => {

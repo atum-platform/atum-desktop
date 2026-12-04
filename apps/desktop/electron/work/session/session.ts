@@ -100,6 +100,11 @@ export class WorkSession {
       return updated
     }
 
+    const active = this.options.account()
+    if (active?.key !== state.account.key || active.generation !== state.account.generation || active.root !== state.account.root) {
+      throw new WorkSessionError('work_account_changed')
+    }
+
     const incarnation = await this.host.start({ continuation: Boolean(planned) || (this.options.continuation?.() ?? false) })
 
     if (incarnation.home !== state.paths.home) {
@@ -215,7 +220,7 @@ export class WorkSession {
 
       signal?.throwIfAborted()
       const { cli, grants } = this.tools(state.paths)
-      const outcome = await pairOwnerView({ incarnation, view, cli, grants, ...this.options.pairing })
+      const outcome = await pairOwnerView({ incarnation, view, cli, grants, signal, ...this.options.pairing })
 
       signal?.throwIfAborted()
 
@@ -245,8 +250,10 @@ export class WorkSession {
    */
   async retire(account: WorkSessionAccount, reason: 'switch' | 'sign-out' = 'switch'): Promise<ResetReport> {
     const state = this.stateFor(account)
+    const starting = this.starting.get(state.paths.home)
     this.closeViews(state)
     await this.host.stop()
+    await starting?.catch(() => undefined)
     await this.options.clearPartition(partitionFor(account.key))
     const report = await state.coordinator.reset(reason)
     this.accounts.delete(account.root)

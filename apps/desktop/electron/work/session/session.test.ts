@@ -99,6 +99,18 @@ describe('start goes through the marker first', () => {
     expect(session.held()).toBe(true)
   })
 
+  it('does not let a pending start open the next account’s Work home', async () => {
+    const { session, entry, switchTo } = lab(['A', 'B'])
+    const pending = session.start()
+    switchTo('B')
+
+    await expect(pending).rejects.toThrow('work_account_changed')
+    expect(entry('A').host.starts).toBe(0)
+    expect(entry('B').host.starts).toBe(0)
+    await session.start()
+    expect(entry('B').host.starts).toBe(1)
+  })
+
   it('stops a server whose home is not the one this account owns', async () => {
     const { session, entry } = lab()
     const { host } = entry('A')

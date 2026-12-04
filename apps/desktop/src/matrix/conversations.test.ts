@@ -66,6 +66,31 @@ function createdState(create: { mock: { calls: unknown[][] } }, call: number) {
 afterEach(() => vi.restoreAllMocks())
 
 describe('Matrix-owned conversations', () => {
+  it('projects dialogue for the untyped managed signup shape without declaring partial history empty', async () => {
+    const { client, room, state } = fixture({ encrypted: false })
+    room.currentState.setStateEvents([
+      state(EventType.RoomHistoryVisibility, { history_visibility: 'joined' }),
+      state(EventType.RoomJoinRules, { join_rule: 'invite' }),
+      state(EventType.RoomMember, { membership: 'join' }, bob)
+    ])
+
+    expect(conversationRoom(client, room).dialogue).toBeUndefined()
+
+    const create = new MatrixEvent({
+      type: EventType.RoomCreate, state_key: '', event_id: '$create:test', room_id: room.roomId,
+      sender: alice, origin_server_ts: 1, content: { creator: alice, room_version: '10' }
+    })
+    await room.addLiveEvents([create], { addToState: false })
+    expect(conversationRoom(client, room)).toMatchObject({ dialogue: 'none' })
+    expect(conversationRoom(client, room).managedSignupRoom).toBeUndefined()
+
+    await room.addLiveEvents([new MatrixEvent({
+      type: EventType.RoomMessage, event_id: '$old-message:test', room_id: room.roomId,
+      sender: bob, origin_server_ts: 2, content: { msgtype: 'm.text', body: 'Earlier conversation' }
+    })], { addToState: false })
+    expect(conversationRoom(client, room)).toMatchObject({ dialogue: 'started' })
+  })
+
   it('projects the exact round-5 private CoS state marker and not the assistant type alone', () => {
     const { client, room, state } = fixture({ encrypted: false, type: MATRIX_ASSISTANT_ROOM_TYPE })
     const marker = {
@@ -340,11 +365,11 @@ describe('Matrix-owned conversations', () => {
 
     // When the crypto store reports the room as encrypted (or has not confirmed plain) even though
     // `m.room.encryption` has not synced yet, the projection fails closed as encrypted.
-    expect(conversationRoom(plainAgent.client, plainAgent.room, false)).toMatchObject({
+    expect(conversationRoom(plainAgent.client, plainAgent.room, { plainConfirmed: false })).toMatchObject({
       encrypted: true,
       plainAgent: false
     })
-    expect(conversationRoom(people.client, people.room, false)).toMatchObject({
+    expect(conversationRoom(people.client, people.room, { plainConfirmed: false })).toMatchObject({
       encrypted: true,
       plainAgent: false
     })

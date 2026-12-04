@@ -24,9 +24,10 @@ import { matrixThreadRoom, matrixThreadRoomKind } from './thread-room'
 export function matrixRoomTimelineEvents(
   room: Room,
   timeline: EventTimeline = room.getLiveTimeline(),
-  events: MatrixEvent[] = timeline.getEvents()
+  events: MatrixEvent[] = timeline.getEvents(),
+  directRooms?: ReadonlySet<string>
 ): MatrixEvent[] {
-  const kind = matrixThreadRoomKind(room)
+  const kind = matrixThreadRoomKind(room, directRooms)
 
   if (events.length === 0 || kind === 'team') {
     return events
@@ -39,11 +40,13 @@ export function matrixRoomTimelineEvents(
 
   if (events.length === 0) {return events}
 
+  const threads = room.getThreads()
+  if (threads.length === 0) {return events}
+
   const oldest = events[0]!.getTs()
   const newest = timeline === room.getLiveTimeline() ? Infinity : (events.at(-1)?.getTs() ?? 0)
   const ids = new Set(events.flatMap(event => event.getId() ? [event.getId()!] : []))
-  const threadEvents = room
-    .getThreads()
+  const threadEvents = threads
     .flatMap(thread => thread.events)
     .filter(event => {
       const id = event.getId()

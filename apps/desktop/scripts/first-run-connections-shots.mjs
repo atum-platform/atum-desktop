@@ -23,7 +23,9 @@ const shots = [
   { name: 'r2-04-none', firstRun: 'none', ready: [] },
   { name: 'r2-05-signing-in', firstRun: 'none', ready: [], signing: 'codex' },
   { name: 'r2-08-free-only', firstRun: 'free', ready: ['codex'] },
-  { name: 'r2-02-one-plan-vi', firstRun: 'one', ready: ['claude'], plan: 'claude', lang: 'vi' }
+  { name: 'r2-02-one-plan-vi', firstRun: 'one', ready: ['claude'], plan: 'claude', lang: 'vi' },
+  { name: 'narrow-chat', firstRun: 'none', ready: [], narrowChat: true },
+  { name: 'narrow-chat-vi', firstRun: 'none', ready: [], narrowChat: true, lang: 'vi' }
 ]
 
 const entry = new URL('matrix-playground.html', base.replace(/\/?$/u, '/'))
@@ -37,7 +39,8 @@ try {
   for (const colorScheme of ['light', 'dark']) {
     for (const shot of shots) {
       // Each shot is a first signup with fresh storage, including orientation and the automatic pick.
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme })
+      const viewport = shot.narrowChat ? { width: 1180, height: 610 } : { width: 1440, height: 900 }
+      const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme })
       if (offline) {await page.route(/^https?:/u, route => route.abort())}
       page.on('pageerror', error => errors.push(`${shot.name} ${colorScheme}: ${error.message}`))
       const url = new URL(entry)
@@ -93,6 +96,26 @@ try {
         const status = await page.evaluate(async () => (await window.atumMatrix.googleConnections.status()).status)
         assert.equal(status.accountState, 'ready')
         assert.equal(status.sources.length, 0)
+      }
+      if (shot.narrowChat) {
+        const layout = await block.evaluate(async section => {
+          await document.fonts.ready
+          const viewport = section.closest('[data-slot="aui_thread-viewport"]')
+          const dock = document.querySelector('[data-matrix-composer-dock]')
+          const bounds = viewport.getBoundingClientRect()
+          const controls = section.querySelectorAll('button, [data-atum-first-run-ready]')
+          return {
+            horizontalOverflow: viewport.scrollWidth > viewport.clientWidth,
+            clippedControls: [...controls].filter(control => {
+              const rect = control.getBoundingClientRect()
+              return rect.left < bounds.left || rect.right > bounds.right
+            }).length,
+            overlapsComposer: bounds.bottom > dock.getBoundingClientRect().top + 1
+          }
+        })
+        assert.deepEqual(layout, { horizontalOverflow: false, clippedControls: 0, overlapsComposer: false }, shot.name)
+        await block.locator('[data-atum-first-run-connect="codex"]').click({ trial: true })
+        await block.locator('[data-atum-first-run-settings]').click({ trial: true })
       }
       await page.evaluate(async () => {
         await document.fonts.ready

@@ -7,6 +7,9 @@ import { PassThrough, Writable } from 'node:stream'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { OwnerViewPort } from '../session/pairing'
+import { WorkSurface, type WorkSurfaceParts } from '../surface/surface'
+
 import type { WorkDeliverableReply } from './deliverable-contract'
 import { WorkSidecar } from './process'
 
@@ -141,6 +144,74 @@ describe('Work sidecar recovery', () => {
     expect(replacement.id).not.toBe(first.id)
     expect(sidecar.current()).toBe(replacement)
   })
+
+  it('lets the owner surface restart a managed run and keeps headless recovery per incarnation', async () => {
+    const { prepare } = await lab()
+    const first = await start()
+    first.delegateRecoveryToSurface?.()
+    children[0].emit('close', 1)
+    expect(await first.unexpectedExit).toBe(true)
+    expect(sidecar.current()).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(spawn).toHaveBeenCalledOnce()
+    const restart = sidecar.start({ continuation: false })
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(2))
+    await vi.advanceTimersByTimeAsync(20)
+    const replacement = await restart
+    expect(sidecar.current()).toBe(replacement)
+    expect(replacement.takePairingUrl()).toBe('http://127.0.0.1:1234/pair#token=fixture')
+
+    first.delegateRecoveryToSurface?.()
+    children[1].emit('close', 1)
+    expect(await replacement.unexpectedExit).toBe(true)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(prepare).toHaveBeenCalledTimes(3)
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(3))
+    await vi.advanceTimersByTimeAsync(20)
+  })
+
+  it('starts exactly one replacement and pairs its new grant through WorkSurface', async () => {
+    const { prepare } = await lab()
+    const first = await start()
+    const pair = vi.fn()
+    const openOwnerView = vi.fn<WorkSurfaceParts['session']['openOwnerView']>(async createView => {
+      const incarnation = sidecar.current() ?? await sidecar.start({ continuation: false })
+      const view = await createView(incarnation)
+      pair(incarnation.id, incarnation.takePairingUrl())
+      return { state: 'paired', incarnation, view }
+    })
+    const surface = new WorkSurface({
+      createView: async () => ({ close: vi.fn(), onClosed: vi.fn() }) as unknown as OwnerViewPort,
+      publish: vi.fn()
+    })
+
+    surface.attach({ enabled: () => true, session: { openOwnerView } })
+    try {
+      await surface.open()
+      expect(pair).toHaveBeenCalledExactlyOnceWith(first.id, 'http://127.0.0.1:1234/pair#token=fixture')
+      children[0].emit('close', 1)
+      await first.unexpectedExit
+      await vi.advanceTimersByTimeAsync(999)
+      expect(prepare).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(prepare).toHaveBeenCalledTimes(2)
+      expect(openOwnerView).toHaveBeenCalledTimes(2)
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(2))
+      await vi.advanceTimersByTimeAsync(20)
+      const replacement = sidecar.current()
+      expect(replacement?.id).not.toBe(first.id)
+      expect(pair).toHaveBeenLastCalledWith(replacement?.id, 'http://127.0.0.1:1234/pair#token=fixture')
+      expect(surface.projection()?.view).toBe('ready')
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(spawn).toHaveBeenCalledTimes(2)
+      expect(openOwnerView).toHaveBeenCalledTimes(2)
+    } finally {
+      surface.attach(undefined)
+    }
+  })
+
   it('caps backoff after failed recovery and cancels on stop', async () => {
     const { prepare } = await lab()
     await start()

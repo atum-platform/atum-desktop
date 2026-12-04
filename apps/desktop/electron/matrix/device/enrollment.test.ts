@@ -222,6 +222,47 @@ function enrollment(
 const signal = () => new AbortController().signal
 
 describe('enrolling this Mac', () => {
+  it('starts both registry reads and both signatures before waiting for their replies', async () => {
+    const { subject, da, signer } = enrollment()
+    let finishReads!: () => void
+    let finishSigning!: () => void
+    const reads = new Promise<void>(resolve => {finishReads = resolve})
+    const signing = new Promise<void>(resolve => {finishSigning = resolve})
+    const pins = da.transport.controllerKeys.bind(da.transport)
+    const list = vi.spyOn(da.transport, 'list')
+    const sign = signer.signIdentity.bind(signer)
+    const approval = vi.spyOn(signer, 'signEnrollment')
+    const pinsRead = vi.spyOn(da.transport, 'controllerKeys').mockImplementation(async (...args) => {
+      await reads
+      return pins(...args)
+    })
+    const identity = vi.spyOn(signer, 'signIdentity').mockImplementation(async bytes => {
+      await signing
+      return sign(bytes)
+    })
+    const pending = subject.ensure(owner, signal(), { verifyRegistry: true })
+
+    try {
+      await vi.waitFor(() => {
+        expect(pinsRead).toHaveBeenCalledOnce()
+        expect(list).toHaveBeenCalledOnce()
+      })
+      expect(identity).not.toHaveBeenCalled()
+      finishReads()
+      await vi.waitFor(() => {
+        expect(identity).toHaveBeenCalledOnce()
+        expect(approval).toHaveBeenCalledOnce()
+      })
+      expect(da.requests).toHaveLength(0)
+    } finally {
+      finishReads()
+      finishSigning()
+      await pending
+    }
+    expect(da.requests).toHaveLength(1)
+    expect(signer.prompts).toEqual([])
+  })
+
   it('pins the active controller key silently', async () => {
     const { subject, da, signer, keys } = enrollment()
 

@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process'
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { describe, expect, it, vi } from 'vitest'
 
+import { stageWorkTheme } from '../../../scripts/stage-work-runtime.mjs'
 import { createInitialDesktopUpdateState } from '../../../vendor/t3-updates/apps/desktop/src/updates/updateMachine'
 import { workDesktopUpdateHandler } from '../../t3-updates/work-handoff'
 import { workSessionPaths } from '../session/paths'
@@ -53,6 +54,7 @@ describe.skipIf(!resources)('packaged Work sidecar', () => {
   it('authenticates the owner and performs prepare and commit over the real desktop descriptors after trial activation', async () => {
     const root = await mkdtemp('/tmp/atum-wctl-')
     const overlay = await overlayResources(root)
+    await writeFile(join(overlay, 'work-runtime', 'atum-theme.sha256'), 'invalid')
     const pin = JSON.parse(await readFile(join(overlay, 'work-runtime', 'pin.json'), 'utf8'))
     const restart = vi.fn(async () => false)
     const state = {
@@ -76,6 +78,7 @@ describe.skipIf(!resources)('packaged Work sidecar', () => {
       await trial.trial!.commit()
       const settings = JSON.parse(await readFile(join(workSessionPaths({ root }).userdata, 'settings.json'), 'utf8'))
       expect(settings.continueThreadsAfterServerUpdate).not.toBe(false)
+      expect(settings.defaultTheme).toBe('atum')
       const url = new URL(trial.takePairingUrl()!)
       expect(trial.takePairingUrl()).toBeUndefined()
       const endpoint = `${url.origin}/api/auth/websocket-ticket/rpc`
@@ -121,6 +124,7 @@ describe.skipIf(!resources)('packaged Work sidecar', () => {
     })
 
     try {
+      await stageWorkTheme(join(overlay, 'work-runtime'))
       const pin = JSON.parse(await readFile(join(overlay, 'work-runtime', 'pin.json'), 'utf8'))
       const targetVersion = pin.version
       expect(targetVersion).toMatch(/^\d+\.\d+\.\d+$/u)
@@ -145,6 +149,9 @@ describe.skipIf(!resources)('packaged Work sidecar', () => {
       const settingsPath = join(paths.userdata, 'settings.json')
       const settings = JSON.parse(await readFile(settingsPath, 'utf8'))
       expect(settings.defaultTheme).toBe('atum')
+      expect(await readFile(join(paths.userdata, 'themes', 'atum.json'), 'utf8')).toBe(
+        await readFile(join(overlay, 'work-runtime', 'atum.json'), 'utf8')
+      )
       expect(settings.textGenerationModelSelection).toEqual({ instanceId: ATUM_WORK_PROVIDER, model: ATUM_WORK_MODEL })
       expect(settings.providerInstances.codex).toMatchObject({ enabled: true, config: { setupMode: 'existing' } })
       expect(settings.providerInstances.claudeAgent.enabled).toBe(true)

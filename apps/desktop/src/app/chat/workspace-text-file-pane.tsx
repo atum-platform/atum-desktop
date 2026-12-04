@@ -2,7 +2,7 @@ import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands'
 import { Compartment } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { useStore } from '@nanostores/react'
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
 import { FileDiffPanel } from '@/components/chat/diff-lines'
@@ -116,14 +116,11 @@ import { documentNavigationController } from './document/document-navigation-con
 import { persistDocumentSnapshot } from './document/document-persistence'
 import { DocumentReadingView } from './document/document-reading-view'
 import { DocumentStatusBar } from './document/document-status-bar'
+import { RichDocumentEditor } from './document/load-rich-document-editor'
 import { paneMirror } from './pane-mirror'
 import { MarkdownPreview } from './right-rail/preview-markdown'
 
 type ViewMode = 'diff' | 'live' | 'rendered' | 'source'
-
-const RichDocumentEditor = lazy(() =>
-  import('./document/rich-document-editor').then(module => ({ default: module.RichDocumentEditor }))
-)
 
 type EditMode = 'live' | 'source'
 

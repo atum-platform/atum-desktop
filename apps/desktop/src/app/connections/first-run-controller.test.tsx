@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $firstRunAsk,
-  claimFirstRunAutoPass,
   FIRST_RUN_GREETING_RETRY_MS,
   firstRunAskOpen,
   type FirstRunAskRunner,
@@ -14,15 +13,17 @@ import {
   firstRunStage,
   type FirstRunSureStep,
   registerFirstRunAskRunner,
-  resetFirstRunAskForTests,
+  resetFirstRunAsk,
+  runFirstRunAutoPass,
   runFirstRunGoogle,
   runFirstRunSure,
   useFirstRunGreetingPhase
 } from './first-run-controller'
+import { bindFirstRunAccount } from './first-run-store'
 
 afterEach(() => {
   vi.useRealTimers()
-  resetFirstRunAskForTests()
+  resetFirstRunAsk()
 })
 
 /** A runner whose steps record their order and the progress line's step/next at the time each one ran. */
@@ -148,6 +149,26 @@ describe('the conversational ask', () => {
     expect($firstRunAsk.get().phase).toBe('done')
   })
 
+  it('ends the outgoing account’s Sure sequence when a Mac permission returns after sign-out', async () => {
+    bindFirstRunAccount('@first:test')
+    let finish!: () => void
+    const permission = new Promise<void>(resolve => { finish = resolve })
+    const first = runner(['folders', 'messages'])
+    first.run = vi.fn(async () => { await permission })
+    registerFirstRunAskRunner(first)
+    const done = runFirstRunSure()
+    await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce())
+    bindFirstRunAccount(null)
+    bindFirstRunAccount('@second:test')
+    const second = runner(['messages'])
+    registerFirstRunAskRunner(second)
+    finish()
+    await done
+    expect(second.run).not.toHaveBeenCalled()
+    expect(second.admitLearning).not.toHaveBeenCalled()
+    expect($firstRunAsk.get()).toMatchObject({ phase: 'ask', ran: [], autoPass: 'new' })
+  })
+
   it('Sure and Not now answer once; Not now hands the rest to the list', async () => {
     const steps = runner(['folders'])
     registerFirstRunAskRunner(steps)
@@ -196,8 +217,12 @@ describe('the conversational ask', () => {
     expect(firstRunNextStep(2, ['mac-reach'])).toBeUndefined()
   })
 
-  it('runs the automatic pass once per window', () => {
-    expect(claimFirstRunAutoPass()).toBe(true)
-    expect(claimFirstRunAutoPass()).toBe(false)
+  it('runs the initial pass once and respects Not now when Google becomes ready later', async () => {
+    const connect = vi.fn(async () => {})
+    await runFirstRunAutoPass(false, connect)
+    await runFirstRunAutoPass(false, connect)
+    await firstRunNotNow(0)
+    await runFirstRunAutoPass(true, connect)
+    expect(connect).toHaveBeenCalledExactlyOnceWith(false)
   })
 })

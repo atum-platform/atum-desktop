@@ -6,6 +6,8 @@ import {
   ComposerPrimitive,
   type ComposerRuntime,
   MessagePrimitive,
+  type ThreadMessage,
+  type ThreadMessageLike,
   useAssistantRuntime,
   useAuiState,
   useExternalStoreRuntime
@@ -14,6 +16,7 @@ import { useStore } from '@nanostores/react'
 import {
   type ChangeEvent,
   createContext,
+  memo,
   type MutableRefObject,
   type ReactNode,
   useCallback,
@@ -139,6 +142,7 @@ import { isCompanyPrivateCosClaim } from '../../shared/matrix-company-private-co
 import { matrixMessageBackupAvailable, matrixMessageDecryptionReason } from '../../shared/matrix-decryption-reason'
 import { matrixDisplayMode } from '../../shared/matrix-display-preferences'
 import { type MatrixDraftTarget, matrixDraftText } from '../../shared/matrix-drafts'
+import { matrixManagedFirstRunRoom } from '../../shared/matrix-first-run-place'
 import { matrixMessageLink, validMatrixMessageLinkTarget } from '../../shared/matrix-message-link'
 import {
   MATRIX_NOTES_SELF_ROOM_TYPE,
@@ -420,7 +424,7 @@ import {
   MatrixSenderLine
 } from './message-actions'
 import { matrixRoomShowsSenders, matrixRunBreak } from './message-runs'
-import { matrixClock, matrixDateTime, matrixFullTime, matrixNewDay } from './message-time'
+import { matrixDateTime, matrixNewDay, matrixTranscriptFormats } from './message-time'
 import { mobileChatCopy, useMobileCopy } from './mobile-copy'
 import { MatrixMobileSetup } from './mobile-setup'
 import { bindModelNamesAccount, learnSnapshotModelNames } from './model-names'
@@ -460,7 +464,7 @@ import {
 import { matrixPersonInfoCopy } from './person-info-copy'
 import { matrixConversationInfo } from './person-info-model'
 import { MatrixPersonInfoPanel } from './person-info-panel'
-import { matrixPersonLine } from './person-name'
+import { matrixPersonLine, matrixTypingPersonName } from './person-name'
 import { MatrixAgentPet } from './pet'
 import { $matrixScreenNew } from './plus-menu'
 import { bindMatrixPresenceSnapshot, clearMatrixPresence, matrixPresenceOnline } from './presence-store'
@@ -509,6 +513,7 @@ import { MatrixRosterFilterButton } from './roster-filter-button'
 import { type MatrixRosterHit, MatrixRosterMessageResults, useRosterSearchCopy } from './roster-message-results'
 import { matrixPrimaryAgentName, matrixRosterAgentName, type MatrixRosterProjection, projectMatrixRoster } from './roster-model'
 import { matrixAgentConversationRoom } from './roster-preview'
+import { roomTypingUsers } from './roster-working'
 import { $matrixDeviceToShow, VerificationPrompt } from './security-panel'
 import { MatrixSendState } from './send-state'
 import { SETTINGS_SEARCH_ALIASES, type SettingsSectionId } from './settings-index'
@@ -596,7 +601,11 @@ import { matrixThreadCopy } from './thread-copy'
 import { loadTimelineHistoryPage, MATRIX_TIMELINE_SEARCH_PAGES, waitForTimelineProjection } from './timeline-history'
 import { followTranscriptEnd } from './transcript-follow'
 import { MatrixTurnHandoffActions } from './turn-handoff'
-import { MatrixAgentWorking } from './typing-indicator'
+import {
+  formatMatrixTypingLabel,
+  MatrixTypingIndicator,
+  type MatrixTypingParticipant
+} from './typing-indicator'
 import { MatrixUndecryptableMessage } from './undecryptable-message'
 import { useMatrixCloudStop } from './use-cloud-stop'
 import { useRosterSearch } from './use-roster-search'
@@ -642,7 +651,22 @@ const initialWindowFacts: MatrixWindowFacts = {
   overlayWidth: 0
 }
 
+// The composer owns the draft. The adjacent transcript owns the displayed history.
+const EMPTY_COMPOSER_MESSAGES: readonly ThreadMessage[] = []
+
+// assistant-ui keys its conversion cache by this function and each source message.
+function asThreadMessage(message: ThreadMessageLike): ThreadMessageLike {
+  return message
+}
+
+function useTranscriptFormats(locale: string) {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
+  return useMemo(() => matrixTranscriptFormats(locale, timeZone), [locale, timeZone])
+}
+
 const ConversationActions = createContext<{
+  formats: ReturnType<typeof matrixTranscriptFormats>
   room: MatrixRoom
   accountKey?: string
   cloud?: boolean
@@ -801,27 +825,48 @@ function MatrixMembershipRow({ line }: { line: MatrixMembershipLine }) {
   )
 }
 
-function MatrixMessageBubble() {
-  const history = useAuiState(state => state.message.metadata.custom?.appHistory) as MatrixAppHistoryEntry | undefined
-  const membership = useAuiState(state => state.message.metadata.custom?.membership) as MatrixMembershipLine | undefined
-  const matrix = useAuiState(state => state.message.metadata.custom?.matrix) as MatrixMessage | undefined
+interface MatrixEventMetadata {
+  matrix: MatrixMessage
+  consecutiveReply: boolean
+  runStart: boolean
+  runEnd: boolean
+  dayStart: boolean
+  local?: MatrixTranscriptEntry['local']
+  reply?: MatrixMessage
+  question?: MatrixMessage
+  answered?: boolean
+  threadReplies?: number
+  appBotOutcome?: AppBotMessageOutcome
+}
 
-  if (membership) {
-    return <MatrixMembershipRow line={membership} />
+type MatrixRowMetadata =
+  | MatrixEventMetadata
+  | { membership: MatrixMembershipLine }
+  | { appHistory: MatrixAppHistoryEntry }
+
+function MatrixMessageBubble() {
+  const row = useAuiState(state => state.message.metadata.custom) as MatrixRowMetadata
+
+  if ('membership' in row) {
+    return <MatrixMembershipRow line={row.membership} />
   }
 
-  if (matrix?.googleSwitch && !matrix.redacted) {
+  if ('appHistory' in row) {
+    return <AppHistoryMessageBubble entry={row.appHistory} />
+  }
+
+  if (row.matrix.googleSwitch && !row.matrix.redacted) {
     return (
       <MessagePrimitive.Root data-slot="aui_system-message-root">
-        <GoogleSwitchLine switched={matrix.googleSwitch} timestamp={matrix.timestamp} />
+        <GoogleSwitchLine switched={row.matrix.googleSwitch} timestamp={row.matrix.timestamp} />
       </MessagePrimitive.Root>
     )
   }
 
-  return history ? <AppHistoryMessageBubble entry={history} /> : <MatrixEventMessageBubble />
+  return <MatrixEventMessageBubble row={row} />
 }
 
-function MatrixTimestamp({
+const MatrixTimestamp = memo(function MatrixTimestamp({
   className,
   full,
   timestamp,
@@ -839,7 +884,7 @@ function MatrixTimestamp({
       </time>
     </Tip>
   )
-}
+})
 
 /** Stable message component: activity and command state remain scoped to its Matrix event.
  * Every message has a floating toolbar on hover or focus (React, Reply, and a "…" with Copy,
@@ -848,7 +893,7 @@ function MatrixTimestamp({
  * replies quote what they answer, an edited message says so and a deleted one keeps its place
  * as one line. Everyone but you writes markdown. Everyone's words are bubbles: in a group a
  * sender's name opens each run, and their photo sits beside its last bubble. */
-function MatrixEventMessageBubble() {
+function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   const copy = useMatrixCopy()
   const chat = useChatCopy()
   const savedCopy = useSavedMessagesCopy()
@@ -864,21 +909,11 @@ function MatrixEventMessageBubble() {
   const privateCosState = privateCosRecords[privateCosKey]
   // Senders, replies, receipts and mentions in a message: names only, never a public @handle.
   const people = useMatrixChatPeople(action?.members, action?.ownerUserId)
-  const message = useAuiState(state => state.message.metadata.custom?.matrix) as MatrixMessage
-  const local = useAuiState(state => state.message.metadata.custom?.local) as MatrixTranscriptEntry['local']
-  const reply = useAuiState(state => state.message.metadata.custom?.reply) as MatrixMessage | undefined
-  const consecutiveReply = useAuiState(state => state.message.metadata.custom?.consecutiveReply) as boolean
-  // Display grouping and correlation only (Conversation computes them from the transcript).
-  const runStart = useAuiState(state => state.message.metadata.custom?.runStart) as boolean | undefined
-  const runEnd = useAuiState(state => state.message.metadata.custom?.runEnd) as boolean | undefined
-  const question = useAuiState(state => state.message.metadata.custom?.question) as MatrixMessage | undefined
-  const answered = useAuiState(state => state.message.metadata.custom?.answered) as boolean | undefined
-  const dayStart = useAuiState(state => state.message.metadata.custom?.dayStart) as boolean | undefined
-  const threadReplies = useAuiState(state => state.message.metadata.custom?.threadReplies) as number | undefined
 
-  const appBotOutcome = useAuiState(state => state.message.metadata.custom?.appBotOutcome) as
-    | AppBotMessageOutcome
-    | undefined
+  const {
+    matrix: message, local, reply, consecutiveReply, runStart, runEnd, question, answered,
+    dayStart, threadReplies, appBotOutcome
+  } = row
 
   // A bot-api message is drawn only when the sender is that app's official bot (and, in an
   // encrypted room, native pinned-device evidence says so). Everything else keeps today's UI.
@@ -900,10 +935,7 @@ function MatrixEventMessageBubble() {
   const [toCardAdded, setToCardAdded] = useState<string>()
   const recovery = useResultRecovery(action?.room.id, message.id)
 
-  const messageTime = useMemo(
-    () => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }),
-    [locale]
-  )
+  const formats = action!.formats
 
   const settled = !message.decryptionFailed && !message.pending && !message.failed
   const companyAnswer = companyAIAnswerProjection(message)
@@ -983,7 +1015,7 @@ function MatrixEventMessageBubble() {
   const menuLabel = [
     t.matrixShell.messageActions,
     t.matrixShell.messagePosition(position),
-    Number.isFinite(message.timestamp) ? messageTime.format(message.timestamp) : ''
+    Number.isFinite(message.timestamp) ? formats.menu.format(message.timestamp) : ''
   ]
     .filter(Boolean)
     .join(' · ')
@@ -1243,8 +1275,10 @@ function MatrixEventMessageBubble() {
       />
     ) : undefined
 
+  const otherSender = message.sender !== action?.ownerUserId
+
   const reportMenu =
-    person && action && actionable && message.sender !== action.ownerUserId ? (
+    person && action && actionable && (otherSender || text) ? (
       <MatrixMessageMenu
         kind="report"
         label={menuLabel}
@@ -1252,36 +1286,24 @@ function MatrixEventMessageBubble() {
         onForward={onForward}
         onMarkUnread={onMarkUnread}
         onPin={onPin}
-        onReport={reason =>
-          window.atumMatrix
-            .command({
-              kind: 'reportEvent',
-              roomId: action.room.id,
-              eventId: message.id,
-              userId: message.sender,
-              ...(reason ? { reason } : {})
-            })
-            .then(() => setReported(true))
+        onReport={
+          otherSender
+            ? reason =>
+                window.atumMatrix
+                  .command({
+                    kind: 'reportEvent',
+                    roomId: action.room.id,
+                    eventId: message.id,
+                    userId: message.sender,
+                    ...(reason ? { reason } : {})
+                  })
+                  .then(() => setReported(true))
+            : undefined
         }
         pinned={pinned}
         pinning={pinning}
         react={reactAction}
-        reported={reported}
-        saved={savedAction}
-        text={text}
-        toCard={toCard}
-      />
-    ) : person && action && actionable && text ? (
-      <MatrixMessageMenu
-        kind="report"
-        label={menuLabel}
-        link={stableMessageLink}
-        onForward={onForward}
-        onMarkUnread={onMarkUnread}
-        onPin={onPin}
-        pinned={pinned}
-        pinning={pinning}
-        react={reactAction}
+        reported={otherSender ? reported : undefined}
         saved={savedAction}
         text={text}
         toCard={toCard}
@@ -1299,8 +1321,8 @@ function MatrixEventMessageBubble() {
   const showAvatar = group && !message.own && !status && (person || agent) && runEnd !== false
   // Slack's run header: your own name too, since every message sits on the same side.
   const flatName = message.own ? (senderMember?.name ?? t.dm.you) : (name ?? message.sender)
-  const time = Number.isFinite(message.timestamp) ? matrixClock(message.timestamp, locale) : ''
-  const fullTime = time ? matrixFullTime(message.timestamp, locale) : ''
+  const time = Number.isFinite(message.timestamp) ? formats.clock.format(message.timestamp) : ''
+  const fullTime = time ? `${time} · ${formats.fullDate.format(message.timestamp)}` : ''
 
   const timestamp = time ? (
     <MatrixTimestamp
@@ -1317,8 +1339,8 @@ function MatrixEventMessageBubble() {
   const editTime = personEdited && message.editedAt !== undefined
     ? chat.editedAt(
         matrixNewDay(message.timestamp, message.editedAt)
-          ? matrixFullTime(message.editedAt, locale)
-          : matrixClock(message.editedAt, locale)
+          ? `${formats.clock.format(message.editedAt)} · ${formats.fullDate.format(message.editedAt)}`
+          : formats.clock.format(message.editedAt)
       )
     : undefined
 
@@ -2259,42 +2281,6 @@ function MatrixTypingSignal({ enabled, roomId }: { enabled: boolean; roomId: str
 const MATRIX_TYPING_RENEW_MS = 20_000
 const MATRIX_TYPING_PAUSE_MS = 6_000
 
-/** Who is typing (people, or your assistant while it works on your message): one quiet line above the box. */
-function MatrixTypingLine({ snapshot }: { snapshot: MatrixSnapshot }) {
-  const chat = useChatCopy()
-  const { locale } = useI18n()
-  const typing = snapshot.typing ?? []
-  const people = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
-
-  if (typing.length === 0) {
-    return null
-  }
-
-  // An official app bot's catalog name is its typing name too; a room without the bot's
-  // profile name still says "Moon is typing…", never an opaque Matrix id.
-  const appBotNames = new Map(
-    (snapshot.apps?.apps ?? []).flatMap(app => (app.bot ? [[app.bot.user_id, app.bot.display_name] as const] : []))
-  )
-
-  const names = typing.map(userId => appBotNames.get(userId) ?? matrixPersonLine(userId, people))
-
-  const text =
-    names.length === 1
-      ? chat.typingOne(names[0]!)
-      : names.length <= 3
-        ? chat.typingSome(new Intl.ListFormat(locale, { type: 'conjunction' }).format(names))
-        : chat.typingMany
-
-  return (
-    <p
-      className="pointer-events-none absolute start-4 bottom-full mb-1 max-w-[calc(100%-2rem)] truncate text-xs text-(--atum-ink-muted)"
-      data-matrix-typing
-    >
-      {text}
-    </p>
-  )
-}
-
 /** What the box is doing when it is not a new message: the bar above the input that names
  * the message being answered or changed, with × to stop (Esc does the same). */
 function MatrixComposerContext({
@@ -3203,18 +3189,6 @@ function MatrixComposer({
   const disabled = channelArchived || channelUnknown || closedForRoom ||
     (room.roomType === MATRIX_NOTES_SELF_ROOM_TYPE && !notesSelfRoom)
 
-  const messages = useMemo(
-    () =>
-      snapshot.messages.map(message => ({
-        id: message.id,
-        role: message.own ? ('user' as const) : ('assistant' as const),
-        content: [{ type: 'text' as const, text: message.body }],
-        createdAt: new Date(message.timestamp),
-        metadata: { custom: { matrix: message } }
-      })),
-    [snapshot.messages]
-  )
-
   // A send that did not go out says what happened, in this chat's terms (chat-error.ts
   // `matrixSendFailure`): an assistant that can't start on this Mac or can't be reached is named,
   // never "finishing another step". Where pressing Send again can help, the band offers Try
@@ -3792,8 +3766,7 @@ function MatrixComposer({
   }
 
   const runtime = useExternalStoreRuntime({
-    messages,
-    convertMessage: message => message,
+    messages: EMPTY_COMPOSER_MESSAGES,
     isDisabled: disabled,
     isRunning: sending,
     onNew: async message => {
@@ -4222,8 +4195,6 @@ function MatrixComposer({
             </span>
           </div>
         )}
-        {/* People typing; an agent's chat shows its agent typing in the transcript instead. */}
-        {!room.assistant && <MatrixTypingLine snapshot={snapshot} />}
         {!directBotId && (selectableAppRecipients.length > 0 || (recipient && !recipientBot)) && (
           <div aria-label={appCopy.recipient} className="mb-2 px-2" data-matrix-recipients role="group">
             <SegmentedControl
@@ -4857,8 +4828,95 @@ function threadTranscriptMessages(root: MatrixMessage, replies: readonly MatrixM
           // The first message says how many replies follow it (Slack's line under a thread's root).
           ...(index === 0 ? { threadReplies: replies.length } : {}),
           ...(replied ? { reply: replied } : {})
-        }
+        } satisfies MatrixEventMetadata
       }
+    }
+  })
+}
+
+function resolveMatrixTypingParticipants({
+  assistantName,
+  boundCompanyAgentName,
+  companyAI,
+  companyPresentation,
+  conversationAgent,
+  defaultAssistantTitle,
+  people,
+  room,
+  snapshot,
+  typingUserIds
+}: {
+  assistantName: string
+  boundCompanyAgentName: string
+  companyAI?: ReturnType<typeof useCompanyAIStatus>['view']
+  companyPresentation?: MatrixCompanyPresentationBinding
+  conversationAgent?: MatrixAgentView
+  defaultAssistantTitle: string
+  people: ReturnType<typeof useMatrixChatPeople>
+  room: MatrixRoom
+  snapshot: MatrixSnapshot
+  typingUserIds: readonly string[]
+}): MatrixTypingParticipant[] {
+  const appBotsByUserId = new Map(
+    (snapshot.apps?.apps ?? []).flatMap(app => (app.bot ? [[app.bot.user_id, app] as const] : []))
+  )
+  const agentsByUserId = new Map((snapshot.agents ?? []).map(agent => [agent.userId, agent] as const))
+  const membersByUserId = new Map((snapshot.members ?? []).map(member => [member.userId, member] as const))
+
+  return typingUserIds.map(userId => {
+    const avatarMxc = membersByUserId.get(userId)?.avatarMxc
+
+    if (companyPresentation && userId === companyPresentation.agentUserId) {
+      return {
+        id: userId,
+        name: boundCompanyAgentName,
+        companyAI: { name: boundCompanyAgentName, principal: companyPresentation.agentPrincipal }
+      }
+    }
+
+    if (companyAI && userId === companyAI.agent.userId) {
+      return {
+        id: userId,
+        name: companyAI.agent.displayName,
+        companyAI: { name: companyAI.agent.displayName, principal: companyAI.agent.principal }
+      }
+    }
+
+    const botApp = appBotsByUserId.get(userId)
+
+    if (botApp?.bot) {
+      return {
+        id: userId,
+        name: botApp.bot.display_name,
+        app: botApp,
+        avatarMxc
+      }
+    }
+
+    if (room.assistant && (userId === snapshot.assistant?.userId || userId === conversationAgent?.userId || userId === room.id)) {
+      return {
+        id: userId,
+        name: assistantName,
+        agent: conversationAgent,
+        avatarMxc
+      }
+    }
+
+    const agent = agentsByUserId.get(userId)
+
+    if (agent) {
+      return {
+        id: userId,
+        name: matrixRosterAgentName(agent, defaultAssistantTitle),
+        agent,
+        avatarMxc
+      }
+    }
+
+    return {
+      id: userId,
+      name: matrixTypingPersonName(userId, people),
+      avatarMxc
     }
   })
 }
@@ -4884,8 +4942,10 @@ function MatrixThreadDetail({
   rootId: string
   snapshot: MatrixSnapshot
 }) {
-  const { locale } = useI18n()
+  const { locale, t } = useI18n()
+  const formats = useTranscriptFormats(locale)
   const chat = useChatCopy()
+  const people = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
   const forwarding = useMatrixForwarding(snapshot)
   const copy = matrixThreadCopy(locale)
   const summary = snapshot.threads?.find(thread => thread.root.id === rootId)
@@ -4960,9 +5020,45 @@ function MatrixThreadDetail({
     }
   }, [admitted, companyNow, companyPresentation, companyTurns, root])
 
+  const threadTypingUserIds: string[] = []
+  const addThreadTypingUser = (userId: string | undefined) => {
+    if (userId && !threadTypingUserIds.includes(userId)) {
+      threadTypingUserIds.push(userId)
+    }
+  }
+
+  for (const userId of roomTypingUsers(room, snapshot)) {
+    addThreadTypingUser(userId)
+  }
+
+  if (workingLine) {
+    addThreadTypingUser(companyPresentation?.agentUserId ?? workingLine.sender)
+  }
+
+  const threadConversationAgent = snapshot.agents?.find(agent => agent.userId === snapshot.assistant?.userId)
+
+  const threadTypingParticipants = resolveMatrixTypingParticipants({
+    assistantName,
+    boundCompanyAgentName: companyName,
+    companyAI,
+    companyPresentation,
+    conversationAgent: threadConversationAgent,
+    defaultAssistantTitle: t.matrixShell.assistantName,
+    people,
+    room,
+    snapshot,
+    typingUserIds: threadTypingUserIds
+  })
+
+  const threadTypingLabel = formatMatrixTypingLabel(
+    threadTypingParticipants.map(participant => participant.name),
+    chat,
+    locale
+  )
+
   const transcript = useExternalStoreRuntime({
     messages,
-    convertMessage: message => message,
+    convertMessage: asThreadMessage,
     isRunning: false,
     isDisabled: true,
     onNew: async () => {}
@@ -5078,6 +5174,7 @@ function MatrixThreadDetail({
         <AssistantRuntimeProvider runtime={transcript}>
           <ConversationActions.Provider
             value={{
+              formats,
               room,
               offline: snapshot.state === 'offline',
               accountKey,
@@ -5121,12 +5218,18 @@ function MatrixThreadDetail({
                 clampToComposer={false}
                 components={{ UserMessage: MatrixMessageBubble, AssistantMessage: MatrixMessageBubble }}
                 loadingIndicator={
-                  workingLine ? (
-                    <MatrixAgentWorking
-                      id={workingLine.sender}
-                      label={chat.typingOne(companyName)}
+                  threadTypingParticipants.length > 0 ? (
+                    <MatrixTypingIndicator
+                      agentWorking={Boolean(workingLine)}
+                      flat={isTeamSpaceRoom(room)}
+                      label={threadTypingLabel}
                       line={workingLine}
-                      name={companyName}
+                      participants={threadTypingParticipants}
+                      showSenders={Boolean(
+                        room.companyChannel ||
+                        isCompanyConversationRoom(room) ||
+                        (matrixRoomShowsSenders(room) && !room.companyPrivateCos)
+                      )}
                       typing={false}
                     />
                   ) : undefined
@@ -5542,6 +5645,7 @@ function Conversation({
   const appCopy = useAppCopy()
   const conversationCopy = useConversationCopy()
   const { locale, t } = useI18n()
+  const formats = useTranscriptFormats(locale)
   const room = snapshot.rooms.find(value => value.id === snapshot.roomId)
   const appHistory = useAppBotHistory(snapshot, room)
   const selectedRoomId = room?.id
@@ -5921,7 +6025,7 @@ function Conversation({
             ...(local ? { local } : {}),
             ...(appBotOutcomes[message.id] ? { appBotOutcome: appBotOutcomes[message.id] } : {}),
             ...(replied ? { reply: replied } : {})
-          }
+          } satisfies MatrixEventMetadata
         }
       }
     })
@@ -6010,7 +6114,7 @@ function Conversation({
 
   const transcript = useExternalStoreRuntime({
     messages: transcriptMessages,
-    convertMessage: (message: (typeof messages)[number]) => message,
+    convertMessage: asThreadMessage,
     isRunning: false,
     isDisabled: true,
     onNew: async () => {}
@@ -6036,6 +6140,7 @@ function Conversation({
   const firstRunListOpen = useStore($firstRunListOpen)
   // A first welcome request that failed to send counts as out, so its retry and quiet line follow (first-run-greeting-sender.tsx).
   const greetingFailed = useStore($firstRunGreetingFailed)
+  const people = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
 
   const companyAI = room?.companyChannel
     ? companyStatuses[companySpaceScope(teamSpaceAccountKey(snapshot.identity), room.companyChannel.companyId)]
@@ -6137,6 +6242,51 @@ function Conversation({
   const notesCopy = matrixTeamSpaceCopy(locale)
   const sidePanelOpen = Boolean(threadView || pinsOpen)
 
+  // Unified typing bubble for every chat: m.typing participants plus any active local/cloud
+  // assistant or bound company agent turn, reusing catalog bot names and matrixTypingPersonName
+  // so opaque/federated Matrix IDs never leak.
+  const typingUserIds: string[] = []
+  const addTypingUser = (userId: string | undefined) => {
+    if (userId && !typingUserIds.includes(userId)) {
+      typingUserIds.push(userId)
+    }
+  }
+
+  for (const userId of roomTypingUsers(room, snapshot)) {
+    addTypingUser(userId)
+  }
+
+  if (agentTyping) {
+    addTypingUser(snapshot.assistant?.userId ?? conversationAgent?.userId ?? room.id)
+  }
+
+  if (workingLine) {
+    addTypingUser(companyPresentation?.agentUserId ?? workingLine.sender ?? snapshot.assistant?.userId ?? room.id)
+  }
+
+  const typingParticipants = resolveMatrixTypingParticipants({
+    assistantName,
+    boundCompanyAgentName: privateCosName,
+    companyAI,
+    companyPresentation,
+    conversationAgent,
+    defaultAssistantTitle: t.matrixShell.assistantName,
+    people,
+    room,
+    snapshot,
+    typingUserIds
+  })
+
+  const typingLabel = formatMatrixTypingLabel(
+    typingParticipants.map(participant => participant.name),
+    chat,
+    locale
+  )
+
+  const showTypingSenders = Boolean(
+    companyChannel || companyConversation || (matrixRoomShowsSenders(room) && !room.companyPrivateCos)
+  )
+
   const showThreads = room.membership === 'join' && (teamSpaceRoom || snapshot.threads !== undefined)
 
   const openThread = showThreads
@@ -6209,6 +6359,7 @@ function Conversation({
           )}
           <ConversationActions.Provider
             value={{
+              formats,
               room,
               offline: snapshot.state === 'offline',
               accountKey: teamSpaceAccountKey(snapshot.identity),
@@ -6265,6 +6416,7 @@ function Conversation({
               )}
               {welcomeSeed && startGreeting && (
                 <FirstRunGreetingSender
+                  enrollmentPending={snapshot.firstRunWorkPending === true}
                   roomId={room.id}
                   seed={welcomeSeed}
                   send={sendGreeting}
@@ -6346,19 +6498,15 @@ function Conversation({
                 loadingIndicator={withVideoConsent(
                   firstLearningProgress ? (
                     <MatrixFirstLearningTiles progress={firstLearningProgress} />
-                  ) : (agentTyping || workingLine) && !firstRunHere ? (
-                    <MatrixAgentWorking
-                      agent={companyPresentation ? undefined : conversationAgent}
-                      avatarMxc={
-                        snapshot.members?.find(
-                          member => member.userId === (companyPresentation?.agentUserId ?? snapshot.assistant?.userId)
-                        )?.avatarMxc
-                      }
-                      id={companyPresentation?.agentUserId ?? snapshot.assistant?.userId ?? room.id}
-                      label={chat.typingOne(companyPresentation ? privateCosName : assistantName)}
+                  ) : typingParticipants.length > 0 && !firstRunHere ? (
+                    <MatrixTypingIndicator
+                      agentWorking={Boolean(agentTyping || workingLine)}
+                      flat={isTeamSpaceRoom(room)}
+                      label={typingLabel}
                       line={workingLine}
-                      name={companyPresentation ? privateCosName : assistantName}
-                      onWatch={companyPresentation ? undefined : onWatchDesk}
+                      onWatch={agentTyping || workingLine ? (companyPresentation ? undefined : onWatchDesk) : undefined}
+                      participants={typingParticipants}
+                      showSenders={showTypingSenders}
                       typing={Boolean(agentTyping)}
                       watchLabel={matrixAgentDeskText(locale).watch}
                     />
@@ -7145,9 +7293,8 @@ function MatrixRoster({
       // A chat holding unread messages comes first: that is where the nudge points. Before
       // the one-conversation feature is enabled, preserve the existing fresh-chat behaviour.
       const preferred = agentRooms.find(room => room.id === preferredRoomId)?.id
-      const signupRoom = !fresh && agent?.isDefault && !connectsHere && snapshot.firstRunMarker === 'unseen' &&
-        (snapshot.firstRunWelcome === 'unseen' || snapshot.firstRunWelcome === 'open')
-        ? agentRooms.find(room => room.id === agent.managedSignupRoomId)?.id
+      const signupRoom = !fresh && agent?.isDefault && !connectsHere
+        ? matrixManagedFirstRunRoom(snapshot)
         : undefined
 
       const existingRoomId =
@@ -7215,10 +7362,7 @@ function MatrixRoster({
   const assistantRoomId = assistantRoom?.id
   // Main restored a place at launch (the last chat, the Store or an app), or the person picked one.
   const placed = Boolean(snapshot.roomId || snapshot.destination)
-  // Land on Trợ lý, like the old app opening on chat: once per window, after the
-  // launch this window waited on finished, when nothing is selected yet. The
-  // compact drawer stays shut. While the assistant is still getting ready, its
-  // existing chat is only opened (it says so there); connecting waits for it.
+  // Land on the primary after launch once per window, while the compact drawer stays closed.
   useEffect(() => {
     if (landed.current || !sawStartup.current || snapshot.state !== 'ready' || gating || (!snapshot.assistant && primaryAgent?.answering !== 'cloud')) {
       return
@@ -7236,7 +7380,11 @@ function MatrixRoster({
       return
     }
 
-    // A relaunch lands on the Chat the person last had open (last-chat.ts), not on Trợ lý.
+    // The window owns managed signup selection, including waiting for Matrix to join the room.
+    if (matrixManagedFirstRunRoom(snapshot) !== undefined || matrixChatRoomToOpen(snapshot) === null) {
+      return
+    }
+
     const lastChat = matrixRememberedChat(snapshot)
 
     if (lastChat) {
@@ -7790,8 +7938,6 @@ function MatrixAccountView({
   const [driveActive, setDriveActive] = useState(false)
   const [driveDestination, setDriveDestination] = useState<MatrixDriveDestination>('recents')
   const [drivePreviewRequest, setDrivePreviewRequest] = useState<MatrixDrivePreviewRequest>()
-  // Drive is a principal destination. The page itself owns unavailable/setup states.
-  const driveAvailable = true
   // Workplace opens on its list, or straight on a page (the model picker's Advanced options).
   const [workplacePage, setWorkplacePage] = useState<MatrixPageId>()
   // A page Settings › Advanced opened: whose it is, and that its back control returns to Settings
@@ -8184,8 +8330,7 @@ function MatrixAccountView({
     }
   }, [snapshot.identity])
   useEffect(() => {
-    // Launch (and a new sign-in) opens a conversation, never an empty Chat: the account's last Chat
-    // from before the relaunch, else its primary agent's (last-chat.ts). Once per account.
+    // Restore the managed welcome room or the account's last Chat once per launch.
     const scope = snapshot.identity?.userId ?? null
 
     const retainedDestination =
@@ -9516,7 +9661,7 @@ function MatrixAccountView({
           setPinnedRoomId(null)
           setThreadView(next)
         }}
-        onWatchDesk={screenShown && deskEligible && !(workspaceOpen && workspaceKind === 'workbench') ? watchDesk : undefined}
+        onWatchDesk={screenShown && screenRunning && deskEligible && !(workspaceOpen && workspaceKind === 'workbench') ? watchDesk : undefined}
         pinsOpen={pinsOpen}
         settled={settled}
         snapshot={roomView}
@@ -10201,15 +10346,11 @@ function MatrixAccountView({
                         : null
                     )
                   }}
-                  onOpenDrive={
-                    driveAvailable
-                      ? () => {
-                          setWorkplacePage(undefined)
-                          setWorkplaceActive(false)
-                          setDriveActive(true)
-                        }
-                      : undefined
-                  }
+                  onOpenDrive={() => {
+                    setWorkplacePage(undefined)
+                    setWorkplaceActive(false)
+                    setDriveActive(true)
+                  }}
                   // Routines live on the assistant's own card, which has no page of its own to land on.
                   onOpenRoutines={
                     window.atumMatrix.routines
@@ -10421,16 +10562,12 @@ function MatrixAccountView({
               onClose={closeWorkspace}
               onDriveRequestClose={() => setDrivePreviewRequest(undefined)}
               onExpand={setWorkspaceExpanded}
-              onOpenDrive={
-                driveAvailable
-                  ? () => {
-                      setSettingsTrip(undefined)
-                      setWorkplacePage(undefined)
-                      setWorkplaceActive(false)
-                      setDriveActive(true)
-                    }
-                  : undefined
-              }
+              onOpenDrive={() => {
+                setSettingsTrip(undefined)
+                setWorkplacePage(undefined)
+                setWorkplaceActive(false)
+                setDriveActive(true)
+              }}
               onPercentChange={setWorkspacePercent}
               onTabCountChange={reportWorkspaceTabs}
               percent={workspacePercent}

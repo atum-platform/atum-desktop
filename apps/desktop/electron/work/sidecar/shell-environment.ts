@@ -83,20 +83,29 @@ export function buildEnvironmentCaptureCommand(shell: string, names: ReadonlyArr
   return DEBUG_TRAP_SHELLS.has(executableName) ? `(trap - DEBUG) 2>/dev/null && trap - DEBUG; ${command}` : command
 }
 
-let cachedPath: Promise<string> | undefined
+let cachedPath: { path: Promise<string>; signal?: AbortSignal } | undefined
 
 /** Share concurrent captures; retain only successful captures across starts. */
-export function loginShellPath(env: NodeJS.ProcessEnv = process.env): Promise<string> {
-  if (env !== process.env) {return captureLoginShellPath(env).then(result => result.path)}
+export function loginShellPath(env: NodeJS.ProcessEnv = process.env, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) {return Promise.reject(signal.reason)}
+  if (env !== process.env) {return captureLoginShellPath(env, signal).then(result => result.path)}
 
-  return cachedPath ??= captureLoginShellPath(env).then(result => {
-    if (!result.captured) {cachedPath = undefined}
+  if (!cachedPath || cachedPath.signal?.aborted) {
+    const pending = captureLoginShellPath(env, signal).then(result => {
+      if (cachedPath?.path === pending) {cachedPath = result.captured ? { path: pending } : undefined}
 
-    return result.path
-  })
+      return result.path
+    }, error => {
+      if (cachedPath?.path === pending) {cachedPath = undefined}
+      throw error
+    })
+    cachedPath = { path: pending, signal }
+  }
+
+  return cachedPath.path
 }
 
-async function captureLoginShellPath(env: NodeJS.ProcessEnv): Promise<{ path: string; captured: boolean }> {
+async function captureLoginShellPath(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<{ path: string; captured: boolean }> {
   let userShell: string | undefined
 
   try {
@@ -110,12 +119,14 @@ async function captureLoginShellPath(env: NodeJS.ProcessEnv): Promise<{ path: st
   ] as string[]
 
   for (const shell of shells) {
+    signal?.throwIfAborted()
     const output = await new Promise<string>(resolve => {
       execFile(
         shell,
         ['-ilc', buildEnvironmentCaptureCommand(shell, ['PATH'])],
         {
           env,
+          signal,
           timeout: 6000,
           killSignal: 'SIGKILL',
           maxBuffer: 1024 * 1024
@@ -123,6 +134,7 @@ async function captureLoginShellPath(env: NodeJS.ProcessEnv): Promise<{ path: st
         (error, stdout) => resolve(error ? '' : stdout)
       )
     })
+    signal?.throwIfAborted()
 
     const start = output.lastIndexOf('__T3CODE_ENV_PATH_START__\n')
     const end = output.indexOf('__T3CODE_ENV_PATH_END__', start)

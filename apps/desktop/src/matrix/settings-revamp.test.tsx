@@ -26,7 +26,6 @@ import {
 } from './settings-revamp'
 import { type MatrixSettingsPane, MatrixSettingsSheet } from './settings-sheet'
 
-vi.mock('./alias-settings', () => ({ MatrixAliasSettings: () => <button>Public handle</button> }))
 vi.mock('./app-bots/settings', () => ({ AppBotSettings: () => <button>Installed apps</button> }))
 vi.mock('./cloud-device-settings', () => ({ MatrixCloudDeviceSettings: () => <button>Cloud devices</button> }))
 vi.mock('./desktop-settings', () => ({

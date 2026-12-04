@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { macSourceConsentScope, MacSourcesConsentStore } from './consent'
 
@@ -19,7 +19,9 @@ describe('Mac source consent', () => {
     )
 
     expect(store.read()).toEqual({ google: false, folders: false, messages: false, browser: false, location: false, teamSpaces: false })
-    expect(store.initializeExistingOpen()).toEqual({ google: true, folders: true, messages: true, browser: true, location: true, teamSpaces: true })
+    expect(store.initializeForWelcome('unknown', false)).toBeNull()
+    expect(store.hasLocalConsent()).toBe(false)
+    expect(store.initializeForWelcome('done', false)).toEqual({ google: true, folders: true, messages: true, browser: true, location: true, teamSpaces: true })
     expect(store.set('messages', false).messages).toBe(false)
 
     scope = { accountKey: ACCOUNT_B, generation: 1 }
@@ -44,13 +46,20 @@ describe('Mac source consent', () => {
 
   it('starts a new account with every prompt-free source on, once, and never overwrites a later choice', () => {
     const values = new Map<string, string>()
+    const save = vi.fn((key: string, value: string) => values.set(key, value))
 
     const store = new MacSourcesConsentStore(
-      { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) },
+      { getItem: key => values.get(key) ?? null, setItem: save },
       () => ({ accountKey: ACCOUNT_A, generation: 1 })
     )
 
-    expect(store.initializeFirstRunDefaults()).toEqual({
+    for (const beforeWelcome of [undefined, 'unknown', 'unseen'] as const) {
+      expect(store.initializeForWelcome(beforeWelcome, true)).toBeNull()
+      expect(store.hasLocalConsent()).toBe(false)
+    }
+
+    expect(save).not.toHaveBeenCalled()
+    expect(store.initializeForWelcome('open', true)).toEqual({
       google: true,
       folders: false,
       messages: false,
@@ -58,14 +67,16 @@ describe('Mac source consent', () => {
       location: true,
       teamSpaces: true
     })
+    expect(store.hasLocalConsent()).toBe(true)
+    expect(save).toHaveBeenCalledOnce()
     expect(store.set('folders', true).folders).toBe(true)
     store.set('location', false)
-    expect(store.initializeFirstRunDefaults()).toBeNull()
+    expect(store.initializeForWelcome('open', true)).toBeNull()
     expect(store.read().location).toBe(false)
     expect(store.read().folders).toBe(true)
     expect(store.read().google).toBe(true)
     store.set('google', false)
-    store.initializeExistingOpen()
+    store.initializeForWelcome('done', false)
     expect(store.read().google).toBe(false)
   })
 
@@ -108,7 +119,7 @@ it('persists a frozen import across restart, fences accounts, and never recycles
   let scope = { accountKey: ACCOUNT_A, generation: 1 }
   const storage = { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) } }
   let store = new MacSourcesConsentStore(storage, () => scope)
-  store.initializeExistingOpen()
+  store.initializeForWelcome('done', false)
   store.set('messages', false)
   const seed = store.accountGatesImport()
   store.set('messages', true)
@@ -157,7 +168,7 @@ it('allows domain-less local toggles without borrowing a signed-out account scop
   expect(macSourceConsentScope(null, true, 'installation')).toBeNull()
   expect(macSourceConsentScope({ accountKey: ACCOUNT_A, generation: 7 }, false, 'installation')).toEqual({ accountKey: ACCOUNT_A, generation: 7 })
   const store = new MacSourcesConsentStore({ getItem: key => values.get(key) ?? null, setItem: (key, value) => { values.set(key, value) } }, () => local)
-  store.initializeExistingOpen()
+  store.initializeForWelcome('done', false)
 
   for (const source of ['google', 'folders', 'teamSpaces'] as const) {
     expect(store.set(source, false)[source]).toBe(false)

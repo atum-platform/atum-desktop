@@ -1,9 +1,10 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
-import path from 'path'
 import fs from 'fs'
 import { fileURLToPath } from 'node:url'
+import path from 'path'
+
+import tailwindcss from '@tailwindcss/vite'
+import react from '@vitejs/plugin-react'
+import { defineConfig } from 'vite'
 
 const configDir = path.dirname(fileURLToPath(import.meta.url))
 
@@ -46,18 +47,11 @@ export default defineConfig({
   },
   build: {
     sourcemap: 'hidden',
-    // Rolldown's single-chunk production transform currently drops Shiki's
-    // generated `__reExport$1` helper while retaining a call to it. The
-    // source/UI suites stay green, but a packaged renderer then fails before
-    // React mounts and presents a black window. Keep tree-shaking and skip
-    // minification while allowing Shiki's native chunk boundaries.
+    // Leave shared renderer defaults unminified. The canonical chat build uses
+    // esbuild after splitting chunks. A single-chunk Rolldown transform previously
+    // left a dangling Shiki re-export and a blank window at startup.
     minify: false,
-    // Keep desktop packaging stable: Shiki ships many dynamic chunks by
-    // default, and electron-builder can OOM scanning thousands of files.
-    // Collapsing to a single chunk is intentional, so the renderer bundle is
-    // large by design (~22 MB). Raise the warning ceiling above that so the
-    // cosmetic "chunk larger than 500 kB" nag stays quiet, while still acting
-    // as a regression alarm if the bundle balloons well past today's size.
+    // The chat entry includes the desktop shell and editors.
     chunkSizeWarningLimit: 25000,
     rolldownOptions: { input: path.join(configDir, 'matrix.html'), output: { codeSplitting: true } }
   },

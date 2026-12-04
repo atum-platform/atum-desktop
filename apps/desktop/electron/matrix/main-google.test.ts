@@ -638,10 +638,7 @@ it.each(['first-run', 'existing', 'v1', 'v2', 'v2-closed'])('keeps %s Google acc
     setItem: (key, value) => { values.set(key, value) }
   }, () => ({ accountKey, generation: 1 }))
 
-  if (kind === 'first-run') {store.initializeFirstRunDefaults()}
-  else {store.initializeExistingOpen()}
-
-  store.initializeConnectedGoogle(true)
+  store.initializeForWelcome(kind === 'first-run' ? 'open' : 'done', true)
   const { deps } = setup({ fullPower: true })
   const assistant = new MatrixGoogleAssistant({ ...deps, sourceEnabled: () => store.read().google })
   const connected = async () => ({ status: { available: true, sources: [], accountState: 'ready' as const } })

@@ -53,10 +53,11 @@ import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient
 import { DEFAULT_CONTEXT_LIMITS } from '../../shared/room-participation'
 import type { GroupRecentTarget } from '../../shared/room-participation/recent'
 
+import { APP_BOT_DM_MARKER } from './app-bot-dm'
 import { conversationRoom } from './conversations'
 import { boundedMatrixFetch } from './media'
 import { READ_SETTLE_MS } from './read-receipts'
-import { publicReaders } from './read-state'
+import { publicReaderLookup } from './read-state'
 import { roomSelection } from './room-navigation'
 import {
   MATRIX_ASSISTANT_INVITE_WAIT_MS,
@@ -2794,26 +2795,26 @@ it('sends the person’s own reason with a message report', async () => {
 
 it('projects only real public receipts on the exact message they name, never a send, private receipt or unknown event', async () => {
   const { selected, first, last, receipt, latest } = await readFixture()
-  expect(publicReaders(selected, first)).toEqual([]) // only the SDK's own synthesized receipt exists
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([]) // only the SDK's own synthesized receipt exists
   receipt(bob, '$last', true)
-  expect(publicReaders(selected, first)).toEqual([])
-  expect(publicReaders(selected, last)).toEqual([]) // Bob wrote it
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([])
+  expect(publicReaderLookup(selected)(last.getId()!)).toEqual([]) // Bob wrote it
   receipt(bob, '$last', false, 'm.read.private')
-  expect(publicReaders(selected, first)).toEqual([])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([])
   // An unknown event proves nothing about this one.
   receipt(bob, '$unknown')
-  expect(publicReaders(selected, first)).toEqual([])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([])
 
   // Exactly where Bob's public receipt sits.
   receipt(bob, '$first')
-  expect(publicReaders(selected, first)).toEqual([bob])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([bob])
   await vi.waitFor(() => expect(latest().messages[0].readBy).toEqual([bob]))
 
   // A later receipt moves the avatar; it never smears over every earlier message.
   receipt(bob, '$last')
   expect(selected.getReadReceiptForUserId(bob, true)?.eventId).toBe('$last')
   expect(selected.getJoinedMembers().map(member => member.userId)).toContain(bob)
-  expect(publicReaders(selected, first)).toEqual([])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([])
   await vi.waitFor(() => expect(latest().messages[0].readBy).toEqual([]))
 })
 
@@ -2865,12 +2866,12 @@ it('loads a room member avatar through authenticated media, and refuses anyone o
 it("projects an assistant's receipt on your message as read by it, past the SDK's own receipt for its later answer", async () => {
   // Bob answered after Alice's message, so the SDK keeps a made-up receipt for him on that answer.
   const { selected, first, receipt, latest } = await readFixture()
-  expect(publicReaders(selected, first)).toEqual([])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([])
 
   // Exactly what an agent sends once it took the message up (agent-turns v1.1 P2): a public
   // `m.read` with no `thread_id`, on that message itself.
   receipt(bob, '$first')
-  expect(publicReaders(selected, first)).toEqual([bob])
+  expect(publicReaderLookup(selected)(first.getId()!)).toEqual([bob])
   await vi.waitFor(() => expect(latest().messages[0].readBy).toEqual([bob]))
 })
 
@@ -3545,24 +3546,147 @@ it('adds the private Chief of Staff agent mention to an ordinary plain-room mess
   expect(plain).not.toHaveBeenCalled()
 })
 
-it('projects who is typing in the open chat and a chat marked unread, from SDK state', async () => {
-  const { client, latest } = await fixture()
+it('projects native typing in open and background human, agent, bot and group chats', async () => {
+  const { client, sdk, latest } = await fixture(undefined, alice, 'DEVICE', false)
+  const human = client.getRoom('!first:test')!
+  const group = client.getRoom('!other:test')!
+  const agentId = '@assistant:test'
+  const botId = '@app-moon:test'
+  const otherPerson = '@linh:test'
+  const ignored = '@ignored:test'
+
+  const agent = holdAssistantRoom(client, '!agent:test', {
+    ownerId: alice, agentId, creator: agentId, ownerMembership: 'join', agentMembership: 'join'
+  })
+
+  const bot = plainRoomFixture(client, '!bot:test')
+  bot.currentState.setStateEvents([new MatrixEvent({
+    type: APP_BOT_DM_MARKER, state_key: '', room_id: bot.roomId, sender: alice,
+    content: { v: 1, app_id: '00000000-0000-4000-8000-e79acd97ac88', bot_user_id: botId }
+  })])
+  const invite = room(client, '!invite:test', 'invite')
+
+  const addMembers = (target: Room, ...ids: string[]) => {
+    target.currentState.setStateEvents(ids.map(userId => new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: userId,
+      room_id: target.roomId,
+      sender: userId,
+      content: { membership: 'join' }
+    })))
+  }
+
+  addMembers(human, bob)
+  addMembers(bot, botId)
+  addMembers(group, bob, otherPerson, ignored)
+  addMembers(invite, bob)
+  client.store.storeAccountDataEvents([
+    new MatrixEvent({ type: EventType.Direct, content: { [bob]: [human.roomId] } }),
+    new MatrixEvent({ type: EventType.IgnoredUserList, content: { ignored_users: { [ignored]: {} } } })
+  ])
+
+  const watched = [human, agent, bot, group, invite]
+
+  for (const target of watched) {
+    // These rooms were created without sync. Use the SDK's usual member-to-client forwarding.
+    for (const member of target.getMembers()) {
+      client.reEmitter.reEmit(member, [RoomMemberEvent.Typing])
+    }
+  }
+
+  const sendTyping = (target: Room, userIds: string[]) => target.addEphemeralEvents([new MatrixEvent({
+    type: 'm.typing', room_id: target.roomId, content: { user_ids: userIds }
+  })])
+
+  const projected = (target: Room) => latest().rooms.find(value => value.id === target.roomId)
   client.emit(ClientEvent.Sync, SyncState.Prepared, null)
-  const selected = client.getRoom('!first:test')!
-  selected.currentState.setStateEvents([
+  await sdk.command({ kind: 'select', roomId: human.roomId })
+  expect(projected(human)).toMatchObject({ direct: true })
+  expect(projected(agent)).toMatchObject({ roomType: MATRIX_ASSISTANT_ROOM_TYPE })
+  expect(projected(bot)?.appBot).toMatchObject({ botUserId: botId })
+  expect(projected(group)).toMatchObject({ direct: false })
+  expect(projected(invite)).toMatchObject({ membership: 'invite' })
+  expect(latest().rooms.every(value => !Object.hasOwn(value, 'typing'))).toBe(true)
+
+  const revision = latest().rosterPrivateHistoryRevision
+  sendTyping(human, [bob, alice])
+  sendTyping(agent, [agentId])
+  sendTyping(bot, [botId])
+  sendTyping(group, [alice, bob, otherPerson, ignored])
+  sendTyping(invite, [bob])
+  await vi.waitFor(() => {
+    expect(projected(human)?.typing).toEqual([bob])
+    expect(projected(agent)?.typing).toEqual([agentId])
+    expect(projected(bot)?.typing).toEqual([botId])
+    expect(projected(group)?.typing).toEqual([bob, otherPerson])
+    expect(projected(invite)).not.toHaveProperty('typing')
+    expect(latest().roomId).toBe(human.roomId)
+    expect(latest().typing).toEqual([bob])
+  })
+  expect(latest().rosterPrivateHistoryRevision).toBe(revision)
+
+  for (const target of [agent, bot, group]) {
+    await sdk.command({ kind: 'select', roomId: target.roomId })
+    expect(latest().roomId).toBe(target.roomId)
+    expect(latest().typing).toEqual(projected(target)?.typing)
+  }
+
+  for (const target of watched) {
+    sendTyping(target, [])
+  }
+
+  await vi.waitFor(() => {
+    for (const target of watched) {
+      expect(projected(target)).not.toHaveProperty('typing')
+    }
+
+    expect(latest().typing).toEqual([])
+  })
+})
+
+it('clears room.typing and snapshot.typing after the owner leaves the selected room', async () => {
+  const { client, sdk, latest } = await fixture(undefined, alice, 'DEVICE', false)
+  const group = client.getRoom('!other:test')!
+
+  group.currentState.setStateEvents([
     new MatrixEvent({
       type: EventType.RoomMember,
       state_key: bob,
-      room_id: selected.roomId,
+      room_id: group.roomId,
       sender: bob,
-      content: { membership: 'join', displayname: 'Bob' }
+      content: { membership: 'join' }
     })
   ])
-  const typing = new MatrixEvent({ type: 'm.typing', room_id: selected.roomId, content: { user_ids: [bob, alice] } })
-  selected.currentState.setTypingEvent(typing)
-  client.emit(RoomMemberEvent.Typing, typing, selected.getMember(bob)!)
-  await vi.waitFor(() => expect(latest().typing).toEqual([bob]))
+  for (const member of group.getMembers()) {
+    client.reEmitter.reEmit(member, [RoomMemberEvent.Typing])
+  }
 
+  client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await sdk.command({ kind: 'select', roomId: group.roomId })
+
+  group.addEphemeralEvents([
+    new MatrixEvent({ type: 'm.typing', room_id: group.roomId, content: { user_ids: [bob] } })
+  ])
+
+  await vi.waitFor(() => {
+    expect(latest().roomId).toBe(group.roomId)
+    expect(latest().typing).toEqual([bob])
+    expect(latest().rooms.find(value => value.id === group.roomId)?.typing).toEqual([bob])
+  })
+
+  group.updateMyMembership('leave')
+  client.emit(RoomEvent.MyMembership, group, 'leave', 'join')
+
+  await vi.waitFor(() => {
+    expect(latest().typing).toEqual([])
+    const leftRoom = latest().rooms.find(value => value.id === group.roomId)
+    expect(leftRoom).not.toHaveProperty('typing')
+  })
+})
+
+it('projects a chat marked unread from SDK account data', async () => {
+  const { client, latest } = await fixture()
+  client.emit(ClientEvent.Sync, SyncState.Prepared, null)
   const other = client.getRoom('!other:test')!
   other.addAccountData([new MatrixEvent({ type: 'm.marked_unread', content: { unread: true } })])
   client.emit(RoomEvent.AccountData, new MatrixEvent({ type: 'm.marked_unread' }), other)
@@ -3765,3 +3889,90 @@ it("forwards main's quiet agent verification through the SDK to the native secur
   ).resolves.toBeNull()
   expect(crypto.requestDeviceVerification).toHaveBeenCalledWith('@agent:test', 'AGENT')
 })
+
+it.skipIf(!process.env.ATUM_BENCH_ROOM)('benchmarks selected-room projection with real SDK room state', async () => {
+  const f = await fixture()
+  const room = f.client.getRoom('!first:test')!
+  const users = Array.from({ length: 200 }, (_, i) => '@reader' + i + ':test')
+  room.currentState.setStateEvents(users.map(user => new MatrixEvent({
+    type: EventType.RoomMember, room_id: room.roomId, state_key: user, sender: user, content: { membership: 'join' }
+  })))
+  const events = Array.from({ length: 200 }, (_, i) => new MatrixEvent({
+    type: EventType.RoomMessage, room_id: room.roomId, event_id: '$bench' + i,
+    sender: i % 2 ? alice : bob, origin_server_ts: 1000 + i, content: { msgtype: 'm.text', body: String(i) }
+  }))
+  await room.addLiveEvents(events, { addToState: true })
+  for (const [i, user] of users.entries()) {
+    room.addReceipt(new MatrixEvent({ type: EventType.Receipt, content: {
+      '$bench199': { 'm.read': { [user]: { ts: i + 1 } } }
+    } }))
+  }
+  const samples: number[] = []
+  for (let i = 0; i < 35; i++) {
+    const before = performance.now()
+    await f.sdk.command({ kind: 'select', roomId: room.roomId })
+    samples.push(performance.now() - before)
+    expect(f.latest().messages.at(-1)?.readBy).toEqual(users)
+  }
+  process.stdout.write(`Room selection median ms ${samples.slice(5).sort((a, b) => a - b)[15]}\n`)
+})
+
+it('refreshes the roster and thread preview when the account adds or clears a direct chat', async () => {
+  const f = await fixture()
+  const target = f.client.getRoom('!first:test')!
+  target.currentState.setStateEvents([new MatrixEvent({
+    type: EventType.RoomCreate, room_id: target.roomId, state_key: '', sender: alice, content: { creator: alice }
+  })])
+  await target.addLiveEvents([new MatrixEvent({
+    type: EventType.RoomMessage, event_id: '$root', room_id: target.roomId, sender: alice,
+    origin_server_ts: 1000, content: { msgtype: 'm.text', body: 'Root' }
+  })], { addToState: true })
+  const reply = new MatrixEvent({
+    type: EventType.RoomMessage, event_id: '$reply', room_id: target.roomId, sender: bob,
+    origin_server_ts: 2000, content: { msgtype: 'm.text', body: 'Reply',
+      'm.relates_to': { rel_type: 'm.thread', event_id: '$root' } }
+  })
+  vi.spyOn(f.client, 'supportsThreads').mockReturnValue(true)
+  target.createThread('$root', target.findEventById('$root'), [reply], false)
+
+  for (const listed of [false, true, false]) {
+    f.client.store.storeAccountDataEvents([new MatrixEvent({
+      type: EventType.Direct, content: { [bob]: listed ? [target.roomId, target.roomId, null] : [], malformed: target.roomId }
+    })])
+    await f.sdk.command({ kind: 'select', roomId: '!other:test' })
+    expect(f.latest().rooms.find(item => item.id === target.roomId)).toMatchObject({
+      direct: listed, preview: { text: listed ? 'Reply' : 'Root' }
+    })
+  }
+})
+
+it.skipIf(!process.env.ATUM_BENCH_ROSTER)('measures roster snapshot publication across account sizes', async () => {
+  const f = await fixture()
+  const direct: Record<string, string[]> = {}
+  let count = 0
+  for (const size of [10, 100, 500, 1000]) {
+    while (count < size) {
+      const id = '!roster' + count + ':test'
+      const selected = room(f.client, id)
+      selected.currentState.setStateEvents([new MatrixEvent({
+        type: EventType.RoomCreate, room_id: id, state_key: '', sender: alice, content: { creator: alice }
+      })])
+      await selected.addLiveEvents([new MatrixEvent({
+        type: EventType.RoomMessage, room_id: id, event_id: '$latest' + count, sender: alice,
+        origin_server_ts: 1000 + count, content: { msgtype: 'm.text', body: 'Fixture' }
+      })], { addToState: true })
+      direct['@peer' + count + ':test'] = [id]
+      count++
+    }
+    f.client.store.storeAccountDataEvents([new MatrixEvent({ type: EventType.Direct, content: { ...direct } })])
+    const samples: number[] = []
+    for (let iteration = 0; iteration < 12; iteration++) {
+      f.snapshots.length = 0
+      const start = performance.now()
+      await f.sdk.command({ kind: 'select', roomId: '!first:test' })
+      samples.push(performance.now() - start)
+      expect(f.latest().rooms.filter(item => item.direct)).toHaveLength(size)
+    }
+    process.stdout.write(`Direct rooms ${size}, median ms ${samples.slice(3).toSorted((a, b) => a - b)[4]}\n`)
+  }
+}, 60_000)

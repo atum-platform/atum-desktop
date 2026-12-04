@@ -182,6 +182,8 @@ export interface MatrixRoom {
   inviterId?: string
   /** That sender's profile name from the invite's state, when it has one. Display only. */
   inviterName?: string
+  /** User IDs currently typing via native `m.typing`, excluding self and ignored users. Omitted when empty. Display only. */
+  typing?: string[]
   /** Whether this account's current room power allows a message. Display hint only; main rechecks. */
   canSend?: boolean
   /** The room has end-to-end encryption: always the truth, never stretched to mean "Atum may use
@@ -808,6 +810,8 @@ export interface MatrixSnapshot {
   /** This Mac has no device-service enrollment for the owner, or it no longer matches this human device. */
   deviceAccessRepair?: boolean
   deviceControlRequired?: true
+  /** The first welcome can use Work once this Mac's enrollment reaches the owner surface. */
+  firstRunWorkPending?: true
   /** The account signed in on another device after this Mac's first sign-in (G13): the window
    * offers to see and sign it out. Dismissing acknowledges that device across restarts. */
   newSignIn?: MatrixNewSignIn

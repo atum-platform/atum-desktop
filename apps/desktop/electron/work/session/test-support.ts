@@ -247,7 +247,7 @@ export class FakeHost implements PinHost {
   }
 }
 
-export type ViewMode = 'ok' | 'mint_then_hang' | 'dead_load'
+export type ViewMode = 'ok' | 'mint_then_hang' | 'dead_exchange' | 'dead_load'
 
 /** The partition's cookie store, shared by every view of one account. */
 export interface Jar {
@@ -261,6 +261,7 @@ export class FakeView implements OwnerViewPort {
   historyCleared = false
   partitionCleared = false
   seen: string[] = []
+  exchanged: string[] = []
 
   constructor(
     private readonly home: FakeT3Home,
@@ -283,15 +284,16 @@ export class FakeView implements OwnerViewPort {
       throw new Error('load_failed')
     }
 
-    const token = /#token=(.+)$/u.exec(url)?.[1]
+    this.url = url
+  }
 
-    if (token) {
-      // The client strips the fragment and submits the token once.
-      this.url = url.split('#')[0]
-      this.cookie = this.home.consume(token)
-    } else {
-      this.url = url
+  async exchangePairingCredential(credential: string): Promise<void> {
+    this.exchanged.push(credential)
+    if (this.mode === 'dead_exchange') {
+      throw new Error('exchange_failed')
     }
+
+    this.cookie = this.home.consume(credential)
   }
 
   currentUrl(): string {

@@ -568,9 +568,13 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       >
         {renderEmpty ? (
           <div
-            className="mx-auto grid h-full w-full max-w-(--composer-width) grid-rows-[minmax(0,1fr)_auto] min-w-0 gap-(--conversation-turn-gap) px-6 py-8"
+            className="mx-auto grid min-h-full w-full max-w-(--composer-width) grid-cols-1 grid-rows-[minmax(0,1fr)_auto] min-w-0 gap-(--conversation-turn-gap) px-6 py-8"
             data-slot="aui_thread-content"
-            style={dockClearance ? { paddingBottom: 'calc(2rem + var(--atum-dock-height, 0px))' } : undefined}
+            style={
+              dockClearance
+                ? { paddingBottom: 'calc(2rem + var(--thread-empty-dock-clearance, var(--atum-dock-height, 0px)))' }
+                : undefined
+            }
           >
             {emptyPlaceholder}
           </div>

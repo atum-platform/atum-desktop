@@ -8,8 +8,10 @@ import { matrixAssistantSetupRosterRetry, matrixAssistantSetupRunsLocally } from
 
 // Run main's real setup ordering with only account/host I/O replaced.
 const source = ts.createSourceFile('main.ts', readFileSync(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true)
+
 function mainFunction(name: string, context: Record<string, unknown>) {
   const node = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)!
+
   return runInNewContext(ts.transpileModule(`(${node.getText(source)})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
   }).outputText, context)
@@ -20,6 +22,7 @@ function setupFixture() {
   const startHost = vi.fn()
   let resolve!: () => void
   const delayed = new Promise<void>(done => { resolve = done })
+
   const context: Record<string, unknown> = {
     account: { enrollment: () => ({ state: 'absent' }), appScope: () => ({}), readDomain: vi.fn(async () => {}), enrollHermes: enroll },
     config: { domain: {} }, closing: false, defaultAgent: {},
@@ -35,6 +38,7 @@ function setupFixture() {
       context.isCloudOnlyAgent = () => true
     })
   }
+
   return { context, enroll, startHost, resolve }
 }
 
@@ -60,6 +64,185 @@ describe('cold-start placement before local enrollment', () => {
     expect(f.context.assistantSetupState).toBeUndefined()
     expect(f.context.assistantSetupRetryAt).toBeGreaterThan(Date.now())
   })
+})
+
+function startupFixture(scopeKnown = true, managed = false) {
+  let finishDevice!: () => void
+  let finishRoster!: () => void
+  let scope = scopeKnown ? { accountKey: 'owner', generation: 1 } : null
+  const device = new Promise<void>(resolve => { finishDevice = resolve })
+  const roster = new Promise<void>(resolve => { finishRoster = resolve })
+  const hosts = new Map<string, object>([['human', {}]])
+  const accountReady = vi.fn(() => device)
+  const startHost = vi.fn(async (_role: string) => {})
+  const rosterRead = vi.fn()
+  const reconcile = vi.fn()
+
+  const syncAgents = vi.fn(async (beforeReconciliation?: Promise<void>) => {
+    await roster
+    rosterRead()
+    if (!managed) {await beforeReconciliation}
+    reconcile()
+    context.agentRosterReadiness = { state: 'ready' }
+
+    return { ok: true }
+  })
+
+  const context = {
+    account: {
+      identity: () => ({ userId: '@owner:test', deviceId: 'device' }),
+      appScope: () => scope,
+      sessionEnded: () => false,
+      signOutPending: () => false
+    },
+    agentRoster: { request: vi.fn() }, brainActive: false, closing: false, cloudEnrollments: undefined,
+    agentRosterReadiness: { state: 'loading' }, controllerHubRequired: () => !managed,
+    config: { domain: {} }, console, deviceBootstrap: { accountReady }, deviceLaunch: 'interactive',
+    hosts, publish: vi.fn(), setAgentRosterReadiness: vi.fn(), sourceGateSync: undefined, startHost, state: {},
+    stopHost: vi.fn(), syncAgents, syncLocalBrain: vi.fn(), unusedRoot: () => false
+  }
+
+  return {
+    context, accountReady, startHost, syncAgents, rosterRead, reconcile, finishDevice, finishRoster,
+    grantScope: () => { scope = { accountKey: 'owner', generation: 1 } }
+  }
+}
+
+describe('Desktop cold startup', () => {
+  it('completes confirmed managed startup before Mac Access, then activates local services', async () => {
+    const f = startupFixture(true, true)
+    const done = mainFunction('startSdk', f.context)()
+    f.finishRoster()
+
+    try {
+      await vi.waitFor(() => expect(f.reconcile).toHaveBeenCalledOnce())
+      expect(await Promise.race([done.then(() => 'done'), new Promise(resolve => setTimeout(() => resolve('waiting'), 20))])).toBe('done')
+      expect(f.startHost.mock.calls).toEqual([['human']])
+      expect(f.context.syncLocalBrain).not.toHaveBeenCalled()
+    } finally {
+      f.finishDevice()
+      await done
+    }
+
+    await vi.waitFor(() => expect(f.context.syncLocalBrain).toHaveBeenCalledOnce())
+  })
+
+  it('starts the roster read while Mac Access boots, before reconciling or starting the agent', async () => {
+    const f = startupFixture()
+    const done = mainFunction('startSdk', f.context)()
+
+    await vi.waitFor(() => expect(f.syncAgents).toHaveBeenCalledOnce())
+    f.finishRoster()
+    await vi.waitFor(() => expect(f.rosterRead).toHaveBeenCalledOnce())
+    expect(f.reconcile).not.toHaveBeenCalled()
+    expect(f.startHost.mock.calls).toEqual([['human']])
+
+    f.finishDevice()
+    await done
+    expect(f.reconcile).toHaveBeenCalledOnce()
+    expect(f.startHost.mock.calls).toEqual([['human'], ['agent']])
+  })
+
+  it('reads the roster if the domain grant becomes available during Mac Access startup', async () => {
+    const f = startupFixture(false)
+    const done = mainFunction('startSdk', f.context)()
+
+    await vi.waitFor(() => expect(f.accountReady).toHaveBeenCalledOnce())
+    expect(f.syncAgents).not.toHaveBeenCalled()
+
+    f.grantScope()
+    f.finishDevice()
+    f.finishRoster()
+    await done
+    expect(f.syncAgents).toHaveBeenCalledOnce()
+    expect(f.startHost.mock.calls).toEqual([['human'], ['agent']])
+  })
+
+  it('leaves a replacement SDK host alone while older startup services finish', async () => {
+    const f = startupFixture()
+    const done = mainFunction('startSdk', f.context)()
+
+    await vi.waitFor(() => expect(f.syncAgents).toHaveBeenCalledOnce())
+    f.context.hosts.set('human', {})
+    f.finishDevice()
+    f.finishRoster()
+    await done
+
+    expect(f.context.syncLocalBrain).not.toHaveBeenCalled()
+    expect(f.startHost.mock.calls).toEqual([['human']])
+  })
+
+  it('rejects an already fetched roster if its account changes before reconciliation', async () => {
+    let finishDevice!: () => void
+    const device = new Promise<void>(resolve => { finishDevice = resolve })
+    const scope = { accountKey: 'owner', generation: 1 }
+    let current = scope
+    const sync = vi.fn(async () => ({ state: 'synced', roster: [], scope }))
+    const reconcile = vi.fn()
+
+    const context = {
+      config: { domain: {} }, closing: false, agentsSync: undefined, state: {},
+      account: { appScope: () => current },
+      agentRosterReadiness: { state: 'ready' }, publish: vi.fn(), readinessPass: true,
+      agentRoster: { sync, isCurrent: (_result: unknown, registered: typeof scope) => registered === scope, request: vi.fn() },
+      reconcileMacSourceGates: reconcile
+    }
+
+    const pending = mainFunction('syncAgents', context)(device)
+    await vi.waitFor(() => expect(sync).toHaveBeenCalledOnce())
+    expect(reconcile).not.toHaveBeenCalled()
+    current = { accountKey: 'another', generation: 1 }
+    finishDevice()
+
+    expect(await pending).toBe(true)
+    expect(reconcile).not.toHaveBeenCalled()
+    expect(context.agentRoster.request).toHaveBeenCalledOnce()
+  })
+})
+
+it.each([
+  { name: 'managed', roster: [{ principal: 'managed', status: 'active', runtime: 'hermes' }], waits: false },
+  { name: 'mixed', roster: [{ principal: 'managed', status: 'active', runtime: 'hermes' }, { principal: 'legacy', status: 'active' }], waits: true }
+])('reconciles the $name roster without unnecessary local startup or policy waits', async ({ roster, waits }) => {
+  let finishDevice!: () => void
+  const device = new Promise<void>(resolve => { finishDevice = resolve })
+  let finishPolicies!: () => void
+  const policyReads = new Promise<void>(resolve => { finishPolicies = resolve })
+  const scope = { accountKey: 'owner', generation: 1 }
+  const retain = vi.fn(() => policyReads)
+  // Stop at the generation recheck after the policy gate. No runtime effects are needed in this test.
+  const isCurrent = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+
+  const context = {
+    config: { domain: {} }, closing: false, agentsSync: undefined, state: {},
+    account: { appScope: () => scope },
+    agentRosterReadiness: { state: 'ready' }, publish: vi.fn(), readinessPass: true,
+    agentRoster: { sync: async () => ({ state: 'synced', roster, scope }), isCurrent, request: vi.fn() },
+    executionPolicies: { retain }, reconcileMacSourceGates: vi.fn()
+  }
+
+  const pending = mainFunction('syncAgents', context)(device)
+
+  try {
+    if (waits) {
+      await Promise.resolve()
+      expect(retain).not.toHaveBeenCalled()
+      finishDevice()
+    }
+    await vi.waitFor(() => expect(retain).toHaveBeenCalledExactlyOnceWith(roster.map(agent => agent.principal)))
+
+    if (waits) {
+      expect(isCurrent).toHaveBeenCalledTimes(1)
+    } else {
+      await vi.waitFor(() => expect(isCurrent).toHaveBeenCalledTimes(2))
+    }
+  } finally {
+    finishDevice()
+    finishPolicies()
+    await pending
+  }
+
+  expect(isCurrent).toHaveBeenCalledTimes(2)
 })
 
 it('requires the hub only for authenticated legacy roster agents, including mixed accounts', () => {
