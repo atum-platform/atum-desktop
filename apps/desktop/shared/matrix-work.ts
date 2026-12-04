@@ -21,6 +21,9 @@ export const MATRIX_WORK_IPC = {
 /** The launch and welcome share the same upper bound for a starting Work catalog. */
 export const WORK_STARTUP_PLAN_WAIT_MS = 15_000
 
+/** A paired Work view can wait this long from welcome start for its provider probe and publication. */
+export const WORK_STARTUP_PLAN_READY_WAIT_MS = 30_000
+
 /** The owner's own Work view, which fills the page. */
 export type MatrixWorkViewState =
   /** The server is starting or the view is signing in. */

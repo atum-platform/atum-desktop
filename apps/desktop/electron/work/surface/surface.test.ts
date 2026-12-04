@@ -387,7 +387,7 @@ describe('WorkSurface', () => {
     } finally {vi.useRealTimers()}
   })
 
-  it('automatically reopens a dead sidecar and cancels recovery on detach', async () => {
+  it.each([false, true])('re-pairs once at one second after a sidecar exit (guest closes first: %s)', async guestClosesFirst => {
     vi.useFakeTimers()
 
     try {
@@ -395,21 +395,56 @@ describe('WorkSurface', () => {
       const unexpectedExit = new Promise<boolean>(resolve => { exit = resolve })
       const rig = harness()
       rig.surface.attach(rig.parts)
+      const delegateRecoveryToSurface = vi.fn()
+      const first = { ...INCARNATION, unexpectedExit, delegateRecoveryToSurface }
+      const replacement = { ...INCARNATION, id: 'replacement', delegateRecoveryToSurface: vi.fn() }
+      let firstView!: OwnerViewPort
+      rig.session.openOwnerView
+        .mockImplementationOnce(async factory => {
+          firstView = await factory(first)
+          return { state: 'paired', incarnation: first, view: firstView }
+        })
+        .mockImplementationOnce(async factory => ({
+          state: 'paired', incarnation: replacement, view: await factory(replacement)
+        }))
+      await rig.surface.open()
+      expect(delegateRecoveryToSurface).toHaveBeenCalledOnce()
+      if (guestClosesFirst) {firstView.close()}
+      exit(true)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(rig.session.openOwnerView).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(rig.session.openOwnerView).toHaveBeenCalledTimes(2)
+      expect(replacement.delegateRecoveryToSurface).toHaveBeenCalledOnce()
+      expect(rig.surface.projection()).toMatchObject({ view: 'ready', guest: { src: 'about:blank#2' } })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(rig.session.openOwnerView).toHaveBeenCalledTimes(2)
+      rig.surface.attach(undefined)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels a pending recovery when the Work account detaches', async () => {
+    vi.useFakeTimers()
+
+    try {
+      let exit!: (unexpected: boolean) => void
+      const unexpectedExit = new Promise<boolean>(resolve => { exit = resolve })
+      const rig = harness()
       const incarnation = { ...INCARNATION, unexpectedExit }
       rig.session.openOwnerView.mockImplementationOnce(async factory => ({
         state: 'paired', incarnation, view: await factory(incarnation)
       }))
+      rig.surface.attach(rig.parts)
       await rig.surface.open()
       exit(true)
-      await vi.advanceTimersByTimeAsync(1000)
-      expect(rig.session.openOwnerView).toHaveBeenCalledTimes(2)
-      expect(rig.surface.projection()?.view).toBe('ready')
+      await vi.advanceTimersByTimeAsync(999)
       rig.surface.attach(undefined)
       await vi.advanceTimersByTimeAsync(60_000)
-      expect(rig.session.openOwnerView).toHaveBeenCalledTimes(2)
-    } finally {
-      vi.useRealTimers()
-    }
+      expect(rig.session.openOwnerView).toHaveBeenCalledOnce()
+      expect(rig.surface.projection()).toBeNull()
+    } finally {vi.useRealTimers()}
   })
 
   it('keeps backing off when each reopened sidecar pairs and dies at once', async () => {
