@@ -653,3 +653,11 @@ A separate current-build signup checked both outcomes of the hosted Google flow 
 An additional renderer trace drew the welcome at **6,995 ms** after the callback, about 60 ms after the reply reached Matrix. The startup screen cleared at **9,216 ms** and orientation cleared at **10,199 ms** after Skip. The Connections control passed its pointer check at **10,486 ms**. This trace locates the remaining post-reply wait in the startup screen and orientation.
 
 The temporary TLS proxy, signup containers and database volume, and disposable browser and Work profiles were removed after verification.
+
+### Use the brief launch finale for a ready first run
+
+The native signup trace showed the welcome underneath the launch screen while the full eclipse finale played. A first-run account now uses the existing brief WebGL finale once every readiness check has passed. The flash, flight and cross-fade still lead into orientation in order. The launch continues to wait for the same chat, account, roster and Work checks.
+
+Five alternating Chromium runs per revision compared `4bcd3843` with the new flow, using the real WebGL canvas and a fixture that published Work readiness after 2,400 ms. The median interval from Work readiness to the launch reveal fell from **3,613 ms to 2,413 ms**. The median from the fixture's first snapshot request to the welcome after Skip fell from **7,208 ms to 6,164 ms**. The orientation handoff measured **523 ms** in both builds. Each run selected Codex Sol, sent exactly one welcome intent, played the same phase sequence and verified that the resulting Connections control received pointer input.
+
+The final smoke run confirmed the brief WebGL finale after adding a regression test that keeps the original timing when Work times out. All 357 focused renderer tests passed, including launch recovery, reduced motion, orientation and onboarding. The canonical Desktop build, typecheck and changed-file lint passed.
