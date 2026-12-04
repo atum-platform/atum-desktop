@@ -13199,6 +13199,40 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(bridge.sendTurn).not.toHaveBeenCalled()
     })
 
+    it('waits for the managed welcome room on launch even when the fallback was remembered', async () => {
+      const agent = { ...cloudFresh.agents![0]!, answering: 'cloud' as const, managedSignupRoomId: null }
+      const fallback = {
+        ...cloudFresh.rooms.find(room => room.id === cloudFresh.roomId)!,
+        agentPrincipal: agent.principal
+      }
+      const pending: MatrixSnapshot = {
+        ...cloudFresh, assistant: undefined, rooms: [fallback], roomId: null, destination: null, agents: [agent]
+      }
+      $matrixLastChatByAccount.set({ [owner.userId]: fallback.id })
+      const { bridge, emit } = fixture(async () => pending)
+      emit(pending)
+      await screen.findByRole('navigation', { name: 'Main navigation' })
+      expect(window.document.querySelector('[data-matrix-first-run-panel]')).not.toBeNull()
+      expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'select' }))
+
+      const managed = {
+        ...fallback, id: '!managed:test', roomType: undefined,
+        encrypted: false, plainAgent: true, managedSignupRoom: true as const
+      }
+      const joined: MatrixSnapshot = {
+        ...pending, rooms: [fallback, managed], agents: [{ ...agent, managedSignupRoomId: managed.id }]
+      }
+      emit(joined)
+      await waitFor(() => expect(bridge.command).toHaveBeenCalledWith({ kind: 'select', roomId: managed.id }))
+      emit({ ...joined, roomId: managed.id })
+      await waitFor(() => expect(bridge.command).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'send', roomId: managed.id, body: 'io.atum.first-run.greeting/1 en Minh'
+      })))
+      expect(vi.mocked(bridge.command).mock.calls.filter(([command]) => command.kind === 'select'))
+        .toEqual([[{ kind: 'select', roomId: managed.id }]])
+      expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'create' }))
+    })
+
     it('sends the managed welcome only to the platform room when a fallback chat already exists', async () => {
       const agent = { ...cloudFresh.agents![0]!, answering: 'cloud' as const, managedSignupRoomId: null }
       const fallback = {
@@ -13219,8 +13253,12 @@ describe("Home's chat (launch night, second wave)", () => {
         ...fallback, id: '!managed:test', roomType: undefined,
         encrypted: false, plainAgent: true, managedSignupRoom: true as const
       }
-      emit({ ...pending, rooms: [fallback, managed], roomId: managed.id,
-        agents: [{ ...agent, managedSignupRoomId: managed.id }] })
+      const joined = { ...pending, rooms: [fallback, managed], agents: [{ ...agent, managedSignupRoomId: managed.id }] }
+      emit(joined)
+      expect(bridge.command).not.toHaveBeenCalledWith({ kind: 'select', roomId: managed.id })
+      expect(seedSends(bridge, seed)).toHaveLength(0)
+
+      emit({ ...joined, roomId: managed.id })
       await waitFor(() => expect(bridge.command).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'send', roomId: managed.id, body: seed })
       ))

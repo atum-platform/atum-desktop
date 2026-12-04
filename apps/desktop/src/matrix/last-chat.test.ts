@@ -47,6 +47,29 @@ describe('the last Chat', () => {
     expect(matrixChatRoomToOpen(snapshot())).toBe(primaryRoom.id)
   })
 
+  it('waits for the verified managed room on launch and keeps the remembered chat for the Chats button', async () => {
+    const { matrixChatRoomToOpen, rememberMatrixLastChat } = await relaunch()
+    const agent = { ...snapshot().agents![0]!, answering: 'cloud' as const, managedSignupRoomId: '!welcome:test' }
+    const managed = room(agent.managedSignupRoomId, {
+      agentPrincipal: agent.principal, managedSignupRoom: true, encrypted: false, plainAgent: true,
+      participants: [
+        { userId: owner.userId, membership: 'join' },
+        { userId: agent.userId, membership: 'join' }
+      ]
+    })
+    const pending = snapshot({ firstRunMarker: 'unseen', firstRunWelcome: 'open', agents: [agent] })
+    rememberMatrixLastChat(owner.userId, primaryRoom.id)
+
+    expect(matrixChatRoomToOpen({ ...pending, agents: [], agentRoster: { state: 'loading', since: 1 } })).toBeNull()
+    expect(matrixChatRoomToOpen(pending)).toBeNull()
+    expect(matrixChatRoomToOpen({ ...pending, rooms: [primaryRoom, { ...managed, membership: 'invite' }] })).toBeNull()
+
+    const joined = { ...pending, rooms: [primaryRoom, managed] }
+    expect(matrixChatRoomToOpen(joined)).toBe(managed.id)
+    expect(matrixChatRoomToOpen(joined, { anyConversation: true })).toBe(primaryRoom.id)
+    expect(matrixChatRoomToOpen({ ...joined, firstRunWelcome: 'done' })).toBe(primaryRoom.id)
+  })
+
   it('falls back to the primary agent when the remembered chat was left or moved to Team space', async () => {
     const { matrixChatRoomToOpen, rememberMatrixLastChat } = await relaunch()
     rememberMatrixLastChat(owner.userId, friend.id)

@@ -1,5 +1,6 @@
 import type { MatrixSnapshot } from './matrix'
 import { isAssistantRoom, matrixAssistantChatUserId, matrixPrimaryAgent } from './matrix-assistant-room'
+import { matrixManagedFirstRunRoom } from './matrix-first-run-place'
 
 /**
  * Whether the account is new, for the first run's welcome. Main asks it once per account (the
@@ -9,11 +10,11 @@ import { isAssistantRoom, matrixAssistantChatUserId, matrixPrimaryAgent } from '
  * never to one that has, whichever side answers and however long ago it signed up.
  *
  * - `existing`: the account already holds a folder answer (the first-run marker, from any device),
- *   or its primary assistant already has dialogue, or the person has more than one chat with it.
+ *   or its primary assistant already has dialogue, or an older setup has more than one chat with it.
  *   The welcome is never offered; the record is written `done`.
- * - `new`: sync is complete, the primary is known, no folder answer exists, and the primary has no
- *   chat yet or one whose loaded history reaches its creation and holds no message. The record is
- *   written `open`, so every device agrees whether the greeting may open.
+ * - `new`: sync is complete, the primary is known, the folder offer is unanswered, and the
+ *   primary's chats are absent or empty. A managed signup may have an empty fallback beside its
+ *   assigned room. The record is written `open`, so every device agrees whether the greeting may open.
  * - `unknown`: anything that cannot be told yet (offline, not synced, no primary, a chat whose loaded
  *   history cannot say whether anyone has spoken). Nothing is written; unknown never means new.
  *
@@ -40,7 +41,8 @@ export function matrixFirstRunEligibility(snapshot: MatrixSnapshot): MatrixFirst
 
   const chats = snapshot.rooms.filter(room => isAssistantRoom(room, owner, assistant))
 
-  if (chats.length > 1 || chats.some(room => room.dialogue === 'started')) {
+  if (chats.some(room => room.dialogue === 'started') ||
+      (chats.length > 1 && matrixManagedFirstRunRoom(snapshot) === undefined)) {
     return 'existing'
   }
 

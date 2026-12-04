@@ -3,6 +3,7 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { isAssistantRoom } from '../../shared/matrix-assistant-room'
 import { isTeamSpaceRoom } from '../../shared/matrix-company-channel-room'
+import { matrixManagedFirstRunRoom } from '../../shared/matrix-first-run-place'
 
 import { agentRoomId, primaryAgent } from './room-agent'
 import { sortConversations } from './room-navigation'
@@ -50,19 +51,32 @@ export function matrixRememberedChat(
 }
 
 /**
- * The conversation Chat shows when nothing is selected: the account's last Chat while it is still
- * joined, else the primary agent's conversation. With `anyConversation` (the person pressed Chats)
+ * The conversation Chat shows when nothing is selected. A managed first launch waits for its
+ * welcome room (null while pending). Otherwise use the last joined Chat, then the primary agent's
+ * conversation. With `anyConversation` (the person pressed Chats)
  * and no agent at all, once the roster is known, the most recent personal conversation. A launch
  * leaves that choice to the person.
  */
 export function matrixChatRoomToOpen(
   snapshot: MatrixSnapshot,
   { anyConversation = false }: { anyConversation?: boolean } = {}
-): string | undefined {
+): string | null | undefined {
   const account = snapshot.identity?.userId
 
   if (!account) {
     return undefined
+  }
+
+  if (!anyConversation) {
+    const managedRoom = matrixManagedFirstRunRoom(snapshot)
+
+    if (managedRoom !== undefined) {
+      return managedRoom
+    }
+
+    if (snapshot.firstRunWelcome === 'open' && snapshot.firstRunMarker === 'unseen' && snapshot.agentRoster?.state === 'loading') {
+      return null
+    }
   }
 
   const remembered = matrixRememberedChat(snapshot)

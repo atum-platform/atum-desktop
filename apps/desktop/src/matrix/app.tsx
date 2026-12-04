@@ -141,6 +141,7 @@ import { isCompanyPrivateCosClaim } from '../../shared/matrix-company-private-co
 import { matrixMessageBackupAvailable, matrixMessageDecryptionReason } from '../../shared/matrix-decryption-reason'
 import { matrixDisplayMode } from '../../shared/matrix-display-preferences'
 import { type MatrixDraftTarget, matrixDraftText } from '../../shared/matrix-drafts'
+import { matrixManagedFirstRunRoom } from '../../shared/matrix-first-run-place'
 import { matrixMessageLink, validMatrixMessageLinkTarget } from '../../shared/matrix-message-link'
 import {
   MATRIX_NOTES_SELF_ROOM_TYPE,
@@ -6914,9 +6915,8 @@ function MatrixRoster({
       // A chat holding unread messages comes first: that is where the nudge points. Before
       // the one-conversation feature is enabled, preserve the existing fresh-chat behaviour.
       const preferred = agentRooms.find(room => room.id === preferredRoomId)?.id
-      const signupRoom = !fresh && agent?.isDefault && !connectsHere && snapshot.firstRunMarker === 'unseen' &&
-        (snapshot.firstRunWelcome === 'unseen' || snapshot.firstRunWelcome === 'open')
-        ? agentRooms.find(room => room.id === agent.managedSignupRoomId)?.id
+      const signupRoom = !fresh && agent?.isDefault && !connectsHere
+        ? matrixManagedFirstRunRoom(snapshot)
         : undefined
 
       const existingRoomId =
@@ -6984,10 +6984,7 @@ function MatrixRoster({
   const assistantRoomId = assistantRoom?.id
   // Main restored a place at launch (the last chat, the Store or an app), or the person picked one.
   const placed = Boolean(snapshot.roomId || snapshot.destination)
-  // Land on Trợ lý, like the old app opening on chat: once per window, after the
-  // launch this window waited on finished, when nothing is selected yet. The
-  // compact drawer stays shut. While the assistant is still getting ready, its
-  // existing chat is only opened (it says so there); connecting waits for it.
+  // Land on the primary after launch once per window, while the compact drawer stays closed.
   useEffect(() => {
     if (landed.current || !sawStartup.current || snapshot.state !== 'ready' || gating || (!snapshot.assistant && primaryAgent?.answering !== 'cloud')) {
       return
@@ -7005,25 +7002,17 @@ function MatrixRoster({
       return
     }
 
-    // A relaunch lands on the Chat the person last had open (last-chat.ts), not on Trợ lý.
+    // The window owns managed signup selection, including waiting for Matrix to join the room.
+    if (matrixManagedFirstRunRoom(snapshot) !== undefined || matrixChatRoomToOpen(snapshot) === null) {
+      return
+    }
+
     const lastChat = matrixRememberedChat(snapshot)
 
     if (lastChat) {
       landed.current = true
       void runMatrixCommand({ kind: 'select', roomId: lastChat }).catch(() => {})
 
-      return
-    }
-
-    // Let a first managed signup use its own joined room before opening a fallback.
-    // The shell and its Connections remain available while the room catches up.
-    if (
-      primaryAgent?.answering === 'cloud' && primaryAgent.macRole !== 'answering' &&
-      primaryAgent.managedSignupRoomId !== undefined && snapshot.firstRunMarker === 'unseen' &&
-      (snapshot.firstRunWelcome === 'unseen' || snapshot.firstRunWelcome === 'open') &&
-      !snapshot.rooms.some(room => room.id === primaryAgent.managedSignupRoomId &&
-        isAssistantRoom(room, snapshot.identity?.userId, primaryAgent.userId))
-    ) {
       return
     }
 
@@ -7935,8 +7924,7 @@ function MatrixAccountView({
     }
   }, [snapshot.identity])
   useEffect(() => {
-    // Launch (and a new sign-in) opens a conversation, never an empty Chat: the account's last Chat
-    // from before the relaunch, else its primary agent's (last-chat.ts). Once per account.
+    // Restore the managed welcome room or the account's last Chat once per launch.
     const scope = snapshot.identity?.userId ?? null
 
     const retainedDestination =
