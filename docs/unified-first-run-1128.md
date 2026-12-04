@@ -61,7 +61,7 @@ connection process? The rest ok". Storyboard frames 08a–08i (branch `docs/new-
   `useFirstRunSources().autoConnect()` connects every row that needs no action from the person
   (`firstRunAutoConnectable`): location and Atum's own chats always; folders, Messages and Google once this Mac
   already granted them; another source when it already works. Never the browser import (it moves sign-ins off the
-  Mac behind Touch ID). It runs once per window (`claimFirstRunAutoPass`) and only while the first run is open.
+  Mac behind Touch ID). The initial pass runs once while the first-run ask is open. If Google confirms an existing connection later, only its still-open row gets a follow-up after the first pass settles.
   The AI plans were already auto-picked on the launch screen.
 - **Learning waits for the answer.** The automatic pass does not admit first learning: `firstRun.start` closes the
   welcome, which would happen before the welcome arrives. Sure, Not now, or any Connect admits it on what is

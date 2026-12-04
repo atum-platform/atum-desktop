@@ -13,6 +13,7 @@ import { Tip } from '@/components/ui/tooltip'
 import type { AtumConsumerFileEntry, AtumConsumerFileRoots, HermesReadDirEntry } from '@/global'
 import { useI18n } from '@/i18n'
 import { readDesktopDir } from '@/lib/desktop-fs'
+import { formatFileUnit } from '@/lib/format'
 import {
   ArrowLeft,
   ArrowRight,
@@ -177,12 +178,7 @@ export function formatFileSize(bytes: null | number, locale: string): string {
   }
 
   try {
-    return new Intl.NumberFormat(locale, {
-      maximumFractionDigits: unitIndex === 0 ? 0 : 1,
-      style: 'unit',
-      unit: units[unitIndex],
-      unitDisplay: 'short'
-    }).format(value)
+    return formatFileUnit(value, locale, units[unitIndex]!, unitIndex === 0 ? 0 : 1)
   } catch {
     return `${Math.round(value)} ${units[unitIndex]}`
   }

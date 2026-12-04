@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExtern
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { type Locale, useI18n } from '@/i18n'
+import { formatFileUnit } from '@/lib/format'
 import { Calendar, type IconComponent, Inbox, Mail, PencilLine, Tag } from '@/lib/icons'
 
 import {
@@ -167,7 +168,7 @@ const GRID = 'grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm'
 function fileSize(bytes: number, locale: Locale): string {
   const [unit, scale] = bytes >= 1_000_000 ? (['megabyte', 1_000_000] as const) : bytes >= 1_000 ? (['kilobyte', 1_000] as const) : (['byte', 1] as const)
 
-  return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short', maximumFractionDigits: 1 }).format(bytes / scale)
+  return formatFileUnit(bytes / scale, locale, unit, 1)
 }
 
 function files(list: readonly MatrixGoogleWriteAttachment[], locale: Locale): string {

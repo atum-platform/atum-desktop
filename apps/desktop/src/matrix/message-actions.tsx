@@ -29,6 +29,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { formatFileUnit } from '@/lib/format'
 import {
   ArrowBackUp,
   Bookmark,
@@ -116,6 +117,58 @@ function MatrixReactRow({ onReact, reactions, surface }: MatrixMessageReactActio
   )
 }
 
+function ReactionPickerContent({
+  onChoose,
+  reactions
+}: {
+  onChoose(key: string, reacted: boolean): void
+  reactions?: readonly MatrixReaction[]
+}) {
+  const copy = useChatCopy()
+  const emojiCopy = useEmojiPickerCopy()
+  // Mattermost's and Slack's full picker opens from the last button of the quick row.
+  const [full, setFull] = useState(false)
+  const mine = new Set((reactions ?? []).filter(reaction => reaction.own).map(reaction => reaction.key))
+  const choose = (key: string) => {
+    setFull(false)
+    onChoose(key, !mine.has(key))
+  }
+
+  if (full) {
+    return <div className="p-1"><MatrixEmojiPicker chosen={mine} onPick={choose} /></div>
+  }
+
+  return (
+    <div aria-label={copy.react} className="flex items-center gap-0.5" role="group">
+      {MATRIX_QUICK_REACTIONS.map(key => (
+        <button
+          aria-label={copy.reactWith(key)}
+          aria-pressed={mine.has(key)}
+          className="grid size-8 place-items-center rounded-(--atum-r-control) text-lg leading-none transition-transform duration-100 hover:scale-110 hover:bg-(--atum-hover) aria-pressed:bg-(--atum-pressed) motion-reduce:transition-none motion-reduce:hover:scale-100"
+          key={key}
+          onClick={() => choose(key)}
+          type="button"
+        >
+          <span aria-hidden>{key}</span>
+        </button>
+      ))}
+      <button
+        aria-label={emojiCopy.moreReactions}
+        className="grid size-8 place-items-center rounded-(--atum-r-control) text-(--atum-ink-muted) hover:bg-(--atum-hover) hover:text-(--atum-ink)"
+        data-matrix-more-reactions
+        onClick={() => setFull(true)}
+        type="button"
+      >
+        {/* Slack's "add reaction": a smile with a small plus. */}
+        <span aria-hidden className="relative inline-grid">
+          <MoodSmile className="size-4" />
+          <Plus className="absolute -end-1 -bottom-1 size-2.5 rounded-full bg-(--ak-surface)" />
+        </span>
+      </button>
+    </div>
+  )
+}
+
 /** React: the quick reactions in a small popover. Each one toggles yours. `align`: the side
  * of the trigger the row lines up with (the end inside a message's toolbar, so it stays in the
  * transcript's column). */
@@ -131,23 +184,10 @@ export function MatrixReactionPicker({
   reactions?: readonly MatrixReaction[]
 }) {
   const copy = useChatCopy()
-  const emojiCopy = useEmojiPickerCopy()
   const [open, setOpen] = useState(false)
-  // Mattermost's and Slack's full picker opens from the last button of the quick row.
-  const [full, setFull] = useState(false)
-  const mine = new Set((reactions ?? []).filter(reaction => reaction.own).map(reaction => reaction.key))
-  const choose = (key: string) => {
-    setOpen(false)
-    setFull(false)
-    onReact(key, !mine.has(key))
-  }
 
   return (
-    <Popover onOpenChange={value => {
-      setOpen(value)
-
-      if (!value) {setFull(false)}
-    }} open={open}>
+    <Popover onOpenChange={setOpen} open={open}>
       <Tip label={copy.react}>
         <PopoverTrigger asChild>
           <Button
@@ -169,37 +209,13 @@ export function MatrixReactionPicker({
         onOpenAutoFocus={event => event.preventDefault()}
         side="top"
       >
-        {full ? (
-          <div className="p-1"><MatrixEmojiPicker chosen={mine} onPick={choose} /></div>
-        ) : (
-          <div aria-label={copy.react} className="flex items-center gap-0.5" role="group">
-            {MATRIX_QUICK_REACTIONS.map(key => (
-              <button
-                aria-label={copy.reactWith(key)}
-                aria-pressed={mine.has(key)}
-                className="grid size-8 place-items-center rounded-(--atum-r-control) text-lg leading-none transition-transform duration-100 hover:scale-110 hover:bg-(--atum-hover) aria-pressed:bg-(--atum-pressed) motion-reduce:transition-none motion-reduce:hover:scale-100"
-                key={key}
-                onClick={() => choose(key)}
-                type="button"
-              >
-                <span aria-hidden>{key}</span>
-              </button>
-            ))}
-            <button
-              aria-label={emojiCopy.moreReactions}
-              className="grid size-8 place-items-center rounded-(--atum-r-control) text-(--atum-ink-muted) hover:bg-(--atum-hover) hover:text-(--atum-ink)"
-              data-matrix-more-reactions
-              onClick={() => setFull(true)}
-              type="button"
-            >
-              {/* Slack's "add reaction": a smile with a small plus. */}
-              <span aria-hidden className="relative inline-grid">
-                <MoodSmile className="size-4" />
-                <Plus className="absolute -end-1 -bottom-1 size-2.5 rounded-full bg-(--ak-surface)" />
-              </span>
-            </button>
-          </div>
-        )}
+        <ReactionPickerContent
+          onChoose={(key, reacted) => {
+            setOpen(false)
+            onReact(key, reacted)
+          }}
+          reactions={reactions}
+        />
       </PopoverContent>
     </Popover>
   )
@@ -573,7 +589,8 @@ export function MatrixMessageMenu({
 }) {
   const copy = useChatCopy()
   const inContextMenu = useContext(ContextMenuScope)
-  const [confirming, setConfirming] = useState<'delete' | 'report' | null>(null)
+  // Mount a row's dialog on its first request, then let Radix own closing and focus restoration.
+  const [confirming, setConfirming] = useState<'delete' | 'report' | 'closed'>()
   const { link, onEdit, onFindAnswer, onForward, onMarkUnread, onPin, onRetry, readAloud, saved, text, toCard } = items
   const { react } = items
 
@@ -628,13 +645,13 @@ export function MatrixMessageMenu({
           <MatrixMessageMenuItems {...menuItems} surface="context" />
         </ContextMenuContent>
       )}
-      {onDelete && (
+      {onDelete && confirming !== undefined && (
         <ConfirmDialog
           cancelLabel={copy.cancel}
           confirmLabel={copy.delete}
           description={deleteNote ? `${copy.deleteMessageBody} ${deleteNote}` : copy.deleteMessageBody}
           destructive
-          onClose={() => setConfirming(null)}
+          onClose={() => setConfirming('closed')}
           onConfirm={async () => {
             try {
               await onDelete()
@@ -646,10 +663,10 @@ export function MatrixMessageMenu({
           title={copy.deleteMessageTitle}
         />
       )}
-      {onReport && (
+      {onReport && confirming !== undefined && (
         <MatrixReportDialog
           body={copy.reportBody}
-          onOpenChange={value => !value && setConfirming(null)}
+          onOpenChange={value => !value && setConfirming('closed')}
           onReport={onReport}
           open={confirming === 'report'}
           title={copy.reportTitle}
@@ -775,9 +792,7 @@ export function matrixFileSize(bytes: number, locale: string): string {
         ? [Math.max(1, Math.round(bytes / 1024)), 'kilobyte']
         : [Math.round((bytes / (1024 * 1024)) * 10) / 10, 'megabyte']
 
-  return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short', maximumFractionDigits: 1 }).format(
-    value
-  )
+  return formatFileUnit(value, locale, unit, 1)
 }
 
 /** A file: its name and size on a card, and Save (received) or Remove (staged). */

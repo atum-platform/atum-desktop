@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 import { $work } from '@/app/work/store'
 
@@ -39,12 +39,13 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
   latest.current = agents
 
   // Bound before the pass below (effects run in order), so each account reads its own record.
-  useEffect(() => {
+  useLayoutEffect(() => {
     bindFirstRunAccount(userId)
   }, [userId])
 
   const connectDone = progress?.phase === 'done'
-  const workView = work ? JSON.stringify(work.view) : ''
+  const workView = work?.view
+  const workPlansReady = work?.plansReady
   const planStatusRevision = work?.planStatusRevision
 
   useEffect(() => {
@@ -59,11 +60,11 @@ export function useFirstRunAutoPick(snapshot: Pick<MatrixSnapshot, 'agents' | 'i
       writeSubscription: bridge?.modelDestinations?.writeSubscription,
       agents: latest.current
     }).catch(() => undefined)
+  }, [userId, rosterKey, workView, workPlansReady, planStatusRevision, repick, enabled, connectDone])
 
-    if (connectDone) {
-      void loadAccountConnections()
-    }
-  }, [userId, rosterKey, workView, planStatusRevision, repick, enabled, connectDone])
+  useEffect(() => {
+    if (userId && connectDone) {void loadAccountConnections()}
+  }, [userId, connectDone])
 
   useEffect(() => {
     if (!userId) {

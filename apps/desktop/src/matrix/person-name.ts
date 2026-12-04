@@ -179,3 +179,29 @@ export function matrixPersonLine(userId: string, context: MatrixPeopleContext): 
     ? `${label.name} (${label.address})`
     : label.name
 }
+
+/**
+ * Display name for an active typing indicator: uses the member's display name when present and
+ * falls back to `context.unnamed` for unnamed remote users so raw federated Matrix IDs never leak
+ * into typing bubbles or accessible labels.
+ */
+export function matrixTypingPersonName(userId: string, context: MatrixPeopleContext): string {
+  const member = context.members?.find(value => value.userId === userId) ?? { userId, name: '' }
+  const name = matrixPersonName(member.name, userId)
+
+  if (name) {
+    return name
+  }
+
+  if (isRemoteMatrixUser(userId, context.ownerUserId)) {
+    return context.unnamed
+  }
+
+  return matrixPersonLabel({
+    handle: context.handles?.[userId],
+    name: member.name,
+    ownerUserId: context.ownerUserId,
+    unnamed: context.unnamed,
+    userId
+  }).name
+}

@@ -12,6 +12,7 @@ import { IndexedDBStore } from 'matrix-js-sdk/lib/store/indexeddb'
 import type { MatrixRoom } from '../../../apps/desktop/shared/matrix'
 import { plainAgentRoom } from '../../../apps/desktop/shared/matrix-assistant-room'
 import { createMatrixSyncHealth, matrixSyncTokenRefused } from '../../../apps/desktop/shared/matrix-sync-health'
+import { matrixRoomTypingUserIds } from '../../../apps/desktop/shared/matrix-typing'
 import { BoundDevice } from './session'
 import { BrowserFailure } from './record'
 import type { BrowserChatMessage, BrowserChatSnapshot } from './chat-types'
@@ -32,14 +33,18 @@ const quietLogger: Logger = {
   }
 }
 
-function roomProjection(room: Room): MatrixRoom {
+function roomProjection(room: Room, userId: string, ignored: ReadonlySet<string>): MatrixRoom {
+  const membership = room.getMyMembership()
+  const typing = matrixRoomTypingUserIds(room, userId, ignored)
+
   return {
     id: room.roomId,
     name: room.name || 'Atum',
-    membership: room.getMyMembership(),
+    membership,
     encrypted: room.hasEncryptionStateEvent(),
     plainAgent: plainAgentRoom(room),
-    roomType: room.getType()
+    roomType: room.getType(),
+    ...(typing.length ? { typing } : {})
   }
 }
 
@@ -140,24 +145,23 @@ export function startChatRuntime(device: BoundDevice, publish: (value: BrowserCh
     if (stopped || !client || !identity) return
     const room = selectedRoom()
     const events = room?.getLiveTimeline().getEvents().slice(-visibleEvents) ?? []
+    const { userId } = identity
+    const ignored = new Set(client.getIgnoredUsers())
+    const rooms = client
+      .getRooms()
+      .filter(value => ['join', 'invite'].includes(value.getMyMembership()))
+      .map(value => roomProjection(value, userId, ignored))
     publish({
       state,
       identity,
-      rooms: client
-        .getRooms()
-        .filter(value => ['join', 'invite'].includes(value.getMyMembership()))
-        .map(roomProjection),
+      rooms,
       roomId: room?.roomId ?? null,
       messages: room
         ? events
-            .map(event => messageProjection(event, identity!.userId))
+            .map(event => messageProjection(event, userId))
             .filter((value): value is BrowserChatMessage => value !== null)
         : [],
-      typing:
-        room
-          ?.getJoinedMembers()
-          .filter(member => member.userId !== identity!.userId && member.typing)
-          .map(member => member.userId) ?? [],
+      typing: room ? rooms.find(value => value.id === room.roomId)?.typing ?? [] : [],
       error: state === 'error' ? 'matrix_signed_out' : null
     })
   }

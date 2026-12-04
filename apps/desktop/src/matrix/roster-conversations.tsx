@@ -3,7 +3,6 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useState } from '
 
 import { AppCatalogAvatar, AppCatalogRow } from '@/app/atum/app-catalog-presentation'
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
-import { AtumAtom } from '@/components/brand/atum-atom'
 import { StatusDot, type StatusTone } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -42,10 +41,11 @@ import { FounderProfileSheet } from './founder/profile-sheet'
 import { useLaunchCopy } from './launch-copy'
 import { MatrixMemberAvatar } from './member-avatar'
 import { matrixDateTime, matrixRosterTime } from './message-time'
-import { directPartner } from './people'
+import { directPartner, knownPeople } from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
 import { chatRowHandle, personHandleText } from './person-handle-line'
-import { useMatrixHandles } from './person-handles'
+import { useMatrixChatPeople, useMatrixHandles } from './person-handles'
+import { isRemoteMatrixUser, matrixPersonName, matrixTypingPersonName, validMatrixHandle } from './person-name'
 import { MatrixProfileAvatar } from './profile-avatar'
 import { type MatrixReadinessAction, matrixReadinessCopy, type MatrixReadinessShellCopy } from './readiness-copy'
 import { sortConversations } from './room-navigation'
@@ -69,9 +69,10 @@ import {
   matrixRosterBadge,
   matrixRosterPreview
 } from './roster-preview'
-import { matrixAgentWorkingRow, matrixWorkingRooms, matrixWorkingStep } from './roster-working'
+import { matrixAgentWorkingRow, matrixWorkingRooms, roomTypingUsers } from './roster-working'
 import { openMatrixTopUp } from './store/top-up'
 import { runMatrixCommand } from './text-document-actions'
+import { formatMatrixTypingLabel, formatMatrixTypingNames, RosterTypingIndicator } from './typing-indicator'
 import { useWorkingCopy } from './working-copy'
 
 interface MatrixRosterConversationsProps {
@@ -137,23 +138,6 @@ function useMinuteClock() {
   return now
 }
 
-/** An assistant at work: Atum's atom in the time's place, with its words for a tip and a
- * screen reader (launch night). */
-function RosterWorking({ id, label }: { id?: string; label: string }) {
-  return (
-    <Tip label={label}>
-      <span
-        className="grid size-4 shrink-0 place-items-center self-center text-(--atum-ink-muted)"
-        data-roster-working
-        id={id}
-      >
-        <AtumAtom className="size-3.5" />
-        <span className="sr-only">{label}</span>
-      </span>
-    </Tip>
-  )
-}
-
 interface RosterLinesProps {
   /** Drawn right after the name, never cut off with it: a verification mark. */
   adornment?: ReactNode
@@ -180,14 +164,11 @@ interface RosterLinesProps {
   titleClassName?: string
   /** The roster clock's minute, so "14:32" becomes "Mon" once the day turns. */
   now?: number
-  /** Who is at work here, when an assistant's turn is running: the atom takes the time's place. */
-  working?: string
-  /** The current step replaces the stale latest-message preview while work is running. */
-  workingPreview?: string
-  workingId?: string
+  /** Compact inline three-dot typing indicator replacing the second-line preview while active. */
+  typingIndicator?: ReactNode
 }
 
-/** A chat's row: name and time on top, its latest message and badge under them (Telegram). */
+/** A chat's row: name and time on top, its latest message (or typing indicator) and badge under them. */
 function RosterLines({
   adornment,
   at,
@@ -202,9 +183,7 @@ function RosterLines({
   previewId,
   title,
   titleClassName,
-  working,
-  workingPreview,
-  workingId
+  typingIndicator
 }: RosterLinesProps) {
   const { locale } = useI18n()
   const conversation = useConversationCopy()
@@ -212,10 +191,7 @@ function RosterLines({
   const unread = badge !== null
   const time = at === undefined ? undefined : matrixRosterTime(at, locale, now)
 
-  // The latest message's time at the top right; an assistant at work shows its atom there instead.
-  const clock = working ? (
-    <RosterWorking id={workingId} label={working} />
-  ) : time ? (
+  const clock = time ? (
     <time
       className="shrink-0 text-(length:--atum-t-label) leading-(--atum-lh-label) text-(--atum-ink-muted) tabular-nums"
       data-roster-time
@@ -270,16 +246,22 @@ function RosterLines({
         )}
         {clock}
       </span>
-      {(place || workingPreview || preview || badge || muted || invited) && (
+      {(place || typingIndicator || preview || badge || muted || invited) && (
         <span className="flex min-h-(--atum-unread-pill) min-w-0 items-center gap-1.5">
-          <span
-            className="min-w-0 flex-1 truncate text-(length:--atum-t-body) leading-(--atum-lh-body) text-(--atum-ink-muted)"
-            data-person-handle={previewHandle && !workingPreview ? '' : undefined}
-            data-roster-preview
-            id={previewId}
-          >
-            {workingPreview ?? preview}
-          </span>
+          {typingIndicator ? (
+            <span className="flex min-w-0 flex-1 items-center" data-roster-preview>
+              {typingIndicator}
+            </span>
+          ) : (
+            <span
+              className="min-w-0 flex-1 truncate text-(length:--atum-t-body) leading-(--atum-lh-body) text-(--atum-ink-muted)"
+              data-person-handle={previewHandle ? '' : undefined}
+              data-roster-preview
+              id={previewId}
+            >
+              {preview}
+            </span>
+          )}
           {marks}
           {place && (
             // As wide as a one-digit badge, so every assistant's icon keeps one right edge.
@@ -379,8 +361,7 @@ function MatrixRoomRow({
   selected,
   snapshot,
   subtitle,
-  working,
-  workingPreview,
+  typing,
   ...data
 }: {
   /** After the name; by default the mark of the person a direct chat is with, when Atum marks them. */
@@ -409,10 +390,8 @@ function MatrixRoomRow({
   snapshot: MatrixSnapshot
   /** A stand-in second line in place of the latest message (a company channel's company). */
   subtitle?: string
-  /** Whose turn is running in this chat, when one is. */
-  working?: string
-  /** The assistant's current step while this chat is running. */
-  workingPreview?: string
+  /** Active typing/working indicator to show in place of the preview text. */
+  typing?: { label: string; names?: string }
   [key: `data-${string}`]: string | undefined
 }) {
   const { locale, t } = useI18n()
@@ -433,16 +412,16 @@ function MatrixRoomRow({
   const partner = snapshot.identity ? directPartner(room, snapshot.identity.userId) : undefined
   const tier = partner ? accountVerificationTier(snapshot.officialAccounts, partner) : null
   const mark = adornment ?? (tier ? <VerifiedMark tier={tier} /> : undefined)
-  const previewId = preview ? `${ids}-preview` : undefined
+  const showTyping = Boolean(typing && !searching && !subtitle && room.membership === 'join')
+  const typingId = showTyping ? `${ids}-typing` : undefined
+  const previewId = !showTyping && preview ? `${ids}-preview` : undefined
   const badgeId = badge ? `${ids}-badge` : undefined
   const pinnedId = room.favourite ? `${ids}-pinned` : undefined
   // Low priority shows only where the chat sits (last), as Pin does (first); a reader hears it.
   const lowId = room.lowPriority && !room.favourite ? `${ids}-low` : undefined
-  const workingId = working ? `${ids}-working` : undefined
 
   // Element's row: the face, the name (bold while unread) and when it last spoke, then one
-  // line of its latest message with the badge. Right-click, the context-menu key or a long
-  // press opens the chat's actions.
+  // line of its latest message (or compact typing indicator) with the badge.
   return (
     <RosterRoomMenu fail={fail} profile={profile} room={room} snapshot={snapshot} title={title}>
       <div
@@ -453,7 +432,7 @@ function MatrixRoomRow({
       >
         <button
           aria-current={selected ? 'page' : undefined}
-          aria-describedby={[pinnedId, lowId, workingId, previewId, badgeId].filter(Boolean).join(' ') || undefined}
+          aria-describedby={[pinnedId, lowId, typingId, previewId, badgeId].filter(Boolean).join(' ') || undefined}
           aria-label={title}
           className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-[inherit] ps-2 pe-2 text-left"
           data-roster-row
@@ -495,9 +474,11 @@ function MatrixRoomRow({
                 )}
               </>
             }
-            working={working}
-            workingId={workingId}
-            workingPreview={workingPreview}
+            typingIndicator={
+              showTyping && typing ? (
+                <RosterTypingIndicator id={typingId} label={typing.label} names={typing.names} />
+              ) : undefined
+            }
           />
         </button>
       </div>
@@ -522,7 +503,8 @@ function MatrixAppBotRow({
   pending,
   room,
   searchHandle,
-  selected
+  selected,
+  typing = false
 }: {
   app: AppDescriptor & { bot: NonNullable<AppDescriptor['bot']> }
   disabled: boolean
@@ -536,6 +518,8 @@ function MatrixAppBotRow({
   /** During roster search, identify the public bot account under its display name. */
   searchHandle?: string
   selected: boolean
+  /** True while the bot is typing (`m.typing`) in its room. */
+  typing?: boolean
 }) {
   const chat = useChatCopy()
   const roster = useRosterCopy()
@@ -546,7 +530,9 @@ function MatrixAppBotRow({
   // A bot that is not up says so; otherwise its chat's latest message, else nothing.
   const state = app.bot.state === 'active' ? undefined : appChatCopy(locale).botRowState[app.bot.state]
   const preview = pending ?? (searchHandle ? `@${searchHandle.replace(/^@/u, '')}` : state ?? latest)
-  const previewId = preview ? `${ids}-preview` : undefined
+  const showTyping = Boolean(typing && !pending && !searchHandle && !state)
+  const typingId = showTyping ? `${ids}-typing` : undefined
+  const previewId = !showTyping && preview ? `${ids}-preview` : undefined
   const badgeId = badge ? `${ids}-badge` : undefined
   const tier = appVerificationTier(app)
 
@@ -560,7 +546,7 @@ function MatrixAppBotRow({
         <button
           aria-busy={pending ? true : undefined}
           aria-current={selected ? 'page' : undefined}
-          aria-describedby={[previewId, badgeId].filter(Boolean).join(' ') || undefined}
+          aria-describedby={[typingId, previewId, badgeId].filter(Boolean).join(' ') || undefined}
           aria-label={app.bot.display_name}
           className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-[inherit] ps-2 pe-2 text-left"
           data-roster-row
@@ -593,6 +579,11 @@ function MatrixAppBotRow({
             preview={preview}
             previewId={previewId}
             title={app.bot.display_name}
+            typingIndicator={
+              showTyping ? (
+                <RosterTypingIndicator id={typingId} label={chat.typingOne(app.bot.display_name)} />
+              ) : undefined
+            }
           />
         </button>
       </div>
@@ -1048,6 +1039,73 @@ export function MatrixRosterConversations({
   const now = useMinuteClock()
   const workingCopy = useWorkingCopy()
   const workingRooms = matrixWorkingRooms(snapshot)
+  const openRoomPeople = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
+  const knownPeopleNames = new Map(knownPeople(snapshot).map(person => [person.userId, person.name] as const))
+  const appBotNames = new Map(
+    (snapshot.apps?.apps ?? []).flatMap(app => (app.bot ? [[app.bot.user_id, app.bot.display_name] as const] : []))
+  )
+  const agentNames = new Map(
+    (snapshot.agents ?? []).map(agent => [agent.userId, matrixRosterAgentName(agent, t.matrixShell.assistantName)] as const)
+  )
+
+  const roomTyping = (
+    room: MatrixRoom,
+    title: string,
+    workingLabel?: string
+  ): { label: string; names?: string } | undefined => {
+    const typingUsers = room.membership === 'join' ? roomTypingUsers(room, snapshot) : []
+
+    if (typingUsers.length === 0) {
+      return workingLabel ? { label: workingLabel } : undefined
+    }
+
+    if (room.direct || room.assistant || Boolean(room.appBot)) {
+      return { label: chat.typingOne(title) }
+    }
+
+    const knownNames: string[] = []
+    const accessibleNames: string[] = []
+
+    for (const userId of typingUsers) {
+      const remoteUser = isRemoteMatrixUser(userId, snapshot.identity?.userId)
+      const openMember = room.id === snapshot.roomId ? snapshot.members?.find(member => member.userId === userId) : undefined
+      const verifiedHandle = !remoteUser ? validMatrixHandle(handles[userId]) : undefined
+      const knownPersonName = matrixPersonName(knownPeopleNames.get(userId), userId)
+
+      const knownName =
+        appBotNames.get(userId) ??
+        agentNames.get(userId) ??
+        (openMember ? matrixPersonName(openMember.name, userId) : undefined) ??
+        knownPersonName ??
+        (verifiedHandle ? `@${verifiedHandle}` : undefined)
+
+      if (knownName) {
+        knownNames.push(knownName)
+      }
+
+      accessibleNames.push(
+        knownName ??
+          matrixTypingPersonName(userId, {
+            handles,
+            members: room.id === snapshot.roomId ? snapshot.members : undefined,
+            ownerUserId: snapshot.identity?.userId,
+            unnamed: openRoomPeople.unnamed
+          })
+      )
+    }
+
+    const compactNames =
+      knownNames.length === 0
+        ? undefined
+        : typingUsers.length > knownNames.length && knownNames.length <= 2
+          ? `${knownNames.join(', ')} +${typingUsers.length - knownNames.length}`
+          : formatMatrixTypingNames(knownNames, 2)
+
+    return {
+      label: formatMatrixTypingLabel(accessibleNames, chat, locale),
+      names: compactNames
+    }
+  }
 
   const selectRoom = (roomId: string) => {
     closeFounderDraft()
@@ -1162,9 +1220,9 @@ export function MatrixRosterConversations({
 
           const dotId = statusLine === dot.label ? undefined : `${ids}-${agent.principal}-dot`
           const workingRow = matrixAgentWorkingRow(agent, allRooms, [], workingRooms)
-          const workingId = workingRow === 'agent' ? `matrix-agent-working-${agent.principal}` : undefined
-          const workingRoom = allRooms.find(room => workingRooms.has(room.id))
-          const workingPreview = workingRoom ? matrixWorkingStep(snapshot, workingRoom.id) : undefined
+          const agentTyping = conversationRooms.some(room => roomTypingUsers(room, snapshot).length > 0)
+          const agentActive = !searching && !pausedHire && !accessEnded && (workingRow === 'agent' || agentTyping)
+          const workingId = agentActive ? `matrix-agent-working-${agent.principal}` : undefined
           // The row sums its conversation's badges and previews the chat its badge points at,
           // else its latest message (a fresh chat nobody wrote in has none).
           const badge = matrixRosterBadge(matrixAgentCounts(conversationRooms))
@@ -1208,7 +1266,9 @@ export function MatrixRosterConversations({
                     aria-busy={assistantOpening || undefined}
                     aria-current={here ? 'page' : undefined}
                     aria-describedby={
-                      [dotId, statusId, workingId, previewId, badgeId, placeId].filter(Boolean).join(' ') || undefined
+                      [dotId, !agentActive ? statusId : undefined, workingId, !agentActive ? previewId : undefined, badgeId, placeId]
+                        .filter(Boolean)
+                        .join(' ') || undefined
                     }
                     aria-label={name}
                     className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-[inherit] ps-2 pe-2 text-left"
@@ -1263,9 +1323,9 @@ export function MatrixRosterConversations({
                       preview={searchHandle ?? pausedHire?.[0] ?? statusLine ?? preview ?? agent.title}
                       previewId={statusId ?? previewId}
                       title={name}
-                      working={!searching && workingRow === 'agent' ? workingCopy.working(name) : undefined}
-                      workingId={workingId}
-                      workingPreview={!searching && workingRow === 'agent' ? workingPreview : undefined}
+                      typingIndicator={
+                        agentActive ? <RosterTypingIndicator id={workingId} label={chat.typingOne(name)} /> : undefined
+                      }
                     />
                   </button>
                   {status === 'agentUnavailable' && matrixAgentNeedsLocalSetup(agent, cloudOnly) && (
@@ -1330,11 +1390,17 @@ export function MatrixRosterConversations({
             selected={founder.id === snapshot.roomId}
             snapshot={snapshot}
             subtitle={searching && founderHandle ? `@${founderHandle.replace(/^@/u, '')}` : undefined}
+            typing={roomTyping(founder, founderCopy.name)}
           />
         )}
         {projectionAll.founder && <FounderProfileSheet fail={fail} onOpenChat={onOpen} snapshot={snapshot} />}
         {chatEntries.map(entry => {
           if (entry.kind === 'room') {
+            const roomTitle = matrixChatTitle(
+              entry.room,
+              { locale, untitled: t.atum.roster.untitledChat, chatOn: chat.chatOn },
+              now
+            )
             // A person's @handle is the second line while the chat is empty (who is this?) and
             // while searching (finding someone); once anyone has written, the latest message is.
             return <MatrixRoomRow
@@ -1348,8 +1414,11 @@ export function MatrixRosterConversations({
               searching={searching}
               selected={entry.room.id === snapshot.roomId}
               snapshot={snapshot}
-              working={workingRooms.has(entry.room.id) ? workingCopy.assistantWorking : undefined}
-              workingPreview={workingRooms.has(entry.room.id) ? matrixWorkingStep(snapshot, entry.room.id) : undefined}
+              typing={roomTyping(
+                entry.room,
+                roomTitle,
+                workingRooms.has(entry.room.id) ? workingCopy.assistantWorking : undefined
+              )}
             />
           }
           const { app, room } = entry
@@ -1373,6 +1442,7 @@ export function MatrixRosterConversations({
           // Sending there stays main's call (it re-checks the bot before a send).
           const readable = appDisabled(app) ? appBotReadableRoom(room) : undefined
           const blocked = !ready || Boolean(openingApp)
+          const visibleBotRoom = room && !room.appBot?.hidden ? room : undefined
 
           return (
             <MatrixAppBotRow
@@ -1387,6 +1457,7 @@ export function MatrixRosterConversations({
               room={room}
               searchHandle={searching ? handles[app.bot.user_id] ?? app.bot.handle : undefined}
               selected={appSelected(app)}
+              typing={Boolean(visibleBotRoom && roomTypingUsers(visibleBotRoom, snapshot).length > 0)}
             />
           )
         })}

@@ -113,7 +113,10 @@ actual.main()
         driver: 'acpRegistry', enabled: true, config: { source: 'local', commandPath: 'copilot', commandArgs: ['--acp'] }
       })
       expect(settings.providerInstances.kiro).toEqual({ driver: 'kiro', enabled: true })
-      expect(settings.providerInstances['openrouter-free']).toMatchObject({ driver: 'opencode', enabled: true })
+      const freeEnvironment = [{ name: 'OPENCODE_DISABLE_PROJECT_CONFIG', value: '1', sensitive: false }]
+      expect(settings.providerInstances['openrouter-free']).toMatchObject({
+        driver: 'opencode', enabled: true, environment: freeEnvironment
+      })
       expect(settings.providerInstances['atum-managed-delegated']).toBeUndefined()
       expect(settings.providerInstances['atum-relay-codex']).toBeUndefined()
       expect(settings.providerInstances['atum-managed'].environment.some((entry: { name: string }) => entry.name === 'HOME')).toBe(false)
@@ -132,6 +135,7 @@ actual.main()
       settings.providerInstances.opencode = disabledOpenCode
       settings.providerInstances.claudeAgent.config = { binaryPath: '/opt/example/bin/claude' }
       settings.providerInstances.antigravity.enabled = false
+      settings.providerInstances['openrouter-free'] = { driver: 'opencode', enabled: false, displayName: 'My Free provider' }
       settings.providerInstances.codex = { driver: 'pi', displayName: 'Custom Pi', enabled: false }
       settings.providerInstances['atum-managed-delegated'] = { driver: 'acpRegistry', enabled: true, showInPicker: true }
       settings.providerInstances['atum-relay-codex'] = { driver: 'opencode', enabled: true, showInPicker: true }
@@ -145,6 +149,9 @@ actual.main()
       expect(restarted.providerInstances.codex).toEqual(settings.providerInstances.codex)
       expect(restarted.providerInstances.claudeAgent.config).toEqual(settings.providerInstances.claudeAgent.config)
       expect(restarted.providerInstances.antigravity.enabled).toBe(false)
+      expect(restarted.providerInstances['openrouter-free']).toEqual({
+        ...settings.providerInstances['openrouter-free'], environment: freeEnvironment
+      })
       expect(restarted.providerInstances['atum-managed-delegated']).toBeUndefined()
       expect(restarted.providerInstances['atum-relay-codex']).toBeUndefined()
     } finally {

@@ -16,6 +16,7 @@ import {
 } from '../../shared/matrix'
 import { matrixAgentAnswersInCloud } from '../../shared/matrix-agent-actions'
 import { matrixFirstRunCopy } from '../../shared/matrix-first-run-copy'
+import { WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
 
 import { useAccountStepCopy } from './account-step-copy'
 import { useAppCopy } from './app-copy'
@@ -237,7 +238,7 @@ export const MATRIX_LAUNCH_START_WAIT_MS = 20_000
  * "keep Work loading behind loading screen in the beginning until it's up"). Work can start late on
  * a busy Mac, so after this the window opens and its model chips stay neutral until Work answers.
  */
-export const MATRIX_LAUNCH_WORK_WAIT_MS = 15_000
+export const MATRIX_LAUNCH_WORK_WAIT_MS = WORK_STARTUP_PLAN_WAIT_MS
 
 /**
  * `waitedMs`: how long this launch screen has been up (omitted means just shown). `workPlansReady`:
@@ -382,7 +383,7 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
   const [gone, setGone] = useState(false)
   const [flight, setFlight] = useState<LaunchFlight>()
   // The live eclipse where the window can draw it (WebGL), the CSS hero elsewhere; each has its
-  // own timing. A launch ready almost at once gets the eclipse's short finale.
+  // own timing. Warm launches and successful first-run launches use the eclipse's brief finale.
   const [eclipse] = useState(launchEclipseSupported)
   const [brief, setBrief] = useState(false)
   const [planSignInOpen, setPlanSignInOpen] = useState(false)
@@ -412,7 +413,9 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
       ? snapshot.agents.every(agent => matrixLaunchAgentReadiness(agent)?.phase === 'ready')
       : !snapshot.readiness || snapshot.readiness.phase === 'ready')
 
-  const passed = useRef(allPassed)
+  const firstRun = snapshot.firstRunWelcome === 'open'
+  const briefFirstRun = firstRun && workPlansReady && allPassed
+  const finaleFacts = useRef({ allPassed, briefFirstRun })
 
   // Nothing to wait for when the window first draws (a reload mid-session): open straight
   // to the chat. Every sign-in and cold start begins connecting, so it is shown.
@@ -428,7 +431,7 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
     Boolean(blocked || readiness?.code || readiness?.retryAt) ||
     legacy?.state === 'action_required'
 
-  const firstRunGettingReady = snapshot.firstRunWelcome === 'open' && !needsPerson
+  const firstRunGettingReady = firstRun && !needsPerson
 
   const stepIndex = Math.min(launchStepIndex({ ...snapshot, readiness }), LAUNCH_STEPS.length)
   // While it waits or stops, on the running step; once the window may open, what really passed.
@@ -453,8 +456,8 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
   }, [index])
 
   useEffect(() => {
-    passed.current = allPassed
-  }, [allPassed])
+    finaleFacts.current = { allPassed, briefFirstRun }
+  }, [allPassed, briefFirstRun])
 
   useEffect(() => {
     if (revealedAt !== null) {
@@ -565,14 +568,17 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
       return leaveThenReveal(REDUCED_LEAVE_MS)
     }
 
-    // A failed assistant or deferred retry releases the window without claiming
-    // that every check passed.
-    const short = eclipse && revealedAt !== null && Date.now() - revealedAt < ECLIPSE_TIMING.briefBeforeMs
+    const facts = finaleFacts.current
+    const warm = revealedAt !== null && Date.now() - revealedAt < ECLIPSE_TIMING.briefBeforeMs
+    // Give a fresh account the warm launch's brief choreography once every check passed.
+    const short = eclipse && (warm || facts.briefFirstRun)
     const litMs = eclipse ? eclipseFinaleMs(LAUNCH_ECLIPSE_DIRECTION, short) : LIT_MS
     const leaveMs = eclipse ? eclipseFlightMs(short) : LEAVE_MS
     setBrief(short)
 
-    if (!passed.current) {
+    // A failed assistant or deferred retry releases the window without claiming
+    // that every check passed.
+    if (!facts.allPassed) {
       setFlight(measureFlight(hero.current))
       setFinale('leaving')
 

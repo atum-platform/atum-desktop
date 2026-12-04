@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 
+import type { MatrixSnapshot } from '../../../shared/matrix'
+
 import type { MacKnowledgeSource, MacSourceConsentSnapshot } from './contract'
 
 const ACCOUNT_KEY = /^[0-9a-f]{64}$/u
@@ -282,18 +284,22 @@ export class MacSourcesConsentStore {
     return next
   }
 
-  /**
-   * A new account enables every prompt-free source; sources behind a macOS step start closed.
-   * Initialization is create-only so later publishes while the first-run ask is open never erase
-   * a saved choice, and an existing record (including any explicit off) is never rewritten.
-   */
-  initializeFirstRunDefaults(): MacSourceConsentSnapshot | null {
-    return this.initialize(false)
+  /** Initialize once the welcome record classifies the account. An existing record keeps its choices. */
+  initializeForWelcome(welcome: MatrixSnapshot['firstRunWelcome'], googleConnected: boolean): MacSourceConsentSnapshot | null {
+    const existing = welcome === 'done' || welcome === 'dismissed'
+    const initialized = welcome === 'open' || existing ? this.initialize(existing) : null
+
+    return initialized ?? this.initializeConnectedGoogle(googleConnected)
   }
 
-  /** Existing accounts retain the pre-first-run release's on-by-default posture, once classified. */
-  initializeExistingOpen(): MacSourceConsentSnapshot | null {
-    return this.initialize(true)
+  hasLocalConsent(): boolean {
+    const scope = this.validScope()
+
+    try {
+      return scope !== null && parse(this.storage.getItem(this.key(scope.accountKey))) !== null
+    } catch {
+      return false
+    }
   }
 
   /** Owner-approved upgrade assumption for a locally confirmed, already-connected Google account.
@@ -317,7 +323,7 @@ export class MacSourcesConsentStore {
     return this.set('google', true)
   }
 
-  private initialize(enabled: boolean): MacSourceConsentSnapshot | null {
+  private initialize(existing: boolean): MacSourceConsentSnapshot | null {
     const scope = this.validScope()
 
     if (!scope) {
@@ -330,7 +336,7 @@ export class MacSourcesConsentStore {
       return null
     }
 
-    const next = enabled ? on() : firstRun()
+    const next = existing ? on() : firstRun()
     this.storage.setItem(key, JSON.stringify({ version: STORE_VERSION, ...next }))
 
     const current = this.validScope()

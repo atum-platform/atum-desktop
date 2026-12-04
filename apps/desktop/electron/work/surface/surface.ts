@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises'
+
 import type { AccountConnectionsView } from '../../../shared/account-connections'
 import type { FirstRunLabels } from '../../../shared/first-run-labels'
 import type {
@@ -13,7 +15,7 @@ import type {
   WorkSidebarSnapshot,
   WorkSurfaceModeSnapshot
 } from '../../../shared/matrix-work'
-import { WORK_SETTINGS_PAGES } from '../../../shared/matrix-work'
+import { WORK_SETTINGS_PAGES, WORK_STARTUP_PLAN_WAIT_MS } from '../../../shared/matrix-work'
 import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 import type { WorkLocalPlan, WorkLocalPlanAction, WorkLocalPlanAuthAction, WorkLocalPlanStates } from '../../../shared/work-local-plans'
 import type { OwnerViewPort } from '../session/pairing'
@@ -27,7 +29,7 @@ import { projectWorkConsent, workPlanConnectPath } from './projection'
 /** The parts of one signed-in account's Work. Main builds them (lanes S, R, G) and hands them over. */
 export interface WorkSurfaceParts {
   relay?: {
-    readPlans(principal: string): Promise<WorkAgentPlans | null>
+    readPlans(principal: string, revision?: number): Promise<WorkAgentPlans | null>
     select(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort, expectedRevision?: number): Promise<WorkRelaySelection>
   }
   session: { openOwnerView(createView: (incarnation: WorkIncarnation) => Promise<OwnerViewPort>, signal: AbortSignal): Promise<OpenOwnerView> }
@@ -79,6 +81,10 @@ export interface WorkSurfaceOptions {
 const HEALTHY_RUN_MS = 60_000
 const PREWARM_CHECK_MS = 2_000
 const PREWARM_MAX_LOAD_WAIT_MS = 30_000
+const COLD_START_RETRY_MS = 250
+const COLD_START_RETRY_ERRORS = new Set([
+  'work_start_failed', 'work_desktop_control_unavailable', 'work_listener_unavailable'
+])
 
 const PROTONS: Record<WorkAccess, MatrixWorkProjection['protons']> = {
   allowed: 'ok',
@@ -106,6 +112,8 @@ export class WorkSurface {
   private planLimits: MatrixWorkProjection['planLimits']
   private generation = 0
   private planStatusRevision = 0
+  private planReadRevision = 0
+  private planAccessWrites = 0
   private navigationRequest = 0
   /** T3’s own provider setup screen, opened once the view is painted. */
   private pendingPath: string | undefined
@@ -124,6 +132,7 @@ export class WorkSurface {
     this.planLimits = undefined
     this.cancelRecovery()
     this.generation++
+    this.planReadRevision++
     this.closeView()
     this.parts = parts
     this.beginNavigation()
@@ -131,25 +140,32 @@ export class WorkSurface {
     this.protons = 'unknown'
     this.publish()
 
-    if (parts) {this.schedulePrewarm(performance.now() + PREWARM_MAX_LOAD_WAIT_MS)}
+    if (parts) {this.schedulePrewarm(performance.now() + PREWARM_MAX_LOAD_WAIT_MS, 0)}
   }
 
   /** One hidden owner view, using the same pairing, account teardown and crash recovery as a visible open. */
-  private schedulePrewarm(loadDeadline: number): void {
+  private schedulePrewarm(loadDeadline: number, delayMs: number): void {
     clearTimeout(this.prewarmTimer)
     this.prewarmTimer = setTimeout(() => {
       if (!this.parts?.enabled()) {return}
 
       if (this.options.canPrewarm?.() === false ||
           (performance.now() < loadDeadline && this.options.isHostBusy?.())) {
-        this.schedulePrewarm(loadDeadline)
+        this.schedulePrewarm(loadDeadline, PREWARM_CHECK_MS)
 
         return
       }
 
       void this.open()
-    }, PREWARM_CHECK_MS)
+    }, delayMs)
     this.prewarmTimer.unref?.()
+  }
+
+  /** A verified first welcome needs the catalog before the startup wait expires. */
+  startForFirstRun(): void {
+    if (this.phase === 'idle' && this.parts?.enabled() && this.options.canPrewarm?.() !== false) {
+      void this.open()
+    }
   }
 
   projection(): MatrixWorkProjection | null {
@@ -172,6 +188,7 @@ export class WorkSurface {
 
   planStatusChanged(): void {
     this.planStatusRevision++
+    this.planReadRevision++
     this.publish()
   }
 
@@ -191,7 +208,9 @@ export class WorkSurface {
 
   async readAgentPlans(principal: string): Promise<WorkAgentPlans | null> {
     const generation = this.generation
-    const plans = await this.parts?.relay?.readPlans(principal)
+    // Reads during an access change each take their own snapshot.
+    const revision = this.planAccessWrites ? ++this.planReadRevision : this.planReadRevision
+    const plans = await this.parts?.relay?.readPlans(principal, revision)
 
     return generation === this.generation ? plans ?? null : null
   }
@@ -384,25 +403,40 @@ export class WorkSurface {
   }
 
   /** Express opt-in: the owner named these assistants and Macs. Main sends nothing the page did not name. */
-  async setPlanConsent(input: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent> {
+  async setPlanConsent(input: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>> {
     const parts = this.parts
     const consent = this.consentDoor()
-    await consent.set({ ...(plan ? { provider: plan } : {}), agents: input.agents, devices: input.macs, alsoWhenScheduled: input.alsoWhenScheduled })
-    if (this.parts !== parts) {throw new Error('work_account_changed')}
+    const receipt = await this.changePlanAccess(() => consent.set({
+      ...(plan ? { provider: plan } : {}), agents: input.agents, devices: input.macs, alsoWhenScheduled: input.alsoWhenScheduled
+    }))
 
-    return this.readPlanConsent(plan)
+    if (this.parts !== parts) {throw new Error('work_account_changed')}
+    if (receipt.state !== 'on') {throw new Error('work_consent_not_confirmed')}
+
+    return { state: receipt.state }
   }
 
-  async revokePlanConsent(plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent> {
+  async revokePlanConsent(plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>> {
     const parts = this.parts
     const consent = this.consentDoor()
-
-    if (plan) {await consent.revoke(plan)}
-    else {await consent.revoke()}
+    const receipt = await this.changePlanAccess(() => plan ? consent.revoke(plan) : consent.revoke())
 
     if (this.parts !== parts) {throw new Error('work_account_changed')}
+    if (receipt.state !== 'off') {throw new Error('work_consent_not_confirmed')}
 
-    return this.readPlanConsent(plan)
+    return { state: receipt.state }
+  }
+
+  private async changePlanAccess<T>(write: () => Promise<T>): Promise<T> {
+    this.planAccessWrites++
+    this.planReadRevision++
+
+    try {
+      return await write()
+    } finally {
+      this.planAccessWrites--
+      this.planReadRevision++
+    }
   }
 
   /**
@@ -424,7 +458,7 @@ export class WorkSurface {
     }
 
     try {
-      await this.options.setWork?.(on)
+      await this.changePlanAccess(async () => this.options.setWork?.(on))
     } finally {
       this.publish()
     }
@@ -541,24 +575,37 @@ export class WorkSurface {
 
     let outcome: OpenOwnerView
 
+    const open = () => parts.session.openOwnerView(async incarnation => {
+      if (signal.aborted || !parts.enabled()) {throw new Error('work_open_cancelled')}
+
+      const view = await this.options.createView(incarnation, signal, guest => {
+        this.guest = guest
+        this.publish()
+      })
+
+      if (signal.aborted || !parts.enabled()) {
+        view.close()
+        throw new Error('work_open_cancelled')
+      }
+
+      this.view = view
+
+      return view
+    }, signal)
+
     try {
-      outcome = await parts.session.openOwnerView(async incarnation => {
-        if (signal.aborted || !parts.enabled()) {throw new Error('work_open_cancelled')}
+      outcome = await open().catch(async (error: unknown) => {
+        if (this.view || this.recovering || signal.aborted ||
+            Date.now() - startedAt + COLD_START_RETRY_MS >= WORK_STARTUP_PLAN_WAIT_MS ||
+            !(error instanceof Error) || !COLD_START_RETRY_ERRORS.has(error.message)) {throw error}
 
-        const view = await this.options.createView(incarnation, signal, guest => {
-          this.guest = guest
-          this.publish()
-        })
+        // Keep the first plan decision pending while giving the stopped process one fresh start.
+        await delay(COLD_START_RETRY_MS, undefined, { signal })
+        if (generation !== this.generation || !parts.enabled()) {throw error}
 
-        if (signal.aborted || !parts.enabled()) {
-          view.close()
-          throw new Error('work_open_cancelled')
-        }
-
-        this.view = view
-
-        return view
-      }, signal)
+        this.options.log?.('[atum-work] retrying_cold_start')
+        return open()
+      })
     } catch (error) {
       outcome = { state: 'failed', reason: (error as { code?: string }).code ?? 'open_failed' }
     }

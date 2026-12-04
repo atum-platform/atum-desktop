@@ -22,6 +22,7 @@ import type { WorkSessionPaths } from '../session/paths'
 import type { PinHost } from '../session/update'
 
 import { recordWorkBillingUnit, type WorkBillingUnit } from './billing'
+import { workCompileCacheEnvironment } from './compile-cache'
 import {
   WORK_DELIVERABLE_OPEN_CHANNEL,
   WORK_DELIVERABLE_STATUS_CHANNEL,
@@ -46,6 +47,7 @@ interface Account {
 interface WorkHostOptions {
   log?(phase: string, ms: number): void
   resources: string
+  compileCache?(resources: string): string | undefined
   surfaceModeChanged?(snapshot: WorkSurfaceModeSnapshot | null): void
   sidebarChanged?(snapshot: WorkSidebarSnapshot | null): void
   attentionChanged?(snapshot: WorkAttentionSnapshot | null): void
@@ -174,6 +176,7 @@ export class WorkHost {
       process: new WorkSidecar({
         account,
         resources,
+        compileCache: this.options.compileCache?.(resources),
         log: this.options.log,
         prepare: this.options.prepare,
         ready: this.options.ready,
@@ -216,7 +219,10 @@ export class WorkHost {
   authTools(paths: WorkSessionPaths, resources = this.binding?.resources ?? this.options.resources) {
     return {
       executable: join(resources, 'work-runtime', 't3'),
-      environment: workRuntimeEnvironment(paths.work, resources)
+      environment: {
+        ...workRuntimeEnvironment(paths.work, resources),
+        ...workCompileCacheEnvironment(this.options.compileCache?.(resources))
+      }
     }
   }
 

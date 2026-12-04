@@ -1,9 +1,13 @@
+import { setTimeout as delay } from 'node:timers/promises'
+
 import { ATUM_WORK_MODEL, ATUM_WORK_PROVIDER } from '../sidecar/process'
 
 import { pickWorkSubscription } from './plan-capabilities'
-import { type OwnerFetch, workOwnerSocketUrl } from './provider-config'
+import { type OwnerFetch, WORK_PROVIDER_REFRESH, workOwnerSocketUrl } from './provider-config'
 
 const atum = { instanceId: ATUM_WORK_PROVIDER, model: ATUM_WORK_MODEL }
+const SUBSCRIBE_ID = '1'
+const REFRESH_ID = '2'
 type Selection = typeof atum
 
 function sameModel(value: unknown, expected: Selection): boolean {
@@ -27,37 +31,55 @@ interface RpcFrame {
   _tag: string
   requestId?: string
   values?: ConfigEvent[]
-  exit?: { _tag: string; value?: Config['settings'] }
+  exit?: { _tag: string; value?: { defaultModelSelection?: unknown; providers?: unknown } }
 }
 
-/** Follow the paired owner's native provider catalog. Write only the environment default through T3's settings RPC. */
-export async function watchWorkModelDefault(
+/** Refresh and watch the paired owner's native catalog on the same T3 connection. */
+export function watchWorkModelDefault(
   origin: string, owner: OwnerFetch, signal: AbortSignal, current: () => boolean, onProviders?: (providers: unknown[]) => void
-): Promise<void> {
-  try {
-    const url = await workOwnerSocketUrl(origin, owner, signal)
+): { ready: Promise<void>; refresh: Promise<unknown[] | undefined> } {
+  let markReady!: () => void
+  let markRefresh!: (providers: unknown[] | undefined) => void
+  const ready = new Promise<void>(resolve => {markReady = resolve})
+  const refresh = new Promise<unknown[] | undefined>(resolve => {markRefresh = resolve})
+  let automatic: Selection = atum
 
-    if (!url || signal.aborted || !current()) {return}
-
-    await new Promise<void>(resolve => {
+  const watch = (url: URL, canRetry: boolean) =>
+    new Promise<boolean>(resolve => {
       const socket = new WebSocket(url)
-      // Slow provider probes continue in the background once the owner view is ready.
-      const timer = setTimeout(resolve, 2_000)
-      let automatic: Selection = atum
+      const viewTimer = setTimeout(markReady, 2_000)
+      const refreshTimer = setTimeout(() => {
+        if (canRetry) {close()} else {finishRefresh(undefined)}
+      }, WORK_PROVIDER_REFRESH.timeoutMs)
       let saved: unknown
       let providers: unknown
-      let requestId = 1
+      let requestId = 2
       let writing: { id: string; selection: Selection } | undefined
+      let defaultWriteAllowed = true
+      let streamFinished = false
+      let refreshFinished = false
+      let closed = false
 
-      const ready = () => {
-        clearTimeout(timer)
-        resolve()
+      const viewReady = () => {
+        clearTimeout(viewTimer)
+        markReady()
+      }
+
+      const finishRefresh = (result: unknown[] | undefined) => {
+        clearTimeout(refreshTimer)
+        refreshFinished = true
+        markRefresh(result)
+        if (streamFinished) {close()}
       }
 
       const close = () => {
+        if (closed) {return}
+        closed = true
         signal.removeEventListener('abort', close)
-        ready()
+        clearTimeout(refreshTimer)
+        viewReady()
         socket.close()
+        resolve(refreshFinished)
       }
 
       const request = (id: string, tag: string, payload: object) => {
@@ -65,11 +87,11 @@ export async function watchWorkModelDefault(
       }
 
       const reconcile = () => {
-        if (writing || !Array.isArray(providers)) {return}
+        if (!defaultWriteAllowed || writing || !Array.isArray(providers)) {return}
         const next = pickWorkSubscription(providers) ?? atum
 
         if (!sameModel(saved, automatic) || sameModel(saved, next)) {
-          ready()
+          viewReady()
 
           return
         }
@@ -80,15 +102,17 @@ export async function watchWorkModelDefault(
 
       signal.addEventListener('abort', close, { once: true })
       socket.addEventListener('open', () => {
-        request('1', 'subscribeServerConfig', { workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true })
+        if (signal.aborted || !current()) {return close()}
+        request(SUBSCRIBE_ID, 'subscribeServerConfig', { workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true })
+        request(REFRESH_ID, WORK_PROVIDER_REFRESH.tag, WORK_PROVIDER_REFRESH.payload)
       }, { once: true })
       socket.addEventListener('message', event => {
-        if (!current() || typeof event.data !== 'string' || event.data.length > 4_000_000) {return close()}
+        if (closed || signal.aborted || !current() || typeof event.data !== 'string' || event.data.length > 4_000_000) {return close()}
 
         try {
           const frame = JSON.parse(event.data) as RpcFrame
 
-          if (frame._tag === 'Chunk' && frame.requestId === '1') {
+          if (frame._tag === 'Chunk' && frame.requestId === SUBSCRIBE_ID) {
             let providersChanged = false
 
             for (const update of frame.values ?? []) {
@@ -104,31 +128,56 @@ export async function watchWorkModelDefault(
               }
             }
 
-            socket.send(JSON.stringify({ _tag: 'Ack', requestId: '1' }))
+            socket.send(JSON.stringify({ _tag: 'Ack', requestId: SUBSCRIBE_ID }))
             if (providersChanged && Array.isArray(providers)) {onProviders?.(providers)}
             reconcile()
+          } else if (frame._tag === 'Exit' && frame.requestId === REFRESH_ID) {
+            const result = frame.exit?._tag === 'Success' ? frame.exit.value?.providers : undefined
+            if (!Array.isArray(result) && canRetry && !refreshFinished) {return close()}
+            finishRefresh(Array.isArray(result) ? result : undefined)
           } else if (frame._tag === 'Exit' && writing && frame.requestId === writing.id) {
-            if (frame.exit?._tag !== 'Success' || !sameModel(frame.exit.value?.defaultModelSelection, writing.selection)) {return close()}
+            if (frame.exit?._tag !== 'Success' || !sameModel(frame.exit.value?.defaultModelSelection, writing.selection)) {
+              defaultWriteAllowed = false
+              writing = undefined
+              viewReady()
+              return
+            }
 
             // Keep a concurrent user's selection if the stream already delivered it.
             if (sameModel(saved, automatic)) {saved = writing.selection}
             automatic = writing.selection
             writing = undefined
             reconcile()
-          } else if (frame._tag === 'Exit' && frame.requestId === '1') {
-            close()
+          } else if (frame._tag === 'Exit' && frame.requestId === SUBSCRIBE_ID) {
+            streamFinished = true
+            viewReady()
+            if (refreshFinished) {close()}
           }
         } catch {
           close()
         }
       })
       socket.addEventListener('error', close, { once: true })
-      socket.addEventListener('close', () => {
-        signal.removeEventListener('abort', close)
-        ready()
-      }, { once: true })
+      socket.addEventListener('close', close, { once: true })
     })
-  } catch {
-    // The bootstrapped Atum default remains available if the local RPC is unavailable.
-  }
+
+  void (async () => {
+    try {
+      for (let attempt = 0; attempt < 2 && !signal.aborted && current(); attempt++) {
+        const url = await workOwnerSocketUrl(origin, owner, signal).catch(() => undefined)
+        if (signal.aborted || !current()) {return}
+        if (url && await watch(url, attempt === 0).catch(() => false)) {return}
+
+        markReady()
+        if (attempt === 0 && !signal.aborted && current()) {
+          await delay(250, undefined, { signal })
+        }
+      }
+    } finally {
+      markReady()
+      markRefresh(undefined)
+    }
+  })().catch(() => undefined)
+
+  return { ready, refresh }
 }

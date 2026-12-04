@@ -1,7 +1,6 @@
 import '@xterm/xterm/css/xterm.css'
 
-import { FitAddon } from '@xterm/addon-fit'
-import { Terminal } from '@xterm/xterm'
+import type { FitAddon } from '@xterm/addon-fit'
 import { useEffect, useRef, useState } from 'react'
 
 import { makeTerminalReader } from '@/app/right-sidebar/terminal/buffer'
@@ -52,83 +51,101 @@ export function MatrixTerminalPane({ tab, roomId, scope, active }: {
     }
 
     let alive = true
-    let sequence = -1
-    let reloading = false
-    let wantedSequence = -1
+    let dispose: (() => void) | undefined
+    // Keep the offer and pane shell available while the terminal runtime loads.
+    const mounted = Promise.all([import('@xterm/xterm'), import('@xterm/addon-fit')]).then(async ([{ Terminal }, { FitAddon }]) => {
+      if (!alive) { return null }
+      let sequence = -1
+      let reloading = false
+      let wantedSequence = -1
 
-    const term = new Terminal({ disableStdin: true, convertEol: true, cursorBlink: false,
-      fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, monospace", fontSize: 11, scrollback: 1000 })
+      const term = new Terminal({ disableStdin: true, convertEol: true, cursorBlink: false,
+        fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, monospace", fontSize: 11, scrollback: 1000 })
 
-    const fitAddon = new FitAddon()
-    term.loadAddon(fitAddon)
-    term.open(node)
-    fit.current = fitAddon
+      const fitAddon = new FitAddon()
+      term.loadAddon(fitAddon)
+      term.open(node)
+      fit.current = fitAddon
 
-    const refit = () => {
-      if (node.clientWidth && node.clientHeight) {
-        try { fitAddon.fit() } catch { /* The next resize refits a transitioning view. */ }
+      const refit = () => {
+        if (node.clientWidth && node.clientHeight) {
+          try { fitAddon.fit() } catch { /* The next resize refits a transitioning view. */ }
+        }
       }
-    }
 
-    const observer = new ResizeObserver(refit)
-    observer.observe(node)
-    refit()
+      const observer = new ResizeObserver(refit)
+      observer.observe(node)
+      refit()
 
-    const reader: Reader = options => new Promise((resolve, reject) => {
-      // Drain queued ANSI parsing before reading visible cells.
-      term.write('', () => alive ? resolve(makeTerminalReader(term)(options)) : reject(new Error('retired')))
+      const reader: Reader = options => new Promise((resolve, reject) => {
+        // Drain queued ANSI parsing before reading visible cells.
+        term.write('', () => alive ? resolve(makeTerminalReader(term)(options)) : reject(new Error('retired')))
+      })
+
+      const reload = async () => {
+        if (reloading || !alive) { return }
+        reloading = true
+
+        try {
+          do {
+            const data = await bridge.read(roomId, tab.id)
+
+            if (!alive || data.scope !== scope || data.id !== tab.id) { return }
+
+            if (data.sequence >= sequence) {
+              sequence = data.sequence
+              term.reset()
+              term.write(data.output)
+              setFailed(false)
+            }
+          } while (alive && sequence < wantedSequence)
+        } catch {
+          if (alive) { setFailed(true) }
+        } finally {
+          reloading = false
+        }
+      }
+
+      const unsubscribe = bridge.subscribe(value => {
+        if (!alive || value.id !== tab.id || value.scope !== scope || value.sequence <= sequence) { return }
+        wantedSequence = Math.max(wantedSequence, value.sequence)
+
+        if (sequence < 0 || reloading || value.sequence !== sequence + 1) {
+          void reload()
+
+          return
+        }
+
+        sequence = value.sequence
+        term.write(value.chunk)
+      })
+
+      dispose = () => {
+        unsubscribe()
+        observer.disconnect()
+        term.dispose()
+        fit.current = null
+      }
+
+      await reload()
+      return reader
+    }).catch(() => {
+      if (alive) { setFailed(true) }
+      return null
     })
 
-    readers.set(`${scope}\0${tab.id}`, reader)
-
-    const reload = async () => {
-      if (reloading || !alive) { return }
-      reloading = true
-
-      try {
-        do {
-          const data = await bridge.read(roomId, tab.id)
-
-          if (!alive || data.scope !== scope || data.id !== tab.id) { return }
-
-          if (data.sequence >= sequence) {
-            sequence = data.sequence
-            term.reset()
-            term.write(data.output)
-            setFailed(false)
-          }
-        } while (alive && sequence < wantedSequence)
-      } catch {
-        if (alive) { setFailed(true) }
-      } finally {
-        reloading = false
-      }
+    const key = `${scope}\0${tab.id}`
+    const read: Reader = async options => {
+      const reader = await mounted
+      if (!alive || !reader) { throw new Error('retired') }
+      return reader(options)
     }
-
-    const unsubscribe = bridge.subscribe(value => {
-      if (!alive || value.id !== tab.id || value.scope !== scope || value.sequence <= sequence) { return }
-      wantedSequence = Math.max(wantedSequence, value.sequence)
-
-      if (sequence < 0 || reloading || value.sequence !== sequence + 1) {
-        void reload()
-
-        return
-      }
-
-      sequence = value.sequence
-      term.write(value.chunk)
-    })
-
-    void reload()
+    readers.set(key, read)
 
     return () => {
       alive = false
-      unsubscribe()
-      observer.disconnect()
-
-      if (readers.get(`${scope}\0${tab.id}`) === reader) { readers.delete(`${scope}\0${tab.id}`) }
-      term.dispose()
-      fit.current = null
+      if (readers.get(key) === read) { readers.delete(key) }
+      dispose?.()
     }
   }, [tab.id, roomId, scope])
 

@@ -3,7 +3,7 @@ import { createClient, EventType, MatrixEvent, Room } from 'matrix-js-sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { FIRST_RUN_GREETING_RETRY_MS } from '@/app/connections/first-run-controller'
-import { $firstRunPick, resetFirstRunForTests } from '@/app/connections/first-run-store'
+import { resetFirstRunForTests, settleFirstRunPickForTests } from '@/app/connections/first-run-store'
 import { resetAccountConnections } from '@/app/connections/store'
 import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
 import { $appViewOverlayCount } from '@/store/app-view-overlay'
@@ -8766,10 +8766,13 @@ describe('isolated Matrix composition', () => {
     const viewport = view.container.querySelector('[data-slot="aui_thread-viewport"]')!
     expect(viewport.contains(typing())).toBe(true)
     expect(typing()?.getAttribute('aria-label')).toBe('Atum is typing…')
-    expect(typing()?.querySelector('[data-atum-atom]')).toBeTruthy()
+    expect(typing()?.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+    expect(typing()?.querySelector('[data-atum-atom]')).toBeNull()
     expect(typing()?.querySelector('.atum-avatar')).toBeNull()
-    // The transcript stays quiet; only the roster row names the current step.
-    expect(within(view.container.querySelector('[data-matrix-roster-conversations]')!).getByText('Preparing reply')).toBeTruthy()
+    // Roster row shows the compact inline three-dot typing indicator while active.
+    expect(
+      view.container.querySelector('[data-matrix-roster-conversations] [data-roster-typing]')
+    ).toBeTruthy()
     expect(view.container.querySelector('[data-slot="aui_thread-viewport"]')?.textContent).not.toContain('Preparing reply')
     expect(screen.queryByText('Files')).toBeNull()
     emit({
@@ -8941,9 +8944,10 @@ describe('isolated Matrix composition', () => {
 
     const block = working.closest<HTMLElement>('[data-matrix-agent-working]')!
     const parts = [...block.children]
-    // The atom owns the face slot; current text and its quiet step card follow it.
+    // The incoming three-dot typing bubble sits above the optional quiet step line and step list.
     expect(block.hasAttribute('data-matrix-agent-typing')).toBe(true)
-    expect(parts[0]!.querySelector('[data-atum-atom]')).toBeTruthy()
+    expect(parts[0]!.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+    expect(block.querySelector('[data-atum-atom]')).toBeNull()
     expect(block.querySelector('.atum-avatar')).toBeNull()
     expect(parts[1]).toBe(working)
     expect(working.textContent).toContain('Đang tìm guesthouse…')
@@ -13438,6 +13442,40 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(bridge.sendTurn).not.toHaveBeenCalled()
     })
 
+    it('waits for the managed welcome room on launch even when the fallback was remembered', async () => {
+      const agent = { ...cloudFresh.agents![0]!, answering: 'cloud' as const, managedSignupRoomId: null }
+      const fallback = {
+        ...cloudFresh.rooms.find(room => room.id === cloudFresh.roomId)!,
+        agentPrincipal: agent.principal
+      }
+      const pending: MatrixSnapshot = {
+        ...cloudFresh, assistant: undefined, rooms: [fallback], roomId: null, destination: null, agents: [agent]
+      }
+      $matrixLastChatByAccount.set({ [owner.userId]: fallback.id })
+      const { bridge, emit } = fixture(async () => pending)
+      emit(pending)
+      await screen.findByRole('navigation', { name: 'Main navigation' })
+      expect(window.document.querySelector('[data-matrix-first-run-panel]')).not.toBeNull()
+      expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'select' }))
+
+      const managed = {
+        ...fallback, id: '!managed:test', roomType: undefined,
+        encrypted: false, plainAgent: true, managedSignupRoom: true as const
+      }
+      const joined: MatrixSnapshot = {
+        ...pending, rooms: [fallback, managed], agents: [{ ...agent, managedSignupRoomId: managed.id }]
+      }
+      emit(joined)
+      await waitFor(() => expect(bridge.command).toHaveBeenCalledWith({ kind: 'select', roomId: managed.id }))
+      emit({ ...joined, roomId: managed.id })
+      await waitFor(() => expect(bridge.command).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'send', roomId: managed.id, body: 'io.atum.first-run.greeting/1 en Minh'
+      })))
+      expect(vi.mocked(bridge.command).mock.calls.filter(([command]) => command.kind === 'select'))
+        .toEqual([[{ kind: 'select', roomId: managed.id }]])
+      expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'create' }))
+    })
+
     it('sends the managed welcome only to the platform room when a fallback chat already exists', async () => {
       const agent = { ...cloudFresh.agents![0]!, answering: 'cloud' as const, managedSignupRoomId: null }
       const fallback = {
@@ -13450,7 +13488,7 @@ describe("Home's chat (launch night, second wave)", () => {
       const { bridge, emit } = fixture(async () => pending)
       const seed = 'io.atum.first-run.greeting/1 en Minh'
       emit(pending)
-      act(() => $firstRunPick.set({ kind: 'atum' }))
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
       await screen.findByRole('textbox', { name: 'Message Atum Bot' })
       expect(seedSends(bridge, seed)).toHaveLength(0)
 
@@ -13458,8 +13496,12 @@ describe("Home's chat (launch night, second wave)", () => {
         ...fallback, id: '!managed:test', roomType: undefined,
         encrypted: false, plainAgent: true, managedSignupRoom: true as const
       }
-      emit({ ...pending, rooms: [fallback, managed], roomId: managed.id,
-        agents: [{ ...agent, managedSignupRoomId: managed.id }] })
+      const joined = { ...pending, rooms: [fallback, managed], agents: [{ ...agent, managedSignupRoomId: managed.id }] }
+      emit(joined)
+      expect(bridge.command).not.toHaveBeenCalledWith({ kind: 'select', roomId: managed.id })
+      expect(seedSends(bridge, seed)).toHaveLength(0)
+
+      emit({ ...joined, roomId: managed.id })
       await waitFor(() => expect(bridge.command).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'send', roomId: managed.id, body: seed })
       ))
@@ -13516,7 +13558,7 @@ describe("Home's chat (launch night, second wave)", () => {
       bridge.googleConnections = google
       emit(cloudFresh)
       await waitFor(() => expect(welcome()).not.toBeNull())
-      act(() => $firstRunPick.set({ kind: 'atum' }))
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
       await waitFor(() => expect(seedSends(bridge, 'io.atum.first-run.greeting/1 vi Minh')).toHaveLength(1))
       expect(seedSends(bridge, 'io.atum.first-run.greeting/1 en Minh')).toHaveLength(0)
     })
@@ -13543,7 +13585,7 @@ describe("Home's chat (launch night, second wave)", () => {
       })
       emit(cloudFresh)
       await waitFor(() => expect(welcome()).not.toBeNull())
-      act(() => $firstRunPick.set({ kind: 'atum' }))
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
       await waitFor(() => expect(seedSends(bridge, seed)).toHaveLength(1))
       // The send failed: the typing bubble now counts its wait like a request that went out.
       await waitFor(() => expect($firstRunGreetingFailed.get().has(cloudFresh.roomId!)).toBe(true))
@@ -13565,7 +13607,7 @@ describe("Home's chat (launch night, second wave)", () => {
       emit(cloudFresh)
       await waitFor(() => expect(welcome()).not.toBeNull())
       // The launch pick settles (here: nothing to adopt), so the intent goes at once.
-      act(() => $firstRunPick.set({ kind: 'atum' }))
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
 
       const seed = 'io.atum.first-run.greeting/1 en Minh'
 
@@ -13621,7 +13663,7 @@ describe("Home's chat (launch night, second wave)", () => {
       bridge.googleConnections = google
       emit(fresh)
       await waitFor(() => expect(welcome()).not.toBeNull())
-      act(() => $firstRunPick.set({ kind: 'atum' }))
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
 
       const seed = 'io.atum.first-run.greeting/1 vi Minh'
       await waitFor(() => expect([
@@ -14651,19 +14693,68 @@ describe("Home's chat (launch night, second wave)", () => {
 
       const typing = vi.fn(async () => null)
       window.atumMatrix.typing = typing
-      expect(screen.getByText('Linh is typing…')).toBeTruthy()
+      // Group chat: unified transcript three-dot typing bubble with sender avatar + name (no composer text line).
+      const groupTyping = screen.getByRole('status', { name: 'Linh is typing…' })
+      expect(groupTyping.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+      expect(groupTyping.querySelector('[data-matrix-typing-names]')?.textContent).toBe('Linh')
+      expect(groupTyping.querySelector('[data-matrix-typing-avatar]')).toBeTruthy()
+      expect(window.document.querySelector('[data-matrix-typing]')).toBeNull()
+      // Roster row also replaces the preview with compact three-dot typing.
+      const groupRosterRow = window.document.querySelector<HTMLElement>(`[data-matrix-room="${group.id}"]`)!
+      expect(groupRosterRow.querySelector('[data-roster-typing]')).toBeTruthy()
+      expect(groupRosterRow.querySelector('[data-roster-typing-names]')?.textContent).toBe('Linh')
+
+      // Multiple typers in group chat show compact multi-typer names and stacked avatars.
+      emit(groupChat([message('$g1', { own: false, sender: linh.userId, body: 'Hi' })], { typing: [linh.userId, '@minh:test'] }))
+      await waitFor(() => {
+        const multiTyping = screen.getByRole('status', { name: /typing…/ })
+        expect(multiTyping.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+        expect(multiTyping.querySelectorAll('[data-matrix-typing-avatar]')).toHaveLength(2)
+      })
 
       fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value: 'Hel' } })
       await waitFor(() => expect(typing).toHaveBeenCalledWith(group.id, true))
       fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value: '' } })
       await waitFor(() => expect(typing).toHaveBeenLastCalledWith(group.id, false))
 
+      // 1:1 human DM shows the clean incoming three-dot bubble without sender avatar/name.
+      const dmRoom: MatrixRoom = {
+        id: '!dm-linh:test',
+        name: 'Linh',
+        membership: 'join',
+        encrypted: true,
+        direct: true,
+        participants: [
+          { userId: '@owner:test', membership: 'join' },
+          { userId: linh.userId, membership: 'join' }
+        ]
+      }
+      emit({
+        ...ready,
+        rooms: [assistantRoom, dmRoom],
+        roomId: dmRoom.id,
+        members: [
+          { userId: '@owner:test', name: 'You', membership: 'join', canRemove: false },
+          { userId: linh.userId, name: 'Linh', membership: 'join', canRemove: false }
+        ],
+        messages: [message('$d1', { own: false, sender: linh.userId, body: 'Hey' })],
+        typing: [linh.userId]
+      })
+      await waitFor(() => {
+        const dmTyping = screen.getByRole('status', { name: 'Linh is typing…' })
+        expect(dmTyping.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+        expect(dmTyping.querySelector('[data-matrix-typing-names]')).toBeNull()
+        expect(dmTyping.querySelector('[data-matrix-typing-avatars]')).toBeNull()
+      })
+
       typing.mockClear()
-      // Your assistant's chat: it shows the assistant typing (its own typing notification, from
-      // wherever it runs) in the transcript, but your own typing is told to nobody there.
+      // Your assistant's chat: it shows the unified three-dot typing bubble in the transcript,
+      // and your own typing is told to nobody there.
       const agentTyping = () => screen.queryAllByRole('status', { name: 'Atum is typing…' })
       emit({ ...ready, typing: ['@atum:test'] })
       await waitFor(() => expect(agentTyping()).toHaveLength(1))
+      expect(agentTyping()[0]!.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+      expect(agentTyping()[0]!.querySelector('[data-atum-atom]')).toBeNull()
       expect(window.document.querySelector('[data-matrix-typing]')).toBeNull()
       fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value: 'Plan a trip' } })
       expect(typing).not.toHaveBeenCalledWith(assistantRoom.id, true)
@@ -14687,6 +14778,68 @@ describe("Home's chat (launch night, second wave)", () => {
       await waitFor(() => expect(agentTyping()).toHaveLength(1))
       emit({ ...ready })
       await waitFor(() => expect(agentTyping()).toHaveLength(0))
+    })
+
+    it('shows native m.typing as a three-dot bubble inside thread detail without a progress line', async () => {
+      const rootMsg = message('$thread-root', { own: false, sender: linh.userId, body: 'Thread starter' })
+      const reply = message('$thread-reply', {
+        own: false,
+        sender: linh.userId,
+        body: 'First reply',
+        thread: true,
+        threadRootId: '$thread-root'
+      })
+
+      await openChat(
+        groupChat([rootMsg], {
+          typing: [linh.userId],
+          threads: [{
+            root: rootMsg,
+            replies: [reply],
+            participantIds: [linh.userId],
+            replyCount: 1,
+            lastActivityAt: reply.timestamp,
+            unread: false,
+            highlights: 0,
+            followed: false
+          }]
+        })
+      )
+
+      fireEvent.click(within(root('$thread-root')).getByRole('button', { name: /^1 reply, Last reply / }))
+      const panel = await screen.findByRole('complementary', { name: 'Threads' })
+      const threadTranscript = panel.querySelector<HTMLElement>('[data-matrix-thread-transcript]')!
+      const status = within(threadTranscript).getByRole('status', { name: 'Linh is typing…' })
+      expect(status.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+      expect(status.querySelector('[data-matrix-typing-names]')?.textContent).toBe('Linh')
+    })
+
+    it('never exposes raw federated Matrix IDs in typing bubbles or accessible labels', async () => {
+      const namedRemote = '@u_91ab3c2d:remote.example'
+      const unnamedRemote = '@u_77cc88dd:remote.example'
+
+      await openChat(
+        groupChat([message('$g1', { own: false, sender: namedRemote, body: 'Hello' })], {
+          members: [
+            { userId: '@owner:test', name: 'Owner', membership: 'join', canRemove: false },
+            { userId: namedRemote, name: 'Alex', membership: 'join', canRemove: false },
+            { userId: unnamedRemote, name: '', membership: 'join', canRemove: false }
+          ],
+          typing: [namedRemote, unnamedRemote]
+        })
+      )
+
+      const indicator = window.document.querySelector<HTMLElement>('[data-matrix-typing-indicator]')!
+      expect(indicator).toBeTruthy()
+      const label = indicator.getAttribute('aria-label') ?? ''
+      const names = indicator.querySelector('[data-matrix-typing-names]')?.textContent ?? ''
+
+      expect(names).toContain('Alex')
+      expect(label).toContain('Alex')
+      expect(label).not.toContain('@')
+      expect(label).not.toContain('remote.example')
+      expect(names).not.toContain('@')
+      expect(names).not.toContain('remote.example')
     })
 
     it("carries one read signal: the reader's face under your message, never a tick beside its time (owner 11-19)", async () => {

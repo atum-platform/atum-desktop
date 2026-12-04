@@ -1,6 +1,7 @@
 import { EventStatus, EventType, type MatrixClient, type MatrixEvent, Method, MsgType, RelationType, type Room } from 'matrix-js-sdk'
 
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
+import { matrixRoomTypingUserIds } from '../../shared/matrix-typing'
 
 import { latestSettledEvent, readThrough } from './read-receipts'
 
@@ -240,12 +241,9 @@ export async function reactToMatrixMessage(
   }
 }
 
-/** Who is typing in this chat now: never you, never someone you ignore. */
+/** Who is typing in this joined chat now: never you, never someone you ignore. */
 export function matrixTyping(room: Room, ownUserId: string, ignored: ReadonlySet<string>): string[] {
-  return room
-    .getMembers()
-    .filter(member => member.typing && member.membership === 'join' && member.userId !== ownUserId && !ignored.has(member.userId))
-    .map(member => member.userId)
+  return matrixRoomTypingUserIds(room, ownUserId, ignored)
 }
 
 /** Tell the chat you are typing, or stopped. Never in an assistant's room: nobody reads it there. */

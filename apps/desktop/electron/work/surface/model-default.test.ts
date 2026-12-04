@@ -16,14 +16,20 @@ function provider(instanceId: string, type: string, label: string, ...models: st
   }
 }
 
-function connect() {
+function connect(options: {
+  refuseTicket?: boolean; dropSocket?: boolean; stallRefresh?: boolean; refuseDefault?: boolean; providers?: unknown[]
+} = {}) {
   const writes = vi.fn()
   const statuses = vi.fn()
+  const messages: { socket: number; id?: string; tag?: string; payload?: object }[] = []
   let markSubscribed!: () => void
   const subscribed = new Promise<void>(resolve => {markSubscribed = resolve})
   let active: FixtureSocket
+  let sockets = 0
 
   class FixtureSocket extends EventTarget {
+    private readonly number = ++sockets
+
     constructor() {
       super()
       active = this
@@ -33,12 +39,20 @@ function connect() {
     send(raw: string) {
       const { id, tag, payload } = JSON.parse(raw)
 
+      messages.push({ socket: this.number, id, tag, payload })
       if (tag === 'subscribeServerConfig') {markSubscribed()}
+      if (tag === 'server.refreshProviders') {
+        queueMicrotask(() => {
+          if (options.dropSocket && this.number === 1) {return this.close()}
+          if (options.stallRefresh && this.number === 1) {return}
+          this.receive({ _tag: 'Exit', requestId: id, exit: { _tag: 'Success', value: { providers: options.providers ?? [] } } })
+        })
+      }
 
       if (tag !== 'server.updateSettings') {return}
       writes(payload.patch)
       queueMicrotask(() => this.receive({
-        _tag: 'Exit', requestId: id, exit: { _tag: 'Success', value: payload.patch }
+        _tag: 'Exit', requestId: id, exit: options.refuseDefault ? { _tag: 'Failure' } : { _tag: 'Success', value: payload.patch }
       }))
     }
 
@@ -54,10 +68,11 @@ function connect() {
   vi.stubGlobal('WebSocket', FixtureSocket)
   const controller = new AbortController()
   const owner = { fetch: vi.fn(async () => Response.json({ ticket: 'fixture' })) }
-  const ready = watchWorkModelDefault('http://127.0.0.1:8137', owner, controller.signal, () => true, statuses)
+  if (options.refuseTicket) {owner.fetch.mockResolvedValueOnce(new Response(null, { status: 503 }))}
+  const monitor = watchWorkModelDefault('http://127.0.0.1:8137', owner, controller.signal, () => true, statuses)
 
   return {
-    ready, writes, statuses,
+    ...monitor, writes, statuses, messages, ticket: owner.fetch,
     chunk: async (update: object) => {
       await subscribed
       active.receive({ _tag: 'Chunk', requestId: '1', values: [update] })
@@ -67,6 +82,58 @@ function connect() {
 }
 
 afterEach(() => vi.unstubAllGlobals())
+
+it('refreshes and watches the catalog on one authenticated connection', async () => {
+  const providers = [provider('codex', 'chatgpt', 'ChatGPT Plus', codex.model)]
+  const work = connect({ providers })
+
+  try {
+    expect(await work.refresh).toEqual(providers)
+    expect(work.ticket).toHaveBeenCalledOnce()
+    expect(work.messages).toEqual([
+      { socket: 1, id: '1', tag: 'subscribeServerConfig', payload: { workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true } },
+      { socket: 1, id: '2', tag: 'server.refreshProviders', payload: { workspaceSnapshotsOnDemand: true } }
+    ])
+  } finally {work.close()}
+})
+
+it.each([{ refuseTicket: true }, { dropSocket: true }])('recovers the refresh and the watch after startup fails (%j)', async fault => {
+  const providers = [provider('codex', 'chatgpt', 'ChatGPT Plus', codex.model)]
+  const work = connect({ ...fault, providers })
+
+  try {
+    expect(await work.refresh).toEqual(providers)
+    expect(work.ticket).toHaveBeenCalledTimes(2)
+    await work.chunk({ type: 'snapshot', config: { settings: { defaultModelSelection: atum }, providers } })
+    expect(work.statuses).toHaveBeenCalledWith(providers)
+    expect(work.writes).toHaveBeenCalledWith({ defaultModelSelection: codex })
+  } finally {work.close()}
+})
+
+it('cancels a failed initial connection before retry when its Work account closes', async () => {
+  const work = connect({ refuseTicket: true })
+
+  await work.ready
+  work.close()
+  expect(await work.refresh).toBeUndefined()
+  expect(work.ticket).toHaveBeenCalledOnce()
+  expect(work.messages).toHaveLength(0)
+})
+
+it('retries a refresh that never answers on the first connection', async () => {
+  vi.useFakeTimers()
+  const work = connect({ stallRefresh: true })
+
+  try {
+    await work.chunk({ type: 'snapshot', config: { settings: { defaultModelSelection: atum }, providers: [] } })
+    await vi.advanceTimersByTimeAsync(30_250)
+    expect(await work.refresh).toEqual([])
+    expect(work.ticket).toHaveBeenCalledTimes(2)
+  } finally {
+    work.close()
+    vi.useRealTimers()
+  }
+})
 
 it('applies the best available model in the shared plan order and returns to Atum on sign-out', async () => {
   const work = connect()
@@ -118,4 +185,18 @@ it('keeps an explicit environment default as the native catalog changes', async 
   } finally {
     work.close()
   }
+})
+
+it('continues reporting the catalog after an optional Work default write is refused', async () => {
+  const work = connect({ refuseDefault: true })
+  const chatgpt = provider('codex', 'chatgpt', 'ChatGPT Plus', codex.model)
+  const sonnet = provider('claudeAgent', 'claude.ai', 'Claude Pro', claude.model)
+
+  try {
+    await work.chunk({ type: 'snapshot', config: { settings: { defaultModelSelection: atum }, providers: [chatgpt] } })
+    await work.ready
+    await work.chunk({ type: 'providerStatuses', payload: { providers: [sonnet] } })
+    expect(work.statuses).toHaveBeenLastCalledWith([sonnet])
+    expect(work.writes).toHaveBeenCalledExactlyOnceWith({ defaultModelSelection: codex })
+  } finally {work.close()}
 })

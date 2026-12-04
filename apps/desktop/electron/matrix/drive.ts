@@ -41,7 +41,7 @@ import {
   type MatrixDriveSync,
   validateMatrixDriveFrame
 } from './drive-engine-frames'
-import { matrixDriveLocalOnly } from './drive-exclusions'
+import { createDriveLocalOnlyMatcher } from './drive-exclusions'
 import {
   matrixDriveChosenRoot,
   type MatrixDriveFolderChoice,
@@ -246,6 +246,9 @@ interface Binding {
   dev: number
   ino: number
 }
+// Limit queued filesystem operations so a superseded listing can yield to the next one.
+const LIST_STAT_BATCH = 16
+
 interface Row {
   path: string
   kind: 'file' | 'folder'
@@ -382,6 +385,7 @@ export class MatrixDrive {
     sync?: MatrixDriveSync
     quota?: MatrixDriveQuota
     exclusions?: string[]
+    localOnly?: ReturnType<typeof createDriveLocalOnlyMatcher>
   } = {}
   private displayedProgress?: MatrixDriveProgress
   private progressTimer?: ReturnType<typeof setTimeout>
@@ -1386,6 +1390,7 @@ export class MatrixDrive {
       this.publishFacts()
     } else if (message.kind === 'exclusions') {
       this.facts.exclusions = [...(message.patterns as string[])]
+      delete this.facts.localOnly
       this.publishFacts()
     } else if (message.kind === 'file_status') {
       const relative = message.path as string
@@ -1900,36 +1905,42 @@ export class MatrixDrive {
         )
         .sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
 
-      for (const entry of visible.slice(0, 500)) {
-        const file = path.join(directory, entry.name)
-        let stat
+      const page = visible.slice(0, 500)
+      const previousByPath = new Map(Array.from(this.rows, ([id, row]) => [row.path, { id, row }] as const))
 
-        try {
-          // A child may disappear or become unreadable after `readdir`. It has no bearing on the
-          // root's custody or on the sync child, so omit it from this scan only.
-          stat = await lstat(file)
-        } catch {
-          partial = true
+      for (let start = 0; start < page.length; start += LIST_STAT_BATCH) {
+        if (!this.current(revision) || listing !== this.listing) {return this.view}
 
-          continue
+        const batch = page.slice(start, start + LIST_STAT_BATCH)
+        const paths = batch.map(entry => path.join(directory, entry.name))
+        const results = await Promise.allSettled(paths.map(file => lstat(file)))
+
+        for (const [index, result] of results.entries()) {
+          // A child may disappear or become unreadable after readdir. Preserve its siblings.
+          if (result.status === 'rejected') {
+            partial = true
+
+            continue
+          }
+
+          const stat = result.value
+          const file = paths[index]!
+
+          if (
+            stat.isSymbolicLink() ||
+            (!stat.isFile() && !stat.isDirectory()) ||
+            !isDrivePathVisible(path.relative(root, file), stat.isDirectory())
+          ) {
+            continue
+          }
+
+          const existing = previousByPath.get(file)
+          const id = existing && existing.row.dev === stat.dev && existing.row.ino === stat.ino ? existing.id : randomUUID()
+          const kind = stat.isDirectory() ? 'folder' : 'file'
+          const handle = { path: file, kind, dev: stat.dev, ino: stat.ino } satisfies Row
+          handles.set(id, handle)
+          rows.push({ id, name: batch[index]!.name, kind, size: stat.size, modifiedAt: stat.mtimeMs })
         }
-
-        if (
-          stat.isSymbolicLink() ||
-          (!stat.isFile() && !stat.isDirectory()) ||
-          !isDrivePathVisible(path.relative(root, file), stat.isDirectory())
-        ) {
-          continue
-        }
-
-        const existing = [...this.rows].find(
-          ([, row]) => row.path === file && row.dev === stat.dev && row.ino === stat.ino
-        )
-
-        const id = existing?.[0] ?? randomUUID()
-        const kind = stat.isDirectory() ? 'folder' : 'file'
-        handles.set(id, { path: file, kind, dev: stat.dev, ino: stat.ino })
-        rows.push(this.rowFacts({ id, name: entry.name, kind, size: stat.size, modifiedAt: stat.mtimeMs }, handles.get(id)))
       }
 
       if (!this.current(revision) || listing !== this.listing) {
@@ -1945,13 +1956,14 @@ export class MatrixDrive {
         return this.view
       }
 
+      const listingRows = rows.map(row => this.rowFacts(row, handles.get(row.id)))
       this.rows = handles
       this.view = {
         ...this.view,
         canBrowseLocally: true,
         listingStatus: partial ? 'partial' : 'current',
         listedAt: Date.now(),
-        rows,
+        rows: listingRows,
         truncated: visible.length > 500,
         folderLabel: this.folder ? path.basename(this.folder) : undefined,
         canGoBack: Boolean(this.folder)
@@ -1987,7 +1999,9 @@ export class MatrixDrive {
 
     const relative = path.relative(this.binding.root, handle.path).split(path.sep).join('/')
 
-    if (matrixDriveLocalOnly(relative, handle.kind === 'folder', this.facts.exclusions)) {
+    const localOnly = this.facts.localOnly ??= createDriveLocalOnlyMatcher(this.facts.exclusions)
+
+    if (localOnly(relative, handle.kind === 'folder')) {
       next.localOnly = true
     }
 
@@ -3592,8 +3606,10 @@ export class MatrixDrive {
 
   async open(id: string): Promise<void> {
     this.activate()
-    const row = this.resolve(id)
+    await this.openFile(this.resolve(id))
+  }
 
+  private async openFile(row: Row): Promise<void> {
     if (row.kind !== 'file') {
       throw new Error('matrix_drive_file_unavailable')
     }
@@ -3603,21 +3619,12 @@ export class MatrixDrive {
     }
   }
 
-  /** Main-only. Resolve a revalidated Work receipt using the same opaque row and native opener. */
+  /** Main-only. Work's verified receipt is independent of the currently displayed directory. */
   async openWorkDeliverable(relativePath: string, identity: { dev: number; ino: number }): Promise<void> {
     this.activate()
     const root = this.requiredLocalBrowseRoot()
-    const file = path.join(root, relativePath)
-    const id = randomUUID()
-    const row: Row = { path: file, kind: 'file', dev: identity.dev, ino: identity.ino }
-
-    this.rows.set(id, this.recheck(row, root))
-
-    try {
-      await this.open(id)
-    } finally {
-      this.rows.delete(id)
-    }
+    const row: Row = { path: path.join(root, relativePath), kind: 'file', dev: identity.dev, ino: identity.ino }
+    await this.openFile(this.recheck(row, root))
   }
 
   /** Open one bounded read-only snapshot for an opaque native row. The renderer receives no path. */

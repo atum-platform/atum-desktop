@@ -1,10 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ComponentProps } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { I18nProvider } from '@/i18n'
+import { I18nProvider, type Locale } from '@/i18n'
 
-import type { MatrixAgentView } from '../../shared/matrix'
 import type {
   MatrixAliasBridge,
   MatrixAliasChange,
@@ -12,7 +10,8 @@ import type {
   MatrixAliasResult
 } from '../../shared/matrix-aliases'
 
-import { MatrixAliasSettings } from './alias-settings'
+import { MatrixHandleEditor, type MatrixHandleEditorProps } from './handle-editor'
+import { suggestMatrixAgentHandle } from './handle-rules'
 
 afterEach(cleanup)
 
@@ -27,9 +26,6 @@ const free = (handle: string): MatrixAliasResult => ({
   ok: true,
   value: { kind: 'check', handle, available: true, code: null }
 })
-
-const agent = (assistantId: string, name: string) =>
-  ({ assistantId, name, userId: `@${assistantId}:atum.test` }) as MatrixAgentView
 
 /** Long enough for the field's pause before it asks the directory. */
 const settled = { timeout: 2500 }
@@ -94,12 +90,16 @@ function typeInto(input: HTMLInputElement, text: string) {
   }
 }
 
-function renderSettings(props: Partial<ComponentProps<typeof MatrixAliasSettings>> = {}) {
-  return render(
-    <I18nProvider configClient={null} initialLocale="en">
-      <MatrixAliasSettings accountKey="account-a" agents={[]} bridge={directory().bridge} {...props} />
+function editor(props: MatrixHandleEditorProps, key = 'account-a', locale: Locale = 'en') {
+  return (
+    <I18nProvider configClient={null} initialLocale={locale}>
+      <MatrixHandleEditor key={key + ':' + (props.assistantId ?? '')} {...props} />
     </I18nProvider>
   )
+}
+
+function renderEditor(props: Partial<MatrixHandleEditorProps> & Pick<MatrixHandleEditorProps, 'bridge'>) {
+  return render(editor({ name: 'Me', ...props }))
 }
 
 async function typeAvailable(handle: string, open = 'Choose a handle') {
@@ -111,28 +111,11 @@ async function typeAvailable(handle: string, open = 'Choose a handle') {
   await screen.findByText(`@${handle.replace(/^@/, '').toLowerCase()} is available.`, undefined, settled)
 }
 
-describe('MatrixAliasSettings', () => {
-  it('asks whose handle only when there are assistants to choose from', async () => {
-    const view = renderSettings()
-    expect(await screen.findByText('No handle yet')).toBeTruthy()
-    expect(screen.queryByLabelText('For')).toBeNull()
-
-    view.unmount()
-    renderSettings({ agents: [agent('assistant-a', 'Alpha')] })
-    const target = await screen.findByLabelText('For')
-    expect([...(target as HTMLSelectElement).options].map(option => option.textContent)).toEqual(['Me', 'Alpha'])
-  })
-
-  // Preserve user-visible identity, state and recovery behavior across connection changes.
-  // invites them to choose it.
+describe('MatrixHandleEditor', () => {
   it('invites the person without a handle to choose one, and never claims one for them', async () => {
     const { bridge, requests } = directory()
 
-    render(
-      <I18nProvider configClient={null} initialLocale="vi">
-        <MatrixAliasSettings accountKey="account-a" agents={[]} bridge={bridge} />
-      </I18nProvider>
-    )
+    render(editor({ name: 'Me', bridge }, 'account-a', 'vi'))
 
     expect(await screen.findByText('Chưa có tên công khai')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Chọn tên công khai' })).toBeTruthy()
@@ -145,7 +128,7 @@ describe('MatrixAliasSettings', () => {
       request: vi.fn(async () => ({ ok: false as const, error: 'unavailable' as const }))
     }
 
-    renderSettings({ bridge })
+    renderEditor({ bridge })
     expect(await screen.findByText('Couldn’t reach handles. Try again.')).toBeTruthy()
     expect(screen.queryByText('No handle yet')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Choose a handle' })).toBeNull()
@@ -153,7 +136,7 @@ describe('MatrixAliasSettings', () => {
 
   it('checks only a well-formed handle, once typing pauses, and says what is wrong without asking', async () => {
     const { bridge, requests } = directory()
-    renderSettings({ bridge })
+    renderEditor({ bridge })
     fireEvent.click(await screen.findByRole('button', { name: 'Choose a handle' }))
     const field = screen.getByLabelText('Handle')
     fireEvent.change(field, { target: { value: 'ab' } })
@@ -189,7 +172,7 @@ describe('MatrixAliasSettings', () => {
       })
     }
 
-    renderSettings({ bridge })
+    renderEditor({ bridge })
     fireEvent.click(await screen.findByRole('button', { name: 'Choose a handle' }))
     fireEvent.change(screen.getByLabelText('Handle'), { target: { value: 'moon' } })
     await screen.findByText('This handle is reserved.', undefined, settled)
@@ -208,7 +191,7 @@ describe('MatrixAliasSettings', () => {
       )
     }
 
-    renderSettings({ bridge })
+    renderEditor({ bridge })
     fireEvent.click(await screen.findByRole('button', { name: 'Choose a handle' }))
     fireEvent.change(screen.getByLabelText('Handle'), { target: { value: 'busy_person' } })
     expect(screen.getByText('Checking…')).toBeTruthy()
@@ -219,7 +202,7 @@ describe('MatrixAliasSettings', () => {
 
   it('requires explicit confirmation before sending a claim', async () => {
     const { bridge, requests } = directory()
-    renderSettings({ bridge })
+    renderEditor({ bridge })
     await typeAvailable('public_handle')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     const dialog = await screen.findByRole('dialog')
@@ -237,7 +220,7 @@ describe('MatrixAliasSettings', () => {
   it('keeps a saving dialog open and sends its change only once', async () => {
     const saving = deferred<MatrixAliasResult>()
     const { bridge, requests } = directory({}, () => saving.promise)
-    renderSettings({ bridge })
+    renderEditor({ bridge })
     await typeAvailable('wait_for_claim')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     const dialog = await screen.findByRole('dialog')
@@ -289,7 +272,7 @@ describe('MatrixAliasSettings', () => {
       })
     }
 
-    renderSettings({ bridge })
+    renderEditor({ bridge })
     await typeAvailable('recover_me')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     const dialog = await screen.findByRole('dialog')
@@ -309,9 +292,7 @@ describe('MatrixAliasSettings', () => {
 
   it('changes an assistant’s handle from the one shown, and says what happens to the old one', async () => {
     const { bridge, requests } = directory({ 'assistant-a': 'alfred_bot' })
-    const agents = [agent('assistant-a', 'Alfred')]
-    renderSettings({ agents, bridge })
-    fireEvent.change(await screen.findByLabelText('For'), { target: { value: 'assistant-a' } })
+    renderEditor({ assistantId: 'assistant-a', name: 'Alfred', bridge })
     expect(await screen.findByText('@alfred_bot')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Change' }))
 
@@ -346,8 +327,7 @@ describe('MatrixAliasSettings', () => {
 
   it('offers an assistant without a handle one from its name, before the fixed _bot, and asks about it', async () => {
     const { bridge, requests } = directory()
-    renderSettings({ agents: [agent('assistant-a', 'Trợ lý Đức')], bridge })
-    fireEvent.change(await screen.findByLabelText('For'), { target: { value: 'assistant-a' } })
+    renderEditor({ assistantId: 'assistant-a', name: 'Trợ lý Đức', suggestion: suggestMatrixAgentHandle('Trợ lý Đức'), bridge })
     expect(await screen.findByText('No bot handle yet')).toBeTruthy()
     fireEvent.click(await screen.findByRole('button', { name: 'Choose a bot handle' }))
     const field = screen.getByLabelText('Bot handle') as HTMLInputElement
@@ -374,8 +354,7 @@ describe('MatrixAliasSettings', () => {
     ['tro_ly_botanic', 'tro_ly_botanic']
   ])('keeps an assistant’s bot handle as typed key by key (%s), and asks about %s', async (typed, stem) => {
     const { bridge, requests } = directory()
-    renderSettings({ agents: [agent('assistant-a', 'Trợ lý Đức')], bridge })
-    fireEvent.change(await screen.findByLabelText('For'), { target: { value: 'assistant-a' } })
+    renderEditor({ assistantId: 'assistant-a', name: 'Trợ lý Đức', suggestion: suggestMatrixAgentHandle('Trợ lý Đức'), bridge })
     fireEvent.click(await screen.findByRole('button', { name: 'Choose a bot handle' }))
     const field = screen.getByLabelText('Bot handle') as HTMLInputElement
     fireEvent.change(field, { target: { value: '' } })
@@ -394,7 +373,7 @@ describe('MatrixAliasSettings', () => {
       retryAfterSeconds: 10 * 86400
     }))
 
-    renderSettings({ bridge })
+    renderEditor({ bridge })
     fireEvent.click(await screen.findByRole('button', { name: 'Change' }))
     await typeAvailable('lan_nguyen')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -406,7 +385,6 @@ describe('MatrixAliasSettings', () => {
 
   it('does not let a late old target lookup overwrite the newly selected target', async () => {
     const oldTarget = deferred<MatrixAliasResult>()
-    const agents = [agent('assistant-a', 'Alpha'), agent('assistant-b', 'Beta')]
 
     const bridge: MatrixAliasBridge = {
       pending: noPending,
@@ -427,10 +405,8 @@ describe('MatrixAliasSettings', () => {
       })
     }
 
-    renderSettings({ agents, bridge })
-    const select = await screen.findByLabelText('For')
-    fireEvent.change(select, { target: { value: 'assistant-a' } })
-    fireEvent.change(select, { target: { value: 'assistant-b' } })
+    const view = renderEditor({ assistantId: 'assistant-a', name: 'Alpha', bridge })
+    view.rerender(editor({ assistantId: 'assistant-b', name: 'Beta', bridge }))
     await screen.findByText('@beta_bot')
     await act(async () => oldTarget.resolve(current('alpha_bot')))
 
@@ -451,12 +427,8 @@ describe('MatrixAliasSettings', () => {
       request: vi.fn(async () => current('new_account'))
     }
 
-    const view = renderSettings({ bridge: oldBridge })
-    view.rerender(
-      <I18nProvider configClient={null} initialLocale="en">
-        <MatrixAliasSettings accountKey="account-b" agents={[]} bridge={newBridge} />
-      </I18nProvider>
-    )
+    const view = renderEditor({ bridge: oldBridge })
+    view.rerender(editor({ name: 'Me', bridge: newBridge }, 'account-b'))
     await screen.findByText('@new_account')
     await act(async () => oldAccount.resolve(current('old_account')))
 
@@ -466,7 +438,7 @@ describe('MatrixAliasSettings', () => {
 
   it('says handles are not open yet, and never presents a successful assignment', async () => {
     const { bridge } = directory({}, () => ({ ok: false as const, error: 'closed' as const }))
-    renderSettings({ bridge })
+    renderEditor({ bridge })
     await typeAvailable('closed_handle')
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     const dialog = await screen.findByRole('dialog')
@@ -510,8 +482,7 @@ describe('MatrixAliasSettings', () => {
       })
     }
 
-    renderSettings({ agents: [agent('assistant-a', 'Alpha'), agent('assistant-b', 'Beta')], bridge })
-    fireEvent.change(await screen.findByLabelText('For'), { target: { value: 'assistant-a' } })
+    renderEditor({ assistantId: 'assistant-a', name: 'Alpha', names: [{ assistantId: 'assistant-b', name: 'Beta' }], bridge })
     await screen.findByText('No bot handle yet')
 
     expect(screen.getByText('An earlier change needs checking before another one.')).toBeTruthy()

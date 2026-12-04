@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { MATRIX_WORK_IPC, type MatrixWorkGuest, type MatrixWorkProjection } from '../../../shared/matrix-work'
+import { MATRIX_WORK_IPC, type MatrixWorkGuest, type MatrixWorkProjection, WORK_STARTUP_PLAN_WAIT_MS } from '../../../shared/matrix-work'
 import type { OwnerViewPort } from '../session/pairing'
 import type { OpenOwnerView } from '../session/session'
 import type { WorkIncarnation } from '../sidecar/process'
 
 import { registerMatrixWorkIpc } from './ipc'
+import type { WorkConsentRecord } from './plan-contract'
 import { projectWorkConsent } from './projection'
 import { WorkSurface, type WorkSurfaceOptions, type WorkSurfaceParts } from './surface'
 
@@ -157,15 +158,14 @@ describe('WorkSurface', () => {
     expect(await surface.read()).toBeNull()
   })
 
-  it('preloads one hidden view after launch and reuses it on open', async () => {
+  it('preloads one hidden view on the next tick of an idle host and reuses it on open', async () => {
     vi.useFakeTimers()
 
     try {
       const { surface, parts, session } = harness({}, undefined, { isHostBusy: () => false })
       surface.attach(parts)
-      await vi.advanceTimersByTimeAsync(1_999)
       expect(session.openOwnerView).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(1)
+      await vi.advanceTimersByTimeAsync(0)
       expect(session.openOwnerView).toHaveBeenCalledTimes(1)
       expect(surface.projection()?.guest?.src).toBe('about:blank#1')
       await surface.open()
@@ -197,9 +197,9 @@ describe('WorkSurface', () => {
       const isHostBusy = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
       const { surface, parts, session } = harness({}, undefined, { isHostBusy })
       surface.attach(parts)
-      await vi.advanceTimersByTimeAsync(2_000)
+      await vi.advanceTimersByTimeAsync(1_999)
       expect(session.openOwnerView).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(2_000)
+      await vi.advanceTimersByTimeAsync(1)
       expect(session.openOwnerView).toHaveBeenCalledOnce()
       surface.attach(undefined)
     } finally {vi.useRealTimers()}
@@ -217,6 +217,36 @@ describe('WorkSurface', () => {
       expect(rig.session.openOwnerView).toHaveBeenCalledTimes(1)
       rig.surface.attach(undefined)
     } finally {vi.useRealTimers()}
+  })
+
+  it('starts one owner view when a first welcome needs Work on a busy host', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { surface, parts, session } = harness({}, undefined, { isHostBusy: () => true })
+      surface.attach(parts)
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(session.openOwnerView).not.toHaveBeenCalled()
+
+      surface.startForFirstRun()
+      surface.startForFirstRun()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(session.openOwnerView).toHaveBeenCalledOnce()
+      expect(surface.projection()?.view).toBe('ready')
+      surface.attach(undefined)
+    } finally {vi.useRealTimers()}
+  })
+
+  it('keeps Work off and honors the update gate during a first welcome', () => {
+    const off = harness({ enabled: () => false })
+    const updating = harness({}, undefined, { canPrewarm: () => false })
+
+    for (const { surface, parts, session } of [off, updating]) {
+      surface.attach(parts)
+      surface.startForFirstRun()
+      expect(session.openOwnerView).not.toHaveBeenCalled()
+      surface.attach(undefined)
+    }
   })
 
   it('cancels pending warm-up on sign-out and Work off while waiting for host load', async () => {
@@ -264,6 +294,60 @@ describe('WorkSurface', () => {
     await surface.open()
     expect(surface.projection()?.view).toBe('ready')
     surface.attach(undefined)
+  })
+
+  it('retries a cold Work process exit without publishing an unavailable catalog', async () => {
+    const { surface, parts, published, session } = harness()
+    const failedStart = new Error('work_start_failed')
+    session.openOwnerView.mockRejectedValueOnce(failedStart)
+
+    surface.attach(parts)
+    try {
+      await surface.open()
+      expect(session.openOwnerView).toHaveBeenCalledTimes(2)
+      expect(published.some(snapshot => snapshot?.view === 'unavailable')).toBe(false)
+      expect(surface.projection()?.view).toBe('ready')
+    } finally {
+      surface.attach(undefined)
+    }
+  })
+
+  it.each([
+    ['work_listener_unavailable', 0, 2],
+    ['work_update_rolled_back', 0, 1],
+    ['work_desktop_control_unavailable', WORK_STARTUP_PLAN_WAIT_MS, 1]
+  ])('uses a bounded cold-start retry for %s after %d ms', async (reason, elapsed, attempts) => {
+    const { surface, parts, session } = harness()
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    session.openOwnerView.mockImplementation(async () => {
+      clock.mockReturnValue(now + elapsed)
+      throw new Error(reason)
+    })
+
+    surface.attach(parts)
+    try {
+      await surface.open()
+      expect(session.openOwnerView).toHaveBeenCalledTimes(attempts)
+      expect(surface.projection()?.view).toBe('unavailable')
+    } finally {
+      surface.attach(undefined)
+      clock.mockRestore()
+    }
+  })
+
+  it('cancels a cold-start retry when the account detaches', async () => {
+    const { surface, parts, session } = harness()
+    session.openOwnerView.mockRejectedValueOnce(new Error('work_desktop_control_unavailable'))
+
+    surface.attach(parts)
+    const opening = surface.open()
+    await Promise.resolve()
+    surface.attach(undefined)
+
+    await opening
+    expect(session.openOwnerView).toHaveBeenCalledOnce()
+    expect(surface.projection()).toBeNull()
   })
 
   it('publishes one mount descriptor during pairing and keeps it when ready', async () => {
@@ -737,33 +821,70 @@ describe('WorkSurface: native Connect and account consent', () => {
     expect(loads).toEqual(['http://127.0.0.1:61275/settings/providers?instanceId=codex'])
   })
 
-  it('reads, sets and revokes the consent through the owner\'s client, naming this Mac by its id', async () => {
+  it('uses the owner consent acknowledgments without rereading the account after a write', async () => {
     const off = { provider: 'codex' as const, state: 'off' as const, agents: [], devices: [], alsoWhenScheduled: false, revision: 0 }
 
     const consent = {
       readAgentPlans: vi.fn(),
       selectRelay: vi.fn(),
       read: vi.fn(async () => ({ issuedAt: 1, consent: off, facts: [] })),
-      set: vi.fn(async () => ({ ...off, state: 'on' as const, revision: 1 })),
+      set: vi.fn(async (): Promise<WorkConsentRecord> => ({ ...off, state: 'on', revision: 1 })),
       revoke: vi.fn(async () => off)
     }
 
-    const { parts, surface } = harness({ consent, deviceServiceId: () => MAC })
+    const eligiblePlanAgents = vi.fn(async () => [])
+    const { parts, surface } = harness({ consent, deviceServiceId: () => MAC, eligiblePlanAgents })
 
     surface.attach(parts)
     expect((await surface.readPlanConsent()).macs).toEqual([{ id: MAC, thisMac: true, named: false }])
-    await surface.setPlanConsent({ agents: ['00000000-0000-4000-8000-00000000b001'], macs: [MAC], alsoWhenScheduled: false })
+    await expect(surface.setPlanConsent({ agents: ['00000000-0000-4000-8000-00000000b001'], macs: [MAC], alsoWhenScheduled: false }))
+      .resolves.toEqual({ state: 'on' })
     expect(consent.set).toHaveBeenCalledWith({
       agents: ['00000000-0000-4000-8000-00000000b001'],
       devices: [MAC],
       alsoWhenScheduled: false
     })
-    await surface.revokePlanConsent()
+    await expect(surface.revokePlanConsent()).resolves.toEqual({ state: 'off' })
     expect(consent.revoke).toHaveBeenCalledOnce()
+    expect(consent.read).toHaveBeenCalledOnce()
+    expect(eligiblePlanAgents).toHaveBeenCalledOnce()
+
+    consent.set.mockResolvedValueOnce(off)
+    await expect(surface.setPlanConsent({ agents: ['00000000-0000-4000-8000-00000000b001'], macs: [MAC], alsoWhenScheduled: false }))
+      .rejects.toThrow('work_consent_not_confirmed')
 
     const none = harness()
     none.surface.attach(none.parts)
     await expect(none.surface.readPlanConsent()).rejects.toThrow('work_consent_unavailable')
+  })
+
+  it('uses fresh account plan reads across catalog changes and consent writes', async () => {
+    const readPlans = vi.fn(async (_principal: string, _revision?: number) => null)
+    const off = { provider: 'codex' as const, state: 'off' as const, agents: [], devices: [], alsoWhenScheduled: false, revision: 0 }
+    let release!: (value: WorkConsentRecord) => void
+    const saving = new Promise<WorkConsentRecord>(resolve => {release = resolve})
+    const consent = {
+      read: vi.fn(),
+      set: vi.fn(() => saving),
+      revoke: vi.fn(async () => off)
+    }
+    const { parts, surface } = harness({ relay: { readPlans, select: vi.fn() }, consent })
+    surface.attach(parts)
+    await surface.readAgentPlans('assistant')
+    await surface.readAgentPlans('assistant')
+    surface.planStatusChanged()
+    await surface.readAgentPlans('assistant')
+
+    const write = surface.setPlanConsent({ agents: [], macs: [MAC], alsoWhenScheduled: false })
+    await surface.readAgentPlans('assistant')
+    await surface.readAgentPlans('assistant')
+    release({ ...off, state: 'on' })
+    await write
+    await surface.readAgentPlans('assistant')
+
+    const [first, overlap, catalog, during, nextDuring, after] = readPlans.mock.calls.map(call => call[1])
+    expect(overlap).toBe(first)
+    expect(new Set([first, catalog, during, nextDuring, after]).size).toBe(5)
   })
 })
 

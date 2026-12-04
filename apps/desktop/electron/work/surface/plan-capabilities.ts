@@ -205,9 +205,10 @@ export function pickWorkSubscription(providers: unknown[]) {
   })
 
   const values = usable.map(({ value }) => value)
-  const capabilities = projectPlanCapabilities(values)
-  const labels = projectPlanLabels(values)
+  return pickPublishedWorkSubscription(projectPlanCapabilities(values), projectPlanLabels(values))
+}
 
+export function pickPublishedWorkSubscription(capabilities: PlanCapabilities, labels: FirstRunLabels) {
   const plans = Object.fromEntries(Object.values(PLAN_PROVIDER_BY_INSTANCE).map(plan => [plan, {
     connected: capabilities[plan]?.state === 'connected',
     label: labels[plan === 'opencode-go' ? 'opencode' : plan]?.label,

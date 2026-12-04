@@ -12,7 +12,7 @@ import {
   roamRestMs,
   roamSize,
   roamSpeed
-} from './pet-roam'
+} from '../../shared/pet-engine/lane'
 
 const sequence = (...values: number[]) => {
   let index = 0

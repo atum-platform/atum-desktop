@@ -4,6 +4,12 @@ export interface OwnerFetch {
   fetch(input: string, init: RequestInit): Promise<Response>
 }
 
+export const WORK_PROVIDER_REFRESH = {
+  tag: 'server.refreshProviders',
+  payload: { workspaceSnapshotsOnDemand: true },
+  timeoutMs: 30_000
+}
+
 export async function workOwnerSocketUrl(origin: string, owner: OwnerFetch, signal?: AbortSignal): Promise<URL | undefined> {
   if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/u.test(origin)) {return undefined}
 
@@ -60,11 +66,10 @@ export async function readWorkProviders(origin: string, owner: OwnerFetch, refre
         socket.close()
       }
 
-      const timer = setTimeout(finish, refresh ? 30_000 : 5_000)
+      const timer = setTimeout(finish, refresh ? WORK_PROVIDER_REFRESH.timeoutMs : 5_000)
 
       socket.addEventListener('open', () => {
-        const tag = refresh ? 'server.refreshProviders' : 'server.getConfig'
-        const payload = refresh ? { workspaceSnapshotsOnDemand: true } : {}
+        const { tag, payload } = refresh ? WORK_PROVIDER_REFRESH : { tag: 'server.getConfig', payload: {} }
         socket.send(JSON.stringify({ _tag: 'Request', id: '1', tag, payload, headers: [] }))
       }, { once: true })
       socket.addEventListener('message', event => {

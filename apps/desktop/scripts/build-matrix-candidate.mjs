@@ -66,7 +66,15 @@ await renderer({
       }
     }
   ],
-  build: { outDir: out, emptyOutDir: true, rolldownOptions: { input: path.join(root, 'matrix.html') } }
+  // Minify the chat renderer after chunk generation. Shiki needs the bundler's
+  // native chunk boundaries and its generated re-export helper.
+  build: {
+    minify: 'esbuild',
+    cssMinify: false,
+    outDir: out,
+    emptyOutDir: true,
+    rolldownOptions: { input: path.join(root, 'matrix.html') }
+  }
 })
 // Management pages reuse old presentation in a separate trusted contents, never
 // via a wider chat bridge or a weakened chat import-graph gate.

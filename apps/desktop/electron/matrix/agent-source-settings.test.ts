@@ -39,13 +39,12 @@ function harness(overrides: Partial<MatrixAgentSourceSettingsDependencies> = {})
     scope: () => scope,
     gates: () => ({ ...gates }),
     facts: () => facts,
-    commit: (gate, enabled) => {
-      order.push(`commit:${gate}:${enabled}`)
-      gates = { ...gates, [gate]: enabled }
-
-      return gates
+    save: async (gate, enabled) => {
+      for (const item of Array.isArray(gate) ? gate : [gate]) {
+        order.push(`save:${item}:${enabled}`)
+        gates = { ...gates, [item]: enabled }
+      }
     },
-    sync: () => void order.push('sync'),
     ...overrides
   })
 
@@ -97,12 +96,12 @@ it('says what works where today: reachable sources, a missing permission, a miss
   expect(granted.google).toMatchObject({ status: 'ready' })
 })
 
-it('revokes locally before starting the full-snapshot synchronizer and answers from the saved record', async () => {
+it('saves an off choice before reading back the account record', async () => {
   const h = harness()
 
   const view = await h.settings.set('folders', false)
 
-  expect(h.order).toEqual(['commit:folders:false', 'sync'])
+  expect(h.order).toEqual(['save:folders:false'])
   expect(view.gates.folders).toBe(false)
 })
 
@@ -119,7 +118,7 @@ it('lets the owner turn a switch on even where the source cannot work yet', asyn
 
 it('confirms from the authoritative record, not from what the caller asked for', async () => {
   // A commit that the store normalises (here: refuses to open) must be reported as saved.
-  const h = harness({ commit: () => allOn() })
+  const h = harness({ save: async () => {} })
   h.setGates({ ...allOn(), browser: false })
 
   const view = await h.settings.set('browser', true)
@@ -136,10 +135,8 @@ it('needs no assistant: reads and writes work with no chat or assistant selected
 
 it('fences only an account change, never anything about the open chat', async () => {
   const h = harness({
-    commit: () => {
+    save: async () => {
       h.setScope({ accountKey: 'b'.repeat(64), generation: 1 })
-
-      return allOn()
     }
   })
 
@@ -181,7 +178,12 @@ it('exposes a fixed trusted bridge with no account or assistant selector', async
   expect(() => handlers.get(MATRIX_AGENT_SOURCES_IPC.set)!(event, 'folders', 'off')).toThrow(
     'matrix_agent_sources_invalid_request'
   )
-  expect(assertTrusted).toHaveBeenCalledTimes(5)
+  await handlers.get(MATRIX_AGENT_SOURCES_IPC.set)!(event, ['folders', 'messages'], true)
+  expect(settings.set).toHaveBeenLastCalledWith(['folders', 'messages'], true)
+  for (const [gates, enabled] of [[[], true], [['private'], true], [['messages', 'messages'], true], [['folders'], false]]) {
+    expect(() => handlers.get(MATRIX_AGENT_SOURCES_IPC.set)!(event, gates, enabled)).toThrow('matrix_agent_sources_invalid_request')
+  }
+  expect(assertTrusted).toHaveBeenCalledTimes(10)
 })
 
 it('exposes the frozen macs/notice shape and acknowledges presentation through the trusted bridge', async () => {

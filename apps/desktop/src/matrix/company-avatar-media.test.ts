@@ -71,3 +71,25 @@ it('downloads only the manager-written avatar of a joined company channel throug
     expect.objectContaining({ prefix: '/_matrix/client/v1', rawResponseBody: true })
   )
 })
+
+it('discards a member photo if its SDK session stops while reading the response body', async () => {
+  const client = createClient({ baseUrl: 'https://matrix.test', userId: OWNER })
+  const room = new Room(ROOM_ID, client, OWNER)
+  room.currentState.setStateEvents([new MatrixEvent({
+    type: EventType.RoomMember, state_key: OWNER, room_id: ROOM_ID, sender: OWNER,
+    content: { membership: 'join', avatar_url: 'mxc://matrix.test/avatar' }
+  })])
+  room.updateMyMembership('join')
+  client.store.storeRoom(room)
+
+  let active = true
+  const media = matrixMemberAvatars(client, () => active)
+  const blob = new Blob([PNG])
+  vi.spyOn(blob, 'arrayBuffer').mockImplementation(async () => {
+    active = false
+    return PNG.slice().buffer
+  })
+  vi.spyOn(client.http, 'authedRequest').mockResolvedValue(blob)
+
+  await expect(media.read(ROOM_ID, OWNER)).rejects.toThrow('matrix_member_avatar_unavailable')
+})

@@ -134,6 +134,26 @@ describe('the device-service bootstrap', () => {
     expect(first.attach).toHaveBeenCalledTimes(2)
   })
 
+  it('does not attach a late startup after sign-out and attaches on the next sign-in', async () => {
+    const { deps, runtime, connect } = harness()
+    const boot = new DeviceServiceBootstrap(deps)
+    const connection = connect()
+    let finish!: () => void
+    runtime.start.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+
+    const starting = boot.accountReady('interactive')
+    const stopping = boot.signedOut()
+    finish()
+    await Promise.all([starting, stopping])
+
+    expect(connection.attach).not.toHaveBeenCalled()
+    expect(connection.start).not.toHaveBeenCalled()
+    expect(runtime.stop).toHaveBeenCalledOnce()
+
+    await boot.accountReady('interactive')
+    expect(connection.attach).toHaveBeenCalledOnce()
+  })
+
   it('a failed start can be retried', async () => {
     const { deps, runtime } = harness()
     runtime.start.mockRejectedValueOnce(new Error('boom'))

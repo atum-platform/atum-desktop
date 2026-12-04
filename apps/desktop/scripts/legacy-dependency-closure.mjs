@@ -16,12 +16,18 @@ function edges(file) {
  const source = fs.readFileSync(path.join(root,file),'utf8')
  const add = value => {
   if(!value.startsWith('.') && !value.startsWith('@/')) return
+  // The SDK window references esbuild's output. Follow its canonical source entry.
+  if(file === desktop+'matrix-sdk.html' && value === './matrix-sdk.js') value = './src/matrix/sdk-entry.ts'
+  let matched = false
   const resolved = ts.resolveModuleName(value,path.join(root,file),{...options,allowJs:true},ts.sys).resolvedModule?.resolvedFileName
   const concrete = path.resolve(root,path.dirname(file),value)
   for(const candidate of [resolved, concrete, ...['.ts','.tsx','.mjs','.cjs','.js','.json','/index.ts','/index.tsx'].map(s=>concrete+s)]) {
-   if(candidate && candidate.startsWith(root+'/') && !candidate.includes('/node_modules/') && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) found.add(path.relative(root,candidate))
+   if(candidate && candidate.startsWith(root+'/') && !candidate.includes('/node_modules/') && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+    found.add(path.relative(root,candidate))
+    matched = true
+   }
   }
-  if(!found.size && value.startsWith('.')) unresolved.push({file,value})
+  if(!matched && value.startsWith('.')) unresolved.push({file,value})
  }
  if(file.endsWith('.html')) { for(const m of source.matchAll(/src=["']([^"']+)["']/g)) add(m[1].startsWith('/')? './'+m[1].slice(1):m[1]); return found }
  const ast = ts.createSourceFile(file,source,ts.ScriptTarget.Latest,true)

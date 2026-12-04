@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises'
+
 const RELAY = 'https://relay.atumplatform.com'
 const LINK_FEATURES = { managedTunnelsEnabled: true, notificationsEnabled: false, liveActivitiesEnabled: false }
 
@@ -100,7 +102,19 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
     state = await readState()
   }
 
-  if (state.linked === false || state.linkRevoked === true || (state.linked === true && !state.tunnelHostname)) {return undefined}
+  // The native link can be committed before cloudflared supplies the hostname.
+  for (const wait of [250, 500, 1_000]) {
+    if (state.linked !== true || state.linkRevoked === true || state.managedTunnelActive !== true || state.tunnelHostname) {break}
+    await delay(wait, undefined, { signal })
+    state = await readState()
+  }
+
+  if (state.linkRevoked === true) {
+    await options.disconnect()
+    return undefined
+  }
+
+  if (state.linked === false || (state.linked === true && !state.tunnelHostname)) {return undefined}
 
   if (state.linked !== true || typeof state.tunnelHostname !== 'string' || !/^[a-z0-9.-]+$/iu.test(state.tunnelHostname)) {
     throw new Error('work_connect_unavailable')

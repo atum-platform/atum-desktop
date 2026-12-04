@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { matrixClock, matrixDayLabel, matrixFullTime, matrixRosterTime } from './message-time'
+import { matrixClock, matrixDayLabel, matrixRosterTime, matrixTranscriptFormats } from './message-time'
 
 const zone = { timeZone: 'Asia/Ho_Chi_Minh' }
 const at = (value: string) => Date.parse(value)
@@ -11,7 +11,9 @@ describe('Matrix message time', () => {
 
     expect(matrixClock(timestamp, 'en', zone)).toBe('2:32 PM')
     expect(matrixClock(timestamp, 'vi', zone)).toBe('14:32')
-    expect(matrixFullTime(timestamp, 'vi', zone)).toBe('14:32 · Thứ Năm, 29 tháng 10, 2026')
+    const formats = matrixTranscriptFormats('vi', zone.timeZone)
+    expect(formats.clock.format(timestamp)).toBe('14:32')
+    expect(formats.fullDate.format(timestamp)).toBe('Thứ Năm, 29 tháng 10, 2026')
   })
 
   it('labels calendar days relative to local midnight for any supplied now', () => {

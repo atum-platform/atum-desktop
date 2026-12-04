@@ -18,6 +18,9 @@ export const MATRIX_WORK_IPC = {
   attentionChanged: 'matrix:work:attention-changed'
 } as const
 
+/** The launch and welcome share the same upper bound for a starting Work catalog. */
+export const WORK_STARTUP_PLAN_WAIT_MS = 15_000
+
 /** The owner's own Work view, which fills the page. */
 export type MatrixWorkViewState =
   /** The server is starting or the view is signing in. */
@@ -268,14 +271,15 @@ export interface MatrixWorkBridge {
    */
   leaveSettings?(): Promise<boolean>
   readPlanConsent(plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent>
-  setPlanConsent(consent: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent>
+  /** The platform confirms the write. A separate read loads the detailed view. */
+  setPlanConsent(consent: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>>
   readConnections?(): Promise<AccountConnectionsView | null>
   /** First run: this Mac's four connections (ChatGPT, Claude, Antigravity, OpenCode) and T3's plan names. */
   readPlanLabels?(): Promise<FirstRunLabels>
   readLocalPlans?(): Promise<WorkLocalPlanStates>
   localPlanAction?(plan: WorkLocalPlan, action: WorkLocalPlanAction): Promise<string | void>
   /** One tap, every Mac: revoke the platform's account-wide consent record. */
-  revokePlanConsent(plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent>
+  revokePlanConsent(plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>>
   /** Turn Work on or off on this Mac. Off stops what runs and refuses to start it; on lets it start again. */
   setWork(on: boolean): Promise<void>
   subscribe(listener: (projection: MatrixWorkProjection | null) => void): () => void

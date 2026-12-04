@@ -1,7 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
 
-import { type CommandRunner, execCommand } from '../session/t3-auth'
-
 export interface SecretStore {
   get(key: string): string | undefined
   set(key: string, value: string): void
@@ -14,38 +12,6 @@ export function memorySecretStore(): SecretStore {
   return { get: key => map.get(key), set: (key, value) => void map.set(key, value), delete: key => void map.delete(key) }
 }
 
-export interface PairingCodes {
-  create(label: string): Promise<string>
-}
-
-/** `t3 auth pairing create --ttl 10m --label <label> --json`, run against the account's home. */
-export function createT3PairingCodes(options: {
-  executable: string
-  home: string
-  environment: Record<string, string>
-  run?: CommandRunner
-}): PairingCodes {
-  const run = options.run ?? execCommand
-
-  return {
-    async create(label) {
-      const result = await run(
-        options.executable,
-        ['auth', 'pairing', 'create', '--ttl', '10m', '--label', label, '--json'],
-        { ...options.environment, T3CODE_HOME: options.home, T3CODE_TELEMETRY_ENABLED: 'false' }
-      )
-
-      const credential = result.code === 0 ? (JSON.parse(result.stdout) as { credential?: unknown }).credential : undefined
-
-      if (typeof credential !== 'string' || !credential) {
-        throw new Error('t3_pairing_code_unavailable')
-      }
-
-      return credential
-    }
-  }
-}
-
 export interface SessionIdSource {
   sessionIds(): Promise<string[]>
   revokeSession(id: string): Promise<void>
@@ -56,7 +22,7 @@ const REDIRECT = 'http://127.0.0.1:9/cb'
 interface IssueOptions {
   origin: string
   registrationEndpoint?: string
-  pairing: PairingCodes
+  ownerFetch: typeof fetch
   name: string
   access: string
   fetch?: typeof fetch
@@ -66,12 +32,13 @@ interface IssueOptions {
 /** The native DCR, pairing approval and PKCE exchange for Connect publication. */
 export async function issueT3McpSession(input: IssueOptions): Promise<{ token: string; sessionId: string; expiresAt: number }> {
   const { origin, fetch: request = fetch, now = Date.now } = input
-  const post = async (url: string, body: object | URLSearchParams, failure: string) => {
+  const post = async (url: string, body: object | URLSearchParams, failure: string, owner = false) => {
     const form = body instanceof URLSearchParams
-    const response = await request(url, {
+    const response = await (owner ? input.ownerFetch : request)(url, {
       method: 'POST',
       headers: { 'content-type': form ? 'application/x-www-form-urlencoded' : 'application/json' },
-      body: form ? body : JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(15_000)
+      body: form ? body : JSON.stringify(body), credentials: owner ? 'include' : 'omit',
+      redirect: 'error', signal: AbortSignal.timeout(15_000)
     })
 
     if (!response.ok) {throw new Error(failure)}
@@ -86,7 +53,12 @@ export async function issueT3McpSession(input: IssueOptions): Promise<{ token: s
 
   if (typeof client_id !== 'string' || !client_id) {throw new Error('t3_oauth_register_failed')}
 
-  const code = await input.pairing.create('oauth-owner')
+  const { credential: code, access } = await post(`${origin}/api/auth/pairing-token`, {
+    label: 'oauth-owner', access: input.access
+  }, 't3_pairing_code_unavailable', true)
+
+  if (typeof code !== 'string' || !code || access !== input.access) {throw new Error('t3_pairing_code_unavailable')}
+
   const verifier = randomBytes(32).toString('base64url')
   const state = randomBytes(24).toString('base64url')
   const resource = `${origin}/mcp`

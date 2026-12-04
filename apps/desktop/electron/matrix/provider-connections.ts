@@ -337,6 +337,7 @@ export class MatrixProviderConnections {
   private owner: MatrixProviderConnectionsScope | null = null
   private snapshot: MatrixProviderConnectionSnapshot | undefined
   private lastReadAt = 0
+  private pending?: Promise<MatrixProviderConnectionSnapshot | undefined>
 
   constructor(
     private readonly options: MatrixProviderConnectionsOptions,
@@ -351,6 +352,7 @@ export class MatrixProviderConnections {
     this.owner = owner
     this.snapshot = undefined
     this.lastReadAt = 0
+    this.pending = undefined
   }
 
   view(): MatrixProviderConnectionSnapshot | undefined {
@@ -359,7 +361,10 @@ export class MatrixProviderConnections {
 
   /** Read now unless the last success is fresh; a stale or failed read never throws. */
   async refresh(force = false): Promise<MatrixProviderConnectionSnapshot | undefined> {
-    if (!this.options.scope()) {
+    const owner = this.options.scope()
+    this.activate(owner)
+
+    if (!owner) {
       return undefined
     }
 
@@ -369,7 +374,23 @@ export class MatrixProviderConnections {
       return this.snapshot
     }
 
-    const owner = this.options.scope()
+    if (force) {
+      return this.readStatus(owner)
+    }
+
+    if (this.pending) {
+      return this.pending
+    }
+
+    const pending = this.readStatus(owner).finally(() => {
+      if (this.pending === pending) {this.pending = undefined}
+    })
+    this.pending = pending
+
+    return pending
+  }
+
+  private async readStatus(owner: MatrixProviderConnectionsScope): Promise<MatrixProviderConnectionSnapshot | undefined> {
     let response: MatrixProviderConnectionsResponse
 
     try {
@@ -386,6 +407,10 @@ export class MatrixProviderConnections {
 
     if (!next) {
       return undefined
+    }
+
+    if (this.snapshot && next.connection.revision < this.snapshot.connection.revision) {
+      return this.snapshot
     }
 
     this.snapshot = next

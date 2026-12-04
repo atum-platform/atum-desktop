@@ -565,6 +565,24 @@ describe('account-wide Google authority', () => {
     renderSettings({ bridge: bridge({ available: true, sources: [], accountState: 'disconnected' }), assistant: { state: 'unavailable', reason: 'not_configured' } })
     expect(await screen.findByRole('button', { name: 'Connect Google' })).toBeTruthy()
   })
+  it('lets the owner retry when a focus refresh finishes ahead of the browser-opening request', async () => {
+    const disconnected: MatrixGoogleConnectionStatus = { available: true, sources: [], accountState: 'disconnected' }
+    const current = bridge(disconnected)
+    let opened!: (value: MatrixGoogleConnectionResult) => void
+    current.connect.mockReturnValueOnce(new Promise<MatrixGoogleConnectionResult>(resolve => { opened = resolve }))
+    renderSettings({ bridge: current })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }))
+    await waitFor(() => expect(current.connect).toHaveBeenCalledOnce())
+    fireEvent.focus(window)
+    await waitFor(() => expect(current.status).toHaveBeenCalledTimes(2))
+    await act(async () => { opened(result(disconnected)) })
+
+    const retry = await screen.findByRole<HTMLButtonElement>('button', { name: 'Connect Google' })
+    expect(retry.disabled).toBe(false)
+    fireEvent.click(retry)
+    expect(current.connect).toHaveBeenCalledTimes(2)
+  })
   it('does not offer Connect from a stale disconnected snapshot after Refresh fails', async () => {
     const current = bridge({ available: true, sources: [], accountState: 'disconnected' })
     renderSettings({ bridge: current })

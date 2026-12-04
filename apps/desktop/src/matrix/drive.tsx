@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 import { Button } from '@/components/ui/button'
@@ -19,6 +19,7 @@ import { Loader } from '@/components/ui/loader'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { type Locale, useI18n } from '@/i18n'
+import { formatFileUnit } from '@/lib/format'
 import {
   Clock,
   Cloud,
@@ -123,22 +124,14 @@ export function formatDriveSize(bytes: number, locale: string, unitFromBytes = b
     unit += 1
   }
 
-  return new Intl.NumberFormat(locale, {
-    style: 'unit',
-    unit: SIZE_UNITS[unit],
-    unitDisplay: 'short',
-    maximumFractionDigits: unit === 0 || value >= 10 ? 0 : 1
-  }).format(value)
+  const digits = unit === 0 || value >= 10 ? 0 : 1
+
+  return formatFileUnit(value, locale, SIZE_UNITS[unit]!, digits)
 }
 
 type DriveCopy = (typeof matrixDriveCopy)[Locale]
 
 export type MatrixDriveDestination = 'recents' | 'all'
-
-/** The local browser has no origin feed yet, so recency is the row's verified modified time. */
-export function recentDriveRows(rows: readonly MatrixDriveRow[]): MatrixDriveRow[] {
-  return [...rows].sort((left, right) => right.modifiedAt - left.modifiedAt || left.name.localeCompare(right.name))
-}
 
 export function MatrixDriveSidebar({
   compact,
@@ -485,20 +478,18 @@ export function formatDriveSyncTime(at: number, locale: string, now = Date.now()
 }
 
 /** A file's time as Finder lists it: the time today, the date before. */
-function formatModified(at: number, locale: string): string {
-  return new Intl.DateTimeFormat(
-    locale,
-    sameDay(at, Date.now()) ? { timeStyle: 'short' } : { dateStyle: 'medium' }
-  ).format(at)
-}
-
-/** The status line of a connected Drive: "Up to date · 14:32". */
-export function matrixDriveStatusLine(
-  view: Pick<MatrixDriveView, 'state' | 'lastSyncAt'>,
-  copy: DriveCopy,
-  _locale: string
+function formatModified(
+  at: number, locale: string, formats: { clock?: Intl.DateTimeFormat; date?: Intl.DateTimeFormat } = {}
 ): string {
-  return copy.status[view.state]
+  if (sameDay(at, Date.now())) {
+    formats.clock ??= new Intl.DateTimeFormat(locale, { timeStyle: 'short' })
+
+    return formats.clock.format(at)
+  }
+
+  formats.date ??= new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
+
+  return formats.date.format(at)
 }
 
 /** Local scan freshness is deliberately separate from the sync engine's status. */
@@ -972,6 +963,24 @@ export function MatrixDrive({
   const selectedId = selectedItem?.place === placeKey ? selectedItem.id : null
   const selectItem = (id: string | null) => setSelectedItem(id ? { place: placeKey, id } : null)
 
+  const sort =
+    sortChoice?.destination === destination
+      ? sortChoice.sort
+      : destination === 'recents'
+        ? DRIVE_RECENT_ORDER
+        : DRIVE_NAME_ORDER
+
+  const sourceRows = search.enabled ? search.result?.rows : view.rows
+  const nameQuery = search.enabled ? '' : query.trim().toLocaleLowerCase(locale)
+
+  const shownRows = useMemo(() => {
+    if (!showsFiles || !sourceRows?.length) {return []}
+
+    const matching = nameQuery ? sourceRows.filter(row => row.name.toLocaleLowerCase(locale).includes(nameQuery)) : sourceRows
+
+    return sortDriveRows(matching, sort, locale)
+  }, [locale, nameQuery, showsFiles, sort, sourceRows])
+
   // A build without Drive has nothing to show: one calm sentence, no controls, no sections.
   if (unavailable) {
     return (
@@ -1054,25 +1063,13 @@ export function MatrixDrive({
   const statusLine =
     view.factsStale && (view.state === 'ready' || view.state === 'syncing')
       ? copy.facts.staleStatus
-      : matrixDriveStatusLine(view, copy, locale)
+      : copy.status[view.state]
 
   const listingLine = matrixDriveListingLine(view, copy, locale)
   const problemLine = view.problem ? copy.problem[view.problem] : undefined
 
   const atRoot = !view.canGoBack
 
-  const matchingRows = search.enabled ? search.result?.rows ?? [] : view.rows.filter(row =>
-    row.name.toLocaleLowerCase(locale).includes(query.trim().toLocaleLowerCase(locale))
-  )
-
-  const sort =
-    sortChoice?.destination === destination
-      ? sortChoice.sort
-      : destination === 'recents'
-        ? DRIVE_RECENT_ORDER
-        : DRIVE_NAME_ORDER
-
-  const shownRows = sortDriveRows(matchingRows, sort, locale)
   const selectedRow = shownRows.find(row => row.id === selectedId)
 
   const openRow = (row: MatrixDriveRow) => {
@@ -1205,8 +1202,11 @@ export function MatrixDrive({
 
   const selectedActions = selectedRow ? taskActions(selectedRow) : []
 
+  // A list render shares its local-time formatters across rows. A standalone preview reads the current zone.
+  const dateFormats = shownLayout === 'list' ? {} : undefined
+
   const viewProps = {
-    formatDate: (at: number) => formatModified(at, locale),
+    formatDate: (at: number) => formatModified(at, locale, dateFormats),
     formatSize: (bytes: number) => formatDriveSize(bytes, locale),
     itemActions: taskActions,
     locale,

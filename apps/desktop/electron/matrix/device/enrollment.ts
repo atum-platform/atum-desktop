@@ -328,23 +328,22 @@ export class DeviceEnrollment {
       record = null
     }
 
-    const pins = await this.pins(signal)
+    const canReuseLocal = !verifyRegistry && record?.state === 'active' &&
+      record.matrixDeviceId === owner.deviceId && record.matrixFingerprint === owner.fingerprint
+    const list = () => this.registry(() => this.deps.transport.list(signal))
+    const [pins, prelisted] = await Promise.all([
+      this.pins(signal), canReuseLocal ? undefined : list()
+    ])
 
     // Bound here already and every active controller key pinned: nothing to sign.
-    if (
-      record?.state === 'active' &&
-      record.matrixDeviceId === owner.deviceId &&
-      record.matrixFingerprint === owner.fingerprint &&
-      pins.every(pin => record!.pinnedControllerKeys.includes(pin.kid)) &&
-      !verifyRegistry
-    ) {
-      return record
+    if (canReuseLocal && pins.every(pin => record!.pinnedControllerKeys.includes(pin.kid))) {
+      return record!
     }
 
     // A signature is needed: read what the registry holds first, so a rotation always builds on the
     // registry's epoch (never on a local record that missed an applied answer) and a registration
     // that already matches is adopted without asking the owner.
-    const listed = await this.registry(() => this.deps.transport.list(signal))
+    const listed = prelisted ?? await list()
     let mine = listed.find(row => row.identityKeyId === keys.identity.kid)
 
     if (mine?.state === 'revoked') {
@@ -526,15 +525,11 @@ export class DeviceEnrollment {
     }
 
     const bytes = deviceSignedBytes('EnrollDevice', body)
-    let identity: { kid: string; sig: string }
-    let approval: { kid: string; sig: string }
-
-    try {
-      identity = await this.deps.signer.signIdentity(bytes)
-      approval = await this.deps.signer.signEnrollment(bytes)
-    } catch {
+    const [identity, approval] = await Promise.all([
+      this.deps.signer.signIdentity(bytes), this.deps.signer.signEnrollment(bytes)
+    ]).catch(() => {
       throw new DeviceEnrollmentError('keys_unavailable')
-    }
+    })
 
     if (identity.kid !== keys.identity.kid || approval.kid !== keys.approval.kid) {
       throw new DeviceEnrollmentError('keys_unavailable')

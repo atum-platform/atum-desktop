@@ -1,14 +1,13 @@
 import { ExportedMessageRepository } from '@assistant-ui/react'
 // Clicking a user bubble must open the inline edit composer — through the
-// app's incremental external-store runtime (which reimplements capability
-// resolution, incl. `edit: onEdit !== undefined`) and the stock runtime.
+// app's branchable message repository and the stock message-array runtime.
 //
 // Note: this covers the React/runtime wiring only. The Electron-level failure
 // mode (titlebar -webkit-app-region:drag swallowing clicks on *stuck* sticky
 // bubbles) is not reproducible in jsdom — see USER_BUBBLE_BASE_CLASS's no-drag
 // carve-out in thread.tsx.
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
@@ -131,6 +130,52 @@ function StockHarness({ onEdit }: { onEdit: () => Promise<void> }) {
     </AssistantRuntimeProvider>
   )
 }
+
+it('keeps overlapping branches, then replaces the transcript and its pending answer on a session switch', () => {
+  const user = userMessage()
+  const assistant = assistantMessage()
+  const sibling = { ...assistant, id: 'alternate' }
+
+  const branched = {
+    headId: sibling.id,
+    messages: [
+      { parentId: null, message: user },
+      { parentId: user.id, message: assistant },
+      { parentId: user.id, message: sibling }
+    ]
+  }
+
+  const { result, rerender } = renderHook(
+    ({ repository, busy }) => useIncrementalExternalStoreRuntime<ThreadMessage>({
+      messageRepository: repository, isRunning: busy, onNew: async () => {}
+    }),
+    { initialProps: { repository: branched, busy: false } }
+  )
+
+  const visible = () => result.current.thread.getState().messages.map(message => message.id)
+  const saved = () => result.current.thread.export().messages.map(entry => entry.message.id)
+
+  expect(visible()).toEqual([user.id, sibling.id])
+  rerender({ repository: { ...branched, headId: assistant.id }, busy: false })
+  expect(visible()).toEqual([user.id, assistant.id])
+  expect(saved()).toEqual([user.id, assistant.id, sibling.id])
+
+  // The first ID can change while retained messages still overlap.
+  rerender({ repository: { headId: assistant.id, messages: [
+    { parentId: null, message: sibling }, { parentId: sibling.id, message: assistant }
+  ] }, busy: false })
+  expect(visible()).toEqual([sibling.id, assistant.id])
+
+  const pending = { ...user, id: 'pending-question' }
+  rerender({ repository: { headId: pending.id, messages: [{ parentId: null, message: pending }] }, busy: true })
+  expect(result.current.thread.getState().messages.at(-1)?.metadata.isOptimistic).toBe(true)
+  expect(saved()).toEqual([pending.id])
+
+  const next = { ...assistant, id: 'new-session-answer' }
+  rerender({ repository: { headId: next.id, messages: [{ parentId: null, message: next }] }, busy: false })
+  expect(visible()).toEqual([next.id])
+  expect(saved()).toEqual([next.id])
+})
 
 describe('click-to-edit user message', () => {
   it('opens the edit composer with the incremental runtime', async () => {

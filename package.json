@@ -12,8 +12,6 @@
     "ui-tui",
     "ui-tui/packages/*",
     "web",
-    "packages/model-client",
-    "packages/model-client",
     "packages/model-client"
   ],
   "scripts": {

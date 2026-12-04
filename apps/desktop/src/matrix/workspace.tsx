@@ -1,11 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type ReactNode, useCallback, useEffect, useRef } from 'react'
+import { type ComponentProps, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
 
+import { PageLoader } from '@/components/page-loader'
 import { EmptyState } from '@/components/ui/empty-state'
 import { useI18n } from '@/i18n'
 
 import { MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX, type MatrixCompanyThread } from '../../shared/matrix'
 import { type MatrixCompanyActivityItem, type MatrixCompanyMentionsPage, parseMatrixCompanyMentionsPage } from '../../shared/matrix-company-activity'
+import { matrixCompanyCopy } from '../../shared/matrix-company-copy'
 import type { MatrixCompanyMessageSearchResult } from '../../shared/matrix-company-search'
 import { matrixDraftKey, type MatrixDraftRecord } from '../../shared/matrix-drafts'
 import type { MatrixMessageLinkTarget } from '../../shared/matrix-message-link'
@@ -15,7 +17,6 @@ import type {
   MatrixSavedMessageView
 } from '../../shared/matrix-saved-messages'
 
-import { MatrixCompanyWorkspace } from './company-workspace'
 import {
   $matrixHistoryReveal,
   clearExactMatrixHistoryReveal,
@@ -23,6 +24,7 @@ import {
   revealMatrixHistoryMessage
 } from './history-search'
 import { OwnAvatar } from './rail-account'
+import { roomTypingUsers } from './roster-working'
 import { teamSpaceAccountKey } from './team-space/keys'
 import {
   $matrixMessageLinkRequest,
@@ -30,6 +32,10 @@ import {
 } from './team-space/message-links'
 import { runMatrixCommand } from './text-document-actions'
 import { MatrixWorkplace } from './workplace'
+
+const MatrixCompanyWorkspace = lazy(() =>
+  import('./company-workspace').then(module => ({ default: module.MatrixCompanyWorkspace }))
+)
 
 export interface MatrixWorkspaceConversationTarget {
   roomId: string
@@ -50,7 +56,7 @@ export interface MatrixWorkspaceProps extends Omit<ComponentProps<typeof MatrixW
 /** Team Space is a company mode. Personal assistant management stays in Settings. */
 export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannelVisibilityChange, onMessageLinkFailure,
   onOpenConversation, ...props }: MatrixWorkspaceProps) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const bridge = window.atumMatrix.companies
   const enabled = Boolean(props.snapshot.companyWorkspaceEnabled && bridge?.pending)
   const identity = props.snapshot.identity
@@ -401,6 +407,29 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     onOpenConversation?.({ roomId: opened.roomId })
   }, [accountKey, onOpenConversation])
 
+  const roomsWithTyping = useMemo(() => {
+    const activeRoomId = props.snapshot.roomId
+    const activeTyping = props.snapshot.typing
+
+    if (!activeRoomId || !activeTyping?.length) {
+      return props.snapshot.rooms
+    }
+
+    const activeRoom = props.snapshot.rooms.find(room => room.id === activeRoomId)
+
+    if (!activeRoom || activeRoom.membership !== 'join' || activeRoom.typing !== undefined) {
+      return props.snapshot.rooms
+    }
+
+    const typing = roomTypingUsers(activeRoom, props.snapshot)
+
+    if (typing.length === 0) {
+      return props.snapshot.rooms
+    }
+
+    return props.snapshot.rooms.map(room => (room.id === activeRoomId ? { ...room, typing: [...typing] } : room))
+  }, [props.snapshot])
+
   // Settings may still open a specific assistant-management page. The Team Space
   // rail itself never routes through that personal workspace landing page.
   if (comingSoon && !props.initialPage) {
@@ -424,65 +453,67 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
   }
 
   return (
-    <MatrixCompanyWorkspace
-      accountKey={accountKey}
-      activeRoomId={props.snapshot.roomId}
-      activity={props.snapshot.companyActivity}
-      bridge={bridge!}
-      channelContent={channelContent}
-      channelFacts={props.snapshot.roomId ? {
-        roomId: props.snapshot.roomId,
-        members: props.snapshot.members ?? [],
-        pinned: props.snapshot.pinnedMessages?.entries ?? [],
-        selfId: props.snapshot.identity?.userId
-      } : undefined}
-      citationSenderName={citationSenderName}
-      drafts={props.snapshot.drafts}
-      fundingEnabled={Boolean(props.snapshot.companyFundingEnabled)}
-      notesSelf={props.snapshot.notesSelf}
-      notesSelfAvatar={(
-        <OwnAvatar
-          className="size-5 rounded-(--atum-r-avatar) text-[0.625rem] leading-none"
-          snapshot={props.snapshot}
-        />
-      )}
-      notices={notices}
-      onAcceptPrivateCosInvite={acceptPrivateCosInvitation}
-      onChannelVisibilityChange={onChannelVisibilityChange}
-      onFollowCompanyThread={followCompanyThread}
-      onLoadOlderCompanyMentions={loadOlderCompanyMentions}
-      onLoadOlderCompanyThreads={loadOlderCompanyThreads}
-      onOpenActivityItem={openCompanyActivity}
-      onOpenChannel={openCompanyChannel}
-      onOpenCompanyDraft={openCompanyDraft}
-      onOpenCompanyThread={openCompanyThread}
-      onOpenNotesSelf={openNotesSelf}
-      onOpenPinned={(roomId, eventId, threadRootId) => {
-        revealMatrixHistoryMessage(roomId, eventId, 'company', threadRootId, accountKey)
-        onOpenConversation?.({ roomId, ...(threadRootId ? { threadRootId } : {}) })
-      }}
-      onOpenSavedMessage={openSavedMessage}
-      onOpenSearchResult={openCompanySearchResult}
-      onOpenThread={(roomId, threadRootEventId) => onOpenConversation?.({ roomId, threadRootId: threadRootEventId })}
-      onPurgeCompanyDraft={purgeCompanyDraft}
-      onReadCompanyThread={readCompanyThread}
-      onRejectPrivateCosRoom={rejectPrivateCosRoom}
-      onSendCompanyDraft={sendCompanyDraft}
-      preferredCompanyId={
-        props.snapshot.rooms.find(room => room.id === props.snapshot.roomId)?.companyChannel?.companyId ??
-        props.snapshot.rooms.find(room => room.id === props.snapshot.roomId)?.companyConversation?.companyId ??
-        props.snapshot.rooms.find(room => room.id === props.snapshot.roomId)?.companyPrivateCos?.companyId ??
-        (props.snapshot.roomId ? matrixNotesSelfCompanyId(props.snapshot.notesSelf, props.snapshot.roomId) : undefined)
-      }
-      projectReaderEnabled={Boolean(props.snapshot.companyProjectReaderEnabled)}
-      projectsEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
-      projectSourcesEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
-      redactedEventIds={props.snapshot.redactedEventIds}
-      rooms={props.snapshot.rooms}
-      savedMessages={props.snapshot.savedMessages}
-      searchEnabled
-      teamSpaceSidebar={props.snapshot.teamSpaceSidebar}
-      threads={props.snapshot.companyThreads}
-    />
+    <Suspense fallback={<PageLoader className="min-w-0 flex-1" label={matrixCompanyCopy(locale).loading} />}>
+      <MatrixCompanyWorkspace
+        accountKey={accountKey}
+        activeRoomId={props.snapshot.roomId}
+        activity={props.snapshot.companyActivity}
+        bridge={bridge!}
+        channelContent={channelContent}
+        channelFacts={props.snapshot.roomId ? {
+          roomId: props.snapshot.roomId,
+          members: props.snapshot.members ?? [],
+          pinned: props.snapshot.pinnedMessages?.entries ?? [],
+          selfId: props.snapshot.identity?.userId
+        } : undefined}
+        citationSenderName={citationSenderName}
+        drafts={props.snapshot.drafts}
+        fundingEnabled={Boolean(props.snapshot.companyFundingEnabled)}
+        notesSelf={props.snapshot.notesSelf}
+        notesSelfAvatar={(
+          <OwnAvatar
+            className="size-5 rounded-(--atum-r-avatar) text-[0.625rem] leading-none"
+            snapshot={props.snapshot}
+          />
+        )}
+        notices={notices}
+        onAcceptPrivateCosInvite={acceptPrivateCosInvitation}
+        onChannelVisibilityChange={onChannelVisibilityChange}
+        onFollowCompanyThread={followCompanyThread}
+        onLoadOlderCompanyMentions={loadOlderCompanyMentions}
+        onLoadOlderCompanyThreads={loadOlderCompanyThreads}
+        onOpenActivityItem={openCompanyActivity}
+        onOpenChannel={openCompanyChannel}
+        onOpenCompanyDraft={openCompanyDraft}
+        onOpenCompanyThread={openCompanyThread}
+        onOpenNotesSelf={openNotesSelf}
+        onOpenPinned={(roomId, eventId, threadRootId) => {
+          revealMatrixHistoryMessage(roomId, eventId, 'company', threadRootId, accountKey)
+          onOpenConversation?.({ roomId, ...(threadRootId ? { threadRootId } : {}) })
+        }}
+        onOpenSavedMessage={openSavedMessage}
+        onOpenSearchResult={openCompanySearchResult}
+        onOpenThread={(roomId, threadRootEventId) => onOpenConversation?.({ roomId, threadRootId: threadRootEventId })}
+        onPurgeCompanyDraft={purgeCompanyDraft}
+        onReadCompanyThread={readCompanyThread}
+        onRejectPrivateCosRoom={rejectPrivateCosRoom}
+        onSendCompanyDraft={sendCompanyDraft}
+        preferredCompanyId={
+          props.snapshot.rooms.find(room => room.id === props.snapshot.roomId)?.companyChannel?.companyId ??
+          props.snapshot.rooms.find(room => room.id === props.snapshot.roomId)?.companyConversation?.companyId ??
+          props.snapshot.rooms.find(room => room.id === props.snapshot.roomId)?.companyPrivateCos?.companyId ??
+          (props.snapshot.roomId ? matrixNotesSelfCompanyId(props.snapshot.notesSelf, props.snapshot.roomId) : undefined)
+        }
+        projectReaderEnabled={Boolean(props.snapshot.companyProjectReaderEnabled)}
+        projectsEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
+        projectSourcesEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
+        redactedEventIds={props.snapshot.redactedEventIds}
+        rooms={roomsWithTyping}
+        savedMessages={props.snapshot.savedMessages}
+        searchEnabled
+        teamSpaceSidebar={props.snapshot.teamSpaceSidebar}
+        threads={props.snapshot.companyThreads}
+      />
+    </Suspense>
   )
 }

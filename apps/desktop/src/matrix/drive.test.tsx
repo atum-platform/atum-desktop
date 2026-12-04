@@ -13,8 +13,7 @@ import {
   MatrixDrive,
   type MatrixDriveDestination,
   matrixDrivePhase,
-  MatrixDriveSidebar,
-  recentDriveRows
+  MatrixDriveSidebar
 } from './drive'
 import { matrixDriveCopy } from './drive-copy'
 import { $matrixDriveQuery, learnMatrixDrivePlaces, setMatrixDriveLayout } from './drive-finder'
@@ -66,8 +65,6 @@ it('orders the local Recents projection by modified time and previews only the o
     { id: 'newest', name: 'newest.txt', kind: 'file' as const, size: 2, modifiedAt: 30 },
     { id: 'middle', name: 'middle.txt', kind: 'file' as const, size: 3, modifiedAt: 20 }
   ]
-
-  expect(recentDriveRows(rows).map(row => row.id)).toEqual(['newest', 'middle', 'older'])
 
   const view: MatrixDriveView = {
     state: 'ready',

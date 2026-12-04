@@ -128,6 +128,47 @@ describe('the provider-connections client', () => {
     expect(calls).toHaveLength(1)
   })
 
+  it('shares concurrent reads and keeps a newer connection when the old status arrives late', async () => {
+    let finishRead!: (response: { status: number; value: unknown }) => void
+    const oldRead = new Promise<{ status: number; value: unknown }>(resolve => { finishRead = resolve })
+    const call = vi.fn(async (action: string) => action === 'status' ? oldRead : { status: 200, value: STATUS })
+    const changed = vi.fn()
+    const subject = new MatrixProviderConnections({ scope: () => scope, call, changed })
+    subject.activate(scope)
+
+    const a = subject.refresh()
+    const b = subject.refresh()
+    const statusCalls = call.mock.calls.filter(([action]) => action === 'status').length
+    expect(await subject.connect('sk-opencode-go-synthetic')).toBe(true)
+    finishRead({ status: 200, value: {
+      profile: MATRIX_PROVIDER_CONNECTIONS_PROFILE,
+      revision: 0,
+      connections: [{ provider: 'opencode_go', state: 'disconnected', revision: 0, models: [], modelPolicy: 'none' }]
+    } })
+
+    expect(await Promise.all([a, b])).toEqual([subject.view(), subject.view()])
+    expect(subject.view()?.connection).toMatchObject({ state: 'connected', revision: 1 })
+    expect(statusCalls).toBe(1)
+    expect(changed).toHaveBeenCalledOnce()
+  })
+
+  it('starts a separate status read when the account changes during a lookup', async () => {
+    let active = scope
+    let finishRead!: (response: { status: number; value: unknown }) => void
+    const call = vi.fn(async () => ({ status: 200, value: STATUS }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve }))
+    const changed = vi.fn()
+    const subject = new MatrixProviderConnections({ scope: () => active, call, changed })
+    const previous = subject.refresh()
+    active = { accountKey: 'another-account', generation: 2 }
+
+    expect(await subject.refresh()).toMatchObject({ connection: { state: 'connected', revision: 1 } })
+    finishRead({ status: 200, value: STATUS })
+    expect(await previous).toBeUndefined()
+    expect(call).toHaveBeenCalledTimes(2)
+    expect(changed).toHaveBeenCalledOnce()
+  })
+
   it('disconnects with the live revision and adopts the platform answer', async () => {
     const disconnected = {
       profile: MATRIX_PROVIDER_CONNECTIONS_PROFILE,

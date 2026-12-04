@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $work } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 import { $appViewOverlayCount } from '@/store/app-view-overlay'
 
@@ -8,8 +9,12 @@ import { MatrixReadinessMonitor } from '../../electron/matrix/readiness'
 import type { MatrixAgentView, MatrixReadiness, MatrixSnapshot } from '../../shared/matrix'
 
 import { $matrixDesktopServices } from './desktop-services'
+import { ECLIPSE_TIMING, eclipseFinaleMs, eclipseFlightMs } from './launch-eclipse/engine'
+import { LAUNCH_ECLIPSE_DIRECTION } from './launch-eclipse/launch-eclipse'
+import * as eclipseRenderer from './launch-eclipse/renderer'
 import {
   MATRIX_LAUNCH_HOLD_MS,
+  MATRIX_LAUNCH_REVEAL_MS,
   MATRIX_LAUNCH_START_WAIT_MS,
   MATRIX_LAUNCH_WORK_WAIT_MS,
   matrixChatReady,
@@ -886,8 +891,10 @@ describe('the launch’s motion, at the product window’s size', () => {
 
   afterEach(() => {
     cleanup()
+    $work.set(undefined)
     vi.useRealTimers()
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   it('finishes without the all-passed flash when an assistant defers after chats are ready', async () => {
@@ -917,7 +924,7 @@ describe('the launch’s motion, at the product window’s size', () => {
 
     // A deferred platform retry belongs in the assistant's row/chat. Launch finishes its motion
     // without claiming that every check passed.
-    view.rerender(draw(chatsReady, onDone))
+    view.rerender(draw({ ...chatsReady, firstRunWelcome: 'open' }, onDone))
     await advance(200)
     expect(phase(view)).toBe('leaving')
     expect(view.container.querySelector('[data-phase="lit"]')).toBeNull()
@@ -970,6 +977,47 @@ describe('the launch’s motion, at the product window’s size', () => {
     expect(stage(view)).toBeNull()
   })
 
+  it.each([
+    { welcome: 'open', workAnswers: true, brief: true },
+    { welcome: 'done', workAnswers: true, brief: false },
+    { welcome: 'open', workAnswers: false, brief: false }
+  ] as const)('uses the expected eclipse timing with welcome $welcome and Work readiness $workAnswers', async ({ welcome, workAnswers, brief }) => {
+    vi.useFakeTimers()
+    vi.spyOn(eclipseRenderer, 'launchEclipseSupported').mockReturnValue(true)
+    $work.set({ view: 'starting', plansReady: false, protons: 'ok' })
+    const onDone = vi.fn()
+    const view = render(draw(connecting, onDone))
+    const ready = { ...allReady, firstRunWelcome: welcome }
+
+    view.rerender(draw(ready, onDone))
+    const waiting = ECLIPSE_TIMING.briefBeforeMs + 2_000
+    await advance(waiting)
+    expect(phase(view)).toBe('checking')
+    expect(onDone).not.toHaveBeenCalled()
+
+    if (workAnswers) {
+      act(() => $work.set({ view: 'ready', plansReady: true, protons: 'ok' }))
+    } else {
+      await advance(MATRIX_LAUNCH_WORK_WAIT_MS - waiting)
+    }
+    expect(phase(view)).toBe('lit')
+    const flash = eclipseFinaleMs(LAUNCH_ECLIPSE_DIRECTION, brief)
+    await advance(flash - 1)
+    expect(phase(view)).toBe('lit')
+    await advance(1)
+    expect(phase(view)).toBe('leaving')
+
+    view.rerender(draw({ ...ready, firstRunGreetingReplyId: '$welcome-reply' }, onDone))
+    await advance(eclipseFlightMs(brief) - 1)
+    expect(stage(view)?.hasAttribute('data-revealing')).toBe(false)
+    await advance(1)
+    expect(stage(view)?.hasAttribute('data-revealing')).toBe(true)
+    expect(onDone).not.toHaveBeenCalled()
+    await advance(MATRIX_LAUNCH_REVEAL_MS)
+    expect(onDone).toHaveBeenCalledOnce()
+    expect(stage(view)).toBeNull()
+  })
+
   it('keeps reduced motion still and uses the same post-fade reveal boundary', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('matchMedia', (query: string) => ({
@@ -982,7 +1030,7 @@ describe('the launch’s motion, at the product window’s size', () => {
     const view = render(draw(connecting, onDone))
 
     expect(stage(view)?.hasAttribute('data-reduced')).toBe(true)
-    view.rerender(draw(allReady, onDone))
+    view.rerender(draw({ ...allReady, firstRunWelcome: 'open' }, onDone))
     await advance(900)
     expect(phase(view)).toBe('leaving')
     expect(stage(view)?.hasAttribute('data-revealing')).toBe(false)

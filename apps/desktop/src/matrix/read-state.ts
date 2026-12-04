@@ -1,4 +1,4 @@
-import { inMainTimelineForReceipt, type MatrixEvent, ReceiptType, type Room } from 'matrix-js-sdk'
+import { inMainTimelineForReceipt, ReceiptType, type Room } from 'matrix-js-sdk'
 
 /**
  * Other people's synced public `m.read` receipts that sit on this exact event, oldest first.
@@ -12,34 +12,38 @@ import { inMainTimelineForReceipt, type MatrixEvent, ReceiptType, type Room } fr
  * would vanish from the event its public receipt names. Each joined member's latest real
  * receipt (`ignoreSynthesized`) names its event directly. Thread receipts stay in their thread.
  */
-export function publicReaders(room: Room, event: MatrixEvent): string[] {
-  const id = event.getId()
+export function publicReaderLookup(room: Room): (eventId: string) => string[] {
+  const byEvent = new Map<string, { userId: string; ts: number }[]>()
 
-  if (!id || event.status !== null || event.isDecryptionFailure() || !inMainTimelineForReceipt(event)) {
-    return []
+  for (const { userId } of room.getJoinedMembers()) {
+    const receipt = room.getReadReceiptForUserId(userId, true, ReceiptType.Read)
+
+    if (!receipt || (receipt.data.thread_id !== undefined && receipt.data.thread_id !== 'main')) {
+      continue
+    }
+
+    const reader = { userId, ts: receipt.data.ts }
+    const readers = byEvent.get(receipt.eventId)
+
+    if (readers) {
+      readers.push(reader)
+    } else {
+      byEvent.set(receipt.eventId, [reader])
+    }
   }
 
-  const sender = event.getSender()
+  return eventId => {
+    const readers = byEvent.get(eventId)
+    if (!readers) {return []}
 
-  return room
-    .getJoinedMembers()
-    .flatMap(member => {
-      if (member.userId === sender) {
-        return []
-      }
+    const event = room.findEventById(eventId)
+    if (!event || event.status !== null || event.isDecryptionFailure() || !inMainTimelineForReceipt(event)) {
+      return []
+    }
 
-      const receipt = room.getReadReceiptForUserId(member.userId, true, ReceiptType.Read)
-
-      if (!receipt || receipt.eventId !== id) {
-        return []
-      }
-
-      const thread = receipt.data.thread_id
-
-      return thread === undefined || thread === 'main'
-        ? [{ userId: member.userId, ts: receipt.data.ts }]
-        : []
-    })
-    .sort((left, right) => left.ts - right.ts || left.userId.localeCompare(right.userId))
-    .map(receipt => receipt.userId)
+    return readers
+      .filter(reader => reader.userId !== event.getSender())
+      .sort((left, right) => left.ts - right.ts || left.userId.localeCompare(right.userId))
+      .map(reader => reader.userId)
+  }
 }

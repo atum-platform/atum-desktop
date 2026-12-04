@@ -14,6 +14,12 @@ import {
 
 const GATES = new Set<string>(MATRIX_AGENT_SOURCE_GATES)
 
+function validChoice(gate: unknown, enabled: boolean): gate is MatrixAgentSourceGate | MatrixAgentSourceGate[] {
+  if (typeof gate === 'string') {return GATES.has(gate)}
+  return enabled && Array.isArray(gate) && gate.length > 0 && gate.length <= GATES.size &&
+    Array.from(gate).every(item => GATES.has(item)) && new Set(gate).size === gate.length
+}
+
 export interface MatrixAgentSourceSettingsScope {
   accountKey: string
   generation: number
@@ -36,16 +42,12 @@ export interface MatrixAgentSourceSettingsDependencies {
   /** The account's saved switches, read from the encrypted record on every call. */
   gates(): AgentSourceGates
   facts(): MatrixAccountSourceFacts
-  /** Commits the encrypted account choice and immediate native policy revocation. */
-  commit(gate: AgentSourceGate, enabled: boolean): AgentSourceGates
-  /** Starts the existing full-snapshot CAS reconciler after the local commit. */
   macs?(): MatrixAgentSourcesView['macs'] | Promise<MatrixAgentSourcesView['macs']>
   heldOff?(gate: AgentSourceGate): string[]
   refresh?(): Promise<void>
   notice?(): MatrixAgentSourcesView['notice']
   presented?(): void
-  save?(gate: AgentSourceGate, enabled: boolean): Promise<void>
-  sync(): void
+  save(gate: AgentSourceGate | AgentSourceGate[], enabled: boolean): Promise<void>
 }
 
 /** One representative descriptor kind per built-in switch; the renderer groups by gate. */
@@ -139,28 +141,16 @@ export class MatrixAgentSourceSettings {
     return view
   }
 
-  async set(gate: MatrixAgentSourceGate, enabled: boolean): Promise<MatrixAgentSourcesView> {
-    if (!GATES.has(gate) || typeof enabled !== 'boolean') {
+  async set(gate: MatrixAgentSourceGate | MatrixAgentSourceGate[], enabled: boolean): Promise<MatrixAgentSourcesView> {
+    if (typeof enabled !== 'boolean' || !validChoice(gate, enabled)) {
       throw new Error('matrix_agent_sources_invalid_request')
     }
 
     const scope = this.requireScope()
 
-    // This call closes the native policy before it persists an off transition. Only after that
-    // succeeds may the existing background reconciler begin its complete CAS write. Turning a
-    // switch on is the owner's account intent; it takes effect wherever the source can work.
-    if (this.dependencies.save) {
-      await this.dependencies.save(gate as AgentSourceGate, enabled)
-      this.assertCurrent(scope)
-
-      return this.view()
-    }
-
-    this.dependencies.commit(gate as AgentSourceGate, enabled)
+    await this.dependencies.save(gate, enabled)
     this.assertCurrent(scope)
-    this.dependencies.sync()
 
-    // Answer from the same authoritative record the commit wrote, never from a cache.
     return this.view()
   }
 
@@ -249,10 +239,10 @@ export function registerMatrixAgentSourcesIpc(
   ipc.handle(MATRIX_AGENT_SOURCES_IPC.set, (event, gate: unknown, enabled: unknown, ...args: unknown[]) => {
     dependencies.assertTrusted(event)
 
-    if (args.length !== 0 || typeof gate !== 'string' || !GATES.has(gate) || typeof enabled !== 'boolean') {
+    if (args.length !== 0 || typeof enabled !== 'boolean' || !validChoice(gate, enabled)) {
       throw new Error('matrix_agent_sources_invalid_request')
     }
 
-    return dependencies.settings.set(gate as MatrixAgentSourceGate, enabled)
+    return dependencies.settings.set(gate, enabled)
   })
 }

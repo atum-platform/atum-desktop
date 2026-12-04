@@ -832,13 +832,17 @@ describe('MatrixRosterConversations', () => {
         favourite: true
       }))
     ]
-    const { command } = setup(snapshot, 'eve')
+    const { command, search } = setup(snapshot, 'eve')
     rightClick(rowButton('!people:test'))
     const pin = screen.getByRole('menuitem', { name: 'Pin up to 5 chats' })
 
     expect(pin.getAttribute('aria-disabled')).toBe('true')
     fireEvent.click(pin)
     expect(command).not.toHaveBeenCalled()
+
+    // While this menu stays open, another device unpins a chat outside the search results.
+    search('eve', { ...snapshot, rooms: snapshot.rooms.filter(room => room.id !== '!pin-4:test') })
+    expect(screen.getByRole('menuitem', { name: 'Pin' }).hasAttribute('aria-disabled')).toBe(false)
   })
 
   it('gives every assistant a dot: live when it can answer, needs-you when the person can mend it, off otherwise', () => {
@@ -1575,7 +1579,7 @@ describe('MatrixRosterConversations', () => {
     expect(moon.querySelector('[data-roster-preview]')).toBeNull()
   })
 
-  it("shows Atum's atom on an assistant's row while it is at work", () => {
+  it('shows the unified three-dot typing indicator on assistant and group rows while work is running', () => {
     const snapshot = readySnapshot()
     snapshot.agents = snapshot.agents!.map(agent =>
       agent.principal === 'moon' ? { ...agent, hermes: 'running' } : agent
@@ -1597,19 +1601,21 @@ describe('MatrixRosterConversations', () => {
     const { view } = setup(snapshot)
     const row = (principal: string) => view.container.querySelector<HTMLElement>(`[data-matrix-agent="${principal}"]`)!
 
-    // Each assistant is its row: the row says it is at work, whichever of its chats it works in.
+    // Each assistant row shows the compact inline three-dot typing indicator in place of the preview.
     const moon = within(row('moon')).getByRole('button', { name: 'Moon' })
     expect(moon.getAttribute('aria-describedby')).toContain('matrix-agent-working-moon')
-    expect(window.document.getElementById('matrix-agent-working-moon')?.textContent).toBe('Moon is working')
-    expect(row('default').querySelectorAll('[data-roster-working]')).toHaveLength(1)
-    expect(within(row('default')).getByText('Checking guesthouses…')).toBeTruthy()
+    expect(window.document.getElementById('matrix-agent-working-moon')?.textContent).toBe('Moon is typing…')
+    expect(row('moon').querySelector('[data-roster-typing]')).toBeTruthy()
+    expect(row('moon').querySelector('[data-atum-atom]')).toBeNull()
+    expect(row('default').querySelectorAll('[data-roster-typing]')).toHaveLength(1)
+    expect(row('default').querySelector('[data-roster-preview]')?.textContent).not.toContain('Checking guesthouses…')
     fireEvent.click(within(row('default')).getByRole('button', { name: 'Atum' }))
     expect(row('default').querySelector('[data-matrix-room]')).toBeNull()
 
-    // A chat with people where an assistant answers says so in place of its time.
+    // A chat with people where an assistant answers shows the compact typing indicator in place of its preview.
     const people = view.container.querySelector<HTMLElement>('[data-matrix-room="!people:test"]')!
+    expect(people.querySelector('[data-roster-typing]')).toBeTruthy()
     expect(within(people).getByText('Your assistant is working')).toBeTruthy()
-    expect(people.querySelector('[data-roster-time]')).toBeNull()
   })
 
   it('dates each row by its latest message at the top right, people and assistants alike, in the window language', () => {
@@ -1633,7 +1639,7 @@ describe('MatrixRosterConversations', () => {
     expect(atum.querySelector('[data-roster-time]')).toBeNull()
   })
 
-  it('puts the atom in the time’s place while an assistant is at work', () => {
+  it('replaces the second-line preview with three-dot typing while keeping the latest message timestamp', () => {
     const at = Date.now()
     const snapshot = readySnapshot()
     snapshot.agents = snapshot.agents!.map(agent => (agent.principal === 'moon' ? { ...agent, hermes: 'running' } : agent))
@@ -1646,8 +1652,202 @@ describe('MatrixRosterConversations', () => {
     const { view } = setup(snapshot)
     const moon = view.container.querySelector<HTMLElement>('[data-matrix-agent="moon"]')!
 
-    expect(moon.querySelectorAll('[data-roster-working]')).toHaveLength(1)
-    expect(moon.querySelector('[data-roster-time]')).toBeNull()
+    expect(moon.querySelectorAll('[data-roster-typing]')).toHaveLength(1)
+    expect(moon.querySelector('[data-atum-atom]')).toBeNull()
+    expect(moon.querySelector('[data-roster-time]')).toBeTruthy()
+    expect(moon.querySelector('[data-roster-preview]')?.textContent).not.toContain('Go')
+  })
+
+  it('shows compact three-dot typing in place of preview for human DM, group, cloud agent, and app-bot rows', () => {
+    const at = Date.now()
+    const dmRoom: MatrixRoom = {
+      id: '!linh:test',
+      name: 'Linh',
+      membership: 'join',
+      encrypted: true,
+      direct: true,
+      lastActiveAt: at,
+      participants: [
+        { userId: owner, membership: 'join' },
+        { userId: '@linh:test', membership: 'join' }
+      ],
+      preview: { own: false, sender: 'Linh', kind: 'text', text: 'See you soon', at },
+      typing: ['@linh:test']
+    } as MatrixRoom
+
+    const groupRoom: MatrixRoom = {
+      id: '!team:test',
+      name: 'Weekend Trip',
+      membership: 'join',
+      encrypted: true,
+      direct: false,
+      lastActiveAt: at - 1,
+      participants: [
+        { userId: owner, membership: 'join' },
+        { userId: '@linh:test', membership: 'join' },
+        { userId: '@user-9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d:test', membership: 'join' }
+      ],
+      preview: { own: false, sender: 'Linh', kind: 'text', text: 'Packed!', at: at - 1 },
+      typing: ['@linh:test']
+    } as MatrixRoom
+
+    const opaqueGroupRoom: MatrixRoom = {
+      id: '!opaque-group:test',
+      name: 'Neighbors',
+      membership: 'join',
+      encrypted: true,
+      direct: false,
+      lastActiveAt: at - 2,
+      participants: [
+        { userId: owner, membership: 'join' },
+        { userId: '@user-9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d:test', membership: 'join' }
+      ],
+      preview: { own: false, sender: 'Someone', kind: 'text', text: 'Hello', at: at - 2 },
+      typing: ['@user-9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d:test']
+    } as MatrixRoom
+
+    const botApp: AppDescriptor = {
+      app: 'moon',
+      app_id: '00000000-0000-4000-8000-11e594f48195',
+      app_version_id: '00000000-0000-4000-8000-e79acd97ac88',
+      name: { en: 'Moon', vi: 'Moon' },
+      subtitle: null,
+      description: null,
+      icon: null,
+      accent: '#2a4d69',
+      affiliation: 'first_party',
+      verified: true,
+      availability: 'available',
+      roster_default: true,
+      roster_order: 1,
+      supported_modes: [],
+      matrix_room_context: 'addressed_only',
+      has_surface: true,
+      link: { mode: 'external_account', state: 'linked' },
+      bot: {
+        v: 1,
+        user_id: '@moon-bot:test',
+        handle: 'moon_bot',
+        display_name: 'Moon',
+        avatar: { url: '', sha256: '0'.repeat(64) },
+        device_generation: 1,
+        device: { device_id: 'MOON_1', ed25519: 'a'.repeat(43), curve25519: 'b'.repeat(43) },
+        state: 'active',
+        groups: true,
+        consent: 'accepted',
+        disclosure_version: 1,
+        open_route_id: 'chat',
+        open_shared_memory: true,
+        purchase_route_id: 'chat'
+      }
+    }
+
+    const botRoom: MatrixRoom = {
+      id: '!moon-bot:test',
+      name: 'Moon',
+      membership: 'join',
+      encrypted: true,
+      direct: true,
+      appBot: { appId: botApp.app_id, botUserId: botApp.bot!.user_id, current: true },
+      lastActiveAt: at - 3,
+      preview: { own: false, sender: 'Moon', kind: 'text', text: 'Ready', at: at - 3 },
+      typing: [botApp.bot!.user_id]
+    } as MatrixRoom
+
+    const base = readySnapshot()
+    const snapshot: MatrixSnapshot = {
+      ...base,
+      roomId: '!moon:test',
+      typing: ['@moon:test'],
+      apps: { state: 'ready', apps: [botApp], connections: {} },
+      appShortcuts: { [botApp.app_id]: { visibility: 'default', status: 'ready' } },
+      rooms: [...base.rooms, dmRoom, groupRoom, opaqueGroupRoom, botRoom]
+    }
+
+    const { view } = setup(snapshot)
+
+    // Non-open human DM lit up via Lane 1 room.typing.
+    const linhRow = roomRow('!linh:test')
+    expect(linhRow.querySelector('[data-roster-typing]')).toBeTruthy()
+    expect(linhRow.querySelector('[data-roster-typing-names]')).toBeNull()
+    expect(within(linhRow).getByText('Linh is typing…')).toBeTruthy()
+    expect(linhRow.textContent).not.toContain('See you soon')
+
+    // Non-open group chat resolves known person name beside dots.
+    const teamRow = roomRow('!team:test')
+    expect(teamRow.querySelector('[data-roster-typing]')).toBeTruthy()
+    expect(teamRow.querySelector('[data-roster-typing-names]')?.textContent).toBe('Linh')
+    expect(within(teamRow).getByText('Linh is typing…')).toBeTruthy()
+    expect(teamRow.textContent).not.toContain('Packed!')
+
+    // Non-open group chat with unknown opaque Matrix userId never leaks the raw ID.
+    const opaqueRow = roomRow('!opaque-group:test')
+    expect(opaqueRow.querySelector('[data-roster-typing]')).toBeTruthy()
+    expect(opaqueRow.querySelector('[data-roster-typing-names]')).toBeNull()
+    expect(opaqueRow.textContent).not.toContain('@user-9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d:test')
+
+    // Official app-bot row shows compact typing indicator in place of preview.
+    const moonBotRow = view.container.querySelector<HTMLElement>(`[data-matrix-app-bot="${botApp.app_id}"]`)!
+    expect(moonBotRow.querySelector('[data-roster-typing]')).toBeTruthy()
+    expect(within(moonBotRow).getByText('Moon is typing…')).toBeTruthy()
+    expect(moonBotRow.textContent).not.toContain('Ready')
+
+    // Open assistant room falls back to snapshot.typing for the agent row.
+    const moonAgentRow = view.container.querySelector<HTMLElement>('[data-matrix-agent="moon"]')!
+    expect(moonAgentRow.querySelector('[data-roster-typing]')).toBeTruthy()
+  })
+
+  it('sanitizes federated group typers and scopes agent typing to the canonical conversation room', () => {
+    const namedRemote = '@u_91ab3c2d:remote.example'
+    const unnamedRemote = '@u_77cc88dd:remote.example'
+    const base = readySnapshot()
+
+    const federatedGroup: MatrixRoom = {
+      id: '!fed-group:test',
+      name: 'Partners',
+      membership: 'join',
+      encrypted: true,
+      direct: false,
+      lastActiveAt: Date.now(),
+      participants: [
+        { userId: owner, membership: 'join' },
+        { userId: namedRemote, membership: 'join' },
+        { userId: unnamedRemote, membership: 'join' }
+      ],
+      preview: { own: false, sender: 'Alex', kind: 'text', text: 'Latest', at: Date.now() },
+      typing: [namedRemote, unnamedRemote]
+    } as MatrixRoom
+
+    const marked = { role: 'main' as const, main: '!atum-new:test', at: 2 }
+    const roomsWithSupersededTyping = base.rooms.map(room =>
+      room.id === '!atum-new:test'
+        ? { ...room, conversation: marked, conversationOwnerId: owner }
+        : room.id === '!atum-old:test'
+          ? ({ ...room, typing: ['@atum:test'] } as MatrixRoom)
+          : room
+    )
+
+    const { view } = setup({
+      ...base,
+      roomId: federatedGroup.id,
+      members: [
+        { userId: owner, name: 'Minh', membership: 'join', canRemove: false },
+        { userId: namedRemote, name: 'Alex', membership: 'join', canRemove: false },
+        { userId: unnamedRemote, name: '', membership: 'join', canRemove: false }
+      ],
+      rooms: [...roomsWithSupersededTyping, federatedGroup]
+    })
+
+    const fedRow = roomRow(federatedGroup.id)
+    const fedTyping = fedRow.querySelector('[data-roster-typing]')!
+    expect(fedTyping).toBeTruthy()
+    expect(fedTyping.querySelector('[data-roster-typing-names]')?.textContent).toBe('Alex +1')
+    expect(fedRow.textContent).not.toContain('@')
+    expect(fedRow.textContent).not.toContain('remote.example')
+
+    // Typing on superseded !atum-old:test must not light up the default canonical agent row (!atum-new:test).
+    const defaultAgentRow = view.container.querySelector<HTMLElement>('[data-matrix-agent="default"]')!
+    expect(defaultAgentRow.querySelector('[data-roster-typing]')).toBeNull()
   })
 })
 

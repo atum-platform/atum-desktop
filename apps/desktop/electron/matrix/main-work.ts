@@ -8,6 +8,7 @@ import semver from 'semver'
 
 import type { WorkAttentionSnapshot, WorkSidebarSnapshot, WorkSurfaceModeSnapshot } from "../../shared/matrix-work"
 import { MATRIX_WORK_IPC, type MatrixWorkProjection } from '../../shared/matrix-work'
+import type { WorkRelayPlan } from '../../shared/matrix-work-relay'
 import type { StagedWorkUpdate } from '../atum-staged-swap/state'
 import type { SafeStorageLike } from '../encrypted-store'
 import { admitConnector } from '../work/connector/admission'
@@ -21,12 +22,12 @@ import { removeDurably } from '../work/session/files'
 import { workAccountRoot } from '../work/session/paths'
 import { createT3AuthCli } from '../work/session/t3-auth'
 import { verifyPinDigest, type WorkUpdateSelection } from '../work/session/update'
+import { createWorkCompileCache } from '../work/sidecar/compile-cache'
 import type { WorkDesktopUpdateHandler } from '../work/sidecar/desktop-control'
 import { type WorkAccess, WorkHost } from '../work/sidecar/host'
 import { workHasAttachedTerminal } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
 import { T3McpWithdrawalError, WorkT3McpPublication } from '../work/sidecar/t3-mcp'
-import { createT3PairingCodes } from '../work/sidecar/t3-mcp-session'
 import {
   createWorkGuestHost,
   registerMatrixWorkIpc,
@@ -36,7 +37,7 @@ import {
 import { readAccountConnections } from '../work/surface/account-connections'
 import { projectLocalPlanStates, setupWorkLocalPlan } from '../work/surface/local-plans'
 import { watchWorkModelDefault } from '../work/surface/model-default'
-import { projectPlanCapabilities, projectPlanLabels } from '../work/surface/plan-capabilities'
+import { pickPublishedWorkSubscription, projectPlanCapabilities, projectPlanLabels } from '../work/surface/plan-capabilities'
 import { type PlanCapabilities, WorkPlanFacts } from '../work/surface/plan-facts'
 import { projectPlanUsage } from '../work/surface/plan-usage'
 import { createWorkConsentClient, deviceServiceCall } from '../work/surface/platform'
@@ -45,7 +46,7 @@ import { createOwnerRelay } from '../work/surface/relay'
 
 import type { WorkDeliverables } from './work-deliverable'
 import { WorkDeliverableHost } from './work-deliverable-host'
-import { MatrixWorkLifecycle, type WorkAccount, workAccountFor } from './work-lifecycle'
+import { MatrixWorkLifecycle, type WorkAccount, workAccountFor, workOwnerFor } from './work-lifecycle'
 
 // The Matrix composition's Work (self-work slice A, lane W). Everything Work needs from the Matrix window is a port
 // here, so this file holds no account logic of its own: it builds the app-wide objects once (host, session,
@@ -111,6 +112,8 @@ export interface MatrixWorkDeps {
   /** The Matrix user of the active agent with this principal (`account.agents()`), or null. */
   agentMatrixUser(principal: string): Promise<string | null>
   primaryWorkAssistant?(): string | undefined
+  /** The signed-in account has a first welcome that uses the cloud assistant's Work plan. */
+  firstRunNeedsWork?(): boolean
   /** The signed-in owner’s active assistants, from the account roster. */
   eligiblePlanAgents(): Promise<string[]>
   /** The owner's top-up page (what `openTopUp` opens). */
@@ -125,6 +128,8 @@ export interface MatrixWorkDeps {
 
 export interface MatrixWork {
   allowGuestAttach: ReturnType<typeof createWorkGuestHost>['allowAttach']
+  hasRuntime(): boolean
+  warmCompileCache(): void
   prepareUpdate(resources: string): Promise<StagedWorkUpdate | null>
   cancelPreparedUpdate(): void
   resumeUpdate(): Promise<void>
@@ -321,15 +326,23 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   let startingUpdate = Boolean(deps.plannedUpdate)
-  const account = (): WorkAccount | undefined =>
-    deps.closing() || (startingUpdate && deps.scope()?.accountKey !== deps.plannedUpdate?.work?.accountKey)
-      ? undefined
-      : workAccountFor({
-          scope: deps.scope(),
-          ownerPrincipal: sameScope(deps.scope()) ? owner?.principal : undefined,
-          deviceServiceId: deps.deviceServiceId(),
-          rootFor
-        })
+  const ownerInput = () => {
+    const scope = deps.scope()
+    return {
+      scope: deps.closing() || (startingUpdate && scope?.accountKey !== deps.plannedUpdate?.work?.accountKey) ? null : scope,
+      ownerPrincipal: sameScope(scope) ? owner?.principal : undefined,
+      rootFor
+    }
+  }
+  const account = () => workAccountFor({ ...ownerInput(), deviceServiceId: deps.deviceServiceId() })
+  let lifecycle: MatrixWorkLifecycle
+  const runtimeAccount = (): WorkAccount | undefined => {
+    const enrolled = account()
+    if (enrolled) {return enrolled}
+    const preparing = lifecycle?.preparingAccount()
+    const verified = workOwnerFor(ownerInput())
+    return preparing && verified?.key === preparing.key && verified.generation === preparing.generation ? preparing : undefined
+  }
 
   let connector: ConnectorHttp | undefined
   let connectorLifetime: AbortController | undefined
@@ -345,7 +358,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   const prepareConnector = async (signal: AbortSignal) => {
-    const bound = account()
+    const bound = runtimeAccount()
 
     if (bound) {
       closeConnector()
@@ -354,11 +367,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       connectorLifetime = lifetime
       const connectorSignal = AbortSignal.any([signal, lifetime.signal])
 
-      const current = () => {
-        const active = account()
-
-        return !connectorSignal.aborted && active?.key === bound.key && active.generation === bound.generation
-      }
+      const matches = (active: WorkAccount | undefined) =>
+        !connectorSignal.aborted && active?.key === bound.key && active.generation === bound.generation
+      const current = () => matches(account())
 
       const secret = randomBytes(32).toString('base64url')
 
@@ -384,7 +395,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       try {
         endpoint = await candidate.start()
       } catch {
-        const stillCurrent = current()
+        const stillCurrent = matches(runtimeAccount())
 
         lifetime.abort()
         await candidate.close()
@@ -398,7 +409,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         return
       }
 
-      if (!current()) {
+      if (!matches(runtimeAccount())) {
         lifetime.abort()
         await candidate.close()
         throw new Error('work_account_changed')
@@ -418,6 +429,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     incarnation: NonNullable<ReturnType<WorkHost['current']>>
     capabilities: PlanCapabilities
     labels: ReturnType<typeof projectPlanLabels>
+    ready: boolean
   } | undefined
   let nativeRefresh: { incarnation: NonNullable<ReturnType<WorkHost['current']>>; at: number } | undefined
   let nativeOwner: NonNullable<ReturnType<WorkHost['current']>> | undefined
@@ -482,13 +494,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
   const mcpCustody = (bound: { key: string; root: string }) => {
     const paths = workSessionPaths(bound)
-    const cli = { ...host.authTools(paths), home: paths.home }
-
     return {
       accountKey: bound.key,
       store: mcpStore(bound),
-      auth: createT3AuthCli(cli),
-      pairing: createT3PairingCodes(cli)
+      auth: createT3AuthCli({ ...host.authTools(paths), home: paths.home })
     }
   }
 
@@ -543,11 +552,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       call: deviceCall(endpoint, scope, current),
       ownerFetch: ownerPartition.fetch.bind(ownerPartition),
       assertion: () => deps.connectAssertion?.() ?? Promise.reject(new Error('work_connect_unavailable'))
-    }).then(() => {
-      if (current() && t3Mcp.isPublished(store, deviceServiceId) !== wasPublished) {surface.planStatusChanged()}
+    }).finally(() => {
+      if (current() && (t3Mcp.isPublished(store, deviceServiceId) !== wasPublished ||
+          (!wasPublished && firstRunHasWorkPlan(currentNativePlans(active))))) {
+        surface.planStatusChanged()
+      }
     }).catch(error => logMcpFailure(error, 't3_mcp_refresh_failed'))
   }
 
+  const compileCache = createWorkCompileCache(deps.resources, deps.userData)
   const host = new WorkHost({
     canStart: () => !updatePrepared,
     desktopUpdate: deps.desktopUpdate,
@@ -562,12 +575,16 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     sidebarChanged: snapshot => deps.publish(MATRIX_WORK_IPC.sidebarChanged, snapshot),
     attentionChanged: snapshot => deps.publish(MATRIX_WORK_IPC.attentionChanged, snapshot),
     settingsRouteChanged: onSettings => surface.settingsRouteChanged(onSettings),
-    prepare: prepareConnector,
+    prepare: signal => {
+      void compileCache.stop()
+      return prepareConnector(signal)
+    },
     resources: deps.resources,
-    account,
+    compileCache: compileCache.directoryFor,
+    account: runtimeAccount,
     gatewayEnvironment: () => {
       const baseUrl = deps.model.baseUrl()
-      const active = account()
+      const active = runtimeAccount()
 
       if (!baseUrl || !active) {
         throw new Error('work_model_unavailable')
@@ -602,7 +619,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       document: value => deliverables.learningDocument(owner, value),
       current: () => !deps.closing() && current()
     }),
-    deliverableMessage: (owner, message, current, signal) => deliverables.message(owner, message, current, signal),
+    deliverableMessage: (owner, message, current, signal) =>
+      account() ? deliverables.message(owner, message, current, signal) : Promise.resolve(undefined),
     deliverableStatus: (owner, identity) => deliverables.status(owner, identity),
     openDeliverable: (owner, identity, current) => deliverables.open(owner, identity, current)
   })
@@ -618,7 +636,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     return nativePlans
   }
 
-  const observeNativePlans = (running: NonNullable<ReturnType<WorkHost['current']>>, providers: unknown) => {
+  const firstRunHasWorkPlan = (plans: typeof nativePlans) =>
+    Boolean(deps.firstRunNeedsWork?.() && plans?.ready &&
+      pickPublishedWorkSubscription(plans.capabilities, plans.labels))
+
+  const observeNativePlans = (running: NonNullable<ReturnType<WorkHost['current']>>, providers: unknown, probeFinished = false) => {
     const active = account()
 
     if (!active || host.current() !== running || !host.enabled() || workStopping ||
@@ -631,14 +653,17 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     if (!Array.isArray(providers)) {return}
     const labels = projectPlanLabels(providers)
     const previous = currentNativePlans(active)
+    // The config stream starts with cached or unchecked rows. A usable subscription can
+    // settle early; otherwise wait for the native refresh to confirm the fallback.
+    const ready = Boolean(previous?.ready || probeFinished || pickPublishedWorkSubscription(capabilities, labels))
 
-    if (previous && JSON.stringify([previous.capabilities, previous.labels]) === JSON.stringify([capabilities, labels])) {return}
-    nativePlans = { incarnation: running, capabilities, labels }
+    if (previous?.ready === ready && JSON.stringify([previous.capabilities, previous.labels]) === JSON.stringify([capabilities, labels])) {return}
+    nativePlans = { incarnation: running, capabilities, labels, ready }
     surface.planStatusChanged()
     void refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
   }
 
-  const refreshPlanFacts = async () => {
+  const refreshPlanFacts = async (plan?: WorkRelayPlan) => {
     const running = host.current()
     const active = account()
     const deviceServiceId = deps.deviceServiceId()
@@ -649,21 +674,25 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       deps.deviceServiceId() === deviceServiceId && !revokedDevices.has(deviceServiceId)
     const { reporter, target } = planFactTarget(active, deviceServiceId, current)
 
-    await reporter.refresh(target, async () => currentNativePlans(active)?.capabilities ?? {})
+    await reporter.refresh(target, async () => currentNativePlans(active)?.capabilities ?? {}, plan)
   }
 
-  const refreshWorkPublication = () => {
+  const refreshWorkPublication = (initialRefresh?: Promise<unknown[] | undefined>) => {
     const running = host.current()
 
     if (running && nativeOwner === running && host.enabled() && !workStopping &&
         (nativeRefresh?.incarnation !== running || Date.now() - nativeRefresh.at >= 5 * 60_000)) {
-      nativeRefresh = { incarnation: running, at: Date.now() }
-      // Refresh the actual CLI probes (and the login shell PATH) through T3. The stream also
-      // delivers in-app sign-ins immediately. The reply covers a dropped stream.
-      void readWorkProviders(running.origin, deps.sessionFromPartition(partitionFor(running.accountKey)), true)
+      const refresh = { incarnation: running, at: Date.now() }
+      nativeRefresh = refresh
+      const current = () => nativeRefresh === refresh && nativeOwner === running &&
+        host.current() === running && host.enabled() && !workStopping && !deps.closing()
+      const read = initialRefresh ?? readWorkProviders(
+        running.origin, deps.sessionFromPartition(partitionFor(running.accountKey)), true)
+      void read
         .then(providers => {
-          if (!Array.isArray(providers) && nativeRefresh?.incarnation === running) {nativeRefresh = undefined}
-          observeNativePlans(running, providers)
+          if (!current()) {return}
+          if (!Array.isArray(providers)) {nativeRefresh = undefined}
+          observeNativePlans(running, providers, Array.isArray(providers))
         })
     }
 
@@ -690,7 +719,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   host.registerOwnerPreload()
 
   const session = new WorkSession({
-    account,
+    account: runtimeAccount,
     plannedUpdate: active => !resumed && active.key === deps.plannedUpdate?.work?.accountKey ? deps.plannedUpdate.selection : undefined,
     host: host.forResources(deps.resources),
     authTools: paths => host.authTools(paths),
@@ -719,7 +748,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   })
 
   const surface = new WorkSurface({
-    canPrewarm: () => !deps.plannedUpdate || Boolean(deps.plannedUpdate.work),
+    canPrewarm: () => !updatePrepared && (!deps.plannedUpdate || Boolean(deps.plannedUpdate.work)),
     isHostBusy: () => loadavg()[0] >= availableParallelism(),
     getSurfaceMode: () => host.getSurfaceMode(),
     getSidebar: () => host.sidebar(),
@@ -794,17 +823,17 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
             const running = outcome.incarnation
             // Pairing makes the owner-authenticated publication and provider reads ready.
             nativeOwner = running
-            refreshWorkPublication()
 
             if (modelDefault?.incarnation !== running.id) {
               const scope = new AbortController()
               void running.exited.then(() => scope.abort())
-              modelDefault = {
-                incarnation: running.id,
-                ready: watchWorkModelDefault(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), scope.signal,
-                  () => !deps.closing() && host.current() === running && host.enabled(),
-                  providers => observeNativePlans(running, providers))
-              }
+              const monitor = watchWorkModelDefault(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), scope.signal,
+                () => !deps.closing() && host.current() === running && host.enabled(),
+                providers => observeNativePlans(running, providers))
+              modelDefault = { incarnation: running.id, ready: monitor.ready }
+              refreshWorkPublication(monitor.refresh)
+            } else {
+              refreshWorkPublication()
             }
 
             await modelDefault.ready
@@ -838,8 +867,14 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         return setupWorkLocalPlan(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), plan, action, scope.signal)
       },
       deviceServiceId: () => deps.deviceServiceId(),
-      // The first provider read for this server sets nativePlans and publishes (planStatusChanged).
-      plansReady: () => Boolean(currentNativePlans(bound)),
+      plansReady: () => {
+        const plans = currentNativePlans(bound)
+        if (!plans?.ready) {return false}
+
+        const deviceServiceId = deps.deviceServiceId()
+        return !(deviceServiceId && t3Mcp.isRefreshing(bound.key, deviceServiceId) && firstRunHasWorkPlan(plans) &&
+          !t3Mcp.isPublished(mcpStore(bound), deviceServiceId))
+      },
       relay: createOwnerRelay(async () => {
         const deviceServiceId = deps.deviceServiceId()
 
@@ -857,8 +892,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
             t3Mcp.isPublished(store, deviceServiceId),
           plans: currentNativePlans(bound)?.capabilities ?? {}
         }
-      }, options, undefined, async () => {
-        await refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
+      }, options, undefined, async plan => {
+        await refreshPlanFacts(plan).catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
       }, () => deps.deviceServiceId()),
       async eligiblePlanAgents() {
         const agents = await deps.eligiblePlanAgents()
@@ -869,7 +904,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       consent: {
         read: plan => consentFor().read(plan),
         async set(input) {
-          await refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
+          await refreshPlanFacts(input.provider ?? 'codex').catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
 
           return consentFor().set(input)
         },
@@ -878,12 +913,35 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   }
 
-  const lifecycle = new MatrixWorkLifecycle({
+  const runtimeStaged = () => existsSync(join(deps.resources, 'work-runtime', 't3')) && existsSync(deps.workPreload)
+  const retireHome = (bound: WorkAccount) => existsSync(workSessionPaths(bound).home)
+    ? session.retire(bound, 'sign-out').then(() => undefined)
+    : host.stop()
+  lifecycle = new MatrixWorkLifecycle({
     account,
+    prepareFirstRun: current => {
+      if (!deps.firstRunNeedsWork?.() || deps.localDeviceServiceId() || startingUpdate || updatePrepared ||
+          !runtimeStaged() || !deps.model.baseUrl()) {return undefined}
+
+      const candidate = workOwnerFor(ownerInput())
+      if (!candidate) {return undefined}
+      if (current?.key === candidate.key && current.generation === candidate.generation) {return current}
+      // A fresh Work home has no saved threads or routines that could resume before admission.
+      return existsSync(workSessionPaths(candidate).work) ? undefined : candidate
+    },
+    startFirstRun: () => {
+      if (host.enabled()) {void session.start().catch(() => deps.log('[atum-work] first_run_prepare_failed'))}
+    },
+    retireFirstRun: bound => {
+      stopT3Mcp()
+      modelKeys.forget()
+      closeConnector()
+      return retireHome(bound)
+    },
     // A build without the staged runtime or the owner-view preload cannot run Work: draw nothing rather than an entry
     // that fails on click. Proxy availability belongs to runtime startup, not discovery.
     prepare: async () => {
-      if (!existsSync(join(deps.resources, 'work-runtime', 't3')) || !existsSync(deps.workPreload)) {
+      if (!runtimeStaged()) {
         throw new Error('work_not_in_this_build')
       }
       if (host.enabled() && session.held()) {
@@ -899,11 +957,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         clearT3Mcp(bound, deviceServiceId && !revokedDevices.has(deviceServiceId) ? deviceServiceId : undefined),
         withdrawPlanFacts(bound, deviceServiceId)
       ])
-      if (existsSync(workSessionPaths(bound).home)) {
-        await session.retire(bound, 'sign-out')
-      } else {
-        await host.stop()
-      }
+      await retireHome(bound)
     },
     quit: () => host.stop(),
     attach: value => surface.attach(value),
@@ -913,6 +967,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
   return {
     allowGuestAttach: guestHost.allowAttach,
+    hasRuntime: () => process.platform === 'darwin' && process.arch === 'arm64' && runtimeStaged(),
+    warmCompileCache: () => {
+      if (!deps.closing() && !host.pendingStart() && !host.current()) {void compileCache.warm()}
+    },
     activate: async () => {
       // keys() drops a key whose account or generation is no longer the signed-in one, and cancels its forwards
       modelKeys.keys()
@@ -924,7 +982,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       await lifecycle.activate()
 
-      // WorkSurface preloads one hidden view after launch, through WorkSession's recovery door.
+      if (deps.firstRunNeedsWork?.()) {surface.startForFirstRun()}
     },
     retire: async (deviceServiceId = deps.deviceServiceId()) => {
       stopT3Mcp()
@@ -954,12 +1012,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       return revoke
     },
-    quit: () => {
+    quit: async () => {
       stopT3Mcp()
       closeConnector()
       modelKeys.forget()
 
-      return lifecycle.quit()
+      await Promise.all([compileCache.stop(), lifecycle.quit()])
     },
     async setMacPlanFactsEnabled(deviceServiceId, enabled) {
       const bound = account()
@@ -1013,7 +1071,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       resumed = true
       startingUpdate = false
     },
-    modelKeys: () => modelKeys.keys(),
+    modelKeys: () => {
+      const keys = modelKeys.keys()
+      return account() ? keys : []
+    },
     modelRoute: () => account() ? 'open' : 'refused'
   }
 }

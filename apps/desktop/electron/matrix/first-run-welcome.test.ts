@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
@@ -38,12 +38,15 @@ const unevaluated: MatrixSnapshot = {
   ]
 }
 
-function evaluator(write = vi.fn(async () => {}), clock = { now: 1_000 }) {
+function evaluator(write = vi.fn(async () => {})) {
   const lines: string[] = []
-  const flow = new MatrixFirstRunWelcome({ write, log: line => void lines.push(line), now: () => clock.now })
+  let latest = unevaluated
+  const flow = new MatrixFirstRunWelcome({ write, log: line => void lines.push(line), snapshot: () => latest })
 
-  return { flow, write, lines, clock }
+  return { flow, write, lines, setLatest: (snapshot: MatrixSnapshot) => { latest = snapshot } }
 }
+
+afterEach(() => vi.useRealTimers())
 
 describe("an account's welcome, evaluated once", () => {
   it('opens the welcome for a new account', () => {
@@ -106,19 +109,47 @@ describe("an account's welcome, evaluated once", () => {
   })
 
   it('tries a failed write again only after a pause, and on to the same account', async () => {
+    vi.useFakeTimers()
     const write = vi.fn(async () => Promise.reject(new Error('offline')))
-    const { flow, lines, clock } = evaluator(write)
+    const { flow, lines } = evaluator(write)
 
     flow.observe(unevaluated)
-    await vi.waitFor(() => expect(lines.length).toBeGreaterThan(0))
+    await vi.advanceTimersByTimeAsync(0)
     expect(lines[0]).toContain('could not be evaluated yet')
 
     flow.observe(unevaluated)
     expect(write).toHaveBeenCalledOnce()
 
-    clock.now += 31_000
-    flow.observe(unevaluated)
+    await vi.advanceTimersByTimeAsync(1_000)
     expect(write).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(write).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(write).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(29_999)
+    expect(write).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(write).toHaveBeenCalledTimes(4)
+
+    flow.reset()
+  })
+
+  it('retries a transient welcome write even when no further snapshot is published', async () => {
+    vi.useFakeTimers()
+    const attempt = vi.fn(async () => {})
+    attempt.mockRejectedValueOnce(new Error('offline'))
+    const flow = new MatrixFirstRunWelcome({
+      write: attempt, log: () => {}, snapshot: () => unevaluated
+    })
+
+    flow.observe(unevaluated)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(attempt).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(attempt).toHaveBeenCalledTimes(2)
+    expect(attempt).toHaveBeenLastCalledWith(owner, 'open')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(attempt).toHaveBeenCalledTimes(2)
   })
 
   it('forgets a failure and work under way when the account signs out', async () => {
@@ -130,6 +161,57 @@ describe("an account's welcome, evaluated once", () => {
     flow.reset()
     flow.observe(unevaluated)
     expect(write).toHaveBeenCalledTimes(2)
+    flow.reset()
+  })
+
+  it.each([
+    { name: 'a welcome recorded on another device', snapshot: { ...unevaluated, firstRunWelcome: 'done' as const } },
+    { name: 'an offline account', snapshot: { ...unevaluated, state: 'offline' as const } },
+    { name: 'a replaced account', snapshot: { ...unevaluated, identity: { ...owner, userId: '@other:test' } } }
+  ])('uses the current snapshot and stops retrying for $name', async ({ snapshot }) => {
+    vi.useFakeTimers()
+    const write = vi.fn(async () => Promise.reject(new Error('offline')))
+    const { flow, setLatest } = evaluator(write)
+
+    flow.observe(unevaluated)
+    await vi.advanceTimersByTimeAsync(0)
+    setLatest(snapshot)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(write).toHaveBeenCalledOnce()
+  })
+
+  it('resumes a deferred retry when the owner comes back online', async () => {
+    vi.useFakeTimers()
+    const write = vi.fn(async () => {})
+    write.mockRejectedValueOnce(new Error('offline'))
+    const { flow, setLatest } = evaluator(write)
+    flow.observe(unevaluated)
+    setLatest({ ...unevaluated, state: 'offline' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(write).toHaveBeenCalledOnce()
+
+    setLatest(unevaluated)
+    flow.observe(unevaluated)
+    expect(write).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(write).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves a new evaluation alone when an old write finishes after sign-out', async () => {
+    vi.useFakeTimers()
+    let rejectOld!: (error: Error) => void
+    const write = vi.fn(async () => {})
+    write.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectOld = reject }))
+    const { flow, lines } = evaluator(write)
+
+    flow.observe(unevaluated)
+    flow.reset()
+    flow.observe(unevaluated)
+    rejectOld(new Error('superseded'))
+    await vi.advanceTimersByTimeAsync(30_000)
+
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(lines).toEqual(['[Matrix] first run: the welcome is open for a new account'])
   })
 
   it('logs the verdict without anything from the account’s chats', async () => {

@@ -1,5 +1,6 @@
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
+import { $work, workPlansSettled } from '@/app/work/store'
 import { acknowledgeAgentPlanSelectionForAgent } from '@/matrix/agent-plans-store'
 
 import { type FirstRunLabels, parseFirstRunLabels } from '../../../shared/first-run-labels'
@@ -12,10 +13,10 @@ import {
 } from '../../../shared/first-run-pick'
 import type { MatrixCloudModelChoiceView } from '../../../shared/matrix-models'
 import type { MatrixSubscriptionsStatus } from '../../../shared/matrix-subscriptions'
-import type { MatrixWorkBridge, WorkAgentPlans } from '../../../shared/matrix-work'
+import type { MatrixWorkBridge, MatrixWorkProjection, WorkAgentPlans } from '../../../shared/matrix-work'
 import { WORK_RELAY_PLANS, type WorkRelayPlan, type WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
-import { resetFirstRunAskForTests } from './first-run-controller'
+import { captureFirstRunAccount, resetFirstRunAsk } from './first-run-controller'
 import { grantAccountPlanUse, resetAccountConnections } from './store'
 
 /**
@@ -59,14 +60,20 @@ const EMPTY: FirstRunRecord = { enabled: true, manual: [], auto: {} }
 export const $firstRunLabels = atom<FirstRunLabels | undefined>(undefined)
 /** The account-wide OpenCode Go key connection, from the subscriptions read. */
 export const $firstRunOpenCodeGo = atom<boolean>(false)
-/** The last pick the automatic step made (the chip already shows it; kept for the Connections rows and tests). */
-export const $firstRunPick = atom<FirstRunPick | undefined>(undefined)
+function workPlanKey(work: MatrixWorkProjection | null | undefined): string {
+  return `${work?.view ?? ''}:${work?.plansReady ?? ''}:${work?.planStatusRevision ?? 0}`
+}
+
+const $firstRunDecision = atom<{ pick: FirstRunPick; workKey: string } | undefined>(undefined)
+export const $firstRunPick = computed($firstRunDecision, decision => decision?.pick)
 /** Settings › Connections › "Pick the best plan automatically". */
 export const $firstRunAutoEnabled = atom<boolean>(true)
+/** The welcome uses a decision made for the provider catalog the account can currently use. */
+export const $firstRunPlanSettled = computed([$firstRunAutoEnabled, $firstRunDecision, $work], (enabled, decision, work) =>
+  !enabled || (decision?.workKey === workPlanKey(work) && workPlansSettled(work)))
 /** Rows that just turned Ready after a Connect, for their brief tint. */
 export const $firstRunJustReady = atom<ReadonlySet<FirstRunProvider>>(new Set())
 
-let generation = 0
 let account: string | null = null
 let record: FirstRunRecord = { ...EMPTY }
 
@@ -112,7 +119,9 @@ export function bindFirstRunAccount(next: string | null): void {
   }
 
   if (account !== null) {resetAccountConnections()}
-  generation++
+  resetFirstRunAsk()
+  supersedeReads?.()
+  supersedeReads = undefined
   pending = undefined
   running = undefined
   account = next
@@ -121,7 +130,7 @@ export function bindFirstRunAccount(next: string | null): void {
   $firstRunJustReady.set(new Set())
   record = next ? load(next) : { ...EMPTY, manual: [], auto: {} }
   $firstRunAutoEnabled.set(record.enabled)
-  $firstRunPick.set(undefined)
+  $firstRunDecision.set(undefined)
 }
 
 /** The picker's hand pick for this assistant: the automatic step never touches it again. */
@@ -155,9 +164,9 @@ function flagJustReady(before: FirstRunLabels | undefined, after: FirstRunLabels
   }
 
   $firstRunJustReady.set(new Set([...$firstRunJustReady.get(), ...turned]))
-  const owner = generation
+  const sameAccount = captureFirstRunAccount()
   setTimeout(() => {
-    if (owner !== generation) {return}
+    if (!sameAccount()) {return}
     const left = new Set($firstRunJustReady.get())
     turned.forEach(provider => left.delete(provider))
     $firstRunJustReady.set(left)
@@ -176,6 +185,8 @@ export function requestFirstRunRepick(): void {
 export type FirstRunWorkBridge = Pick<MatrixWorkBridge, 'readPlanConsent' | 'setPlanConsent'> &
   Partial<Pick<MatrixWorkBridge, 'readPlanLabels' | 'readAgentPlans' | 'selectRelay'>>
 
+let labelLookupVersion = 0
+
 /** Read this Mac's four connections (T3's own status). A failed read keeps what is known. */
 export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 'readPlanLabels'>> | undefined): Promise<FirstRunLabels> {
   if (!bridge?.readPlanLabels) {
@@ -183,12 +194,16 @@ export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 
   }
 
   try {
-    const owner = generation
+    const sameAccount = captureFirstRunAccount()
+    const version = ++labelLookupVersion
+    const workKey = workPlanKey($work.get())
     const next = parseFirstRunLabels(await bridge.readPlanLabels())
 
-    if (owner !== generation) {return {}}
-    flagJustReady($firstRunLabels.get(), next)
-    $firstRunLabels.set(next)
+    if (!sameAccount()) {return {}}
+    if (version === labelLookupVersion && workKey === workPlanKey($work.get())) {
+      flagJustReady($firstRunLabels.get(), next)
+      $firstRunLabels.set(next)
+    }
 
     return next
   } catch {
@@ -196,14 +211,18 @@ export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 
   }
 }
 
+let accountLookupVersion = 0
+
 export async function loadFirstRunOpenCodeGo(
   subscriptions: { status(): Promise<MatrixSubscriptionsStatus> } | undefined
 ): Promise<{ connected: boolean; models: FirstRunModel[] }> {
+  const version = ++accountLookupVersion
+
   try {
-    const owner = generation
+    const sameAccount = captureFirstRunAccount()
     const status = subscriptions ? await subscriptions.status() : undefined
 
-    if (owner !== generation) {return { connected: false, models: [] }}
+    if (!sameAccount()) {return { connected: false, models: [] }}
     const row = status?.providers.find(each => each.id === 'opencode-go')
     const connected = row?.connected === true
 
@@ -212,7 +231,7 @@ export async function loadFirstRunOpenCodeGo(
         (row?.models ?? []).map(id => ({ id, displayName: id }))
       : []
 
-    $firstRunOpenCodeGo.set(connected)
+    if (version === accountLookupVersion) {$firstRunOpenCodeGo.set(connected)}
 
     return { connected, models }
   } catch {
@@ -239,7 +258,7 @@ export interface FirstRunAutoPickResult {
   wrote: string[]
 }
 
-function facts(plans: WorkAgentPlans | null, labels: FirstRunLabels, opencode: FirstRunFacts['opencodeGo']): FirstRunFacts {
+function nativeFacts(plans: WorkAgentPlans | null, labels: FirstRunLabels): FirstRunFacts {
   return {
     published: plans?.published === true,
     plans: Object.fromEntries(
@@ -252,12 +271,13 @@ function facts(plans: WorkAgentPlans | null, labels: FirstRunLabels, opencode: F
         }
       ])
     ),
-    opencodeGo: opencode
+    opencodeGo: { connected: false, models: [] }
   }
 }
 
 /** Resolve the pick, recording consent for a plan first. A plan the owner stopped (or that cannot be granted) is skipped. */
-async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts, current: () => boolean): Promise<FirstRunPick> {
+async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
+  accountGo: Promise<FirstRunFacts['opencodeGo']>, superseded: Promise<undefined>, current: () => boolean): Promise<FirstRunPick> {
   const stopped = new Set<FirstRunProvider | WorkRelaySelection['plan']>()
 
   for (;;) {
@@ -265,20 +285,23 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts, curre
     const pick = firstRunPick(input, stopped)
 
     if (pick.kind !== 'plan') {
-      return pick
+      // Only the fallback depends on the cloud account lookup. Native login and consent win first.
+      const opencodeGo = await Promise.race([accountGo, superseded])
+
+      return opencodeGo ? firstRunPick({ ...input, opencodeGo }, stopped) : { kind: 'atum' }
     }
 
     try {
-      const consent = await work.readPlanConsent(pick.plan)
+      const consent = await Promise.race([work.readPlanConsent(pick.plan), superseded])
 
-      if (!current()) {return { kind: 'atum' }}
+      if (!consent || !current()) {return { kind: 'atum' }}
 
       if (consent.state === 'on') {
         return pick
       }
 
       // A revoke keeps `grantedAt`: the owner pressed Stop using, so it is never re-granted automatically.
-      if (consent.grantedAt === undefined && (await grantAccountPlanUse(work, pick.plan, consent))) {
+      if (consent.grantedAt === undefined && (await grantAccountPlanUse(work, pick.plan, consent, current))) {
         return pick
       }
     } catch {
@@ -302,61 +325,75 @@ export function firstRunOrder(agents: readonly FirstRunAgent[]): FirstRunAgent[]
 
 let running: Promise<FirstRunAutoPickResult> | undefined
 let pending: FirstRunAutoPickDeps | undefined
+let supersedeReads: (() => void) | undefined
 
-/** Serialize writes and consume the latest readiness/roster change received during a pass. */
+/** Move past superseded reads and finish any active write before the latest pass. */
 export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRunAutoPickResult> {
   pending = deps
 
-  if (running) {return running}
+  if (running) {
+    supersedeReads?.()
 
-  const owner = generation
+    return running
+  }
+
+  const sameAccount = captureFirstRunAccount()
   running = Promise.resolve().then(async () => {
     let result: FirstRunAutoPickResult = { status: 'unavailable', wrote: [] }
 
     try {
-      while (owner === generation && pending) {
+      while (sameAccount() && pending) {
         const latest = pending
         pending = undefined
-        result = await pass(latest, owner)
+        // Only reads race this signal. Consent and model writes still finish and commit their receipts.
+        const superseded = new Promise<undefined>(resolve => {
+          supersedeReads = () => resolve(undefined)
+        })
+        result = await pass(latest, sameAccount, loadFirstRunOpenCodeGo(latest.subscriptions), superseded)
       }
 
       return result
     } finally {
-      if (owner === generation) {running = undefined}
+      if (sameAccount()) {
+        supersedeReads = undefined
+        running = undefined
+      }
     }
   })
 
   return running
 }
 
-async function pass({ agents, subscriptions, work, writeSubscription }: FirstRunAutoPickDeps, owner: number): Promise<FirstRunAutoPickResult> {
-  const current = () => owner === generation && !pending && record.enabled
+async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, sameAccount: () => boolean,
+  accountGo: Promise<FirstRunFacts['opencodeGo']>, superseded: Promise<undefined>): Promise<FirstRunAutoPickResult> {
+  const workKey = workPlanKey($work.get())
+  const current = () => sameAccount() && !pending && record.enabled && workKey === workPlanKey($work.get())
   const order = firstRunOrder(agents)
   const first = order[0]
 
-  const [labels, opencode, firstPlans] = await Promise.all([
+  const inputs = await Promise.race([superseded, Promise.all([
     loadFirstRunLabels(work),
-    loadFirstRunOpenCodeGo(subscriptions),
     first && record.enabled && work?.readAgentPlans
       ? work.readAgentPlans(first.principal).catch(() => null)
       : null
-  ])
+  ])])
 
   if (!record.enabled) {
     return { status: 'off', wrote: [] }
   }
 
-  if (!current() || !work || !first) {
+  if (!inputs || !current() || !work || !first) {
     return { status: 'unavailable', wrote: [] }
   }
 
-  const pick = await resolvePick(work, facts(firstPlans, labels, opencode), current)
+  const [labels, firstPlans] = inputs
+  const pick = await resolvePick(work, nativeFacts(firstPlans, labels), accountGo, superseded, current)
   const wrote: string[] = []
 
   if (!current()) {return { status: 'unavailable', wrote }}
 
   if (pick.kind === 'atum') {
-    $firstRunPick.set(pick)
+    $firstRunDecision.set({ pick, workKey })
 
     return { status: 'done', pick, wrote }
   }
@@ -365,7 +402,7 @@ async function pass({ agents, subscriptions, work, writeSubscription }: FirstRun
     try {
       if (!current() || record.manual.includes(agent.principal)) {continue}
 
-      const plans = agent === first ? firstPlans : ((await work.readAgentPlans?.(agent.principal)) ?? null)
+      const plans = agent === first ? firstPlans : await Promise.race([work.readAgentPlans?.(agent.principal), superseded])
 
       if (!current() || record.manual.includes(agent.principal)) {continue}
       const selection = plans?.selection ?? null
@@ -387,7 +424,7 @@ async function pass({ agents, subscriptions, work, writeSubscription }: FirstRun
 
         const saved = await work.selectRelay(agent.principal, pick.model, pick.plan, undefined, plans.selectionRevision)
 
-        if (owner !== generation) {break}
+        if (!sameAccount()) {break}
         record = { ...record, auto: { ...record.auto, [agent.principal]: { kind: 'plan', plan: pick.plan, model: pick.model, revision: saved.revision } } }
         save()
         acknowledgeAgentPlanSelectionForAgent(agent.principal, saved)
@@ -400,7 +437,7 @@ async function pass({ agents, subscriptions, work, writeSubscription }: FirstRun
 
         const result = await writeSubscription(agent.principal, 'opencode_go', pick.model, 'medium')
 
-        if (owner !== generation) {break}
+        if (!sameAccount()) {break}
 
         if (result.status === 'saved') {
           record = { ...record, auto: { ...record.auto, [agent.principal]: { kind: 'opencode_go', model: pick.model } } }
@@ -412,7 +449,7 @@ async function pass({ agents, subscriptions, work, writeSubscription }: FirstRun
       // One assistant failing never stops the rest; its turns answer on Atum's model as before.
     } finally {
       // The greeting can start once the primary's selection settles, before updating other agents.
-      if (agent === first && current()) {$firstRunPick.set(pick)}
+      if (agent === first && current()) {$firstRunDecision.set({ pick, workKey })}
     }
   }
 
@@ -421,15 +458,21 @@ async function pass({ agents, subscriptions, work, writeSubscription }: FirstRun
 
 /** Tests only. */
 export function resetFirstRunForTests(): void {
-  generation++
+  supersedeReads?.()
+  supersedeReads = undefined
   pending = undefined
   account = null
   record = { ...EMPTY, manual: [], auto: {} }
   running = undefined
   $firstRunLabels.set(undefined)
   $firstRunOpenCodeGo.set(false)
-  $firstRunPick.set(undefined)
+  $firstRunDecision.set(undefined)
   $firstRunAutoEnabled.set(true)
   $firstRunJustReady.set(new Set())
-  resetFirstRunAskForTests()
+  resetFirstRunAsk()
+}
+
+/** Tests only. */
+export function settleFirstRunPickForTests(pick: FirstRunPick): void {
+  $firstRunDecision.set({ pick, workKey: workPlanKey($work.get()) })
 }

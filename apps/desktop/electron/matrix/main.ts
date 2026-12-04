@@ -132,7 +132,7 @@ import {
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import type { MatrixHostAgentControl } from '../../shared/matrix-agent-desk'
 import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
-import { MATRIX_AGENT_SOURCES_IPC } from '../../shared/matrix-agent-sources'
+import { MATRIX_AGENT_SOURCES_IPC, type MatrixAgentSourceGate } from '../../shared/matrix-agent-sources'
 import { matrixAgentStatusText, matrixCheckingLine } from '../../shared/matrix-agent-status-copy'
 import { appBotTurnRefusal } from '../../shared/matrix-app-bot-failure'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
@@ -1510,7 +1510,7 @@ function ownerRepairPreservesWork(): boolean {
 function reconcileDeviceControl(force = false): Promise<void> {
   const identity = state.identity
 
-  if (!identity || closing || ownerRepairPreservesWork() || !deviceIdentity) { return Promise.resolve() }
+  if (!identity || state.state !== 'ready' || closing || ownerRepairPreservesWork() || !deviceIdentity) { return Promise.resolve() }
   const scope = `${identity.userId}\n${identity.deviceId}`
   const now = Date.now()
 
@@ -5803,6 +5803,7 @@ const firstRun = new MatrixFirstRun({
 
 /** The welcome's first evaluation (first-run-welcome.ts): once per account, from what it already holds. */
 const firstRunWelcome = new MatrixFirstRunWelcome({
+  snapshot: () => closing ? undefined : state,
   write: async (identity, welcome) => {
     const human = hosts.get('human')
 
@@ -7209,6 +7210,13 @@ function publish(next: MatrixSnapshot) {
       welcome: next.firstRunWelcome
     }) && firstRun.view(next.firstRunMarker)
   )
+  const deviceControlRequired = next.identity && deviceControlOwner?.userId === next.identity.userId &&
+    deviceControlOwner?.deviceId === next.identity.deviceId ? true as const : undefined
+  const firstRunCanUseWork = firstRunIsOpen && primaryAnswersInCloud && work?.hasRuntime()
+  const enrolledMac = firstRunCanUseWork && !deviceControlRequired ? deviceIdentity?.enrollment() : undefined
+  const firstRunWorkPending = firstRunCanUseWork && (deviceControlRequired ||
+    (enrolledMac?.state === 'active' && enrolledMac.ownerUserId === next.identity?.userId &&
+      enrolledMac.matrixDeviceId === next.identity?.deviceId))
 
   // The source store historically defaulted to on for existing accounts. A genuinely new
   // account gets a create-only snapshot with every prompt-free source on (Google, Team spaces,
@@ -7219,15 +7227,14 @@ function publish(next: MatrixSnapshot) {
     try {
       const store = macSourcesConsentStore()
 
-      const initialized = (firstRunIsOpen
-        ? store.initializeFirstRunDefaults()
-        : store.initializeExistingOpen()) ?? store.initializeConnectedGoogle(
-          Object.values(googleConnections?.services() ?? {}).some(Boolean)
-        )
+      const initialized = store.initializeForWelcome(
+        next.firstRunWelcome,
+        Object.values(googleConnections?.services() ?? {}).some(Boolean)
+      )
 
       if (initialized) {
         writeMacSourcesPolicy(macSourcesPolicyFile(), initialized)
-        sourceGateSync?.reconcile()
+        reconcileMacSourceGates()
         announceSourceChoicesChanged()
       }
     } catch {
@@ -7249,8 +7256,8 @@ function publish(next: MatrixSnapshot) {
         ownerDeviceRepair?.replacing(next.identity)) ? true : undefined,
     ownerDeviceRepair: ownerDeviceRepair?.snapshot(next.identity),
     deviceAccessRepair: (controllerHubRequired() && deviceIdentity?.connection()?.needsRepair()) || undefined,
-    deviceControlRequired: next.identity && deviceControlOwner?.userId === next.identity.userId &&
-      deviceControlOwner?.deviceId === next.identity.deviceId ? true : undefined,
+    deviceControlRequired,
+    firstRunWorkPending: firstRunWorkPending ? true : undefined,
     newSignIn,
     // macOS denial appears only after a real protected-folder read, wherever the agent runs.
     firstRun:
@@ -11735,6 +11742,13 @@ const agentRoster = new MatrixRosterRecovery<Awaited<ReturnType<MatrixAccount['a
  * reusable hire target against (store.ts matrixScopedHireTargetLive). */
 let hireRoster: { scope: MatrixRosterScope; roster: Awaited<ReturnType<MatrixAccount['agents']>> } | undefined
 
+function reconcileMacSourceGates(roster = hireRoster): void {
+  sourceGateSync?.reconcile(roster && {
+    scope: roster.scope,
+    id: roster.roster.find(agent => agent.status === 'active')?.id
+  })
+}
+
 /** Placement is metadata from this authenticated account generation, never missing local custody. */
 function agentPlacementKnown(agent: MatrixAgentRuntime): boolean {
   const scope = account.appScope()
@@ -11760,7 +11774,7 @@ function hireTargetLive(assistantId: string): boolean | undefined {
   return matrixScopedHireTargetLive(hireRoster, account.appScope(), assistantId)
 }
 
-function syncAgents(): Promise<MatrixReadinessCheck> {
+function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadinessCheck> {
   if (!config.domain || closing) {
     return Promise.resolve(readinessPass)
   }
@@ -11785,6 +11799,16 @@ function syncAgents(): Promise<MatrixReadinessCheck> {
         throw new Error('matrix_agent_roster_unavailable')
       }
 
+      const { roster } = result
+      const active = roster.filter(agent => agent.status === 'active')
+      const legacy = active.some(agent => agent.runtime !== 'hermes')
+
+      // Legacy agents may dial the hub or reconcile a local writer. Managed agents use the cloud
+      // host and can publish their roster while Mac Access finishes its local startup.
+      if (beforeReconciliation && (legacy || !active.length)) {
+        await beforeReconciliation
+      }
+
       // The roster is authoritative only for the account/domain-grant generation that
       // fetched it. Check before touching even display-only default-agent metadata.
       if (closing) {
@@ -11797,11 +11821,16 @@ function syncAgents(): Promise<MatrixReadinessCheck> {
         return readinessPass
       }
 
-      const { roster } = result
-      // The switches are owner-wide. Reconcile every active assistant from the same authoritative
-      // roster without delaying roster setup or renderer readiness.
-      sourceGateSync?.reconcile()
-      await executionPolicies?.retain(roster.filter(agent => agent.status === 'active').map(agent => agent.principal))
+      // Source gates are account-wide. Use the roster we already fetched and keep this off the readiness path.
+      reconcileMacSourceGates(result)
+      const policyReads = executionPolicies?.retain(active.map(agent => agent.principal))
+
+      if (legacy) {
+        await policyReads
+      } else {
+        // Managed hosts own execution placement. These policies still populate the settings view.
+        void policyReads?.catch(() => console.warn('[Matrix] execution policies unavailable'))
+      }
 
       // Policy reads are bounded but asynchronous. Re-check the roster/account generation before
       // either source can mutate runtime custody for a person who has since signed out or switched.
@@ -11830,31 +11859,6 @@ function syncAgents(): Promise<MatrixReadinessCheck> {
       const mine = roster.find(agent => agent.principal === rootPrincipal)
 
       productDefaultPrincipal = primary.principal
-
-      // Task rooms keep an owner-signed current-Main pointer. Reconcile it from the same
-      // authoritative roster that selected productDefaultPrincipal; an agent cannot promote
-      // itself by writing Matrix state, and a demoted Main loses non-participant membership.
-      const ownerHost = hosts.get('human')
-      const ownerIdentity = account.identity()
-
-      if (ownerHost?.ready && ownerIdentity && primary.matrixUser && ownerHost.identity.userId === ownerIdentity.userId) {
-        try {
-          // Keep successive roster generations ordered. A detached command could let an older
-          // Main reconciliation land after a newer one and restore the demoted coordinator.
-          await ownerHost.queue.command({
-            kind: 'reconcileAgentTaskCoordinators',
-            ownerId: ownerIdentity.userId,
-            currentMainPrincipal: primary.principal,
-            currentMainUser: primary.matrixUser,
-            ownedAgents: roster.flatMap(agent => agent.status === 'active' && agent.matrixUser
-              ? [{ principal: agent.principal, userId: agent.matrixUser }] : [])
-          }, 30_000)
-        } catch (error) {
-          // Task coordination is an edge capability. A Matrix outage must not make the roster,
-          // ordinary chat, or profile management unavailable; the next roster refresh retries.
-          console.warn('[Matrix] agent task coordinators not reconciled:', setupFailureDetail(error))
-        }
-      }
 
       if (mine) {
         // Roster identity is display/routing metadata, never local executor authority.
@@ -11993,6 +11997,44 @@ function syncAgents(): Promise<MatrixReadinessCheck> {
       // Creations and retirements a quit interrupted.
       lifecycle.resume()
       setAgentRosterReadiness('ready')
+      if (primary.cloudSignupPending !== undefined) {
+        agentRoster.retrySignup(primary.cloudSignupPending, () => closing ? null : account.appScope(), () => void syncAgents())
+      }
+
+      // Task rooms keep an owner-signed current-Main pointer. Reconcile it from the same
+      // authoritative roster that selected productDefaultPrincipal; an agent cannot promote
+      // itself by writing Matrix state, and a demoted Main loses non-participant membership.
+      const ownerHost = hosts.get('human')
+      const ownerIdentity = account.identity()
+
+      if (ownerHost?.ready && ownerIdentity && primary.matrixUser && ownerHost.identity.userId === ownerIdentity.userId) {
+        // Ordinary chat and the first-run room are ready while task rooms
+        // reconcile. Keep the command ordered with successive roster reads.
+        publish(state)
+        try {
+          // Keep successive roster generations ordered. A detached command could let an older
+          // Main reconciliation land after a newer one and restore the demoted coordinator.
+          await ownerHost.queue.command({
+            kind: 'reconcileAgentTaskCoordinators',
+            ownerId: ownerIdentity.userId,
+            currentMainPrincipal: primary.principal,
+            currentMainUser: primary.matrixUser,
+            ownedAgents: roster.flatMap(agent => agent.status === 'active' && agent.matrixUser
+              ? [{ principal: agent.principal, userId: agent.matrixUser }] : [])
+          }, 30_000)
+        } catch (error) {
+          // Task coordination is an edge capability. A Matrix outage must not make the roster,
+          // ordinary chat, or profile management unavailable; the next roster refresh retries.
+          console.warn('[Matrix] agent task coordinators not reconciled:', setupFailureDetail(error))
+        }
+      }
+
+      if (closing || !agentRoster.isCurrent(result, account.appScope())) {
+        agentRoster.request()
+
+        return readinessPass
+      }
+
       if (primary.cloudSignupPending !== undefined) {
         agentRoster.retrySignup(primary.cloudSignupPending, () => closing ? null : account.appScope(), () => void syncAgents())
       }
@@ -13592,23 +13634,27 @@ function commitMacSourceConsent(source: Parameters<MacSourcesConsentStore['set']
   return saved
 }
 
-function commitPendingMacSourceOff(gate: Parameters<MatrixAccountSourceGates['set']>[0]): void {
+function commitPendingMacSourceOff(gate: MatrixAgentSourceGate): void {
   const source = gate === 'team_spaces' ? 'teamSpaces' : gate
   commitMacSourceConsent(source, false)
   macSourcesConsentStore().queueNarrow(source)
 }
 
-async function setMacSourceConsent(source: Parameters<MacSourcesConsentStore['set']>[0], enabled: boolean) {
-  const gate = source === 'teamSpaces' ? 'team_spaces' : source
-
-  if (sourceGateSync) {await sourceGateSync.set(gate, enabled)}
-  else if (!enabled) {commitPendingMacSourceOff(gate)}
-  else {
-    commitMacSourceConsent(source, true)
-    macSourcesConsentStore().clearPendingNarrow([source])
+async function saveAccountSourceChoice(gate: MatrixAgentSourceGate | MatrixAgentSourceGate[], enabled: boolean) {
+  if (sourceGateSync) {
+    await sourceGateSync.set(gate, enabled)
+    return
   }
 
-  return macSourcesConsentStore().read()
+  for (const item of Array.isArray(gate) ? gate : [gate]) {
+    if (enabled) {
+      const source = item === 'team_spaces' ? 'teamSpaces' : item
+      commitMacSourceConsent(source, true)
+      macSourcesConsentStore().clearPendingNarrow([source])
+    } else {
+      commitPendingMacSourceOff(item)
+    }
+  }
 }
 
 function shownOnThisMac(): boolean {
@@ -17568,6 +17614,9 @@ async function configureManagedModelLocked(
 async function startSdk() {
   await startHost('human')
 
+  const human = hosts.get('human')
+  const live = () => !closing && hosts.get('human') === human && !account.sessionEnded() && !account.signOutPending()
+
   if (account.identity()) {
     // Reconcile account gates; only pending OFF choices keep retrying with bounded backoff.
     sourceGateSync?.reconcile()
@@ -17576,30 +17625,55 @@ async function startSdk() {
     void cloudEnrollments?.sweepRevocations(AbortSignal.timeout(30_000))
   }
 
-  if (account.identity() && !account.sessionEnded() && !account.signOutPending()) {
-    await deviceBootstrap?.accountReady(deviceLaunch).catch(() => console.warn('[Device] service not running'))
+  const deviceReady = account.identity() && live()
+    ? deviceBootstrap?.accountReady(deviceLaunch).catch(() => console.warn('[Device] service not running'))
+    : undefined
+
+  const localReady = Promise.resolve(deviceReady).then(() => {
+    if (live()) {
+      brainActive = true
+      syncLocalBrain(state.identity, true)
+    }
+  }).catch(() => console.warn('[Matrix] local_brain_unavailable'))
+
+  const readRoster = () => {
+    setAgentRosterReadiness('loading')
+    publish(state)
+    agentRoster.request()
+
+    return syncAgents(localReady)
   }
 
-  brainActive = true
-  syncLocalBrain(state.identity, true)
+  // On an existing account the root slot may no longer be the product default.
+  // Read the authoritative role even if that slot cannot start its SDK.
+  const earlyScope = config.domain && human && live() ? account.appScope() : null
+  const earlyRoster = earlyScope ? await readRoster() : undefined
 
-  if (config.domain && hosts.has('human')) {
-    // On an existing account the root slot may no longer be the product default.
-    // Read the authoritative role even if that slot cannot start its SDK.
-    if (account.appScope()) {
-      setAgentRosterReadiness('loading')
-      publish(state)
-      agentRoster.request()
-      await syncAgents()
+  if (earlyRoster?.ok && live() && agentRosterReadiness?.state === 'ready' && controllerHubRequired() === false) {
+    // Let the account operation end so the welcome can send its ordinary Matrix message.
+    // The managed roster needs no local executor. Mac Access keeps its independent startup.
+    return
+  }
+
+  await localReady
+
+  if (!config.domain || !human || !live()) {
+    return
+  }
+
+  const scope = account.appScope()
+
+  if (scope && (scope.accountKey !== earlyScope?.accountKey || scope.generation !== earlyScope?.generation)) {
+    await readRoster()
+  }
+
+  try {
+    if (live() && !unusedRoot()) {
+      await startHost('agent')
     }
-
-    try {
-      if (!unusedRoot()) {
-        await startHost('agent')
-      }
-    } catch {
-      // Agent/domain failure must not relabel or stop a healthy Matrix account.
-      // Enrollment metadata is not reader readiness; execution remains disabled.
+  } catch {
+    // Agent/domain failure leaves the healthy Matrix account in place.
+    if (live()) {
       await stopHost('agent')
     }
   }
@@ -18825,6 +18899,7 @@ async function start() {
     ? new MatrixAccountSourceGates({
         scope: () => account.appScope(),
         gates: () => macSourceGates(macSourcesConsentStore().read()),
+        hasLocalConsent: () => macSourcesConsentStore().hasLocalConsent(),
         assistants: async signal => (await account.agents(AbortSignal.any([signal, AbortSignal.timeout(15_000)])))
           .filter(agent => agent.status === 'active')
           .map(agent => agent.id),
@@ -19867,7 +19942,10 @@ async function start() {
   registerMatrixMacSourcesIpc(ipcMain, {
     assertTrusted: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
     read: () => macSourcesConsentStore().read(),
-    set: setMacSourceConsent
+    set: async (source, enabled) => {
+      await saveAccountSourceChoice(source === 'teamSpaces' ? 'team_spaces' : source, enabled)
+      return macSourcesConsentStore().read()
+    }
   })
   registerMatrixFolderAccessIpc(ipcMain, {
     assertTrusted: event => requireMatrixCaller(event, ui?.webContents, UI_URL),
@@ -19921,14 +19999,7 @@ async function start() {
         announceSourceChoicesChanged()
         void reconcileDeviceControl(true)
       },
-      commit: (gate, enabled) => macSourceGates(commitMacSourceConsent(
-        gate === 'team_spaces' ? 'teamSpaces' : gate,
-        enabled
-      )),
-      save: async (gate, enabled) => {
-        await setMacSourceConsent(gate === 'team_spaces' ? 'teamSpaces' : gate, enabled)
-      },
-      sync: () => sourceGateSync?.reconcile()
+      save: saveAccountSourceChoice
     })
   })
   registerMatrixPermissions(ipcMain, {
@@ -21042,6 +21113,8 @@ async function start() {
 
         return primary && isCloudOnlyAgent(primary) ? cloudPrincipal(primary) : undefined
       },
+      firstRunNeedsWork: () => state.state === 'ready' && state.firstRunOpen === true && state.firstRunWelcome === 'open' &&
+        (config.assistantPath === 'server' || isCloudOnlyAgent(productAgent())),
       eligiblePlanAgents: async () => (await account.agents(AbortSignal.timeout(15_000)))
         .filter(agent => agent.status === 'active').map(agent => agent.principal).sort().slice(0, 256),
       openProtons: () => shell.openExternal(`${domain.resource}/payments/protons`),
@@ -21310,9 +21383,6 @@ async function start() {
       }
 
       if (role === 'human' && snapshot.state === 'ready') {
-        // Account-scoped and automatic. Repeated ready snapshots coalesce; the background cadence
-        // retries and notices a server-side deletion after this immediate sign-in attempt.
-        void reconcileDeviceControl()
         humanPrepared = true
         refreshOwnerReaderTrust()
       }
@@ -21419,6 +21489,10 @@ async function start() {
           ? { ...state, state: snapshot.state === 'signed_out' ? 'connecting' : snapshot.state,
               identity: host.identity, presence: undefined, error: snapshot.error }
           : humanSnapshot)
+        if (snapshot.state === 'ready') {
+          // Device enrollment reads the published SDK readiness and the verified device fingerprint.
+          void reconcileDeviceControl()
+        }
         const published = state
 
         if (role === 'human' && snapshot.state === 'ready') {
@@ -26420,7 +26494,9 @@ async function start() {
           case 'signIn': {
             const method = parseMatrixSignInMethod(request.method)
             publish({ ...state, state: 'signing_in', error: null, signInReturned: false, signInBrowser: false })
-            const signedIn = await account.signIn(method, isDesktopLocale(request.language) ? request.language : undefined)
+            const signingIn = account.signIn(method, isDesktopLocale(request.language) ? request.language : undefined)
+            work?.warmCompileCache()
+            const signedIn = await signingIn
             desktopServices?.capture({ name: 'matrix_signin_finished', properties: { outcome: 'completed' } })
             // Already in front since the browser came back (the account's `returned`); again
             // here in case the person moved away meanwhile. Repeating it is harmless.

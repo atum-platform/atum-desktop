@@ -1,6 +1,32 @@
 import type { MatrixSnapshot } from './matrix'
 import { isAssistantRoom, matrixAssistantChatUserId, matrixPrimaryAgent } from './matrix-assistant-room'
 
+/** The joined signup room, null while it is pending, or undefined outside managed first run. */
+export function matrixManagedFirstRunRoom(snapshot: MatrixSnapshot): string | null | undefined {
+  const primary = matrixPrimaryAgent(snapshot)
+
+  if (
+    primary?.answering !== 'cloud' ||
+    primary.macRole === 'answering' ||
+    primary.managedSignupRoomId === undefined ||
+    snapshot.firstRunMarker === 'answered' ||
+    snapshot.firstRunWelcome === 'done' || snapshot.firstRunWelcome === 'dismissed'
+  ) {
+    return undefined
+  }
+
+  if (snapshot.firstRunMarker !== 'unseen' ||
+      (snapshot.firstRunWelcome !== 'unseen' && snapshot.firstRunWelcome !== 'open')) {
+    return null
+  }
+
+  const roomId = primary.managedSignupRoomId
+
+  return roomId && snapshot.rooms.some(room =>
+    room.id === roomId && isAssistantRoom(room, snapshot.identity?.userId, primary.userId)
+  ) ? roomId : null
+}
+
 /**
  * Where the first run belongs: the new account's primary assistant chat, or the panel before that
  * chat exists. Synced account data remains the authority: only a welcome the account's record says
@@ -28,18 +54,14 @@ export function matrixFirstRunPlace(snapshot: MatrixSnapshot, roomId?: string): 
     return false
   }
 
-  const chats = snapshot.rooms.filter(room => isAssistantRoom(room, snapshot.identity?.userId, assistant))
-  const managedRoomId = primary?.answering === 'cloud' && primary.macRole !== 'answering'
-    ? primary.managedSignupRoomId
-    : undefined
+  const managedRoomId = matrixManagedFirstRunRoom(snapshot)
 
   if (managedRoomId !== undefined) {
-    // A fallback chat can remain visible while the authoritative room arrives in Matrix sync.
-    // Never address the welcome to it on the managed route.
-    return roomId
-      ? roomId === managedRoomId && chats.some(chat => chat.id === roomId)
-      : chats.length === 0
+    // The waiting panel belongs to the managed first run even when a fallback exists.
+    return !roomId || roomId === managedRoomId
   }
+
+  const chats = snapshot.rooms.filter(room => isAssistantRoom(room, snapshot.identity?.userId, assistant))
 
   return roomId ? chats.length === 1 && chats[0]!.id === roomId : chats.length === 0
 }

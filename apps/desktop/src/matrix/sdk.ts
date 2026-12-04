@@ -113,6 +113,7 @@ import { appShortcuts } from './app-shortcuts'
 import {
   adoptAssistantRoomInvitation,
   AssistantRoomAdoptionUncertainError,
+  directRoomIds,
   findAssistantRoom,
   inviteAgentToGroup,
   isMatrixPrivateChat,
@@ -250,7 +251,7 @@ import { prepareMatrixResult, publishMatrixGroupNotice, publishMatrixNotice, pub
 import { readMatrixInvocation } from './read-invocation'
 import { matrixReadReceipts } from './read-receipts'
 import { readMatrixResult } from './read-result'
-import { publicReaders } from './read-state'
+import { publicReaderLookup } from './read-state'
 import { readMatrixReplyQuote } from './reply-quote'
 import { matrixRichMedia } from './rich-media'
 import { roomSelection } from './room-navigation'
@@ -1134,9 +1135,11 @@ export async function startMatrixSdk(
       return
     }
 
+    const ignoredUsers = client.getIgnoredUsers()
+    const ignored = new Set(ignoredUsers)
     let room = roomId ? client.getRoom(roomId) : null
 
-    if (room && ignoredInvitation(client, room)) {
+    if (room && ignoredInvitation(client, room, ignored)) {
       room = null
       roomId = null
       destination = null
@@ -1184,11 +1187,10 @@ export async function startMatrixSdk(
 
     const threadEvents = focus?.threadRootId ? focus.timeline.getEvents() : []
     const threadEnd = rosterSearchWindowEnd(threadEvents, focus?.eventId)
-    const ignoredUsers = client.getIgnoredUsers()
-    const ignored = new Set(ignoredUsers)
     activityIgnored = ignored
 
-    const threadKind = room?.getMyMembership() === 'join' ? matrixThreadRoomKind(room) : undefined
+    const roster = { directRooms: directRoomIds(client), ignored }
+    const threadKind = room?.getMyMembership() === 'join' ? matrixThreadRoomKind(room, roster.directRooms) : undefined
     const showThreads = threadKind === 'team' || threadKind === 'group'
 
     for (const threaded of threadRooms) {
@@ -1209,14 +1211,16 @@ export async function startMatrixSdk(
     const projectedRooms = client
       .getRooms()
       .filter(r => r.roomId === roomId || (!replaced.has(r.roomId) && ['join', 'invite'].includes(r.getMyMembership())))
-      .filter(r => !ignoredInvitation(client, r))
+      .filter(r => !ignoredInvitation(client, r, ignored))
       .map(r => {
         const appBot = appBots.get(r.roomId)
+        const roomTyping = r.getMyMembership() === 'join' ? typingIn(r, ignored) : undefined
 
         return {
-          ...conversationRoom(client, r),
+          ...conversationRoom(client, r, roster),
           conversation: projectedConversationMarker(r, configuration.userId),
           conversationOwnerId: configuration.userId,
+          ...(roomTyping?.length ? { typing: roomTyping } : {}),
           ...(appBot ? { appBot } : {})
         }
       })
@@ -1236,25 +1240,29 @@ export async function startMatrixSdk(
       }
     }
 
+    let readers: ReturnType<typeof publicReaderLookup> | undefined
     const messages =
       room && history
         ? matrixRoomTimelineEvents(
             room,
             history.timeline,
             // Cut the room window first. Compatibility replies may only fill gaps inside it.
-            visibleHistory
+            visibleHistory,
+            roster.directRooms
           )
             .concat(focus ? [] : pending)
             .map(event => message(event, ignored, room, threadKind === 'group'))
             .filter((m): m is MatrixMessage => m !== null)
             .filter(value => value.thread !== true)
             .map(value => {
-              const event = value.own ? room.findEventById(value.id) : undefined
+              if (!value.own) {return { ...value, readBy: [] }}
 
-              return { ...value, readBy: event ? publicReaders(room, event) : [] }
+              readers ??= publicReaderLookup(room)
+              return { ...value, readBy: readers(value.id) }
             })
         : []
 
+    const activityCacheKey = `${activityProjectionRevision}\0${ignoredUsers.toSorted().join('\0')}`
     const hasVisibleMessages = messages.some(value => !value.transientRemoved || value.own)
 
     publish({
@@ -1282,7 +1290,7 @@ export async function startMatrixSdk(
         id => client.getRoom(id),
         configuration.userId,
         activityMessage,
-        `${activityProjectionRevision}\0${ignoredUsers.toSorted().join('\0')}`
+        activityCacheKey
       ),
       companyThreads: matrixCompanyThreads(
         projectedRooms,
@@ -1290,7 +1298,7 @@ export async function startMatrixSdk(
         configuration.userId,
         activityMessage,
         MATRIX_COMPANY_THREADS_MAX,
-        `${activityProjectionRevision}\0${ignoredUsers.toSorted().join('\0')}`,
+        activityCacheKey,
         companyId => threadContinuation.budget(companyId)
       ),
       roomId,
@@ -1301,7 +1309,7 @@ export async function startMatrixSdk(
       rosterPrivateHistoryRevision,
       ...(focus ? { historyFocused: true as const } : {}),
       canSend: room?.maySendMessage() ?? false,
-      typing: room ? typingIn(room, ignored) : [],
+      typing: room && room.getMyMembership() === 'join' ? typingIn(room, ignored) : [],
       messages,
       ...(readMarkerEventId ? { readMarkerEventId } : {}),
       ...(unreadFromEventId ? { unreadFromEventId } : {}),

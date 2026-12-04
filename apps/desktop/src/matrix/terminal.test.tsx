@@ -57,6 +57,7 @@ it('does not lose chunks arriving while an initial backlog read is in flight', a
   vi.mocked(bridge.read).mockImplementationOnce(() => new Promise(resolve => { first = resolve }))
     .mockResolvedValue({ id: 'tab-one', scope, sequence: 2, output: 'firstlater' })
   render(frame(<MatrixTerminalPane active roomId="!one:test" scope={scope} tab={snapshot.terminals![0]} />))
+  await waitFor(() => expect(bridge.read).toHaveBeenCalledOnce())
   act(() => listener?.({ id: 'tab-one', scope, sequence: 2, chunk: 'later' }))
   await act(async () => { first({ id: 'tab-one', scope, sequence: 1, output: 'first' }) })
   await waitFor(() => expect(terms[0].output).toBe('firstlater'))
@@ -74,10 +75,18 @@ it('reads only this selected visible xterm and answers unavailable when it is hi
   }
 
   const view = render(frame(<View request="first-read" visible />))
-  await waitFor(() => expect(terms[0].output).toBe('first'))
+  await waitFor(() => expect(terms[0]?.output).toBe('first'))
   await waitFor(() => expect(bridge.respond).toHaveBeenCalledWith('!one:test', 'first-read', expect.objectContaining({ text: 'first' })))
   view.rerender(frame(<View request="hidden-read" visible={false} />))
   await waitFor(() => expect(bridge.respond).toHaveBeenCalledWith('!one:test', 'hidden-read', null))
+})
+
+it('does not open a terminal or read its backlog after the pane unmounts during loading', async () => {
+  const view = render(frame(<MatrixTerminalPane active roomId="!one:test" scope={scope} tab={snapshot.terminals![0]} />))
+  view.unmount()
+  await act(async () => { await vi.dynamicImportSettled() })
+  expect(terms).toHaveLength(0)
+  expect(bridge.read).not.toHaveBeenCalled()
 })
 
 it('does not answer a pending read with the other tab after a rapid selection change', async () => {
@@ -97,6 +106,7 @@ it('requires an explicit click and ignores a delayed open after changing rooms',
   const opened = vi.fn()
   const view = render(frame(<MatrixTerminalOffers onOpened={opened} scope={scope} snapshot={snapshot} />))
   expect(bridge.open).not.toHaveBeenCalled()
+  expect(terms).toHaveLength(0)
   fireEvent.click(screen.getByRole('button', { name: /View running task/ }))
   view.rerender(frame(<MatrixTerminalOffers onOpened={opened} scope="new-room" snapshot={{ ...snapshot, roomId: '!two:test' }} />))
   await act(async () => finish())

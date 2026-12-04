@@ -152,6 +152,8 @@ export interface MatrixAgentSourcesBridge {
   presented?(): Promise<void>
   /** Saves one account switch and answers with the record just saved. */
   set(gate: MatrixAgentSourceGate, enabled: boolean): Promise<MatrixAgentSourcesView>
+  /** Enables already authorized sources in one revision-checked account write. */
+  enable?(gates: MatrixAgentSourceGate[]): Promise<MatrixAgentSourcesView>
   /** Called whenever the saved switches change anywhere in this app (re-read on it). */
   subscribe?(listener: () => void): () => void
 }

@@ -68,7 +68,8 @@ const base: MatrixSnapshot = {
   ]
 }
 
-function googleBridge(): MatrixGoogleConnectionBridge & { connect: ReturnType<typeof vi.fn> } {
+function googleBridge(onOpen?: () => void): MatrixGoogleConnectionBridge & { connect: ReturnType<typeof vi.fn> } {
+  let connected = false
   const status = {
     available: true,
     sources: [
@@ -85,8 +86,12 @@ function googleBridge(): MatrixGoogleConnectionBridge & { connect: ReturnType<ty
   }
 
   return {
-    status: vi.fn(async () => ({ status })),
-    connect: vi.fn(async () => ({ status })),
+    status: vi.fn(async () => ({ status: connected ? status : { available: true, sources: [] } })),
+    connect: vi.fn(async () => {
+      onOpen?.()
+      connected = true
+      return { status }
+    }),
     disconnect: vi.fn(async () => ({ status })),
     setSourcePreferences: vi.fn(async () => ({ status }))
   }
@@ -171,11 +176,11 @@ const permissionsSnapshot = (fullDisk: string) => ({
 
 /** A Mac where folders and Messages still need macOS: Documents not asked yet, Full Disk Access not granted. */
 function macBridge() {
-  const made = bridge()
+  const order: string[] = []
+  const made = bridge(googleBridge(() => { order.push('google browser') }))
   const value = made.value as unknown as Record<string, unknown>
   let fullDisk = 'not-granted'
   let listener: ((snapshot: ReturnType<typeof permissionsSnapshot>) => void) | undefined
-  const order: string[] = []
 
   const folders = (mac: 'not-asked' | 'granted') => ({ platform: 'macos' as const, folders: [{ id: 'documents', kind: 'documents' as const, shared: true, mac }] })
 
@@ -191,16 +196,17 @@ function macBridge() {
     order.push('full disk pane')
   })
 
+  const watch = vi.fn((next: typeof listener) => {
+    listener = next
+
+    return () => {
+      listener = undefined
+    }
+  })
   value.permissions = {
     status: vi.fn(async () => permissionsSnapshot(fullDisk)),
     openSettings,
-    watch: vi.fn((next: typeof listener) => {
-      listener = next
-
-      return () => {
-        listener = undefined
-      }
-    })
+    watch
   }
 
   const agentSources = value.agentSources as { read: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> }
@@ -216,17 +222,12 @@ function macBridge() {
   agentSources.read.mockImplementation(async () => withMessages(await read()))
   agentSources.set.mockImplementation(async (gate: string, enabled: boolean) => withMessages(await set(gate, enabled)))
 
-  made.google.connect.mockImplementation(async () => {
-    order.push('google browser')
-
-    return made.google.status()
-  })
-
   return {
     ...made,
     apply,
     openSettings,
     order,
+    watch,
     grantFullDisk() {
       fullDisk = 'granted'
       listener?.(permissionsSnapshot('granted'))
@@ -295,7 +296,8 @@ describe('the welcome and the one Connections list', () => {
     expect(screen.getByRole('heading', { name: 'This Mac' })).toBeTruthy()
     expect(row('folders')).not.toBeNull()
     expect(view.container.querySelector('[data-matrix-google-nudge], [data-matrix-starter-notice]')).toBeNull()
-    expect(google.status).not.toHaveBeenCalled()
+    expect(google.status).toHaveBeenCalledOnce()
+    expect(google.connect).not.toHaveBeenCalled()
   })
 
   it('never stands in a ready-made greeting: a typing bubble, then a retry, then one quiet line', async () => {
@@ -361,8 +363,7 @@ describe('the welcome and the one Connections list', () => {
 
   it('keeps Google available to retry when the last connected status is degraded', async () => {
     const { google, set, start } = bridge()
-    const { status } = await google.status()
-    google.connect.mockResolvedValue({ status: { ...status, degraded: true } })
+    google.connect.mockResolvedValue({ status: { available: true, sources: [], accountState: 'ready', degraded: true } })
     show()
     await choose()
     fireEvent.click(within(row('google')!).getByRole('button', { name: 'Connect' }))
@@ -429,8 +430,12 @@ describe('the welcome and the one Connections list', () => {
     expect(google.connect).not.toHaveBeenCalled()
     expect(askState()).toBe('running')
 
-    act(() => grantFullDisk())
+    act(() => {
+      grantFullDisk()
+      grantFullDisk()
+    })
     await waitFor(() => expect(set).toHaveBeenCalledWith('messages', true))
+    expect(set.mock.calls.filter(([gate]) => gate === 'messages')).toHaveLength(1)
 
     // Google never opens the browser by itself: one tap, last.
     await waitFor(() => expect(askState()).toBe('google'))
@@ -460,6 +465,45 @@ describe('the welcome and the one Connections list', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
     await waitFor(() => expect(askState()).toBe('done'))
     expect(google.connect).not.toHaveBeenCalled()
+  })
+
+  it('notices a return before opening the Full Disk Access pane resolves', async () => {
+    const { google, grantFullDisk, openSettings, set } = macBridge()
+    let opened!: () => void
+    const opening = new Promise<void>(resolve => {opened = resolve})
+    openSettings.mockImplementationOnce(async () => {
+      window.dispatchEvent(new Event('blur'))
+      window.dispatchEvent(new Event('focus'))
+      await opening
+    })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Sure' }))
+    await waitFor(() => expect(openSettings).toHaveBeenCalledOnce())
+    await act(async () => {opened(); await opening})
+
+    await waitFor(() => expect(askState()).toBe('google'))
+    expect(set).not.toHaveBeenCalledWith('messages', true)
+    expect(google.connect).not.toHaveBeenCalled()
+
+    act(() => grantFullDisk())
+    await waitFor(() => expect(set.mock.calls.filter(([gate]) => gate === 'messages')).toEqual([['messages', true]]))
+    expect(askState()).toBe('google')
+  })
+
+  it('ignores a queued Full Disk Access update after skipping Messages', async () => {
+    const { openSettings, set, watch } = macBridge()
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Choose what to connect' }))
+    const row = (await screen.findByText('Messages', { exact: true })).closest('li')!
+    fireEvent.click(within(row).getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(openSettings).toHaveBeenCalledOnce())
+    const notification = watch.mock.calls.at(-1)?.[0]
+    expect(notification).toBeTypeOf('function')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skip the rest' }))
+    await act(async () => {notification?.(permissionsSnapshot('granted'))})
+
+    expect(set).not.toHaveBeenCalledWith('messages', true)
   })
 
   it('Not now asks nothing more, declines learning when nothing is connected, and keeps the list one tap away', async () => {

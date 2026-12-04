@@ -115,16 +115,22 @@ export class DeviceServiceBootstrap {
   accountReady(launch: DeviceLaunch): Promise<void> {
     const runtime = this.ensureRuntime()
 
-    this.running ??= runtime.start().then(
-      () => this.deps.log(`[Device] service started launch=${launch}`),
-      error => {
-        this.running = undefined
-        this.deps.log('[Device] service start failed')
-        throw error
-      }
-    )
+    if (!this.running) {
+      const run = runtime.start().then(
+        () => this.deps.log(`[Device] service started launch=${launch}`),
+        error => {
+          if (this.running === run) {this.running = undefined}
+          this.deps.log('[Device] service start failed')
+          throw error
+        }
+      )
+      this.running = run
+    }
+    const running = this.running
 
-    return this.running.then(() => this.attach(runtime))
+    return running.then(() => {
+      if (this.running === running) {this.attach(runtime)}
+    })
   }
 
   /**
