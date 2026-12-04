@@ -19,7 +19,6 @@ import { matrixFirstRunCopy } from '../../shared/matrix-first-run-copy'
 
 import { useAccountStepCopy } from './account-step-copy'
 import { useAppCopy } from './app-copy'
-import { MatrixCachedRoster } from './cached-roster'
 import { useMatrixCopy } from './copy'
 import { $matrixDesktopServices } from './desktop-services'
 import { MatrixFeedbackForm } from './desktop-settings'
@@ -33,6 +32,7 @@ import { type LaunchFlight, LaunchHero, type LaunchPhase } from './launch-hero'
 import { LAUNCH_STEPS, launchGatePercent, launchPercent, launchStepIndex } from './launch-progress'
 import { MatrixOwnerDeviceRepairNotice } from './owner-device-repair-notice'
 import { matrixReadinessCopy } from './readiness-copy'
+import { MatrixRosterConversations } from './roster-conversations'
 import { useSecurityCopy } from './security-copy'
 import { RecoveryKeyPanel } from './security-panel'
 import { MatrixSignOutConfirm } from './sign-out'
@@ -950,9 +950,16 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
             {title}
           </p>
         )}
-        {Boolean(snapshot.cachedRoster?.length) && (
+        {Boolean(snapshot.cachedRoster?.length) && snapshot.state !== 'ready' && (
           <aside className="relative mb-3 max-h-72 w-[calc(100%-1.5rem)] max-w-sm overflow-y-auto rounded-xl bg-(--atum-sunk) p-2 lg:absolute lg:inset-y-14 lg:start-3 lg:z-10 lg:mb-0 lg:max-h-none lg:w-52 xl:w-64">
-            <MatrixCachedRoster snapshot={snapshot} />
+            <MatrixRosterConversations
+              assistantOpening={false}
+              fail={() => {}}
+              onOpen={() => {}}
+              openAgentChat={() => {}}
+              openAssistant={() => {}}
+              snapshot={snapshot}
+            />
           </aside>
         )}
       </div>

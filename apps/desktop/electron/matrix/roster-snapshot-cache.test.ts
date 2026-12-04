@@ -1,6 +1,6 @@
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
-import type { MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixCachedRosterRow, MatrixSnapshot } from '../../shared/matrix'
 
 import { MatrixRosterSnapshotCache } from './roster-snapshot-cache'
 
@@ -16,21 +16,7 @@ const ready: MatrixSnapshot = {
       encrypted: true,
       peerAvatarMxc: 'mxc://matrix.test/avatar',
       unreadNotifications: 3,
-      preview: { kind: 'text', own: false, text: 'Last message', at: 40 }
-    },
-    {
-      id: '!request:test',
-      name: 'Friend',
-      membership: 'invite',
-      encrypted: false,
-      inviterId: '@friend:test'
-    },
-    {
-      id: '!company:test',
-      name: 'Company',
-      membership: 'join',
-      encrypted: false,
-      companyChannel: { companyId: 'company', channelId: 'channel' }
+      preview: { kind: 'text', own: false, text: 'Secret E2EE message', sender: 'Bob', at: 40 }
     }
   ],
   roomId: null,
@@ -38,79 +24,186 @@ const ready: MatrixSnapshot = {
   error: null
 }
 
-const connecting = { ...ready, state: 'connecting', rooms: [] } as const
+const connecting: MatrixSnapshot = { ...ready, state: 'connecting', rooms: [] }
+const startupSignedOut: MatrixSnapshot = {
+  state: 'signed_out',
+  identity: null,
+  homeserver: 'https://matrix.test',
+  rooms: [],
+  roomId: null,
+  messages: [],
+  error: null
+}
 
-function fixture() {
-  let value: string | null = null
+const sampleRows: MatrixCachedRosterRow[] = [
+  {
+    roomId: '!room:test',
+    slot: 'chat',
+    name: 'Alice’s chat',
+    encrypted: true,
+    peerAvatarMxc: 'mxc://matrix.test/avatar',
+    unreadNotifications: 3,
+    preview: { kind: 'text', own: false, text: 'Secret E2EE message', sender: 'Bob', at: 40 }
+  },
+  {
+    roomId: '!plain:test',
+    slot: 'chat',
+    name: 'Plain chat',
+    preview: { kind: 'text', own: false, text: 'Plain preview', sender: 'Bob', at: 50 }
+  },
+  {
+    roomId: '!request:test',
+    slot: 'request',
+    name: 'Friend',
+    inviterId: '@friend:test',
+    inviterName: 'Friend'
+  }
+]
+
+function fixture(initial: Record<string, string> = {}) {
+  const data = new Map(Object.entries(initial))
   const store = {
-    getItem: vi.fn(() => value),
-    setItem: vi.fn((_key: string, next: string) => {
-      value = next
+    getItem: vi.fn((key: string) => data.get(key) ?? null),
+    setItem: vi.fn((key: string, next: string) => {
+      data.set(key, next)
     }),
-    removeItem: vi.fn(() => {
-      value = null
+    removeItem: vi.fn((key: string) => {
+      data.delete(key)
     })
   }
 
-  return { store, launch: () => new MatrixRosterSnapshotCache(store) }
+  return { data, store, launch: (delayMs = 2_000) => new MatrixRosterSnapshotCache(store, delayMs) }
 }
 
-it('hydrates bounded display fields on a cold launch and reconciles at ready', () => {
-  const { launch, store } = fixture()
-  const first = launch()
-  expect(first.update(ready)).toBeUndefined()
-  first.update(ready)
-  expect(store.setItem).toHaveBeenCalledOnce()
+afterEach(() => {
+  vi.useRealTimers()
+})
 
-  const restarted = launch()
-  expect(restarted.update({ ...connecting, rooms: [] })).toEqual([
+it('preserves cached rows across cold-launch initial signed_out frames before connecting (B1), strips E2EE preview words, and debounces writes', () => {
+  vi.useFakeTimers()
+  const { launch, store } = fixture({ 'roster-v1': '{"scope":"legacy","rows":[]}' })
+  const first = launch(500)
+
+  // Retired v1 slot is cleaned on startup.
+  expect(store.removeItem).toHaveBeenCalledWith('roster-v1')
+
+  first.save(ready, sampleRows)
+  first.save(ready, sampleRows)
+  expect(store.setItem).not.toHaveBeenCalled()
+
+  vi.advanceTimersByTime(500)
+  expect(store.setItem).toHaveBeenCalledOnce()
+  expect(store.setItem.mock.calls[0]?.[0]).toBe('roster-v2')
+  // Encrypted room preview text/sender are omitted at rest while plain room previews stay.
+  expect(store.setItem.mock.calls[0]?.[1]).not.toContain('Secret E2EE message')
+  expect(store.setItem.mock.calls[0]?.[1]).toContain('Plain preview')
+
+  // Cold restart: initial signed_out before connecting MUST NOT wipe the cache!
+  const restarted = launch(500)
+  expect(restarted.view(startupSignedOut)).toBeUndefined()
+  expect(store.removeItem).toHaveBeenCalledTimes(2) // only constructor v1 cleanups, never v2!
+
+  expect(restarted.view(connecting)).toEqual([
     {
       roomId: '!room:test',
+      slot: 'chat',
       name: 'Alice’s chat',
-      avatarMxc: 'mxc://matrix.test/avatar',
-      unreadCount: 3,
-      category: 'chat',
-      preview: { kind: 'text', own: false, text: 'Last message', at: 40 }
+      encrypted: true,
+      peerAvatarMxc: 'mxc://matrix.test/avatar',
+      unreadNotifications: 3,
+      preview: { kind: 'text', own: false, at: 40 }
+    },
+    {
+      roomId: '!plain:test',
+      slot: 'chat',
+      name: 'Plain chat',
+      preview: { kind: 'text', own: false, text: 'Plain preview', sender: 'Bob', at: 50 }
     },
     {
       roomId: '!request:test',
+      slot: 'request',
       name: 'Friend',
-      unreadCount: 0,
-      category: 'request'
+      inviterId: '@friend:test',
+      inviterName: 'Friend'
     }
   ])
-  expect(restarted.update({ ...ready, rooms: [] })).toBeUndefined()
-  expect(launch().update({ ...connecting, rooms: [] })).toBeUndefined()
+
+  // Ready reconciles away cached rows without wiping them.
+  expect(restarted.view(ready)).toBeUndefined()
+  expect(restarted.view(connecting)).toHaveLength(3)
+})
+
+it('flushes pending debounced saves immediately on quit and skips redundant identical writes', () => {
+  vi.useFakeTimers()
+  const { launch, store } = fixture()
+  const cache = launch(2_000)
+
+  cache.save(ready, sampleRows)
+  expect(store.setItem).not.toHaveBeenCalled()
+
+  cache.flush()
+  expect(store.setItem).toHaveBeenCalledOnce()
+
+  // Identical save does not re-write disk.
+  cache.save(ready, sampleRows)
+  vi.advanceTimersByTime(5_000)
+  expect(store.setItem).toHaveBeenCalledOnce()
 })
 
 it.each([{ identity: { userId: '@other:test', deviceId: 'OTHER' } }, { homeserver: 'https://different.test' }])(
   'clears the cache on account scope change %j',
   override => {
     const { launch, store } = fixture()
-    launch().update(ready)
-    expect(launch().update({ ...connecting, rooms: [], ...override })).toBeUndefined()
-    expect(store.removeItem).toHaveBeenCalledOnce()
-    expect(launch().update({ ...connecting, rooms: [] })).toBeUndefined()
+    const first = launch(0)
+    first.save(ready, sampleRows)
+    first.flush()
+
+    const restarted = launch(0)
+    expect(restarted.view({ ...connecting, ...override })).toBeUndefined()
+    expect(store.removeItem).toHaveBeenCalledWith('roster-v2')
+    expect(launch(0).view(connecting)).toBeUndefined()
   }
 )
 
-it('clears on logout and requires a known identity before hydration', () => {
+it('clears on explicit clear() and retries removal if disk delete fails transiently', () => {
   const { launch, store } = fixture()
-  const cache = launch()
-  cache.update(ready)
-  expect(cache.update({ ...connecting, rooms: [], identity: null })).toBeUndefined()
-  expect(store.removeItem).not.toHaveBeenCalled()
-  cache.update({ ...ready, identity: null, state: 'signed_out', rooms: [] })
-  expect(store.removeItem).toHaveBeenCalledOnce()
-  expect(launch().update({ ...connecting, rooms: [] })).toBeUndefined()
+  const cache = launch(0)
+  cache.save(ready, sampleRows)
+  cache.flush()
+
+  store.removeItem.mockImplementationOnce(() => {
+    throw new Error('disk_busy')
+  })
+  cache.clear()
+  // In-memory copy is immediately gone.
+  expect(cache.view(connecting)).toBeUndefined()
+  // Next touch retried and completed the disk removal.
+  expect(store.removeItem).toHaveBeenCalledWith('roster-v2')
+  expect(launch(0).view(connecting)).toBeUndefined()
+})
+
+it('treats malformed disk payloads as a safe cache miss', () => {
+  const badJson = fixture({ 'roster-v2': '{not-json' })
+  expect(badJson.launch().view(connecting)).toBeUndefined()
+
+  const badRow = fixture({
+    'roster-v2': JSON.stringify({
+      scope: JSON.stringify(['https://matrix.test', '@alice:test']),
+      rows: [{ roomId: 'not-a-room', slot: 'chat', name: 'Bad' }]
+    })
+  })
+  expect(badRow.launch().view(connecting)).toBeUndefined()
 })
 
 it('never overwrites a good snapshot on denied, offline or degraded sync', () => {
   const { launch, store } = fixture()
-  const cache = launch()
-  cache.update(ready)
-  expect(cache.update({ ...ready, state: 'error', rooms: [], error: 'matrix_sdk_start_failed' })).toHaveLength(2)
-  expect(cache.update({ ...ready, state: 'offline', rooms: [] })).toHaveLength(2)
-  expect(cache.update({ ...ready, degraded: true, rooms: [] })).toBeUndefined()
+  const cache = launch(0)
+  cache.save(ready, sampleRows)
+  cache.flush()
+
+  expect(cache.view({ ...ready, state: 'error', rooms: [], error: 'matrix_sdk_start_failed' })).toHaveLength(3)
+  expect(cache.view({ ...ready, state: 'offline', rooms: [] })).toHaveLength(3)
+  cache.save({ ...ready, degraded: true, rooms: [] }, [])
+  cache.flush()
   expect(store.setItem).toHaveBeenCalledOnce()
 })

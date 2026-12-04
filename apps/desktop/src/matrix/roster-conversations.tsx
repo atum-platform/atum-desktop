@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 
 import { AppCatalogAvatar, AppCatalogRow } from '@/app/atum/app-catalog-presentation'
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
@@ -16,11 +16,12 @@ import { cn } from '@/lib/utils'
 
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import { type AppDescriptor, appLocalizedCopy } from '../../shared/app-catalog'
-import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixAgentView, MatrixCachedRosterRow, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { matrixAgentAccessPausedLabel } from '../../shared/matrix-agent-access-band-copy'
 import { matrixAgentNeedsLocalSetup } from '../../shared/matrix-agent-actions'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
+import { matrixAssistantInviter } from '../../shared/matrix-invitation'
 import { accountVerificationTier, appVerificationTier } from '../../shared/verification'
 
 import { matrixAgentAttention, useMatrixAttentionNow } from './agent-attention'
@@ -28,7 +29,7 @@ import { AgentPlaceIcon, useAgentPlace } from './agent-place-icon'
 import { agentStatus } from './agent-roster'
 import { useAppCopy } from './app-copy'
 import { $matrixAppFaceUsers, matrixRoomAvatarFace } from './avatar-face'
-import { MatrixCachedRoster } from './cached-roster'
+import { matrixCachedRosterProjection, matrixCachedRosterRows, type MatrixRosterChatEntry } from './cached-roster'
 import { useChatCopy } from './chat-copy'
 import { matrixChatTitle } from './chat-title'
 import { matrixAgentAccessEnded, useMatrixCloudAccess } from './cloud-access'
@@ -107,6 +108,8 @@ interface MatrixRosterConversationsProps {
   openingApp?: string | null
   /** An app's read-only card (its row's "Info"). */
   onAppInfo?(app: AppDescriptor): void
+  /** Persists the live roster's display rows for the next cold launch. */
+  onCacheRoster?(rows: MatrixCachedRosterRow[]): void
   /** Composed after the apps, outside search. */
   children?: ReactNode
 }
@@ -434,7 +437,8 @@ function MatrixRoomRow({
   const at = latest && preview === latest ? room.preview?.at : undefined
   // Someone Atum marks (an official or verified account), by their exact id: never a name.
   const partner = snapshot.identity ? directPartner(room, snapshot.identity.userId) : undefined
-  const tier = partner ? accountVerificationTier(snapshot.officialAccounts, partner) : null
+  const verifiedUserId = partner ?? (room.membership === 'invite' ? room.inviterId : undefined)
+  const tier = verifiedUserId ? accountVerificationTier(snapshot.officialAccounts, verifiedUserId) : null
   const mark = adornment ?? (tier ? <VerifiedMark tier={tier} /> : undefined)
   const previewId = preview ? `${ids}-preview` : undefined
   const badgeId = badge ? `${ids}-badge` : undefined
@@ -443,6 +447,21 @@ function MatrixRoomRow({
   const lowId = room.lowPriority && !room.favourite ? `${ids}-low` : undefined
   const workingId = working ? `${ids}-working` : undefined
   const attributionId = requestAttribution ? `${ids}-inviter` : undefined
+  const rowAdornment =
+    mark || requestAttribution ? (
+      <>
+        {mark}
+        {requestAttribution && (
+          <span
+            className="shrink-0 rounded-full bg-(--atum-warn)/12 px-1.5 text-(length:--atum-t-label) leading-(--atum-lh-label) font-medium text-(--atum-warn)"
+            data-request-attribution
+            id={attributionId}
+          >
+            {requestAttribution}
+          </span>
+        )}
+      </>
+    ) : undefined
 
   // Element's row: the face, the name (bold while unread) and when it last spoke, then one
   // line of its latest message with the badge. Right-click, the context-menu key or a long
@@ -474,11 +493,7 @@ function MatrixRoomRow({
               <RoomFace room={room} title={title} />
             ))}
           <RosterLines
-            adornment={requestAttribution ? (
-              <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 text-xs text-(--atum-ink)" id={attributionId}>
-                {requestAttribution}
-              </span>
-            ) : mark}
+            adornment={rowAdornment}
             at={at}
             badge={badge}
             badgeId={badgeId}
@@ -952,6 +967,42 @@ export function matrixAgentStatusLine(
  * private pair remains a normal Matrix conversation below. A row's actions are its context
  * menu; there is no chevron and no "…".
  */
+function rosterChatEntries(
+  rest: readonly MatrixRoom[],
+  apps: readonly NonNullable<ReturnType<typeof projectMatrixRoster>['apps']>[number][]
+): MatrixRosterChatEntry[] {
+  const appByRoom = new Map(apps.flatMap(entry => (entry.room ? [[entry.room.id, entry] as const] : [])))
+
+  return [
+    ...sortConversations([...rest, ...apps.flatMap(entry => (entry.room ? [entry.room] : []))]).map(room => {
+      const app = appByRoom.get(room.id)
+
+      return app ? { kind: 'app' as const, ...app } : { kind: 'room' as const, room }
+    }),
+    ...apps.filter(entry => !entry.room).map(entry => ({ kind: 'app' as const, ...entry }))
+  ]
+}
+
+/** Triage line for a human invitation in Requests: sender name and @handle (or MXID). */
+function requestInviterSubtitle(
+  room: Pick<MatrixRoom, 'inviterId' | 'inviterName'>,
+  title: string,
+  handle?: string
+): string | undefined {
+  if (!room.inviterId) {
+    return undefined
+  }
+
+  const address = personHandleText(handle) ?? room.inviterId
+  const name = room.inviterName?.trim()
+
+  return name && name !== title.trim() && name !== address ? `${name} · ${address}` : address
+}
+
+/**
+ * The chat list: one row per assistant, then the chats (Founder, people, groups, apps) in
+ * recency order.
+ */
 export function MatrixRosterConversations({
   agentActions,
   assistantOpening,
@@ -962,6 +1013,7 @@ export function MatrixRosterConversations({
   fail,
   filter = 'all',
   onAppInfo,
+  onCacheRoster,
   onEditAgent,
   onOpen,
   onOpenApp,
@@ -979,7 +1031,12 @@ export function MatrixRosterConversations({
   const founderCopy = useFounderCopy()
   const appWords = useAppCopy()
   const ids = useId()
-  const projectionAll = projectMatrixRoster(snapshot)
+  const ready = snapshot.state === 'ready'
+  const usingCache = Boolean(!ready && !snapshot.rooms.length && snapshot.cachedRoster?.length)
+  const liveProjectionAll = projectMatrixRoster(snapshot)
+  const projectionAll = usingCache
+    ? matrixCachedRosterProjection(liveProjectionAll, snapshot.cachedRoster!, snapshot.identity?.userId)
+    : liveProjectionAll
   const founderHandle = snapshot.founder?.handle
   const handles = useMatrixHandles(snapshot.identity?.userId)
   const roomPartner = (room: MatrixRoom) => (snapshot.identity ? directPartner(room, snapshot.identity.userId) : undefined)
@@ -987,10 +1044,15 @@ export function MatrixRosterConversations({
     const partner = roomPartner(room)
     return partner ? handles[partner] : undefined
   }
-  // Include assistants without a room: finding them must not depend on a chat existing.
+  // Include assistants without a room and pending inviters so handles resolve for triage.
   useMatrixHandleContacts(
     snapshot.identity?.userId,
-    [...snapshot.rooms.map(roomPartner), ...(snapshot.agents ?? []).map(agent => agent.userId), ...(projectionAll.apps ?? []).map(entry=>entry.app.bot?.user_id)],
+    [
+      ...snapshot.rooms.map(roomPartner),
+      ...snapshot.rooms.map(room => room.inviterId),
+      ...(snapshot.agents ?? []).map(agent => agent.userId),
+      ...(projectionAll.apps ?? []).map(entry => entry.app.bot?.user_id)
+    ],
     Boolean(snapshot.domainEnabled)
   )
 
@@ -1019,14 +1081,7 @@ export function MatrixRosterConversations({
   const searching = Boolean(normalizeMatrixRosterQuery(query))
   const attentionNow = useMatrixAttentionNow(snapshot)
   const groups = new Map(projectionAll.groups.map(group => [group.agent.principal, group]))
-  const appByRoom = new Map(apps.flatMap(entry => entry.room ? [[entry.room.id, entry] as const] : []))
-  const chatEntries = [
-    ...sortConversations([...rest, ...apps.flatMap(entry => entry.room ? [entry.room] : [])]).map(room => {
-      const app = appByRoom.get(room.id)
-      return app ? { kind: 'app' as const, ...app } : { kind: 'room' as const, room }
-    }),
-    ...apps.filter(entry => !entry.room).map(entry => ({ kind: 'app' as const, ...entry }))
-  ]
+  const chatEntries = rosterChatEntries(rest, apps)
 
   // An assistant is one row, its one conversation: never a count of its rooms.
   const resultCount =
@@ -1053,10 +1108,47 @@ export function MatrixRosterConversations({
     app.availability !== 'available' ||
     Boolean(app.bot && (app.bot.state !== 'active' || !app.bot.device))
 
-  const ready = snapshot.state === 'ready'
   const now = useMinuteClock()
   const workingCopy = useWorkingCopy()
   const workingRooms = matrixWorkingRooms(snapshot)
+  const [requestsOpen, setRequestsOpen] = useState(true)
+  const requestsExpanded = requestsOpen || searching || projection.requests.some(room => room.id === snapshot.roomId)
+  const lastCached = useRef('')
+
+  useEffect(() => {
+    if (!onCacheRoster || !ready || snapshot.degraded || snapshot.error || !snapshot.identity) {
+      return
+    }
+
+    const allRest = liveProjectionAll.rest.filter(room => room.id !== liveProjectionAll.founder?.id)
+    const allEntries = rosterChatEntries(allRest, liveProjectionAll.apps ?? [])
+    const rows = matrixCachedRosterRows(
+      liveProjectionAll,
+      allEntries,
+      room => matrixChatTitle(room, { locale, untitled: t.atum.roster.untitledChat, chatOn: chat.chatOn }, now),
+      snapshot.identity.userId
+    )
+    const key = JSON.stringify([snapshot.homeserver ?? '', snapshot.identity.userId, rows])
+
+    if (key === lastCached.current) {
+      return
+    }
+
+    lastCached.current = key
+    onCacheRoster(rows)
+  }, [
+    chat.chatOn,
+    liveProjectionAll,
+    locale,
+    now,
+    onCacheRoster,
+    ready,
+    snapshot.degraded,
+    snapshot.error,
+    snapshot.homeserver,
+    snapshot.identity,
+    t.atum.roster.untitledChat
+  ])
 
   const selectRoom = (roomId: string) => {
     closeFounderDraft()
@@ -1093,16 +1185,24 @@ export function MatrixRosterConversations({
     }
   }
 
-  if (snapshot.cachedRoster?.length && !ready) {
-    return <MatrixCachedRoster snapshot={snapshot} />
-  }
-
   return (
-    <nav aria-label={copy.title} className="flex flex-col gap-0.5" data-matrix-roster-conversations onKeyDown={walk}>
+    <nav
+      aria-label={copy.title}
+      className="flex flex-col gap-0.5"
+      data-matrix-cached-roster={usingCache ? '' : undefined}
+      data-matrix-roster-conversations
+      onKeyDown={walk}
+    >
       <RosterMenuHost>
         {!ready && snapshot.identity && (
           <p className="px-2 py-1 text-xs text-(--atum-ink-muted)" role="status">
-            {snapshot.state === 'connecting' ? roster.syncing : roster.syncUnavailable}
+            {usingCache
+              ? snapshot.state === 'connecting'
+                ? roster.cachedSyncing
+                : roster.cachedUnavailable
+              : snapshot.state === 'connecting'
+                ? roster.syncing
+                : roster.syncUnavailable}
           </p>
         )}
         <span aria-atomic aria-live="polite" className="sr-only" data-matrix-roster-results>
@@ -1118,20 +1218,23 @@ export function MatrixRosterConversations({
         {projection.requests.length > 0 && (
           <details
             data-matrix-requests
-            open={searching || projection.requests.some(room => room.id === snapshot.roomId) ? true : undefined}
+            onToggle={event => setRequestsOpen(event.currentTarget.open)}
+            open={requestsExpanded}
           >
-            <summary className="mx-2 my-1 w-fit cursor-pointer rounded-full bg-(--atum-sunk) px-2 py-1 text-xs text-(--atum-ink-muted)">
+            <summary className="mx-2 my-1 flex w-fit cursor-pointer items-center gap-1.5 rounded-full bg-(--atum-attention)/12 px-2.5 py-1 text-(length:--atum-t-label) font-semibold text-(--atum-attention)">
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-(--atum-attention)" />
               {roster.requests(projection.requests.length)}
             </summary>
             {projection.requests.map(room => {
-              const inviter = room.inviterId
-
-              const assistant = inviter && (
-                inviter.startsWith('@agent-') ||
-                snapshot.assistant?.userId === inviter ||
-                snapshot.agents?.some(agent => agent.userId === inviter) ||
-                snapshot.apps?.apps.some(app => app.bot?.user_id === inviter)
+              const assistant = matrixAssistantInviter(snapshot, room.inviterId)
+              const title = matrixChatTitle(
+                room,
+                { locale, untitled: t.atum.roster.untitledChat, chatOn: chat.chatOn },
+                now
               )
+              const inviterLine = !assistant
+                ? requestInviterSubtitle(room, title, room.inviterId ? handles[room.inviterId] : undefined)
+                : undefined
 
               return (
                 <MatrixRoomRow
@@ -1144,6 +1247,7 @@ export function MatrixRosterConversations({
                   room={room}
                   selected={room.id === snapshot.roomId}
                   snapshot={snapshot}
+                  subtitle={inviterLine}
                 />
               )
             })}

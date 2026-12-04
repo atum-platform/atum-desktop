@@ -1,7 +1,6 @@
 import { Direction, type MatrixClient } from 'matrix-js-sdk'
 
 import { confirmedPlainRoom } from './plain-room'
-import { loadMatrixRoomMembers } from './room-members'
 
 /** Bounded background SDK paging; never selects a room or scrolls its UI timeline. */
 export async function readWorkHistory(
@@ -14,7 +13,6 @@ export async function readWorkHistory(
     throw new Error('work_history_not_plain')
   }
 
-  await loadMatrixRoomMembers(room)
   const owner = client.getUserId()
   const members = room.getJoinedMembers().map(member => member.userId)
 

@@ -1,138 +1,126 @@
-import { MATRIX_ROOM_PREVIEW_MAX, type MatrixCachedRosterRow, type MatrixSnapshot } from '../../shared/matrix'
-import { isTeamSpaceRoom } from '../../shared/matrix-company-channel-room'
-import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
-import { matrixProfileMxc } from '../../shared/matrix-profile'
+import type { MatrixCachedRosterRow, MatrixSnapshot } from '../../shared/matrix'
+import { parseMatrixCachedRoster } from '../../shared/matrix-roster-cache'
 import type { EncryptedStore } from '../encrypted-store'
 
-const KEY = 'roster-v1'
-const LIMIT = 100
+const KEY = 'roster-v2'
+const RETIRED_KEYS = ['roster-v1']
 
-function displayRows(snapshot: MatrixSnapshot): MatrixCachedRosterRow[] {
-  const assistants = new Set<string>()
+type Saved = { scope: string; rows: MatrixCachedRosterRow[] }
 
-  return snapshot.rooms
-    .filter(
-      room =>
-        ['join', 'invite'].includes(room.membership) &&
-        !isTeamSpaceRoom(room) &&
-        !room.appBot?.hidden &&
-        (room.roomType !== MATRIX_NOTES_SELF_ROOM_TYPE || snapshot.notesSelf?.roomId === room.id)
-    )
-    .toSorted(
-      (a, b) =>
-        Number(Boolean(b.favourite)) - Number(Boolean(a.favourite)) || (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0)
-    )
-    .flatMap((room): MatrixCachedRosterRow[] => {
-      const request = room.membership === 'invite'
-      const principal = request ? undefined : room.agentPrincipal
-      const agent = principal ? snapshot.agents?.find(each => each.principal === principal) : undefined
-
-      if (principal && assistants.has(principal)) {
-        return []
-      }
-
-      if (principal) {
-        assistants.add(principal)
-      }
-
-      const avatarMxc = matrixProfileMxc(room.peerAvatarMxc ?? room.roomAvatarMxc)
-      const preview = request ? undefined : room.preview
-
-      return [
-        {
-          roomId: room.id,
-          name: (agent?.name || room.title || room.name || room.firstLine || '').slice(0, 200),
-          ...(avatarMxc ? { avatarMxc } : {}),
-          ...(preview
-            ? {
-                preview: {
-                  kind: preview.kind,
-                  own: preview.own,
-                  at: preview.at,
-                  ...(preview.text ? { text: preview.text.slice(0, MATRIX_ROOM_PREVIEW_MAX) } : {}),
-                  ...(preview.sender ? { sender: preview.sender.slice(0, 100) } : {})
-                }
-              }
-            : {}),
-          unreadCount: request
-            ? 0
-            : Math.max(room.unreadNotifications ?? 0, room.highlights ?? 0, room.markedUnread || room.unread ? 1 : 0),
-          category: request
-            ? 'request'
-            : principal
-              ? 'assistant'
-              : room.id === snapshot.notesSelf?.roomId
-                ? 'notes'
-                : 'chat'
-        }
-      ]
-    })
-    .slice(0, LIMIT)
+function scopeOf(snapshot: Pick<MatrixSnapshot, 'identity' | 'homeserver'>): string | undefined {
+  return snapshot.identity && snapshot.homeserver ? JSON.stringify([snapshot.homeserver, snapshot.identity.userId]) : undefined
 }
 
-/** One encrypted slot per installation. Scope changes erase it before the next account can read. */
+/** One encrypted slot per installation, holding the rows the live roster last drew. Only an explicit
+ * sign-out, an ended session or another account erases it; a launch's first frames never do. */
 export class MatrixRosterSnapshotCache {
-  private saved?: { scope: string; rows: MatrixCachedRosterRow[] }
-  private serialized: string | null
+  private saved?: Saved
+  private persisted: string | null = null
+  private pendingClear = false
+  private timer?: ReturnType<typeof setTimeout>
 
-  constructor(private readonly store: Pick<EncryptedStore, 'getItem' | 'setItem' | 'removeItem'>) {
-    this.serialized = store.getItem(KEY)
-
+  constructor(
+    private readonly store: Pick<EncryptedStore, 'getItem' | 'setItem' | 'removeItem'>,
+    private readonly delayMs = 2_000
+  ) {
     try {
-      const saved = this.serialized ? JSON.parse(this.serialized) : null
+      for (const key of RETIRED_KEYS) {
+        store.removeItem(key)
+      }
 
-      if (typeof saved?.scope === 'string' && Array.isArray(saved.rows) && saved.rows.length <= LIMIT) {
-        this.saved = saved
+      const raw = store.getItem(KEY)
+      const saved = JSON.parse(raw ?? 'null') as Partial<Saved> | null
+      const rows = parseMatrixCachedRoster(saved?.rows)
+
+      if (typeof saved?.scope === 'string' && rows) {
+        this.saved = { scope: saved.scope, rows }
+        this.persisted = JSON.stringify(this.saved)
       }
     } catch {
-      // A damaged cache is a miss. The next healthy sync replaces it.
+      // A damaged or older cache is a miss. The next healthy roster replaces it.
     }
   }
 
-  update(snapshot: MatrixSnapshot): readonly MatrixCachedRosterRow[] | undefined {
-    const scope =
-      snapshot.identity && snapshot.homeserver
-        ? JSON.stringify([snapshot.homeserver, snapshot.identity.userId])
-        : undefined
-
-    if (
-      snapshot.state === 'signed_out' ||
-      snapshot.state === 'signing_in' ||
-      (scope && this.saved && scope !== this.saved.scope)
-    ) {
-      this.saved = undefined
-      this.serialized = null
-
-      try {
-        this.store.removeItem(KEY)
-      } catch {
-        // Storage failures cannot interrupt sign-out or allow in-memory reuse across accounts.
-      }
+  /** Saved rows for a launch that has an account but no live rooms yet. */
+  view(snapshot: MatrixSnapshot): readonly MatrixCachedRosterRow[] | undefined {
+    if (this.pendingClear) {
+      this.clear()
     }
 
-    if (!scope || snapshot.state === 'signed_out' || snapshot.state === 'signing_in') {
-      return undefined
+    const scope = scopeOf(snapshot)
+
+    if (scope && this.saved && scope !== this.saved.scope) {
+      this.clear()
     }
 
-    if (snapshot.state === 'ready') {
-      if (!snapshot.degraded && !snapshot.error) {
-        const saved = { scope, rows: displayRows(snapshot) }
-        const serialized = JSON.stringify(saved)
-        this.saved = saved
+    const cold = snapshot.state === 'connecting' || snapshot.state === 'offline' || snapshot.state === 'error'
 
-        if (serialized !== this.serialized) {
-          try {
-            this.store.setItem(KEY, serialized)
-            this.serialized = serialized
-          } catch {
-            // The live roster stays usable even if the cache cannot be persisted.
-          }
-        }
-      }
+    return scope && cold && !snapshot.rooms.length && this.saved?.rows.length ? this.saved.rows : undefined
+  }
 
-      return undefined
+  /** Rows the window drew from a healthy, ready roster; the disk write is debounced. */
+  save(snapshot: MatrixSnapshot, rows: MatrixCachedRosterRow[]): void {
+    const scope = scopeOf(snapshot)
+    const clean = parseMatrixCachedRoster(rows)
+
+    if (!scope || !clean || snapshot.state !== 'ready' || snapshot.degraded || snapshot.error) {
+      return
     }
 
-    return this.saved?.scope === scope && this.saved.rows.length ? this.saved.rows : undefined
+    const next: Saved = { scope, rows: clean }
+    const serialized = JSON.stringify(next)
+
+    this.saved = next
+
+    if (serialized === this.persisted && !this.pendingClear) {
+      return
+    }
+
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.flush(), this.delayMs)
+    this.timer.unref?.()
+  }
+
+  flush(): void {
+    clearTimeout(this.timer)
+    this.timer = undefined
+
+    if (this.pendingClear) {
+      this.clear()
+
+      return
+    }
+
+    if (!this.saved) {
+      return
+    }
+
+    const serialized = JSON.stringify(this.saved)
+
+    if (serialized === this.persisted) {
+      return
+    }
+
+    try {
+      this.store.setItem(KEY, serialized)
+      this.persisted = serialized
+    } catch {
+      // The live roster stays usable even if the cache cannot be persisted.
+    }
+  }
+
+  clear(): void {
+    clearTimeout(this.timer)
+    this.timer = undefined
+    this.saved = undefined
+    this.persisted = null
+
+    try {
+      this.store.removeItem(KEY)
+      this.pendingClear = false
+    } catch {
+      // Storage failures cannot interrupt sign-out; remember to retry removal on next touch.
+      this.pendingClear = true
+    }
   }
 }

@@ -154,40 +154,139 @@ function rightClick(element: HTMLElement) {
 }
 
 describe('MatrixRosterConversations', () => {
-  it('keeps invitations behind a counted Requests disclosure and identifies assistant senders', async () => {
+  it('starts Requests expanded with triage details, anti-spoof assistant badges, preserved marks, and filter hiding', () => {
+    bindMatrixHandleOwner(owner)
+    rememberMatrixHandle('@carol:test', 'carol_design')
     const snapshot = readySnapshot()
+    snapshot.officialAccounts = [{ userId: '@moon:test', tier: 'official' }]
     snapshot.rooms.push(
-      { id: '!human:test', name: 'Human request', membership: 'invite', encrypted: false },
-      { id: '!agent:test', name: 'Assistant request', membership: 'invite', encrypted: false, inviterId: '@agent-friend:test' }
+      {
+        id: '!human:test',
+        name: 'Design sync',
+        membership: 'invite',
+        encrypted: false,
+        inviterId: '@carol:test',
+        inviterName: 'Carol'
+      },
+      {
+        id: '!spoof:test',
+        name: 'Federated spoof',
+        membership: 'invite',
+        encrypted: false,
+        inviterId: '@agent-friend:evil.org',
+        inviterName: 'Fake Assistant'
+      },
+      {
+        id: '!agent:test',
+        name: 'Assistant request',
+        membership: 'invite',
+        encrypted: false,
+        inviterId: '@moon:test'
+      }
     )
     const { command, view } = setup(snapshot)
-    const disclosure = view.container.querySelector('details[data-matrix-requests]')!
-    expect(disclosure.hasAttribute('open')).toBe(false)
-    expect(within(disclosure as HTMLElement).getByText('Requests (2)')).toBeTruthy()
-    fireEvent.click(within(disclosure as HTMLElement).getByText('Requests (2)'))
+    const disclosure = view.container.querySelector('details[data-matrix-requests]') as HTMLElement
     expect(disclosure.hasAttribute('open')).toBe(true)
-    expect(within(disclosure as HTMLElement).getByText('From an assistant')).toBeTruthy()
-    fireEvent.click(within(disclosure as HTMLElement).getByRole('button', { name: 'Assistant request' }))
+    expect(within(disclosure).getByText('Requests (3)')).toBeTruthy()
+    // Human invites show sender name + @handle or MXID for triage.
+    expect(within(disclosure).getByText('Carol · @carol_design')).toBeTruthy()
+    expect(within(disclosure).getByText('Fake Assistant · @agent-friend:evil.org')).toBeTruthy()
+    // Only known local registered agents/bots earn "From an assistant", never federated @agent-* lookalikes.
+    const badges = within(disclosure).getAllByText('From an assistant')
+    expect(badges).toHaveLength(1)
+    expect(badges[0]?.className).not.toContain('bg-amber-500/15')
+    // Official/verified mark is preserved alongside the attribution badge.
+    const agentRow = disclosure.querySelector('[data-matrix-room="!agent:test"]')!
+    expect(agentRow.querySelector('[data-request-attribution]')).toBeTruthy()
+    expect(agentRow.querySelector('[data-verified-mark]')).toBeTruthy()
+
+    fireEvent.click(within(disclosure).getByRole('button', { name: 'Assistant request' }))
     expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: '!agent:test' })
   })
 
-  it('renders cached rows without actions, labels a failed sync, and replaces them with live rows', () => {
+  it('hides Requests under incompatible filters like Favourites', () => {
+    const snapshot = readySnapshot()
+    snapshot.rooms[0]!.favourite = true
+    snapshot.rooms.push({
+      id: '!human:test',
+      name: 'Human request',
+      membership: 'invite',
+      encrypted: false,
+      inviterId: '@bob:test'
+    })
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixRosterConversations
+          assistantOpening={false}
+          fail={vi.fn()}
+          filter="favourites"
+          onOpen={vi.fn()}
+          openAgentChat={vi.fn()}
+          openAssistant={vi.fn()}
+          snapshot={snapshot}
+        />
+      </I18nProvider>
+    )
+    expect(view.container.querySelector('details[data-matrix-requests]')).toBeNull()
+  })
+
+  it('renders cached rows in the live MatrixRoomRow layout without actions, labels a failed sync, and replaces them with live rows', () => {
     const live = readySnapshot()
-    const connecting: MatrixSnapshot = {
-      ...live, state: 'connecting', rooms: [], cachedRoster: [{
-        roomId: '!cached:test', name: 'Cached conversation', category: 'chat', unreadCount: 2,
-        preview: { at: 1, kind: 'text', own: false, text: 'Saved last message' }
-      }]
-    }
-    const roster = setup(connecting, 'does not match')
+    const cachedRoster = [
+      {
+        roomId: '!cached:test',
+        slot: 'chat' as const,
+        name: 'Cached conversation',
+        unreadNotifications: 2,
+        preview: { at: 1, kind: 'text' as const, own: false, text: 'Saved last message' }
+      }
+    ]
+    const connecting: MatrixSnapshot = { ...live, state: 'connecting', rooms: [], cachedRoster }
+    const roster = setup(connecting, '')
     expect(screen.getByText('Saved chats · Syncing…')).toBeTruthy()
     expect(screen.getByText('Saved last message')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Cached conversation' })).toBeNull()
+    const cachedButton = screen.getByRole('button', { name: 'Cached conversation' })
+    expect(cachedButton.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(cachedButton)
+    expect(roster.command).not.toHaveBeenCalled()
+
     roster.search('does not match', { ...connecting, state: 'error', error: 'matrix_sdk_start_failed' })
     expect(screen.getByText('Saved chats · Sync unavailable')).toBeTruthy()
     expect(screen.queryByText('No results')).toBeNull()
-    roster.search('', { ...live, cachedRoster: connecting.cachedRoster })
+    roster.search('', { ...live, cachedRoster })
     expect(screen.queryByText('Cached conversation')).toBeNull()
+  })
+
+  it('persists live display rows through onCacheRoster without encrypted preview text', () => {
+    const snapshot = readySnapshot()
+    snapshot.rooms.push({
+      id: '!secret:test',
+      name: 'Secret chat',
+      membership: 'join',
+      encrypted: true,
+      lastActiveAt: 100,
+      preview: { kind: 'text', own: false, at: 100, text: 'Top secret text', sender: 'Bob' }
+    })
+    const onCacheRoster = vi.fn()
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixRosterConversations
+          assistantOpening={false}
+          fail={vi.fn()}
+          onCacheRoster={onCacheRoster}
+          onOpen={vi.fn()}
+          openAgentChat={vi.fn()}
+          openAssistant={vi.fn()}
+          snapshot={snapshot}
+        />
+      </I18nProvider>
+    )
+    expect(onCacheRoster).toHaveBeenCalledOnce()
+    const saved = onCacheRoster.mock.calls[0]?.[0] as { roomId: string; preview?: { text?: string; sender?: string } }[]
+    const secret = saved.find(row => row.roomId === '!secret:test')
+    expect(secret).toBeTruthy()
+    expect(secret?.preview?.text).toBeUndefined()
+    expect(secret?.preview?.sender).toBeUndefined()
   })
 
   it('shows an assistant handle below its name in search and finds it by handle', () => {

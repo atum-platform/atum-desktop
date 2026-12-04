@@ -39,6 +39,7 @@ import {
   type MatrixRoomSharedSection,
   validMatrixRoomSharedToken
 } from '../../shared/matrix-room-shared'
+import { parseMatrixCachedRoster } from '../../shared/matrix-roster-cache'
 import { parseMatrixShelfModel } from '../../shared/matrix-shelf-models'
 import { parseTeamSpaceSidebarChange } from '../../shared/matrix-team-space-sidebar'
 
@@ -711,6 +712,15 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
       return { kind: 'ignore', userId: memberId(), ignored: row.ignored }
     case 'declineAndBlock':
       return { kind: row.kind, roomId: roomId(), userId: memberId() }
+    case 'cacheRoster': {
+      const rows = parseMatrixCachedRoster(row.rows)
+
+      if (!rows) {
+        throw new Error('matrix_command_invalid')
+      }
+
+      return { kind: 'cacheRoster', rows }
+    }
     case 'create': {
       if (
         !Array.isArray(row.invite) ||

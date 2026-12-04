@@ -28,7 +28,6 @@ import type {
   MatrixCompanyCitationOpenValue
 } from '../../shared/matrix-company-search'
 
-import { loadMatrixRoomMembers } from './room-members'
 import {privateCosJoinFailure} from './sdk-error-code'
 import { sendWithTransaction } from './turn'
 
@@ -184,10 +183,9 @@ function privateCosInvite(client: MatrixClient, scope: MatrixCompanyPrivateCosSc
 }
 
 /** Full private-room state is authoritative only after the invite was accepted and synced. */
-async function privateCosRoom(client: MatrixClient, scope: MatrixCompanyPrivateCosScope,
-  membership: 'agent' | 'pair'): Promise<Room> {
+function privateCosRoom(client: MatrixClient, scope: MatrixCompanyPrivateCosScope,
+  membership: 'agent' | 'pair'): Room {
   const room = privateCosInvite(client, scope)
-  await loadMatrixRoomMembers(room)
   const marker = room.currentState.getStateEvents('io.atum.company_private_cos', '')
   const powers = room.currentState.getStateEvents(EventType.RoomPowerLevels, '')
   const name = room.currentState.getStateEvents(EventType.RoomName, '')
@@ -231,21 +229,20 @@ async function quarantineCompanyPrivateCosRoom(client: MatrixClient, roomId: str
 }
 
 /** The other joined user in a verified plain private-CoS room; ordinary desktop sends mention it. */
-export function companyPrivateCosRecipient(room: Room, senderUserId: string): string | null {
+export function companyPrivateCosRecipient(room:Room,senderUserId:string):string|null{
   const marker=room.currentState.getStateEvents('io.atum.company_private_cos','')
   const name=room.currentState.getStateEvents(EventType.RoomName,'')
   const encryption=room.currentState.getStateEvents(EventType.RoomEncryption,'')
   const content=marker?.getContent()
+  const members=room.getJoinedMembers().map(member=>member.userId)
 
   if(room.getMyMembership()!=='join'||room.getType()!=='io.atum.assistant'||encryption||
     !record(content)||Object.keys(content).sort().join(',')!==
       ['v','classification','companyId','membershipIncarnation','executorId','attemptId'].sort().join(',')||
     content.v!==1||content.classification!=='company_private_cos'||!UUID.test(String(content.companyId))||
     !UUID.test(String(content.membershipIncarnation))||!UUID.test(String(content.executorId))||
-    !UUID.test(String(content.attemptId))||!sameJson(name?.getContent(),{name:'Chief of Staff'})){return null}
-
-  const members = room.getJoinedMembers().map(member => member.userId)
-  if (members.length !== 2 || !members.includes(senderUserId)) {return null}
+    !UUID.test(String(content.attemptId))||
+    !sameJson(name?.getContent(),{name:'Chief of Staff'})||members.length!==2||!members.includes(senderUserId)){return null}
 
   return members.find(userId=>userId!==senderUserId)??null
 }
@@ -267,10 +264,9 @@ export async function joinCompanyPrivateCosRoom(
   const room = privateCosInvite(client, scope)
 
   if (room.getMyMembership() === 'join') {
-    await loadMatrixRoomMembers(room)
     if (room.getJoinedMembers().some(member => member.userId === scope.managerUserId)) {return 'manager_pending'}
 
-    try {await privateCosRoom(client, scope, 'agent')}
+    try {privateCosRoom(client, scope, 'agent')}
     catch {return quarantineCompanyPrivateCosRoom(client, scope.roomId)}
 
     return 'already_joined'
@@ -290,10 +286,9 @@ export async function joinCompanyPrivateCosRoom(
     const joined = client.getRoom(scope.roomId)
 
     if (joined?.getMyMembership() === 'join') {
-      await loadMatrixRoomMembers(joined)
       if (joined.getJoinedMembers().some(member => member.userId === scope.managerUserId)) {return 'manager_pending'}
 
-      try {await privateCosRoom(client, scope, 'agent')}
+      try {privateCosRoom(client, scope, 'agent')}
       catch {return quarantineCompanyPrivateCosRoom(client, scope.roomId)}
 
       return 'joined'
@@ -733,7 +728,7 @@ export async function watchCompanyPrivateCos(
   }
 
   const prior=watchPositions(command.checkpoint)
-  const room = await privateCosRoom(client, command, 'agent')
+  const room = privateCosRoom(client, command, 'agent')
   const members = room.getJoinedMembers().map(member => member.userId).sort()
   const expected = [command.memberUserId, command.agentUserId].sort()
 
@@ -784,7 +779,7 @@ export async function readCompanyPrivateCosQuestion(
   active: () => boolean = () => true
 ): Promise<{text: string; seed: Array<{role: 'user' | 'assistant'; content: string}>}> {
   if (!active() || !EVENT_ID.test(command.eventId)) {return unavailable()}
-  const room = await privateCosRoom(client, command, 'pair')
+  const room = privateCosRoom(client, command, 'pair')
   const trigger = exactEvent(room, await client.fetchRoomEvent(room.roomId, command.eventId), command.eventId)
 
   if (!active() || trigger.getSender() !== command.memberUserId ||
@@ -817,7 +812,7 @@ export async function publishCompanyPrivateCos(
   if (!EVENT_ID.test(command.eventId) || !TRANSACTION_ID.test(command.transactionId) ||
       command.text.length < 1 || command.text.length > 65_536) {return unavailable()}
 
-  const room = await privateCosRoom(client, command, 'pair')
+  const room = privateCosRoom(client, command, 'pair')
   const trigger = exactEvent(room, await client.fetchRoomEvent(room.roomId, command.eventId), command.eventId)
 
   if (trigger.getSender() !== command.memberUserId) {return unavailable()}
@@ -846,7 +841,7 @@ export async function publishCompanyPrivateCosGreeting(
         `https://atumplatform.com/#atum-board/${command.companyId}/${command.link.boardId}`||
       !['en','vi'].includes(command.locale)) {return unavailable()}
 
-  const room = await privateCosRoom(client, command, 'pair')
+  const room = privateCosRoom(client, command, 'pair')
   const pill=`<a href="${escapeHtml(command.agentPill.href)}">${escapeHtml(command.agentPill.label)}</a>`
   const body=`${command.text}\n\n${command.link.title}: ${command.link.url}`
 
@@ -1339,7 +1334,7 @@ export async function publishCompanyPresentation(client:MatrixClient,
       command.privateScope.membershipIncarnation!==identity.audience.membershipIncarnation)) {return unavailable()}
 
   const room=identity.audience.kind==='channel' ? companyChannelRoom(client,identity.companyId,identity.audience.channelId) :
-    command.privateScope ? await privateCosRoom(client,command.privateScope,'pair') : unavailable()
+    command.privateScope ? privateCosRoom(client,command.privateScope,'pair') : unavailable()
 
   if (room.roomId!==identity.roomId) {return unavailable()}
   await requireFlatCompanyTarget(client,room,identity.threadRootEventId,triggerEventId)

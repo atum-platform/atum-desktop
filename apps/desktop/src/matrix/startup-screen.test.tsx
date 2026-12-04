@@ -1077,7 +1077,7 @@ it('opens the shell after the bounded roster wait', () => {
 })
 
 it('paints the saved roster during initial sync and removes it when the SDK is ready', () => {
-  const cachedRoster = [{ roomId: '!saved:test', name: 'Saved chat', unreadCount: 0, category: 'chat' as const }]
+  const cachedRoster = [{ roomId: '!saved:test', slot: 'chat' as const, name: 'Saved chat' }]
   const draw = (state: MatrixSnapshot['state']) => (
     <I18nProvider configClient={null} initialLocale="en">
       <MatrixStartupScreen onDone={vi.fn()} snapshot={{ ...base, state, cachedRoster: state === 'ready' ? undefined : cachedRoster }} />

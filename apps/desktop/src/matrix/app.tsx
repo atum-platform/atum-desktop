@@ -7399,6 +7399,9 @@ function MatrixRoster({
           fail={fail}
           filter={rosterFilter}
           onAppInfo={onAppInfo}
+          onCacheRoster={rows => {
+            void runMatrixCommand({ kind: 'cacheRoster', rows }).catch(() => {})
+          }}
           onEditAgent={onEditAgent}
           onOpen={() => {
             onNavigate()

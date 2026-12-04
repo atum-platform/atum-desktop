@@ -88,7 +88,6 @@ export function appBotDmUsable(room: Room, ownerId: string, appId: string, botUs
   const present = room.getMembers().filter(member => member.membership === 'join' || member.membership === 'invite')
 
   return (
-    present.length === (room.getInvitedAndJoinedMemberCount?.() ?? present.length) &&
     present.some(member => member.userId === botUserId) &&
     present.every(member => member.userId === ownerId || member.userId === botUserId)
   )

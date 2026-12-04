@@ -22,7 +22,6 @@ import {
 } from '../../../shared/matrix-founder'
 import { createMatrixSyncHealth, matrixSyncedAfter } from '../../../shared/matrix-sync-health'
 
-import { loadMatrixRoomMembers } from '../room-members'
 import { trustCrossSignedDevices } from './cross-signed-trust'
 
 declare module 'matrix-js-sdk' {
@@ -272,7 +271,6 @@ export function matrixFounderChat(
    * device of theirs made, else a new one (it may replace a record whose chat they left). */
   async function ensure(who: string): Promise<MatrixFounderChatResult> {
     const record = await serverRecord()
-    await loadMatrixRoomMembers(record.state === 'present' && record.room ? client.getRoom(record.room) : null)
 
     if (!live()) {
       return { state: 'waiting', reason: 'offline' }
@@ -289,7 +287,6 @@ export function matrixFounderChat(
     // left it), and may still be replaced.
     if (record.state === 'present' && record.founder === who && record.room && !client.getRoom(record.room)) {
       await waitForRoom(record.room)
-      await loadMatrixRoomMembers(client.getRoom(record.room))
 
       if (usable(record.room, who)) {
         return { state: 'ready', roomId: record.room }
@@ -305,14 +302,6 @@ export function matrixFounderChat(
     }
 
     // A plain chat (0.20) reaches the founder whatever their devices: no readiness to wait for.
-    await Promise.all(client.getRooms().filter(room => {
-      const mark = room.currentState.getStateEvents(MATRIX_FOUNDER_CHAT_MARKER, '')
-
-      return mark?.getSender() === me() && matrixFounderRoomMark(mark.getContent()) === who
-    }).map(loadMatrixRoomMembers))
-    if (!live()) {
-      return { state: 'waiting', reason: 'offline' }
-    }
     const roomId = adoptable(who)?.roomId ?? (await make(who))
 
     if (stopped) {
@@ -596,10 +585,6 @@ export function matrixFounderChat(
 
       if (!room || !founder || mode === 'off' || stopped) {
         return
-      }
-
-      if (room.hasEncryptionStateEvent()) {
-        await loadMatrixRoomMembers(room)
       }
 
       if (mode === 'person') {

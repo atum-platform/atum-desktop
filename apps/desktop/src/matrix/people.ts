@@ -84,8 +84,7 @@ export function directPartner(room: MatrixRoom, ownerId: string): string | undef
 
   const members = (room.participants ?? []).filter(member => ['join', 'invite'].includes(member.membership))
 
-  if (members.length !== 2 || (room.activeMemberCount ?? members.length) !== 2 ||
-      !members.some(member => member.userId === ownerId)) {
+  if (members.length !== 2 || !members.some(member => member.userId === ownerId)) {
     return undefined
   }
 

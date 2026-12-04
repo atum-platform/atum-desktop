@@ -21,7 +21,6 @@ import { foldSearchChar, foldSearchQuery, textMatchesChatSearch } from './chat-s
 import { companyFileContext } from './company-files'
 import { historyMessageText } from './history-message-text'
 import { plainRoomAnswer } from './plain-room'
-import { loadMatrixRoomMembers } from './room-members'
 
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
 const ROOM_ID = /^![!-9;-~]{1,255}:[!-~]{1,255}$/u
@@ -220,16 +219,6 @@ function channelTargets(
 }
 
 /** Matrix user IDs for a `from:` list (an OR). Undefined when there is no `from:`. */
-async function loadNamedSenderMembers(
-  client: MatrixClient,
-  targets: readonly { roomId: string }[],
-  names: readonly string[]
-) {
-  if (names.some(name => name !== 'me' && !USER_ID.test(name))) {
-    await mapBounded(targets, 4, target => loadMatrixRoomMembers(client.getRoom(target.roomId)))
-  }
-}
-
 function senderIds(
   client: MatrixClient,
   targets: MatrixCompanyMessageSearchTarget[],
@@ -416,8 +405,6 @@ export async function searchCompanyMessages(
   // More rooms than one Matrix request reads: the first ones are searched and the answer says it is partial.
   const capped = scoped.length > MATRIX_SEARCH_ROOM_CAP
   const admitted = scoped.slice(0, MATRIX_SEARCH_ROOM_CAP)
-  await loadNamedSenderMembers(client, admitted, [...parsed.fromAll, ...parsed.excludedFrom])
-  if (!active()) {return unavailable()}
   const senders = senderIds(client, admitted, parsed.fromAll, command.senderUserIds)
   const excludedSenders = new Set(parsed.excludedFrom.flatMap(name => senderIds(client, admitted, name, undefined) ?? []))
 
@@ -663,10 +650,6 @@ export async function resolveCompanySearchHits(
   }
 
   // Files: `from:` and `-from:` narrow the Shell's name/body match by the message's sender, as they do elsewhere.
-  if (command.tab === 'files') {
-    await loadNamedSenderMembers(client, command.rooms, [...parsed.fromAll, ...parsed.excludedFrom])
-    if (!active()) {return unavailable()}
-  }
   const fileSenders = command.tab === 'files' ? senderIds(client, command.rooms, parsed.fromAll, undefined) : undefined
   const fileExcludedSenders = new Set(command.tab === 'files'
     ? parsed.excludedFrom.flatMap(name => senderIds(client, command.rooms, name, undefined) ?? [])

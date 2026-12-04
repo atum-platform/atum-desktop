@@ -180,8 +180,8 @@ export interface MatrixRoom {
   membership: string
   /** Sender of this account's current invite membership event. */
   inviterId?: string
-  /** Joined plus invited count from sync when the SDK has only part of the membership list. */
-  activeMemberCount?: number
+  /** That sender's profile name from the invite's state, when it has one. Display only. */
+  inviterName?: string
   /** Whether this account's current room power allows a message. Display hint only; main rechecks. */
   canSend?: boolean
   /** The room has end-to-end encryption: always the truth, never stretched to mean "Atum may use
@@ -349,14 +349,30 @@ export interface MatrixRoomPreview {
 /** The longest preview line the SDK hands the chat list; the row's ellipsis does the rest. */
 export const MATRIX_ROOM_PREVIEW_MAX = 140
 
-/** Cold-start presentation only. These rows never appear in the authority-bearing rooms list. */
+/** Cold-start presentation only, in the live roster's own order and sections (the renderer's
+ * projection decides `slot`). These rows never appear in the authority-bearing rooms list. */
 export interface MatrixCachedRosterRow {
   roomId: string
+  slot: 'chat' | 'request' | 'founder' | 'app'
+  /** The title the live row showed. */
   name: string
-  avatarMxc?: string
+  appId?: string
+  /** A direct chat's other member, for its face and mark. */
+  partner?: string
+  inviterId?: string
+  inviterName?: string
+  peerAvatarMxc?: string
+  direct?: true
+  encrypted?: true
+  favourite?: true
+  lowPriority?: true
+  muted?: true
+  /** An encrypted room's preview never keeps its text or sender at rest. */
   preview?: MatrixRoomPreview
-  unreadCount: number
-  category: 'chat' | 'assistant' | 'request' | 'notes'
+  unreadNotifications?: number
+  highlights?: number
+  unread?: true
+  markedUnread?: true
 }
 
 /** One reaction key on a message: each person counts once, whatever their clients sent. */
@@ -1660,6 +1676,8 @@ export type MatrixCommand =
   | { kind: 'joinSuccessor'; roomId: string }
   | { kind: 'leave'; roomId: string }
   | { kind: 'declineAndBlock'; roomId: string; userId: string }
+  /** Main-only: the live roster's display rows for the encrypted cold-launch cache. */
+  | { kind: 'cacheRoster'; rows: MatrixCachedRosterRow[] }
   | { kind: 'invite' | 'removeMember' | 'ban' | 'unban'; roomId: string; userId: string }
   | { kind: 'ignore'; userId: string; ignored: boolean }
   /** `replyTo`: a standard rich reply (`m.in_reply_to`) to that event of the same room.

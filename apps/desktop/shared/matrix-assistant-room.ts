@@ -90,7 +90,6 @@ export function isAssistantRoom(room: MatrixRoom, ownerId?: string, agentId?: st
     (room.encrypted || room.plainAgent === true) &&
     room.membership === 'join' &&
     ownerId !== agentId &&
-    (room.activeMemberCount ?? members.length) === 2 &&
     members.length === 2 &&
     members.some(m => m.userId === ownerId && m.membership === 'join') &&
     members.some(m => m.userId === agentId && ['join', 'invite'].includes(m.membership))
@@ -105,7 +104,6 @@ export function isManagedSignupRoom(room: MatrixRoom, ownerId: string | undefine
     room.joinRule === 'invite' && room.historyVisibility === 'joined' &&
     !room.appBot && !room.appGroup && !room.companyChannel && !room.companyConversation &&
     !companyPrivateCosMarked(room) &&
-    (room.activeMemberCount ?? room.participants?.length) === 2 &&
     room.participants?.length === 2 &&
     room.participants.every(member => member.membership === 'join') &&
     room.participants.some(member => member.userId === ownerId) &&

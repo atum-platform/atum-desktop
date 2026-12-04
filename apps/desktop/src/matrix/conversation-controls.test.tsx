@@ -6,6 +6,7 @@ import { I18nProvider } from '@/i18n'
 
 import type { MatrixRoom, MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
 import type { MatrixAliasBridge, MatrixAliasResult } from '../../shared/matrix-aliases'
+import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 
 import { ConversationMembership, MatrixMembers, MatrixMembersButton } from './conversation-controls'
 import { bindMatrixHandleOwner, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
@@ -391,20 +392,102 @@ describe('conversation controls', () => {
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'join', roomId: room.id }))
   })
 
-  it('declines and blocks the invitation sender with one command', async () => {
+  it('confirms Decline & block with a destructive dialog before sending the command', async () => {
+    const invited = { ...room, membership: 'invite', inviterId: '@bob:test', inviterName: 'Bob' }
+    const { command } = setup(<ConversationMembership room={invited} snapshot={snapshot} />)
+    const trigger = screen.getByRole('button', { name: 'Decline & block' })
+    expect(trigger.getAttribute('data-variant')).toBe('textDestructive')
+    fireEvent.click(trigger)
+    expect(command).not.toHaveBeenCalled()
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('Bob (@bob:test)')
+    const confirm = within(dialog).getByRole('button', { name: 'Decline & block' })
+    expect(confirm.getAttribute('data-variant')).toBe('destructive')
+    fireEvent.click(confirm)
+
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledExactlyOnceWith({
+        kind: 'declineAndBlock',
+        roomId: room.id,
+        userId: '@bob:test'
+      })
+    )
+  })
+
+  it('surfaces specific error guidance when blocking succeeds but declining fails', async () => {
     const invited = { ...room, membership: 'invite', inviterId: '@bob:test' }
     const { command } = setup(<ConversationMembership room={invited} snapshot={snapshot} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Decline & Block' }))
-    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith({
-      kind: 'declineAndBlock', roomId: room.id, userId: '@bob:test'
-    }))
+    command.mockRejectedValueOnce(new Error('matrix_invitation_blocked_not_declined'))
+    fireEvent.click(screen.getByRole('button', { name: 'Decline & block' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Decline & block' }))
+
+    const alert = await within(dialog).findByRole('alert')
+    expect(alert.textContent).toContain('The sender is now blocked')
+    expect(alert.textContent).toContain('Settings')
+  })
+
+  it('hides Decline & block for self, own assistants, app bots, official accounts, founder, and assistant rooms', () => {
+    const rich: MatrixSnapshot = {
+      ...snapshot,
+      assistant: { userId: '@atum:test', deviceId: 'ATUM' },
+      agents: [{ principal: 'helper', userId: '@helper:test', isDefault: false, ready: true, hermes: 'ready', atumModel: true }],
+      apps: {
+        state: 'ready',
+        apps: [
+          {
+            app_id: 'moon',
+            app: 'moon',
+            availability: 'available',
+            name: { en: 'Moon' },
+            roster_order: 1,
+            link: { state: 'linked' },
+            bot: {
+              user_id: '@moon-bot:test',
+              display_name: 'Moon',
+              state: 'active',
+              device: 'MOON',
+              consent: 'accepted',
+              groups: true
+            }
+          } as unknown as NonNullable<MatrixSnapshot['apps']>['apps'][number]
+        ],
+        connections: {}
+      },
+      officialAccounts: [{ userId: '@official:test', tier: 'official' }],
+      founder: { userId: '@founder:test', verification: 'official' }
+    }
+
+    for (const inviterId of [
+      '@alice:test',
+      '@atum:test',
+      '@helper:test',
+      '@moon-bot:test',
+      '@official:test',
+      '@founder:test'
+    ]) {
+      const { unmount } = setup(<ConversationMembership room={{ ...room, membership: 'invite', inviterId }} snapshot={rich} />)
+      expect(screen.getByRole('button', { name: 'Accept invitation' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Decline invitation' })).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Decline & block' })).toBeNull()
+      unmount()
+    }
+
+    setup(
+      <ConversationMembership
+        room={{ ...room, membership: 'invite', inviterId: '@bob:test', roomType: MATRIX_ASSISTANT_ROOM_TYPE }}
+        snapshot={rich}
+      />
+    )
+    expect(screen.queryByRole('button', { name: 'Decline & block' })).toBeNull()
   })
 
   it('keeps Accept and Decline when the invitation sender is unavailable', () => {
     setup(<ConversationMembership room={{ ...room, membership: 'invite' }} snapshot={snapshot} />)
     expect(screen.getByRole('button', { name: 'Accept invitation' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Decline invitation' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Decline & Block' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Decline & block' })).toBeNull()
   })
 
   it.each([false, true])('offers Add members in a group (encrypted: %s)', encrypted => {

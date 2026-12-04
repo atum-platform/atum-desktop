@@ -1,7 +1,5 @@
 import type { MatrixClient } from 'matrix-js-sdk'
 
-import { loadMatrixRoomMembers } from './room-members'
-
 /** This is SDK truth for a joined peer, not a renderer-supplied trust claim.
  * Own-identity recovery stays on the owner recovery/agent handshake path.
  */
@@ -13,9 +11,6 @@ export async function matrixPeerIdentityReview(
 ) {
   const room = client.getRoom(roomId)
   const crypto = client.getCrypto()
-  if (room?.hasEncryptionStateEvent()) {
-    await loadMatrixRoomMembers(room)
-  }
 
   if (
     !current() ||
@@ -110,11 +105,6 @@ export async function requireMatrixRoomPeerTrust(
   if (!live() || !crypto || !room) {
     throw new Error('matrix_identity_review_stale')
   }
-  await loadMatrixRoomMembers(room)
-  if (!live()) {
-    throw new Error('matrix_identity_review_stale')
-  }
-
   for (const member of room.getJoinedMembers()) {
     if (member.userId === client.getUserId()) {
       continue
