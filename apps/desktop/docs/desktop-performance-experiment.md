@@ -687,3 +687,17 @@ Desktop now supplies the existing project-configuration restriction as an explic
 Five alternating fresh Electron profiles per version compared `17303335` with the fix using packaged Work 0.1.26, installed OpenCode 2.3.2, a deterministic ChatGPT Free account and the old empty OpenRouter Free environment. Median time from the verified Work listener to confirmed plan readiness fell from **12,512 ms to 3,016 ms (4.15×)**. Median time from opening Work to confirmed plan readiness fell from **14,708 ms to 5,167 ms (2.85×)**. The candidate confirmed OpenCode's local catalog in all five runs and correctly found no OpenCode Go subscription.
 
 The packaged Work smoke also recognized a simulated ChatGPT Plus subscription. All 273 focused Work tests passed, including the saved-profile migration. The canonical build, typecheck, changed-file lint and Python syntax check passed. The disposable profiles, loopback observers and temporary runtime overlays were removed.
+
+### Run the full local signup with no eligible paid plan
+
+The matched signup comparison used `bc367853` and `88229d94` with fresh Electron profiles, real local MAS registration and email verification, native Matrix and account callbacks, Work 0.1.26, installed OpenCode 2.3.2 and the first-sync welcome adapter at `ffafd4d`. The fixture supplied a deterministic ChatGPT Free login to Work's native provider drivers. A loopback authority supplied device admission and Connect publication. The assistant's fallback reply came from a deterministic local responder.
+
+The three baseline profiles reached the interactive welcome in **20,157 ms**, **20,408 ms** and **20,858 ms** after the Matrix callback. All three used the bounded fallback while the catalog was unconfirmed. The first two candidate profiles confirmed the catalog before opening and reached the interactive welcome in **10,775 ms** and **17,710 ms**. A third candidate received one correlated welcome, but its initial catalog read was unavailable. The catalog assertion stopped that sample before the interactivity timing. The Mac device service started during all six signups. A separate candidate signup exercised both responses to simulated Google consent. Denial restored Connect and approval showed Ready after the browser returned.
+
+### Retry an unavailable Work catalog during first launch
+
+A failed Work catalog read previously waited for the next periodic refresh before making another attempt. A newly paired owner view now makes one retry after 250 ms when its first read fails. The retry and its result belong to the same current account and Work process. A successful catalog confirms the model decision through the existing path, and the welcome continues to use its bounded fallback for a provider that stays unavailable.
+
+A fresh local signup deliberately returned an unavailable result for Work's first catalog request. The second request ran the native refresh and confirmed the fallback at **7,066 ms** after the Matrix callback. The app showed one correlated reply at **7,836 ms** and the Connections control accepted pointer input at **10,860 ms**. The launch screen cleared at **9,825 ms**, then orientation cleared at **10,552 ms** after Skip. The Mac device service was ready at the interactive welcome. The TLS proxy, signup containers, database volume and disposable profiles were removed.
+
+All 300 focused Work and Desktop composition tests passed, including the retry and its cancellation at quit. The canonical build, typecheck and changed-file lint passed.

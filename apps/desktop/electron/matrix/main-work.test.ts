@@ -2,13 +2,18 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import type { IpcMainInvokeEvent } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkAttentionSnapshot, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
-import { workSessionPaths } from '../work/session'
+import { type OwnerViewPort, WorkSession, workSessionPaths } from '../work/session'
+import { WorkHost } from '../work/sidecar/host'
+import type { WorkIncarnation } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
+import * as modelDefault from '../work/surface/model-default'
+import * as providerConfig from '../work/surface/provider-config'
 
 import { matrixRosterAgentAnswersInCloud } from './cloud-agent-placement'
 import { createMatrixWork, MATRIX_WORK_MODEL_ROLE, type MatrixWorkDeps, readWorkAccess, WORK_MIN_AVAILABLE_MICRO_PROTONS, WorkModelKeys } from './main-work'
@@ -138,6 +143,7 @@ describe('createMatrixWork', () => {
 
   afterEach(() => {
     handlers.clear()
+    vi.restoreAllMocks()
 
     for (const root of roots.splice(0)) {
       rmSync(root, { force: true, recursive: true })
@@ -199,6 +205,37 @@ describe('createMatrixWork', () => {
   }
 
   const read = () => handlers.get(MATRIX_WORK_IPC.request)!({} as IpcMainInvokeEvent, { kind: 'read' })
+
+  it.each([false, true])('retries an unavailable startup catalog only while the Work owner is current (quit=%s)', async quit => {
+    const { work, published } = build({ deviceServicesEndpoint: () => undefined }, true)
+    const incarnation: WorkIncarnation = {
+      id: 'work-instance', accountKey: 'a'.repeat(64), generation: 1, origin: 'http://127.0.0.1:34291',
+      home: '/unused-fixture', pid: 123, exited: new Promise(() => {}), takePairingUrl: () => undefined
+    }
+    const view = { close: vi.fn(), onClosed: vi.fn() } as unknown as OwnerViewPort
+    const probe = vi.spyOn(providerConfig, 'readWorkProviders').mockResolvedValueOnce(undefined).mockResolvedValue([])
+    vi.spyOn(modelDefault, 'watchWorkModelDefault').mockResolvedValue()
+    vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+    vi.spyOn(WorkSession.prototype, 'openOwnerView').mockResolvedValue({ state: 'paired', incarnation, view })
+
+    try {
+      await work.activate()
+      await handlers.get(MATRIX_WORK_IPC.request)!({} as IpcMainInvokeEvent, { kind: 'open' })
+      expect(probe).toHaveBeenCalledOnce()
+      expect(published.at(-1)).toMatchObject({ view: 'ready', plansReady: false })
+
+      if (quit) {
+        await work.quit()
+        await delay(350)
+        expect(probe).toHaveBeenCalledOnce()
+      } else {
+        await vi.waitFor(() => expect(published.at(-1)).toMatchObject({ view: 'ready', plansReady: true }))
+        expect(probe).toHaveBeenCalledTimes(2)
+      }
+    } finally {
+      await work.quit()
+    }
+  })
 
   it('registers the window\'s one Work channel at once, and answers "no Work here" until an account is bound', async () => {
     build()

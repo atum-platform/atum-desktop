@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { availableParallelism, loadavg } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 import type { BrowserWindow, IpcMain, IpcMainInvokeEvent, Session } from 'electron'
 import semver from 'semver'
@@ -148,6 +149,7 @@ export interface MatrixWork {
  * message used up) for an owner who plainly cannot pay.
  */
 export const WORK_MIN_AVAILABLE_MICRO_PROTONS = 1_000_000
+const WORK_STARTUP_REFRESH_RETRY_MS = 250
 
 /**
  * Whether Work may start for the owner. The balance is the wallet's own read of the platform ledger; the free probe
@@ -654,17 +656,31 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     await reporter.refresh(target, async () => currentNativePlans(active)?.capabilities ?? {})
   }
 
-  const refreshWorkPublication = () => {
+  const refreshWorkPublication = (retryStartup = false) => {
     const running = host.current()
 
     if (running && nativeOwner === running && host.enabled() && !workStopping &&
         (nativeRefresh?.incarnation !== running || Date.now() - nativeRefresh.at >= 5 * 60_000)) {
-      nativeRefresh = { incarnation: running, at: Date.now() }
+      const refresh = { incarnation: running, at: Date.now() }
+      nativeRefresh = refresh
+      const current = () => nativeRefresh === refresh && nativeOwner === running &&
+        host.current() === running && host.enabled() && !workStopping && !deps.closing()
       // Refresh the actual CLI probes (and the login shell PATH) through T3. The stream also
       // delivers in-app sign-ins immediately. The reply covers a dropped stream.
-      void readWorkProviders(running.origin, deps.sessionFromPartition(partitionFor(running.accountKey)), true)
+      const owner = deps.sessionFromPartition(partitionFor(running.accountKey))
+      const read = () => readWorkProviders(running.origin, owner, true)
+      void read()
+        .then(async providers => {
+          if (Array.isArray(providers) || !retryStartup || !current()) {return providers}
+
+          // On a busy first launch, retry a failed ticket or socket before the periodic refresh.
+          await delay(WORK_STARTUP_REFRESH_RETRY_MS, undefined, { ref: false })
+
+          return current() ? read() : undefined
+        })
         .then(providers => {
-          if (!Array.isArray(providers) && nativeRefresh?.incarnation === running) {nativeRefresh = undefined}
+          if (!current()) {return}
+          if (!Array.isArray(providers)) {nativeRefresh = undefined}
           observeNativePlans(running, providers, Array.isArray(providers))
         })
     }
@@ -797,7 +813,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
             const running = outcome.incarnation
             // The initial server-ready tick can precede the owner cookie on a fresh install.
             nativeOwner = running
-            refreshWorkPublication()
+            refreshWorkPublication(outcome.state === 'paired')
 
             if (modelDefault?.incarnation !== running.id) {
               const scope = new AbortController()
