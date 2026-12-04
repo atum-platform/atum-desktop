@@ -74,7 +74,8 @@ export function matrixChatRoomToOpen(
       return managedRoom
     }
 
-    if (snapshot.firstRunWelcome === 'open' && snapshot.firstRunMarker === 'unseen' && snapshot.agentRoster?.state === 'loading') {
+    if (snapshot.agentRoster?.state === 'loading' && snapshot.firstRunMarker !== 'answered' &&
+        snapshot.firstRunWelcome !== 'done' && snapshot.firstRunWelcome !== 'dismissed') {
       return null
     }
   }

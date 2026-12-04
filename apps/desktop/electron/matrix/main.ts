@@ -11721,8 +11721,13 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
         throw new Error('matrix_agent_roster_unavailable')
       }
 
-      // Startup can read the roster early. Mac Access attaches its service before roster reconciliation dials it.
-      if (beforeReconciliation) {
+      const { roster } = result
+      const active = roster.filter(agent => agent.status === 'active')
+      const legacy = active.some(agent => agent.runtime !== 'hermes')
+
+      // Legacy agents may dial the hub or reconcile a local writer. Managed agents use the cloud
+      // host and can publish their roster while Mac Access finishes its local startup.
+      if (beforeReconciliation && (legacy || !active.length)) {
         await beforeReconciliation
       }
 
@@ -11738,13 +11743,11 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
         return readinessPass
       }
 
-      const { roster } = result
       // Source gates are account-wide. Use the roster we already fetched and keep this off the readiness path.
       reconcileMacSourceGates(result)
-      const active = roster.filter(agent => agent.status === 'active')
       const policyReads = executionPolicies?.retain(active.map(agent => agent.principal))
 
-      if (active.some(agent => agent.runtime !== 'hermes')) {
+      if (legacy) {
         await policyReads
       } else {
         // Managed hosts own execution placement. These policies still populate the settings view.
@@ -17550,7 +17553,7 @@ async function startSdk() {
       brainActive = true
       syncLocalBrain(state.identity, true)
     }
-  })
+  }).catch(() => console.warn('[Matrix] local_brain_unavailable'))
 
   const readRoster = () => {
     setAgentRosterReadiness('loading')
@@ -17563,7 +17566,15 @@ async function startSdk() {
   // On an existing account the root slot may no longer be the product default.
   // Read the authoritative role even if that slot cannot start its SDK.
   const earlyScope = config.domain && human && live() ? account.appScope() : null
-  await Promise.all([localReady, earlyScope ? readRoster() : undefined])
+  const earlyRoster = earlyScope ? await readRoster() : undefined
+
+  if (earlyRoster?.ok && live() && agentRosterReadiness?.state === 'ready' && controllerHubRequired() === false) {
+    // Let the account operation end so the welcome can send its ordinary Matrix message.
+    // The managed roster needs no local executor. Mac Access keeps its independent startup.
+    return
+  }
+
+  await localReady
 
   if (!config.domain || !human || !live()) {
     return

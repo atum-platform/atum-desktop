@@ -62,6 +62,8 @@ describe('the last Chat', () => {
 
     expect(matrixChatRoomToOpen({ ...pending, agents: [], agentRoster: { state: 'loading', since: 1 } })).toBeNull()
     expect(matrixChatRoomToOpen(pending)).toBeNull()
+    expect(matrixChatRoomToOpen({ ...pending, firstRunMarker: undefined, firstRunWelcome: undefined })).toBeNull()
+    expect(matrixChatRoomToOpen({ ...pending, agents: [], agentRoster: { state: 'loading', since: 1 }, firstRunWelcome: 'unseen' })).toBeNull()
     expect(matrixChatRoomToOpen({ ...pending, rooms: [primaryRoom, { ...managed, membership: 'invite' }] })).toBeNull()
 
     const joined = { ...pending, rooms: [primaryRoom, managed] }

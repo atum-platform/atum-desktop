@@ -16,7 +16,7 @@ import {
 } from '../../shared/look-pack'
 import { MATRIX_CHAT_TITLE_MAX, MATRIX_GROUP_TOPIC_MAX, type MatrixMember, type MatrixRoom } from '../../shared/matrix'
 import { appGroupBinding, MATRIX_APP_GROUP_BINDING, MATRIX_APP_GROUP_TYPE } from '../../shared/matrix-app-room'
-import { MATRIX_ASSISTANT_ROOM_TYPE, plainAgentRoom } from '../../shared/matrix-assistant-room'
+import { isManagedSignupRoom, MATRIX_ASSISTANT_ROOM_TYPE, plainAgentRoom } from '../../shared/matrix-assistant-room'
 import { companyChannelRoomBinding, companyConversationRoomBinding } from '../../shared/matrix-company-channel-room'
 import {
   MATRIX_COMPANY_PRIVATE_COS_STATE_EVENT,
@@ -320,8 +320,6 @@ export function conversationRoom(
   // compatibility timeline once so thread enumeration is not repeated for every row field.
   const timeline = room.getLiveTimeline()
   const timelineEvents = matrixRoomTimelineEvents(room, timeline, timeline.getEvents(), roster?.directRooms)
-  // Whether anyone has spoken in an assistant's chat: the first run's one test of a new account.
-  const dialogue = room.getType() === MATRIX_ASSISTANT_ROOM_TYPE ? matrixRoomDialogue(room, timelineEvents) : undefined
 
   const successor = roomSuccessor(client, room)
   const predecessor = roomPredecessor(client, room)
@@ -379,12 +377,21 @@ export function conversationRoom(
     title: matrixChatTitle(room.getAccountData(MATRIX_TITLE_ACCOUNT_DATA)?.getContent()?.title),
     look: decodeLookRoomAccountData(room.getAccountData(LOOK_ROOM_ACCOUNT_DATA_TYPE)?.getContent()),
     firstLine: room.getType() === MATRIX_ASSISTANT_ROOM_TYPE ? firstOwnLine(client, room) : undefined,
-    ...(dialogue ? { dialogue } : {}),
     createdAt: creation?.getTs(),
     ...(notificationMode ? { notificationMode } : {}),
     muted: notificationMode?.mode === 'nothing',
     ...(matrixMarkedUnread(room) ? { markedUnread: true } : {})
   }
+
+  // The SDK supplies only the history fact. Main binds an untyped room to its managed roster before using it.
+  const peer = own && view.roomType === undefined && view.participants?.length === 2
+    ? view.participants.find(member => member.userId !== own)?.userId
+    : undefined
+
+  const dialogue = view.roomType === MATRIX_ASSISTANT_ROOM_TYPE ||
+    (peer && !botChat && isManagedSignupRoom(view, own ?? undefined, peer))
+    ? matrixRoomDialogue(room, timelineEvents)
+    : undefined
 
   // The chat list's row (Element's room list): the latest message, and when it was sent. A private
   // Chief of Staff room's company working line is skipped only for the agent the platform binds to it,
@@ -402,7 +409,7 @@ export function conversationRoom(
 
   // A chat is as recent as its latest message, as Element orders it: a reaction, an edit or
   // someone joining does not move it up the list.
-  return { ...view, ...(preview ? { preview, lastActiveAt: preview.at } : {}) }
+  return { ...view, ...(dialogue ? { dialogue } : {}), ...(preview ? { preview, lastActiveAt: preview.at } : {}) }
 }
 
 /**

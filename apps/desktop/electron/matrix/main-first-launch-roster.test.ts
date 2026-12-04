@@ -66,7 +66,7 @@ describe('cold-start placement before local enrollment', () => {
   })
 })
 
-function startupFixture(scopeKnown = true) {
+function startupFixture(scopeKnown = true, managed = false) {
   let finishDevice!: () => void
   let finishRoster!: () => void
   let scope = scopeKnown ? { accountKey: 'owner', generation: 1 } : null
@@ -81,8 +81,11 @@ function startupFixture(scopeKnown = true) {
   const syncAgents = vi.fn(async (beforeReconciliation?: Promise<void>) => {
     await roster
     rosterRead()
-    await beforeReconciliation
+    if (!managed) {await beforeReconciliation}
     reconcile()
+    context.agentRosterReadiness = { state: 'ready' }
+
+    return { ok: true }
   })
 
   const context = {
@@ -93,6 +96,7 @@ function startupFixture(scopeKnown = true) {
       signOutPending: () => false
     },
     agentRoster: { request: vi.fn() }, brainActive: false, closing: false, cloudEnrollments: undefined,
+    agentRosterReadiness: { state: 'loading' }, controllerHubRequired: () => !managed,
     config: { domain: {} }, console, deviceBootstrap: { accountReady }, deviceLaunch: 'interactive',
     hosts, publish: vi.fn(), setAgentRosterReadiness: vi.fn(), sourceGateSync: undefined, startHost, state: {},
     stopHost: vi.fn(), syncAgents, syncLocalBrain: vi.fn(), unusedRoot: () => false
@@ -105,6 +109,24 @@ function startupFixture(scopeKnown = true) {
 }
 
 describe('Desktop cold startup', () => {
+  it('completes confirmed managed startup before Mac Access, then activates local services', async () => {
+    const f = startupFixture(true, true)
+    const done = mainFunction('startSdk', f.context)()
+    f.finishRoster()
+
+    try {
+      await vi.waitFor(() => expect(f.reconcile).toHaveBeenCalledOnce())
+      expect(await Promise.race([done.then(() => 'done'), new Promise(resolve => setTimeout(() => resolve('waiting'), 20))])).toBe('done')
+      expect(f.startHost.mock.calls).toEqual([['human']])
+      expect(f.context.syncLocalBrain).not.toHaveBeenCalled()
+    } finally {
+      f.finishDevice()
+      await done
+    }
+
+    await vi.waitFor(() => expect(f.context.syncLocalBrain).toHaveBeenCalledOnce())
+  })
+
   it('starts the roster read while Mac Access boots, before reconciling or starting the agent', async () => {
     const f = startupFixture()
     const done = mainFunction('startSdk', f.context)()
@@ -181,7 +203,9 @@ describe('Desktop cold startup', () => {
 it.each([
   { name: 'managed', roster: [{ principal: 'managed', status: 'active', runtime: 'hermes' }], waits: false },
   { name: 'mixed', roster: [{ principal: 'managed', status: 'active', runtime: 'hermes' }, { principal: 'legacy', status: 'active' }], waits: true }
-])('primes every policy and waits only when the $name roster needs it', async ({ roster, waits }) => {
+])('reconciles the $name roster without unnecessary local startup or policy waits', async ({ roster, waits }) => {
+  let finishDevice!: () => void
+  const device = new Promise<void>(resolve => { finishDevice = resolve })
   let finishPolicies!: () => void
   const policyReads = new Promise<void>(resolve => { finishPolicies = resolve })
   const scope = { accountKey: 'owner', generation: 1 }
@@ -197,9 +221,14 @@ it.each([
     executionPolicies: { retain }, reconcileMacSourceGates: vi.fn()
   }
 
-  const pending = mainFunction('syncAgents', context)()
+  const pending = mainFunction('syncAgents', context)(device)
 
   try {
+    if (waits) {
+      await Promise.resolve()
+      expect(retain).not.toHaveBeenCalled()
+      finishDevice()
+    }
     await vi.waitFor(() => expect(retain).toHaveBeenCalledExactlyOnceWith(roster.map(agent => agent.principal)))
 
     if (waits) {
@@ -208,6 +237,7 @@ it.each([
       await vi.waitFor(() => expect(isCurrent).toHaveBeenCalledTimes(2))
     }
   } finally {
+    finishDevice()
     finishPolicies()
     await pending
   }

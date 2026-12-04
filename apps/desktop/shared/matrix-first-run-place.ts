@@ -9,10 +9,15 @@ export function matrixManagedFirstRunRoom(snapshot: MatrixSnapshot): string | nu
     primary?.answering !== 'cloud' ||
     primary.macRole === 'answering' ||
     primary.managedSignupRoomId === undefined ||
-    snapshot.firstRunMarker !== 'unseen' ||
-    (snapshot.firstRunWelcome !== 'unseen' && snapshot.firstRunWelcome !== 'open')
+    snapshot.firstRunMarker === 'answered' ||
+    snapshot.firstRunWelcome === 'done' || snapshot.firstRunWelcome === 'dismissed'
   ) {
     return undefined
+  }
+
+  if (snapshot.firstRunMarker !== 'unseen' ||
+      (snapshot.firstRunWelcome !== 'unseen' && snapshot.firstRunWelcome !== 'open')) {
+    return null
   }
 
   const roomId = primary.managedSignupRoomId
