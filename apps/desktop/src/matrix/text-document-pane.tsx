@@ -1,4 +1,4 @@
-import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type MutableRefObject, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
@@ -11,7 +11,7 @@ import type { DocumentEditorController, DocumentSelection, RichDocumentCommand, 
 import { DocumentNavigation, documentWordCount } from '../app/chat/document/document-navigation'
 import { isRecoveryUnavailable, persistDocumentSnapshot } from '../app/chat/document/document-persistence'
 import { DocumentStatusBar } from '../app/chat/document/document-status-bar'
-import { RichDocumentEditor } from '../app/chat/document/rich-document-editor'
+import { loadRichDocumentEditor, RichDocumentEditor } from '../app/chat/document/load-rich-document-editor'
 
 import type { MatrixDocumentDetachPrepare } from './text-document-actions'
 
@@ -229,6 +229,9 @@ export function MatrixTextDocumentPane({ name, lease, enabled = true, onDetachRe
     const load = async () => {
       if (!enabledRef.current) { return }
 
+      if (isRichTextName(name)) {
+        void loadRichDocumentEditor().catch(() => undefined)
+      }
       try {
         const snapshot = await lease.read()
 
@@ -846,23 +849,25 @@ export function MatrixTextDocumentPane({ name, lease, enabled = true, onDetachRe
       )}
       <div className="min-h-0 flex-1 overflow-auto">
         {!ready ? null : richMode ? (
-          <RichDocumentEditor
-            apiRef={richEditorApiRef}
-            controller={controller}
-            enabled={!operationBlocked}
-            initialValue={source}
-            key={editorGeneration}
-            labels={{ editor: t.document.richEditor, refused: t.document.richEditRefused }}
-            onCompositionChange={setComposing}
-            onEligibility={eligible => {
-              setRichEligible(eligible)
+          <Suspense fallback={null}>
+            <RichDocumentEditor
+              apiRef={richEditorApiRef}
+              controller={controller}
+              enabled={!operationBlocked}
+              initialValue={source}
+              key={editorGeneration}
+              labels={{ editor: t.document.richEditor, refused: t.document.richEditRefused }}
+              onCompositionChange={setComposing}
+              onEligibility={eligible => {
+                setRichEligible(eligible)
 
-              if (!eligible) { setMode('source') }
-            }}
-            onSave={() => void saveCurrent(true)}
-            theme={resolveDocumentTheme(null)}
-            zoom={zoom}
-          />
+                if (!eligible) { setMode('source') }
+              }}
+              onSave={() => void saveCurrent(true)}
+              theme={resolveDocumentTheme(null)}
+              zoom={zoom}
+            />
+          </Suspense>
         ) : (
           <textarea
             aria-label={t.document.sourceAdvanced}

@@ -453,3 +453,9 @@ The first-run renderer used to load xterm and its fit addon along with the light
 The playground build manifest showed **421 KB less initial JavaScript** than `d32712b4` across the entry and its static imports. With no lookup delay, median time to the usable welcome fell from **1,029 ms to 1,005 ms**. With a 1,200 ms lookup delay it fell from **1,046 ms to 1,034 ms**. Each condition used seven measured fresh profiles per build in alternating order. Treat the timing change as modest. The orientation handoff stayed near 524 ms.
 
 All 45 terminal and workbench tests passed, including an immediate read and closure during import. The canonical build, changed-file lint, typechecking, and the fresh Electron sign-in test passed. The production renderer emitted xterm as a separate chunk.
+
+### Load the rich editor alongside its document
+
+Both document panes now use one on-demand loader for the rich Markdown editor. Matrix starts loading the editor alongside its existing Markdown file read. The document lease, recovery and save paths continue to own the document state.
+
+Compared with `1c825d30`, the playground entry and its static imports loaded **1.03 MB less JavaScript**. Median time to the usable welcome went from **1,058 ms to 1,028 ms** with a fast lookup and **1,020 ms to 987 ms** with the delayed lookup. Both versions already start the native plan path independently of the account lookup. The canonical build, lint, typecheck, and all 105 document pane and workbench tests passed.
