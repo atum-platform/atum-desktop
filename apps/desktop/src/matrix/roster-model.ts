@@ -30,6 +30,7 @@ export interface MatrixRosterApp {
 export interface MatrixRosterProjection {
   groups: MatrixRosterAgentGroup[]
   rest: MatrixRoom[]
+  requests: MatrixRoom[]
   /** Reserved personal notes row. The room is removed from recency so it is projected once. */
   notesSelf?: MatrixRoom
   /** This account's Founder chat (founder/roster-founder.ts), pinned first under Chats and never
@@ -139,6 +140,7 @@ export function filterMatrixRoster(
   return {
     groups,
     rest: projection.rest.filter(roomMatches),
+    requests: projection.requests.filter(roomMatches),
     ...(projection.notesSelf ? { notesSelf: projection.notesSelf } : {}),
     ...(founder ? { founder } : {}),
     ...(founderDraft ? { founderDraft } : {}),
@@ -190,7 +192,9 @@ export function projectMatrixRoster(snapshot: MatrixSnapshot): MatrixRosterProje
         ]
 
   // Never an assistant's history, whatever its members: the Founder chat is pinned on its own.
-  const homeRooms = snapshot.rooms.filter(room => !isTeamSpaceRoom(room))
+  const personalRooms = snapshot.rooms.filter(room => !isTeamSpaceRoom(room))
+  const homeRooms = personalRooms.filter(room => room.membership === 'join')
+  const requests = personalRooms.filter(room => room.membership === 'invite').sort(newestFirst)
   const founder = founderRoom({ ...snapshot, rooms: homeRooms })
   // A draft only while no chat exists: main offers one from the official-accounts read, and the
   // first message (not this row) makes the room.
@@ -242,6 +246,7 @@ export function projectMatrixRoster(snapshot: MatrixSnapshot): MatrixRosterProje
 
   return {
     groups,
+    requests,
     rest: sortConversations(
       homeRooms.filter(room =>
         (!assigned.has(room.id) || room.id === founder?.id) &&

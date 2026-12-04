@@ -11,12 +11,15 @@ it('does not hide an invitation whose inviter is missing; joined room state is n
   room.updateMyMembership('invite')
   expect(ignoredInvitation(client, room)).toBe(false)
   room.currentState.setStateEvents([
-    new MatrixEvent({ type: EventType.RoomMember, state_key: '@alice:test', content: { membership: 'invite' } })
+    new MatrixEvent({
+      type: EventType.RoomMember, room_id: room.roomId, state_key: '@alice:test', content: { membership: 'invite' }
+    })
   ])
   expect(ignoredInvitation(client, room)).toBe(false)
   room.currentState.setStateEvents([
     new MatrixEvent({
       type: EventType.RoomMember,
+      room_id: room.roomId,
       state_key: '@alice:test',
       sender: '@bob:test',
       content: { membership: 'join' }
@@ -27,6 +30,24 @@ it('does not hide an invitation whose inviter is missing; joined room state is n
     new MatrixEvent({ type: EventType.IgnoredUserList, content: { ignored_users: { '@bob:test': {} } } })
   ])
   expect(ignoredInvitation(client, room)).toBe(false)
+})
+
+it('hides requests from an ignored inviter while preserving senderless requests', () => {
+  const client = createClient({ baseUrl: 'https://matrix.test', userId: '@alice:test' })
+  const room = new Room('!room:test', client, '@alice:test')
+  room.updateMyMembership('invite')
+  client.store.storeAccountDataEvents([
+    new MatrixEvent({ type: EventType.IgnoredUserList, content: { ignored_users: { '@bob:test': {} } } })
+  ])
+  expect(ignoredInvitation(client, room)).toBe(false)
+  room.currentState.setStateEvents([new MatrixEvent({
+    type: EventType.RoomMember,
+    room_id: room.roomId,
+    state_key: '@alice:test',
+    sender: '@bob:test',
+    content: { membership: 'invite' }
+  })])
+  expect(ignoredInvitation(client, room)).toBe(true)
 })
 
 it('merges authoritative account data, not stale SDK cache; sends one SDK write without changing cache', async () => {

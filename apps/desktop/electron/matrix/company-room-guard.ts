@@ -17,6 +17,7 @@ import { MatrixCompanyError } from './company'
  */
 const COMPANY_ROOM_REFUSED: ReadonlySet<MatrixCommand['kind']> = new Set([
   'leave',
+  'declineAndBlock',
   'forget',
   'invite',
   'removeMember',
@@ -125,7 +126,7 @@ export async function assertCompanyRoomCommandAllowed(
     // A joined room cannot become personally managed merely because its authority is offline.
     // Invitations retain the narrow decline escape hatch; a successful negative directory read
     // still proves a spoof claim and leaves it manageable as an ordinary invitation/room.
-    if (!(kind === 'leave' && room.membership === 'invite')) {
+    if (!((kind === 'leave' || kind === 'declineAndBlock') && room.membership === 'invite')) {
       throw new Error('matrix_company_room_unavailable')
     }
   }

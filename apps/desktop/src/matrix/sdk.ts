@@ -74,6 +74,7 @@ import {
   MATRIX_COMPANY_CONVERSATION_TYPE
 } from '../../shared/matrix-company-channel-room'
 import { MATRIX_COMPANY_FILE } from '../../shared/matrix-company-files'
+import { MATRIX_COMPANY_PRIVATE_COS_STATE_EVENT } from '../../shared/matrix-company-private-cos-claim'
 import type { MatrixGoogleFenceObservation } from '../../shared/matrix-google-fence'
 import { MATRIX_GOOGLE_PROVENANCE_KEY } from '../../shared/matrix-google-tools'
 import { MATRIX_GROUP_AGENT_LIMIT } from '../../shared/matrix-group-room'
@@ -199,7 +200,7 @@ import { matrixGoogleFencePublisher, observeMatrixGoogleFence } from './google-f
 import { readGroupRecent } from './group-recent'
 import { readGroupSettled } from './group-settled'
 import { watchMatrixGroupTurns } from './group-turns'
-import { changeIgnoredUser, ignoredInvitation } from './ignore'
+import { changeIgnoredUser, ignoredInvitation, matrixInvitationSender } from './ignore'
 import { scanMatrixInvocations, watchMatrixInvocations } from './invocation-listener'
 import { discoveryReport } from './joined-room-discovery'
 import { matrixLinkPreviews } from './link-preview-media'
@@ -253,6 +254,7 @@ import { readMatrixResult } from './read-result'
 import { publicReaders } from './read-state'
 import { readMatrixReplyQuote } from './reply-quote'
 import { matrixRichMedia } from './rich-media'
+import { loadMatrixRoomMembers } from './room-members'
 import { roomSelection } from './room-navigation'
 import { writeRoomMute, writeRoomNotificationMode } from './room-notification-mode'
 import { matrixRoomPolicy } from './room-policy'
@@ -820,6 +822,7 @@ export async function startMatrixSdk(
   let selectionRevision = 0
   let conversationNotice: string | null = null
   let state: MatrixSnapshot['state'] = 'connecting'
+  let initialSyncApplied = false
   let stopped = false
   // The sync is reconnecting or failing within its grace (matrix-sync-health.ts).
   let degraded = false
@@ -1033,7 +1036,11 @@ export async function startMatrixSdk(
       // IPC preserves send order. Publish current membership/preferences before
       // an alert, rather than making native consume the prior 40ms projection.
       snapshot()
-      offerNotification({ ...hint, sound: hint.sound && displayPreferences.snapshot(true).sound?.value === true })
+      offerNotification({
+        ...hint,
+        sound: hint.sound && client.getRoom(hint.roomId)?.getMyMembership() === 'join' &&
+          displayPreferences.snapshot(true).sound?.value === true
+      })
     },
     () => notificationPolicy.snapshot(state === 'ready'),
     id => privateCosNotificationRoomIds.has(id)
@@ -1125,6 +1132,43 @@ export async function startMatrixSdk(
         }
       })
       .catch(() => forgetThreadRoom(room))
+  }
+
+  // Keep full group lists off the startup path. Hydrate the open conversation and repair
+  // incomplete small-room identity rows in the background, at most four at a time.
+  const memberLoadAttempts = new WeakMap<Room, number>()
+  let memberLoads = 0
+  function hydrateRosterMembers(selected: Room | null, rooms: MatrixRoom[]) {
+    if (!detachedPendingEvents || state !== 'ready' || degraded) {
+      return
+    }
+
+    const candidates = [
+      selected,
+      ...rooms.filter(view => (view.direct || view.roomType === MATRIX_ASSISTANT_ROOM_TYPE) &&
+        view.activeMemberCount === 2 &&
+        view.participants?.filter(member => member.membership === 'join' || member.membership === 'invite').length !== 2
+      ).map(view => client.getRoom(view.id))
+    ]
+
+    for (const room of candidates) {
+      if (memberLoads >= 4) {
+        break
+      }
+      if (!room || room.getMyMembership() !== 'join' || room.membersLoaded?.() !== false ||
+          Date.now() - (memberLoadAttempts.get(room) ?? -Infinity) < 30_000) {
+        continue
+      }
+
+      memberLoadAttempts.set(room, Date.now())
+      memberLoads++
+      void loadMatrixRoomMembers(room)
+        .catch(() => {}) // Partial display remains usable. The SDK allows a later retry.
+        .finally(() => {
+          memberLoads--
+          changed()
+        })
+    }
   }
 
   function snapshot() {
@@ -1222,6 +1266,7 @@ export async function startMatrixSdk(
       })
 
     lastProjectedRooms = projectedRooms
+    hydrateRosterMembers(room, projectedRooms)
     const presenceUsers = new Set<string>([configuration.userId])
 
     for (const projected of projectedRooms) {
@@ -1497,7 +1542,10 @@ export async function startMatrixSdk(
     const health = syncHealth.observe(status, data)
     observingSync = false
     degraded = health === 'degraded'
-    state = health === 'offline' ? 'offline' : 'ready'
+    if (status === 'PREPARED' || status === 'SYNCING') {
+      initialSyncApplied = true
+    }
+    state = health === 'offline' ? 'offline' : initialSyncApplied ? 'ready' : 'connecting'
 
     // `SYNCING` can be the poll transition before restored rooms have been applied.
     // `PREPARED` is emitted after initial sync processing and is the first safe app-bot
@@ -1723,7 +1771,7 @@ export async function startMatrixSdk(
   // The person's desktop projects SDK threads and durable local echoes. Hidden
   // agent/app/controller engines keep their chronological room-timeline intake.
   await client.startClient({
-    initialSyncLimit: 50,
+    ...(detachedPendingEvents ? { lazyLoadMembers: true, initialSyncLimit: 20 } : { initialSyncLimit: 50 }),
     ...(configuration.threadSupport ? { threadSupport: true } : {}),
     ...(detachedPendingEvents ? { pendingEventOrdering: PendingEventOrdering.Detached } : {})
   })
@@ -1744,6 +1792,9 @@ export async function startMatrixSdk(
     }
 
     const bot = appBotDmMarker(room, client.getSafeUserId())
+    if (bot) {
+      await loadMatrixRoomMembers(room)
+    }
     const keep = Boolean(bot && appBotDmUsable(room, client.getSafeUserId(), bot.appId, bot.botUserId))
 
     if (keep) {
@@ -2009,7 +2060,7 @@ export async function startMatrixSdk(
   /** Every room the person has, or had, with this bot: rooms here with their marker for it, the
    * room the pointer names, the rooms `m.direct` lists for the bot (all a left room leaves
    * behind after a restart), and one made in this session that sync has not brought yet. */
-  function appBotDmCandidates(appId: string, botUserId: string, pointedId: string | undefined) {
+  async function appBotDmCandidates(appId: string, botUserId: string, pointedId: string | undefined) {
     const ownerId = client.getSafeUserId()
     const ids = new Set<string>()
 
@@ -2046,20 +2097,24 @@ export async function startMatrixSdk(
       ids.add(pending)
     }
 
-    return [...ids].map(id =>
-      id === pending
-        ? {
-            roomId: id,
-            membership: 'join' as const,
-            usable: true,
-            invitedByBot: false,
-            // Made in this session by `createConversation`: plain, like every bot chat since 0.20.
-            encrypted: false,
-            lastMessageAt: 0,
-            lastActiveAt: Date.now()
-          }
-        : appBotDmCandidate(client, id, appId, botUserId)
-    )
+    return Promise.all([...ids].map(async id => {
+      await loadMatrixRoomMembers(client.getRoom(id))
+
+      if (id !== pending) {
+        return appBotDmCandidate(client, id, appId, botUserId)
+      }
+
+      // Made in this session by `createConversation`: plain, like every bot chat since 0.20.
+      return {
+        roomId: id,
+        membership: 'join' as const,
+        usable: true,
+        invitedByBot: false,
+        encrypted: false,
+        lastMessageAt: 0,
+        lastActiveAt: Date.now()
+      }
+    }))
   }
 
   /** The room the account's pointer names on the server right now, never this device's sync cache
@@ -2117,6 +2172,7 @@ export async function startMatrixSdk(
       // A room this device holds is plain only when the crypto store agrees (`confirmedPlainRoom`):
       // an encrypted chat made before 0.20 whose encryption state has not synced is never reused.
       if (synced?.getMyMembership() === 'join') {
+        await loadMatrixRoomMembers(synced)
         return appBotDmUsable(synced, ownerId, appId, botUserId) && (await confirmedPlainRoom(client, synced))
           ? id
           : undefined
@@ -2327,7 +2383,7 @@ export async function startMatrixSdk(
    * answer leaves it to the synced view (what is read or sent there still waits for the store). */
   async function plainAppBotDmCandidates(appId: string, botUserId: string, pointedId: string | undefined) {
     return Promise.all(
-      appBotDmCandidates(appId, botUserId, pointedId).map(async candidate => {
+      (await appBotDmCandidates(appId, botUserId, pointedId)).map(async candidate => {
         const room = candidate.membership === 'join' && !candidate.encrypted ? client.getRoom(candidate.roomId) : null
 
         return room && (await plainRoomAnswer(client, room)) === false ? { ...candidate, encrypted: true } : candidate
@@ -2691,7 +2747,7 @@ export async function startMatrixSdk(
   }
 
   /** The bot of the room the person's pointer names, when that room works as its chat. */
-  function officialAppBotDirectRoom(appId: string, userId: string, candidateId: string): string | null {
+  async function officialAppBotDirectRoom(appId: string, userId: string, candidateId: string): Promise<string | null> {
     if (!APP_UUID.test(appId) || userId !== client.getSafeUserId()) {
       return null
     }
@@ -2700,6 +2756,7 @@ export async function startMatrixSdk(
     const botUserId = typeof pointer?.bot_user_id === 'string' ? pointer.bot_user_id : undefined
     const room = client.getRoom(candidateId)
 
+    await loadMatrixRoomMembers(room)
     return botUserId &&
       appBotDmPointer(client, appId, botUserId) === candidateId &&
       room &&
@@ -3032,6 +3089,9 @@ export async function startMatrixSdk(
         }
 
         const room = client.getRoom(command.roomId)
+        if (command.scope === 'group') {
+          await loadMatrixRoomMembers(room)
+        }
 
         if (
           stopped ||
@@ -3802,7 +3862,7 @@ export async function startMatrixSdk(
       }
 
       case 'isOfficialAppBotDm':
-        return officialAppBotDirectRoom(command.appId, command.userId, command.roomId) !== null
+        return (await officialAppBotDirectRoom(command.appId, command.userId, command.roomId)) !== null
       case 'appBotDisplayEvidence': {
         let evidenceRoom: Room
 
@@ -3912,7 +3972,7 @@ export async function startMatrixSdk(
       }
 
       case 'retireLegacyAppBotRoom': {
-        const botUserId = officialAppBotDirectRoom(command.appId, command.userId, command.roomId)
+        const botUserId = await officialAppBotDirectRoom(command.appId, command.userId, command.roomId)
 
         if (!botUserId || !Number.isSafeInteger(command.movedAt) || command.movedAt < 0) {
           throw new Error('matrix_app_bot_dm_invalid')
@@ -4003,6 +4063,7 @@ export async function startMatrixSdk(
         snapshot()
 
         return null
+      case 'declineAndBlock':
       case 'leave': {
         const revision = selectionRevision
         const room = client.getRoom(command.roomId)
@@ -4011,7 +4072,28 @@ export async function startMatrixSdk(
           throw new Error('matrix_membership_required')
         }
 
-        await client.leave(command.roomId)
+        if (command.kind === 'declineAndBlock') {
+          const active = () => !stopped && state === 'ready' && client.getRoom(command.roomId) === room &&
+            matrixInvitationSender(client, room) === command.userId
+
+          if (changingIgnore || !active()) {
+            throw new Error('matrix_ignore_unavailable')
+          }
+
+          changingIgnore = true
+          try {
+            // Block first. If leaving fails, protection against this sender still holds.
+            await changeIgnoredUser(client, command.userId, true, active)
+            if (!active()) {
+              throw new Error('matrix_membership_required')
+            }
+            await client.leave(command.roomId)
+          } finally {
+            changingIgnore = false
+          }
+        } else {
+          await client.leave(command.roomId)
+        }
 
         if (!stopped && selectionRevision === revision && roomId === command.roomId) {
           roomId = null
@@ -4543,6 +4625,7 @@ export async function startMatrixSdk(
 
       case 'reportUser': {
         const room = joinedRoom(command.roomId)
+        await loadMatrixRoomMembers(room)
 
         // Someone in this chat, never yourself: the menus offer it beside Block.
         if (state !== 'ready' || command.userId === client.getSafeUserId() || !room.getMember(command.userId)) {
@@ -4607,6 +4690,7 @@ export async function startMatrixSdk(
         ).event_id
       case 'sendAppBotMessage': {
         const room = joinedRoom(command.roomId)
+        await loadMatrixRoomMembers(room)
 
         if (room.getMember(command.userId)?.membership !== 'join') {
           throw new Error('matrix_app_bot_membership_required')
@@ -5331,7 +5415,11 @@ export async function startMatrixSdk(
             canMentionMatrixRoom(room, client.getSafeUserId())
         )
 
-        const privateRecipient=companyPrivateCosRecipient(room,client.getSafeUserId())
+        if (room.getType() === MATRIX_ASSISTANT_ROOM_TYPE &&
+            room.currentState.getStateEvents(MATRIX_COMPANY_PRIVATE_COS_STATE_EVENT, '')) {
+          await loadMatrixRoomMembers(room)
+        }
+        const privateRecipient = companyPrivateCosRecipient(room, client.getSafeUserId())
         const mentions=[...new Set([...(command.mentions??[]),...(privateRecipient?[privateRecipient]:[])])]
 
         // A reply is a standard rich reply to a message of the same room. Who it names (an
@@ -5400,6 +5488,10 @@ export async function startMatrixSdk(
 
         const sourceBinding = createBinding(sourceRoom)
         const targetBinding = createBinding(targetRoom)
+        if (sourceBinding && sourceBinding.companyId !== targetBinding?.companyId &&
+            targetRoom.getType() === MATRIX_ASSISTANT_ROOM_TYPE) {
+          await loadMatrixRoomMembers(targetRoom)
+        }
         const members = targetRoom.getMembers().filter(member => ['join', 'invite'].includes(member.membership ?? ''))
 
         const ownAssistant =

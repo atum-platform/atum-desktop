@@ -79,6 +79,7 @@ export function filterMatrixRosterByKind(
 
   return {
     groups,
+    requests: projection.requests,
     rest: projection.rest.filter(keeps),
     ...(projection.notesSelf ? { notesSelf: projection.notesSelf } : {}),
     ...(founder ? { founder } : {}),

@@ -391,6 +391,22 @@ describe('conversation controls', () => {
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'join', roomId: room.id }))
   })
 
+  it('declines and blocks the invitation sender with one command', async () => {
+    const invited = { ...room, membership: 'invite', inviterId: '@bob:test' }
+    const { command } = setup(<ConversationMembership room={invited} snapshot={snapshot} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Decline & Block' }))
+    await waitFor(() => expect(command).toHaveBeenCalledExactlyOnceWith({
+      kind: 'declineAndBlock', roomId: room.id, userId: '@bob:test'
+    }))
+  })
+
+  it('keeps Accept and Decline when the invitation sender is unavailable', () => {
+    setup(<ConversationMembership room={{ ...room, membership: 'invite' }} snapshot={snapshot} />)
+    expect(screen.getByRole('button', { name: 'Accept invitation' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Decline invitation' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Decline & Block' })).toBeNull()
+  })
+
   it.each([false, true])('offers Add members in a group (encrypted: %s)', encrypted => {
     const group = { ...room, encrypted }
     setup(<Members room={group} snapshot={{ ...snapshot, rooms: [group] }} />)

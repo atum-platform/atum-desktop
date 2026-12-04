@@ -154,6 +154,42 @@ function rightClick(element: HTMLElement) {
 }
 
 describe('MatrixRosterConversations', () => {
+  it('keeps invitations behind a counted Requests disclosure and identifies assistant senders', async () => {
+    const snapshot = readySnapshot()
+    snapshot.rooms.push(
+      { id: '!human:test', name: 'Human request', membership: 'invite', encrypted: false },
+      { id: '!agent:test', name: 'Assistant request', membership: 'invite', encrypted: false, inviterId: '@agent-friend:test' }
+    )
+    const { command, view } = setup(snapshot)
+    const disclosure = view.container.querySelector('details[data-matrix-requests]')!
+    expect(disclosure.hasAttribute('open')).toBe(false)
+    expect(within(disclosure as HTMLElement).getByText('Requests (2)')).toBeTruthy()
+    fireEvent.click(within(disclosure as HTMLElement).getByText('Requests (2)'))
+    expect(disclosure.hasAttribute('open')).toBe(true)
+    expect(within(disclosure as HTMLElement).getByText('From an assistant')).toBeTruthy()
+    fireEvent.click(within(disclosure as HTMLElement).getByRole('button', { name: 'Assistant request' }))
+    expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: '!agent:test' })
+  })
+
+  it('renders cached rows without actions, labels a failed sync, and replaces them with live rows', () => {
+    const live = readySnapshot()
+    const connecting: MatrixSnapshot = {
+      ...live, state: 'connecting', rooms: [], cachedRoster: [{
+        roomId: '!cached:test', name: 'Cached conversation', category: 'chat', unreadCount: 2,
+        preview: { at: 1, kind: 'text', own: false, text: 'Saved last message' }
+      }]
+    }
+    const roster = setup(connecting, 'does not match')
+    expect(screen.getByText('Saved chats · Syncing…')).toBeTruthy()
+    expect(screen.getByText('Saved last message')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Cached conversation' })).toBeNull()
+    roster.search('does not match', { ...connecting, state: 'error', error: 'matrix_sdk_start_failed' })
+    expect(screen.getByText('Saved chats · Sync unavailable')).toBeTruthy()
+    expect(screen.queryByText('No results')).toBeNull()
+    roster.search('', { ...live, cachedRoster: connecting.cachedRoster })
+    expect(screen.queryByText('Cached conversation')).toBeNull()
+  })
+
   it('shows an assistant handle below its name in search and finds it by handle', () => {
     bindMatrixHandleOwner(owner)
     rememberMatrixHandle('@moon:test', 'wendy_helper_bot')

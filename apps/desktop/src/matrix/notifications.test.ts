@@ -72,6 +72,15 @@ it('uses the actual SDK push processor, including mute and no-sound actions, wit
   f.watcher.stop()
 })
 
+it('keeps invitations and invite-room timelines silent even with an audible push rule', () => {
+  const f = fixture()
+  f.room.updateMyMembership('invite')
+  f.timeline(f.event('$invite', { type: EventType.RoomMember, state_key: '@alice:test' }, { membership: 'invite' }))
+  f.timeline(f.event('$invite-room-message'))
+  expect(f.offer).not.toHaveBeenCalled()
+  f.watcher.stop()
+})
+
 it.each(['', 'unexpected-state-key'])(
   'suppresses a private-CoS notification claim under state key %j before offering it to native main',
   stateKey => {

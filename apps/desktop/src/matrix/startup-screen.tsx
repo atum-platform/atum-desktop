@@ -19,6 +19,7 @@ import { matrixFirstRunCopy } from '../../shared/matrix-first-run-copy'
 
 import { useAccountStepCopy } from './account-step-copy'
 import { useAppCopy } from './app-copy'
+import { MatrixCachedRoster } from './cached-roster'
 import { useMatrixCopy } from './copy'
 import { $matrixDesktopServices } from './desktop-services'
 import { MatrixFeedbackForm } from './desktop-settings'
@@ -948,6 +949,11 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
           <p aria-live="polite" className="sr-only" role="status">
             {title}
           </p>
+        )}
+        {Boolean(snapshot.cachedRoster?.length) && (
+          <aside className="relative mb-3 max-h-72 w-[calc(100%-1.5rem)] max-w-sm overflow-y-auto rounded-xl bg-(--atum-sunk) p-2 lg:absolute lg:inset-y-14 lg:start-3 lg:z-10 lg:mb-0 lg:max-h-none lg:w-52 xl:w-64">
+            <MatrixCachedRoster snapshot={snapshot} />
+          </aside>
         )}
       </div>
       <SubscriptionConnectDialog

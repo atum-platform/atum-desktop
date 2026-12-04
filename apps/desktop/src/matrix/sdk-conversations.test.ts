@@ -600,7 +600,8 @@ async function fixture(
   userId = alice,
   deviceId = 'DEVICE',
   selectInitial = true,
-  notify: (hint: MatrixNotificationHint) => void = () => {}
+  notify: (hint: MatrixNotificationHint) => void = () => {},
+  humanDesktop = false
 ) {
   const actual = await vi.importActual<typeof MatrixSdk>('matrix-js-sdk')
 
@@ -631,7 +632,8 @@ async function fixture(
       userId,
       deviceId,
       accessToken: 'fixture',
-      storageKey: btoa('0'.repeat(32))
+      storageKey: btoa('0'.repeat(32)),
+      ...(humanDesktop ? { threadSupport: true } : {})
     },
     vi.fn(),
     value => snapshots.push(value),
@@ -647,6 +649,76 @@ async function fixture(
 
   return { client, sdk, snapshots, latest: () => snapshots.at(-1)! }
 }
+
+it('starts the human client with lazy members and a 20-event window, and stays connecting until initial sync', async () => {
+  const f = await fixture(undefined, alice, 'DEVICE', false, undefined, true)
+  expect(f.client.startClient).toHaveBeenCalledWith(expect.objectContaining({
+    lazyLoadMembers: true, initialSyncLimit: 20
+  }))
+  f.client.emit(ClientEvent.Sync, SyncState.Catchup, null)
+  expect(f.latest().state).toBe('connecting')
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, SyncState.Catchup)
+  expect(f.latest().state).toBe('ready')
+})
+
+it('loads a selected group member list and reprojects it without loading other groups', async () => {
+  const f = await fixture(undefined, alice, 'DEVICE', false, undefined, true)
+  const selected = f.client.getRoom('!first:test')!
+  const unused = f.client.getRoom('!other:test')!
+  const loaded = deferred<void>()
+  vi.spyOn(selected, 'membersLoaded').mockReturnValue(false)
+  vi.spyOn(unused, 'membersLoaded').mockReturnValue(false)
+  const otherLoad = vi.spyOn(unused, 'loadMembersIfNeeded').mockResolvedValue(true)
+  const load = vi.spyOn(selected, 'loadMembersIfNeeded').mockImplementation(async () => {
+    await loaded.promise
+    selected.currentState.setStateEvents([new MatrixEvent({
+      type: EventType.RoomMember,
+      room_id: selected.roomId,
+      state_key: bob,
+      sender: bob,
+      content: { membership: 'join', displayname: 'Bob' }
+    })])
+    vi.mocked(selected.membersLoaded).mockReturnValue(true)
+
+    return true
+  })
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  expect(load).not.toHaveBeenCalled()
+  await f.sdk.command({ kind: 'select', roomId: selected.roomId })
+  expect(load).toHaveBeenCalledOnce()
+  expect(otherLoad).not.toHaveBeenCalled()
+  loaded.resolve()
+  await vi.waitFor(() => expect(f.latest().members?.some(member => member.userId === bob)).toBe(true))
+})
+
+it('blocks the current inviter through account data, then leaves the invitation', async () => {
+  const f = await fixture()
+  const invited = f.client.getRoom('!other:test')!
+  invited.updateMyMembership('invite')
+  invited.currentState.setStateEvents([new MatrixEvent({
+    type: EventType.RoomMember,
+    room_id: invited.roomId,
+    state_key: alice,
+    sender: bob,
+    content: { membership: 'invite' }
+  })])
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  expect(f.latest().rooms.find(room => room.id === invited.roomId)?.inviterId).toBe(bob)
+  const read = vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({ ignored_users: {} })
+  const leave = vi.spyOn(f.client, 'leave').mockResolvedValue({})
+
+  await expect(f.sdk.command({ kind: 'declineAndBlock', roomId: invited.roomId, userId: '@wrong:test' })).rejects.toThrow()
+  expect(read).not.toHaveBeenCalled()
+  expect(leave).not.toHaveBeenCalled()
+  read.mockRejectedValueOnce(new Error('offline'))
+  await expect(f.sdk.command({ kind: 'declineAndBlock', roomId: invited.roomId, userId: bob })).rejects.toThrow('offline')
+  expect(leave).not.toHaveBeenCalled()
+  await f.sdk.command({ kind: 'declineAndBlock', roomId: invited.roomId, userId: bob })
+  expect(f.client.setAccountDataRaw).toHaveBeenCalledWith(EventType.IgnoredUserList, { ignored_users: { [bob]: {} } })
+  expect(leave).toHaveBeenCalledExactlyOnceWith(invited.roomId)
+  expect(f.client.setAccountDataRaw).toHaveBeenCalledBefore(leave)
+})
 
 async function decryptReportFixture(
   event: MatrixEvent,

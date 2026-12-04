@@ -35,10 +35,12 @@ import { matrixProfileMxc } from '../../shared/matrix-profile'
 
 import { APP_BOT_DM_MARKER, appBotDmMarker, appBotDmUsable } from './app-bot-dm'
 import { privateCosPresentationBinding } from './company-presentation-binding'
+import { matrixInvitationSender } from './ignore'
 import { matrixMarkedUnread } from './message-commands'
 import { matrixReadableRoomName } from './person-name'
 import { plainRoomAnswer } from './plain-room'
 import { readRoomNotificationMode } from './room-notification-mode'
+import { loadMatrixRoomMembers } from './room-members'
 import { matrixMutedDirectMentions, matrixRoomDialogue, matrixRoomPreview, matrixRoomUnread } from './room-preview'
 import { roomPredecessor, roomSuccessor } from './room-upgrade'
 import { teamSpaceAccountKey, teamSpaceKey } from './team-space/keys'
@@ -240,7 +242,8 @@ function directPeerAvatarMxc(
     .getMembers()
     .filter(member => ['join', 'invite'].includes(member.membership ?? ''))
 
-  if (members.length !== 2 || !members.some(member => member.userId === ownerId)) {
+  if (members.length !== 2 || room.getInvitedAndJoinedMemberCount() !== 2 ||
+      !members.some(member => member.userId === ownerId)) {
     return undefined
   }
 
@@ -286,14 +289,13 @@ export function conversationRoom(client: MatrixClient, room: Room): MatrixRoom {
     ? matrixCompanyPrivateCosPowerLevels(powerLevels.getContent())
     : undefined
   const roomVersion = creation?.getContent()?.room_version
-  const roomAvatar = companyChannel
-    ? room.currentState.getStateEvents(EventType.RoomAvatar, '')
-    : undefined
+  const roomAvatar = room.currentState.getStateEvents(EventType.RoomAvatar, '')
   const roomAvatarMxc = roomAvatar && !Array.isArray(roomAvatar)
     ? matrixProfileMxc(roomAvatar.getContent()?.url)
     : undefined
   const appGroup = creation ? appGroupBinding(creation.getContent(), creation.getSender()) : undefined
   const own = client.getUserId()
+  const inviterId = matrixInvitationSender(client, room)
   const topicEvent = room.currentState.getStateEvents(EventType.RoomTopic, '')
   const topic = topicEvent && !Array.isArray(topicEvent) ? matrixGroupTopic(topicEvent.getContent()?.topic) : undefined
   // Who may rename the room or set its topic is the room's own power levels (display hint; the SDK
@@ -326,6 +328,9 @@ export function conversationRoom(client: MatrixClient, room: Room): MatrixRoom {
     // Never a member's ID standing in for a name (ledger AC8).
     name: matrixReadableRoomName(room.name),
     membership: room.getMyMembership(),
+    ...(inviterId ? { inviterId } : {}),
+    ...(room.membersLoaded?.() === false ? { activeMemberCount: room.getInvitedAndJoinedMemberCount() } : {}),
+    ...(roomAvatarMxc ? { roomAvatarMxc } : {}),
     canSend: room.maySendMessage(),
     encrypted: room.hasEncryptionStateEvent(),
     plainAgent: plainAgentRoom(room),
@@ -672,6 +677,7 @@ export async function changeConversationMembership(
 
     await client.invite(input.roomId, input.userId)
   } else {
+    await loadMatrixRoomMembers(room)
     const member = conversationMembers(room, ownId).find(member => member.userId === input.userId)
 
     const allowed =

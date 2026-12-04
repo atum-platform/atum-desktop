@@ -937,6 +937,7 @@ import { fetchMatrixReporting } from './reporting-transport'
 import { recoverMatrixResult } from './result-recovery'
 import { MatrixRetiredAgentRooms } from './retired-agent-rooms'
 import { MatrixRosterRecovery, type MatrixRosterScope, refreshMatrixRosterOnWake } from './roster-recovery'
+import { MatrixRosterSnapshotCache } from './roster-snapshot-cache'
 import { drainMatrixRuntimes, MATRIX_RUNTIME_DRAIN_TIMEOUT_MS } from './runtime-drain'
 import { matrixRuntimeFailureCode, selectMatrixHermesRuntime, selectMatrixLocalBrainProcess } from './runtime-selection'
 import {
@@ -5376,6 +5377,8 @@ let agentCleanupRequired = false
 /** Set once this launch, or this sign-in, has tried to finish an old sign-out's revocations. */
 let orphanedEnrollmentsTried = false
 let state: MatrixSnapshot = { state: 'signed_out', identity: null, rooms: [], roomId: null, messages: [], error: null }
+let rosterSnapshotCache: MatrixRosterSnapshotCache | undefined
+let cachedRoster: MatrixSnapshot['cachedRoster']
 let protectedFolderDeniedOwner: string | undefined
 
 function noteProtectedFolderDenied(): void {
@@ -7346,6 +7349,7 @@ function publish(next: MatrixSnapshot) {
     officialAccounts: official?.accounts,
     founder: matrixFounderView(official, next.founderChat, next.identity?.userId)
   }
+  cachedRoster = rosterSnapshotCache?.update(state)
 
   if (!state.identity && !closing && account) {
     emailSignIn.want()
@@ -7375,7 +7379,7 @@ function publish(next: MatrixSnapshot) {
   if (ui && !ui.isDestroyed()) {
     applyMatrixDisplayZoom(ui.webContents, state)
     // Main keeps the rooms' own claims; the window only sees a company channel the directory confirms.
-    ui.webContents.send(channel.snapshot, companyProjection(state))
+    ui.webContents.send(channel.snapshot, { ...companyProjection(state), cachedRoster })
   }
 
   if (state.identity && state.state === 'ready') {
@@ -18159,6 +18163,11 @@ async function start() {
     new EncryptedStore(path.join(app.getPath('userData'), 'device', 'device-isolation.json'), safeStorage)
   )
   outcomeStore = new EncryptedStore(path.join(app.getPath('userData'), 'outcomes.json'), safeStorage)
+  if (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend?.() !== 'basic_text') {
+    rosterSnapshotCache = new MatrixRosterSnapshotCache(
+      new EncryptedStore(path.join(app.getPath('userData'), 'device', 'matrix-roster.json'), safeStorage)
+    )
+  }
   pendingMatrixDrafts = new PendingMatrixDrafts(
     new EncryptedStore(path.join(app.getPath('userData'), 'drafts.pending.json'), safeStorage)
   )
@@ -22591,6 +22600,7 @@ async function start() {
         // The pull answers with the same projection as the push (a reload must not unhide a spoof).
         return {
           ...companyProjection(state),
+          cachedRoster,
           domainEnabled: Boolean(config.domain),
           companyWorkspaceEnabled: Boolean(config.companyWorkspace && config.domain),
           companyDriveFilesEnabled: Boolean(config.companyDriveFiles && config.companyWorkspace && config.domain),
@@ -26712,6 +26722,7 @@ async function start() {
     // A session the sign-in server ended opens straight on the compact sign-in, saying so.
     state = matrixSessionEndedSnapshot(state)
   }
+  cachedRoster = rosterSnapshotCache?.update({ ...state, homeserver: config.server })
 
   await ui.loadURL(UI_URL)
   // Shown once the renderer has drawn that first screen and asked for its size (compact for

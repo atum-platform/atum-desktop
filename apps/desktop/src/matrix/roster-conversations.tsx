@@ -28,6 +28,7 @@ import { AgentPlaceIcon, useAgentPlace } from './agent-place-icon'
 import { agentStatus } from './agent-roster'
 import { useAppCopy } from './app-copy'
 import { $matrixAppFaceUsers, matrixRoomAvatarFace } from './avatar-face'
+import { MatrixCachedRoster } from './cached-roster'
 import { useChatCopy } from './chat-copy'
 import { matrixChatTitle } from './chat-title'
 import { matrixAgentAccessEnded, useMatrixCloudAccess } from './cloud-access'
@@ -374,6 +375,7 @@ function MatrixRoomRow({
   now,
   onOpen,
   profile,
+  requestAttribution,
   room,
   searching = false,
   selected,
@@ -402,6 +404,7 @@ function MatrixRoomRow({
   onOpen(): void
   /** View profile, first in the row's menu. */
   profile?: { label: string; open(): void }
+  requestAttribution?: string
   room: MatrixRoom
   /** Finding someone: the handle shows even once the chat has messages. */
   searching?: boolean
@@ -439,6 +442,7 @@ function MatrixRoomRow({
   // Low priority shows only where the chat sits (last), as Pin does (first); a reader hears it.
   const lowId = room.lowPriority && !room.favourite ? `${ids}-low` : undefined
   const workingId = working ? `${ids}-working` : undefined
+  const attributionId = requestAttribution ? `${ids}-inviter` : undefined
 
   // Element's row: the face, the name (bold while unread) and when it last spoke, then one
   // line of its latest message with the badge. Right-click, the context-menu key or a long
@@ -453,7 +457,7 @@ function MatrixRoomRow({
       >
         <button
           aria-current={selected ? 'page' : undefined}
-          aria-describedby={[pinnedId, lowId, workingId, previewId, badgeId].filter(Boolean).join(' ') || undefined}
+          aria-describedby={[pinnedId, lowId, workingId, previewId, badgeId, attributionId].filter(Boolean).join(' ') || undefined}
           aria-label={title}
           className="flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-[inherit] ps-2 pe-2 text-left"
           data-roster-row
@@ -470,7 +474,11 @@ function MatrixRoomRow({
               <RoomFace room={room} title={title} />
             ))}
           <RosterLines
-            adornment={mark}
+            adornment={requestAttribution ? (
+              <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 text-xs text-(--atum-ink)" id={attributionId}>
+                {requestAttribution}
+              </span>
+            ) : mark}
             at={at}
             badge={badge}
             badgeId={badgeId}
@@ -1023,6 +1031,7 @@ export function MatrixRosterConversations({
   // An assistant is one row, its one conversation: never a count of its rooms.
   const resultCount =
     projection.groups.length +
+    projection.requests.length +
     rest.length +
     (founder ? 1 : 0) +
     (projection.founderDraft ? 1 : 0) +
@@ -1064,7 +1073,7 @@ export function MatrixRosterConversations({
     }
 
     const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-roster-row]')].filter(
-      row => !row.disabled && !row.closest('[inert]')
+      row => !row.disabled && !row.closest('[inert], details:not([open])')
     )
 
     const index = rows.indexOf(target as HTMLButtonElement)
@@ -1084,18 +1093,61 @@ export function MatrixRosterConversations({
     }
   }
 
+  if (snapshot.cachedRoster?.length && !ready) {
+    return <MatrixCachedRoster snapshot={snapshot} />
+  }
+
   return (
     <nav aria-label={copy.title} className="flex flex-col gap-0.5" data-matrix-roster-conversations onKeyDown={walk}>
       <RosterMenuHost>
+        {!ready && snapshot.identity && (
+          <p className="px-2 py-1 text-xs text-(--atum-ink-muted)" role="status">
+            {snapshot.state === 'connecting' ? roster.syncing : roster.syncUnavailable}
+          </p>
+        )}
         <span aria-atomic aria-live="polite" className="sr-only" data-matrix-roster-results>
           {searching ? t.atum.roster.results(totalResultCount) : ''}
         </span>
-        {searching && !externalSearching && totalResultCount === 0 && (
+        {ready && searching && !externalSearching && totalResultCount === 0 && (
           <EmptyState
             className="min-h-32 px-3 text-(--atum-ink)"
             description={t.atum.roster.emptySearchHint}
             title={t.atum.roster.emptySearch}
           />
+        )}
+        {projection.requests.length > 0 && (
+          <details
+            data-matrix-requests
+            open={searching || projection.requests.some(room => room.id === snapshot.roomId) ? true : undefined}
+          >
+            <summary className="mx-2 my-1 w-fit cursor-pointer rounded-full bg-(--atum-sunk) px-2 py-1 text-xs text-(--atum-ink-muted)">
+              {roster.requests(projection.requests.length)}
+            </summary>
+            {projection.requests.map(room => {
+              const inviter = room.inviterId
+
+              const assistant = inviter && (
+                inviter.startsWith('@agent-') ||
+                snapshot.assistant?.userId === inviter ||
+                snapshot.agents?.some(agent => agent.userId === inviter) ||
+                snapshot.apps?.apps.some(app => app.bot?.user_id === inviter)
+              )
+
+              return (
+                <MatrixRoomRow
+                  disabled={!ready}
+                  fail={fail}
+                  key={room.id}
+                  now={now}
+                  onOpen={() => selectRoom(room.id)}
+                  requestAttribution={assistant ? roster.assistantRequest : undefined}
+                  room={room}
+                  selected={room.id === snapshot.roomId}
+                  snapshot={snapshot}
+                />
+              )
+            })}
+          </details>
         )}
         {projection.groups.length > 0 && (
           <h2 className="px-2 pt-2 pb-1 text-(length:--atum-t-label) font-medium tracking-wide text-(--atum-ink-muted)">

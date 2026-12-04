@@ -106,7 +106,11 @@ export function matrixAgentConversationRoom<T extends MatrixRoom>(
  * else's in a group with their name, a file by its name, media by what it is. A chat with
  * one person, or with your assistant, needs no name for the other side.
  */
-export function matrixRosterPreview(room: MatrixRoom, copy: MatrixRosterCopy, deleted: string): string | undefined {
+export function matrixRosterPreview(
+  room: Pick<MatrixRoom, 'preview' | 'assistant' | 'direct'>,
+  copy: MatrixRosterCopy,
+  deleted: string
+): string | undefined {
   const preview = room.preview
 
   if (!preview) {

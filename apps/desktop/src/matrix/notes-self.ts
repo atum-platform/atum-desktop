@@ -13,6 +13,7 @@ import {
 } from '../../shared/matrix-notes-self'
 
 import { matrixPendingEvents } from './message-commands'
+import { loadMatrixRoomMembers } from './room-members'
 import { tombstoneReplacement } from './room-upgrade'
 
 declare module 'matrix-js-sdk' {
@@ -72,7 +73,8 @@ function audienceChanged(room: Room, ownerId: string): boolean {
     .getMembers()
     .filter(member => ['join', 'invite'].includes(member.membership ?? ''))
 
-  return active.length !== 1 || active[0]?.userId !== ownerId || active[0]?.membership !== 'join'
+  return (room.getInvitedAndJoinedMemberCount?.() ?? active.length) !== 1 ||
+    active.length !== 1 || active[0]?.userId !== ownerId || active[0]?.membership !== 'join'
 }
 
 /**
@@ -90,7 +92,7 @@ export function inspectMatrixNotesSelfRooms(
 
   for (const room of rooms) {
     try {
-      if (room.getMyMembership() !== 'join') {
+      if (room.getMyMembership() !== 'join' || room.membersLoaded?.() === false) {
         continue
       }
 
@@ -236,6 +238,11 @@ function matrixNotesSelfScope(
   }
 
   const converge = async (): Promise<MatrixNotesSelfScopeSnapshot> => {
+    if (live()) {
+      await Promise.all(client.getRooms().filter(room =>
+        room.membersLoaded?.() === false && room.getType?.() === MATRIX_NOTES_SELF_ROOM_TYPE)
+        .map(loadMatrixRoomMembers))
+    }
     const rooms = inspection()
     const winner = rooms.winner
     const read = pointer()

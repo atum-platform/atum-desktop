@@ -709,6 +709,8 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
       }
 
       return { kind: 'ignore', userId: memberId(), ignored: row.ignored }
+    case 'declineAndBlock':
+      return { kind: row.kind, roomId: roomId(), userId: memberId() }
     case 'create': {
       if (
         !Array.isArray(row.invite) ||

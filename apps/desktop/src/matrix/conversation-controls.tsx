@@ -201,6 +201,16 @@ export function ConversationMembership({ room, snapshot }: { room: MatrixRoom; s
           {copy.decline}
         </Button>
       )}
+      {room.inviterId && room.inviterId !== snapshot.identity?.userId && (
+        <Button
+          disabled={!ready}
+          onClick={() => action.run({ kind: 'declineAndBlock', roomId: room.id, userId: room.inviterId! })}
+          size="sm"
+          variant="text"
+        >
+          {copy.declineAndBlock}
+        </Button>
+      )}
       {action.error && (
         <NoticeBand role="alert" tone="failure">
           {copy.error}

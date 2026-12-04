@@ -178,6 +178,10 @@ export interface MatrixRoom {
   id: string
   name: string
   membership: string
+  /** Sender of this account's current invite membership event. */
+  inviterId?: string
+  /** Joined plus invited count from sync when the SDK has only part of the membership list. */
+  activeMemberCount?: number
   /** Whether this account's current room power allows a message. Display hint only; main rechecks. */
   canSend?: boolean
   /** The room has end-to-end encryption: always the truth, never stretched to mean "Atum may use
@@ -344,6 +348,16 @@ export interface MatrixRoomPreview {
 
 /** The longest preview line the SDK hands the chat list; the row's ellipsis does the rest. */
 export const MATRIX_ROOM_PREVIEW_MAX = 140
+
+/** Cold-start presentation only. These rows never appear in the authority-bearing rooms list. */
+export interface MatrixCachedRosterRow {
+  roomId: string
+  name: string
+  avatarMxc?: string
+  preview?: MatrixRoomPreview
+  unreadCount: number
+  category: 'chat' | 'assistant' | 'request' | 'notes'
+}
 
 /** One reaction key on a message: each person counts once, whatever their clients sent. */
 export interface MatrixReaction {
@@ -622,6 +636,7 @@ export interface MatrixNewSignIn {
 }
 
 export interface MatrixSnapshot {
+  cachedRoster?: readonly MatrixCachedRosterRow[]
   /** SDK-confirmed account marker; unknown/offline never means a new account. */
   starterMarker?: 'unknown' | 'unseen' | 'seen'
   /** Native ledger allowance, in integer micro-Protons, while its marker is unseen. */
@@ -1644,6 +1659,7 @@ export type MatrixCommand =
    * opens it once its create event confirms it points back; never automatic. */
   | { kind: 'joinSuccessor'; roomId: string }
   | { kind: 'leave'; roomId: string }
+  | { kind: 'declineAndBlock'; roomId: string; userId: string }
   | { kind: 'invite' | 'removeMember' | 'ban' | 'unban'; roomId: string; userId: string }
   | { kind: 'ignore'; userId: string; ignored: boolean }
   /** `replyTo`: a standard rich reply (`m.in_reply_to`) to that event of the same room.

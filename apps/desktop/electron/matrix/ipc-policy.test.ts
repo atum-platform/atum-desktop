@@ -779,6 +779,11 @@ describe('Matrix boundary', () => {
       kind: 'leave',
       roomId: '!r:test'
     })
+    expect(parseMatrixCommand({ kind: 'declineAndBlock', roomId: '!r:test', userId: '@bob:test', ignored: false })).toEqual({
+      kind: 'declineAndBlock',
+      roomId: '!r:test',
+      userId: '@bob:test'
+    })
     expect(parseMatrixCommand({ kind: 'create', invite: ['@bob:test'], direct: true })).toEqual({
       kind: 'create',
       name: '',
@@ -789,6 +794,7 @@ describe('Matrix boundary', () => {
 
     for (const value of [
       { kind: 'invite', roomId: '!r:test', userId: '@invalid' },
+      { kind: 'declineAndBlock', roomId: '!r:test', userId: '@invalid' },
       { kind: 'removeMember', roomId: '!r:test', userId: '@bob:test extra' },
       { kind: 'create', name: 'DM', invite: [], direct: true },
       { kind: 'create', name: 'DM', invite: ['@bob:test', '@carol:test'], direct: true },

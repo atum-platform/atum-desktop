@@ -770,6 +770,24 @@ describe('opening Moon after a restart', () => {
     expect(f.create).not.toHaveBeenCalled()
   })
 
+  it('does not reopen a pending invitation from an ignored bot through its existing shortcut', async () => {
+    const f = await freshSdk(client => {
+      moonRoom(client, '!moon-current:test')
+      heldRoom(client, '!moon-request:test', 'invite', moonBot)
+      pointMoonAt(client, '!moon-current:test')
+      directWithMoon(client, ['!moon-request:test', '!moon-current:test'])
+      client.store.storeAccountDataEvents([new MatrixEvent({
+        type: EventType.IgnoredUserList,
+        content: { ignored_users: { [moonBot]: {} } }
+      })])
+    })
+
+    expect(f.room('!moon-request:test')).toBeUndefined()
+    await expect(f.sdk.command(open)).resolves.toMatchObject({ roomId: '!moon-current:test' })
+    expect(f.join).not.toHaveBeenCalled()
+    expect(f.create).not.toHaveBeenCalled()
+  })
+
   it('joins the room Moon invited the person back to over the empty room the pointer names, and draws one row', async () => {
     const f = await freshSdk(client => {
       // The owner's data after 0.19.3: the pointer names the empty room made after a restart,
@@ -780,8 +798,7 @@ describe('opening Moon after a restart', () => {
       directWithMoon(client, ['!moon-history:test', '!moon-empty:test'])
     })
 
-    // Before the click the roster already folds the invitation into Moon's row, and the row
-    // opens it: no second "Moon" row.
+    // The existing shortcut can reopen Moon, but the pending invitation lives in Requests.
     expect(f.room('!moon-history:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot, current: true })
     expect(f.room('!moon-empty:test')?.appBot).toEqual({ appId: moon, botUserId: moonBot })
     const roster = projectMatrixRoster({
@@ -789,7 +806,8 @@ describe('opening Moon after a restart', () => {
       apps: { state: 'ready', apps: [moonApp], connections: {} },
       appShortcuts: { [moon]: { visibility: 'default', status: 'ready' } }
     })
-    expect(roster.apps).toEqual([{ app: moonApp, room: expect.objectContaining({ id: '!moon-history:test' }) }])
+    expect(roster.apps).toEqual([{ app: moonApp }])
+    expect(roster.requests).toEqual([expect.objectContaining({ id: '!moon-history:test' })])
     expect(roster.rest.map(room => room.id)).not.toContain('!moon-history:test')
     expect(roster.rest.map(room => room.id)).not.toContain('!moon-empty:test')
 

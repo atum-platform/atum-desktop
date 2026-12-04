@@ -4,6 +4,8 @@ import { APP_UUID } from '../../shared/app-shortcuts'
 import type { MatrixRoomAppBot } from '../../shared/matrix'
 import type { AppBotDmOutcome, AppBotDmReason } from '../../shared/matrix-app-bot-dm'
 
+import { matrixInvitationSender } from './ignore'
+
 declare module 'matrix-js-sdk' {
   interface AccountDataEvents {
     [key: `io.atum.app_bot.dm.${string}`]: { v: 1; room_id: string; bot_user_id: string }
@@ -86,6 +88,7 @@ export function appBotDmUsable(room: Room, ownerId: string, appId: string, botUs
   const present = room.getMembers().filter(member => member.membership === 'join' || member.membership === 'invite')
 
   return (
+    present.length === (room.getInvitedAndJoinedMemberCount?.() ?? present.length) &&
     present.some(member => member.userId === botUserId) &&
     present.every(member => member.userId === ownerId || member.userId === botUserId)
   )
@@ -178,13 +181,11 @@ export function appBotDmCandidate(
   const encrypted = room.hasEncryptionStateEvent()
 
   if (membership === 'invite') {
-    const invite = room.currentState.getStateEvents(EventType.RoomMember, ownerId)
-
     return {
       roomId,
       membership,
       usable: false,
-      invitedByBot: invite?.getContent().membership === 'invite' && invite.getSender() === botUserId,
+      invitedByBot: matrixInvitationSender(client, room) === botUserId && !client.isUserIgnored?.(botUserId),
       encrypted,
       lastMessageAt: 0,
       lastActiveAt: room.getLastActiveTimestamp()
@@ -310,14 +311,16 @@ function pointedBots(client: MatrixClient): AppBotDmMarker[] {
  * person joins, so these two together say whose chat it is.
  */
 function appBotDmInvites(client: MatrixClient, botUserId: string): Room[] {
+  if (client.isUserIgnored?.(botUserId)) {
+    return []
+  }
+
   const direct = client.getAccountData(EventType.Direct)?.getContent<Record<string, unknown>>()?.[botUserId]
-  const ownerId = client.getSafeUserId()
 
   return (Array.isArray(direct) ? direct : []).flatMap(id => {
     const room = typeof id === 'string' ? client.getRoom(id) : null
-    const invite = room?.getMyMembership() === 'invite' ? room.currentState.getStateEvents(EventType.RoomMember, ownerId) : null
 
-    return room && invite?.getContent().membership === 'invite' && invite.getSender() === botUserId ? [room] : []
+    return room && matrixInvitationSender(client, room) === botUserId ? [room] : []
   })
 }
 
@@ -326,8 +329,7 @@ function appBotDmInvites(client: MatrixClient, botUserId: string): Room[] {
  * work as its chat, and the rooms the bot has invited the person back to. Which one each bot's
  * row opens (the room `chooseAppBotDm` would use, so a click lands where the row points) and
  * which ones the person deleted. A deleted chat shows again once something newer than the
- * deletion arrives in it. An invitation from the bot is drawn in the bot's row too, never as a
- * second row of its own.
+ * deletion arrives in it. The personal roster projects pending invitations in Requests.
  */
 export function appBotDmRooms(client: MatrixClient): Map<string, MatrixRoomAppBot> {
   const ownerId = client.getSafeUserId()

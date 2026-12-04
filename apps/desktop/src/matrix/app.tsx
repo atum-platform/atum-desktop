@@ -506,7 +506,7 @@ import {
 } from './roster-filter'
 import { MatrixRosterFilterButton } from './roster-filter-button'
 import { type MatrixRosterHit, MatrixRosterMessageResults, useRosterSearchCopy } from './roster-message-results'
-import { matrixPrimaryAgentName, matrixRosterAgentName, projectMatrixRoster } from './roster-model'
+import { matrixPrimaryAgentName, matrixRosterAgentName, type MatrixRosterProjection, projectMatrixRoster } from './roster-model'
 import { matrixAgentConversationRoom } from './roster-preview'
 import { $matrixDeviceToShow, VerificationPrompt } from './security-panel'
 import { MatrixSendState } from './send-state'
@@ -7375,7 +7375,7 @@ function MatrixRoster({
                   <span className="line-clamp-2 block text-sm text-(--atum-ink)">{result.file?.name ?? result.snippet}</span></span>
               </button>)}
             </section>}
-            {searchScope === 'device' && activeSearch && !globalSearching && !hits.length && (
+            {searchScope === 'device' && activeSearch && snapshot.state === 'ready' && !globalSearching && !hits.length && (
               <EmptyState className="min-h-32 px-3 text-(--atum-ink)" description={t.atum.roster.emptySearchHint}
                 title={t.atum.roster.emptySearch} />
             )}
@@ -9117,7 +9117,9 @@ function MatrixAccountView({
     void runMatrixCommand({ kind: 'select', roomId }).catch(fail)
   }
 
-  const paletteRoster = paletteVisible ? projectMatrixRoster(snapshot) : { groups: [], rest: [] }
+  const paletteRoster: MatrixRosterProjection = paletteVisible
+    ? projectMatrixRoster(snapshot)
+    : { groups: [], rest: [], requests: [] }
 
   // The company's channels are offered only while Workplace is on screen: Home stays Home.
   const paletteChannels: MatrixPaletteAction[] =

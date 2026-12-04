@@ -21,6 +21,7 @@ import { groupChainPublication } from './group-chain-publish'
 import { matrixInterimPayload, matrixNoticeEditPayload, matrixRedactableProgressLine, matrixRedactionTransaction } from './notice-edit'
 import { confirmedPlainRoom } from './plain-room'
 import { type MatrixPreparedEvent, prepareMatrixEvent } from './prepare-event'
+import { loadMatrixRoomMembers } from './room-members'
 import { sendWithTransaction } from './turn'
 
 type ResultCommand = Extract<MatrixSdkCommand, { kind: 'publishResult' | 'prepareResult' }>
@@ -99,6 +100,10 @@ async function buildMatrixResult(
 
   if (!room) {
     throw new Error('matrix_encrypted_room_required')
+  }
+
+  if (command.group || room.getType() === MATRIX_ASSISTANT_ROOM_TYPE) {
+    await loadMatrixRoomMembers(room)
   }
 
   if (binding?.app === client.getUserId() && matrixLegacyGroupKeys(deviceIsolation)) {
@@ -258,6 +263,9 @@ export async function publishMatrixNotice(
   }
 
   const room = await requireAgentPostRoom(client, client.getRoom(command.roomId), command.group)
+  if (command.group) {
+    await loadMatrixRoomMembers(room)
+  }
 
   shareGroupKeys(client, room, command.group, deviceIsolation)
 
@@ -330,6 +338,7 @@ export async function publishMatrixGroupNotice(
 
   // A group: encrypted as before, or plain (new groups are plain since 0.20).
   await requireAgentPostRoom(client, room, true)
+  await loadMatrixRoomMembers(room)
 
   if (!room) {
     throw new Error('matrix_encrypted_room_required')
