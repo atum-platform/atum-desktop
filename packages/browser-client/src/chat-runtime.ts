@@ -12,6 +12,7 @@ import { IndexedDBStore } from 'matrix-js-sdk/lib/store/indexeddb'
 import type { MatrixRoom } from '../../../apps/desktop/shared/matrix'
 import { plainAgentRoom } from '../../../apps/desktop/shared/matrix-assistant-room'
 import { createMatrixSyncHealth, matrixSyncTokenRefused } from '../../../apps/desktop/shared/matrix-sync-health'
+import { matrixRoomTypingUserIds } from '../../../apps/desktop/shared/matrix-typing'
 import { BoundDevice } from './session'
 import { BrowserFailure } from './record'
 import type { BrowserChatMessage, BrowserChatSnapshot } from './chat-types'
@@ -34,14 +35,7 @@ const quietLogger: Logger = {
 
 function roomProjection(room: Room, userId: string, ignored: ReadonlySet<string>): MatrixRoom {
   const membership = room.getMyMembership()
-  let typing: string[] | undefined
-  if (membership === 'join') {
-    for (const member of room.getMembers()) {
-      if (member.typing && member.membership === 'join' && member.userId !== userId && !ignored.has(member.userId)) {
-        (typing ??= []).push(member.userId)
-      }
-    }
-  }
+  const typing = matrixRoomTypingUserIds(room, userId, ignored)
 
   return {
     id: room.roomId,
@@ -50,7 +44,7 @@ function roomProjection(room: Room, userId: string, ignored: ReadonlySet<string>
     encrypted: room.hasEncryptionStateEvent(),
     plainAgent: plainAgentRoom(room),
     roomType: room.getType(),
-    ...(typing ? { typing } : {})
+    ...(typing.length ? { typing } : {})
   }
 }
 

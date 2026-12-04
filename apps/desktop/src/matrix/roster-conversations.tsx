@@ -45,7 +45,7 @@ import { directPartner, knownPeople } from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
 import { chatRowHandle, personHandleText } from './person-handle-line'
 import { useMatrixChatPeople, useMatrixHandles } from './person-handles'
-import { matrixPersonLine } from './person-name'
+import { isRemoteMatrixUser, matrixPersonName, matrixTypingPersonName, validMatrixHandle } from './person-name'
 import { MatrixProfileAvatar } from './profile-avatar'
 import { type MatrixReadinessAction, matrixReadinessCopy, type MatrixReadinessShellCopy } from './readiness-copy'
 import { sortConversations } from './room-navigation'
@@ -1067,14 +1067,17 @@ export function MatrixRosterConversations({
     const accessibleNames: string[] = []
 
     for (const userId of typingUsers) {
-      const memberKnown = room.id === snapshot.roomId && snapshot.members?.some(member => member.userId === userId)
+      const remoteUser = isRemoteMatrixUser(userId, snapshot.identity?.userId)
+      const openMember = room.id === snapshot.roomId ? snapshot.members?.find(member => member.userId === userId) : undefined
+      const verifiedHandle = !remoteUser ? validMatrixHandle(handles[userId]) : undefined
+      const knownPersonName = matrixPersonName(knownPeopleNames.get(userId), userId)
 
       const knownName =
         appBotNames.get(userId) ??
         agentNames.get(userId) ??
-        (memberKnown ? matrixPersonLine(userId, openRoomPeople) : undefined) ??
-        knownPeopleNames.get(userId) ??
-        (handles[userId] ? `@${handles[userId]}` : undefined)
+        (openMember ? matrixPersonName(openMember.name, userId) : undefined) ??
+        knownPersonName ??
+        (verifiedHandle ? `@${verifiedHandle}` : undefined)
 
       if (knownName) {
         knownNames.push(knownName)
@@ -1082,8 +1085,9 @@ export function MatrixRosterConversations({
 
       accessibleNames.push(
         knownName ??
-          matrixPersonLine(userId, {
+          matrixTypingPersonName(userId, {
             handles,
+            members: room.id === snapshot.roomId ? snapshot.members : undefined,
             ownerUserId: snapshot.identity?.userId,
             unnamed: openRoomPeople.unnamed
           })
@@ -1216,7 +1220,7 @@ export function MatrixRosterConversations({
 
           const dotId = statusLine === dot.label ? undefined : `${ids}-${agent.principal}-dot`
           const workingRow = matrixAgentWorkingRow(agent, allRooms, [], workingRooms)
-          const agentTyping = allRooms.some(room => roomTypingUsers(room, snapshot).length > 0)
+          const agentTyping = conversationRooms.some(room => roomTypingUsers(room, snapshot).length > 0)
           const agentActive = !searching && !pausedHire && !accessEnded && (workingRow === 'agent' || agentTyping)
           const workingId = agentActive ? `matrix-agent-working-${agent.principal}` : undefined
           // The row sums its conversation's badges and previews the chat its badge points at,

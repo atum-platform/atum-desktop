@@ -9,7 +9,7 @@ export function roomTypingUsers(
   room: MatrixRoom | undefined,
   snapshot?: Pick<MatrixSnapshot, 'identity' | 'roomId' | 'typing'>
 ): readonly string[] {
-  if (!room) {
+  if (!room || room.membership !== 'join') {
     return []
   }
 

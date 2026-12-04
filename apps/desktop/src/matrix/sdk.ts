@@ -1309,7 +1309,7 @@ export async function startMatrixSdk(
       rosterPrivateHistoryRevision,
       ...(focus ? { historyFocused: true as const } : {}),
       canSend: room?.maySendMessage() ?? false,
-      typing: room ? typingIn(room, ignored) : [],
+      typing: room && room.getMyMembership() === 'join' ? typingIn(room, ignored) : [],
       messages,
       ...(readMarkerEventId ? { readMarkerEventId } : {}),
       ...(unreadFromEventId ? { unreadFromEventId } : {}),

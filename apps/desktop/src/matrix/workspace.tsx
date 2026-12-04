@@ -415,15 +415,19 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
       return props.snapshot.rooms
     }
 
-    return props.snapshot.rooms.map(room => {
-      if (room.id !== activeRoomId) {
-        return room
-      }
+    const activeRoom = props.snapshot.rooms.find(room => room.id === activeRoomId)
 
-      const typing = roomTypingUsers(room, props.snapshot)
+    if (!activeRoom || activeRoom.membership !== 'join' || activeRoom.typing !== undefined) {
+      return props.snapshot.rooms
+    }
 
-      return typing.length > 0 ? { ...room, typing: [...typing] } : room
-    })
+    const typing = roomTypingUsers(activeRoom, props.snapshot)
+
+    if (typing.length === 0) {
+      return props.snapshot.rooms
+    }
+
+    return props.snapshot.rooms.map(room => (room.id === activeRoomId ? { ...room, typing: [...typing] } : room))
   }, [props.snapshot])
 
   // Settings may still open a specific assistant-management page. The Team Space

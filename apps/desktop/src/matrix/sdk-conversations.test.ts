@@ -3454,6 +3454,46 @@ it('projects native typing in open and background human, agent, bot and group ch
   })
 })
 
+it('clears room.typing and snapshot.typing after the owner leaves the selected room', async () => {
+  const { client, sdk, latest } = await fixture(undefined, alice, 'DEVICE', false)
+  const group = client.getRoom('!other:test')!
+
+  group.currentState.setStateEvents([
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: bob,
+      room_id: group.roomId,
+      sender: bob,
+      content: { membership: 'join' }
+    })
+  ])
+  for (const member of group.getMembers()) {
+    client.reEmitter.reEmit(member, [RoomMemberEvent.Typing])
+  }
+
+  client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await sdk.command({ kind: 'select', roomId: group.roomId })
+
+  group.addEphemeralEvents([
+    new MatrixEvent({ type: 'm.typing', room_id: group.roomId, content: { user_ids: [bob] } })
+  ])
+
+  await vi.waitFor(() => {
+    expect(latest().roomId).toBe(group.roomId)
+    expect(latest().typing).toEqual([bob])
+    expect(latest().rooms.find(value => value.id === group.roomId)?.typing).toEqual([bob])
+  })
+
+  group.updateMyMembership('leave')
+  client.emit(RoomEvent.MyMembership, group, 'leave', 'join')
+
+  await vi.waitFor(() => {
+    expect(latest().typing).toEqual([])
+    const leftRoom = latest().rooms.find(value => value.id === group.roomId)
+    expect(leftRoom).not.toHaveProperty('typing')
+  })
+})
+
 it('projects a chat marked unread from SDK account data', async () => {
   const { client, latest } = await fixture()
   client.emit(ClientEvent.Sync, SyncState.Prepared, null)

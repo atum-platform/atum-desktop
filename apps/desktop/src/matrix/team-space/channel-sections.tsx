@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useId } from 'react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -64,6 +64,7 @@ export interface ChannelSidebarRowProps {
 export function ChannelSidebarRow({ chrome, label, onOpen, room, selected, view }: ChannelSidebarRowProps) {
   const { company, team } = useTeamSpaceCopy()
   const chat = useChatCopy()
+  const typingId = useId()
   const ready = view.room.state === 'ready'
   const badge = ready ? companyRoomBadge(room) : null
   const typingUsers = ready ? roomTypingUsers(room) : []
@@ -71,7 +72,7 @@ export function ChannelSidebarRow({ chrome, label, onOpen, room, selected, view 
   const Icon = view.visibility === 'private' ? Lock : Hash
   const typingIndicator =
     state === 'ready' && typingUsers.length > 0 ? (
-      <RosterTypingIndicator label={typingUsers.length === 1 ? chat.typingOne(company.someone) : chat.typingMany} />
+      <RosterTypingIndicator id={typingId} label={typingUsers.length === 1 ? chat.typingOne(company.someone) : chat.typingMany} />
     ) : undefined
 
   const trailing =
@@ -90,6 +91,7 @@ export function ChannelSidebarRow({ chrome, label, onOpen, room, selected, view 
     <div data-channel-visibility={view.visibility} data-matrix-company-channel-row>
       <TeamSpaceSidebarRow
         ariaLabel={ready ? (view.visibility === 'private' ? `${company.openChannel(label)} · ${team.privateChannel}` : company.openChannel(label)) : undefined}
+        describedBy={typingIndicator ? typingId : undefined}
         disabled={!ready}
         dragRoomId={ready && view.state !== 'archived' ? chrome?.dragRoomId : undefined}
         icon={<Icon />}

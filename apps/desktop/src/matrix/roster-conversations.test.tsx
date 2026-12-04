@@ -1796,6 +1796,59 @@ describe('MatrixRosterConversations', () => {
     const moonAgentRow = view.container.querySelector<HTMLElement>('[data-matrix-agent="moon"]')!
     expect(moonAgentRow.querySelector('[data-roster-typing]')).toBeTruthy()
   })
+
+  it('sanitizes federated group typers and scopes agent typing to the canonical conversation room', () => {
+    const namedRemote = '@u_91ab3c2d:remote.example'
+    const unnamedRemote = '@u_77cc88dd:remote.example'
+    const base = readySnapshot()
+
+    const federatedGroup: MatrixRoom = {
+      id: '!fed-group:test',
+      name: 'Partners',
+      membership: 'join',
+      encrypted: true,
+      direct: false,
+      lastActiveAt: Date.now(),
+      participants: [
+        { userId: owner, membership: 'join' },
+        { userId: namedRemote, membership: 'join' },
+        { userId: unnamedRemote, membership: 'join' }
+      ],
+      preview: { own: false, sender: 'Alex', kind: 'text', text: 'Latest', at: Date.now() },
+      typing: [namedRemote, unnamedRemote]
+    } as MatrixRoom
+
+    const marked = { role: 'main' as const, main: '!atum-new:test', at: 2 }
+    const roomsWithSupersededTyping = base.rooms.map(room =>
+      room.id === '!atum-new:test'
+        ? { ...room, conversation: marked, conversationOwnerId: owner }
+        : room.id === '!atum-old:test'
+          ? ({ ...room, typing: ['@atum:test'] } as MatrixRoom)
+          : room
+    )
+
+    const { view } = setup({
+      ...base,
+      roomId: federatedGroup.id,
+      members: [
+        { userId: owner, name: 'Minh', membership: 'join', canRemove: false },
+        { userId: namedRemote, name: 'Alex', membership: 'join', canRemove: false },
+        { userId: unnamedRemote, name: '', membership: 'join', canRemove: false }
+      ],
+      rooms: [...roomsWithSupersededTyping, federatedGroup]
+    })
+
+    const fedRow = roomRow(federatedGroup.id)
+    const fedTyping = fedRow.querySelector('[data-roster-typing]')!
+    expect(fedTyping).toBeTruthy()
+    expect(fedTyping.querySelector('[data-roster-typing-names]')?.textContent).toBe('Alex +1')
+    expect(fedRow.textContent).not.toContain('@')
+    expect(fedRow.textContent).not.toContain('remote.example')
+
+    // Typing on superseded !atum-old:test must not light up the default canonical agent row (!atum-new:test).
+    const defaultAgentRow = view.container.querySelector<HTMLElement>('[data-matrix-agent="default"]')!
+    expect(defaultAgentRow.querySelector('[data-roster-typing]')).toBeNull()
+  })
 })
 
 describe('the Founder row', () => {

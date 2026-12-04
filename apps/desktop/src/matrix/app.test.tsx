@@ -14780,6 +14780,68 @@ describe("Home's chat (launch night, second wave)", () => {
       await waitFor(() => expect(agentTyping()).toHaveLength(0))
     })
 
+    it('shows native m.typing as a three-dot bubble inside thread detail without a progress line', async () => {
+      const rootMsg = message('$thread-root', { own: false, sender: linh.userId, body: 'Thread starter' })
+      const reply = message('$thread-reply', {
+        own: false,
+        sender: linh.userId,
+        body: 'First reply',
+        thread: true,
+        threadRootId: '$thread-root'
+      })
+
+      await openChat(
+        groupChat([rootMsg], {
+          typing: [linh.userId],
+          threads: [{
+            root: rootMsg,
+            replies: [reply],
+            participantIds: [linh.userId],
+            replyCount: 1,
+            lastActivityAt: reply.timestamp,
+            unread: false,
+            highlights: 0,
+            followed: false
+          }]
+        })
+      )
+
+      fireEvent.click(within(root('$thread-root')).getByRole('button', { name: /^1 reply, Last reply / }))
+      const panel = await screen.findByRole('complementary', { name: 'Threads' })
+      const threadTranscript = panel.querySelector<HTMLElement>('[data-matrix-thread-transcript]')!
+      const status = within(threadTranscript).getByRole('status', { name: 'Linh is typing…' })
+      expect(status.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+      expect(status.querySelector('[data-matrix-typing-names]')?.textContent).toBe('Linh')
+    })
+
+    it('never exposes raw federated Matrix IDs in typing bubbles or accessible labels', async () => {
+      const namedRemote = '@u_91ab3c2d:remote.example'
+      const unnamedRemote = '@u_77cc88dd:remote.example'
+
+      await openChat(
+        groupChat([message('$g1', { own: false, sender: namedRemote, body: 'Hello' })], {
+          members: [
+            { userId: '@owner:test', name: 'Owner', membership: 'join', canRemove: false },
+            { userId: namedRemote, name: 'Alex', membership: 'join', canRemove: false },
+            { userId: unnamedRemote, name: '', membership: 'join', canRemove: false }
+          ],
+          typing: [namedRemote, unnamedRemote]
+        })
+      )
+
+      const indicator = window.document.querySelector<HTMLElement>('[data-matrix-typing-indicator]')!
+      expect(indicator).toBeTruthy()
+      const label = indicator.getAttribute('aria-label') ?? ''
+      const names = indicator.querySelector('[data-matrix-typing-names]')?.textContent ?? ''
+
+      expect(names).toContain('Alex')
+      expect(label).toContain('Alex')
+      expect(label).not.toContain('@')
+      expect(label).not.toContain('remote.example')
+      expect(names).not.toContain('@')
+      expect(names).not.toContain('remote.example')
+    })
+
     it("carries one read signal: the reader's face under your message, never a tick beside its time (owner 11-19)", async () => {
       const { emit } = await openChat({
         ...ready,

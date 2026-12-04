@@ -91,5 +91,18 @@ describe('roster working state', () => {
     expect(roomTypingUsers(baseRoom('!open:test', ['@bot:test']), openState)).toEqual(['@bot:test'])
     expect(roomTypingUsers(baseRoom('!open:test', []), openState)).toEqual([])
     expect(roomTypingUsers(undefined, openState)).toEqual([])
+    // Left and invited rooms never expose typing even if stale room/snapshot typing is still populated.
+    expect(
+      roomTypingUsers(
+        { ...baseRoom('!open:test', ['@linh:test']), membership: 'leave' } as MatrixRoom,
+        openState
+      )
+    ).toEqual([])
+    expect(
+      roomTypingUsers(
+        { ...baseRoom('!open:test', ['@linh:test']), membership: 'invite' } as MatrixRoom,
+        openState
+      )
+    ).toEqual([])
   })
 })

@@ -463,7 +463,7 @@ import {
 import { matrixPersonInfoCopy } from './person-info-copy'
 import { matrixConversationInfo } from './person-info-model'
 import { MatrixPersonInfoPanel } from './person-info-panel'
-import { matrixPersonLine } from './person-name'
+import { matrixPersonLine, matrixTypingPersonName } from './person-name'
 import { MatrixAgentPet } from './pet'
 import { $matrixScreenNew } from './plus-menu'
 import { bindMatrixPresenceSnapshot, clearMatrixPresence, matrixPresenceOnline } from './presence-store'
@@ -602,7 +602,6 @@ import { followTranscriptEnd } from './transcript-follow'
 import { MatrixTurnHandoffActions } from './turn-handoff'
 import {
   formatMatrixTypingLabel,
-  MatrixAgentWorking,
   MatrixTypingIndicator,
   type MatrixTypingParticipant
 } from './typing-indicator'
@@ -4834,6 +4833,93 @@ function threadTranscriptMessages(root: MatrixMessage, replies: readonly MatrixM
   })
 }
 
+function resolveMatrixTypingParticipants({
+  assistantName,
+  boundCompanyAgentName,
+  companyAI,
+  companyPresentation,
+  conversationAgent,
+  defaultAssistantTitle,
+  people,
+  room,
+  snapshot,
+  typingUserIds
+}: {
+  assistantName: string
+  boundCompanyAgentName: string
+  companyAI?: ReturnType<typeof useCompanyAIStatus>['view']
+  companyPresentation?: MatrixCompanyPresentationBinding
+  conversationAgent?: MatrixAgentView
+  defaultAssistantTitle: string
+  people: ReturnType<typeof useMatrixChatPeople>
+  room: MatrixRoom
+  snapshot: MatrixSnapshot
+  typingUserIds: readonly string[]
+}): MatrixTypingParticipant[] {
+  const appBotsByUserId = new Map(
+    (snapshot.apps?.apps ?? []).flatMap(app => (app.bot ? [[app.bot.user_id, app] as const] : []))
+  )
+  const agentsByUserId = new Map((snapshot.agents ?? []).map(agent => [agent.userId, agent] as const))
+  const membersByUserId = new Map((snapshot.members ?? []).map(member => [member.userId, member] as const))
+
+  return typingUserIds.map(userId => {
+    const avatarMxc = membersByUserId.get(userId)?.avatarMxc
+
+    if (companyPresentation && userId === companyPresentation.agentUserId) {
+      return {
+        id: userId,
+        name: boundCompanyAgentName,
+        companyAI: { name: boundCompanyAgentName, principal: companyPresentation.agentPrincipal }
+      }
+    }
+
+    if (companyAI && userId === companyAI.agent.userId) {
+      return {
+        id: userId,
+        name: companyAI.agent.displayName,
+        companyAI: { name: companyAI.agent.displayName, principal: companyAI.agent.principal }
+      }
+    }
+
+    const botApp = appBotsByUserId.get(userId)
+
+    if (botApp?.bot) {
+      return {
+        id: userId,
+        name: botApp.bot.display_name,
+        app: botApp,
+        avatarMxc
+      }
+    }
+
+    if (room.assistant && (userId === snapshot.assistant?.userId || userId === conversationAgent?.userId || userId === room.id)) {
+      return {
+        id: userId,
+        name: assistantName,
+        agent: conversationAgent,
+        avatarMxc
+      }
+    }
+
+    const agent = agentsByUserId.get(userId)
+
+    if (agent) {
+      return {
+        id: userId,
+        name: matrixRosterAgentName(agent, defaultAssistantTitle),
+        agent,
+        avatarMxc
+      }
+    }
+
+    return {
+      id: userId,
+      name: matrixTypingPersonName(userId, people),
+      avatarMxc
+    }
+  })
+}
+
 function MatrixThreadDetail({
   assistantName,
   blocked,
@@ -4855,9 +4941,10 @@ function MatrixThreadDetail({
   rootId: string
   snapshot: MatrixSnapshot
 }) {
-  const { locale } = useI18n()
+  const { locale, t } = useI18n()
   const formats = useTranscriptFormats(locale)
   const chat = useChatCopy()
+  const people = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
   const forwarding = useMatrixForwarding(snapshot)
   const copy = matrixThreadCopy(locale)
   const summary = snapshot.threads?.find(thread => thread.root.id === rootId)
@@ -4931,6 +5018,42 @@ function MatrixThreadDetail({
         : undefined
     }
   }, [admitted, companyNow, companyPresentation, companyTurns, root])
+
+  const threadTypingUserIds: string[] = []
+  const addThreadTypingUser = (userId: string | undefined) => {
+    if (userId && !threadTypingUserIds.includes(userId)) {
+      threadTypingUserIds.push(userId)
+    }
+  }
+
+  for (const userId of roomTypingUsers(room, snapshot)) {
+    addThreadTypingUser(userId)
+  }
+
+  if (workingLine) {
+    addThreadTypingUser(companyPresentation?.agentUserId ?? workingLine.sender)
+  }
+
+  const threadConversationAgent = snapshot.agents?.find(agent => agent.userId === snapshot.assistant?.userId)
+
+  const threadTypingParticipants = resolveMatrixTypingParticipants({
+    assistantName,
+    boundCompanyAgentName: companyName,
+    companyAI,
+    companyPresentation,
+    conversationAgent: threadConversationAgent,
+    defaultAssistantTitle: t.matrixShell.assistantName,
+    people,
+    room,
+    snapshot,
+    typingUserIds: threadTypingUserIds
+  })
+
+  const threadTypingLabel = formatMatrixTypingLabel(
+    threadTypingParticipants.map(participant => participant.name),
+    chat,
+    locale
+  )
 
   const transcript = useExternalStoreRuntime({
     messages,
@@ -5094,18 +5217,13 @@ function MatrixThreadDetail({
                 clampToComposer={false}
                 components={{ UserMessage: MatrixMessageBubble, AssistantMessage: MatrixMessageBubble }}
                 loadingIndicator={
-                  workingLine ? (
-                    <MatrixAgentWorking
-                      companyAI={
-                        room.companyChannel
-                          ? { name: companyName, principal: companyAI?.agent.principal ?? workingLine.sender }
-                          : undefined
-                      }
+                  threadTypingParticipants.length > 0 ? (
+                    <MatrixTypingIndicator
+                      agentWorking={Boolean(workingLine)}
                       flat={isTeamSpaceRoom(room)}
-                      id={workingLine.sender}
-                      label={chat.typingOne(companyName)}
+                      label={threadTypingLabel}
                       line={workingLine}
-                      name={companyName}
+                      participants={threadTypingParticipants}
                       showSenders={Boolean(
                         room.companyChannel ||
                         isCompanyConversationRoom(room) ||
@@ -6124,8 +6242,8 @@ function Conversation({
   const sidePanelOpen = Boolean(threadView || pinsOpen)
 
   // Unified typing bubble for every chat: m.typing participants plus any active local/cloud
-  // assistant or bound company agent turn, reusing catalog bot names and matrixPersonLine so
-  // opaque Matrix IDs never leak.
+  // assistant or bound company agent turn, reusing catalog bot names and matrixTypingPersonName
+  // so opaque/federated Matrix IDs never leak.
   const typingUserIds: string[] = []
   const addTypingUser = (userId: string | undefined) => {
     if (userId && !typingUserIds.includes(userId)) {
@@ -6145,67 +6263,17 @@ function Conversation({
     addTypingUser(companyPresentation?.agentUserId ?? workingLine.sender ?? snapshot.assistant?.userId ?? room.id)
   }
 
-  const appBotsByUserId = new Map(
-    (snapshot.apps?.apps ?? []).flatMap(app => (app.bot ? [[app.bot.user_id, app] as const] : []))
-  )
-  const agentsByUserId = new Map((snapshot.agents ?? []).map(agent => [agent.userId, agent] as const))
-  const membersByUserId = new Map((snapshot.members ?? []).map(member => [member.userId, member] as const))
-
-  const typingParticipants: MatrixTypingParticipant[] = typingUserIds.map(userId => {
-    const avatarMxc = membersByUserId.get(userId)?.avatarMxc
-
-    if (companyPresentation && userId === companyPresentation.agentUserId) {
-      return {
-        id: userId,
-        name: privateCosName,
-        companyAI: { name: privateCosName, principal: companyPresentation.agentPrincipal }
-      }
-    }
-
-    if (companyAI && userId === companyAI.agent.userId) {
-      return {
-        id: userId,
-        name: companyAI.agent.displayName,
-        companyAI: { name: companyAI.agent.displayName, principal: companyAI.agent.principal }
-      }
-    }
-
-    const botApp = appBotsByUserId.get(userId)
-
-    if (botApp?.bot) {
-      return {
-        id: userId,
-        name: botApp.bot.display_name,
-        app: botApp,
-        avatarMxc
-      }
-    }
-
-    if (room.assistant && (userId === snapshot.assistant?.userId || userId === conversationAgent?.userId || userId === room.id)) {
-      return {
-        id: userId,
-        name: assistantName,
-        agent: conversationAgent,
-        avatarMxc
-      }
-    }
-
-    const agent = agentsByUserId.get(userId)
-
-    if (agent) {
-      return {
-        id: userId,
-        name: matrixRosterAgentName(agent, t.matrixShell.assistantName),
-        agent,
-        avatarMxc
-      }
-    }
-
-    return {
-      id: userId,
-      name: matrixPersonLine(userId, people),
-      avatarMxc
-    }
+  const typingParticipants = resolveMatrixTypingParticipants({
+    assistantName,
+    boundCompanyAgentName: privateCosName,
+    companyAI,
+    companyPresentation,
+    conversationAgent,
+    defaultAssistantTitle: t.matrixShell.assistantName,
+    people,
+    room,
+    snapshot,
+    typingUserIds
   })
 
   const typingLabel = formatMatrixTypingLabel(
@@ -9572,7 +9640,7 @@ function MatrixAccountView({
           setPinnedRoomId(null)
           setThreadView(next)
         }}
-        onWatchDesk={screenShown && deskEligible && !(workspaceOpen && workspaceKind === 'workbench') ? watchDesk : undefined}
+        onWatchDesk={screenShown && screenRunning && deskEligible && !(workspaceOpen && workspaceKind === 'workbench') ? watchDesk : undefined}
         pinsOpen={pinsOpen}
         settled={settled}
         snapshot={roomView}

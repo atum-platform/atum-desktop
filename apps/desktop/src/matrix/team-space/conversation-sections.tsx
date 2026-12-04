@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useEffect, useId, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
@@ -77,6 +77,7 @@ export interface ConversationSidebarRowProps {
 export function ConversationSidebarRow({ busy, chrome, onOpen, room, selected, selfMemberRef, title, view }: ConversationSidebarRowProps) {
   const { company, team } = useTeamSpaceCopy()
   const chat = useChatCopy()
+  const typingId = useId()
   const ready = view.room.state === 'ready'
   const badge = room ? companyRoomBadge(room) : null
   const typingUsers = ready ? roomTypingUsers(room) : []
@@ -94,6 +95,7 @@ export function ConversationSidebarRow({ busy, chrome, onOpen, room, selected, s
   const typingIndicator =
     ready && view.state !== 'read_only' && view.state !== 'provisioning' && typingUsers.length > 0 ? (
       <RosterTypingIndicator
+        id={typingId}
         label={
           view.kind === 'dm'
             ? chat.typingOne(title)
@@ -122,6 +124,7 @@ export function ConversationSidebarRow({ busy, chrome, onOpen, room, selected, s
     <div data-conversation-kind={view.kind} data-conversation-state={view.state} data-matrix-company-conversation-row>
       <TeamSpaceSidebarRow
         ariaLabel={ready ? team.openConversation(title) : undefined}
+        describedBy={typingIndicator ? typingId : undefined}
         disabled={!ready || (view.hidden && busy)}
         dragRoomId={ready && !view.hidden ? chrome?.dragRoomId : undefined}
         icon={icon}
@@ -242,6 +245,7 @@ export function ConversationSections({
 
   const privateCosRoom = privateCos?.view.state === 'ready' ? roomsById.get(privateCos.view.binding.roomId) : undefined
   const privateCosTyping = roomTypingUsers(privateCosRoom).length > 0
+  const privateCosTypingId = useId()
 
   const row = (view: CompanyConversationView) => {
     const roomId = roomIdOf(view)
@@ -317,6 +321,7 @@ export function ConversationSections({
               ariaLabel={chiefRetry && chiefAction
                 ? `${revampCopy.privateChiefOfStaff} · ${privateRowCopy.retry}`
                 : revampCopy.privateChiefOfStaff}
+              describedBy={!(openingPrivateCos && chiefRetry) && !chiefLine && privateCosTyping ? privateCosTypingId : undefined}
               disabled={!chiefAction || openingPrivateCos || Boolean(privateCos?.loading)}
               icon={(
                 <CompanyAIAvatar
@@ -343,7 +348,7 @@ export function ConversationSections({
               trailing={
                 openingPrivateCos && chiefRetry
                   ? privateRowCopy.settingUp
-                  : chiefLine ?? (privateCosTyping ? <RosterTypingIndicator label={chat.typingOne(revampCopy.privateChiefOfStaff)} /> : undefined)
+                  : chiefLine ?? (privateCosTyping ? <RosterTypingIndicator id={privateCosTypingId} label={chat.typingOne(revampCopy.privateChiefOfStaff)} /> : undefined)
               }
             />
             {privateCosError && (
