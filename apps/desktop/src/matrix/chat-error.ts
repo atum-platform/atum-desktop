@@ -18,6 +18,8 @@ export type MatrixChatFailure =
   | 'not_ready'
   | 'offline'
   | 'unsent_message_changed'
+  | 'send_connection_failed'
+  | 'send_server_limit'
   | 'too_long'
   /** `@here` would name more people than one message carries: nothing went out, nobody was dropped. */
   | 'too_many_mentions'
@@ -81,6 +83,14 @@ export function matrixChatFailure(cause: unknown, online = true): MatrixChatFail
 
   if (code === 'matrix_unsent_message_changed') {
     return 'unsent_message_changed'
+  }
+
+  if (code === 'matrix_send_connection_failed') {
+    return 'send_connection_failed'
+  }
+
+  if (code === 'matrix_send_server_limit') {
+    return 'send_server_limit'
   }
 
   if (code === 'matrix_agent_unavailable') {
@@ -188,6 +198,14 @@ export function matrixChatFailureCopy(
 
   if (failure === 'unsent_message_changed') {
     return copy.retryMessageUnavailable
+  }
+
+  if (failure === 'send_connection_failed') {
+    return copy.retryMessageConnection
+  }
+
+  if (failure === 'send_server_limit') {
+    return copy.retryMessageServerLimit
   }
 
   if (failure === 'founder_unready' || failure === 'founder_recipient_unready') {

@@ -1,6 +1,7 @@
 import { Attachment } from '@matrix-org/matrix-sdk-crypto-wasm'
 import {
   ClientEvent,
+  ConnectionError,
   ContentHelpers,
   createClient,
   Direction,
@@ -9,8 +10,10 @@ import {
   IndexedDBStore,
   LocationAssetType,
   type MatrixClient,
+  MatrixError,
   MatrixEvent,
   MatrixEventEvent,
+  MatrixScheduler,
   Method,
   MsgType,
   PendingEventOrdering,
@@ -753,6 +756,15 @@ export async function startMatrixSdk(
     ...configuration,
     timelineSupport: !appBotMode,
     store,
+    // Match the upstream per-room scheduler: a terminal send failure clears its own
+    // queue, so it must not clear pending retries in unrelated chats.
+    ...(detachedPendingEvents ? {
+      scheduler: new MatrixScheduler(undefined, event => {
+        const queue = MatrixScheduler.QUEUE_MESSAGES(event)
+
+        return queue && `${queue}:${event.getRoomId()}`
+      })
+    } : {}),
     logger: quietLogger,
     cryptoCallbacks: recoveryKeys.callbacks,
     verificationMethods: ['m.sas.v1'],
@@ -4040,6 +4052,22 @@ export async function startMatrixSdk(
         }
 
         if (command.kind === 'resend') {
+          const transactionId = event.getTxnId()
+
+          // resendEvent can mint a new transaction if this event has lost its transaction ID.
+          if (!transactionId || room.getEventForTxnId(transactionId) !== event) {
+            throw new Error('matrix_unsent_message_changed')
+          }
+
+          const currentRoom = () => !stopped && client.getRoom(room.roomId) === room && room.getMyMembership() === 'join'
+
+          const remoteEchoId = () => {
+            const id = event.getId()
+
+            return currentRoom() && event.status === null && id?.startsWith('$') &&
+              event.getUnsigned().transaction_id === transactionId ? id : undefined
+          }
+
           if (room.getType() === MATRIX_NOTES_SELF_ROOM_TYPE) {
             notesSelfAssertSend(room.roomId)
           }
@@ -4047,16 +4075,40 @@ export async function startMatrixSdk(
           await requireMatrixRoomPeerTrust(client, room.roomId, configuration.deviceIsolation, () => !stopped && state === 'ready')
           await founderChat.beforeSend(room.roomId)
 
-          if (stopped || state !== 'ready' || client.getRoom(room.roomId) !== room || room.getMyMembership() !== 'join' ||
+          const alreadyDelivered = remoteEchoId()
+
+          if (alreadyDelivered) {
+            return alreadyDelivered
+          }
+
+          if (!currentRoom() || state !== 'ready' || room.getEventForTxnId(transactionId) !== event ||
             event.status !== EventStatus.NOT_SENT) {
             throw new Error('matrix_unsent_message_changed')
           }
 
-          const resend = client.resendEvent(event, room)
-          snapshot()
-
           try {
+            const resend = client.resendEvent(event, room)
+            snapshot()
+
             return (await resend).event_id
+          } catch (error) {
+            // Sync may have reconciled this very transaction while the request failed.
+            const delivered = remoteEchoId()
+
+            if (delivered) {
+              return delivered
+            }
+
+            if (currentRoom() && room.getEventForTxnId(transactionId) === event && event.status === EventStatus.NOT_SENT) {
+              const code = error instanceof ConnectionError ? 'matrix_send_connection_failed'
+                : error instanceof MatrixError && error.errcode === 'M_RESOURCE_LIMIT_EXCEEDED'
+                  ? 'matrix_send_server_limit'
+                  : 'matrix_send_failed_pending'
+
+              throw new MatrixSdkSendError(code, { cause: error })
+            }
+
+            throw error
           } finally {
             snapshot()
           }
