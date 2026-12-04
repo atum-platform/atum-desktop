@@ -282,6 +282,12 @@ function present(nodes: ReadonlyArray<ReactElement | false | null | undefined | 
  * mistaken for a room invitation.  Main owns both requests; this component
  * receives only the current catalog projection and result states.
  */
+interface SetupStatusRead {
+  status: AppBotStatus
+  setup: AppBotIntakeSetup | undefined
+  ticket: number
+}
+
 interface AppBotSetupCardProps {
   app: AppDescriptor
   snapshot: MatrixSnapshot
@@ -308,6 +314,8 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
   const readyLinkKey = directSetup?.state === 'ready' ? directSetup.linkKey : undefined
   const lastReadyLink = useRef<string | undefined>(undefined)
   const statusRead = useRef(0)
+  const appliedStatusRead = useRef(0)
+  const latestStatusRead = useRef<{ ticket: number; result: Promise<SetupStatusRead> } | undefined>(undefined)
   const [intake, setIntake] = useState<'idle' | 'checking' | 'required' | 'complete'>('idle')
   const [intakeOpen, setIntakeOpen] = useState(false)
   const [pending, setPending] = useState(false)
@@ -355,17 +363,24 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
       throw new Error('app_bot_status_invalid')
     }
     const ticket = ++statusRead.current
-    const [status, setup] = await Promise.all([
+    const result = Promise.all([
       bridge.botStatus(app.app_id),
       directIntake ? bridge.botIntakeSetup(app.app_id, intakeTarget) : undefined
-    ])
-    return { status: parseBotStatus(status), setup, ticket }
+    ]).then(([status, setup]) => ({ status: parseBotStatus(status), setup, ticket })).catch(error => {
+      if (latestStatusRead.current?.ticket === ticket) {
+        latestStatusRead.current = undefined
+      }
+      throw error
+    })
+    latestStatusRead.current = { ticket, result }
+    return result
   }, [app.app_id, bridge, directIntake, intakeTarget])
 
   const applyStatus = useCallback((value: Awaited<ReturnType<typeof readStatus>>) => {
     if (value.ticket !== statusRead.current) {
       return false
     }
+    appliedStatusRead.current = value.ticket
     const nextKey = value.setup?.state === 'ready' ? value.setup.linkKey : undefined
     if (lastReadyLink.current && lastReadyLink.current !== nextKey) {
       setupGeneration.current += 1
@@ -433,17 +448,19 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
   catalogReadyRef.current = catalogReady
 
   const finishIntake = useCallback(() => {
+    const completedLink = readyLinkKey
+    if (directIntake && (!completedLink || completedLink !== lastReadyLink.current)) {
+      return
+    }
+
     setIntakeOpen(false)
     setFailed(false)
 
-    // A catalog refresh can make the room ready while the intake completion
-    // callback is still in flight.  Read the current value without rebuilding
-    // this callback (which would otherwise restart the intake effect), and
-    // always settle the local gate when this completion was already refreshed.
-    if (catalogReadyRef.current || refreshedAfterIntake.current) {
+    // Only legacy intake can settle from the catalog or an earlier refresh.
+    const needsRefresh = !catalogReadyRef.current && !refreshedAfterIntake.current
+    if (!directIntake && !needsRefresh) {
       setIntake('complete')
       onReadyChange?.(true)
-
       return
     }
 
@@ -451,37 +468,55 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
       setIntake('idle')
       setFailed(true)
       onReadyChange?.(false)
-
       return
     }
 
     setIntake('checking')
     onReadyChange?.(false)
-    refreshedAfterIntake.current = true
     const generation = setupGeneration.current
-    const completedLink = lastReadyLink.current
-    void bridge.refresh().then(async () => {
+    const finish = async () => {
+      if (needsRefresh) {
+        refreshedAfterIntake.current = true
+        await bridge.refresh()
+      }
       if (generation !== setupGeneration.current) {
         return
       }
 
       if (directIntake) {
-        const latest = await readStatus()
-        if (generation !== setupGeneration.current) {
-          return
-        }
-        applyStatus(latest)
-        if (generation !== setupGeneration.current) {
-          return
-        }
-        if (latest.setup?.state !== 'ready' || latest.setup.linkKey !== completedLink) {
-          throw new Error('app_intake_link_changed')
+        // An outstanding reread may already be observing a relink. Let that read
+        // settle rather than outranking it with a new request for completion.
+        const observed = latestStatusRead.current
+        let verification = observed && observed.ticket !== appliedStatusRead.current ? observed.result : readStatus()
+        while (true) {
+          const latest = await verification
+          if (generation !== setupGeneration.current) {
+            return
+          }
+          if (applyStatus(latest)) {
+            if (generation !== setupGeneration.current) {
+              return
+            }
+            if (latest.setup?.state !== 'ready' || latest.setup.linkKey !== completedLink ||
+                latest.status.consent.state !== 'accepted' ||
+                latest.status.consent.disclosure_version !== shownDisclosureVersion) {
+              throw new Error('app_intake_link_changed')
+            }
+            break
+          }
+
+          const newer = latestStatusRead.current
+          if (!newer || newer.ticket === latest.ticket) {
+            throw new Error('app_bot_status_invalid')
+          }
+          verification = newer.result
         }
       }
 
       setIntake('complete')
       onReadyChange?.(true)
-    }).catch(() => {
+    }
+    void finish().catch(() => {
       if (generation !== setupGeneration.current) {
         return
       }
@@ -490,7 +525,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
       setIntake('idle')
       setFailed(true)
     })
-  }, [applyStatus, bridge, directIntake, onReadyChange, readStatus])
+  }, [applyStatus, bridge, directIntake, onReadyChange, readStatus, readyLinkKey, shownDisclosureVersion])
 
   const readIntake = useCallback(async () => {
     const generation = setupGeneration.current
@@ -578,6 +613,7 @@ function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
 
       setupGeneration.current += 1
       statusRead.current += 1
+      latestStatusRead.current = undefined
     }
   }, [applyStatus, botAvailable, bridge, linkReset, onReadyChange, readStatus, snapshot.state])
 

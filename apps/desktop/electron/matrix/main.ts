@@ -22790,7 +22790,7 @@ async function start() {
             const intake = {
               account, accountResource, app: descriptor, current,
               canSubmit: () => state.roomId === intakeRoom && current(),
-              start: (sessionId: string) => startIntakeRoom(scope.accountKey, id, sessionId, async (requestId, recovery) => {
+              start: (sessionId: string) => startIntakeRoom(scope.accountKey, id, sessionId, async (requestId, candidates) => {
                 if (state.roomId !== intakeRoom) {
                   throw new Error('matrix_not_ready')
                 }
@@ -22804,7 +22804,7 @@ async function start() {
                     requestId: () => requestId,
                     appVersion: app.getVersion(),
                     canonicalOnly: true,
-                    ...recovery,
+                    candidates,
                     current
                   })
                 })

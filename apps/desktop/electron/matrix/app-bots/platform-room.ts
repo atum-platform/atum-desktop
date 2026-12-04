@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import type { MatrixSdkCommand } from '../../../shared/matrix'
 import {
+  type AppBotDmMade,
   type AppBotDmOpened,
   isCanonicalMatrixRoomId,
   isCanonicalMatrixUserId,
@@ -49,8 +50,7 @@ export interface PlatformRoomPort {
   /** The Start attempt's UUID. Direct intake supplies a durable per-attempt UUID. */
   requestId(): string
   canonicalOnly?: boolean
-  skipCandidate?: boolean
-  rejectCandidate?(): void
+  candidates?: IntakeRoomCandidates
   /** This Atum's version, as the route's compatibility hint. It grants nothing. */
   appVersion?: string
   /** False once the account this started for is gone. */
@@ -147,39 +147,104 @@ class TerminalAppBotStartUnavailable extends Error {}
 const unavailable = (reason: string) =>
   new TerminalAppBotStartUnavailable(Object.hasOwn(UNAVAILABLE, reason) ? UNAVAILABLE[reason] : 'matrix_app_bot_unavailable')
 
-/** Start IDs are independent of the intake link. Persist the attempt before dispatch
- * so an ambiguous result and a room binding continuation keep the same ID. A
- * terminal unavailable ends the attempt, and a later user action starts a new one. */
+interface IntakeRoomAttempt {
+  sessionId: string
+  requestId: string
+  rejected: string[]
+  created?: AppBotDmMade
+}
+
+interface IntakeRoomCandidates {
+  rejected: readonly string[]
+  created?: AppBotDmMade
+  remember(room: AppBotDmMade): void
+  reject(roomId: string): void
+}
+
+function readIntakeRoomAttempt(value: string | null): IntakeRoomAttempt | null {
+  try {
+    const attempt = value && row(JSON.parse(value))
+    if (!attempt || typeof attempt.sessionId !== 'string' || typeof attempt.requestId !== 'string' ||
+        !Array.isArray(attempt.rejected) || !attempt.rejected.every(isCanonicalMatrixRoomId)) {
+      return null
+    }
+    const created = parseAppBotDmMade(attempt.created)
+    return {
+      sessionId: attempt.sessionId, requestId: attempt.requestId, rejected: attempt.rejected,
+      ...(created ? { created } : {})
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Save the Start UUID and its candidate journal together for the active intake binding. */
 export function createIntakeRoomStart(store: Pick<EncryptedStore, 'getItem' | 'setItem' | 'removeItem'>) {
+  const running = new Map<string, Promise<string>>()
+
   return async (
     accountKey: string, appId: string, sessionId: string,
-    start: (requestId: string, recovery: Pick<PlatformRoomPort, 'skipCandidate' | 'rejectCandidate'>) => Promise<string>
+    start: (requestId: string, candidates: IntakeRoomCandidates) => Promise<string>
   ) => {
-    const key = JSON.stringify([accountKey, appId, sessionId])
-    const rejectionKey = key + ':rejected-candidate'
-    const previous = store.getItem(key)
-    const requestId = previous ?? randomUUID()
-
-    if (previous === null) {
-      store.setItem(key, requestId)
+    const key = JSON.stringify([accountKey, appId])
+    const previous = readIntakeRoomAttempt(store.getItem(key))
+    const previousKey = JSON.stringify([accountKey, appId, sessionId])
+    const attempt: IntakeRoomAttempt = previous?.sessionId === sessionId ? previous : {
+      sessionId, requestId: store.getItem(previousKey) ?? randomUUID(), rejected: []
     }
 
-    try {
-      return await start(requestId, {
-        skipCandidate: store.getItem(rejectionKey) === requestId,
-        rejectCandidate: () => {
-          if (store.getItem(key) === requestId) {
-            store.setItem(rejectionKey, requestId)
-          }
-        }
-      })
-    } catch (error) {
-      if (error instanceof TerminalAppBotStartUnavailable && store.getItem(key) === requestId) {
-        store.removeItem(key)
-        store.removeItem(rejectionKey)
+    if (attempt !== previous) {
+      store.setItem(key, JSON.stringify(attempt))
+      if (store.getItem(previousKey) !== null) {
+        store.removeItem(previousKey)
+        store.removeItem(previousKey + ':rejected-candidate')
       }
+    }
 
+    const runningKey = JSON.stringify([key, sessionId, attempt.requestId])
+    const pending = running.get(runningKey)
+    if (pending) {
+      return pending
+    }
+
+    const current = () => {
+      const saved = readIntakeRoomAttempt(store.getItem(key))
+      return saved?.sessionId === sessionId && saved.requestId === attempt.requestId ? saved : null
+    }
+    const open = start(attempt.requestId, {
+      rejected: attempt.rejected,
+      created: attempt.created,
+      remember: room => {
+        const saved = current()
+        if (saved) {
+          saved.created = room
+          store.setItem(key, JSON.stringify(saved))
+        }
+      },
+      reject: roomId => {
+        const saved = current()
+        if (saved) {
+          if (!saved.rejected.includes(roomId)) {
+            saved.rejected.push(roomId)
+          }
+          if (saved.created?.roomId === roomId) {
+            delete saved.created
+          }
+          store.setItem(key, JSON.stringify(saved))
+        }
+      }
+    })
+    running.set(runningKey, open)
+
+    try {
+      return await open
+    } catch (error) {
+      if (error instanceof TerminalAppBotStartUnavailable && current()) {
+        store.removeItem(key)
+      }
       throw error
+    } finally {
+      running.delete(runningKey)
     }
   }
 }
@@ -331,10 +396,10 @@ export function platformAppChatRoom(port: PlatformRoomPort): ResolveAppChatRoom 
     }
   }
 
-  /** The platform said `create`: make a chat, offer it under the same `requestId`, and open the
-   * room the platform keeps. */
-  const create = async (app: AppChatTarget, requestId: string, selection: number): Promise<AppBotDmOpened> => {
-    const made = await sdk({ kind: 'makeAppBotDm', appId: app.app_id, botUserId: app.bot.user_id }, parseAppBotDmMade)
+  /** Offer a newly created or previously journaled chat under the same Start request. */
+  const bind = async (
+    app: AppChatTarget, requestId: string, selection: number, made: AppBotDmMade
+  ): Promise<AppBotDmOpened> => {
     const second = await ask(app, 'second', request(requestId, made.roomId))
 
     if (second.kind === 'ready') {
@@ -358,9 +423,7 @@ export function platformAppChatRoom(port: PlatformRoomPort): ResolveAppChatRoom 
 
     if (second.kind === 'create' || (second.kind === 'refused' && second.status === 403)) {
       // The platform will not keep it (and names no other): it is not the chat.
-      if (second.kind === 'refused') {
-        port.rejectCandidate?.()
-      }
+      port.candidates?.reject(made.roomId)
       await leave(app, made.roomId)
 
       throw new Error('matrix_app_bot_unavailable')
@@ -376,7 +439,10 @@ export function platformAppChatRoom(port: PlatformRoomPort): ResolveAppChatRoom 
     }
 
     const found = await sdk({ kind: 'findAppBotDm', appId: app.app_id, botUserId: app.bot.user_id }, parseAppBotDmFound)
-    let offered = port.skipCandidate ? undefined : found.roomId ?? undefined
+    if (port.candidates?.created) {
+      return bind(app, port.requestId(), found.selection, port.candidates.created)
+    }
+    let offered = found.roomId && !port.candidates?.rejected.includes(found.roomId) ? found.roomId : undefined
 
     for (let attempt = 0; attempt < 2; attempt++) {
       const requestId = port.requestId()
@@ -398,12 +464,11 @@ export function platformAppChatRoom(port: PlatformRoomPort): ResolveAppChatRoom 
         // A room the platform will not keep (403) is asked again without it, and an id it saw with
         // other input (409) under a new one. A request it calls malformed (400) is never asked again.
         if (attempt === 0 && first.status === 403 && offered) {
-          port.rejectCandidate?.()
+          port.candidates?.reject(offered)
           offered = undefined
           continue
         }
         if (!port.canonicalOnly && attempt === 0 && first.status === 409) {
-
           continue
         }
 
@@ -417,7 +482,16 @@ export function platformAppChatRoom(port: PlatformRoomPort): ResolveAppChatRoom 
       sameBot(app, first.botUserId)
 
       if (first.kind === 'create') {
-        return create(app, requestId, found.selection)
+        const made = await sdk({ kind: 'makeAppBotDm', appId: app.app_id, botUserId: app.bot.user_id }, value => {
+          // Store the candidate as soon as the SDK returns, before a cancelled dialog or
+          // a lost binding reply can make the next call start room creation again.
+          const room = parseAppBotDmMade(value)
+          if (room) {
+            port.candidates?.remember(room)
+          }
+          return room
+        })
+        return bind(app, requestId, found.selection, made)
       }
 
       const opened = await open(app, first.roomId, found.selection)

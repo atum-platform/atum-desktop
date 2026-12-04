@@ -966,6 +966,7 @@ describe('catalog intake changes', () => {
     const app = botApp(ACME, { intake_profile: direct })
     botStatus.mockResolvedValue(status(1))
     botConsent.mockResolvedValue({ ...status(1), consent: linked.consent })
+    connection.mockResolvedValue(undefined)
     const botIntakeSetup = vi.fn(async (): Promise<AppBotIntakeSetup> => ({ state: 'connect' }))
     const botIntakeStatus = vi.fn(async () => ({ complete: false, fields: [field], draft: { schemaRevision: 'generic-1', sessionId: 'test' } }))
     Object.assign(window.atumMatrix.apps!, { botIntakeSetup, botIntakeStatus })
@@ -990,6 +991,7 @@ describe('catalog intake changes', () => {
       } }
     } as MatrixSnapshot))
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Check again' }).hasAttribute('disabled')).toBe(false))
     expect(botIntakeStatus).not.toHaveBeenCalled()
 
     botStatus.mockResolvedValue(linked)
@@ -1025,6 +1027,79 @@ describe('catalog intake changes', () => {
     expect(await screen.findByRole('button', { name: 'Continue' })).toBeTruthy()
     expect(onReadyChange).not.toHaveBeenCalledWith(true)
     expect(botIntakeStatus).toHaveBeenLastCalledWith(app.app_id, expect.objectContaining({ linkKey: 'second-link' }))
+  })
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    const promise = new Promise<T>(done => { resolve = done })
+    return { promise, resolve }
+  }
+
+  const directCompletion = (catalogReady: boolean) => {
+    const app = botApp(ACME, { intake_profile: direct, link: { mode: 'external_account', state: 'linked' } }, {
+      consent: 'accepted'
+    })
+    const current = catalogReady ? {
+      ...linkedSnapshot,
+      rooms: linkedSnapshot.rooms.map(room => ({
+        ...room,
+        participants: [{ userId: app.bot.user_id, membership: 'join' as const }]
+      }))
+    } : snapshot
+    const onReadyChange = vi.fn()
+    const firstLink = { state: 'ready', linkKey: 'first-link' } as const
+    const secondLink = { state: 'ready', linkKey: 'second-link' } as const
+    const finishIntake = deferred<{ complete: boolean; fields: typeof field[] }>()
+    const verifyA = deferred<AppBotIntakeSetup>()
+    const reread = deferred<AppBotIntakeSetup>()
+    const botIntakeSetup = vi.fn(async (): Promise<AppBotIntakeSetup> => firstLink)
+    const botIntakeStatus = vi.fn(async () => ({ complete: false, fields: [field] }))
+      .mockImplementationOnce(() => finishIntake.promise)
+    botStatus.mockResolvedValue(linked)
+    refresh.mockResolvedValue(undefined)
+    Object.assign(window.atumMatrix.apps!, { botIntakeSetup, botIntakeStatus })
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AppBotSetupCard app={app} onReadyChange={onReadyChange} snapshot={current} />
+      </I18nProvider>
+    )
+    return { app, botIntakeSetup, botIntakeStatus, finishIntake, firstLink, onReadyChange, reread, secondLink, verifyA }
+  }
+
+  it.each([true, false])('keeps the composer blocked when a newer ready-link read supersedes completion (catalog ready %s)', async catalogReady => {
+    const f = directCompletion(catalogReady)
+    await waitFor(() => expect(f.botIntakeStatus).toHaveBeenCalledOnce())
+    f.botIntakeSetup.mockImplementationOnce(() => f.verifyA.promise)
+    await act(async () => f.finishIntake.resolve({ complete: true, fields: [] }))
+    await waitFor(() => expect(f.botIntakeSetup).toHaveBeenCalledTimes(2))
+    expect(refresh).toHaveBeenCalledTimes(catalogReady ? 0 : 1)
+
+    f.botIntakeSetup.mockImplementationOnce(() => f.reread.promise)
+    fireEvent(window, new Event('focus'))
+    await waitFor(() => expect(f.botIntakeSetup).toHaveBeenCalledTimes(3))
+
+    await act(async () => f.verifyA.resolve(f.firstLink))
+    expect(f.onReadyChange).not.toHaveBeenCalledWith(true)
+    await act(async () => f.reread.resolve(f.secondLink))
+    expect(await screen.findByRole('button', { name: 'Continue' })).toBeTruthy()
+    expect(f.botIntakeStatus).toHaveBeenLastCalledWith(f.app.app_id, expect.objectContaining({ linkKey: 'second-link' }))
+    expect(f.onReadyChange).not.toHaveBeenCalledWith(true)
+  })
+
+  it('waits for the outstanding reread instead of replacing it when catalog-ready intake completes', async () => {
+    const f = directCompletion(true)
+    await waitFor(() => expect(f.botIntakeStatus).toHaveBeenCalledOnce())
+    f.botIntakeSetup.mockImplementationOnce(() => f.reread.promise)
+    fireEvent(window, new Event('focus'))
+    await waitFor(() => expect(f.botIntakeSetup).toHaveBeenCalledTimes(2))
+
+    await act(async () => f.finishIntake.resolve({ complete: true, fields: [] }))
+    expect(f.botIntakeSetup).toHaveBeenCalledTimes(2)
+    expect(f.onReadyChange).not.toHaveBeenCalledWith(true)
+
+    await act(async () => f.reread.resolve(f.firstLink))
+    await waitFor(() => expect(f.onReadyChange).toHaveBeenLastCalledWith(true))
+    expect(refresh).not.toHaveBeenCalled()
   })
 
   it('keeps completed setup through catalog link refresh and checks again after unlink', async () => {

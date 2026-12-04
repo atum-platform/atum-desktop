@@ -406,7 +406,7 @@ describe('signed Bot API first contact', () => {
     expect(platform.calls.slice(3).map(call => call.body.requestId)).toEqual([fresh, fresh])
   })
 
-  it('keeps the canonical attempt and omits a rejected candidate across recovery and restart', async () => {
+  it('offers a different discovered candidate when reopening a rejected attempt', async () => {
     const { world, platform, a, resolver } = setup()
     const botApiApp = botApp(ACME, {}, { transport_mode: 'bot_api' })
     const rejected = world.make({ creator: BOT })
@@ -419,19 +419,71 @@ describe('signed Bot API first contact', () => {
     }
     const retry = () => createIntakeRoomStart(store)(
       'account', botApiApp.app_id, recovery.redeem_after_start.binding.session_id,
-      async (requestId, recovery) => (await resolver(a, 'a', {
-        canonicalOnly: true, requestId: () => requestId, ...recovery
+      async (requestId, candidates) => (await resolver(a, 'a', {
+        canonicalOnly: true, requestId: () => requestId, candidates
       }, botApiApp).resolve()).roomId
     )
 
     platform.script = [() => undefined, new Error('lost recovery reply'), { status: 503 }]
     await expect(retry()).rejects.toThrow('matrix_app_bot_resting')
     expect(platform.calls.map(call => call.body.roomId)).toEqual([rejected.id, undefined, undefined])
-    const verified = await retry()
-    expect(verified).not.toBe(rejected.id)
-    expect(platform.calls.map(call => call.body.roomId)).toEqual([rejected.id, undefined, undefined, undefined, verified])
+    const discovered = world.make()
+    a.pointer = discovered.id
+    await expect(retry()).resolves.toBe(discovered.id)
+    expect(platform.calls.map(call => call.body.roomId)).toEqual([rejected.id, undefined, undefined, discovered.id])
     expect(new Set(platform.calls.map(call => call.body.requestId)).size).toBe(1)
+    expect(a.commands).not.toContain('makeAppBotDm')
     expect(a.commands).not.toContain('openAppBotDm')
+  })
+
+  it('replays a journaled room after repeated binding failures and clears the journal on a new binding', async () => {
+    const { world, platform, a, resolver } = setup()
+    const botApiApp = botApp(ACME, {}, { transport_mode: 'bot_api' })
+    const rejected = world.make({ creator: BOT })
+    a.pointer = rejected.id
+    const session = recovery.redeem_after_start.binding.session_id
+    const persisted = new Map<string, string>()
+    const store = {
+      getItem: (key: string) => persisted.get(key) ?? null,
+      setItem: (key: string, value: string) => { persisted.set(key, value) },
+      removeItem: (key: string) => { persisted.delete(key) }
+    }
+    const reopen = (sessionId = session) => createIntakeRoomStart(store)(
+      'account', botApiApp.app_id, sessionId,
+      async (requestId, candidates) => (await resolver(a, 'a', {
+        canonicalOnly: true, requestId: () => requestId, candidates
+      }, botApiApp).resolve()).roomId
+    )
+
+    platform.script = [() => undefined, () => undefined, { status: 503 }, { status: 503 }]
+    await expect(reopen()).rejects.toThrow('matrix_app_bot_resting')
+    const candidate = a.pending!
+    const requestId = platform.calls[0].body.requestId
+    expect(candidate).toBeTruthy()
+    expect(candidate).not.toBe(rejected.id)
+    expect(platform.calls.map(call => call.body.roomId)).toEqual([rejected.id, undefined, candidate, candidate])
+
+    // Recreate the starter and simulate an SDK that sees only the rejected pointer.
+    a.pending = undefined
+    platform.script = [{ status: 503 }, { status: 503 }]
+    await expect(reopen()).rejects.toThrow('matrix_app_bot_resting')
+    await expect(reopen()).resolves.toBe(candidate)
+    expect(platform.calls.slice(4).map(call => call.body.roomId)).toEqual([candidate, candidate, candidate])
+    expect(platform.calls.every(call => call.body.requestId === requestId)).toBe(true)
+    expect(a.commands.filter(kind => kind === 'makeAppBotDm')).toHaveLength(1)
+
+    a.pointer = rejected.id
+    const nextBinding = intakeWire.alternate_form.binding.session_id
+    await expect(reopen(nextBinding)).resolves.toBe(candidate)
+    expect(platform.calls[7].body).toMatchObject({ roomId: rejected.id })
+    expect(platform.calls[7].body.requestId).not.toBe(requestId)
+
+    // Revisiting the former binding is a fresh attempt; its journal was replaced.
+    a.pointer = rejected.id
+    await expect(reopen()).resolves.toBe(candidate)
+    expect(platform.calls[9].body).toMatchObject({ roomId: rejected.id })
+    expect(platform.calls[9].body.requestId).not.toBe(requestId)
+    expect(a.commands.filter(kind => kind === 'makeAppBotDm')).toHaveLength(1)
   })
 
   it('uses the SDK to verify even an already selected intake room', async () => {

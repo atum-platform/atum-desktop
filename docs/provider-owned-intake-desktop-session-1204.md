@@ -90,3 +90,29 @@ coordinator's assembly procedure.
 - The trusted checker from the publication base, using Gitleaks 8.30.1, passed
   the corrected tree on a single fresh commit over that base. The coordinator
   owns publication of that tree and installed-client acceptance.
+
+## Follow-up review on 90e84a48
+
+- Canonical Start saves the exact rejected room IDs and the newly created room
+  with the request UUID for the active intake session. The SDK result is
+  journaled before the binding request. A reopened attempt offers that same
+  room after ambiguous binding replies. A new binding replaces the journal,
+  and terminal unavailability releases it for a fresh Start attempt.
+- Direct intake confirms completion against the authoritative ready link and
+  the latest status read, including when the catalog already looks ready or
+  setup has previously refreshed. An outstanding status read keeps the
+  composer gated until it confirms the same link. Legacy intake retains its
+  catalog and refresh behavior.
+
+### Follow-up verification
+
+- All 379 focused native tests passed, including replay of the same room after
+  repeated binding failures and a fresh attempt after a binding change.
+- Electron, renderer and consumer-browser type checks, the client boundary
+  check and focused lint passed. Direct execution of the completion callbacks
+  passed with a superseding read pending and with a current confirmation.
+- All 59 setup-card tests and seven selected MatrixApp roster scenarios
+  passed. The completion regressions observe every composer readiness change
+  while a newer read is pending in both the catalog-ready and refresh paths.
+- The trusted checker from the publication base validates the corrected tree
+  with the assembled commit as its parent. The policy matches the base file.
