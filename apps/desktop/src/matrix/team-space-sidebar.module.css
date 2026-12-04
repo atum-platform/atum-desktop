@@ -292,6 +292,7 @@
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
+  padding-block: 2px;
   color: var(--atum-ink-muted);
   font-size: 0.625rem;
   text-overflow: ellipsis;
@@ -340,6 +341,10 @@
   .frame[data-compact-full] {
     width: 100% !important;
     max-width: none;
+  }
+
+  .rowButton .rowLabel {
+    min-width: 0;
   }
 
   .handle {

@@ -248,9 +248,117 @@ describe('unified iMessage-style three-dot typing indicator', () => {
 
     const indicator = window.document.getElementById('roster-typing-1')!
     expect(indicator.hasAttribute('data-roster-typing')).toBe(true)
+    expect(indicator.className).toContain('shrink-0')
     expect(indicator.querySelectorAll('.atum-typing-dot')).toHaveLength(3)
     expect(indicator.querySelector('[data-roster-typing-names]')?.textContent).toBe('Linh')
     expect(indicator.querySelector('.sr-only')?.textContent).toBe('Linh is typing…')
+  })
+
+  it('aligns group single-sender offset, items-end baseline, flat Team Space rail, and multi-participant progress line', () => {
+    const progress = line({
+      'io.atum.progress': working,
+      'io.atum.presentation': { version: 1, code: 'tool_activity', args: { activity: 'read' } }
+    })
+
+    const { rerender } = render(
+      <I18nProvider initialLocale="en">
+        <MatrixTypingIndicator
+          agentWorking
+          label="Atum is typing…"
+          line={progress}
+          participants={[{ id: AGENT, name: 'Atum' }]}
+          showSenders
+          typing
+        />
+      </I18nProvider>
+    )
+
+    const groupSingle = screen.getByRole('status', { name: 'Atum is typing…' })
+    expect(groupSingle.querySelector('[data-matrix-typing-names]')?.className).toContain('ps-11')
+    expect(groupSingle.querySelector('[data-matrix-typing-bubble]')?.parentElement?.className).toContain('items-end')
+    const singleProgress = groupSingle.querySelector('[data-matrix-progress-line]')
+    expect(singleProgress?.className).toContain('mt-1')
+    expect(singleProgress?.className).toContain('ps-9')
+
+    // Human typing + agent working overlap keeps bubble-aligned indentation + mt-1 on the progress line.
+    rerender(
+      <I18nProvider initialLocale="en">
+        <MatrixTypingIndicator
+          agentWorking
+          label="Linh and Atum are typing…"
+          line={progress}
+          participants={[
+            { id: '@linh:test', name: 'Linh' },
+            { id: AGENT, name: 'Atum' }
+          ]}
+          showSenders
+          typing
+        />
+      </I18nProvider>
+    )
+
+    const groupMulti = screen.getByRole('status', { name: 'Linh and Atum are typing…' })
+    const multiProgress = groupMulti.querySelector('[data-matrix-progress-line]')
+    expect(multiProgress?.className).toContain('mt-1')
+    expect(multiProgress?.className).toContain('ps-12')
+
+    for (const avatarWrap of groupMulti.querySelectorAll('[data-matrix-typing-avatar]')) {
+      expect(avatarWrap.className).toContain('ring-2')
+    }
+
+    // Flat Team Space single-sender aligns to the ps-[3.75rem] rail with a size-9 avatar and no circular ring.
+    rerender(
+      <I18nProvider initialLocale="en">
+        <MatrixTypingIndicator
+          agentWorking
+          flat
+          label="Atum is typing…"
+          line={progress}
+          participants={[{ id: AGENT, name: 'Atum' }]}
+          showSenders
+          typing
+        />
+      </I18nProvider>
+    )
+
+    const flatSingle = screen.getByRole('status', { name: 'Atum is typing…' })
+    expect(flatSingle.className).toContain('ps-[3.75rem]')
+    expect(flatSingle.querySelector('[data-matrix-typing-names]')?.className).not.toContain('ps-11')
+    expect(flatSingle.querySelector('[data-matrix-typing-avatars]')?.className).toContain('size-9')
+    expect(flatSingle.querySelector('[data-matrix-typing-avatar]')?.className).not.toContain('ring-2')
+    expect(flatSingle.querySelector('[data-matrix-typing-avatar]')?.className).not.toContain('rounded-full')
+    expect(flatSingle.querySelector('[data-matrix-typing-avatar] .size-9')).toBeTruthy()
+    expect(flatSingle.querySelector('[data-matrix-progress-line]')?.className).toContain('mt-1')
+
+    // Flat Team Space multi-typer stack omits circular ring-2 around squircles and indents progress under the bubble.
+    rerender(
+      <I18nProvider initialLocale="en">
+        <MatrixTypingIndicator
+          agentWorking
+          flat
+          label="Linh and Atum are typing…"
+          line={progress}
+          participants={[
+            { id: '@linh:test', name: 'Linh' },
+            { id: AGENT, name: 'Atum' }
+          ]}
+          showSenders
+          typing
+        />
+      </I18nProvider>
+    )
+
+    const flatMulti = screen.getByRole('status', { name: 'Linh and Atum are typing…' })
+    expect(flatMulti.className).toContain('ps-[3.75rem]')
+
+    for (const avatarWrap of flatMulti.querySelectorAll('[data-matrix-typing-avatar]')) {
+      expect(avatarWrap.className).not.toContain('ring-2')
+      expect(avatarWrap.className).not.toContain('rounded-full')
+    }
+
+    const flatMultiProgress = flatMulti.querySelector('[data-matrix-progress-line]')
+    expect(flatMultiProgress?.className).toContain('mt-1')
+    expect(flatMultiProgress?.className).toContain('ps-[3.75rem]')
   })
 
   it('formats accessible typing labels and compact group names cleanly', () => {

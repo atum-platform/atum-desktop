@@ -13,29 +13,23 @@ import { accountUsesAtumFree } from './google-connection-settings'
 import { MatrixLaunchNotice, matrixLaunchNoticeKind } from './launch-notice'
 import { MATRIX_MARKDOWN_HOST } from './markdown-host'
 import { primaryAgent } from './room-agent'
+import { TypingDots } from './typing-indicator'
 
 // Where the conversational first run belongs is one rule for the window and for main (which uses
 // it to know that the person's first words answer the welcome): shared/matrix-first-run-place.ts.
 export { matrixFirstRunPlace } from '../../shared/matrix-first-run-place'
 
 const BUBBLE =
-  'max-w-[32.5rem] rounded-[var(--ak-r-xl)] bg-(--ak-fill-quiet) px-(--ak-s3) py-(--ak-s2) text-pretty text-start text-(length:--atum-t-chat) leading-(--atum-lh-chat) text-(--atum-ink)'
+  'matrix-chat-bubble max-w-[32.5rem] rounded-[18px] bg-(--atum-user-bubble,var(--ak-fill-quiet)) px-4 py-2.5 text-pretty text-start text-(length:--atum-t-chat) leading-(--atum-lh-chat) text-(--atum-user-bubble-ink,var(--atum-ink))'
 
 function actualAssistantName(snapshot: MatrixSnapshot, fallback?: string): string {
   return primaryAgent(snapshot)?.name?.trim() || fallback?.trim() || 'Atum'
 }
 
-function TypingBubble({ label }: { label: string }) {
+function FirstRunTypingBubble({ label }: { label: string }) {
   return (
-    <p aria-label={label} className={`${BUBBLE} flex items-center gap-1 py-(--ak-s3)`} data-matrix-first-run-greeting="pending" role="status">
-      {[0, 1, 2].map(dot => (
-        <span
-          aria-hidden
-          className="size-1.5 animate-pulse rounded-full bg-(--atum-ink-muted)"
-          key={dot}
-          style={{ animationDelay: `${dot * 160}ms` }}
-        />
-      ))}
+    <p aria-label={label} className="atum-typing-bubble" data-matrix-first-run-greeting="pending" role="status">
+      <TypingDots size="md" />
     </p>
   )
 }
@@ -124,7 +118,7 @@ export function MatrixFirstRunCard({
           </p>
         ) : (
           <div className="flex flex-col gap-1">
-            <TypingBubble label={copy.greetingWriting(name)} />
+            <FirstRunTypingBubble label={copy.greetingWriting(name)} />
             {stage.greeting === 'retrying' && (
               <span className="px-1 text-[0.75rem] text-(--atum-ink-muted)" data-matrix-first-run-greeting="retrying">
                 {copy.greetingRetrying}
