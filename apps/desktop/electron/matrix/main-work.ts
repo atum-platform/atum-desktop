@@ -129,6 +129,7 @@ export interface MatrixWorkDeps {
 
 export interface MatrixWork {
   allowGuestAttach: ReturnType<typeof createWorkGuestHost>['allowAttach']
+  hasRuntime(): boolean
   warmCompileCache(): void
   prepareUpdate(resources: string): Promise<StagedWorkUpdate | null>
   cancelPreparedUpdate(): void
@@ -893,12 +894,13 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }
   }
 
+  const runtimeStaged = () => existsSync(join(deps.resources, 'work-runtime', 't3')) && existsSync(deps.workPreload)
   const lifecycle = new MatrixWorkLifecycle({
     account,
     // A build without the staged runtime or the owner-view preload cannot run Work: draw nothing rather than an entry
     // that fails on click. Proxy availability belongs to runtime startup, not discovery.
     prepare: async () => {
-      if (!existsSync(join(deps.resources, 'work-runtime', 't3')) || !existsSync(deps.workPreload)) {
+      if (!runtimeStaged()) {
         throw new Error('work_not_in_this_build')
       }
       if (host.enabled() && session.held()) {
@@ -928,6 +930,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
   return {
     allowGuestAttach: guestHost.allowAttach,
+    hasRuntime: () => process.platform === 'darwin' && process.arch === 'arm64' && runtimeStaged(),
     warmCompileCache: () => {
       if (!deps.closing() && !host.pendingStart() && !host.current()) {void compileCache.warm()}
     },

@@ -851,3 +851,17 @@ Three fresh local signups per version compared `4f20dc93` with the new startup o
 The interactive samples were **20,014, 20,149 and 20,157 ms** before and **8,325, 8,609 and 8,881 ms** after. The median fell **57% (2.34×)** in the forced-deferral fixture. Mac Access started in every run. These timings measure the scheduling change with controlled inputs. Live host contention, real device enrollment delays and the overall 3× target remain open.
 
 The final build, including the prepared-update gate, repeated the busy-host signup. It saved Codex Sol and reached one interactive welcome after **8,811 ms**. All 375 focused native tests passed, including ordinary load deferral, one owner view per first run, and Work-off and update gating. The canonical build, typecheck and changed-file lint passed. The disposable signup services, TLS proxy and profiles were removed.
+
+### Enroll the Mac before settling the first Work choice
+
+Main used to start device reconciliation from the first SDK-ready event before publishing the ready snapshot. The owner check still saw a connecting SDK, and that attempt could consume the retry interval. Desktop now reconciles after publishing readiness. Requests during the connecting state leave the retry interval available.
+
+The controller-key read and registry lookup now overlap when both are required. The identity and approval signatures for enrollment overlap after the request is assembled. The registry still checks both signatures and the verified Matrix device fingerprint before the Mac becomes eligible for Work. In five alternating isolated runs with 750 ms per registry read, 300 ms per signature and 150 ms for registration, median enrollment fell from **2,268 ms to 1,213 ms**. Both builds made the same reads and one signed registration.
+
+A first welcome that starts while this Mac is enrolling for Work now waits for the current Work decision within the existing 15-second budget. This prevents a fallback chosen before Work attaches from winning after the Mac enrolls. Disabling automatic plan selection still releases the welcome immediately.
+
+Three fresh local signups per revision compared `2073096e` with the candidate using a real local Matrix SDK and software device keys. A simulated registry verified both signatures. The baseline sent the opening on Atum in every run. The candidate verified the device a median of **1,862 ms** after the native Matrix callback and selected Codex Sol before sending one opening in all three runs. Each profile received one correlated interactive welcome. Candidate welcome timings were **9,047, 9,177 and 11,844 ms** after the callback. The baseline's earlier fallback and the candidate's paid-plan welcome followed different routes. These runs verify the selection sequence with simulated provider responses and device authority.
+
+The final build verified its device after **1,845 ms**, saved Codex Sol after **5,718 ms**, and reached the interactive welcome after **9,360 ms**. A separate probe verified both concurrent native signatures with disposable Secure Enclave keys. The focused suites passed 2,149 native tests and 173 renderer tests. Ten opt-in native tests skipped. The disposable signup services, database, TLS proxy, profiles and signing fixtures were removed.
+
+The canonical Desktop build, typecheck and changed-file lint passed.

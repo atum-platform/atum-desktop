@@ -6038,6 +6038,7 @@ function Conversation({
               )}
               {welcomeSeed && startGreeting && (
                 <FirstRunGreetingSender
+                  enrollmentPending={snapshot.firstRunWorkPending === true}
                   roomId={room.id}
                   seed={welcomeSeed}
                   send={sendGreeting}

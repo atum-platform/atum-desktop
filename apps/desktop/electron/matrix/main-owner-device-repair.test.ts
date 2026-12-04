@@ -791,9 +791,9 @@ it('main resumes only the human host and clears old storage only after signed ba
   expect(repair.replacing(newOwner)).toBe(false)
 })
 
-function deviceReconcileContext(activate: () => Promise<{ state: string }>) {
+function deviceReconcileContext(activate: () => Promise<{ state: string }>, state: 'connecting' | 'ready' = 'ready') {
   return {
-    state: { ...snapshot(), identity: oldOwner },
+    state: { ...snapshot(), identity: oldOwner, state },
     closing: false,
     ownerRepairPreservesWork: () => false,
     deviceIdentity: { activate: vi.fn(activate) },
@@ -822,6 +822,21 @@ it('main silently enrolls at sign-in and publishes only reconnecting then ready 
   expect(context.deviceIdentity.activate).toHaveBeenCalledOnce()
   expect(live.deviceControlOwner).toBeUndefined()
   expect(context.publish).toHaveBeenCalledTimes(2)
+})
+
+it('starts the first enrollment without a retry delay when the SDK becomes ready', async () => {
+  const context = deviceReconcileContext(async () => ({ state: 'enrolled' }), 'connecting')
+  const reconcile = mainCode('reconcileDeviceControl', context)
+  const live = mainContexts.get(reconcile)!
+
+  await reconcile()
+  expect(context.deviceIdentity.activate).not.toHaveBeenCalled()
+  expect(live.deviceControlLastAttempt).toBe(0)
+
+  const state = live.state as typeof context.state
+  state.state = 'ready'
+  await reconcile()
+  expect(context.deviceIdentity.activate).toHaveBeenCalledOnce()
 })
 
 it('main queues the new account when an account switch races the previous enrollment flight', async () => {

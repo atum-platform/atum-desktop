@@ -762,6 +762,8 @@ export interface MatrixSnapshot {
   /** This Mac has no device-service enrollment for the owner, or it no longer matches this human device. */
   deviceAccessRepair?: boolean
   deviceControlRequired?: true
+  /** The first welcome can use Work once this Mac's enrollment reaches the owner surface. */
+  firstRunWorkPending?: true
   /** The account signed in on another device after this Mac's first sign-in (G13): the window
    * offers to see and sign it out. Dismissing acknowledges that device across restarts. */
   newSignIn?: MatrixNewSignIn

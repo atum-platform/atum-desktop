@@ -1456,7 +1456,7 @@ function ownerRepairPreservesWork(): boolean {
 function reconcileDeviceControl(force = false): Promise<void> {
   const identity = state.identity
 
-  if (!identity || closing || ownerRepairPreservesWork() || !deviceIdentity) { return Promise.resolve() }
+  if (!identity || state.state !== 'ready' || closing || ownerRepairPreservesWork() || !deviceIdentity) { return Promise.resolve() }
   const scope = `${identity.userId}\n${identity.deviceId}`
   const now = Date.now()
 
@@ -7139,6 +7139,13 @@ function publish(next: MatrixSnapshot) {
       welcome: next.firstRunWelcome
     }) && firstRun.view(next.firstRunMarker)
   )
+  const deviceControlRequired = next.identity && deviceControlOwner?.userId === next.identity.userId &&
+    deviceControlOwner?.deviceId === next.identity.deviceId ? true as const : undefined
+  const firstRunCanUseWork = firstRunIsOpen && primaryAnswersInCloud && work?.hasRuntime()
+  const enrolledMac = firstRunCanUseWork && !deviceControlRequired ? deviceIdentity?.enrollment() : undefined
+  const firstRunWorkPending = firstRunCanUseWork && (deviceControlRequired ||
+    (enrolledMac?.state === 'active' && enrolledMac.ownerUserId === next.identity?.userId &&
+      enrolledMac.matrixDeviceId === next.identity?.deviceId))
 
   // The source store historically defaulted to on for existing accounts. A genuinely new
   // account gets a create-only snapshot with every prompt-free source on (Google, Team spaces,
@@ -7178,8 +7185,8 @@ function publish(next: MatrixSnapshot) {
         ownerDeviceRepair?.replacing(next.identity)) ? true : undefined,
     ownerDeviceRepair: ownerDeviceRepair?.snapshot(next.identity),
     deviceAccessRepair: (controllerHubRequired() && deviceIdentity?.connection()?.needsRepair()) || undefined,
-    deviceControlRequired: next.identity && deviceControlOwner?.userId === next.identity.userId &&
-      deviceControlOwner?.deviceId === next.identity.deviceId ? true : undefined,
+    deviceControlRequired,
+    firstRunWorkPending: firstRunWorkPending ? true : undefined,
     newSignIn,
     // macOS denial appears only after a real protected-folder read, wherever the agent runs.
     firstRun:
@@ -21309,9 +21316,6 @@ async function start() {
       }
 
       if (role === 'human' && snapshot.state === 'ready') {
-        // Account-scoped and automatic. Repeated ready snapshots coalesce; the background cadence
-        // retries and notices a server-side deletion after this immediate sign-in attempt.
-        void reconcileDeviceControl()
         humanPrepared = true
         refreshOwnerReaderTrust()
       }
@@ -21418,6 +21422,10 @@ async function start() {
           ? { ...state, state: snapshot.state === 'signed_out' ? 'connecting' : snapshot.state,
               identity: host.identity, presence: undefined, error: snapshot.error }
           : humanSnapshot)
+        if (snapshot.state === 'ready') {
+          // Device enrollment reads the published SDK readiness and the verified device fingerprint.
+          void reconcileDeviceControl()
+        }
         const published = state
 
         if (role === 'human' && snapshot.state === 'ready') {

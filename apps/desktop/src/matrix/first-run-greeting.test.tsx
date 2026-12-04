@@ -182,6 +182,38 @@ describe('first-run greeting intent', () => {
     expect(send).toHaveBeenCalledOnce()
   })
 
+  it('keeps a pre-enrollment fallback pending until the current Work plan settles', async () => {
+    vi.useFakeTimers()
+    const send = vi.fn(async () => {})
+    const props = { roomId: '!enrolling:local', seed: firstRunGreetingSeed('en'), send }
+    $work.set(null)
+    settleFirstRunPickForTests({ kind: 'atum' })
+    const view = render(<FirstRunGreetingSender {...props} enrollmentPending />)
+    expect(send).not.toHaveBeenCalled()
+
+    // The Mac registered, but Work has not attached to the window yet.
+    view.rerender(<FirstRunGreetingSender {...props} />)
+    await vi.advanceTimersByTimeAsync(FIRST_RUN_GREETING_WAIT_MS + 100)
+    expect(send).not.toHaveBeenCalled()
+    await act(async () => {$work.set({ view: 'starting', plansReady: false, protons: 'ok' })})
+    await act(async () => {$work.set({ view: 'ready', plansReady: true, planStatusRevision: 1, protons: 'ok' })})
+    expect(send).not.toHaveBeenCalled()
+    await act(async () => {settleFirstRunPickForTests({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' })})
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the existing Work deadline when device enrollment never finishes', async () => {
+    vi.useFakeTimers()
+    const send = vi.fn(async () => {})
+    $work.set(null)
+    settleFirstRunPickForTests({ kind: 'atum' })
+    render(<FirstRunGreetingSender enrollmentPending roomId="!device-offline:local" seed={firstRunGreetingSeed('en')} send={send} />)
+    await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_WAIT_MS - 1)
+    expect(send).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(send).toHaveBeenCalledOnce()
+  })
+
   it('sends immediately when the route cannot use a cloud plan', async () => {
     vi.useFakeTimers()
     const send = vi.fn(async () => {})
@@ -202,11 +234,11 @@ describe('first-run greeting intent', () => {
     expect(props.send).toHaveBeenCalledOnce()
   })
 
-  it.each([true, false])('sends without a pick when automatic selection is disabled (initially enabled: %s)', async enabled => {
+  it.each([true, false])('sends during enrollment when automatic selection is disabled (initially enabled: %s)', async enabled => {
     vi.useFakeTimers()
     setFirstRunAutoEnabled(enabled)
     const send = vi.fn(async () => {})
-    render(<FirstRunGreetingSender roomId="!manual" seed="io.atum.first-run.greeting/1 en" send={send} />)
+    render(<FirstRunGreetingSender enrollmentPending roomId="!manual" seed="io.atum.first-run.greeting/1 en" send={send} />)
 
     if (enabled) {
       expect(send).not.toHaveBeenCalled()
