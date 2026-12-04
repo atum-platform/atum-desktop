@@ -3,6 +3,7 @@ import { Attachment, EncryptedAttachment, initAsync } from '@matrix-org/matrix-s
 import { cleanup, render, screen } from '@testing-library/react'
 import {
   ClientEvent,
+  ConnectionError,
   createClient,
   EventStatus,
   EventType,
@@ -10,7 +11,7 @@ import {
   MatrixError,
   MatrixEvent,
   NotificationCountType,
-  type PendingEventOrdering,
+  PendingEventOrdering,
   Room,
   RoomEvent,
   RoomStateEvent,
@@ -31,6 +32,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 
 import { appBotPhotoForRenderer } from '../../electron/matrix/bot-api-media'
+import { parseMatrixCommand } from '../../electron/matrix/ipc-policy'
 import type { AppDescriptor } from '../../shared/app-catalog'
 import { MATRIX_MAX_FILE_BYTES, type MatrixMessage, type MatrixSnapshot } from '../../shared/matrix'
 import {
@@ -46,6 +48,8 @@ import { readCompanyAIJoinedMembers, readCompanyAIQuestion } from './company-ai-
 import { matrixMessage } from './message'
 import { PLAIN_ANSWER_MS } from './plain-room'
 import { MATRIX_ATTACHMENT_UPLOAD_TIMEOUT_MS, startMatrixSdk } from './sdk'
+import { connectMatrixSdk } from './sdk-host-queue'
+import { serveMatrixSdk } from './sdk-host-serve'
 
 // The 0.20 shave-down (owner decisions D1 and D2): agent, bot, people and group chats are plain
 // Matrix rooms. These run the SDK commands over a real js-sdk client, as after a restart.
@@ -152,30 +156,36 @@ async function sdkFor(
   useConfiguredStore = false
 ) {
   const actual = await vi.importActual<typeof MatrixSdk>('matrix-js-sdk')
-  const client = actual.createClient({ baseUrl: 'https://matrix.test', userId, deviceId: 'DEVICE' })
+  let client!: MatrixClient
+  const join = vi.fn<MatrixClient['joinRoom']>(async roomId => client.getRoom(roomId)!)
+
+  vi.stubGlobal('indexedDB', {})
 
   vi.mocked(createClient).mockImplementation(options => {
-    if (useConfiguredStore && options.store) {
-      client.store = options.store
-    }
+    client = actual.createClient({
+      baseUrl: 'https://matrix.test',
+      userId,
+      deviceId: 'DEVICE',
+      scheduler: options.scheduler,
+      ...(useConfiguredStore ? { store: options.store } : {})
+    })
+    vi.spyOn(client, 'initRustCrypto').mockResolvedValue(undefined)
+    vi.spyOn(client, 'getCrypto').mockReturnValue({
+      globalBlacklistUnverifiedDevices: false,
+      isEncryptionEnabledInRoom: async () => false
+    } as unknown as ReturnType<MatrixClient['getCrypto']>)
+    vi.spyOn(client, 'startClient').mockImplementation(async options => {
+      // Preserve the real SDK's sync-option behavior while keeping all network I/O offline.
+      Reflect.set(client, 'clientOpts', options ?? {})
+    })
+    vi.spyOn(client, 'stopClient').mockImplementation(() => {})
+    vi.spyOn(client, 'getAccountDataFromServer').mockResolvedValue({})
+    vi.spyOn(client, 'setAccountDataRaw').mockResolvedValue({})
+    vi.spyOn(client, 'joinRoom').mockImplementation(join)
+    prepare(client)
 
     return client
   })
-  vi.stubGlobal('indexedDB', {})
-  vi.spyOn(client, 'initRustCrypto').mockResolvedValue(undefined)
-  vi.spyOn(client, 'getCrypto').mockReturnValue({
-    globalBlacklistUnverifiedDevices: false,
-    isEncryptionEnabledInRoom: async () => false
-  } as unknown as ReturnType<MatrixClient['getCrypto']>)
-  vi.spyOn(client, 'startClient').mockImplementation(async options => {
-    // Preserve the real SDK's sync-option behavior while keeping all network I/O offline.
-    Reflect.set(client, 'clientOpts', options ?? {})
-  })
-  vi.spyOn(client, 'stopClient').mockImplementation(() => {})
-  vi.spyOn(client, 'getAccountDataFromServer').mockResolvedValue({})
-  vi.spyOn(client, 'setAccountDataRaw').mockResolvedValue({})
-  const join = vi.spyOn(client, 'joinRoom').mockImplementation(async roomId => client.getRoom(roomId as string)!)
-  prepare(client)
 
   const offerAppBotEvent = vi.fn()
   const snapshots: MatrixSnapshot[] = []
@@ -204,6 +214,171 @@ async function sdkFor(
 }
 
 describe('retrying a failed send', () => {
+  it('lets a retry reach a second room while the first room’s native send fails', async () => {
+    const f = await sdkFor(owner)
+    const first = holdRoom(f.client, '!first-retry:test', { pendingEventOrdering: PendingEventOrdering.Detached })
+    const second = holdRoom(f.client, '!second-retry:test', { pendingEventOrdering: PendingEventOrdering.Detached })
+    let firstStarted!: () => void
+    let finishFirst!: () => void
+    const firstRequest = new Promise<void>(resolve => { firstStarted = resolve })
+    const releaseFirst = new Promise<void>(resolve => { finishFirst = resolve })
+    const requestPaths: string[] = []
+    const unavailable = () => new ConnectionError('private transport detail')
+
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      requestPaths.push(path)
+
+      if (requestPaths.length <= 2) {
+        throw unavailable()
+      }
+
+      if (path === requestPaths[0]) {
+        firstStarted()
+        await releaseFirst
+        throw unavailable()
+      }
+
+      return { event_id: '$second-delivered' }
+    })
+
+    for (const room of [first, second]) {
+      await expect(f.sdk.command({ kind: 'send', roomId: room.roomId, body: room.roomId }))
+        .rejects.toThrow('matrix_send_failed_pending')
+    }
+
+    const firstEvent = first.getPendingEvents()[0]!
+    const secondEvent = second.getPendingEvents()[0]!
+
+    const retry = (room: Room, event: MatrixEvent) => f.sdk.command({
+      kind: 'resend', roomId: room.roomId, eventId: event.getId()!
+    })
+
+    const firstResult = expect(retry(first, firstEvent)).rejects.toThrow('matrix_send_connection_failed')
+
+    await firstRequest
+
+    const secondResult = expect(retry(second, secondEvent)).resolves.toBe('$second-delivered')
+
+    try {
+      // Baseline queues the second event behind the first. Per-room scheduling reaches its PUT.
+      await vi.waitFor(() => expect(
+        secondEvent.status === EventStatus.QUEUED || requestPaths.length === 4
+      ).toBe(true))
+    } finally {
+      finishFirst()
+      await Promise.all([firstResult, secondResult])
+    }
+
+    expect(requestPaths).toEqual([requestPaths[0], requestPaths[1], requestPaths[0], requestPaths[1]])
+  })
+
+  it.each(['echo before HTTP failure', 'service limit then recovery', 'connection then recovery', 'missing transaction'] as const)(
+    'uses the original event through the host seam: %s',
+    async scenario => {
+      const roomId = '!resend-host:test'
+      const body = 'One delivery'
+      const f = await sdkFor(owner)
+      const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+      f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+      await f.sdk.command({ kind: 'select', roomId })
+
+      const { port, queue } = connectMatrixSdk({
+        configuration: vi.fn().mockResolvedValue({}),
+        refresh: vi.fn(),
+        snapshot: vi.fn()
+      })
+
+      await serveMatrixSdk(port, async () => f.sdk).started
+
+      const command = (value: unknown) => queue.command(parseMatrixCommand(value))
+      const writes: Array<{ path: string; content: unknown }> = []
+      const delivered = new Set<string>()
+
+      const retryError = scenario === 'service limit then recovery'
+        ? {
+            cause: new MatrixError({ errcode: 'M_RESOURCE_LIMIT_EXCEEDED', error: 'private server detail' }, 403),
+            code: 'matrix_send_server_limit'
+          }
+        : scenario === 'connection then recovery'
+          ? { cause: new ConnectionError('private transport detail'), code: 'matrix_send_connection_failed' }
+          : undefined
+
+      vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path, _query, content) => {
+        if (!path.includes('/send/')) {
+          return {}
+        }
+
+        writes.push({ path, content })
+
+        if (writes.length === 1) {
+          if (!retryError) {
+            delivered.add(path)
+          }
+
+          throw new ConnectionError('private transport detail')
+        }
+
+        if (retryError && writes.length === 2) {
+          throw retryError.cause
+        }
+
+        delivered.add(path)
+
+        if (scenario === 'echo before HTTP failure') {
+          const pending = room.getPendingEvents()[0]!
+          await room.addLiveEvents([new MatrixEvent({
+            type: EventType.RoomMessage,
+            room_id: roomId,
+            event_id: '$delivered',
+            sender: owner,
+            content: pending.getContent(),
+            unsigned: { transaction_id: pending.getTxnId() }
+          })], { addToState: false })
+          throw new ConnectionError('private transport detail after delivery')
+        }
+
+        return { event_id: '$delivered' }
+      })
+
+      try {
+        await expect(command({ kind: 'send', roomId, body })).rejects.toHaveProperty('message', 'matrix_send_failed_pending')
+        const pending = room.getPendingEvents()[0]!
+        const eventId = pending.getId()!
+        const resend = () => command({ kind: 'resend', roomId, eventId })
+
+        if (scenario === 'missing transaction') {
+          // A malformed restored record can still appear in the Room's native pending list.
+          vi.spyOn(pending, 'getTxnId').mockReturnValue(undefined)
+          await expect(resend()).rejects.toHaveProperty('message', 'matrix_unsent_message_changed')
+          expect(writes).toHaveLength(1)
+          expect(pending.status).toBe(EventStatus.NOT_SENT)
+          expect(delivered.size).toBe(1)
+
+          return
+        }
+
+        if (retryError) {
+          const failure = resend()
+          await expect(failure).rejects.toHaveProperty('message', retryError.code)
+          await expect(failure).rejects.not.toHaveProperty('cause')
+          expect(room.getPendingEvent(eventId)).toBe(pending)
+          expect(pending.status).toBe(EventStatus.NOT_SENT)
+        }
+
+        await expect(resend()).resolves.toBe('$delivered')
+        expect(writes).toEqual(Array.from({ length: retryError ? 3 : 2 }, () => writes[0]))
+        expect(delivered.size).toBe(1)
+        expect(f.latest().messages).toEqual([expect.objectContaining({ id: '$delivered', body, failed: false })])
+      } finally {
+        queue.close()
+      }
+    }
+  )
+
   it.each([
     'timeline reset', 'SDK restart', 'discard after restart', 'full local storage', 'thread restart'
   ] as const)('recovers a failed send through %s', async recovery => {

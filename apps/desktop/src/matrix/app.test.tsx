@@ -13136,7 +13136,11 @@ describe("Home's chat (launch night, second wave)", () => {
     expect(screen.getByText('Still here')).toBeTruthy()
   })
 
-  it('keeps the retry reason when an attempted resend goes from sending back to failed', async () => {
+  it.each([
+    ['matrix_operation_failed', 'That didn’t work. Try again.'],
+    ['matrix_send_connection_failed', 'Couldn’t reach the messaging service. Check your connection and try again.'],
+    ['matrix_send_server_limit', 'The messaging service has reached a limit. Try again later.']
+  ])('keeps the %s retry reason when a resend goes from sending back to failed', async (code, reason) => {
     const event = message('~!group:test:m1', { failed: true, body: 'Still here' })
     const snapshot = { ...ready, roomId: group.id, messages: [event] }
     let rejectRetry!: (error: Error) => void
@@ -13152,9 +13156,9 @@ describe("Home's chat (launch night, second wave)", () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Try now' })).toBeNull())
 
     emit(snapshot)
-    await act(async () => rejectRetry(new Error('matrix_operation_failed')))
+    await act(async () => rejectRetry(new Error(`Error invoking remote method 'matrix:ui': Error: ${code}`)))
     const retry = await screen.findByRole('button', { name: 'Try now' })
-    expect(within(retry.parentElement!).getByText('That didn’t work. Try again.')).toBeTruthy()
+    expect(within(retry.parentElement!).getByText(reason)).toBeTruthy()
   })
 
   it('lets the SDK retain a failed send and retries its original event without refilling the composer', async () => {

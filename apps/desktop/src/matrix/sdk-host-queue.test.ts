@@ -356,6 +356,8 @@ describe('an SDK hosted in the same process (G8-36)', () => {
     for (const raw of [
       new Error('matrix_not_ready'),
       new Error('matrix_send_failed_pending'),
+      new Error('matrix_send_connection_failed'),
+      new Error('matrix_send_server_limit'),
       'matrix_not_ready',
       'matrix_send_failed_pending',
       new Error('matrix_founder_unready: device ABC'),
