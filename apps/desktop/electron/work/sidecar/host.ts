@@ -1,7 +1,7 @@
 import { existsSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { clipboard, ipcMain, type IpcMainInvokeEvent, shell, type WebContents } from 'electron'
 
 import {
   MATRIX_WORK_IPC,
@@ -30,6 +30,7 @@ import {
 } from './deliverable-contract'
 import type { WorkDesktopUpdateHandler } from './desktop-control'
 import { type WorkIncarnation, workRuntimeEnvironment, WorkSidecar, type WorkStartOptions } from './process'
+import { WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL, WORK_PROVIDER_SIGN_IN_CHANNEL, workProviderSignInUrl } from './provider-sign-in'
 
 export const WORK_ACCESS_CHANNEL = 'atum:work:read-model-access'
 export const WORK_ASSERTION_CHANNEL = 'atum:work:connect-assertion'
@@ -536,6 +537,36 @@ export class WorkHost {
 
       try {
         await this.options.openProtons()
+
+        return true
+      } catch {
+        return false
+      }
+    })
+    ipcMain.handle(WORK_PROVIDER_SIGN_IN_CHANNEL, async (event, value: unknown) => {
+      const url = this.ownerCaller(event) && workProviderSignInUrl(value)
+
+      if (!url) {
+        return false
+      }
+
+      try {
+        await shell.openExternal(url)
+
+        return true
+      } catch {
+        return false
+      }
+    })
+    ipcMain.handle(WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL, (event, value: unknown) => {
+      const url = this.ownerCaller(event) && workProviderSignInUrl({ provider: 'antigravity', url: value })
+
+      if (!url) {
+        return false
+      }
+
+      try {
+        clipboard.writeText(url)
 
         return true
       } catch {
