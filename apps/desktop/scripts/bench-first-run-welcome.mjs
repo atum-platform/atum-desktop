@@ -49,12 +49,16 @@ async function measure(url, delayMs) {
     }, delayMs)
     await page.goto(url)
     await page.locator('.atum-orient-skip').click()
-    await page.locator('[data-matrix-first-run-greeting="generated"]').waitFor({ state: 'visible' })
-    const elapsed = await page.evaluate(() => performance.now())
+    const [greetingMs, orientationMs] = await Promise.all([
+      page.locator('[data-matrix-first-run-greeting="generated"]').waitFor({ state: 'visible' })
+        .then(() => page.evaluate(() => performance.now())),
+      page.locator('[data-slot="atum-orientation"]').waitFor({ state: 'hidden' })
+        .then(() => page.evaluate(() => performance.now()))
+    ])
     const selection = await page.evaluate(async () => (await window.atumMatrix.work.readAgentPlans('agent-atum')).selection)
     assert.equal(selection?.plan, 'codex')
     assert.equal(selection?.model, 'gpt-6.2-sol')
-    return elapsed
+    return { greetingMs, orientationMs, usableMs: Math.max(greetingMs, orientationMs) }
   } finally {
     await page.close()
   }
@@ -66,14 +70,19 @@ try {
     const samples = [[], []]
     for (let round = 0; round < 8; round++) {
       for (const index of round % 2 ? [1, 0] : [0, 1]) {
-        const ms = await measure(builds[index], delayMs)
+        const timing = await measure(builds[index], delayMs)
         if (round > 0) {
-          samples[index].push(ms)
+          samples[index].push(timing)
         }
       }
     }
-    const [baselineMs, candidateMs] = samples.map(median)
-    console.log(JSON.stringify({ delayMs, baselineMs, candidateMs, speedup: baselineMs / candidateMs, samples }))
+    const summaries = samples.map(timings => ({
+      greetingMs: median(timings.map(timing => timing.greetingMs)),
+      orientationMs: median(timings.map(timing => timing.orientationMs)),
+      usableMs: median(timings.map(timing => timing.usableMs))
+    }))
+    const [baseline, candidate] = summaries
+    console.log(JSON.stringify({ delayMs, baseline, candidate, speedup: baseline.usableMs / candidate.usableMs, samples }))
   }
 } finally {
   await browser.close()

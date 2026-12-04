@@ -399,7 +399,7 @@ For already-authorized sources the first-run panel sends the eligible choices to
 
 | Measured Desktop path | Before | After | Speedup |
 | --- | ---: | ---: | ---: |
-| Paid ChatGPT detected, navigation through orientation dismissal to visible automatic welcome | 1,794 ms | 531 ms | 3.38× |
+| Paid ChatGPT detected, navigation to rendered automatic welcome | 1,794 ms | 531 ms | 3.38× |
 | Enable five already-authorized sources and return their confirmed native settings | 169 ms | 34 ms | 4.95× |
 
 The browser comparison used the renderer at `dce80421` and the candidate, fresh Chromium profiles, one warm-up and seven measured launches per build in alternating order. A fixture delayed the lower-priority account subscription lookup by 1,200 ms. Both builds selected the same Codex Sol model and displayed the fixture assistant's own welcome. These timings cover Desktop orchestration under that delay. Identity-provider latency, human consent time and live inference are outside the measurement.
@@ -436,4 +436,12 @@ Build `matrix-playground.html` as a Vite entry from each revision. From the Desk
 node scripts/bench-first-run-welcome.mjs BASELINE_BUILD CANDIDATE_BUILD CHROMIUM_EXECUTABLE
 ```
 
-The benchmark prints both sets of samples and their medians. It blocks network requests, checks that both builds select Codex Sol, and measures navigation through orientation dismissal to a visible welcome. It alternates the two builds and discards the first run of each. Against `dce80421`, the renderer at `b09c39d3` took **1,802 ms before and 499 ms after** with the 1,200 ms fallback lookup delay (**3.61×**). With no added delay, the medians were **514 ms and 500 ms**. These are renderer fixture timings.
+The benchmark prints both sets of samples and their medians. It blocks network requests, checks that both builds select Codex Sol, alternates the builds, and discards the first run of each. The earlier version counted a greeting that rendered beneath the orientation overlay. This version records rendering and overlay dismissal independently. Time to the usable welcome is the later of those two events in each run.
+
+| Fixture condition and endpoint | Baseline `dce80421` | Candidate `54ab68c2` | Speedup |
+| --- | ---: | ---: | ---: |
+| Slow account lookup, greeting rendered | 1,793 ms | 520 ms | 3.45× |
+| Slow account lookup, greeting usable | 1,793 ms | 1,307 ms | 1.37× |
+| Fast account lookup, greeting usable | 1,293 ms | 1,294 ms | 1.00× |
+
+The usable result includes time to reach and click Skip and the orientation handoff. These measurements describe the renderer fixture. The 3× target for the usable welcome remains open.
