@@ -492,3 +492,17 @@ An alternating local benchmark ran the actual controllers from `cbc5f986` and th
 | Saved policy with Macs and a cold capability cache | 408 ms | 205 ms | 1.99× |
 
 These figures cover the roster policy step. All 78 targeted native tests passed across execution policy, device names, roster recovery, welcome, and Google setup.
+
+### Keep the first-run Connections list inside the chat pane
+
+With the assistant's details open at 1,180 × 610, the empty transcript's grid grew beyond the 426 px chat viewport. The Connect buttons and source statuses were clipped at the right edge. The fixed-height grid also left rows behind the floating composer. The transcript now constrains the grid to the chat width and grows with the content. In the open first-run checklist, the scroll area ends above the composer. The group headings move above their rows in a narrow pane, and the footer can wrap.
+
+All 26 browser scenarios passed, including the new English and Vietnamese checks in light and dark mode. The new checks verify that the entire row stays in bounds, the composer leaves the scroll area clear, and both the ChatGPT and Settings controls receive pointer input. Twenty of the 22 existing Connections screenshots matched exactly. The two Vietnamese screenshots narrowed to the space available in the chat pane. All 57 focused renderer tests, lint, typecheck and the canonical build passed.
+
+### Reuse the verified production QA session
+
+One human CAPTCHA completed the disposable public signup. The mailbox received a real delivery check before the signup was submitted. The account passed email verification and Desktop received the OAuth callback in the isolated profile.
+
+The default assistant was admitted on the pinned QA runtime image. The signup sent two automatic welcome requests before the runtime started. The temporary seeder did not write the expected welcome metadata into the runtime profile, including after correcting its path scope. This run verified public signup and the Desktop handoff. It did not verify automatic welcome recovery on the production runtime.
+
+The executor's original seeder hash was restored. The runtime, backup timers, owner storage, scoped backup and escrow were removed. The temporary mailbox was removed, the QA model key was retired, and the provider recorded zero inference usage. The final audit found no active QA runtime, key, admission window or cleanup schedule. The isolated signed-in Desktop profile was retained for follow-up checks.

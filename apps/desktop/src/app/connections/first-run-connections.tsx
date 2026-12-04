@@ -300,7 +300,7 @@ function Row({
 
 function Group({ children, label }: { children: ReactNode; label: string }) {
   return (
-    <div className="grid grid-cols-[6rem_minmax(0,1fr)] [&+&]:mt-1 [&+&]:border-t [&+&]:border-(--ak-line) [&+&]:pt-1" data-atum-first-run-group>
+    <div className="grid grid-cols-[6rem_minmax(0,1fr)] @max-xs:grid-cols-1 [&+&]:mt-1 [&+&]:border-t [&+&]:border-(--ak-line) [&+&]:pt-1" data-atum-first-run-group>
       <h3 className="pt-2.5 text-[0.875rem] leading-5 font-normal text-(--atum-ink-muted)">{label}</h3>
       <ul className="flex min-w-0 flex-col">{children}</ul>
     </div>
@@ -422,6 +422,7 @@ export function firstRunEffectivePresentation(
  */
 export function FirstRunConnections(props: Parameters<typeof AccountFirstRunConnections>[0]) {
   const accountVersion = useStore($firstRunAccountVersion)
+
   return <AccountFirstRunConnections key={accountVersion} {...props} />
 }
 
@@ -644,7 +645,7 @@ function AccountFirstRunConnections({
   return (
     <section
       aria-label={copy.header}
-      className={cn('w-full border-y border-(--ak-line) py-(--ak-s2) text-start', className)}
+      className={cn('@container w-full border-y border-(--ak-line) py-(--ak-s2) text-start', className)}
       data-atum-first-run-connections
       ref={list}
     >
@@ -685,8 +686,8 @@ function AccountFirstRunConnections({
         </Group>
       )}
       {/* The foot: the cloud line, Skip the rest while rows are open, and the one short link to where the same rows live for good. */}
-      <div className="flex items-center gap-(--ak-s2) px-2 pt-(--ak-s2)">
-        <span className="min-w-0 flex-1 truncate text-[0.75rem] leading-4 text-(--atum-ink-muted)" role={sources.failed ? 'status' : undefined}>
+      <div className="flex items-center gap-(--ak-s2) px-2 pt-(--ak-s2) @max-xs:flex-wrap">
+        <span className="min-w-0 flex-1 truncate text-[0.75rem] leading-4 text-(--atum-ink-muted) @max-xs:basis-full" role={sources.failed ? 'status' : undefined}>
           {sources.failed ? copy.failed : sources.rows.length > 0 ? copy.cloudLine(assistantName) : null}
         </span>
         {open && (

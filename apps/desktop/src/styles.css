@@ -1676,6 +1676,13 @@ code {
   overflow-anchor: none;
 }
 
+/* The open onboarding list is a form. Keep its scroll area above the composer so
+   the rows can be read and clicked throughout the scroll. Regular chat still floats. */
+[data-slot='aui_thread-viewport']:has(> [data-slot='aui_thread-content'] > [data-matrix-first-run] [data-atum-first-run-connections='true']) {
+  max-height: max(0px, calc(100% - var(--atum-dock-height, 0px)));
+  --thread-empty-dock-clearance: 0px;
+}
+
 [data-slot='aui_thread-viewport'][data-following='false'],
 [data-slot='aui_thread-viewport'][data-editing='true'] {
   overflow-anchor: auto;
