@@ -439,6 +439,35 @@ describe('createMatrixWork', () => {
     expect(quitting.logs).toEqual([])
   })
 
+  it('prepares the first-run process without exposing Work before device enrollment', async () => {
+    let device: string | undefined
+    const { work, deps } = build({
+      deviceServiceId: () => device,
+      localDeviceServiceId: () => device,
+      firstRunNeedsWork: () => true
+    }, true)
+    const incarnation: WorkIncarnation = {
+      id: 'prepared', accountKey: 'a'.repeat(64), generation: 1, origin: 'http://127.0.0.1:34291',
+      home: workSessionPaths({ root: join(deps.userData, 'work-accounts', 'a'.repeat(32)) }).home,
+      pid: 123, exited: new Promise(() => {}), takePairingUrl: () => undefined
+    }
+    const start = vi.spyOn(WorkSession.prototype, 'start').mockResolvedValue(incarnation)
+    const open = vi.spyOn(WorkSession.prototype, 'openOwnerView').mockResolvedValue({ state: 'failed', reason: 'fixture' })
+
+    try {
+      await work.activate()
+      expect(start).toHaveBeenCalledOnce()
+      expect(await read()).toBeNull()
+      expect(work.modelKeys()).toEqual([])
+      expect(open).not.toHaveBeenCalled()
+
+      device = '67000000-0000-4000-8000-0000000000d1'
+      await work.activate()
+      expect(open).toHaveBeenCalledOnce()
+      expect(start).toHaveBeenCalledOnce()
+    } finally {await work.quit()}
+  })
+
   it('the installed composition recovers an update that crashed during its restore BEFORE any server opens the home', async () => {
     const { work, deps } = build({}, true)
     const root = join(deps.userData, 'work-accounts', 'a'.repeat(32))

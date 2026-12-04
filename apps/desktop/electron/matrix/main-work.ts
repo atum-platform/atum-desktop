@@ -47,7 +47,7 @@ import { createOwnerRelay } from '../work/surface/relay'
 
 import type { WorkDeliverables } from './work-deliverable'
 import { WorkDeliverableHost } from './work-deliverable-host'
-import { MatrixWorkLifecycle, type WorkAccount, workAccountFor } from './work-lifecycle'
+import { MatrixWorkLifecycle, type WorkAccount, workAccountFor, workOwnerFor } from './work-lifecycle'
 
 // The Matrix composition's Work (self-work slice A, lane W). Everything Work needs from the Matrix window is a port
 // here, so this file holds no account logic of its own: it builds the app-wide objects once (host, session,
@@ -327,15 +327,23 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   let startingUpdate = Boolean(deps.plannedUpdate)
-  const account = (): WorkAccount | undefined =>
-    deps.closing() || (startingUpdate && deps.scope()?.accountKey !== deps.plannedUpdate?.work?.accountKey)
-      ? undefined
-      : workAccountFor({
-          scope: deps.scope(),
-          ownerPrincipal: sameScope(deps.scope()) ? owner?.principal : undefined,
-          deviceServiceId: deps.deviceServiceId(),
-          rootFor
-        })
+  const ownerInput = () => {
+    const scope = deps.scope()
+    return {
+      scope: deps.closing() || (startingUpdate && scope?.accountKey !== deps.plannedUpdate?.work?.accountKey) ? null : scope,
+      ownerPrincipal: sameScope(scope) ? owner?.principal : undefined,
+      rootFor
+    }
+  }
+  const account = () => workAccountFor({ ...ownerInput(), deviceServiceId: deps.deviceServiceId() })
+  let lifecycle: MatrixWorkLifecycle
+  const runtimeAccount = (): WorkAccount | undefined => {
+    const enrolled = account()
+    if (enrolled) {return enrolled}
+    const preparing = lifecycle?.preparingAccount()
+    const verified = workOwnerFor(ownerInput())
+    return preparing && verified?.key === preparing.key && verified.generation === preparing.generation ? preparing : undefined
+  }
 
   let connector: ConnectorHttp | undefined
   let connectorLifetime: AbortController | undefined
@@ -351,7 +359,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   const prepareConnector = async (signal: AbortSignal) => {
-    const bound = account()
+    const bound = runtimeAccount()
 
     if (bound) {
       closeConnector()
@@ -360,11 +368,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       connectorLifetime = lifetime
       const connectorSignal = AbortSignal.any([signal, lifetime.signal])
 
-      const current = () => {
-        const active = account()
-
-        return !connectorSignal.aborted && active?.key === bound.key && active.generation === bound.generation
-      }
+      const matches = (active: WorkAccount | undefined) =>
+        !connectorSignal.aborted && active?.key === bound.key && active.generation === bound.generation
+      const current = () => matches(account())
 
       const secret = randomBytes(32).toString('base64url')
 
@@ -390,7 +396,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       try {
         endpoint = await candidate.start()
       } catch {
-        const stillCurrent = current()
+        const stillCurrent = matches(runtimeAccount())
 
         lifetime.abort()
         await candidate.close()
@@ -404,7 +410,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         return
       }
 
-      if (!current()) {
+      if (!matches(runtimeAccount())) {
         lifetime.abort()
         await candidate.close()
         throw new Error('work_account_changed')
@@ -574,10 +580,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     },
     resources: deps.resources,
     compileCache: compileCache.directoryFor,
-    account,
+    account: runtimeAccount,
     gatewayEnvironment: () => {
       const baseUrl = deps.model.baseUrl()
-      const active = account()
+      const active = runtimeAccount()
 
       if (!baseUrl || !active) {
         throw new Error('work_model_unavailable')
@@ -612,7 +618,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       document: value => deliverables.learningDocument(owner, value),
       current: () => !deps.closing() && current()
     }),
-    deliverableMessage: (owner, message, current, signal) => deliverables.message(owner, message, current, signal),
+    deliverableMessage: (owner, message, current, signal) =>
+      account() ? deliverables.message(owner, message, current, signal) : Promise.resolve(undefined),
     deliverableStatus: (owner, identity) => deliverables.status(owner, identity),
     openDeliverable: (owner, identity, current) => deliverables.open(owner, identity, current)
   })
@@ -707,7 +714,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   host.registerOwnerPreload()
 
   const session = new WorkSession({
-    account,
+    account: runtimeAccount,
     plannedUpdate: active => !resumed && active.key === deps.plannedUpdate?.work?.accountKey ? deps.plannedUpdate.selection : undefined,
     host: host.forResources(deps.resources),
     authTools: paths => host.authTools(paths),
@@ -895,8 +902,30 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   }
 
   const runtimeStaged = () => existsSync(join(deps.resources, 'work-runtime', 't3')) && existsSync(deps.workPreload)
-  const lifecycle = new MatrixWorkLifecycle({
+  const retireHome = (bound: WorkAccount) => existsSync(workSessionPaths(bound).home)
+    ? session.retire(bound, 'sign-out').then(() => undefined)
+    : host.stop()
+  lifecycle = new MatrixWorkLifecycle({
     account,
+    prepareFirstRun: current => {
+      if (!deps.firstRunNeedsWork?.() || deps.localDeviceServiceId() || startingUpdate || updatePrepared ||
+          !runtimeStaged() || !deps.model.baseUrl()) {return undefined}
+
+      const candidate = workOwnerFor(ownerInput())
+      if (!candidate) {return undefined}
+      if (current?.key === candidate.key && current.generation === candidate.generation) {return current}
+      // A fresh Work home has no saved threads or routines that could resume before admission.
+      return existsSync(workSessionPaths(candidate).work) ? undefined : candidate
+    },
+    startFirstRun: () => {
+      if (host.enabled()) {void session.start().catch(() => deps.log('[atum-work] first_run_prepare_failed'))}
+    },
+    retireFirstRun: bound => {
+      stopT3Mcp()
+      modelKeys.forget()
+      closeConnector()
+      return retireHome(bound)
+    },
     // A build without the staged runtime or the owner-view preload cannot run Work: draw nothing rather than an entry
     // that fails on click. Proxy availability belongs to runtime startup, not discovery.
     prepare: async () => {
@@ -916,11 +945,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         clearT3Mcp(bound, deviceServiceId && !revokedDevices.has(deviceServiceId) ? deviceServiceId : undefined),
         withdrawPlanFacts(bound, deviceServiceId)
       ])
-      if (existsSync(workSessionPaths(bound).home)) {
-        await session.retire(bound, 'sign-out')
-      } else {
-        await host.stop()
-      }
+      await retireHome(bound)
     },
     quit: () => host.stop(),
     attach: value => surface.attach(value),
@@ -1034,7 +1059,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       resumed = true
       startingUpdate = false
     },
-    modelKeys: () => modelKeys.keys(),
+    modelKeys: () => {
+      const keys = modelKeys.keys()
+      return account() ? keys : []
+    },
     modelRoute: () => account() ? 'open' : 'refused'
   }
 }

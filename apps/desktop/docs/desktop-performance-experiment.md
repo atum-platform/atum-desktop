@@ -865,3 +865,18 @@ Three fresh local signups per revision compared `2073096e` with the candidate us
 The final build verified its device after **1,845 ms**, saved Codex Sol after **5,718 ms**, and reached the interactive welcome after **9,360 ms**. A separate probe verified both concurrent native signatures with disposable Secure Enclave keys. The focused suites passed 2,149 native tests and 173 renderer tests. Ten opt-in native tests skipped. The disposable signup services, database, TLS proxy, profiles and signing fixtures were removed.
 
 The canonical Desktop build, typecheck and changed-file lint passed.
+
+### Prepare Work while a new Mac enrolls
+
+For a verified first-run owner with a fresh Work home, Desktop now starts the private runtime through the existing Work session recovery path while Mac enrollment is pending. Enrollment authorizes the owner view, connector requests, model routing and plan publication. The surface reuses the same startup after enrollment. An unadmitted startup expires after the existing 15-second welcome budget. Sign-out and account replacement retire it through the same lifecycle.
+
+Three fresh local signups per revision compared `877335af` with the candidate. The fixture requested device admission 4.5 seconds after the native Matrix callback and used the same simulated ChatGPT Plus login. In all three candidate runs, the Work listener was ready before the admission request. Every candidate kept the Work view hidden before admission. Both versions saved Codex Sol before sending one opening and rendered a single correlated interactive welcome.
+
+| Median from the Matrix callback | Before | After |
+| --- | ---: | ---: |
+| Codex Sol selection saved | 11,509 ms | 8,874 ms |
+| Interactive welcome | 12,628 ms | 9,636 ms |
+
+Interactive timings were **12,044, 12,628 and 13,497 ms** before and **9,591, 9,636 and 9,760 ms** after. The median fell **24%** in this delayed-admission fixture. The production admission path and overall 3× target remain open.
+
+The final build repeated the delayed admission, exposed zero Work model keys before admission, and delivered one Codex welcome. With admission withheld, the fixture observed the private Work process exit, the view stayed hidden, and Desktop delivered one Atum welcome with no paid-plan writes. All 2,164 focused native tests passed, with ten opt-in cases skipped. The canonical build, typecheck and changed-file lint passed. The disposable signup services and profiles were removed.
