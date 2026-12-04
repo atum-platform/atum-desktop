@@ -427,3 +427,13 @@ One test switches accounts with a Mac permission outstanding and verifies that t
 The runtime candidate repeated the production ordering against local MAS and Synapse. A new owner joined the default assistant’s private room and sent the welcome intent and its retry before the assistant started. On its first sync the candidate dispatched the latest intent once through the normal Matrix dispatcher. The owner observed one fixture reply linked to that event. A separate SQLite restart test interrupted the process after it saved the batch and before dispatch, then verified recovery with both rooms’ original event boundaries intact.
 
 This verifies delivery through cold first sync with a deterministic reply handler. Production acceptance still requires the matching provisioning code and runtime image, followed by a fresh signup displaying the automatic welcome without a reload. The local test used no paid inference and the VM was stopped.
+
+### Repeatable welcome benchmark
+
+Build `matrix-playground.html` as a Vite entry from each revision. From the Desktop workspace, run the benchmark against the two build directories using the same Chromium executable.
+
+```sh
+node scripts/bench-first-run-welcome.mjs BASELINE_BUILD CANDIDATE_BUILD CHROMIUM_EXECUTABLE
+```
+
+The benchmark prints both sets of samples and their medians. It blocks network requests, checks that both builds select Codex Sol, and measures navigation through orientation dismissal to a visible welcome. It alternates the two builds and discards the first run of each. Against `dce80421`, the renderer at `b09c39d3` took **1,802 ms before and 499 ms after** with the 1,200 ms fallback lookup delay (**3.61×**). With no added delay, the medians were **514 ms and 500 ms**. These are renderer fixture timings.
