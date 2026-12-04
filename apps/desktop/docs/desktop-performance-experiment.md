@@ -445,3 +445,11 @@ The benchmark prints both sets of samples and their medians. It blocks network r
 | Fast account lookup, greeting usable | 1,023 ms | 1,028 ms | 0.99× |
 
 The automation clicked Skip about 489–515 ms after navigation. The orientation handoff took 523–524 ms from click to overlay removal, consistent with the 520 ms transition budget. These measurements describe the renderer fixture. The 3× target for the usable welcome remains open.
+
+### Defer the terminal runtime until a terminal opens
+
+The first-run renderer used to load xterm and its fit addon along with the lightweight controls for terminal offers. The pane now loads the same runtime when it opens. A read for the selected terminal waits for its initial backlog, and closing the pane during import cancels setup. The existing pane, read-only behavior and transcript handling remain in place.
+
+The playground build manifest showed **421 KB less initial JavaScript** than `d32712b4` across the entry and its static imports. With no lookup delay, median time to the usable welcome fell from **1,029 ms to 1,005 ms**. With a 1,200 ms lookup delay it fell from **1,046 ms to 1,034 ms**. Each condition used seven measured fresh profiles per build in alternating order. Treat the timing change as modest. The orientation handoff stayed near 524 ms.
+
+All 45 terminal and workbench tests passed, including an immediate read and closure during import. The canonical build, changed-file lint, typechecking, and the fresh Electron sign-in test passed. The production renderer emitted xterm as a separate chunk.
