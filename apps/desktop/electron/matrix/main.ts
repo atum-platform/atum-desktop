@@ -11695,7 +11695,7 @@ function hireTargetLive(assistantId: string): boolean | undefined {
   return matrixScopedHireTargetLive(hireRoster, account.appScope(), assistantId)
 }
 
-function syncAgents(): Promise<MatrixReadinessCheck> {
+function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadinessCheck> {
   if (!config.domain || closing) {
     return Promise.resolve(readinessPass)
   }
@@ -11718,6 +11718,11 @@ function syncAgents(): Promise<MatrixReadinessCheck> {
 
       if (result.state === 'failed') {
         throw new Error('matrix_agent_roster_unavailable')
+      }
+
+      // Startup can read the roster early. Mac Access attaches its service before roster reconciliation dials it.
+      if (beforeReconciliation) {
+        await beforeReconciliation
       }
 
       // The roster is authoritative only for the account/domain-grant generation that
@@ -17516,6 +17521,9 @@ async function configureManagedModelLocked(
 async function startSdk() {
   await startHost('human')
 
+  const human = hosts.get('human')
+  const live = () => !closing && hosts.get('human') === human && !account.sessionEnded() && !account.signOutPending()
+
   if (account.identity()) {
     // Reconcile account gates; only pending OFF choices keep retrying with bounded backoff.
     sourceGateSync?.reconcile()
@@ -17524,30 +17532,47 @@ async function startSdk() {
     void cloudEnrollments?.sweepRevocations(AbortSignal.timeout(30_000))
   }
 
-  if (account.identity() && !account.sessionEnded() && !account.signOutPending()) {
-    await deviceBootstrap?.accountReady(deviceLaunch).catch(() => console.warn('[Device] service not running'))
+  const deviceReady = account.identity() && live()
+    ? deviceBootstrap?.accountReady(deviceLaunch).catch(() => console.warn('[Device] service not running'))
+    : undefined
+
+  const localReady = Promise.resolve(deviceReady).then(() => {
+    if (live()) {
+      brainActive = true
+      syncLocalBrain(state.identity, true)
+    }
+  })
+
+  const readRoster = () => {
+    setAgentRosterReadiness('loading')
+    publish(state)
+    agentRoster.request()
+
+    return syncAgents(localReady)
   }
 
-  brainActive = true
-  syncLocalBrain(state.identity, true)
+  // On an existing account the root slot may no longer be the product default.
+  // Read the authoritative role even if that slot cannot start its SDK.
+  const earlyScope = config.domain && human && live() ? account.appScope() : null
+  await Promise.all([localReady, earlyScope ? readRoster() : undefined])
 
-  if (config.domain && hosts.has('human')) {
-    // On an existing account the root slot may no longer be the product default.
-    // Read the authoritative role even if that slot cannot start its SDK.
-    if (account.appScope()) {
-      setAgentRosterReadiness('loading')
-      publish(state)
-      agentRoster.request()
-      await syncAgents()
+  if (!config.domain || !human || !live()) {
+    return
+  }
+
+  const scope = account.appScope()
+
+  if (scope && (scope.accountKey !== earlyScope?.accountKey || scope.generation !== earlyScope?.generation)) {
+    await readRoster()
+  }
+
+  try {
+    if (live() && !unusedRoot()) {
+      await startHost('agent')
     }
-
-    try {
-      if (!unusedRoot()) {
-        await startHost('agent')
-      }
-    } catch {
-      // Agent/domain failure must not relabel or stop a healthy Matrix account.
-      // Enrollment metadata is not reader readiness; execution remains disabled.
+  } catch {
+    // Agent/domain failure leaves the healthy Matrix account in place.
+    if (live()) {
       await stopHost('agent')
     }
   }

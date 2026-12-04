@@ -522,3 +522,9 @@ During a fresh sign-in, an identity can arrive before Desktop knows whether the 
 Automatic account sync waits for a local policy before importing it. It uses an active assistant from an available roster with the same account and generation. An explicit switch still reads the current roster before applying its versioned write. The regression tests cover the wait, an empty roster, a stale roster, and the explicit switch path.
 
 An alternating fixture measured the actual controller after the initial roster was available. With a 120 ms simulated roster read and 60 ms per source-gate operation, the median import was **309 ms before and 186 ms after** across five measured runs per version. Both imported the same first-run settings and confirmed the result. All 77 targeted native tests and 42 renderer tests passed, together with the canonical build, typecheck and changed-file lint.
+
+### Read the assistant roster while Mac Access starts
+
+Desktop used to wait for the Mac device service before requesting the signed-in account's roster. With the account grant available, it now starts both at once. The fetched roster still waits for Mac Access and local account activation before reconciling device connections or assistant custody. A grant that arrives during startup triggers a read for its current generation. An SDK host replacement or sign-out prevents a stale launch from activating local state or starting the assistant.
+
+A local benchmark ran the actual Desktop startup and roster functions from `79757964` and the candidate with 150 ms simulated latency in each of the device and roster dependencies. Across five measured runs per version, median time to publish the ready roster went from **303 ms to 152 ms**. Both variants asserted that reconciliation and agent startup followed device readiness. All 57 focused native tests passed, along with the canonical build, typecheck, and changed-file lint error checks.
