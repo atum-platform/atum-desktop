@@ -178,6 +178,43 @@ describe('Desktop cold startup', () => {
   })
 })
 
+it.each([
+  { name: 'managed', roster: [{ principal: 'managed', status: 'active', runtime: 'hermes' }], waits: false },
+  { name: 'mixed', roster: [{ principal: 'managed', status: 'active', runtime: 'hermes' }, { principal: 'legacy', status: 'active' }], waits: true }
+])('primes every policy and waits only when the $name roster needs it', async ({ roster, waits }) => {
+  let finishPolicies!: () => void
+  const policyReads = new Promise<void>(resolve => { finishPolicies = resolve })
+  const scope = { accountKey: 'owner', generation: 1 }
+  const retain = vi.fn(() => policyReads)
+  // Stop at the generation recheck after the policy gate. No runtime effects are needed in this test.
+  const isCurrent = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+
+  const context = {
+    config: { domain: {} }, closing: false, agentsSync: undefined, state: {},
+    account: { appScope: () => scope },
+    agentRosterReadiness: { state: 'ready' }, publish: vi.fn(), readinessPass: true,
+    agentRoster: { sync: async () => ({ state: 'synced', roster, scope }), isCurrent, request: vi.fn() },
+    executionPolicies: { retain }, reconcileMacSourceGates: vi.fn()
+  }
+
+  const pending = mainFunction('syncAgents', context)()
+
+  try {
+    await vi.waitFor(() => expect(retain).toHaveBeenCalledExactlyOnceWith(roster.map(agent => agent.principal)))
+
+    if (waits) {
+      expect(isCurrent).toHaveBeenCalledTimes(1)
+    } else {
+      await vi.waitFor(() => expect(isCurrent).toHaveBeenCalledTimes(2))
+    }
+  } finally {
+    finishPolicies()
+    await pending
+  }
+
+  expect(isCurrent).toHaveBeenCalledTimes(2)
+})
+
 it('requires the hub only for authenticated legacy roster agents, including mixed accounts', () => {
   const scope = { accountKey: 'owner', generation: 1 }
   const context = { account: { appScope: () => scope }, hireRoster: undefined as unknown }

@@ -11740,7 +11740,15 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
       const { roster } = result
       // Source gates are account-wide. Use the roster we already fetched and keep this off the readiness path.
       reconcileMacSourceGates(result)
-      await executionPolicies?.retain(roster.filter(agent => agent.status === 'active').map(agent => agent.principal))
+      const active = roster.filter(agent => agent.status === 'active')
+      const policyReads = executionPolicies?.retain(active.map(agent => agent.principal))
+
+      if (active.some(agent => agent.runtime !== 'hermes')) {
+        await policyReads
+      } else {
+        // Managed hosts own execution placement. These policies still populate the settings view.
+        void policyReads?.catch(() => console.warn('[Matrix] execution policies unavailable'))
+      }
 
       // Policy reads are bounded but asynchronous. Re-check the roster/account generation before
       // either source can mutate runtime custody for a person who has since signed out or switched.

@@ -505,7 +505,7 @@ One human CAPTCHA completed the disposable public signup. The mailbox received a
 
 The default assistant was admitted on the pinned QA runtime image. The signup sent two automatic welcome requests before the runtime started. The temporary seeder did not write the expected welcome metadata into the runtime profile, including after correcting its path scope. This run verified public signup and the Desktop handoff. It did not verify automatic welcome recovery on the production runtime.
 
-The executor's original seeder hash was restored. The runtime, backup timers, owner storage, scoped backup and escrow were removed. The temporary mailbox was removed, the QA model key was retired, and the provider recorded zero inference usage. The final audit found no active QA runtime, key, admission window or cleanup schedule. The isolated signed-in Desktop profile was retained for follow-up checks.
+The executor's original seeder hash was restored. The runtime, backup timers, owner storage, scoped backup and escrow were removed. The temporary mailbox was removed, the QA model key was retired, and the provider recorded zero inference usage. The final audit found no active QA runtime, key, admission window or cleanup schedule. The exact assistant Matrix session was revoked and verified in the authentication service. The isolated signed-in Desktop profile was retained for follow-up checks.
 
 ### Verify the release seeder and recognize the welcome reply
 
@@ -528,3 +528,9 @@ An alternating fixture measured the actual controller after the initial roster w
 Desktop used to wait for the Mac device service before requesting the signed-in account's roster. With the account grant available, it now starts both at once. The fetched roster still waits for Mac Access and local account activation before reconciling device connections or assistant custody. A grant that arrives during startup triggers a read for its current generation. An SDK host replacement or sign-out prevents a stale launch from activating local state or starting the assistant.
 
 A local benchmark ran the actual Desktop startup and roster functions from `79757964` and the candidate with 150 ms simulated latency in each of the device and roster dependencies. Across five measured runs per version, median time to publish the ready roster went from **303 ms to 152 ms**. Both variants asserted that reconciliation and agent startup followed device readiness. All 57 focused native tests passed, along with the canonical build, typecheck, and changed-file lint error checks.
+
+### Publish the managed roster while policy settings load
+
+For an entirely managed roster, cloud placement comes from the authenticated roster and the host retains execution custody. Desktop now publishes roster readiness while execution policy requests populate the settings view. Rosters with a legacy assistant continue to wait for policy because that policy can determine whether this Mac keeps a local runtime.
+
+The local startup fixture used 150 ms each for the roster read and Mac Access startup, with five measured runs per version. Compared with `8e2ca3a5`, the median time to the ready roster went from **354 ms to 153 ms** with a 200 ms simulated policy read and from **603 ms to 152 ms** with a 450 ms simulated policy read. Both variants requested the same policies. All 75 focused native tests passed, including the managed and mixed roster regressions. The canonical build, typecheck, and changed-file lint error checks passed.
