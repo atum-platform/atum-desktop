@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { $firstRunAutoEnabled, $firstRunPlanSettled } from '@/app/connections/first-run-store'
 import { $work } from '@/app/work/store'
@@ -31,12 +31,13 @@ export function FirstRunGreetingSender({
   const pending = useRef(enrollmentPending)
   const refresh = useRef<() => void>(undefined)
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     pending.current = enrollmentPending
     refresh.current?.()
   }, [enrollmentPending])
 
-  useLayoutEffect(() => {
+  // Passive useEffect runs after App's useFirstRunAutoPick useLayoutEffect binds the account.
+  useEffect(() => {
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let unsubscribe: (() => void) | undefined
