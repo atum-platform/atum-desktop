@@ -711,3 +711,11 @@ Work now captures the login-shell PATH while it prepares its connector. The supe
 Five alternating fresh profiles per version used packaged Work 0.1.26 and injected 450 ms into each of the two setup steps. Compared with `49961dca`, median time for both steps fell from **1,251 ms to 789 ms**, and time to the verified Work listener fell from **3,266 ms to 2,778 ms**. A separate test stopped Work while a two-second login-shell command was running. Retirement took **2,037 ms before and 31 ms after**.
 
 The packaged runtime restarted successfully with a fresh PATH capture after cancellation. All 301 focused Work and Desktop composition tests passed, including the real shell termination check. The canonical build, typecheck and changed-file lint passed. The disposable profiles and runtime overlays were removed.
+
+### Confirm a hosted Google grant that arrives after focus
+
+Returning to Desktop during the hosted Google token exchange can yield a disconnected status before the grant is recorded. The Connections row restores Connect on that first status, then rechecks the existing account status in the background. It makes at most four additional reads within its 16-second observation window. A confirmed grant enables the source through the existing consent path. A new Connect attempt, Skip, closing the list or changing accounts invalidates the earlier recheck.
+
+The regression test reproduced an early disconnected reply that previously left the Google source off. In built Chromium fixtures, a grant recorded 120 ms after focus was confirmed and applied after **259 ms in English** and **261 ms in Vietnamese**, with one browser open and one source write. The denial fixture kept Connect available. The pre-connection Google rows matched pixel for pixel in the 1,180 × 610 light and dark fixtures.
+
+All 194 focused renderer tests passed, including the delayed grant, retry, account switch and unmount cases. The canonical build, typecheck and changed-file lint passed. The temporary renderer bundles were removed.

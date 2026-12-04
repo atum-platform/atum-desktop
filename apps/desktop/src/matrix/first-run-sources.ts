@@ -130,6 +130,28 @@ async function connectFirstRunGoogle(
   }
 }
 
+// Returning to Atum can precede the hosted token exchange. The Connect button
+// comes back immediately while these bounded status reads confirm a late grant.
+const GOOGLE_RETURN_RECHECK_DELAYS_MS = [250, 1_000, 4_000, 9_750]
+const GOOGLE_RETURN_RECHECK_WINDOW_MS = 16_000
+
+async function recheckFirstRunGoogle(bridge: MatrixGoogleConnectionBridge, signal: AbortSignal, current: () => boolean): Promise<boolean> {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(GOOGLE_RETURN_RECHECK_WINDOW_MS)])
+  for (const delayMs of GOOGLE_RETURN_RECHECK_DELAYS_MS) {
+    if (deadline.aborted || !current()) {return false}
+    const pause = AbortSignal.any([deadline, AbortSignal.timeout(delayMs)])
+    await new Promise<void>(resolve => pause.addEventListener('abort', () => resolve(), { once: true }))
+    if (deadline.aborted || !current()) {return false}
+
+    const result = await bridge.status().catch(() => undefined)
+    if (deadline.aborted || !current()) {return false}
+    if (firstRunGoogleConnected(result?.status)) {return true}
+    if (result?.status?.accountState === 'attention' || (result?.error && result.error !== 'network')) {return false}
+  }
+
+  return false
+}
+
 /**
  * The source rows of the one first-run Connections list (Google, then This Mac), from the same descriptor projection Settings
  * uses. Each row has its own Connect; macOS asks only from the row that needs it, one prompt at a time:
@@ -169,6 +191,7 @@ export function useFirstRunSources({
   /** Settles the Messages step once the person has answered Full Disk Access (granted, refused, or back in Atum). */
   const fullDiskSettle = useRef<(() => void) | null>(null)
   const googleAttempt = useRef<AbortController | null>(null)
+  const googleRecheck = useRef<AbortController | null>(null)
   const googleReadVersion = useRef(0)
   const [folderSettled, setFolderSettled] = useState(false)
   const [view, setView] = useState<MatrixAgentSourcesView | null>(null)
@@ -229,6 +252,8 @@ export function useFirstRunSources({
       live.current = false
       googleAttempt.current?.abort()
       googleAttempt.current = null
+      googleRecheck.current?.abort()
+      googleRecheck.current = null
       fullDiskSettle.current?.()
       fullDiskSettle.current = null
     }
@@ -352,6 +377,8 @@ export function useFirstRunSources({
 
       if (row.kind === 'google' && row.status !== 'ready' && !googleReady) {
         if (googleAttempt.current) {return}
+        googleRecheck.current?.abort()
+        googleRecheck.current = null
         const attempt = new AbortController()
         googleAttempt.current = attempt
         googleReadVersion.current++
@@ -367,6 +394,18 @@ export function useFirstRunSources({
         if (!firstRunGoogleConnected(result?.status)) {
           if (result?.status?.accountState === 'disconnected') {
             step(gate, undefined)
+            if (bridge.googleConnections) {
+              googleRecheck.current = attempt
+              const current = () => live.current && currentAccount() && !attempt.signal.aborted && googleRecheck.current === attempt
+              void recheckFirstRunGoogle(bridge.googleConnections, attempt.signal, current).then(async ready => {
+                if (!ready || !current()) {return}
+
+                await setGate(gate)
+                if (current()) {setHostedGoogleReady(true)}
+              }).catch(() => undefined).finally(() => {
+                if (googleRecheck.current === attempt) {googleRecheck.current = null}
+              })
+            }
           } else {
             step(gate, result?.error === 'cancelled' || result?.error === 'denied' ? 'denied' : 'unavailable')
           }
@@ -570,6 +609,8 @@ export function useFirstRunSources({
    * ("Not now").
    */
   const skipRest = useCallback(async () => {
+    googleRecheck.current?.abort()
+    googleRecheck.current = null
     setSkipped(new Set(rows.filter(row => row.state === 'connect').map(row => row.gate)))
     setWaitingFullDisk(null)
     settleFullDisk()

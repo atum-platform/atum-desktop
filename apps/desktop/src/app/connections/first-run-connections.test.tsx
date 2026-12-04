@@ -400,6 +400,70 @@ describe('the automatic pass', () => {
     expect(status).toHaveBeenCalledOnce()
   })
 
+  it('finishes a hosted Google connection whose grant arrives after the first focus read', async () => {
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [], sources: [{ kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }]
+    }
+    const disconnected = { status: { available: true, accountState: 'disconnected' as const, sources: [] } }
+    const ready = { status: { available: true, accountState: 'ready' as const, sources: [] } }
+    const connect = vi.fn(async () => disconnected)
+    const status = vi.fn().mockResolvedValueOnce(disconnected).mockResolvedValueOnce(disconnected).mockResolvedValue(ready)
+    const set = vi.fn(async () => ({ ...initial, gates: { ...initial.gates, google: true } }))
+    render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read: async () => initial, set },
+        googleConnections: { connect, status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+      googleAssistant={{ state: 'connect' }} /></I18nProvider>)
+    const row = within((await screen.findByText('Google', { exact: true })).closest('li')!)
+
+    fireEvent.click(row.getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(connect).toHaveBeenCalledOnce())
+    await act(async () => { fireEvent.focus(window) })
+
+    expect(row.getByRole('button', { name: 'Connect' })).toBeTruthy()
+    expect(set).not.toHaveBeenCalled()
+    await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith('google', true))
+    expect(status).toHaveBeenCalledTimes(3)
+    expect(connect).toHaveBeenCalledOnce()
+    expect(row.getByText('Connected')).toBeTruthy()
+  })
+
+  it.each(['retry', 'switch account', 'close'] as const)('discards an in-flight Google recheck on %s', async action => {
+    bindFirstRunAccount('@first:test')
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [], sources: [{ kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }]
+    }
+    const disconnected = { status: { available: true, accountState: 'disconnected' as const, sources: [] } }
+    const ready = { status: { available: true, accountState: 'ready' as const, sources: [] } }
+    let finish!: (result: typeof ready) => void
+    const pending = new Promise<typeof ready>(resolve => {finish = resolve})
+    const connect = vi.fn(async () => disconnected)
+    const status = vi.fn().mockResolvedValueOnce(disconnected).mockResolvedValueOnce(disconnected).mockReturnValue(pending)
+    const set = vi.fn(async () => ({ ...initial, gates: { ...initial.gates, google: true } }))
+    const view = render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read: async () => initial, set },
+        googleConnections: { connect, status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+      googleAssistant={{ state: 'connect' }} /></I18nProvider>)
+    const row = within((await screen.findByText('Google', { exact: true })).closest('li')!)
+    fireEvent.click(row.getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(connect).toHaveBeenCalledOnce())
+    await act(async () => { fireEvent.focus(window) })
+    await waitFor(() => expect(status).toHaveBeenCalledTimes(3))
+
+    if (action === 'retry') {
+      fireEvent.click(row.getByRole('button', { name: 'Connect' }))
+      await waitFor(() => expect(connect).toHaveBeenCalledTimes(2))
+    } else if (action === 'switch account') {
+      act(() => bindFirstRunAccount('@second:test'))
+    } else {
+      view.unmount()
+    }
+
+    await act(async () => { finish(ready); await pending })
+    expect(set).not.toHaveBeenCalled()
+  })
+
   it('never imports the browser by itself, and never reconnects a row the person skipped', () => {
     expect(firstRunAutoConnectable({ kind: 'browser', state: 'connect', status: 'ready' }, all)).toBe(false)
     expect(firstRunAutoConnectable({ kind: 'location', state: 'skipped' }, all)).toBe(false)
