@@ -37,6 +37,7 @@ function message(id: string, over: Partial<MatrixMessage> = {}): MatrixMessage {
 
 beforeEach(() => {
   resetWorkStoreForTests()
+  $work.set(null)
   resetFirstRunForTests()
   resetFirstRunGreetingForTests()
   window.localStorage.clear()
@@ -213,22 +214,62 @@ describe('first-run greeting intent', () => {
 
   it('keeps a pre-enrollment fallback pending until the current Work plan settles', async () => {
     vi.useFakeTimers()
-    const send = vi.fn(async () => {})
-    const props = { roomId: '!enrolling:local', seed: firstRunGreetingSeed('en'), send }
-    $work.set(null)
-    settleFirstRunPickForTests({ kind: 'atum' })
-    const view = render(<FirstRunGreetingSender {...props} enrollmentPending />)
-    expect(send).not.toHaveBeenCalled()
 
-    // The Mac registered, but Work has not attached to the window yet.
-    view.rerender(<FirstRunGreetingSender {...props} />)
-    await vi.advanceTimersByTimeAsync(FIRST_RUN_GREETING_WAIT_MS + 100)
-    expect(send).not.toHaveBeenCalled()
-    await act(async () => {$work.set({ view: 'starting', plansReady: false, protons: 'ok' })})
-    await act(async () => {$work.set({ view: 'ready', plansReady: true, planStatusRevision: 1, protons: 'ok' })})
-    expect(send).not.toHaveBeenCalled()
-    await act(async () => {settleFirstRunPickForTests({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' })})
-    expect(send).toHaveBeenCalledOnce()
+    try {
+      const send = vi.fn(async () => {})
+      const props = { roomId: '!enrolling:local', seed: firstRunGreetingSeed('en'), send }
+      $work.set(null)
+      settleFirstRunPickForTests({ kind: 'atum' })
+      const view = render(<FirstRunGreetingSender {...props} enrollmentPending />)
+      expect(send).not.toHaveBeenCalled()
+
+      // The pending snapshot covers both enrollment and the gap before Work attaches.
+      await vi.advanceTimersByTimeAsync(FIRST_RUN_GREETING_WAIT_MS + 100)
+      expect(send).not.toHaveBeenCalled()
+      await act(async () => {$work.set({ view: 'starting', plansReady: false, protons: 'ok' })})
+      view.rerender(<FirstRunGreetingSender {...props} />)
+      await act(async () => {$work.set({ view: 'ready', plansReady: true, planStatusRevision: 1, protons: 'ok' })})
+      expect(send).not.toHaveBeenCalled()
+      await act(async () => {settleFirstRunPickForTests({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' })})
+      expect(send).toHaveBeenCalledOnce()
+    } finally {vi.useRealTimers()}
+  })
+
+  it('waits for the first bridge read even when a free pick already settled', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const send = vi.fn(async () => {})
+      $work.set(undefined)
+      settleFirstRunPickForTests({ kind: 'atum' })
+      render(<FirstRunGreetingSender roomId="!unread:local" seed={firstRunGreetingSeed('en')} send={send} />)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(send).not.toHaveBeenCalled()
+
+      act(() => $work.set({ view: 'ready', plansReady: true, protons: 'ok' }))
+      expect(send).not.toHaveBeenCalled()
+      act(() => settleFirstRunPickForTests({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' }))
+      expect(send).toHaveBeenCalledOnce()
+    } finally {vi.useRealTimers()}
+  })
+
+  it.each([true, false])('updates the pending enrollment deadline without restarting it (clears: %s)', async clears => {
+    vi.useFakeTimers()
+
+    try {
+      const send = vi.fn(async () => {})
+      const props = { roomId: '!pending-transition:local', seed: firstRunGreetingSeed('en'), send }
+      const view = render(<FirstRunGreetingSender {...props} />)
+      await vi.advanceTimersByTimeAsync(1_000)
+      view.rerender(<FirstRunGreetingSender {...props} enrollmentPending />)
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
+      await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_WAIT_MS - 1_001)
+      expect(send).not.toHaveBeenCalled()
+
+      if (clears) {view.rerender(<FirstRunGreetingSender {...props} />)}
+      else {await vi.advanceTimersByTimeAsync(1)}
+      expect(send).toHaveBeenCalledOnce()
+    } finally {vi.useRealTimers()}
   })
 
   it('keeps the existing Work deadline when device enrollment never finishes', async () => {

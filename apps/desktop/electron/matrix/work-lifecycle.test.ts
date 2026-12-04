@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
+import { WORK_STARTUP_PLAN_READY_WAIT_MS, WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
 import type { WorkSurfaceParts } from '../work/surface'
 
 import { MatrixWorkLifecycle, type MatrixWorkLifecyclePorts, type WorkAccount, workAccountFor } from './work-lifecycle'
@@ -70,20 +70,25 @@ describe('MatrixWorkLifecycle', () => {
   })
 
   it('starts a private runtime once and attaches its view only after enrollment', async () => {
-    const { events, lifecycle, state } = lab(null, LUNA)
+    vi.useFakeTimers()
 
-    await lifecycle.activate()
-    await lifecycle.activate()
-    expect(events).toEqual(['warm'])
-    expect(lifecycle.boundAccount()).toBeUndefined()
-    expect(lifecycle.preparingAccount()).toEqual(LUNA)
+    try {
+      const { events, lifecycle, state } = lab(null, LUNA)
+      await lifecycle.activate()
+      await lifecycle.activate()
+      await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_WAIT_MS + 4_000)
+      expect(events).toEqual(['warm'])
+      expect(lifecycle.boundAccount()).toBeUndefined()
+      expect(lifecycle.preparingAccount()).toEqual(LUNA)
 
-    state.account = LUNA
-    await lifecycle.activate()
-    expect(events).toEqual(['warm', 'prepare', 'attach:k1'])
-    expect(lifecycle.preparingAccount()).toBeUndefined()
-    expect(lifecycle.boundAccount()).toEqual(LUNA)
-    await lifecycle.quit()
+      state.account = LUNA
+      await lifecycle.activate()
+      await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_READY_WAIT_MS)
+      expect(events).toEqual(['warm', 'prepare', 'attach:k1'])
+      expect(lifecycle.preparingAccount()).toBeUndefined()
+      expect(lifecycle.boundAccount()).toEqual(LUNA)
+      await lifecycle.quit()
+    } finally {vi.useRealTimers()}
   })
 
   it('retires a private runtime when this Mac remains unenrolled through the first-welcome wait', async () => {
@@ -92,7 +97,10 @@ describe('MatrixWorkLifecycle', () => {
     try {
       const { events, lifecycle } = lab(null, LUNA)
       await lifecycle.activate()
-      await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_WAIT_MS)
+      await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_READY_WAIT_MS - 1)
+      expect(events).toEqual(['warm'])
+      expect(lifecycle.boundAccount()).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
       expect(events).toEqual(['warm', 'retire-warm:k1.1'])
       expect(lifecycle.preparingAccount()).toBeUndefined()
     } finally {vi.useRealTimers()}
