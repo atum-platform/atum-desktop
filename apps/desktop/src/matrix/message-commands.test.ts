@@ -210,6 +210,7 @@ describe('reactions', () => {
 describe('typing', () => {
   it('lists who is typing, never you or someone you ignore', () => {
     const f = fixture()
+    vi.spyOn(f.room, 'getMyMembership').mockReturnValue('join')
 
     const member = (userId: string, typing: boolean, membership = 'join') =>
       ({ userId, typing, membership }) as unknown as ReturnType<Room['getMembers']>[number]
@@ -223,6 +224,18 @@ describe('typing', () => {
     ])
 
     expect(matrixTyping(f.room, owner, new Set(['@spam:test']))).toEqual([linh])
+  })
+
+  it('returns no typers once the signed-in account leaves the room', () => {
+    const f = fixture()
+    vi.spyOn(f.room, 'getMyMembership').mockReturnValue('leave')
+
+    const member = (userId: string, typing: boolean, membership = 'join') =>
+      ({ userId, typing, membership }) as unknown as ReturnType<Room['getMembers']>[number]
+
+    vi.spyOn(f.room, 'getMembers').mockReturnValue([member(linh, true)])
+
+    expect(matrixTyping(f.room, owner, new Set())).toEqual([])
   })
 
   it("tells a chat with people, and never your assistant's room", async () => {

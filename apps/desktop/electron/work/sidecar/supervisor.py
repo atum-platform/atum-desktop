@@ -1,5 +1,5 @@
 """Hold the Work home lock and retire children when Electron's pipe closes."""
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 import fcntl
 import hashlib
 import json
@@ -241,7 +241,7 @@ def seed_work_theme(settings_path, settings, theme, theme_bytes, digest):
         return False
     (directory / theme.name).write_bytes(theme_bytes)
     settings["defaultTheme"] = theme.stem
-    settings["defaultThemeSetAt"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    settings["defaultThemeSetAt"] = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     return True
 
 
