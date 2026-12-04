@@ -166,6 +166,35 @@ describe('This Mac reach-down row', () => {
     await waitFor(() => expect(ssh).toHaveBeenCalledWith('enable_remote_login'))
     await waitFor(() => expect(document.querySelector('[data-atum-first-run-row="mac-reach"]')!.getAttribute('data-atum-first-run-state')).toBe('ready'))
   })
+
+  it('shows localized manual Remote Login instructions instead of the generic subtitle when falling back to manual mode', async () => {
+    const ssh = vi.fn(async () => view('needs_remote_login'))
+
+    const ui = render(
+      <I18nProvider initialLocale="en">
+        <FirstRunConnections assistantName="Nova" connect={vi.fn()} nativeMac={{ ssh, confirmCommand: vi.fn() }} />
+      </I18nProvider>
+    )
+
+    const macRow = (await screen.findByText('Let Nova use this Mac')).closest('li')!
+    expect(within(macRow).getByText('Apps, files and terminal')).toBeTruthy()
+
+    fireEvent.click(within(macRow).getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(macRow.getAttribute('data-atum-first-run-state')).toBe('settings'))
+    expect(within(macRow).getByRole('button', { name: 'Open Settings' })).toBeTruthy()
+    expect(within(macRow).getByText('Turn on Remote Login in System Settings.')).toBeTruthy()
+    expect(within(macRow).queryByText('Apps, files and terminal')).toBeNull()
+
+    ui.unmount()
+    render(
+      <I18nProvider initialLocale="vi">
+        <FirstRunConnections assistantName="Nova" connect={vi.fn()} nativeMac={{ ssh, confirmCommand: vi.fn() }} />
+      </I18nProvider>
+    )
+    const viMacRow = (await screen.findByText('Cho Nova dùng máy Mac này')).closest('li')!
+    fireEvent.click(within(viMacRow).getByRole('button', { name: 'Kết nối' }))
+    expect(await within(viMacRow).findByText('Bật Đăng nhập từ xa trong Cài đặt hệ thống.')).toBeTruthy()
+  })
 })
 
 describe('the conversational ask row', () => {
@@ -701,5 +730,192 @@ describe('the automatic pass', () => {
     await sureDone
     expect(sshHung).toHaveBeenCalledWith('enable_remote_login')
     expect($firstRunAsk.get().phase).toBe('done')
+  })
+
+  it('wraps AskRow actions, never truncates cloud/Google notices, and stabilizes cloudLine before agentSources resolves', async () => {
+    resetFirstRunAsk()
+    let resolveSources!: (value: MatrixAgentSourcesView) => void
+    const pendingSources = new Promise<MatrixAgentSourcesView>(resolve => { resolveSources = resolve })
+
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [],
+      sources: [{ kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }]
+    }
+
+    render(
+      <I18nProvider initialLocale="en">
+        <FirstRunConnections
+          assistantName="Nova"
+          bridge={{ agentSources: { read: () => pendingSources, set: vi.fn() } }}
+          googleAssistant={{ state: 'connect' }}
+          learningOffered
+          presentation="ask"
+          usesAtumFree
+        />
+      </I18nProvider>
+    )
+
+    const sure = screen.getByRole('button', { name: 'Sure' })
+    expect(sure.parentElement?.className).toContain('flex-wrap')
+
+    // Cloud disclosure renders immediately while agentSources.read() is still pending (no vertical jump on settle).
+    const cloudLine = screen.getByText('Nova reads these from the cloud.')
+    expect(cloudLine.className).not.toContain('truncate')
+
+    await act(async () => {
+      resolveSources(initial)
+      await pendingSources
+    })
+    expect(screen.getByText('Nova reads these from the cloud.')).toBeTruthy()
+
+    await act(async () => { await runFirstRunSure() })
+    expect($firstRunAsk.get().phase).toBe('google')
+    const warning = window.document.querySelector('[data-matrix-google-free-warning]')!
+    expect(warning.textContent).toBe('Connecting Google pauses any assistant using Atum Free.')
+    expect(warning.className).not.toContain('truncate')
+  })
+
+  it('enables the Google source gate when accountState=ready alongside a recent google_account_mismatch notice and renders the notice separately', async () => {
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [],
+      sources: [{ kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }]
+    }
+
+    const disconnected = { status: { available: true, accountState: 'disconnected' as const, sources: [] } }
+
+    const readyWithMismatch = {
+      status: { available: true, accountState: 'ready' as const, accountNotice: 'google_account_mismatch' as const, sources: [] }
+    }
+
+    const readyClean = { status: { available: true, accountState: 'ready' as const, sources: [] } }
+    const connect = vi.fn(async () => readyWithMismatch)
+    const readStatus = vi.fn().mockResolvedValueOnce(disconnected).mockResolvedValue(readyClean)
+    const set = vi.fn(async () => ({ ...initial, gates: { ...initial.gates, google: true } }))
+
+    render(
+      <I18nProvider initialLocale="en">
+        <FirstRunConnections
+          bridge={{
+            agentSources: { read: async () => initial, set },
+            googleConnections: { connect, status: readStatus, disconnect: vi.fn(), setSourcePreferences: vi.fn() }
+          }}
+          googleAssistant={{ state: 'connect' }}
+        />
+      </I18nProvider>
+    )
+
+    const googleRow = (await screen.findByText('Google', { exact: true })).closest('li')!
+    fireEvent.click(within(googleRow).getByRole('button', { name: 'Connect' }))
+
+    await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith('google', true))
+    expect(await within(googleRow).findByText('Connected')).toBeTruthy()
+    expect(within(googleRow).getByText('This Google account isn’t the one connected to Atum.')).toBeTruthy()
+
+    // Once a clean status arrives without the refusal notice, the mismatch notice clears.
+    await act(async () => { fireEvent.focus(window) })
+    await waitFor(() => expect(within(googleRow).queryByText('This Google account isn’t the one connected to Atum.')).toBeNull())
+  })
+
+  it.each([
+    {
+      label: 'accountState=attention (reconnect)',
+      status: { available: true, accountState: 'attention' as const, sources: [] },
+      enText: 'This connection needs to be connected again.',
+      viText: 'Kết nối này cần được kết nối lại.'
+    },
+    {
+      label: 'accountNotice=google_account_mismatch refusal',
+      status: { available: true, accountState: 'attention' as const, accountNotice: 'google_account_mismatch' as const, sources: [] },
+      enText: 'This Google account isn’t the one connected to Atum.',
+      viText: 'Đây không phải tài khoản Google đã kết nối với Atum.'
+    }
+  ])('maps Google $label to the shared Settings copy in both the Connections list and default AskRow', async ({ status, enText, viText }) => {
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [],
+      sources: [
+        { kind: 'mac.files', optOutGate: 'folders', grantable: true, status: 'not_connected', availability: 'available' },
+        { kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }
+      ]
+    }
+
+    const disconnected = { status: { available: true, accountState: 'disconnected' as const, sources: [] } }
+    const connect = vi.fn(async () => ({ status }))
+    const readStatus = vi.fn(async () => disconnected)
+
+    const set = vi.fn(async (gate: keyof MatrixAgentSourcesView['gates'], enabled: boolean) => ({
+      ...initial,
+      gates: { ...initial.gates, [gate]: enabled }
+    }))
+
+    // 1) Connections list (en & vi)
+    const listUi = render(
+      <I18nProvider initialLocale="en">
+        <FirstRunConnections
+          bridge={{
+            agentSources: { read: async () => initial, set },
+            googleConnections: { connect, status: readStatus, disconnect: vi.fn(), setSourcePreferences: vi.fn() }
+          }}
+          googleAssistant={{ state: 'connect' }}
+        />
+      </I18nProvider>
+    )
+
+    const googleRow = (await screen.findByText('Google', { exact: true })).closest('li')!
+    fireEvent.click(within(googleRow).getByRole('button', { name: 'Connect' }))
+
+    expect(await within(googleRow).findByText(enText)).toBeTruthy()
+    expect(within(googleRow).queryByText('Not available')).toBeNull()
+    expect(set).not.toHaveBeenCalled()
+
+    listUi.unmount()
+
+    const viListUi = render(
+      <I18nProvider initialLocale="vi">
+        <FirstRunConnections
+          bridge={{
+            agentSources: { read: async () => initial, set },
+            googleConnections: { connect, status: readStatus, disconnect: vi.fn(), setSourcePreferences: vi.fn() }
+          }}
+          googleAssistant={{ state: 'connect' }}
+        />
+      </I18nProvider>
+    )
+
+    const viGoogleRow = (await screen.findByText('Google', { exact: true })).closest('li')!
+    fireEvent.click(within(viGoogleRow).getByRole('button', { name: 'Kết nối' }))
+    expect(await within(viGoogleRow).findByText(viText)).toBeTruthy()
+    viListUi.unmount()
+
+    // 2) Default AskRow (Sure -> Connect Google) surfaces recovery notice alongside summary and Atum Free warning
+    resetFirstRunAsk()
+
+    render(
+      <I18nProvider initialLocale="en">
+        <FirstRunConnections
+          bridge={{
+            agentSources: { read: async () => initial, set },
+            googleConnections: { connect, status: readStatus, disconnect: vi.fn(), setSourcePreferences: vi.fn() }
+          }}
+          googleAssistant={{ state: 'connect' }}
+          learningOffered
+          presentation="ask"
+          usesAtumFree
+        />
+      </I18nProvider>
+    )
+
+    await waitFor(() => expect(readStatus).toHaveBeenCalled())
+    await act(async () => { await runFirstRunSure() })
+    expect($firstRunAsk.get().phase).toBe('google')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect Google' }))
+
+    const recovery = await screen.findByText(enText)
+    expect(recovery.className).not.toContain('truncate')
+    expect(screen.getByText('Connected Mac folders')).toBeTruthy()
+    expect(screen.getByText('Connecting Google pauses any assistant using Atum Free.')).toBeTruthy()
   })
 })

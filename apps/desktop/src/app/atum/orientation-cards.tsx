@@ -2,9 +2,18 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 import { BrandMark } from '@/components/brand-mark'
 import { useReducedMotion } from '@/hooks/use-reduced-motion'
-import { useI18n } from '@/i18n'
+import { type Locale, useI18n } from '@/i18n'
+import { useAppViewOverlayHold } from '@/store/use-app-view-overlay'
 
 import { ORIENTATION_CARDS, OrientationVignette } from './orientation-vignettes'
+
+const STEP_COUNTER: Record<Locale, (current: number, total: number) => string> = {
+  en: (current, total) => `${current} of ${total}`,
+  vi: (current, total) => `${current} / ${total}`,
+  ja: (current, total) => `${current} / ${total}`,
+  zh: (current, total) => `${current} / ${total}`,
+  'zh-hant': (current, total) => `${current} / ${total}`
+}
 
 /** The closing handoff: the mark flies into the assistant's avatar while the cards fade. */
 export const ORIENTATION_HANDOFF_MS = 520
@@ -44,6 +53,10 @@ function avatarTarget(): DOMRect | null {
 export interface AtumOrientationCardsProps {
   /** The assistant's first message has arrived: the quiet line under the cards says so. */
   greetingReady: boolean
+  /** Show the greeting status line (first-run welcome only; hidden on Help › How Atum works replay). */
+  showGreetingStatus?: boolean
+  /** Closing handoff has begun: the dialog is inert and returning focus to the window underneath. */
+  onHandoff?: () => void
   /** The cards are gone; the chat underneath is the window again. */
   onComplete: () => void
 }
@@ -56,8 +69,15 @@ export interface AtumOrientationCardsProps {
  * chatting simply shows it, with the typing bubble if the greeting is still being written. The mark
  * above the cards flies into the assistant's avatar on the way out.
  */
-export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientationCardsProps) {
-  const { t } = useI18n()
+export function AtumOrientationCards({
+  greetingReady,
+  onComplete,
+  onHandoff,
+  showGreetingStatus = true
+}: AtumOrientationCardsProps) {
+  // It covers the window, including during Help › How Atum works replay over Work: native views step aside.
+  useAppViewOverlayHold()
+  const { locale, t } = useI18n()
   const copy = t.atum.orientation
   const reduced = useReducedMotion()
   const [index, setIndex] = useState(0)
@@ -68,9 +88,11 @@ export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientat
   const rootRef = useRef<HTMLDivElement>(null)
   const returnFocus = useRef<HTMLElement | null>(null)
   const closing = useRef(false)
-  // The parent passes an inline callback; it must never restart the handoff timer.
+  // The parent passes inline callbacks; they must never restart the handoff timer.
   const onCompleteRef = useRef(onComplete)
   onCompleteRef.current = onComplete
+  const onHandoffRef = useRef(onHandoff)
+  onHandoffRef.current = onHandoff
 
   const last = ORIENTATION_CARDS.length - 1
   const card = ORIENTATION_CARDS[index]!
@@ -88,6 +110,7 @@ export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientat
       setTransit(calculateOrientationTransit(mark, target))
     }
 
+    onHandoffRef.current?.()
     setHandoff(true)
   }, [reduced])
 
@@ -115,8 +138,13 @@ export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientat
 
     const previous = returnFocus.current
     if (previous?.isConnected) {previous.focus({ preventScroll: true })}
-    if (document.activeElement !== previous) {
-      document.getElementById('matrix-composer')?.focus({ preventScroll: true })
+    if (window.document.activeElement !== previous) {
+      const composer = window.document.getElementById('matrix-composer')
+      composer?.focus({ preventScroll: true })
+
+      if (!composer || window.document.activeElement !== composer) {
+        window.document.querySelector<HTMLElement>('[data-matrix-rail-account]')?.focus({ preventScroll: true })
+      }
     }
   }, [handoff])
 
@@ -215,10 +243,11 @@ export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientat
             </div>
           ))}
         </div>
-        <h2 aria-live="polite" className="atum-orient-title">
-          {copy.cards[card].title}
-        </h2>
-        <p className="atum-orient-line">{copy.cards[card].line}</p>
+        <div aria-atomic="true" aria-live="polite">
+          <span className="sr-only">{(STEP_COUNTER[locale] ?? STEP_COUNTER.en)(index + 1, ORIENTATION_CARDS.length)}</span>
+          <h2 className="atum-orient-title">{copy.cards[card].title}</h2>
+          <p className="atum-orient-line">{copy.cards[card].line}</p>
+        </div>
         <div aria-hidden className="atum-orient-dots">
           {ORIENTATION_CARDS.map((id, at) => (
             <i data-on={at === index || undefined} key={id} />
@@ -239,10 +268,12 @@ export function AtumOrientationCards({ greetingReady, onComplete }: AtumOrientat
             {copy.skip}
           </button>
         </div>
-        <p className="atum-orient-hint" data-ready={greetingReady || undefined} role="status">
-          <i aria-hidden />
-          {greetingReady ? copy.ready : copy.writing}
-        </p>
+        {showGreetingStatus && (
+          <p className="atum-orient-hint" data-ready={greetingReady || undefined} role="status">
+            <i aria-hidden />
+            {greetingReady ? copy.ready : copy.writing}
+          </p>
+        )}
       </div>
     </div>
   )
