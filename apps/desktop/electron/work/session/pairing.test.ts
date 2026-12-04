@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { pairOwnerView } from './pairing'
 import { FakeHost, FakeView, removeAccount, tempAccount } from './test-support'
@@ -22,18 +22,21 @@ afterEach(() => {
 })
 
 describe('owner view pairing', () => {
-  it('delivers the grant once to the one view and observes the three facts', async () => {
+  it('exchanges the grant before the first authenticated navigation and never puts it in a URL', async () => {
     const { incarnation, view, cli, grants, home } = await lab()
+    const verify = vi.spyOn(view, 'signedIn')
+    const load = vi.spyOn(view, 'load')
 
     expect(await pairOwnerView({ incarnation, view, cli, grants })).toEqual({ state: 'paired' })
 
-    expect(view.seen).toHaveLength(1)
-    expect(view.currentUrl()).not.toContain('#')
+    expect(view.exchanged).toHaveLength(1)
+    expect(view.seen).toEqual([`${incarnation.origin}/`])
+    expect(verify).toHaveBeenCalledBefore(load)
     expect(view.historyCleared).toBe(true)
     expect(home.accepts(view.cookie)).toBe(true)
-    // The grant is spent: the same URL cannot be delivered or replayed.
+    // The grant is spent and cannot be replayed.
     expect(incarnation.takePairingUrl()).toBeUndefined()
-    expect(home.acceptsGrant(/#token=(.+)$/u.exec(view.seen[0])![1])).toBe(false)
+    expect(home.acceptsGrant(view.exchanged[0])).toBe(false)
   })
 
   it('never delivers a URL that is not the exact loopback form on this incarnation port', async () => {
@@ -47,6 +50,7 @@ describe('owner view pairing', () => {
 
     expect(await pairOwnerView({ incarnation: other, view, cli, grants })).toEqual({ state: 'failed', reason: 'grant_invalid' })
     expect(view.seen).toEqual([])
+    expect(view.exchanged).toEqual([])
     expect(home.acceptsGrant(credential)).toBe(true)
   })
 
@@ -65,13 +69,14 @@ describe('owner view pairing', () => {
     expect(outcome).toEqual({ state: 'failed', reason: 'timeout' })
     expect(view.cookie).toBeDefined()
     expect(home.accepts(view.cookie)).toBe(false) // the minted cookie's row is revoked
+    expect(view.seen).toEqual([])
     expect(view.closed).toBe(true)
     expect(view.partitionCleared).toBe(true)
     expect(home.sessionCount()).toBe(0)
   })
 
-  it('revokes the unused grant, hidden startup grant included, when the view cannot load', async () => {
-    const { incarnation, view, cli, grants, home } = await lab('dead_load')
+  it('revokes the unused startup grant when its exchange fails', async () => {
+    const { incarnation, view, cli, grants, home } = await lab('dead_exchange')
     const credential = /#token=(.+)$/u.exec(incarnation.takePairingUrl() ?? '')?.[1] ?? ''
     expect(home.acceptsGrant(credential)).toBe(true)
     // Re-offer the same grant to pairOwnerView by handing it back once.
@@ -81,14 +86,44 @@ describe('owner view pairing', () => {
 
  return url } }
 
-    expect(await pairOwnerView({ incarnation: again, view, cli, grants })).toEqual({ state: 'failed', reason: 'load_failed' })
+    expect(await pairOwnerView({ incarnation: again, view, cli, grants })).toEqual({ state: 'failed', reason: 'exchange_failed' })
 
     expect(home.acceptsGrant(credential)).toBe(false)
+    expect(view.seen).toEqual([])
     expect(view.closed).toBe(true)
     expect(view.partitionCleared).toBe(true)
   })
 
-  it('keeps the token out of every call except the one load', async () => {
+  it('revokes the minted session when the signed-in view cannot load', async () => {
+    const { incarnation, view, cli, grants, home } = await lab('dead_load')
+
+    expect(await pairOwnerView({ incarnation, view, cli, grants })).toEqual({ state: 'failed', reason: 'load_failed' })
+    expect(view.cookie).toBeDefined()
+    expect(home.accepts(view.cookie)).toBe(false)
+    expect(view.closed).toBe(true)
+    expect(view.partitionCleared).toBe(true)
+  })
+
+  it('revokes the session and skips navigation when the owner cancels during the exchange', async () => {
+    const { incarnation, view, cli, grants, home } = await lab()
+    const controller = new AbortController()
+    const exchange = view.exchangePairingCredential.bind(view)
+    vi.spyOn(view, 'exchangePairingCredential').mockImplementation(async credential => {
+      await exchange(credential)
+      controller.abort()
+    })
+
+    const outcome = await pairOwnerView({ incarnation, view, cli, grants, signal: controller.signal })
+
+    expect(outcome.state).toBe('failed')
+    expect(view.cookie).toBeDefined()
+    expect(home.accepts(view.cookie)).toBe(false)
+    expect(view.seen).toEqual([])
+    expect(view.closed).toBe(true)
+    expect(view.partitionCleared).toBe(true)
+  })
+
+  it('keeps the credential out of revocation commands', async () => {
     const { incarnation, view, cli, grants } = await lab()
     const calls: string[] = []
 
@@ -105,7 +140,7 @@ describe('owner view pairing', () => {
     } as typeof cli
 
     await pairOwnerView({ incarnation, view, cli: traced, grants })
-    const token = /#token=(.+)$/u.exec(view.seen[0])![1]
+    const token = view.exchanged[0]
 
     expect(calls.join('|')).not.toContain(token)
   })

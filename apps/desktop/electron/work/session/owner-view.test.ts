@@ -9,6 +9,7 @@ function make(overrides: { cookies?: { name: string }[]; fetch?: () => Promise<u
   const contents = {
     getURL: vi.fn(() => 'http://127.0.0.1:61275/'),
     loadURL: vi.fn(async () => undefined),
+    stop: vi.fn(),
     isDestroyed: () => destroyed,
     close: vi.fn(() => void (destroyed = true)),
     once: (_event: string, listener: () => void) => void listeners.push(listener),
@@ -38,10 +39,42 @@ describe('Electron owner view adapter', () => {
     const ok = make()
 
     expect(await ok.view.signedIn()).toBe(true)
-    expect(ok.session.fetch).toHaveBeenCalledWith('http://127.0.0.1:61275/api/auth/session', { credentials: 'include' })
+    expect(ok.session.fetch).toHaveBeenCalledWith('http://127.0.0.1:61275/api/auth/session', {
+      credentials: 'include', redirect: 'error', signal: undefined
+    })
     expect(await make({ fetch: async () => ({ ok: true, json: async () => ({ authenticated: false }) }) }).view.signedIn()).toBe(false)
     expect(await make({ fetch: async () => { throw new Error('net') } }).view.signedIn()).toBe(false)
     expect(await make({ fetch: async () => ({ ok: false, json: async () => ({ authenticated: true }) }) }).view.signedIn()).toBe(false)
+  })
+
+  it('posts the startup credential only to the partition session endpoint without following redirects', async () => {
+    const { view, session, contents } = make()
+    const signal = new AbortController().signal
+
+    await view.exchangePairingCredential('fixture-grant', signal)
+
+    expect(session.fetch).toHaveBeenCalledExactlyOnceWith('http://127.0.0.1:61275/api/auth/browser-session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ credential: 'fixture-grant' }),
+      credentials: 'include',
+      redirect: 'error',
+      signal
+    })
+    expect(contents.loadURL).not.toHaveBeenCalled()
+    const rejected = make({ fetch: async () => new Response(null, { status: 401 }) })
+    await expect(rejected.view.exchangePairingCredential('fixture-grant', signal)).rejects.toThrow('work_pairing_exchange_failed')
+  })
+
+  it('stops a pending navigation when pairing is cancelled', async () => {
+    const { view, contents } = make()
+    const controller = new AbortController()
+    const pending = view.load('http://127.0.0.1:61275/', controller.signal)
+
+    controller.abort()
+
+    await expect(pending).rejects.toThrow()
+    expect(contents.stop).toHaveBeenCalledOnce()
   })
 
   it('wipes cookies, storage, cache and auth cache; never touches a destroyed view; reports closure once', async () => {

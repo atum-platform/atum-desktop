@@ -1,4 +1,4 @@
-import type { WebContents } from 'electron'
+import type { Session, WebContents } from 'electron'
 
 import type { OwnerViewPort } from './pairing'
 import { partitionFor } from './paths'
@@ -6,7 +6,7 @@ import { partitionFor } from './paths'
 /** The slice of an Electron session the owner view needs. `session.fromPartition(...)` satisfies it. */
 export interface OwnerSessionLike {
   cookies: { get(filter: { url: string }): Promise<{ name: string }[]> }
-  fetch(url: string, init?: { credentials?: 'include' | 'omit' | 'same-origin' }): Promise<{ ok: boolean; json(): Promise<unknown> }>
+  fetch: Session['fetch']
   clearStorageData(): Promise<void>
   clearCache(): Promise<void>
   clearAuthCache(): Promise<void>
@@ -35,13 +35,43 @@ export function createElectronOwnerView(input: {
 
   return {
     contents,
-    load: url => contents.loadURL(url),
+    load: async (url, signal) => {
+      signal?.throwIfAborted()
+      const stop = () => {
+        if (!contents.isDestroyed()) {
+          contents.stop()
+        }
+      }
+
+      signal?.addEventListener('abort', stop, { once: true })
+      try {
+        await contents.loadURL(url)
+        signal?.throwIfAborted()
+      } finally {
+        signal?.removeEventListener('abort', stop)
+      }
+    },
     currentUrl: () => (contents.isDestroyed() ? '' : contents.getURL()),
+    exchangePairingCredential: async (credential, signal) => {
+      const response = await session.fetch(`${origin}/api/auth/browser-session`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ credential }),
+        credentials: 'include',
+        redirect: 'error',
+        signal
+      })
+
+      await response.body?.cancel().catch(() => undefined)
+      if (!response.ok) {
+        throw new Error('work_pairing_exchange_failed')
+      }
+    },
     hasSessionCookie: async () =>
       (await session.cookies.get({ url: origin })).some(cookie => cookie.name.startsWith('t3_session_')),
-    signedIn: async () => {
+    signedIn: async signal => {
       try {
-        const response = await session.fetch(`${origin}/api/auth/session`, { credentials: 'include' })
+        const response = await session.fetch(`${origin}/api/auth/session`, { credentials: 'include', redirect: 'error', signal })
 
         return response.ok && (await response.json() as { authenticated?: boolean })?.authenticated === true
       } catch {

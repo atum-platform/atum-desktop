@@ -215,7 +215,7 @@ export class WorkSession {
 
       signal?.throwIfAborted()
       const { cli, grants } = this.tools(state.paths)
-      const outcome = await pairOwnerView({ incarnation, view, cli, grants, ...this.options.pairing })
+      const outcome = await pairOwnerView({ incarnation, view, cli, grants, signal, ...this.options.pairing })
 
       signal?.throwIfAborted()
 

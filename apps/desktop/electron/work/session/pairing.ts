@@ -13,13 +13,15 @@ import type { PairingGrantLookup, T3AuthCli } from './t3-auth'
 export interface OwnerViewPort {
   /** The WebContents handed to `WorkHost.bindOwnerView` (isolated preload). */
   contents: WebContents
-  load(url: string): Promise<void>
+  load(url: string, signal?: AbortSignal): Promise<void>
   currentUrl(): string
+  /** Exchange the startup credential through Work's browser session endpoint. */
+  exchangePairingCredential(credential: string, signal: AbortSignal): Promise<void>
   /** True when the partition holds the server's owner session cookie (`t3_session_*`). */
   hasSessionCookie(): Promise<boolean>
   /** True when `/api/auth/session` answers `authenticated` with that partition's cookies. */
-  signedIn(): Promise<boolean>
-  /** Drop the navigation history, so no entry can ever carry the grant. */
+  signedIn(signal?: AbortSignal): Promise<boolean>
+  /** Drop the initial navigation history. */
   clearHistory(): void
   /** Wipe cookies and storage of the partition. */
   clearPartition(): Promise<void>
@@ -30,13 +32,14 @@ export interface OwnerViewPort {
 
 export type PairingOutcome =
   | { state: 'paired' }
-  | { state: 'failed'; reason: 'grant_unavailable' | 'grant_invalid' | 'load_failed' | 'timeout' | 'lookup_failed' }
+  | { state: 'failed'; reason: 'grant_unavailable' | 'grant_invalid' | 'exchange_failed' | 'load_failed' | 'timeout' | 'lookup_failed' }
 
 export interface PairingOptions {
   incarnation: WorkIncarnation
   view: OwnerViewPort
   cli: T3AuthCli
   grants: PairingGrantLookup
+  signal?: AbortSignal
   timeoutMs?: number
   pollMs?: number
 }
@@ -44,21 +47,17 @@ export interface PairingOptions {
 const TOKEN = /#token=([A-Za-z0-9_-]{1,512})$/u
 
 /**
- * Deliver the startup grant once, to the one view, and observe three facts:
- * the view's URL has no fragment, the partition holds the session cookie, and
- * the app reports signed in. Then drop the history. On any failure the grant
- * is revoked, the view closed, the partition cleared, and EVERY session on the
- * home revoked, because a timeout can come after the browser session was
- * already minted: closing the view and revoking the grant alone leaves that
- * cookie alive (review R4-3). The caller then stops the server and runs the
- * full reset before issuing a fresh grant.
+ * Exchange the startup grant in the owner partition before opening Work.
+ * Confirm the cookie and native session so the first navigation is signed in.
+ * If an exchange or navigation fails, revoke the grant and every session in
+ * this home. A failed response may still have minted a server-side session.
  */
 export async function pairOwnerView(options: PairingOptions): Promise<PairingOutcome> {
   const { incarnation, view, cli, grants } = options
   const timeoutMs = options.timeoutMs ?? 20_000
   const pollMs = options.pollMs ?? 100
 
-  let url: string | undefined = incarnation.takePairingUrl()
+  const url = incarnation.takePairingUrl()
 
   if (!url) {
     return { state: 'failed', reason: 'grant_unavailable' }
@@ -69,8 +68,6 @@ export async function pairOwnerView(options: PairingOptions): Promise<PairingOut
   const token = TOKEN.exec(url)?.[1]
 
   if (!token || workPairingOrigin(url) !== incarnation.origin) {
-    url = undefined
-
     return { state: 'failed', reason: 'grant_invalid' }
   }
 
@@ -79,36 +76,37 @@ export async function pairOwnerView(options: PairingOptions): Promise<PairingOut
   try {
     grantId = grants.idForCredential(token)
   } catch {
-    url = undefined
-
     return await abandon(options, undefined, 'lookup_failed')
   }
 
+  const deadline = AbortSignal.timeout(timeoutMs)
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline
+  let failure: 'exchange_failed' | 'load_failed' = 'exchange_failed'
+
   try {
-    await view.load(url)
-  } catch {
-    url = undefined
+    signal.throwIfAborted()
+    await view.exchangePairingCredential(token, signal)
+    signal.throwIfAborted()
 
-    return await abandon(options, grantId, 'load_failed')
-  } finally {
-    url = undefined
-  }
+    while (!(await view.hasSessionCookie()) || !(await view.signedIn(signal))) {
+      await delay(pollMs, undefined, { signal })
+    }
 
-  const deadline = Date.now() + timeoutMs
+    failure = 'load_failed'
+    await view.load(`${incarnation.origin}/`, signal)
+    const current = URL.parse(view.currentUrl())
 
-  while (Date.now() < deadline) {
-    const current = view.currentUrl()
-
-    if (!current.includes('#') && !current.includes('token=') && (await view.hasSessionCookie()) && (await view.signedIn())) {
+    if (current?.origin === incarnation.origin && current.pathname !== '/pair' &&
+        !current.href.includes('#') && !current.searchParams.has('token')) {
       view.clearHistory()
 
       return { state: 'paired' }
     }
-
-    await delay(pollMs)
+  } catch {
+    // Close the view and revoke any owner session the request may have minted.
   }
 
-  return await abandon(options, grantId, 'timeout')
+  return await abandon(options, grantId, signal.aborted ? 'timeout' : failure)
 }
 
 async function abandon(

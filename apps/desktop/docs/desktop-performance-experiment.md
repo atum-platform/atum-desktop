@@ -620,3 +620,11 @@ The integrated local run used real MAS, Synapse, the Desktop renderer and native
 A read-only check of the production executor during this run confirmed that its activation seeder still lacks the welcome stanza. Production signup through the deployed relay and a production-wide speed result remain open.
 
 All 617 focused tests, the canonical build, typecheck and changed-file lint passed. The fixture services, database and disposable profiles were removed after the check.
+
+### Load the Work guest once on first sign-in
+
+Work's pairing page exchanged the startup grant for a browser session and then reloaded the app. Desktop now posts the grant to Work's existing `/api/auth/browser-session` endpoint using Electron's isolated account session. It verifies the session cookie and Work's authenticated status before loading the Work shell. The grant stays out of page URLs and history. A failed or cancelled exchange or load closes the view and attempts to clear the partition and revoke any minted session. The existing stop and reset path completes cleanup before a retry.
+
+Five alternating runs per version compared `bc367853` with the new flow in Electron 44.10.1 and packaged Work 0.1.26. Each run launched Work with a fresh local account and mounted the native Work guest. Median pairing time after Work started fell from **1,059 ms to 302 ms (3.51×)**. Median time from guest startup to the rendered Work sidebar fell from **1,460 ms to 1,150 ms**, and the full local Work startup fell from **3,601 ms to 3,227 ms**. The guest loaded two documents before and one after. Reopening Work reused the same authenticated session in every run. The fixture used no external provider sign-in or inference.
+
+The canonical build, typecheck, changed-file lint and 273 focused Work tests passed, including the four opt-in tests against the packaged runtime. An Electron smoke test repeated the first-load and reopen checks after the final cancellation change. The local fixture processes and disposable profiles were removed.
