@@ -554,8 +554,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       call: deviceCall(endpoint, scope, current),
       ownerFetch: ownerPartition.fetch.bind(ownerPartition),
       assertion: () => deps.connectAssertion?.() ?? Promise.reject(new Error('work_connect_unavailable'))
-    }).then(() => {
-      if (current() && t3Mcp.isPublished(store, deviceServiceId) !== wasPublished) {surface.planStatusChanged()}
+    }).finally(() => {
+      if (current() && (t3Mcp.isPublished(store, deviceServiceId) !== wasPublished ||
+          (!wasPublished && firstRunHasWorkPlan(currentNativePlans(active))))) {
+        surface.planStatusChanged()
+      }
     }).catch(error => logMcpFailure(error, 't3_mcp_refresh_failed'))
   }
 
@@ -634,6 +637,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
     return nativePlans
   }
+
+  const firstRunHasWorkPlan = (plans: typeof nativePlans) =>
+    Boolean(deps.firstRunNeedsWork?.() && plans?.ready &&
+      pickPublishedWorkSubscription(plans.capabilities, plans.labels))
 
   const observeNativePlans = (running: NonNullable<ReturnType<WorkHost['current']>>, providers: unknown, probeFinished = false) => {
     const active = account()
@@ -862,7 +869,14 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         return setupWorkLocalPlan(running.origin, deps.sessionFromPartition(partitionFor(bound.key)), plan, action, scope.signal)
       },
       deviceServiceId: () => deps.deviceServiceId(),
-      plansReady: () => currentNativePlans(bound)?.ready === true,
+      plansReady: () => {
+        const plans = currentNativePlans(bound)
+        if (!plans?.ready) {return false}
+
+        const deviceServiceId = deps.deviceServiceId()
+        return !(deviceServiceId && t3Mcp.isRefreshing(bound.key, deviceServiceId) && firstRunHasWorkPlan(plans) &&
+          !t3Mcp.isPublished(mcpStore(bound), deviceServiceId))
+      },
       relay: createOwnerRelay(async () => {
         const deviceServiceId = deps.deviceServiceId()
 

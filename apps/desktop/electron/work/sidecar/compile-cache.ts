@@ -6,6 +6,10 @@ import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
 
+export function workCompileCacheEnvironment(directory: string | undefined): Record<string, string> {
+  return directory ? { NODE_COMPILE_CACHE: directory, NODE_COMPILE_CACHE_READONLY: '1' } : {}
+}
+
 /** Prepare Node's own compile cache while the sign-in browser is open. Work may start without it. */
 export function createWorkCompileCache(resources: string, userData: string) {
   const runtime = join(resources, 'work-runtime')

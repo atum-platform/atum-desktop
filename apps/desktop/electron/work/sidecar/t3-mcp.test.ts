@@ -17,6 +17,7 @@ function fixture() {
   const state = {
     connectOrigin: CONNECT, linked: true, linkableHere: false, relayUnavailable: false, linkResponseLost: false,
     badState: false, registrationOrigin: undefined as string | undefined, probeUnavailable: false,
+    metadataUnavailableOnce: false, probeUnavailableOnce: false,
     rejectedCredentials: new Set<string>()
   }
   const sessions = new Map<string, string>()
@@ -43,11 +44,20 @@ function fixture() {
           })
         }
 
+        if (state.probeUnavailableOnce) {
+          state.probeUnavailableOnce = false
+          return new Response(null, { status: 530 })
+        }
+
         return state.probeUnavailable
           ? new Response(null, { status: 530 })
           : Response.json({ jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2026-07-28'] } })
       }
       case '/.well-known/oauth-authorization-server':
+        if (state.metadataUnavailableOnce) {
+          state.metadataUnavailableOnce = false
+          return new Response(null, { status: 503 })
+        }
         return Response.json({ registration_endpoint: `${state.registrationOrigin ?? state.connectOrigin}/oauth/mcp/register` })
       case '/oauth/mcp/register':
         return Response.json({ client_id: 'fixture-client' })
@@ -144,6 +154,20 @@ it('refuses cross-origin registration metadata and a callback with the wrong OAu
   await expect(publication.refresh(target)).rejects.toThrow('t3_oauth_decision_failed')
   expect(records.some(row => row.url.endsWith('/oauth/mcp/token'))).toBe(false)
   expect(target.call).not.toHaveBeenCalled()
+})
+
+it('acknowledges one first publication after transient metadata and discovery failures', async () => {
+  const { state, records, target, newPublication } = fixture()
+  state.metadataUnavailableOnce = true
+  state.probeUnavailableOnce = true
+
+  await newPublication().refresh(target)
+
+  const calls = records.map(record => new URL(record.url).pathname)
+  expect(calls.filter(path => path === '/.well-known/oauth-authorization-server')).toHaveLength(2)
+  expect(calls.filter(path => path === '/mcp')).toHaveLength(2)
+  expect(calls.filter(path => path === '/oauth/mcp/token')).toHaveLength(1)
+  expect(target.call).toHaveBeenCalledExactlyOnceWith('work_t3_mcp_set', expect.objectContaining({ credential: bearer(1) }))
 })
 
 it('reuses one live credential across relaunch, revokes orphans and replaces the session on renewal or URL change', async () => {

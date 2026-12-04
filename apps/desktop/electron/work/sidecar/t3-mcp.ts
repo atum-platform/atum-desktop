@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises'
+
 import { ensureConnectMcpUrl } from '../surface/connect-endpoint'
 
 import { issueT3McpSession, type PairingCodes, type SecretStore, type SessionIdSource } from './t3-mcp-session'
@@ -8,6 +10,8 @@ const STORE_KEY = 't3-mcp-publication'
 const LINK_KEY = 't3-mcp-desktop-link'
 const FIRST_LINK_RETRY_MS = 2 * 60_000
 const MAX_LINK_RETRY_MS = 30 * 60_000
+const FIRST_TUNNEL_RETRY_MS = 500
+const TUNNEL_UNAVAILABLE = new Set([502, 503, 504, 530])
 
 interface Published {
   deviceServiceId: string
@@ -84,9 +88,16 @@ export class WorkT3McpPublication {
 
   /** Only an acknowledged, unexpired publication counts. No online check is needed. */
   isPublished(store: SecretStore, deviceServiceId: string): boolean {
-    const { published, retiring } = this.load(store)
+    try {
+      const { published, retiring } = this.load(store)
+      return !retiring && published?.deviceServiceId === deviceServiceId && published.expiresAt > this.now()
+    } catch {
+      return false
+    }
+  }
 
-    return !retiring && published?.deviceServiceId === deviceServiceId && published.expiresAt > this.now()
+  isRefreshing(accountKey: string, deviceServiceId: string): boolean {
+    return this.running?.accountKey === accountKey && this.running.deviceServiceId === deviceServiceId
   }
 
   private load(store: SecretStore): PublicationState {
@@ -226,11 +237,22 @@ export class WorkT3McpPublication {
 
     if (!state.pending) {
       const connect = new URL(connectUrl)
-      const response = await this.request(`${connect.origin}/.well-known/oauth-authorization-server`, {
+      const readMetadata = () => this.request(`${connect.origin}/.well-known/oauth-authorization-server`, {
         redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)])
-      })
+      }).catch(() => undefined)
+      let response = await readMetadata()
+      if (!published && current() && (!response || TUNNEL_UNAVAILABLE.has(response.status))) {
+        await response?.body?.cancel().catch(() => undefined)
+        await delay(FIRST_TUNNEL_RETRY_MS, undefined, { signal })
+        if (!current()) {return}
+        response = await readMetadata()
+      }
 
-      if (!response.ok) {throw new Error('work_t3_mcp_invalid_metadata')}
+      if (!current()) {return}
+      if (!response?.ok) {
+        await response?.body?.cancel().catch(() => undefined)
+        throw new Error('work_t3_mcp_invalid_metadata')
+      }
       const { registration_endpoint } = await response.json()
       const registration = typeof registration_endpoint === 'string' ? new URL(registration_endpoint) : undefined
 
@@ -263,7 +285,12 @@ export class WorkT3McpPublication {
 
     // Keep the candidate in encrypted storage until C1 acknowledges it, so an ambiguous response retries the same token.
     const { credential, sessionId, expiresAt } = state.pending
-    const acceptance = await this.probe(connectUrl, credential, signal)
+    let acceptance = await this.probe(connectUrl, credential, signal)
+    if (acceptance === 'unavailable' && !published && current()) {
+      await delay(FIRST_TUNNEL_RETRY_MS, undefined, { signal })
+      if (!current()) {return}
+      acceptance = await this.probe(connectUrl, credential, signal)
+    }
 
     if (!current()) {return}
     if (acceptance === 'rejected') {

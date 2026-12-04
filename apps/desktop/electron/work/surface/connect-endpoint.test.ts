@@ -95,6 +95,29 @@ it('uses a linked hostname and waits for a pending tunnel without creating anoth
   expect(records).toHaveLength(2)
 })
 
+it('rereads a linked managed tunnel while its hostname is being assigned', async () => {
+  const { options, state, assertion, disconnect } = fixture()
+  state.linked = true
+  const read = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ...state, managedTunnelActive: true }))
+    .mockResolvedValueOnce(Response.json({ ...state, managedTunnelActive: true, tunnelHostname: 'mac.example.test' }))
+
+  expect(await ensureConnectMcpUrl({ ...options, ownerFetch: read })).toBe('https://mac.example.test/mcp')
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(assertion).not.toHaveBeenCalled()
+  expect(disconnect).not.toHaveBeenCalled()
+})
+
+it('stops polling a pending tunnel when the account leaves', async () => {
+  const { options } = fixture()
+  const controller = new AbortController()
+  const ownerFetch = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ linked: true, managedTunnelActive: true }))
+  const connecting = ensureConnectMcpUrl({ ...options, ownerFetch, signal: controller.signal })
+  await vi.waitFor(() => expect(ownerFetch).toHaveBeenCalledOnce())
+  controller.abort()
+  await expect(connecting).rejects.toMatchObject({ name: 'AbortError' })
+  expect(ownerFetch).toHaveBeenCalledOnce()
+})
+
 it('withdraws publication when native Connect marks the link revoked', async () => {
   const { options, state, disconnect, assertion } = fixture()
   Object.assign(state, { linked: true, linkRevoked: true, tunnelHostname: 'mac.example.test' })
