@@ -157,6 +157,57 @@ describe('execution-policy authoritative cache', () => {
     expect(f.changed).toHaveBeenCalled()
   })
 
+  it('starts the optional reads together after validating the policy and publishes them together', async () => {
+    let finishStatus!: (value: { status: number; value: unknown }) => void
+
+    const status = new Promise<{ status: number; value: unknown }>(resolve => {
+      finishStatus = resolve
+    })
+
+    const request = vi.fn(async (_principal: string, action: string) => {
+      if (action === 'policy') {
+        return { status: 200, value: fixture('policy-saved.response.json') }
+      }
+
+      if (action === 'status') {
+        return status
+      }
+
+      return { status: 204, value: { allow: 'DELETE' } }
+    })
+
+    const deviceNames = vi.fn(async () => ({ [MAC_A]: { displayName: 'My Mac', thisMac: true } }))
+
+    const controller = new MatrixExecutionPolicyController({
+      scope: () => ({ accountKey: 'owner-a', generation: 1 }),
+      request,
+      deviceNames,
+      changed: vi.fn()
+    })
+
+    const retained = controller.retain([AGENT])
+    expect(request.mock.calls.map(([, action]) => action)).toEqual(['policy'])
+    expect(deviceNames).not.toHaveBeenCalled()
+
+    try {
+      await vi.waitFor(() => {
+        expect(request.mock.calls.map(([, action]) => action)).toEqual(['policy', 'status', 'capabilities'])
+        expect(deviceNames).toHaveBeenCalledTimes(1)
+      })
+      expect(controller.snapshot(AGENT)).toBeUndefined()
+    } finally {
+      finishStatus({ status: 200, value: fixture('status-working.response.json') })
+      await retained
+    }
+
+    expect(controller.snapshot(AGENT)).toMatchObject({
+      policy: { revision: 2 },
+      status: { state: 'working' },
+      off: true,
+      deviceNames: { [MAC_A]: { displayName: 'My Mac' } }
+    })
+  })
+
   it('carries the owner’s names beside a fresh policy, and a registry that fails never stales it', async () => {
     const names = vi.fn(async () => ({
       [MAC_A]: { displayName: "Owner's MacBook Air", model: 'MacBook Air', thisMac: true }

@@ -479,3 +479,16 @@ A local check ran the parent and candidate roster functions with the same delaye
 When a roster refresh removed multiple assistants together, the cache stopped deleting entries after the first successful deletion. An assistant that returned before its cache expired could use a stale execution policy. Desktop now evicts every removed entry and still emits one change notification for the removal batch.
 
 The regression removed two assistants and restored the second before cache expiry. The parent returned revision 2 and the candidate fetched revision 3. All 63 focused tests passed across execution policy, roster recovery, first-run welcome, and Google setup.
+
+### Overlap the execution-policy reads
+
+The roster waits for an execution-policy view before making local runtime decisions. Once Desktop validates the policy, it requests execution status, off-switch support for saved policies, and names for eligible Mac destinations concurrently. It continues to publish the result together and checks the status against the same policy revision. A missing optional response still leaves the valid policy usable.
+
+An alternating local benchmark ran the actual controllers from `cbc5f986` and the candidate with 100 ms simulated latency per read. Each variant used a fresh controller, one warm-up and five measured runs per policy. The validation checked that both controllers published the same policy revision, matching status and Mac name.
+
+| Cold roster policy | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Default policy with Macs | 306 ms | 203 ms | 1.51× |
+| Saved policy with Macs and a cold capability cache | 408 ms | 205 ms | 1.99× |
+
+These figures cover the roster policy step. All 78 targeted native tests passed across execution policy, device names, roster recovery, welcome, and Google setup.
