@@ -787,3 +787,21 @@ In three local fault-injection runs, Desktop started Work exactly twice, saved C
 A separate final-build run overlapped the build verification jobs. Work started on its second attempt, but the catalog remained unconfirmed when Desktop sent the fallback opening at **22,417 ms**. The paid-plan fixture rejected that opening. This run records a remaining failure under concurrent load.
 
 With the other verification jobs finished, the final build used exactly two starts, saved Codex Sol at **7,657 ms** and reached the interactive welcome at **11,271 ms**. All 365 focused native tests and 165 renderer tests passed. The canonical build, typecheck and changed-file lint passed. The disposable signup services, TLS proxy, runtime overlays and profiles were removed.
+
+### Reuse one Work connection for the first catalog refresh
+
+Desktop previously requested separate owner tickets and sockets for the initial provider refresh and the live config stream. It now sends those requests on the same authenticated Work socket. If the ticket or connection fails before the first refresh completes, Desktop makes one new connection after 250 ms. Work still uses the native refresh reply to confirm the Atum fallback and uses streamed updates to follow in-app sign-ins. A refused Work default-model write leaves the catalog stream available.
+
+Six fresh local signups compared `1268e82e` and the shared connection using Work 0.1.26, a simulated ChatGPT Plus login, and the real local MAS and Synapse services. Each pair saved Codex Sol before one opening and one correlated reply.
+
+| Ticket condition | Requests before | Requests after | Interactive welcome before | Interactive welcome after |
+| --- | ---: | ---: | ---: | ---: |
+| Normal | 2 | 1 | 10,355 ms | 9,520 ms |
+| One ticket at a time, with 800 ms per request | 2 | 1 | 9,960 ms | 9,924 ms |
+| First ticket refused | 3 | 2 | 9,360 ms | 10,269 ms |
+
+The measurements contain one pair per condition. They verify the request reduction and recovery from a refused ticket. The full startup gain and the catalog timeout under concurrent host load remain unverified.
+
+A final-build signup used the simulated ChatGPT Free login and refused the first ticket. Desktop requested two tickets, confirmed the catalog before the welcome adapter received the opening, made no paid-plan writes and showed one correlated interactive welcome. The disposable signup services, database volume, TLS proxy and profiles were retired.
+
+All 371 focused native tests and 165 renderer tests passed, including retry after a stalled refresh, account cancellation, and continued catalog reporting after a refused Work default-model write. The canonical build, typecheck and changed-file lint passed.

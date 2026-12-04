@@ -206,32 +206,36 @@ describe('createMatrixWork', () => {
 
   const read = () => handlers.get(MATRIX_WORK_IPC.request)!({} as IpcMainInvokeEvent, { kind: 'read' })
 
-  it.each([false, true])('retries an unavailable startup catalog only while the Work owner is current (quit=%s)', async quit => {
+  it.each([false, true])('publishes the shared startup catalog only while the Work owner is current (quit=%s)', async quit => {
     const { work, published } = build({ deviceServicesEndpoint: () => undefined }, true)
     const incarnation: WorkIncarnation = {
       id: 'work-instance', accountKey: 'a'.repeat(64), generation: 1, origin: 'http://127.0.0.1:34291',
       home: '/unused-fixture', pid: 123, exited: new Promise(() => {}), takePairingUrl: () => undefined
     }
     const view = { close: vi.fn(), onClosed: vi.fn() } as unknown as OwnerViewPort
-    const probe = vi.spyOn(providerConfig, 'readWorkProviders').mockResolvedValueOnce(undefined).mockResolvedValue([])
-    vi.spyOn(modelDefault, 'watchWorkModelDefault').mockResolvedValue()
+    const probe = vi.spyOn(providerConfig, 'readWorkProviders')
+    let finish!: (providers: unknown[]) => void
+    const refresh = new Promise<unknown[]>(resolve => {finish = resolve})
+    vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({ ready: Promise.resolve(), refresh })
     vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
     vi.spyOn(WorkSession.prototype, 'openOwnerView').mockResolvedValue({ state: 'paired', incarnation, view })
 
     try {
       await work.activate()
       await handlers.get(MATRIX_WORK_IPC.request)!({} as IpcMainInvokeEvent, { kind: 'open' })
-      expect(probe).toHaveBeenCalledOnce()
+      expect(probe).not.toHaveBeenCalled()
       expect(published.at(-1)).toMatchObject({ view: 'ready', plansReady: false })
 
       if (quit) {
         await work.quit()
-        await delay(350)
-        expect(probe).toHaveBeenCalledOnce()
+        finish([])
+        await delay(0)
+        expect(published.at(-1)).toBeNull()
       } else {
+        finish([])
         await vi.waitFor(() => expect(published.at(-1)).toMatchObject({ view: 'ready', plansReady: true }))
-        expect(probe).toHaveBeenCalledTimes(2)
       }
+      expect(probe).not.toHaveBeenCalled()
     } finally {
       await work.quit()
     }
@@ -285,7 +289,7 @@ describe('createMatrixWork', () => {
       }
     })
     vi.stubGlobal('fetch', fetcher)
-    vi.spyOn(providerConfig, 'readWorkProviders').mockResolvedValue([
+    const providers = [
       {
         instanceId: 'claudeAgent', driver: 'claudeAgent', enabled: true, installed: true, status: 'warning',
         auth: { status: 'unauthenticated' }, models: []
@@ -295,8 +299,10 @@ describe('createMatrixWork', () => {
         auth: { status: 'authenticated', type: 'oauth-personal', label: 'Google AI Pro' },
         models: [{ slug: model, name: 'Gemini Flash', isCustom: false }]
       }
-    ])
-    vi.spyOn(modelDefault, 'watchWorkModelDefault').mockResolvedValue()
+    ]
+    vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({
+      ready: Promise.resolve(), refresh: Promise.resolve(providers)
+    })
     vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
     vi.spyOn(WorkSession.prototype, 'openOwnerView').mockResolvedValue({ state: 'paired', incarnation, view })
 
