@@ -49,7 +49,10 @@ export async function issueT3McpSession(input: IssueOptions): Promise<{ token: s
 
     if (!response.ok) {throw new Error(failure)}
 
-    return response.json().catch(() => {throw new Error(failure)})
+    return response.json().catch(() => {
+      requestSignal.throwIfAborted()
+      throw new Error(failure)
+    })
   }
   const { client_id } = await post(input.registrationEndpoint ?? `${origin}/oauth/mcp/register`, {
     client_name: input.name,

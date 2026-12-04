@@ -2,6 +2,23 @@ import { expect, it, vi } from 'vitest'
 
 import { ensureConnectMcpUrl } from './connect-endpoint'
 
+vi.mock('node:timers/promises', () => ({
+  // Run the imported promise timer on Vitest's clock and keep cancellation tied to the real signal.
+  setTimeout: (ms: number, _value: undefined, { signal }: { signal?: AbortSignal } = {}) => new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {return reject(signal.reason)}
+
+    const cancel = () => {
+      clearTimeout(timer)
+      reject(signal?.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', cancel, { once: true })
+  })
+}))
+
 const LOCAL = 'http://127.0.0.1:12345'
 const RELAY = 'https://relay.atumplatform.com'
 
@@ -96,30 +113,46 @@ it('uses a linked hostname and waits for a pending tunnel without creating anoth
 })
 
 it('rereads a linked managed tunnel while its hostname is being assigned', async () => {
-  const { options, assertion, disconnect } = fixture()
-  const started = performance.now()
-  const read = vi.fn<typeof fetch>(async () => Response.json({
-    linked: true, managedTunnelActive: true,
-    tunnelHostname: performance.now() - started >= 4_000 ? 'mac.example.test' : undefined
-  }))
+  vi.useFakeTimers()
+  try {
+    const { options, assertion, disconnect } = fixture()
+    let calls = 0
+    const read = vi.fn<typeof fetch>(async () => Response.json({
+      linked: true, managedTunnelActive: true,
+      tunnelHostname: ++calls >= 6 ? 'mac.example.test' : undefined
+    }))
 
-  expect(await ensureConnectMcpUrl({ ...options, ownerFetch: read })).toBe('https://mac.example.test/mcp')
-  expect(read.mock.calls.length).toBeGreaterThan(4)
-  expect(assertion).not.toHaveBeenCalled()
-  expect(disconnect).not.toHaveBeenCalled()
+    const connecting = ensureConnectMcpUrl({ ...options, ownerFetch: read })
+    for (const wait of [250, 500, 1_000, 1_500, 2_000]) {
+      await vi.advanceTimersByTimeAsync(wait)
+    }
+
+    expect(await connecting).toBe('https://mac.example.test/mcp')
+    expect(read).toHaveBeenCalledTimes(6)
+    expect(assertion).not.toHaveBeenCalled()
+    expect(disconnect).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('stops polling a pending tunnel when the account leaves', async () => {
-  const { options } = fixture()
-  const controller = new AbortController()
-  const ownerFetch = vi.fn<typeof fetch>(async () => Response.json({ linked: true, managedTunnelActive: true }))
-  const connecting = ensureConnectMcpUrl({ ...options, ownerFetch, signal: controller.signal })
-  await vi.waitFor(() => expect(ownerFetch).toHaveBeenCalledTimes(2))
-  const abortedAt = performance.now()
-  controller.abort()
-  await expect(connecting).rejects.toMatchObject({ name: 'AbortError' })
-  expect(performance.now() - abortedAt).toBeLessThan(50)
-  expect(ownerFetch).toHaveBeenCalledTimes(2)
+  vi.useFakeTimers()
+  try {
+    const { options } = fixture()
+    const controller = new AbortController()
+    const ownerFetch = vi.fn<typeof fetch>(async () => Response.json({ linked: true, managedTunnelActive: true }))
+    const connecting = ensureConnectMcpUrl({ ...options, ownerFetch, signal: controller.signal })
+
+    await vi.advanceTimersByTimeAsync(250)
+    expect(ownerFetch).toHaveBeenCalledTimes(2)
+
+    controller.abort()
+    await expect(connecting).rejects.toMatchObject({ name: 'AbortError' })
+    expect(ownerFetch).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('withdraws publication when native Connect marks the link revoked', async () => {

@@ -82,6 +82,7 @@ export class WorkT3McpPublication {
     if (!this.clearing && running?.target.accountKey === target.accountKey &&
         running.target.deviceServiceId === target.deviceServiceId &&
         !running.abort.signal.aborted && running.target.current()) {return running.done}
+    if (running && !running.target.current()) {running.abort.abort()}
     const blocker = this.clearing ?? running?.done
     if (!blocker) {return this.start(target)}
 

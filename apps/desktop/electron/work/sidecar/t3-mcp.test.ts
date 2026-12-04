@@ -5,6 +5,23 @@ import { expect, it, vi } from 'vitest'
 import { WorkT3McpPublication } from './t3-mcp'
 import { memorySecretStore } from './t3-mcp-session'
 
+vi.mock('node:timers/promises', () => ({
+  // Run the imported promise timer on Vitest's clock and keep cancellation tied to the real signal.
+  setTimeout: (ms: number, _value: undefined, { signal }: { signal?: AbortSignal } = {}) => new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {return reject(signal.reason)}
+
+    const cancel = () => {
+      clearTimeout(timer)
+      reject(signal?.reason)
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', cancel, { once: true })
+  })
+}))
+
 const DAY = 86_400_000
 const LOCAL = 'http://127.0.0.1:4321'
 const CONNECT = 'https://mac.example.test'
@@ -172,17 +189,27 @@ it('leaves publication pending when native Work refuses the owner approval', asy
 })
 
 it('acknowledges one first publication after transient metadata and discovery failures', async () => {
-  const { state, records, target, newPublication } = fixture()
-  state.metadataFailures = [530, 503]
-  state.probeFailures = [530, 502]
+  vi.useFakeTimers()
+  try {
+    const { state, records, target, newPublication } = fixture()
+    state.metadataFailures = [530, 503]
+    state.probeFailures = [530, 502]
 
-  await newPublication().refresh(target)
+    const refreshing = newPublication().refresh(target)
+    await vi.advanceTimersByTimeAsync(500)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.advanceTimersByTimeAsync(500)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await refreshing
 
-  const calls = records.map(record => new URL(record.url).pathname)
-  expect(calls.filter(path => path === '/.well-known/oauth-authorization-server')).toHaveLength(3)
-  expect(calls.filter(path => path === '/mcp')).toHaveLength(3)
-  expect(calls.filter(path => path === '/oauth/mcp/token')).toHaveLength(1)
-  expect(target.call).toHaveBeenCalledExactlyOnceWith('work_t3_mcp_set', expect.objectContaining({ credential: bearer(1) }))
+    const calls = records.map(record => new URL(record.url).pathname)
+    expect(calls.filter(path => path === '/.well-known/oauth-authorization-server')).toHaveLength(3)
+    expect(calls.filter(path => path === '/mcp')).toHaveLength(3)
+    expect(calls.filter(path => path === '/oauth/mcp/token')).toHaveLength(1)
+    expect(target.call).toHaveBeenCalledExactlyOnceWith('work_t3_mcp_set', expect.objectContaining({ credential: bearer(1) }))
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('reuses one live credential across relaunch, revokes orphans and replaces the session on renewal or URL change', async () => {
@@ -264,26 +291,36 @@ it('rotates a legacy receipt once so its replacement can be validated on the nex
 })
 
 it('keeps a pending bearer during an outage and drops it if Work later rejects it', async () => {
-  const { target, state, sessions, newPublication } = fixture()
-  state.probeUnavailable = true
-  const publication = newPublication()
-  await expect(publication.refresh(target)).rejects.toThrow('work_t3_mcp_probe_unavailable')
-  expect(target.call).not.toHaveBeenCalled()
-  expect(sessions.has(sessionId(1))).toBe(true)
+  vi.useFakeTimers()
+  try {
+    const { target, state, sessions, newPublication } = fixture()
+    state.probeUnavailable = true
+    const publication = newPublication()
+    const failed = expect(publication.refresh(target)).rejects.toThrow('work_t3_mcp_probe_unavailable')
+    for (const wait of [500, 1_000, 2_000]) {
+      await vi.advanceTimersByTimeAsync(wait)
+    }
+    await failed
+    expect(target.call).not.toHaveBeenCalled()
+    expect(sessions.has(sessionId(1))).toBe(true)
 
-  state.probeUnavailable = false
-  state.rejectedCredentials.add(bearer(1))
-  await expect(publication.refresh(target)).rejects.toThrow('work_t3_mcp_token_rejected')
-  expect(target.call).not.toHaveBeenCalled()
-  expect(sessions.has(sessionId(1))).toBe(false)
+    state.probeUnavailable = false
+    state.rejectedCredentials.add(bearer(1))
+    await expect(publication.refresh(target)).rejects.toThrow('work_t3_mcp_token_rejected')
+    expect(target.call).not.toHaveBeenCalled()
+    expect(sessions.has(sessionId(1))).toBe(false)
 
-  await publication.refresh(target)
-  expect(target.call).toHaveBeenCalledExactlyOnceWith('work_t3_mcp_set', expect.objectContaining({ credential: bearer(2) }))
+    await publication.refresh(target)
+    expect(target.call).toHaveBeenCalledExactlyOnceWith('work_t3_mcp_set', expect.objectContaining({ credential: bearer(2) }))
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it.each([
   Object.assign(new Error('device_services_503'), { status: 503 }),
-  new TypeError('fetch failed')
+  new TypeError('fetch failed'),
+  new DOMException('timed out', 'TimeoutError')
 ])('retries a transient Shell failure once with the same pending bearer (%s)', async error => {
   const { records, target, newPublication } = fixture()
   target.call.mockRejectedValueOnce(error)
@@ -453,6 +490,42 @@ it('aborts a hung remote registration promptly on clear and still sweeps native 
   expect(auth.sessionIds).toHaveBeenCalledExactlyOnceWith('Atum Work')
 })
 
+it('aborts a hung non-current refresh promptly when a newer target queues without clear', async () => {
+  const { request, target, sessions } = fixture()
+  let staleSignal: AbortSignal | undefined
+  let registerCalls = 0
+  const publication = new WorkT3McpPublication(async (input, init) => {
+    if (!String(input).endsWith('/oauth/mcp/register') || ++registerCalls > 1) {return request(input, init)}
+    staleSignal = init?.signal ?? undefined
+
+    return new Promise<Response>((_resolve, reject) => {
+      staleSignal?.addEventListener('abort', () => reject(staleSignal?.reason), { once: true })
+    })
+  })
+  let staleCurrent = true
+  const stale = { ...target, current: () => staleCurrent, call: vi.fn<typeof target.call>().mockResolvedValue(undefined) }
+  const first = publication.refresh(stale)
+  await vi.waitFor(() => expect(staleSignal).toBeDefined())
+
+  staleCurrent = false
+  const next = {
+    ...target, deviceServiceId: 'next-device', store: memorySecretStore(),
+    call: vi.fn<typeof target.call>().mockResolvedValue(undefined)
+  }
+  const second = publication.refresh(next)
+  expect(staleSignal?.aborted).toBe(true)
+
+  await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+  await second
+
+  expect(stale.call).not.toHaveBeenCalled()
+  expect(next.call).toHaveBeenCalledExactlyOnceWith('work_t3_mcp_set', expect.objectContaining({
+    deviceServiceId: 'next-device', credential: bearer(1)
+  }))
+  expect([...sessions.keys()]).toEqual([sessionId(1)])
+  expect(publication.isPublished(next.store, next.deviceServiceId)).toBe(true)
+})
+
 it('lets an already-sent token exchange finish and sweeps its orphan if its reply is lost', async () => {
   const { request, target, auth, sessions } = fixture()
   let finishToken!: () => void
@@ -516,41 +589,69 @@ it('preserves unlink intent if Work applied the config but its reply was lost', 
 })
 
 it('backs off failed link attempts exponentially, capped at 30 minutes', async () => {
-  const { target, state, newPublication, advance } = fixture()
-  Object.assign(state, { linked: false, linkableHere: true, relayUnavailable: true })
-  const publication = newPublication()
-  await expect(publication.refresh(target)).rejects.toThrow('work_connect_unavailable')
-  expect(target.assertion).toHaveBeenCalledTimes(4)
+  vi.useFakeTimers()
+  try {
+    const { target, state, newPublication, advance } = fixture()
+    Object.assign(state, { linked: false, linkableHere: true, relayUnavailable: true })
+    const publication = newPublication()
+    const failed = expect(publication.refresh(target)).rejects.toThrow('work_connect_unavailable')
 
-  for (const [index, minutes] of [2, 4, 8, 16, 30, 30].entries()) {
-    advance(minutes * 60_000 - 1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(target.assertion).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(target.assertion).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(target.assertion).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1_999)
+    expect(target.assertion).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(target.assertion).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(target.assertion).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(target.assertion).toHaveBeenCalledTimes(4)
+    await failed
+
+    for (const [index, minutes] of [2, 4, 8, 16, 30, 30].entries()) {
+      advance(minutes * 60_000 - 1)
+      await publication.refresh(target)
+      expect(target.assertion).toHaveBeenCalledTimes(index + 4)
+
+      advance(1)
+      await expect(publication.refresh(target)).rejects.toThrow('work_connect_unavailable')
+      expect(target.assertion).toHaveBeenCalledTimes(index + 5)
+    }
+
+    state.relayUnavailable = false
+    publication.allowConnectLink(target.accountKey, target.store)
     await publication.refresh(target)
-    expect(target.assertion).toHaveBeenCalledTimes(index + 4)
-
-    advance(1)
-    await expect(publication.refresh(target)).rejects.toThrow('work_connect_unavailable')
-    expect(target.assertion).toHaveBeenCalledTimes(index + 5)
+    expect(state.linked).toBe(true)
+  } finally {
+    vi.useRealTimers()
   }
-
-  state.relayUnavailable = false
-  publication.allowConnectLink(target.accountKey, target.store)
-  await publication.refresh(target)
-  expect(state.linked).toBe(true)
 })
 
 it('recovers a transient first link failure within the same refresh', async () => {
-  const { target, state, newPublication } = fixture()
-  Object.assign(state, { linked: false, linkableHere: true, relayUnavailable: true })
-  target.assertion.mockImplementationOnce(async () => 'assertion').mockImplementationOnce(async () => {
-    state.relayUnavailable = false
+  vi.useFakeTimers()
+  try {
+    const { target, state, newPublication } = fixture()
+    Object.assign(state, { linked: false, linkableHere: true, relayUnavailable: true })
+    target.assertion.mockImplementationOnce(async () => 'assertion').mockImplementationOnce(async () => {
+      state.relayUnavailable = false
 
-    return 'assertion'
-  })
-  const publication = newPublication()
-  await publication.refresh(target)
+      return 'assertion'
+    })
+    const publication = newPublication()
+    const refreshing = publication.refresh(target)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await refreshing
 
-  expect(target.assertion).toHaveBeenCalledTimes(3)
-  expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(true)
+    expect(target.assertion).toHaveBeenCalledTimes(3)
+    expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('reports both withdrawal failures with safe codes and retries both after relaunch', async () => {
