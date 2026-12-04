@@ -1794,7 +1794,9 @@ describe('MatrixRosterConversations', () => {
 
     // Open assistant room falls back to snapshot.typing for the agent row.
     const moonAgentRow = view.container.querySelector<HTMLElement>('[data-matrix-agent="moon"]')!
-    expect(moonAgentRow.querySelector('[data-roster-typing]')).toBeTruthy()
+    const moonTyping = moonAgentRow.querySelector('[data-roster-typing]')
+    expect(moonTyping).toBeTruthy()
+    expect(moonTyping?.className).toContain('shrink-0')
   })
 
   it('sanitizes federated group typers and scopes agent typing to the canonical conversation room', () => {
@@ -2487,6 +2489,25 @@ describe('a Mac that is not ready while the policy answers elsewhere', () => {
     expect(moon.querySelector('[data-matrix-agent-retry]')).toBeTruthy()
     expect(within(moon).queryByText('Trên Mac mini')).toBeNull()
     expect(within(moon).getByText('Chưa sẵn sàng')).toBeTruthy()
+  })
+
+  it('suppresses bouncing typing dots while a broken assistant row shows Try again', () => {
+    const snapshot = readySnapshot()
+    snapshot.agents![1] = {
+      ...snapshot.agents![1]!,
+      ready: false,
+      hermes: 'running',
+      readiness: { phase: 'blocked', step: 'ai', code: 'offline', since: 1 }
+    }
+    snapshot.rooms = snapshot.rooms.map(room =>
+      room.id === '!moon:test' ? ({ ...room, typing: ['@moon:test'] } as MatrixRoom) : room
+    )
+    const { view } = setup(snapshot, '', 'en')
+
+    const moon = view.container.querySelector<HTMLElement>('[data-matrix-agent="moon"]')!
+    expect(moon.querySelector('[data-matrix-agent-retry]')).toBeTruthy()
+    expect(moon.querySelector('[data-roster-typing]')).toBeNull()
+    expect(within(moon).getByText('Unavailable')).toBeTruthy()
   })
 
   it('keeps “Chưa sẵn sàng” when the assistant has no policy to answer through', () => {
