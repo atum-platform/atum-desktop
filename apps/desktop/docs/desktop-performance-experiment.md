@@ -514,3 +514,11 @@ The live executor reported source revision `d3f2756c5db`. Its active configurati
 Desktop previously labeled the first event from another sender after an opening request as the welcome. It now prefers a reply to a sent opening or retry from the default assistant, ignoring notices, progress and replies to other turns. Older unthreaded welcomes and local turns can still use plain text from that assistant. The regression tests reproduce wrong attribution by a startup notice and cover the cloud default whose identity comes from the roster.
 
 All 69 focused renderer tests and the 26 Connections browser scenarios passed. Typechecking and changed-file lint passed.
+
+### Classify the account before importing its Mac source defaults
+
+During a fresh sign-in, an identity can arrive before Desktop knows whether the welcome is open. That intermediate snapshot used to create the returning-account settings. The create-only consent store would then keep those settings when the welcome opened. Desktop now initializes the source policy from the confirmed welcome state. First-run defaults enable Google, location and Team spaces automatically and let the existing onboarding steps govern folders, Messages and browser access. Returning accounts retain their defaults and saved opt-outs. The existing migration still enables Google for a confirmed connection on the eligible older record.
+
+Automatic account sync waits for a local policy before importing it. It uses an active assistant from an available roster with the same account and generation. An explicit switch still reads the current roster before applying its versioned write. The regression tests cover the wait, an empty roster, a stale roster, and the explicit switch path.
+
+An alternating fixture measured the actual controller after the initial roster was available. With a 120 ms simulated roster read and 60 ms per source-gate operation, the median import was **309 ms before and 186 ms after** across five measured runs per version. Both imported the same first-run settings and confirmed the result. All 77 targeted native tests and 42 renderer tests passed, together with the canonical build, typecheck and changed-file lint.

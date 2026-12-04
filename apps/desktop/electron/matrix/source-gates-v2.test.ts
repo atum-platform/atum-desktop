@@ -7,7 +7,7 @@ import { MatrixAccountSourceGates, parseSourceGateSnapshotV2, type SourceGateSna
 const on = (): AgentSourceGates => ({ google: true, folders: true, messages: true, browser: true, location: true, team_spaces: true })
 const snap = (gates: AgentSourceGates, revision = 1): SourceGateSnapshotV2 => ({ authority: 'account', profile: 'atum.agent-source-gates/1', revision, gates })
 
-function harness() {
+function harness(hasLocalConsent?: () => boolean) {
   let local = { ...on(), messages: false }, remote = snap(on()), merged = false, offline = false, assistants = ['agent']
   let pending: AgentSourceGate[] = []
   const overridden: AgentSourceGate[][] = []
@@ -20,8 +20,10 @@ function harness() {
     return remote
   })
 
+  const listAssistants = vi.fn(async () => assistants)
+
   const service = new MatrixAccountSourceGates({ scope: () => ({ accountKey: 'a', generation: 1 }), gates: () => local,
-    assistants: async () => assistants, read: async () => { if (offline) {throw new Error('offline');}
+    hasLocalConsent, assistants: listAssistants, read: async () => { if (offline) {throw new Error('offline');}
 
  return remote }, write,
     merged: () => merged, markMerged: () => { merged = true }, recordOverridden: gates => { overridden.push(gates) },
@@ -29,12 +31,51 @@ function harness() {
     pending: () => pending, clearPending: gates => { pending = pending.filter(gate => !gates.includes(gate)) },
     apply: gates => { applied.push(gates); local = gates } })
 
-  return { service, write, applied, overridden, local: () => local, pending: () => pending, merged: () => merged,
+  return { service, write, listAssistants, applied, overridden, local: () => local, pending: () => pending, merged: () => merged,
     offline: (value: boolean) => { offline = value }, noAssistants: () => { assistants = [] } }
 }
 
 afterEach(() => vi.useRealTimers())
 describe('account gate takeover', () => {
+  it('waits for local source defaults before starting the automatic import', async () => {
+    let initialized = false
+    const h = harness(() => initialized)
+
+    await h.service.refreshRead()
+    expect(h.listAssistants).not.toHaveBeenCalled()
+    expect(h.write).not.toHaveBeenCalled()
+    expect(h.applied).toEqual([])
+
+    initialized = true
+    await h.service.refreshRead()
+
+    expect(h.listAssistants).toHaveBeenCalledOnce()
+    expect(h.write).toHaveBeenCalledOnce()
+    expect(h.write.mock.calls[0]?.[1].gates.messages).toBe(false)
+    expect(h.merged()).toBe(true)
+  })
+
+  it('reuses the active assistant from the current roster for automatic sync', async () => {
+    const h = harness()
+
+    h.service.reconcile({ scope: { accountKey: 'a', generation: 1 }, id: 'from-roster' })
+    await h.service.refreshRead()
+    expect(h.listAssistants).not.toHaveBeenCalled()
+    expect(h.write.mock.calls[0]?.[0]).toBe('from-roster')
+
+    h.service.reconcile({ scope: { accountKey: 'a', generation: 1 } })
+    await h.service.refreshRead()
+    expect(h.listAssistants).not.toHaveBeenCalled()
+    expect(h.write).toHaveBeenCalledOnce()
+
+    h.service.reconcile({ scope: { accountKey: 'a', generation: 0 }, id: 'stale-roster' })
+    await h.service.refreshRead()
+    expect(h.listAssistants).toHaveBeenCalledTimes(1)
+
+    await h.service.set('browser', true)
+    expect(h.listAssistants).toHaveBeenCalledTimes(2)
+    expect(h.write.mock.calls.at(-1)?.[0]).toBe('agent')
+  })
   it('merges once, records overridden opt-outs, and treats a successful receipt as FINAL', async () => {
     const h = harness()
     h.write.mockImplementation(async (_id, input) => snap(input.mode === 'narrow' ? on() : input.gates))

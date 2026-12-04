@@ -7148,15 +7148,14 @@ function publish(next: MatrixSnapshot) {
     try {
       const store = macSourcesConsentStore()
 
-      const initialized = (firstRunIsOpen
-        ? store.initializeFirstRunDefaults()
-        : store.initializeExistingOpen()) ?? store.initializeConnectedGoogle(
-          Object.values(googleConnections?.services() ?? {}).some(Boolean)
-        )
+      const initialized = store.initializeForWelcome(
+        next.firstRunWelcome,
+        Object.values(googleConnections?.services() ?? {}).some(Boolean)
+      )
 
       if (initialized) {
         writeMacSourcesPolicy(macSourcesPolicyFile(), initialized)
-        sourceGateSync?.reconcile()
+        reconcileMacSourceGates()
         announceSourceChoicesChanged()
       }
     } catch {
@@ -11664,6 +11663,13 @@ const agentRoster = new MatrixRosterRecovery<Awaited<ReturnType<MatrixAccount['a
  * reusable hire target against (store.ts matrixScopedHireTargetLive). */
 let hireRoster: { scope: MatrixRosterScope; roster: Awaited<ReturnType<MatrixAccount['agents']>> } | undefined
 
+function reconcileMacSourceGates(roster = hireRoster): void {
+  sourceGateSync?.reconcile(roster && {
+    scope: roster.scope,
+    id: roster.roster.find(agent => agent.status === 'active')?.id
+  })
+}
+
 /** Placement is metadata from this authenticated account generation, never missing local custody. */
 function agentPlacementKnown(agent: MatrixAgentRuntime): boolean {
   const scope = account.appScope()
@@ -11727,9 +11733,8 @@ function syncAgents(): Promise<MatrixReadinessCheck> {
       }
 
       const { roster } = result
-      // The switches are owner-wide. Reconcile every active assistant from the same authoritative
-      // roster without delaying roster setup or renderer readiness.
-      sourceGateSync?.reconcile()
+      // Source gates are account-wide. Use the roster we already fetched and keep this off the readiness path.
+      reconcileMacSourceGates(result)
       await executionPolicies?.retain(roster.filter(agent => agent.status === 'active').map(agent => agent.principal))
 
       // Policy reads are bounded but asynchronous. Re-check the roster/account generation before
@@ -18768,6 +18773,7 @@ async function start() {
     ? new MatrixAccountSourceGates({
         scope: () => account.appScope(),
         gates: () => macSourceGates(macSourcesConsentStore().read()),
+        hasLocalConsent: () => macSourcesConsentStore().hasLocalConsent(),
         assistants: async signal => (await account.agents(AbortSignal.any([signal, AbortSignal.timeout(15_000)])))
           .filter(agent => agent.status === 'active')
           .map(agent => agent.id),
