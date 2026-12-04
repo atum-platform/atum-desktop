@@ -20,9 +20,11 @@ import {
   workSettingsRouteScript
 } from './host'
 import type * as WorkProcess from './process'
+import { WORK_PROVIDER_SIGN_IN_CHANNEL } from './provider-sign-in'
 
-const { handlers, starts } = vi.hoisted(() => ({
+const { handlers, openExternal, starts } = vi.hoisted(() => ({
   handlers: new Map<string, (event: IpcMainInvokeEvent, value?: unknown) => Promise<unknown>>(),
+  openExternal: vi.fn(async (_url: string) => {}),
   starts: vi.fn()
 }))
 
@@ -35,7 +37,8 @@ vi.mock('electron', () => ({
 
       handlers.set(channel, handler)
     }
-  }
+  },
+  shell: { openExternal }
 }))
 
 vi.mock('./process', async importOriginal => {
@@ -72,6 +75,7 @@ vi.mock('./process', async importOriginal => {
 })
 
 const account = { key: 'owner', generation: 1, root: '/account-fixture' }
+
 const deliverablePorts = {
   deliverableMessage: async () => undefined,
   deliverableStatus: async () => null,
@@ -143,6 +147,7 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
   })
   beforeEach(() => {
     handlers.clear()
+    openExternal.mockClear()
     starts.mockClear()
   })
 
@@ -221,6 +226,50 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     await host.stop()
     expect(await invoke(event)).toBe(false)
     expect(openProtons).toHaveBeenCalledOnce()
+  })
+
+  it('opens native provider sign-in from the bound Work owner view', async () => {
+    const { host, changeGeneration } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const contents = sender()
+    host.bindOwnerView(incarnation, contents)
+    const frame = { parent: null, detached: false, url: incarnation.origin + '/settings' }
+    const event = { sender: contents, senderFrame: frame } as unknown as IpcMainInvokeEvent
+    const invoke = handlers.get(WORK_PROVIDER_SIGN_IN_CHANNEL)!
+    const antigravity = 'https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=fixture'
+    const request = { provider: 'antigravity', url: antigravity }
+
+    expect(await invoke(event, request)).toBe(true)
+    expect(openExternal).toHaveBeenCalledWith(antigravity)
+    expect(await invoke({ ...event, sender: sender() }, request)).toBe(false)
+    frame.url = 'https://accounts.google.com'
+    expect(await invoke(event, request)).toBe(false)
+    frame.url = incarnation.origin + '/settings'
+    expect(await invoke(event, { ...request, url: 'https://accounts.google.com.example.test/o/oauth2/auth' })).toBe(false)
+    expect(await invoke(event, { ...request, url: 'https://accounts.google.com/o/oauth2/auth?redirect_uri=https://example.test' })).toBe(false)
+    expect(await invoke(event, { ...request, provider: 'codex' })).toBe(false)
+    expect(await invoke(event, { ...request, url: 'file:///tmp/sign-in' })).toBe(false)
+    changeGeneration()
+    expect(await invoke(event, request)).toBe(false)
+    expect(openExternal).toHaveBeenCalledOnce()
+    await host.stop()
+  })
+
+  it.each([
+    ['antigravity', 'https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A49200%2F'],
+    ['codex', 'https://auth.openai.com/oauth/authorize?state=fixture'],
+    ['codex', 'https://auth.openai.com/codex/device'],
+    ['claudeAgent', 'https://claude.com/cai/oauth/authorize?state=fixture']
+  ])('keeps the explicit native browser handoff available for %s', async (provider, url) => {
+    const { host } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const contents = sender()
+    host.bindOwnerView(incarnation, contents)
+    const event = { sender: contents, senderFrame: { parent: null, detached: false, url: incarnation.origin } } as unknown as IpcMainInvokeEvent
+
+    expect(await handlers.get(WORK_PROVIDER_SIGN_IN_CHANNEL)!(event, { provider, url })).toBe(true)
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(url)
+    await host.stop()
   })
 
   it('keeps mode and thread-list reports inside the bound owner account and validates snapshots', async () => {
