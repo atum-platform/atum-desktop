@@ -103,7 +103,7 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
   }
 
   // The native link can be committed before cloudflared supplies the hostname.
-  for (const wait of [250, 500, 1_000]) {
+  for (const wait of [250, 500, 1_000, 1_500, 2_000, 2_500]) {
     if (state.linked !== true || state.linkRevoked === true || state.managedTunnelActive !== true || state.tunnelHostname) {break}
     await delay(wait, undefined, { signal })
     state = await readState()
