@@ -104,13 +104,14 @@ export class MatrixRosterSnapshotCache {
     return scope && cold && !snapshot.rooms.length && this.saved?.rows.length ? this.saved.rows : undefined
   }
 
-  /** Rows the window drew from a healthy, ready roster; the disk write is debounced. */
-  save(snapshot: MatrixSnapshot, rows: MatrixCachedRosterRow[]): void {
+  /** Rows the window drew from a healthy, ready roster; the disk write is debounced.
+   * Returns true only when accepted against a healthy ready snapshot, false when skipped. */
+  save(snapshot: MatrixSnapshot, rows: MatrixCachedRosterRow[]): boolean {
     const scope = scopeOf(snapshot)
     const clean = parseMatrixCachedRoster(rows)
 
     if (!scope || !clean || snapshot.state !== 'ready' || snapshot.degraded || snapshot.error) {
-      return
+      return false
     }
 
     const verified = sanitizeMatrixCachedRosterRows(snapshot.rooms, clean)
@@ -120,12 +121,17 @@ export class MatrixRosterSnapshotCache {
     this.saved = next
 
     if (serialized === this.persisted && !this.pendingClear) {
-      return
+      clearTimeout(this.timer)
+      this.timer = undefined
+
+      return true
     }
 
     clearTimeout(this.timer)
     this.timer = setTimeout(() => this.flush(), this.delayMs)
     this.timer.unref?.()
+
+    return true
   }
 
   flush(): void {

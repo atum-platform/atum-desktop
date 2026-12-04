@@ -375,6 +375,12 @@ export interface MatrixCachedRosterRow {
   markedUnread?: true
 }
 
+/** Explicit acceptance outcome of main's `cacheRoster` command: true only when persisted or
+ * scheduled against a healthy ready snapshot, false when main skipped the write. */
+export interface MatrixCacheRosterResult {
+  saved: boolean
+}
+
 /** One reaction key on a message: each person counts once, whatever their clients sent. */
 export interface MatrixReaction {
   key: string
@@ -1676,7 +1682,7 @@ export type MatrixCommand =
   | { kind: 'joinSuccessor'; roomId: string }
   | { kind: 'leave'; roomId: string }
   | { kind: 'declineAndBlock'; roomId: string; userId: string }
-  /** Main-only: the live roster's display rows for the encrypted cold-launch cache. */
+  /** Main-only: the live roster's display rows for the encrypted cold-launch cache. Answers `MatrixCacheRosterResult`. */
   | { kind: 'cacheRoster'; rows: MatrixCachedRosterRow[] }
   | { kind: 'invite' | 'removeMember' | 'ban' | 'unban'; roomId: string; userId: string }
   | { kind: 'ignore'; userId: string; ignored: boolean }

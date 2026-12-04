@@ -250,7 +250,7 @@ function directPeerAvatarMxc(
   return peer ? matrixProfileMxc(peer.getMxcAvatarUrl()) : undefined
 }
 
-export function conversationRoom(client: MatrixClient, room: Room): MatrixRoom {
+export function conversationRoom(client: MatrixClient, room: Room, plainConfirmed?: boolean): MatrixRoom {
   const notificationMode = readRoomNotificationMode(client, room)
   const rawChoice = room.getAccountData(MATRIX_MODEL_ACCOUNT_DATA)?.getContent()
   const choice = readMatrixModelChoice(rawChoice)
@@ -324,6 +324,8 @@ export function conversationRoom(client: MatrixClient, room: Room): MatrixRoom {
   const successor = roomSuccessor(client, room)
   const predecessor = roomPredecessor(client, room)
 
+  const encrypted = room.hasEncryptionStateEvent() || plainConfirmed === false
+
   const view: MatrixRoom = {
     id: room.roomId,
     // Never a member's ID standing in for a name (ledger AC8).
@@ -332,8 +334,8 @@ export function conversationRoom(client: MatrixClient, room: Room): MatrixRoom {
     ...(inviterId ? { inviterId } : {}),
     ...(inviterName && inviterName !== inviterId ? { inviterName } : {}),
     canSend: room.maySendMessage(),
-    encrypted: room.hasEncryptionStateEvent(),
-    plainAgent: plainAgentRoom(room),
+    encrypted,
+    plainAgent: !encrypted && plainAgentRoom(room),
     roomType: room.getType(),
     ...(typeof roomVersion === 'string' ? { roomVersion } : {}),
     ...(typeof joinedBy === 'string' ? { joinRule: joinedBy } : {}),

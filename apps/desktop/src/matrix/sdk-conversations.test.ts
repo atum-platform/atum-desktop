@@ -32,6 +32,7 @@ import { MatrixCompanyPrivateCosNotificationAuthority } from '../../electron/mat
 import { matrixHostEndsTurns, matrixHostLiveness, matrixLeaseHostAction } from '../../electron/matrix/host-health'
 import { MatrixExecutorLease } from '../../electron/matrix/lease'
 import { createMatrixNotifications } from '../../electron/matrix/notifications'
+import { MatrixRosterSnapshotCache } from '../../electron/matrix/roster-snapshot-cache'
 import { CONVERSATION_STATE_TYPE, EarlierConversationError } from '../../shared/agent-conversation'
 import { DEFAULT_DESKTOP_LOCALE, desktopLocaleFor } from '../../shared/desktop-locale'
 import type { MatrixNotificationHint, MatrixSdkCommand, MatrixSnapshot } from '../../shared/matrix'
@@ -2478,6 +2479,114 @@ it('reports a plain message in a plain room, and still refuses plaintext in an e
     sdk.command({ kind: 'reportEvent', roomId: unsynced.roomId, eventId: '$plaintext-in-unsynced', userId: bob })
   ).rejects.toThrow('matrix_report_target_changed')
   expect(request).toHaveBeenCalledOnce()
+})
+
+it('marks a crypto-known encrypted room lacking m.room.encryption as encrypted in snapshots and strips its cached preview', async () => {
+  const f = await fixture()
+  const plain = plainRoomFixture(f.client, '!plain-cache:test')
+  const unsynced = plainRoomFixture(f.client, '!unsynced-cache:test')
+  Object.assign(f.client.getCrypto()!, {
+    isEncryptionEnabledInRoom: async (roomId: string) => roomId === unsynced.roomId
+  })
+
+  await plain.addLiveEvents(
+    [
+      new MatrixEvent({
+        event_id: '$plain-msg',
+        room_id: plain.roomId,
+        type: EventType.RoomMessage,
+        sender: bob,
+        origin_server_ts: 100,
+        content: { msgtype: 'm.text', body: 'Plain visible preview' }
+      })
+    ],
+    { addToState: false }
+  )
+  await unsynced.addLiveEvents(
+    [
+      new MatrixEvent({
+        event_id: '$unsynced-msg',
+        room_id: unsynced.roomId,
+        type: EventType.RoomMessage,
+        sender: bob,
+        origin_server_ts: 200,
+        content: { msgtype: 'm.text', body: 'Secret crypto-known preview' }
+      })
+    ],
+    { addToState: false }
+  )
+
+  expect(unsynced.hasEncryptionStateEvent()).toBe(false)
+  expect(plain.hasEncryptionStateEvent()).toBe(false)
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+
+  // Confirmed plain flips to encrypted: false once the crypto store answers; the crypto-known
+  // encrypted room stays encrypted: true even without a synced m.room.encryption state event.
+  await vi.waitFor(() => {
+    expect(f.latest().rooms.find(room => room.id === plain.roomId)?.encrypted).toBe(false)
+    expect(f.latest().rooms.find(room => room.id === unsynced.roomId)?.encrypted).toBe(true)
+  })
+
+  const data = new Map<string, string>()
+  const cache = new MatrixRosterSnapshotCache(
+    {
+      getItem: key => data.get(key) ?? null,
+      setItem: (key, value) => {
+        data.set(key, value)
+      },
+      removeItem: key => {
+        data.delete(key)
+      }
+    },
+    0
+  )
+
+  const snapshot: MatrixSnapshot = {
+    ...f.latest(),
+    state: 'ready',
+    homeserver: 'https://matrix.test',
+    identity: { userId: alice, deviceId: 'DEVICE' }
+  }
+
+  expect(
+    cache.save(snapshot, [
+      {
+        roomId: unsynced.roomId,
+        slot: 'chat',
+        name: 'Unsynced encrypted chat',
+        preview: { kind: 'text', own: false, at: 200, text: 'Secret crypto-known preview', sender: 'Bob' }
+      },
+      {
+        roomId: plain.roomId,
+        slot: 'chat',
+        name: 'Plain chat',
+        preview: { kind: 'text', own: false, at: 100, text: 'Plain visible preview', sender: 'Bob' }
+      }
+    ])
+  ).toBe(true)
+  cache.flush()
+
+  const persisted = data.get('roster-v2') ?? ''
+  expect(persisted).not.toContain('Secret crypto-known preview')
+  expect(persisted).toContain('Plain visible preview')
+
+  const restored = cache.view({ ...snapshot, state: 'connecting', rooms: [] })
+  expect(restored).toEqual([
+    {
+      roomId: unsynced.roomId,
+      slot: 'chat',
+      name: 'Unsynced encrypted chat',
+      encrypted: true,
+      preview: { kind: 'text', own: false, at: 200 }
+    },
+    {
+      roomId: plain.roomId,
+      slot: 'chat',
+      name: 'Plain chat',
+      preview: { kind: 'text', own: false, at: 100, text: 'Plain visible preview', sender: 'Bob' }
+    }
+  ])
 })
 
 it('serializes a report through the installed MatrixHttpApi with only fixed SDK-owned metadata', async () => {

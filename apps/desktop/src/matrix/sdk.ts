@@ -1057,9 +1057,13 @@ export async function startMatrixSdk(
   const threadRooms = new Set<Room>()
 
   const plainConfirmed = (room: Room): boolean => {
+    if (!plainRoom(room)) {
+      return false
+    }
+
     const known = plainVerdicts.get(room.roomId)
 
-    if (known === undefined && plainRoom(room)) {
+    if (known === undefined) {
       plainVerdicts.set(room.roomId, 'asking')
       void plainRoomAnswer(client, room).then(plain => {
         if (plain === undefined) {
@@ -1219,7 +1223,7 @@ export async function startMatrixSdk(
         const appBot = appBots.get(r.roomId)
 
         return {
-          ...conversationRoom(client, r),
+          ...conversationRoom(client, r, plainConfirmed(r)),
           conversation: projectedConversationMarker(r, configuration.userId),
           conversationOwnerId: configuration.userId,
           ...(appBot ? { appBot } : {})
@@ -1352,7 +1356,7 @@ export async function startMatrixSdk(
       room && history && state === 'ready' && !degraded && !focus && !hasVisibleMessages &&
       projected && isAssistantRoom(projected, configuration.userId, peer?.userId) &&
       !timelineReachesStart(historyEvents, history.limit, history.timeline.getPaginationToken(Direction.Backward)) &&
-      (projected.encrypted || plainConfirmed(room))
+      (room.hasEncryptionStateEvent() || plainConfirmed(room) || plainVerdicts.get(room.roomId) === false)
     ) {
       void recoverEmptyAssistantTimeline(room, history).catch(() => {})
     }

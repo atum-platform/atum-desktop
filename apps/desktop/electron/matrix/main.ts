@@ -25714,9 +25714,9 @@ async function start() {
         // Presentation rows for the next cold launch: main scopes them to its own ready account
         // and verifies room ownership and encryption status against live room state before persisting.
         if (input.kind === 'cacheRoster') {
-          rosterSnapshotCache?.save(state, input.rows)
+          const saved = rosterSnapshotCache?.save(state, input.rows) ?? false
 
-          return null
+          return { saved }
         }
 
         if (

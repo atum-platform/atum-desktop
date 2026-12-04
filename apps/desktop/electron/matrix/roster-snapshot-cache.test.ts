@@ -210,15 +210,24 @@ it('treats malformed disk payloads as a safe cache miss', () => {
   expect(badRow.launch().view(connecting)).toBeUndefined()
 })
 
-it('never overwrites a good snapshot on denied, offline or degraded sync', () => {
+it('never overwrites a good snapshot on denied, offline or degraded sync and returns saved=false when skipping', () => {
   const { launch, store } = fixture()
   const cache = launch(0)
-  cache.save(ready, sampleRows)
+  expect(cache.save(ready, sampleRows)).toBe(true)
   cache.flush()
 
   expect(cache.view({ ...ready, state: 'error', rooms: [], error: 'matrix_sdk_start_failed' })).toHaveLength(3)
   expect(cache.view({ ...ready, state: 'offline', rooms: [] })).toHaveLength(3)
-  cache.save({ ...ready, degraded: true, rooms: [] }, [])
+  expect(cache.save({ ...ready, degraded: true, rooms: [] }, [])).toBe(false)
+  expect(cache.save({ ...ready, state: 'connecting', rooms: [] }, sampleRows)).toBe(false)
+  expect(cache.save({ ...ready, state: 'offline', rooms: [] }, sampleRows)).toBe(false)
+  expect(cache.save({ ...ready, error: 'matrix_sdk_start_failed' }, sampleRows)).toBe(false)
+  expect(cache.save({ ...ready, identity: null }, sampleRows)).toBe(false)
+  cache.flush()
+  expect(store.setItem).toHaveBeenCalledOnce()
+
+  // Identical healthy payload still reports saved: true without re-writing disk.
+  expect(cache.save(ready, sampleRows)).toBe(true)
   cache.flush()
   expect(store.setItem).toHaveBeenCalledOnce()
 })
@@ -228,39 +237,43 @@ it('verifies room ownership and encryption against live room state, stripping sp
   const cache = launch(0)
 
   // Explicit encrypted: false is malformed and rejected at the parser boundary.
-  cache.save(ready, [
-    {
-      roomId: '!room:test',
-      slot: 'chat',
-      name: 'Alice’s chat',
-      encrypted: false as unknown as true,
-      preview: { kind: 'text', own: false, text: 'Spoofed false secret', sender: 'Bob', at: 40 }
-    }
-  ])
+  expect(
+    cache.save(ready, [
+      {
+        roomId: '!room:test',
+        slot: 'chat',
+        name: 'Alice’s chat',
+        encrypted: false as unknown as true,
+        preview: { kind: 'text', own: false, text: 'Spoofed false secret', sender: 'Bob', at: 40 }
+      }
+    ])
+  ).toBe(false)
   cache.flush()
   expect(store.setItem).not.toHaveBeenCalled()
 
   // Omitting encrypted (spoofing a plain room) for a live encrypted room and an unknown room must fail closed.
-  cache.save(ready, [
-    {
-      roomId: '!room:test',
-      slot: 'chat',
-      name: 'Alice’s chat',
-      preview: { kind: 'text', own: false, text: 'Spoofed E2EE secret', sender: 'Bob', at: 40 }
-    },
-    {
-      roomId: '!unknown:evil',
-      slot: 'chat',
-      name: 'Unknown room',
-      preview: { kind: 'text', own: false, text: 'Leaked unknown secret', sender: 'Mallory', at: 60 }
-    },
-    {
-      roomId: '!plain:test',
-      slot: 'chat',
-      name: 'Plain chat',
-      preview: { kind: 'text', own: false, text: 'Plain preview', sender: 'Bob', at: 50 }
-    }
-  ])
+  expect(
+    cache.save(ready, [
+      {
+        roomId: '!room:test',
+        slot: 'chat',
+        name: 'Alice’s chat',
+        preview: { kind: 'text', own: false, text: 'Spoofed E2EE secret', sender: 'Bob', at: 40 }
+      },
+      {
+        roomId: '!unknown:evil',
+        slot: 'chat',
+        name: 'Unknown room',
+        preview: { kind: 'text', own: false, text: 'Leaked unknown secret', sender: 'Mallory', at: 60 }
+      },
+      {
+        roomId: '!plain:test',
+        slot: 'chat',
+        name: 'Plain chat',
+        preview: { kind: 'text', own: false, text: 'Plain preview', sender: 'Bob', at: 50 }
+      }
+    ])
+  ).toBe(true)
   cache.flush()
 
   expect(store.setItem).toHaveBeenCalledOnce()

@@ -12,7 +12,7 @@ import type { MatrixExecutionPolicyView } from '../../shared/execution-policy'
 import { parseExecutionPolicySnapshot, parseExecutionStatusSnapshot } from '../../shared/execution-policy'
 import policyFixture from '../../shared/execution-policy/fixtures/execution-policy/v1/fixtures/policy-saved.response.json'
 import statusFixture from '../../shared/execution-policy/fixtures/execution-policy/v1/fixtures/status-working.response.json'
-import type { MatrixRoom, MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
+import type { MatrixCachedRosterRow, MatrixRoom, MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
 import { PRIMARY_ASSISTANT_KEEPS_NAME } from '../../shared/matrix-assistant-name'
@@ -267,7 +267,7 @@ describe('MatrixRosterConversations', () => {
       lastActiveAt: 100,
       preview: { kind: 'text', own: false, at: 100, text: 'Top secret text', sender: 'Bob' }
     })
-    const onCacheRoster = vi.fn()
+    const onCacheRoster = vi.fn(async (_rows: MatrixCachedRosterRow[]) => ({ saved: true }))
     render(
       <I18nProvider configClient={null} initialLocale="en">
         <MatrixRosterConversations
@@ -282,7 +282,7 @@ describe('MatrixRosterConversations', () => {
       </I18nProvider>
     )
     expect(onCacheRoster).toHaveBeenCalledOnce()
-    const saved = onCacheRoster.mock.calls[0]?.[0] as { roomId: string; preview?: { text?: string; sender?: string } }[]
+    const saved = onCacheRoster.mock.calls[0]?.[0] ?? []
     const secret = saved.find(row => row.roomId === '!secret:test')
     expect(secret).toBeTruthy()
     expect(secret?.preview?.text).toBeUndefined()
@@ -293,12 +293,12 @@ describe('MatrixRosterConversations', () => {
     const snapshot = readySnapshot()
     const persisted: unknown[] = []
     const onCacheRoster = vi
-      .fn<(rows: unknown[]) => Promise<null>>()
+      .fn<(rows: unknown[]) => Promise<{ saved: boolean }>>()
       .mockRejectedValueOnce(new Error('matrix_not_ready'))
       .mockImplementation(async rows => {
         persisted.push(rows)
 
-        return null
+        return { saved: true }
       })
 
     const renderView = (nextSnapshot: MatrixSnapshot) => (
@@ -335,6 +335,129 @@ describe('MatrixRosterConversations', () => {
       await Promise.resolve()
     })
     expect(onCacheRoster).toHaveBeenCalledTimes(2)
+  })
+
+  it('reconciles an A -> B -> A transition while B is in flight so A is persisted after B settles', async () => {
+    const makeSnapshot = (name: string): MatrixSnapshot => {
+      const base = readySnapshot()
+
+      return {
+        ...base,
+        rooms: [
+          ...base.rooms,
+          { id: '!chat:test', name, membership: 'join', encrypted: false, lastActiveAt: 100 }
+        ]
+      }
+    }
+
+    const deferreds: Array<{ rows: MatrixCachedRosterRow[]; resolve: (result: { saved: boolean }) => void }> = []
+    const persistedNames: string[] = []
+    const onCacheRoster = vi.fn((rows: MatrixCachedRosterRow[]) => new Promise<{ saved: boolean }>(resolve => {
+      deferreds.push({
+        rows,
+        resolve: result => {
+          if (result.saved) {
+            const chat = rows.find(row => row.roomId === '!chat:test')
+            if (chat) {
+              persistedNames.push(chat.name)
+            }
+          }
+          resolve(result)
+        }
+      })
+    }))
+
+    const renderView = (nextSnapshot: MatrixSnapshot) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixRosterConversations
+          assistantOpening={false}
+          fail={vi.fn()}
+          onCacheRoster={onCacheRoster}
+          onOpen={vi.fn()}
+          openAgentChat={vi.fn()}
+          openAssistant={vi.fn()}
+          snapshot={nextSnapshot}
+        />
+      </I18nProvider>
+    )
+
+    // 1. Main accepts A.
+    const view = render(renderView(makeSnapshot('Chat A')))
+    expect(onCacheRoster).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      deferreds[0]!.resolve({ saved: true })
+      await Promise.resolve()
+    })
+    expect(persistedNames).toEqual(['Chat A'])
+
+    // 2. Renderer submits B (stays in flight).
+    view.rerender(renderView(makeSnapshot('Chat B')))
+    expect(onCacheRoster).toHaveBeenCalledTimes(2)
+
+    // 3. Before B resolves, roster reverts back to A: single in-flight writer waits for B.
+    view.rerender(renderView(makeSnapshot('Chat A')))
+    expect(onCacheRoster).toHaveBeenCalledTimes(2)
+
+    // 4. B resolves saved: true -> reconciliation immediately persists A next.
+    await act(async () => {
+      deferreds[1]!.resolve({ saved: true })
+      await Promise.resolve()
+    })
+    expect(persistedNames).toEqual(['Chat A', 'Chat B'])
+    expect(onCacheRoster).toHaveBeenCalledTimes(3)
+    expect(deferreds[2]!.rows.find(row => row.roomId === '!chat:test')?.name).toBe('Chat A')
+
+    await act(async () => {
+      deferreds[2]!.resolve({ saved: true })
+      await Promise.resolve()
+    })
+    expect(persistedNames).toEqual(['Chat A', 'Chat B', 'Chat A'])
+    expect(onCacheRoster).toHaveBeenCalledTimes(3)
+  })
+
+  it('retries when main returns saved: false after skipping an unhealthy snapshot', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const snapshot = readySnapshot()
+      const onCacheRoster = vi
+        .fn<(rows: MatrixCachedRosterRow[]) => Promise<{ saved: boolean }>>()
+        .mockResolvedValueOnce({ saved: false })
+        .mockResolvedValueOnce({ saved: true })
+
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <MatrixRosterConversations
+            assistantOpening={false}
+            fail={vi.fn()}
+            onCacheRoster={onCacheRoster}
+            onOpen={vi.fn()}
+            openAgentChat={vi.fn()}
+            openAssistant={vi.fn()}
+            snapshot={snapshot}
+          />
+        </I18nProvider>
+      )
+
+      expect(onCacheRoster).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      // Backoff timer retries cleanly because saved: false did not advance lastAcceptedKey.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000)
+      })
+      expect(onCacheRoster).toHaveBeenCalledTimes(2)
+
+      // Once saved: true is returned, no further retries fire.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      expect(onCacheRoster).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows an assistant handle below its name in search and finds it by handle', () => {

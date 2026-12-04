@@ -16,7 +16,13 @@ import { cn } from '@/lib/utils'
 
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
 import { type AppDescriptor, appLocalizedCopy } from '../../shared/app-catalog'
-import type { MatrixAgentView, MatrixCachedRosterRow, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
+import type {
+  MatrixAgentView,
+  MatrixCachedRosterRow,
+  MatrixCacheRosterResult,
+  MatrixRoom,
+  MatrixSnapshot
+} from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { matrixAgentAccessPausedLabel } from '../../shared/matrix-agent-access-band-copy'
 import { matrixAgentNeedsLocalSetup } from '../../shared/matrix-agent-actions'
@@ -109,7 +115,7 @@ interface MatrixRosterConversationsProps {
   /** An app's read-only card (its row's "Info"). */
   onAppInfo?(app: AppDescriptor): void
   /** Persists the live roster's display rows for the next cold launch. */
-  onCacheRoster?(rows: MatrixCachedRosterRow[]): Promise<unknown> | void
+  onCacheRoster?(rows: MatrixCachedRosterRow[]): Promise<MatrixCacheRosterResult> | MatrixCacheRosterResult
   /** Composed after the apps, outside search. */
   children?: ReactNode
 }
@@ -1113,28 +1119,37 @@ export function MatrixRosterConversations({
   const workingRooms = matrixWorkingRooms(snapshot)
   const [requestsOpen, setRequestsOpen] = useState(true)
   const requestsExpanded = requestsOpen || searching || projection.requests.some(room => room.id === snapshot.roomId)
-  const lastCached = useRef('')
-  const inflightCache = useRef('')
-  const lastAttemptedCache = useRef('')
-  const cacheSerial = useRef(0)
-  const cacheFailures = useRef(0)
-  const cacheRetryTimer = useRef<number | undefined>(undefined)
+  const lastAcceptedKeyRef = useRef('')
+  const inFlightCacheRef = useRef(false)
+  const latestPayloadRef = useRef<{ key: string; rows: MatrixCachedRosterRow[] } | null>(null)
+  const onCacheRosterRef = useRef(onCacheRoster)
+  const retryKeyRef = useRef('')
+  const cacheFailuresRef = useRef(0)
+  const cacheRetryTimerRef = useRef<number | undefined>(undefined)
   const mountedRef = useRef(true)
-  const [cacheRetry, setCacheRetry] = useState(0)
 
   useEffect(() => {
     mountedRef.current = true
 
     return () => {
       mountedRef.current = false
-      window.clearTimeout(cacheRetryTimer.current)
+      window.clearTimeout(cacheRetryTimerRef.current)
+      cacheRetryTimerRef.current = undefined
     }
   }, [])
 
   useEffect(() => {
-    window.clearTimeout(cacheRetryTimer.current)
+    onCacheRosterRef.current = onCacheRoster
+    window.clearTimeout(cacheRetryTimerRef.current)
+    cacheRetryTimerRef.current = undefined
+
+    if (!snapshot.identity) {
+      lastAcceptedKeyRef.current = ''
+    }
 
     if (!onCacheRoster || !ready || snapshot.degraded || snapshot.error || !snapshot.identity) {
+      latestPayloadRef.current = null
+
       return
     }
 
@@ -1147,55 +1162,89 @@ export function MatrixRosterConversations({
       snapshot.identity.userId
     )
     const key = JSON.stringify([snapshot.homeserver ?? '', snapshot.identity.userId, rows])
+    latestPayloadRef.current = { key, rows }
 
-    if (key === lastCached.current || key === inflightCache.current) {
-      return
+    const scheduleRetry = (retryKey: string) => {
+      if (retryKeyRef.current !== retryKey) {
+        retryKeyRef.current = retryKey
+        cacheFailuresRef.current = 0
+      }
+
+      const delay = Math.min(30_000, 1_000 * 2 ** Math.min(cacheFailuresRef.current, 5))
+      cacheFailuresRef.current += 1
+      window.clearTimeout(cacheRetryTimerRef.current)
+      cacheRetryTimerRef.current = window.setTimeout(() => {
+        cacheRetryTimerRef.current = undefined
+        if (mountedRef.current) {
+          pump()
+        }
+      }, delay)
     }
 
-    if (lastAttemptedCache.current !== key) {
-      lastAttemptedCache.current = key
-      cacheFailures.current = 0
-    }
+    const pump = () => {
+      if (!mountedRef.current || inFlightCacheRef.current) {
+        return
+      }
 
-    const serial = ++cacheSerial.current
-    inflightCache.current = key
+      const writer = onCacheRosterRef.current
+      const target = latestPayloadRef.current
 
-    let result: Promise<unknown> | void
+      if (!writer || !target || target.key === lastAcceptedKeyRef.current) {
+        return
+      }
 
-    try {
-      result = onCacheRoster(rows)
-    } catch (error) {
-      result = Promise.reject(error)
-    }
+      window.clearTimeout(cacheRetryTimerRef.current)
+      cacheRetryTimerRef.current = undefined
+      inFlightCacheRef.current = true
+      const { key: sentKey, rows: sentRows } = target
 
-    void Promise.resolve(result).then(
-      () => {
-        if (inflightCache.current === key) {
-          inflightCache.current = ''
+      let pending: Promise<MatrixCacheRosterResult>
+
+      try {
+        pending = Promise.resolve(writer(sentRows))
+      } catch (error) {
+        pending = Promise.reject(error)
+      }
+
+      const settle = (saved: boolean) => {
+        inFlightCacheRef.current = false
+
+        if (!mountedRef.current) {
+          return
         }
 
-        if (mountedRef.current && cacheSerial.current === serial) {
-          cacheFailures.current = 0
-          lastCached.current = key
-        }
-      },
-      () => {
-        if (inflightCache.current === key) {
-          inflightCache.current = ''
+        const latest = latestPayloadRef.current
+
+        if (saved) {
+          lastAcceptedKeyRef.current = sentKey
+          retryKeyRef.current = ''
+          cacheFailuresRef.current = 0
+
+          // Reconcile against the latest desired payload (including A -> B -> A while B was in flight).
+          if (latest && latest.key !== lastAcceptedKeyRef.current) {
+            pump()
+          }
+
+          return
         }
 
-        // Transient IPC rejections (e.g. main busy with an account/agent operation) must not
-        // mark this payload as persisted; retry cleanly on the next render or after backoff.
-        if (mountedRef.current && cacheSerial.current === serial) {
-          const delay = Math.min(30_000, 1_000 * 2 ** Math.min(cacheFailures.current, 5))
-          cacheFailures.current += 1
-          window.clearTimeout(cacheRetryTimer.current)
-          cacheRetryTimer.current = window.setTimeout(() => setCacheRetry(count => count + 1), delay)
+        // Main skipped the write (e.g. unhealthy snapshot) or IPC rejected: never mark as accepted;
+        // reconcile immediately if superseded by a different payload, otherwise back off cleanly.
+        if (latest && latest.key !== sentKey && latest.key !== lastAcceptedKeyRef.current) {
+          pump()
+        } else if (latest && latest.key !== lastAcceptedKeyRef.current) {
+          scheduleRetry(latest.key)
         }
       }
-    )
+
+      void pending.then(
+        outcome => settle(Boolean(outcome && typeof outcome === 'object' && outcome.saved === true)),
+        () => settle(false)
+      )
+    }
+
+    pump()
   }, [
-    cacheRetry,
     chat.chatOn,
     liveProjectionAll,
     locale,

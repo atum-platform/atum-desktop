@@ -101,6 +101,7 @@ import {
   MATRIX_MAX_FILE_BYTES,
   MATRIX_MAX_TURN_INPUTS,
   type MatrixAgentView,
+  type MatrixCacheRosterResult,
   type MatrixInvocationResult,
   type MatrixMember,
   type MatrixMembershipLine,
@@ -7401,7 +7402,13 @@ function MatrixRoster({
           fail={fail}
           filter={rosterFilter}
           onAppInfo={onAppInfo}
-          onCacheRoster={rows => runMatrixCommand({ kind: 'cacheRoster', rows })}
+          onCacheRoster={rows =>
+            runMatrixCommand({ kind: 'cacheRoster', rows }).then(
+              (result): MatrixCacheRosterResult => ({
+                saved: Boolean(result && typeof result === 'object' && (result as { saved?: unknown }).saved === true)
+              })
+            )
+          }
           onEditAgent={onEditAgent}
           onOpen={() => {
             onNavigate()
