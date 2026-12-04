@@ -1,4 +1,4 @@
-import type { MatrixCachedRosterRow, MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixCachedRosterRow, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { parseMatrixCachedRoster } from '../../shared/matrix-roster-cache'
 import type { EncryptedStore } from '../encrypted-store'
 
@@ -9,6 +9,52 @@ type Saved = { scope: string; rows: MatrixCachedRosterRow[] }
 
 function scopeOf(snapshot: Pick<MatrixSnapshot, 'identity' | 'homeserver'>): string | undefined {
   return snapshot.identity && snapshot.homeserver ? JSON.stringify([snapshot.homeserver, snapshot.identity.userId]) : undefined
+}
+
+/** Reconcile renderer-submitted rows against main's live room state before persisting: verify
+ * room ownership and fail closed by stripping preview text/sender for any encrypted room
+ * regardless of the renderer's `encrypted` flag, and dropping unknown or unowned rooms. */
+export function sanitizeMatrixCachedRosterRows(
+  rooms: readonly MatrixRoom[],
+  rows: readonly MatrixCachedRosterRow[]
+): MatrixCachedRosterRow[] {
+  const byId = new Map(rooms.map(room => [room.id, room]))
+  const seen = new Set<string>()
+  const sanitized: MatrixCachedRosterRow[] = []
+
+  for (const row of rows) {
+    if (seen.has(row.roomId)) {
+      continue
+    }
+
+    const live = byId.get(row.roomId)
+
+    if (!live || (live.membership !== 'join' && live.membership !== 'invite')) {
+      continue
+    }
+
+    seen.add(row.roomId)
+    const encrypted = live.encrypted !== false || Boolean(row.encrypted)
+    const { preview, ...rest } = row
+
+    sanitized.push({
+      ...rest,
+      ...(encrypted ? { encrypted: true as const } : {}),
+      ...(preview
+        ? {
+            preview: {
+              kind: preview.kind,
+              own: preview.own,
+              at: preview.at,
+              ...(!encrypted && preview.text ? { text: preview.text } : {}),
+              ...(!encrypted && preview.sender ? { sender: preview.sender } : {})
+            }
+          }
+        : {})
+    })
+  }
+
+  return sanitized
 }
 
 /** One encrypted slot per installation, holding the rows the live roster last drew. Only an explicit
@@ -67,7 +113,8 @@ export class MatrixRosterSnapshotCache {
       return
     }
 
-    const next: Saved = { scope, rows: clean }
+    const verified = sanitizeMatrixCachedRosterRows(snapshot.rooms, clean)
+    const next: Saved = { scope, rows: verified }
     const serialized = JSON.stringify(next)
 
     this.saved = next

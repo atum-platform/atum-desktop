@@ -169,7 +169,15 @@ function MatrixAppBotInvites({ room, snapshot }: { room: MatrixRoom; snapshot: M
 }
 
 /** An invitation, answered right in the conversation; a room you left says so. */
-export function ConversationMembership({ room, snapshot }: { room: MatrixRoom; snapshot: MatrixSnapshot }) {
+export function ConversationMembership({
+  onPartialFailure,
+  room,
+  snapshot
+}: {
+  onPartialFailure?: (cause: unknown) => void
+  room: MatrixRoom
+  snapshot: MatrixSnapshot
+}) {
   const copy = useConversationCopy()
   const action = useConversationAction()
   const [declining, setDeclining] = useState(false)
@@ -241,9 +249,20 @@ export function ConversationMembership({ room, snapshot }: { room: MatrixRoom; s
             } catch (error) {
               const message = error instanceof Error ? error.message : ''
 
-              throw new Error(
-                message.includes('matrix_invitation_blocked_not_declined') ? copy.declineAndBlockPartial : copy.error
-              )
+              if (message.includes('matrix_invitation_blocked_not_declined')) {
+                // Ignore sync can clear and unmount this invitation pane before leave() rejects;
+                // hand off to the surviving host notice so localized guidance stays visible.
+                if (onPartialFailure) {
+                  setBlocking(false)
+                  onPartialFailure(error)
+
+                  return
+                }
+
+                throw new Error(copy.declineAndBlockPartial)
+              }
+
+              throw new Error(copy.error)
             }
           }}
           open

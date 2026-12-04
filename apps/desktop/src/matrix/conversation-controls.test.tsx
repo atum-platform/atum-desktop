@@ -8,6 +8,8 @@ import type { MatrixRoom, MatrixSnapshot, MatrixUiBridge } from '../../shared/ma
 import type { MatrixAliasBridge, MatrixAliasResult } from '../../shared/matrix-aliases'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 
+import { matrixChatCopy } from './chat-copy'
+import { type MatrixChatFailure, matrixChatFailure, matrixChatFailureCopy } from './chat-error'
 import { ConversationMembership, MatrixMembers, MatrixMembersButton } from './conversation-controls'
 import { bindMatrixHandleOwner, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 
@@ -394,7 +396,8 @@ describe('conversation controls', () => {
 
   it('confirms Decline & block with a destructive dialog before sending the command', async () => {
     const invited = { ...room, membership: 'invite', inviterId: '@bob:test', inviterName: 'Bob' }
-    const { command } = setup(<ConversationMembership room={invited} snapshot={snapshot} />)
+    const loaded: MatrixSnapshot = { ...snapshot, officialAccounts: [] }
+    const { command } = setup(<ConversationMembership room={invited} snapshot={loaded} />)
     const trigger = screen.getByRole('button', { name: 'Decline & block' })
     expect(trigger.getAttribute('data-variant')).toBe('textDestructive')
     fireEvent.click(trigger)
@@ -415,15 +418,65 @@ describe('conversation controls', () => {
     )
   })
 
-  it('surfaces specific error guidance when blocking succeeds but declining fails', async () => {
+  it('hides Decline & block while the official-accounts directory has not loaded, keeping plain Decline available', () => {
+    const invited = { ...room, membership: 'invite', inviterId: '@bob:test', inviterName: 'Bob' }
+    const unloaded: MatrixSnapshot = { ...snapshot, officialAccounts: undefined, founder: undefined }
+    const { rerender } = setup(<ConversationMembership room={invited} snapshot={unloaded} />)
+
+    expect(screen.getByRole('button', { name: 'Accept invitation' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Decline invitation' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Decline & block' })).toBeNull()
+
+    rerender(<ConversationMembership room={invited} snapshot={{ ...unloaded, officialAccounts: [] }} />)
+    expect(screen.getByRole('button', { name: 'Decline & block' })).toBeTruthy()
+  })
+
+  it('keeps localized partial-failure guidance visible even after ignore sync unmounts the invitation pane', async () => {
     const invited = { ...room, membership: 'invite', inviterId: '@bob:test' }
-    const { command } = setup(<ConversationMembership room={invited} snapshot={snapshot} />)
-    command.mockRejectedValueOnce(new Error('matrix_invitation_blocked_not_declined'))
+    const loaded: MatrixSnapshot = { ...snapshot, officialAccounts: [] }
+    let rejectLeave!: (error: Error) => void
+
+    const command = vi.fn<MatrixUiBridge['command']>(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectLeave = reject
+        })
+    )
+
+    function Host({ activeRoom }: { activeRoom: MatrixRoom | null }) {
+      const [failure, setFailure] = useState<MatrixChatFailure | null>(null)
+
+      return (
+        <div>
+          {activeRoom && (
+            <ConversationMembership
+              onPartialFailure={cause => setFailure(matrixChatFailure(cause))}
+              room={activeRoom}
+              snapshot={{ ...loaded, rooms: [activeRoom], roomId: activeRoom.id }}
+            />
+          )}
+          {failure && (
+            <div role="alert">{matrixChatFailureCopy(failure, matrixChatCopy('en'), 'en')}</div>
+          )}
+        </div>
+      )
+    }
+
+    const { rerender } = setup(<Host activeRoom={invited} />, command)
     fireEvent.click(screen.getByRole('button', { name: 'Decline & block' }))
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Decline & block' }))
 
-    const alert = await within(dialog).findByRole('alert')
+    // Simulate ignore sync arriving and clearing/unmounting the selected invitation before leave() rejects.
+    rerender(<Host activeRoom={null} />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Accept invitation' })).toBeNull()
+
+    await act(async () => {
+      rejectLeave(new Error('matrix_invitation_blocked_not_declined'))
+    })
+
+    const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('The sender is now blocked')
     expect(alert.textContent).toContain('Settings')
   })

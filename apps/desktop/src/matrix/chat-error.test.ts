@@ -19,6 +19,7 @@ import {
   matrixSendFailure,
   matrixSendFailureRetryable
 } from './chat-error'
+import { conversationCopy } from './conversation-copy'
 import { founderCopy } from './founder/founder-copy'
 
 describe('what a failed action says', () => {
@@ -316,6 +317,18 @@ describe('what a failed send says', () => {
         // Without a name: the plain "this assistant isn't available" line, never an empty name.
         expect(matrixChatFailureCopy(failure, copy, locale)).toBe(copy.errorAgentUnavailable)
       }
+    }
+  })
+
+  it('maps partial decline-and-block failure to localized guidance across locales', () => {
+    expect(matrixChatFailure(main('matrix_invitation_blocked_not_declined'))).toBe('invitation_blocked_not_declined')
+
+    for (const { id: locale } of LOCALE_OPTIONS) {
+      const copy = matrixChatCopy(locale)
+
+      expect(matrixChatFailureCopy('invitation_blocked_not_declined', copy, locale)).toBe(
+        conversationCopy(locale).declineAndBlockPartial
+      )
     }
   })
 })

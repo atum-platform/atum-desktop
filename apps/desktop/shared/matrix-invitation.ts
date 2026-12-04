@@ -31,14 +31,16 @@ export function matrixAssistantInviter(facts: MatrixInviterFacts, userId: string
 
 /** Decline & block never targets the person, their own assistants, an app's bot or an account Atum
  * marks: ignoring those would silently break their chats (assistant-room.ts adopts nothing from an
- * ignored creator). Plain Decline stays available for every invitation. */
+ * ignored creator). While the official-accounts directory has not loaded (absent), fail closed so
+ * official accounts and the founder cannot be blocked; plain Decline stays available for every invitation. */
 export function matrixBlockableInviter(facts: MatrixInviterFacts, userId: string | undefined): boolean {
   return Boolean(
     userId &&
       facts.identity &&
+      Array.isArray(facts.officialAccounts) &&
       userId !== facts.identity.userId &&
       !ownAgentOrAppBot(facts, userId) &&
       facts.founder?.userId !== userId &&
-      !facts.officialAccounts?.some(account => account.userId === userId)
+      !facts.officialAccounts.some(account => account.userId === userId)
   )
 }

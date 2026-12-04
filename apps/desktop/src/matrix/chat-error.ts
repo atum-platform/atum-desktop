@@ -5,6 +5,7 @@ import { matrixDeviceIsolationCopy } from '../../shared/matrix-device-isolation-
 import { matrixTeamSpaceCopy } from '../../shared/matrix-team-space-copy'
 
 import type { MatrixChatCopy } from './chat-copy'
+import { conversationCopy } from './conversation-copy'
 import { founderCopy } from './founder/founder-copy'
 import { messageLinkCopy } from './team-space/message-link-copy'
 
@@ -41,6 +42,8 @@ export type MatrixChatFailure =
   | 'assistant_cant_start'
   /** A message to an assistant that answers in the cloud and cannot be reached: nothing went out. */
   | 'assistant_unreachable'
+  /** Decline & block ignored the inviter (hiding their invites) before leaving the room failed. */
+  | 'invitation_blocked_not_declined'
   /** An official bot (Moon, Andy) whose chat did not open or whose message did not go, for a
    * reason the person can act on (shared/matrix-app-bot-failure.ts). */
   | `app_bot_${AppBotFailure}`
@@ -154,6 +157,10 @@ export function matrixChatFailure(cause: unknown, online = true): MatrixChatFail
     return 'founder_recipient_unready'
   }
 
+  if (code === 'matrix_invitation_blocked_not_declined') {
+    return 'invitation_blocked_not_declined'
+  }
+
   const bot = appBotFailure(code)
 
   if (bot) {
@@ -222,6 +229,10 @@ export function matrixChatFailureCopy(
     const link = messageLinkCopy(locale)
 
     return failure === 'message_link_membership' ? link.notMember : link.unavailable
+  }
+
+  if (failure === 'invitation_blocked_not_declined') {
+    return conversationCopy(locale).declineAndBlockPartial
   }
 
   return {

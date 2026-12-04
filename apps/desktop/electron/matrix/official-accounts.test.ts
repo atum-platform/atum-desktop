@@ -7,6 +7,7 @@ import * as oidc from 'openid-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { MATRIX_OFFICIAL_ACCOUNTS_PROFILE, type MatrixOfficialAccounts } from '../../shared/matrix-founder'
+import { matrixBlockableInviter } from '../../shared/matrix-invitation'
 import { EncryptedStore } from '../encrypted-store'
 
 import { MatrixAccount } from './account'
@@ -292,5 +293,34 @@ describe('the official accounts, kept for the signed-in account', () => {
     await first
     expect(accounts.snapshot()).toBeUndefined()
     expect(changed).not.toHaveBeenCalled()
+  })
+
+  it('fails closed for Decline & block while the official-accounts directory is still loading', async () => {
+    let answer!: (value: MatrixOfficialAccounts) => void
+    const read = vi.fn(() => new Promise<MatrixOfficialAccounts>(resolve => (answer = resolve)))
+    const { accounts } = controller(read)
+    const identity = { userId: '@alice:test', deviceId: 'DEVICE' }
+    const facts = () => {
+      const current = accounts.snapshot()
+
+      return {
+        identity,
+        officialAccounts: current?.accounts,
+        founder: current?.founder ? { userId: current.founder.userId, verification: 'official' as const } : undefined
+      }
+    }
+
+    accounts.activate(scope)
+    // Before the directory fetch settles, neither the founder nor any ordinary user may be blocked.
+    expect(accounts.snapshot()).toBeUndefined()
+    expect(matrixBlockableInviter(facts(), FOUNDER)).toBe(false)
+    expect(matrixBlockableInviter(facts(), '@bob:test')).toBe(false)
+
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    answer(parsed)
+    await accounts.refresh()
+    expect(matrixBlockableInviter(facts(), FOUNDER)).toBe(false)
+    expect(matrixBlockableInviter(facts(), '@bob:test')).toBe(true)
+    accounts.stop()
   })
 })

@@ -78,4 +78,15 @@ describe('matrixBlockableInviter', () => {
       expect(matrixBlockableInviter(facts, protectedId)).toBe(false)
     }
   })
+
+  it('fails closed while the official-accounts directory has not loaded', () => {
+    const unloaded = { ...facts, officialAccounts: undefined, founder: undefined }
+
+    expect(matrixBlockableInviter(unloaded, '@bob:atum.example')).toBe(false)
+    expect(matrixBlockableInviter(unloaded, '@official:atum.example')).toBe(false)
+    expect(matrixBlockableInviter(unloaded, '@founder:atum.example')).toBe(false)
+
+    // Once loaded (even if empty), ordinary inviters become blockable again.
+    expect(matrixBlockableInviter({ ...unloaded, officialAccounts: [] }, '@bob:atum.example')).toBe(true)
+  })
 })

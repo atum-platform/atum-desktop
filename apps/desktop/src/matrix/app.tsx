@@ -6167,7 +6167,9 @@ function Conversation({
               typing={Boolean(agentTyping)}
             />
           )}
-          {room.membership !== 'join' && <ConversationMembership room={room} snapshot={snapshot} />}
+          {room.membership !== 'join' && (
+            <ConversationMembership onPartialFailure={fail} room={room} snapshot={snapshot} />
+          )}
           {room.membership === 'join' && !notesSelfKnownRoom && (room.successor || room.predecessor) && (
             <RoomUpgradeBand key={room.id} room={room} snapshot={snapshot} />
           )}
@@ -7399,9 +7401,7 @@ function MatrixRoster({
           fail={fail}
           filter={rosterFilter}
           onAppInfo={onAppInfo}
-          onCacheRoster={rows => {
-            void runMatrixCommand({ kind: 'cacheRoster', rows }).catch(() => {})
-          }}
+          onCacheRoster={rows => runMatrixCommand({ kind: 'cacheRoster', rows })}
           onEditAgent={onEditAgent}
           onOpen={() => {
             onNavigate()
@@ -7916,8 +7916,17 @@ function MatrixAccountView({
     setWorkplaceActive(true)
   }, [inviteJoinSerial, readyAccountKey])
 
-  // A failure belongs to the chat it happened in.
-  useEffect(() => setError(null), [snapshot.roomId])
+  // A failure belongs to the chat it happened in, except a partial decline-and-block failure:
+  // the ignore step clears or replaces the selected invitation before leave() settles, so that
+  // guidance stays visible until dismissed or the account changes.
+  useEffect(
+    () => setError(current => (current === 'invitation_blocked_not_declined' ? current : null)),
+    [snapshot.roomId]
+  )
+  useEffect(
+    () => setError(current => (current === 'invitation_blocked_not_declined' ? null : current)),
+    [snapshot.identity?.userId]
+  )
   // Another device asking this one to approve it: from the indicator, or by itself while this
   // window is in front (attention-indicator.tsx, owner decision D1).
   const approvalSheet = useMatrixApprovalSheet(snapshot.security?.approval)
@@ -9596,7 +9605,10 @@ function MatrixAccountView({
         />
       )}
       {(error || (snapshot.error && snapshot.error !== 'matrix_disk_full')) && (
-        <NoticeBand role="status" tone="notice">
+        <NoticeBand
+          role={error === 'invitation_blocked_not_declined' ? 'alert' : 'status'}
+          tone={error === 'invitation_blocked_not_declined' ? 'failure' : 'notice'}
+        >
           <span className="flex items-start gap-2" data-matrix-failure={error ?? undefined}>
             <span className="min-w-0 flex-1">{notice}</span>
             {error && !snapshot.error && failureRetry && (

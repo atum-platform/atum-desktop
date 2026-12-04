@@ -25711,7 +25711,8 @@ async function start() {
 
         const input = parseMatrixCommand(request.command)
 
-        // Presentation rows for the next cold launch: main scopes them to its own ready account.
+        // Presentation rows for the next cold launch: main scopes them to its own ready account
+        // and verifies room ownership and encryption status against live room state before persisting.
         if (input.kind === 'cacheRoster') {
           rosterSnapshotCache?.save(state, input.rows)
 
@@ -25720,7 +25721,8 @@ async function start() {
 
         if (
           input.kind === 'declineAndBlock' &&
-          (!matrixBlockableInviter(state, input.userId) ||
+          ((officialAccounts && !officialAccounts.snapshot()) ||
+            !matrixBlockableInviter(state, input.userId) ||
             allAgents().some(each => each.userId === input.userId) ||
             state.rooms.find(room => room.id === input.roomId)?.roomType === MATRIX_ASSISTANT_ROOM_TYPE)
         ) {

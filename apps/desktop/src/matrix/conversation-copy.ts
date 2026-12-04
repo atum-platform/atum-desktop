@@ -1,5 +1,7 @@
 import { type Locale, useI18n } from '@/i18n'
 
+import { DEFAULT_DESKTOP_LOCALE, isDesktopLocale } from '../../shared/desktop-locale'
+
 const en = {
   /** Someone who set no name and whose @handle is not known here. */
   unnamed: 'Atum user',
@@ -132,6 +134,10 @@ const copies: Record<Locale, typeof en> = {
     error: '無法完成操作。輸入已保留，請檢查連線後重試。',
     directMapping: '對話已建立，但私訊標籤未能儲存。請使用現有房間，不要再次建立。'
   }
+}
+
+export function conversationCopy(locale: string) {
+  return copies[isDesktopLocale(locale) ? locale : DEFAULT_DESKTOP_LOCALE]
 }
 
 export function useConversationCopy() {

@@ -17,6 +17,21 @@ const ready: MatrixSnapshot = {
       peerAvatarMxc: 'mxc://matrix.test/avatar',
       unreadNotifications: 3,
       preview: { kind: 'text', own: false, text: 'Secret E2EE message', sender: 'Bob', at: 40 }
+    },
+    {
+      id: '!plain:test',
+      name: 'Plain chat',
+      membership: 'join',
+      encrypted: false,
+      preview: { kind: 'text', own: false, text: 'Plain preview', sender: 'Bob', at: 50 }
+    },
+    {
+      id: '!request:test',
+      name: 'Friend',
+      membership: 'invite',
+      encrypted: false,
+      inviterId: '@friend:test',
+      inviterName: 'Friend'
     }
   ],
   roomId: null,
@@ -206,4 +221,69 @@ it('never overwrites a good snapshot on denied, offline or degraded sync', () =>
   cache.save({ ...ready, degraded: true, rooms: [] }, [])
   cache.flush()
   expect(store.setItem).toHaveBeenCalledOnce()
+})
+
+it('verifies room ownership and encryption against live room state, stripping spoofed encrypted and unknown room previews', () => {
+  const { launch, store } = fixture()
+  const cache = launch(0)
+
+  // Explicit encrypted: false is malformed and rejected at the parser boundary.
+  cache.save(ready, [
+    {
+      roomId: '!room:test',
+      slot: 'chat',
+      name: 'Alice’s chat',
+      encrypted: false as unknown as true,
+      preview: { kind: 'text', own: false, text: 'Spoofed false secret', sender: 'Bob', at: 40 }
+    }
+  ])
+  cache.flush()
+  expect(store.setItem).not.toHaveBeenCalled()
+
+  // Omitting encrypted (spoofing a plain room) for a live encrypted room and an unknown room must fail closed.
+  cache.save(ready, [
+    {
+      roomId: '!room:test',
+      slot: 'chat',
+      name: 'Alice’s chat',
+      preview: { kind: 'text', own: false, text: 'Spoofed E2EE secret', sender: 'Bob', at: 40 }
+    },
+    {
+      roomId: '!unknown:evil',
+      slot: 'chat',
+      name: 'Unknown room',
+      preview: { kind: 'text', own: false, text: 'Leaked unknown secret', sender: 'Mallory', at: 60 }
+    },
+    {
+      roomId: '!plain:test',
+      slot: 'chat',
+      name: 'Plain chat',
+      preview: { kind: 'text', own: false, text: 'Plain preview', sender: 'Bob', at: 50 }
+    }
+  ])
+  cache.flush()
+
+  expect(store.setItem).toHaveBeenCalledOnce()
+  const raw = store.setItem.mock.calls[0]?.[1] ?? ''
+  expect(raw).not.toContain('Spoofed E2EE secret')
+  expect(raw).not.toContain('Leaked unknown secret')
+  expect(raw).not.toContain('Mallory')
+  expect(raw).not.toContain('!unknown:evil')
+  expect(raw).toContain('Plain preview')
+
+  expect(launch(0).view(connecting)).toEqual([
+    {
+      roomId: '!room:test',
+      slot: 'chat',
+      name: 'Alice’s chat',
+      encrypted: true,
+      preview: { kind: 'text', own: false, at: 40 }
+    },
+    {
+      roomId: '!plain:test',
+      slot: 'chat',
+      name: 'Plain chat',
+      preview: { kind: 'text', own: false, text: 'Plain preview', sender: 'Bob', at: 50 }
+    }
+  ])
 })

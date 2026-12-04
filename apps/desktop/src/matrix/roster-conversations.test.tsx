@@ -289,6 +289,54 @@ describe('MatrixRosterConversations', () => {
     expect(secret?.preview?.sender).toBeUndefined()
   })
 
+  it('retries persisting the same roster payload after a transient cacheRoster rejection', async () => {
+    const snapshot = readySnapshot()
+    const persisted: unknown[] = []
+    const onCacheRoster = vi
+      .fn<(rows: unknown[]) => Promise<null>>()
+      .mockRejectedValueOnce(new Error('matrix_not_ready'))
+      .mockImplementation(async rows => {
+        persisted.push(rows)
+
+        return null
+      })
+
+    const renderView = (nextSnapshot: MatrixSnapshot) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixRosterConversations
+          assistantOpening={false}
+          fail={vi.fn()}
+          onCacheRoster={onCacheRoster}
+          onOpen={vi.fn()}
+          openAgentChat={vi.fn()}
+          openAssistant={vi.fn()}
+          snapshot={nextSnapshot}
+        />
+      </I18nProvider>
+    )
+
+    const view = render(renderView(snapshot))
+    expect(onCacheRoster).toHaveBeenCalledTimes(1)
+
+    // Let the first transient rejection settle; payload must NOT be recorded as persisted.
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(persisted).toHaveLength(0)
+
+    // Next render with the identical roster payload retries cleanly and persists once.
+    view.rerender(renderView({ ...snapshot }))
+    await waitFor(() => expect(onCacheRoster).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(persisted).toHaveLength(1))
+
+    // Once resolved cleanly, subsequent renders with the same payload do not re-send.
+    view.rerender(renderView({ ...snapshot }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(onCacheRoster).toHaveBeenCalledTimes(2)
+  })
+
   it('shows an assistant handle below its name in search and finds it by handle', () => {
     bindMatrixHandleOwner(owner)
     rememberMatrixHandle('@moon:test', 'wendy_helper_bot')

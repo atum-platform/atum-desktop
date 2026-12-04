@@ -33,7 +33,8 @@ interface ConfirmDialogProps {
   onCloseAutoFocus?: (event: Event) => void
 }
 
-// Shared confirmation dialog: Enter confirms (from anywhere in the dialog),
+// Shared confirmation dialog: Enter/Space confirm when focus is on non-interactive
+// dialog content, while focused controls (such as Cancel) keep native activation;
 // Esc/Cancel/backdrop dismiss. Owns the pending → done → close beat and inline
 // error, so callers pass only an async onConfirm that does the work.
 export function ConfirmDialog({
@@ -110,12 +111,19 @@ export function ConfirmDialog({
         className="max-w-md"
         onCloseAutoFocus={onCloseAutoFocus}
         onKeyDown={event => {
-          // Enter/Space confirm regardless of which button holds focus
-          // (preventDefault stops a focused Cancel from swallowing it).
-          if ((event.key === 'Enter' || event.key === ' ') && !busy) {
-            event.preventDefault()
-            void run()
+          if ((event.key !== 'Enter' && event.key !== ' ') || busy) {
+            return
           }
+
+          // Let focused interactive controls (e.g. Cancel) handle Enter/Space natively.
+          const target = event.target instanceof Element ? event.target : null
+
+          if (target?.closest('button, a, input, textarea, select, [role="button"]')) {
+            return
+          }
+
+          event.preventDefault()
+          void run()
         }}
       >
         <DialogHeader>
