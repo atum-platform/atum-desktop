@@ -113,7 +113,14 @@ function storage(): Storage | undefined {
   }
 }
 
+/** Rooms whose opening request was sent from this window (mirrors the localStorage marker reactively). */
+export const $firstRunGreetingSent = atom<ReadonlySet<string>>(new Set())
+
 export function firstRunGreetingSent(roomId: string): boolean {
+  if ($firstRunGreetingSent.get().has(roomId)) {
+    return true
+  }
+
   try {
     return storage()?.getItem(SENT_PREFIX + roomId) === '1'
   } catch {
@@ -122,10 +129,28 @@ export function firstRunGreetingSent(roomId: string): boolean {
 }
 
 function markSent(roomId: string): void {
+  if (!$firstRunGreetingSent.get().has(roomId)) {
+    $firstRunGreetingSent.set(new Set([...$firstRunGreetingSent.get(), roomId]))
+  }
+
   try {
     storage()?.setItem(SENT_PREFIX + roomId, '1')
   } catch {
     // Without the marker a later launch may try again; the assistant side suppresses the repeat.
+  }
+}
+
+function clearSent(roomId: string): void {
+  if ($firstRunGreetingSent.get().has(roomId)) {
+    const next = new Set($firstRunGreetingSent.get())
+    next.delete(roomId)
+    $firstRunGreetingSent.set(next)
+  }
+
+  try {
+    storage()?.removeItem(SENT_PREFIX + roomId)
+  } catch {
+    // The failure still reaches the retry UI if storage is unavailable.
   }
 }
 
@@ -165,12 +190,7 @@ export async function sendFirstRunGreeting(
 
       if (!attempts.delivered) {
         $firstRunGreetingFailed.set(new Set([...$firstRunGreetingFailed.get(), roomId]))
-
-        try {
-          storage()?.removeItem(SENT_PREFIX + roomId)
-        } catch {
-          // The failure still reaches the retry UI if storage is unavailable.
-        }
+        clearSent(roomId)
       }
     }
   }
@@ -179,5 +199,6 @@ export async function sendFirstRunGreeting(
 /** Tests only. */
 export function resetFirstRunGreetingForTests(): void {
   inFlight.clear()
+  $firstRunGreetingSent.set(new Set())
   $firstRunGreetingFailed.set(new Set())
 }
