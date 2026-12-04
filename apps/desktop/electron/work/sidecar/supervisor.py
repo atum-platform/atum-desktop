@@ -1,4 +1,5 @@
 """Hold the Work home lock and retire children when Electron's pipe closes."""
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -222,6 +223,23 @@ def work_provider_instances(saved, defaults, brokers):
     return instances
 
 
+def seed_work_theme(settings_path, settings, theme, theme_bytes, digest):
+    # Packaging validated these exact bytes with the pinned Work CLI. Work
+    # reads its native theme directory and default setting when it starts.
+    receipt = theme.with_name("atum-theme.sha256")
+    if not receipt.is_file() or receipt.read_bytes().strip() != digest.encode("ascii"):
+        return False
+    directory = settings_path.with_name("themes")
+    try:
+        directory.mkdir(mode=0o700)
+    except FileExistsError:
+        return False
+    (directory / theme.name).write_bytes(theme_bytes)
+    settings["defaultTheme"] = theme.stem
+    settings["defaultThemeSetAt"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return True
+
+
 def main():
     spec = json.loads(sys.stdin.buffer.readline(262144))
     # Electron created the Node IPC channel. Only the Work server inherits it.
@@ -236,11 +254,14 @@ def main():
         try:
             # Settings writes occur after the kernel lock and before any
             # server can open the home, including after an app crash.
+            settings_path = Path(spec["settingsPath"])
+            fresh_settings = False
             try:
-                with Path(spec["settingsPath"]).open(encoding="utf-8") as file:
+                with settings_path.open(encoding="utf-8") as file:
                     settings = json.load(file)
             except FileNotFoundError:
                 settings = {}
+                fresh_settings = True
             import yaml
 
             profile_source = Path(spec["profileSource"])
@@ -264,25 +285,29 @@ def main():
             for override in settings.get("projectSettingsOverrides", {}).values():
                 override.pop("textGenerationModelSelection", None)
                 override.pop("providerInstances", None)
-            temp = Path(spec["settingsPath"] + ".work-next")
+            theme_marker = settings_path.with_name(".atum-theme-installed")
+            theme = Path(spec["executable"]).with_name("atum.json")
+            theme_bytes = theme.read_bytes() if theme.is_file() else None
+            digest = hashlib.sha256(theme_bytes).hexdigest() if theme_bytes is not None else None
+            seeded = (fresh_settings and digest is not None
+                      and seed_work_theme(settings_path, settings, theme, theme_bytes, digest))
+            temp = settings_path.with_name(settings_path.name + ".work-next")
             temp.write_text(json.dumps(settings), encoding="utf-8")
             os.chmod(temp, 0o600)
-            temp.replace(spec["settingsPath"])
+            temp.replace(settings_path)
             # The Atum theme (generated from the Kit) is published and set as the default whenever
             # the shipped file differs from the one last set. The same theme is never set twice, so
             # an owner who picks another theme keeps it until the Atum theme itself changes.
-            theme_marker = Path(spec["settingsPath"]).with_name(".atum-theme-installed")
-            theme = Path(spec["executable"]).with_name("atum.json")
-            digest = hashlib.sha256(theme.read_bytes()).hexdigest() if theme.is_file() else None
             installed = theme_marker.read_text(encoding="ascii").strip() if theme_marker.exists() else None
-            if digest is not None and installed != digest:
-                child = children.start(
-                    [spec["executable"], "theme", "set", str(theme)], spec["environment"], spec["cwd"],
-                )
-                child.wait(timeout=15)
-                children.leaders.remove(child)
-                if child.returncode:
-                    raise RuntimeError("work_theme_failed")
+            if digest is not None and (fresh_settings or installed != digest):
+                if not seeded:
+                    child = children.start(
+                        [spec["executable"], "theme", "set", str(theme)], spec["environment"], spec["cwd"],
+                    )
+                    child.wait(timeout=15)
+                    children.leaders.remove(child)
+                    if child.returncode:
+                        raise RuntimeError("work_theme_failed")
                 theme_marker.write_text(digest, encoding="ascii")
                 theme_marker.chmod(0o600)
             run(spec, children, channel)
