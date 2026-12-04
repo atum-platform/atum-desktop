@@ -1,5 +1,29 @@
 import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 
+type MatrixRoomWithTyping = MatrixRoom & { typing?: readonly string[] }
+
+/**
+ * Users currently typing in one room (`m.typing`). Reads the per-room projection when present
+ * (Lane 1) and falls back to `snapshot.typing` for the open room. Never includes the signed-in
+ * account itself when `snapshot.identity` is known.
+ */
+export function roomTypingUsers(
+  room: MatrixRoom | undefined,
+  snapshot?: Pick<MatrixSnapshot, 'identity' | 'roomId' | 'typing'>
+): readonly string[] {
+  if (!room) {
+    return []
+  }
+
+  const raw =
+    (room as MatrixRoomWithTyping).typing ??
+    (snapshot?.roomId === room.id ? snapshot.typing ?? [] : [])
+
+  const selfId = snapshot?.identity?.userId
+
+  return selfId && raw.includes(selfId) ? raw.filter(userId => userId !== selfId) : raw
+}
+
 /** The rooms where an assistant's turn is running right now: the default agent's live turn
  * and every other agent's (per-agent runtime). Display only. */
 export function matrixWorkingRooms(snapshot: MatrixSnapshot): ReadonlySet<string> {

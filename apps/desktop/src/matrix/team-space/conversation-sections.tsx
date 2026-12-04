@@ -8,11 +8,14 @@ import type { MatrixRoom } from '../../../shared/matrix'
 import { matrixCompanyBoardCopy } from '../../../shared/matrix-company-board-copy'
 import { matrixCompanyPrivateCosCopy, matrixCompanyPrivateCosRowCopy } from '../../../shared/matrix-company-private-cos-copy'
 import type { MatrixNotesSelfScopeSnapshot } from '../../../shared/matrix-notes-self'
+import { useChatCopy } from '../chat-copy'
 import { CompanyAIAvatar } from '../company-ai-status'
 import { companyRoomBadge } from '../company-chrome'
 import { MatrixTeammateAvatar } from '../member-avatar'
 import { RosterBadge } from '../roster-badge'
+import { roomTypingUsers } from '../roster-working'
 import { TeamSpaceSidebarRow, TeamSpaceSidebarSection } from '../team-space-sidebar'
+import { RosterTypingIndicator } from '../typing-indicator'
 
 import { ConversationGroupAvatar } from './conversation-chrome'
 import { useTeamSpaceCopy } from './copy'
@@ -73,8 +76,10 @@ export interface ConversationSidebarRowProps {
 /** One DM or group in the sidebar: the person's face (or a group's), the names, and its badge. */
 export function ConversationSidebarRow({ busy, chrome, onOpen, room, selected, selfMemberRef, title, view }: ConversationSidebarRowProps) {
   const { company, team } = useTeamSpaceCopy()
+  const chat = useChatCopy()
   const ready = view.room.state === 'ready'
   const badge = room ? companyRoomBadge(room) : null
+  const typingUsers = ready ? roomTypingUsers(room) : []
   const people = conversationPeople(view, selfMemberRef)
   const first = people[0]
 
@@ -86,14 +91,32 @@ export function ConversationSidebarRow({ busy, chrome, onOpen, room, selected, s
     <ConversationGroupAvatar people={people} small />
   )
 
+  const typingIndicator =
+    ready && view.state !== 'read_only' && view.state !== 'provisioning' && typingUsers.length > 0 ? (
+      <RosterTypingIndicator
+        label={
+          view.kind === 'dm'
+            ? chat.typingOne(title)
+            : typingUsers.length === 1
+              ? chat.typingOne(company.someone)
+              : chat.typingMany
+        }
+      />
+    ) : undefined
+
   const trailing =
     view.state === 'read_only'
       ? team.conversationReadOnlyTag
       : !ready || view.state === 'provisioning'
         ? team.conversationSettingUp
-        : badge
-          ? <RosterBadge badge={badge} />
-          : undefined
+        : typingIndicator && badge
+          ? (
+              <span className="inline-flex items-center gap-1.5">
+                {typingIndicator}
+                <RosterBadge badge={badge} />
+              </span>
+            )
+          : typingIndicator ?? (badge ? <RosterBadge badge={badge} /> : undefined)
 
   return (
     <div data-conversation-kind={view.kind} data-conversation-state={view.state} data-matrix-company-conversation-row>
@@ -151,6 +174,7 @@ export function ConversationSections({
   showingOverview
 }: ConversationSectionProps) {
   const { company, locale, team } = useTeamSpaceCopy()
+  const chat = useChatCopy()
   const boardCopy = matrixCompanyBoardCopy(locale)
   const privateCopy = matrixCompanyPrivateCosCopy[locale]
   const privateRowCopy = matrixCompanyPrivateCosRowCopy[locale]
@@ -215,6 +239,9 @@ export function ConversationSections({
   const hidden = sorted.filter(view => view.hidden)
   // A collapsed Direct messages keeps only what is waiting or open (Mattermost), the notes rows included.
   const sectionOpen = categorized?.section.open ?? true
+
+  const privateCosRoom = privateCos?.view.state === 'ready' ? roomsById.get(privateCos.view.binding.roomId) : undefined
+  const privateCosTyping = roomTypingUsers(privateCosRoom).length > 0
 
   const row = (view: CompanyConversationView) => {
     const roomId = roomIdOf(view)
@@ -313,7 +340,11 @@ export function ConversationSections({
               }}
               selected={privateCos?.view.state === 'ready' &&
                 privateCos.view.binding.roomId === activeRoomId && !showingOverview}
-              trailing={openingPrivateCos && chiefRetry ? privateRowCopy.settingUp : chiefLine}
+              trailing={
+                openingPrivateCos && chiefRetry
+                  ? privateRowCopy.settingUp
+                  : chiefLine ?? (privateCosTyping ? <RosterTypingIndicator label={chat.typingOne(revampCopy.privateChiefOfStaff)} /> : undefined)
+              }
             />
             {privateCosError && (
               <p className="px-8 py-1 text-xs text-destructive" data-company-private-cos-error role="alert">

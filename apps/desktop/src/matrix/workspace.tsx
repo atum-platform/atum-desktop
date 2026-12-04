@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, lazy, type ReactNode, Suspense, useCallback, useEffect, useRef } from 'react'
+import { type ComponentProps, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
 
 import { PageLoader } from '@/components/page-loader'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -24,6 +24,7 @@ import {
   revealMatrixHistoryMessage
 } from './history-search'
 import { OwnAvatar } from './rail-account'
+import { roomTypingUsers } from './roster-working'
 import { teamSpaceAccountKey } from './team-space/keys'
 import {
   $matrixMessageLinkRequest,
@@ -406,6 +407,25 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
     onOpenConversation?.({ roomId: opened.roomId })
   }, [accountKey, onOpenConversation])
 
+  const roomsWithTyping = useMemo(() => {
+    const activeRoomId = props.snapshot.roomId
+    const activeTyping = props.snapshot.typing
+
+    if (!activeRoomId || !activeTyping?.length) {
+      return props.snapshot.rooms
+    }
+
+    return props.snapshot.rooms.map(room => {
+      if (room.id !== activeRoomId) {
+        return room
+      }
+
+      const typing = roomTypingUsers(room, props.snapshot)
+
+      return typing.length > 0 ? Object.assign({}, room, { typing }) : room
+    })
+  }, [props.snapshot])
+
   // Settings may still open a specific assistant-management page. The Team Space
   // rail itself never routes through that personal workspace landing page.
   if (comingSoon && !props.initialPage) {
@@ -484,7 +504,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
         projectsEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
         projectSourcesEnabled={Boolean(props.snapshot.companyProjectSourcesEnabled)}
         redactedEventIds={props.snapshot.redactedEventIds}
-        rooms={props.snapshot.rooms}
+        rooms={roomsWithTyping}
         savedMessages={props.snapshot.savedMessages}
         searchEnabled
         teamSpaceSidebar={props.snapshot.teamSpaceSidebar}

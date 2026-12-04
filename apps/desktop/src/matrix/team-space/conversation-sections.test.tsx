@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
+import type { MatrixRoom } from '../../../shared/matrix'
 import {
   MATRIX_COMPANY_PRIVATE_COS_ASYNC_PROFILE,
   MATRIX_COMPANY_PRIVATE_COS_INTEGRATION_PROFILE
@@ -158,6 +159,39 @@ it.each([
 
   expect(row?.getAttribute('data-company-private-cos-state')).toBe(status)
   expect(row?.textContent).toContain(label)
+})
+
+it('shows compact three-dot typing on Team Space DM sidebar rows when someone is typing', () => {
+  const typingRoom: MatrixRoom = {
+    id: '!dm:test',
+    name: 'Linh',
+    membership: 'join',
+    encrypted: false,
+    typing: ['@linh:test']
+  } as MatrixRoom
+
+  const view = render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <ConversationSections
+        activeRoomId={notes.roomId}
+        busy={false}
+        conversations={[conversation]}
+        failed={false}
+        loading={false}
+        notesAccountKey="account/typing"
+        notesSelf={notes}
+        onOpen={vi.fn()}
+        onOpenNotesSelf={vi.fn(async () => {})}
+        rooms={[typingRoom]}
+        selfMemberRef="self"
+        showingOverview={false}
+      />
+    </I18nProvider>
+  )
+
+  const dmRow = view.container.querySelector<HTMLElement>('[data-matrix-company-conversation-row]')!
+  expect(dmRow.querySelector('[data-roster-typing]')).toBeTruthy()
+  expect(within(dmRow).getByText('Linh is typing…')).toBeTruthy()
 })
 
 it('shows the Chief of Staff row before the platform serves a view: Setting up…, then Not available yet with Retry', async () => {

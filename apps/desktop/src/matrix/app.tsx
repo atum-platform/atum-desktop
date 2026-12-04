@@ -512,6 +512,7 @@ import { MatrixRosterFilterButton } from './roster-filter-button'
 import { type MatrixRosterHit, MatrixRosterMessageResults, useRosterSearchCopy } from './roster-message-results'
 import { matrixPrimaryAgentName, matrixRosterAgentName, projectMatrixRoster } from './roster-model'
 import { matrixAgentConversationRoom } from './roster-preview'
+import { roomTypingUsers } from './roster-working'
 import { $matrixDeviceToShow, VerificationPrompt } from './security-panel'
 import { MatrixSendState } from './send-state'
 import { SETTINGS_SEARCH_ALIASES, type SettingsSectionId } from './settings-index'
@@ -599,7 +600,12 @@ import { matrixThreadCopy } from './thread-copy'
 import { loadTimelineHistoryPage, MATRIX_TIMELINE_SEARCH_PAGES, waitForTimelineProjection } from './timeline-history'
 import { followTranscriptEnd } from './transcript-follow'
 import { MatrixTurnHandoffActions } from './turn-handoff'
-import { MatrixAgentWorking } from './typing-indicator'
+import {
+  formatMatrixTypingLabel,
+  MatrixAgentWorking,
+  MatrixTypingIndicator,
+  type MatrixTypingParticipant
+} from './typing-indicator'
 import { MatrixUndecryptableMessage } from './undecryptable-message'
 import { useMatrixCloudStop } from './use-cloud-stop'
 import { useRosterSearch } from './use-roster-search'
@@ -2274,42 +2280,6 @@ function MatrixTypingSignal({ enabled, roomId }: { enabled: boolean; roomId: str
 /** Typing is said again this often while you keep typing, and stops after this long a pause. */
 const MATRIX_TYPING_RENEW_MS = 20_000
 const MATRIX_TYPING_PAUSE_MS = 6_000
-
-/** Who is typing (people, or your assistant while it works on your message): one quiet line above the box. */
-function MatrixTypingLine({ snapshot }: { snapshot: MatrixSnapshot }) {
-  const chat = useChatCopy()
-  const { locale } = useI18n()
-  const typing = snapshot.typing ?? []
-  const people = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
-
-  if (typing.length === 0) {
-    return null
-  }
-
-  // An official app bot's catalog name is its typing name too; a room without the bot's
-  // profile name still says "Moon is typing…", never an opaque Matrix id.
-  const appBotNames = new Map(
-    (snapshot.apps?.apps ?? []).flatMap(app => (app.bot ? [[app.bot.user_id, app.bot.display_name] as const] : []))
-  )
-
-  const names = typing.map(userId => appBotNames.get(userId) ?? matrixPersonLine(userId, people))
-
-  const text =
-    names.length === 1
-      ? chat.typingOne(names[0]!)
-      : names.length <= 3
-        ? chat.typingSome(new Intl.ListFormat(locale, { type: 'conjunction' }).format(names))
-        : chat.typingMany
-
-  return (
-    <p
-      className="pointer-events-none absolute start-4 bottom-full mb-1 max-w-[calc(100%-2rem)] truncate text-xs text-(--atum-ink-muted)"
-      data-matrix-typing
-    >
-      {text}
-    </p>
-  )
-}
 
 /** What the box is doing when it is not a new message: the bar above the input that names
  * the message being answered or changed, with × to stop (Esc does the same). */
@@ -4225,8 +4195,6 @@ function MatrixComposer({
             </span>
           </div>
         )}
-        {/* People typing; an agent's chat shows its agent typing in the transcript instead. */}
-        {!room.assistant && <MatrixTypingLine snapshot={snapshot} />}
         {!directBotId && (selectableAppRecipients.length > 0 || (recipient && !recipientBot)) && (
           <div aria-label={appCopy.recipient} className="mb-2 px-2" data-matrix-recipients role="group">
             <SegmentedControl
@@ -5128,10 +5096,21 @@ function MatrixThreadDetail({
                 loadingIndicator={
                   workingLine ? (
                     <MatrixAgentWorking
+                      companyAI={
+                        room.companyChannel
+                          ? { name: companyName, principal: companyAI?.agent.principal ?? workingLine.sender }
+                          : undefined
+                      }
+                      flat={isTeamSpaceRoom(room)}
                       id={workingLine.sender}
                       label={chat.typingOne(companyName)}
                       line={workingLine}
                       name={companyName}
+                      showSenders={Boolean(
+                        room.companyChannel ||
+                        isCompanyConversationRoom(room) ||
+                        (matrixRoomShowsSenders(room) && !room.companyPrivateCos)
+                      )}
                       typing={false}
                     />
                   ) : undefined
@@ -6042,6 +6021,7 @@ function Conversation({
   const firstRunListOpen = useStore($firstRunListOpen)
   // A first welcome request that failed to send counts as out, so its retry and quiet line follow (first-run-greeting-sender.tsx).
   const greetingFailed = useStore($firstRunGreetingFailed)
+  const people = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
 
   const companyAI = room?.companyChannel
     ? companyStatuses[companySpaceScope(teamSpaceAccountKey(snapshot.identity), room.companyChannel.companyId)]
@@ -6142,6 +6122,101 @@ function Conversation({
   const notesSelfKnownRoom = matrixNotesSelfKnownRoom(snapshot.notesSelf, room.id)
   const notesCopy = matrixTeamSpaceCopy(locale)
   const sidePanelOpen = Boolean(threadView || pinsOpen)
+
+  // Unified typing bubble for every chat: m.typing participants plus any active local/cloud
+  // assistant or bound company agent turn, reusing catalog bot names and matrixPersonLine so
+  // opaque Matrix IDs never leak.
+  const typingUserIds: string[] = []
+  const addTypingUser = (userId: string | undefined) => {
+    if (userId && !typingUserIds.includes(userId)) {
+      typingUserIds.push(userId)
+    }
+  }
+
+  for (const userId of roomTypingUsers(room, snapshot)) {
+    addTypingUser(userId)
+  }
+
+  if (agentTyping) {
+    addTypingUser(snapshot.assistant?.userId ?? conversationAgent?.userId ?? room.id)
+  }
+
+  if (workingLine) {
+    addTypingUser(companyPresentation?.agentUserId ?? workingLine.sender ?? snapshot.assistant?.userId ?? room.id)
+  }
+
+  const appBotsByUserId = new Map(
+    (snapshot.apps?.apps ?? []).flatMap(app => (app.bot ? [[app.bot.user_id, app] as const] : []))
+  )
+  const agentsByUserId = new Map((snapshot.agents ?? []).map(agent => [agent.userId, agent] as const))
+  const membersByUserId = new Map((snapshot.members ?? []).map(member => [member.userId, member] as const))
+
+  const typingParticipants: MatrixTypingParticipant[] = typingUserIds.map(userId => {
+    const avatarMxc = membersByUserId.get(userId)?.avatarMxc
+
+    if (companyPresentation && userId === companyPresentation.agentUserId) {
+      return {
+        id: userId,
+        name: privateCosName,
+        companyAI: { name: privateCosName, principal: companyPresentation.agentPrincipal }
+      }
+    }
+
+    if (companyAI && userId === companyAI.agent.userId) {
+      return {
+        id: userId,
+        name: companyAI.agent.displayName,
+        companyAI: { name: companyAI.agent.displayName, principal: companyAI.agent.principal }
+      }
+    }
+
+    const botApp = appBotsByUserId.get(userId)
+
+    if (botApp?.bot) {
+      return {
+        id: userId,
+        name: botApp.bot.display_name,
+        app: botApp,
+        avatarMxc
+      }
+    }
+
+    if (room.assistant && (userId === snapshot.assistant?.userId || userId === conversationAgent?.userId || userId === room.id)) {
+      return {
+        id: userId,
+        name: assistantName,
+        agent: conversationAgent,
+        avatarMxc
+      }
+    }
+
+    const agent = agentsByUserId.get(userId)
+
+    if (agent) {
+      return {
+        id: userId,
+        name: matrixRosterAgentName(agent, t.matrixShell.assistantName),
+        agent,
+        avatarMxc
+      }
+    }
+
+    return {
+      id: userId,
+      name: matrixPersonLine(userId, people),
+      avatarMxc
+    }
+  })
+
+  const typingLabel = formatMatrixTypingLabel(
+    typingParticipants.map(participant => participant.name),
+    chat,
+    locale
+  )
+
+  const showTypingSenders = Boolean(
+    companyChannel || companyConversation || (matrixRoomShowsSenders(room) && !room.companyPrivateCos)
+  )
 
   const showThreads = room.membership === 'join' && (teamSpaceRoom || snapshot.threads !== undefined)
 
@@ -6352,19 +6427,15 @@ function Conversation({
                 loadingIndicator={withVideoConsent(
                   firstLearningProgress ? (
                     <MatrixFirstLearningTiles progress={firstLearningProgress} />
-                  ) : (agentTyping || workingLine) && !firstRunHere ? (
-                    <MatrixAgentWorking
-                      agent={companyPresentation ? undefined : conversationAgent}
-                      avatarMxc={
-                        snapshot.members?.find(
-                          member => member.userId === (companyPresentation?.agentUserId ?? snapshot.assistant?.userId)
-                        )?.avatarMxc
-                      }
-                      id={companyPresentation?.agentUserId ?? snapshot.assistant?.userId ?? room.id}
-                      label={chat.typingOne(companyPresentation ? privateCosName : assistantName)}
+                  ) : typingParticipants.length > 0 && !firstRunHere ? (
+                    <MatrixTypingIndicator
+                      agentWorking={Boolean(agentTyping || workingLine)}
+                      flat={isTeamSpaceRoom(room)}
+                      label={typingLabel}
                       line={workingLine}
-                      name={companyPresentation ? privateCosName : assistantName}
-                      onWatch={companyPresentation ? undefined : onWatchDesk}
+                      onWatch={agentTyping || workingLine ? (companyPresentation ? undefined : onWatchDesk) : undefined}
+                      participants={typingParticipants}
+                      showSenders={showTypingSenders}
                       typing={Boolean(agentTyping)}
                       watchLabel={matrixAgentDeskText(locale).watch}
                     />

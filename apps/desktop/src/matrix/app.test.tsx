@@ -8766,10 +8766,13 @@ describe('isolated Matrix composition', () => {
     const viewport = view.container.querySelector('[data-slot="aui_thread-viewport"]')!
     expect(viewport.contains(typing())).toBe(true)
     expect(typing()?.getAttribute('aria-label')).toBe('Atum is typing…')
-    expect(typing()?.querySelector('[data-atum-atom]')).toBeTruthy()
+    expect(typing()?.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+    expect(typing()?.querySelector('[data-atum-atom]')).toBeNull()
     expect(typing()?.querySelector('.atum-avatar')).toBeNull()
-    // The transcript stays quiet; only the roster row names the current step.
-    expect(within(view.container.querySelector('[data-matrix-roster-conversations]')!).getByText('Preparing reply')).toBeTruthy()
+    // Roster row shows the compact inline three-dot typing indicator while active.
+    expect(
+      view.container.querySelector('[data-matrix-roster-conversations] [data-roster-typing]')
+    ).toBeTruthy()
     expect(view.container.querySelector('[data-slot="aui_thread-viewport"]')?.textContent).not.toContain('Preparing reply')
     expect(screen.queryByText('Files')).toBeNull()
     emit({
@@ -8941,9 +8944,10 @@ describe('isolated Matrix composition', () => {
 
     const block = working.closest<HTMLElement>('[data-matrix-agent-working]')!
     const parts = [...block.children]
-    // The atom owns the face slot; current text and its quiet step card follow it.
+    // The incoming three-dot typing bubble sits above the optional quiet step line and step list.
     expect(block.hasAttribute('data-matrix-agent-typing')).toBe(true)
-    expect(parts[0]!.querySelector('[data-atum-atom]')).toBeTruthy()
+    expect(parts[0]!.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+    expect(block.querySelector('[data-atum-atom]')).toBeNull()
     expect(block.querySelector('.atum-avatar')).toBeNull()
     expect(parts[1]).toBe(working)
     expect(working.textContent).toContain('Đang tìm guesthouse…')
@@ -14689,19 +14693,68 @@ describe("Home's chat (launch night, second wave)", () => {
 
       const typing = vi.fn(async () => null)
       window.atumMatrix.typing = typing
-      expect(screen.getByText('Linh is typing…')).toBeTruthy()
+      // Group chat: unified transcript three-dot typing bubble with sender avatar + name (no composer text line).
+      const groupTyping = screen.getByRole('status', { name: 'Linh is typing…' })
+      expect(groupTyping.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+      expect(groupTyping.querySelector('[data-matrix-typing-names]')?.textContent).toBe('Linh')
+      expect(groupTyping.querySelector('[data-matrix-typing-avatar]')).toBeTruthy()
+      expect(window.document.querySelector('[data-matrix-typing]')).toBeNull()
+      // Roster row also replaces the preview with compact three-dot typing.
+      const groupRosterRow = window.document.querySelector<HTMLElement>(`[data-matrix-room="${group.id}"]`)!
+      expect(groupRosterRow.querySelector('[data-roster-typing]')).toBeTruthy()
+      expect(groupRosterRow.querySelector('[data-roster-typing-names]')?.textContent).toBe('Linh')
+
+      // Multiple typers in group chat show compact multi-typer names and stacked avatars.
+      emit(groupChat([message('$g1', { own: false, sender: linh.userId, body: 'Hi' })], { typing: [linh.userId, '@minh:test'] }))
+      await waitFor(() => {
+        const multiTyping = screen.getByRole('status', { name: /typing…/ })
+        expect(multiTyping.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+        expect(multiTyping.querySelectorAll('[data-matrix-typing-avatar]')).toHaveLength(2)
+      })
 
       fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value: 'Hel' } })
       await waitFor(() => expect(typing).toHaveBeenCalledWith(group.id, true))
       fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value: '' } })
       await waitFor(() => expect(typing).toHaveBeenLastCalledWith(group.id, false))
 
+      // 1:1 human DM shows the clean incoming three-dot bubble without sender avatar/name.
+      const dmRoom: MatrixRoom = {
+        id: '!dm-linh:test',
+        name: 'Linh',
+        membership: 'join',
+        encrypted: true,
+        direct: true,
+        participants: [
+          { userId: '@owner:test', membership: 'join' },
+          { userId: linh.userId, membership: 'join' }
+        ]
+      }
+      emit({
+        ...ready,
+        rooms: [assistantRoom, dmRoom],
+        roomId: dmRoom.id,
+        members: [
+          { userId: '@owner:test', name: 'You', membership: 'join', canRemove: false },
+          { userId: linh.userId, name: 'Linh', membership: 'join', canRemove: false }
+        ],
+        messages: [message('$d1', { own: false, sender: linh.userId, body: 'Hey' })],
+        typing: [linh.userId]
+      })
+      await waitFor(() => {
+        const dmTyping = screen.getByRole('status', { name: 'Linh is typing…' })
+        expect(dmTyping.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+        expect(dmTyping.querySelector('[data-matrix-typing-names]')).toBeNull()
+        expect(dmTyping.querySelector('[data-matrix-typing-avatars]')).toBeNull()
+      })
+
       typing.mockClear()
-      // Your assistant's chat: it shows the assistant typing (its own typing notification, from
-      // wherever it runs) in the transcript, but your own typing is told to nobody there.
+      // Your assistant's chat: it shows the unified three-dot typing bubble in the transcript,
+      // and your own typing is told to nobody there.
       const agentTyping = () => screen.queryAllByRole('status', { name: 'Atum is typing…' })
       emit({ ...ready, typing: ['@atum:test'] })
       await waitFor(() => expect(agentTyping()).toHaveLength(1))
+      expect(agentTyping()[0]!.querySelector('[data-matrix-typing-bubble]')).toBeTruthy()
+      expect(agentTyping()[0]!.querySelector('[data-atum-atom]')).toBeNull()
       expect(window.document.querySelector('[data-matrix-typing]')).toBeNull()
       fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value: 'Plan a trip' } })
       expect(typing).not.toHaveBeenCalledWith(assistantRoom.id, true)
