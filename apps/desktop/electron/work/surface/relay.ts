@@ -204,7 +204,10 @@ function withAccountModels(
     }
     if (!models.size) {continue}
 
-    const eligible = serving.filter(machine => facts.get(machine.id)?.status !== 'disconnected')
+    const disconnectedHere = own?.state === 'disconnected'
+    const eligible = serving.filter(
+      machine => facts.get(machine.id)?.status !== 'disconnected' && !(disconnectedHere && machine.thisMac)
+    )
     const advertised = [...models.values()].map(({ id, displayName }): WorkPlanModel => {
       const pinned = selection?.plan === plan ? selection.deviceServiceId : undefined
       const candidates = eligible.flatMap(machine => {

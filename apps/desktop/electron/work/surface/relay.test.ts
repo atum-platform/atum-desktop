@@ -296,6 +296,19 @@ describe('the owner\u2019s Macs on each plan', () => {
     expect(plans?.plans.claude).toEqual(remote ? { state: 'connected', models: [opus] } : { state: 'disconnected' })
   })
 
+  it('excludes a locally signed-out Mac from another Mac’s model effort levels', async () => {
+    const remoteOpus = { ...opus, efforts: ['low', 'high'], defaultEffort: 'high' }
+    const { relay } = ownerRelay([Response.json({ revision: 0, selection: null })], {
+      claude: accountRead('claude', [
+        { deviceServiceId: laptop, status: 'connected', observedAt: NOW, models: [opus] },
+        { deviceServiceId: mini, status: 'connected', observedAt: NOW, models: [remoteOpus] }
+      ])
+    }, { published: true, plans: { claude: { state: 'disconnected' } } }, laptop)
+
+    const plans = await relay.readPlans(principal)
+    expect(plans?.plans.claude).toEqual({ state: 'connected', models: [remoteOpus] })
+  })
+
   it('still reads the selection when the account\u2019s plan facts cannot be read', async () => {
     const { relay } = ownerRelay([Response.json({ revision: 2, selection: claude })])
 
