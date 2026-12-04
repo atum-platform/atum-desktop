@@ -27,7 +27,7 @@ import { projectWorkConsent, workPlanConnectPath } from './projection'
 /** The parts of one signed-in account's Work. Main builds them (lanes S, R, G) and hands them over. */
 export interface WorkSurfaceParts {
   relay?: {
-    readPlans(principal: string): Promise<WorkAgentPlans | null>
+    readPlans(principal: string, revision?: number): Promise<WorkAgentPlans | null>
     select(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort, expectedRevision?: number): Promise<WorkRelaySelection>
   }
   session: { openOwnerView(createView: (incarnation: WorkIncarnation) => Promise<OwnerViewPort>, signal: AbortSignal): Promise<OpenOwnerView> }
@@ -106,6 +106,8 @@ export class WorkSurface {
   private planLimits: MatrixWorkProjection['planLimits']
   private generation = 0
   private planStatusRevision = 0
+  private planReadRevision = 0
+  private planAccessWrites = 0
   private navigationRequest = 0
   /** T3’s own provider setup screen, opened once the view is painted. */
   private pendingPath: string | undefined
@@ -124,6 +126,7 @@ export class WorkSurface {
     this.planLimits = undefined
     this.cancelRecovery()
     this.generation++
+    this.planReadRevision++
     this.closeView()
     this.parts = parts
     this.beginNavigation()
@@ -172,6 +175,7 @@ export class WorkSurface {
 
   planStatusChanged(): void {
     this.planStatusRevision++
+    this.planReadRevision++
     this.publish()
   }
 
@@ -191,7 +195,9 @@ export class WorkSurface {
 
   async readAgentPlans(principal: string): Promise<WorkAgentPlans | null> {
     const generation = this.generation
-    const plans = await this.parts?.relay?.readPlans(principal)
+    // Reads during an access change each take their own snapshot.
+    const revision = this.planAccessWrites ? ++this.planReadRevision : this.planReadRevision
+    const plans = await this.parts?.relay?.readPlans(principal, revision)
 
     return generation === this.generation ? plans ?? null : null
   }
@@ -387,9 +393,9 @@ export class WorkSurface {
   async setPlanConsent(input: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>> {
     const parts = this.parts
     const consent = this.consentDoor()
-    const receipt = await consent.set({
+    const receipt = await this.changePlanAccess(() => consent.set({
       ...(plan ? { provider: plan } : {}), agents: input.agents, devices: input.macs, alsoWhenScheduled: input.alsoWhenScheduled
-    })
+    }))
 
     if (this.parts !== parts) {throw new Error('work_account_changed')}
     if (receipt.state !== 'on') {throw new Error('work_consent_not_confirmed')}
@@ -400,12 +406,24 @@ export class WorkSurface {
   async revokePlanConsent(plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>> {
     const parts = this.parts
     const consent = this.consentDoor()
-    const receipt = plan ? await consent.revoke(plan) : await consent.revoke()
+    const receipt = await this.changePlanAccess(() => plan ? consent.revoke(plan) : consent.revoke())
 
     if (this.parts !== parts) {throw new Error('work_account_changed')}
     if (receipt.state !== 'off') {throw new Error('work_consent_not_confirmed')}
 
     return { state: receipt.state }
+  }
+
+  private async changePlanAccess<T>(write: () => Promise<T>): Promise<T> {
+    this.planAccessWrites++
+    this.planReadRevision++
+
+    try {
+      return await write()
+    } finally {
+      this.planAccessWrites--
+      this.planReadRevision++
+    }
   }
 
   /**
@@ -427,7 +445,7 @@ export class WorkSurface {
     }
 
     try {
-      await this.options.setWork?.(on)
+      await this.changePlanAccess(async () => this.options.setWork?.(on))
     } finally {
       this.publish()
     }

@@ -545,6 +545,8 @@ The Mac mini's signed 0.20.59 bundle embeds Work 0.1.26 and lacks both sign-in I
 
 All 56 focused Desktop tests passed. An isolated Electron run used the compiled preload and host to verify a click to open, a click to copy, rejection of an invalid redirect and rejection of copying at page load. The fixture intercepted browser and clipboard operations. The installed app and Google session on the mini still require a signed release and a live verification.
 
+On December 4 the Mac mini was still running 0.20.59 with Antigravity CLI 1.5.17. Inspection of the installed bundle confirmed that both Desktop IPC handlers were absent. The Mac's signed-update feed also still advertised 0.20.59. The Desktop browser handoff and Work copy fixes have both landed in source. The next signed candidate must include the Desktop change and a Work pin carrying the copy change to verify both actions on the mini. This check made no changes to the installed app or its provider sign-in state. [Desktop browser handoff](https://github.com/atum-platform/atum-desktop/pull/242) · [Work copy action](https://github.com/atum-platform/atum-work/pull/42)
+
 ### Restore the joined managed welcome room on launch
 
 The window's remembered-chat restoration could select an empty fallback chat while the managed signup room was still joining. That consumed automatic navigation, so the client never reached the room that accepts the welcome request. Startup shows the existing waiting panel until the room named by the managed roster has joined. The window makes one selection, and the roster and welcome sender use the same room rule. The Chats button still restores the last chat, and an already open conversation stays selected. An empty fallback beside a managed welcome room keeps signup eligible. Real conversation history still ends eligibility and unknown history stays unresolved.
@@ -729,3 +731,11 @@ One permission attempt now records blur and focus before requesting the native p
 Both regressions failed against `8221d2a7`. The built English and Vietnamese panels handled a focus return during the simulated open call and turned two grant notifications into one Messages write. The initial Messages rows matched pixel for pixel. All 209 focused renderer tests passed, including skipping Messages with a permission notification still queued.
 
 The canonical build, typecheck and changed-file lint passed. The temporary renderer bundles were removed.
+
+### Share overlapping Work account plan reads
+
+Each simultaneous picker or onboarding request used to make the same four account plan reads. Desktop now shares the in-flight account reads for the same device service, owner grant and plan read revision. Each assistant still loads its own selection and selection revision. Account switches, catalog updates and plan access changes move new requests to a fresh revision. Reads during an in-progress access change each take their own snapshot. The shared reads are discarded when they settle.
+
+Five alternating local runs per version compared `766c14e9` with the candidate using the Desktop Work surface, consent client and first-run picker. The fixture ran three overlapping picker and onboarding reads with 100 ms simulated device-service latency. Subscription reads fell from **13 to 5**. Both builds made one eligibility-roster read and one consent write, then confirmed the same revision-checked selection. With three concurrent request slots, median time to the stored plan went from **834 ms to 628 ms**. With capacity for all requests at once it went from **429 ms to 428 ms**. The fixture measures the model decision stage.
+
+All 305 focused native Work and Desktop composition tests passed, including the two packaged sidecar tests run separately. The canonical Desktop build, typecheck, changed-file lint and diff checks passed.

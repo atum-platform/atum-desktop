@@ -773,6 +773,35 @@ describe('WorkSurface: native Connect and account consent', () => {
     none.surface.attach(none.parts)
     await expect(none.surface.readPlanConsent()).rejects.toThrow('work_consent_unavailable')
   })
+
+  it('uses fresh account plan reads across catalog changes and consent writes', async () => {
+    const readPlans = vi.fn(async (_principal: string, _revision?: number) => null)
+    const off = { provider: 'codex' as const, state: 'off' as const, agents: [], devices: [], alsoWhenScheduled: false, revision: 0 }
+    let release!: (value: WorkConsentRecord) => void
+    const saving = new Promise<WorkConsentRecord>(resolve => {release = resolve})
+    const consent = {
+      read: vi.fn(),
+      set: vi.fn(() => saving),
+      revoke: vi.fn(async () => off)
+    }
+    const { parts, surface } = harness({ relay: { readPlans, select: vi.fn() }, consent })
+    surface.attach(parts)
+    await surface.readAgentPlans('assistant')
+    await surface.readAgentPlans('assistant')
+    surface.planStatusChanged()
+    await surface.readAgentPlans('assistant')
+
+    const write = surface.setPlanConsent({ agents: [], macs: [MAC], alsoWhenScheduled: false })
+    await surface.readAgentPlans('assistant')
+    await surface.readAgentPlans('assistant')
+    release({ ...off, state: 'on' })
+    await write
+    await surface.readAgentPlans('assistant')
+
+    const [first, overlap, catalog, during, nextDuring, after] = readPlans.mock.calls.map(call => call[1])
+    expect(overlap).toBe(first)
+    expect(new Set([first, catalog, during, nextDuring, after]).size).toBe(5)
+  })
 })
 
 describe('registerMatrixWorkIpc', () => {

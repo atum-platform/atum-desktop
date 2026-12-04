@@ -69,6 +69,58 @@ function ownerRelay(
 }
 
 describe('owner plan selection', () => {
+  it('shares one live account plan read across assistants and reads their selections independently', async () => {
+    const other = '00000000-0000-4000-8000-00000000b002'
+    const { relay, fetcher, requests } = ownerRelay([
+      Response.json({ selection: codex, revision: 1 }),
+      Response.json({ selection: claude, revision: 2 }),
+      Response.json({ selection: null, revision: 3 })
+    ])
+
+    const [first, second] = await Promise.all([relay.readPlans(principal, 5), relay.readPlans(other, 5)])
+
+    expect(first?.selection).toEqual({ ...codex, revision: 1 })
+    expect(second?.selection).toEqual({ ...claude, revision: 2 })
+    expect(requests()).toEqual([read, { ...read, agentPrincipal: other }])
+    expect(fetcher).toHaveBeenCalledTimes(6)
+
+    await relay.readPlans(principal, 5)
+    expect(fetcher).toHaveBeenCalledTimes(11)
+  })
+
+  it.each(['revision', 'bearer'] as const)('starts a separate account plan read when the %s changes', async key => {
+    const { relay, fetcher, bearer } = ownerRelay([
+      Response.json({ selection: null, revision: 1 }),
+      Response.json({ selection: null, revision: 2 }),
+      Response.json({ selection: null, revision: 3 })
+    ])
+    let finish!: () => void
+    const waiting = new Promise<void>(resolve => {finish = resolve})
+    const original = fetcher.getMockImplementation()!
+    fetcher.mockImplementation(async (...args) => {
+      const body = JSON.parse(args[1]?.body as string) as { operation: string }
+      if (body.operation === 'work_subscription_read') {await waiting}
+
+      return original(...args)
+    })
+
+    const first = relay.readPlans(principal, 5)
+    try {
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(5))
+      if (key === 'bearer') {bearer.mockResolvedValue('rotated-test-bearer')}
+      const second = relay.readPlans(principal, key === 'revision' ? 6 : 5)
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(10))
+      if (key === 'bearer') {bearer.mockResolvedValue('synthetic-test-bearer')}
+      const again = relay.readPlans(principal, 5)
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(11))
+      finish()
+      await Promise.all([second, again])
+    } finally {
+      finish()
+      await first
+    }
+  })
+
   it('restores the server selection and uses its revision after startup', async () => {
     const snapshot = { selection: claude, revision: 2 }
     const saved = { ...codex, revision: 3 }

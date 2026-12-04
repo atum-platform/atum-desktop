@@ -69,7 +69,7 @@ export function createOwnerRelay(
     const options = platform()
     const bearer = await options.bearer()
 
-    return { ...options, bearer: async () => bearer }
+    return { bearer, options: { ...options, bearer: async () => bearer } }
   }
 
   async function readAccountPlans(options: DeviceServicePlatformOptions) {
@@ -85,15 +85,29 @@ export function createOwnerRelay(
     return new Map(rows.filter(row => row !== undefined))
   }
 
+  const pendingAccountPlans = new Map<string, ReturnType<typeof readAccountPlans>>()
+
+  function sharedAccountPlans({ options, bearer }: Awaited<ReturnType<typeof ownerOptions>>, revision: number) {
+    const key = JSON.stringify([options.endpoint, bearer, revision])
+    const pending = pendingAccountPlans.get(key)
+
+    if (pending) {return pending}
+
+    const result = readAccountPlans(options).finally(() => {pendingAccountPlans.delete(key)})
+    pendingAccountPlans.set(key, result)
+
+    return result
+  }
+
   return {
-    async readPlans(principal: string): Promise<WorkAgentPlans | null> {
+    async readPlans(principal: string, revision = 0): Promise<WorkAgentPlans | null> {
       const catalog = await readCatalog()
 
       if (!catalog) {return null}
 
-      const options = await ownerOptions()
-      const [{ revision, selection, efforts }, account] = await Promise.all([
-        readSelection(deviceServiceCall(options), principal), readAccountPlans(options)
+      const owner = await ownerOptions()
+      const [{ revision: selectionRevision, selection, efforts }, account] = await Promise.all([
+        readSelection(deviceServiceCall(owner.options), principal), sharedAccountPlans(owner, revision)
       ])
       const at = now()
       const device = thisDevice?.()
@@ -107,15 +121,16 @@ export function createOwnerRelay(
 
       return {
         ...withAccountModels(catalog, account, machines),
-        selectionRevision: revision,
-        selection: selection && { ...selection, revision },
+        selectionRevision,
+        selection: selection && { ...selection, revision: selectionRevision },
         ...(machines && Object.keys(machines).length ? { machines } : {}),
         ...(efforts && efforts.length > 1 ? { efforts } : {})
       }
     },
     async select(principal: string, model: string, plan: WorkRelayPlan = 'codex', effort?: WorkRelayEffort, expectedRevision?: number) {
       await beforeSelect?.()
-      const call = deviceServiceCall(await ownerOptions())
+      const { options } = await ownerOptions()
+      const call = deviceServiceCall(options)
 
       const write = async (revision: number) => WorkRelaySelectionSchema.parse(
         await call('work_selection_set', {
