@@ -550,6 +550,11 @@ export class MatrixAccount {
   private login?: { cancel: () => void }
   private refreshPending?: Promise<MatrixRefreshResult>
   private domainRefreshPending?: Promise<DomainGrant>
+  private domainIdentityPending?: {
+    generation: number
+    grant: DomainGrant
+    result: Promise<MatrixDomainIdentity | null>
+  }
   private enrollmentPending = new Map<string, Promise<MatrixEnrollment>>()
   private enrollmentSelections = new Map<string, AppEnrollmentSelection | undefined>()
   private withdrawingApps = new Map<string, Promise<MatrixAppEnrollment>>()
@@ -2630,6 +2635,26 @@ export class MatrixAccount {
     return grant
   }
 
+  private readCurrentDomainIdentity(grant: DomainGrant, generation: number): Promise<MatrixDomainIdentity | null> {
+    const active = this.domainIdentityPending
+
+    if (active?.generation === generation && active.grant.sessionId === grant.sessionId &&
+        active.grant.accessToken === grant.accessToken) {
+      return active.result
+    }
+
+    // Startup consumers share the live request for this grant. The next call after it settles
+    // still checks the platform, and each caller fences its own use of the result.
+    const result = readDomainIdentity(this.config.domain!.resource, grant).finally(() => {
+      if (this.domainIdentityPending?.result === result) {
+        this.domainIdentityPending = undefined
+      }
+    })
+    this.domainIdentityPending = { generation, grant, result }
+
+    return result
+  }
+
   async readDomain(interactive = true): Promise<MatrixDomainIdentity> {
     // A sign-in the server refused this run is replaced only by the person connecting again
     // (connectDomain); in the background that is one click to ask for, like a missing one.
@@ -2653,7 +2678,7 @@ export class MatrixAccount {
       refreshed = true
     }
 
-    let identity = await readDomainIdentity(this.config.domain!.resource, grant)
+    let identity = await this.readCurrentDomainIdentity(grant, generation)
 
     if (generation !== this.generation) {
       throw new Error('matrix_login_cancelled')
@@ -2669,7 +2694,7 @@ export class MatrixAccount {
       }
 
       grant = await this.refreshDomain()
-      identity = await readDomainIdentity(this.config.domain!.resource, grant)
+      identity = await this.readCurrentDomainIdentity(grant, generation)
     }
 
     // A response that arrives after logout/cancel/account replacement must not

@@ -1,6 +1,6 @@
 # Desktop performance experiment
 
-The experiment starts from desktop 0.20.58 at `8d2658b5`. The objective covers Atum Desktop, the companion atum-work runtime and its Desktop integration, and the first signup through a usable assistant and connected services. Use Codex only, keep changes on experimental branches, target 10× on measured paths, and retain only changes with equal or better UI, UX and functionality. The experiment also removes dead code and unwanted duplicates after tracing production, tooling, test and shared-workspace usage. Measurements below use disposable fixtures on macOS. They establish costs for these operations. The first startup measurement below covers renderer navigation with a local authenticated-room fixture. Full Electron process launch, production sync and long-session memory require separate evidence.
+The experiment starts from desktop 0.20.58 at `8d2658b5`. The objective covers Atum Desktop, the companion atum-work runtime and its Desktop integration, and the first signup through a usable assistant and connected services. Use Codex only, keep changes on experimental branches, target a reliable signup happy path and a measured 3× speedup, and retain only changes with equal or better UI, UX and functionality. The experiment also removes dead code and unwanted duplicates after tracing production, tooling, test and shared-workspace usage. Measurements below use disposable fixtures on macOS. They establish costs for these operations. The first startup measurement covers renderer navigation with a local authenticated-room fixture. Production sync and long-session memory require separate evidence.
 
 ## Dependency audit
 
@@ -569,6 +569,16 @@ Across five alternating fresh profiles per build, the median usable welcome impr
 
 All 93 focused tests and 26 browser scenarios passed. The 26 Connections panels matched the previous renderer pixel for pixel. The canonical build, typecheck and changed-file lint error checks passed.
 
-### Check the native signup callbacks against local Matrix services
+### Verify native signup through the managed welcome on local Matrix services
 
-A disposable profile completed the real registration and verification forms against local MAS and received both the Matrix and chained domain grants in Electron. The fixture needed a trusted loopback HTTPS endpoint for the chained redirect. On reopening the profile, Desktop still reported `matrix_domain_signed_out` during managed startup, so the run did not measure a native welcome reply. The local services, test database and HTTPS proxy were stopped after verification.
+The initial lab run saved both native grants but used an HTTP resource for the roster. The roster client requires HTTPS. With the fixture serving both MAS and the authority over trusted loopback HTTPS, three fresh profiles on `fd3cad32` completed the real registration and email verification forms, both native OAuth callbacks and the welcome in the assigned managed room. The local authority used the actual MAS grant to place the assistant and join the room on Synapse. The `ffafd4d` runtime adapter recovered the opening from its first Matrix sync. Its deterministic test handler sent the reply as the assistant, correlated it to the opening and left exactly one reply visible in Desktop.
+
+The median from the start of the Matrix callback to a usable welcome was **3,185 ms** across three runs (3,185, 3,557 and 2,456 ms). A fourth run held the adapter's first sync until the automatic retry. Both openings reached Synapse before sync. The adapter processed one and the fresh Desktop rendered one correlated welcome in **21,171 ms**, including the deliberate wait for the retry. These runs use local services, a test authority and fixture reply text. The evidence covers native signup, real Matrix transport and the released intake behavior. Production host rollout, paid inference and measured production speedup remain open.
+
+### Share overlapping native account identity reads
+
+Startup consumers now share an active `/me` request for the same domain session, access token and account generation. A later read still checks the platform. The caller still checks account generation and session before using the result, and the existing token rotation and refusal rules still apply. Tests cover overlapping reads, a new read after completion, and cancellation while a newer generation is reading.
+
+With a controlled 200 ms delay on the local identity endpoint, three fresh native signups per version reduced the median number of `/me` requests by the visible welcome from **7 to 3** (7, 7, 7 before and 3, 3, 4 after). The callback-to-welcome durations overlapped, with medians of 2,390 ms and 2,501 ms. The final sample ran after a restart of local MAS because repeated signups reached its test realm's registration rate limit. Each measured signup rendered the correlated reply once. No production latency result is inferred from these runs.
+
+All 386 focused native account, signup, Google and Mac Access tests and all 23 focused Work tests passed. Two Work cases ran against the installed Work 0.1.26 binary in an isolated home. The canonical build and typecheck passed. Changed-file lint reported zero errors. The local service project and disposable credentials were removed after the runs.
