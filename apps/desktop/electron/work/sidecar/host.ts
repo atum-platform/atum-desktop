@@ -46,6 +46,7 @@ interface Account {
 interface WorkHostOptions {
   log?(phase: string, ms: number): void
   resources: string
+  compileCache?(resources: string): string | undefined
   surfaceModeChanged?(snapshot: WorkSurfaceModeSnapshot | null): void
   sidebarChanged?(snapshot: WorkSidebarSnapshot | null): void
   attentionChanged?(snapshot: WorkAttentionSnapshot | null): void
@@ -174,6 +175,7 @@ export class WorkHost {
       process: new WorkSidecar({
         account,
         resources,
+        compileCache: this.options.compileCache?.(resources),
         log: this.options.log,
         prepare: this.options.prepare,
         ready: this.options.ready,

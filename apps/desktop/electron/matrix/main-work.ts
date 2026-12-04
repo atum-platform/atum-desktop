@@ -22,6 +22,7 @@ import { removeDurably } from '../work/session/files'
 import { workAccountRoot } from '../work/session/paths'
 import { createT3AuthCli } from '../work/session/t3-auth'
 import { verifyPinDigest, type WorkUpdateSelection } from '../work/session/update'
+import { createWorkCompileCache } from '../work/sidecar/compile-cache'
 import type { WorkDesktopUpdateHandler } from '../work/sidecar/desktop-control'
 import { type WorkAccess, WorkHost } from '../work/sidecar/host'
 import { workHasAttachedTerminal } from '../work/sidecar/process'
@@ -126,6 +127,7 @@ export interface MatrixWorkDeps {
 
 export interface MatrixWork {
   allowGuestAttach: ReturnType<typeof createWorkGuestHost>['allowAttach']
+  warmCompileCache(): void
   prepareUpdate(resources: string): Promise<StagedWorkUpdate | null>
   cancelPreparedUpdate(): void
   resumeUpdate(): Promise<void>
@@ -548,6 +550,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }).catch(error => logMcpFailure(error, 't3_mcp_refresh_failed'))
   }
 
+  const compileCache = createWorkCompileCache(deps.resources, deps.userData)
   const host = new WorkHost({
     canStart: () => !updatePrepared,
     desktopUpdate: deps.desktopUpdate,
@@ -562,8 +565,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     sidebarChanged: snapshot => deps.publish(MATRIX_WORK_IPC.sidebarChanged, snapshot),
     attentionChanged: snapshot => deps.publish(MATRIX_WORK_IPC.attentionChanged, snapshot),
     settingsRouteChanged: onSettings => surface.settingsRouteChanged(onSettings),
-    prepare: prepareConnector,
+    prepare: signal => {
+      void compileCache.stop()
+      return prepareConnector(signal)
+    },
     resources: deps.resources,
+    compileCache: compileCache.directoryFor,
     account,
     gatewayEnvironment: () => {
       const baseUrl = deps.model.baseUrl()
@@ -919,6 +926,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
   return {
     allowGuestAttach: guestHost.allowAttach,
+    warmCompileCache: () => {
+      if (!deps.closing() && !host.pendingStart() && !host.current()) {void compileCache.warm()}
+    },
     activate: async () => {
       // keys() drops a key whose account or generation is no longer the signed-in one, and cancels its forwards
       modelKeys.keys()
@@ -960,12 +970,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
       return revoke
     },
-    quit: () => {
+    quit: async () => {
       stopT3Mcp()
       closeConnector()
       modelKeys.forget()
 
-      return lifecycle.quit()
+      await Promise.all([compileCache.stop(), lifecycle.quit()])
     },
     async setMacPlanFactsEnabled(deviceServiceId, enabled) {
       const bound = account()

@@ -26307,7 +26307,9 @@ async function start() {
           case 'signIn': {
             const method = parseMatrixSignInMethod(request.method)
             publish({ ...state, state: 'signing_in', error: null, signInReturned: false, signInBrowser: false })
-            const signedIn = await account.signIn(method, isDesktopLocale(request.language) ? request.language : undefined)
+            const signingIn = account.signIn(method, isDesktopLocale(request.language) ? request.language : undefined)
+            work?.warmCompileCache()
+            const signedIn = await signingIn
             desktopServices?.capture({ name: 'matrix_signin_finished', properties: { outcome: 'completed' } })
             // Already in front since the browser came back (the account's `returned`); again
             // here in case the person moved away meanwhile. Repeating it is harmless.

@@ -34,6 +34,7 @@ interface WorkProcessOptions {
   prepare?(signal: AbortSignal): Promise<void>
   account: WorkAccount
   resources: string
+  compileCache?: string
   gatewayEnvironment: () => Record<string, string>
   revokeCredentials: () => void
   current: () => boolean
@@ -202,6 +203,7 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
     executable: join(resources, 'work-runtime', 't3'),
     environment: {
       ...environment,
+      ...(options.compileCache ? { NODE_COMPILE_CACHE: options.compileCache, NODE_COMPILE_CACHE_READONLY: '1' } : {}),
       ...workThreadMcpEnvironment(WORK_THREAD_MCP_ORIGINS),
       ...(options.deliverableMessage ? {
         ATUM_WORK_MEMO_PYTHON: python,

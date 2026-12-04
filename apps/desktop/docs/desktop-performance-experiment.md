@@ -817,3 +817,22 @@ Median hidden Work page load rose from **376 ms to 1,010 ms**. From the Matrix c
 The orientation already released pointer input at the start of the exit animation. It now releases keyboard focus at the same point. A replay returns focus to the prior control if it still accepts focus. A fresh signup moves focus to the first chat composer. The fading cards become inert while the existing mark animation and fade finish.
 
 Three paired Chromium runs per motion setting used the same first-run screen and skipped orientation with the keyboard. The candidate focused the composer in **4–6 ms** after Skip and accepted a draft during the fade in every run. The baseline kept the focus on the cards and the typed draft never reached the composer during the fade. The card layout and text matched across builds. The fade still took about **0.53 s** in standard motion and **0.41 s** in reduced motion. All 168 focused renderer tests passed, along with the canonical build, typecheck and changed-file lint.
+
+### Warm the native Work compile cache during browser signup
+
+Desktop runs the installed Work binary's version command in a temporary empty home while the browser handles sign-in. Node writes its compile cache under the Desktop profile, and the normal Work server reads it in Node's read-only mode. Work can start during normal signup even when preparation is incomplete. Opening Work or quitting Desktop cancels unfinished preparation. A receipt for the installed executable and Work pin avoids repeating the work and retires the previous cache on an install change. The signed bundle and staged update runtime are outside the cache.
+
+The relocated-cache pilot found that Node 26.13.1 picked a user-specific directory when the portable and read-only flags were enabled together. With a portable cache protected by file permissions in the scratch fixture, the relocated executable accepted the cache and its median version-command time fell from **450 ms to 259 ms**. The retained implementation uses the current user's nonportable cache and Node's read-only mode. [Node module cache documentation](https://nodejs.org/api/module.html#module-compile-cache) · [Pinned Node cache implementation](https://raw.githubusercontent.com/nodejs/node/v26.13.1/src/compile_cache.cc)
+
+Five alternating fresh packaged Work profiles per condition checked the real listener and browser-session exchange. Cache preparation took a median **659 ms** and stored about **12.2 MB**. With preparation outside the measured boot interval, the median from starting Work to the verified listener fell from **2,970 ms to 2,104 ms**, and time to an authenticated browser session fell from **2,983 ms to 2,120 ms**. The server left the cache unchanged.
+
+Three fresh local signups per build compared `0e3cecf5` and the candidate. The cache finished before the Matrix callback in all three candidate profiles. Every trial saved Codex Sol and received one correlated interactive welcome with the same simulated provider and reply. Mac Access started in each trial.
+
+| Median from the Matrix callback | Before | After |
+| --- | ---: | ---: |
+| Codex Sol selection saved | 6,264 ms | 5,245 ms |
+| Interactive welcome | 10,076 ms | 9,106 ms |
+
+The interactive samples were **8,366, 10,076 and 10,579 ms** before and **8,741, 9,106 and 15,266 ms** after. The slow candidate took **6,581 ms** to expose its Work listener and still completed the paid-plan welcome. The sample shows a lower median, with startup variation still present. The local signup services, disposable profiles, compiler probes and temporary builds were retired.
+
+All 373 focused native tests passed, including cancellation, duplicate warm requests and replacement of a stale cache. The canonical Desktop build, typecheck and changed-file lint passed.
