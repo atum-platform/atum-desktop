@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { type PlanFactTarget, WorkPlanFacts } from './plan-facts'
+import { type PlanCapabilities, type PlanFactTarget, WorkPlanFacts } from './plan-facts'
 import { createWorkConsentClient } from './platform'
 
 const deviceServiceId = '00000000-0000-4000-8000-00000000d001'
@@ -57,6 +57,30 @@ function fixture(reply: (body: RequestBody) => Response | Promise<Response> = ac
 }
 
 describe('native Work plan facts', () => {
+  it('confirms the selected plan while another provider is still reporting', async () => {
+    let finish!: () => void
+    const inFlight = new Promise<void>(resolve => {finish = resolve})
+    const { root, target, bodies } = fixture(async body => {
+      if (body.provider === 'claude') {await inFlight}
+
+      return acknowledges(body)
+    })
+    const reporter = new WorkPlanFacts(root)
+    const batch = reporter.refresh(target, async () => ({ claude: { state: 'disconnected' } }))
+    await vi.waitFor(() => expect(bodies).toHaveLength(1))
+
+    const selected = vi.fn()
+    const saving = reporter.refresh(target, async () => ({ codex: { state: 'connected', models } }), 'codex').then(selected)
+
+    try {
+      await vi.waitFor(() => expect(selected).toHaveBeenCalledOnce())
+      expect(bodies.map(body => body.provider)).toEqual(['claude', 'codex'])
+    } finally {
+      finish()
+      await Promise.all([batch, saving])
+    }
+  })
+
   it('reports a newly signed-out plan after a pending connected report', async () => {
     let finish!: () => void
     const inFlight = new Promise<void>(resolve => {finish = resolve})
@@ -98,6 +122,30 @@ describe('native Work plan facts', () => {
     ])
   })
 
+  it('reuses a repair when another provider returns a delayed refusal for the same route', async () => {
+    let finish!: () => void
+    const inFlight = new Promise<void>(resolve => {finish = resolve})
+    const { root, target, bodies } = fixture(async body => {
+      if (body.operation === 'work_enroll') {return Response.json({ deviceServiceId, work: null })}
+      const first = bodies.filter(row => row.provider === body.provider).length === 1
+
+      if (!first) {return acknowledges(body)}
+      if (body.provider === 'claude') {await inFlight}
+      return new Response(null, { status: 404 })
+    })
+    const reporter = new WorkPlanFacts(root)
+    const batch = reporter.refresh(target, async () => ({ claude: { state: 'disconnected' }, codex: { state: 'connected' } }))
+
+    try {
+      await vi.waitFor(() => expect(bodies.filter(body => body.provider === 'codex')).toHaveLength(2))
+    } finally {
+      finish()
+      await batch
+    }
+    expect(bodies.filter(body => body.operation === 'work_enroll')).toHaveLength(1)
+    expect(bodies.filter(body => body.provider === 'claude')).toHaveLength(2)
+  })
+
   it('refreshes an unchanged plan after the device enrollment rotates', async () => {
     const { root, target, bodies } = fixture()
     const reporter = new WorkPlanFacts(root)
@@ -110,6 +158,31 @@ describe('native Work plan facts', () => {
     await reporter.refresh({ ...target, enrollmentEpoch: 2 }, read)
     expect(bodies).toHaveLength(2)
     expect(bodies[1].observedAt).toBeGreaterThan(bodies[0].observedAt)
+  })
+
+  it('drains reports from the old enrollment before reporting a different plan on the new one', async () => {
+    let finish!: () => void
+    const inFlight = new Promise<void>(resolve => {finish = resolve})
+    const { root, target, bodies } = fixture(async body => {
+      if (body.provider === 'claude') {await inFlight}
+
+      return acknowledges(body)
+    })
+    const reporter = new WorkPlanFacts(root)
+    const old = reporter.refresh({ ...target, enrollmentEpoch: 1 }, async () => ({ claude: { state: 'connected' } }))
+    await vi.waitFor(() => expect(bodies).toHaveLength(1))
+
+    const read = vi.fn(async (): Promise<PlanCapabilities> => ({ codex: { state: 'connected' } }))
+    const next = reporter.refresh({ ...target, enrollmentEpoch: 2 }, read, 'codex')
+
+    try {
+      await new Promise(resolve => setImmediate(resolve))
+      expect(read).not.toHaveBeenCalled()
+    } finally {
+      finish()
+      await Promise.all([old, next])
+    }
+    expect(bodies.map(body => body.provider)).toEqual(['claude', 'codex'])
   })
 
   it('reads the old opt-out and epoch, withdraws every plan, and persists the next opt-in outside the ledger', async () => {
@@ -160,7 +233,12 @@ describe('native Work plan facts', () => {
     reporter.setEnabled(false)
     const withdrawal = reporter.withdraw(target)
     expect(reporter.enabled()).toBe(false)
-    finish()
+    try {
+      await new Promise(resolve => setImmediate(resolve))
+      expect(bodies).toHaveLength(1)
+    } finally {
+      finish()
+    }
     await refresh
     await expect(withdrawal).rejects.toThrow('work_plan_fact_report_failed')
     refuseCodex = false

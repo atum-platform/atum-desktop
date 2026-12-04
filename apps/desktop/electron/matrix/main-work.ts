@@ -9,6 +9,7 @@ import semver from 'semver'
 
 import type { WorkAttentionSnapshot, WorkSidebarSnapshot, WorkSurfaceModeSnapshot } from "../../shared/matrix-work"
 import { MATRIX_WORK_IPC, type MatrixWorkProjection } from '../../shared/matrix-work'
+import type { WorkRelayPlan } from '../../shared/matrix-work-relay'
 import type { StagedWorkUpdate } from '../atum-staged-swap/state'
 import type { SafeStorageLike } from '../encrypted-store'
 import { admitConnector } from '../work/connector/admission'
@@ -642,7 +643,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     void refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
   }
 
-  const refreshPlanFacts = async () => {
+  const refreshPlanFacts = async (plan?: WorkRelayPlan) => {
     const running = host.current()
     const active = account()
     const deviceServiceId = deps.deviceServiceId()
@@ -653,7 +654,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       deps.deviceServiceId() === deviceServiceId && !revokedDevices.has(deviceServiceId)
     const { reporter, target } = planFactTarget(active, deviceServiceId, current)
 
-    await reporter.refresh(target, async () => currentNativePlans(active)?.capabilities ?? {})
+    await reporter.refresh(target, async () => currentNativePlans(active)?.capabilities ?? {}, plan)
   }
 
   const refreshWorkPublication = (retryStartup = false) => {
@@ -875,8 +876,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
             t3Mcp.isPublished(store, deviceServiceId),
           plans: currentNativePlans(bound)?.capabilities ?? {}
         }
-      }, options, undefined, async () => {
-        await refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
+      }, options, undefined, async plan => {
+        await refreshPlanFacts(plan).catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
       }, () => deps.deviceServiceId()),
       async eligiblePlanAgents() {
         const agents = await deps.eligiblePlanAgents()
@@ -887,7 +888,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       consent: {
         read: plan => consentFor().read(plan),
         async set(input) {
-          await refreshPlanFacts().catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
+          await refreshPlanFacts(input.provider ?? 'codex').catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
 
           return consentFor().set(input)
         },

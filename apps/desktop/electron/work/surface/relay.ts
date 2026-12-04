@@ -56,7 +56,7 @@ export function createOwnerRelay(
   readCatalog: () => Promise<Omit<WorkAgentPlans, 'selection'> | null>,
   platform: () => DeviceServicePlatformOptions,
   now: () => number = Date.now,
-  beforeSelect?: () => Promise<void>,
+  beforeSelect?: (plan: WorkRelayPlan) => Promise<void>,
   /** This Mac's device service id, so its own row can be told apart (the place icon). */
   thisDevice?: () => string | undefined
 ) {
@@ -128,7 +128,7 @@ export function createOwnerRelay(
       }
     },
     async select(principal: string, model: string, plan: WorkRelayPlan = 'codex', effort?: WorkRelayEffort, expectedRevision?: number) {
-      await beforeSelect?.()
+      await beforeSelect?.(plan)
       const { options } = await ownerOptions()
       const call = deviceServiceCall(options)
 

@@ -55,9 +55,10 @@ function legacyState(root: string) {
 
 export class WorkPlanFacts {
   private readonly reported = new Map<AccountPlanProvider, Capability & { at: number }>()
-  private pending: Promise<void> = Promise.resolve()
-  private routeEpoch?: number
-  private enrollmentEpoch?: number
+  private readonly pending = new Map<AccountPlanProvider, Promise<void>>()
+  private enrollment?: { epoch: number | undefined; ready: Promise<void> }
+  private repair?: Promise<void>
+  private route?: { epoch: number }
   private observedAt = 0
   private readonly path: string
   private readonly state: { enabled: boolean; epoch: number }
@@ -72,14 +73,11 @@ export class WorkPlanFacts {
 
   enabled(): boolean {return this.state.enabled}
 
-  refresh(target: PlanFactTarget, read: () => Promise<PlanCapabilities>): Promise<void> {
-    return this.enqueue(async () => {
-      if (this.enabled()) {
-        await this.send(target, await read())
-      } else {
-        await this.send(target, this.withdrawals())
-      }
-    })
+  refresh(target: PlanFactTarget, read: () => Promise<PlanCapabilities>, provider?: AccountPlanProvider): Promise<void> {
+    let capabilities: Promise<PlanCapabilities> | undefined
+
+    return this.report(target, provider ? [provider] : ACCOUNT_PLAN_PROVIDERS, async plan =>
+      this.enabled() ? (await (capabilities ??= read()))[plan] : disconnected)
   }
 
   setEnabled(enabled: boolean): void {
@@ -89,76 +87,74 @@ export class WorkPlanFacts {
   }
 
   withdraw(target: PlanFactTarget): Promise<void> {
-    return this.enqueue(() => this.send(target, this.withdrawals(), true))
+    return this.report(target, ACCOUNT_PLAN_PROVIDERS, () => disconnected, true)
   }
 
-  private withdrawals(): PlanCapabilities {
-    return Object.fromEntries(ACCOUNT_PLAN_PROVIDERS.map(provider => [provider, disconnected]))
-  }
-
-  private enqueue(run: () => Promise<void>): Promise<void> {
-    const next = this.pending.then(run)
-    this.pending = next.catch(() => undefined)
-
-    return next
-  }
-
-  private async send(target: PlanFactTarget, capabilities: PlanCapabilities, force = false) {
-    const { account: { accountId }, deviceServiceId, enrollmentEpoch, platform } = target
-
-    if (this.enrollmentEpoch !== enrollmentEpoch) {
-      this.enrollmentEpoch = enrollmentEpoch
-      this.reported.clear()
+  private async report(target: PlanFactTarget, providers: readonly AccountPlanProvider[],
+    read: (provider: AccountPlanProvider) => Capability | Promise<Capability | undefined>, force = false) {
+    if (this.enrollment?.epoch !== target.enrollmentEpoch || !this.enrollment) {
+      // Drain the prior enrollment before clearing its acknowledgements or starting a new one.
+      const ready = Promise.all(this.pending.values()).then(() => {this.reported.clear()})
+      this.enrollment = { epoch: target.enrollmentEpoch, ready }
     }
-    const call = deviceServiceCall(platform)
-    const due = ACCOUNT_PLAN_PROVIDERS.filter(provider => {
-      const next = capabilities[provider]
-      const last = this.reported.get(provider)
 
-      return next && (force || !last || last.state !== next.state || Date.now() - last.at >= REFRESH_MS ||
-        (next.models !== undefined && JSON.stringify(last.models) !== JSON.stringify(next.models)))
+    // An explicit withdrawal stays behind all reports, and new reports stay behind it.
+    const ready = force ? Promise.all([this.enrollment.ready, ...this.pending.values()]) : this.enrollment.ready
+    const batch = Promise.allSettled(providers.map(provider => {
+      const next = Promise.all([ready, this.pending.get(provider)]).then(async () => {
+        const capability = await read(provider)
+
+        if (capability) {await this.send(target, provider, capability, force)}
+      })
+      const settled = next.catch(() => undefined).finally(() => {
+        if (this.pending.get(provider) === settled) {this.pending.delete(provider)}
+      })
+      this.pending.set(provider, settled)
+
+      return next
+    }))
+
+    if (force) {this.enrollment.ready = batch.then(() => undefined)}
+    const results = await batch
+
+    if (results.some(result => result.status === 'rejected')) {throw new Error('work_plan_fact_report_failed')}
+  }
+
+  private async send(target: PlanFactTarget, provider: AccountPlanProvider, capability: Capability, force: boolean) {
+    const last = this.reported.get(provider)
+    if (!force && last?.state === capability.state && Date.now() - last.at < REFRESH_MS &&
+        (capability.models === undefined || JSON.stringify(last.models) === JSON.stringify(capability.models))) {return}
+
+    const { account: { accountId }, deviceServiceId, platform } = target
+    const call = deviceServiceCall(platform)
+    const at = this.observedAt = Math.max(Date.now(), this.observedAt + 1)
+    const route = this.route
+    const send = () => reportSubscription(call, {
+      deviceServiceId, accountId, routeEpoch: this.route?.epoch ?? this.state.epoch, provider, observedAt: at, ...capability
     })
 
-    if (!due.length) {return}
-
-    // Finish the batch even when one provider fails. Serialize enrollment repair for the device.
-    let repair: Promise<void> | undefined
-    const publish = async (provider: AccountPlanProvider) => {
-      const capability = capabilities[provider]!
-      const last = this.reported.get(provider)
-      const at = this.observedAt = Math.max(Date.now(), this.observedAt + 1)
-      const send = () => reportSubscription(call, {
-        deviceServiceId, accountId, routeEpoch: this.routeEpoch ?? this.state.epoch, provider, observedAt: at, ...capability
-      })
-
-      try {
-        await send()
-      } catch (error) {
+    try {
+      await send().catch(async error => {
         const status = (error as { status?: number }).status
 
         if (status !== 404 && status !== 409) {throw error}
 
-        repair ??= this.enroll(target, call)
-        await repair
+        // Reuse a concurrent repair, even if it resolved the same route epoch.
+        if (this.route === route) {
+          this.repair ??= this.enroll(target, call).finally(() => {this.repair = undefined})
+          await this.repair
+        }
         await send()
-      }
+      })
       this.reported.set(provider, {
         ...capability, at,
         models: capability.state === 'connected' ? capability.models ?? last?.models : undefined
       })
-    }
-
-    const results = await Promise.allSettled(due.map(publish))
-
-    if (results.some(result => result.status === 'rejected')) {
-      for (const [index, result] of results.entries()) {
-        if (result.status !== 'rejected') {continue}
-        const status = (result.reason as { status?: number } | null)?.status
-        const reason = typeof status === 'number' ? `registry_${status}` : 'registry_request_failed'
-        this.log?.(`[atum-work] plan=${due[index]} state=${capabilities[due[index]]?.state} report=${reason}`)
-      }
-
-      throw new Error('work_plan_fact_report_failed')
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status
+      const reason = typeof status === 'number' ? `registry_${status}` : 'registry_request_failed'
+      this.log?.(`[atum-work] plan=${provider} state=${capability.state} report=${reason}`)
+      throw error
     }
   }
 
@@ -177,7 +173,7 @@ export class WorkPlanFacts {
         (id && (id.deviceServiceId !== deviceServiceId || id.accountId !== account.accountId))) {
       throw new Error('work_device_changed')
     }
-    const epoch = Math.max(this.routeEpoch ?? this.state.epoch, id?.routeEpoch ?? 1)
+    const epoch = Math.max(this.route?.epoch ?? this.state.epoch, id?.routeEpoch ?? 1)
     // The current platform enrollment schema requires the old address shape. No socket or grant is created here.
     const socketPath = join(home, '.atum', 'w', createHash('sha256').update(account.key).digest('hex').slice(0, 12), 'g')
     const receipt = z.object({ deviceServiceId: z.string(), work: z.unknown() }).parse(await call('work_enroll', {
@@ -185,6 +181,6 @@ export class WorkPlanFacts {
     }))
 
     if (receipt.deviceServiceId !== deviceServiceId) {throw new Error('work_device_changed')}
-    this.routeEpoch = epoch
+    this.route = { epoch }
   }
 }

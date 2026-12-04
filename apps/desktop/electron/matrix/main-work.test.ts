@@ -244,6 +244,86 @@ describe('createMatrixWork', () => {
     expect(await read()).toBeNull()
   })
 
+  it('records consent and selection for a ready Antigravity plan while Claude is still reporting', async () => {
+    const { work, deps } = build({}, true)
+    const incarnation: WorkIncarnation = {
+      id: 'work-instance', accountKey: 'a'.repeat(64), generation: 1, origin: 'http://127.0.0.1:34291',
+      home: '/unused-fixture', pid: 123, exited: new Promise(() => {}), takePairingUrl: () => undefined
+    }
+    const view = { close: vi.fn(), onClosed: vi.fn() } as unknown as OwnerViewPort
+    const principal = '67000000-0000-4000-8000-0000000000a2'
+    const model = 'gemini-3-flash'
+    let finish!: () => void
+    const slowReport = new Promise<void>(resolve => {finish = resolve})
+    let claudeStarted = false
+    const writes: string[] = []
+    const fetcher = vi.fn<typeof fetch>(async (_, options) => {
+      const body = JSON.parse(String(options?.body))
+
+      switch (body.operation) {
+        case 'work_subscription_report': {
+          const { deviceServiceId, provider, observedAt, state } = body
+          if (body.provider === 'claude') {
+            claudeStarted = true
+            await slowReport
+          }
+          writes.push(`report:${provider}`)
+          return Response.json({ deviceServiceId, provider, observedAt, state, recordedAt: observedAt })
+        }
+
+        case 'work_consent_set': {
+          const { provider, agents, devices, alsoWhenScheduled } = body
+          writes.push('consent')
+          return Response.json({ provider, agents, devices, alsoWhenScheduled, state: 'on', revision: 1 })
+        }
+
+        case 'work_selection_set':
+          writes.push('selection')
+          return Response.json({ ...body.selection, revision: 1 })
+
+        default: return new Response(null, { status: 404 })
+      }
+    })
+    vi.stubGlobal('fetch', fetcher)
+    vi.spyOn(providerConfig, 'readWorkProviders').mockResolvedValue([
+      {
+        instanceId: 'claudeAgent', driver: 'claudeAgent', enabled: true, installed: true, status: 'warning',
+        auth: { status: 'unauthenticated' }, models: []
+      },
+      {
+        instanceId: 'antigravity', driver: 'antigravity', enabled: true, installed: true, status: 'ready',
+        auth: { status: 'authenticated', type: 'oauth-personal', label: 'Google AI Pro' },
+        models: [{ slug: model, name: 'Gemini Flash', isCustom: false }]
+      }
+    ])
+    vi.spyOn(modelDefault, 'watchWorkModelDefault').mockResolvedValue()
+    vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+    vi.spyOn(WorkSession.prototype, 'openOwnerView').mockResolvedValue({ state: 'paired', incarnation, view })
+
+    const invoke = (request: unknown) => handlers.get(MATRIX_WORK_IPC.request)!({} as IpcMainInvokeEvent, request)
+
+    try {
+      await work.activate()
+      await invoke({ kind: 'open' })
+      await vi.waitFor(() => expect(claudeStarted).toBe(true))
+      const result = invoke({
+        kind: 'setPlanConsent', plan: 'antigravity',
+        consent: { agents: [principal], macs: [deps.deviceServiceId()], alsoWhenScheduled: true }
+      }).then(async consent => ({
+        consent, selection: await invoke({ kind: 'selectRelay', principal, plan: 'antigravity', model, expectedRevision: 0 })
+      }))
+      await expect(result).resolves.toEqual({
+        consent: { state: 'on' },
+        selection: { provider: 'atum-work', plan: 'antigravity', model, revision: 1 }
+      })
+      expect(writes).toEqual(['report:antigravity', 'consent', 'selection'])
+    } finally {
+      finish()
+      await work.quit()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('removes both legacy manifest files when Desktop starts while signed out', () => {
     const { deps } = build({ scope: () => null })
     const root = join(deps.userData, 'work-accounts', 'a'.repeat(32))
