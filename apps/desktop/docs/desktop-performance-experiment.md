@@ -747,3 +747,29 @@ Saving plan consent and the model selection used to wait for every provider's pe
 The local timing fixture compared `02f910e2` and the candidate using the Desktop picker, Work surface, relay and consent client against a simulated device service with 100 ms per request. With a 2,000 ms delay on a background Claude report, five alternating runs per version went from a median of **2,412 ms to 538 ms (4.48×)** from the picker starting to the saved Codex model selection. Each run sent the same two reports, performed one consent write and stored the same revision-checked model selection. With no added delay, the medians were **548 ms and 550 ms**. These measurements cover the plan step.
 
 The native IPC regression saved Antigravity consent and selection with a Claude report still pending. Other tests covered same-provider ordering, a delayed enrollment refusal, enrollment rotation and explicit withdrawal. All 360 focused native tests passed, including Work 0.1.26 and first-run integration, along with 165 renderer tests. The canonical build, typecheck and changed-file lint passed.
+
+### Measure the cumulative signup path with a connected plan
+
+Three fresh profiles per version compared `bc367853` with `6e03b910` in an alternating sequence. Each profile completed the local MAS registration and email verification forms, both native OAuth callbacks, and automatic consent and selection through Work 0.1.26. The fixture configured the native Codex driver to use a disposable app-server peer that reported a ChatGPT Plus login and Sol model. A loopback authority handled device admission and the plan records. Real Synapse carried the opening, and the released first-sync adapter sent one correlated reply with deterministic text. Each run skipped orientation and verified that the Connections button accepted pointer input. No external model was called.
+
+| Median from the Matrix callback | Before | After |
+| --- | ---: | ---: |
+| Managed room placed | 596 ms | 713 ms |
+| Mac device service started | 376 ms | 430 ms |
+| Codex Sol selection saved | 8,708 ms | 6,568 ms |
+| Interactive welcome | 13,250 ms | 11,082 ms |
+
+Interactive timings were **12,838, 13,250 and 14,673 ms** before and **9,674, 11,082 and 11,176 ms** after. The median fell **16%**. Every run saved the same selection before sending exactly one opening. The Work listener still took a median of **3,773 ms** after Work started in the candidate. Desktop loaded one Work document per candidate run and two per baseline run. The remaining median from saving the model to the interactive welcome was **4,027 ms**.
+
+The last candidate also exercised the hosted Google connection with a simulated consent page. Denial restored Connect in **164 ms** after focus. Approval showed Ready in **124 ms** after focus. The test observed Mac device service startup without changing macOS privacy permissions. Production timing and the full 3× target remain open.
+
+### Repeat the cumulative comparison without a paid plan
+
+Six more fresh profiles used the same two revisions and the same signup fixture, with the Codex peer reporting ChatGPT Free and no OpenCode Go connection. The released first-sync adapter delivered one correlated Atum fallback reply in every run. No run wrote plan consent or a paid selection.
+
+| Median from the Matrix callback | Before | After |
+| --- | ---: | ---: |
+| Opening received by the welcome adapter | 17,586 ms | 7,924 ms |
+| Interactive welcome | 20,394 ms | 11,747 ms |
+
+The candidate confirmed the Work catalog by the time the adapter received the opening in all three trials. The baseline reached its bounded fallback with the catalog still unconfirmed in all three trials. Interactive timings were **20,341, 20,394 and 20,673 ms** before and **10,651, 11,747 and 11,887 ms** after. The median fell **42% (1.74×)**. The local containers, database volumes, proxy and disposable Desktop profiles were removed after the comparisons.
