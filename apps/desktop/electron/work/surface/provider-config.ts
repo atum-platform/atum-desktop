@@ -1,3 +1,4 @@
+import { WORK_STARTUP_PLAN_READY_WAIT_MS } from '../../../shared/matrix-work'
 import type { WorkIncarnation } from '../sidecar/process'
 
 export interface OwnerFetch {
@@ -7,7 +8,7 @@ export interface OwnerFetch {
 export const WORK_PROVIDER_REFRESH = {
   tag: 'server.refreshProviders',
   payload: { workspaceSnapshotsOnDemand: true },
-  timeoutMs: 30_000
+  timeoutMs: WORK_STARTUP_PLAN_READY_WAIT_MS
 }
 
 export async function workOwnerSocketUrl(origin: string, owner: OwnerFetch, signal?: AbortSignal): Promise<URL | undefined> {
@@ -15,7 +16,7 @@ export async function workOwnerSocketUrl(origin: string, owner: OwnerFetch, sign
 
   const ticket = await owner.fetch(`${origin}/api/auth/websocket-ticket/rpc`, {
     method: 'POST', credentials: 'include', redirect: 'error',
-    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(2_000)]) : AbortSignal.timeout(2_000)
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8_000)]) : AbortSignal.timeout(8_000)
   })
 
   const body = ticket.ok ? await ticket.json() as { ticket?: unknown } : undefined

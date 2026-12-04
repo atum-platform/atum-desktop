@@ -51,6 +51,8 @@ export interface WorkIncarnation {
   pid: number
   exited: Promise<void>
   unexpectedExit?: Promise<boolean>
+  /** Once an owner view is opening, recovery must reopen it and pair the replacement. */
+  delegateRecoveryToSurface?(): void
   trial?: TrialHandle
   takePairingUrl(): string | undefined
 }
@@ -451,6 +453,8 @@ export class WorkSidecar {
       const { child, exited, home, stop, secret } = await startProcess(this.options, input, shellPath, signal)
       this.teardown = exited
       const startup = readStartup(child, exited, signal)
+      // A committed trial recovers as an ordinary run, never replays a trial.
+      const recovery: WorkStartOptions = { continuation: false, resources: input.resources }
       let origin: string | undefined
       let grant: (() => string) | undefined
       const pipes: readonly (Readable | Writable | null | undefined)[] = child.stdio
@@ -477,8 +481,7 @@ export class WorkSidecar {
         this.options.log?.('ready', Date.now() - startedAt)
         this.live = incarnation
         this.readyAt = Date.now()
-        // A committed trial recovers as an ordinary run, never replays a trial.
-        this.desired = { continuation: false, resources: input.resources }
+        this.desired = recovery
         this.options.ready?.()
       }
 
@@ -499,6 +502,13 @@ export class WorkSidecar {
         pid: await startup.pid,
         exited,
         unexpectedExit: exited.then(() => !signal.aborted && this.options.current()),
+        delegateRecoveryToSurface: () => {
+          if (this.desired !== recovery) {return}
+
+          this.desired = undefined
+          clearTimeout(this.retryTimer)
+          this.retryTimer = undefined
+        },
         trial,
         takePairingUrl: () => {
           const url = this.current() === incarnation ? grant?.() : undefined
