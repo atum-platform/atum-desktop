@@ -35,9 +35,13 @@ const source = ts.createSourceFile(
   true
 )
 const mainContexts = new WeakMap<object, Record<string, unknown>>()
-function mainCode(name: string, context: Record<string, unknown>, ipc = false) {
+function mainCode(name: string, context: Record<string, unknown>, ipc = false, helpers: string[] = []) {
   let found: ts.Node | undefined
+  const declarations: string[] = []
   const visit = (node: ts.Node) => {
+    if (ts.isFunctionDeclaration(node) && node.name && helpers.includes(node.name.text)) {
+      declarations.push(node.getText(source))
+    }
     if (!ipc && ts.isFunctionDeclaration(node) && node.name?.text === name) {
       found = node
     }
@@ -55,7 +59,7 @@ function mainCode(name: string, context: Record<string, unknown>, ipc = false) {
   if (!found) {
     throw new Error(`Missing main callback ${name}`)
   }
-  const code = ts.transpileModule(`(${found.getText(source)})`, {
+  const code = ts.transpileModule(`${declarations.join('\n')}\n(${found.getText(source)})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
   }).outputText
   const sandbox = {
@@ -447,6 +451,12 @@ describe('main app chat open, while its room is on its way', () => {
       deviceIdentity: undefined,
       ownPresence: { offline: vi.fn(async () => {}) },
       deviceControlOwner: undefined,
+      deviceControlRetry: undefined,
+      deviceControlFailures: 0,
+      deviceControlScope: undefined,
+      deviceControlLastAttempt: 0,
+      deviceControlReadyFlight: undefined,
+      deviceControlFlightScope: undefined,
       cloudEnrollments: undefined,
       petOverlays: undefined,
       deviceBootstrap: undefined,
@@ -467,7 +477,7 @@ describe('main app chat open, while its room is on its way', () => {
       orphanedEnrollmentsTried: false
     }
 
-    invoke = mainCode('ui', context, true)
+    invoke = mainCode('ui', context, true, ['resetDeviceControlReadyChecks'])
 
     return {
       ...f,
@@ -805,7 +815,9 @@ function deviceReconcileContext(activate: () => Promise<{ state: string }>, stat
     deviceControlLastAttempt: 0,
     deviceControlReadyFlight: undefined,
     deviceControlFlightScope: undefined,
-    DEVICE_CONTROL_RETRY_MS: 60_000,
+    deviceControlRetry: undefined,
+    deviceControlFailures: 0,
+    DEVICE_CONTROL_RETRY_MS: [1_000, 3_000, 15_000],
     DEVICE_CONTROL_VERIFY_MS: 5 * 60_000,
     executionDeviceNames: { invalidate: vi.fn() },
     executionPolicies: { refreshAll: vi.fn() },
@@ -815,9 +827,30 @@ function deviceReconcileContext(activate: () => Promise<{ state: string }>, stat
   }
 }
 
+function deviceReconcile(context: ReturnType<typeof deviceReconcileContext>) {
+  return mainCode('reconcileDeviceControl', context, false, ['resetDeviceControlReadyChecks'])
+}
+
+it('holds the first Work-ready snapshot before reconciliation and until this Mac attaches', () => {
+  const enrollment = vi.fn().mockReturnValue(null)
+  const hasHelper = vi.fn(() => true)
+  const attached = vi.fn(() => false)
+  const pending = mainCode('firstRunWorkStillPending', { deviceIdentity: { enrollment, hasHelper }, work: { attached } })
+
+  expect(pending(oldOwner)).toBe(true)
+  enrollment.mockReturnValue({ state: 'active', ownerUserId: oldOwner.userId, matrixDeviceId: oldOwner.deviceId })
+  expect(pending(oldOwner)).toBe(true)
+  attached.mockReturnValue(true)
+  expect(pending(newOwner)).toBe(true)
+  expect(pending(oldOwner, true)).toBe(true)
+  expect(pending(oldOwner)).toBe(false)
+  hasHelper.mockReturnValue(false)
+  expect(pending(oldOwner, true)).toBe(false)
+})
+
 it('main silently enrolls at sign-in and publishes only reconnecting then ready status', async () => {
   const context = deviceReconcileContext(async () => ({ state: 'enrolled' }))
-  const reconcile = mainCode('reconcileDeviceControl', context)
+  const reconcile = deviceReconcile(context)
   const live = mainContexts.get(reconcile)!
 
   await reconcile()
@@ -829,7 +862,7 @@ it('main silently enrolls at sign-in and publishes only reconnecting then ready 
 
 it('starts the first enrollment without a retry delay when the SDK becomes ready', async () => {
   const context = deviceReconcileContext(async () => ({ state: 'enrolled' }), 'connecting')
-  const reconcile = mainCode('reconcileDeviceControl', context)
+  const reconcile = deviceReconcile(context)
   const live = mainContexts.get(reconcile)!
 
   await reconcile()
@@ -850,7 +883,7 @@ it('main queues the new account when an account switch races the previous enroll
         finish = resolve
       })
   )
-  const reconcile = mainCode('reconcileDeviceControl', context)
+  const reconcile = deviceReconcile(context)
   const live = mainContexts.get(reconcile)!
   const first = reconcile()
   const liveState = live.state as ReturnType<typeof snapshot>
@@ -859,7 +892,8 @@ it('main queues the new account when an account switch races the previous enroll
 
   finish({ state: 'enrolled' })
   await first
-  await vi.waitFor(() => expect(context.deviceIdentity.activate).toHaveBeenCalledTimes(2))
+  await Promise.resolve()
+  expect(context.deviceIdentity.activate).toHaveBeenCalledTimes(2)
   finish({ state: 'enrolled' })
   await switched
 
@@ -867,18 +901,57 @@ it('main queues the new account when an account switch races the previous enroll
   expect(live.deviceControlOwner).toBeUndefined()
 })
 
-it('main keeps a failed enrollment reconnecting and retries in the background', async () => {
-  const activate = vi.fn()
-    .mockRejectedValueOnce(new Error('offline'))
-    .mockResolvedValueOnce({ state: 'enrolled' })
-  const context = deviceReconcileContext(activate)
-  const reconcile = mainCode('reconcileDeviceControl', context)
-  const live = mainContexts.get(reconcile)!
+it('main retries failed enrollment after 1s, 3s and then every 15s until success', async () => {
+  vi.useFakeTimers()
 
-  await reconcile()
-  expect(live.deviceControlOwner).toEqual(oldOwner)
-  await reconcile(true)
+  try {
+    const activate = vi.fn().mockResolvedValue({ state: 'enrolled' })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ state: 'not_enrolled' })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('offline'))
+    const context = deviceReconcileContext(activate)
+    const reconcile = deviceReconcile(context)
+    const live = mainContexts.get(reconcile)!
 
-  expect(context.deviceIdentity.activate).toHaveBeenCalledTimes(2)
-  expect(live.deviceControlOwner).toBeUndefined()
+    await reconcile()
+    for (const [attempt, delay] of [1_000, 3_000, 15_000, 15_000].entries()) {
+      expect(live.deviceControlOwner).toEqual(oldOwner)
+      await vi.advanceTimersByTimeAsync(delay - 1)
+      await reconcile()
+      expect(activate).toHaveBeenCalledTimes(attempt + 1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(activate).toHaveBeenCalledTimes(attempt + 2)
+    }
+    expect(live.deviceControlOwner).toBeUndefined()
+    expect(live.deviceControlRetry).toBeUndefined()
+  } finally {vi.useRealTimers()}
+})
+
+it.each(['sign-out', 'account switch', 'unavailable'] as const)('clears a scheduled enrollment retry on %s', async outcome => {
+  vi.useFakeTimers()
+
+  try {
+    const activate = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ state: 'unavailable' })
+    const context = deviceReconcileContext(activate)
+    const reconcile = deviceReconcile(context)
+    const live = mainContexts.get(reconcile)!
+    await reconcile()
+    expect(live.deviceControlRetry).toBeDefined()
+
+    if (outcome === 'sign-out') {
+      const state = live.state as { identity: typeof oldOwner | null }
+      state.identity = null
+      const reset = mainCode('resetDeviceControlReadyChecks', live)
+      reset()
+    } else {
+      if (outcome === 'account switch') {(live.state as ReturnType<typeof snapshot>).identity = newOwner}
+      await reconcile(outcome === 'unavailable')
+      expect(live.deviceControlOwner).toBeUndefined()
+      expect(live.deviceControlRetry).toBeUndefined()
+    }
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(activate).toHaveBeenCalledTimes(outcome === 'sign-out' ? 1 : 2)
+  } finally {vi.useRealTimers()}
 })

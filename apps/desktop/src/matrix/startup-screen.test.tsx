@@ -978,6 +978,29 @@ describe('the launch’s motion, at the product window’s size', () => {
   })
 
   it.each([
+    { attaches: true, initialReady: true },
+    { attaches: false, initialReady: false }
+  ])('keeps launch up during enrollment (Work attaches: $attaches)', async ({ attaches, initialReady }) => {
+    vi.useFakeTimers()
+
+    try {
+      vi.spyOn(eclipseRenderer, 'launchEclipseSupported').mockReturnValue(true)
+      $work.set(null)
+      const onDone = vi.fn()
+      const ready = { ...allReady, firstRunWelcome: 'open', firstRunWorkPending: true } as const
+      const view = render(draw(initialReady ? ready : connecting, onDone))
+      if (!initialReady) {view.rerender(draw(ready, onDone))}
+
+      await advance(MATRIX_LAUNCH_WORK_WAIT_MS - 1)
+      expect(phase(view)).toBe('checking')
+      expect(onDone).not.toHaveBeenCalled()
+      if (attaches) {act(() => $work.set({ view: 'ready', plansReady: true, protons: 'ok' }))}
+      else {await advance(1)}
+      expect(phase(view)).toBe('lit')
+    } finally {vi.useRealTimers()}
+  })
+
+  it.each([
     { welcome: 'open', workAnswers: true, brief: true },
     { welcome: 'done', workAnswers: true, brief: false },
     { welcome: 'open', workAnswers: false, brief: false }

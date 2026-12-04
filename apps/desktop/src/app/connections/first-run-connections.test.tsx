@@ -6,6 +6,7 @@ import { firstRunAutoConnectable } from '@/matrix/first-run-sources'
 
 import type { MatrixAgentSourcesView } from '../../../shared/matrix-agent-sources'
 import type { MatrixNativeSshView } from '../../../shared/matrix-native-mac'
+import type { MatrixPermissionsSnapshot } from '../../../shared/matrix-permissions'
 
 import { FirstRunConnections, firstRunEffectivePresentation, firstRunJoin, firstRunMacReachRow, firstRunPendingSteps, firstRunProgressLine, firstRunRows } from './first-run-connections'
 import { $firstRunAsk, $firstRunListOpen, firstRunAskOpen, firstRunHoldsNotices, firstRunNotNow, resetFirstRunAsk, runFirstRunSure } from './first-run-controller'
@@ -437,18 +438,27 @@ describe('the automatic pass', () => {
 
     const google = await screen.findByText('Google', { exact: true })
     const row = within(google.closest('li')!)
+    await waitFor(() => expect(status).toHaveBeenCalledOnce())
     fireEvent.click(row.getByRole('button', { name: 'Connect' }))
     await waitFor(() => expect(connect).toHaveBeenCalledOnce())
     expect(set).not.toHaveBeenCalled()
-    expect(status).toHaveBeenCalledOnce()
 
-    if (early) { fireEvent.focus(window) }
+    fireEvent.focus(window)
+    expect(status).toHaveBeenCalledOnce()
+    if (early) {
+      fireEvent.blur(window)
+      fireEvent.focus(window)
+    }
     await act(async () => { opened() })
-    if (!early) { fireEvent.focus(window) }
+    if (!early) {
+      expect(status).toHaveBeenCalledOnce()
+      fireEvent.blur(window)
+      fireEvent.focus(window)
+    }
 
     if (approved) {
       await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith('google', true))
-      expect(row.getByText('Connected')).toBeTruthy()
+      expect(await row.findByText('Connected')).toBeTruthy()
     } else {
       expect(await row.findByRole('button', { name: 'Connect' })).toBeTruthy()
       expect(set).not.toHaveBeenCalled()
@@ -492,6 +502,7 @@ describe('the automatic pass', () => {
 
     fireEvent.click(row.getByRole('button', { name: 'Connect' }))
     await waitFor(() => expect(connect).toHaveBeenCalledOnce())
+    fireEvent.blur(window)
     await act(async () => { fireEvent.focus(window) })
 
     expect(row.getByRole('button', { name: 'Connect' })).toBeTruthy()
@@ -499,10 +510,10 @@ describe('the automatic pass', () => {
     await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith('google', true))
     expect(status).toHaveBeenCalledTimes(3)
     expect(connect).toHaveBeenCalledOnce()
-    expect(row.getByText('Connected')).toBeTruthy()
+    expect(await row.findByText('Connected')).toBeTruthy()
   })
 
-  it.each(['retry', 'switch account', 'close'] as const)('discards an in-flight Google recheck on %s', async action => {
+  it.each(['retry', 'switch account', 'close', 'skip'] as const)('discards an in-flight Google recheck on %s', async action => {
     bindFirstRunAccount('@first:test')
     const initial: MatrixAgentSourcesView = {
       gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
@@ -522,6 +533,7 @@ describe('the automatic pass', () => {
     const row = within((await screen.findByText('Google', { exact: true })).closest('li')!)
     fireEvent.click(row.getByRole('button', { name: 'Connect' }))
     await waitFor(() => expect(connect).toHaveBeenCalledOnce())
+    fireEvent.blur(window)
     await act(async () => { fireEvent.focus(window) })
     await waitFor(() => expect(status).toHaveBeenCalledTimes(3))
 
@@ -530,12 +542,86 @@ describe('the automatic pass', () => {
       await waitFor(() => expect(connect).toHaveBeenCalledTimes(2))
     } else if (action === 'switch account') {
       act(() => bindFirstRunAccount('@second:test'))
+    } else if (action === 'skip') {
+      fireEvent.click(screen.getByRole('button', { name: 'Skip the rest' }))
     } else {
       view.unmount()
     }
 
     await act(async () => { finish(ready); await pending })
     expect(set).not.toHaveBeenCalled()
+  })
+
+  it('keeps the Google tap available after browser return and settles it on a focus after the recheck window', async () => {
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [], sources: [{ kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }]
+    }
+    const disconnected = { status: { available: true, accountState: 'disconnected' as const, sources: [] } }
+    const connect = vi.fn(async () => disconnected)
+    const status = vi.fn().mockResolvedValue(disconnected)
+    const set = vi.fn(async () => ({ ...initial, gates: { ...initial.gates, google: true } }))
+    render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read: async () => initial, set },
+        googleConnections: { connect, status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+      googleAssistant={{ state: 'connect' }} learningOffered presentation="ask" /></I18nProvider>)
+    await waitFor(() => expect(status).toHaveBeenCalledOnce())
+
+    vi.useFakeTimers()
+    await act(async () => { await runFirstRunSure() })
+    expect($firstRunAsk.get().phase).toBe('google')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /connect google/i })) })
+    fireEvent.blur(window)
+    await act(async () => { fireEvent.focus(window) })
+    expect(screen.getByRole('button', { name: /connect google/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Not now' })).toBeTruthy()
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(16_001) })
+    expect(status).toHaveBeenCalledTimes(6)
+    expect(set).not.toHaveBeenCalled()
+    status.mockResolvedValue({ status: { available: true, accountState: 'ready', sources: [] } })
+    await act(async () => { fireEvent.focus(window) })
+    expect(set).toHaveBeenCalledExactlyOnceWith('google', true)
+    expect($firstRunAsk.get().phase).toBe('done')
+    expect(connect).toHaveBeenCalledOnce()
+  })
+
+  it('can reopen Full Disk Access after returning without a grant', async () => {
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [], sources: [{ kind: 'mac.message-metadata', optOutGate: 'messages', grantable: true, status: 'needs_permission', availability: 'available' }]
+    }
+    const denied: MatrixPermissionsSnapshot = {
+      platform: 'macos',
+      permissions: {
+        accessibility: 'unknown', screen: 'unknown', microphone: 'unknown', automation: 'unknown',
+        files: 'unknown', fullDisk: 'not-granted', location: 'unknown'
+      }
+    }
+    const openSettings = vi.fn(async () => {})
+    const status = vi.fn(async () => denied)
+    const relaunch = vi.fn(async () => {})
+    const set = vi.fn(async () => ({ ...initial, gates: { ...initial.gates, messages: true } }))
+    render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read: async () => initial, set }, permissions: { openSettings, status, relaunch } }} />
+    </I18nProvider>)
+    const row = within((await screen.findByText('Messages', { exact: true })).closest('li')!)
+
+    fireEvent.click(row.getByRole('button', { name: en.connect }))
+    await waitFor(() => expect(openSettings).toHaveBeenCalledExactlyOnceWith('fullDisk'))
+    fireEvent.blur(window)
+    fireEvent.focus(window)
+
+    expect(await row.findByRole('button', { name: en.restart })).toBeTruthy()
+    fireEvent.click(row.getByRole('button', { name: en.openSettings }))
+    await waitFor(() => expect(openSettings.mock.calls).toEqual([['fullDisk'], ['fullDisk']]))
+    expect(relaunch).not.toHaveBeenCalled()
+
+    status.mockResolvedValue({ ...denied, permissions: { ...denied.permissions, fullDisk: 'granted' } })
+    fireEvent.blur(window)
+    fireEvent.focus(window)
+    expect(await row.findByText('Connected')).toBeTruthy()
+    expect(set).toHaveBeenCalledExactlyOnceWith('messages', true)
   })
 
   it('never imports the browser by itself, and never reconnects a row the person skipped', () => {

@@ -505,7 +505,7 @@ function MatrixRoomRow({
             }
             typingIndicator={
               showTyping && typing ? (
-                <RosterTypingIndicator id={typingId} label={typing.label} names={typing.names} />
+                <RosterTypingIndicator className="shrink-0" id={typingId} label={typing.label} names={typing.names} />
               ) : undefined
             }
           />
@@ -610,7 +610,7 @@ function MatrixAppBotRow({
             title={app.bot.display_name}
             typingIndicator={
               showTyping ? (
-                <RosterTypingIndicator id={typingId} label={chat.typingOne(app.bot.display_name)} />
+                <RosterTypingIndicator className="shrink-0" id={typingId} label={chat.typingOne(app.bot.display_name)} />
               ) : undefined
             }
           />
@@ -1486,7 +1486,10 @@ export function MatrixRosterConversations({
           const dotId = statusLine === dot.label ? undefined : `${ids}-${agent.principal}-dot`
           const workingRow = matrixAgentWorkingRow(agent, allRooms, [], workingRooms)
           const agentTyping = conversationRooms.some(room => roomTypingUsers(room, snapshot).length > 0)
-          const agentActive = !searching && !pausedHire && !accessEnded && (workingRow === 'agent' || agentTyping)
+
+          const agentActive =
+            !searching && !pausedHire && !accessEnded && !retryKind && (workingRow === 'agent' || agentTyping)
+
           const workingId = agentActive ? `matrix-agent-working-${agent.principal}` : undefined
           // The row sums its conversation's badges and previews the chat its badge points at,
           // else its latest message (a fresh chat nobody wrote in has none).
@@ -1589,7 +1592,9 @@ export function MatrixRosterConversations({
                       previewId={statusId ?? previewId}
                       title={name}
                       typingIndicator={
-                        agentActive ? <RosterTypingIndicator id={workingId} label={chat.typingOne(name)} /> : undefined
+                        agentActive ? (
+                          <RosterTypingIndicator className="shrink-0" id={workingId} label={chat.typingOne(name)} />
+                        ) : undefined
                       }
                     />
                   </button>

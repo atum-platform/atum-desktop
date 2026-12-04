@@ -396,7 +396,7 @@ export class WorkSurface {
     const parts = this.parts
     const consent = this.consentDoor()
     const [record, entitled] = await Promise.all([
-      consent.read(plan), parts?.eligiblePlanAgents?.().catch(() => []) ?? []
+      consent.read(plan), parts?.eligiblePlanAgents?.() ?? []
     ])
 
     if (this.parts !== parts) {throw new Error('work_account_changed')}

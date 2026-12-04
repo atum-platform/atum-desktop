@@ -129,6 +129,7 @@ export interface MatrixWorkDeps {
 export interface MatrixWork {
   allowGuestAttach: ReturnType<typeof createWorkGuestHost>['allowAttach']
   hasRuntime(): boolean
+  attached(): boolean
   warmCompileCache(): void
   prepareUpdate(resources: string): Promise<StagedWorkUpdate | null>
   cancelPreparedUpdate(): void
@@ -968,6 +969,12 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   return {
     allowGuestAttach: guestHost.allowAttach,
     hasRuntime: () => process.platform === 'darwin' && process.arch === 'arm64' && runtimeStaged(),
+    attached: () => {
+      const bound = lifecycle.boundAccount()
+      const owner = deps.scope()
+
+      return Boolean(bound && owner && bound.key === owner.accountKey && bound.generation === owner.generation)
+    },
     warmCompileCache: () => {
       if (!deps.closing() && !host.pendingStart() && !host.current()) {void compileCache.warm()}
     },

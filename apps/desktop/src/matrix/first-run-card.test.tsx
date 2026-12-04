@@ -310,7 +310,19 @@ describe('the welcome and the one Connections list', () => {
     const resend = vi.fn(async () => {})
     const view = show(base, 'en', { greetingPending: true, resendGreeting: resend })
 
-    expect(view.container.querySelector('[data-matrix-first-run-greeting="pending"]')).not.toBeNull()
+    const pending = view.container.querySelector<HTMLElement>('[data-matrix-first-run-greeting="pending"]')
+    expect(pending).not.toBeNull()
+    expect(pending?.classList.contains('atum-typing-bubble')).toBe(true)
+    expect(pending?.getAttribute('role')).toBe('status')
+    expect(pending?.getAttribute('aria-label')).toBe('Atum is writing…')
+    const dots = pending?.querySelectorAll('.atum-typing-dot')
+    expect(dots).toHaveLength(3)
+
+    for (const dot of dots ?? []) {
+      expect(dot.className).toContain('motion-reduce:animate-none')
+      expect(dot.className).not.toContain('animate-pulse')
+    }
+
     expect(view.container.querySelector('[data-atum-first-run-connections]')).toBeNull()
     expect(view.container.textContent).not.toMatch(/Hi Minh|rename me/u)
 
@@ -342,6 +354,7 @@ describe('the welcome and the one Connections list', () => {
     )
 
     expect(screen.getByText(WELCOME)).toBeTruthy()
+    expect(view.container.querySelector('[data-matrix-first-run-greeting="generated"]')?.classList.contains('matrix-chat-bubble')).toBe(true)
     expect(screen.queryByText('Atum isn’t answering yet.')).toBeNull()
   })
 

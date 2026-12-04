@@ -13430,6 +13430,44 @@ describe("Home's chat (launch night, second wave)", () => {
       setSourcePreferences: vi.fn(async () => ({ status: { sources: [], available: true } }))
     }
 
+    it.each(['notice', 'progress'] as const)('keeps the welcome through a startup %s before or after its seed', async kind => {
+      const { bridge, emit } = fixture(async () => cloudFresh)
+      const seed = 'io.atum.first-run.greeting/1 en Minh'
+      const startup = message('$startup', {
+        own: false,
+        sender: '@atum:test',
+        body: 'Starting up.',
+        ...(kind === 'notice' ? { notice: true } : {
+          progress: { profile: 'atum.agent-turns/1.3', scope: 'owner_private', kind: 'interim', phase: 'working', revision: 1 }
+        })
+      })
+      const active = {
+        ...cloudFresh,
+        rooms: cloudFresh.rooms.map(room => room.id === cloudFresh.roomId ? { ...room, dialogue: 'started' as const } : room)
+      }
+      emit(kind === 'notice' ? { ...active, messages: [startup] } : cloudFresh)
+      const card = await waitFor(() => {
+        expect(welcome()).not.toBeNull()
+        return welcome()!
+      })
+      act(() => settleFirstRunPickForTests({ kind: 'atum' }))
+      await waitFor(() => expect(seedSends(bridge, seed)).toHaveLength(1))
+
+      const pending = { ...active, messages: [message('$seed', { body: seed }), startup] }
+      emit(pending)
+      await waitFor(() => expect(card.querySelector('[data-matrix-first-run-greeting="pending"]')).not.toBeNull())
+      expect(welcome()).toBe(card)
+
+      emit({
+        ...pending,
+        messages: [...pending.messages, message('$welcome', { own: false, sender: '@atum:test', body: 'Welcome, Minh.' })]
+      })
+      expect(await within(card).findByText('Welcome, Minh.')).toBeTruthy()
+      expect(welcome()).toBe(card)
+      expect(within(card).getByRole('button', { name: 'Sure' })).toBeTruthy()
+      expect(seedSends(bridge, seed)).toHaveLength(1)
+    })
+
     it('sends the welcome to the primary cloud room without a local assistant session', async () => {
       const fresh: MatrixSnapshot = {
         ...cloudFresh, assistant: undefined,

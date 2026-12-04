@@ -261,6 +261,7 @@ import { MATRIX_VOICE_IPC } from '../../shared/matrix-voice'
 import { matrixVoiceSettingsConfirmationCopy } from '../../shared/matrix-voice-settings-copy'
 import { MATRIX_WINDOW_CHANNELS } from '../../shared/matrix-window'
 import { formatMatrixWindowFailureDiagnostic } from '../../shared/matrix-window-failure'
+import { MATRIX_WORK_IPC } from '../../shared/matrix-work'
 import type { MatrixWebPreviewTarget } from '../../shared/matrix-workbench-preview'
 import { DEFAULT_CONTEXT_LIMITS, effectiveMode } from '../../shared/room-participation'
 import type { GroupRecentTarget } from '../../shared/room-participation/recent'
@@ -1500,7 +1501,9 @@ let deviceControlScope: string | undefined
 let deviceControlLastAttempt = 0
 let deviceControlReadyFlight: Promise<void> | undefined
 let deviceControlFlightScope: string | undefined
-const DEVICE_CONTROL_RETRY_MS = 15_000
+let deviceControlRetry: ReturnType<typeof setTimeout> | undefined
+let deviceControlFailures = 0
+const DEVICE_CONTROL_RETRY_MS = [1_000, 3_000, 15_000] as const
 const DEVICE_CONTROL_VERIFY_MS = 5 * 60_000
 
 function ownerRepairPreservesWork(): boolean {
@@ -1522,26 +1525,45 @@ function reconcileDeviceControl(force = false): Promise<void> {
       : deviceControlReadyFlight.then(() => reconcileDeviceControl(true))
   }
 
-  const interval = deviceControlOwner ? DEVICE_CONTROL_RETRY_MS : DEVICE_CONTROL_VERIFY_MS
-
-  if (!force && deviceControlScope === scope && now - deviceControlLastAttempt < interval) {
+  if (deviceControlScope !== scope) {resetDeviceControlReadyChecks()}
+  if (!force && (deviceControlRetry ||
+      (deviceControlScope === scope && !deviceControlOwner && now - deviceControlLastAttempt < DEVICE_CONTROL_VERIFY_MS))) {
     return Promise.resolve()
   }
 
+  clearTimeout(deviceControlRetry)
+  deviceControlRetry = undefined
   deviceControlScope = scope
   deviceControlLastAttempt = now
   deviceControlFlightScope = scope
   deviceControlOwner = identity
   publish(state)
 
-  deviceControlReadyFlight = deviceIdentity
+  const current = () => !closing && deviceControlReadyFlight === flight &&
+    state.identity?.userId === identity.userId && state.identity?.deviceId === identity.deviceId
+  const retry = () => {
+    if (deviceControlRetry) {return}
+
+    const delay = DEVICE_CONTROL_RETRY_MS[Math.min(deviceControlFailures++, DEVICE_CONTROL_RETRY_MS.length - 1)]!
+    deviceControlRetry = setTimeout(() => {
+      deviceControlRetry = undefined
+      void reconcileDeviceControl()
+    }, delay).unref()
+  }
+
+  const flight = deviceIdentity
     .activate()
     .then(presence => {
-      if (closing || state.identity?.userId !== identity.userId || state.identity?.deviceId !== identity.deviceId) {
-        return
-      }
+      if (!current()) {return}
 
-      deviceControlOwner = presence.state === 'enrolled' ? undefined : identity
+      if (presence.state === 'enrolled' || presence.state === 'unavailable') {
+        resetDeviceControlReadyChecks()
+        deviceControlOwner = undefined
+        deviceControlScope = scope
+        deviceControlLastAttempt = Date.now()
+      } else {
+        retry()
+      }
 
       if (presence.state === 'enrolled') {
         void nativeMacSsh?.start()
@@ -1554,26 +1576,43 @@ function reconcileDeviceControl(force = false): Promise<void> {
       publish(state)
     })
     .catch(() => {
-      if (!closing && state.identity?.userId === identity.userId && state.identity?.deviceId === identity.deviceId) {
+      if (current()) {
         deviceControlOwner = identity
+        retry()
         publish(state)
       }
 
       console.warn('[Device] device service reconnect pending')
     })
     .finally(() => {
-      deviceControlReadyFlight = undefined
-      deviceControlFlightScope = undefined
+      if (deviceControlReadyFlight === flight) {
+        deviceControlReadyFlight = undefined
+        deviceControlFlightScope = undefined
+      }
     })
 
-  return deviceControlReadyFlight
+  deviceControlReadyFlight = flight
+
+  return flight
 }
 
 function resetDeviceControlReadyChecks(): void {
+  clearTimeout(deviceControlRetry)
+  deviceControlRetry = undefined
+  deviceControlFailures = 0
   deviceControlScope = undefined
   deviceControlLastAttempt = 0
   deviceControlReadyFlight = undefined
   deviceControlFlightScope = undefined
+}
+
+function firstRunWorkStillPending(identity: MatrixIdentity | null, deviceControlRequired?: true): boolean {
+  if (!identity || !deviceIdentity?.hasHelper()) {return false}
+  const enrolledMac = deviceIdentity.enrollment()
+
+  return deviceControlRequired === true || enrolledMac?.state !== 'active' ||
+    enrolledMac.ownerUserId !== identity.userId || enrolledMac.matrixDeviceId !== identity.deviceId ||
+    !work?.attached()
 }
 
 function ownerRepairController(): MatrixOwnerDeviceRepair {
@@ -2687,6 +2726,10 @@ function createDeviceIdentity(): MacDeviceIdentity {
     displayName: () => (computer ??= macComputerName()),
     osVersion: () => process.getSystemVersion(),
     onEnrolled: () => {
+      const enrolled = deviceIdentity?.enrollment()
+      const owner = state.identity
+
+      if (!owner || enrolled?.ownerUserId !== owner.userId || enrolled.matrixDeviceId !== owner.deviceId) {return}
       deviceControlOwner = undefined
       publish(state)
     },
@@ -7024,6 +7067,12 @@ const presentationCommand = createPresentationDispatch({
 function publish(next: MatrixSnapshot) {
   const screenScope = agentScreenScope()
 
+  if (next.identity?.userId !== state.identity?.userId || next.identity?.deviceId !== state.identity?.deviceId) {
+    // Let a replacement owner queue behind an enrollment already using the device service.
+    if (!next.identity || !deviceControlReadyFlight) {resetDeviceControlReadyChecks()}
+    deviceControlOwner = undefined
+  }
+
   if (screenScope !== lastAgentScreenScope || (!next.identity && state.identity)) {
     stopAgentScreen?.()
     lastAgentScreenScope = screenScope
@@ -7227,10 +7276,7 @@ function publish(next: MatrixSnapshot) {
   const deviceControlRequired = next.identity && deviceControlOwner?.userId === next.identity.userId &&
     deviceControlOwner?.deviceId === next.identity.deviceId ? true as const : undefined
   const firstRunCanUseWork = firstRunIsOpen && primaryAnswersInCloud && work?.hasRuntime()
-  const enrolledMac = firstRunCanUseWork && !deviceControlRequired ? deviceIdentity?.enrollment() : undefined
-  const firstRunWorkPending = firstRunCanUseWork && (deviceControlRequired ||
-    (enrolledMac?.state === 'active' && enrolledMac.ownerUserId === next.identity?.userId &&
-      enrolledMac.matrixDeviceId === next.identity?.deviceId))
+  const firstRunWorkPending = firstRunCanUseWork && firstRunWorkStillPending(next.identity, deviceControlRequired)
 
   // The source store historically defaulted to on for existing accounts. A genuinely new
   // account gets a create-only snapshot with every prompt-free source on (Google, Team spaces,
@@ -17704,6 +17750,7 @@ async function startSdk() {
 function endChatSession(): Promise<void> {
   sessionEnding ??= (async () => {
     ownerDeviceRepair = undefined
+    resetDeviceControlReadyChecks()
     deviceControlOwner = undefined
     matrixDeviceStopFence?.('sign_out')
     await nativeMacSsh?.disconnect().catch(() => console.warn('[Device] native SSH revoke pending after session end'))
@@ -18382,8 +18429,7 @@ async function start() {
     drive?.recoverConnectivity(true)
     void ownPresence.refresh()
   })
-  // Every signed-in owner keeps this Mac enrolled and connected. The cadence checks server truth
-  // and retries a transient failure without prompting.
+  // Periodically verify a signed-in Mac. Failed enrollment has its own shorter retry cadence.
   setInterval(() => {
     if (!closing && account?.identity()) {
       void reconcileDeviceControl()
@@ -21138,7 +21184,13 @@ async function start() {
       eligiblePlanAgents: async () => (await account.agents(AbortSignal.timeout(15_000)))
         .filter(agent => agent.status === 'active').map(agent => agent.principal).sort().slice(0, 256),
       openProtons: () => shell.openExternal(`${domain.resource}/payments/protons`),
-      publish: (channel, projection) => ui?.webContents.send(channel, projection),
+      publish: (channel, projection) => {
+        ui?.webContents.send(channel, projection)
+        if (channel === MATRIX_WORK_IPC.changed && projection && state.firstRunWorkPending &&
+            !firstRunWorkStillPending(state.identity, state.deviceControlRequired)) {
+          publish(state)
+        }
+      },
       closing: () => closing,
       log: line => console.warn(line)
     })
@@ -26602,6 +26654,7 @@ async function start() {
             // The saved roster goes first: a sign-out that fails later is retried, never left readable.
             rosterSnapshotCache?.clear()
             ownerDeviceRepair = undefined
+            resetDeviceControlReadyChecks()
             deviceControlOwner = undefined
             // WS-4: a local Stop already ran above the operation lock; now that sign-out is really
             // happening, fence with sign_out FIRST, synchronously, before any await (account epoch bump).

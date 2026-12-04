@@ -273,7 +273,8 @@ export function matrixStartupBlocking(snapshot: MatrixSnapshot, waitedMs = 0, wo
 
   return (
     snapshot.state === 'ready' &&
-    (matrixLaunchAccountStep(snapshot) !== null || Boolean(snapshot.domainEnabled && snapshot.startup?.state === 'working'))
+    (matrixLaunchAccountStep(snapshot) !== null || Boolean(snapshot.domainEnabled && snapshot.startup?.state === 'working') ||
+      (snapshot.firstRunWorkPending === true && !workPlansReady && waitedMs < MATRIX_LAUNCH_WORK_WAIT_MS))
   )
 }
 
@@ -391,7 +392,9 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
   // When this launch screen first showed; the brief assistant wait is measured from here.
   const [shownAt] = useState(() => Date.now())
   const [clock, setClock] = useState(() => Date.now())
-  const workPlansReady = workPlansSettled(useStore($work))
+  const work = useStore($work)
+  const waitingForEnrollment = snapshot.firstRunWorkPending === true && work == null
+  const workPlansReady = !waitingForEnrollment && workPlansSettled(work)
   const blocking = matrixStartupBlocking(snapshot, clock - shownAt, workPlansReady)
   const chatReady = matrixChatReady(snapshot)
   const unreachable = matrixLaunchUnreachable(snapshot)
@@ -421,7 +424,7 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
   // Nothing to wait for when the window first draws (a reload mid-session): open straight
   // to the chat. Every sign-in and cold start begins connecting, so it is shown.
   // Work alone never brings the launch back over a window that is already open (a reload).
-  const [shown] = useState(() => matrixStartupBlocking(snapshot, 0))
+  const [shown] = useState(() => matrixStartupBlocking(snapshot, 0, !waitingForEnrollment))
   const blocked = readiness?.phase === 'blocked' || readiness?.phase === 'degraded' ? readiness : undefined
   const recoveryRequired = readiness?.code === 'recovery_required'
   // Without an assistant (no readiness) only the old setup steps apply.

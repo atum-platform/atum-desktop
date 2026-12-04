@@ -921,6 +921,22 @@ describe('WorkSurface: native Connect and account consent', () => {
     expect(overlap).toBe(first)
     expect(new Set([first, catalog, during, nextDuring, after]).size).toBe(5)
   })
+
+  it('distinguishes a failed eligible-assistant lookup from an empty roster', async () => {
+    const off: WorkConsentRecord = { provider: 'codex', state: 'off', agents: [], devices: [], alsoWhenScheduled: false, revision: 0 }
+    const consent = {
+      read: vi.fn(async () => ({ issuedAt: 1, consent: off, facts: [] })),
+      set: vi.fn(async () => off),
+      revoke: vi.fn(async () => off)
+    }
+    const eligiblePlanAgents = vi.fn(async () => []).mockRejectedValueOnce(new Error('roster_offline'))
+    const { parts, surface } = harness({ consent, eligiblePlanAgents })
+
+    surface.attach(parts)
+    await expect(surface.readPlanConsent()).rejects.toThrow('roster_offline')
+    await expect(surface.readPlanConsent()).resolves.toMatchObject({ state: 'off', eligible: [] })
+    surface.attach(undefined)
+  })
 })
 
 describe('registerMatrixWorkIpc', () => {

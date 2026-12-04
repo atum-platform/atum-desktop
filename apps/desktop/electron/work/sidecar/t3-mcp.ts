@@ -8,9 +8,10 @@ const RENEW_BEFORE_MS = 7 * 86_400_000
 const SESSION_LABEL = 'Atum Work'
 const STORE_KEY = 't3-mcp-publication'
 const LINK_KEY = 't3-mcp-desktop-link'
+const INITIAL_LINK_RETRY_DELAYS_MS = [1_000, 2_000, 5_000]
 const FIRST_LINK_RETRY_MS = 2 * 60_000
 const MAX_LINK_RETRY_MS = 30 * 60_000
-const FIRST_TUNNEL_RETRY_MS = 500
+const TUNNEL_RETRY_DELAYS_MS = [500, 1_000, 2_000]
 const TUNNEL_UNAVAILABLE = new Set([502, 503, 504, 530])
 
 interface Published {
@@ -62,7 +63,8 @@ export class T3McpWithdrawalError extends Error {
 }
 
 export class WorkT3McpPublication {
-  private running?: { accountKey: string; deviceServiceId: string; abort: AbortController; done: Promise<void> }
+  private running?: { target: PublicationTarget; abort: AbortController; done: Promise<void> }
+  private readonly queued = new Map<string, { target: PublicationTarget; done: Promise<void> }>()
   private clearing?: Promise<void>
   private checked?: { accountKey: string; workOrigin: string }
   private linkRetry?: { accountKey: string; delay: number; at: number }
@@ -70,12 +72,36 @@ export class WorkT3McpPublication {
   constructor(private readonly request: typeof fetch = fetch, private readonly now: () => number = Date.now) {}
 
   refresh(target: PublicationTarget): Promise<void> {
-    if (this.clearing) {return this.clearing}
-    if (this.running) {return this.running.done}
+    if (!target.current()) {return Promise.resolve()}
 
+    const key = JSON.stringify([target.accountKey, target.deviceServiceId])
+    const queued = this.queued.get(key)
+    if (queued?.target.current()) {return queued.done}
+
+    const running = this.running
+    if (!this.clearing && running?.target.accountKey === target.accountKey &&
+        running.target.deviceServiceId === target.deviceServiceId &&
+        !running.abort.signal.aborted && running.target.current()) {return running.done}
+    if (running && !running.target.current()) {running.abort.abort()}
+    const blocker = this.clearing ?? running?.done
+    if (!blocker) {return this.start(target)}
+
+    // Keep the refresh visible while another target publishes or a withdrawal finishes.
+    const done: Promise<void> = blocker.catch(() => undefined).then(() => {
+      if (this.queued.get(key)?.done !== done) {return}
+      this.queued.delete(key)
+
+      return this.refresh(target)
+    })
+    this.queued.set(key, { target, done })
+
+    return done
+  }
+
+  private start(target: PublicationTarget): Promise<void> {
     const abort = new AbortController()
-    const done = this.publish(target, abort.signal).finally(() => { this.running = undefined })
-    this.running = { accountKey: target.accountKey, deviceServiceId: target.deviceServiceId, abort, done }
+    const done = Promise.resolve().then(() => this.publish(target, abort.signal)).finally(() => { this.running = undefined })
+    this.running = { target, abort, done }
 
     return done
   }
@@ -96,7 +122,8 @@ export class WorkT3McpPublication {
   }
 
   isRefreshing(accountKey: string, deviceServiceId: string): boolean {
-    return this.running?.accountKey === accountKey && this.running.deviceServiceId === deviceServiceId
+    return (this.running?.target.accountKey === accountKey && this.running.target.deviceServiceId === deviceServiceId) ||
+      this.queued.has(JSON.stringify([accountKey, deviceServiceId]))
   }
 
   private load(store: SecretStore): PublicationState {
@@ -169,7 +196,7 @@ export class WorkT3McpPublication {
     const checked = () => this.checked?.accountKey === accountKey && this.checked.workOrigin === workOrigin
     const retry = this.linkRetry?.accountKey === accountKey ? this.linkRetry : undefined
     let attemptedLink = false
-    const connectUrl = await ensureConnectMcpUrl({
+    const connectMcpUrl = () => ensureConnectMcpUrl({
       origin: workOrigin, ownerFetch: target.ownerFetch, relayFetch: this.request,
       assertion: target.assertion, signal, current,
       canLink: () => {
@@ -190,13 +217,25 @@ export class WorkT3McpPublication {
         }
         this.checked = { accountKey, workOrigin }
       }
-    }).catch((error: unknown) => {
-      if (attemptedLink && current()) {
-        const delay = retry ? Math.min(retry.delay * 2, MAX_LINK_RETRY_MS) : FIRST_LINK_RETRY_MS
-        this.linkRetry = { accountKey, delay, at: this.now() + delay }
-      }
-      throw error
     })
+
+    let connectUrl: string | undefined
+    const initialLinkWaits = retry ? [] : INITIAL_LINK_RETRY_DELAYS_MS
+    for (const wait of [...initialLinkWaits, undefined]) {
+      try {
+        connectUrl = await connectMcpUrl()
+        break
+      } catch (error) {
+        if (!attemptedLink || !current() || store.get(LINK_KEY)) {throw error}
+        if (wait === undefined) {
+          const cooldown = retry ? Math.min(retry.delay * 2, MAX_LINK_RETRY_MS) : FIRST_LINK_RETRY_MS
+          this.linkRetry = { accountKey, delay: cooldown, at: this.now() + cooldown }
+          throw error
+        }
+        await delay(wait, undefined, { signal })
+        if (!current()) {return}
+      }
+    }
 
     if (attemptedLink || connectUrl) {this.linkRetry = undefined}
     if (!current()) {return}
@@ -240,9 +279,10 @@ export class WorkT3McpPublication {
         redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)])
       }).catch(() => undefined)
       let response = await readMetadata()
-      if (!published && current() && (!response || TUNNEL_UNAVAILABLE.has(response.status))) {
+      for (const wait of published ? [] : TUNNEL_RETRY_DELAYS_MS) {
+        if (!current() || (response && !TUNNEL_UNAVAILABLE.has(response.status))) {break}
         await response?.body?.cancel().catch(() => undefined)
-        await delay(FIRST_TUNNEL_RETRY_MS, undefined, { signal })
+        await delay(wait, undefined, { signal })
         if (!current()) {return}
         response = await readMetadata()
       }
@@ -264,7 +304,7 @@ export class WorkT3McpPublication {
       this.checked = undefined
       const { token, sessionId, expiresAt } = await issueT3McpSession({
         origin: workOrigin, registrationEndpoint: registration.href, ownerFetch: target.ownerFetch,
-        name: SESSION_LABEL, access: 'full-access', fetch: this.request, now: this.now
+        name: SESSION_LABEL, access: 'full-access', fetch: this.request, now: this.now, signal
       })
 
       try {
@@ -285,8 +325,9 @@ export class WorkT3McpPublication {
     // Keep the candidate in encrypted storage until C1 acknowledges it, so an ambiguous response retries the same token.
     const { credential, sessionId, expiresAt } = state.pending
     let acceptance = await this.probe(connectUrl, credential, signal)
-    if (acceptance === 'unavailable' && !published && current()) {
-      await delay(FIRST_TUNNEL_RETRY_MS, undefined, { signal })
+    for (const wait of published ? [] : TUNNEL_RETRY_DELAYS_MS) {
+      if (acceptance !== 'unavailable' || !current()) {break}
+      await delay(wait, undefined, { signal })
       if (!current()) {return}
       acceptance = await this.probe(connectUrl, credential, signal)
     }
@@ -300,7 +341,16 @@ export class WorkT3McpPublication {
     }
     if (acceptance !== 'accepted') {throw new Error('work_t3_mcp_probe_unavailable')}
 
-    await target.call('work_t3_mcp_set', { deviceServiceId, connectUrl, credential, expiresAt })
+    const set = () => target.call('work_t3_mcp_set', { deviceServiceId, connectUrl, credential, expiresAt })
+    try {
+      await set()
+    } catch (error) {
+      const transient = error instanceof Error && 'status' in error
+        ? typeof error.status === 'number' && error.status >= 500 && error.status < 600
+        : error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError')
+      if (!transient || !current()) {throw error}
+      await set()
+    }
     store.set(STORE_KEY, JSON.stringify({ published: state.pending }))
     this.checked = undefined
 
@@ -309,6 +359,7 @@ export class WorkT3McpPublication {
   }
 
   stop(): void {
+    this.queued.clear()
     this.running?.abort.abort()
   }
 
@@ -358,8 +409,14 @@ export class WorkT3McpPublication {
   async clear(target: Custody, options: ClearOptions = {}): Promise<void> {
     // A device-revoke callback and retirement can overlap. Serialize both with publication and each other.
     const previous = this.clearing
-    const running = this.running?.accountKey === target.accountKey ? this.running : undefined
-    if (running && (!options.revokedDeviceServiceId || running.deviceServiceId === options.revokedDeviceServiceId)) {
+    const running = this.running?.target.accountKey === target.accountKey ? this.running : undefined
+    const queuedDevice = options.revokedDeviceServiceId ?? options.shell?.deviceServiceId
+    for (const [key, queued] of this.queued) {
+      if (queued.target.accountKey === target.accountKey && (!queuedDevice || queued.target.deviceServiceId === queuedDevice)) {
+        this.queued.delete(key)
+      }
+    }
+    if (running && (!options.revokedDeviceServiceId || running.target.deviceServiceId === options.revokedDeviceServiceId)) {
       running.abort.abort()
     }
     const done = (async () => {

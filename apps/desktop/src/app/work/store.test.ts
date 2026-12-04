@@ -1,8 +1,11 @@
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { bindFirstRunAccount } from '@/app/connections/first-run-store'
 
 import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
 
-import { $work, $workActive, connectWorkBridge, resetWorkStoreForTests, setWorkActive, workOnRail, workPlansSettled } from './store'
+import { $work, $workActive, connectWorkBridge, resetWorkStoreForTests, setWorkActive, useWorkPlansSettled, WORK_PLANS_GRACE_MS, workOnRail, workPlansSettled } from './store'
 
 const READY: MatrixWorkProjection = { view: 'ready', protons: 'ok' }
 
@@ -22,7 +25,11 @@ function bridge(read: () => Promise<MatrixWorkProjection | null>) {
   return { value, unsubscribe, emit: (projection: MatrixWorkProjection | null) => listener?.(projection) }
 }
 
-afterEach(() => resetWorkStoreForTests())
+afterEach(() => {
+  bindFirstRunAccount(null)
+  resetWorkStoreForTests()
+  vi.useRealTimers()
+})
 
 describe('the Work store', () => {
   it('has no Work, and so no rail entry, without a bridge', () => {
@@ -87,5 +94,25 @@ describe('the Work store', () => {
     // An older main without the field: the ready view settles it.
     expect(workPlansSettled(at('starting'))).toBe(false)
     expect(workPlansSettled(at('ready'))).toBe(true)
+  })
+
+  it('clears the old clock on account change, even when the next Work is still starting', () => {
+    vi.useFakeTimers()
+    bindFirstRunAccount('@first:test')
+    $work.set({ ...READY, view: 'starting', plansReady: false })
+    const { result } = renderHook(useWorkPlansSettled)
+
+    act(() => {
+      vi.advanceTimersByTime(WORK_PLANS_GRACE_MS - 1)
+      bindFirstRunAccount('@second:test')
+    })
+    act(() => void vi.advanceTimersByTime(1))
+    expect(result.current).toBe(false)
+
+    act(() => void vi.advanceTimersByTime(WORK_PLANS_GRACE_MS - 1))
+    expect(result.current).toBe(true)
+
+    act(() => bindFirstRunAccount('@third:test'))
+    expect(result.current).toBe(false)
   })
 })

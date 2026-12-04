@@ -583,6 +583,27 @@ describe('account-wide Google authority', () => {
     fireEvent.click(retry)
     expect(current.connect).toHaveBeenCalledTimes(2)
   })
+
+  it('shows a hosted grant that arrives after its first focus read without reopening OAuth', async () => {
+    const disconnected: MatrixGoogleConnectionStatus = { available: true, sources: [], accountState: 'disconnected' }
+    const current = bridge(disconnected)
+    const opening = deferred<MatrixGoogleConnectionResult>()
+    current.connect.mockReturnValueOnce(opening.promise)
+    renderSettings({ bridge: current })
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect Google' }))
+
+    // The return can beat the browser-opening request, while the grant is still exchanging.
+    await act(async () => { fireEvent.focus(window) })
+    expect(current.status).toHaveBeenCalledTimes(2)
+    await act(async () => { opening.resolve(result(disconnected)) })
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Connect Google' }).disabled).toBe(false)
+
+    current.status.mockResolvedValue(result({ ...disconnected, accountState: 'ready' }))
+    expect(await screen.findByText('Connected to your Atum account')).toBeTruthy()
+    expect(current.status).toHaveBeenCalledTimes(3)
+    expect(current.connect).toHaveBeenCalledOnce()
+  })
+
   it('does not offer Connect from a stale disconnected snapshot after Refresh fails', async () => {
     const current = bridge({ available: true, sources: [], accountState: 'disconnected' })
     renderSettings({ bridge: current })
