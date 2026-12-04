@@ -46,6 +46,7 @@ export function MatrixOrientationGate({
 }) {
   const [open, setOpen] = useState(false)
   const [handoff, setHandoff] = useState(false)
+  const [replaying, setReplaying] = useState(false)
   const decided = useRef(false)
   const decision = matrixOrientationDecision(snapshot)
 
@@ -59,12 +60,14 @@ export function MatrixOrientationGate({
     if (decision && atumWelcomeShouldPlay()) {
       // Seen once it shows: quitting halfway does not bring it back (Help replays it).
       markAtumWelcomeSeen()
+      setReplaying(false)
       setHandoff(false)
       setOpen(true)
     }
   }, [decision, settled])
 
   useEffect(() => bridge?.orientation?.onReplay(() => {
+    setReplaying(true)
     setHandoff(false)
     setOpen(true)
   }), [bridge])
@@ -81,12 +84,13 @@ export function MatrixOrientationGate({
       onComplete={() => {
         setOpen(false)
         setHandoff(false)
+        setReplaying(false)
       }}
       onHandoff={() => {
         setHandoff(true)
         onOpenChange?.(false)
       }}
-      showGreetingStatus={snapshot.firstRunWelcome === 'open'}
+      showGreetingStatus={!replaying && snapshot.firstRunWelcome === 'open'}
     />
   ) : null
 }

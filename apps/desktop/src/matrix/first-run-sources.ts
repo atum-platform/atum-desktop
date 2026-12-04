@@ -30,8 +30,8 @@ export type FirstRunSourcesBridge = Pick<
 /** A row of the one Connections list: Connect, a spinner, Connected (Ready when it was already on), or Skipped. */
 export type FirstRunRowState = 'connect' | 'connecting' | 'connected' | 'ready' | 'skipped' | 'settings' | 'restart'
 
-/** Why an unconnected row is back on Connect. */
-export type FirstRunRowNote = 'notAllowed' | 'unavailable' | 'fullDisk' | 'googleMismatch'
+/** Why an unconnected row is back on Connect, or a recent Google mismatch notice beside a connected row. */
+export type FirstRunRowNote = 'notAllowed' | 'unavailable' | 'fullDisk' | 'googleMismatch' | 'googleReconnect'
 
 export interface FirstRunSourceRow {
   key: string
@@ -90,10 +90,20 @@ export function firstRunAutoConnectable(row: Pick<FirstRunSourceRow, 'kind' | 's
   }
 }
 
-type Step = 'working' | 'done' | 'denied' | 'unavailable' | 'googleMismatch' | 'settings' | 'restart'
+type Step = 'working' | 'done' | 'denied' | 'unavailable' | 'googleMismatch' | 'googleReconnect' | 'settings' | 'restart'
 
-function googleNeedsMismatchNote(status: MatrixGoogleConnectionStatus | null | undefined): boolean {
-  return status?.accountState === 'attention' || status?.accountNotice === 'google_account_mismatch'
+function googleAttentionStep(
+  status: MatrixGoogleConnectionStatus | null | undefined
+): 'googleMismatch' | 'googleReconnect' | undefined {
+  if (status?.accountNotice === 'google_account_mismatch') {
+    return 'googleMismatch'
+  }
+
+  if (status?.accountState === 'attention') {
+    return 'googleReconnect'
+  }
+
+  return undefined
 }
 
 const ACCOUNT_KINDS: ReadonlySet<MatrixKnowledgeSourceKind> = new Set(['google'])
@@ -177,7 +187,7 @@ export async function recheckHostedGoogleStatus(
 
     const result = await Promise.resolve(bridge.status()).catch(() => undefined)
     if (!waiting()) {return}
-    if (firstRunGoogleConnected(result?.status) || googleNeedsMismatchNote(result?.status)) {return result}
+    if (firstRunGoogleConnected(result?.status) || googleAttentionStep(result?.status) !== undefined) {return result}
     if (result?.error && result.error !== 'network') {return}
   }
 }
@@ -230,6 +240,15 @@ export function useFirstRunSources({
   const [steps, setSteps] = useState<Partial<Record<string, Step>>>({})
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set())
   const [hostedGoogleReady, setHostedGoogleReady] = useState(false)
+  const [googleMismatchNotice, setGoogleMismatchNotice] = useState(false)
+
+  const recordGoogleNotice = useCallback((status: MatrixGoogleConnectionStatus | null | undefined) => {
+    if (!live.current || !status) {
+      return
+    }
+
+    setGoogleMismatchNotice(status.accountNotice === 'google_account_mismatch')
+  }, [])
 
   const step = useCallback((gate: string, next: Step | undefined) => {
     if (live.current) {
@@ -382,32 +401,52 @@ export function useFirstRunSources({
     const current = () => live.current && currentAccount() && !recheck.signal.aborted
 
     void (confirmed ? Promise.resolve(confirmed) : recheckHostedGoogleStatus(google, current)).then(async result => {
-      if (googleNeedsMismatchNote(result?.status)) {
-        googleConsentGate.current = null
-        step(gate, 'googleMismatch')
-      } else if (firstRunGoogleConnected(result?.status)) {
+      if (!current()) {
+        return
+      }
+
+      recordGoogleNotice(result?.status)
+
+      if (firstRunGoogleConnected(result?.status)) {
         await enableHostedGoogle(gate, current)
+
+        return
+      }
+
+      const attention = googleAttentionStep(result?.status)
+
+      if (attention) {
+        googleConsentGate.current = null
+        step(gate, attention)
       }
     }).finally(() => {
       if (googleRecheck.current === recheck) {googleRecheck.current = null}
     })
-  }, [currentAccount, enableHostedGoogle, step])
+  }, [currentAccount, enableHostedGoogle, recordGoogleNotice, step])
 
   const reconcileHostedGoogle = useEffectEvent((google: MatrixGoogleConnectionBridge, result?: MatrixGoogleConnectionResult) => {
     const gate = googleConsentGate.current
     const targetGate = gate ?? googleRow?.gate
 
-    if (googleNeedsMismatchNote(result?.status)) {
-      googleConsentGate.current = null
+    recordGoogleNotice(result?.status)
 
-      if (targetGate) {
-        step(targetGate, 'googleMismatch')
-      }
-    } else if (result && firstRunGoogleConnected(result.status)) {
+    if (result && firstRunGoogleConnected(result.status)) {
       if (gate) {
         recheckGoogle(google, gate, result)
       } else {
         setHostedGoogleReady(true)
+      }
+
+      return
+    }
+
+    const attention = googleAttentionStep(result?.status)
+
+    if (attention) {
+      googleConsentGate.current = null
+
+      if (targetGate) {
+        step(targetGate, attention)
       }
     } else if (gate && result?.status?.accountState === 'disconnected') {
       recheckGoogle(google, gate)
@@ -416,7 +455,7 @@ export function useFirstRunSources({
 
   useEffect(() => {
     const google = bridge?.googleConnections
-    if (!checkHostedGoogle || !google || googleSkipped || hostedGoogleReady) {return}
+    if (!checkHostedGoogle || !google || googleSkipped || (hostedGoogleReady && !googleMismatchNotice)) {return}
     let liveEffect = true
 
     const refresh = async () => {
@@ -427,14 +466,18 @@ export function useFirstRunSources({
       if (current()) {reconcileHostedGoogle(google, result)}
     }
     const focus = () => void refresh()
-    focus()
+
+    if (!hostedGoogleReady) {
+      focus()
+    }
+
     window.addEventListener('focus', focus)
 
     return () => {
       liveEffect = false
       window.removeEventListener('focus', focus)
     }
-  }, [bridge?.googleConnections, checkHostedGoogle, currentAccount, googleSkipped, hostedGoogleReady])
+  }, [bridge?.googleConnections, checkHostedGoogle, currentAccount, googleMismatchNotice, googleSkipped, hostedGoogleReady])
 
   const connectFullDisk = useCallback(async (gate: MatrixAgentSourceGate) => {
     const permissions = bridge?.permissions
@@ -584,17 +627,23 @@ export function useFirstRunSources({
           const result = google ? await connectFirstRunGoogle(google, signal, currentAccount) : undefined
           if (!current()) {return}
 
-          if (googleNeedsMismatchNote(result?.status)) {
-            googleConsentGate.current = null
-            step(gate, 'googleMismatch')
-          } else if (firstRunGoogleConnected(result?.status)) {
+          recordGoogleNotice(result?.status)
+
+          if (firstRunGoogleConnected(result?.status)) {
             await enableHostedGoogle(gate, current)
-          } else if (google && result?.status?.accountState === 'disconnected') {
-            step(gate, undefined)
-            if (!signal.aborted) {recheckGoogle(google, gate)}
           } else {
-            googleConsentGate.current = null
-            step(gate, result?.error === 'cancelled' || result?.error === 'denied' ? 'denied' : 'unavailable')
+            const attention = googleAttentionStep(result?.status)
+
+            if (attention) {
+              googleConsentGate.current = null
+              step(gate, attention)
+            } else if (google && result?.status?.accountState === 'disconnected') {
+              step(gate, undefined)
+              if (!signal.aborted) {recheckGoogle(google, gate)}
+            } else {
+              googleConsentGate.current = null
+              step(gate, result?.error === 'cancelled' || result?.error === 'denied' ? 'denied' : 'unavailable')
+            }
           }
         } catch (error) {
           if (current()) {throw error}
@@ -638,7 +687,7 @@ export function useFirstRunSources({
         setFailed(true)
       }
     }
-  }, [bridge, browserImport, connectFullDisk, currentAccount, enableHostedGoogle, folderView, googleReady, projected, recheckGoogle, setGate, step, steps])
+  }, [bridge, browserImport, connectFullDisk, currentAccount, enableHostedGoogle, folderView, googleReady, projected, recheckGoogle, recordGoogleNotice, setGate, step, steps])
 
   const openFullDiskSettings = useCallback(async () => {
     const attempt = fullDiskAttempt.current
@@ -688,14 +737,18 @@ export function useFirstRunSources({
 
         const note: FirstRunRowNote | undefined =
           state !== 'connect'
-            ? undefined
+            ? row.kind === 'google' && googleMismatchNotice
+              ? 'googleMismatch'
+              : undefined
             : current === 'denied'
               ? 'notAllowed'
               : current === 'unavailable'
                 ? 'unavailable'
                 : current === 'googleMismatch'
                   ? 'googleMismatch'
-                  : undefined
+                  : current === 'googleReconnect'
+                    ? 'googleReconnect'
+                    : undefined
 
         return {
           key: row.key,
@@ -711,7 +764,7 @@ export function useFirstRunSources({
           state
         }
       })
-  }, [connectedGates, folderView, googleReady, projected, skipped, steps])
+  }, [connectedGates, folderView, googleMismatchNotice, googleReady, projected, skipped, steps])
 
   /** Admits first learning on what is connected here (the automatic pass waits for the person's answer to the ask). */
   const admitLearning = useCallback(async () => {
@@ -818,6 +871,8 @@ export function useFirstRunSources({
     /** The rows and this Mac's folder facts are read: the automatic pass can decide. */
     settled: (!bridge?.agentSources || Boolean(view)) && (!bridge?.folderAccess || folderSettled),
     failed,
+    /** A different Google account recently tried to connect and was refused (shown alongside ready or connect). */
+    googleMismatchNotice,
     isGoogleReady: () => live.current && googleReady,
     connect,
     autoConnect,

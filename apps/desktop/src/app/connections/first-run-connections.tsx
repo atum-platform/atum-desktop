@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 import { Check, CheckCircle2, ChevronRight, Laptop } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { type FirstRunRowNote, type FirstRunRowState, type FirstRunSourceRow, type FirstRunSourcesBridge, isFirstRunAccountRow, useFirstRunSources } from '@/matrix/first-run-sources'
-import { matrixGoogleFreeWarning } from '@/matrix/google-connection-settings'
+import { matrixGoogleAccountMismatch, matrixGoogleFreeWarning, matrixGoogleReconnect } from '@/matrix/google-connection-settings'
 import { MatrixKnowledgeSourceIcon } from '@/matrix/knowledge-sources-settings'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
 import { useMatrixNativeMac } from '@/matrix/native-mac-reach'
@@ -320,6 +320,7 @@ const ASK_NOTE = 'min-w-0 px-0.5 text-[0.75rem] leading-[1.125rem] text-(--atum-
 function AskRow({
   copy,
   googleNotice,
+  googleRecoveryNotice,
   line,
   progress,
   state,
@@ -328,6 +329,8 @@ function AskRow({
   copy: FirstRunConnectionsWords
   /** Said before the Google tap when connecting it pauses an assistant on Atum Free (google-connection-settings.tsx). */
   googleNotice?: string
+  /** Localized Google wrong-account refusal or reconnect guidance surfaced right inside the ask row. */
+  googleRecoveryNotice?: string
   /** The quiet line under the row (the cloud disclosure, or what is connected so far). */
   line?: string
   progress?: string
@@ -385,6 +388,11 @@ function AskRow({
         {choose}
       </div>
       {(phase === 'ask' || phase === 'google') && line && <span className={ASK_NOTE}>{line}</span>}
+      {(phase === 'google' || phase === 'done') && googleRecoveryNotice && (
+        <span className={ASK_NOTE} data-matrix-google-recovery-notice role="status">
+          {googleRecoveryNotice}
+        </span>
+      )}
       {phase === 'google' && googleNotice && (
         <span className={ASK_NOTE} data-matrix-google-free-warning>
           {googleNotice}
@@ -531,8 +539,10 @@ function AccountFirstRunConnections({
         : note === 'fullDisk'
           ? copy.fullDiskLine
           : note === 'googleMismatch'
-            ? copy.googleAccountMismatch
-            : undefined
+            ? matrixGoogleAccountMismatch(locale)
+            : note === 'googleReconnect'
+              ? matrixGoogleReconnect(locale)
+              : undefined
 
   const sourceLine = (row: FirstRunSourceRow) =>
     noteLine(row.note) ??
@@ -655,12 +665,21 @@ function AccountFirstRunConnections({
     ]
 
     const summary = connectedNames.length ? copy.ask.connected(firstRunJoin(locale, connectedNames)) : undefined
+    const googleRow = accountRows.find(row => row.kind === 'google')
+
+    const googleRecoveryNotice =
+      sources.googleMismatchNotice || googleRow?.note === 'googleMismatch'
+        ? matrixGoogleAccountMismatch(locale)
+        : googleRow?.note === 'googleReconnect'
+          ? matrixGoogleReconnect(locale)
+          : undefined
 
     return (
       <section aria-label={copy.header} className={cn('w-full text-start', className)} data-atum-first-run-connections="ask" ref={list}>
         <AskRow
           copy={copy}
           googleNotice={googleNotice}
+          googleRecoveryNotice={googleRecoveryNotice}
           line={ask.phase === 'google' ? summary : bridge?.agentSources ? copy.cloudLine(assistantName) : undefined}
           progress={
             ask.step

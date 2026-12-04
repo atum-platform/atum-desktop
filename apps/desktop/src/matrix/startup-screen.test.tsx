@@ -1227,4 +1227,36 @@ describe('startup screen accessibility', () => {
 
     expect(window.document.activeElement).toBe(screen.getByRole('heading'))
   })
+
+  it('waits until a compact launch window is revealed before focusing the blocking action', () => {
+    vi.stubGlobal('innerWidth', 460)
+
+    try {
+      const view = render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <MatrixStartupScreen
+            onDone={vi.fn()}
+            snapshot={{
+              ...base,
+              readiness: { phase: 'blocked', step: 'signed_in', code: 'chat_unreachable', since: 1 }
+            }}
+          />
+        </I18nProvider>
+      )
+
+      const stage = view.container.querySelector('[data-slot="matrix-startup"]')!
+      const retry = screen.getByRole('button', { name: 'Try again' })
+
+      expect(stage.hasAttribute('data-revealed')).toBe(false)
+      expect(window.document.activeElement).not.toBe(retry)
+
+      vi.stubGlobal('innerWidth', 1220)
+      act(() => void window.dispatchEvent(new Event('resize')))
+
+      expect(stage.hasAttribute('data-revealed')).toBe(true)
+      expect(window.document.activeElement).toBe(retry)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

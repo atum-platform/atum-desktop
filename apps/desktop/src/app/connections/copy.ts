@@ -55,6 +55,7 @@ export interface ConnectionsWords {
   mac: { label: string; help: string; otherHelp: string }
   localPlans: {
     connectedOnThisMac: string
+    freeRequestsLeftToday(count: number): string
     working: string
     openRouterFreeHelp: string
     installToUseInWork: string
@@ -112,6 +113,7 @@ const en: ConnectionsWords = {
   },
   localPlans: {
     connectedOnThisMac: 'Connected on this Mac',
+    freeRequestsLeftToday: count => `${count} free ${count === 1 ? 'request' : 'requests'} left today`,
     working: 'Working on your connection…',
     openRouterFreeHelp: 'For a few chats a day. Use a workspace without upstream provider keys.',
     installToUseInWork: 'Install to use in Work',
@@ -169,6 +171,7 @@ const vi: ConnectionsWords = {
   },
   localPlans: {
     connectedOnThisMac: 'Đã kết nối trên máy Mac này',
+    freeRequestsLeftToday: count => `Còn ${count} lượt miễn phí hôm nay`,
     working: 'Đang thiết lập kết nối…',
     openRouterFreeHelp: 'Dùng cho vài cuộc trò chuyện mỗi ngày. Không cần khóa nhà cung cấp riêng.',
     installToUseInWork: 'Cài đặt để dùng trong Work',
@@ -226,6 +229,7 @@ const ja: ConnectionsWords = {
   },
   localPlans: {
     connectedOnThisMac: 'この Mac で接続済み',
+    freeRequestsLeftToday: count => `本日の無料リクエスト残り ${count} 回`,
     working: '接続を設定しています…',
     openRouterFreeHelp: '1 日数回のチャット向け。プロバイダーのキーなしでワークスペースを使えます。',
     installToUseInWork: 'インストールして Work で使用',
@@ -283,6 +287,7 @@ const zh: ConnectionsWords = {
   },
   localPlans: {
     connectedOnThisMac: '已在此 Mac 上连接',
+    freeRequestsLeftToday: count => `今日剩余 ${count} 次免费请求`,
     working: '正在处理你的连接…',
     openRouterFreeHelp: '适合每天少量对话，无需上游服务商密钥即可使用工作区。',
     installToUseInWork: '安装后可在 Work 中使用',
@@ -340,6 +345,7 @@ const zhHant: ConnectionsWords = {
   },
   localPlans: {
     connectedOnThisMac: '已在此 Mac 上連線',
+    freeRequestsLeftToday: count => `今日剩餘 ${count} 次免費請求`,
     working: '正在處理你的連線…',
     openRouterFreeHelp: '適合每天少量對話，無需上游服務商金鑰即可使用工作區。',
     installToUseInWork: '安裝後可在 Work 中使用',

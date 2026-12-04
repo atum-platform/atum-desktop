@@ -162,4 +162,29 @@ describe('local Work plans', () => {
       expect(words.setupFailed).not.toBe(connectionsCopy('en').localPlans.setupFailed)
     }
   })
+
+  it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)(
+    'localizes OpenRouter Free daily request allowance in %s',
+    async (locale: Locale) => {
+      const copy = connectionsCopy(locale)
+
+      const readLocalPlans = vi.fn().mockResolvedValue({
+        'openrouter-free': { state: 'ready', allowance: '8 free requests left today' }
+      })
+
+      const { container } = render(
+        <I18nProvider configClient={null} initialLocale={locale}>
+          <LocalPlanRows bridge={{ localPlanAction: vi.fn(), readLocalPlans }} manageLabel={copy.manage} />
+        </I18nProvider>
+      )
+
+      const openrouter = within(container.querySelector<HTMLElement>('[data-atum-connection="openrouter-free"]')!)
+
+      expect(await openrouter.findByText(copy.localPlans.freeRequestsLeftToday(8))).toBeTruthy()
+
+      if (locale !== 'en') {
+        expect(copy.localPlans.freeRequestsLeftToday(8)).not.toBe('8 free requests left today')
+      }
+    }
+  )
 })

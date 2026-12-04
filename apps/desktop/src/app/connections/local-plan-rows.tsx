@@ -8,7 +8,19 @@ import { SettingsRow } from '@/matrix/settings-row'
 import type { MatrixWorkBridge } from '../../../shared/matrix-work'
 import { WORK_LOCAL_PLANS, type WorkLocalPlan, type WorkLocalPlanAuthAction, type WorkLocalPlanStates } from '../../../shared/work-local-plans'
 
-import { connectionsCopy } from './copy'
+import { connectionsCopy, type ConnectionsWords } from './copy'
+
+const FREE_REQUESTS_LEFT_TODAY = /^(\d+) free requests left today$/u
+
+function formatAllowance(allowance: string | undefined, words: ConnectionsWords['localPlans']): string {
+  if (!allowance) {
+    return words.connectedOnThisMac
+  }
+
+  const match = FREE_REQUESTS_LEFT_TODAY.exec(allowance)
+
+  return match ? words.freeRequestsLeftToday(Number(match[1])) : allowance
+}
 
 interface LocalPlanRowsProps {
   bridge?: Pick<MatrixWorkBridge, 'readLocalPlans' | 'localPlanAction'> & Partial<Pick<MatrixWorkBridge, 'subscribe'>>
@@ -70,7 +82,7 @@ export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsPro
     const openRouter = plan === 'openrouter-free'
     const ready = state === 'ready'
     const line = failed?.plan === plan ? failed.detail
-      : state === 'ready' ? status?.allowance ?? words.connectedOnThisMac
+      : state === 'ready' ? formatAllowance(status?.allowance, words)
         : state === 'installing' ? words.working
           : openRouter && state === 'signed_out' ? words.openRouterFreeHelp
             : state === 'not_installed' ? words.installToUseInWork

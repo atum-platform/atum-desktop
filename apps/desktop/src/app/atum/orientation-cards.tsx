@@ -138,8 +138,13 @@ export function AtumOrientationCards({
 
     const previous = returnFocus.current
     if (previous?.isConnected) {previous.focus({ preventScroll: true })}
-    if (document.activeElement !== previous) {
-      document.getElementById('matrix-composer')?.focus({ preventScroll: true })
+    if (window.document.activeElement !== previous) {
+      const composer = window.document.getElementById('matrix-composer')
+      composer?.focus({ preventScroll: true })
+
+      if (!composer || window.document.activeElement !== composer) {
+        window.document.querySelector<HTMLElement>('[data-matrix-rail-account]')?.focus({ preventScroll: true })
+      }
     }
   }, [handoff])
 

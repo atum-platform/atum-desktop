@@ -223,4 +223,14 @@ describe('AtumOrientationCards', () => {
 
     expect(viView.container.querySelector('[aria-live="polite"]')?.textContent).toContain('1 / 4')
   })
+
+  it('falls back to the rail account button on handoff when neither previous focus nor composer is available (Work replay)', () => {
+    render(<button data-matrix-rail-account type="button">Account</button>)
+    const railAccount = screen.getByRole('button', { name: 'Account' })
+
+    render(<AtumOrientationCards greetingReady={false} onComplete={vi.fn()} showGreetingStatus={false} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }))
+
+    expect(window.document.activeElement).toBe(railAccount)
+  })
 })

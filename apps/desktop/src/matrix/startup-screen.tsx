@@ -440,25 +440,6 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
 
   const firstRunGettingReady = firstRun && !needsPerson
 
-  useEffect(() => {
-    if (!shown || gone || deviceRepair || !needsPerson) {
-      return
-    }
-
-    const container = blockedRef.current
-
-    if (!container || (document.activeElement instanceof HTMLElement && container.contains(document.activeElement))) {
-      return
-    }
-
-    const target =
-      container.querySelector<HTMLElement>(
-        '.atum-launch-action:not(:disabled), .atum-launch-card input:not(:disabled), .atum-launch-card button:not(:disabled)'
-      ) ?? blockedHeadingRef.current
-
-    target?.focus({ preventScroll: true })
-  }, [deviceRepair, gone, needsPerson, shown])
-
   const stepIndex = Math.min(launchStepIndex({ ...snapshot, readiness }), LAUNCH_STEPS.length)
   // While it waits or stops, on the running step; once the window may open, what really passed.
   const index = blocking ? Math.min(stepIndex, LAUNCH_STEPS.length - 1) : stepIndex
@@ -472,6 +453,25 @@ export function MatrixStartupScreen({ onDone, snapshot }: { onDone: () => void; 
   const [revealedAt, setRevealedAt] = useState<number | null>(() =>
     window.innerWidth >= PRODUCT_WIDTH_PX ? Date.now() : null
   )
+
+  useEffect(() => {
+    if (!shown || gone || deviceRepair || !needsPerson || revealedAt === null) {
+      return
+    }
+
+    const container = blockedRef.current
+
+    if (!container || (window.document.activeElement instanceof HTMLElement && container.contains(window.document.activeElement))) {
+      return
+    }
+
+    const target =
+      container.querySelector<HTMLElement>(
+        '.atum-launch-action:not(:disabled), .atum-launch-card input:not(:disabled), .atum-launch-card button:not(:disabled)'
+      ) ?? blockedHeadingRef.current
+
+    target?.focus({ preventScroll: true })
+  }, [deviceRepair, gone, needsPerson, revealedAt, shown])
 
   const [held, setHeld] = useState(false)
   const holdMs = reduce ? REDUCED_HOLD_MS : eclipse ? ECLIPSE_TIMING.holdMs : MATRIX_LAUNCH_HOLD_MS

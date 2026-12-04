@@ -120,4 +120,17 @@ describe('MatrixOrientationGate', () => {
     )
     expect(screen.getByRole('status').textContent).toBe('Your assistant said hello.')
   })
+
+  it('hides the greeting status hint on Help replay even while firstRunWelcome is still open', () => {
+    window.localStorage.setItem(SEEN, 'true')
+    const { bridge, replay } = replayBridge()
+
+    render(<MatrixOrientationGate bridge={bridge} settled snapshot={newAccount} />)
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    replay()
+    expect(screen.getByRole('dialog', { name: 'How Atum works' })).toBeTruthy()
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(window.document.querySelector('.atum-orient-hint')).toBeNull()
+  })
 })
