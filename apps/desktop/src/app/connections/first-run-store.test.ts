@@ -496,6 +496,8 @@ it('accepts a matching relay selection after the first write loses its receipt',
   vi.useFakeTimers()
 
   try {
+    const key = agentPlansKey('room-1', PRIMARY)
+    settleAgentPlansRead(beginAgentPlansRead(key), { published: true, plans: {}, selection: null })
     const work = fakeWork({ labels: CODEX_LABELS, connected: { codex: CODEX_MODELS } })
     work.bridge.selectRelay.mockImplementationOnce(async () => {
       work.selections[PRIMARY] = { provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-sol', revision: 1 }
@@ -509,6 +511,64 @@ it('accepts a matching relay selection after the first write loses its receipt',
     await vi.advanceTimersByTimeAsync(1)
     await expect(result).resolves.toMatchObject({ status: 'done', pick: { kind: 'plan', plan: 'codex' }, wrote: [] })
     expect(work.bridge.selectRelay).toHaveBeenCalledOnce()
+    expect($agentPlans.get()[key]?.value?.selection).toEqual({ provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-sol', revision: 1 })
+  } finally {vi.useRealTimers()}
+})
+
+it('falls back to a secondary plan when the top-ranked plan consent fails twice', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const work = fakeWork({
+      labels: { claude: { state: 'ready', label: 'Claude Pro' }, codex: { state: 'ready', label: 'ChatGPT Plus' } },
+      connected: { claude: CLAUDE_MODELS, codex: CODEX_MODELS }
+    })
+    work.bridge.readPlanConsent.mockImplementation(async (plan?: WorkRelayPlan) => {
+      if (plan === 'claude') {throw new Error('claude consent unavailable')}
+
+      return work.consents[plan ?? 'codex'] ?? consent('off')
+    })
+
+    const result = runFirstRunAutoPick({ work: work.bridge, agents: [AGENTS[2]!] })
+    await vi.advanceTimersByTimeAsync(999)
+    expect($firstRunPick.get()).toBeUndefined()
+    expect(work.bridge.setPlanConsent).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(result).resolves.toMatchObject({ status: 'done', pick: { kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' }, wrote: [PRIMARY] })
+    expect(work.bridge.setPlanConsent).toHaveBeenCalledOnce()
+    expect(work.bridge.setPlanConsent.mock.calls[0]?.[1]).toBe('codex')
+    expect(work.selections[PRIMARY]).toMatchObject({ plan: 'codex', model: 'gpt-6.2-sol' })
+  } finally {vi.useRealTimers()}
+})
+
+it('falls back to cloud OpenCode Go when the top-ranked plan consent write fails twice', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const work = fakeWork({
+      labels: { claude: { state: 'ready', label: 'Claude Pro' } },
+      connected: { claude: CLAUDE_MODELS }
+    })
+    work.bridge.setPlanConsent.mockRejectedValue(new Error('consent write failed'))
+    const writeSubscription = vi.fn(async (_agent: string, _source: 'opencode_go', _model: string, _effort: 'low' | 'medium' | 'high') => ({ status: 'saved' as const }))
+    const subscriptions = {
+      status: async () => ({
+        scope: 'account' as const,
+        providers: [{ id: 'opencode-go' as const, connected: true, models: ['deepseek-v4.1-flash', 'muse-spark-1.3'] }]
+      })
+    }
+
+    const result = runFirstRunAutoPick({ work: work.bridge, subscriptions, writeSubscription, agents: [AGENTS[2]!] })
+    await vi.advanceTimersByTimeAsync(999)
+    expect($firstRunPick.get()).toBeUndefined()
+    expect(writeSubscription).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(result).resolves.toMatchObject({ status: 'done', pick: { kind: 'opencode_go', model: 'deepseek-v4.1-flash' }, wrote: [PRIMARY] })
+    expect(work.bridge.setPlanConsent).toHaveBeenCalledTimes(2)
+    expect(writeSubscription).toHaveBeenCalledOnce()
+    expect(writeSubscription).toHaveBeenCalledWith(PRIMARY, 'opencode_go', 'deepseek-v4.1-flash', expect.any(String))
   } finally {vi.useRealTimers()}
 })
 

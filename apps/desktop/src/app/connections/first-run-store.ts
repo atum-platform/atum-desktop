@@ -277,7 +277,7 @@ function nativeFacts(plans: WorkAgentPlans | null, labels: FirstRunLabels): Firs
 
 /** Resolve the pick, recording consent for a plan first. A plan the owner stopped (or that cannot be granted) is skipped. */
 async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
-  accountGo: Promise<FirstRunFacts['opencodeGo']>, superseded: Promise<undefined>, current: () => boolean): Promise<FirstRunPick> {
+  accountGo: Promise<FirstRunFacts['opencodeGo']>, superseded: Promise<undefined>, current: () => boolean, retried: boolean): Promise<FirstRunPick> {
   const stopped = new Set<FirstRunProvider | WorkRelaySelection['plan']>()
 
   for (;;) {
@@ -291,17 +291,23 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
       return opencodeGo ? firstRunPick({ ...input, opencodeGo }, stopped) : { kind: 'atum' }
     }
 
-    const consent = await Promise.race([work.readPlanConsent(pick.plan), superseded])
+    try {
+      const consent = await Promise.race([work.readPlanConsent(pick.plan), superseded])
 
-    if (!consent || !current()) {return { kind: 'atum' }}
+      if (!consent || !current()) {return { kind: 'atum' }}
 
-    if (consent.state === 'on') {
-      return pick
-    }
+      if (consent.state === 'on') {
+        return pick
+      }
 
-    // A revoke keeps `grantedAt`: the owner pressed Stop using, so it is never re-granted automatically.
-    if (consent.grantedAt === undefined && (await grantAccountPlanUse(work, pick.plan, consent, current, true))) {
-      return pick
+      // A revoke keeps `grantedAt`: the owner pressed Stop using, so it is never re-granted automatically.
+      if (consent.grantedAt === undefined && (await grantAccountPlanUse(work, pick.plan, consent, current, true))) {
+        return pick
+      }
+    } catch (error) {
+      // Attempt 1 throws so the caller runs its 1s transient retry on the top-ranked plan.
+      // After retrying, skip the failing plan so secondary plans and cloud OpenCode Go still act as fallbacks.
+      if (!retried) {throw error}
     }
 
     stopped.add(pick.plan)
@@ -427,7 +433,7 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, s
 
   let pick: FirstRunPick
   try {
-    pick = await resolvePick(work, nativeFacts(firstPlans, labels), accountGo, superseded, current)
+    pick = await resolvePick(work, nativeFacts(firstPlans, labels), accountGo, superseded, current, retried)
   } catch {
     return retried ? fallback() : undefined
   }
@@ -453,12 +459,19 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, s
       const cloudChoiceTheirs =
         subscription !== undefined && !(mine?.kind === 'opencode_go' && subscription.source === 'opencode_go')
 
+      const matchingPlanSelection = pick.kind === 'plan' && selection && selection.plan === pick.plan && selection.model === pick.model
+        ? selection
+        : undefined
       if (!ours(agent.principal, selection) || cloudChoiceTheirs) {
+        if (matchingPlanSelection) {acknowledgeAgentPlanSelectionForAgent(agent.principal, matchingPlanSelection)}
         continue
       }
 
       if (pick.kind === 'plan') {
-        if (selection?.plan === pick.plan && selection.model === pick.model) {continue}
+        if (matchingPlanSelection) {
+          acknowledgeAgentPlanSelectionForAgent(agent.principal, matchingPlanSelection)
+          continue
+        }
 
         selectionSettled = false
         if (!plans?.published || !work.selectRelay) {
