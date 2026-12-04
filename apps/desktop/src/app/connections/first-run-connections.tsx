@@ -563,7 +563,7 @@ function AccountFirstRunConnections({
   latest.current = { pending, sources, mac, macRow, skipRest }
 
   useEffect(() => {
-    if (!firstRun || !currentAccount()) {
+    if (!firstRun || !currentAccount() || !sources.settled) {
       return
     }
 
@@ -590,7 +590,7 @@ function AccountFirstRunConnections({
       admitLearning: () => latest.current.sources.admitLearning(),
       notNow: () => latest.current.skipRest()
     })
-  }, [currentAccount, firstRun])
+  }, [currentAccount, firstRun, sources.settled])
 
   // A late Google confirmation runs after the initial pass, with the current rows and consent state.
   useEffect(() => {

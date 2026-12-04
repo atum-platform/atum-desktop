@@ -8,7 +8,7 @@ import type { MatrixAgentSourcesView } from '../../../shared/matrix-agent-source
 import type { MatrixNativeSshView } from '../../../shared/matrix-native-mac'
 
 import { FirstRunConnections, firstRunEffectivePresentation, firstRunJoin, firstRunMacReachRow, firstRunPendingSteps, firstRunProgressLine, firstRunRows } from './first-run-connections'
-import { $firstRunAsk } from './first-run-controller'
+import { $firstRunAsk, $firstRunListOpen, firstRunAskOpen, firstRunHoldsNotices, resetFirstRunAsk } from './first-run-controller'
 import { FIRST_RUN_CONNECTIONS_COPY, firstRunConnectionsCopy } from './first-run-copy'
 import { $firstRunLabels, $firstRunOpenCodeGo, bindFirstRunAccount, resetFirstRunForTests } from './first-run-store'
 import { $accountConnectProgress, resetAccountConnections } from './store'
@@ -242,6 +242,76 @@ describe('the conversational ask row', () => {
     // The plain list stays one tap away.
     fireEvent.click(screen.getByRole('button', { name: 'Choose what to connect' }))
     expect(screen.getByRole('region', { name: 'Connections' }).querySelector('[data-atum-first-run-row="mac-reach"]')).not.toBeNull()
+  })
+
+  it('preserves connected gates across unmount/remount within the same account, keeps notices held while ask is open, and resets on resetFirstRunAsk', async () => {
+    let view: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: true, team_spaces: false },
+      macs: [],
+      sources: [
+        { kind: 'mac.location', optOutGate: 'location', grantable: true, status: 'ready', availability: 'available' },
+        { kind: 'mac.files', optOutGate: 'folders', grantable: true, status: 'not_connected', availability: 'unavailable' },
+        { kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }
+      ]
+    }
+    const set = vi.fn(async (gate: keyof MatrixAgentSourcesView['gates'], enabled: boolean) => {
+      view = { ...view, gates: { ...view.gates, [gate]: enabled } }
+      return view
+    })
+    const start = vi.fn(async () => {})
+    const bridge = {
+      agentSources: { read: vi.fn(async () => view), set },
+      firstRun: { start, allow: vi.fn(), decline: vi.fn(), finish: vi.fn() }
+    }
+
+    const mount = (learningOffered: boolean) => (
+      <I18nProvider initialLocale="en">
+        <FirstRunConnections
+          bridge={bridge}
+          googleAssistant={{ state: 'connect' }}
+          learningOffered={learningOffered}
+          presentation="ask"
+          roomId="!room:test"
+          trackOpen
+        />
+      </I18nProvider>
+    )
+
+    const first = render(mount(true))
+    await waitFor(() => expect(bridge.agentSources.read).toHaveBeenCalledOnce())
+    await waitFor(() => expect($firstRunListOpen.get()).toBe(true))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sure' }))
+    await waitFor(() => expect(set).toHaveBeenCalledWith('folders', true))
+    await waitFor(() => expect($firstRunAsk.get().phase).toBe('google'))
+
+    // Simulate card -> transcript handoff: unmount resets $firstRunListOpen, but askOpen still holds notices.
+    first.unmount()
+    expect($firstRunListOpen.get()).toBe(false)
+    expect(firstRunHoldsNotices({ firstRunHere: false, listOpen: $firstRunListOpen.get(), askOpen: firstRunAskOpen($firstRunAsk.get()) })).toBe(true)
+
+    // Remount under the live welcome message: folders stays "connected" (not collapsed to "ready"), location stays "ready".
+    const second = render(mount(false))
+    expect(await screen.findByText('Connected Mac folders')).toBeTruthy()
+    expect(window.document.querySelector('[data-atum-first-run-ask]')?.getAttribute('data-atum-first-run-ask')).toBe('google')
+    expect(screen.queryByText(/Location/i)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+    await waitFor(() => expect($firstRunAsk.get().phase).toBe('done'))
+    expect(window.document.querySelector('[data-atum-first-run-ask]')?.getAttribute('data-atum-first-run-ask')).toBe('done')
+    expect(window.document.querySelector('[data-atum-first-run-summary]')?.textContent).toBe('Connected Mac folders')
+    second.unmount()
+
+    // A fresh account / resetFirstRunAsk wipes recorded connected gates so pre-enabled gates read Ready, not Connected.
+    act(() => resetFirstRunAsk())
+    expect($firstRunAsk.get().connectedGates).toEqual([])
+    render(
+      <I18nProvider initialLocale="en">
+        <FirstRunConnections bridge={bridge} googleAssistant={{ state: 'connect' }} presentation="list" />
+      </I18nProvider>
+    )
+    const foldersLabel = await screen.findByText('Mac folders', { exact: true })
+    expect(within(foldersLabel.closest('li')!).getByText('Ready')).toBeTruthy()
   })
 })
 

@@ -41,7 +41,7 @@ import {
 import { ComposerSurface } from '@/app/chat/composer/composer-surface'
 import { AccountConnectSheet } from '@/app/connections/connect-sheet'
 import { FirstRunConnections } from '@/app/connections/first-run-connections'
-import { $firstRunListOpen, firstRunHoldsNotices } from '@/app/connections/first-run-controller'
+import { $firstRunAsk, $firstRunListOpen, firstRunAskOpen, firstRunHoldsNotices } from '@/app/connections/first-run-controller'
 import { useFirstRunAutoPick } from '@/app/connections/use-first-run-auto-pick'
 import { workCopy } from '@/app/work/copy'
 import { WorkRelayMessageLine } from '@/app/work/relay-chrome'
@@ -345,7 +345,14 @@ import {
   matrixFirstRunPlace,
   MatrixFolderAccessRecovery
 } from './first-run-card'
-import { $firstRunGreetingFailed, firstRunGreetingSeed, firstRunGreetingSent, sendFirstRunGreeting, withoutFirstRunGreetingSeed } from './first-run-greeting'
+import {
+  $firstRunGreetingFailed,
+  $firstRunGreetingSent,
+  firstRunGreetingSeed,
+  firstRunGreetingSent,
+  sendFirstRunGreeting,
+  withoutFirstRunGreetingSeed
+} from './first-run-greeting'
 import { FirstRunGreetingSender } from './first-run-greeting-sender'
 import { MatrixForwardDialog } from './forward-dialog'
 import {
@@ -359,6 +366,7 @@ import { $founderDraftOpen, closeFounderDraft, useFounderChatRequests } from './
 import { FounderHeaderIdentity } from './founder/header-identity'
 import { FounderIntroCard } from './founder/intro-card'
 import { isFounderRoom } from './founder/roster-founder'
+import { accountUsesAtumFree } from './google-connection-settings'
 import { MatrixGoogleWriteProposals } from './google-write-card'
 import { AssistantGreeting } from './greeting'
 import {
@@ -711,7 +719,13 @@ const ConversationActions = createContext<{
   /** The assistant's first-run greeting: the Connections block stays right under it in the chat's history. */
   firstRunGreetingReplyId?: string
   /** What that Connections list needs from the window. */
-  firstRunConnections?: { assistantName: string; googleAssistant?: MatrixSnapshot['googleAssistant']; learningOffered: boolean; roomId?: string }
+  firstRunConnections?: {
+    assistantName: string
+    googleAssistant?: MatrixSnapshot['googleAssistant']
+    learningOffered: boolean
+    roomId?: string
+    usesAtumFree: boolean
+  }
   /** Your newest message: nothing under it says "Sent" any more, but the composer keeps its
    * starter prompts only until you have written once. */
   latestOwnId?: string
@@ -6136,7 +6150,9 @@ function Conversation({
   const channelFacts = useCompanyChannelFacts(teamSpaceAccountKey(snapshot.identity), room)
   const captureCard = useCompanyBoardCapture(teamSpaceAccountKey(snapshot.identity), room)
   const companyStatuses = useStore($companyAIStatuses)
+  const firstRunAsk = useStore($firstRunAsk)
   const firstRunListOpen = useStore($firstRunListOpen)
+  const greetingSent = useStore($firstRunGreetingSent)
   // A first welcome request that failed to send counts as out, so its retry and quiet line follow (first-run-greeting-sender.tsx).
   const greetingFailed = useStore($firstRunGreetingFailed)
   const people = useMatrixChatPeople(snapshot.members, snapshot.identity?.userId)
@@ -6159,7 +6175,7 @@ function Conversation({
   // The new account's first chat: the assistant's welcome opens it, wherever the assistant answers.
   // The hidden greeting intent and the assistant's answer to it start the room's dialogue, but not the person's: the
   // welcome (now with the generated greeting) stays until they write (first-run-greeting.ts).
-  const greetingSeedSent = firstRunGreetingSent(room.id)
+  const greetingSeedSent = greetingSent.has(room.id) || firstRunGreetingSent(room.id)
 
   const firstRunHere = Boolean(
     room.assistant &&
@@ -6212,8 +6228,22 @@ function Conversation({
     googleAssistant: snapshot.googleAssistant,
     // While the account's welcome is still open, the first Connect admits first learning.
     learningOffered: snapshot.firstRunOpen === true,
-    roomId: room.id
+    roomId: room.id,
+    usesAtumFree: accountUsesAtumFree(snapshot.agents)
   }
+
+  // Keep other first-chat notices held across card -> transcript remount while this chat's ask is still open.
+  const firstRunAskOpenHere = Boolean(
+    (firstRunHere || (defaultAssistantChat && snapshot.firstRunGreetingReplyId)) &&
+    (snapshot.firstRunOpen === true || firstRunAsk.phase !== 'ask') &&
+    firstRunAskOpen(firstRunAsk)
+  )
+
+  const firstRunNoticesHeld = firstRunHoldsNotices({
+    firstRunHere,
+    listOpen: firstRunListOpen,
+    askOpen: firstRunAskOpenHere
+  })
 
   // While the agent works on your message the chat shows it typing (its own standard typing
   // notification, or this Mac's turn still being answered), then its answer: no step-by-step.
@@ -6541,9 +6571,11 @@ function Conversation({
           )}
           {defaultAssistantChat && room.membership === 'join' && (
             <MatrixCheckInsNotice
-              // The first mention waits until the assistant is up and has spoken in this chat.
+              // The first mention waits until the assistant is up, has spoken in this chat, and first-run onboarding has settled.
               introReady={
                 !blocked &&
+                !firstRunNoticesHeld &&
+                !firstRunSkippedHere &&
                 snapshot.roomId === room.id &&
                 snapshot.messages.some(message => !message.own && message.sender === snapshot.assistant?.userId)
               }
@@ -6570,7 +6602,7 @@ function Conversation({
               )}
               {/* Cloud assistants read this Mac's sources: said once, above the box, never in the way.
                 The first-run Connections list says it for a new account, so this waits until that list is answered. */}
-              {room.assistant && !firstRunHoldsNotices({ firstRunHere, listOpen: firstRunListOpen }) && snapshot.identity && (
+              {room.assistant && !firstRunNoticesHeld && snapshot.identity && (
                 <MatrixMacSourcesNotice scope={`${snapshot.identity.userId}:${snapshot.identity.deviceId}`} />
               )}
               <MatrixComposer

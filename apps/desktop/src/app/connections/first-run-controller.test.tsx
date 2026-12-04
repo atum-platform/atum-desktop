@@ -12,6 +12,7 @@ import {
   firstRunNotNow,
   firstRunStage,
   type FirstRunSureStep,
+  recordFirstRunConnectedGates,
   registerFirstRunAskRunner,
   resetFirstRunAsk,
   runFirstRunAutoPass,
@@ -93,9 +94,11 @@ describe('the first run’s one sequencer', () => {
     expect(noRoute.result.current.phase).toBe('quiet')
   })
 
-  it('holds other first-chat notices while the welcome is pending or the list has open rows', () => {
+  it('holds other first-chat notices while the welcome is pending, the list has open rows, or the ask is still open', () => {
     expect(firstRunHoldsNotices({ firstRunHere: true, listOpen: false })).toBe(true)
     expect(firstRunHoldsNotices({ firstRunHere: false, listOpen: true })).toBe(true)
+    expect(firstRunHoldsNotices({ firstRunHere: false, listOpen: false, askOpen: true })).toBe(true)
+    expect(firstRunHoldsNotices({ firstRunHere: false, listOpen: false, askOpen: false })).toBe(false)
     expect(firstRunHoldsNotices({ firstRunHere: false, listOpen: false })).toBe(false)
   })
 })
@@ -224,5 +227,25 @@ describe('the conversational ask', () => {
     await firstRunNotNow(0)
     await runFirstRunAutoPass(true, connect)
     expect(connect).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
+  it('records connected gates without duplicates across ask phases and clears them on resetFirstRunAsk', async () => {
+    const steps = runner(['folders', 'google'])
+    registerFirstRunAskRunner(steps)
+
+    recordFirstRunConnectedGates(['team_spaces', 'folders'])
+    recordFirstRunConnectedGates(['folders', 'messages'])
+    expect($firstRunAsk.get().connectedGates).toEqual(['team_spaces', 'folders', 'messages'])
+
+    await runFirstRunSure()
+    expect($firstRunAsk.get().phase).toBe('google')
+    expect($firstRunAsk.get().connectedGates).toEqual(['team_spaces', 'folders', 'messages'])
+
+    await runFirstRunGoogle()
+    expect($firstRunAsk.get().phase).toBe('done')
+    expect($firstRunAsk.get().connectedGates).toEqual(['team_spaces', 'folders', 'messages'])
+
+    resetFirstRunAsk()
+    expect($firstRunAsk.get().connectedGates).toEqual([])
   })
 })
