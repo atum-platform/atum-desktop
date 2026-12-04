@@ -261,12 +261,20 @@ export async function runFirstRunGoogle(waitMs = FIRST_RUN_RUNNER_WAIT_MS): Prom
 
   const current = captureFirstRunAccount()
   const { autoPass, choosing, connectedGates, ran } = $firstRunAsk.get()
-  $firstRunAsk.set({ phase: 'running', step: 'google', ran: [...ran, 'google'], connectedGates, choosing, autoPass })
+  $firstRunAsk.set({ phase: 'running', step: 'google', ran: ran.includes('google') ? ran : [...ran, 'google'], connectedGates, choosing, autoPass })
 
   const runner = await currentRunner(waitMs)
   if (!current()) {return}
   await runner?.run('google').catch(() => undefined)
-  if (current()) {settleAsk('done')}
+  if (current()) {
+    const latest = $runner.get() ?? runner
+    settleAsk(!latest || latest.pending().includes('google') ? 'google' : 'done')
+  }
+}
+
+/** Consent can finish after the browser has returned and the Google tap is available again. */
+export function confirmFirstRunGoogle(): void {
+  if ($firstRunAsk.get().phase === 'google') {settleAsk('done')}
 }
 
 /** Not now, from the ask or from the Google tap. Nothing else is asked; the way back stays one tap away. */
@@ -295,18 +303,22 @@ export function firstRunChoose(): void {
 }
 
 export function runFirstRunAutoPass(
-  googleReady: boolean,
+  googleReady: () => boolean,
   connect: (onlyGoogle: boolean) => Promise<void>
 ): Promise<void> | undefined {
   const { phase, autoPass } = $firstRunAsk.get()
-  const initial = autoPass === 'new' && (phase === 'ask' || phase === 'running')
-  const onlyGoogle = autoPass === 'waiting-for-google' && googleReady && phase === 'ask'
+  const canConnect = phase === 'ask' || phase === 'running'
+  const initial = autoPass === 'new' && canConnect
+  const readyAtStart = googleReady()
+  const onlyGoogle = autoPass === 'waiting-for-google' && readyAtStart && canConnect
   if (!initial && !onlyGoogle) {return}
 
   const current = captureFirstRunAccount()
   $firstRunAsk.set({ ...$firstRunAsk.get(), autoPass: 'running' })
   return connect(onlyGoogle).finally(() => {
-    if (current()) {$firstRunAsk.set({ ...$firstRunAsk.get(), autoPass: googleReady ? 'done' : 'waiting-for-google' })}
+    if (!current()) {return}
+    $firstRunAsk.set({ ...$firstRunAsk.get(), autoPass: readyAtStart ? 'done' : 'waiting-for-google' })
+    if (!readyAtStart && googleReady()) {return runFirstRunAutoPass(googleReady, connect)}
   })
 }
 

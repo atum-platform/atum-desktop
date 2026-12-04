@@ -3,8 +3,11 @@ import { createServer, type Server } from 'node:http'
 import { ClientEvent, createClient, MatrixEvent, MemoryStore, SyncState } from 'matrix-js-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { bindFirstRunAccount } from '@/app/connections/first-run-store'
+
 import { MATRIX_SYNC_GRACE_MS } from '../../shared/matrix-sync-health'
 
+import { $firstRunGreetingFailed, firstRunGreetingSent, resetFirstRunGreetingForTests, sendFirstRunGreeting } from './first-run-greeting'
 import { MATRIX_FIRST_RUN_MARKER, MATRIX_FIRST_RUN_WELCOME, matrixFirstRunOnboarding } from './first-run-onboarding'
 
 const cleanups: (() => Promise<void>)[] = []
@@ -13,6 +16,50 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) {
     await cleanup()
   }
+})
+
+describe('the welcome send marker', () => {
+  const roomId = '!welcome:fixture.test'
+  const marker = 'atum.first-run-greeting.v1:' + roomId
+  const seed = 'io.atum.first-run.greeting/1 en'
+
+  afterEach(() => {
+    bindFirstRunAccount(null)
+    resetFirstRunGreetingForTests()
+    window.localStorage.removeItem(marker)
+  })
+
+  it('deduplicates an in-flight send in memory and persists only a successful send across reload', async () => {
+    let finish!: () => void
+    const send = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    const pending = sendFirstRunGreeting(roomId, seed, send)
+
+    expect(window.localStorage.getItem(marker)).toBeNull()
+    expect(await sendFirstRunGreeting(roomId, seed, send)).toBe('skipped')
+    expect(send).toHaveBeenCalledOnce()
+    finish()
+    expect(await pending).toBe('sent')
+    expect(window.localStorage.getItem(marker)).toBe('1')
+    resetFirstRunGreetingForTests()
+    expect(firstRunGreetingSent(roomId)).toBe(true)
+  })
+
+  it('clears prior failures on sign-in changes and drops a failure that returns after switching', async () => {
+    bindFirstRunAccount('@first:fixture.test')
+    const fail = vi.fn().mockRejectedValue(new Error('offline'))
+    expect(await sendFirstRunGreeting(roomId, seed, fail)).toBe('failed')
+    expect($firstRunGreetingFailed.get().has(roomId)).toBe(true)
+    expect(window.localStorage.getItem(marker)).toBeNull()
+
+    let reject!: (error: Error) => void
+    const pending = sendFirstRunGreeting(roomId, seed, () => new Promise((_, failSend) => { reject = failSend }), true)
+    bindFirstRunAccount('@second:fixture.test')
+    expect($firstRunGreetingFailed.get().size).toBe(0)
+    reject(new Error('offline'))
+    expect(await pending).toBe('failed')
+    expect($firstRunGreetingFailed.get().size).toBe(0)
+    expect(await sendFirstRunGreeting(roomId, seed, async () => {})).toBe('sent')
+  })
 })
 
 /** A homeserver's account-data endpoints for the two first-run records, over real HTTP. */

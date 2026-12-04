@@ -98,7 +98,7 @@ export function RosterTypingIndicator({
 }) {
   return (
     <span
-      className={cn('inline-flex min-w-0 max-w-full items-center gap-1.5 text-(--atum-ink-muted)', className)}
+      className={cn('inline-flex min-w-0 max-w-full shrink-0 items-center gap-1.5 text-(--atum-ink-muted)', className)}
       data-roster-typing
       id={id}
     >
@@ -197,10 +197,24 @@ export function MatrixTypingIndicator({
   const singleSender = visibleParticipants.length === 1
   const indentUnderAvatar = showSenders && visibleParticipants.length > 0
 
+  const progressIndent = !indentUnderAvatar
+    ? undefined
+    : flat
+      ? visibleParticipants.length === 2
+        ? 'ps-[3.75rem]'
+        : visibleParticipants.length >= 3
+          ? 'ps-[5.5rem]'
+          : undefined
+      : singleSender
+        ? 'ps-9'
+        : visibleParticipants.length === 2
+          ? 'ps-12'
+          : 'ps-16'
+
   return (
     <div
       aria-label={label}
-      className={cn('flex flex-col items-start gap-1 py-2', flat && 'px-5')}
+      className={cn('flex flex-col items-start gap-1 py-2', flat && 'relative ps-[3.75rem] pe-5')}
       data-matrix-agent-typing={agentWorking && typing ? true : undefined}
       data-matrix-agent-working={agentWorking ? true : undefined}
       data-matrix-typing-indicator
@@ -211,7 +225,7 @@ export function MatrixTypingIndicator({
           aria-hidden
           className={cn(
             'flex min-w-0 max-w-full',
-            singleSender ? 'ps-9' : visibleParticipants.length > 1 ? 'ps-1' : undefined
+            !flat && (singleSender ? 'ps-11' : visibleParticipants.length > 1 ? 'ps-1' : undefined)
           )}
           data-matrix-typing-names
         >
@@ -220,21 +234,28 @@ export function MatrixTypingIndicator({
           </span>
         </span>
       )}
-      <div className="flex max-w-full items-center gap-2">
+      <div className={cn('relative flex max-w-full gap-2', singleSender ? 'items-end' : 'items-center')}>
         {visibleParticipants.length > 0 && (
           <span
             aria-hidden
             className={cn(
               'flex shrink-0 items-center',
-              singleSender ? 'w-7 justify-center self-end' : '-space-x-2'
+              flat
+                ? singleSender
+                  ? 'absolute -start-10 bottom-0 size-9 justify-center'
+                  : 'gap-1'
+                : singleSender
+                  ? 'w-7 justify-center self-end'
+                  : '-space-x-2'
             )}
             data-matrix-typing-avatars
           >
             {visibleParticipants.map(participant => (
               <span
                 className={cn(
-                  'inline-flex shrink-0 rounded-full',
-                  !singleSender && 'ring-2 ring-(--atum-main-bg,var(--atum-card))'
+                  'inline-flex shrink-0',
+                  !flat && 'rounded-full',
+                  !flat && !singleSender && 'ring-2 ring-(--atum-main-bg,var(--atum-card))'
                 )}
                 data-matrix-typing-avatar={participant.id}
                 key={participant.id}
@@ -242,7 +263,9 @@ export function MatrixTypingIndicator({
                 <TypingParticipantAvatar
                   className={
                     singleSender
-                      ? 'size-7 shrink-0 text-[0.6875rem] leading-none'
+                      ? flat
+                        ? 'size-9 shrink-0 text-sm leading-none'
+                        : 'size-7 shrink-0 text-[0.6875rem] leading-none'
                       : 'size-6 shrink-0 text-[0.625rem] leading-none'
                   }
                   locale={locale}
@@ -266,7 +289,7 @@ export function MatrixTypingIndicator({
       </div>
       {current && (
         <div
-          className={cn('grid max-w-(--composer-width) gap-(--ak-s1)', indentUnderAvatar && singleSender && 'ps-9')}
+          className={cn('grid max-w-(--composer-width) gap-(--ak-s1)', indentUnderAvatar && 'mt-1', progressIndent)}
           data-matrix-progress-line
         >
           <p className="whitespace-pre-wrap [font:var(--ak-t-body)] text-(--ak-ink-2)">{current}</p>

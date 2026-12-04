@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { $firstRunAutoEnabled, $firstRunPlanSettled } from '@/app/connections/first-run-store'
 import { $work } from '@/app/work/store'
@@ -23,11 +23,20 @@ export function FirstRunGreetingSender({
   roomId: string
   seed: string
   waitingFor?: 'cloud-plan' | 'local-runtime' | 'nothing'
-  /** At the start of this welcome, this Mac is still enrolling for Work. */
+  /** This Mac is still enrolling for Work or waiting for it to attach. */
   enrollmentPending?: boolean
   /** The route the composer uses for this room. */
   send: (body: string) => Promise<unknown>
 }) {
+  const pending = useRef(enrollmentPending)
+  const refresh = useRef<() => void>(undefined)
+
+  useEffect(() => {
+    pending.current = enrollmentPending
+    refresh.current?.()
+  }, [enrollmentPending])
+
+  // Passive useEffect runs after App's useFirstRunAutoPick useLayoutEffect binds the account.
   useEffect(() => {
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -35,8 +44,12 @@ export function FirstRunGreetingSender({
     let unsubscribeWork: (() => void) | undefined
     let unsubscribeAuto: (() => void) | undefined
 
-    const planReady = () => $firstRunPlanSettled.get() &&
-      (!enrollmentPending || !$firstRunAutoEnabled.get() || $work.get() != null)
+    const planReady = () => {
+      const work = $work.get()
+
+      return work !== undefined && $firstRunPlanSettled.get() &&
+        (!pending.current || !$firstRunAutoEnabled.get() || work !== null)
+    }
 
     const go = () => {
       if (cancelled) {return}
@@ -51,7 +64,7 @@ export function FirstRunGreetingSender({
     if (waitingFor === 'nothing' || (waitingFor === 'cloud-plan' && planReady())) {
       go()
     } else {
-      let budget = waitingFor === 'cloud-plan' && enrollmentPending ? WORK_STARTUP_PLAN_WAIT_MS : FIRST_RUN_GREETING_WAIT_MS
+      let budget = FIRST_RUN_GREETING_WAIT_MS
       timer = setTimeout(go, budget)
       if (waitingFor === 'cloud-plan') {
         const started = Date.now()
@@ -60,12 +73,11 @@ export function FirstRunGreetingSender({
         }
         const onWorkChange = (work: ReturnType<typeof $work.get>) => {
           if (cancelled) {return}
-          const nextBudget = work?.view === 'starting' ? WORK_STARTUP_PLAN_WAIT_MS
-            : work?.view === 'ready' && work.plansReady === false ? WORK_STARTUP_PLAN_READY_WAIT_MS
-            : work?.view === 'ready' ? Math.max(budget, WORK_STARTUP_PLAN_WAIT_MS)
-            : budget
+          const nextBudget = work?.view === 'ready' && work.plansReady === false ? WORK_STARTUP_PLAN_READY_WAIT_MS
+            : pending.current || work?.view === 'starting' || work?.view === 'ready' ? WORK_STARTUP_PLAN_WAIT_MS
+            : FIRST_RUN_GREETING_WAIT_MS
 
-          if (nextBudget !== budget) {
+          if (nextBudget > budget) {
             budget = nextBudget
             clearTimeout(timer)
             timer = setTimeout(go, Math.max(0, started + budget - Date.now()))
@@ -75,13 +87,15 @@ export function FirstRunGreetingSender({
 
         unsubscribeWork = $work.listen(onWorkChange)
         unsubscribe = $firstRunPlanSettled.listen(onPlanChange)
-        if (enrollmentPending) {unsubscribeAuto = $firstRunAutoEnabled.listen(onPlanChange)}
-        onWorkChange($work.get())
+        unsubscribeAuto = $firstRunAutoEnabled.listen(onPlanChange)
+        refresh.current = () => onWorkChange($work.get())
+        refresh.current()
       }
     }
 
     return () => {
       cancelled = true
+      refresh.current = undefined
       clearTimeout(timer)
       unsubscribe?.()
       unsubscribeWork?.()

@@ -8,6 +8,14 @@ Owner requests, 2026-11-27:
 
 **State:** built on `feat/first-run-autoconnect`, not live. The coordinator owns assembly, cross-family review, PR, CI and release. Design of record: `~/.atum/operations/evidence/mockups-1127-r2/` (NOTES.md, COPY.md). Pick table: atum-app `docs/first-run-subs-plan`, `docs/plans/2026-11-27-first-run-subscriptions.md` › Default picks. The owner's answers replace that plan's consent steps.
 
+## Enrollment and plan selection reliability (2026-12-04)
+
+- **P0-3** uses the existing `MatrixSnapshot.firstRunWorkPending` field. `electron/matrix/main.ts` derives it before enrollment runs from the Mac helper, the active enrollment's Matrix user/device IDs, the device-control hold, and the account bound to Work. The launch and greeting consume the same field. Launch waits up to the existing 15-second startup budget while Work is absent. The greeting waits for the initial Work bridge read and can extend its original deadline to 15 seconds during enrollment or 30 seconds during provider probing, using the constants in `shared/matrix-work.ts`.
+- **P0-4** reuses the `pass()` and `pending` loop in `src/app/connections/first-run-store.ts`. A settled catalog gets one fresh pass after one second for a transient catalog, consent, eligible-assistant or primary relay failure. Account changes and resets cancel the queued retry. A catalog that stays unread leaves the greeting's deadline in charge. Repeated consent or relay errors settle to Atum. Revoked consent remains skipped, confirmed relay decisions come from the primary's selection, and a revision conflict leaves the concurrent choice in place.
+- **P1-2** follows the capped timer pattern in `electron/matrix/first-run-welcome.ts`. Device enrollment retries after 1, 3, and then 15 seconds using a single timer managed by `resetDeviceControlReadyChecks()`. A build without the device-key helper clears the hold. The Work lifecycle reuses the 30-second provider-ready budget for the private warm home and retires it if enrollment remains withheld. The warm runtime exposes no model keys before admission.
+
+Local regression tests exercise both renderer waits, the 30-second warm-home deadline, account and device transitions, and RPC failures with fake timers. This work is a local implementation checkpoint for coordinator assembly.
+
 ## What happens
 
 1. **At launch.** While the eclipse launch holds, `useFirstRunAutoPick` (`src/app/connections/use-first-run-auto-pick.ts`) runs one pass (`src/app/connections/first-run-store.ts`):
@@ -20,7 +28,7 @@ Owner requests, 2026-11-27:
    - Connect opens the provider's native sign-in (`continueAccountConnect`, existing). OpenCode opens the existing OpenCode Go key sheet.
    - When the sign-in finishes, the row tints, reads Connected and then Ready, and the default re-picks.
    - Once the person writes, the block stays in history right under the assistant's greeting.
-3. **The greeting is the assistant's own.** Once the pick settles (or after 6 s), the window sends the hidden intent `io.atum.first-run.greeting/1 en|vi [display name]` once per room.
+3. **The greeting is the assistant's own.** Once the pick settles or its wait expires, the window sends the hidden intent `io.atum.first-run.greeting/1 en|vi [display name]` once per room.
    - It goes through the composer's route for that room: `sendTurn` on this Mac, otherwise the ordinary Matrix send. The code is `src/matrix/first-run-greeting-sender.tsx` and `src/matrix/first-run-greeting.ts`.
    - The seed never shows: `withoutFirstRunGreetingSeed` drops it from the transcript and the chat-list preview.
    - The assistant's reply replaces the written welcome in the card. A quiet typing bubble shows while the reply is being written.

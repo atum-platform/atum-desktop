@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 
 import { $firstRunAsk, recordFirstRunConnectedGates } from '@/app/connections/first-run-controller'
 
@@ -11,7 +11,7 @@ import {
   matrixFolderAccessSelection,
   type MatrixFolderAccessView
 } from '../../shared/matrix-folder-access'
-import { firstRunGoogleConnected, type MatrixGoogleConnectionBridge } from '../../shared/matrix-google-connections'
+import { firstRunGoogleConnected, type MatrixGoogleConnectionBridge, type MatrixGoogleConnectionResult } from '../../shared/matrix-google-connections'
 import type { MatrixGoogleAssistantAccess } from '../../shared/matrix-google-tools'
 import type { MatrixPermissionsSnapshot } from '../../shared/matrix-permissions'
 
@@ -117,10 +117,14 @@ async function connectFirstRunGoogle(
   signal: AbortSignal,
   currentAccount: () => boolean
 ) {
+  let left = false
   let returned!: () => void
-  const focus = new Promise<void>(resolve => { returned = resolve })
+  const focused = new Promise<void>(resolve => { returned = resolve })
+  const blur = () => { left = true }
+  const focus = () => { if (left) {returned()} }
   // Listen before requesting the browser. The owner can return while the native open is still resolving.
-  window.addEventListener('focus', returned, { once: true })
+  window.addEventListener('blur', blur)
+  window.addEventListener('focus', focus)
   signal.addEventListener('abort', returned, { once: true })
 
   try {
@@ -130,11 +134,12 @@ async function connectFirstRunGoogle(
       return opened
     }
 
-    await focus
+    await focused
 
     return !signal.aborted && currentAccount() ? await bridge.status() : opened
   } finally {
-    window.removeEventListener('focus', returned)
+    window.removeEventListener('blur', blur)
+    window.removeEventListener('focus', focus)
     signal.removeEventListener('abort', returned)
   }
 }
@@ -144,21 +149,23 @@ async function connectFirstRunGoogle(
 const GOOGLE_RETURN_RECHECK_DELAYS_MS = [250, 1_000, 4_000, 9_750]
 const GOOGLE_RETURN_RECHECK_WINDOW_MS = 16_000
 
-async function recheckFirstRunGoogle(bridge: MatrixGoogleConnectionBridge, signal: AbortSignal, current: () => boolean): Promise<boolean> {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(GOOGLE_RETURN_RECHECK_WINDOW_MS)])
+export async function recheckHostedGoogleStatus(
+  bridge: MatrixGoogleConnectionBridge,
+  current: () => boolean
+): Promise<MatrixGoogleConnectionResult | undefined> {
+  const expires = Date.now() + GOOGLE_RETURN_RECHECK_WINDOW_MS
+  const waiting = () => current() && Date.now() < expires
+
   for (const delayMs of GOOGLE_RETURN_RECHECK_DELAYS_MS) {
-    if (deadline.aborted || !current()) {return false}
-    const pause = AbortSignal.any([deadline, AbortSignal.timeout(delayMs)])
-    await new Promise<void>(resolve => pause.addEventListener('abort', () => resolve(), { once: true }))
-    if (deadline.aborted || !current()) {return false}
+    if (!waiting()) {return}
+    await new Promise<void>(resolve => setTimeout(resolve, delayMs))
+    if (!waiting()) {return}
 
-    const result = await bridge.status().catch(() => undefined)
-    if (deadline.aborted || !current()) {return false}
-    if (firstRunGoogleConnected(result?.status)) {return true}
-    if (result?.status?.accountState === 'attention' || (result?.error && result.error !== 'network')) {return false}
+    const result = await Promise.resolve(bridge.status()).catch(() => undefined)
+    if (!waiting()) {return}
+    if (firstRunGoogleConnected(result?.status) || result?.status?.accountState === 'attention') {return result}
+    if (result?.error && result.error !== 'network') {return}
   }
-
-  return false
 }
 
 /**
@@ -198,6 +205,7 @@ export function useFirstRunSources({
   const fullDiskAttempt = useRef<FirstRunFullDiskAttempt | null>(null)
   const googleAttempt = useRef<AbortController | null>(null)
   const googleRecheck = useRef<AbortController | null>(null)
+  const googleConsentGate = useRef<MatrixAgentSourceGate | null>(null)
   const googleReadVersion = useRef(0)
   const { connectedGates } = useStore($firstRunAsk)
   const [folderSettled, setFolderSettled] = useState(false)
@@ -281,20 +289,7 @@ export function useFirstRunSources({
   const localGoogleReady = googleAssistant?.state === 'ready'
   const googleReady = localGoogleReady || hostedGoogleReady
   const checkHostedGoogle = Boolean(googleRow) && googleRow?.status !== 'ready' && !localGoogleReady
-
-  useEffect(() => {
-    if (!checkHostedGoogle || !bridge?.googleConnections) {return}
-    const version = ++googleReadVersion.current
-    let cancelled = false
-
-    void Promise.resolve(bridge.googleConnections.status()).then(result => {
-      if (!cancelled && version === googleReadVersion.current && currentAccount()) {
-        setHostedGoogleReady(firstRunGoogleConnected(result?.status))
-      }
-    }).catch(() => undefined)
-
-    return () => {cancelled = true}
-  }, [bridge?.googleConnections, checkHostedGoogle, currentAccount])
+  const googleSkipped = Boolean(googleRow && skipped.has(googleRow.gate))
 
   const startLearning = useCallback(async () => {
     if (!currentAccount() || learningStarted.current || !learningOffered || !bridge?.firstRun) {
@@ -353,6 +348,66 @@ export function useFirstRunSources({
       return false
     }
   }, [bridge?.agentSources, currentAccount, startLearning, step])
+
+  const enableHostedGoogle = useCallback(async (gate: MatrixAgentSourceGate, current: () => boolean) => {
+    if (current() && await setGate(gate) && current()) {
+      googleConsentGate.current = null
+      setHostedGoogleReady(true)
+    }
+  }, [setGate])
+
+  const recheckGoogle = useCallback((
+    google: MatrixGoogleConnectionBridge,
+    gate: MatrixAgentSourceGate,
+    confirmed?: MatrixGoogleConnectionResult
+  ) => {
+    if (googleRecheck.current) {return}
+
+    const recheck = new AbortController()
+    googleRecheck.current = recheck
+    const current = () => live.current && currentAccount() && !recheck.signal.aborted
+
+    void (confirmed ? Promise.resolve(confirmed) : recheckHostedGoogleStatus(google, current)).then(async result => {
+      if (firstRunGoogleConnected(result?.status)) {await enableHostedGoogle(gate, current)}
+    }).finally(() => {
+      if (googleRecheck.current === recheck) {googleRecheck.current = null}
+    })
+  }, [currentAccount, enableHostedGoogle])
+
+  const reconcileHostedGoogle = useEffectEvent((google: MatrixGoogleConnectionBridge, result?: MatrixGoogleConnectionResult) => {
+    const gate = googleConsentGate.current
+    if (result && firstRunGoogleConnected(result.status)) {
+      if (gate) {
+        recheckGoogle(google, gate, result)
+      } else {
+        setHostedGoogleReady(true)
+      }
+    } else if (gate && result?.status?.accountState === 'disconnected') {
+      recheckGoogle(google, gate)
+    }
+  })
+
+  useEffect(() => {
+    const google = bridge?.googleConnections
+    if (!checkHostedGoogle || !google || googleSkipped || hostedGoogleReady) {return}
+    let liveEffect = true
+
+    const refresh = async () => {
+      if (googleAttempt.current || googleRecheck.current || !currentAccount()) {return}
+      const version = ++googleReadVersion.current
+      const current = () => liveEffect && version === googleReadVersion.current && currentAccount()
+      const result = await Promise.resolve(google.status()).catch(() => undefined)
+      if (current()) {reconcileHostedGoogle(google, result)}
+    }
+    const focus = () => void refresh()
+    focus()
+    window.addEventListener('focus', focus)
+
+    return () => {
+      liveEffect = false
+      window.removeEventListener('focus', focus)
+    }
+  }, [bridge?.googleConnections, checkHostedGoogle, currentAccount, googleSkipped, hostedGoogleReady])
 
   const connectFullDisk = useCallback(async (gate: MatrixAgentSourceGate) => {
     const permissions = bridge?.permissions
@@ -457,7 +512,7 @@ export function useFirstRunSources({
   const connect = useCallback(async (gate: MatrixAgentSourceGate) => {
     const row = projected.find(item => item.gate === gate)
 
-    if (!currentAccount() || !row || !bridge?.agentSources || steps[gate] === 'working') {
+    if (!currentAccount() || !row || !bridge?.agentSources || steps[gate] === 'working' || (row.kind === 'google' && googleAttempt.current)) {
       return
     }
 
@@ -474,6 +529,7 @@ export function useFirstRunSources({
       if (row.kind === 'folders' && folderView && bridge.folderAccess) {
         // Every folder choice is saved; macOS asks once for each default-ticked folder, one prompt after another.
         const next = await bridge.folderAccess.apply(matrixFolderAccessChoices(folderView, matrixFolderAccessSelection(folderView)))
+        if (!currentAccount()) {return}
 
         if (live.current) {
           setFolderView(next)
@@ -487,52 +543,46 @@ export function useFirstRunSources({
       }
 
       if (row.kind === 'google' && row.status !== 'ready' && !googleReady) {
-        if (googleAttempt.current) {return}
+        const google = bridge.googleConnections
         googleRecheck.current?.abort()
         googleRecheck.current = null
         const attempt = new AbortController()
         googleAttempt.current = attempt
+        googleConsentGate.current = gate
         googleReadVersion.current++
+        const current = () => live.current && currentAccount() && !attempt.signal.aborted
 
-        const result = await (bridge.googleConnections
-          ? connectFirstRunGoogle(bridge.googleConnections, AbortSignal.any([attempt.signal, AbortSignal.timeout(180_000)]), currentAccount)
-          : Promise.resolve(undefined)).finally(() => {
-          if (googleAttempt.current === attempt) {googleAttempt.current = null}
-        })
+        try {
+          const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(180_000)])
+          const result = google ? await connectFirstRunGoogle(google, signal, currentAccount) : undefined
+          if (!current()) {return}
 
-        if (attempt.signal.aborted || !live.current || !currentAccount()) {return}
-
-        if (!firstRunGoogleConnected(result?.status)) {
-          if (result?.status?.accountState === 'disconnected') {
+          if (firstRunGoogleConnected(result?.status)) {
+            await enableHostedGoogle(gate, current)
+          } else if (google && result?.status?.accountState === 'disconnected') {
             step(gate, undefined)
-            if (bridge.googleConnections) {
-              googleRecheck.current = attempt
-              const current = () => live.current && currentAccount() && !attempt.signal.aborted && googleRecheck.current === attempt
-              void recheckFirstRunGoogle(bridge.googleConnections, attempt.signal, current).then(async ready => {
-                if (!ready || !current()) {return}
-
-                await setGate(gate)
-                if (current()) {setHostedGoogleReady(true)}
-              }).catch(() => undefined).finally(() => {
-                if (googleRecheck.current === attempt) {googleRecheck.current = null}
-              })
-            }
+            if (!signal.aborted) {recheckGoogle(google, gate)}
           } else {
+            googleConsentGate.current = null
             step(gate, result?.error === 'cancelled' || result?.error === 'denied' ? 'denied' : 'unavailable')
           }
-
-          return
+        } catch (error) {
+          if (current()) {throw error}
+        } finally {
+          if (googleAttempt.current === attempt) {googleAttempt.current = null}
         }
 
-        setHostedGoogleReady(true)
+        return
       }
 
       if (row.kind === 'browser') {
         await browserImport?.run().catch(() => undefined)
+        if (!currentAccount()) {return}
       }
 
       if (row.kind === 'location' && bridge.ownerLocation) {
         await bridge.ownerLocation.setEnabled(true).catch(() => undefined)
+        if (!currentAccount()) {return}
       }
 
       if (row.kind === 'messages') {
@@ -558,7 +608,7 @@ export function useFirstRunSources({
         setFailed(true)
       }
     }
-  }, [bridge, browserImport, connectFullDisk, currentAccount, folderView, googleReady, projected, setGate, step, steps])
+  }, [bridge, browserImport, connectFullDisk, currentAccount, enableHostedGoogle, folderView, googleReady, projected, recheckGoogle, setGate, step, steps])
 
   const openFullDiskSettings = useCallback(async () => {
     const attempt = fullDiskAttempt.current
@@ -643,9 +693,18 @@ export function useFirstRunSources({
    * ("Not now").
    */
   const skipRest = useCallback(async () => {
+    const googleGate = googleConsentGate.current
+    googleConsentGate.current = null
+    googleReadVersion.current++
+    googleAttempt.current?.abort()
+    googleAttempt.current = null
     googleRecheck.current?.abort()
     googleRecheck.current = null
     const nextSkipped = new Set(rows.filter(row => row.state === 'connect').map(row => row.gate))
+    if (googleGate && rows.some(row => row.gate === googleGate && row.state === 'connecting')) {
+      nextSkipped.add(googleGate)
+      step(googleGate, undefined)
+    }
     const pending = fullDiskAttempt.current
     if (pending) {
       nextSkipped.add(pending.gate)
@@ -727,7 +786,7 @@ export function useFirstRunSources({
     /** The rows and this Mac's folder facts are read: the automatic pass can decide. */
     settled: (!bridge?.agentSources || Boolean(view)) && (!bridge?.folderAccess || folderSettled),
     failed,
-    googleReady,
+    isGoogleReady: () => live.current && googleReady,
     connect,
     autoConnect,
     admitLearning,

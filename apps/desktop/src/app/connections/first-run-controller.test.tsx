@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $firstRunAsk,
+  confirmFirstRunGoogle,
   FIRST_RUN_GREETING_RETRY_MS,
   firstRunAskOpen,
   type FirstRunAskRunner,
@@ -131,6 +132,23 @@ describe('the conversational ask', () => {
     expect($firstRunAsk.get().phase).toBe('done')
   })
 
+  it('offers Google again until it connects, including when consent confirms in the background', async () => {
+    const steps = runner(['google'])
+    vi.mocked(steps.run)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('cancelled'))
+    registerFirstRunAskRunner(steps)
+
+    await runFirstRunSure()
+    await runFirstRunGoogle()
+    expect($firstRunAsk.get()).toMatchObject({ phase: 'google', ran: ['google'] })
+    await runFirstRunGoogle()
+    expect($firstRunAsk.get()).toMatchObject({ phase: 'google', ran: ['google'] })
+
+    confirmFirstRunGoogle()
+    expect($firstRunAsk.get().phase).toBe('done')
+  })
+
   it('keeps running while the list moves (the welcome card closing), and settles if it never comes back', async () => {
     vi.useFakeTimers()
     const first = runner(['folders', 'messages'])
@@ -222,11 +240,29 @@ describe('the conversational ask', () => {
 
   it('runs the initial pass once and respects Not now when Google becomes ready later', async () => {
     const connect = vi.fn(async () => {})
-    await runFirstRunAutoPass(false, connect)
-    await runFirstRunAutoPass(false, connect)
+    await runFirstRunAutoPass(() => false, connect)
+    await runFirstRunAutoPass(() => false, connect)
     await firstRunNotNow(0)
-    await runFirstRunAutoPass(true, connect)
+    await runFirstRunAutoPass(() => true, connect)
     expect(connect).toHaveBeenCalledExactlyOnceWith(false)
+  })
+
+  it('runs late Google once if it becomes ready during the initial pass and Sure is running', async () => {
+    let ready = false
+    let finish!: () => void
+    const initial = new Promise<void>(resolve => { finish = resolve })
+    const connect = vi.fn(async (onlyGoogle: boolean) => {
+      if (!onlyGoogle) {await initial}
+    })
+
+    const pass = runFirstRunAutoPass(() => ready, connect)
+    $firstRunAsk.set({ ...$firstRunAsk.get(), phase: 'running', step: 'messages' })
+    ready = true
+    finish()
+    await pass
+
+    expect(connect.mock.calls).toEqual([[false], [true]])
+    expect($firstRunAsk.get()).toMatchObject({ phase: 'running', step: 'messages', autoPass: 'done' })
   })
 
   it('records connected gates without duplicates across ask phases and clears them on resetFirstRunAsk', async () => {

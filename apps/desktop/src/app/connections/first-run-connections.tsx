@@ -28,6 +28,7 @@ import {
   $firstRunAsk,
   $firstRunListOpen,
   captureFirstRunAccount,
+  confirmFirstRunGoogle,
   firstRunAskOpen,
   type FirstRunAskState,
   firstRunChoose,
@@ -159,7 +160,7 @@ export function firstRunPendingSteps(
     ...(open('folders') ? (['folders'] as const) : []),
     ...(open('messages') ? (['messages'] as const) : []),
     ...(macRow?.state === 'connect' && (macRow.action === 'enable_remote_login' || macRow.action === 'connect') ? (['mac-reach'] as const) : []),
-    ...(open('google') ? (['google'] as const) : [])
+    ...(rows.some(row => row.kind === 'google' && (row.state === 'connect' || row.state === 'connecting')) ? (['google'] as const) : [])
   ]
 }
 
@@ -546,7 +547,14 @@ function AccountFirstRunConnections({
       name={row.label ?? sourceCopy.names[row.kind]}
       onAction={sourceAction(row)}
       state={row.state}
-    />
+    >
+      {row.kind === 'messages' && row.state === 'restart' ? (
+        <>
+          <RowEnd copy={copy} onAction={() => void sources.openFullDiskSettings()} state="settings" />
+          <RowEnd copy={copy} onAction={sourceAction(row)} state="restart" />
+        </>
+      ) : undefined}
+    </Row>
   )
 
   const skipRest = () => {
@@ -598,9 +606,19 @@ function AccountFirstRunConnections({
   // A late Google confirmation runs after the initial pass, with the current rows and consent state.
   useEffect(() => {
     if (currentAccount() && firstRun && learningOffered && sources.settled) {
-      void runFirstRunAutoPass(sources.googleReady, sources.autoConnect)?.catch(() => undefined)
+      void runFirstRunAutoPass(
+        () => latest.current.sources.isGoogleReady(),
+        onlyGoogle => latest.current.sources.autoConnect(onlyGoogle)
+      )?.catch(() => undefined)
     }
-  }, [currentAccount, firstRun, learningOffered, sources])
+  }, [ask.autoPass, currentAccount, firstRun, learningOffered, sources])
+
+  const googleConnected = accountRows.some(row => row.kind === 'google' && (row.state === 'connected' || row.state === 'ready'))
+  useEffect(() => {
+    if (firstRun && googleConnected && currentAccount() && ask.phase === 'google') {
+      confirmFirstRunGoogle()
+    }
+  }, [ask.phase, currentAccount, firstRun, googleConnected])
 
   if (presentation === 'hidden') {
     return null

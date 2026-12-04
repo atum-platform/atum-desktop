@@ -158,7 +158,7 @@
 .atum-orient-cards {
   position: relative;
   width: 100%;
-  height: clamp(178px, 26vw, 232px);
+  height: clamp(196px, 26vw, 232px);
 }
 .atum-orient-card {
   position: absolute;
@@ -4371,6 +4371,7 @@ body:has(.atum-shell) [data-slot='sheet-overlay'] {
 .atum-typing-bubble {
   display: inline-flex;
   align-items: center;
+  min-height: 2.25rem;
   border-radius: 18px;
   padding: 0.625rem 0.875rem;
   background: var(--atum-user-bubble, var(--ak-fill-quiet));
