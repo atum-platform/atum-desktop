@@ -393,6 +393,7 @@ export const en: Translations = {
       submit: 'Start conversation',
       submitting: 'Saving…',
       submitFailed: 'Your information could not be saved. Please try again.',
+      schemaChanged: 'The form has changed. Review the fields before submitting again.',
       close: 'Close'
     },
     connect: {

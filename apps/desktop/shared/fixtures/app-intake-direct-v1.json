@@ -1,0 +1,301 @@
+{
+  "authority_request": {
+    "profile": "atum.app-intake-direct/1",
+    "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+    "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5",
+    "locale": "vi"
+  },
+  "authority_response": {
+    "profile": "atum.app-intake-direct/1",
+    "binding": {
+      "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+      "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5",
+      "link_epoch": 3,
+      "session_id": "4ce49899-1ee7-4f36-8583-c3db4536d947"
+    },
+    "origin": "https://moon.example",
+    "token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "issued_at": "2026-12-04T02:00:00.000Z",
+    "expires_at": "2026-12-04T02:05:00.000Z"
+  },
+  "provider_request": {
+    "profile": "atum.app-intake-direct/1",
+    "token": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  },
+  "provider_verification": {
+    "profile": "atum.app-intake-direct/1",
+    "binding": {
+      "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+      "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5",
+      "link_epoch": 3,
+      "session_id": "4ce49899-1ee7-4f36-8583-c3db4536d947"
+    },
+    "origin": "https://moon.example",
+    "installation_id": "3c53ccfa-c340-4839-ba58-15be66d4f75b",
+    "pairwise_subject": "ps_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "locale": "vi",
+    "expires_at": "2026-12-04T02:05:00.000Z"
+  },
+  "provider_attestation": {
+    "profile": "atum.app-intake-direct/1",
+    "binding": {
+      "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+      "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5",
+      "link_epoch": 3,
+      "session_id": "4ce49899-1ee7-4f36-8583-c3db4536d947"
+    },
+    "receipt": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"
+  },
+  "moon_form": {
+    "profile": "atum.app-intake-direct/1",
+    "binding": {
+      "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+      "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5",
+      "link_epoch": 3,
+      "session_id": "4ce49899-1ee7-4f36-8583-c3db4536d947"
+    },
+    "state": "form",
+    "schema_revision": "fixture-1",
+    "locale": "vi",
+    "fields": [
+      {
+        "name": "preferred_name",
+        "type": "text",
+        "label": "Tên gọi",
+        "required": true
+      },
+      {
+        "name": "dob",
+        "type": "date",
+        "label": "Ngày sinh",
+        "required": true
+      },
+      {
+        "name": "birth_time",
+        "type": "time",
+        "label": "Giờ sinh",
+        "required": false
+      },
+      {
+        "name": "birth_city",
+        "type": "text",
+        "label": "Nơi sinh",
+        "required": false
+      },
+      {
+        "name": "gender",
+        "type": "select",
+        "label": "Giới tính",
+        "required": true,
+        "options": [
+          {
+            "value": "male",
+            "label": "Nam"
+          },
+          {
+            "value": "female",
+            "label": "Nữ"
+          }
+        ]
+      }
+    ]
+  },
+  "moon_schema_changed": {
+    "profile": "atum.app-intake-direct/1",
+    "binding": {
+      "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+      "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5",
+      "link_epoch": 3,
+      "session_id": "4ce49899-1ee7-4f36-8583-c3db4536d947"
+    },
+    "state": "form",
+    "schema_revision": "fixture-2",
+    "locale": "vi",
+    "fields": [
+      {
+        "name": "preferred_name",
+        "type": "text",
+        "label": "Tên gọi",
+        "required": true
+      },
+      {
+        "name": "dob",
+        "type": "date",
+        "label": "Ngày sinh",
+        "required": true
+      },
+      {
+        "name": "birth_time",
+        "type": "time",
+        "label": "Giờ sinh",
+        "required": false
+      },
+      {
+        "name": "birth_city",
+        "type": "text",
+        "label": "Nơi sinh",
+        "required": false
+      },
+      {
+        "name": "gender",
+        "type": "select",
+        "label": "Giới tính",
+        "required": true,
+        "options": [
+          {
+            "value": "male",
+            "label": "Nam"
+          },
+          {
+            "value": "female",
+            "label": "Nữ"
+          },
+          {
+            "value": "unspecified",
+            "label": "Không muốn trả lời"
+          }
+        ]
+      }
+    ]
+  },
+  "alternate_form": {
+    "profile": "atum.app-intake-direct/1",
+    "binding": {
+      "app_version_id": "f7e1e54d-394b-482b-8435-73c2f9365e53",
+      "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5",
+      "link_epoch": 3,
+      "session_id": "6a9176e5-fbd5-4014-ada8-0429bb0e3c4d"
+    },
+    "state": "form",
+    "schema_revision": "alternate-1",
+    "locale": "en",
+    "fields": [
+      {
+        "name": "focus",
+        "type": "select",
+        "label": "What would you like to focus on?",
+        "required": true,
+        "options": [
+          {
+            "value": "study",
+            "label": "Study"
+          },
+          {
+            "value": "rest",
+            "label": "Rest"
+          }
+        ]
+      },
+      {
+        "name": "daily_time",
+        "type": "time",
+        "label": "Preferred reminder time",
+        "required": false
+      }
+    ]
+  },
+  "provider_submission": {
+    "profile": "atum.app-intake-direct/1",
+    "schema_revision": "fixture-1",
+    "values": {
+      "preferred_name": "Test Moon",
+      "dob": "1990-01-01",
+      "gender": "female"
+    }
+  },
+  "provider_validation_error": {
+    "profile": "atum.app-intake-direct/1",
+    "binding": {
+      "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+      "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5",
+      "link_epoch": 3,
+      "session_id": "4ce49899-1ee7-4f36-8583-c3db4536d947"
+    },
+    "state": "invalid",
+    "field": "dob"
+  },
+  "provider_complete": {
+    "profile": "atum.app-intake-direct/1",
+    "binding": {
+      "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+      "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5",
+      "link_epoch": 3,
+      "session_id": "4ce49899-1ee7-4f36-8583-c3db4536d947"
+    },
+    "receipt": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA",
+    "state": "complete"
+  },
+  "room_pending": {
+    "error": "room_pending"
+  },
+  "room_response": {
+    "profile": "atum.app-intake-direct/1",
+    "binding": {
+      "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+      "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5",
+      "link_epoch": 3,
+      "session_id": "4ce49899-1ee7-4f36-8583-c3db4536d947"
+    },
+    "room_id": "!example:atumplatform.com"
+  },
+  "setup_responses": [
+    {
+      "profile": "atum.app-intake-direct/1",
+      "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+      "state": "connect"
+    },
+    {
+      "profile": "atum.app-intake-direct/1",
+      "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+      "state": "waiting"
+    },
+    {
+      "profile": "atum.app-intake-direct/1",
+      "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+      "state": "ready",
+      "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5"
+    }
+  ],
+  "room_pending_recovery": {
+    "first_start": {
+      "requestId": "18bc4369-0fca-4f4b-80c8-10ef9b0cb022"
+    },
+    "terminal_start_response": {
+      "state": "unavailable",
+      "reason": "bot_unavailable"
+    },
+    "new_start": {
+      "requestId": "c781cb2c-b69c-4302-9a38-ac3b12d98bfa"
+    },
+    "ambiguous_start_retry": {
+      "requestId": "c781cb2c-b69c-4302-9a38-ac3b12d98bfa"
+    },
+    "start_response": {
+      "state": "create",
+      "botUserId": "@app-moon:atumplatform.com"
+    },
+    "start_continuation": {
+      "requestId": "c781cb2c-b69c-4302-9a38-ac3b12d98bfa",
+      "roomId": "!example:atumplatform.com"
+    },
+    "start_ready_response": {
+      "state": "ready",
+      "roomId": "!example:atumplatform.com",
+      "botUserId": "@app-moon:atumplatform.com"
+    },
+    "redeem_after_start": {
+      "profile": "atum.app-intake-direct/1",
+      "binding": {
+        "app_version_id": "19622e84-a254-426a-aafb-eb86d71e656d",
+        "initiation_id": "f378ba77-45fb-4a97-8dfc-968c6b6754b5",
+        "link_epoch": 3,
+        "session_id": "4ce49899-1ee7-4f36-8583-c3db4536d947"
+      },
+      "receipt": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBA"
+    }
+  },
+  "legacy_upgrade": {
+    "error": "direct_intake_required",
+    "action": "upgrade_client"
+  }
+}

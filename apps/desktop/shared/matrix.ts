@@ -10,6 +10,7 @@ import type { MatrixRoutinesBridge } from './agent-routines'
 import type { AgentTaskBinding, AgentTaskMessage, AgentTaskOwnedAgent, AgentTaskWatch } from './agent-task'
 import type { AppDescriptor } from './app-catalog'
 import type { MatrixAppHistoryPage } from './app-history'
+import type { AppBotIntakeSetup, AppBotIntakeTarget, AppIntakeDraft } from './app-intake'
 import type { AppPanelPages } from './app-panel'
 import type { AppShortcutState, AppShortcutVisibility } from './app-shortcuts'
 import type { AppViewBridge } from './app-view/ipc'
@@ -2311,8 +2312,11 @@ export interface MatrixUiBridge {
     /** A bot-api photo's authenticated bytes, as a data URL the window may display. */
     botApiMedia(input: { appId: string; roomId: string; eventId: string }): Promise<MatrixBotApiPhoto | null>
     /** The existing declaration-driven intake form, scoped to this official bot. */
-    botIntakeStatus(appId: string): Promise<unknown>
-    botIntakeSubmit(appId: string, values: Record<string, string>): Promise<unknown>
+    botIntakeSetup(appId: string, target: AppBotIntakeTarget): Promise<AppBotIntakeSetup>
+    botIntakeBegin(appId: string, target: AppBotIntakeTarget, lifetime: string): Promise<void>
+    botIntakeCancel(lifetime: string): Promise<void>
+    botIntakeStatus(appId: string, target: AppBotIntakeTarget, lifetime?: string): Promise<unknown>
+    botIntakeSubmit(appId: string, values: Record<string, string>, target: AppBotIntakeTarget, draft: AppIntakeDraft | undefined, lifetime: string): Promise<unknown>
     send(
       appId: string,
       roomId: string,
