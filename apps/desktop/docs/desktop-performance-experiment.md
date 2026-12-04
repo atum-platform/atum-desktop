@@ -805,3 +805,15 @@ The measurements contain one pair per condition. They verify the request reducti
 A final-build signup used the simulated ChatGPT Free login and refused the first ticket. Desktop requested two tickets, confirmed the catalog before the welcome adapter received the opening, made no paid-plan writes and showed one correlated interactive welcome. The disposable signup services, database volume, TLS proxy and profiles were retired.
 
 All 371 focused native tests and 165 renderer tests passed, including retry after a stalled refresh, account cancellation, and continued catalog reporting after a refused Work default-model write. The canonical build, typecheck and changed-file lint passed.
+
+### Compare overlapping the Work catalog and page load
+
+The experiment started the native catalog watch when Electron verified the owner session and buffered its results until the hidden Work page loaded. Three alternating fresh local signups per build compared `c735a86e` with the experiment. All six selected Codex Sol with the same simulated paid login and reached one correlated welcome.
+
+Median hidden Work page load rose from **376 ms to 1,010 ms**. From the Matrix callback, median time to the recorded selection rose from **4,679 ms to 5,079 ms**, and median time to the interactive welcome rose from **8,268 ms to 8,924 ms**. The overlapping native read was discarded. The disposable signup services and profiles were removed.
+
+### Return keyboard focus when orientation closes
+
+The orientation already released pointer input at the start of the exit animation. It now releases keyboard focus at the same point. A replay returns focus to the prior control if it still accepts focus. A fresh signup moves focus to the first chat composer. The fading cards become inert while the existing mark animation and fade finish.
+
+Three paired Chromium runs per motion setting used the same first-run screen and skipped orientation with the keyboard. The candidate focused the composer in **4–6 ms** after Skip and accepted a draft during the fade in every run. The baseline kept the focus on the cards and the typed draft never reached the composer during the fade. The card layout and text matched across builds. The fade still took about **0.53 s** in standard motion and **0.41 s** in reduced motion. All 168 focused renderer tests passed, along with the canonical build, typecheck and changed-file lint.
