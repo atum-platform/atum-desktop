@@ -11,39 +11,59 @@
  *
  * Nothing is written while the verdict is unknown (offline, not synced, no primary yet, a chat whose
  * loaded history cannot say), and a record that is already there, from any device, stands. A failed
- * write is tried again after a pause; the evaluation is free for every account whose record exists.
+ * write is tried again after a pause using the latest snapshot; an existing record ends the retry.
  */
 import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import { matrixFirstRunEligibility } from '../../shared/matrix-first-run-eligibility'
 
-/** How long a failed write waits before the next snapshot may try it again. */
-const RETRY_MS = 30_000
+const RETRY_MS = [1_000, 5_000, 30_000] as const
 
 export interface MatrixFirstRunWelcomeDeps {
   /** Writes the record through the account's own SDK; it never replaces one already there. */
   write(identity: MatrixIdentity, state: 'open' | 'done'): Promise<void>
+  snapshot(): MatrixSnapshot | undefined
   log(line: string): void
-  now?(): number
+}
+
+interface WelcomeEvaluation {
+  key: string
+  status: 'idle' | 'writing' | 'settled'
+  failures: number
+  retry?: ReturnType<typeof setTimeout>
 }
 
 export class MatrixFirstRunWelcome {
-  private inFlight?: string
-  private failed?: { key: string; retryAt: number }
+  private evaluation?: WelcomeEvaluation
 
   constructor(private readonly deps: MatrixFirstRunWelcomeDeps) {}
 
   /** Asked with every published snapshot; does nothing unless this account has no welcome record yet. */
   observe(snapshot: MatrixSnapshot): void {
     const identity = snapshot.identity
+    const key = identity && `${identity.userId}\n${identity.deviceId}`
 
-    if (!identity || snapshot.firstRunWelcome !== 'unseen') {
+    if (this.evaluation && this.evaluation.key !== key) {
+      this.reset()
+    }
+
+    if (!identity || !key) {
       return
     }
 
-    const key = `${identity.userId}\n${identity.deviceId}`
-    const now = this.deps.now?.() ?? Date.now()
+    const current = this.evaluation
+    const welcome = snapshot.firstRunWelcome
 
-    if (this.inFlight === key || (this.failed?.key === key && now < this.failed.retryAt)) {
+    if (welcome !== 'unseen') {
+      if (current && (welcome === 'open' || welcome === 'done' || welcome === 'dismissed')) {
+        current.status = 'settled'
+        clearTimeout(current.retry)
+        current.retry = undefined
+      }
+
+      return
+    }
+
+    if (current && (current.status !== 'idle' || current.retry)) {
       return
     }
 
@@ -53,31 +73,47 @@ export class MatrixFirstRunWelcome {
       return
     }
 
-    this.inFlight = key
+    const evaluation: WelcomeEvaluation = current ?? { key, status: 'idle', failures: 0 }
+    evaluation.status = 'writing'
+    this.evaluation = evaluation
     const state = verdict === 'new' ? 'open' : 'done'
 
     void this.deps
       .write(identity, state)
       .then(() => {
-        this.failed = undefined
+        if (this.evaluation !== evaluation) {
+          return
+        }
+
+        evaluation.status = 'settled'
         this.deps.log(
           `[Matrix] first run: the welcome is ${state === 'open' ? 'open for a new account' : 'not offered: the account already exists'}`
         )
       })
       .catch(() => {
-        this.failed = { key, retryAt: (this.deps.now?.() ?? Date.now()) + RETRY_MS }
-        this.deps.log('[Matrix] first run: the welcome could not be evaluated yet; trying again shortly')
-      })
-      .finally(() => {
-        if (this.inFlight === key) {
-          this.inFlight = undefined
+        if (this.evaluation !== evaluation || evaluation.status === 'settled') {
+          return
         }
+
+        evaluation.status = 'idle'
+        this.deps.log('[Matrix] first run: the welcome could not be evaluated yet; trying again shortly')
+        const delay = RETRY_MS[Math.min(evaluation.failures++, RETRY_MS.length - 1)]!
+        evaluation.retry = setTimeout(() => {
+          evaluation.retry = undefined
+          const latest = this.deps.snapshot()
+
+          if (this.evaluation === evaluation && latest?.identity?.userId === identity.userId &&
+              latest.identity.deviceId === identity.deviceId) {
+            this.observe(latest)
+          }
+        }, delay)
+        evaluation.retry.unref?.()
       })
   }
 
   /** Signed out or another account: nothing carries over. */
   reset(): void {
-    this.inFlight = undefined
-    this.failed = undefined
+    clearTimeout(this.evaluation?.retry)
+    this.evaluation = undefined
   }
 }

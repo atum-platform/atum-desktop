@@ -548,3 +548,9 @@ The window's remembered-chat restoration could select an empty fallback chat whi
 The new launch regression failed against the parent because the client selected the remembered fallback. The candidate selected the managed room once and sent the opening to it. All 514 targeted renderer tests, 16 native eligibility and welcome tests, and 26 Connections browser scenarios passed. All 26 Connections panels matched pixel for pixel against the prior verified renderer.
 
 The cumulative renderer benchmark compared `dce80421` with this candidate in seven alternating fresh profiles per build. With no added lookup delay, the median usable welcome improved from **1,044 ms to 966 ms**. With a simulated 1,200 ms account subscription lookup, the usable welcome improved from **1,659 ms to 963 ms** and the greeting rendered in **386 ms**. The orientation handoff stayed near 523 ms. These are browser-fixture timings. The production executor still reports the older host seeder, so the live end-to-end result remains open.
+
+### Retry a failed welcome-state write
+
+A failed welcome-state write previously waited at least 30 seconds and required another published snapshot to try again. Desktop now schedules the first retry after **1 second**, then waits 5 seconds and at most 30 seconds between attempts. Each retry reads the latest signed-in snapshot and rechecks eligibility for the same account and device. An offline account resumes from its next eligible snapshot. A saved welcome or sign-out ends the pending retry, and a late failure from the old session leaves a new evaluation alone.
+
+The fake-clock regression verified that a one-off write failure recovers with no additional snapshot. Additional cases passed for reconnection, account replacement, a welcome recorded on another device, and late failure after sign-out. All 77 focused tests passed along with the canonical build, typecheck, and changed-file lint error checks.

@@ -5745,6 +5745,7 @@ const firstRun = new MatrixFirstRun({
 
 /** The welcome's first evaluation (first-run-welcome.ts): once per account, from what it already holds. */
 const firstRunWelcome = new MatrixFirstRunWelcome({
+  snapshot: () => closing ? undefined : state,
   write: async (identity, welcome) => {
     const human = hosts.get('human')
 
