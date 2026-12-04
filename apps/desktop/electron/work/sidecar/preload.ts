@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('atumWork', {
     : Promise.resolve(false),
   submitLearning: (input: unknown) => ipcRenderer.invoke(WORK_LEARNING_CHANNEL, input),
   supportsLearningAttachments: true,
+  // The title bar names the open thread from reportSidebar's `thread`, so the view drops its own breadcrumb row.
+  hostsThreadTitle: true,
   getDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_STATUS_CHANNEL, identity),
   openDeliverable: (identity: unknown) => ipcRenderer.invoke(WORK_DELIVERABLE_OPEN_CHANNEL, identity)
 })

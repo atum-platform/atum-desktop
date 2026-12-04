@@ -69,7 +69,7 @@ describe('Team Space company Threads inbox', () => {
     const channel = channelRoom(CHANNEL_IDS.general, 'general')
     const dm = conversationRoom(CONVERSATION_IDS.dm)
     const launch = thread(channel.id, '$launch', 'Launch checklist', { highlights: 2 })
-    const budget = thread(dm.id, '$budget', 'Budget note', { followed: true, unread: true, lastActivityAt: 30 })
+    const budget = thread(dm.id, '$budget', 'Budget note', { followed: true, unread: true, lastActivityAt: 30, highlights: 1 })
 
     const restricted = thread('!restricted:atum.example', '$restricted', 'Restricted roadmap', {
       unread: true,
@@ -88,11 +88,14 @@ describe('Team Space company Threads inbox', () => {
       threads: [restricted, budget, launch]
     })
 
+    // Mattermost counts the entry from followed threads only: Launch's two mentions are not followed.
     const entry = await screen.findByRole('button', { name: 'Threads' })
-    expect(within(entry).getByLabelText('Mentions you: 2')).toBeTruthy()
+    expect(within(entry).getByLabelText('Mentions you: 1')).toBeTruthy()
 
     fireEvent.click(entry)
     const view = await screen.findByRole('region', { name: 'Threads' })
+    expect(within(view).queryByText('Launch checklist')).toBeNull()
+    fireEvent.click(within(view).getByRole('radio', { name: 'Recent' }))
     expect(within(view).getByText('Launch checklist')).toBeTruthy()
     expect(within(view).getByText('Budget note')).toBeTruthy()
     expect(within(view).getByText('Bảo')).toBeTruthy()
@@ -125,6 +128,7 @@ describe('Team Space company Threads inbox', () => {
     const view = renderTeamSpace(source, { onOpenCompanyThread, rooms: [channel], threads: [launch] })
 
     fireEvent.click(await screen.findByRole('button', { name: 'Threads' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Recent' }))
     const staleOpen = await screen.findByRole('button', { name: /Open thread in general: Launch checklist/ })
 
     rerenderTeamSpace(view, source, { onOpenCompanyThread, rooms: [], threads: [launch] })
@@ -150,6 +154,7 @@ describe('Team Space company Threads inbox', () => {
       onFollowCompanyThread, onReadCompanyThread, rooms: [channel], threads: [launch]
     })
     fireEvent.click(await screen.findByRole('button', { name: 'Threads' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'Recent' }))
     const staleRead = await screen.findByRole('button', { name: 'Mark read' })
     const staleFollow = screen.getByRole('button', { name: 'Follow' })
 

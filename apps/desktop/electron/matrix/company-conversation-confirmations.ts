@@ -15,7 +15,8 @@ import type { CompanyConfirmationScope } from './company-room-guard'
  * Every answer is fenced by the signed-in session (`activate`), expires on its own, and is replaced
  * wholesale by the next read: a participant who was removed stops being confirmed at the next read.
  */
-type Confirmation = { at: number; conversations: Map<string, string> | undefined }
+/** `seq` is the read's start order: an answer only counts as current for a fence it started after. */
+type Confirmation = { at: number; seq: number; conversations: Map<string, string> | undefined }
 
 /** The ready rooms of a conversation directory read, by conversation id; undefined when the shape is not one. */
 function readyConversations(value: unknown, companyId: string): Map<string, string> | undefined {
@@ -49,6 +50,9 @@ export class CompanyConversationConfirmations {
   private wanted = new Set<string>()
   /** Companies with a claim the last read did not list: they are looked at again on the short interval. */
   private unlisted = new Set<string>()
+  /** Reads started so far, across companies: each read's number orders it against a fence. */
+  private reads = 0
+  private readonly latest = new Map<string, number>()
 
   constructor(
     private readonly ports: {
@@ -75,6 +79,7 @@ export class CompanyConversationConfirmations {
     this.abort = new AbortController()
     this.known.clear()
     this.loading.clear()
+    this.latest.clear()
     this.wanted = new Set()
 
     this.unlisted = new Set()
@@ -96,6 +101,27 @@ export class CompanyConversationConfirmations {
     const binding = room.companyConversation
 
     return Boolean(this.scope && binding && this.known.get(binding.companyId)?.conversations?.get(binding.conversationId) === room.id)
+  }
+
+  /** As `confirms`, but only on a recent read: owner-side bulk admission fails closed on an old one. */
+  listsCurrently(companyId: string, conversationId: string, roomId: string, since = 0): boolean {
+    const known = this.scope ? this.known.get(companyId) : undefined
+    const now = this.ports.now?.() ?? Date.now()
+
+    return Boolean(known?.conversations && known.seq > since && now - known.at < this.staleMs * 3 &&
+      known.conversations.get(conversationId) === roomId)
+  }
+
+  /** As `CompanyChannelConfirmations.fence`: read now, and count only that read or a later one for this command. */
+  async fence(companyId: string): Promise<number> {
+    if (!this.scope) {
+      return Number.MAX_SAFE_INTEGER
+    }
+
+    const since = this.reads
+    await this.read(companyId)
+
+    return since
   }
 
   /**
@@ -185,20 +211,22 @@ export class CompanyConversationConfirmations {
       return
     }
 
-    this.read(companyId)
+    void this.read(companyId)
   }
 
   private ttl(known: Confirmation) {
     return known.conversations ? this.staleMs : this.failedMs
   }
 
-  private read(companyId: string) {
+  private read(companyId: string): Promise<void> {
     const epoch = this.epoch
+    const seq = ++this.reads
+    this.latest.set(companyId, seq)
     this.loading.add(companyId)
     clearTimeout(this.timers.get(companyId)?.timer)
     this.timers.delete(companyId)
 
-    void this.ports.read(companyId, this.abort.signal).then(
+    return this.ports.read(companyId, this.abort.signal).then(
       value => readyConversations(value, companyId),
       () => undefined
     ).then(conversations => {
@@ -207,9 +235,18 @@ export class CompanyConversationConfirmations {
         return
       }
 
-      this.loading.delete(companyId)
+      if (this.latest.get(companyId) === seq) {
+        this.loading.delete(companyId)
+      }
+
       const before = this.known.get(companyId)
-      const known = { at: this.ports.now?.() ?? Date.now(), conversations }
+
+      // Reads can overlap (a command's fence): a read that started later and has answered already wins.
+      if (before && before.seq > seq) {
+        return
+      }
+
+      const known = { at: this.ports.now?.() ?? Date.now(), seq, conversations }
       this.known.set(companyId, known)
       this.expireLater(companyId, known)
 
@@ -251,7 +288,7 @@ export class CompanyConversationConfirmations {
         return
       }
 
-      this.read(companyId)
+      void this.read(companyId)
     }, Math.max(0, due - now))
 
     timer.unref?.()

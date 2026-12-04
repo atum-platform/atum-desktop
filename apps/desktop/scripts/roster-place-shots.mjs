@@ -1,5 +1,6 @@
-// The place icon at an assistant row's bottom right, under its unread badge (owner 2026-11-29): the
-// roster with long and short previews, badges and a row with neither, light and dark, two widths.
+// The place icon at an assistant row's bottom right (owner 2026-11-29), its unread badge just before
+// it and the latest message's time at the top right (Telegram; owner 2026-12-03): the roster with
+// long and short previews, badges and a row with neither, light and dark, two widths.
 // Serve apps/desktop with Vite (npx vite --port 5198), then:
 // node scripts/roster-place-shots.mjs http://127.0.0.1:5198 <output-directory> [label] [chromium-executable]
 /* global document */
@@ -28,13 +29,15 @@ try {
       await page.waitForFunction(() => document.querySelectorAll('[data-agent-place]').length >= 12, null, { timeout: 30_000 })
       await page.waitForTimeout(300)
       // Real layout: in each assistant row the preview ends before the icon (truncated where it is
-      // long), the icon sits on the preview's line at the right edge, under the badge when there is one.
+      // long), the icon sits on the preview's line at the right edge with the badge just before it,
+      // and the time sits on the name's line at the same right edge.
       const rows = await page.$$eval('[data-agent-place-fixture-roster] [data-matrix-agent]', nodes =>
         nodes.map(row => {
           const box = el => el?.getBoundingClientRect()
           const preview = row.querySelector('[data-roster-preview]')
           const slot = box(row.querySelector('[data-roster-place]'))
           const badge = box(row.querySelector('[data-roster-unread]'))
+          const time = box(row.querySelector('[data-roster-time]'))
           const text = box(preview)
 
           return {
@@ -42,12 +45,13 @@ try {
             truncated: preview ? preview.scrollWidth > preview.clientWidth : false,
             previewEndsBeforeIcon: Boolean(text && slot && text.right <= slot.left),
             iconOnPreviewLine: Boolean(text && slot && Math.abs(text.top + text.height / 2 - (slot.top + slot.height / 2)) < 2),
-            iconBelowBadge: badge && slot ? slot.top >= badge.bottom - 1 && Math.abs(slot.right - badge.right) < 1 : null
+            badgeBeforeIcon: badge && slot ? badge.right <= slot.left && Math.abs(badge.top + badge.height / 2 - (slot.top + slot.height / 2)) < 2 : null,
+            timeTopRight: time && slot ? time.bottom <= slot.top + 1 && Math.abs(time.right - slot.right) < 1 : null
           }
         })
       )
       for (const row of rows) {
-        if (!row.previewEndsBeforeIcon || !row.iconOnPreviewLine || row.iconBelowBadge === false) {
+        if (!row.previewEndsBeforeIcon || !row.iconOnPreviewLine || row.badgeBeforeIcon === false || row.timeTopRight === false) {
           errors.push(`${width} ${colorScheme}: layout ${JSON.stringify(row)}`)
         }
       }

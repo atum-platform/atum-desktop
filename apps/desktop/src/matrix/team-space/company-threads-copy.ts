@@ -18,6 +18,9 @@ export interface CompanyThreadsCopy {
   emptyUnreadTitle: string
   emptyUnreadBody: string
   loadMore: string
+  /** Pages older threads from the server's thread list. */
+  loadOlder: string
+  mentions(count: number): string
   open(room: string): string
   actionFailed: string
   noPreview: string
@@ -41,6 +44,8 @@ const en: CompanyThreadsCopy = {
   emptyUnreadTitle: 'No unread threads',
   emptyUnreadBody: 'You’re caught up on your threads.',
   loadMore: 'Load more',
+  loadOlder: 'Load older threads',
+  mentions: count => (count === 1 ? '1 mention' : `${count} mentions`),
   open: room => `Open thread in ${room}`,
   actionFailed: 'Couldn’t update this thread. Try again.',
   noPreview: 'Message unavailable'
@@ -64,6 +69,8 @@ const vi: CompanyThreadsCopy = {
   emptyUnreadTitle: 'Không có chuỗi chưa đọc',
   emptyUnreadBody: 'Bạn đã xem hết các chuỗi thảo luận.',
   loadMore: 'Xem thêm',
+  loadOlder: 'Tải chuỗi thảo luận cũ hơn',
+  mentions: count => `${count} lượt nhắc đến`,
   open: room => `Mở chuỗi trong ${room}`,
   actionFailed: 'Không cập nhật được chuỗi thảo luận này. Hãy thử lại.',
   noPreview: 'Không xem được tin nhắn'
@@ -87,6 +94,8 @@ const ja: CompanyThreadsCopy = {
   emptyUnreadTitle: '未読のスレッドはありません',
   emptyUnreadBody: 'すべてのスレッドを確認しました。',
   loadMore: 'さらに読み込む',
+  loadOlder: '以前のスレッドを読み込む',
+  mentions: count => `メンション ${count} 件`,
   open: room => `${room} のスレッドを開く`,
   actionFailed: 'このスレッドを更新できませんでした。もう一度お試しください。',
   noPreview: 'メッセージを表示できません'
@@ -110,6 +119,8 @@ const zh: CompanyThreadsCopy = {
   emptyUnreadTitle: '没有未读讨论串',
   emptyUnreadBody: '你已读完所有讨论串。',
   loadMore: '加载更多',
+  loadOlder: '加载更早的讨论串',
+  mentions: count => `${count} 次提及`,
   open: room => `打开 ${room} 中的讨论串`,
   actionFailed: '无法更新此讨论串，请重试。',
   noPreview: '消息不可用'
@@ -133,6 +144,8 @@ const zhHant: CompanyThreadsCopy = {
   emptyUnreadTitle: '沒有未讀討論串',
   emptyUnreadBody: '你已讀完所有討論串。',
   loadMore: '載入更多',
+  loadOlder: '載入更早的討論串',
+  mentions: count => `${count} 次提及`,
   open: room => `開啟 ${room} 中的討論串`,
   actionFailed: '無法更新此討論串，請再試一次。',
   noPreview: '訊息不可用'

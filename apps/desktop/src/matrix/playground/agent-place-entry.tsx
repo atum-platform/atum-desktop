@@ -21,7 +21,8 @@ import { MatrixRosterConversations } from '../roster-conversations'
  * is off, and two whose plan two Macs serve: one with this Mac among them (this Mac), one without
  * (a generic Mac, "Working on your Macs"). The rows mix long and short previews, unread badges and
  * one row with neither a preview nor a badge, so the icon's place at a row's bottom right can be
- * checked against all of them (owner 2026-11-29). The full playground cannot load in a
+ * checked against all of them (owner 2026-11-29). Each latest message is dated at its row's top
+ * right (owner 2026-12-03): a clock today, a weekday this week, a short date beyond. The full playground cannot load in a
  * plain browser (relay-entry.tsx says why), so the screenshots come from here (agent-place-fixture.html).
  */
 const OWNER = '@owner:atum.invalid'
@@ -102,19 +103,23 @@ const room = (each: MatrixAgentView, at: number, text?: string, unread: Partial<
   ]
 })
 
+const MINUTE_MS = 60_000
+const NOW = Date.now()
+const ago = (minutes: number) => NOW - minutes * MINUTE_MS
+
 const SNAPSHOT = {
   state: 'ready',
   identity: { userId: OWNER, deviceId: 'OWNER' },
   ownProfile: { userId: OWNER, displayName: 'Owner', avatarMxc: null },
   agents: AGENTS,
   rooms: [
-    room(AGENTS[0]!, 3, 'Three sources agree on the date, and the fourth one only disagrees about the time zone.', { unreadNotifications: 3 }),
-    room(AGENTS[1]!, 2, 'The tests pass on the branch.', { highlights: 1, unreadNotifications: 1 }),
-    room(AGENTS[2]!, 1, 'Draft two is in Drive with the comments from the review folded in.'),
-    room(AGENTS[3]!, 0, 'Two layouts to compare.', { unread: true }),
+    room(AGENTS[0]!, ago(4), 'Three sources agree on the date, and the fourth one only disagrees about the time zone.', { unreadNotifications: 3 }),
+    room(AGENTS[1]!, ago(95), 'The tests pass on the branch.', { highlights: 1, unreadNotifications: 1 }),
+    room(AGENTS[2]!, ago(26 * 60), 'Draft two is in Drive with the comments from the review folded in.'),
+    room(AGENTS[3]!, ago(3 * 24 * 60), 'Two layouts to compare.', { unread: true }),
     // Neither a preview nor a badge: only the name, and the icon at the bottom right.
-    room(AGENTS[4]!, -1),
-    room(AGENTS[5]!, -2, 'Three leads to follow up.', { unreadNotifications: 12 })
+    room(AGENTS[4]!, ago(4 * 24 * 60)),
+    room(AGENTS[5]!, ago(12 * 24 * 60), 'Three leads to follow up.', { unreadNotifications: 12 })
   ],
   roomId: '!rin:atum.invalid'
 } as unknown as MatrixSnapshot

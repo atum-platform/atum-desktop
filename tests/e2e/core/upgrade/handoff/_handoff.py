@@ -5,8 +5,7 @@ Two columns, both git-mode installs over a local bare ``origin`` (the official U
 so the updater takes the normal non-fork path and never touches the network):
 
 * ``n1``: ``main`` parked at the highest stable merged SemVer release N-1 (overridable with
-  ``HERMES_E2E_UPGRADE_BASE``), its venv built from N-1's own ``uv.lock`` (the installer's tier 0),
-  then ``main`` moves to HEAD;
+  ``HERMES_E2E_UPGRADE_BASE``), installed with that release's installer, then ``main`` moves to HEAD;
 * ``head``: HEAD's ``scripts/install.sh`` into an empty HOME, then ``main`` gets NEXT, a synthetic
   child commit adding a marker file.
 
@@ -27,7 +26,6 @@ import subprocess
 import re
 import threading
 import time
-import tomllib
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -150,74 +148,26 @@ class Install:
         return self.host.close() if self.host is not None else []
 
 
-def _user_uv(env: dict[str, str], hermes_home: Path) -> None:
-    """Managed uv where the installer provisions it; ``uv self update`` is a no-op (no network)."""
-    real = I.real_uv()
-    assert real is not None
-    bin_dir = hermes_home / "bin"
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    uv = bin_dir / "uv"
-    uv.write_text("#!/bin/sh\n" 'if [ "$1" = self ]; then exit 0; fi\n' f'exec "{real}" "$@"\n', encoding="utf-8")
-    uv.chmod(0o755)
-
-
 def stage_n1(root: Path) -> Install:
-    """A git install at release N-1 with its own venv, as the N-1 installer left it."""
-    root.mkdir(parents=True, exist_ok=True)
-    origin = I.make_origin(root, refs().base)
-    sb = I.new_sandbox(root / "sb", origin)
-    env = sb.env
-    hermes_home = Path(env["HERMES_HOME"])
-    hermes_home.mkdir(parents=True, exist_ok=True)
-    checkout = hermes_home / "hermes-agent"
-    # Local-path clone (objects shared, nothing packed), then the official URL as the remote; the
-    # sandbox's ~/.gitconfig rewrites it to the local origin for every fetch the updater makes.
-    I.git("clone", "-q", "--shared", "-b", "main", str(origin), str(checkout), cwd=root)
-    I.git("remote", "set-url", "origin", I.OFFICIAL_HTTPS, cwd=checkout)
-    assert I.git("rev-parse", "HEAD", cwd=checkout) == refs().base
-    with (checkout / "pyproject.toml").open("rb") as fh:
-        base_python = tomllib.load(fh)["project"]["requires-python"]
-    no_cfg = root / "uv-config"
-    no_cfg.mkdir(exist_ok=True)
-    uv_env = {k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "UV_NO_CONFIG", "UV_CONFIG_FILE")}
-    uv_env.update(UV_PROJECT_ENVIRONMENT=str(checkout / "venv"), XDG_CONFIG_HOME=str(no_cfg), XDG_CONFIG_DIRS=str(no_cfg))
-    cp = subprocess.run([I.real_uv(), "sync", "-q", "--locked", "--extra", "all", "--managed-python", "--python",
-                         base_python], cwd=str(checkout), env=uv_env, capture_output=True, text=True, timeout=1800, check=False)
-    assert cp.returncode == 0, f"N-1 venv install from its uv.lock failed:\n{cp.stderr[-4000:]}"
-    local_bin = sb.home / ".local" / "bin"
-    local_bin.mkdir(parents=True, exist_ok=True)
-    (local_bin / "hermes").symlink_to(checkout / "venv" / "bin" / "hermes")
-    _user_uv(env, hermes_home)
-    env["PATH"] = os.pathsep.join([str(local_bin), env["PATH"]])
-    # Tools-only facts make the dashboard select PM's bare Python. Commit
-    # its dependency generation too; keep lazy installs and optional downloads off.
-    cp = sb.cli("pm", "install", "node", "npm", "ffmpeg", "ripgrep", "--extra", "all")
-    assert cp.returncode == 0, "N-1 dashboard tool setup failed:\n" + I.describe(cp)
-    # A legacy venv + PM tools is not a completed source install: dashboard
-    # startup correctly refuses implicit npm ci while lazy installs are off.
-    prepare = (
-        "from pathlib import Path; "
-        "from hermes_cli.source_build import prepare_source_dependencies, source_build_env; "
-        "prepare_source_dependencies(Path.cwd(), ('ui-tui', 'web'), "
-        "env=source_build_env(explicit=True, verify=False), explicit=True)"
-    )
-    cp = sb.run([sb.python, "-c", prepare], cwd=checkout, timeout=1200)
-    assert cp.returncode == 0, "N-1 frontend dependency preparation failed:\n" + I.describe(cp)
-    return Install("n1", root, origin, env)
+    """Use N-1's installer to publish the launcher and explicitly build its frontends."""
+    return _stage_install("n1", root, refs().base)
 
 
 def stage_head(root: Path) -> Install:
     """HEAD's installer into an empty HOME (the HEAD -> NEXT column)."""
+    return _stage_install("head", root, refs().head)
+
+
+def _stage_install(column: str, root: Path, ref: str) -> Install:
     root.mkdir(parents=True, exist_ok=True)
-    origin = I.make_origin(root, refs().head)
-    # Serve partial clones as GitHub does: the installer asks for ``--filter=blob:none``.
-    I.git("config", "uploadpack.allowFilter", "true", cwd=origin)
-    I.git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=origin)
+    origin = I.make_origin(root, ref)
     sb = I.new_sandbox(root / "sb", origin)
-    cp = I.run_installer(sb)
-    assert cp.returncode == 0 and TRACEBACK not in cp.stdout + cp.stderr, "HEAD install failed:\n" + I.describe(cp)
+    cp = I.run_installer(sb, source_ref=ref)
+    assert cp.returncode == 0 and TRACEBACK not in cp.stdout + cp.stderr, (
+        f"{column} install at {ref[:12]} failed:\n" + I.describe(cp))
+    assert I.git("rev-parse", "HEAD", cwd=sb.checkout) == ref, f"{column} installer did not install {ref[:12]}"
     sb.env["PATH"] = os.pathsep.join([str(sb.home / ".local" / "bin"), sb.env["PATH"]])
-    return Install("head", root, origin, sb.env)
+    return Install(column, root, origin, sb.env)
 
 
 def stage(column: str, root: Path) -> Install:

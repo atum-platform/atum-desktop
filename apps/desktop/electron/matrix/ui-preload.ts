@@ -179,6 +179,13 @@ const bridge: MatrixUiBridge = {
     avatar: roomId => ipcRenderer.invoke(channel.ui, { kind: 'company-avatar-read', roomId }),
     search: companySearch => ipcRenderer.invoke(channel.ui, { kind: 'company-search', companySearch }),
     open: companySearchOpen => ipcRenderer.invoke(channel.ui, { kind: 'company-search-open', companySearchOpen }),
+    scheduledPosts: {
+      available: () => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'available' } }),
+      list: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'list', ...input } }),
+      schedule: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'schedule', ...input } }),
+      update: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'update', ...input } }),
+      cancel: input => ipcRenderer.invoke(channel.ui, { kind: 'company-scheduled', companyScheduled: { op: 'cancel', ...input } })
+    },
     native: (family, request) =>
       ipcRenderer.invoke(channel.ui, {
         kind: 'company-native',
@@ -494,8 +501,14 @@ const bridge: MatrixUiBridge = {
     botRevoke: appId => ipcRenderer.invoke(channel.ui, { kind: 'appBotRevoke', appId }),
     botOutcome: (appId, roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotOutcome', appId, roomId, eventId }),
     botApiMedia: input => ipcRenderer.invoke(channel.ui, { kind: 'appBotMedia', ...input }),
-    botIntakeStatus: appId => ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeStatus', appId }),
-    botIntakeSubmit: (appId, values) => ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeSubmit', appId, values }),
+    botIntakeSetup: (appId, target) => ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeSetup', appId, intakeTarget: target }),
+    botIntakeBegin: (appId, target, intakeLifetime) =>
+      ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeBegin', appId, intakeTarget: target, intakeLifetime }),
+    botIntakeCancel: intakeLifetime => ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeCancel', intakeLifetime }),
+    botIntakeStatus: (appId, target, intakeLifetime) =>
+      ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeStatus', appId, intakeTarget: target, ...(intakeLifetime ? { intakeLifetime } : {}) }),
+    botIntakeSubmit: (appId, values, target, draft, intakeLifetime) =>
+      ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeSubmit', appId, values, intakeTarget: target, intakeLifetime, ...(draft ? { intakeDraft: draft } : {}) }),
     send: (appId, roomId, body, locale, replyTo, quote) =>
       ipcRenderer.invoke(channel.ui, { kind: 'appSend', appId, roomId, body, locale, replyTo, quote }),
     invoke: (appId, roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'appInvoke', appId, roomId, eventId }),

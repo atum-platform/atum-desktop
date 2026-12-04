@@ -33,7 +33,8 @@ describe('company chrome helpers', () => {
     expect(companyRoomBadge(room('a', { unreadNotifications: 3 }))).toEqual({ kind: 'count', count: 3 })
     expect(companyRoomBadge(room('a', { unreadNotifications: 3, highlights: 1 }))).toEqual({ kind: 'mention', count: 3 })
     expect(companyRoomBadge(room('a', { unread: true }))).toEqual({ kind: 'dot', tone: 'activity' })
-    expect(companyRoomBadge(room('a', { muted: true, unreadNotifications: 4 }))).toEqual({ kind: 'dot', tone: 'activity' })
+    // Mattermost's muted channel: ordinary messages add no weight (only a direct mention badges).
+    expect(companyRoomBadge(room('a', { muted: true, unreadNotifications: 4 }))).toBeNull()
   })
 
   it('sums a company, ignores other companies, personal rooms and rooms not joined', () => {
@@ -88,5 +89,12 @@ describe('palette channels are scoped to the active company', () => {
     // Another company's directory never lets this company's rooms in, and vice versa.
     expect(ids('c1', ['!b1:test'])).toEqual([])
     expect(ids(undefined, ['!a1:test', '!b1:test'])).toEqual([])
+  })
+
+  it("draws a muted channel as Mattermost does: no weight for chatter, a badge for a direct mention", () => {
+    expect(companyRoomBadge(room('m', { muted: true, unread: true, unreadNotifications: 7 }))).toBeNull()
+    expect(companyRoomBadge(room('m', { muted: true, unread: true, highlights: 2 }))).toEqual({ kind: 'mention', count: 2 })
+    expect(companyRoomBadge(room('m', { muted: true, markedUnread: true }))).toEqual({ kind: 'dot', tone: 'marked' })
+    expect(companyRoomBadge(room('n', { unread: true }))).toEqual({ kind: 'dot', tone: 'activity' })
   })
 })

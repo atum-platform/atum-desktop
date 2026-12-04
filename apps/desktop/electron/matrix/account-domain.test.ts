@@ -5,12 +5,18 @@ import path from 'node:path'
 import * as oidc from 'openid-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { APP_CATALOG_PROFILE } from '../../shared/app-catalog'
+import { ACME, botApp, botAppWire } from '../../shared/app-catalog.test-support'
+import { APP_INTAKE_DIRECT_PROFILE } from '../../shared/app-intake'
+import { REMOTE_APP_MANIFEST_PROFILE } from '../../shared/app-view/protocol'
+import intakeWire from '../../shared/fixtures/app-intake-direct-v1.json'
 import { isDefinitiveCompanyRefusal } from '../../shared/matrix-company-team-space'
 import { EncryptedStore } from '../encrypted-store'
 
 import { MatrixAccount, type MatrixAccountHooks } from './account'
 import { MatrixAgentContent } from './agent-content'
 import { MatrixAgentRuntime } from './agent-runtime'
+import { appBotIntake, createIntakeDialogLifetime, projectAppIntakeSetup, readAppIntakeSetup } from './app-bots/intake'
 import { authorizeNative, type NativeGrant } from './authorization'
 import { matrixConfigurationKey, parseMatrixConfig } from './config'
 import { MatrixContinuousListening } from './continuous-listening'
@@ -671,13 +677,15 @@ describe('Matrix app resource authority', () => {
   it('uses the domain bearer for fixed app intake reads and one-shot submissions', async () => {
     const { account } = fixture()
     const status = { complete: false, missing: ['preferred_name'], fields: [{ name: 'preferred_name', type: 'text' }] }
+    const { catalog, draft } = legacyMoonIntake()
     const fetcher = vi.fn()
       .mockResolvedValueOnce(Response.json(status))
+      .mockResolvedValueOnce(Response.json(catalog))
       .mockResolvedValueOnce(Response.json({ complete: true, missing: [], fields: [] }))
     vi.stubGlobal('fetch', fetcher)
 
     await expect(account.appIntakeRequest('moon', 'read')).resolves.toEqual(status)
-    await expect(account.appIntakeRequest('moon', 'submit', { preferred_name: 'Minh' })).resolves.toMatchObject({ complete: true })
+    await expect(account.appIntakeRequest('moon', 'submit', { preferred_name: 'Minh' }, draft)).resolves.toMatchObject({ complete: true })
 
     expect(fetcher).toHaveBeenNthCalledWith(
       1,
@@ -689,7 +697,7 @@ describe('Matrix app resource authority', () => {
       })
     )
     expect(fetcher).toHaveBeenNthCalledWith(
-      2,
+      3,
       'https://api.test/apps/moon/bot/intake',
       expect.objectContaining({
         method: 'POST',
@@ -705,17 +713,19 @@ describe('Matrix app resource authority', () => {
 
     await expect(account.appIntakeRequest('../moon', 'read')).rejects.toThrow('matrix_app_invalid')
     await expect(account.appIntakeRequest('moon', 'submit', {})).rejects.toMatchObject({ code: 'intake_values_invalid' })
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(fetcher).toHaveBeenCalledTimes(3)
   })
   it('keeps only a validated field name from an app intake rejection', async () => {
     const { account } = fixture()
-    const fetcher = vi.fn(async () => Response.json(
-      { error: { code: 'upstream_copy_must_not_escape' }, field: 'preferred_name' },
-      { status: 400 }
-    ))
+    const { catalog, draft } = legacyMoonIntake()
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json(catalog))
+      .mockResolvedValueOnce(Response.json(
+        { error: { code: 'upstream_copy_must_not_escape' }, field: 'preferred_name' }, { status: 400 }
+      ))
     vi.stubGlobal('fetch', fetcher)
 
-    await expect(account.appIntakeRequest('moon', 'submit', { preferred_name: 'Minh' })).rejects.toMatchObject({
+    await expect(account.appIntakeRequest('moon', 'submit', { preferred_name: 'Minh' }, draft)).rejects.toMatchObject({
       code: 'app_surface_request_failed',
       details: { field: 'preferred_name' }
     })
@@ -4867,4 +4877,344 @@ describe('a cloud-only agent never creates a local executor', () => {
     await expect(f.account.enrollApp(riverApp, true)).resolves.toMatchObject({ identity: { userId: '@river:test' } })
     expect(requestEnrollment).toHaveBeenCalledOnce()
   })
+})
+
+function legacyMoonIntake(profile?: string, versionId = moonApp.appVersionId) {
+  const seed = { ...ACME, slug: moonApp.slug, appId: moonApp.appId, versionId }
+  const catalog = {
+    profile: APP_CATALOG_PROFILE,
+    apps: [botAppWire(seed, profile ? { intake_profile: profile } : {})]
+  }
+  const draft = { appId: moonApp.appId, appVersionId: moonApp.appVersionId, current: () => true }
+  return { catalog, draft }
+}
+
+describe('provider-owned intake v1', () => {
+  const profile = APP_INTAKE_DIRECT_PROFILE
+  const origin = intakeWire.authority_response.origin
+  const now = Date.parse(intakeWire.authority_response.issued_at) + 60_000
+  const botUrl = (slug: string) => `https://api.test/apps/${slug}/bot`
+  const response = (value: unknown, status = 200) => Response.json(value, { status })
+
+  function intakeFixture(alternate = false) {
+    const { account } = fixture()
+    const form = alternate ? intakeWire.alternate_form : intakeWire.moon_form
+    const slug = alternate ? 'acme' : 'moon'
+    const providerOrigin = alternate ? 'https://acme.example' : origin
+    const app = botApp({ ...ACME, slug, versionId: form.binding.app_version_id }, { intake_profile: profile })
+    const authority = { ...intakeWire.authority_response, binding: form.binding, origin: providerOrigin }
+    const target = { appVersionId: app.app_version_id, profile, locale: form.locale }
+    const setup = { ...intakeWire.setup_responses[2], app_version_id: app.app_version_id }
+    const consent = {
+      profile: 'atum.app-bot-status/1',
+      consent: { state: 'accepted', disclosure_version: 1 },
+      link: { state: 'linked', ready: true, available: true }
+    }
+    const manifest = {
+      profile: 'atum.app-workspace/1',
+      web_origin: providerOrigin,
+      manifest: {
+        profile: REMOTE_APP_MANIFEST_PROFILE, intake_profile: profile,
+        app: { id: app.app_id, slug, app_version_id: app.app_version_id }
+      }
+    }
+    const current = vi.fn(() => true)
+    const start = vi.fn(async () => intakeWire.room_response.room_id)
+    const open = vi.fn(async () => {})
+    const port = { account, app, accountResource: config.domain.resource, current, start, open }
+    const fetcher = vi.fn(async (url: string, _init: RequestInit): Promise<Response> => {
+      if (url === `${botUrl(slug)}/intake/setup`) { return response(setup) }
+      if (url === botUrl(slug)) { return response(consent) }
+      if (url === `https://api.test/apps/${slug}/manifest`) { return response(manifest) }
+      if (url === `${botUrl(slug)}/intake/authority`) { return response(authority) }
+      if (url === `${providerOrigin}/api/atum/native-intake/v1`) { return response(form) }
+      throw new Error('Unexpected intake request')
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    return { port, account, fetcher, form, target, authority, consent, manifest, setup, clock }
+  }
+
+  afterEach(() => vi.restoreAllMocks())
+
+  it('reads connect, waiting and the current ready link without requesting authority', async () => {
+    const { port, target, fetcher } = intakeFixture()
+    for (const setup of intakeWire.setup_responses) {
+      fetcher.mockResolvedValueOnce(response(setup))
+      await expect(readAppIntakeSetup(port, target)).resolves.toEqual({
+        state: setup.state, initiationId: setup.initiation_id ?? null
+      })
+    }
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(3).fill(`${botUrl('moon')}/intake/setup`))
+    const relink = { ...intakeWire.setup_responses[2], initiation_id: '1486eb7e-4370-4dbf-9c01-bbb30748f0d6' }
+    fetcher.mockResolvedValueOnce(response(relink))
+    await expect(readAppIntakeSetup(port, target)).resolves.toMatchObject({ initiationId: relink.initiation_id })
+  })
+
+  it.each(['close', 'navigate'] as const)('sends no answer POST when the dialog %s occurs during the pre-submit GET', async action => {
+    const { port, target, fetcher } = intakeFixture()
+    const first = await appBotIntake(port, target)
+    const lifetime = createIntakeDialogLifetime()
+    const id = intakeWire.room_pending_recovery.first_start.requestId
+    const initialRoom = '!initial:test'
+    let room = initialRoom
+    lifetime.begin(1, port.app.app_id, initialRoom, id)
+    const current = () => lifetime.current(1, port.app.app_id, initialRoom, id)
+    const getStarted = deferred<void>()
+    const providerRead = deferred<Response>()
+    const routedFetch = fetcher.getMockImplementation()!
+    fetcher.mockImplementation((url, init) => {
+      if (url.startsWith(origin) && init.method === 'GET') {
+        getStarted.resolve()
+        return providerRead.promise
+      }
+      return routedFetch(url, init)
+    })
+    const submitted = appBotIntake({ ...port, current, canSubmit: () => current() && room === initialRoom }, target, {
+      draft: first.draft, values: intakeWire.provider_submission.values
+    })
+
+    await getStarted.promise
+    if (action === 'close') {
+      lifetime.cancel(1, id)
+      // Reopening creates a different lifetime and cannot revive the closed request.
+      lifetime.begin(1, port.app.app_id, initialRoom, intakeWire.room_pending_recovery.new_start.requestId)
+    } else {
+      room = '!other:test'
+    }
+    providerRead.resolve(response(intakeWire.moon_form))
+
+    await expect(submitted).rejects.toMatchObject({ code: 'app_surface_cancelled' })
+    expect(fetcher.mock.calls.filter(([url, init]) => url.startsWith(origin) && init.method === 'POST')).toEqual([])
+    expect(fetcher.mock.calls.some(([, init]) => String(init.body ?? '').includes('Test Moon'))).toBe(false)
+  })
+
+  it('projects distinct ready links and refuses an old ready-link key before provider traffic', async () => {
+    const { port, target, fetcher, setup } = intakeFixture()
+    const first = projectAppIntakeSetup(await readAppIntakeSetup(port, target))
+    expect(first.state).toBe('ready')
+    if (first.state !== 'ready') {
+      throw new Error('fixture must have a ready link')
+    }
+
+    setup.initiation_id = intakeWire.room_pending_recovery.new_start.requestId
+    const next = projectAppIntakeSetup(await readAppIntakeSetup(port, target))
+    expect(next).toMatchObject({ state: 'ready', linkKey: expect.any(String) })
+    expect(next).not.toEqual(first)
+    expect(JSON.stringify(next)).not.toContain(setup.initiation_id)
+
+    await expect(appBotIntake(port, { ...target, linkKey: first.linkKey })).rejects.toMatchObject({
+      code: 'app_intake_link_changed'
+    })
+    expect(fetcher.mock.calls.every(([url]) => url.endsWith('/intake/setup'))).toBe(true)
+  })
+
+  it('writes fixture answers only to the verified provider, then starts and redeems the same receipt', async () => {
+    const { port, target, fetcher, authority } = intakeFixture()
+    const form = await appBotIntake(port, target)
+    expect(form.fields.map(({ name, required }) => [name, required])).toEqual(
+      intakeWire.moon_form.fields.map(({ name, required }) => [name, required])
+    )
+    const routedFetch = fetcher.getMockImplementation()!
+    let completions = 0
+    fetcher.mockImplementation(async (url, init) => {
+      if (url === `${origin}/api/atum/native-intake/v1` && init.method === 'POST') {
+        return response(intakeWire.provider_complete)
+      }
+      if (url === `${botUrl('moon')}/intake/complete`) {
+        return ++completions === 1 ? response(intakeWire.room_pending, 409) : response(intakeWire.room_response)
+      }
+      return routedFetch(url, init)
+    })
+    await expect(appBotIntake(port, target, { draft: form.draft, values: intakeWire.provider_submission.values }))
+      .resolves.toEqual({ complete: true, fields: [] })
+
+    const provider = fetcher.mock.calls.filter(([url]) => url.startsWith(origin))
+    const atum = fetcher.mock.calls.filter(([url]) => url.startsWith(config.domain.resource))
+    for (const [, init] of provider) {
+      expect(init).toMatchObject({ redirect: 'error', headers: {
+        Authorization: `Bearer ${authority.token}`, 'Accept-Language': 'vi'
+      } })
+    }
+    for (const [, init] of atum) {
+      expect(init).toMatchObject({ redirect: 'error', headers: { Authorization: 'Bearer domain-access' } })
+      expect(init.body ?? '').not.toContain('Test Moon')
+      expect(init.body ?? '').not.toContain(authority.token)
+    }
+    expect(JSON.parse(String(provider.find(([, init]) => init.method === 'POST')?.[1].body)))
+      .toEqual(intakeWire.provider_submission)
+    expect(atum.find(([url]) => url.endsWith('/manifest'))?.[1].headers)
+      .toMatchObject({ 'Atum-App-Intake-Profile': profile })
+    expect(JSON.parse(String(atum.find(([url]) => url.endsWith('/authority'))?.[1].body)))
+      .toEqual(intakeWire.authority_request)
+    expect(atum.filter(([url]) => url.endsWith('/complete')).map(([, init]) => JSON.parse(String(init.body))))
+      .toEqual([intakeWire.provider_attestation, intakeWire.room_pending_recovery.redeem_after_start])
+    // The Start adapter journals by intake session and generates an independent wire UUID.
+    expect(port.start).toHaveBeenCalledExactlyOnceWith(authority.binding.session_id)
+    expect(port.open).not.toHaveBeenCalled()
+  })
+
+  it('projects the alternate manifest fields and stops if a relink changed the session', async () => {
+    const { port, target, fetcher, form, authority, setup } = intakeFixture(true)
+    const initial = await appBotIntake(port, target)
+    expect(initial.fields).toMatchObject([
+      { name: 'focus', label: 'What would you like to focus on?', options: [
+        { value: 'study', label: 'Study' }, { value: 'rest', label: 'Rest' }
+      ] },
+      { name: 'daily_time', required: false }
+    ])
+
+    authority.binding = {
+      ...form.binding, link_epoch: form.binding.link_epoch + 1,
+      initiation_id: '1486eb7e-4370-4dbf-9c01-bbb30748f0d6', session_id: '0898cb5c-f625-46eb-8284-5509dff56d1e'
+    }
+    setup.initiation_id = authority.binding.initiation_id
+    const routedFetch = fetcher.getMockImplementation()!
+    fetcher.mockImplementation((url, init) => url.startsWith(authority.origin)
+      ? Promise.resolve(response({ ...form, binding: authority.binding }))
+      : routedFetch(url, init))
+    const result = await appBotIntake(port, target, { draft: initial.draft, values: { focus: 'study' } })
+    expect(result.draft?.sessionId).toEqual(authority.binding.session_id)
+    expect(fetcher.mock.calls.some(([url]) => url === `${authority.origin}/api/atum/native-intake/v1`)).toBe(true)
+    expect(fetcher.mock.calls.some(([url, init]) => url.startsWith(authority.origin) && init.method === 'POST')).toBe(false)
+  })
+
+  it('uses a changed schema and a bounded field refusal without returning raw provider copy', async () => {
+    const { port, target, fetcher } = intakeFixture()
+    const first = await appBotIntake(port, target)
+    let outcome = response(intakeWire.moon_schema_changed, 409)
+    const routedFetch = fetcher.getMockImplementation()!
+    fetcher.mockImplementation((url, init) => {
+      if (url.startsWith(origin) && init.method === 'POST') { return Promise.resolve(outcome) }
+      return routedFetch(url, init)
+    })
+    const submission = { draft: first.draft, values: intakeWire.provider_submission.values }
+    const changed = await appBotIntake(port, target, submission)
+    expect(changed.draft?.schemaRevision).toBe(intakeWire.moon_schema_changed.schema_revision)
+    expect(changed.fields.at(-1)?.options.at(-1)?.value).toBe('unspecified')
+    outcome = response({ ...intakeWire.provider_validation_error, message: 'raw provider message' }, 400)
+    await expect(appBotIntake(port, target, submission)).rejects.toMatchObject({
+      code: 'intake_values_invalid', details: { field: 'dob' }
+    })
+  })
+
+  it('reissues an expired grant and reconciles the saved form after a lost response', async () => {
+    const { port, target, fetcher, authority, clock } = intakeFixture()
+    const initial = await appBotIntake(port, target)
+    let saved = false
+    const routedFetch = fetcher.getMockImplementation()!
+    fetcher.mockImplementation(async (url, init) => {
+      if (url.startsWith(origin) && init.method === 'POST') {
+        saved = true
+        throw new Error('Lost response')
+      }
+      if (url.startsWith(origin) && saved) { return response(intakeWire.provider_complete) }
+      if (url.endsWith('/complete')) { return response(intakeWire.room_response) }
+      return routedFetch(url, init)
+    })
+    const submission = { draft: initial.draft, values: intakeWire.provider_submission.values }
+    await expect(appBotIntake(port, target, submission)).rejects.toThrow('Lost response')
+    const afterExpiry = Date.parse(authority.expires_at) + 1000
+    clock.mockReturnValue(afterExpiry)
+    authority.issued_at = new Date(afterExpiry).toISOString()
+    authority.expires_at = new Date(afterExpiry + 300_000).toISOString()
+    authority.token = 'C'.repeat(42) + 'A'
+    await expect(appBotIntake(port, target, submission)).resolves.toMatchObject({ complete: true })
+    expect(fetcher.mock.calls.filter(([url, init]) => url.startsWith(origin) && init.method === 'POST')).toHaveLength(1)
+    expect(port.start).not.toHaveBeenCalled()
+    expect(port.open).toHaveBeenCalledExactlyOnceWith(intakeWire.room_response.room_id)
+  })
+
+  it.each(['consent', 'origin', 'api-host', 'expired', 'unsupported', 'account switch', 'redirect'] as const)(
+    'stops the direct attempt on %s before sending answers', async refusal => {
+      const { port, target, fetcher, authority, consent, manifest, clock } = intakeFixture()
+      const initial = await appBotIntake(port, target)
+      const routedFetch = fetcher.getMockImplementation()!
+      fetcher.mockClear()
+      if (refusal === 'consent') { consent.consent.state = 'required' }
+      if (refusal === 'origin') { authority.origin = 'https://other.test' }
+      if (refusal === 'api-host') {
+        manifest.web_origin = 'https://api.test:9090'
+        authority.origin = manifest.web_origin
+      }
+      if (refusal === 'expired') { clock.mockReturnValue(Date.parse(authority.expires_at)) }
+      if (refusal === 'unsupported') {
+        port.app.intake_profile = 'atum.app-intake-direct/2'
+        target.profile = 'atum.app-intake-direct/2' as typeof profile
+      }
+      fetcher.mockImplementation(async (url, init) => {
+        if (url.startsWith(origin)) {
+          if (refusal === 'account switch') { port.current.mockReturnValue(false) }
+          if (refusal === 'redirect') {
+            expect(init.redirect).toBe('error')
+            throw new TypeError('Redirect refused')
+          }
+        }
+        return routedFetch(url, init)
+      })
+
+      await expect(appBotIntake(port, target, { draft: initial.draft, values: intakeWire.provider_submission.values })).rejects.toThrow()
+      expect(fetcher.mock.calls.some(([, init]) => String(init.body ?? '').includes('Test Moon'))).toBe(false)
+      expect(fetcher.mock.calls.some(([url]) => url.endsWith('/bot/intake'))).toBe(false)
+    }
+  )
+
+  it('cancels a legacy answer while the authenticated catalog refresh is in flight', async () => {
+    const { account } = fixture()
+    const { catalog, draft } = legacyMoonIntake()
+    const sent = deferred<void>()
+    const catalogRead = deferred<Response>()
+    const lifetime = createIntakeDialogLifetime()
+    const id = intakeWire.room_pending_recovery.first_start.requestId
+    const room = '!intake:test'
+    lifetime.begin(1, draft.appId, room, id)
+    const fetcher = vi.fn(async () => {
+      sent.resolve()
+      return catalogRead.promise
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const submitted = account.appIntakeRequest('moon', 'submit', { preferred_name: 'Synthetic' }, {
+      ...draft, current: () => lifetime.current(1, draft.appId, room, id)
+    })
+
+    await sent.promise
+    lifetime.cancel(1, id)
+    catalogRead.resolve(response(catalog))
+
+    await expect(submitted).rejects.toMatchObject({ code: 'app_surface_cancelled' })
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.test/apps', expect.objectContaining({ method: 'GET' }))
+  })
+
+  it('rechecks a legacy retry after an ambiguous write and sends no second answer when direct intake activated', async () => {
+    const { account } = fixture()
+    const legacy = legacyMoonIntake()
+    const direct = legacyMoonIntake(profile)
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(response(legacy.catalog))
+      .mockRejectedValueOnce(new Error('Lost legacy response'))
+      .mockResolvedValueOnce(response(direct.catalog))
+    vi.stubGlobal('fetch', fetcher)
+    const answers = { preferred_name: 'Legacy synthetic answer' }
+
+    await expect(account.appIntakeRequest('moon', 'submit', answers, legacy.draft)).rejects.toThrow('Lost legacy response')
+    await expect(account.appIntakeRequest('moon', 'submit', answers, legacy.draft))
+      .rejects.toMatchObject({ code: 'app_surface_cancelled' })
+    expect(fetcher.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+      ['https://api.test/apps', 'GET'],
+      ['https://api.test/apps/moon/bot/intake', 'POST'],
+      ['https://api.test/apps', 'GET']
+    ])
+  })
+
+  it.each([profile, 'atum.app-intake-direct/2', undefined])(
+    'blocks a stale legacy draft before Atum receives answers after activation or version change (%s)', async active => {
+      const { account } = fixture()
+      const { catalog, draft } = legacyMoonIntake(active, active ? moonApp.appVersionId : ACME.versionId)
+      const fetcher = vi.fn(async () => response(catalog))
+      vi.stubGlobal('fetch', fetcher)
+      await expect(account.appIntakeRequest('moon', 'submit', { preferred_name: 'Legacy synthetic answer' }, draft))
+        .rejects.toMatchObject({ code: 'app_surface_cancelled' })
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.test/apps', expect.objectContaining({ method: 'GET' }))
+    }
+  )
 })

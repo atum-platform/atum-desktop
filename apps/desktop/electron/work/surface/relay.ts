@@ -4,10 +4,12 @@ import type { WorkAgentPlans } from '../../../shared/matrix-work'
 import {
   WORK_RELAY_EFFORTS,
   WORK_RELAY_PLANS,
+  type WorkPlanModel,
   type WorkRelayEffort,
   type WorkRelayMachine,
   workRelayMachineKind,
-  type WorkRelayPlan
+  type WorkRelayPlan,
+  type WorkRelaySelection
 } from '../../../shared/matrix-work-relay'
 
 import { WorkRelaySelectionSchema, type WorkSubscriptionState } from './plan-contract'
@@ -76,7 +78,7 @@ export function createOwnerRelay(
     const consent = createWorkConsentClient(options)
     const rows = await Promise.all(WORK_RELAY_PLANS.map(async plan => {
       try {
-        return [plan, await consent.read(plan)] as const
+        return [plan, await consent.read(plan, plan !== 'opencode-go')] as const
       } catch {
         return undefined
       }
@@ -120,7 +122,7 @@ export function createOwnerRelay(
       }
 
       return {
-        ...withAccountModels(catalog, account, machines),
+        ...withAccountModels(catalog, account, machines, selection),
         selectionRevision,
         selection: selection && { ...selection, revision: selectionRevision },
         ...(machines && Object.keys(machines).length ? { machines } : {}),
@@ -132,19 +134,29 @@ export function createOwnerRelay(
       const { options } = await ownerOptions()
       const call = deviceServiceCall(options)
 
-      const write = async (revision: number) => WorkRelaySelectionSchema.parse(
-        await call('work_selection_set', {
-          agentPrincipal: principal, expectedRevision: revision, selection: { provider: 'atum-work', plan, model, ...(effort ? { effort } : {}) }
-        })
-      )
+      const write = async (revision: number, deviceServiceId?: string | null) => {
+        const saved = WorkRelaySelectionSchema.parse(await call('work_selection_set', {
+          agentPrincipal: principal, expectedRevision: revision,
+          selection: { provider: 'atum-work', plan, model, ...(effort ? { effort } : {}),
+            ...(deviceServiceId === undefined ? {} : { deviceServiceId }) }
+        }))
+        if (saved.plan !== plan || saved.model !== model || saved.effort !== effort ||
+            saved.deviceServiceId !== (deviceServiceId ?? undefined)) {
+          throw new Error('work_selection_receipt_mismatch')
+        }
 
-      // An automatic choice may replace only what the onboarding pass observed.
+        return saved
+      }
+
+      // Onboarding writes only against the revision it observed, without retrying a newer choice.
       if (expectedRevision !== undefined) {return write(expectedRevision)}
 
-      const { revision } = await readSelection(call, principal)
+      const snapshot = await readSelection(call, principal)
+      const pin = snapshot.selection?.deviceServiceId
+      const deviceServiceId = pin ? (snapshot.selection?.plan === plan ? pin : null) : undefined
 
       try {
-        return await write(revision)
+        return await write(snapshot.revision, deviceServiceId)
       } catch (error) {
         // The selection write's only 409 is a revision conflict. A concurrent pick can win again.
         if (!(error instanceof Error && 'status' in error && error.status === 409)) {
@@ -153,42 +165,69 @@ export function createOwnerRelay(
 
         const latest = await readSelection(call, principal)
 
-        if (latest.revision === revision) {
+        if (latest.revision === snapshot.revision ||
+            latest.selection?.deviceServiceId !== pin ||
+            (pin && latest.selection?.plan !== snapshot.selection?.plan)) {
           throw error
         }
 
-        return write(latest.revision)
+        return write(latest.revision, deviceServiceId)
       }
     }
   }
 }
 
 /**
- * A plan another of the owner's Macs serves is a real choice even when this Mac lacks it: the
- * platform checks the pick against every Mac's facts (0540 `work_selection_set`). This Mac's own
- * catalog wins; another Mac's signed-in plan fills in what this Mac does not list.
+ * Keep every reachable model while retaining its device-specific observations. Automatic routing
+ * may use any consented Mac that serves a model, so only advertise levels they all support.
  */
 function withAccountModels(
   catalog: Omit<WorkAgentPlans, 'selection'>,
   account: ReadonlyMap<WorkRelayPlan, WorkSubscriptionState>,
-  machines: NonNullable<WorkAgentPlans['machines']>
+  machines: NonNullable<WorkAgentPlans['machines']>,
+  selection: Omit<WorkRelaySelection, 'revision'> | null
 ): Omit<WorkAgentPlans, 'selection'> {
   const plans = { ...catalog.plans }
 
   for (const plan of WORK_RELAY_PLANS) {
     const own = plans[plan]
-    const online = new Set(machines[plan]?.filter(machine => machine.online).map(machine => machine.id))
+    const serving = machines[plan] ?? []
+    const facts = new Map(account.get(plan)?.facts.map(fact => [fact.deviceServiceId, fact]))
+    const models = new Map((own?.models ?? []).map(model => [model.id, model]))
 
-    if ((own?.state === 'connected' && own.models?.length) || !online.size) {continue}
+    for (const machine of serving) {
+      if (!machine.online) {continue}
 
-    const models = (account.get(plan)?.facts ?? [])
-      .filter(fact => online.has(fact.deviceServiceId))
-      .flatMap(fact => fact.models ?? [])
-      .filter((model, index, all) => all.findIndex(each => each.id === model.id) === index)
-
-    if (models.length) {
-      plans[plan] = { state: 'connected', models }
+      for (const model of facts.get(machine.id)?.models ?? []) {
+        if (!models.has(model.id)) {models.set(model.id, model)}
+      }
     }
+    if (!models.size) {continue}
+
+    const eligible = serving.filter(machine => facts.get(machine.id)?.status !== 'disconnected')
+    const advertised = [...models.values()].map(({ id, displayName }): WorkPlanModel => {
+      const pinned = selection?.plan === plan ? selection.deviceServiceId : undefined
+      const candidates = eligible.flatMap(machine => {
+        if (pinned && machine.id !== pinned) {return []}
+        const catalog = facts.get(machine.id)?.models
+        if (pinned ? !catalog?.some(model => model.id === id) : catalog?.length && !catalog.some(model => model.id === id)) {
+          return []
+        }
+
+        const fact = catalog?.find(model => model.id === id)
+        const native = machine.thisMac ? own?.models?.find(model => model.id === id) : undefined
+
+        return [native ?? fact]
+      })
+      const efforts = candidates.length
+        ? WORK_RELAY_EFFORTS.filter(level => candidates.every(model => model?.efforts?.includes(level)))
+        : []
+      const defaultEffort = efforts.find(level => candidates.every(model => model?.defaultEffort === level))
+
+      return { id, displayName, ...(efforts.length ? { efforts } : {}), ...(defaultEffort ? { defaultEffort } : {}) }
+    })
+
+    plans[plan] = { state: 'connected', models: advertised }
   }
 
   return { ...catalog, plans }

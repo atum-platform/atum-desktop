@@ -368,6 +368,17 @@ describe('editing the description later', () => {
     await waitFor(() => expect(screen.getByRole('dialog').ownerDocument.activeElement).toBe(screen.getByLabelText('Name')))
   })
 
+  it('opens on the topic with the words /header typed, leaving the save to the person', async () => {
+    const mutate = vi.fn()
+    mount(details({ focusField: 'topic', mutate, prefill: 'Q4 launch' }))
+
+    const topic = screen.getByLabelText('Topic') as HTMLInputElement
+    await waitFor(() => expect(screen.getByRole('dialog').ownerDocument.activeElement).toBe(topic))
+    expect(topic.value).toBe('Q4 launch')
+    expect((screen.getByLabelText('Description') as HTMLInputElement).value).toBe('')
+    expect(mutate).not.toHaveBeenCalled()
+  })
+
   it('shows a reader the description, the default channel’s included, with nothing to edit', () => {
     mount(details({ abilities: NO_CHANNEL_ABILITIES, channel: view({ systemKey: 'default', purpose: '' }) }))
 

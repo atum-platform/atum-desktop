@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import type { FirstRunLabels } from '../../../shared/first-run-labels'
 import { firstRunPick, type FirstRunProvider } from '../../../shared/first-run-pick'
+import { WORK_RELAY_EFFORTS, type WorkPlanModel } from '../../../shared/matrix-work-relay'
 import { ACCOUNT_PLAN_PROVIDERS, type AccountPlanProvider, PLAN_PROVIDER_BY_INSTANCE } from '../plan-providers'
 
 import type { PlanCapabilities } from './plan-facts'
@@ -10,7 +11,36 @@ const modelId = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/u
 const modelLabel = /^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,119}$/u
 const MODEL_LIMIT = 16
 
-const nativeModel = z.object({ slug: z.string().regex(modelId), name: z.string(), isCustom: z.boolean() })
+const nativeModel = z.object({ slug: z.string().regex(modelId), name: z.string(), isCustom: z.boolean(), capabilities: z.unknown().optional() })
+const nativeEffort = z.object({
+  id: z.string(),
+  type: z.literal('select'),
+  currentValue: z.string().optional(),
+  options: z.array(z.object({ id: z.string(), isDefault: z.boolean().optional() }))
+})
+const nativeCapabilities = z.object({ optionDescriptors: z.array(z.unknown()).optional() })
+const effortOption: Record<Exclude<AccountPlanProvider, 'opencode-go'>, string> = {
+  codex: 'reasoningEffort', claude: 'effort', antigravity: 'thinking_level'
+}
+
+function modelEfforts(plan: AccountPlanProvider, capabilities: unknown): Pick<WorkPlanModel, 'efforts' | 'defaultEffort'> {
+  if (plan === 'opencode-go') {return {}}
+
+  const descriptors = nativeCapabilities.safeParse(capabilities).data?.optionDescriptors ?? []
+  for (const value of descriptors) {
+    const option = nativeEffort.safeParse(value).data
+    if (!option || option.id !== effortOption[plan]) {continue}
+
+    const efforts = WORK_RELAY_EFFORTS.filter(level => option.options.some(choice => choice.id === level))
+    if (!efforts.length) {return {}}
+    const preferred = option.options.find(choice => choice.isDefault)?.id ?? option.currentValue
+    const defaultEffort = efforts.find(level => level === preferred)
+
+    return { efforts, ...(defaultEffort ? { defaultEffort } : {}) }
+  }
+
+  return {}
+}
 
 const nativeProvider = z.object({
   instanceId: z.string(),
@@ -48,7 +78,7 @@ export function projectPlanCapabilities(
   log?: (plan: AccountPlanProvider, state: 'connected' | 'disconnected' | 'unknown', reason: string) => void
 ): PlanCapabilities {
   const result: PlanCapabilities = {}
-  const reasons: Partial<Record<AccountPlanProvider, string>> = {}
+  const reasons: Partial<Record<Exclude<AccountPlanProvider, 'opencode-go'>, string>> = {}
 
   for (const value of Array.isArray(providers) ? providers : []) {
     const parsed = nativeProvider.safeParse(value)
@@ -80,7 +110,7 @@ export function projectPlanCapabilities(
       continue
     }
 
-    const catalog = new Map<string, string>()
+    const catalog = new Map<string, WorkPlanModel>()
 
     for (const entry of models) {
       const model = nativeModel.safeParse(entry)
@@ -90,7 +120,10 @@ export function projectPlanCapabilities(
       const { slug, name } = model.data
 
       if (provider === 'opencode-go' && !/^opencode-go\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slug)) {continue}
-      catalog.set(slug, modelLabel.test(name) ? name : slug.slice(0, 120))
+      catalog.set(slug, {
+        id: slug, displayName: modelLabel.test(name) ? name : slug.slice(0, 120),
+        ...modelEfforts(provider, model.data.capabilities)
+      })
 
       if (catalog.size >= MODEL_LIMIT) {break}
     }
@@ -104,7 +137,7 @@ export function projectPlanCapabilities(
     // the last list while still reporting the login and refreshing the observation.
     result[provider] = {
       state: 'connected',
-      ...(catalog.size ? { models: [...catalog].map(([id, displayName]) => ({ id, displayName })) } : {})
+      ...(catalog.size ? { models: [...catalog.values()] } : {})
     }
     reasons[provider] = catalog.size ? 'native_authenticated' : 'catalog_pending'
   }

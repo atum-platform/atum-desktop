@@ -2,7 +2,7 @@ import { type AccountConnectionsView } from './account-connections'
 import type { FirstRunLabels } from './first-run-labels'
 import { WORK_RELAY_PLANS, type WorkRelayPlan } from './matrix-work-relay'
 import { WORK_RELAY_EFFORTS } from './matrix-work-relay'
-import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayLimit, WorkRelayMachine, WorkRelaySelection } from './matrix-work-relay'
+import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayLimit, WorkRelayMachine, WorkPlanModel, WorkRelaySelection } from './matrix-work-relay'
 
 /**
  * The Work surface (self-work slice A, lane DW): what the Matrix window may know about Work on this Mac.
@@ -69,7 +69,7 @@ export interface WorkAgentPlans {
   published: boolean
   plans: Partial<Record<WorkRelayPlan, {
     state: 'connected' | 'disconnected'
-    models?: readonly { id: string; displayName: string }[]
+    models?: readonly WorkPlanModel[]
   }>>
   /** Revision of the selection read, including an empty selection. Older bridges omit it. */
   selectionRevision?: number
@@ -122,7 +122,40 @@ export interface WorkSurfaceModeSnapshot { projectId: string; mode: 'work' | 'co
  * thread's right panel ('open' / 'closed'; absent while the view has none to offer), so its toggle sits on the
  * title bar's right as every screen's does.
  */
-export interface WorkSidebarSnapshot { open: boolean; edge: number; back?: boolean; forward?: boolean; rightPanel?: 'open' | 'closed' }
+export interface WorkSidebarSnapshot {
+  open: boolean
+  edge: number
+  back?: boolean
+  forward?: boolean
+  rightPanel?: 'open' | 'closed'
+  /** The open thread, so the title bar names it; null when none is open, absent from older views. */
+  thread?: WorkOpenThread | null
+}
+
+/** The open thread as the view reports it: its title, its project's name and its branch. */
+export interface WorkOpenThread { title: string; repo?: string; branch?: string }
+
+const THREAD_TEXT_MAX = 500
+
+/** A thread entry from the view: a title, then repo and branch when it has them. Anything else names no thread. */
+export function parseWorkOpenThread(value: unknown): WorkOpenThread | null {
+  if (!value || typeof value !== 'object') {
+    return null
+  }
+
+  const row = value as Record<string, unknown>
+  const text = (entry: unknown) => (typeof entry === 'string' && entry.length <= THREAD_TEXT_MAX ? entry.trim() : '')
+  const title = text(row.title)
+
+  if (!title) {
+    return null
+  }
+
+  const repo = text(row.repo)
+  const branch = text(row.branch)
+
+  return { title, ...(repo ? { repo } : {}), ...(branch ? { branch } : {}) }
+}
 
 /** A report from the view, or null when it is not one (the view is another origin's page). */
 export function parseWorkSidebar(value: unknown): WorkSidebarSnapshot | null {
@@ -143,7 +176,8 @@ export function parseWorkSidebar(value: unknown): WorkSidebarSnapshot | null {
         edge: Math.round(row.edge),
         ...(row.back ? { back: true } : {}),
         ...(row.forward ? { forward: true } : {}),
-        ...(row.rightPanel ? { rightPanel: row.rightPanel as 'open' | 'closed' } : {})
+        ...(row.rightPanel ? { rightPanel: row.rightPanel as 'open' | 'closed' } : {}),
+        ...(row.thread !== undefined ? { thread: parseWorkOpenThread(row.thread) } : {})
       }
     : null
 }

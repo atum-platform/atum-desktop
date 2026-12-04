@@ -20,6 +20,8 @@ import {
 } from '../../shared/matrix-pages'
 import { ATUM_SHELL_HEADER_HEIGHT } from '../atum-window-mode'
 
+import { mayFocusViewContents } from './window-focus'
+
 /** Runtime ownership stays in main.  `key` is opaque to this controller so
  * the composition root can bind it to account generation and executor state. */
 export interface Scope {
@@ -161,7 +163,12 @@ export class MatrixPagesController {
       this.guarded(() => {
         this.requireChat(event)
         const record = this.requireChatRecord(viewId)
-        record.contents.focus()
+
+        // The renderer asks whenever a page turns ready; on macOS focusing it activates Atum, so
+        // only while the window already has focus (window-focus.ts).
+        if (mayFocusViewContents(this.deps.window())) {
+          record.contents.focus()
+        }
 
         return { ok: true }
       })

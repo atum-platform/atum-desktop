@@ -152,7 +152,8 @@ describe('AgentPlaceFor', () => {
 })
 
 describe('the roster row', () => {
-  /** Owner 2026-11-29: the place icon sits at the row's bottom right, under the unread badge. */
+  /** Owner 2026-11-29: the place icon sits at the row's bottom right. Owner 2026-12-03: the time takes
+   * the top right and the unread badge drops back to the second line, just left of the icon. */
   const assistantRoom = (principal: string, extra: Partial<MatrixRoom> = {}): MatrixRoom => ({
     id: `!${principal}:test`,
     name: principal,
@@ -198,7 +199,7 @@ describe('the roster row', () => {
   /** The row's second line: the one holding its preview. */
   const secondLine = (row: HTMLElement) => row.querySelector('[data-roster-preview]')!.parentElement!
 
-  it('puts the place in the second line’s trailing slot, under the badge, after a preview that truncates', async () => {
+  it('puts the place in the second line’s trailing slot, after the badge and a preview that truncates', async () => {
     bridge(async () => plansFor(null, [mini]))
     const long = 'Three sources agree on the date, and the fourth one only disagrees about the time zone it was written in.'
     const view = roster(snapshot({ sky: { ...said(long), unreadNotifications: 3 }, mini: { ...said('Done.'), highlights: 1 } }))
@@ -210,19 +211,21 @@ describe('the roster row', () => {
       const line = secondLine(row(principal))
       const preview = line.querySelector('[data-roster-preview]')!
       const slot = line.querySelector('[data-roster-place]')!
-      // The trailing slot: last in the line, right after the preview, holding the icon.
+      const badge = row(principal).querySelector('[data-roster-unread]')!
+      // Telegram's pattern (owner 2026-12-03): the second line reads preview, badge, place. The
+      // trailing slot is last in the line and holds the icon; the badge sits right before it.
       expect(line.lastElementChild).toBe(slot)
-      expect(preview.nextElementSibling).toBe(slot)
+      expect(preview.nextElementSibling?.contains(badge)).toBe(true)
+      expect(slot.previousElementSibling?.contains(badge)).toBe(true)
       expect(slot.querySelector('[data-agent-place]')?.getAttribute('data-agent-place')).toBe('cloud')
       // The preview gives way and ends in an ellipsis; the slot never shrinks.
       expect(preview.className).toMatch(/\bmin-w-0\b/)
       expect(preview.className).toMatch(/\bflex-1\b/)
       expect(preview.className).toMatch(/\btruncate\b/)
       expect(slot.className).toMatch(/\bshrink-0\b/)
-      // The badge moved up beside the name; nothing but the place shares the preview's line.
-      const badge = row(principal).querySelector('[data-roster-unread]')!
-      expect(line.contains(badge)).toBe(false)
-      expect(line.previousElementSibling?.contains(badge)).toBe(true)
+      // The badge lives on the second line, not beside the name: the name line keeps the time's edge.
+      expect(line.contains(badge)).toBe(true)
+      expect(line.previousElementSibling?.contains(badge)).toBe(false)
     }
 
     expect(row('sky').querySelector('[data-roster-preview]')?.textContent).toBe(long)

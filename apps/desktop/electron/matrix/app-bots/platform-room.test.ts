@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { ACME, botApp } from '../../../shared/app-catalog.test-support'
+import intakeWire from '../../../shared/fixtures/app-intake-direct-v1.json'
 import type { MatrixSdkCommand } from '../../../shared/matrix'
 import type { AppBotDmOpened } from '../../../shared/matrix-app-bot-dm'
 
 import { localAppChatRoom, startAppChat } from './open-chat'
-import { appBotStartLogLine, platformAppChatRoom, type PlatformRoomPort } from './platform-room'
+import { appBotStartLogLine, createIntakeRoomStart, openVerifiedIntakeRoom, platformAppChatRoom, type PlatformRoomPort } from './platform-room'
 
 /**
  * The platform names the bot's chat (spec/canonical-room/v1.1). These tests run the real resolver
@@ -16,6 +17,7 @@ import { appBotStartLogLine, platformAppChatRoom, type PlatformRoomPort } from '
  * answered with the winner, and a request id cannot move to another app or candidate.
  */
 
+const recovery = intakeWire.room_pending_recovery
 const OWNER = '@owner:atumplatform.com'
 const app = botApp(ACME)
 const BOT = app.bot.user_id
@@ -352,6 +354,159 @@ function setup() {
 const settle = () => new Promise<void>(done => setTimeout(done, 0))
 
 describe('signed Bot API first contact', () => {
+  it('binds the Bot API room using one independent UUID across intake Start steps', async () => {
+    const { platform, a, resolver } = setup()
+    const botApiApp = botApp(ACME, {}, { transport_mode: 'bot_api' })
+    const requestId = recovery.new_start.requestId
+    const start = resolver(a, 'a', { canonicalOnly: true, requestId: () => requestId }, botApiApp)
+
+    await expect(start.resolve()).resolves.toMatchObject({ outcome: 'created' })
+    expect(platform.calls).toHaveLength(2)
+    expect(platform.calls.map(call => call.body.requestId)).toEqual([requestId, requestId])
+    expect(start.fallback).not.toHaveBeenCalled()
+  })
+
+  it('keeps the intake UUID across transport retries and rotates only after a terminal unavailable', async () => {
+    const { platform, a, resolver } = setup()
+    const botApiApp = botApp(ACME, {}, { transport_mode: 'bot_api' })
+    const binding = recovery.redeem_after_start.binding
+    const persisted = new Map<string, string>()
+    const store = {
+      getItem: (key: string) => persisted.get(key) ?? null,
+      setItem: (key: string, value: string) => { persisted.set(key, value) },
+      removeItem: (key: string) => { persisted.delete(key) }
+    }
+    const retry = () => createIntakeRoomStart(store)('account', botApiApp.app_id, binding.session_id, async requestId => {
+      const start = resolver(a, 'a', { canonicalOnly: true, requestId: () => requestId }, botApiApp)
+      return (await start.resolve()).roomId
+    })
+
+    // A terminal response ends the first independently identified attempt without reissuing it.
+    platform.unavailable = recovery.terminal_start_response.reason
+    await expect(retry()).rejects.toThrow('matrix_app_bot_resting')
+    expect(platform.calls).toHaveLength(1)
+    const first = platform.calls[0].body.requestId
+    expect(first).toMatch(/^[0-9a-f-]{36}$/u)
+    expect(first).not.toBe(binding.initiation_id)
+    expect(first).not.toBe(binding.session_id)
+
+    // A lost reply has no terminal meaning. Both dispatches of the new user attempt use its UUID.
+    platform.unavailable = undefined
+    platform.script = [new Error('lost response'), { status: 503 }]
+    await expect(retry()).rejects.toThrow('matrix_app_bot_resting')
+    expect(platform.calls).toHaveLength(3)
+    const fresh = platform.calls[1].body.requestId
+    expect(fresh).toMatch(/^[0-9a-f-]{36}$/u)
+    expect(fresh).not.toBe(first)
+    expect(fresh).not.toBe(binding.initiation_id)
+    expect(platform.calls[2].body.requestId).toBe(fresh)
+
+    // Recreating the starter mimics a restart. The continuation still uses the durable attempt.
+    await expect(retry()).resolves.toMatch(/^!room/)
+    expect(platform.calls.slice(3).map(call => call.body.requestId)).toEqual([fresh, fresh])
+  })
+
+  it('offers a different discovered candidate when reopening a rejected attempt', async () => {
+    const { world, platform, a, resolver } = setup()
+    const botApiApp = botApp(ACME, {}, { transport_mode: 'bot_api' })
+    const rejected = world.make({ creator: BOT })
+    a.pointer = rejected.id
+    const persisted = new Map<string, string>()
+    const store = {
+      getItem: (key: string) => persisted.get(key) ?? null,
+      setItem: (key: string, value: string) => { persisted.set(key, value) },
+      removeItem: (key: string) => { persisted.delete(key) }
+    }
+    const retry = () => createIntakeRoomStart(store)(
+      'account', botApiApp.app_id, recovery.redeem_after_start.binding.session_id,
+      async (requestId, candidates) => (await resolver(a, 'a', {
+        canonicalOnly: true, requestId: () => requestId, candidates
+      }, botApiApp).resolve()).roomId
+    )
+
+    platform.script = [() => undefined, new Error('lost recovery reply'), { status: 503 }]
+    await expect(retry()).rejects.toThrow('matrix_app_bot_resting')
+    expect(platform.calls.map(call => call.body.roomId)).toEqual([rejected.id, undefined, undefined])
+    const discovered = world.make()
+    a.pointer = discovered.id
+    await expect(retry()).resolves.toBe(discovered.id)
+    expect(platform.calls.map(call => call.body.roomId)).toEqual([rejected.id, undefined, undefined, discovered.id])
+    expect(new Set(platform.calls.map(call => call.body.requestId)).size).toBe(1)
+    expect(a.commands).not.toContain('makeAppBotDm')
+    expect(a.commands).not.toContain('openAppBotDm')
+  })
+
+  it('replays a journaled room after repeated binding failures and clears the journal on a new binding', async () => {
+    const { world, platform, a, resolver } = setup()
+    const botApiApp = botApp(ACME, {}, { transport_mode: 'bot_api' })
+    const rejected = world.make({ creator: BOT })
+    a.pointer = rejected.id
+    const session = recovery.redeem_after_start.binding.session_id
+    const persisted = new Map<string, string>()
+    const store = {
+      getItem: (key: string) => persisted.get(key) ?? null,
+      setItem: (key: string, value: string) => { persisted.set(key, value) },
+      removeItem: (key: string) => { persisted.delete(key) }
+    }
+    const reopen = (sessionId = session) => createIntakeRoomStart(store)(
+      'account', botApiApp.app_id, sessionId,
+      async (requestId, candidates) => (await resolver(a, 'a', {
+        canonicalOnly: true, requestId: () => requestId, candidates
+      }, botApiApp).resolve()).roomId
+    )
+
+    platform.script = [() => undefined, () => undefined, { status: 503 }, { status: 503 }]
+    await expect(reopen()).rejects.toThrow('matrix_app_bot_resting')
+    const candidate = a.pending!
+    const requestId = platform.calls[0].body.requestId
+    expect(candidate).toBeTruthy()
+    expect(candidate).not.toBe(rejected.id)
+    expect(platform.calls.map(call => call.body.roomId)).toEqual([rejected.id, undefined, candidate, candidate])
+
+    // Recreate the starter and simulate an SDK that sees only the rejected pointer.
+    a.pending = undefined
+    platform.script = [{ status: 503 }, { status: 503 }]
+    await expect(reopen()).rejects.toThrow('matrix_app_bot_resting')
+    await expect(reopen()).resolves.toBe(candidate)
+    expect(platform.calls.slice(4).map(call => call.body.roomId)).toEqual([candidate, candidate, candidate])
+    expect(platform.calls.every(call => call.body.requestId === requestId)).toBe(true)
+    expect(a.commands.filter(kind => kind === 'makeAppBotDm')).toHaveLength(1)
+
+    a.pointer = rejected.id
+    const nextBinding = intakeWire.alternate_form.binding.session_id
+    await expect(reopen(nextBinding)).resolves.toBe(candidate)
+    expect(platform.calls[7].body).toMatchObject({ roomId: rejected.id })
+    expect(platform.calls[7].body.requestId).not.toBe(requestId)
+
+    // Revisiting the former binding is a fresh attempt; its journal was replaced.
+    a.pointer = rejected.id
+    await expect(reopen()).resolves.toBe(candidate)
+    expect(platform.calls[9].body).toMatchObject({ roomId: rejected.id })
+    expect(platform.calls[9].body.requestId).not.toBe(requestId)
+    expect(a.commands.filter(kind => kind === 'makeAppBotDm')).toHaveLength(1)
+  })
+
+  it('uses the SDK to verify even an already selected intake room', async () => {
+    const { a, world } = setup()
+    const room = world.make({ encrypted: true })
+    a.selected = room.id
+
+    await expect(openVerifiedIntakeRoom(a.command, () => true, app.app_id, BOT, room.id))
+      .rejects.toThrow('matrix_app_bot_dm_encrypted')
+    expect(a.commands).toEqual(['findAppBotDm', 'openAppBotRoom'])
+  })
+
+  it.each([403, 404, 409, 503])('does not fall back from intake Start when the platform returns %s', async status => {
+    const { platform, a, resolver } = setup()
+    const botApiApp = botApp(ACME, {}, { transport_mode: 'bot_api' })
+    platform.script = [{ status }, { status }]
+    const start = resolver(a, 'a', { canonicalOnly: true, requestId: () => uuid('a', 55) }, botApiApp)
+
+    await expect(start.resolve()).rejects.toThrow('matrix_app_bot_')
+    expect(platform.calls).toHaveLength(status === 503 ? 2 : 1)
+    expect(start.fallback).not.toHaveBeenCalled()
+  })
+
   it('creates the ordinary direct room without calling the legacy bot/start route', async () => {
     const { world, platform, a, resolver } = setup()
     const botApiApp = botApp(ACME, {}, { transport_mode: 'bot_api' })

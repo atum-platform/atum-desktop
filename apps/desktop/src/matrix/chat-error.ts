@@ -18,7 +18,11 @@ export type MatrixChatFailure =
   | 'not_ready'
   | 'offline'
   | 'unsent_message_changed'
+  | 'send_connection_failed'
+  | 'send_server_limit'
   | 'too_long'
+  /** `@here` would name more people than one message carries: nothing went out, nobody was dropped. */
+  | 'too_many_mentions'
   | 'attachment_limit'
   | 'company_file_preparing'
   | 'company_file_denied'
@@ -44,6 +48,9 @@ export type MatrixChatFailure =
 /** The renderer's own refusal: a send reached the message box while the assistant is not
  * ready (starting, stopped or paused). Nothing went out; words from the box went back in it. */
 export const MATRIX_ASSISTANT_NOT_READY = 'matrix_assistant_not_ready'
+
+/** The renderer's own refusal: `@here` (with any named people) would name more than one message carries. */
+export const MATRIX_TOO_MANY_MENTIONS = 'matrix_too_many_mentions'
 
 /** The renderer's own refusal: a post reached the box of a channel the platform has archived. Nothing went out. */
 export const MATRIX_CHANNEL_ARCHIVED = 'matrix_channel_archived'
@@ -78,6 +85,14 @@ export function matrixChatFailure(cause: unknown, online = true): MatrixChatFail
     return 'unsent_message_changed'
   }
 
+  if (code === 'matrix_send_connection_failed') {
+    return 'send_connection_failed'
+  }
+
+  if (code === 'matrix_send_server_limit') {
+    return 'send_server_limit'
+  }
+
   if (code === 'matrix_agent_unavailable') {
     return 'agent_unavailable'
   }
@@ -88,6 +103,10 @@ export function matrixChatFailure(cause: unknown, online = true): MatrixChatFail
 
   if (code === 'matrix_message_too_long') {
     return 'too_long'
+  }
+
+  if (code === MATRIX_TOO_MANY_MENTIONS) {
+    return 'too_many_mentions'
   }
 
   if (code === 'matrix_attachment_limit') {
@@ -181,6 +200,14 @@ export function matrixChatFailureCopy(
     return copy.retryMessageUnavailable
   }
 
+  if (failure === 'send_connection_failed') {
+    return copy.retryMessageConnection
+  }
+
+  if (failure === 'send_server_limit') {
+    return copy.retryMessageServerLimit
+  }
+
   if (failure === 'founder_unready' || failure === 'founder_recipient_unready') {
     const founder = founderCopy(locale)
 
@@ -205,13 +232,14 @@ export function matrixChatFailureCopy(
     not_ready: copy.errorNotReady,
     offline: copy.errorOffline,
     too_long: copy.errorTooLong,
+    too_many_mentions: copy.errorTooManyMentions,
     attachment_limit: copy.errorAttachmentLimit,
     company_file_preparing: copy.companyFilePreparing,
     company_file_denied: copy.companyFileDenied,
     company_file_unsupported: copy.companyFileUnsupported,
     company_file_changed: copy.companyFileChanged,
     company_file_unavailable: copy.companyFileUnavailable
-  }[failure as 'busy' | 'generic' | 'agent_unavailable' | 'cloud_only' | 'not_ready' | 'offline' | 'too_long' | 'attachment_limit' | 'company_file_preparing'
+  }[failure as 'busy' | 'generic' | 'agent_unavailable' | 'cloud_only' | 'not_ready' | 'offline' | 'too_long' | 'too_many_mentions' | 'attachment_limit' | 'company_file_preparing'
     | 'company_file_denied' | 'company_file_unsupported' | 'company_file_changed' | 'company_file_unavailable']
 }
 

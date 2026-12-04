@@ -5,7 +5,7 @@ import type { MatrixCompanyRequest } from '../../../shared/matrix-company'
 
 import { $companyConversations, loadCompanyConversations } from './conversations-store'
 import { loadTeamSpaceDiscovery } from './discovery-store'
-import { requestTeamSpaceIntent } from './intents'
+import { $teamSpaceIntent, handOffTeamSpaceIntent, requestTeamSpaceIntent } from './intents'
 import { teamSpaceKey } from './keys'
 import {
   CHANNEL_IDS,
@@ -98,15 +98,16 @@ describe('a directory the platform refused no longer authorizes anything', () =>
     expect($companyConversations.get()[key]?.stale).toBeUndefined()
   })
 
-  it('closes the New message control the moment the authority is stale or gone, while a stale list stays readable', async () => {
+  it('closes the New message control and hides the rows the moment the authority is stale or gone', async () => {
     const source = platform({ conversationsOn: true, conversations: [withBao], channels: [general] })
     renderTeamSpace(source, { rooms: [conversationRoom(withBao.id)] })
     await row('Bảo')
     expect((await newMessage()).disabled).toBe(false)
 
+    // Review round 3: a stale list is pending validation, so it names nobody until a read succeeds.
     source.state.mutations.conversations = () => ({ ok: false, error: 'unavailable' })
     await act(() => load(source))
-    expect(await row('Bảo')).toBeTruthy()
+    await waitFor(() => expect(within(section()).queryByRole('button', { name: 'Open conversation with Bảo' })).toBeNull())
     expect((await newMessage()).disabled).toBe(true)
 
     source.state.mutations.conversations = () => ({ ok: false, error: 'denied' })
@@ -333,5 +334,154 @@ describe('a company switch fences every conversation flow', () => {
     rerenderTeamSpace(view, base, { ...props, preferredCompanyId: OTHER_COMPANY_ID })
     await waitFor(() => expect(document.querySelector('[data-matrix-company-title] h1')?.textContent).toBe('Beta Works'))
     expect(stillCurrent()).toBe(false)
+  })
+})
+
+describe('/msg and /join carry their words (review round 3)', () => {
+  it('/msg @someone words opens the existing direct message and sends the words there', async () => {
+    const command = vi.fn(async () => null)
+    window.atumMatrix = { command } as never
+    const source = platform({ conversationsOn: true, conversations: [withBao], channels: [general] })
+    const onOpenChannel = vi.fn(async () => {})
+    renderTeamSpace(source, { onOpenChannel, rooms: [conversationRoom(withBao.id)] })
+    await row('Bảo')
+
+    let taken: Promise<string> | undefined
+    act(() => { taken = handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Quick question' }) })
+    expect(await taken).toBe('taken')
+
+    await waitFor(() => expect(onOpenChannel).toHaveBeenCalledWith(conversationRoomId(withBao.id), expect.any(Function)))
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      kind: 'send', roomId: conversationRoomId(withBao.id), body: 'Quick question'
+    }))
+    Reflect.deleteProperty(window, 'atumMatrix')
+  })
+
+  it('/join name opens Browse channels searched for that name when the person is not in it', async () => {
+    const source = platform({ channels: [general] })
+    renderTeamSpace(source, { rooms: [channelRoom(general.id, general.name)] })
+    await screen.findByRole('button', { name: 'Open # general' })
+
+    act(() => requestTeamSpaceIntent({ kind: 'browse-channels', query: 'launch' }))
+
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect((within(dialog).getByRole('textbox') as HTMLInputElement).value).toBe('launch'))
+  })
+
+  it('/join name opens a channel the person is already in', async () => {
+    const onOpenChannel = vi.fn(async () => {})
+    renderTeamSpace(platform({ channels: [general] }), { onOpenChannel, rooms: [channelRoom(general.id, general.name)] })
+    await screen.findByRole('button', { name: 'Open # general' })
+
+    act(() => requestTeamSpaceIntent({ kind: 'browse-channels', query: 'general' }))
+
+    await waitFor(() => expect(onOpenChannel).toHaveBeenCalledWith('!general:atum.example', expect.any(Function)))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('/msg hands its words over once, one at a time (review rounds 4 to 7)', () => {
+  const notice = () => document.querySelector('[data-matrix-company-conversation-notice]')
+
+  afterEach(() => {
+    Reflect.deleteProperty(window, 'atumMatrix')
+  })
+
+  it('sends the words once New message opens a direct message that did not exist yet', async () => {
+    const command = vi.fn(async () => null)
+    window.atumMatrix = { command } as never
+    const source = platform({ conversationsOn: true, conversations: [], channels: [general] })
+    const created = CONVERSATION_IDS.next(1)
+    renderTeamSpace(source, { ...fast, rooms: [conversationRoom(created)] })
+    await sectionReady()
+
+    act(() => void handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Hello there' }))
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect((within(dialog).getByRole('button', { name: 'Start conversation' }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start conversation' }))
+
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'send', roomId: conversationRoomId(created), body: 'Hello there' }))
+  })
+
+  it('says the conversation is not ready when sending the taken words fails (nothing is put back in any box)', async () => {
+    const command = vi.fn(async () => { throw new Error('matrix_send_failed') })
+    window.atumMatrix = { command } as never
+    const source = platform({ conversationsOn: true, conversations: [withBao], channels: [general] })
+    renderTeamSpace(source, { onOpenChannel: vi.fn(async () => {}), rooms: [conversationRoom(withBao.id)] })
+    await row('Bảo')
+
+    act(() => void handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Quick question' }))
+
+    await waitFor(() => expect(notice()).not.toBeNull())
+  })
+
+  it('says the conversation is not ready when the direct message cannot be opened', async () => {
+    const source = platform({ conversationsOn: true, conversations: [withBao], channels: [general] })
+    renderTeamSpace(source, { onOpenChannel: vi.fn(async () => { throw new Error('matrix_room_missing') }), rooms: [conversationRoom(withBao.id)] })
+    await row('Bảo')
+
+    act(() => void handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Quick question' }))
+
+    await waitFor(() => expect(notice()).not.toBeNull())
+  })
+
+  it('refuses a second /msg as busy while the first waits for its conversation to open (review round 7)', async () => {
+    const command = vi.fn(async () => null)
+    window.atumMatrix = { command } as never
+    const source = platform({ conversationsOn: true, conversations: [withBao], channels: [general] })
+    let openBao: () => void = () => {}
+    const onOpenChannel = vi.fn((roomId: string) => roomId === conversationRoomId(withBao.id)
+      ? new Promise<void>(resolve => { openBao = resolve })
+      : Promise.resolve())
+    renderTeamSpace(source, { onOpenChannel, rooms: [conversationRoom(withBao.id)] })
+    await row('Bảo')
+
+    let first: Promise<string> | undefined
+    act(() => { first = handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'first' }) })
+    expect(await first).toBe('taken')
+    await waitFor(() => expect(onOpenChannel).toHaveBeenCalledWith(conversationRoomId(withBao.id), expect.any(Function)))
+
+    let second: Promise<string> | undefined
+    act(() => { second = handOffTeamSpaceIntent({ kind: 'new-message', handle: 'lan_nguyen', message: 'second' }) })
+    expect(await second).toBe('busy')
+
+    act(() => openBao())
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'send', roomId: conversationRoomId(withBao.id), body: 'first' }))
+    expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ body: 'second' }))
+  })
+
+  it('refuses the words when it cannot act on them, so the composer keeps them (review round 5)', async () => {
+    const off = platform({ channels: [general] })
+    renderTeamSpace(off, { ...fast, rooms: [] })
+    await screen.findByRole('button', { name: 'Open # general' })
+
+    let taken: Promise<string> | undefined
+    act(() => { taken = handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Hello there' }) })
+    expect(await taken).toBe('not_taken')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('refuses words for someone who is not in the company (review round 5)', async () => {
+    const source = platform({ conversationsOn: true, conversations: [], channels: [general] })
+    renderTeamSpace(source, { ...fast, rooms: [] })
+    await sectionReady()
+
+    let taken: Promise<string> | undefined
+    act(() => { taken = handOffTeamSpaceIntent({ kind: 'new-message', handle: 'nobody', message: 'Hello there' }) })
+    expect(await taken).toBe('not_taken')
+  })
+
+  it('nobody takes the words when no workspace answers in time, and a late answer cannot take them (review round 5)', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const taken = handOffTeamSpaceIntent({ kind: 'new-message', handle: 'bao', message: 'Hello there' }, 100)
+      const request = $teamSpaceIntent.get()
+      vi.advanceTimersByTime(100)
+      expect(await taken).toBe('not_taken')
+      expect(request?.settle?.('taken')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

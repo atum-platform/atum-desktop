@@ -539,7 +539,7 @@ describe('managed model loopback proxy', () => {
     })
   })
   it.each(['nguyet-thuc', 'nhat-thuc'] as const)(
-    'sends the default effort on %s when none was stored or the stored level is not offered',
+    'sends the default and forwards every offered level on %s',
     async chosen => {
       const upstream = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ id: 'ok' }))
       vi.stubGlobal('fetch', upstream)
@@ -550,11 +550,10 @@ describe('managed model loopback proxy', () => {
       await call(port, { body: JSON.stringify({ model: 'nguyet-thuc', messages: [] }) })
       expect(sent()).toEqual({ model: chosen, messages: [], reasoning_effort: MATRIX_DEFAULT_EFFORT })
 
-      // A level the picked model's list no longer holds is replaced, not dropped.
-      for (const stale of MATRIX_EFFORTS.filter(level => !MATRIX_MODEL_EFFORTS[chosen].includes(level))) {
-        effort = stale
+      for (const level of MATRIX_EFFORTS) {
+        effort = level
         await call(port, { body: JSON.stringify({ model: 'nguyet-thuc', messages: [], reasoning_effort: 'max' }) })
-        expect(sent()).toEqual({ model: chosen, messages: [], reasoning_effort: MATRIX_DEFAULT_EFFORT })
+        expect(sent()).toEqual({ model: chosen, messages: [], reasoning_effort: level })
       }
     }
   )
@@ -580,8 +579,8 @@ describe('managed model loopback proxy', () => {
     const sent = () => JSON.parse(Buffer.from(upstream.mock.calls.at(-1)![1].body as Uint8Array).toString())
 
     await call(port, { body: JSON.stringify({ model: 'nguyet-thuc', messages: [], reasoning_effort: 'max' }) })
-    // A stale stored level is replaced by the default, over whatever Hermes put there.
-    expect(sent()).toEqual({ model: 'nhat-thuc', messages: [], reasoning_effort: MATRIX_DEFAULT_EFFORT })
+    // The user's choice overrides a different reasoning level in the request.
+    expect(sent()).toEqual({ model: 'nhat-thuc', messages: [], reasoning_effort: 'high' })
 
     effort = 'medium'
     await call(port, { body: JSON.stringify({ model: 'nguyet-thuc', messages: [] }) })
@@ -637,9 +636,9 @@ describe('managed model loopback proxy', () => {
     })
     expect(sent()).toEqual({ model: 'hatch', messages: [] })
 
-    // The person's own turn still carries a level; a stale high becomes the default.
+    // The person's own turn still carries the selected level.
     await call(port, { body: JSON.stringify({ model: 'nguyet-thuc', messages: [] }) })
-    expect(sent()).toEqual({ model: 'nhat-thuc', messages: [], reasoning_effort: MATRIX_DEFAULT_EFFORT })
+    expect(sent()).toEqual({ model: 'nhat-thuc', messages: [], reasoning_effort: 'high' })
   })
   it('refuses browsers, a wrong or missing key, and every other route, without calling the gateway', async () => {
     const upstream = vi.fn()

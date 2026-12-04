@@ -171,10 +171,15 @@ export function privateCosJoinFailure(error: unknown): Error {
     `matrix_private_cos_join_request_failed:http=${status}:errcode=unknown`)
 }
 
-type MatrixSdkSendFailureCode = 'matrix_not_ready' | 'matrix_send_failed_pending'
+type MatrixSdkSendFailureCode =
+  | 'matrix_not_ready'
+  | 'matrix_send_failed_pending'
+  | 'matrix_send_connection_failed'
+  | 'matrix_send_server_limit'
 
 function isMatrixSdkSendFailureCode(value: unknown): value is MatrixSdkSendFailureCode {
-  return value === 'matrix_not_ready' || value === 'matrix_send_failed_pending'
+  return value === 'matrix_not_ready' || value === 'matrix_send_failed_pending' ||
+    value === 'matrix_send_connection_failed' || value === 'matrix_send_server_limit'
 }
 
 /** A send outcome established by Atum before the failure crosses the SDK seam. */

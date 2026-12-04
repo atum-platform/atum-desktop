@@ -421,6 +421,7 @@ export interface Translations {
       submit: string
       submitting: string
       submitFailed: string
+      schemaChanged: string
       close: string
     }
 

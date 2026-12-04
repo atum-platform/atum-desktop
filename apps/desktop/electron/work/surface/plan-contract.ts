@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { WORK_RELAY_EFFORTS, WORK_RELAY_PLANS } from '../../../shared/matrix-work-relay'
+import { WORK_RELAY_EFFORTS, WORK_RELAY_PLANS, type WorkPlanModel } from '../../../shared/matrix-work-relay'
 import { ACCOUNT_PLAN_PROVIDERS, type AccountPlanProvider } from '../plan-providers'
 
 const uuid = z.uuid()
@@ -12,6 +12,7 @@ export const WorkRelaySelectionSchema = z.object({
   model: z.string().min(1).max(200),
   // Read when the platform keeps a thinking level with the plan selection; absent is the model's default.
   effort: z.enum(WORK_RELAY_EFFORTS).optional(),
+  deviceServiceId: uuid.optional(),
   revision: positive
 }).strict()
 
@@ -57,8 +58,11 @@ export const WorkSubscriptionStateSchema = z
             displayName: z.string().min(1).max(64).optional(),
             models: z.array(z.object({
               id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/u),
-              displayName: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,119}$/u)
-            }).strict()).max(16).optional()
+              displayName: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,119}$/u),
+              efforts: z.array(z.enum(WORK_RELAY_EFFORTS)).min(1).max(WORK_RELAY_EFFORTS.length)
+                .refine(levels => new Set(levels).size === levels.length).optional(),
+              defaultEffort: z.enum(WORK_RELAY_EFFORTS).optional()
+            }).strict().refine(model => !model.defaultEffort || model.efforts?.includes(model.defaultEffort))).max(16).optional()
           })
           .strict()
       )
@@ -66,11 +70,6 @@ export const WorkSubscriptionStateSchema = z
   })
   .strict()
 export type WorkSubscriptionState = z.infer<typeof WorkSubscriptionStateSchema>
-
-export interface WorkPlanModel {
-  id: string
-  displayName: string
-}
 
 /** G9, `work_subscription_report`: native plan availability and its safe model catalog. */
 export interface WorkSubscriptionReport {

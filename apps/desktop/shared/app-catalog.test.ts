@@ -176,7 +176,17 @@ describe('app catalog parser', () => {
 
     expect(without).toMatchObject({ profile: 'atum.app-catalog/2', omissionsAuthoritative: true })
     expect(without.apps[0]).not.toHaveProperty('look')
+    expect(without.apps[0]).not.toHaveProperty('intake_profile')
     expect(JSON.stringify(without)).not.toContain('gravity-well')
+
+    for (const intake_profile of ['atum.app-intake-direct/1', 'atum.app-intake-direct/2']) {
+      const negotiated = parseAppCatalog({
+        profile: 'atum.app-catalog/2',
+        apps: [{ ...descriptor, intake_profile }],
+        omissions_authoritative: true
+      })
+      expect(negotiated.apps[0]?.intake_profile).toBe(intake_profile)
+    }
 
     const look = structuredClone(moonLook)
     look.publisher.app_id = river.app_id

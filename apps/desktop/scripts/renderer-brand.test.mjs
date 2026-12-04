@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
@@ -21,6 +21,19 @@ describe('desktop release branding', () => {
     assert.deepEqual(scanRendererScript(code, path, exceptions).map(hit => hit.value), ['Hermes ready', 'T3 Code'])
     assert.equal(scanRendererScript(code, () => 'src/other.ts', exceptions).length, 3)
     assert.equal(scanRendererScript(code, () => undefined, exceptions).length, 3)
+  })
+
+  it('checks the vendored picker and keeps its machine exceptions source-scoped', () => {
+    const source = 'vendor/t3-picker-kit/picker-kit.js'
+    const allowlist = JSON.parse(readFileSync(new URL('./renderer-brand-allowlist.json', import.meta.url), 'utf8'))
+    const code = readFileSync(new URL('../' + source, import.meta.url), 'utf8')
+    const oldHelp = 'Leave blank to let T3 Code spawn the server when needed.'
+    assert.deepEqual(scanRendererScript(code, () => source, allowlist), [])
+    assert.deepEqual(
+      scanRendererScript(JSON.stringify(oldHelp), () => source, allowlist).map(hit => hit.value),
+      [oldHelp]
+    )
+    assert.equal(scanRendererScript('"t3-launcher"', () => 'src/other.ts', allowlist).length, 1)
   })
 
   it('ignores a brand token that only a bundler content hash spells, and still checks the asset name', () => {

@@ -7,7 +7,7 @@ import type { AppDescriptor } from '../../../shared/app-catalog'
 import { decodeLookPack, type LookPackPublished } from '../../../shared/look-pack'
 import type { MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 
-import { resolveConversationLook } from './resolve-look'
+import { chatGlassStyle, resolveConversationLook } from './resolve-look'
 
 function publishedAcme(): LookPackPublished {
   return decodeLookPack({
@@ -117,7 +117,8 @@ it('projects a published v1 pack’s bubble colours and radii', () => {
     '--look-owner-radius-end': 'var(--ak-r-xs)',
     '--look-app-radius': 'var(--ak-r-xl)',
     '--look-app-radius-start': 'var(--ak-r-xs)',
-    '--look-accent': '#D8612F'
+    '--look-accent': '#D8612F',
+    '--look-glass': 'rgba(255, 255, 255, 0.12)'
   })
   expect(resolved.tokens).toMatchObject({
     fonts: { ui: 'be-vietnam-pro', body: 'literata' },
@@ -186,6 +187,8 @@ it('falls an unavailable selection back to this chat default and supports an exp
   expect(plain.pack).toBeNull()
   expect(plain.tokens).toEqual(moon.chat?.tokens)
   expect(plain.style['--look-base']).toBeUndefined()
+  // No ground, no glass: the composer keeps the window's own.
+  expect(plain.style['--look-glass']).toBeUndefined()
   expect(plain.style['--ak-bubble-own']).toBe('#F7F6F2')
   expect(plain.style['--look-accent']).toBe('#D8612F')
 })
@@ -213,4 +216,14 @@ it('renders an unknown app slug entirely from the frozen Acme data', () => {
   expect(chat.dataset.atumLookTone).toBe('dark')
   expect(chat.style.getPropertyValue('--look-base')).toBe('#172421')
   expect(chat.style.getPropertyValue('--look-accent')).toBe('#68D4C8')
+})
+
+it('gives the composer the phone’s glass over a ground: a light veil on a dark ground, Kit glass on a light one', () => {
+  const dark = chatGlassStyle('dark')
+  const light = chatGlassStyle('light')
+
+  // On a dark ground the art shows through a white veil; the Kit's grey dark plate is not used.
+  expect(dark['--look-glass']).toMatch(/^rgba\(255, 255, 255, 0\.\d+\)$/)
+  expect(dark['--look-glass']).not.toBe('var(--ak-glass)')
+  expect(light['--look-glass']).toBe('var(--ak-glass)')
 })

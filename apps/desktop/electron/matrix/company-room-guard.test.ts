@@ -390,6 +390,67 @@ describe('company channel diagnostics (OB1: a channel pane that stays empty)', (
     expect(confirmations.status({ ...real, companyChannel: undefined, roomType: undefined })).toBe('unclaimed')
   })
 
+  it('admits a room for bulk reads only on a recent, successful read (review round 3: owner-side admission)', async () => {
+    let answer: () => Promise<unknown> = async () => directory([{ channelId: CHANNEL, roomId: '!real:test' }])
+    let clock = 0
+    const confirmations = new CompanyChannelConfirmations({ read: () => answer(), changed: () => {}, now: () => clock })
+
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test')).toBe(false)
+    confirmations.activate(ME)
+    confirmations.view([room('!real:test')])
+    await settle()
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test')).toBe(true)
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!other:test')).toBe(false)
+
+    // Old (nothing re-read it for three refresh periods): pending, so nothing is admitted.
+    clock += 180_001
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test')).toBe(false)
+
+    // A failed re-read admits nothing either, unlike the projection, which quarantines the open room.
+    answer = async () => { throw new Error('unavailable') }
+    confirmations.view([room('!real:test')])
+    await settle()
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test')).toBe(false)
+  })
+
+  it('fences a bulk command: a confirmation from before it never admits, and a late older answer never wins (review round 4)', async () => {
+    let clock = 0
+    const pending: Array<(value: unknown) => void> = []
+    const read = vi.fn(() => new Promise(resolve => { pending.push(resolve) }))
+    const confirmations = new CompanyChannelConfirmations({ read, changed: () => {}, now: () => clock })
+
+    confirmations.activate(ME)
+    confirmations.view([room('!real:test')])
+    // Read 1 (from before the reconnect) is still in flight when a bulk command takes its fence: read 2.
+    const fenced = confirmations.fence(COMPANY)
+    expect(read).toHaveBeenCalledTimes(2)
+
+    // Read 2 answers first: the channel was withdrawn.
+    pending[1]!(directory([]))
+    const since = await fenced
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test', since)).toBe(false)
+
+    // Read 1 answers late, still listing the room: it started before read 2, so it never replaces it.
+    pending[0]!(directory([{ channelId: CHANNEL, roomId: '!real:test' }]))
+    await settle()
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test', since)).toBe(false)
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test')).toBe(false)
+
+    // A read that admits the room before a fence does not count for it; the fence's own read does.
+    const second = confirmations.fence(COMPANY)
+    pending[2]!(directory([{ channelId: CHANNEL, roomId: '!real:test' }]))
+    const after = await second
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test', after)).toBe(true)
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test', after + 1)).toBe(false)
+  })
+
+  it('a fence taken signed out admits nothing', async () => {
+    const confirmations = new CompanyChannelConfirmations({ read: async () => directory([{ channelId: CHANNEL, roomId: '!real:test' }]), changed: () => {} })
+    const since = await confirmations.fence(COMPANY)
+
+    expect(confirmations.listsCurrently(COMPANY, CHANNEL, '!real:test', since)).toBe(false)
+  })
+
   it('logs closed words only: never a room, company or channel id, never an error message', () => {
     expect(companyChannelSelectedLine('pending', 'invite')).toBe('[Matrix] company channel selected: projection=pending membership=invite')
     expect(companyChannelSelectedLine('confirmed', '!room:test')).toBe('[Matrix] company channel selected: projection=confirmed membership=none')

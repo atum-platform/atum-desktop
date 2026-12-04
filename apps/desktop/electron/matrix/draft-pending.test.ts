@@ -45,4 +45,27 @@ describe('durable pending Matrix drafts', () => {
     expect(deliver).toHaveBeenCalledExactlyOnceWith(command)
     expect(new EncryptedStore(file, safeStorage).keys('draft:')).toEqual([])
   })
+
+  it('never lets a version-checked clear replace words queued on this device (review round 4)', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'atum-drafts-'))
+    temporary.push(directory)
+    const file = join(directory, 'drafts.json')
+    const identity = { userId: '@owner:test', deviceId: 'MAC' }
+    const edit = { kind: 'draft' as const, identity, roomId: '!launch:test', text: 'Queued while offline' }
+    const clear = { kind: 'draft' as const, identity, roomId: '!launch:test', text: '', expectedUpdatedAt: 5 }
+    const drafts = new PendingMatrixDrafts(new EncryptedStore(file, safeStorage))
+
+    await drafts.submit(edit, async () => {throw new Error('matrix_sdk_unavailable')})
+    const deliver = vi.fn(async () => null)
+    await expect(drafts.submit(clear, deliver)).rejects.toThrow('matrix_draft_revision_conflict')
+    expect(deliver).not.toHaveBeenCalled()
+
+    // The queued words are still the ones delivered on the next ready edge.
+    await drafts.drain(identity, deliver)
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(edit)
+
+    // With nothing queued, the clear goes through as before.
+    await expect(drafts.submit(clear, deliver)).resolves.toEqual({ status: 'saved' })
+  })
 })
+

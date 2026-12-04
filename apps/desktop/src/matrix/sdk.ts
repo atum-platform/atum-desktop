@@ -1,6 +1,7 @@
 import { Attachment } from '@matrix-org/matrix-sdk-crypto-wasm'
 import {
   ClientEvent,
+  ConnectionError,
   ContentHelpers,
   createClient,
   Direction,
@@ -9,8 +10,10 @@ import {
   IndexedDBStore,
   LocationAssetType,
   type MatrixClient,
+  MatrixError,
   MatrixEvent,
   MatrixEventEvent,
+  MatrixScheduler,
   Method,
   MsgType,
   PendingEventOrdering,
@@ -48,6 +51,7 @@ import {
   type MatrixMessage,
   type MatrixNotificationHint,
   type MatrixRefreshResult,
+  type MatrixRoom,
   type MatrixSdkCommand,
   type MatrixSdkConfiguration,
   type MatrixSnapshot
@@ -154,7 +158,8 @@ import {
   reconcileCompanyRoomTarget
 } from './company-channel-room'
 import { companyFileContext, companyFileReference, sendCompanyFile } from './company-files'
-import { companyMessageRoom, openCompanyMessage, searchCompanyMessages } from './company-message-search'
+import { matrixCompanyMentionsPage } from './company-mentions'
+import { companyMessageRoom, openCompanyMessage, resolveCompanySearchHits, searchCompanyMessages } from './company-message-search'
 import {createCompanyPrivateCosRoom,findCompanyPrivateCosRoom,finishCompanyPrivateCosRoom} from './company-private-cos-room'
 import {
   createCompanyProjectRoom,
@@ -206,9 +211,14 @@ import { matrixMessage, shownContent } from './message'
 import {
   editMatrixMessage,
   markMatrixRoomUnread,
+  markMatrixRoomUnreadFrom,
+  matrixLocalUnreadClears,
   matrixMarkedUnread,
   matrixPendingEvents,
   matrixTyping,
+  matrixUnreadFrom,
+  matrixUnreadFromWritten,
+  matrixUnreadLineAfterSync,
   reactToMatrixMessage,
   redactMatrixMessage,
   sendMatrixReply,
@@ -245,7 +255,7 @@ import { publicReaderLookup } from './read-state'
 import { readMatrixReplyQuote } from './reply-quote'
 import { matrixRichMedia } from './rich-media'
 import { roomSelection } from './room-navigation'
-import { writeRoomNotificationMode } from './room-notification-mode'
+import { writeRoomMute, writeRoomNotificationMode } from './room-notification-mode'
 import { matrixRoomPolicy } from './room-policy'
 import { readMatrixRoomShared, readMatrixRoomSharedThumbnail } from './room-shared'
 import { joinRoomSuccessor, replacedRoomIds } from './room-upgrade'
@@ -256,8 +266,9 @@ import { MatrixSdkSendError } from './sdk-error-code'
 import { matrixSecurity, recoveryKeyCache } from './security'
 import { matrixStarterOnboarding } from './starter-onboarding'
 import { matrixStoreRuns } from './store-runs'
+import { markTeamSpaceRoomsRead, matrixTeamSpaceSidebar } from './team-space-categories'
 import { matrixThreadRoomKind } from './thread-room'
-import { MATRIX_COMPANY_THREADS_MAX, MATRIX_THREAD_REPLIES_MAX, matrixCompanyThreads, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
+import { companyThreadContinuation, followMatrixThreadOnMention, followMatrixThreadsOnOfflineMentions, loadOlderMatrixThreads, MATRIX_COMPANY_THREADS_MAX, MATRIX_THREAD_REPLIES_MAX, matrixCompanyThreads, matrixRoomTimelineEvents, matrixThreads, readMatrixThread, sendMatrixThreadReply, setMatrixThreadFollow } from './threads'
 import {
   MATRIX_TIMELINE_EVENT_BOUND,
   MATRIX_TIMELINE_INITIAL_EVENTS,
@@ -746,6 +757,15 @@ export async function startMatrixSdk(
     ...configuration,
     timelineSupport: !appBotMode,
     store,
+    // Match the upstream per-room scheduler: a terminal send failure clears its own
+    // queue, so it must not clear pending retries in unrelated chats.
+    ...(detachedPendingEvents ? {
+      scheduler: new MatrixScheduler(undefined, event => {
+        const queue = MatrixScheduler.QUEUE_MESSAGES(event)
+
+        return queue && `${queue}:${event.getRoomId()}`
+      })
+    } : {}),
     logger: quietLogger,
     cryptoCallbacks: recoveryKeys.callbacks,
     verificationMethods: ['m.sas.v1'],
@@ -785,6 +805,15 @@ export async function startMatrixSdk(
   let roomId: string | null = null
   let readMarkerRoomId: string | null = null
   let readMarkerEventId: string | undefined
+  let unreadFromEventId: string | undefined
+  // One open of a room is one visit: the unread mark is consumed once per visit (Mattermost).
+  let unreadVisit = 0
+  let unreadVisitConsumed: string | undefined
+  const visitKey = () => `${unreadVisit}\0${roomId ?? ''}`
+  // The return point each room had at the last snapshot, so only a newly written one moves the line.
+  const unreadFromSeen = new Map<string, string | undefined>()
+  // The room projection the last snapshot published: commands that must agree with the sidebar read it.
+  let lastProjectedRooms: MatrixRoom[] = []
   let destination: MatrixDestination | null = null
   let appIds: string[] | null = null
   const selection = roomSelection(localStorage, configuration.userId, configuration.deviceId)
@@ -863,7 +892,6 @@ export async function startMatrixSdk(
   >()
 
   let dirtyTimer: ReturnType<typeof setTimeout> | undefined
-  let draftPruneTimer: ReturnType<typeof setTimeout> | undefined
   const timelineWindows = new Map<string, { timeline: ReturnType<Room['getLiveTimeline']>; limit: number }>()
   const emptyAssistantAttempts = new WeakMap<ReturnType<Room['getLiveTimeline']>, number>()
 
@@ -985,6 +1013,8 @@ export async function startMatrixSdk(
     }
   }
 
+  const threadContinuation = companyThreadContinuation()
+  const redactedEventIds: string[] = []
   const drafts = matrixDrafts(
     client,
     configuration,
@@ -992,6 +1022,8 @@ export async function startMatrixSdk(
     Date.now,
     room => notesSelfCanUse(room.roomId)
   )
+
+  const teamSpaceSidebar = matrixTeamSpaceSidebar(client, () => !stopped && state === 'ready')
 
   const storeRuns = matrixStoreRuns(client, configuration, () => !stopped && state === 'ready')
 
@@ -1121,6 +1153,23 @@ export async function startMatrixSdk(
       readMarkerRoomId = roomId
       const marker = room?.getAccountData(EventType.FullyRead)?.getContent()?.event_id
       readMarkerEventId = typeof marker === 'string' && marker.startsWith('$') ? marker : undefined
+      // Mattermost's "Mark as Unread" point, from any of this person's devices: frozen with the read
+      // marker, because opening the room clears the unread mark (and the point with it).
+      unreadFromEventId = room ? matrixUnreadFrom(room) : undefined
+      unreadVisit += 1
+    } else if (room) {
+      // Another device marked this open chat unread at a message: the line moves there, as it would
+      // for a mark made here.
+      const seen = unreadFromSeen.get(room.roomId)
+      const ownClear = matrixLocalUnreadClears.has(room.roomId) && matrixLocalUnreadClears.get(room.roomId) === seen
+      const next = matrixUnreadLineAfterSync({ marked: matrixUnreadFrom(room), seen, shown: unreadFromEventId, ownClear })
+
+      if (next.consumedOwnClear) {matrixLocalUnreadClears.delete(room.roomId)}
+      unreadFromEventId = next.shown
+    }
+
+    if (room) {
+      unreadFromSeen.set(room.roomId, matrixUnreadFrom(room))
     }
 
     petLive.loaded(room?.roomId ?? null)
@@ -1174,6 +1223,7 @@ export async function startMatrixSdk(
         }
       })
 
+    lastProjectedRooms = projectedRooms
     const presenceUsers = new Set<string>([configuration.userId])
 
     for (const projected of projectedRooms) {
@@ -1221,6 +1271,7 @@ export async function startMatrixSdk(
       checkIns: checkIns.snapshot(state === 'ready'),
       savedMessages: savedMessages.snapshot(state === 'ready'),
       drafts: drafts.snapshot(state === 'ready'),
+      teamSpaceSidebar: teamSpaceSidebar.snapshot(state === 'ready'),
       notesSelf: notesSelfSnapshot(),
       starterMarker: starter.snapshot(),
       firstRunMarker: firstRun.snapshot(),
@@ -1231,6 +1282,7 @@ export async function startMatrixSdk(
       ownProfile: profile.snapshot(),
       presence: presence.snapshot(presenceUsers),
       rooms: projectedRooms,
+      redactedEventIds: [...redactedEventIds],
       companyActivity: matrixCompanyActivity(
         projectedRooms,
         id => client.getRoom(id),
@@ -1244,7 +1296,8 @@ export async function startMatrixSdk(
         configuration.userId,
         activityMessage,
         MATRIX_COMPANY_THREADS_MAX,
-        activityCacheKey
+        activityCacheKey,
+        companyId => threadContinuation.budget(companyId)
       ),
       roomId,
       destination: roomId ? { kind: 'room', roomId } : destination,
@@ -1257,6 +1310,7 @@ export async function startMatrixSdk(
       typing: room ? typingIn(room, ignored) : [],
       messages,
       ...(readMarkerEventId ? { readMarkerEventId } : {}),
+      ...(unreadFromEventId ? { unreadFromEventId } : {}),
       ...(room && threadKind
         ? { pinnedMessages: matrixPinnedMessages(room, configuration.userId, event => message(event, ignored, room, threadKind === 'group')) }
         : {}),
@@ -1432,17 +1486,6 @@ export async function startMatrixSdk(
     }
   }
 
-  const scheduleDraftPrune = () => {
-    if (draftPruneTimer || stopped || appBotMode || state !== 'ready') {
-      return
-    }
-
-    draftPruneTimer = setTimeout(() => {
-      draftPruneTimer = undefined
-      void drafts.prune().catch(() => {})
-    }, 250)
-  }
-
   const activityContentChanged = () => {
     activityProjectionRevision++
     rosterPrivateHistoryRevision++
@@ -1467,7 +1510,13 @@ export async function startMatrixSdk(
     // command boundary.
     if (status === 'PREPARED') {
       markAppBotReady()
-      scheduleDraftPrune()
+
+      // Mentions that arrived while this device was away follow their threads too (a live one does at once).
+      if (!appBotMode) {
+        for (const room of client.getRooms()) {
+          void followMatrixThreadsOnOfflineMentions(client, room).catch(() => {})
+        }
+      }
     }
 
     if (state === 'ready' && !appBotMode) {
@@ -1513,7 +1562,6 @@ export async function startMatrixSdk(
   const roomChanged = (room: Room) => {
     void reconcileLateAssistantInvite(room).catch(() => {})
     void notesSelf.observedRoom().catch(() => {})
-    scheduleDraftPrune()
     changed()
   }
 
@@ -1526,6 +1574,12 @@ export async function startMatrixSdk(
 
     if (room?.getType() === MATRIX_NOTES_SELF_ROOM_TYPE) {
       void notesSelf.observedRoom().catch(() => {})
+    }
+
+    // A live mention in a Team Space thread follows that thread durably (Mattermost's auto-follow).
+    if (room && !stopped && !appBotMode && state === 'ready' && !toStart && !removed && data?.liveEvent === true &&
+      event.status == null) {
+      void followMatrixThreadOnMention(client, room, event).catch(() => {})
     }
 
     changed()
@@ -1627,7 +1681,18 @@ export async function startMatrixSdk(
   // An edit, a deletion (or one that failed), someone typing and a forgotten chat change what
   // the window shows too; a reaction arrives through the timeline.
   client.on(MatrixEventEvent.Replaced, activityContentChanged)
-  client.on(RoomEvent.Redaction, activityContentChanged)
+  client.on(RoomEvent.Redaction, (redaction: MatrixEvent) => {
+    // Remembered (bounded) so a page of older mentions read before the deletion drops its words too.
+    const redacted = redaction.getAssociatedId?.()
+
+    if (redacted) {
+      redactedEventIds.push(redacted)
+
+      if (redactedEventIds.length > 500) {redactedEventIds.splice(0, redactedEventIds.length - 500)}
+    }
+
+    activityContentChanged()
+  })
   client.on(RoomEvent.RedactionCancelled, activityContentChanged)
   client.on(RoomMemberEvent.Typing, changed)
   client.on(ClientEvent.DeleteRoom, deletedRoomId => {
@@ -3303,6 +3368,13 @@ export async function startMatrixSdk(
 
         return searchCompanyMessages(client, command, () => !stopped && state === 'ready')
 
+      case 'companySearchHits':
+        if (state !== 'ready') {
+          throw new Error('matrix_company_search_unavailable')
+        }
+
+        return resolveCompanySearchHits(client, command, () => !stopped && state === 'ready')
+
       case 'peopleSearch':
         if (state !== 'ready') {
           throw new Error('matrix_people_search_unavailable')
@@ -3986,6 +4058,22 @@ export async function startMatrixSdk(
         }
 
         if (command.kind === 'resend') {
+          const transactionId = event.getTxnId()
+
+          // resendEvent can mint a new transaction if this event has lost its transaction ID.
+          if (!transactionId || room.getEventForTxnId(transactionId) !== event) {
+            throw new Error('matrix_unsent_message_changed')
+          }
+
+          const currentRoom = () => !stopped && client.getRoom(room.roomId) === room && room.getMyMembership() === 'join'
+
+          const remoteEchoId = () => {
+            const id = event.getId()
+
+            return currentRoom() && event.status === null && id?.startsWith('$') &&
+              event.getUnsigned().transaction_id === transactionId ? id : undefined
+          }
+
           if (room.getType() === MATRIX_NOTES_SELF_ROOM_TYPE) {
             notesSelfAssertSend(room.roomId)
           }
@@ -3993,16 +4081,40 @@ export async function startMatrixSdk(
           await requireMatrixRoomPeerTrust(client, room.roomId, configuration.deviceIsolation, () => !stopped && state === 'ready')
           await founderChat.beforeSend(room.roomId)
 
-          if (stopped || state !== 'ready' || client.getRoom(room.roomId) !== room || room.getMyMembership() !== 'join' ||
+          const alreadyDelivered = remoteEchoId()
+
+          if (alreadyDelivered) {
+            return alreadyDelivered
+          }
+
+          if (!currentRoom() || state !== 'ready' || room.getEventForTxnId(transactionId) !== event ||
             event.status !== EventStatus.NOT_SENT) {
             throw new Error('matrix_unsent_message_changed')
           }
 
-          const resend = client.resendEvent(event, room)
-          snapshot()
-
           try {
+            const resend = client.resendEvent(event, room)
+            snapshot()
+
             return (await resend).event_id
+          } catch (error) {
+            // Sync may have reconciled this very transaction while the request failed.
+            const delivered = remoteEchoId()
+
+            if (delivered) {
+              return delivered
+            }
+
+            if (currentRoom() && room.getEventForTxnId(transactionId) === event && event.status === EventStatus.NOT_SENT) {
+              const code = error instanceof ConnectionError ? 'matrix_send_connection_failed'
+                : error instanceof MatrixError && error.errcode === 'M_RESOURCE_LIMIT_EXCEEDED'
+                  ? 'matrix_send_server_limit'
+                  : 'matrix_send_failed_pending'
+
+              throw new MatrixSdkSendError(code, { cause: error })
+            }
+
+            throw error
           } finally {
             snapshot()
           }
@@ -4025,14 +4137,18 @@ export async function startMatrixSdk(
           throw new Error('matrix_mute_unavailable')
         }
 
-        const mode = command.kind === 'roomNotificationMode'
-          ? command.mode
-          : command.muted ? 'nothing' : 'inherit'
-
         changingNotificationModes.add(targetRoomId)
 
         try {
-          await writeRoomNotificationMode(client, targetRoomId, mode, active)
+          // Mute is a switch over the level: the room's rule and any desktop level stay underneath it.
+          if (command.kind === 'mute') {
+            await writeRoomMute(client, targetRoomId, command.muted, active)
+            await client.getPushRules()
+
+            return null
+          }
+
+          await writeRoomNotificationMode(client, targetRoomId, command.mode, active)
 
           if (notificationPolicy.snapshot(true).channelOverrides[targetRoomId] !== undefined) {
             await notificationPolicy.change({
@@ -4108,10 +4224,19 @@ export async function startMatrixSdk(
         receipts.attend(command.roomId)
         // A chat on screen is being read: its unread mark goes (the receipts acknowledge its
         // messages; nothing is acknowledged here).
+        // Once per visit, as in Mattermost: a chat stays marked unread until you switch away and come
+        // back, so focusing the window again does not clear a mark made during this visit.
         const attended = command.roomId ? client.getRoom(command.roomId) : null
 
-        if (attended && state === 'ready' && attended.getMyMembership() === 'join' && matrixMarkedUnread(attended)) {
-          void markMatrixRoomUnread(client, attended, false, { acknowledge: false }).catch(() => {})
+        if (attended && state === 'ready' && attended.getMyMembership() === 'join' &&
+          attended.roomId === roomId && unreadVisitConsumed !== visitKey()) {
+          unreadVisitConsumed = visitKey()
+
+          if (matrixMarkedUnread(attended)) {
+            void markMatrixRoomUnread(client, attended, false, {
+              acknowledge: false, consumes: { eventId: matrixUnreadFromWritten(attended) }
+            }).catch(() => {})
+          }
         }
 
         return null
@@ -4126,6 +4251,31 @@ export async function startMatrixSdk(
 
         // Room account data, synced to the person's devices; the projection follows sync.
         await markMatrixRoomUnread(client, room, command.unread)
+
+        // Mark as read, or a plain Mark as unread, in the open room: any return line goes now.
+        if (roomId === room.roomId && unreadFromEventId) {
+          unreadFromEventId = undefined
+          snapshot()
+        }
+
+        return null
+      }
+
+      case 'markUnreadFrom': {
+        const room = client.getRoom(command.roomId)
+
+        if (state !== 'ready' || !room || room.getMyMembership() !== 'join') {
+          throw new Error('matrix_unread_unavailable')
+        }
+
+        await markMatrixRoomUnreadFrom(client, room, command.eventId)
+
+        // Marked in the open room: the line moves there now, as in Mattermost; the mark stays until
+        // the person leaves and comes back.
+        if (roomId === room.roomId) {
+          unreadFromEventId = command.eventId
+          snapshot()
+        }
 
         return null
       }
@@ -4150,6 +4300,61 @@ export async function startMatrixSdk(
 
       case 'companyFileReference':
         return companyFileReference(client, joinedRoom(command.roomId), command.eventId)
+      case 'companyMentions':
+        if (state !== 'ready') {
+          throw new Error('matrix_company_activity_unavailable')
+        }
+
+        return matrixCompanyMentionsPage(
+          client, () => lastProjectedRooms, command.companyId, new Set(command.roomIds), activityMessage, command.from
+        )
+
+      case 'teamSpaceSidebar':
+        if (state !== 'ready') {
+          throw new Error('matrix_team_space_sidebar_unavailable')
+        }
+
+        await teamSpaceSidebar.change(command.companyId, command.change)
+
+        return null
+
+      case 'companyMarkRead':
+        if (state !== 'ready') {
+          throw new Error('matrix_unread_unavailable')
+        }
+
+        // As the other company reads: only rooms the renderer's current Shell directory admits that this
+        // window still projects as that company's rooms; anything else is skipped, never read.
+        return {
+          read: await markTeamSpaceRoomsRead(client, command.roomIds.filter(id => {
+            const projected = lastProjectedRooms.find(item => item.id === id)
+
+            return (projected?.companyChannel ?? projected?.companyConversation)?.companyId === command.companyId
+          }))
+        }
+
+      case 'companyThreadsMore': {
+        if (state !== 'ready') {
+          throw new Error('matrix_thread_unavailable')
+        }
+
+        // Only rooms the renderer's current Shell directory admits, and that are still joined Team Space
+        // rooms of that company here. One that left meanwhile adds nothing; one that failed is retried.
+        const admitted = command.roomIds.flatMap(id => {
+          const room = client.getRoom(id)
+          const projected = lastProjectedRooms.find(item => item.id === id)
+          const binding = projected?.companyChannel ?? projected?.companyConversation
+
+          return room && room.getMyMembership() === 'join' && binding?.companyId === command.companyId ? [room] : []
+        })
+        admitted.forEach(ensureThreadList)
+        // A bounded slice of rooms per click, continuing where the last click stopped, for this company only.
+        const page = await threadContinuation.page(command.companyId, admitted, room => loadOlderMatrixThreads(client, room))
+        snapshot()
+
+        return page
+      }
+
       case 'threadRead': {
         const room = client.getRoom(command.roomId)
 
@@ -4257,7 +4462,11 @@ export async function startMatrixSdk(
 
         await drafts.change(
           { roomId: command.roomId, ...(command.threadRootId ? { threadRootId: command.threadRootId } : {}) },
-          command.text
+          command.text,
+          command.expectedUpdatedAt === undefined && command.expectedText === undefined ? undefined : {
+            ...(command.expectedUpdatedAt === undefined ? {} : { updatedAt: command.expectedUpdatedAt }),
+            ...(command.expectedText === undefined ? {} : { text: command.expectedText })
+          }
         )
 
         return null
@@ -5555,7 +5764,6 @@ export async function startMatrixSdk(
       }
 
       clearTimeout(dirtyTimer)
-      clearTimeout(draftPruneTimer)
       client.stopClient()
       await store.save(true)
     }

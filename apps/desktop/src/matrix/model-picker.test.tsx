@@ -393,12 +393,10 @@ const open = async (name: string | RegExp) => {
   return screen.findByRole('dialog', { name: /^(Model|Mô hình)$/ })
 }
 
-const rows = (card: HTMLElement) => Array.from(card.querySelectorAll<HTMLButtonElement>('[data-matrix-model-route]'))
-
+const rows = (card: HTMLElement) => Array.from(card.querySelectorAll<HTMLElement>('[data-matrix-model-route]'))
 const rowIds = (card: HTMLElement) => rows(card).map(each => each.dataset.matrixModelRoute)
-
 const row = (card: HTMLElement, id: string) => {
-  const found = rows(card).find(each => each.dataset.matrixModelRoute === id)
+  const found = rows(card).find(each => each.dataset.matrixModelRoute === id)?.querySelector<HTMLElement>('[role="option"]')
 
   if (!found) {
     throw new Error('row not found: ' + id)
@@ -408,14 +406,16 @@ const row = (card: HTMLElement, id: string) => {
 }
 
 const favorite = (card: HTMLElement, id: string) =>
-  row(card, id).parentElement!.querySelector<HTMLButtonElement>('[data-matrix-model-favorite]')!
+  row(card, id).querySelector<HTMLButtonElement>('button[aria-label*="favorites"]')!
 
 const rail = (card: HTMLElement, id: string) =>
-  card.querySelector<HTMLButtonElement>('[data-matrix-model-rail-item="' + id + '"]')!
+  card.querySelector<HTMLButtonElement>('[data-model-picker-provider="' + id + '"] button')!
 
 const selected = (card: HTMLElement) => card.querySelectorAll('[data-matrix-model-route][aria-current="true"]')
 
-const search = (card: HTMLElement, name = 'Search models…') => within(card).getByRole('textbox', { name })
+const search = (card: HTMLElement, name = 'Search models…') => within(card).getByPlaceholderText(name)
+const disabledRow = (option: HTMLElement) => option.getAttribute('aria-disabled') === 'true'
+const signedOut = (button: HTMLButtonElement) => !/^(Atum|ChatGPT|Claude|Antigravity|OpenCode Go)$/u.test(button.getAttribute('aria-label') ?? '')
 
 const star = (...ids: string[]) =>
   writeMatrixModelPickerPreferences(window.localStorage, ROOM.id, { favorites: ids, recent: [] })
@@ -600,7 +600,7 @@ describe('the T3-layout conversation model picker', () => {
     // The retired flagship moniker has no row: the line-up lists only what the server serves.
     expect(rowIds(card)).not.toContain(THAI_CUC_ROUTE)
     expect(selected(card)).toHaveLength(1)
-    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-selected')).toBe('true')
     // The chip says the model's name; the version lives in the card.
     expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' }).textContent).toBe('GPT-6 Luna')
   })
@@ -625,13 +625,8 @@ describe('the T3-layout conversation model picker', () => {
     expect(card.querySelector('[data-matrix-model-rail]')).toBeTruthy()
     expect(card.querySelector('[data-matrix-model-connect]')).toBeTruthy()
     expect(search(card)).toBeTruthy()
-    expect(rows(card).map(each => each.getAttribute('aria-keyshortcuts'))).toEqual(['Meta+1', 'Meta+2', 'Meta+3'])
+    expect(rows(card).map(each => each.querySelector('kbd')?.textContent)).toEqual(['⌘1', '⌘2', '⌘3'])
     // As in T3 Code, the shortcut sits on the row itself.
-    expect(rows(card).map(each => each.parentElement?.querySelector('[data-matrix-model-shortcut]')?.textContent)).toEqual([
-      '⌘1',
-      '⌘2',
-      '⌘3'
-    ])
 
     const searchRegion = card.querySelector('[data-matrix-model-search]')!
     const list = card.querySelector('[data-matrix-model-list]')!
@@ -666,7 +661,7 @@ describe('the T3-layout conversation model picker', () => {
     expect(screen.getByRole('dialog', { name: 'Model' })).toBe(card)
   })
 
-  it('draws Atum’s mark before the name and its description after it, on one line', async () => {
+  it('keeps Atum’s model description in the Work row subtitle', async () => {
     picker(ROOM, { managed: true, connected: CHATGPT, bridge: plan(), local: true })
     const card = await open('Model: ChatGPT · GPT-5.6 Luna')
     await waitFor(() => expect(rail(card, 'atum')).toBeTruthy())
@@ -675,13 +670,9 @@ describe('the T3-layout conversation model picker', () => {
     fireEvent.click(rail(card, 'atum'))
     expect(selected(card)).toHaveLength(0)
     const nhat = row(card, NHAT_THUC_ROUTE)
-    const meta = nhat.querySelector<HTMLElement>('[data-matrix-model-atum-meta]')!
-    const name = nhat.querySelector<HTMLElement>('[data-matrix-model-name]')!
+    const meta = nhat.querySelector<HTMLElement>('[data-model-row-subtitle]')!
 
-    // The mark comes first, then the name, then the description: one line, no second row.
-    expect(nhat.firstElementChild?.getAttribute('data-matrix-model-mark')).toBe('atum')
-    expect(name.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(meta.parentElement).toBe(name.parentElement)
+    expect(nhat.textContent).toContain('GPT-6.1 Sol')
     expect(meta.textContent).toBe('Good for hard tasks')
     expect(meta.textContent).not.toMatch(/Atum|Cloud|Default/u)
   })
@@ -709,7 +700,7 @@ describe('the T3-layout conversation model picker', () => {
     expect(favorites()).toEqual([GPT6_ROUTE])
     fireEvent.click(rail(card, 'favorites'))
     expect(rowIds(card)).toEqual([GPT6_ROUTE])
-    expect(favorite(card, GPT6_ROUTE).getAttribute('aria-pressed')).toBe('true')
+    expect(favorite(card, GPT6_ROUTE).getAttribute('aria-label')).toBe('Remove from favorites')
 
     cleanup()
     picker(ROOM, { managed: false, connected: CHATGPT, bridge: plan() })
@@ -751,7 +742,7 @@ describe('the T3-layout conversation model picker', () => {
     expect(bridge.selectModelRoute).toHaveBeenCalledWith(ROOM.id, GPT6_ROUTE, 'agent_default')
     expect(await screen.findByRole('button', { name: 'Model: ChatGPT · GPT-6 Luna' })).toBeTruthy()
     expect(selected(card)).toHaveLength(1)
-    expect(row(card, GPT6_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(row(card, GPT6_ROUTE).getAttribute('aria-selected')).toBe('true')
   })
 
   it('keeps a coming-soon shortcut inert', async () => {
@@ -809,7 +800,7 @@ describe('the T3-layout conversation model picker', () => {
     expect(rowIds(card)).toEqual([NGUYET_THUC_ROUTE, NHAT_THUC_ROUTE])
     expect(within(card).queryByRole('button', { name: 'Switch back to Atum’s AI' })).toBeNull()
     expect(card.querySelector('[data-matrix-model-back-to-atum]')).toBeNull()
-    expect(card.querySelectorAll('[data-matrix-model-check]')).toHaveLength(0)
+    expect(selected(card)).toHaveLength(0)
 
     fireEvent.click(row(card, NHAT_THUC_ROUTE))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'setModel', roomId: ROOM.id, model: 'nhat-thuc' }))
@@ -817,7 +808,7 @@ describe('the T3-layout conversation model picker', () => {
     expect(order).toEqual(['useAtumModel', 'setModel:nhat-thuc'])
     expect(onBackToAtum).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Sol' })).toBeTruthy()
-    expect(row(card, NHAT_THUC_ROUTE).querySelector('[data-matrix-model-check]')).toBeTruthy()
+    expect([...selected(card)].map(each => each.getAttribute('data-matrix-model-route'))).toEqual([NHAT_THUC_ROUTE])
   })
 
   it('says in place when another Mac assistant on its own connection cannot take an Atum model', async () => {
@@ -847,9 +838,7 @@ describe('the T3-layout conversation model picker', () => {
     await waitFor(() => expect(rows(card)).toHaveLength(3))
 
     const checked = () =>
-      [...card.querySelectorAll('[data-matrix-model-check]')].map(each =>
-        each.closest('[data-matrix-model-route]')?.getAttribute('data-matrix-model-route')
-      )
+      [...selected(card)].map(each => each.getAttribute('data-matrix-model-route'))
 
     expect(checked()).toEqual([CHATGPT_ROUTE])
     fireEvent.click(rail(card, 'atum'))
@@ -869,7 +858,7 @@ describe('the T3-layout conversation model picker', () => {
     expect(selectModelRoute).toHaveBeenCalledWith(ROOM.id, GPT6_ROUTE, 'agent_default')
     expect(screen.getByRole('button', { name: 'Model: ChatGPT · GPT-6 Luna' })).toBeTruthy()
     expect(selected(card)).toHaveLength(1)
-    expect(row(card, GPT6_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(row(card, GPT6_ROUTE).getAttribute('aria-selected')).toBe('true')
 
     await act(async () => selectedRoute.resolve({ status: 'applied', current: GPT6_ROUTE }))
   })
@@ -921,7 +910,7 @@ describe('the T3-layout conversation model picker', () => {
     expect(model).toHaveBeenCalledWith('agent-luna', expect.objectContaining({ model: 'nhat-thuc' }))
     expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Sol' })).toBeTruthy()
     expect(selected(card)).toHaveLength(1)
-    expect(row(card, NHAT_THUC_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(row(card, NHAT_THUC_ROUTE).getAttribute('aria-selected')).toBe('true')
 
     view.rerender(ROOM, { home: cloudHome(CLOUD_NHAT) })
     expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Sol' })).toBeTruthy()
@@ -1020,7 +1009,7 @@ describe('the T3-layout conversation model picker', () => {
     const card = await open('Model: ChatGPT · GPT-5.6 Luna')
 
     await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
-    expect(rail(card, 'openai-codex').dataset.matrixModelRailSignedOut).toBe('true')
+    expect(signedOut(rail(card, 'openai-codex'))).toBe(true)
     expect(within(card).getByText('Sign in again for ChatGPT plan in Connections.')).toBeTruthy()
     expect(card.querySelector('[data-matrix-model-connect]')).toBeTruthy()
   })
@@ -1039,7 +1028,7 @@ describe('the T3-layout conversation model picker', () => {
 
     const levels = await waitFor(() => within(card).getByRole('radiogroup', { name: /^Thinking: / }))
     const radios = within(levels).getAllByRole('radio')
-    expect(radios.map(each => each.getAttribute('data-matrix-model-effort-level'))).toEqual(['low', 'medium', 'high'])
+    expect(radios.map(each => each.getAttribute('data-effort-level'))).toEqual(['Low', 'Medium', 'High'])
     expect(within(levels).getByRole('radio', { checked: true }).textContent).toContain('High')
     // The model's default carries its word when it is not the saved one.
     expect(within(levels).getByRole('radio', { name: /Medium/ }).textContent).toContain('Default')
@@ -1069,15 +1058,15 @@ describe('the T3-layout conversation model picker', () => {
 
     row(card, GPT6_ROUTE).focus()
     fireEvent.keyDown(row(card, GPT6_ROUTE), { key: 'ArrowRight' })
-    const high = card.querySelector<HTMLElement>('[data-matrix-model-effort-level="high"]')!
+    const high = card.querySelector<HTMLElement>('[data-effort-level="High"]')!
     expect(window.document.activeElement).toBe(high)
 
     fireEvent.keyDown(high, { key: 'ArrowUp' })
-    expect(window.document.activeElement?.getAttribute('data-matrix-model-effort-level')).toBe('medium')
+    expect(window.document.activeElement?.getAttribute('data-effort-level')).toBe('Medium')
 
-    // Left goes back to the model that answers now.
+    // Left returns to the Work combobox, which owns list navigation.
     fireEvent.keyDown(window.document.activeElement!, { key: 'ArrowLeft' })
-    expect(window.document.activeElement).toBe(row(card, CHATGPT_ROUTE))
+    expect(window.document.activeElement).toBe(search(card))
   })
 
   it('starts a search when the person types on the opened card', async () => {
@@ -1170,13 +1159,14 @@ describe('the T3-layout conversation model picker', () => {
 })
 
 describe('the thinking column only where a level can be chosen', () => {
-  it('has no thinking column and no speed toggle for Atum’s own models, which take one level', async () => {
-    picker(ROOM, { managed: true })
+  it('saves the Atum conversation’s selected effort without a speed toggle', async () => {
+    const { command } = picker(ROOM, { managed: true })
     const card = await open('Model: GPT-6 Luna')
 
     expect(rowIds(card)).toEqual([NGUYET_THUC_ROUTE, NHAT_THUC_ROUTE])
-    expect(card.querySelector('[data-matrix-model-effort-column]')).toBeNull()
-    expect(within(card).queryByRole('radiogroup')).toBeNull()
+    const column = within(card).getByRole('radiogroup', { name: 'Thinking: GPT-6 Luna' })
+    fireEvent.click(within(column).getByRole('radio', { name: 'High' }))
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'setModel', roomId: ROOM.id, effort: 'high' }))
     // No backend accepts a speed (fast/standard) choice yet, so there is no control for one.
     expect(within(card).queryByText(/^(Fast|Standard)$/u)).toBeNull()
   })
@@ -1219,13 +1209,13 @@ describe('the thinking column only where a level can be chosen', () => {
 
     const column = card.querySelector('[data-matrix-model-effort-column]')!
     expect(
-      [...column.querySelectorAll('[data-matrix-model-effort-level]')].map(each =>
-        each.getAttribute('data-matrix-model-effort-level')
+      [...column.querySelectorAll('[data-effort-level]')].map(each =>
+        each.getAttribute('data-effort-level')
       )
-    ).toEqual(['low', 'medium', 'high'])
+    ).toEqual(['Low', 'Medium', 'High'])
     expect(card.className).toContain('--mp-effort-w')
 
-    fireEvent.click(column.querySelector<HTMLElement>('[data-matrix-model-effort-level="high"]')!)
+    fireEvent.click(column.querySelector<HTMLElement>('[data-effort-level="High"]')!)
     await waitFor(() =>
       expect(model).toHaveBeenCalledWith(
         'agent-luna',
@@ -1300,7 +1290,7 @@ describe('the thinking column only where a level can be chosen', () => {
     })
 
     const card = await open('Model: GPT-6 Luna')
-    const high = () => card.querySelector<HTMLButtonElement>('[data-matrix-model-effort-level="high"]')!
+    const high = () => card.querySelector<HTMLButtonElement>('[data-effort-level="High"]')!
     fireEvent.click(high())
     await waitFor(() => expect(view.fail).toHaveBeenCalledOnce())
     expect(high().disabled).toBe(false)
@@ -1339,6 +1329,9 @@ describe('account subscriptions in the model picker', () => {
             id: 'openai-codex' as const,
             connected: true,
             models: chatgpt,
+            ...(chatgpt.length === 1 && chatgpt[0] === 'gpt-6-sol' ? { modelDetails: [
+              { id: 'gpt-6-sol', displayName: 'GPT-6 Sol', efforts: ['low', 'medium', 'high'] as const, defaultEffort: 'medium' as const }
+            ] } : {}),
             relay: { state: 'enabled' as const, thisMac: true, revision: 1 }
           }
         : { id: 'openai-codex' as const, connected: false },
@@ -1397,13 +1390,13 @@ describe('account subscriptions in the model picker', () => {
 
     const chatGptRail = rail(card, 'openai-codex')
     const openCodeRail = rail(card, 'opencode-go')
-    expect(chatGptRail.querySelector('[data-provider-mark="openai"]')).toBeTruthy()
-    expect(openCodeRail.querySelector('[data-provider-mark="opencode"]')).toBeTruthy()
-    expect(chatGptRail.dataset.matrixModelRailSignedOut).toBeUndefined()
+    expect(chatGptRail.getAttribute('aria-label')).toBe('ChatGPT')
+    expect(openCodeRail.getAttribute('aria-label')).toBe('OpenCode Go')
+    expect(signedOut(chatGptRail)).toBe(false)
 
     fireEvent.click(chatGptRail)
     expect(rowIds(card)).toEqual([CHATGPT_ROUTE, SOL_ROUTE])
-    expect(rows(card).map(each => each.getAttribute('aria-keyshortcuts'))).toEqual(['Meta+1', 'Meta+2'])
+    expect(rows(card).map(each => each.querySelector('kbd')?.textContent)).toEqual(['⌘1', '⌘2'])
     expect(row(card, CHATGPT_ROUTE).textContent).toContain('GPT-5.6 Luna')
     expect(row(card, SOL_ROUTE).textContent).toContain('GPT-6 Sol')
     expect(within(card).queryByText('Plan')).toBeNull()
@@ -1457,8 +1450,8 @@ describe('account subscriptions in the model picker', () => {
     fireEvent.click(rail(card, 'favorites'))
     // Atum's own stars lead, as in every list; each row keeps its provider's mark.
     expect(rowIds(card)).toEqual([NHAT_THUC_ROUTE, SOL_ROUTE])
-    expect(row(card, SOL_ROUTE).querySelector('[data-provider-mark="openai"]')).toBeTruthy()
-    expect(row(card, NHAT_THUC_ROUTE).querySelector('[data-matrix-model-atum-meta]')).toBeTruthy()
+    expect(row(card, SOL_ROUTE).querySelector('svg')).toBeTruthy()
+    expect(row(card, NHAT_THUC_ROUTE).querySelector('[data-model-row-subtitle]')).toBeTruthy()
 
     // Search stays inside the selected provider.
     fireEvent.click(rail(card, 'openai-codex'))
@@ -1482,9 +1475,9 @@ describe('account subscriptions in the model picker', () => {
     await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
 
     // Atum's own models stay choosable, and Atum's list carries no ChatGPT note.
-    expect(row(card, NHAT_THUC_ROUTE).disabled).toBe(false)
+    expect(disabledRow(row(card, NHAT_THUC_ROUTE))).toBe(false)
     expect(card.querySelector('[data-matrix-model-note]')).toBeNull()
-    expect(rail(card, 'openai-codex').dataset.matrixModelRailSignedOut).toBe('true')
+    expect(signedOut(rail(card, 'openai-codex'))).toBe(true)
 
     fireEvent.click(rail(card, 'openai-codex'))
     expect(card.querySelector('[data-matrix-model-note]')!.textContent).toBe('ChatGPT needs you to sign in again.')
@@ -1540,12 +1533,11 @@ describe('account subscriptions in the model picker', () => {
     expect(card.querySelector('[data-matrix-model-list] [data-matrix-model-connect]')).toBeNull()
 
     const chatgpt = row(card, CHATGPT_ROUTE)
-    expect(chatgpt.disabled).toBe(false)
+    expect(disabledRow(chatgpt)).toBe(false)
     // The logo names the provider, so the row is the model's name alone (the provider stays in its
     // accessible name).
-    expect(chatgpt.textContent).toBe('GPT-5.6 Luna')
-    expect(chatgpt.querySelector('[data-provider-mark="openai"]')).toBeTruthy()
-    expect(chatgpt.getAttribute('aria-label')).toContain('ChatGPT')
+    expect(chatgpt.textContent).toContain('GPT-5.6 Luna')
+    expect(chatgpt.querySelector('.sr-only')?.textContent).toContain('ChatGPT')
     expect(rows(card).some(each => each.textContent?.includes('OpenCode Go'))).toBe(false)
   })
 
@@ -1582,7 +1574,7 @@ describe('account subscriptions in the model picker', () => {
     await waitFor(() => expect(rail(card, 'atum-free')).toBeTruthy())
     fireEvent.click(rail(card, 'atum-free'))
     const option = row(card, matrixModelRouteId('atum-free', model))
-    expect(option.disabled).toBe(!eligible)
+    expect(disabledRow(option)).toBe(!eligible)
 
     if (eligible) {
       fireEvent.click(option)
@@ -1665,21 +1657,21 @@ describe('account subscriptions in the model picker', () => {
     // Rail and list stay; the chosen model is checked; nothing says "no models".
     await waitFor(() => expect(rowIds(card)).toEqual([CHATGPT_ROUTE, SOL_ROUTE]))
     expect(rail(card, 'openai-codex').getAttribute('aria-pressed')).toBe('true')
-    expect(row(card, SOL_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(row(card, SOL_ROUTE).getAttribute('aria-selected')).toBe('true')
     expect(within(card).queryByText(/No models are available/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Model: GPT-6 Sol' })).toBeTruthy()
 
     // Back to GPT-6 Luna: the click writes even though the 1.1 alias already says nguyet-thuc.
     fireEvent.click(rail(card, 'atum'))
-    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-current')).toBeNull()
+    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-selected')).not.toBe('true')
     fireEvent.click(row(card, NGUYET_THUC_ROUTE))
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'setModel', roomId: ROOM.id, model: 'nguyet-thuc' }))
 
     // The label and the check flip at once and agree.
     await waitFor(() => expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy())
-    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-selected')).toBe('true')
     fireEvent.click(rail(card, 'openai-codex'))
-    expect(row(card, SOL_ROUTE).getAttribute('aria-current')).toBeNull()
+    expect(row(card, SOL_ROUTE).getAttribute('aria-selected')).not.toBe('true')
 
     // The snapshot catches up (plan choice gone): still GPT-6 Luna, still one check.
     view.rerender(ROOM, { cloudChoice: atumOnly })
@@ -1723,7 +1715,7 @@ describe('account subscriptions in the model picker', () => {
 
     // Label and check agree at once.
     expect(screen.getByRole('button', { name: 'Model: GPT-6.1 Sol' })).toBeTruthy()
-    expect(row(card, NHAT_THUC_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(row(card, NHAT_THUC_ROUTE).getAttribute('aria-selected')).toBe('true')
   })
 
   it('is a no-op only when the clicked Atum model is the SAVED cloud choice', async () => {
@@ -1771,14 +1763,14 @@ describe('account subscriptions in the model picker', () => {
 
     // Opens on Atum, the provider that answers now; ChatGPT's entry is quiet until it is ready.
     expect(rowIds(card)).toEqual([NGUYET_THUC_ROUTE, NHAT_THUC_ROUTE])
-    expect(rail(card, 'openai-codex').dataset.matrixModelRailSignedOut).toBe('true')
+    expect(signedOut(rail(card, 'openai-codex'))).toBe(true)
 
     fireEvent.click(rail(card, 'openai-codex'))
     expect(rowIds(card)).toEqual([CHATGPT_ROUTE, SOL_ROUTE])
 
     for (const id of [CHATGPT_ROUTE, SOL_ROUTE]) {
-      expect(row(card, id).disabled).toBe(true)
-      expect(row(card, id).parentElement!.querySelector('[data-matrix-model-favorite]')).toBeNull()
+      expect(disabledRow(row(card, id))).toBe(true)
+      expect(favorite(card, id).disabled).toBe(true)
     }
 
     // One line for the list, not one per row; no Work on this Mac, so no action beside it.
@@ -1802,7 +1794,7 @@ describe('account subscriptions in the model picker', () => {
     picker(ROOM, options)
     let card = await open(/Model:/)
     expect(card.querySelector(`[data-matrix-model-route="${OPENROUTER_ROUTE}"]`)).toBeNull()
-    expect(card.querySelector('[data-matrix-model-rail-item="openrouter"]')).toBeNull()
+    expect(card.querySelector('[data-model-picker-provider="openrouter"]')).toBeNull()
 
     cleanup()
     picker(ROOM, { ...options, cloudOnly: false })
@@ -1816,14 +1808,14 @@ describe('account subscriptions in the model picker', () => {
     const card = await open('Model: GPT-6 Luna')
 
     // Favorites, then Atum, then the connected plans; a plan never linked (Antigravity) has no rail entry.
-    const items = [...card.querySelectorAll('[data-matrix-model-rail-item]')].map(item => item.getAttribute('data-matrix-model-rail-item'))
+    const items = [...card.querySelectorAll('[data-model-picker-provider]')].map(item => item.getAttribute('data-model-picker-provider'))
     expect(items.slice(0, 2)).toEqual(['favorites', 'atum'])
     expect(items).toContain('claude-plan')
     expect(items).not.toContain('antigravity')
 
     fireEvent.click(rail(card, 'claude-plan'))
-    const claude = card.querySelector<HTMLButtonElement>('[data-matrix-model-route="claude-plan:claude-sonnet-5-5"]')!
-    expect(claude.disabled).toBe(true)
+    const claude = row(card, 'claude-plan:claude-sonnet-5-5')
+    expect(disabledRow(claude)).toBe(true)
     expect(card.textContent).toContain('Couldn’t reach this assistant’s connections.')
     expect(card.textContent).not.toContain('Loading models…')
     expect(card.textContent).not.toContain('Works in Work for now')
@@ -1848,7 +1840,7 @@ describe('account subscriptions in the model picker', () => {
     })
     const card = await open('Model: GPT-6 Luna')
 
-    expect(rail(card, 'antigravity').dataset.matrixModelRailSignedOut).toBe('true')
+    expect(signedOut(rail(card, 'antigravity'))).toBe(true)
     // Atum draws its own mark: no initials beside it, as Work's rail after T3's badge fix.
     expect(rail(card, 'atum').textContent).toBe('')
   })
@@ -1952,7 +1944,7 @@ describe('account subscriptions in the model picker', () => {
     await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
     fireEvent.click(rail(card, 'openai-codex'))
 
-    expect(row(card, SOL_ROUTE).disabled).toBe(true)
+    expect(disabledRow(row(card, SOL_ROUTE))).toBe(true)
     expect(card.textContent).toContain(note)
     fireEvent.click(row(card, SOL_ROUTE))
     expect(selectRelay).not.toHaveBeenCalled()
@@ -2025,7 +2017,7 @@ describe('account subscriptions in the model picker', () => {
     const astra = 'openai-codex:gpt-6.2-astra'
     const model = row(card, astra)
     expect(rowIds(card)).toEqual([astra])
-    expect(model.disabled).toBe(false)
+    expect(disabledRow(model)).toBe(false)
 
     fireEvent.click(model)
     await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(nativePlanAgent, 'gpt-6.2-astra', 'codex'))
@@ -2062,16 +2054,16 @@ describe('account subscriptions in the model picker', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /Model: Claude Opus 5\.5/ })).toBeTruthy())
     const card = await open(/Model: Claude Opus 5\.5/)
     expect(selected(card)).toHaveLength(1)
-    expect(row(card, 'claude-plan:claude-opus-5-5').getAttribute('aria-current')).toBe('true')
+    expect(row(card, 'claude-plan:claude-opus-5-5').getAttribute('aria-selected')).toBe('true')
 
     // GPT-6 Luna is the home's stored model, but the plan answers: picking it is a real switch.
     fireEvent.click(rail(card, 'atum'))
-    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-current')).not.toBe('true')
+    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-selected')).not.toBe('true')
     fireEvent.click(row(card, NGUYET_THUC_ROUTE))
     await waitFor(() => expect(model).toHaveBeenCalledWith(nativePlanAgent, expect.objectContaining({ model: 'nguyet-thuc' })))
     expect(selectRelay).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy())
-    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-current')).toBe('true')
+    expect(row(card, NGUYET_THUC_ROUTE).getAttribute('aria-selected')).toBe('true')
     expect(selected(card)).toHaveLength(1)
   })
 
@@ -2224,7 +2216,7 @@ describe('account subscriptions in the model picker', () => {
     fireEvent.click(chip('panel'))
     card = await screen.findByRole('dialog', { name: 'Model' })
     fireEvent.click(rail(card, 'claude-plan'))
-    expect(row(card, 'claude-plan:claude-opus-5-5').getAttribute('aria-current')).not.toBe('true')
+    expect(row(card, 'claude-plan:claude-opus-5-5').getAttribute('aria-selected')).not.toBe('true')
     fireEvent.click(row(card, 'claude-plan:claude-opus-5-5'))
     await waitFor(() => expect(selectRelay).toHaveBeenLastCalledWith(nativePlanAgent, 'claude-opus-5-5', 'claude'))
     await waitFor(() => expect(chip('composer').getAttribute('aria-label') ?? chip('composer').textContent).toMatch(/Claude Opus 5\.5/))
@@ -2412,7 +2404,7 @@ describe('account subscriptions in the model picker', () => {
     expect(rowIds(card)).toEqual([])
     fireEvent.click(rail(card, 'atum'))
     expect(card.querySelector('[data-matrix-model-route*="gpt-5.6-luna"]')).toBeNull()
-    expect(rail(card, 'openai-codex').dataset.matrixModelRailSignedOut).toBe('true')
+    expect(signedOut(rail(card, 'openai-codex'))).toBe(true)
   })
 
   const OPENCODE_MODELS = [
@@ -2476,8 +2468,8 @@ describe('account subscriptions in the model picker', () => {
     await waitFor(() => expect(rowIds(card)).toContain(GLM_CLOUD_ROUTE))
 
     expect(row(card, GLM_CLOUD_ROUTE).textContent).toContain('GLM-5.2')
-    expect(row(card, GLM_CLOUD_ROUTE).querySelector('[data-provider-mark="opencode"]')).toBeTruthy()
-    expect(row(card, GLM_CLOUD_ROUTE).getAttribute('aria-label')).toContain('OpenCode Go')
+    expect(row(card, GLM_CLOUD_ROUTE).querySelector('svg')).toBeTruthy()
+    expect(row(card, GLM_CLOUD_ROUTE).textContent).toContain('OpenCode Go')
     expect(within(card).queryByText('Reconnect OpenCode Go')).toBeNull()
 
     fireEvent.click(row(card, KIMI_CLOUD_ROUTE))
@@ -2509,7 +2501,7 @@ describe('account subscriptions in the model picker', () => {
     await waitFor(() => expect(rail(card, 'opencode-go')).toBeTruthy())
 
     for (const atum of [NGUYET_THUC_ROUTE, NHAT_THUC_ROUTE]) {
-      expect(row(card, atum).getAttribute('aria-current')).toBeNull()
+      expect(row(card, atum).getAttribute('aria-selected')).not.toBe('true')
     }
 
     fireEvent.click(rail(card, 'opencode-go'))
@@ -2640,6 +2632,10 @@ describe('a plan that cannot answer now (owner 2026-11-11)', () => {
           connected: state === 'enabled',
           localConnected: false,
           models: ['gpt-5.6-luna', 'gpt-6-sol'],
+          modelDetails: [
+            { id: 'gpt-5.6-luna', displayName: 'GPT-5.6 Luna', efforts: ['medium'] as const, defaultEffort: 'medium' as const },
+            { id: 'gpt-6-sol', displayName: 'GPT-6 Sol', efforts: ['low', 'medium', 'high'] as const, defaultEffort: 'medium' as const }
+          ],
           relay: { state, thisMac: false, revision: 4, ...(presence ? { presence } : {}) }
         },
         { id: 'opencode-go' as const, connected: false }
@@ -2712,9 +2708,9 @@ describe('a plan that cannot answer now (owner 2026-11-11)', () => {
     const card = await open('Model: GPT-6 Luna')
     await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
 
-    expect(rail(card, 'openai-codex').dataset.matrixModelRailSignedOut).toBeUndefined()
+    expect(signedOut(rail(card, 'openai-codex'))).toBe(false)
     fireEvent.click(rail(card, 'openai-codex'))
-    expect(row(card, SOL_ROUTE).disabled).toBe(false)
+    expect(disabledRow(row(card, SOL_ROUTE))).toBe(false)
     expect(row(card, SOL_ROUTE).textContent).not.toContain('offline')
   })
 
@@ -2731,11 +2727,11 @@ describe('a plan that cannot answer now (owner 2026-11-11)', () => {
       const card = await open(/^(Model|Mô hình): GPT-6 Luna$/)
       await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
 
-      expect(rail(card, 'openai-codex').dataset.matrixModelRailSignedOut).toBe('true')
+      expect(signedOut(rail(card, 'openai-codex'))).toBe(true)
       fireEvent.click(rail(card, 'openai-codex'))
 
       for (const id of rowIds(card).filter((each): each is string => Boolean(each))) {
-        expect(row(card, id).disabled).toBe(true)
+        expect(disabledRow(row(card, id))).toBe(true)
         expect(row(card, id).textContent).not.toContain(line)
       }
 
@@ -3061,10 +3057,10 @@ describe('standard managed cloud conversation effort', () => {
     const card = await open(model === 'nguyet-thuc' ? 'Model: GPT-6 Luna' : 'Model: GPT-6.1 Sol')
     const column = card.querySelector('[data-matrix-model-effort-column]')!
     expect(column).not.toBeNull()
-    expect(column.querySelector('[data-matrix-model-effort-level="medium"]')?.getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(column.querySelector<HTMLElement>('[data-matrix-model-effort-level="high"]')!)
+    expect(column.querySelector('[data-effort-level="Medium"]')?.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(column.querySelector<HTMLElement>('[data-effort-level="High"]')!)
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'setModel', roomId: ROOM.id, effort: 'high' }))
-    expect(column.querySelector('[data-matrix-model-effort-level="high"]')?.getAttribute('aria-checked')).toBe('true')
+    expect(column.querySelector('[data-effort-level="High"]')?.getAttribute('aria-checked')).toBe('true')
   })
 })
 
@@ -3075,10 +3071,10 @@ it('undoes a refused managed cloud effort write', async () => {
       models: [{ alias: 'nguyet-thuc', efforts: ['low', 'high'] }] } })
   // The saved level is not the model's default, so the chip names it after the model (T3's trigger).
   const card = await open('Model: GPT-6 Luna · Low')
-  fireEvent.click(card.querySelector<HTMLElement>('[data-matrix-model-effort-level="high"]')!)
+  fireEvent.click(card.querySelector<HTMLElement>('[data-effort-level="High"]')!)
   await waitFor(() => expect(command).toHaveBeenCalled())
-  await waitFor(() => expect(card.querySelector('[data-matrix-model-effort-level="low"]')?.getAttribute('aria-checked')).toBe('true'))
-  expect(card.querySelector('[data-matrix-model-effort-level="medium"]')).toBeNull()
+  await waitFor(() => expect(card.querySelector('[data-effort-level="Low"]')?.getAttribute('aria-checked')).toBe('true'))
+  expect(card.querySelector('[data-effort-level="Medium"]')).toBeNull()
 })
 
 describe('relay R1: plan rows from the relay view-model (lane U1)', () => {
@@ -3139,7 +3135,7 @@ describe('relay R1: plan rows from the relay view-model (lane U1)', () => {
     await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
 
     fireEvent.click(rail(card, 'openai-codex'))
-    expect(row(card, SOL_ROUTE).disabled).toBe(false)
+    expect(disabledRow(row(card, SOL_ROUTE))).toBe(false)
     expect(within(card).queryByText(/offline|Proton|relay|Your plan works in Work/u)).toBeNull()
 
     fireEvent.click(row(card, SOL_ROUTE))
@@ -3156,7 +3152,7 @@ describe('relay R1: plan rows from the relay view-model (lane U1)', () => {
     await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
     fireEvent.click(rail(card, 'openai-codex'))
 
-    expect(row(card, SOL_ROUTE).disabled).toBe(true)
+    expect(disabledRow(row(card, SOL_ROUTE))).toBe(true)
     expect(within(card).getAllByText(line)).toHaveLength(1)
     fireEvent.click(row(card, SOL_ROUTE))
     expect(select).not.toHaveBeenCalled()
@@ -3201,7 +3197,8 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
 
   const plansWith = (extra: Partial<WorkAgentPlans> = {}): WorkAgentPlans => ({
     published: true,
-    plans: { codex: { state: 'connected', models: [{ id: 'gpt-6-sol', displayName: 'GPT-6 Sol' }] } },
+    plans: { codex: { state: 'connected', models: [{ id: 'gpt-6-sol', displayName: 'GPT-6 Sol',
+      efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }] } },
     selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', revision: 2 },
     ...extra
   })
@@ -3252,11 +3249,11 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     return { selectRelay }
   }
 
-  const openOn = async (trigger: HTMLElement) => {
+  const openOn = async (trigger: HTMLElement, provider = 'openai-codex') => {
     fireEvent.click(trigger)
     const card = await screen.findByRole('dialog', { name: 'Model' })
-    await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
-    fireEvent.click(rail(card, 'openai-codex'))
+    await waitFor(() => expect(rail(card, provider)).toBeTruthy())
+    fireEvent.click(rail(card, provider))
 
     return card
   }
@@ -3274,16 +3271,16 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
 
     expect(icons(card, SOL)).toEqual([{ kind: 'laptop', online: 'true' }, { kind: 'mac-mini', online: 'false' }])
     expect(row(card, SOL).querySelector('[data-matrix-model-machine-online="false"]')?.getAttribute('class')).toContain('opacity-40')
-    expect(row(card, SOL).getAttribute('aria-label')).toContain('MacBook Air is on · Mac mini is off')
+    expect(row(card, SOL).textContent).toContain('MacBook Air is on · Mac mini is off')
     // Any Mac that is on can answer, so the row stays a choice.
-    expect(row(card, SOL).disabled).toBe(false)
+    expect(disabledRow(row(card, SOL))).toBe(false)
   })
 
   it('greys a plan model when every Mac that serves it is off, with one short line', async () => {
     mount(plansWith({ selection: null, machines: { codex: [{ ...laptop, online: false }, mini] } }))
     const card = await openOn(await screen.findByRole('button', { name: /^Model:/ }))
 
-    expect(row(card, SOL).disabled).toBe(true)
+    expect(disabledRow(row(card, SOL))).toBe(true)
     expect(within(card).getAllByText('Your Macs are off')).toHaveLength(1)
     expect(icons(card, SOL).map(icon => icon.online)).toEqual(['false', 'false'])
   })
@@ -3307,12 +3304,76 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     const column = card.querySelector<HTMLElement>('[data-matrix-model-effort-column]')!
 
     expect(column.querySelector('[data-matrix-model-effort-model]')?.textContent).toBe('GPT-6 Sol')
-    expect(column.querySelector('[data-matrix-model-effort-level="low"]')?.getAttribute('aria-checked')).toBe('true')
+    expect(column.querySelector('[data-effort-level="Low"]')?.getAttribute('aria-checked')).toBe('true')
 
-    fireEvent.click(column.querySelector<HTMLElement>('[data-matrix-model-effort-level="high"]')!)
+    fireEvent.click(column.querySelector<HTMLElement>('[data-effort-level="High"]')!)
     await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(AGENT, 'gpt-6-sol', 'codex', 'high'))
     await waitFor(() =>
-      expect(column.querySelector('[data-matrix-model-effort-level="high"]')?.getAttribute('aria-checked')).toBe('true'))
+      expect(column.querySelector('[data-effort-level="High"]')?.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('offers the selected Claude model’s native default and Max, with no unsupported choices', async () => {
+    const { selectRelay } = mount(plansWith({
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      plans: { claude: { state: 'connected', models: [{
+        id: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5', efforts: ['high', 'xhigh', 'max'], defaultEffort: 'high'
+      }] } },
+      selection: { provider: 'atum-work', plan: 'claude', model: 'claude-sonnet-5-5', revision: 2 }
+    }))
+    const card = await openOn(await screen.findByRole('button', { name: 'Model: Sonnet 5.5' }), 'claude-plan')
+    expect(card.querySelector('[data-effort-level="High"]')?.getAttribute('aria-checked')).toBe('true')
+    expect(card.querySelector('[data-effort-level="Medium"]')).toBeNull()
+    expect(card.querySelector('[data-effort-level="Extra High"]')).toBeTruthy()
+    fireEvent.click(card.querySelector<HTMLElement>('[data-effort-level="Max"]')!)
+    await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(AGENT, 'claude-sonnet-5-5', 'claude', 'max'))
+  })
+
+  it('keeps another Mac’s model unavailable when the selected plan is pinned', async () => {
+    const { selectRelay } = mount(plansWith({
+      plans: { codex: { state: 'connected', models: [
+        { id: 'gpt-6-sol', displayName: 'GPT-6 Sol' }, { id: 'other-model', displayName: 'Other Model' }
+      ] } },
+      machines: { codex: [
+        { ...laptop, models: ['gpt-6-sol'] }, { ...mini, online: true, models: ['other-model'] }
+      ] },
+      selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', deviceServiceId: laptop.id, revision: 2 }
+    }))
+    const card = await openOn(await screen.findByRole('button', { name: /Model: GPT-6 Sol/u }))
+    const other = row(card, 'openai-codex:other-model')
+
+    expect(disabledRow(other)).toBe(true)
+    expect(other.textContent).toContain('This Mac doesn’t offer this model')
+    expect(other.textContent).not.toContain('Your Macs are off')
+    fireEvent.click(other)
+    expect(selectRelay).not.toHaveBeenCalled()
+  })
+
+  it('identifies unsupported saved Medium and restores the default without specifying Max', async () => {
+    const { selectRelay } = mount(plansWith({
+      efforts: ['low', 'medium', 'high', 'max'],
+      plans: { codex: { state: 'connected', models: [{
+        id: 'gpt-6-sol', displayName: 'GPT-6 Sol', efforts: ['low', 'max'], defaultEffort: 'max'
+      }] } },
+      selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', effort: 'medium', revision: 2 }
+    }))
+    const card = await openOn(await screen.findByRole('button', { name: /Model: GPT-6 Sol/u }))
+    const defaultButton = within(card).getByRole('button', { name: 'Use model default' })
+
+    expect(within(card).getByRole('status').textContent).toContain('doesn’t offer Medium')
+    expect(card.querySelector('[data-effort-level="Max"]')?.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(defaultButton)
+    await waitFor(() => expect(selectRelay).toHaveBeenCalledExactlyOnceWith(AGENT, 'gpt-6-sol', 'codex'))
+    await waitFor(() => expect(card.querySelector('[data-effort-level="Max"]')?.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('offers no thinking column for Hydrogen when its model advertises no levels', async () => {
+    mount(plansWith({
+      efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      plans: { antigravity: { state: 'connected', models: [{ id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen' }] } },
+      selection: { provider: 'atum-work', plan: 'antigravity', model: 'gemini-4-hydrogen', revision: 2 }
+    }))
+    const card = await openOn(await screen.findByRole('button', { name: 'Model: Gemini 4 Hydrogen' }), 'antigravity')
+    expect(card.querySelector('[data-matrix-model-effort-column]')).toBeNull()
   })
 
   it('offers no thinking column for a plan model while the platform keeps no level', async () => {
@@ -3340,6 +3401,6 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
 
     const card = await openOn(cardRow)
     expect(icons(card, SOL)).toEqual([{ kind: 'laptop', online: 'true' }, { kind: 'mac-mini', online: 'false' }])
-    expect(card.querySelector('[data-matrix-model-effort-level="high"]')?.getAttribute('aria-checked')).toBe('true')
+    expect(card.querySelector('[data-effort-level="High"]')?.getAttribute('aria-checked')).toBe('true')
   })
 })

@@ -240,6 +240,7 @@ import {
   isMatrixFounderRefusal,
   MATRIX_ASSISTANT_NOT_READY,
   MATRIX_CHANNEL_ARCHIVED,
+  MATRIX_TOO_MANY_MENTIONS,
   type MatrixChatFailure,
   matrixChatFailure,
   matrixChatFailureCopy,
@@ -396,11 +397,15 @@ import { MATRIX_MARKDOWN_HOST } from './markdown-host'
 import {
   filterMatrixHumanMentions,
   insertMatrixMention,
+  matrixBroadcastAudience,
+  matrixBroadcastConfirmationKind,
+  matrixBroadcastMentions,
+  matrixBroadcastNeedsConfirmation,
+  matrixHereMentionUserIds,
   matrixHumanMentions,
   matrixHumanMentionUserIds,
   matrixMentionMatch,
-  matrixRoomMentionNeedsConfirmation,
-  matrixRoomMentionRequested
+  matrixSendMentionsFit
 } from './matrix-mentions'
 import { MatrixPersonAvatar } from './member-avatar'
 import {
@@ -461,7 +466,7 @@ import { MatrixPersonInfoPanel } from './person-info-panel'
 import { matrixPersonLine } from './person-name'
 import { MatrixAgentPet } from './pet'
 import { $matrixScreenNew } from './plus-menu'
-import { bindMatrixPresenceSnapshot, clearMatrixPresence } from './presence-store'
+import { bindMatrixPresenceSnapshot, clearMatrixPresence, matrixPresenceOnline } from './presence-store'
 import { privateCosGreetingMarkdown } from './private-cos-greeting'
 import { MatrixProfileAvatar } from './profile-avatar'
 import { MatrixProfileEditor } from './profile-editor'
@@ -543,7 +548,7 @@ import { useTeamSpaceDetailPane } from './team-space/detail-pane'
 import { activateTeamSpaceCacheAccount } from './team-space/directory-store'
 import { type FormattedText } from './team-space/formatting'
 import { TeamSpaceFormattingBar, TeamSpaceFormattingToggle } from './team-space/formatting-bar'
-import { companyShortcutHandlers } from './team-space/intents'
+import { companyShortcutHandlers, requestTeamSpaceIntent } from './team-space/intents'
 import {
   $companyInviteInbox,
   pendingCompanyInvitations,
@@ -579,8 +584,14 @@ import {
   companyPrivateCosBoundRoomId,
   companyPrivateCosRoom
 } from './team-space/private-cos-store'
+import { teamSpaceReplyActions } from './team-space/reply-target'
 import { teamSpaceRevampCopy } from './team-space/revamp-copy'
 import { useSavedMessagesCopy } from './team-space/saved-messages-copy'
+import { scheduleAttempts } from './team-space/scheduled-attempt'
+import { useScheduledPostsBridge } from './team-space/scheduled-availability'
+import { ScheduleSendMenu } from './team-space/scheduled-posts'
+import { parseTeamSpaceSlash, runTeamSpaceSlash, teamSpaceSlashActions, teamSpaceSlashSuggestions } from './team-space/slash-commands'
+import { slashCommandsCopy } from './team-space/slash-commands-copy'
 import { useCompanyChannelFacts } from './team-space/use-channel-facts'
 import { MatrixTerminalOffers } from './terminal'
 import { prepareMatrixDocumentClose, runMatrixCommand } from './text-document-actions'
@@ -1054,6 +1065,15 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
       }
     : undefined
 
+  // Mattermost's "Mark as Unread" on a Team Space message in the channel itself (a thread keeps its own
+  // read state): a private return point there, never a rewound receipt.
+  const onMarkUnread = actionable && action && !local && !message.thread && !action.threadRootId &&
+    (action.room.companyChannel || action.room.companyConversation) && message.id.startsWith('$')
+    ? () => void window.atumMatrix
+        .command({ kind: 'markUnreadFrom', roomId: action.room.id, eventId: message.id })
+        .catch(action.fail)
+    : undefined
+
   // A person's words in a public company channel can become a task that links back here.
   const captureCard = action?.captureCard
 
@@ -1127,13 +1147,16 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
     ? { reactions: message.reactions ?? [], onReact: react }
     : undefined
 
-  const onReply = actionable && action?.composer?.replies ? () => action.composer?.reply(message) : undefined
   const threadSummary = action?.threads?.find(thread => thread.root.id === message.id)
 
-  const onThread =
-    actionable && action?.openThread && !message.thread && !action.threadRootId
+  // Team Space follows Mattermost's Collapsed Reply Threads: Reply on a channel message opens its thread.
+  const { onReply, onThread } = teamSpaceReplyActions({
+    teamSpace: Boolean(action?.room.companyChannel || action?.room.companyConversation),
+    quote: actionable && action?.composer?.replies ? () => action.composer?.reply(message) : undefined,
+    openThread: actionable && action?.openThread && !message.thread && !action.threadRootId
       ? () => action.openThread?.(message.id)
       : undefined
+  })
 
   const savedAction = savedScope && actionable && action?.savedMessages?.writable
     ? {
@@ -1233,6 +1256,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
         onEdit={actionable && text && ready ? () => action.composer?.editMessage(message) : undefined}
         onFindAnswer={action.recover && action.room.assistant && !local && !answered ? recovery.recover : undefined}
         onForward={onForward}
+        onMarkUnread={onMarkUnread}
         onPin={onPin}
         onRetry={retryOwn}
         pinned={pinned}
@@ -1254,6 +1278,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
         label={menuLabel}
         link={stableMessageLink}
         onForward={onForward}
+        onMarkUnread={onMarkUnread}
         onPin={onPin}
         onReport={
           otherSender
@@ -1272,7 +1297,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
         pinned={pinned}
         pinning={pinning}
         react={reactAction}
-        reported={reported}
+        reported={otherSender ? reported : undefined}
         saved={savedAction}
         text={text}
         toCard={toCard}
@@ -2448,6 +2473,18 @@ function MatrixComposer({
   const companyConversation = isCompanyConversationRoom(room)
   // A company channel or conversation: Slack's formatting and mention affordances sit over the box.
   const teamSpaceBox = companyChannel || companyConversation
+  // Scheduled posts: only while the Shell advertises them (Atum-Company-Wire 1.13 `scheduledPosts`).
+  const scheduleAccountKey = teamSpaceAccountKey(snapshot.identity)
+  const scheduledPosts = useScheduledPostsBridge(window.atumMatrix?.companies, Boolean(teamSpaceBox), scheduleAccountKey)
+  const scheduleAttemptsRef = useRef<ReturnType<typeof scheduleAttempts> | undefined>(undefined)
+  const scheduleAttemptsFor = useRef<unknown>(undefined)
+
+  // Unresolved attempts are kept per account on this device, not per composer: see `scheduleAttempts`.
+  if (scheduledPosts && scheduleAttemptsFor.current !== scheduledPosts.schedule) {
+    scheduleAttemptsFor.current = scheduledPosts.schedule
+    scheduleAttemptsRef.current = scheduleAttempts(scheduledPosts.schedule, undefined, scheduleAccountKey)
+  }
+  const scheduleCompanyId = room.companyChannel?.companyId ?? room.companyConversation?.companyId
   // The company's private Chief of Staff chat: an ordinary company-room send that names the Chief of Staff
   // (the SDK adds its mention), never the person's own assistant's path.
   const privateCos = isCompanyPrivateCosClaim(room)
@@ -2561,6 +2598,9 @@ function MatrixComposer({
   const draftWriter = useMatrixDraftWriter(snapshot.identity, draftTarget, initialDraft)
   const syncedDraft = draftTarget ? matrixDraftText(snapshot.drafts, draftTarget) : ''
   const [mentionCursor, setMentionCursor] = useState(initialDraft.length)
+  // Mattermost's built-in slash commands in Team Space: what a command could not do is said here.
+  const [slashNotice, setSlashNotice] = useState<string | null>(null)
+  const messageInFlight = useRef(false)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [selectedHumanMentions, setSelectedHumanMentions] = useState<ReadonlySet<string>>(() => new Set())
   // What was in the box before an edit took it over; it comes back when the edit ends.
@@ -2569,7 +2609,7 @@ function MatrixComposer({
   const composing = useRef(false)
   const [result, setResult] = useState<MatrixInvocationResult | null>(null)
   const [recipient, setRecipient] = useState('')
-  const [botSetupReady, setBotSetupReady] = useState<{ appId: string; ready: boolean } | null>(null)
+  const [botSetupReady, setBotSetupReady] = useState<{ appId: string; scope: string; ready: boolean } | null>(null)
   const [taskStatus, setTaskStatus] = useState<'checking' | 'idle' | 'ready' | 'unavailable'>('idle')
   const [taskNotice, setTaskNotice] = useState<'files_unavailable' | 'delivery_unknown' | null>(null)
   const composer = useRef<ComposerRuntime | null>(null)
@@ -2579,6 +2619,10 @@ function MatrixComposer({
 
   const roomMentionConfirmationRef = useRef<{
     body: string
+    /** Which Mattermost confirmation: the whole channel, or `@here`'s online audience. */
+    broadcast: 'channel' | 'here'
+    /** The joined people (other than the sender) the question names: Mattermost's member count. */
+    audience: number
     file: File | null
     reply?: MatrixMessage
     resolve(sent: boolean): void
@@ -2591,6 +2635,7 @@ function MatrixComposer({
     reconcileLocalMatrixDraft(snapshot.identity, draftTarget, syncedDraft)
     draftWriter?.reconcile(syncedDraft)
   }, [draftTarget, draftWriter, snapshot.identity, syncedDraft])
+
 
   // Authenticated metadata selects Bot API in any room. Before the first reply, the signed
   // catalog may select it only for this owner's exact direct bot room. Legacy rooms keep every
@@ -2695,6 +2740,17 @@ function MatrixComposer({
     void draftWriter?.clear().catch(() => {})
   }, [draftWriter, localTarget, snapshot.identity])
 
+  // After scheduling (review round 4): the box empties, but the synced draft is cleared only if it still holds exactly
+  // the words that were scheduled. Another device's newer words, and words this device has queued, are kept. Once the
+  // clear has settled the window bridge is dropped, so the next mount shows whatever account data holds.
+  const clearScheduledDraftText = useCallback((scheduled: string) => {
+    const identity = snapshot.identity
+    setDraftText('')
+    setLocalMatrixDraft(identity, localTarget, '')
+    const settled = () => reconcileLocalMatrixDraft(identity, localTarget, '')
+    void (draftWriter ? draftWriter.clearIf(scheduled) : Promise.resolve()).then(settled, settled)
+  }, [draftWriter, localTarget, snapshot.identity])
+
   const mentionMatch = teamSpaceBox ? matrixMentionMatch(draftText, mentionCursor) : null
 
   const excludedMentionUsers = useMemo(
@@ -2746,9 +2802,13 @@ function MatrixComposer({
       mentionMatch.query
     ).map(mention => ({ kind: 'person', mention }))
 
-    // People first, then the role-gated channel mention. Company AI remains available after both.
-    if (companyChannel && composerChannel.mentionRoom && 'channel'.startsWith(mentionMatch.query)) {
-      options.push({ kind: 'channel' })
+    // People first, then the role-gated special mentions in Mattermost's order. Company AI remains available after both.
+    if (companyChannel && composerChannel.mentionRoom) {
+      for (const token of ['@all', '@channel', '@here'] as const) {
+        if (token.slice(1).startsWith(mentionMatch.query)) {
+          options.push({ kind: 'channel', token })
+        }
+      }
     }
 
     if (companyAIReady && companyAIMentionAligned && companyAI) {
@@ -2777,7 +2837,7 @@ function MatrixComposer({
     }
 
     const token =
-      option.kind === 'person' ? option.mention.token : option.kind === 'channel' ? '@channel' : '@Chief of Staff'
+      option.kind === 'person' ? option.mention.token : option.kind === 'channel' ? option.token ?? '@channel' : '@Chief of Staff'
 
     const next =
       option.kind === 'company_ai'
@@ -2906,7 +2966,14 @@ function MatrixComposer({
   // for legacy hosted apps and the owner's local assistants.
   const selectableAppRecipients = legacyAppRecipients
 
-  const recipientBot = snapshot.apps?.apps.find(app => app.app_id === recipient)?.bot ?? null
+  const recipientApp = snapshot.apps?.apps.find(app => app.app_id === recipient)
+  const recipientBot = recipientApp?.bot ?? null
+  const directIntakeApp = !threadRootId && room.direct
+    ? snapshot.apps?.apps.find(app => app.app_id === directBotId && app.intake_profile !== undefined)
+    : undefined
+  const setupScope = JSON.stringify([snapshot.identity?.userId, snapshot.identity?.deviceId, room.id,
+    recipientApp?.app_version_id, recipientApp?.intake_profile])
+  const setupReady = botSetupReady?.appId === recipient && botSetupReady.scope === setupScope && botSetupReady.ready
   const recipientBotParticipant = botRecipients.find(app => app.appId === recipient)
 
   const appReady =
@@ -2915,14 +2982,16 @@ function MatrixComposer({
       ? Boolean(
           recipientBotParticipant?.joined &&
           (botApiRoom
-            ? true
+            ? !directIntakeApp || setupReady
             : room.direct
-              ? botSetupReady?.appId === recipient && botSetupReady.ready
+              ? setupReady
               : recipientBotParticipant.ready)
         )
       : appRecipients.some(app => app.appId === recipient && app.ready))
 
-  const onBotSetupReady = useCallback((ready: boolean) => setBotSetupReady({ appId: recipient, ready }), [recipient])
+  const onBotSetupReady = useCallback(
+    (ready: boolean) => setBotSetupReady({ appId: recipient, scope: setupScope, ready }), [recipient, setupScope]
+  )
   const recipientRoom = useRef('')
   const recipientViewer = snapshot.identity?.userId ?? ''
   const recipientRoomId = room.id
@@ -3185,7 +3254,7 @@ function MatrixComposer({
     file: File | null,
     { task = true, reply, echoId }: { task?: boolean; reply?: MatrixMessage; echoId?: string } = {}
   ): Promise<boolean> => {
-    if (!body.trim() && !file) {
+    if ((!body.trim() && !file) || (directIntakeApp && !appReady)) {
       return false
     }
 
@@ -3251,14 +3320,38 @@ function MatrixComposer({
       return false
     }
 
-    const humanMentionIds = teamSpaceBox
-      ? matrixHumanMentionUserIds(body, humanMentionCandidates, selectedHumanMentions)
+    // Mattermost's special mentions: `@channel`/`@all` notify the room, `@here` the people online now.
+    const broadcastAllowed = companyChannel && composerChannel.mentionRoom
+    const broadcast = matrixBroadcastMentions(body, broadcastAllowed)
+    const roomMention = broadcast.channel || broadcast.all
+
+    // The channel's joined people right now, not the @ menu's labelled list: `@here` reads their
+    // presence at this moment, and Mattermost's large-channel question counts them.
+    const broadcastAudience = teamSpaceBox
+      ? matrixBroadcastAudience(snapshot.members, snapshot.identity?.userId, excludedMentionUsers)
       : []
 
-    const roomMention = matrixRoomMentionRequested(body, companyChannel && composerChannel.mentionRoom)
+    const humanMentionIds = teamSpaceBox
+      ? [...new Set([
+          ...matrixHumanMentionUserIds(body, humanMentionCandidates, selectedHumanMentions),
+          ...matrixHereMentionUserIds(body, broadcastAllowed, broadcastAudience.map(userId => ({ userId })),
+            userId => matrixPresenceOnline(userId))
+        ])]
+      : []
+
+    // One message names at most MATRIX_SEND_MENTIONS_MAX people. Refuse before asking, never drop anyone.
+    if (!matrixSendMentionsFit(humanMentionIds)) {
+      if (!composer.current?.getState().text.trim()) {
+        composer.current?.setText(body)
+      }
+
+      fail(new Error(MATRIX_TOO_MANY_MENTIONS))
+
+      return false
+    }
 
     if (
-      matrixRoomMentionNeedsConfirmation(roomMention, humanMentionCandidates.length) &&
+      matrixBroadcastNeedsConfirmation(broadcast, broadcastAudience.length) &&
       !roomMentionConfirmed.current
     ) {
       if (roomMentionConfirmationRef.current) {
@@ -3266,7 +3359,9 @@ function MatrixComposer({
       }
 
       return new Promise<boolean>(resolve => {
-        const confirmation = { body, file, reply, resolve, task }
+        const confirmation = {
+          body, broadcast: matrixBroadcastConfirmationKind(broadcast), audience: broadcastAudience.length, file, reply, resolve, task
+        }
         roomMentionConfirmationRef.current = confirmation
         setRoomMentionConfirmation(confirmation)
       })
@@ -3507,6 +3602,10 @@ function MatrixComposer({
           ])
         ]
 
+        if (!matrixSendMentionsFit(mentions)) {
+          throw new Error(MATRIX_TOO_MANY_MENTIONS)
+        }
+
         const sent = await runMatrixCommand({
           kind: 'send',
           roomId: room.id,
@@ -3716,8 +3815,62 @@ function MatrixComposer({
 
   // The box's words (the runtime has already emptied it) and its staged file go out. The reply
   // bar goes once its message went out; a failure keeps it, and the words go back in the box.
-  const submitBox = async (body: string) => {
+  const submitBox = async (typed: string) => {
     const replying = mode?.kind === 'reply' ? mode.message : undefined
+    const slash = teamSpaceBox && mode?.kind !== 'edit' && !staged ? parseTeamSpaceSlash(typed.trim()) : null
+    setSlashNotice(null)
+
+    if (slash?.kind === 'unknown') {
+      composer.current?.setText(typed)
+      updateDraftText(typed)
+      setSlashNotice(slashCommandsCopy(locale).unknown(slash.name))
+
+      return
+    }
+
+    if (slash?.kind === 'command') {
+      // The command's words stay in the box until it is done (review round 6): the runtime has emptied the box, so they
+      // go straight back. Done: the box empties only if it still holds exactly them. Otherwise (refused, not taken in
+      // time) the box is left alone, so words typed meanwhile are never overwritten.
+      composer.current?.setText(typed)
+      updateDraftText(typed)
+
+      // One `/msg` at a time from this box (review round 7): a second one while the first is still being handed over is
+      // refused here, and the workspace refuses one while an earlier one waits for its conversation to open.
+      const message = slash.name === 'msg'
+      const lines = slashCommandsCopy(locale)
+
+      if (message && messageInFlight.current) {
+        setSlashNotice(lines.busy)
+
+        return
+      }
+
+      if (message) {messageInFlight.current = true}
+
+      const outcome = await runTeamSpaceSlash(slash, {
+        roomId: room.id,
+        muted: Boolean(room.muted),
+        ...(room.companyChannel ? { channelId: room.companyChannel.channelId } : {}),
+        ...(room.companyConversation ? { conversationId: room.companyConversation.conversationId } : {})
+      }, teamSpaceSlashActions(snapshot, runMatrixCommand, requestTeamSpaceIntent)).finally(() => {
+        if (message) {messageInFlight.current = false}
+      })
+
+      if (outcome === 'done') {
+        if (composer.current?.getState().text === typed) {
+          composer.current.setText('')
+          clearDraftText()
+        }
+      } else {
+        setSlashNotice({ automatic: lines.automatic, not_taken: lines.notTaken, busy: lines.busy, not_here: lines.notHere(slash.name) }[outcome])
+      }
+
+      return
+    }
+
+    // `//text` sends `/text` (Mattermost's escape).
+    const body = slash?.kind === 'text' ? slash.body : typed
 
     if (await sendMessage(body, staged, { reply: replying })) {
       clearDraftText()
@@ -3912,9 +4065,9 @@ function MatrixComposer({
     <AssistantRuntimeProvider runtime={runtime}>
       <MatrixComposerRuntimeRef initialText={initialDraft || undefined} target={composer} />
       <MatrixStoreDraftSeed roomId={threadRootId ? `${room.id}#${threadRootId}` : room.id} />
-      {!botApiRoom && recipient && snapshot.apps?.apps.find(app => app.app_id === recipient)?.bot && (
+      {recipientApp?.bot && (!botApiRoom || directIntakeApp?.app_id === recipient) && (
         <AppBotSetupCard
-          app={snapshot.apps.apps.find(app => app.app_id === recipient)!}
+          app={recipientApp}
           onReadyChange={onBotSetupReady}
           snapshot={snapshot}
         />
@@ -4208,6 +4361,32 @@ function MatrixComposer({
                     label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
                     onSendFile={() => void sendMessage('', staged).catch(() => {})}
                   />
+                  {/* Mattermost's split Send: schedule this message, where the platform serves scheduled posts. */}
+                  {teamSpaceBox && scheduledPosts && scheduleCompanyId && !mode && !staged && (
+                    <ScheduleSendMenu disabled={disabled || paused || sending || !draftText.trim()} onSchedule={async at => {
+                      const body = draftText.trim()
+                      // One attempt per message, kept across view changes: a retry after a lost answer resends the
+                      // original request with its request ID, so the Shell replays it rather than posting twice.
+                      const result = await scheduleAttemptsRef.current!.run({
+                        companyId: scheduleCompanyId,
+                        roomId: room.id,
+                        ...(threadRootId ? { threadRootId } : {}),
+                        body,
+                        scheduledAt: at
+                      })
+
+                      if (!result.ok) {throw new Error(result.error)}
+
+                      // Only the words that were scheduled leave the box: anything typed since stays. The synced draft is
+                      // cleared only if it still holds those exact words (never another device's newer revision).
+                      const shown = composer.current?.getState().text ?? ''
+
+                      if (shown.trim() === body) {
+                        composer.current?.setText('')
+                        clearScheduledDraftText(shown)
+                      }
+                    }} />
+                  )}
                 </>
               )}
             </>
@@ -4441,10 +4620,31 @@ function MatrixComposer({
           stacked
           surfaceRef={node => void node?.setAttribute('data-pet-perch', 'composer')}
           top={
-            notice || (teamSpaceBox && formattingOpen) || mode || staged || mentionOptions.length > 0 ||
+            notice || slashNotice || (teamSpaceBox && formattingOpen) || mode || staged || mentionOptions.length > 0 ||
             companyAINotice ? (
               <>
                 {notice}
+                {slashNotice && (
+                  <p className="px-3 pt-2 text-xs text-(--atum-ink-muted)" data-team-space-slash-notice role="status">{slashNotice}</p>
+                )}
+                {teamSpaceBox && !mode && teamSpaceSlashSuggestions(draftText).length > 0 && (
+                  <div aria-label={slashCommandsCopy(locale).label} className="px-1 pt-1" data-team-space-slash-menu role="listbox">
+                    {teamSpaceSlashSuggestions(draftText).map(name => (
+                      <button aria-selected={false} className="flex w-full items-baseline gap-2 rounded-(--atum-r-control) px-2 py-1.5 text-start hover:bg-(--atum-hover)"
+                        key={name} onMouseDown={event => {
+                          event.preventDefault()
+                          composer.current?.setText(`/${name} `)
+                          updateDraftText(`/${name} `)
+                        }} role="option" type="button">
+                        <span className="text-sm font-medium text-(--atum-ink)">/{name}</span>
+                        {slashCommandsCopy(locale).args[name] && (
+                          <span className="text-xs text-(--atum-ink-muted)">{slashCommandsCopy(locale).args[name]}</span>
+                        )}
+                        <span className="min-w-0 truncate text-xs text-(--atum-ink-muted)">{slashCommandsCopy(locale).hint[name]}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {(mentionOptions.length > 0 || companyAINotice) && (
                   <TeamSpaceMentionMenu
                     companyAINotice={companyAINotice}
@@ -4615,12 +4815,14 @@ function MatrixComposer({
       )}
       <ConfirmDialog
         confirmLabel={matrixTeamSpaceCopy(locale).mentionChannelConfirm}
-        description={matrixTeamSpaceCopy(locale).mentionChannelConfirmBody}
+        description={roomMentionConfirmation?.broadcast === 'here'
+          ? matrixTeamSpaceCopy(locale).mentionHereConfirmBody(roomMentionConfirmation.audience)
+          : matrixTeamSpaceCopy(locale).mentionChannelConfirmBody}
         dismissOnConfirm
         onClose={closeRoomMentionConfirmation}
         onConfirm={confirmRoomMention}
         open={Boolean(roomMentionConfirmation)}
-        title={matrixTeamSpaceCopy(locale).mentionChannelConfirmTitle(humanMentionCandidates.length)}
+        title={matrixTeamSpaceCopy(locale).mentionChannelConfirmTitle(roomMentionConfirmation?.audience ?? 0)}
       />
     </AssistantRuntimeProvider>
   )
@@ -5411,7 +5613,7 @@ function Conversation({
 
       clearExactMatrixHistoryReveal(historyReveal)
 
-      if (failed) {failRef.current(new Error(historyReveal.owner === 'pinned'
+      if (failed && historyReveal.owner !== 'unread') {failRef.current(new Error(historyReveal.owner === 'pinned'
         ? 'matrix_pinned_message_unavailable' : 'matrix_company_search_result_unavailable'))}
     }
 
@@ -5593,12 +5795,42 @@ function Conversation({
     room && (room.roomType === MATRIX_COMPANY_CHANNEL_TYPE || isCompanyConversationRoom(room))
   )
 
+  // Mattermost returns to a Mark as Unread point on every device. One older than the loaded window is
+  // brought in by the same bounded scrollback that search and pins use, once per room visit.
+  const unreadFromEventId = teamSpaceTranscript ? snapshot.unreadFromEventId : undefined
+  const unreadFromRevealed = useRef<string | null>(null)
+  const unreadFromRoomId = room?.id
+
+  // A new visit (another room in between) or a cleared point tries again: a scrollback that failed or
+  // was superseded last time must not be skipped on the next visit.
+  useEffect(() => {
+    unreadFromRevealed.current = null
+  }, [unreadFromRoomId])
+
+  useEffect(() => {
+    if (!unreadFromEventId || !room) {
+      unreadFromRevealed.current = null
+
+      return
+    }
+
+    const key = `${room.id}\0${unreadFromEventId}`
+
+    if (unreadFromRevealed.current === key || snapshot.messages.some(message => message.id === unreadFromEventId)) {
+      return
+    }
+
+    unreadFromRevealed.current = key
+    revealMatrixHistoryMessage(room.id, unreadFromEventId, 'unread', undefined, accountKey)
+  }, [accountKey, room, snapshot.messages, unreadFromEventId])
+
   const firstUnreadId = matrixFirstUnreadMessageId(
     snapshot.messages,
     snapshot.readMarkerEventId,
     teamSpaceTranscript && room?.unread
       ? teamSpaceFirstUnreadMessageId(snapshot.messages, room.unreadNotifications ?? 1)
-      : undefined
+      : undefined,
+    teamSpaceTranscript ? snapshot.unreadFromEventId : undefined
   )
 
   const { messages, latestAnswerId, latestOwnId, matchedEchoes, unansweredMessage, workingLine } = useMemo(() => {
@@ -6446,6 +6678,7 @@ function ConversationHeaderActions({
   const [members, setMembers] = useState(false)
   const [replySettings, setReplySettings] = useState(false)
   const [lookPicker, setLookPicker] = useState(false)
+  const roomChannel = useCompanyChannelFacts(teamSpaceAccountKey(snapshot.identity), room).channel
 
   if (!room || room.membership !== 'join') {
     return null
@@ -6459,10 +6692,12 @@ function ConversationHeaderActions({
     room.assistant && isAssistantRoom(room, snapshot.identity?.userId, snapshot.assistant?.userId)
   )
 
+  // A converted group DM is the private channel its directory names (the same room, Team Space Wave 1).
+  const convertedChannel = Boolean(roomChannel) && isCompanyConversationRoom(room)
   // A company channel is the company's room: its own menu and roster, never the personal chat's.
-  const companyChannel = isCompanyRoom(room)
+  const companyChannel = isCompanyRoom(room) || convertedChannel
   // A company DM or group DM is the company's room too: its own menu (add people, hide), never the personal chat's.
-  const companyConversation = isCompanyConversationRoom(room)
+  const companyConversation = isCompanyConversationRoom(room) && !convertedChannel
   // The company's private Chief of Staff chat: the company's menu (notifications, background), never the personal chat's.
   const privateCos = isCompanyPrivateCosClaim(room)
   // People, not an assistant's private chat; a group, not a chat with one person.
@@ -7014,6 +7249,18 @@ function MatrixRoster({
       landed.current = true
       void runMatrixCommand({ kind: 'select', roomId: lastChat }).catch(() => {})
 
+      return
+    }
+
+    // Let a first managed signup use its own joined room before opening a fallback.
+    // The shell and its Connections remain available while the room catches up.
+    if (
+      primaryAgent?.answering === 'cloud' && primaryAgent.macRole !== 'answering' &&
+      primaryAgent.managedSignupRoomId !== undefined && snapshot.firstRunMarker === 'unseen' &&
+      (snapshot.firstRunWelcome === 'unseen' || snapshot.firstRunWelcome === 'open') &&
+      !snapshot.rooms.some(room => room.id === primaryAgent.managedSignupRoomId &&
+        isAssistantRoom(room, snapshot.identity?.userId, primaryAgent.userId))
+    ) {
       return
     }
 
@@ -9480,7 +9727,9 @@ function MatrixAccountView({
                           view={profileAgent.executionPolicy}
                         />
                       )}
-                    {conversationShellVisible && !founderDraftShown && !driveActive && !appDestination && room && (
+                    {/* Over Workplace the room's actions follow its transcript: a room Shell has not admitted (or no longer
+                        admits) shows neither, so a revoked private channel leaves no menu or search behind. */}
+                    {conversationShellVisible && teamSpaceChannelHeaded && !founderDraftShown && !driveActive && !appDestination && room && (
                       <ConversationHeaderActions
                         appearance={lookAppearance}
                         cloudOnly={cloudOnly}

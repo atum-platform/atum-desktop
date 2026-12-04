@@ -1020,3 +1020,51 @@ describe('archive and restore are ordered so an interrupted pass never leaves th
     expect(writes(archived.log)).toEqual([])
   })
 })
+
+it('adopts the exact group room before inviting and fences the old reader', async () => {
+  const events = validConversationState()
+  const origin = events[0]!.content[MATRIX_COMPANY_CONVERSATION_BINDING] as Record<string, unknown>
+
+  origin.conversationKind = 'group_dm'
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([
+    MATRIX_COMPANY_CHANNEL_ROOM_VERSION, MATRIX_COMPANY_CONVERSATION_TYPE, origin.companyId,
+    origin.conversationId, origin.conversationKind, origin.participantSetDigest, MANAGER
+  ])))
+  const adoption = {
+    participantSetDigest: String(origin.participantSetDigest),
+    roomDigest: Buffer.from(digest).toString('hex')
+  }
+  const value = client(MANAGER, events)
+  const applied: string[] = []
+  const write = vi.spyOn(value, 'sendStateEvent').mockImplementation(async (_room, type, content) => {
+    events.push(state(type, '', content as Record<string, unknown>))
+    applied.push(type)
+
+    return { event_id: '$adopt' }
+  })
+  const invite = vi.spyOn(value, 'invite').mockImplementation(async (_room, user) => {
+    events.push(member(user, 'invite'))
+    applied.push('invite')
+
+    return {}
+  })
+  const input = {
+    ...channelTarget, channelId: String(origin.conversationId), adoption, memberUserIds: [MEMBER, OUTSIDER]
+  }
+
+  await expect(reconcileCompanyChannelRoom(value, { ...input, adoption: { ...adoption, roomDigest: '0'.repeat(64) } }))
+    .rejects.toThrow('matrix_company_channel_room_required')
+  expect(write).not.toHaveBeenCalled()
+  expect(invite).not.toHaveBeenCalled()
+  await expect(reconcileCompanyChannelRoom(value, input)).resolves.toMatchObject({ roomId: ROOM_ID, roomDigest: adoption.roomDigest })
+  expect(applied).toEqual(['io.atum.company_channel_adoption', 'invite'])
+  expect(events[0]!.content[MATRIX_COMPANY_CONVERSATION_BINDING]).toBe(origin)
+  await expect(reconcileCompanyChannelRoom(value, input)).resolves.toMatchObject({ roomId: ROOM_ID })
+  expect(write).toHaveBeenCalledTimes(1)
+  expect(invite).toHaveBeenCalledTimes(1)
+  await expect(reconcileCompanyRoomTarget(value, {
+    ...conversationTarget,
+    target: { kind: 'conversation', conversationKind: 'group_dm', conversationId: input.channelId,
+      participantSetDigest: adoption.participantSetDigest }
+  })).rejects.toThrow('matrix_company_channel_room_required')
+})

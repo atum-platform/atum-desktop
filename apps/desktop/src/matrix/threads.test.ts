@@ -1,13 +1,16 @@
 import {
   createClient,
+  Direction,
   EventType,
+  FeatureSupport,
   type MatrixClient,
   MatrixEvent,
   Method,
   NotificationCountType,
   ReceiptType,
   RelationType,
-  Room
+  Room,
+  Thread
 } from 'matrix-js-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -20,6 +23,11 @@ import { matrixMessage } from './message'
 import { latestSettledEvent } from './read-receipts'
 import { matrixThreadRoomKind } from './thread-room'
 import {
+  companyThreadContinuation,
+  followMatrixThreadOnMention,
+  followMatrixThreadsOnOfflineMentions,
+  loadOlderCompanyMatrixThreads,
+  loadOlderMatrixThreads,
   MATRIX_COMPANY_THREADS_MAX,
   MATRIX_THREAD_ATTENTION,
   matrixCompanyThreads,
@@ -377,6 +385,129 @@ describe('thread attention', () => {
     ])
   })
 
+  it("follows a thread you started, as Mattermost does, until you unfollow it", () => {
+    const f = fixture()
+    const root = event(EventType.RoomMessage, OWNER, { msgtype: 'm.text', body: 'My question' }, '$root', 10)
+    const reply = threadReply('$reply', '$root', 20)
+    vi.spyOn(f.room, 'getThreads').mockReturnValue([
+      { rootEvent: root, events: [root, reply], length: 1, replyToEvent: reply, hasCurrentUserParticipated: false }
+    ] as never)
+    vi.spyOn(f.room, 'getThreadUnreadNotificationCount').mockReturnValue(0)
+
+    expect(matrixThreads(f.room, OWNER, value => message(value, value === reply))[0]?.followed).toBe(true)
+
+    attention(f.room, { v: 1, followed: [], unfollowed: ['$root'] })
+    expect(matrixThreads(f.room, OWNER, value => message(value, value === reply))[0]?.followed).toBe(false)
+  })
+
+  it('loads a cold room\'s thread list through the pinned SDK, then pages it backwards until the server has no more', async () => {
+    const f = fixture()
+    const previous = Thread.hasServerSideListSupport
+    Thread.setServerSideListSupport(FeatureSupport.Stable)
+    vi.spyOn(f.client, 'supportsThreads').mockReturnValue(true)
+    // A room this window never opened: the SDK has no thread timeline sets for it yet.
+    expect(f.room.threadsTimelineSets).toHaveLength(0)
+    const list = vi.spyOn(f.client, 'createThreadListMessagesRequest').mockResolvedValue({ chunk: [], end: 'older' } as never)
+    const paginate = vi.spyOn(f.client, 'paginateEventTimeline').mockImplementation(async timeline => {
+      timeline.setPaginationToken(null, Direction.Backward)
+
+      return false
+    })
+
+    try {
+      await expect(loadOlderMatrixThreads(f.client, f.room)).resolves.toBe(true)
+      expect(f.room.threadsTimelineSets).toHaveLength(2)
+      expect(list).toHaveBeenCalledTimes(2)
+      expect(paginate).not.toHaveBeenCalled()
+
+      await expect(loadOlderMatrixThreads(f.client, f.room)).resolves.toBe(false)
+      expect(paginate).toHaveBeenCalledExactlyOnceWith(f.room.threadsTimelineSets[0]!.getLiveTimeline(), { backwards: true, limit: 25 })
+      await expect(loadOlderMatrixThreads(f.client, f.room)).resolves.toBe(false)
+      expect(paginate).toHaveBeenCalledOnce()
+      expect(list).toHaveBeenCalledTimes(2)
+    } finally {
+      Thread.setServerSideListSupport(previous)
+    }
+  })
+
+  it('retries a room whose first list read failed instead of calling it exhausted', async () => {
+    const f = fixture()
+    const previous = Thread.hasServerSideListSupport
+    Thread.setServerSideListSupport(FeatureSupport.Stable)
+    vi.spyOn(f.client, 'supportsThreads').mockReturnValue(true)
+    const list = vi.spyOn(f.client, 'createThreadListMessagesRequest')
+      .mockRejectedValueOnce(new Error('M_LIMIT_EXCEEDED'))
+      .mockResolvedValue({ chunk: [], end: 'older' } as never)
+
+    try {
+      await expect(loadOlderMatrixThreads(f.client, f.room)).rejects.toThrow('M_LIMIT_EXCEEDED')
+      await expect(loadOlderMatrixThreads(f.client, f.room)).resolves.toBe(true)
+      expect(list.mock.calls.length).toBeGreaterThanOrEqual(3)
+    } finally {
+      Thread.setServerSideListSupport(previous)
+    }
+  })
+
+  it('says there is nothing to page when the server has no thread support', async () => {
+    const f = fixture()
+    vi.spyOn(f.client, 'supportsThreads').mockReturnValue(false)
+    const create = vi.spyOn(f.room, 'createThreadsTimelineSets')
+
+    await expect(loadOlderMatrixThreads(f.client, f.room)).resolves.toBe(false)
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('pages a company a few rooms at a time and keeps a failed room pageable', async () => {
+    const rooms = Array.from({ length: 9 }, (_, index) => ({ id: index }) as unknown as Room)
+    let running = 0
+    let peak = 0
+    const load = vi.fn(async (room: Room) => {
+      running += 1
+      peak = Math.max(peak, running)
+      await new Promise(resolve => setTimeout(resolve, 1))
+      running -= 1
+      if ((room as unknown as { id: number }).id === 3) {throw new Error('throttled')}
+
+      return false
+    })
+
+    await expect(loadOlderCompanyMatrixThreads(rooms, load, 4)).resolves.toEqual({ hasMore: true })
+    expect(load).toHaveBeenCalledTimes(9)
+    expect(peak).toBeLessThanOrEqual(4)
+    await expect(loadOlderCompanyMatrixThreads(rooms.slice(0, 2), async () => false)).resolves.toEqual({ hasMore: false })
+    await expect(loadOlderCompanyMatrixThreads(rooms.slice(0, 2), async () => { throw new Error('down') }))
+      .rejects.toThrow('matrix_thread_list_unavailable')
+  })
+
+  it('pages a bounded slice of rooms per request, continuing where it stopped, per company (review round 3)', async () => {
+    const rooms = Array.from({ length: 20 }, (_, index) => ({ roomId: `!r${index}:test` }) as unknown as Room)
+    const continuation = companyThreadContinuation(8)
+    const seen: string[] = []
+    const load = vi.fn(async (room: Room) => {
+      seen.push(room.roomId)
+
+      return room.roomId !== '!r0:test'
+    })
+
+    await expect(continuation.page('acme', rooms, load)).resolves.toEqual({ hasMore: true })
+    expect(load).toHaveBeenCalledTimes(8)
+    await continuation.page('acme', rooms, load)
+    await continuation.page('acme', rooms, load)
+    // Every room was reached in three bounded requests, and the exhausted one is not asked again.
+    expect(new Set(seen).size).toBe(20)
+    await continuation.page('acme', rooms, load)
+    expect(seen.filter(id => id === '!r0:test')).toHaveLength(1)
+    // Each page raises the company's followed budget, so older followed roots stay reachable; another company is apart.
+    expect(continuation.budget('acme')).toBeGreaterThan(MATRIX_COMPANY_THREADS_MAX)
+    expect(continuation.budget('other')).toBe(MATRIX_COMPANY_THREADS_MAX)
+  })
+
+  it('refuses to page threads of a room that is not a joined Team Space room', async () => {
+    const f = fixture()
+    vi.mocked(f.room.getMyMembership).mockReturnValue('leave')
+    await expect(loadOlderMatrixThreads(f.client, f.room)).rejects.toThrow('matrix_thread_unavailable')
+  })
+
   it('aggregates joined company channels and conversations with stable ordering and privacy fences', () => {
     const native = (roomId: string, roomType: string | undefined, membership: string, rootId: string, timestamp: number) => {
       const root = new MatrixEvent({
@@ -536,6 +667,65 @@ describe('thread attention', () => {
     expect(result.at(-1)?.lastActivityAt).toBe(101)
   })
 
+  it('caps each company on its own and keeps older followed threads beside the newest', () => {
+    const nativeRoom = (roomId: string, count: number, base: number, own: (index: number) => boolean) => {
+      const roots = Array.from({ length: count }, (_, index) => event(
+        EventType.RoomMessage, own(index) ? OWNER : LINH, { msgtype: 'm.text', body: `T${index}` }, `$${roomId.slice(1, -5)}-${index}`, base + index
+      ))
+
+      return {
+        roomId,
+        getType: () => MATRIX_COMPANY_CHANNEL_TYPE,
+        getMyMembership: () => 'join',
+        getAccountData: () => undefined,
+        getThreads: () => roots.map(root => ({
+          id: root.getId(), rootEvent: root, events: [root], length: 1, replyToEvent: root, hasCurrentUserParticipated: false
+        })),
+        findEventById: (id: string) => roots.find(root => root.getId() === id),
+        getThreadUnreadNotificationCount: () => 0
+      } as unknown as Room
+    }
+    // A busy company with newer threads, and a quiet one; in the busy one only its oldest thread is yours.
+    const busy = ['a', 'b', 'c'].map((name, index) =>
+      nativeRoom(`!busy${name}:test`, 100, 10_000 * (index + 1), item => name === 'a' && item === 0))
+    const quiet = nativeRoom('!quiet:test', 3, 1, () => false)
+    const byId = new Map([...busy, quiet].map(room => [room.roomId, room]))
+    const projected = [...busy, quiet].map(room => ({
+      id: room.roomId, name: room.roomId, membership: 'join' as const, encrypted: false,
+      companyChannel: { companyId: room === quiet ? 'quiet' : 'busy', channelId: room.roomId.slice(1, -5) }
+    }))
+
+    const result = matrixCompanyThreads(projected, roomId => byId.get(roomId) ?? null, OWNER, value => message(value))
+
+    expect(result.filter(thread => thread.companyId === 'quiet')).toHaveLength(3)
+    expect(result.filter(thread => thread.companyId === 'busy')).toHaveLength(MATRIX_COMPANY_THREADS_MAX + 1)
+    expect(result.find(thread => thread.root.id === '$busya-0')?.followed).toBe(true)
+  })
+
+  it('keeps followed threads beyond the first 200 once the person has paged older ones (no hard ceiling)', () => {
+    const roots = Array.from({ length: 260 }, (_, index) => event(
+      EventType.RoomMessage, OWNER, { msgtype: 'm.text', body: `T${index}` }, `$f-${index}`, 1_000 + index))
+    const native = {
+      roomId: '!follow:test',
+      getType: () => MATRIX_COMPANY_CHANNEL_TYPE,
+      getMyMembership: () => 'join',
+      getAccountData: () => undefined,
+      getThreads: () => roots.map(root => ({
+        id: root.getId(), rootEvent: root, events: [root], length: 1, replyToEvent: root, hasCurrentUserParticipated: false
+      })),
+      findEventById: (id: string) => roots.find(root => root.getId() === id),
+      getThreadUnreadNotificationCount: () => 0
+    } as unknown as Room
+    const projected = [{ id: native.roomId, name: 'follow', membership: 'join' as const, encrypted: false,
+      companyChannel: { companyId: 'acme', channelId: 'follow' } }]
+
+    const first = matrixCompanyThreads(projected, () => native, OWNER, value => message(value))
+    const paged = matrixCompanyThreads(projected, () => native, OWNER, value => message(value), MATRIX_COMPANY_THREADS_MAX, '', () => 300)
+
+    expect(first.some(thread => thread.root.id === '$f-0')).toBe(false)
+    expect(paged.some(thread => thread.root.id === '$f-0')).toBe(true)
+  })
+
   it('keeps a redacted reply as a thread tombstone even when redaction removed its relation', () => {
     const f = fixture()
     const root = event(EventType.RoomMessage, LINH, { msgtype: 'm.text', body: 'Root' }, '$root', 10)
@@ -642,8 +832,118 @@ describe('thread attention', () => {
     vi.spyOn(f.room, 'getThread').mockReturnValue({ events: [root], setUnread } as never)
     const sendReadReceipt = vi.spyOn(f.client as MatrixClient, 'sendReadReceipt').mockResolvedValue({})
 
-    await readMatrixThread(f.client, f.room, '$root')
+    // Nothing to acknowledge: the inbox must keep the row unread, so the read fails visibly.
+    await expect(readMatrixThread(f.client, f.room, '$root')).rejects.toThrow('matrix_thread_unavailable')
     expect(sendReadReceipt).not.toHaveBeenCalled()
     expect(setUnread).not.toHaveBeenCalled()
+  })
+
+  it("acknowledges the server's bundled latest reply when only the root is held", async () => {
+    const f = fixture()
+    vi.spyOn(f.client, 'supportsThreads').mockReturnValue(true)
+    const root = new MatrixEvent({
+      type: EventType.RoomMessage, room_id: ROOM_ID, event_id: '$root', sender: LINH, origin_server_ts: 10,
+      content: { msgtype: 'm.text', body: 'Root' },
+      unsigned: { 'm.relations': { 'm.thread': { count: 4, current_user_participated: false, latest_event: {
+        type: EventType.RoomMessage, event_id: '$latest', sender: LINH, origin_server_ts: 40,
+        content: { msgtype: 'm.text', body: 'Newest', 'm.relates_to': { rel_type: RelationType.Thread, event_id: '$root' } }
+      } } } }
+    })
+    await add(f.room, root)
+    const setUnread = vi.fn()
+    vi.spyOn(f.room, 'getThread').mockReturnValue({ events: [root], rootEvent: root, setUnread } as never)
+    const wire = vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({})
+
+    await readMatrixThread(f.client, f.room, '$root')
+    expect(wire.mock.calls).toEqual([[
+      Method.Post, expect.stringContaining('/receipt/m.read.private/%24latest'), undefined, { thread_id: '$root' }
+    ]])
+    expect(setUnread).toHaveBeenCalledTimes(2)
+  })
+
+  it('acknowledges the bundled latest reply when it is newer than any reply held here, and when the thread is not loaded', async () => {
+    const f = fixture()
+    vi.spyOn(f.client, 'supportsThreads').mockReturnValue(true)
+    const root = new MatrixEvent({
+      type: EventType.RoomMessage, room_id: ROOM_ID, event_id: '$root', sender: LINH, origin_server_ts: 10,
+      content: { msgtype: 'm.text', body: 'Root' },
+      unsigned: { 'm.relations': { 'm.thread': { count: 4, current_user_participated: false, latest_event: {
+        type: EventType.RoomMessage, event_id: '$latest', sender: LINH, origin_server_ts: 40,
+        content: { msgtype: 'm.text', body: 'Newest', 'm.relates_to': { rel_type: RelationType.Thread, event_id: '$root' } }
+      } } } }
+    })
+    const older = threadReply('$older', '$root', 20)
+    await add(f.room, root)
+    const wire = vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({})
+
+    vi.spyOn(f.room, 'getThread').mockReturnValue({ events: [root, older], rootEvent: root, setUnread: vi.fn() } as never)
+    await readMatrixThread(f.client, f.room, '$root')
+    expect(wire.mock.calls.at(-1)?.[1]).toContain('/receipt/m.read.private/%24latest')
+
+    // No SDK thread at all (the inbox knows only the root): the bundle is still acknowledged, never a silent success.
+    vi.mocked(f.room.getThread).mockReturnValue(null as never)
+    await readMatrixThread(f.client, f.room, '$root')
+    expect(wire).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps both of two follow changes made at once on this device (a mention racing an Unfollow)', async () => {
+    const f = fixture()
+    const root = event(EventType.RoomMessage, LINH, { msgtype: 'm.text', body: 'Root' }, '$root', 10)
+    const other = event(EventType.RoomMessage, LINH, { msgtype: 'm.text', body: 'Other' }, '$other', 11)
+    await add(f.room, root, other)
+    attention(f.room, { v: 1, followed: [], unfollowed: [] })
+
+    await Promise.all([
+      setMatrixThreadFollow(f.client, f.room, '$root', true),
+      setMatrixThreadFollow(f.client, f.room, '$other', false)
+    ])
+
+    expect(f.setRoomAccountData).toHaveBeenLastCalledWith(ROOM_ID, MATRIX_THREAD_ATTENTION, {
+      v: 1, followed: ['$root'], unfollowed: ['$other']
+    })
+  })
+
+  it('follows a thread for a mention that arrived while away, but not one read before an Unfollow', async () => {
+    const f = fixture()
+    const root = event(EventType.RoomMessage, LINH, { msgtype: 'm.text', body: 'Root' }, '$root', 10)
+    const mention = event(EventType.RoomMessage, LINH, {
+      msgtype: 'm.text', body: 'Owner, look', 'm.mentions': { user_ids: [OWNER] },
+      'm.relates_to': { rel_type: RelationType.Thread, event_id: '$root' }
+    }, '$mention', 20)
+    await add(f.room, root)
+    attention(f.room, { v: 1, followed: [], unfollowed: ['$root'] })
+    vi.spyOn(f.room, 'getThreads').mockReturnValue([{ id: '$root', events: [root, mention] }] as never)
+    const read = vi.spyOn(f.room, 'hasUserReadEvent').mockReturnValue(false)
+
+    await expect(followMatrixThreadsOnOfflineMentions(f.client, f.room)).resolves.toBe(1)
+    expect(f.setRoomAccountData).toHaveBeenLastCalledWith(ROOM_ID, MATRIX_THREAD_ATTENTION, { v: 1, followed: ['$root'], unfollowed: [] })
+
+    f.setRoomAccountData.mockClear()
+    attention(f.room, { v: 1, followed: [], unfollowed: ['$root'] })
+    read.mockReturnValue(true)
+    await expect(followMatrixThreadsOnOfflineMentions(f.client, f.room)).resolves.toBe(0)
+    expect(f.setRoomAccountData).not.toHaveBeenCalled()
+  })
+
+  it('follows a thread when a live reply mentions you, also after you unfollowed it, and writes only once', async () => {
+    const f = fixture()
+    const root = event(EventType.RoomMessage, LINH, { msgtype: 'm.text', body: 'Root' }, '$root', 10)
+    await add(f.room, root)
+    attention(f.room, { v: 1, followed: [], unfollowed: ['$root'] })
+    const mention = event(EventType.RoomMessage, LINH, {
+      msgtype: 'm.text', body: 'Owner, look', 'm.mentions': { user_ids: [OWNER] },
+      'm.relates_to': { rel_type: RelationType.Thread, event_id: '$root' }
+    }, '$mention', 20)
+
+    await expect(followMatrixThreadOnMention(f.client, f.room, mention)).resolves.toBe(true)
+    expect(f.setRoomAccountData).toHaveBeenCalledExactlyOnceWith(ROOM_ID, MATRIX_THREAD_ATTENTION, {
+      v: 1, followed: ['$root'], unfollowed: []
+    })
+
+    attention(f.room, { v: 1, followed: ['$root'], unfollowed: [] })
+    await expect(followMatrixThreadOnMention(f.client, f.room, mention)).resolves.toBe(false)
+    const plain = threadReply('$plain', '$root', 30)
+    await expect(followMatrixThreadOnMention(f.client, f.room, plain)).resolves.toBe(false)
+    expect(f.setRoomAccountData).toHaveBeenCalledOnce()
   })
 })

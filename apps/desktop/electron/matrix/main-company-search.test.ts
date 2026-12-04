@@ -77,7 +77,7 @@ describe('company message search IPC', () => {
       tab: 'messages', fileType: 'all' }, context)).resolves.toMatchObject({ ok: true })
     expect(context.resolveHandle).toHaveBeenCalledExactlyOnceWith('avery')
     expect(context.sdk).toHaveBeenCalledWith(expect.objectContaining({
-      kind: 'companyMessageSearch', query: 'launch from:@avery', senderUserId: '@avery:test'
+      kind: 'companyMessageSearch', query: 'launch from:@avery', senderUserIds: ['@avery:test']
     }))
   })
 
@@ -150,5 +150,90 @@ describe('company message search IPC', () => {
     await expect(handleMatrixCompanySearch({ companyId, query: 'launch', limit: 25 }, context))
       .rejects.toThrow('matrix_ipc_denied')
     expect(context.sdk).not.toHaveBeenCalled()
+  })
+})
+
+describe('Team Space Wave 2 search on the Shell (wire 1.13)', () => {
+  const other = '!not-admitted:test'
+
+  const served = (over: Partial<Record<'messageSearch' | 'fileSearch', boolean>> = {}) => ({
+    messageSearch: true, fileSearch: true, scheduledPosts: false, channelModeration: false, ...over
+  })
+
+  function shell(answer: (route: { method: string; path: string; body?: unknown; matrix?: boolean }) => unknown, caps = served()) {
+    const context = fixture()
+    const call = vi.fn(async (_companyId: string, route: { method: string; path: string; body?: unknown; matrix?: boolean }) => answer(route))
+    context.wave2 = { capabilities: vi.fn(async () => caps), invalidate: vi.fn(), call, ownUserId: () => '@me:test' }
+    context.sdk = vi.fn(async command => command.kind === 'companySearchHits'
+      ? command.hits.map(hit => ({ channelId, roomId: hit.roomId, channelName: 'general',
+        eventId: 'eventId' in hit ? hit.eventId : '$file-event', sender: '@avery:test', snippet: 'Exact launch needle', at: 100 }))
+      : searchValue(command.kind === 'companyMessageSearch' ? command.query : ''))
+
+    return { context, call }
+  }
+
+  it('searches the full history there, keeps only directory rooms, and lets the SDK re-read each hit', async () => {
+    const { call, context } = shell(() => ({ schemaVersion: 1, partial: false, nextCursor: 'abc_DEF-1', items: [
+      { targetId: channelId, kind: 'channel', displayName: 'general', roomId, eventId: '$message', sender: '@avery:test', sentAtMs: 100, body: 'launch v2' },
+      { targetId: channelId, kind: 'channel', displayName: 'secret', roomId: other, eventId: '$hidden', sender: '@avery:test', sentAtMs: 100, body: 'launch' }
+    ] }))
+
+    const result = await handleMatrixCompanySearch({ companyId, query: 'launch from:me', limit: 25 }, context)
+
+    expect(call).toHaveBeenCalledWith(companyId, expect.objectContaining({
+      method: 'POST', path: `/companies/${companyId}/search`, matrix: true,
+      body: expect.objectContaining({ query: 'launch from:@me:test', limit: 25 })
+    }))
+    expect(context.sdk).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'companySearchHits', tab: 'messages', hits: [{ roomId, eventId: '$message', body: 'launch v2' }]
+    }))
+    expect(result).toMatchObject({ ok: true, value: { nextBatch: 'atum~abc_DEF-1', coverage: { source: 'server' },
+      results: [{ roomId, eventId: '$message' }] } })
+    expect(context.sdk).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'companyMessageSearch' }))
+  })
+
+  it('continues a Shell page on the Shell, and restarts when the capability went away meanwhile', async () => {
+    const { call, context } = shell(() => ({ schemaVersion: 1, partial: false, nextCursor: null, items: [] }))
+
+    await handleMatrixCompanySearch({ companyId, query: 'launch', limit: 25, nextBatch: 'atum~abc' }, context)
+    expect(call).toHaveBeenCalledWith(companyId, expect.objectContaining({ body: expect.objectContaining({ cursor: 'abc' }) }))
+
+    const gone = shell(() => null, served({ messageSearch: false }))
+    await expect(handleMatrixCompanySearch({ companyId, query: 'launch', limit: 25, nextBatch: 'atum~abc' }, gone.context))
+      .resolves.toEqual({ ok: false, error: 'cancelled' })
+  })
+
+  it('keeps Matrix /search when the Shell does not advertise it, or answers 503 on the first page', async () => {
+    const off = shell(() => null, served({ messageSearch: false }))
+    await expect(handleMatrixCompanySearch({ companyId, query: 'launch', limit: 25 }, off.context))
+      .resolves.toEqual({ ok: true, value: searchValue() })
+    expect(off.call).not.toHaveBeenCalled()
+
+    const { MatrixCompanyNativeError } = await import('../../shared/matrix-company-ai')
+    const disabled = shell(() => { throw new MatrixCompanyNativeError('unavailable') })
+    await expect(handleMatrixCompanySearch({ companyId, query: 'launch', limit: 25 }, disabled.context))
+      .resolves.toEqual({ ok: true, value: searchValue() })
+    expect(disabled.context.wave2!.invalidate).toHaveBeenCalled()
+  })
+
+  it('maps file hits onto directory rooms: v1 by its message, v2 by its channel audience', async () => {
+    const fileId = '00000000-0000-4000-8000-00000000f11e'
+
+    const { call, context } = shell(() => ({ schemaVersion: 1, nextCursor: null, items: [
+      { file: { v: 1, file_id: fileId }, roomId, eventId: '$v1' },
+      { file: { v: 2, file_id: fileId, audience: { kind: 'channel', channel_id: channelId } }, viewerAdmissionEpoch: 1, audienceGeneration: 1 },
+      { file: { v: 2, file_id: fileId, audience: { kind: 'conversation', conversation_id: conversationId } }, viewerAdmissionEpoch: 1, audienceGeneration: 1 },
+      { file: { v: 1, file_id: fileId }, roomId: other, eventId: '$elsewhere' }
+    ] }))
+
+    await expect(handleMatrixCompanySearch({ companyId, query: 'budget in:#general', limit: 25, tab: 'files' }, context))
+      .resolves.toMatchObject({ ok: true })
+
+    expect(call).toHaveBeenCalledWith(companyId, expect.objectContaining({
+      method: 'GET', path: `/companies/${companyId}/files/search?q=budget&limit=25`
+    }))
+    expect(context.sdk).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'companySearchHits', tab: 'files', hits: [{ roomId, eventId: '$v1' }, { roomId, fileId }]
+    }))
   })
 })

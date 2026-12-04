@@ -83,7 +83,7 @@ import {
   type AppDescriptor,
   appLocalizedCopy
 } from '../../shared/app-catalog'
-import { parseAppIntakeStatus } from '../../shared/app-intake'
+import { type AppBotIntakeTarget, INTAKE_FIELD_NAME_PATTERN } from '../../shared/app-intake'
 import { AppSurfaceError, appViewTransportFailure } from '../../shared/app-view/protocol'
 import { type AtumPersonalPet, parsePetBundle } from '../../shared/atum-account-pets'
 import type { AtumPetBinding } from '../../shared/atum-account-preferences'
@@ -398,7 +398,8 @@ import { hasStoredMatrixAgentTaskOutcome, invokeMatrixAgentTask } from './agent-
 import { backgroundAgentTrust, prepareMatrixAgentTrust, resumeAfterAgentTrust } from './agent-trust'
 import { switchAnsweringToCloud } from './answering-switch'
 import { openAppAuthSheet } from './app-auth-sheet'
-import { appBotIntakeAuthorized, appBotPinRequired, appBotSendAuthorized } from './app-bots/authority'
+import { appBotPinRequired, appBotSendAuthorized } from './app-bots/authority'
+import { appBotIntake, createIntakeDialogLifetime, projectAppIntakeSetup, readAppIntakeSetup } from './app-bots/intake'
 import { canRetireLegacyAppCopy } from './app-bots/legacy-retirement'
 import {
   appBotChatHiddenLine,
@@ -408,7 +409,7 @@ import {
   logAppChatFailures,
   startAppChat
 } from './app-bots/open-chat'
-import { platformAppChatRoom } from './app-bots/platform-room'
+import { createIntakeRoomStart, openVerifiedIntakeRoom, platformAppChatRoom } from './app-bots/platform-room'
 import { appBotPinFailure, type AppBotTrustRecord, appBotTrustState, pinAppBotDevice } from './app-bots/trust'
 import { connectAppRoom, createAppConversation } from './app-conversation'
 import { AppIconDiskCache } from './app-icon'
@@ -539,10 +540,21 @@ import {
 } from './company-file-controller'
 import { readCompanyFileV2, sendCompanyFileV2 } from './company-file-controller-v2'
 import { MatrixCompanyPrivateCosNotificationAuthority } from './company-private-cos-notification-authority'
+import {
+  admitSavedMessageRows,
+  type CompanyRoomAdmissionPorts,
+  runAdmittedCompanyCommand
+} from './company-room-admission'
 import { createPresentationDispatch, createRoomCommandGuard } from './company-room-dispatch'
 import { CompanyChannelConfirmations, companyChannelOpenFailedLine, companyChannelSelectedLine } from './company-room-guard'
 import { FileCompanyStoreJournal, requestMatrixCompanyStore } from './company-store'
 import { MatrixCompanyStoreBridgeController } from './company-store-bridge'
+import {
+  handleTeamSpaceScheduled,
+  teamSpaceWave2CapabilityCache,
+  type TeamSpaceWave2Route,
+  teamSpaceWave2Routes
+} from './company-team-space-wave2'
 import { matrixConfigurationKey, matrixGoogleFullPower } from './config'
 import {
   listMatrixModelCatalog,
@@ -791,7 +803,7 @@ import {
   handleMatrixCompanyPending
 } from './main-company'
 import { handleMatrixCompanyDesktop } from './main-company-desktop'
-import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen } from './main-company-search'
+import { handleMatrixCompanySearch, handleMatrixCompanySearchOpen, matrixCompanySearchTargets } from './main-company-search'
 import {
   admitMatrixEnrollmentSetup,
   matrixEnrollmentAuthority,
@@ -981,6 +993,7 @@ import { parseMatrixVoiceRequest } from './voice'
 import { bindMatrixVoice, matrixVoiceFramePermission, type MatrixVoiceSource } from './voice-binding'
 import { MatrixWalletController, matrixWalletCursor } from './wallet'
 import { installMatrixWindow, matrixWindowOptions } from './window'
+import { MatrixFrontPolicy, type MatrixFrontReason } from './window-focus'
 import { matrixEndedSession, matrixHumanSnapshot, matrixSavedIdentity, matrixWindowChoice } from './window-launch'
 import { MatrixWindowedLog } from './windowed-log'
 import { MatrixWordDocument } from './word-document'
@@ -1068,17 +1081,59 @@ const lookAssets = config.domain
   : undefined
 
 let ui: BrowserWindow | undefined
+const frontPolicy = new MatrixFrontPolicy()
+let startupPresentationPending = false
+
+// Register before readiness so window presentation can observe a cold foreground launch and a
+// subsequent switch to another app while the renderer is loading.
+app.on('did-become-active', () => {
+  frontPolicy.setMacAppActive(true)
+
+  if (startupPresentationPending) {
+    raiseWindow('startup')
+  }
+})
+app.on('did-resign-active', () => frontPolicy.setMacAppActive(false))
+
+function raiseWindow(reason: MatrixFrontReason): boolean {
+  const action = ui && !ui.isDestroyed() && !closing ? frontPolicy.decide(reason) : 'none'
+  console.warn(`[Matrix] window raise reason=${reason} action=${action}`)
+
+  if (action === 'none' || !ui) {
+    return false
+  }
+
+  startupPresentationPending = false
+
+  if (ui.isMinimized()) {ui.restore()}
+  ui.show()
+  ui.focus()
+
+  if (action === 'steal' && process.platform === 'darwin') {
+    app.focus({ steal: true })
+  }
+
+  return true
+}
+
+/** The person is sent to the browser for a sign-in or connect: its return may take the screen back. */
+function openSignInBrowser(url: string, options?: Electron.OpenExternalOptions): Promise<void> {
+  frontPolicy.browserTripStarted()
+
+  return shell.openExternal(url, options)
+}
+
 let microphoneConsent: (() => boolean) | undefined
 const messageLinks = new MatrixMessageLinkBroker()
 const inviteLinks = new MatrixInviteLinkBroker()
+let revealStartupLink = false
 
 function publishMatrixMessageLink(target: MatrixMessageLinkTarget): void {
   if (ui && !ui.isDestroyed()) {
     ui.webContents.send(MATRIX_MESSAGE_LINK_IPC.opened, target)
-
-    if (ui.isMinimized()) {ui.restore()}
-    ui.show()
-    ui.focus()
+    raiseWindow('deep_link')
+  } else {
+    revealStartupLink = true
   }
 }
 
@@ -1096,10 +1151,9 @@ function deliverMatrixMessageLink(value: unknown): boolean {
 function publishMatrixInviteLink(token: string): void {
   if (ui && !ui.isDestroyed()) {
     ui.webContents.send(MATRIX_INVITE_LINK_IPC.opened, token)
-
-    if (ui.isMinimized()) {ui.restore()}
-    ui.show()
-    ui.focus()
+    raiseWindow('deep_link')
+  } else {
+    revealStartupLink = true
   }
 }
 
@@ -1893,8 +1947,7 @@ const deviceApproval = new MatrixDeviceApproval({
     })
 
     notice.on('click', () => {
-      ui?.show()
-      ui?.focus()
+      raiseWindow('notification')
     })
     notice.show()
   },
@@ -1929,6 +1982,11 @@ function ownerKeyChanged() {
 }
 
 let account: MatrixAccount
+
+// Team Space Wave 2 (Atum-Company-Wire 1.13): what the installed Shell serves, read at most every five minutes.
+const teamSpaceWave2 = teamSpaceWave2CapabilityCache(() =>
+  account.teamSpaceWave2('capabilities', teamSpaceWave2Routes.capabilities(), AbortSignal.timeout(15_000)))
+
 let stopAgentScreen: (() => void) | undefined
 let lastAgentScreenScope: string | undefined
 
@@ -5905,8 +5963,7 @@ const notifications = createMatrixNotifications<Host>({
   create: options => (Notification.isSupported() ? new Notification(options) : undefined),
   privateCosBoundRoom: roomId => privateCosNotificationAuthority.has(account?.appScope(), roomId),
   open: (host, roomId) => {
-    ui?.show()
-    ui?.focus()
+    raiseWindow('notification')
     void host.queue.command({ kind: 'select', roomId }).catch(() => {})
   }
 })
@@ -5949,11 +6006,8 @@ const appMenu = createMatrixAppMenu({
   updates: app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64',
   checkForUpdates: locale => void checkForUpdatesFromMenu(locale),
   howAtumWorks: () => {
-    if (ui && !ui.isDestroyed()) {
-      if (ui.isMinimized()) {ui.restore()}
-      ui.show()
-      ui.focus()
-      ui.webContents.send(MATRIX_ORIENTATION_IPC.replay)
+    if (raiseWindow('menu')) {
+      ui!.webContents.send(MATRIX_ORIENTATION_IPC.replay)
     }
   },
   website: () => void shell.openExternal(MATRIX_MENU_WEBSITE)
@@ -6928,6 +6982,23 @@ const guardRoomCommand = createRoomCommandGuard({
   directory: companyDirectory,
   confirmsConversation: room => companyConversationConfirmations.confirms(room)
 })
+
+/** Owner-side admission for bulk company reads: main's own recent directory reads, never the renderer's list. */
+const companyRoomAdmission: CompanyRoomAdmissionPorts = {
+  rooms: () => state.rooms,
+  channelListed: (companyId, channelId, roomId, since) =>
+    companyChannelConfirmations.listsCurrently(companyId, channelId, roomId, since),
+  conversationListed: (companyId, conversationId, roomId, since) =>
+    companyConversationConfirmations.listsCurrently(companyId, conversationId, roomId, since),
+  fence: async companyId => {
+    const [channels, conversations] = await Promise.all([
+      companyChannelConfirmations.fence(companyId),
+      companyConversationConfirmations.fence(companyId)
+    ])
+
+    return { channels, conversations }
+  }
+}
 
 /** `attend` and `typing`: presentation signals that skip the idle check but not the room guard. */
 const presentationCommand = createPresentationDispatch({
@@ -11926,6 +11997,9 @@ function syncAgents(beforeReconciliation?: Promise<void>): Promise<MatrixReadine
       // Creations and retirements a quit interrupted.
       lifecycle.resume()
       setAgentRosterReadiness('ready')
+      if (primary.cloudSignupPending !== undefined) {
+        agentRoster.retrySignup(primary.cloudSignupPending, () => closing ? null : account.appScope(), () => void syncAgents())
+      }
 
       // Task rooms keep an owner-signed current-Main pointer. Reconcile it from the same
       // authoritative roster that selected productDefaultPrincipal; an agent cannot promote
@@ -17731,18 +17805,17 @@ async function resumeChatAfterSave() {
   await startHost('human')
 }
 
-/** Back to the app after a browser trip, like the old atum:// return. */
-function bringToFront() {
-  if (closing || !ui || ui.isDestroyed()) {
+/**
+ * Back to the app after a browser trip, like the old atum:// return: only for a trip the person
+ * started in this session, within a few minutes (window-focus.ts). A background reconnect or
+ * credential renewal never takes the screen.
+ */
+function bringToFront(reason: 'browser_return' | 'sign_in_finished') {
+  if (closing) {
     return
   }
 
-  ui.show()
-  ui.focus()
-
-  if (process.platform === 'darwin') {
-    app.focus({ steal: true })
-  }
+  raiseWindow(reason)
 }
 
 /** The error a signed-out window keeps: the ended session's notice, while that account waits. */
@@ -18560,8 +18633,7 @@ async function start() {
           throw new Error('matrix_pet_overlay_unavailable')
         }
 
-        ui.show()
-        ui.focus()
+        raiseWindow('pet')
 
         if (action === 'change' || action === 'size' || action === 'store' || action === 'settings') {
           ui.webContents.send(MATRIX_PET_DISPLAY_ACTION, { target, action })
@@ -18749,6 +18821,8 @@ async function start() {
     write: value => deviceTrust.setItem('device-ledger', value)
   })
   credentialStore = new EncryptedStore(path.join(app.getPath('userData'), 'credentials.json'), safeStorage)
+  const startIntakeRoom = createIntakeRoomStart(credentialStore.scope('app-intake-start:'))
+  const intakeDialog = createIntakeDialogLifetime()
 
   if (runtime) {
     // Every Mac-hosted assistant of the account reads the same OpenCode Go key from here.
@@ -18765,7 +18839,7 @@ async function start() {
         publish({ ...state, signInBrowser: true })
       }
 
-      return shell.openExternal(url)
+      return openSignInBrowser(url)
     },
     async (home, agent) => {
       await stopHost(agent === undefined ? 'agent' : `agent:${agent}`)
@@ -18797,7 +18871,7 @@ async function start() {
       // browser is back, before the code is redeemed, and says it is signing in (no longer
       // "finish in your browser"); the rest of the trip plays behind it.
       returned: () => {
-        bringToFront()
+        bringToFront('browser_return')
 
         if (state.state === 'signing_in' && !state.signInReturned) {
           publish({ ...state, signInReturned: true })
@@ -19069,13 +19143,13 @@ async function start() {
     defaultFolder: path.join(app.getPath('home'), MATRIX_ATUM_FOLDER, 'Drive'),
     reachable: () => (driveEngine ? matrixDriveReachable(driveEngine.origin) : Promise.resolve(false)),
     open: () => (driveEngine ? matrixDriveOpen(driveEngine.origin) : Promise.resolve(false)),
-    openExternal: url => shell.openExternal(url),
+    openExternal: url => openSignInBrowser(url),
     // The engine runs with the person's own Atum account token, which the app refreshes; no
     // browser sign-in (atum.drive-app-credential/1). A rotation happens only for the token the
     // engine had refused and must still resolve to the identity it pinned. Null fails closed.
     credential: (refused, owner) => account.driveCredential(refused, owner),
     // Drive's browser sign-in came back (MAS's page says "returning to Atum"): Atum is in front.
-    returned: () => bringToFront(),
+    returned: () => bringToFront('browser_return'),
     openPath: file => shell.openPath(file),
     // Drive's folder panel Share: macOS's own share menu over the open folder, which main resolved.
     shareFolder: folder => {
@@ -20803,7 +20877,7 @@ async function start() {
       account,
       resource: config.domain.resource,
       views: () => appViews,
-      openExternal: url => shell.openExternal(url),
+      openExternal: url => openSignInBrowser(url),
       openAuthorize: request => openAppAuthSheet(request, ui ?? null),
       locale: windowLocale,
       changed: () => publish(state),
@@ -20822,14 +20896,7 @@ async function start() {
       },
       // The exact return came back: focus Atum while guarded auto-confirm settles.
       returned: () => {
-        if (ui && !ui.isDestroyed()) {
-          if (ui.isMinimized()) {
-            ui.restore()
-          }
-
-          ui.show()
-          ui.focus()
-        }
+        bringToFront('browser_return')
       },
       catalogChanged: ids => command({ kind: 'appCatalog', appIds: ids }),
       stopParticipants: slug => stopAppHosts(slug),
@@ -21572,6 +21639,9 @@ async function start() {
         body?: unknown
         /** Declaration-driven official-bot intake values; account validates the closed shape. */
         values?: unknown
+        intakeTarget?: unknown
+        intakeDraft?: unknown
+        intakeLifetime?: unknown
         /** Standard visible reply relation for an app-bot addressed message. */
         replyTo?: unknown
         /** Explicit app-bot quote; main requires it to equal `replyTo`. */
@@ -21609,6 +21679,7 @@ async function start() {
         photo?: unknown
         companySearch?: unknown
         companySearchOpen?: unknown
+        companyScheduled?: unknown
         companyDesktop?: unknown
         aliasRequest?: unknown
         result?: unknown
@@ -21822,6 +21893,23 @@ async function start() {
         })
       }
 
+      if (request?.kind === 'company-scheduled') {
+        return handleTeamSpaceScheduled(request.companyScheduled, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          available: () => Boolean(state.identity && account.appScope()),
+          capabilities: () => teamSpaceWave2.get(),
+          targets: async (companyId: string) => matrixCompanySearchTargets(
+            await readCompanyChannelDirectory(account, companyId, AbortSignal.timeout(15_000)),
+            await account.company({ action: 'conversations', companyId }, AbortSignal.timeout(15_000)) as CompanyConversationDirectory15Response
+          ),
+          call: (companyId: string, route: TeamSpaceWave2Route) => account.teamSpaceWave2(companyId, route, AbortSignal.timeout(15_000))
+        })
+      }
+
       if (request?.kind === 'company-search' || request?.kind === 'company-search-open') {
         const context = {
           event,
@@ -21845,7 +21933,13 @@ async function start() {
               return null
             }
           },
-          sdk: (value: MatrixSdkCommand) => command(value, 30_000)
+          sdk: (value: MatrixSdkCommand) => command(value, 30_000),
+          wave2: {
+            capabilities: () => teamSpaceWave2.get(),
+            invalidate: () => teamSpaceWave2.invalidate(),
+            call: (companyId: string, route: TeamSpaceWave2Route) => account.teamSpaceWave2(companyId, route, AbortSignal.timeout(15_000)),
+            ownUserId: () => state.identity?.userId
+          }
         }
 
         return request.kind === 'company-search'
@@ -21870,6 +21964,11 @@ async function start() {
       }
 
       requireMatrixCaller(event, ui?.webContents, UI_URL)
+
+      if (request?.kind === 'appBotIntakeCancel') {
+        intakeDialog.cancel(event.sender.id, request.intakeLifetime)
+        return
+      }
 
       // Cancellation is scoped to repair's browser trip, even while its operation owns the lock.
       if (request?.kind === 'cancelOwnerDeviceRepair') {
@@ -22588,6 +22687,8 @@ async function start() {
           'appBotRevoke',
           'appBotOutcome',
           'appBotMedia',
+          'appBotIntakeBegin',
+          'appBotIntakeSetup',
           'appBotIntakeStatus',
           'appBotIntakeSubmit',
           'appBotInvite'
@@ -22606,6 +22707,8 @@ async function start() {
             'appBotRevoke',
             'appBotOutcome',
             'appBotMedia',
+            'appBotIntakeBegin',
+            'appBotIntakeSetup',
             'appBotIntakeStatus',
             'appBotIntakeSubmit'
           ].includes(request.kind)
@@ -22724,20 +22827,83 @@ async function start() {
             return photo
           }
 
-          if (request.kind === 'appBotIntakeStatus' || request.kind === 'appBotIntakeSubmit') {
-            const status = await account.appBotRequest(descriptor.app, 'read')
+          if (request.kind === 'appBotIntakeBegin' || request.kind === 'appBotIntakeSetup' || request.kind === 'appBotIntakeStatus' ||
+              request.kind === 'appBotIntakeSubmit') {
+            const human = hosts.get('human')
+            const scope = account.appScope()
+            const accountResource = config.domain?.resource
+            const target = request.intakeTarget as Partial<AppBotIntakeTarget> | undefined
+            const draftOwner = target?.owner
+            const intakeRoom = state.roomId
+            const sender = event.sender.id
 
-            if (!appBotIntakeAuthorized(status, appBotDisclosureVersion(descriptor))) {
-              throw new Error('matrix_app_bot_unavailable')
+            if (!human || !scope || !accountResource || state.state !== 'ready' || !state.identity || !draftOwner ||
+                !intakeRoom || intakeRoom !== target?.roomId || state.identity.userId !== draftOwner.userId || state.identity.deviceId !== draftOwner.deviceId) {
+              throw new Error('matrix_not_ready')
+            }
+
+            if (request.kind === 'appBotIntakeBegin') {
+              intakeDialog.begin(sender, id, intakeRoom, request.intakeLifetime)
+              return
+            }
+
+            const fromDialog = request.kind === 'appBotIntakeSubmit' || request.intakeLifetime !== undefined
+            const current = () => {
+              const owner = account.appScope()
+              const active = matrixApps!.snapshot().apps.find(app => app.app_id === id)
+              return !closing && state.state === 'ready' && hosts.get('human') === human &&
+                owner?.accountKey === scope.accountKey && owner.generation === scope.generation &&
+                (!fromDialog || intakeDialog.current(sender, id, intakeRoom, request.intakeLifetime)) &&
+                active?.app_version_id === descriptor.app_version_id &&
+                active.intake_profile === descriptor.intake_profile &&
+                active.bot?.user_id === descriptor.bot!.user_id &&
+                active.bot?.disclosure_version === descriptor.bot!.disclosure_version &&
+                active.availability === 'available'
+            }
+            const sdk = (command: MatrixSdkCommand) => human.queue.command(command, matrixSdkCommandTimeout(command))
+            const intake = {
+              account, accountResource, app: descriptor, current,
+              canSubmit: () => state.roomId === intakeRoom && current(),
+              start: (sessionId: string) => startIntakeRoom(scope.accountKey, id, sessionId, async (requestId, candidates) => {
+                if (state.roomId !== intakeRoom) {
+                  throw new Error('matrix_not_ready')
+                }
+                const roomId = await startAppChat({
+                  descriptor: () => matrixApps!.botChat(id),
+                  current,
+                  resolveRoom: platformAppChatRoom({
+                    start: (slug, body) => account.appBotStart(slug, body, current),
+                    command: sdk,
+                    fallback: localAppChatRoom(sdk),
+                    requestId: () => requestId,
+                    appVersion: app.getVersion(),
+                    canonicalOnly: true,
+                    candidates,
+                    current
+                  })
+                })
+                if (!roomId) {
+                  throw new Error('matrix_app_bot_unavailable')
+                }
+                return roomId
+              }),
+              open: (roomId: string) => openVerifiedIntakeRoom(
+                sdk, () => current() && (state.roomId === intakeRoom || state.roomId === roomId),
+                id, descriptor.bot!.user_id, roomId
+              )
+            }
+
+            if (request.kind === 'appBotIntakeSetup') {
+              // Setup status is metadata only. It may be read before consent; only
+              // an explicit disclosure action calls the existing consent handler.
+              return projectAppIntakeSetup(await readAppIntakeSetup(intake, request.intakeTarget))
             }
 
             try {
-              return parseAppIntakeStatus(
-                await account.appIntakeRequest(
-                  descriptor.app,
-                  request.kind === 'appBotIntakeSubmit' ? 'submit' : 'read',
-                  request.kind === 'appBotIntakeSubmit' ? request.values : undefined
-                )
+              return await appBotIntake(
+                intake,
+                request.intakeTarget,
+                request.kind === 'appBotIntakeSubmit' ? { values: request.values, draft: request.intakeDraft } : undefined
               )
             } catch (error) {
               const failure = appViewTransportFailure(error)
@@ -22745,7 +22911,7 @@ async function start() {
 
               return {
                 error: failure?.code ?? 'app_surface_failed',
-                ...(field && /^[a-z][a-z0-9_]*$/.test(field) ? { field } : {})
+                ...(field && field.length <= 64 && INTAKE_FIELD_NAME_PATTERN.test(field) ? { field } : {})
               }
             }
           }
@@ -25705,6 +25871,17 @@ async function start() {
         // One check for every membership command, here and in main's own (an app bot's invitation): see the guard.
         await guardRoomCommand(input.kind, 'roomId' in input ? input.roomId : undefined)
 
+        // Bulk company reads and Saved: main reads the company's directories again for this command (a fence) and keeps
+        // only rooms that read admits, before the homeserver is read and again on the answer (admission can end
+        // meanwhile). A confirmation from before a reconnect never counts. The renderer's list is a request.
+        if (input.kind === 'companyMentions' || input.kind === 'companyMarkRead' || input.kind === 'companyThreadsMore') {
+          return runAdmittedCompanyCommand(companyRoomAdmission, input, roomIds => command({ ...input, roomIds }))
+        }
+
+        if (input.kind === 'savedMessagesRead') {
+          return admitSavedMessageRows(companyRoomAdmission, await command(input))
+        }
+
         const commandRoom = 'roomId' in input ? state.rooms.find(room => room.id === input.roomId) : undefined
         const companyRoom = commandRoom?.roomType === MATRIX_COMPANY_CHANNEL_TYPE ? commandRoom : undefined
         const teamSpaceRoom = isTeamSpaceRoom(commandRoom) ? commandRoom : undefined
@@ -26323,7 +26500,7 @@ async function start() {
             desktopServices?.capture({ name: 'matrix_signin_finished', properties: { outcome: 'completed' } })
             // Already in front since the browser came back (the account's `returned`); again
             // here in case the person moved away meanwhile. Repeating it is harmless.
-            bringToFront()
+            bringToFront('sign_in_finished')
 
             if (config.domain) {
               startupState = { step: 'assistant', state: 'working' }
@@ -26623,14 +26800,20 @@ async function start() {
     ui.setBounds(restoredUpdateBounds(previousUpdateBounds, screen.getDisplayMatching(previousUpdateBounds).workArea))
   }
 
-  if (deviceLaunch !== 'login_hidden') {
-    ui.show()
+  if (revealStartupLink) {
+    revealStartupLink = false
+    raiseWindow('deep_link')
+  } else if (deviceLaunch !== 'login_hidden' && !ui.isVisible()) {
+    // On macOS showInactive() can still order a window above the foreground app.
+    // Keep the initial window hidden until AppKit activates Atum.
+    startupPresentationPending = true
+    raiseWindow('startup')
   }
 
-  // Time from the process's start to a visible window: the part of a cold start before the
-  // readiness gate's own steps, where a Keychain prompt waits (G1-13, G1-30).
+  const launchVisibility = ui.isVisible() ? 'window' : startupPresentationPending ? 'deferred' : 'hidden'
+  // Time from process start to the renderer's first presentation decision.
   console.warn(
-    `[Matrix] launch ${deviceLaunch === 'login_hidden' ? 'hidden' : 'window'} ms=${Math.round(process.uptime() * 1000)}`
+    `[Matrix] launch ${launchVisibility} ms=${Math.round(process.uptime() * 1000)}`
   )
 
   try {
@@ -26662,7 +26845,7 @@ async function start() {
 
     if (app.isPackaged && process.platform === 'darwin') {
       confirmHealthyStart({
-        hidden: deviceLaunch === 'login_hidden',
+        hidden: deviceLaunch === 'login_hidden' || startupPresentationPending,
         canRetire: canRetireBackup,
         home: app.getPath('home'),
         id: STAGED_APP_ID,
@@ -26714,12 +26897,12 @@ if (stagedRecovery === 'exiting') {
 
     if (invite) {deliverMatrixInviteLink(invite)}
 
-    ui?.show()
-    ui?.focus()
+    // A validated link has its own presentation path. On macOS a duplicate process alone does
+    // not establish any reason to change which app is frontmost.
+    raiseWindow('second_instance')
   })
   app.on('activate', () => {
-    ui?.show()
-    ui?.focus()
+    raiseWindow('mac_reopen')
   })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') {

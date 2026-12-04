@@ -12,8 +12,10 @@ import type {
 } from '../../shared/agent-routines'
 import {
   APP_CATALOG_V2_NEGOTIATION_HEADER,
-  APP_CATALOG_V2_NEGOTIATION_VALUE
+  APP_CATALOG_V2_NEGOTIATION_VALUE,
+  parseAppCatalog
 } from '../../shared/app-catalog'
+import { APP_INTAKE_DIRECT_PROFILE, APP_INTAKE_NEGOTIATION_HEADER } from '../../shared/app-intake'
 import { APP_PANEL_NEGOTIATION_HEADER, APP_PANEL_PROFILE } from '../../shared/app-panel'
 import { APP_LAUNCH_NEGOTIATION_HEADER, APP_LAUNCH_NEGOTIATION_VALUE, APP_LAUNCH_REFUSALS, AppSurfaceError } from '../../shared/app-view/protocol'
 import type { AtumPersonalPet } from '../../shared/atum-account-pets'
@@ -126,6 +128,7 @@ import {
 import { requestMatrixCompanyFunding } from './company-funding'
 import { requestMatrixCompanyPrivateCos } from './company-private-cos'
 import { requestMatrixCompanyBrain } from './company-project-brain'
+import { requestTeamSpaceWave2, type TeamSpaceWave2Route } from './company-team-space-wave2'
 import { type MatrixConfig, matrixConfigurationKey } from './config'
 import type { MatrixDiskReserve } from './disk-reserve'
 import { ensureDomainAssistant, ownerLanguageReport, readDomainIdentity, readDomainJson } from './domain'
@@ -2827,7 +2830,8 @@ export class MatrixAccount {
    * no automatic replay of a mutation after an ambiguous response. */
   async appRequest(
     resource: { app?: string; action?: 'manifest' | 'launch' | 'history' | 'connection' | 'connect' | 'confirm' | 'disconnect' | 'panel-link' },
-    body?: Record<string, unknown>
+    body?: Record<string, unknown>,
+    options?: { nativeIntake?: true; current?: () => boolean }
   ): Promise<unknown> {
     if (resource.app !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(resource.app)) {
       throw new Error('matrix_app_invalid')
@@ -2845,6 +2849,10 @@ export class MatrixAccount {
     const mutation = (resource.action === 'panel-link' && body !== undefined) || ['launch', 'history', 'connect', 'confirm', 'disconnect'].includes(resource.action ?? '')
     const catalog = !resource.app
 
+    if (options?.current?.() === false) {
+      throw new AppSurfaceError('app_surface_cancelled')
+    }
+
     const response = await fetch(`${this.config.domain!.resource}${route}`, {
       method: mutation ? 'POST' : 'GET',
       headers: {
@@ -2860,6 +2868,9 @@ export class MatrixAccount {
           ? { [APP_LAUNCH_NEGOTIATION_HEADER]: APP_LAUNCH_NEGOTIATION_VALUE }
           : {}),
         ...(resource.action === 'manifest' ? { [APP_PANEL_NEGOTIATION_HEADER]: APP_PANEL_PROFILE } : {}),
+        ...(resource.action === 'manifest' && options?.nativeIntake
+          ? { [APP_INTAKE_NEGOTIATION_HEADER]: APP_INTAKE_DIRECT_PROFILE }
+          : {}),
         ...(mutation ? { 'Content-Type': 'application/json' } : {})
       },
       ...(mutation ? { body: JSON.stringify(body ?? {}) } : {}),
@@ -2993,7 +3004,8 @@ export class MatrixAccount {
    */
   async appBotStart(
     slug: string,
-    request: { requestId: string; appVersion?: string; roomId?: string }
+    request: { requestId: string; appVersion?: string; roomId?: string },
+    stillCurrent?: () => boolean
   ): Promise<{ status: number; body?: unknown }> {
     if (
       !/^[a-z][a-z0-9_-]{0,63}$/.test(slug) ||
@@ -3007,6 +3019,10 @@ export class MatrixAccount {
     await this.readDomain(false)
     const generation = this.generation
     const owner = this.domainOwner()
+
+    if (stillCurrent?.() === false) {
+      throw new Error('matrix_not_ready')
+    }
 
     const response = await fetch(`${this.config.domain!.resource}/apps/${slug}/bot/start`, {
       method: 'POST',
@@ -3037,6 +3053,50 @@ export class MatrixAccount {
     return { status: response.status, ...(body === undefined ? {} : { body }) }
   }
 
+  /** Authenticated Atum side of direct intake. Only setup metadata and receipts enter this route. */
+  async appDirectIntakeRequest(
+    slug: string,
+    action: 'setup' | 'authority' | 'complete',
+    current: () => boolean,
+    body?: Record<string, unknown>
+  ): Promise<{ status: number; body: unknown }> {
+    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(slug)) {
+      throw new AppSurfaceError('app_surface_unavailable')
+    }
+
+    await this.readDomain(false)
+    const owner = this.domainOwner()
+    const generation = this.generation
+    if (!current()) {
+      throw new AppSurfaceError('app_surface_cancelled')
+    }
+
+    const response = await fetch(`${this.config.domain!.resource}/apps/${slug}/bot/intake/${action}`, {
+      method: action === 'setup' ? 'GET' : 'POST',
+      headers: {
+        Authorization: `Bearer ${owner.domain!.accessToken}`,
+        Accept: 'application/json',
+        ...(action === 'setup' ? {} : { 'Content-Type': 'application/json' })
+      },
+      ...(action === 'setup' ? {} : { body: JSON.stringify(body) }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000)
+    })
+
+    if (!response.headers.get('content-type')?.startsWith('application/json')) {
+      await response.body?.cancel()
+      throw new AppSurfaceError('app_surface_unavailable')
+    }
+
+    const value = await readDomainJson(response, 128 * 1024)
+    if (!current() || generation !== this.generation ||
+        this.domainOwner().domain?.sessionId !== owner.domain?.sessionId) {
+      throw new AppSurfaceError('app_surface_cancelled')
+    }
+
+    return { status: response.status, body: value }
+  }
+
   /** Fixed MAS-authenticated intake route used by an official bot's
    * canonical Matrix DM. The renderer chooses only the catalog app and field
    * values; it never supplies an origin, path or credential. Mutations are not
@@ -3044,7 +3104,8 @@ export class MatrixAccount {
   async appIntakeRequest(
     slug: string,
     action: 'read' | 'submit',
-    values?: unknown
+    values?: unknown,
+    draft?: { appId: string; appVersionId: string; current: () => boolean }
   ): Promise<unknown> {
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(slug)) {
       throw new Error('matrix_app_invalid')
@@ -3093,6 +3154,26 @@ export class MatrixAccount {
     await this.readDomain(false)
     const generation = this.generation
     const owner = this.domainOwner()
+    if (action === 'submit') {
+      // Recheck the authenticated catalog after any domain refresh and before the only
+      // answer-bearing dispatch. A stale renderer or local catalog cannot opt out of direct intake.
+      if (!draft?.current()) {
+        throw new AppSurfaceError('app_surface_cancelled')
+      }
+
+      const catalog = parseAppCatalog(await this.appRequest({}, undefined, { current: draft.current }))
+      const active = catalog.apps.find(app => app.app_id === draft.appId && app.app === slug)
+
+      if (!active || active.availability !== 'available' || active.app_version_id !== draft.appVersionId ||
+          active.intake_profile !== undefined ||
+          !draft.current() || generation !== this.generation ||
+          this.domainOwner().domain?.sessionId !== owner.domain?.sessionId) {
+        throw new AppSurfaceError('app_surface_cancelled')
+      }
+    } else if (draft?.current() === false) {
+      throw new AppSurfaceError('app_surface_cancelled')
+    }
+
     const response = await fetch(
       `${this.config.domain!.resource}/apps/${encodeURIComponent(slug)}/bot/intake`,
       {
@@ -3969,7 +4050,7 @@ export class MatrixAccount {
     }
   }
 
-  private companyNativeJournalKey(family: MatrixCompanyNativeFamily | 'private-cos', companyId: string): string {
+  private companyNativeJournalKey(family: MatrixCompanyNativeFamily | 'private-cos' | 'team-space', companyId: string): string {
     const scope = this.appScope()
 
     if (!scope) {
@@ -4021,7 +4102,7 @@ export class MatrixAccount {
   }
 
   private async companyNative<T>(
-    family: MatrixCompanyNativeFamily | 'private-cos',
+    family: MatrixCompanyNativeFamily | 'private-cos' | 'team-space',
     companyId: string,
     run: (context: MatrixCompanyNativeContext) => Promise<T>,
     signal: AbortSignal
@@ -4075,6 +4156,15 @@ export class MatrixAccount {
 
       return run(make())
     }
+  }
+
+  /**
+   * One Team Space Wave 2 call (wire 1.13) on the domain grant, renewed once on 401 like the other native
+   * families. Message search also carries this session's Matrix access token, for the same user.
+   */
+  async teamSpaceWave2(companyId: string, route: TeamSpaceWave2Route, signal: AbortSignal): Promise<unknown> {
+    return this.companyNative('team-space', companyId, context =>
+      requestTeamSpaceWave2(context, route, route.matrix ? this.sdkConfiguration().accessToken : undefined), signal)
   }
 
   async companyAI(input: unknown, signal: AbortSignal) {

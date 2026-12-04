@@ -119,3 +119,39 @@ export function matrixAgo(timestamp: number, locale: string, now = Date.now()): 
 
   return months < 12 ? format.format(-months, 'month') : format.format(-Math.max(1, Math.round(days / 365.25)), 'year')
 }
+
+/**
+ * When a chat last spoke, at its roster row's top right (iMessage, Telegram; owner 2026-12-03):
+ * the clock today, the short weekday within the last six days, else a short date (with the year
+ * once it is not this year's), in the person's language. A clock that is ahead of ours shows the
+ * time rather than a date in the future.
+ */
+export function matrixRosterTime(
+  timestamp: number,
+  locale: string,
+  now = Date.now(),
+  options: MatrixTimeFormatOptions = {}
+): string | undefined {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) {
+    return undefined
+  }
+
+  const days = Math.round((calendarDay(now, locale, options) - calendarDay(timestamp, locale, options)) / DAY_MS)
+
+  if (days <= 0) {
+    return matrixClock(timestamp, locale, options)
+  }
+
+  if (days < 7) {
+    return new Intl.DateTimeFormat(locale, { weekday: 'short', ...options }).format(timestamp)
+  }
+
+  const sameYear = dateParts(timestamp, locale, options).year === dateParts(now, locale, options).year
+
+  return new Intl.DateTimeFormat(locale, {
+    day: 'numeric',
+    month: 'numeric',
+    ...(sameYear ? {} : { year: '2-digit' }),
+    ...options
+  }).format(timestamp)
+}

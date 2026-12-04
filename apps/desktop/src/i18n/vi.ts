@@ -398,6 +398,7 @@ export const vi = defineLocale({
       submit: 'Bắt đầu trò chuyện',
       submitting: 'Đang lưu…',
       submitFailed: 'Chưa lưu được thông tin. Vui lòng thử lại.',
+      schemaChanged: 'Biểu mẫu đã thay đổi. Hãy xem lại các trường trước khi gửi lại.',
       close: 'Đóng'
     },
     connect: {

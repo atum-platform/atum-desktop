@@ -32,6 +32,8 @@ export interface ChannelBrowserDialogProps {
   /** The platform admitted the channel; the workspace opens it once its room is ready. */
   onJoined(channelId: string): void
   onCreate(): void
+  /** `/join name`: the search box starts with these words. */
+  initialQuery?: string
 }
 
 type Filter = 'archived' | 'public'
@@ -48,6 +50,7 @@ export function ChannelBrowserDialog({
   accountKey,
   bridge,
   companyId,
+  initialQuery,
   mutate,
   onClose,
   onCreate,
@@ -75,7 +78,7 @@ export function ChannelBrowserDialog({
     setFilter('public')
     setJoining(undefined)
     setJoinError(undefined)
-    setQuery('')
+    setQuery(initialQuery ?? '')
 
     void loadJoinableChannelBrowse(bridge, accountKey, companyId, { force: true }).then(async joinable => {
       if (attempt.current !== mine) {

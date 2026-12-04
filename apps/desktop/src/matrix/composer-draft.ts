@@ -77,13 +77,18 @@ export interface MatrixDraftWriter {
   status: 'saved' | 'pending' | 'failed'
   schedule(text: string): void
   clear(): Promise<void>
+  /**
+   * Clears the draft only if it still holds exactly `text` (the words just scheduled). This box's unsent words are
+   * dropped, not written first; another device's newer words are kept. A leftover draft beats lost words.
+   */
+  clearIf(text: string): Promise<void>
   flush(): Promise<void>
   reconcile(syncedText: string): void
 }
 
 /** Debounces typing but serializes acknowledged account-data writes so Send's clear always wins. */
 export function createMatrixDraftWriter(
-  write: (text: string) => Promise<void | { status: 'saved' | 'pending' }>,
+  write: (text: string, expectedText?: string) => Promise<void | { status: 'saved' | 'pending' }>,
   initialText = '',
   delayMs = MATRIX_DRAFT_WRITE_DEBOUNCE_MS,
   statusChanged: (status: MatrixDraftWriter['status']) => void = () => {}
@@ -94,10 +99,10 @@ export function createMatrixDraftWriter(
   let desired = lastQueued
   let tail = Promise.resolve()
 
-  const enqueue = (text: string) => {
+  const enqueue = (text: string, expectedText?: string) => {
     const bounded = boundedMatrixDraftText(text)
 
-    if (bounded === lastQueued) {
+    if (bounded === lastQueued && expectedText === undefined) {
       return tail
     }
 
@@ -105,7 +110,7 @@ export function createMatrixDraftWriter(
     desired = bounded
     statusChanged('pending')
 
-    const operation = () => write(bounded).then(result => {
+    const operation = () => (expectedText === undefined ? write(bounded) : write(bounded, expectedText)).then(result => {
       if (desired === bounded) {
         statusChanged(result?.status === 'pending' ? 'pending' : 'saved')
       }
@@ -158,6 +163,15 @@ export function createMatrixDraftWriter(
       return enqueue('')
     },
 
+    clearIf(text) {
+      // The box's unsent words were the scheduled words: they are dropped, never written. Writing them first would
+      // replace another device's newer words, which the conditional clear would then match and erase (review round 5).
+      pending = undefined
+      cancelTimer()
+
+      return enqueue('', boundedMatrixDraftText(text))
+    },
+
     flush,
 
     reconcile(syncedText) {
@@ -189,7 +203,9 @@ export function useMatrixDraftWriter(
     const fencedTarget = { roomId: target.roomId, ...(target.threadRootId ? { threadRootId: target.threadRootId } : {}) }
 
     return createMatrixDraftWriter(
-      text => runMatrixCommand({ kind: 'draft', identity: fencedIdentity, ...fencedTarget, text }).then(result =>
+      (text, expectedText) => runMatrixCommand({
+        kind: 'draft', identity: fencedIdentity, ...fencedTarget, text, ...(expectedText === undefined ? {} : { expectedText })
+      }).then(result =>
         result && typeof result === 'object' && Reflect.get(result, 'status') === 'pending'
           ? { status: 'pending' as const }
           : { status: 'saved' as const }

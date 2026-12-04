@@ -5,7 +5,7 @@ import { LayoutSidebarRight } from '@/lib/icons'
 import { setMatrixNavLocal } from '@/matrix/navigation-history'
 import { rightPanelToggleCopy } from '@/matrix/right-panel'
 
-import type { MatrixWorkBridge, WorkSidebarSnapshot, WorkSurfaceModeSnapshot } from '../../../shared/matrix-work'
+import type { MatrixWorkBridge, WorkOpenThread, WorkSidebarSnapshot, WorkSurfaceModeSnapshot } from '../../../shared/matrix-work'
 
 import type { WorkWords } from './copy'
 
@@ -125,9 +125,38 @@ export function useWorkHistoryArrows(bridge: Pick<MatrixWorkBridge, 'runCommand'
   useEffect(() => () => setMatrixNavLocal(null), [])
 }
 
-/** The page's name in B (layout r1 B). Its mode switch is in C, beside the panel toggle. */
-export function WorkTitle({ copy }: { copy: WorkWords }) {
-  return <h1 className="truncate [font:var(--ak-t-headline)]">{copy.title}</h1>
+/**
+ * B (layout r1 B): the open thread as the view's own header named it, "project / thread" (owner 2026-12-01: the
+ * Work · Code switch in C already says Work, so the title bar does not). It starts over the thread's card, where
+ * Chats names the agent over its main card (styles.css, `--atum-left-panel-edge`); the Atum mark and name stay in
+ * the leading cluster as on every screen. No thread open, or an older view that reports none: the page keeps its
+ * name for assistive tech only. The branch rides the tooltip.
+ */
+export function WorkTitle({ copy, thread }: { copy: WorkWords; thread?: WorkOpenThread | null }) {
+  if (!thread) {
+    return <h1 className="sr-only">{copy.title}</h1>
+  }
+
+  const name = thread.repo ? `${thread.repo} / ${thread.title}` : thread.title
+
+  return (
+    <h1
+      aria-label={name}
+      className="flex min-w-0 items-baseline gap-1.5 [font:var(--ak-t-headline)]"
+      data-atum-work-thread-title
+      title={thread.branch ? `${name} / ${thread.branch}` : name}
+    >
+      {thread.repo && (
+        <>
+          <span className="max-w-48 min-w-0 shrink-[2] truncate font-normal text-(--ak-ink-3)">{thread.repo}</span>
+          <span aria-hidden className="shrink-0 font-normal text-(--ak-ink-3)">
+            /
+          </span>
+        </>
+      )}
+      <span className="min-w-0 truncate">{thread.title}</span>
+    </h1>
+  )
 }
 
 /**

@@ -7,9 +7,12 @@ import type { MatrixHumanMention } from '../matrix-mentions'
 import { MatrixPersonAvatar } from '../member-avatar'
 import { PersonHandleLine } from '../person-handle-line'
 
+export type TeamSpaceBroadcastToken = '@channel' | '@all' | '@here'
+
 export type TeamSpaceMentionOption =
   | { kind: 'person'; mention: MatrixHumanMention }
-  | { kind: 'channel' }
+  /** A Mattermost special mention; `@channel` when absent. `@all` aliases it, `@here` reaches who is online. */
+  | { kind: 'channel'; token?: TeamSpaceBroadcastToken }
   | { kind: 'company_ai'; view: CompanyAIView }
 
 /** The Chief of Staff while it can't answer: a quiet line in the menu, never a pickable target. */
@@ -78,14 +81,14 @@ function TeamSpaceMentionOptions({
             ? option.mention.userId
             : option.kind === 'company_ai'
               ? option.view.agent.userId
-              : 'channel'
+              : option.token ?? '@channel'
 
         const name =
           option.kind === 'person'
             ? option.mention.name
             : option.kind === 'company_ai'
               ? option.view.agent.displayName
-              : '@channel'
+              : option.token ?? '@channel'
 
         // A person's line is their @handle when the directory vouched for one, else nothing: the
         // name alone (never the name again as a token).
@@ -94,7 +97,7 @@ function TeamSpaceMentionOptions({
             ? undefined
             : option.kind === 'company_ai'
               ? copy.mentionCompanyAI
-              : copy.mentionChannelHint
+              : option.token === '@here' ? copy.mentionHereHint : copy.mentionChannelHint
 
         return (
           <button
