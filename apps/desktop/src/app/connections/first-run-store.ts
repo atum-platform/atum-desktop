@@ -291,21 +291,17 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
       return opencodeGo ? firstRunPick({ ...input, opencodeGo }, stopped) : { kind: 'atum' }
     }
 
-    try {
-      const consent = await Promise.race([work.readPlanConsent(pick.plan), superseded])
+    const consent = await Promise.race([work.readPlanConsent(pick.plan), superseded])
 
-      if (!consent || !current()) {return { kind: 'atum' }}
+    if (!consent || !current()) {return { kind: 'atum' }}
 
-      if (consent.state === 'on') {
-        return pick
-      }
+    if (consent.state === 'on') {
+      return pick
+    }
 
-      // A revoke keeps `grantedAt`: the owner pressed Stop using, so it is never re-granted automatically.
-      if (consent.grantedAt === undefined && (await grantAccountPlanUse(work, pick.plan, consent, current))) {
-        return pick
-      }
-    } catch {
-      // Unreadable consent: try the next route.
+    // A revoke keeps `grantedAt`: the owner pressed Stop using, so it is never re-granted automatically.
+    if (consent.grantedAt === undefined && (await grantAccountPlanUse(work, pick.plan, consent, current, true))) {
+      return pick
     }
 
     stopped.add(pick.plan)
@@ -326,6 +322,25 @@ export function firstRunOrder(agents: readonly FirstRunAgent[]): FirstRunAgent[]
 let running: Promise<FirstRunAutoPickResult> | undefined
 let pending: FirstRunAutoPickDeps | undefined
 let supersedeReads: (() => void) | undefined
+const FIRST_RUN_RETRY_MS = 1_000
+
+async function waitForRetry(superseded: Promise<undefined>): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  try {
+    return (await Promise.race([superseded, new Promise<true>(resolve => {
+      timer = setTimeout(() => resolve(true), FIRST_RUN_RETRY_MS)
+    })])) === true
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function relaySelectionConflict(error: unknown): boolean {
+  // Electron invoke preserves the platform error's message across IPC.
+  return error instanceof Error && (('status' in error && error.status === 409) ||
+    /\bdevice_services_409\b/.test(error.message))
+}
 
 /** Move past superseded reads and finish any active write before the latest pass. */
 export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRunAutoPickResult> {
@@ -349,7 +364,19 @@ export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRu
         const superseded = new Promise<undefined>(resolve => {
           supersedeReads = () => resolve(undefined)
         })
-        result = await pass(latest, sameAccount, loadFirstRunOpenCodeGo(latest.subscriptions), superseded)
+        const workKey = workPlanKey($work.get())
+        const current = () => sameAccount() && !pending && record.enabled && workKey === workPlanKey($work.get())
+        const accountGo = loadFirstRunOpenCodeGo(latest.subscriptions)
+        const firstAttempt = await pass(latest, sameAccount, current, workKey, accountGo, superseded, false)
+
+        if (firstAttempt) {
+          result = firstAttempt
+        } else {
+          result = { status: 'unavailable', wrote: [] }
+          if (current() && workPlansSettled($work.get()) && await waitForRetry(superseded) && current()) {
+            result = await pass(latest, sameAccount, current, workKey, accountGo, superseded, true) ?? result
+          }
+        }
       }
 
       return result
@@ -365,16 +392,15 @@ export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRu
 }
 
 async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, sameAccount: () => boolean,
-  accountGo: Promise<FirstRunFacts['opencodeGo']>, superseded: Promise<undefined>): Promise<FirstRunAutoPickResult> {
-  const workKey = workPlanKey($work.get())
-  const current = () => sameAccount() && !pending && record.enabled && workKey === workPlanKey($work.get())
+  current: () => boolean, workKey: string, accountGo: Promise<FirstRunFacts['opencodeGo']>, superseded: Promise<undefined>,
+  retried: boolean): Promise<FirstRunAutoPickResult | undefined> {
   const order = firstRunOrder(agents)
   const first = order[0]
 
   const inputs = await Promise.race([superseded, Promise.all([
     loadFirstRunLabels(work),
     first && record.enabled && work?.readAgentPlans
-      ? work.readAgentPlans(first.principal).catch(() => null)
+      ? work.readAgentPlans(first.principal).catch(() => undefined)
       : null
   ])])
 
@@ -387,18 +413,32 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, s
   }
 
   const [labels, firstPlans] = inputs
-  const pick = await resolvePick(work, nativeFacts(firstPlans, labels), accountGo, superseded, current)
+  // An unread catalog after the retry still has no decision. The welcome owns the deadline.
+  if (firstPlans === undefined) {return retried ? { status: 'unavailable', wrote: [] } : undefined}
+
   const wrote: string[] = []
-
-  if (!current()) {return { status: 'unavailable', wrote }}
-
-  if (pick.kind === 'atum') {
+  const fallback = (): FirstRunAutoPickResult => {
+    if (!current()) {return { status: 'unavailable', wrote }}
+    const pick = { kind: 'atum' } as const
     $firstRunDecision.set({ pick, workKey })
 
     return { status: 'done', pick, wrote }
   }
 
+  let pick: FirstRunPick
+  try {
+    pick = await resolvePick(work, nativeFacts(firstPlans, labels), accountGo, superseded, current)
+  } catch {
+    return retried ? fallback() : undefined
+  }
+
+  if (!current()) {return { status: 'unavailable', wrote }}
+
+  if (pick.kind === 'atum') {return fallback()}
+
   for (const agent of order) {
+    let selectionSettled = true
+
     try {
       if (!current() || record.manual.includes(agent.principal)) {continue}
 
@@ -418,38 +458,52 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, s
       }
 
       if (pick.kind === 'plan') {
-        if (!plans?.published || !work.selectRelay || (selection?.plan === pick.plan && selection.model === pick.model)) {
+        if (selection?.plan === pick.plan && selection.model === pick.model) {continue}
+
+        selectionSettled = false
+        if (!plans?.published || !work.selectRelay) {
+          if (agent === first) {return fallback()}
           continue
         }
-
         const saved = await work.selectRelay(agent.principal, pick.model, pick.plan, undefined, plans.selectionRevision)
 
         if (!sameAccount()) {break}
+        selectionSettled = true
         record = { ...record, auto: { ...record.auto, [agent.principal]: { kind: 'plan', plan: pick.plan, model: pick.model, revision: saved.revision } } }
         save()
         acknowledgeAgentPlanSelectionForAgent(agent.principal, saved)
         wrote.push(agent.principal)
       } else {
         // A plan selection (ours) would win over the cloud choice; leave it rather than clear what the relay holds.
-        if (selection || !writeSubscription || (subscription?.source === 'opencode_go' && subscription.model === pick.model)) {
+        if (selection || (subscription?.source === 'opencode_go' && subscription.model === pick.model)) {
           continue
         }
 
+        selectionSettled = false
+        if (!writeSubscription) {
+          if (agent === first) {return fallback()}
+          continue
+        }
         const result = await writeSubscription(agent.principal, 'opencode_go', pick.model, 'medium')
 
         if (!sameAccount()) {break}
 
         if (result.status === 'saved') {
+          selectionSettled = true
           record = { ...record, auto: { ...record.auto, [agent.principal]: { kind: 'opencode_go', model: pick.model } } }
           save()
           wrote.push(agent.principal)
+        } else if (agent === first) {
+          return fallback()
         }
       }
-    } catch {
-      // One assistant failing never stops the rest; its turns answer on Atum's model as before.
+    } catch (error) {
+      if (agent === first) {
+        return pick.kind === 'plan' && !retried && !relaySelectionConflict(error) ? undefined : fallback()
+      }
     } finally {
       // The greeting can start once the primary's selection settles, before updating other agents.
-      if (agent === first && current()) {$firstRunDecision.set({ pick, workKey })}
+      if (agent === first && selectionSettled && current()) {$firstRunDecision.set({ pick, workKey })}
     }
   }
 

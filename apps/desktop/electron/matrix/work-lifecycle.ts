@@ -1,4 +1,4 @@
-import { WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
+import { WORK_STARTUP_PLAN_READY_WAIT_MS } from '../../shared/matrix-work'
 import type { WorkSurfaceParts } from '../work/surface'
 
 // How the Matrix composition holds Work for one signed-in account: `MatrixWorkLifecycle` binds Work to the account the
@@ -186,7 +186,7 @@ export class MatrixWorkLifecycle {
       this.binding = (this.binding ?? Promise.resolve()).then(async () => {
         if (this.warming === account && !this.ports.account()) {await this.retirePrepared()}
       }).catch(() => this.ports.log?.('[atum-work] first_run_prepare_cleanup_failed'))
-    }, WORK_STARTUP_PLAN_WAIT_MS).unref()
+    }, WORK_STARTUP_PLAN_READY_WAIT_MS).unref()
     this.ports.startFirstRun?.()
   }
 

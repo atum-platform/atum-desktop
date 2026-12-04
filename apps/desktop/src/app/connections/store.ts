@@ -93,13 +93,15 @@ export function closeAccountConnect(): void {
  * Q1 (owner 11-23): connecting a plan is the consent for every assistant of the account, through this Mac. The platform's record
  * still names assistants and Macs (C5 makes "all" a value), so this names every assistant Work knows and this Mac, scheduled work
  * included (Q2). Best effort: a failure here never blocks the plan, which still works in Work, and
- * a cloud turn that cannot use it answers on Atum's everyday model.
+ * a cloud turn that cannot use it answers on Atum's everyday model. Onboarding can propagate RPC
+ * failures to retry a fresh consent read before it chooses a fallback.
  */
 export async function grantAccountPlanUse(
   bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'>,
   plan: WorkRelayPlan,
   knownConsent?: Awaited<ReturnType<ConnectionsBridge['readPlanConsent']>>,
-  current?: () => boolean
+  current?: () => boolean,
+  propagateErrors = false
 ): Promise<boolean> {
   try {
     const consent = knownConsent ?? await bridge.readPlanConsent(plan)
@@ -123,7 +125,9 @@ export async function grantAccountPlanUse(
     const receipt = await bridge.setPlanConsent({ agents, macs, alsoWhenScheduled: plan !== 'opencode-go' }, plan)
 
     return receipt.state === 'on' && (current?.() ?? true)
-  } catch {
+  } catch (error) {
+    if (propagateErrors) {throw error}
+
     return false
   }
 }

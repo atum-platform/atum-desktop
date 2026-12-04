@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { IpcMainInvokeEvent } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkAttentionSnapshot, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
+import { MATRIX_WORK_IPC, type MatrixWorkProjection, WORK_STARTUP_PLAN_READY_WAIT_MS, type WorkAttentionSnapshot, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
 import { type OpenOwnerView, type OwnerViewPort, WorkSession, workSessionPaths } from '../work/session'
 import { WorkHost } from '../work/sidecar/host'
 import type { WorkIncarnation } from '../work/sidecar/process'
@@ -440,7 +440,8 @@ describe('createMatrixWork', () => {
     expect(quitting.logs).toEqual([])
   })
 
-  it('prepares the first-run process without exposing Work before device enrollment', async () => {
+  it.each([true, false])('keeps speculative Work private until enrollment (enrolls: %s)', async enrolls => {
+    vi.useFakeTimers()
     let device: string | undefined
     const { work, deps } = build({
       deviceServiceId: () => device,
@@ -454,19 +455,37 @@ describe('createMatrixWork', () => {
     }
     const start = vi.spyOn(WorkSession.prototype, 'start').mockResolvedValue(incarnation)
     const open = vi.spyOn(WorkSession.prototype, 'openOwnerView').mockResolvedValue({ state: 'failed', reason: 'fixture' })
+    const stop = vi.spyOn(WorkHost.prototype, 'stop').mockResolvedValue(undefined)
 
     try {
       await work.activate()
+      await vi.advanceTimersByTimeAsync(WORK_STARTUP_PLAN_READY_WAIT_MS - 1)
       expect(start).toHaveBeenCalledOnce()
+      expect(stop).not.toHaveBeenCalled()
+      expect(work.attached()).toBe(false)
       expect(await read()).toBeNull()
       expect(work.modelKeys()).toEqual([])
       expect(open).not.toHaveBeenCalled()
 
-      device = '67000000-0000-4000-8000-0000000000d1'
-      await work.activate()
-      expect(open).toHaveBeenCalledOnce()
-      expect(start).toHaveBeenCalledOnce()
-    } finally {await work.quit()}
+      if (enrolls) {
+        device = '67000000-0000-4000-8000-0000000000d1'
+        await work.activate()
+        expect(work.attached()).toBe(true)
+        expect(open).toHaveBeenCalledOnce()
+        expect(start).toHaveBeenCalledOnce()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(stop).not.toHaveBeenCalled()
+      } else {
+        await vi.advanceTimersByTimeAsync(1)
+        expect(stop).toHaveBeenCalledOnce()
+        expect(work.attached()).toBe(false)
+        expect(await read()).toBeNull()
+        expect(work.modelKeys()).toEqual([])
+      }
+    } finally {
+      vi.useRealTimers()
+      await work.quit()
+    }
   })
 
   it('the installed composition recovers an update that crashed during its restore BEFORE any server opens the home', async () => {

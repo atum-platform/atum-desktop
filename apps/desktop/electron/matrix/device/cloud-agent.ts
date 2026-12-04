@@ -959,6 +959,10 @@ export class MacDeviceIdentity {
     this.epochs = new DeviceEpochs({ store: this.store })
   }
 
+  hasHelper(): boolean {
+    return Boolean(this.options.helper)
+  }
+
   /** The device service for this owner, made once; another owner gets their own keys and store. */
   private deviceFor(userId: string): OwnerDevice {
     if (this.device?.userId === userId) {

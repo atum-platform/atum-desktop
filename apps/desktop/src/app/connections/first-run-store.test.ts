@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $work } from '@/app/work/store'
 import { $agentPlans, agentPlansKey, beginAgentPlansRead, resetAgentPlansForTests, settleAgentPlansRead } from '@/matrix/agent-plans-store'
 
 import type { FirstRunLabels } from '../../../shared/first-run-labels'
@@ -12,6 +13,7 @@ import {
   $firstRunLabels,
   $firstRunOpenCodeGo,
   $firstRunPick,
+  $firstRunPlanSettled,
   bindFirstRunAccount,
   type FirstRunAgent,
   firstRunOrder,
@@ -28,6 +30,7 @@ const LOCAL = 'agent-local'
 
 const CLAUDE_MODELS = [{ id: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5' }, { id: 'claude-opus-5-5', displayName: 'Opus 5.5' }]
 const CODEX_MODELS = [{ id: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' }]
+const CODEX_LABELS = { codex: { state: 'ready', label: 'ChatGPT Plus' } } satisfies FirstRunLabels
 
 function consent(state: 'on' | 'off', grantedAt?: number): MatrixWorkPlanConsent {
   return { state, agents: [], eligible: [PRIMARY, SECOND], macs: [MAC], alsoWhenScheduled: true, ...(grantedAt ? { grantedAt } : {}) }
@@ -91,6 +94,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  $work.set(undefined)
   vi.useRealTimers()
 })
 
@@ -387,4 +391,133 @@ it('releases the welcome after the primary relay write settles', async () => {
   finish({ provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-sol', revision: 1 })
   await pass
   expect($firstRunPick.get()).toEqual({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' })
+})
+
+it.each(['readAgentPlans', 'readPlanConsent', 'setPlanConsent', 'selectRelay'] as const)(
+  'keeps the welcome waiting while a transient %s failure is retried',
+  async method => {
+    vi.useFakeTimers()
+
+    try {
+      $work.set({ view: 'ready', plansReady: true, protons: 'ok' })
+      const work = fakeWork({ labels: CODEX_LABELS, connected: { codex: CODEX_MODELS } })
+      const rpc = work.bridge[method]
+      rpc.mockRejectedValueOnce(new Error('temporarily unavailable'))
+      const result = runFirstRunAutoPick({ work: work.bridge, agents: [AGENTS[2]!] })
+
+      await vi.advanceTimersByTimeAsync(999)
+      expect(rpc).toHaveBeenCalledOnce()
+      expect($firstRunPick.get()).toBeUndefined()
+      expect($firstRunPlanSettled.get()).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(rpc).toHaveBeenCalledTimes(2)
+      await expect(result).resolves.toMatchObject({
+        status: 'done', pick: { kind: 'plan', plan: 'codex' }, wrote: [PRIMARY]
+      })
+      expect($firstRunPlanSettled.get()).toBe(true)
+    } finally {vi.useRealTimers()}
+  }
+)
+
+it.each(['readAgentPlans', 'readPlanConsent', 'setPlanConsent', 'selectRelay'] as const)(
+  'bounds repeated %s failures to one retry',
+  async method => {
+    vi.useFakeTimers()
+
+    try {
+      $work.set({ view: 'ready', plansReady: true, protons: 'ok' })
+      const work = fakeWork({ labels: CODEX_LABELS, connected: { codex: CODEX_MODELS } })
+      const rpc = work.bridge[method]
+      rpc.mockRejectedValue(new Error('offline'))
+      const result = runFirstRunAutoPick({ work: work.bridge, agents: [AGENTS[2]!] })
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      await expect(result).resolves.toEqual(method === 'readAgentPlans'
+        ? { status: 'unavailable', wrote: [] }
+        : { status: 'done', pick: { kind: 'atum' }, wrote: [] })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(rpc).toHaveBeenCalledTimes(2)
+      expect($firstRunPlanSettled.get()).toBe(method !== 'readAgentPlans')
+    } finally {vi.useRealTimers()}
+  }
+)
+
+it.each(['switch account', 'reset', 'catalog changes'] as const)('discards a queued catalog retry when %s', async change => {
+  vi.useFakeTimers()
+
+  try {
+    $work.set({ view: 'ready', plansReady: true, protons: 'ok' })
+    const work = fakeWork({ labels: CODEX_LABELS, connected: { codex: CODEX_MODELS } })
+    work.bridge.readAgentPlans.mockRejectedValueOnce(new Error('catalog_offline'))
+    const result = runFirstRunAutoPick({ work: work.bridge, agents: AGENTS })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(vi.getTimerCount()).toBe(1)
+    if (change === 'switch account') {bindFirstRunAccount('@new:atum.chat')}
+    if (change === 'reset') {resetFirstRunForTests()}
+    if (change === 'catalog changes') {$work.set({ view: 'starting', plansReady: false, protons: 'ok' })}
+    await vi.advanceTimersByTimeAsync(0)
+    if (change !== 'catalog changes') {expect(vi.getTimerCount()).toBe(0)}
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    await expect(result).resolves.toEqual({ status: 'unavailable', wrote: [] })
+    expect(work.bridge.readAgentPlans).toHaveBeenCalledOnce()
+    expect($firstRunPick.get()).toBeUndefined()
+  } finally {vi.useRealTimers()}
+})
+
+it('rereads consent before retrying an ambiguous grant and honors an intervening revoke', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const work = fakeWork({ labels: CODEX_LABELS, connected: { codex: CODEX_MODELS } })
+    work.bridge.setPlanConsent.mockRejectedValueOnce(new Error('receipt lost'))
+    const result = runFirstRunAutoPick({ work: work.bridge, agents: [AGENTS[2]!] })
+    await vi.advanceTimersByTimeAsync(500)
+    work.consents.codex = consent('off', 1)
+    await vi.advanceTimersByTimeAsync(500)
+    await expect(result).resolves.toMatchObject({ status: 'done', pick: { kind: 'atum' } })
+    expect(work.bridge.setPlanConsent).toHaveBeenCalledOnce()
+    expect(work.bridge.selectRelay).not.toHaveBeenCalled()
+  } finally {vi.useRealTimers()}
+})
+
+it('preserves a concurrent relay choice on a conflict returned across IPC', async () => {
+  const work = fakeWork({ labels: CODEX_LABELS, connected: { codex: CODEX_MODELS } })
+  work.bridge.selectRelay.mockRejectedValueOnce(new Error("Error invoking remote method 'matrix:work:request': Error: device_services_409"))
+
+  await expect(runFirstRunAutoPick({ work: work.bridge, agents: AGENTS })).resolves.toMatchObject({
+    status: 'done', pick: { kind: 'atum' }, wrote: []
+  })
+  expect(work.bridge.selectRelay).toHaveBeenCalledOnce()
+  expect($firstRunPick.get()).toEqual({ kind: 'atum' })
+})
+
+it('accepts a matching relay selection after the first write loses its receipt', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const work = fakeWork({ labels: CODEX_LABELS, connected: { codex: CODEX_MODELS } })
+    work.bridge.selectRelay.mockImplementationOnce(async () => {
+      work.selections[PRIMARY] = { provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-sol', revision: 1 }
+      throw new Error('receipt lost')
+    })
+    const result = runFirstRunAutoPick({ work: work.bridge, agents: [AGENTS[2]!] })
+    await vi.advanceTimersByTimeAsync(999)
+    expect(work.selections[PRIMARY]).toBeDefined()
+    expect($firstRunPick.get()).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(1)
+    await expect(result).resolves.toMatchObject({ status: 'done', pick: { kind: 'plan', plan: 'codex' }, wrote: [] })
+    expect(work.bridge.selectRelay).toHaveBeenCalledOnce()
+  } finally {vi.useRealTimers()}
+})
+
+it('settles an explicitly absent Work catalog without retrying', async () => {
+  const work = fakeWork({ labels: {}, connected: {} })
+  const readAgentPlans = vi.fn(async () => null)
+
+  await expect(runFirstRunAutoPick({ work: { ...work.bridge, readAgentPlans }, agents: AGENTS })).resolves.toEqual({
+    status: 'done', pick: { kind: 'atum' }, wrote: []
+  })
+  expect(readAgentPlans).toHaveBeenCalledOnce()
 })
