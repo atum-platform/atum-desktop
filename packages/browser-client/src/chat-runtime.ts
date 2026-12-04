@@ -32,14 +32,25 @@ const quietLogger: Logger = {
   }
 }
 
-function roomProjection(room: Room): MatrixRoom {
+function roomProjection(room: Room, userId: string, ignored: ReadonlySet<string>): MatrixRoom {
+  const membership = room.getMyMembership()
+  let typing: string[] | undefined
+  if (membership === 'join') {
+    for (const member of room.getMembers()) {
+      if (member.typing && member.membership === 'join' && member.userId !== userId && !ignored.has(member.userId)) {
+        (typing ??= []).push(member.userId)
+      }
+    }
+  }
+
   return {
     id: room.roomId,
     name: room.name || 'Atum',
-    membership: room.getMyMembership(),
+    membership,
     encrypted: room.hasEncryptionStateEvent(),
     plainAgent: plainAgentRoom(room),
-    roomType: room.getType()
+    roomType: room.getType(),
+    ...(typing ? { typing } : {})
   }
 }
 
@@ -140,24 +151,23 @@ export function startChatRuntime(device: BoundDevice, publish: (value: BrowserCh
     if (stopped || !client || !identity) return
     const room = selectedRoom()
     const events = room?.getLiveTimeline().getEvents().slice(-visibleEvents) ?? []
+    const { userId } = identity
+    const ignored = new Set(client.getIgnoredUsers())
+    const rooms = client
+      .getRooms()
+      .filter(value => ['join', 'invite'].includes(value.getMyMembership()))
+      .map(value => roomProjection(value, userId, ignored))
     publish({
       state,
       identity,
-      rooms: client
-        .getRooms()
-        .filter(value => ['join', 'invite'].includes(value.getMyMembership()))
-        .map(roomProjection),
+      rooms,
       roomId: room?.roomId ?? null,
       messages: room
         ? events
-            .map(event => messageProjection(event, identity!.userId))
+            .map(event => messageProjection(event, userId))
             .filter((value): value is BrowserChatMessage => value !== null)
         : [],
-      typing:
-        room
-          ?.getJoinedMembers()
-          .filter(member => member.userId !== identity!.userId && member.typing)
-          .map(member => member.userId) ?? [],
+      typing: room ? rooms.find(value => value.id === room.roomId)?.typing ?? [] : [],
       error: state === 'error' ? 'matrix_signed_out' : null
     })
   }

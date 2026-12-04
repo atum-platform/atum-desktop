@@ -1214,11 +1214,13 @@ export async function startMatrixSdk(
       .filter(r => !ignoredInvitation(client, r, ignored))
       .map(r => {
         const appBot = appBots.get(r.roomId)
+        const roomTyping = r.getMyMembership() === 'join' ? typingIn(r, ignored) : undefined
 
         return {
           ...conversationRoom(client, r, roster),
           conversation: projectedConversationMarker(r, configuration.userId),
           conversationOwnerId: configuration.userId,
+          ...(roomTyping?.length ? { typing: roomTyping } : {}),
           ...(appBot ? { appBot } : {})
         }
       })

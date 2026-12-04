@@ -52,6 +52,7 @@ import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient
 import { DEFAULT_CONTEXT_LIMITS } from '../../shared/room-participation'
 import type { GroupRecentTarget } from '../../shared/room-participation/recent'
 
+import { APP_BOT_DM_MARKER } from './app-bot-dm'
 import { conversationRoom } from './conversations'
 import { boundedMatrixFetch } from './media'
 import { READ_SETTLE_MS } from './read-receipts'
@@ -3355,24 +3356,107 @@ it('adds the private Chief of Staff agent mention to an ordinary plain-room mess
   expect(plain).not.toHaveBeenCalled()
 })
 
-it('projects who is typing in the open chat and a chat marked unread, from SDK state', async () => {
+it('projects native typing in open and background human, agent, bot and group chats', async () => {
+  const { client, sdk, latest } = await fixture(undefined, alice, 'DEVICE', false)
+  const human = client.getRoom('!first:test')!
+  const group = client.getRoom('!other:test')!
+  const agentId = '@assistant:test'
+  const botId = '@app-moon:test'
+  const otherPerson = '@linh:test'
+  const ignored = '@ignored:test'
+
+  const agent = holdAssistantRoom(client, '!agent:test', {
+    ownerId: alice, agentId, creator: agentId, ownerMembership: 'join', agentMembership: 'join'
+  })
+
+  const bot = plainRoomFixture(client, '!bot:test')
+  bot.currentState.setStateEvents([new MatrixEvent({
+    type: APP_BOT_DM_MARKER, state_key: '', room_id: bot.roomId, sender: alice,
+    content: { v: 1, app_id: '00000000-0000-4000-8000-e79acd97ac88', bot_user_id: botId }
+  })])
+  const invite = room(client, '!invite:test', 'invite')
+
+  const addMembers = (target: Room, ...ids: string[]) => {
+    target.currentState.setStateEvents(ids.map(userId => new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: userId,
+      room_id: target.roomId,
+      sender: userId,
+      content: { membership: 'join' }
+    })))
+  }
+
+  addMembers(human, bob)
+  addMembers(bot, botId)
+  addMembers(group, bob, otherPerson, ignored)
+  addMembers(invite, bob)
+  client.store.storeAccountDataEvents([
+    new MatrixEvent({ type: EventType.Direct, content: { [bob]: [human.roomId] } }),
+    new MatrixEvent({ type: EventType.IgnoredUserList, content: { ignored_users: { [ignored]: {} } } })
+  ])
+
+  const watched = [human, agent, bot, group, invite]
+
+  for (const target of watched) {
+    // These rooms were created without sync. Use the SDK's usual member-to-client forwarding.
+    for (const member of target.getMembers()) {
+      client.reEmitter.reEmit(member, [RoomMemberEvent.Typing])
+    }
+  }
+
+  const sendTyping = (target: Room, userIds: string[]) => target.addEphemeralEvents([new MatrixEvent({
+    type: 'm.typing', room_id: target.roomId, content: { user_ids: userIds }
+  })])
+
+  const projected = (target: Room) => latest().rooms.find(value => value.id === target.roomId)
+  client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await sdk.command({ kind: 'select', roomId: human.roomId })
+  expect(projected(human)).toMatchObject({ direct: true })
+  expect(projected(agent)).toMatchObject({ roomType: MATRIX_ASSISTANT_ROOM_TYPE })
+  expect(projected(bot)?.appBot).toMatchObject({ botUserId: botId })
+  expect(projected(group)).toMatchObject({ direct: false })
+  expect(projected(invite)).toMatchObject({ membership: 'invite' })
+  expect(latest().rooms.every(value => !Object.hasOwn(value, 'typing'))).toBe(true)
+
+  const revision = latest().rosterPrivateHistoryRevision
+  sendTyping(human, [bob, alice])
+  sendTyping(agent, [agentId])
+  sendTyping(bot, [botId])
+  sendTyping(group, [alice, bob, otherPerson, ignored])
+  sendTyping(invite, [bob])
+  await vi.waitFor(() => {
+    expect(projected(human)?.typing).toEqual([bob])
+    expect(projected(agent)?.typing).toEqual([agentId])
+    expect(projected(bot)?.typing).toEqual([botId])
+    expect(projected(group)?.typing).toEqual([bob, otherPerson])
+    expect(projected(invite)).not.toHaveProperty('typing')
+    expect(latest().roomId).toBe(human.roomId)
+    expect(latest().typing).toEqual([bob])
+  })
+  expect(latest().rosterPrivateHistoryRevision).toBe(revision)
+
+  for (const target of [agent, bot, group]) {
+    await sdk.command({ kind: 'select', roomId: target.roomId })
+    expect(latest().roomId).toBe(target.roomId)
+    expect(latest().typing).toEqual(projected(target)?.typing)
+  }
+
+  for (const target of watched) {
+    sendTyping(target, [])
+  }
+
+  await vi.waitFor(() => {
+    for (const target of watched) {
+      expect(projected(target)).not.toHaveProperty('typing')
+    }
+
+    expect(latest().typing).toEqual([])
+  })
+})
+
+it('projects a chat marked unread from SDK account data', async () => {
   const { client, latest } = await fixture()
   client.emit(ClientEvent.Sync, SyncState.Prepared, null)
-  const selected = client.getRoom('!first:test')!
-  selected.currentState.setStateEvents([
-    new MatrixEvent({
-      type: EventType.RoomMember,
-      state_key: bob,
-      room_id: selected.roomId,
-      sender: bob,
-      content: { membership: 'join', displayname: 'Bob' }
-    })
-  ])
-  const typing = new MatrixEvent({ type: 'm.typing', room_id: selected.roomId, content: { user_ids: [bob, alice] } })
-  selected.currentState.setTypingEvent(typing)
-  client.emit(RoomMemberEvent.Typing, typing, selected.getMember(bob)!)
-  await vi.waitFor(() => expect(latest().typing).toEqual([bob]))
-
   const other = client.getRoom('!other:test')!
   other.addAccountData([new MatrixEvent({ type: 'm.marked_unread', content: { unread: true } })])
   client.emit(RoomEvent.AccountData, new MatrixEvent({ type: 'm.marked_unread' }), other)

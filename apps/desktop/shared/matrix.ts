@@ -178,6 +178,8 @@ export interface MatrixRoom {
   id: string
   name: string
   membership: string
+  /** User IDs currently typing via native `m.typing`, excluding self and ignored users. Omitted when empty. Display only. */
+  typing?: string[]
   /** Whether this account's current room power allows a message. Display hint only; main rechecks. */
   canSend?: boolean
   /** The room has end-to-end encryption: always the truth, never stretched to mean "Atum may use

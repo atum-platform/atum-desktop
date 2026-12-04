@@ -11,6 +11,95 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
+it('projects native typing from sync in the open room and background rooms', async () => {
+  const owner = '@web-proof:atum.test'
+  const agent = '@agent:atum.test'
+  const person = '@person:atum.test'
+  const ignored = '@ignored:atum.test'
+  const agentRoomId = '!agent:atum.test'
+  const groupRoomId = '!group:atum.test'
+  const deviceId = `WEB_${crypto.randomUUID()}`
+  const server = new TestHomeserver(owner)
+  const accessToken = server.signIn(deviceId)
+  const local = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => local.get(key) ?? null,
+    setItem: (key: string, value: string) => local.set(key, value),
+    removeItem: (key: string) => local.delete(key)
+  })
+  let respondToSync: ((response: Response) => void) | undefined
+  vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+    if (!url.pathname.endsWith('/sync')) return server.fetch(input, init)
+    return new Promise<Response>((resolve, reject) => {
+      const signal = init?.signal
+      const abort = () => reject(signal?.reason)
+      signal?.addEventListener('abort', abort, { once: true })
+      respondToSync = response => {
+        signal?.removeEventListener('abort', abort)
+        resolve(response)
+      }
+    })
+  })
+
+  let position = 0
+  const sync = async (body: Record<string, unknown>) => {
+    await vi.waitFor(() => expect(respondToSync).toBeDefined())
+    const respond = respondToSync!
+    respondToSync = undefined
+    respond(Response.json({ next_batch: String(++position), ...body }))
+  }
+  const roomState = (roomId: string, members: string[], type?: string) => ({
+    state: {
+      events: [
+        { type: 'm.room.create', state_key: '', content: { room_version: '10', ...(type ? { type } : {}) } },
+        ...members.map(userId => ({ type: 'm.room.member', state_key: userId, content: { membership: 'join' } }))
+      ].map((event, index) => ({ ...event, sender: owner, event_id: `$${roomId}-${index}`, origin_server_ts: 1 }))
+    }
+  })
+  const typing = (userIds: string[]) => ({ ephemeral: { events: [{ type: 'm.typing', content: { user_ids: userIds } }] } })
+  const device = {
+    configuration: () => ({ baseUrl: server.baseUrl, userId: owner, deviceId, accessToken }),
+    sdkStarted: vi.fn(async () => {}),
+    refresh: vi.fn()
+  } as unknown as BoundDevice
+  let snapshot: MatrixSnapshot | undefined
+  const runtime = startChatRuntime(device, value => {
+    snapshot = value
+  })
+  stopped.push(runtime)
+
+  await sync({
+    rooms: {
+      join: {
+        [agentRoomId]: roomState(agentRoomId, [owner, agent], 'io.atum.assistant'),
+        [groupRoomId]: roomState(groupRoomId, [owner, person, ignored])
+      }
+    },
+    account_data: { events: [{ type: 'm.ignored_user_list', content: { ignored_users: { [ignored]: {} } } }] }
+  })
+  await runtime.ready
+  await vi.waitFor(() => expect(snapshot?.state).toBe('ready'))
+  await runtime.select(agentRoomId)
+  expect(snapshot?.rooms).toHaveLength(2)
+  expect(snapshot?.rooms.every(room => !Object.hasOwn(room, 'typing'))).toBe(true)
+
+  await sync({ rooms: { join: { [agentRoomId]: typing([owner, agent]), [groupRoomId]: typing([person, ignored]) } } })
+  const room = (id: string) => snapshot?.rooms.find(value => value.id === id)
+  await vi.waitFor(() => {
+    expect(snapshot?.roomId).toBe(agentRoomId)
+    expect(snapshot?.typing).toEqual([agent])
+    expect(room(agentRoomId)?.typing).toEqual([agent])
+    expect(room(groupRoomId)?.typing).toEqual([person])
+  })
+
+  await sync({ rooms: { join: { [agentRoomId]: typing([owner]), [groupRoomId]: typing([ignored]) } } })
+  await vi.waitFor(() => {
+    expect(snapshot?.rooms.every(room => !Object.hasOwn(room, 'typing'))).toBe(true)
+    expect(snapshot?.typing).toEqual([])
+  })
+})
+
 // Real matrix-js-sdk, IndexedDB and protocol traffic, without the desktop command
 // dispatcher or Rust crypto. This does not claim real cloud execution acceptance.
 it('sends and reloads a plain human/agent transcript without crypto, recovery or verification setup', async () => {
