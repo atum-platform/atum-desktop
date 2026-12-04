@@ -436,12 +436,12 @@ Build `matrix-playground.html` as a Vite entry from each revision. From the Desk
 node scripts/bench-first-run-welcome.mjs BASELINE_BUILD CANDIDATE_BUILD CHROMIUM_EXECUTABLE
 ```
 
-The benchmark prints both sets of samples and their medians. It blocks network requests, checks that both builds select Codex Sol, alternates the builds, and discards the first run of each. The earlier version counted a greeting that rendered beneath the orientation overlay. This version records rendering and overlay dismissal independently. Time to the usable welcome is the later of those two events in each run.
+The benchmark prints both sets of samples and their medians. It blocks network requests, checks that both builds select Codex Sol, alternates the builds, and discards the first run of each. The earlier version counted a greeting that rendered beneath the orientation overlay. The benchmark now records the Skip click, greeting insertion and overlay removal in the renderer. Time to the usable welcome is the later of greeting insertion and overlay removal in each run. Playwright separately confirms visibility and dismissal. Its polling interval is excluded from the timings.
 
-| Fixture condition and endpoint | Baseline `dce80421` | Candidate `54ab68c2` | Speedup |
+| Fixture condition and endpoint | Baseline `dce80421` | Candidate `8d631618` | Speedup |
 | --- | ---: | ---: | ---: |
-| Slow account lookup, greeting rendered | 1,793 ms | 520 ms | 3.45× |
-| Slow account lookup, greeting usable | 1,793 ms | 1,307 ms | 1.37× |
-| Fast account lookup, greeting usable | 1,293 ms | 1,294 ms | 1.00× |
+| Slow account lookup, greeting rendered | 1,662 ms | 459 ms | 3.62× |
+| Slow account lookup, greeting usable | 1,662 ms | 1,038 ms | 1.60× |
+| Fast account lookup, greeting usable | 1,023 ms | 1,028 ms | 0.99× |
 
-The usable result includes time to reach and click Skip and the orientation handoff. These measurements describe the renderer fixture. The 3× target for the usable welcome remains open.
+The automation clicked Skip about 489–515 ms after navigation. The orientation handoff took 523–524 ms from click to overlay removal, consistent with the 520 ms transition budget. These measurements describe the renderer fixture. The 3× target for the usable welcome remains open.

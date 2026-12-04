@@ -28,6 +28,29 @@ async function measure(url, delayMs) {
   try {
     await page.route(/^https?:/u, route => route.abort())
     await page.addInitScript(delay => {
+      let skipped = false
+      let dismissed = false
+      let greetingRendered = false
+      document.addEventListener('click', event => {
+        if (event.target instanceof Element && event.target.closest('.atum-orient-skip')) {
+          skipped = true
+          performance.mark('benchmark-orientation-skip')
+        }
+      }, { capture: true })
+      const observer = new MutationObserver(() => {
+        if (!greetingRendered && document.querySelector('[data-matrix-first-run-greeting="generated"]')) {
+          greetingRendered = true
+          performance.mark('benchmark-greeting-rendered')
+        }
+        if (skipped && !dismissed && !document.querySelector('[data-slot="atum-orientation"]')) {
+          dismissed = true
+          performance.mark('benchmark-orientation-dismissed')
+        }
+        if (greetingRendered && dismissed) {
+          observer.disconnect()
+        }
+      })
+      observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-matrix-first-run-greeting'] })
       let bridge
       Object.defineProperty(window, 'atumMatrix', {
         configurable: true,
@@ -49,16 +72,19 @@ async function measure(url, delayMs) {
     }, delayMs)
     await page.goto(url)
     await page.locator('.atum-orient-skip').click()
-    const [greetingMs, orientationMs] = await Promise.all([
-      page.locator('[data-matrix-first-run-greeting="generated"]').waitFor({ state: 'visible' })
-        .then(() => page.evaluate(() => performance.now())),
+    await Promise.all([
+      page.locator('[data-matrix-first-run-greeting="generated"]').waitFor({ state: 'visible' }),
       page.locator('[data-slot="atum-orientation"]').waitFor({ state: 'hidden' })
-        .then(() => page.evaluate(() => performance.now()))
     ])
+    const [skipMs, greetingMs, orientationMs] = await page.evaluate(() =>
+      ['benchmark-orientation-skip', 'benchmark-greeting-rendered', 'benchmark-orientation-dismissed']
+        .map(name => performance.getEntriesByName(name)[0]?.startTime)
+    )
+    assert.ok([skipMs, greetingMs, orientationMs].every(Number.isFinite), 'Missing welcome or orientation milestone')
     const selection = await page.evaluate(async () => (await window.atumMatrix.work.readAgentPlans('agent-atum')).selection)
     assert.equal(selection?.plan, 'codex')
     assert.equal(selection?.model, 'gpt-6.2-sol')
-    return { greetingMs, orientationMs, usableMs: Math.max(greetingMs, orientationMs) }
+    return { skipMs, handoffMs: orientationMs - skipMs, greetingMs, orientationMs, usableMs: Math.max(greetingMs, orientationMs) }
   } finally {
     await page.close()
   }
@@ -77,6 +103,8 @@ try {
       }
     }
     const summaries = samples.map(timings => ({
+      skipMs: median(timings.map(timing => timing.skipMs)),
+      handoffMs: median(timings.map(timing => timing.handoffMs)),
       greetingMs: median(timings.map(timing => timing.greetingMs)),
       orientationMs: median(timings.map(timing => timing.orientationMs)),
       usableMs: median(timings.map(timing => timing.usableMs))
