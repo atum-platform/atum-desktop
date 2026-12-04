@@ -4,9 +4,11 @@ import { pathToFileURL } from 'node:url'
 
 import { chromium } from 'playwright'
 
-const [baseline, candidate, executablePath] = process.argv.slice(2)
-if (!baseline || !candidate || process.argv.length > 5) {
-  throw new Error('Usage: node scripts/bench-first-run-welcome.mjs BASELINE_BUILD CANDIDATE_BUILD [CHROMIUM]')
+const args = process.argv.slice(2)
+const lateNative = args.at(-1) === '--late-native'
+const [baseline, candidate, executablePath, ...extra] = lateNative ? args.slice(0, -1) : args
+if (!baseline || !candidate || extra.length) {
+  throw new Error('Usage: node scripts/bench-first-run-welcome.mjs BASELINE_BUILD CANDIDATE_BUILD [CHROMIUM] [--late-native]')
 }
 
 const builds = [baseline, candidate].map(dir => {
@@ -27,7 +29,7 @@ async function measure(url, delayMs) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' })
   try {
     await page.route(/^https?:/u, route => route.abort())
-    await page.addInitScript(delay => {
+    await page.addInitScript(({ delay, nativeDelay }) => {
       let skipped = false
       let dismissed = false
       let greetingRendered = false
@@ -57,10 +59,41 @@ async function measure(url, delayMs) {
         get: () => bridge,
         set: value => {
           const subscriptions = value.subscriptions
+          let finishWorkStartup
+          if (nativeDelay) {
+            const work = value.work
+            const listeners = new Set()
+            let workReady = false
+            finishWorkStartup = () => {
+              workReady = true
+              for (const listener of listeners) listener({ view: 'ready', plansReady: true, planStatusRevision: 1, protons: 'ok' })
+            }
+            value.work = {
+              ...work,
+              readPlanLabels: () => workReady ? work.readPlanLabels() : Promise.resolve({}),
+              readAgentPlans: principal => workReady ? work.readAgentPlans(principal) : Promise.resolve({
+                published: false, plans: {}, selection: null, selectionRevision: 0
+              }),
+              async selectRelay(...args) {
+                const selection = await work.selectRelay(...args)
+                performance.mark('benchmark-plan-saved')
+                return selection
+              },
+              subscribe(listener) {
+                listeners.add(listener)
+                const unsubscribe = work.subscribe(listener)
+                return () => { listeners.delete(listener); unsubscribe() }
+              }
+            }
+          }
+          let statusReadStarted = false
           value.subscriptions = {
             ...subscriptions,
             async status() {
-              if (delay) {
+              // In the late-native case, hold only the read that was already underway.
+              if (delay && (!nativeDelay || !statusReadStarted)) {
+                statusReadStarted = true
+                if (finishWorkStartup) setTimeout(finishWorkStartup, nativeDelay)
                 await new Promise(resolve => setTimeout(resolve, delay))
               }
               return subscriptions?.status() ?? { scope: 'account', providers: [] }
@@ -69,18 +102,19 @@ async function measure(url, delayMs) {
           bridge = value
         }
       })
-    }, delayMs)
+    }, { delay: delayMs, nativeDelay: lateNative ? 200 : 0 })
     await page.goto(url)
     await page.locator('.atum-orient-skip').click()
     await Promise.all([
       page.locator('[data-matrix-first-run-greeting="generated"]').waitFor({ state: 'visible' }),
       page.locator('[data-slot="atum-orientation"]').waitFor({ state: 'hidden' })
     ])
-    const [skipMs, greetingMs, orientationMs] = await page.evaluate(() =>
-      ['benchmark-orientation-skip', 'benchmark-greeting-rendered', 'benchmark-orientation-dismissed']
+    const [skipMs, greetingMs, orientationMs, selectionMs] = await page.evaluate(() =>
+      ['benchmark-orientation-skip', 'benchmark-greeting-rendered', 'benchmark-orientation-dismissed', 'benchmark-plan-saved']
         .map(name => performance.getEntriesByName(name)[0]?.startTime)
     )
     assert.ok([skipMs, greetingMs, orientationMs].every(Number.isFinite), 'Missing welcome or orientation milestone')
+    if (lateNative) assert.ok(Number.isFinite(selectionMs) && selectionMs <= greetingMs, 'Welcome rendered before native model selection')
     const selection = await page.evaluate(async () => (await window.atumMatrix.work.readAgentPlans('agent-atum')).selection)
     assert.equal(selection?.plan, 'codex')
     assert.equal(selection?.model, 'gpt-6.2-sol')
@@ -92,9 +126,9 @@ async function measure(url, delayMs) {
 
 const median = values => values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)]
 try {
-  for (const delayMs of [0, 1200]) {
+  for (const delayMs of lateNative ? [3200] : [0, 1200]) {
     const samples = [[], []]
-    for (let round = 0; round < 8; round++) {
+    for (let round = 0; round < (lateNative ? 6 : 8); round++) {
       for (const index of round % 2 ? [1, 0] : [0, 1]) {
         const timing = await measure(builds[index], delayMs)
         if (round > 0) {

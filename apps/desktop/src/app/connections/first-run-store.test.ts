@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $agentPlans, agentPlansKey, beginAgentPlansRead, resetAgentPlansForTests, settleAgentPlansRead } from '@/matrix/agent-plans-store'
 
 import type { FirstRunLabels } from '../../../shared/first-run-labels'
+import type { MatrixSubscriptionsStatus } from '../../../shared/matrix-subscriptions'
 import type { MatrixWorkPlanConsent, WorkAgentPlans } from '../../../shared/matrix-work'
 import type { WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
 import {
   $firstRunJustReady,
   $firstRunLabels,
+  $firstRunOpenCodeGo,
   $firstRunPick,
   bindFirstRunAccount,
   type FirstRunAgent,
@@ -255,6 +257,39 @@ it('rechecks the latest roster once when Work becomes ready during discovery', a
   expect(work.bridge.readPlanConsent).toHaveBeenCalledTimes(1)
   expect(work.bridge.setPlanConsent).toHaveBeenCalledOnce()
   expect(work.bridge.selectRelay.mock.calls.map(call => call[0])).toEqual([PRIMARY, SECOND])
+})
+
+it('uses a newly ready native plan while the older account fallback is still pending', async () => {
+  const starting = fakeWork({ labels: {}, connected: {} })
+  const ready = fakeWork({ labels: { codex: { state: 'ready', label: 'ChatGPT Plus' } }, connected: { codex: CODEX_MODELS } })
+  let finishFallback!: (status: MatrixSubscriptionsStatus) => void
+  let finishCurrent!: (status: MatrixSubscriptionsStatus) => void
+  const connected: MatrixSubscriptionsStatus = {
+    scope: 'account', providers: [{ id: 'opencode-go', connected: true, models: ['deepseek-v4.1-flash'] }]
+  }
+  const subscriptions = {
+    status: vi.fn<() => Promise<MatrixSubscriptionsStatus>>()
+      .mockImplementationOnce(() => new Promise(resolve => { finishFallback = resolve }))
+      .mockImplementationOnce(() => new Promise(resolve => { finishCurrent = resolve }))
+  }
+  const first = runFirstRunAutoPick({ work: starting.bridge, subscriptions, agents: AGENTS })
+  await vi.waitFor(() => expect(starting.bridge.readAgentPlans).toHaveBeenCalledOnce())
+  const followUp = runFirstRunAutoPick({ work: ready.bridge, subscriptions, agents: AGENTS })
+
+  try {
+    await vi.waitFor(() => expect(ready.bridge.selectRelay).toHaveBeenCalledWith(PRIMARY, 'gpt-6.2-sol', 'codex', undefined, 0))
+    await expect(followUp).resolves.toMatchObject({ pick: { kind: 'plan', plan: 'codex' } })
+    expect($firstRunPick.get()).toEqual({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' })
+    finishCurrent(connected)
+    await vi.waitFor(() => expect($firstRunOpenCodeGo.get()).toBe(true))
+  } finally {
+    finishFallback({ scope: 'account', providers: [] })
+    finishCurrent?.(connected)
+    await first
+  }
+
+  expect($firstRunOpenCodeGo.get()).toBe(true)
+  expect(starting.bridge.selectRelay).not.toHaveBeenCalled()
 })
 
 it('ignores a late consent read after switching accounts', async () => {

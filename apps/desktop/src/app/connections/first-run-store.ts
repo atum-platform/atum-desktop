@@ -112,6 +112,8 @@ export function bindFirstRunAccount(next: string | null): void {
 
   if (account !== null) {resetAccountConnections()}
   resetFirstRunAsk()
+  releaseFallback?.()
+  releaseFallback = undefined
   pending = undefined
   running = undefined
   account = next
@@ -195,9 +197,13 @@ export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 
   }
 }
 
+let accountLookupVersion = 0
+
 export async function loadFirstRunOpenCodeGo(
   subscriptions: { status(): Promise<MatrixSubscriptionsStatus> } | undefined
 ): Promise<{ connected: boolean; models: FirstRunModel[] }> {
+  const version = ++accountLookupVersion
+
   try {
     const sameAccount = captureFirstRunAccount()
     const status = subscriptions ? await subscriptions.status() : undefined
@@ -211,7 +217,7 @@ export async function loadFirstRunOpenCodeGo(
         (row?.models ?? []).map(id => ({ id, displayName: id }))
       : []
 
-    $firstRunOpenCodeGo.set(connected)
+    if (version === accountLookupVersion) {$firstRunOpenCodeGo.set(connected)}
 
     return { connected, models }
   } catch {
@@ -303,12 +309,17 @@ export function firstRunOrder(agents: readonly FirstRunAgent[]): FirstRunAgent[]
 
 let running: Promise<FirstRunAutoPickResult> | undefined
 let pending: FirstRunAutoPickDeps | undefined
+let releaseFallback: (() => void) | undefined
 
 /** Serialize writes and consume the latest readiness/roster change received during a pass. */
 export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRunAutoPickResult> {
   pending = deps
 
-  if (running) {return running}
+  if (running) {
+    releaseFallback?.()
+
+    return running
+  }
 
   const sameAccount = captureFirstRunAccount()
   running = Promise.resolve().then(async () => {
@@ -319,13 +330,19 @@ export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRu
         const latest = pending
         pending = undefined
         const accountGo = loadFirstRunOpenCodeGo(latest.subscriptions)
-        const [selection] = await Promise.all([pass(latest, sameAccount, accountGo), accountGo])
-        result = selection
+        // A new readiness signal can interrupt this read. Consent and model writes stay serialized.
+        const interrupted = new Promise<FirstRunFacts['opencodeGo']>(resolve => {
+          releaseFallback = () => resolve({ connected: false, models: [] })
+        })
+        result = await pass(latest, sameAccount, Promise.race([accountGo, interrupted]))
       }
 
       return result
     } finally {
-      if (sameAccount()) {running = undefined}
+      if (sameAccount()) {
+        releaseFallback = undefined
+        running = undefined
+      }
     }
   })
 
@@ -424,6 +441,8 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, s
 
 /** Tests only. */
 export function resetFirstRunForTests(): void {
+  releaseFallback?.()
+  releaseFallback = undefined
   pending = undefined
   account = null
   record = { ...EMPTY, manual: [], auto: {} }

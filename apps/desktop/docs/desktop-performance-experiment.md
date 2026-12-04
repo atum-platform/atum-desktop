@@ -554,3 +554,13 @@ The cumulative renderer benchmark compared `dce80421` with this candidate in sev
 A failed welcome-state write previously waited at least 30 seconds and required another published snapshot to try again. Desktop now schedules the first retry after **1 second**, then waits 5 seconds and at most 30 seconds between attempts. Each retry reads the latest signed-in snapshot and rechecks eligibility for the same account and device. An offline account resumes from its next eligible snapshot. A saved welcome or sign-out ends the pending retry, and a late failure from the old session leaves a new evaluation alone.
 
 The fake-clock regression verified that a one-off write failure recovers with no additional snapshot. Additional cases passed for reconnection, account replacement, a welcome recorded on another device, and late failure after sign-out. All 77 focused tests passed along with the canonical build, typecheck, and changed-file lint error checks.
+
+### Select a newly ready Work plan while the account lookup finishes
+
+When native Work plans arrived during the initial OpenCode Go lookup, the readiness notification queued behind that lookup. Even if the next pass had a usable native plan, the automatic selection was blocked. A fresh readiness notification now releases the wait on the fallback read. Consent and model writes still run in order. Concurrent native status requests share a read, and an older response cannot replace a connection with a newer revision. The regression tests cover a late paid-plan discovery, out-of-order status replies, and an account switch during a read.
+
+The existing renderer benchmark has a `--late-native` scenario. The first account lookup takes 3,200 ms, and a Work readiness notification arrives 200 ms into that lookup. It checks that both builds save Codex Sol before they render the greeting, and it measures a usable welcome after orientation closes. This scenario uses deterministic data and the browser renderer.
+
+Across five alternating fresh profiles per build, the median usable welcome improved from **3,571 ms to 946 ms (3.77×)**. The orientation handoff was approximately 524 ms in both builds. The baseline used the renderer shared by `e24d608c` and `1e4fdb43`. The live signup measurement still requires the current welcome seeder on the executor.
+
+All 93 focused tests and 26 browser scenarios passed. The 26 Connections panels matched the previous renderer pixel for pixel. The canonical build, typecheck and changed-file lint error checks passed.
