@@ -465,3 +465,9 @@ Compared with `1c825d30`, the playground entry and its static imports loaded **1
 The company workspace now loads when an eligible user opens Team Space. Personal settings and the Team Space eligibility decision use the existing routes. The company module shows the existing localized loading indicator during import.
 
 Compared with `a804ac38`, the first-run playground loaded **583 KB less initial JavaScript**. Median time to the usable welcome fell from **982 ms to 947 ms** with a fast lookup and **996 ms to 963 ms** with the delayed lookup. Both versions retain the orientation handoff and the earlier plan selection fix. The benchmark ran seven measured fresh profiles per build for each condition. All 83 company and workspace tests passed, along with the canonical build, typecheck and lint.
+
+### Publish roster readiness before reconciling task rooms
+
+The native client used to wait for the Matrix task-room command before publishing its assistant roster as ready. The roster now becomes available once its account policy and retirement checks finish. Successive roster reconciliations still await the task-room command in order. If the account changes during that wait, the old pass stops before it schedules signup retries or arms task processing.
+
+A local check ran the parent and candidate roster functions with the same delayed task-room command. The candidate published the ready roster before the command returned, while the parent waited. A simulated account change during the wait prevented the old pass from taking either follow-up action. All 26 focused welcome and task-room tests passed, along with lint, typecheck and the canonical build. The timing impact on a production signup is unmeasured.

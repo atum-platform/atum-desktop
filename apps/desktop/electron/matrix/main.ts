@@ -11760,31 +11760,6 @@ function syncAgents(): Promise<MatrixReadinessCheck> {
 
       productDefaultPrincipal = primary.principal
 
-      // Task rooms keep an owner-signed current-Main pointer. Reconcile it from the same
-      // authoritative roster that selected productDefaultPrincipal; an agent cannot promote
-      // itself by writing Matrix state, and a demoted Main loses non-participant membership.
-      const ownerHost = hosts.get('human')
-      const ownerIdentity = account.identity()
-
-      if (ownerHost?.ready && ownerIdentity && primary.matrixUser && ownerHost.identity.userId === ownerIdentity.userId) {
-        try {
-          // Keep successive roster generations ordered. A detached command could let an older
-          // Main reconciliation land after a newer one and restore the demoted coordinator.
-          await ownerHost.queue.command({
-            kind: 'reconcileAgentTaskCoordinators',
-            ownerId: ownerIdentity.userId,
-            currentMainPrincipal: primary.principal,
-            currentMainUser: primary.matrixUser,
-            ownedAgents: roster.flatMap(agent => agent.status === 'active' && agent.matrixUser
-              ? [{ principal: agent.principal, userId: agent.matrixUser }] : [])
-          }, 30_000)
-        } catch (error) {
-          // Task coordination is an edge capability. A Matrix outage must not make the roster,
-          // ordinary chat, or profile management unavailable; the next roster refresh retries.
-          console.warn('[Matrix] agent task coordinators not reconciled:', setupFailureDetail(error))
-        }
-      }
-
       if (mine) {
         // Roster identity is display/routing metadata, never local executor authority.
         defaultAgent.agentPrincipal = mine.principal
@@ -11922,6 +11897,41 @@ function syncAgents(): Promise<MatrixReadinessCheck> {
       // Creations and retirements a quit interrupted.
       lifecycle.resume()
       setAgentRosterReadiness('ready')
+
+      // Task rooms keep an owner-signed current-Main pointer. Reconcile it from the same
+      // authoritative roster that selected productDefaultPrincipal; an agent cannot promote
+      // itself by writing Matrix state, and a demoted Main loses non-participant membership.
+      const ownerHost = hosts.get('human')
+      const ownerIdentity = account.identity()
+
+      if (ownerHost?.ready && ownerIdentity && primary.matrixUser && ownerHost.identity.userId === ownerIdentity.userId) {
+        // Ordinary chat and the first-run room are ready while task rooms
+        // reconcile. Keep the command ordered with successive roster reads.
+        publish(state)
+        try {
+          // Keep successive roster generations ordered. A detached command could let an older
+          // Main reconciliation land after a newer one and restore the demoted coordinator.
+          await ownerHost.queue.command({
+            kind: 'reconcileAgentTaskCoordinators',
+            ownerId: ownerIdentity.userId,
+            currentMainPrincipal: primary.principal,
+            currentMainUser: primary.matrixUser,
+            ownedAgents: roster.flatMap(agent => agent.status === 'active' && agent.matrixUser
+              ? [{ principal: agent.principal, userId: agent.matrixUser }] : [])
+          }, 30_000)
+        } catch (error) {
+          // Task coordination is an edge capability. A Matrix outage must not make the roster,
+          // ordinary chat, or profile management unavailable; the next roster refresh retries.
+          console.warn('[Matrix] agent task coordinators not reconciled:', setupFailureDetail(error))
+        }
+      }
+
+      if (closing || !agentRoster.isCurrent(result, account.appScope())) {
+        agentRoster.request()
+
+        return readinessPass
+      }
+
       if (primary.cloudSignupPending !== undefined) {
         agentRoster.retrySignup(primary.cloudSignupPending, () => closing ? null : account.appScope(), () => void syncAgents())
       }
