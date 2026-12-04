@@ -422,7 +422,7 @@ export function MatrixWorkspace({ channelContent, comingSoon, notices, onChannel
 
       const typing = roomTypingUsers(room, props.snapshot)
 
-      return typing.length > 0 ? Object.assign({}, room, { typing }) : room
+      return typing.length > 0 ? { ...room, typing: [...typing] } : room
     })
   }, [props.snapshot])
 

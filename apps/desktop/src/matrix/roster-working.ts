@@ -1,11 +1,9 @@
 import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 
-type MatrixRoomWithTyping = MatrixRoom & { typing?: readonly string[] }
-
 /**
  * Users currently typing in one room (`m.typing`). Reads the per-room projection when present
- * (Lane 1) and falls back to `snapshot.typing` for the open room. Never includes the signed-in
- * account itself when `snapshot.identity` is known.
+ * and falls back to `snapshot.typing` for the open room. Never includes the signed-in account
+ * itself when `snapshot.identity` is known.
  */
 export function roomTypingUsers(
   room: MatrixRoom | undefined,
@@ -16,7 +14,7 @@ export function roomTypingUsers(
   }
 
   const raw =
-    (room as MatrixRoomWithTyping).typing ??
+    room.typing ??
     (snapshot?.roomId === room.id ? snapshot.typing ?? [] : [])
 
   const selfId = snapshot?.identity?.userId
