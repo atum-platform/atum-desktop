@@ -506,3 +506,11 @@ One human CAPTCHA completed the disposable public signup. The mailbox received a
 The default assistant was admitted on the pinned QA runtime image. The signup sent two automatic welcome requests before the runtime started. The temporary seeder did not write the expected welcome metadata into the runtime profile, including after correcting its path scope. This run verified public signup and the Desktop handoff. It did not verify automatic welcome recovery on the production runtime.
 
 The executor's original seeder hash was restored. The runtime, backup timers, owner storage, scoped backup and escrow were removed. The temporary mailbox was removed, the QA model key was retired, and the provider recorded zero inference usage. The final audit found no active QA runtime, key, admission window or cleanup schedule. The isolated signed-in Desktop profile was retained for follow-up checks.
+
+### Verify the release seeder and recognize the welcome reply
+
+The live executor reported source revision `d3f2756c5db`. Its active configuration pointed to the seeder from that revision, which lacks the first-welcome setting. An offline comparison ran the normal host profile preparation, the gateway's config loader and the SQLite-backed Matrix intake from the assembled release at `be2e27a6db3`. With the installed seeder substituted, the real config loader had no welcome setting and intake delivered neither queued request. The merged seeder populated the setting and the same intake delivered only the latest request. The comparison used deterministic Matrix events with no inference.
+
+Desktop previously labeled the first event from another sender after an opening request as the welcome. It now prefers a reply to a sent opening or retry from the default assistant, ignoring notices, progress and replies to other turns. Older unthreaded welcomes and local turns can still use plain text from that assistant. The regression tests reproduce wrong attribution by a startup notice and cover the cloud default whose identity comes from the roster.
+
+All 69 focused renderer tests and the 26 Connections browser scenarios passed. Typechecking and changed-file lint passed.

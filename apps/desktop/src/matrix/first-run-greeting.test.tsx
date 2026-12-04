@@ -55,8 +55,10 @@ describe('first-run greeting intent', () => {
   it('hides the owner’s seed from the chat and the chat list, and names the assistant’s answer', () => {
     const seed = 'io.atum.first-run.greeting/1 en An'
     const rooms = [{ id: '!a', name: 'Atum', membership: 'join', preview: { own: true, kind: 'text', text: seed, at: 1 } } as MatrixRoom]
+
     const view = withoutFirstRunGreetingSeed({
       rooms,
+      assistant: { userId: '@atum:test', deviceId: 'agent' },
       messages: [message('$seed', { body: seed }), message('$reply', { own: false, sender: '@atum:test', body: 'Hi An.' })]
     })
 
@@ -67,6 +69,45 @@ describe('first-run greeting intent', () => {
     // Someone else's message that merely looks like a seed is not hidden; nothing to hide keeps the same object.
     const plain = { rooms: [], messages: [message('$x', { own: false, body: seed })] }
     expect(withoutFirstRunGreetingSeed(plain)).toBe(plain)
+  })
+
+  it('identifies the default assistant’s direct welcome through a retry and intervening messages', () => {
+    const seed = firstRunGreetingSeed('en')
+    const sender = '@atum:test'
+
+    const view = withoutFirstRunGreetingSeed({
+      rooms: [],
+      agents: [{ principal: 'default', userId: sender, isDefault: true, ready: true, hermes: 'ready', atumModel: true, answering: 'cloud' }],
+      messages: [
+        message('$seed', { body: seed }),
+        message('$status', { own: false, sender, notice: true, body: 'Starting up' }),
+        message('$unrelated', { own: false, sender, body: 'An earlier update.' }),
+        message('$retry', { body: seed }),
+        message('$other', { own: false, sender: '@other:test', replyTo: '$retry', body: 'Hello' }),
+        message('$welcome', { own: false, sender, replyTo: '$retry', body: 'Welcome to Atum.' })
+      ]
+    })
+
+    expect(view.firstRunGreetingReplyId).toBe('$welcome')
+    expect(view.messages.map(each => each.id)).toEqual(['$status', '$unrelated', '$other', '$welcome'])
+  })
+
+  it('leaves the welcome pending when the only other events are notices or unrelated replies', () => {
+    const seed = firstRunGreetingSeed('en')
+    const assistant = { userId: '@atum:test', deviceId: 'agent' }
+
+    const view = withoutFirstRunGreetingSeed({
+      rooms: [],
+      assistant,
+      messages: [
+        message('$seed', { body: seed }),
+        message('$notice', { own: false, sender: assistant.userId, notice: true, replyTo: '$seed', body: 'Starting up' }),
+        message('$other-thread', { own: false, sender: assistant.userId, replyTo: '$older', body: 'An answer to an earlier turn.' }),
+        message('$other', { own: false, sender: '@other:test', replyTo: '$seed', body: 'Welcome!' })
+      ]
+    })
+
+    expect(view.firstRunGreetingReplyId).toBeUndefined()
   })
 
   it('sends once per room, and lets the next launch retry after a failed send', async () => {
@@ -133,6 +174,7 @@ describe('first-run greeting intent', () => {
     setFirstRunAutoEnabled(enabled)
     const send = vi.fn(async () => {})
     render(<FirstRunGreetingSender roomId="!manual" seed="io.atum.first-run.greeting/1 en" send={send} />)
+
     if (enabled) {
       expect(send).not.toHaveBeenCalled()
       act(() => setFirstRunAutoEnabled(false))

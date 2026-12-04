@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
 import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
+import { matrixPrimaryAgent } from '../../shared/matrix-assistant-room'
 import { isFirstRunGreetingSeed } from '../../shared/matrix-first-run-greeting'
 
 export { FIRST_RUN_GREETING_INTENT, firstRunGreetingSeed, isFirstRunGreetingSeed } from '../../shared/matrix-first-run-greeting'
@@ -19,12 +20,58 @@ function hiddenSeed(message: Pick<MatrixMessage, 'own' | 'body'>): boolean {
   return message.own && isFirstRunGreetingSeed(message.body)
 }
 
+type GreetingSnapshot = Pick<MatrixSnapshot, 'agents' | 'assistant' | 'messages' | 'rooms'>
+
+function greetingReplyId(snapshot: GreetingSnapshot, seedIndex: number): string | undefined {
+  const sender = matrixPrimaryAgent(snapshot)?.userId ?? snapshot.assistant?.userId
+
+  if (!sender || seedIndex < 0) {
+    return undefined
+  }
+
+  const seeds = new Set<string>()
+  let unthreaded: string | undefined
+
+  for (let index = seedIndex; index < snapshot.messages.length; index++) {
+    const message = snapshot.messages[index]!
+
+    if (hiddenSeed(message) && !message.pending && !message.failed) {
+      seeds.add(message.id)
+    }
+
+    if (
+      seeds.size === 0 ||
+      message.own ||
+      message.sender !== sender ||
+      message.pending ||
+      message.failed ||
+      message.redacted ||
+      message.decryptionFailed ||
+      message.notice ||
+      message.progress
+    ) {
+      continue
+    }
+
+    if (message.replyTo && seeds.has(message.replyTo)) {
+      return message.id
+    }
+
+    // Older runtimes and local turns can send the welcome without a Matrix reply relation.
+    if (!message.replyTo) {
+      unthreaded ??= message.id
+    }
+  }
+
+  return unthreaded
+}
+
 /**
  * The snapshot as the window draws it: the owner's seed is gone from the open chat and from every chat-list preview, and
- * `firstRunGreetingReplyId` names the assistant's answer to it (the first message from someone else after the seed).
+ * `firstRunGreetingReplyId` names the default assistant's answer to it.
  * Returns the same object when there is nothing to hide.
  */
-export function withoutFirstRunGreetingSeed<T extends Pick<MatrixSnapshot, 'messages' | 'rooms'>>(
+export function withoutFirstRunGreetingSeed<T extends GreetingSnapshot>(
   snapshot: T
 ): T & { firstRunGreetingReplyId?: string } {
   const seedIndex = snapshot.messages.findIndex(hiddenSeed)
@@ -34,7 +81,8 @@ export function withoutFirstRunGreetingSeed<T extends Pick<MatrixSnapshot, 'mess
     return snapshot
   }
 
-  const reply = seedIndex < 0 ? undefined : snapshot.messages.slice(seedIndex + 1).find(message => !message.own)
+  const replyId = greetingReplyId(snapshot, seedIndex)
+
   const rooms: MatrixRoom[] = previewSeed
     ? snapshot.rooms.map(room => {
         if (!(room.preview?.own && isFirstRunGreetingSeed(room.preview.text))) {
@@ -49,9 +97,9 @@ export function withoutFirstRunGreetingSeed<T extends Pick<MatrixSnapshot, 'mess
 
   return {
     ...snapshot,
-    messages: snapshot.messages.filter(message => !hiddenSeed(message)),
+    messages: seedIndex < 0 ? snapshot.messages : snapshot.messages.filter(message => !hiddenSeed(message)),
     rooms,
-    ...(reply ? { firstRunGreetingReplyId: reply.id } : {})
+    ...(replyId ? { firstRunGreetingReplyId: replyId } : {})
   }
 }
 
@@ -92,6 +140,7 @@ export async function sendFirstRunGreeting(
 ): Promise<'sent' | 'skipped' | 'failed'> {
   const sent = firstRunGreetingSent(roomId)
   const active = inFlight.get(roomId)
+
   if (!isFirstRunGreetingSeed(seed) || (!retry && (sent || active || $firstRunGreetingFailed.get().has(roomId)))) {
     return 'skipped'
   }
@@ -110,10 +159,13 @@ export async function sendFirstRunGreeting(
     return 'failed'
   } finally {
     attempts.pending--
+
     if (attempts.pending === 0) {
       inFlight.delete(roomId)
+
       if (!attempts.delivered) {
         $firstRunGreetingFailed.set(new Set([...$firstRunGreetingFailed.get(), roomId]))
+
         try {
           storage()?.removeItem(SENT_PREFIX + roomId)
         } catch {
