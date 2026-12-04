@@ -1,5 +1,7 @@
 import { atom } from 'nanostores'
 
+import { $firstRunAccountVersion, captureFirstRunAccount } from '@/app/connections/first-run-controller'
+
 import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { matrixPrimaryAgent } from '../../shared/matrix-assistant-room'
 import { isFirstRunGreetingSeed } from '../../shared/matrix-first-run-greeting'
@@ -18,6 +20,10 @@ export { FIRST_RUN_GREETING_INTENT, firstRunGreetingSeed, isFirstRunGreetingSeed
  */
 function hiddenSeed(message: Pick<MatrixMessage, 'own' | 'body'>): boolean {
   return message.own && isFirstRunGreetingSeed(message.body)
+}
+
+export function isFirstRunDialogueMessage(message: Pick<MatrixMessage, 'notice' | 'progress'>): boolean {
+  return !message.notice && !message.progress
 }
 
 type GreetingSnapshot = Pick<MatrixSnapshot, 'agents' | 'assistant' | 'messages' | 'rooms'>
@@ -47,8 +53,7 @@ function greetingReplyId(snapshot: GreetingSnapshot, seedIndex: number): string 
       message.failed ||
       message.redacted ||
       message.decryptionFailed ||
-      message.notice ||
-      message.progress
+      !isFirstRunDialogueMessage(message)
     ) {
       continue
     }
@@ -113,7 +118,7 @@ function storage(): Storage | undefined {
   }
 }
 
-/** Rooms whose opening request was sent from this window (mirrors the localStorage marker reactively). */
+/** Rooms whose opening request is in flight or has been sent from this window. */
 export const $firstRunGreetingSent = atom<ReadonlySet<string>>(new Set())
 
 export function firstRunGreetingSent(roomId: string): boolean {
@@ -129,28 +134,10 @@ export function firstRunGreetingSent(roomId: string): boolean {
 }
 
 function markSent(roomId: string): void {
-  if (!$firstRunGreetingSent.get().has(roomId)) {
-    $firstRunGreetingSent.set(new Set([...$firstRunGreetingSent.get(), roomId]))
-  }
-
   try {
     storage()?.setItem(SENT_PREFIX + roomId, '1')
   } catch {
     // Without the marker a later launch may try again; the assistant side suppresses the repeat.
-  }
-}
-
-function clearSent(roomId: string): void {
-  if ($firstRunGreetingSent.get().has(roomId)) {
-    const next = new Set($firstRunGreetingSent.get())
-    next.delete(roomId)
-    $firstRunGreetingSent.set(next)
-  }
-
-  try {
-    storage()?.removeItem(SENT_PREFIX + roomId)
-  } catch {
-    // The failure still reaches the retry UI if storage is unavailable.
   }
 }
 
@@ -159,7 +146,13 @@ export const $firstRunGreetingFailed = atom<ReadonlySet<string>>(new Set())
 
 const inFlight = new Map<string, { pending: number; delivered: boolean }>()
 
-/** The card can retry a slow send. Keep the marker while any attempt is pending or has succeeded. */
+$firstRunAccountVersion.listen(() => {
+  inFlight.clear()
+  $firstRunGreetingSent.set(new Set())
+  $firstRunGreetingFailed.set(new Set())
+})
+
+/** The card can retry a slow send. Only a successful attempt leaves a marker across launches. */
 export async function sendFirstRunGreeting(
   roomId: string, seed: string, send: (body: string) => Promise<unknown>, retry = false
 ): Promise<'sent' | 'skipped' | 'failed'> {
@@ -171,13 +164,17 @@ export async function sendFirstRunGreeting(
   }
 
   const attempts = active ?? { pending: 0, delivered: sent }
+  const currentAccount = captureFirstRunAccount()
   inFlight.set(roomId, attempts)
   attempts.pending++
-  markSent(roomId)
+  if (!active) {
+    $firstRunGreetingSent.set(new Set([...$firstRunGreetingSent.get(), roomId]))
+  }
 
   try {
     await send(seed)
     attempts.delivered = true
+    if (currentAccount()) {markSent(roomId)}
 
     return 'sent'
   } catch {
@@ -185,12 +182,14 @@ export async function sendFirstRunGreeting(
   } finally {
     attempts.pending--
 
-    if (attempts.pending === 0) {
+    if (attempts.pending === 0 && currentAccount() && inFlight.get(roomId) === attempts) {
       inFlight.delete(roomId)
 
       if (!attempts.delivered) {
         $firstRunGreetingFailed.set(new Set([...$firstRunGreetingFailed.get(), roomId]))
-        clearSent(roomId)
+        const sentRooms = new Set($firstRunGreetingSent.get())
+        sentRooms.delete(roomId)
+        $firstRunGreetingSent.set(sentRooms)
       }
     }
   }

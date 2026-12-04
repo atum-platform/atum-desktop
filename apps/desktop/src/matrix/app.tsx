@@ -350,6 +350,7 @@ import {
   $firstRunGreetingSent,
   firstRunGreetingSeed,
   firstRunGreetingSent,
+  isFirstRunDialogueMessage,
   sendFirstRunGreeting,
   withoutFirstRunGreetingSeed
 } from './first-run-greeting'
@@ -6119,12 +6120,15 @@ function Conversation({
   // The first run: the assistant's generated greeting sits inside the welcome card (with Connections under it), not in the
   // transcript, until the person writes.
   const greetingReplyId = snapshot.firstRunGreetingReplyId
-
-  const greetingInCard = Boolean(
-    room && greetingReplyId && messages.length === 1 && messages[0]?.id === greetingReplyId && matrixFirstRunPlace(snapshot, room.id)
+  const dialogueMessages = messages.filter(({ metadata: { custom } }) =>
+    !('matrix' in custom && custom.matrix) || isFirstRunDialogueMessage(custom.matrix)
   )
 
-  const transcriptMessages = greetingInCard ? [] : messages
+  const greetingInCard = Boolean(
+    room && greetingReplyId && dialogueMessages.length === 1 && dialogueMessages[0]?.id === greetingReplyId && matrixFirstRunPlace(snapshot, room.id)
+  )
+
+  const transcriptMessages = greetingInCard ? messages.filter(message => message.id !== greetingReplyId) : messages
 
   const transcript = useExternalStoreRuntime({
     messages: transcriptMessages,
@@ -6177,12 +6181,14 @@ function Conversation({
   // The hidden greeting intent and the assistant's answer to it start the room's dialogue, but not the person's: the
   // welcome (now with the generated greeting) stays until they write (first-run-greeting.ts).
   const greetingSeedSent = greetingSent.has(room.id) || firstRunGreetingSent(room.id)
+  const greetingStarted = greetingSeedSent || greetingFailed.has(room.id)
 
   const firstRunHere = Boolean(
     room.assistant &&
     assistantEligible &&
-    (room.dialogue !== 'started' || greetingSeedSent) &&
-    (messages.length === 0 || greetingInCard) &&
+    (room.dialogue !== 'started' || greetingStarted || greetingInCard ||
+      snapshot.messages.some(message => !isFirstRunDialogueMessage(message))) &&
+    (dialogueMessages.length === 0 || greetingInCard) &&
     matrixFirstRunPlace(snapshot, room.id)
   )
 
@@ -6190,7 +6196,7 @@ function Conversation({
 
   // The hidden opening intent goes once, through the route the composer uses for this room: the local turn on this Mac,
   // else the ordinary Matrix send to the cloud-placed assistant (<FirstRunGreetingSender>, below).
-  const startGreeting = !greetingSeedSent && !greetingFailed.has(room.id) && messages.length === 0
+  const startGreeting = !greetingStarted && dialogueMessages.length === 0
 
   const greetingLocal = Boolean(
     room.assistant && snapshot.assistantPath !== 'server' && snapshot.readiness && !snapshot.linkedDocument && !cloudRoomAgent(snapshot, room)
@@ -6223,6 +6229,18 @@ function Conversation({
   const assistantName = conversationAgent
     ? matrixRosterAgentName(conversationAgent, t.matrixShell.assistantName)
     : t.matrixShell.assistantName
+  const firstRunCard = (firstRunHere || firstRunSkippedHere) && (
+    <MatrixFirstRunCard
+      assistantName={assistantName}
+      greeting={greetingReply?.body}
+      greetingPending={firstRunHere && greetingStarted && !greetingReply}
+      key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
+      resendGreeting={welcomeSeed ? () => sendFirstRunGreeting(room.id, welcomeSeed, sendGreeting, true) : undefined}
+      roomId={room.id}
+      skipped={firstRunSkippedHere}
+      snapshot={snapshot}
+    />
+  )
   const firstRunTrackingHere = Boolean(
     firstRunHere ||
     (defaultAssistantChat &&
@@ -6479,19 +6497,10 @@ function Conversation({
                   // The Founder chat opens on the founder's own words, drawn by the app. A new
                   // person's first chat with their assistant opens on its first message (golden
                   // path §3), not the greeting and starters.
-                  isFounderRoom(snapshot, room.id) ? (
+                  firstRunHere ? undefined : isFounderRoom(snapshot, room.id) ? (
                     <FounderIntroCard />
-                  ) : firstRunHere || firstRunSkippedHere ? (
-                    <MatrixFirstRunCard
-                      assistantName={assistantName}
-                      greeting={greetingReply?.body}
-                      greetingPending={firstRunHere && (greetingSeedSent || greetingFailed.has(room.id)) && !greetingReply}
-                      key={`${snapshot.identity?.userId ?? ''}:${snapshot.identity?.deviceId ?? ''}:${room.id}`}
-                      resendGreeting={welcomeSeed ? () => sendFirstRunGreeting(room.id, welcomeSeed, sendGreeting, true) : undefined}
-                      roomId={room.id}
-                      skipped={firstRunSkippedHere}
-                      snapshot={snapshot}
-                    />
+                  ) : firstRunSkippedHere ? (
+                    firstRunCard
                   ) : notesSelfKnownRoom ? (
                     <p className="self-center justify-self-center text-(--atum-ink-muted)">{notesCopy.personalNotes}</p>
                   ) : companyChannel ? (
@@ -6523,7 +6532,7 @@ function Conversation({
                 }
                 // A channel's history opens on its intro once nothing older is left to load.
                 leading={
-                  companyChannel && snapshot.historyStart && snapshot.roomId === room.id ? (
+                  firstRunHere ? firstRunCard : companyChannel && snapshot.historyStart && snapshot.roomId === room.id ? (
                     <ChannelIntroFor accountKey={teamSpaceAccountKey(snapshot.identity)} room={room} />
                   ) : defaultAssistantChat && snapshot.historyStart && snapshot.roomId === room.id && !snapshot.firstRunGreetingReplyId ? (
                     // The primary assistant's Connections stay at the start of its chat once it has messages (owner 11-27).
