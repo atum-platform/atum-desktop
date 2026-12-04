@@ -636,3 +636,20 @@ When Work became ready or the roster changed, the automatic picker queued a fres
 Five alternating runs per version used the Desktop picker, Work surface and relay with simulated device service responses. Compared with `37e9aef3`, median time from a ready Work catalog to the settled decision that releases the welcome went from **1,996 ms to 414 ms** when an earlier plan read took 1,600 ms. When all service responses took 100 ms, the median went from **515 ms to 414 ms**. Every run recorded exactly one consent write and one Codex Sol selection, in that order. The timing ends at the selection receipt and excludes signup, Work startup and model generation.
 
 All 329 focused renderer tests passed, including onboarding, consent, the picker and startup. The canonical Desktop build, typecheck and changed-file lint passed.
+
+### Verify both Work changes in a fresh Desktop signup
+
+Three alternating fresh Electron profiles per revision compared `bc367853` and `df84d854`. Both ran the real MAS registration form, delivered verification email through the local mail sink, used the native Matrix and account callbacks, and ran the packaged Work 0.1.26 sidecar with the released Matrix adapter's first-sync intake. A loopback authority supplied device admission and Connect publication. The native Work Codex driver used a deterministic app-server peer with a disposable profile so both builds reported the same subscription and model.
+
+| Median from the native Matrix callback | Before | After |
+| --- | ---: | ---: |
+| Confirmed Codex Sol selection | 6,582 ms | 4,676 ms |
+| Interactive welcome after orientation | 11,424 ms | 9,605 ms |
+
+Every profile recorded consent, selected Codex Sol before sending one welcome intent, and rendered one assistant reply linked to that intent. The Mac device service started by the interactive welcome in all six runs. Desktop loaded two Work documents on the baseline and one on the current branch. The median callback-to-interactive improvement was **16%**. The sample starts at the callback and excludes typing, email delivery and visiting the verification page.
+
+A separate current-build signup checked both outcomes of the hosted Google flow with a loopback consent page. Denying consent restored Connect and approving it showed Ready after the browser returned. The matched timed comparison used local providers and fixture authority. Production signup, actual Google consent and the full 3× target remain open.
+
+An additional renderer trace drew the welcome at **6,995 ms** after the callback, about 60 ms after the reply reached Matrix. The startup screen cleared at **9,216 ms** and orientation cleared at **10,199 ms** after Skip. The Connections control passed its pointer check at **10,486 ms**. This trace locates the remaining post-reply wait in the startup screen and orientation.
+
+The temporary TLS proxy, signup containers and database volume, and disposable browser and Work profiles were removed after verification.
