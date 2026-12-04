@@ -96,13 +96,15 @@ it('uses a linked hostname and waits for a pending tunnel without creating anoth
 })
 
 it('rereads a linked managed tunnel while its hostname is being assigned', async () => {
-  const { options, state, assertion, disconnect } = fixture()
-  state.linked = true
-  const read = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ...state, managedTunnelActive: true }))
-    .mockResolvedValueOnce(Response.json({ ...state, managedTunnelActive: true, tunnelHostname: 'mac.example.test' }))
+  const { options, assertion, disconnect } = fixture()
+  const started = performance.now()
+  const read = vi.fn<typeof fetch>(async () => Response.json({
+    linked: true, managedTunnelActive: true,
+    tunnelHostname: performance.now() - started >= 4_000 ? 'mac.example.test' : undefined
+  }))
 
   expect(await ensureConnectMcpUrl({ ...options, ownerFetch: read })).toBe('https://mac.example.test/mcp')
-  expect(read).toHaveBeenCalledTimes(2)
+  expect(read.mock.calls.length).toBeGreaterThan(4)
   expect(assertion).not.toHaveBeenCalled()
   expect(disconnect).not.toHaveBeenCalled()
 })
@@ -110,12 +112,14 @@ it('rereads a linked managed tunnel while its hostname is being assigned', async
 it('stops polling a pending tunnel when the account leaves', async () => {
   const { options } = fixture()
   const controller = new AbortController()
-  const ownerFetch = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ linked: true, managedTunnelActive: true }))
+  const ownerFetch = vi.fn<typeof fetch>(async () => Response.json({ linked: true, managedTunnelActive: true }))
   const connecting = ensureConnectMcpUrl({ ...options, ownerFetch, signal: controller.signal })
-  await vi.waitFor(() => expect(ownerFetch).toHaveBeenCalledOnce())
+  await vi.waitFor(() => expect(ownerFetch).toHaveBeenCalledTimes(2))
+  const abortedAt = performance.now()
   controller.abort()
   await expect(connecting).rejects.toMatchObject({ name: 'AbortError' })
-  expect(ownerFetch).toHaveBeenCalledOnce()
+  expect(performance.now() - abortedAt).toBeLessThan(50)
+  expect(ownerFetch).toHaveBeenCalledTimes(2)
 })
 
 it('withdraws publication when native Connect marks the link revoked', async () => {

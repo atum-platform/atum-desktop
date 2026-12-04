@@ -10,14 +10,14 @@ const LOCAL = 'http://127.0.0.1:4321'
 const CONNECT = 'https://mac.example.test'
 const RELAY = 'https://relay.atumplatform.com'
 const START = 1_750_000_000_000
-const sessionId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const sessionId = (n: number) => `00000000-0000-4000-8000-a${n.toString(16).padStart(11, '0')}`
 const bearer = (n: number) => `${Buffer.from(JSON.stringify({ kind: 'session', sid: sessionId(n) })).toString('base64url')}.signature`
 
 function fixture() {
   const state = {
     connectOrigin: CONNECT, linked: true, linkableHere: false, relayUnavailable: false, linkResponseLost: false,
     badState: false, approvalDenied: false, registrationOrigin: undefined as string | undefined, probeUnavailable: false,
-    metadataUnavailableOnce: false, probeUnavailableOnce: false,
+    metadataFailures: [] as number[], probeFailures: [] as number[],
     rejectedCredentials: new Set<string>()
   }
   const sessions = new Map<string, string>()
@@ -44,21 +44,17 @@ function fixture() {
           })
         }
 
-        if (state.probeUnavailableOnce) {
-          state.probeUnavailableOnce = false
-          return new Response(null, { status: 530 })
-        }
+        const status = state.probeFailures.shift()
+        if (status || state.probeUnavailable) {return new Response(null, { status: status ?? 530 })}
 
-        return state.probeUnavailable
-          ? new Response(null, { status: 530 })
-          : Response.json({ jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2026-07-28'] } })
+        return Response.json({ jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2026-07-28'] } })
       }
-      case '/.well-known/oauth-authorization-server':
-        if (state.metadataUnavailableOnce) {
-          state.metadataUnavailableOnce = false
-          return new Response(null, { status: 503 })
-        }
+      case '/.well-known/oauth-authorization-server': {
+        const status = state.metadataFailures.shift()
+        if (status) {return new Response(null, { status })}
+
         return Response.json({ registration_endpoint: `${state.registrationOrigin ?? state.connectOrigin}/oauth/mcp/register` })
+      }
       case '/oauth/mcp/register':
         return Response.json({ client_id: 'fixture-client' })
       case '/api/auth/pairing-token':
@@ -108,7 +104,7 @@ function fixture() {
   }
   const newPublication = () => new WorkT3McpPublication(request, () => now)
 
-  return { target, records, auth, state, sessions, newPublication, advance: (ms: number) => { now += ms } }
+  return { target, records, auth, state, sessions, request, newPublication, advance: (ms: number) => { now += ms } }
 }
 
 it('uses Connect for discovery and DCR, and loopback Work for pairing, approval and PKCE exchange', async () => {
@@ -177,14 +173,14 @@ it('leaves publication pending when native Work refuses the owner approval', asy
 
 it('acknowledges one first publication after transient metadata and discovery failures', async () => {
   const { state, records, target, newPublication } = fixture()
-  state.metadataUnavailableOnce = true
-  state.probeUnavailableOnce = true
+  state.metadataFailures = [530, 503]
+  state.probeFailures = [530, 502]
 
   await newPublication().refresh(target)
 
   const calls = records.map(record => new URL(record.url).pathname)
-  expect(calls.filter(path => path === '/.well-known/oauth-authorization-server')).toHaveLength(2)
-  expect(calls.filter(path => path === '/mcp')).toHaveLength(2)
+  expect(calls.filter(path => path === '/.well-known/oauth-authorization-server')).toHaveLength(3)
+  expect(calls.filter(path => path === '/mcp')).toHaveLength(3)
   expect(calls.filter(path => path === '/oauth/mcp/token')).toHaveLength(1)
   expect(target.call).toHaveBeenCalledExactlyOnceWith('work_t3_mcp_set', expect.objectContaining({ credential: bearer(1) }))
 })
@@ -285,15 +281,33 @@ it('keeps a pending bearer during an outage and drops it if Work later rejects i
   expect(target.call).toHaveBeenCalledExactlyOnceWith('work_t3_mcp_set', expect.objectContaining({ credential: bearer(2) }))
 })
 
-it('retries a lost publication acknowledgement after relaunch with the same pending bearer', async () => {
+it.each([
+  Object.assign(new Error('device_services_503'), { status: 503 }),
+  new TypeError('fetch failed')
+])('retries a transient Shell failure once with the same pending bearer (%s)', async error => {
   const { records, target, newPublication } = fixture()
-  target.call.mockRejectedValueOnce(new Error('reply lost'))
+  target.call.mockRejectedValueOnce(error)
+  const publication = newPublication()
+  await publication.refresh(target)
 
-  await expect(newPublication().refresh(target)).rejects.toThrow('reply lost')
+  expect(target.call).toHaveBeenCalledTimes(2)
+  expect(target.call.mock.calls[1]).toEqual(target.call.mock.calls[0])
+  expect(records.filter(row => row.url.endsWith('/oauth/mcp/token'))).toHaveLength(1)
+  expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(true)
+})
+
+it('keeps the same pending bearer across relaunch when both Shell attempts fail', async () => {
+  const { records, target, newPublication } = fixture()
+  target.call.mockRejectedValueOnce(new TypeError('reply lost')).mockRejectedValueOnce(new TypeError('reply lost again'))
+
+  await expect(newPublication().refresh(target)).rejects.toThrow('reply lost again')
+  expect(target.call).toHaveBeenCalledTimes(2)
   await newPublication().refresh(target)
 
-  expect(records.filter(row => row.url.endsWith('/api/auth/pairing-token'))).toHaveLength(1)
+  expect(records.filter(row => row.url.endsWith('/oauth/mcp/token'))).toHaveLength(1)
+  expect(target.call).toHaveBeenCalledTimes(3)
   expect(target.call.mock.calls[1]).toEqual(target.call.mock.calls[0])
+  expect(target.call.mock.calls[2]).toEqual(target.call.mock.calls[0])
 })
 
 it('revokes locally when the owner bearer has expired or the device revoke already deleted the Shell row', async () => {
@@ -353,6 +367,119 @@ it('joins a publication in flight, then revokes and clears it', async () => {
   expect(sessions.size).toBe(0)
 })
 
+it('tracks a queued refresh while clearing, then publishes only the current target', async () => {
+  const { target, sessions, newPublication } = fixture()
+  const publication = newPublication()
+  await publication.refresh(target)
+  let finishClear!: () => void
+  const shellClear = new Promise<void>(resolve => { finishClear = resolve })
+  const call = vi.fn(() => shellClear)
+  const clear = publication.clear(target, { shell: { deviceServiceId: target.deviceServiceId, call } })
+  await vi.waitFor(() => expect(call).toHaveBeenCalledOnce())
+  const next = { ...target, deviceServiceId: 'next-device', call: vi.fn<typeof target.call>().mockResolvedValue(undefined) }
+  let staleCurrent = true
+  const stale = { ...next, deviceServiceId: 'stale-device', current: () => staleCurrent, call: vi.fn<typeof target.call>() }
+  const pending = publication.refresh(next)
+  const stalePending = publication.refresh(stale)
+  staleCurrent = false
+
+  expect(publication.refresh(next)).toBe(pending)
+  expect(publication.isRefreshing(next.accountKey, next.deviceServiceId)).toBe(true)
+  expect(next.call).not.toHaveBeenCalled()
+  expect(publication.isPublished(next.store, next.deviceServiceId)).toBe(false)
+  finishClear()
+  await Promise.all([clear, pending, stalePending])
+
+  expect(next.call).toHaveBeenCalledExactlyOnceWith('work_t3_mcp_set', expect.objectContaining({
+    deviceServiceId: next.deviceServiceId, credential: bearer(2)
+  }))
+  expect(stale.call).not.toHaveBeenCalled()
+  expect([...sessions.keys()]).toEqual([sessionId(2)])
+  expect(publication.isPublished(next.store, next.deviceServiceId)).toBe(true)
+  expect(publication.isRefreshing(next.accountKey, next.deviceServiceId)).toBe(false)
+  expect(publication.isRefreshing(stale.accountKey, stale.deviceServiceId)).toBe(false)
+})
+
+it('continues a refresh for the new device after a different device publication fails', async () => {
+  const { target, newPublication } = fixture()
+  const publication = newPublication()
+  let finishSet!: () => void
+  const set = new Promise<void>(resolve => { finishSet = resolve })
+  target.call.mockImplementationOnce(async () => {
+    await set
+    throw Object.assign(new Error('device_services_403'), { status: 403 })
+  })
+  const first = publication.refresh(target)
+  await vi.waitFor(() => expect(target.call).toHaveBeenCalledOnce())
+  const next = { ...target, deviceServiceId: 'next-device', call: vi.fn<typeof target.call>().mockResolvedValue(undefined) }
+  const pending = publication.refresh(next)
+
+  expect(publication.isRefreshing(next.accountKey, next.deviceServiceId)).toBe(true)
+  expect(next.call).not.toHaveBeenCalled()
+  finishSet()
+  await expect(first).rejects.toThrow('device_services_403')
+  await pending
+
+  expect(target.call).toHaveBeenCalledOnce()
+  expect(next.call).toHaveBeenCalledExactlyOnceWith('work_t3_mcp_set', expect.objectContaining({
+    deviceServiceId: next.deviceServiceId, credential: bearer(2)
+  }))
+  expect(publication.isRefreshing(next.accountKey, next.deviceServiceId)).toBe(false)
+})
+
+it('aborts a hung remote registration promptly on clear and still sweeps native sessions', async () => {
+  const { records, request, target, auth } = fixture()
+  let registrationSignal: AbortSignal | undefined
+  const publication = new WorkT3McpPublication(async (input, init) => {
+    if (!String(input).endsWith('/oauth/mcp/register')) {return request(input, init)}
+    registrationSignal = init?.signal ?? undefined
+
+    return new Promise<Response>((_resolve, reject) => {
+      registrationSignal?.addEventListener('abort', () => reject(registrationSignal?.reason), { once: true })
+    })
+  })
+  const refresh = publication.refresh(target)
+  await vi.waitFor(() => expect(registrationSignal).toBeDefined())
+  auth.sessionIds.mockClear()
+
+  const clearedAt = performance.now()
+  const clear = publication.clear(target)
+  await expect(refresh).rejects.toMatchObject({ name: 'AbortError' })
+  await clear
+
+  expect(performance.now() - clearedAt).toBeLessThan(50)
+  expect(registrationSignal?.aborted).toBe(true)
+  expect(records.some(row => row.url.endsWith('/oauth/mcp/token'))).toBe(false)
+  expect(auth.sessionIds).toHaveBeenCalledExactlyOnceWith('Atum Work')
+})
+
+it('lets an already-sent token exchange finish and sweeps its orphan if its reply is lost', async () => {
+  const { request, target, auth, sessions } = fixture()
+  let finishToken!: () => void
+  const token = new Promise<void>(resolve => { finishToken = resolve })
+  let tokenSignal: AbortSignal | undefined
+  const publication = new WorkT3McpPublication(async (input, init) => {
+    const response = await request(input, init)
+    if (!String(input).endsWith('/oauth/mcp/token')) {return response}
+    tokenSignal = init?.signal ?? undefined
+    await token
+    throw new TypeError('token reply lost')
+  })
+  const refresh = publication.refresh(target)
+  await vi.waitFor(() => expect(tokenSignal).toBeDefined())
+  const clear = publication.clear(target)
+
+  expect(tokenSignal?.aborted).toBe(false)
+  expect(sessions.has(sessionId(1))).toBe(true)
+  finishToken()
+  await expect(refresh).rejects.toThrow('token reply lost')
+  await clear
+
+  expect(auth.revokeSession).toHaveBeenCalledExactlyOnceWith(sessionId(1))
+  expect(sessions.size).toBe(0)
+  expect(target.call).not.toHaveBeenCalled()
+})
+
 it('respects a native unlink across relaunch, withdraws both credentials and accepts a new opt-in', async () => {
   const { target, state, sessions, newPublication } = fixture()
   Object.assign(state, { linked: false, linkableHere: true })
@@ -393,21 +520,37 @@ it('backs off failed link attempts exponentially, capped at 30 minutes', async (
   Object.assign(state, { linked: false, linkableHere: true, relayUnavailable: true })
   const publication = newPublication()
   await expect(publication.refresh(target)).rejects.toThrow('work_connect_unavailable')
+  expect(target.assertion).toHaveBeenCalledTimes(4)
 
   for (const [index, minutes] of [2, 4, 8, 16, 30, 30].entries()) {
     advance(minutes * 60_000 - 1)
     await publication.refresh(target)
-    expect(target.assertion).toHaveBeenCalledTimes(index + 1)
+    expect(target.assertion).toHaveBeenCalledTimes(index + 4)
 
     advance(1)
     await expect(publication.refresh(target)).rejects.toThrow('work_connect_unavailable')
-    expect(target.assertion).toHaveBeenCalledTimes(index + 2)
+    expect(target.assertion).toHaveBeenCalledTimes(index + 5)
   }
 
   state.relayUnavailable = false
   publication.allowConnectLink(target.accountKey, target.store)
   await publication.refresh(target)
   expect(state.linked).toBe(true)
+})
+
+it('recovers a transient first link failure within the same refresh', async () => {
+  const { target, state, newPublication } = fixture()
+  Object.assign(state, { linked: false, linkableHere: true, relayUnavailable: true })
+  target.assertion.mockImplementationOnce(async () => 'assertion').mockImplementationOnce(async () => {
+    state.relayUnavailable = false
+
+    return 'assertion'
+  })
+  const publication = newPublication()
+  await publication.refresh(target)
+
+  expect(target.assertion).toHaveBeenCalledTimes(3)
+  expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(true)
 })
 
 it('reports both withdrawal failures with safe codes and retries both after relaunch', async () => {
