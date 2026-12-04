@@ -8,6 +8,8 @@ import type { MatrixMessage, MatrixRoom } from '../../shared/matrix'
 import { WORK_STARTUP_PLAN_READY_WAIT_MS, WORK_STARTUP_PLAN_WAIT_MS } from '../../shared/matrix-work'
 
 import {
+  $firstRunGreetingFailed,
+  $firstRunGreetingSent,
   firstRunGreetingSeed,
   firstRunGreetingSent,
   isFirstRunGreetingSeed,
@@ -137,6 +139,33 @@ describe('first-run greeting intent', () => {
     fail(new Error('reply lost'))
     expect(await initial).toBe('failed')
     expect(firstRunGreetingSent('!overlap')).toBe(true)
+  })
+
+  it('publishes sent rooms reactively in $firstRunGreetingSent while in-flight and clears on failure or reset', async () => {
+    const seed = firstRunGreetingSeed('en')
+    const events: boolean[] = []
+    const stop = $firstRunGreetingSent.listen(rooms => events.push(rooms.has('!hang')))
+
+    let rejectSend!: (error: Error) => void
+    const pending = sendFirstRunGreeting('!hang', seed, () => new Promise((_, reject) => { rejectSend = reject }))
+
+    expect($firstRunGreetingSent.get().has('!hang')).toBe(true)
+    expect(firstRunGreetingSent('!hang')).toBe(true)
+    expect(events).toEqual([true])
+
+    rejectSend(new Error('timeout'))
+    expect(await pending).toBe('failed')
+    expect($firstRunGreetingFailed.get().has('!hang')).toBe(true)
+    expect($firstRunGreetingSent.get().has('!hang')).toBe(false)
+    expect(firstRunGreetingSent('!hang')).toBe(false)
+    expect(events).toEqual([true, false])
+
+    expect(await sendFirstRunGreeting('!hang', seed, async () => {}, true)).toBe('sent')
+    expect($firstRunGreetingSent.get().has('!hang')).toBe(true)
+
+    resetFirstRunGreetingForTests()
+    expect($firstRunGreetingSent.get().size).toBe(0)
+    stop()
   })
 
   it('waits for the launch pick, then sends once even across re-renders', async () => {

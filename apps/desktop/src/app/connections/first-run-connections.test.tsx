@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { firstRunAutoConnectable } from '@/matrix/first-run-sources'
@@ -8,7 +8,7 @@ import type { MatrixAgentSourcesView } from '../../../shared/matrix-agent-source
 import type { MatrixNativeSshView } from '../../../shared/matrix-native-mac'
 
 import { FirstRunConnections, firstRunEffectivePresentation, firstRunJoin, firstRunMacReachRow, firstRunPendingSteps, firstRunProgressLine, firstRunRows } from './first-run-connections'
-import { $firstRunAsk } from './first-run-controller'
+import { $firstRunAsk, $firstRunListOpen, firstRunAskOpen, firstRunHoldsNotices, firstRunNotNow, resetFirstRunAsk, runFirstRunSure } from './first-run-controller'
 import { FIRST_RUN_CONNECTIONS_COPY, firstRunConnectionsCopy } from './first-run-copy'
 import { $firstRunLabels, $firstRunOpenCodeGo, bindFirstRunAccount, resetFirstRunForTests } from './first-run-store'
 import { $accountConnectProgress, resetAccountConnections } from './store'
@@ -18,6 +18,10 @@ const en = firstRunConnectionsCopy('en')
 beforeEach(() => {
   resetFirstRunForTests()
   resetAccountConnections()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('first-run Connections rows', () => {
@@ -243,6 +247,76 @@ describe('the conversational ask row', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Choose what to connect' }))
     expect(screen.getByRole('region', { name: 'Connections' }).querySelector('[data-atum-first-run-row="mac-reach"]')).not.toBeNull()
   })
+
+  it('preserves connected gates across unmount/remount within the same account, keeps notices held while ask is open, and resets on resetFirstRunAsk', async () => {
+    let view: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: true, team_spaces: false },
+      macs: [],
+      sources: [
+        { kind: 'mac.location', optOutGate: 'location', grantable: true, status: 'ready', availability: 'available' },
+        { kind: 'mac.files', optOutGate: 'folders', grantable: true, status: 'not_connected', availability: 'unavailable' },
+        { kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }
+      ]
+    }
+    const set = vi.fn(async (gate: keyof MatrixAgentSourcesView['gates'], enabled: boolean) => {
+      view = { ...view, gates: { ...view.gates, [gate]: enabled } }
+      return view
+    })
+    const start = vi.fn(async () => {})
+    const bridge = {
+      agentSources: { read: vi.fn(async () => view), set },
+      firstRun: { start, allow: vi.fn(), decline: vi.fn(), finish: vi.fn() }
+    }
+
+    const mount = (learningOffered: boolean) => (
+      <I18nProvider initialLocale="en">
+        <FirstRunConnections
+          bridge={bridge}
+          googleAssistant={{ state: 'connect' }}
+          learningOffered={learningOffered}
+          presentation="ask"
+          roomId="!room:test"
+          trackOpen
+        />
+      </I18nProvider>
+    )
+
+    const first = render(mount(true))
+    await waitFor(() => expect(bridge.agentSources.read).toHaveBeenCalledOnce())
+    await waitFor(() => expect($firstRunListOpen.get()).toBe(true))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sure' }))
+    await waitFor(() => expect(set).toHaveBeenCalledWith('folders', true))
+    await waitFor(() => expect($firstRunAsk.get().phase).toBe('google'))
+
+    // Simulate card -> transcript handoff: unmount resets $firstRunListOpen, but askOpen still holds notices.
+    first.unmount()
+    expect($firstRunListOpen.get()).toBe(false)
+    expect(firstRunHoldsNotices({ firstRunHere: false, listOpen: $firstRunListOpen.get(), askOpen: firstRunAskOpen($firstRunAsk.get()) })).toBe(true)
+
+    // Remount under the live welcome message: folders stays "connected" (not collapsed to "ready"), location stays "ready".
+    const second = render(mount(false))
+    expect(await screen.findByText('Connected Mac folders')).toBeTruthy()
+    expect(window.document.querySelector('[data-atum-first-run-ask]')?.getAttribute('data-atum-first-run-ask')).toBe('google')
+    expect(screen.queryByText(/Location/i)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+    await waitFor(() => expect($firstRunAsk.get().phase).toBe('done'))
+    expect(window.document.querySelector('[data-atum-first-run-ask]')?.getAttribute('data-atum-first-run-ask')).toBe('done')
+    expect(window.document.querySelector('[data-atum-first-run-summary]')?.textContent).toBe('Connected Mac folders')
+    second.unmount()
+
+    // A fresh account / resetFirstRunAsk wipes recorded connected gates so pre-enabled gates read Ready, not Connected.
+    act(() => resetFirstRunAsk())
+    expect($firstRunAsk.get().connectedGates).toEqual([])
+    render(
+      <I18nProvider initialLocale="en">
+        <FirstRunConnections bridge={bridge} googleAssistant={{ state: 'connect' }} presentation="list" />
+      </I18nProvider>
+    )
+    const foldersLabel = await screen.findByText('Mac folders', { exact: true })
+    expect(within(foldersLabel.closest('li')!).getByText('Ready')).toBeTruthy()
+  })
 })
 
 describe('the automatic pass', () => {
@@ -467,5 +541,79 @@ describe('the automatic pass', () => {
   it('never imports the browser by itself, and never reconnects a row the person skipped', () => {
     expect(firstRunAutoConnectable({ kind: 'browser', state: 'connect', status: 'ready' }, all)).toBe(false)
     expect(firstRunAutoConnectable({ kind: 'location', state: 'skipped' }, all)).toBe(false)
+  })
+
+  it('answers Not now and Sure without dropping them when source discovery fails or hangs', async () => {
+    resetFirstRunAsk()
+    const decline = vi.fn(async () => {})
+    const allow = vi.fn(async () => {})
+    const rejected = vi.fn(async () => { throw new Error('sources_failed') })
+
+    const failedNotNow = render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read: rejected, set: vi.fn() }, firstRun: { decline, allow, finish: vi.fn(async () => {}) } }}
+      learningOffered presentation="ask" /></I18nProvider>)
+
+    await firstRunNotNow()
+    expect(decline).toHaveBeenCalledOnce()
+    failedNotNow.unmount()
+
+    resetFirstRunAsk()
+    let failedStatus: MatrixNativeSshView['status'] = 'needs_remote_login'
+    const sshFailed = vi.fn(async (action: string) => {
+      if (action === 'enable_remote_login') {
+        failedStatus = 'connected'
+      }
+
+      return { status: failedStatus, settingsUrl: 'x-apple.systempreferences:' } as MatrixNativeSshView
+    })
+    const failedSure = render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read: rejected, set: vi.fn() }, firstRun: { decline: vi.fn(async () => {}), allow, finish: vi.fn(async () => {}) } }}
+      learningOffered
+      nativeMac={{ ssh: sshFailed, confirmCommand: vi.fn() }}
+      presentation="ask" /></I18nProvider>)
+
+    await waitFor(() => expect(sshFailed).toHaveBeenCalledWith('status'))
+    await runFirstRunSure(1_000)
+    expect(sshFailed).toHaveBeenCalledWith('enable_remote_login')
+    expect($firstRunAsk.get().phase).toBe('done')
+    failedSure.unmount()
+
+    resetFirstRunAsk()
+    vi.useFakeTimers()
+    const hung = vi.fn(() => new Promise<MatrixAgentSourcesView>(() => {}))
+    const declineHung = vi.fn(async () => {})
+    const hungView = render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read: hung, set: vi.fn() }, firstRun: { decline: declineHung, allow: vi.fn(async () => {}), finish: vi.fn(async () => {}) } }}
+      learningOffered presentation="ask" /></I18nProvider>)
+
+    await vi.advanceTimersByTimeAsync(0)
+    await firstRunNotNow(5_000)
+    expect(declineHung).toHaveBeenCalledOnce()
+    hungView.unmount()
+
+    resetFirstRunAsk()
+    let hungStatus: MatrixNativeSshView['status'] = 'needs_remote_login'
+    const sshHung = vi.fn(async (action: string) => {
+      if (action === 'enable_remote_login') {
+        hungStatus = 'connected'
+      }
+
+      return { status: hungStatus, settingsUrl: 'x-apple.systempreferences:' } as MatrixNativeSshView
+    })
+    render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read: hung, set: vi.fn() }, firstRun: { decline: vi.fn(async () => {}), allow: vi.fn(async () => {}), finish: vi.fn(async () => {}) } }}
+      learningOffered
+      nativeMac={{ ssh: sshHung, confirmCommand: vi.fn() }}
+      presentation="ask" /></I18nProvider>)
+
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sshHung).toHaveBeenCalledWith('status')
+    const sureDone = runFirstRunSure(1_000)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(sshHung).not.toHaveBeenCalledWith('enable_remote_login')
+    await vi.advanceTimersByTimeAsync(1)
+    await sureDone
+    expect(sshHung).toHaveBeenCalledWith('enable_remote_login')
+    expect($firstRunAsk.get().phase).toBe('done')
   })
 })
