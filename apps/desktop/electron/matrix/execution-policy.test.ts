@@ -247,6 +247,30 @@ describe('execution-policy authoritative cache', () => {
     expect(f.controller.snapshot(AGENT)).toBeUndefined()
   })
 
+  it('reloads the policy for a returning assistant after removing multiple assistants', async () => {
+    const { controller, request } = controllerFixture()
+    const returning = '00000000-0000-4000-8000-bd7662a5eeb5'
+    let revision = 2
+
+    request.mockImplementation(async (principal, action) => ({
+      status: 200,
+      value:
+        action === 'policy'
+          ? { ...fixture<object>('policy-saved.response.json'), agentPrincipal: principal, revision }
+          : fixture('status-working.response.json')
+    }))
+
+    await controller.retain([AGENT, returning])
+    expect(controller.snapshot(AGENT)?.policy.revision).toBe(2)
+    expect(controller.snapshot(returning)?.policy.revision).toBe(2)
+
+    await controller.retain([])
+    revision = 3
+    await controller.retain([returning])
+
+    expect(controller.snapshot(returning)?.policy.revision).toBe(3)
+  })
+
   it('never regresses a cached policy revision on a late provider read', async () => {
     const f = controllerFixture()
     await f.controller.read(AGENT)

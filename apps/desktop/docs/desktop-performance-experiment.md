@@ -428,6 +428,8 @@ The runtime candidate repeated the production ordering against local MAS and Syn
 
 This verifies delivery through cold first sync with a deterministic reply handler. Production acceptance still requires the matching provisioning code and runtime image, followed by a fresh signup displaying the automatic welcome without a reload. The local test used no paid inference and the VM was stopped.
 
+The runtime change passed all 30 checks on `ffafd4d8` and merged into the backend at `52b59d53`. The isolated QA image staged on the existing executor passed the deterministic check with one early welcome delivered and the unrelated event skipped. The production acceptance run remains pending.
+
 ### Repeatable welcome benchmark
 
 Build `matrix-playground.html` as a Vite entry from each revision. From the Desktop workspace, run the benchmark against the two build directories using the same Chromium executable.
@@ -471,3 +473,9 @@ Compared with `a804ac38`, the first-run playground loaded **583 KB less initial 
 The native client used to wait for the Matrix task-room command before publishing its assistant roster as ready. The roster now becomes available once its account policy and retirement checks finish. Successive roster reconciliations still await the task-room command in order. If the account changes during that wait, the old pass stops before it schedules signup retries or arms task processing.
 
 A local check ran the parent and candidate roster functions with the same delayed task-room command. The candidate published the ready roster before the command returned, while the parent waited. A simulated account change during the wait prevented the old pass from taking either follow-up action. All 26 focused welcome and task-room tests passed, along with lint, typecheck and the canonical build. The timing impact on a production signup is unmeasured.
+
+### Evict the policy for every removed assistant
+
+When a roster refresh removed multiple assistants together, the cache stopped deleting entries after the first successful deletion. An assistant that returned before its cache expired could use a stale execution policy. Desktop now evicts every removed entry and still emits one change notification for the removal batch.
+
+The regression removed two assistants and restored the second before cache expiry. The parent returned revision 2 and the candidate fetched revision 3. All 63 focused tests passed across execution policy, roster recovery, first-run welcome, and Google setup.

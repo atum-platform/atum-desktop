@@ -284,7 +284,10 @@ export class MatrixExecutionPolicyController {
         this.aborts.get(principal)?.abort()
         this.aborts.delete(principal)
         this.pending.delete(principal)
-        changed ||= this.entries.delete(principal)
+
+        if (this.entries.delete(principal)) {
+          changed = true
+        }
       }
     }
 
