@@ -701,3 +701,13 @@ A failed Work catalog read previously waited for the next periodic refresh befor
 A fresh local signup deliberately returned an unavailable result for Work's first catalog request. The second request ran the native refresh and confirmed the fallback at **7,066 ms** after the Matrix callback. The app showed one correlated reply at **7,836 ms** and the Connections control accepted pointer input at **10,860 ms**. The launch screen cleared at **9,825 ms**, then orientation cleared at **10,552 ms** after Skip. The Mac device service was ready at the interactive welcome. The TLS proxy, signup containers, database volume and disposable profiles were removed.
 
 All 300 focused Work and Desktop composition tests passed, including the retry and its cancellation at quit. The canonical build, typecheck and changed-file lint passed.
+
+### Overlap Work preparation and login-shell discovery
+
+With the OpenCode environment fix in place, five paired trials of a plan-only vendor refresh moved median time from the native listener to confirmed fallback from **3,578 ms to 3,714 ms**. Three paired trials starting Hermes after the Work listener moved median time to the listener from **2,383 ms to 2,081 ms**. Median time from launch to confirmed plans in those trials went from **5,751 ms to 6,054 ms**. Both trials were discarded.
+
+Work now captures the login-shell PATH while it prepares its connector. The supervisor starts after both finish. Stopping an in-progress launch aborts its shell command through Node's native process signal and waits for preparation to finish cleaning up. A canceled capture is discarded so the next launch can read the shell again.
+
+Five alternating fresh profiles per version used packaged Work 0.1.26 and injected 450 ms into each of the two setup steps. Compared with `49961dca`, median time for both steps fell from **1,251 ms to 789 ms**, and time to the verified Work listener fell from **3,266 ms to 2,778 ms**. A separate test stopped Work while a two-second login-shell command was running. Retirement took **2,037 ms before and 31 ms after**.
+
+The packaged runtime restarted successfully with a fresh PATH capture after cancellation. All 301 focused Work and Desktop composition tests passed, including the real shell termination check. The canonical build, typecheck and changed-file lint passed. The disposable profiles and runtime overlays were removed.

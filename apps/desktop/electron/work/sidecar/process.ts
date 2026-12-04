@@ -120,7 +120,7 @@ export function workThreadMcpEnvironment(origins: readonly string[]): Record<str
 
 type Supervisor = ChildProcessByStdio<Writable, Readable, null>
 
-async function startProcess(options: WorkProcessOptions, { continuation, trial }: WorkStartOptions, signal: AbortSignal) {
+async function startProcess(options: WorkProcessOptions, { continuation, trial }: WorkStartOptions, shellPath: string, signal: AbortSignal) {
   const { account, resources } = options
   const root = join(account.root, 'work')
   const home = join(root, 'server')
@@ -134,9 +134,7 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
     mkdir(directory, { recursive: true, mode: 0o700 })
   ))
 
-  const shellStarted = Date.now()
-  const environment = workRuntimeEnvironment(root, resources, await loginShellPath())
-  options.log?.('shell', Date.now() - shellStarted)
+  const environment = workRuntimeEnvironment(root, resources, shellPath)
   const managedModel = { instanceId: ATUM_WORK_PROVIDER, model: ATUM_WORK_MODEL }
 
   if (signal.aborted || !options.current()) {
@@ -434,11 +432,20 @@ export class WorkSidecar {
   private async launch(input: WorkStartOptions, controller: AbortController): Promise<WorkIncarnation> {
     const signal = controller.signal
     const startedAt = Date.now()
+    let prepare: Promise<void> | undefined
+    let shell: Promise<string> | undefined
 
     try {
-      await this.options.prepare?.(signal)
+      prepare = this.options.prepare?.(signal)
+      const shellStarted = Date.now()
+      shell = loginShellPath(process.env, signal).then(path => {
+        this.options.log?.('shell', Date.now() - shellStarted)
+
+        return path
+      })
+      const [shellPath] = await Promise.all([shell, prepare])
       signal.throwIfAborted()
-      const { child, exited, home, stop, secret } = await startProcess(this.options, input, signal)
+      const { child, exited, home, stop, secret } = await startProcess(this.options, input, shellPath, signal)
       this.teardown = exited
       const startup = readStartup(child, exited, signal)
       let origin: string | undefined
@@ -538,7 +545,7 @@ export class WorkSidecar {
       return incarnation
     } catch (error) {
       controller.abort()
-      await this.teardown
+      await Promise.allSettled([prepare, shell, this.teardown])
       this.clearRun()
       this.scheduleRecovery()
       throw error
