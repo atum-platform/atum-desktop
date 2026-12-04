@@ -97,3 +97,9 @@ with the macOS activation fix.
 Integrated the Work 0.1.27 pin from main for combined hosted checks.
 
 OSV flagged DOMPurify 3.4.17 (GHSA-qm7q-q8h9-jg8q). Updated the root override and locked tarball to the fixed 3.4.18; npm ci dry run and registry archive integrity verification passed.
+
+The post-merge OSV scan flagged DOMPurify 3.4.18 for
+[GHSA-hrxw-jjj6-2g2j](https://github.com/cure53/DOMPurify/security/advisories/GHSA-hrxw-jjj6-2g2j).
+The shared root override and lock now resolve Desktop and Mermaid to the
+patched 3.5.0 package. The npm lock check, tarball integrity, SVG rendering
+controls, and Work relay selection tests passed locally.
