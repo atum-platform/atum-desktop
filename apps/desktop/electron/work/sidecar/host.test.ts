@@ -20,12 +20,13 @@ import {
   workSettingsRouteScript
 } from './host'
 import type * as WorkProcess from './process'
-import { WORK_PROVIDER_SIGN_IN_CHANNEL } from './provider-sign-in'
+import { WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL, WORK_PROVIDER_SIGN_IN_CHANNEL } from './provider-sign-in'
 
-const { handlers, openExternal, starts } = vi.hoisted(() => ({
+const { handlers, openExternal, starts, writeClipboard } = vi.hoisted(() => ({
   handlers: new Map<string, (event: IpcMainInvokeEvent, value?: unknown) => Promise<unknown>>(),
   openExternal: vi.fn(async (_url: string) => {}),
-  starts: vi.fn()
+  starts: vi.fn(),
+  writeClipboard: vi.fn<(url: string) => void>()
 }))
 
 vi.mock('electron', () => ({
@@ -38,6 +39,7 @@ vi.mock('electron', () => ({
       handlers.set(channel, handler)
     }
   },
+  clipboard: { writeText: writeClipboard },
   shell: { openExternal }
 }))
 
@@ -147,7 +149,8 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
   })
   beforeEach(() => {
     handlers.clear()
-    openExternal.mockClear()
+    openExternal.mockReset()
+    writeClipboard.mockReset()
     starts.mockClear()
   })
 
@@ -236,7 +239,7 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     const frame = { parent: null, detached: false, url: incarnation.origin + '/settings' }
     const event = { sender: contents, senderFrame: frame } as unknown as IpcMainInvokeEvent
     const invoke = handlers.get(WORK_PROVIDER_SIGN_IN_CHANNEL)!
-    const antigravity = 'https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=fixture'
+    const antigravity = 'https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=fixture'
     const request = { provider: 'antigravity', url: antigravity }
 
     expect(await invoke(event, request)).toBe(true)
@@ -256,7 +259,7 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
   })
 
   it.each([
-    ['antigravity', 'https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A49200%2F'],
+    ['antigravity', 'https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A49200%2F&response_type=code&state=fixture'],
     ['codex', 'https://auth.openai.com/oauth/authorize?state=fixture'],
     ['codex', 'https://auth.openai.com/codex/device'],
     ['claudeAgent', 'https://claude.com/cai/oauth/authorize?state=fixture']
@@ -269,6 +272,38 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
 
     expect(await handlers.get(WORK_PROVIDER_SIGN_IN_CHANNEL)!(event, { provider, url })).toBe(true)
     expect(openExternal).toHaveBeenCalledExactlyOnceWith(url)
+    await host.stop()
+  })
+
+  it('copies only a validated Antigravity sign-in page for the current owner frame', async () => {
+    const { host, changeGeneration } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const contents = sender()
+    host.bindOwnerView(incarnation, contents)
+    const frame = { parent: null, detached: false, url: incarnation.origin + '/settings' }
+    const event = { sender: contents, senderFrame: frame } as unknown as IpcMainInvokeEvent
+    const invoke = handlers.get(WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL)!
+    const url = new URL('https://accounts.google.com/o/oauth2/auth')
+    url.search = new URLSearchParams({
+      redirect_uri: 'https://antigravity.google/oauth-callback',
+      response_type: 'code',
+      state: 'fixture'
+    }).toString()
+
+    expect(await invoke(event, url.href)).toBe(true)
+    expect(writeClipboard).toHaveBeenCalledExactlyOnceWith(url.href)
+    expect(openExternal).not.toHaveBeenCalled()
+    expect(await invoke(event, url.href + '&state=duplicate')).toBe(false)
+    expect(await invoke(event, 'https://auth.openai.com/oauth/authorize')).toBe(false)
+    expect(await invoke({ ...event, sender: sender() }, url.href)).toBe(false)
+    frame.url = 'https://accounts.google.com'
+    expect(await invoke(event, url.href)).toBe(false)
+    frame.url = incarnation.origin
+    writeClipboard.mockImplementationOnce(() => { throw new Error('clipboard unavailable') })
+    expect(await invoke(event, url.href)).toBe(false)
+    changeGeneration()
+    expect(await invoke(event, url.href)).toBe(false)
+    expect(writeClipboard).toHaveBeenCalledTimes(2)
     await host.stop()
   })
 

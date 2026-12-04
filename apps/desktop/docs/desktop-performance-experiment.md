@@ -541,6 +541,10 @@ The Mac mini's installed Atum 0.20.59 pairs a Work renderer that calls `atumWork
 
 Desktop now opens provider sign-in from the current top-level Work owner view through a dedicated IPC. The allowed destinations are provider sign-in endpoints, including Antigravity's Google code and loopback variants. Work still exchanges the code and owns its sign-in state. All 52 focused Work tests passed, including the current view, stale owner, foreign origin and disallowed URL checks. The canonical build, lint and typecheck passed. A compiled-preload check confirmed the provider and original URL reach the same IPC registered by main.
 
+The Mac mini's signed 0.20.59 bundle embeds Work 0.1.26 and lacks both sign-in IPC handlers. The machine has Antigravity CLI 1.5.17 installed. Work's ordinary web clipboard is unavailable inside the embedded view, so the copy button also needs a native bridge. The experimental Desktop now checks for a user gesture and lets the current owner copy a validated Antigravity sign-in link. The existing Work 0.1.26 card can open the browser with the Desktop fix. Copy also requires a packaged Work runtime with [the corresponding Work change](https://github.com/atum-platform/atum-work/pull/42).
+
+All 56 focused Desktop tests passed. An isolated Electron run used the compiled preload and host to verify a click to open, a click to copy, rejection of an invalid redirect and rejection of copying at page load. The fixture intercepted browser and clipboard operations. The installed app and Google session on the mini still require a signed release and a live verification.
+
 ### Restore the joined managed welcome room on launch
 
 The window's remembered-chat restoration could select an empty fallback chat while the managed signup room was still joining. That consumed automatic navigation, so the client never reached the room that accepts the welcome request. Startup shows the existing waiting panel until the room named by the managed roster has joined. The window makes one selection, and the roster and welcome sender use the same room rule. The Chats button still restores the last chat, and an already open conversation stays selected. An empty fallback beside a managed welcome room keeps signup eligible. Real conversation history still ends eligibility and unknown history stays unresolved.
@@ -564,3 +568,7 @@ The existing renderer benchmark has a `--late-native` scenario. The first accoun
 Across five alternating fresh profiles per build, the median usable welcome improved from **3,571 ms to 946 ms (3.77×)**. The orientation handoff was approximately 524 ms in both builds. The baseline used the renderer shared by `e24d608c` and `1e4fdb43`. The live signup measurement still requires the current welcome seeder on the executor.
 
 All 93 focused tests and 26 browser scenarios passed. The 26 Connections panels matched the previous renderer pixel for pixel. The canonical build, typecheck and changed-file lint error checks passed.
+
+### Check the native signup callbacks against local Matrix services
+
+A disposable profile completed the real registration and verification forms against local MAS and received both the Matrix and chained domain grants in Electron. The fixture needed a trusted loopback HTTPS endpoint for the chained redirect. On reopening the profile, Desktop still reported `matrix_domain_signed_out` during managed startup, so the run did not measure a native welcome reply. The local services, test database and HTTPS proxy were stopped after verification.

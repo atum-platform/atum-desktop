@@ -1,10 +1,15 @@
 export const WORK_PROVIDER_SIGN_IN_CHANNEL = 'atum:work:open-provider-sign-in'
+export const WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL = 'atum:work:copy-antigravity-sign-in'
 
 const CODEX_PATHS = new Set(['/oauth/authorize', '/authorize', '/api/accounts/authorize', '/codex/device'])
 const CLAUDE_ORIGINS = new Set(['https://claude.ai', 'https://platform.claude.com', 'https://console.anthropic.com'])
 
 function antigravitySignIn(url: URL): boolean {
-  if (url.origin !== 'https://accounts.google.com' || url.searchParams.getAll('redirect_uri').length !== 1) {
+  const state = url.searchParams.get('state')
+
+  if (url.origin !== 'https://accounts.google.com' || url.searchParams.getAll('redirect_uri').length !== 1 ||
+      url.searchParams.getAll('response_type').length !== 1 || url.searchParams.get('response_type') !== 'code' ||
+      url.searchParams.getAll('state').length !== 1 || !state || state.length > 512 || /\s/u.test(state)) {
     return false
   }
 
