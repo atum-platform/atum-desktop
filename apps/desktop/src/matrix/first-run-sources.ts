@@ -8,8 +8,8 @@ import {
   matrixFolderAccessSelection,
   type MatrixFolderAccessView
 } from '../../shared/matrix-folder-access'
-import { firstRunGoogleConnected } from '../../shared/matrix-google-connections'
-import { type MatrixGoogleAssistantAccess, matrixGoogleConnectOffered } from '../../shared/matrix-google-tools'
+import { firstRunGoogleConnected, type MatrixGoogleConnectionBridge } from '../../shared/matrix-google-connections'
+import type { MatrixGoogleAssistantAccess } from '../../shared/matrix-google-tools'
 import type { MatrixPermissionsSnapshot } from '../../shared/matrix-permissions'
 
 import { type MatrixKnowledgeSourceKind, type MatrixKnowledgeSourceRow, projectMatrixKnowledgeSourceRows } from './knowledge-source-projection'
@@ -102,6 +102,34 @@ function fullDiskAskable(snapshot: MatrixPermissionsSnapshot | null | undefined)
   )
 }
 
+/** The hosted flow returns the pre-consent projection once the browser opens. */
+async function connectFirstRunGoogle(
+  bridge: MatrixGoogleConnectionBridge,
+  signal: AbortSignal,
+  currentAccount: () => boolean
+) {
+  let returned!: () => void
+  const focus = new Promise<void>(resolve => { returned = resolve })
+  // Listen before requesting the browser. The owner can return while the native open is still resolving.
+  window.addEventListener('focus', returned, { once: true })
+  signal.addEventListener('abort', returned, { once: true })
+
+  try {
+    const opened = await bridge.connect('google')
+
+    if (opened.status?.accountState !== 'disconnected' || signal.aborted || !currentAccount()) {
+      return opened
+    }
+
+    await focus
+
+    return !signal.aborted && currentAccount() ? await bridge.status() : opened
+  } finally {
+    window.removeEventListener('focus', returned)
+    signal.removeEventListener('abort', returned)
+  }
+}
+
 /**
  * The source rows of the one first-run Connections list (Google, then This Mac), from the same descriptor projection Settings
  * uses. Each row has its own Connect; macOS asks only from the row that needs it, one prompt at a time:
@@ -140,6 +168,8 @@ export function useFirstRunSources({
   const connectedHere = useRef(0)
   /** Settles the Messages step once the person has answered Full Disk Access (granted, refused, or back in Atum). */
   const fullDiskSettle = useRef<(() => void) | null>(null)
+  const googleAttempt = useRef<AbortController | null>(null)
+  const googleReadVersion = useRef(0)
   const [folderSettled, setFolderSettled] = useState(false)
   const [view, setView] = useState<MatrixAgentSourcesView | null>(null)
   const [readFailed, setReadFailed] = useState(false)
@@ -148,6 +178,7 @@ export function useFirstRunSources({
   const [steps, setSteps] = useState<Partial<Record<string, Step>>>({})
   const [skipped, setSkipped] = useState<ReadonlySet<string>>(new Set())
   const [waitingFullDisk, setWaitingFullDisk] = useState<MatrixAgentSourceGate | null>(null)
+  const [hostedGoogleReady, setHostedGoogleReady] = useState(false)
 
   const step = useCallback((gate: string, next: Step | undefined) => {
     if (live.current) {
@@ -196,6 +227,8 @@ export function useFirstRunSources({
 
     return () => {
       live.current = false
+      googleAttempt.current?.abort()
+      googleAttempt.current = null
       fullDiskSettle.current?.()
       fullDiskSettle.current = null
     }
@@ -209,6 +242,24 @@ export function useFirstRunSources({
   }, [bridge?.agentSources, read, readFailed])
 
   const projected = useMemo(() => (view ? projectMatrixKnowledgeSourceRows(view) : []), [view])
+  const googleRow = projected.find(row => row.kind === 'google' && !row.disabled)
+  const localGoogleReady = googleAssistant?.state === 'ready'
+  const googleReady = localGoogleReady || hostedGoogleReady
+  const checkHostedGoogle = Boolean(googleRow) && googleRow?.status !== 'ready' && !localGoogleReady
+
+  useEffect(() => {
+    if (!checkHostedGoogle || !bridge?.googleConnections) {return}
+    const version = ++googleReadVersion.current
+    let cancelled = false
+
+    void Promise.resolve(bridge.googleConnections.status()).then(result => {
+      if (!cancelled && version === googleReadVersion.current && currentAccount()) {
+        setHostedGoogleReady(firstRunGoogleConnected(result?.status))
+      }
+    }).catch(() => undefined)
+
+    return () => {cancelled = true}
+  }, [bridge?.googleConnections, checkHostedGoogle, currentAccount])
 
   const startLearning = useCallback(async () => {
     if (!currentAccount() || learningStarted.current || !learningOffered || !bridge?.firstRun) {
@@ -299,14 +350,31 @@ export function useFirstRunSources({
         }
       }
 
-      if (row.kind === 'google' && matrixGoogleConnectOffered(googleAssistant)) {
-        const result = await bridge.googleConnections?.connect('google')
+      if (row.kind === 'google' && row.status !== 'ready' && !googleReady) {
+        if (googleAttempt.current) {return}
+        const attempt = new AbortController()
+        googleAttempt.current = attempt
+        googleReadVersion.current++
+
+        const result = await (bridge.googleConnections
+          ? connectFirstRunGoogle(bridge.googleConnections, AbortSignal.any([attempt.signal, AbortSignal.timeout(180_000)]), currentAccount)
+          : Promise.resolve(undefined)).finally(() => {
+          if (googleAttempt.current === attempt) {googleAttempt.current = null}
+        })
+
+        if (attempt.signal.aborted || !live.current || !currentAccount()) {return}
 
         if (!firstRunGoogleConnected(result?.status)) {
-          step(gate, result?.error === 'cancelled' || result?.error === 'denied' ? 'denied' : 'unavailable')
+          if (result?.status?.accountState === 'disconnected') {
+            step(gate, undefined)
+          } else {
+            step(gate, result?.error === 'cancelled' || result?.error === 'denied' ? 'denied' : 'unavailable')
+          }
 
           return
         }
+
+        setHostedGoogleReady(true)
       }
 
       if (row.kind === 'browser') {
@@ -351,7 +419,7 @@ export function useFirstRunSources({
         setFailed(true)
       }
     }
-  }, [bridge, browserImport, currentAccount, folderView, googleAssistant, projected, setGate, step, steps])
+  }, [bridge, browserImport, currentAccount, folderView, googleReady, projected, setGate, step, steps])
 
   const settleFullDisk = useCallback(() => {
     fullDiskSettle.current?.()
@@ -450,7 +518,8 @@ export function useFirstRunSources({
         const gate = row.gate as MatrixAgentSourceGate
         const current = steps[gate]
 
-        const state: FirstRunRowState = row.checked
+        // Google’s default sharing choice can be on before the account has an actual grant.
+        const state: FirstRunRowState = row.checked && (row.kind !== 'google' || row.status === 'ready' || googleReady)
           ? initiallyOn.current?.has(gate) && current !== 'done'
             ? 'ready'
             : 'connected'
@@ -487,7 +556,7 @@ export function useFirstRunSources({
           state
         }
       })
-  }, [folderView, projected, skipped, steps])
+  }, [folderView, googleReady, projected, skipped, steps])
 
   /** Admits first learning on what is connected here (the automatic pass waits for the person's answer to the ask). */
   const admitLearning = useCallback(async () => {
@@ -544,7 +613,7 @@ export function useFirstRunSources({
     const facts: FirstRunAutoFacts = {
       foldersGranted: shared.length > 0 && shared.every(folder => folder.mac === 'granted'),
       fullDisk: fullDiskGranted(permission),
-      googleConnected: googleAssistant?.state === 'ready'
+      googleConnected: googleReady
     }
 
     const gates = candidates.filter(row => firstRunAutoConnectable(row, facts)).map(row => row.gate)
@@ -568,13 +637,14 @@ export function useFirstRunSources({
     for (const gate of gates) {
       if (live.current) {await setGate(gate, false)}
     }
-  }, [bridge?.agentSources, bridge?.permissions, currentAccount, folderView, googleAssistant?.state, rows, setGate])
+  }, [bridge?.agentSources, bridge?.permissions, currentAccount, folderView, googleReady, rows, setGate, step])
 
   return {
     rows,
     /** The rows and this Mac's folder facts are read: the automatic pass can decide. */
     settled: (!bridge?.agentSources || Boolean(view)) && (!bridge?.folderAccess || folderSettled),
     failed,
+    googleReady,
     connect,
     autoConnect,
     admitLearning,

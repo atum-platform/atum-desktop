@@ -415,6 +415,13 @@ export function MatrixGoogleConnectionSettings({
     [active]
   )
 
+  // A focus refresh may supersede the returned projection while this action still owns the controls.
+  const finishPending = useCallback((action: PendingAction, currentLifetime: number) => {
+    if (mounted.current && lifetime.current === currentLifetime) {
+      setPending(current => current === action ? null : current)
+    }
+  }, [])
+
   const retainLastGoodStatus = useCallback((nextError: MatrixGoogleConnectionError) => {
     const retained = lastGoodStatus.current
     setError(nextError)
@@ -536,11 +543,9 @@ export function MatrixGoogleConnectionSettings({
         retainLastGoodStatus('network')
       }
     } finally {
-      if (accepts(started, currentLifetime)) {
-        setPending(null)
-      }
+      finishPending(action, currentLifetime)
     }
-  }, [accepts, active, apply, bridge, pending, retainLastGoodStatus])
+  }, [accepts, active, apply, bridge, finishPending, pending, retainLastGoodStatus])
 
   const setSourceEnabled = useCallback(
     async (source: MatrixGoogleConnectionSource) => {
@@ -570,12 +575,10 @@ export function MatrixGoogleConnectionSettings({
           retainLastGoodStatus('network')
         }
       } finally {
-        if (accepts(started, currentLifetime)) {
-          setPending(null)
-        }
+        finishPending(action, currentLifetime)
       }
     },
-    [accepts, active, apply, bridge, pending, retainLastGoodStatus]
+    [accepts, active, apply, bridge, finishPending, pending, retainLastGoodStatus]
   )
 
   const disconnect = useCallback(async () => {
@@ -610,15 +613,13 @@ export function MatrixGoogleConnectionSettings({
       // neither actionable nor localized, so expose only the panel's copy.
       throw new Error(text.actionFailed)
     } finally {
-      if (accepts(started, currentLifetime)) {
-        setPending(null)
+      finishPending(action, currentLifetime)
 
-        if (completed) {
-          setDisconnectGroup(null)
-        }
+      if (completed && accepts(started, currentLifetime)) {
+        setDisconnectGroup(null)
       }
     }
-  }, [accepts, active, apply, bridge, disconnectGroup, pending, retainLastGoodStatus, text.actionFailed])
+  }, [accepts, active, apply, bridge, disconnectGroup, finishPending, pending, retainLastGoodStatus, text.actionFailed])
 
   const groups = useMemo(() => (status ? groupsFor(status) : []), [status])
   const degraded = Boolean(status?.degraded || status?.sources.some(source => source.state === 'reconnect'))

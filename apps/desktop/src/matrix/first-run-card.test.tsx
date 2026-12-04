@@ -68,7 +68,8 @@ const base: MatrixSnapshot = {
   ]
 }
 
-function googleBridge(): MatrixGoogleConnectionBridge & { connect: ReturnType<typeof vi.fn> } {
+function googleBridge(onOpen?: () => void): MatrixGoogleConnectionBridge & { connect: ReturnType<typeof vi.fn> } {
+  let connected = false
   const status = {
     available: true,
     sources: [
@@ -85,8 +86,12 @@ function googleBridge(): MatrixGoogleConnectionBridge & { connect: ReturnType<ty
   }
 
   return {
-    status: vi.fn(async () => ({ status })),
-    connect: vi.fn(async () => ({ status })),
+    status: vi.fn(async () => ({ status: connected ? status : { available: true, sources: [] } })),
+    connect: vi.fn(async () => {
+      onOpen?.()
+      connected = true
+      return { status }
+    }),
     disconnect: vi.fn(async () => ({ status })),
     setSourcePreferences: vi.fn(async () => ({ status }))
   }
@@ -171,11 +176,11 @@ const permissionsSnapshot = (fullDisk: string) => ({
 
 /** A Mac where folders and Messages still need macOS: Documents not asked yet, Full Disk Access not granted. */
 function macBridge() {
-  const made = bridge()
+  const order: string[] = []
+  const made = bridge(googleBridge(() => { order.push('google browser') }))
   const value = made.value as unknown as Record<string, unknown>
   let fullDisk = 'not-granted'
   let listener: ((snapshot: ReturnType<typeof permissionsSnapshot>) => void) | undefined
-  const order: string[] = []
 
   const folders = (mac: 'not-asked' | 'granted') => ({ platform: 'macos' as const, folders: [{ id: 'documents', kind: 'documents' as const, shared: true, mac }] })
 
@@ -215,12 +220,6 @@ function macBridge() {
 
   agentSources.read.mockImplementation(async () => withMessages(await read()))
   agentSources.set.mockImplementation(async (gate: string, enabled: boolean) => withMessages(await set(gate, enabled)))
-
-  made.google.connect.mockImplementation(async () => {
-    order.push('google browser')
-
-    return made.google.status()
-  })
 
   return {
     ...made,
@@ -295,7 +294,8 @@ describe('the welcome and the one Connections list', () => {
     expect(screen.getByRole('heading', { name: 'This Mac' })).toBeTruthy()
     expect(row('folders')).not.toBeNull()
     expect(view.container.querySelector('[data-matrix-google-nudge], [data-matrix-starter-notice]')).toBeNull()
-    expect(google.status).not.toHaveBeenCalled()
+    expect(google.status).toHaveBeenCalledOnce()
+    expect(google.connect).not.toHaveBeenCalled()
   })
 
   it('never stands in a ready-made greeting: a typing bubble, then a retry, then one quiet line', async () => {
@@ -361,8 +361,7 @@ describe('the welcome and the one Connections list', () => {
 
   it('keeps Google available to retry when the last connected status is degraded', async () => {
     const { google, set, start } = bridge()
-    const { status } = await google.status()
-    google.connect.mockResolvedValue({ status: { ...status, degraded: true } })
+    google.connect.mockResolvedValue({ status: { available: true, sources: [], accountState: 'ready', degraded: true } })
     show()
     await choose()
     fireEvent.click(within(row('google')!).getByRole('button', { name: 'Connect' }))

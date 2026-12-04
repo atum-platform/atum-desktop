@@ -595,9 +595,9 @@ function AccountFirstRunConnections({
   // A late Google confirmation runs after the initial pass, with the current rows and consent state.
   useEffect(() => {
     if (currentAccount() && firstRun && learningOffered && sources.settled) {
-      void runFirstRunAutoPass(googleAssistant?.state === 'ready', sources.autoConnect)?.catch(() => undefined)
+      void runFirstRunAutoPass(sources.googleReady, sources.autoConnect)?.catch(() => undefined)
     }
-  }, [currentAccount, firstRun, learningOffered, sources, googleAssistant?.state])
+  }, [currentAccount, firstRun, learningOffered, sources])
 
   if (presentation === 'hidden') {
     return null

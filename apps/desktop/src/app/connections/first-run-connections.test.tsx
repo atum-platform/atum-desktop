@@ -341,6 +341,65 @@ describe('the automatic pass', () => {
     expect(set).not.toHaveBeenCalled()
   })
 
+  it.each([[false, true], [true, true], [false, false]])('reconciles hosted Google after returning (early focus: %s, approved: %s)', async (early, approved) => {
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: early, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [], sources: [{ kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }]
+    }
+    const set = vi.fn(async () => ({ ...initial, gates: { ...initial.gates, google: true } }))
+    const disconnected = { status: { available: true, accountState: 'disconnected' as const, sources: [] } }
+    let opened!: () => void
+    const opening = new Promise<void>(resolve => { opened = resolve })
+    const connect = vi.fn(async () => {
+      await opening
+      return disconnected
+    })
+    const status = vi.fn().mockResolvedValueOnce(disconnected).mockResolvedValue(approved
+      ? { status: { available: true, accountState: 'ready', sources: [] } } : disconnected)
+    render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read: async () => initial, set },
+        googleConnections: { connect, status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+      googleAssistant={{ state: early ? 'unavailable' : 'connect' }} /></I18nProvider>)
+
+    const google = await screen.findByText('Google', { exact: true })
+    const row = within(google.closest('li')!)
+    fireEvent.click(row.getByRole('button', { name: 'Connect' }))
+    await waitFor(() => expect(connect).toHaveBeenCalledOnce())
+    expect(set).not.toHaveBeenCalled()
+    expect(status).toHaveBeenCalledOnce()
+
+    if (early) { fireEvent.focus(window) }
+    await act(async () => { opened() })
+    if (!early) { fireEvent.focus(window) }
+
+    if (approved) {
+      await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith('google', true))
+      expect(row.getByText('Connected')).toBeTruthy()
+    } else {
+      expect(await row.findByRole('button', { name: 'Connect' })).toBeTruthy()
+      expect(set).not.toHaveBeenCalled()
+    }
+    expect(status).toHaveBeenCalledTimes(2)
+  })
+
+  it('recognizes an existing hosted Google grant during the automatic pass without opening consent', async () => {
+    const initial: MatrixAgentSourcesView = {
+      gates: { google: false, folders: false, messages: false, browser: false, location: false, team_spaces: false },
+      macs: [], sources: [{ kind: 'google.mail', optOutGate: 'google', grantable: true, status: 'not_connected', availability: 'not_configured' }]
+    }
+    const set = vi.fn(async () => ({ ...initial, gates: { ...initial.gates, google: true } }))
+    const connect = vi.fn()
+    const status = vi.fn(async () => ({ status: { available: true, accountState: 'ready' as const, sources: [] } }))
+    render(<I18nProvider initialLocale="en"><FirstRunConnections
+      bridge={{ agentSources: { read: async () => initial, set },
+        googleConnections: { connect, status, disconnect: vi.fn(), setSourcePreferences: vi.fn() } }}
+      googleAssistant={{ state: 'unavailable' }} learningOffered presentation="hidden" /></I18nProvider>)
+
+    await waitFor(() => expect(set).toHaveBeenCalledExactlyOnceWith('google', true))
+    expect(connect).not.toHaveBeenCalled()
+    expect(status).toHaveBeenCalledOnce()
+  })
+
   it('never imports the browser by itself, and never reconnects a row the person skipped', () => {
     expect(firstRunAutoConnectable({ kind: 'browser', state: 'connect', status: 'ready' }, all)).toBe(false)
     expect(firstRunAutoConnectable({ kind: 'location', state: 'skipped' }, all)).toBe(false)
