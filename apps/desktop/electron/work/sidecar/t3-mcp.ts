@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 import { ensureConnectMcpUrl } from '../surface/connect-endpoint'
 
-import { issueT3McpSession, type PairingCodes, type SecretStore, type SessionIdSource } from './t3-mcp-session'
+import { issueT3McpSession, type SecretStore, type SessionIdSource } from './t3-mcp-session'
 
 const RENEW_BEFORE_MS = 7 * 86_400_000
 const SESSION_LABEL = 'Atum Work'
@@ -46,7 +46,6 @@ interface PublicationTarget extends Custody {
   workOrigin: string
   ownerFetch: typeof fetch
   assertion(): Promise<string>
-  pairing: PairingCodes
   current(): boolean
   call: DeviceCall
 }
@@ -264,7 +263,7 @@ export class WorkT3McpPublication {
       // Let the local exchange finish if retirement starts during mint. Clear joins this task and can then revoke it.
       this.checked = undefined
       const { token, sessionId, expiresAt } = await issueT3McpSession({
-        origin: workOrigin, registrationEndpoint: registration.href, pairing: target.pairing,
+        origin: workOrigin, registrationEndpoint: registration.href, ownerFetch: target.ownerFetch,
         name: SESSION_LABEL, access: 'full-access', fetch: this.request, now: this.now
       })
 

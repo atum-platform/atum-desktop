@@ -16,7 +16,7 @@ const bearer = (n: number) => `${Buffer.from(JSON.stringify({ kind: 'session', s
 function fixture() {
   const state = {
     connectOrigin: CONNECT, linked: true, linkableHere: false, relayUnavailable: false, linkResponseLost: false,
-    badState: false, registrationOrigin: undefined as string | undefined, probeUnavailable: false,
+    badState: false, approvalDenied: false, registrationOrigin: undefined as string | undefined, probeUnavailable: false,
     metadataUnavailableOnce: false, probeUnavailableOnce: false,
     rejectedCredentials: new Set<string>()
   }
@@ -61,6 +61,10 @@ function fixture() {
         return Response.json({ registration_endpoint: `${state.registrationOrigin ?? state.connectOrigin}/oauth/mcp/register` })
       case '/oauth/mcp/register':
         return Response.json({ client_id: 'fixture-client' })
+      case '/api/auth/pairing-token':
+        return state.approvalDenied ? new Response(null, { status: 403 }) : Response.json({
+          credential: 'pairing-fixture', access: 'full-access'
+        })
       case '/api/connect/link-state':
         return Response.json({ linked: state.linked, linkableHere: state.linkableHere, tunnelHostname: new URL(state.connectOrigin).hostname })
       case '/.well-known/t3/environment':
@@ -98,8 +102,8 @@ function fixture() {
     }
   }
   const target = {
-    accountKey: 'owner', deviceServiceId: 'device-fixture', workOrigin: LOCAL, ownerFetch: request,
-    assertion: vi.fn(async () => 'assertion'), pairing: { create: vi.fn(async () => 'pairing-fixture') },
+    accountKey: 'owner', deviceServiceId: 'device-fixture', workOrigin: LOCAL, ownerFetch: vi.fn(request),
+    assertion: vi.fn(async () => 'assertion'),
     store: memorySecretStore(), current: () => true, auth, call: vi.fn(async (_operation: string, _body: object) => {})
   }
   const newPublication = () => new WorkT3McpPublication(request, () => now)
@@ -115,16 +119,22 @@ it('uses Connect for discovery and DCR, and loopback Work for pairing, approval 
     `${LOCAL}/api/connect/link-state`,
     `${CONNECT}/.well-known/oauth-authorization-server`,
     `${CONNECT}/oauth/mcp/register`,
+    `${LOCAL}/api/auth/pairing-token`,
     `${LOCAL}/oauth/mcp/decision`,
     `${LOCAL}/oauth/mcp/token`,
     `${CONNECT}/mcp`
   ])
   expect(records[0]?.init).toMatchObject({ credentials: 'include', redirect: 'error' })
-  expect(target.pairing.create).toHaveBeenCalledTimes(1)
+  expect(target.ownerFetch.mock.calls.map(([url]) => url)).toEqual([
+    `${LOCAL}/api/connect/link-state`, `${LOCAL}/api/auth/pairing-token`
+  ])
   expect(target.assertion).not.toHaveBeenCalled()
   const registration = JSON.parse(String(records[2]?.init?.body))
-  const { authorization, decision } = JSON.parse(String(records[3]?.init?.body))
-  const form = new URLSearchParams(records[4]?.init?.body as URLSearchParams)
+  expect(records[2]?.init?.credentials).toBe('omit')
+  expect(records[3]?.init).toMatchObject({ credentials: 'include', redirect: 'error' })
+  expect(JSON.parse(String(records[3]?.init?.body))).toEqual({ label: 'oauth-owner', access: 'full-access' })
+  const { authorization, decision } = JSON.parse(String(records[4]?.init?.body))
+  const form = new URLSearchParams(records[5]?.init?.body as URLSearchParams)
 
   expect(decision).toEqual({ _tag: 'pairing-code', access: 'full-access', code: 'pairing-fixture' })
   expect(registration).toMatchObject({ client_name: 'Atum Work', redirect_uris: [authorization.redirect_uri], token_endpoint_auth_method: 'none' })
@@ -147,12 +157,21 @@ it('refuses cross-origin registration metadata and a callback with the wrong OAu
 
   state.registrationOrigin = 'https://foreign.example.test'
   await expect(publication.refresh(target)).rejects.toThrow('work_t3_mcp_invalid_registration_endpoint')
-  expect(target.pairing.create).not.toHaveBeenCalled()
+  expect(records.some(row => row.url.endsWith('/api/auth/pairing-token'))).toBe(false)
 
   state.registrationOrigin = undefined
   state.badState = true
   await expect(publication.refresh(target)).rejects.toThrow('t3_oauth_decision_failed')
   expect(records.some(row => row.url.endsWith('/oauth/mcp/token'))).toBe(false)
+  expect(target.call).not.toHaveBeenCalled()
+})
+
+it('leaves publication pending when native Work refuses the owner approval', async () => {
+  const { state, records, target, newPublication } = fixture()
+  state.approvalDenied = true
+
+  await expect(newPublication().refresh(target)).rejects.toThrow('t3_pairing_code_unavailable')
+  expect(records.some(row => row.url.endsWith('/oauth/mcp/decision'))).toBe(false)
   expect(target.call).not.toHaveBeenCalled()
 })
 
@@ -171,7 +190,7 @@ it('acknowledges one first publication after transient metadata and discovery fa
 })
 
 it('reuses one live credential across relaunch, revokes orphans and replaces the session on renewal or URL change', async () => {
-  const { state, target, sessions, auth, newPublication, advance } = fixture()
+  const { state, records, target, sessions, auth, newPublication, advance } = fixture()
   sessions.set(sessionId(90), 'Other app')
   sessions.set(sessionId(91), 'Atum Work')
   const first = newPublication()
@@ -186,7 +205,7 @@ it('reuses one live credential across relaunch, revokes orphans and replaces the
   })
   advance(23 * DAY)
   await next.refresh(target)
-  expect(target.pairing.create).toHaveBeenCalledTimes(1)
+  expect(records.filter(row => row.url.endsWith('/api/auth/pairing-token'))).toHaveLength(1)
 
   advance(1)
   await next.refresh(target)
@@ -267,13 +286,13 @@ it('keeps a pending bearer during an outage and drops it if Work later rejects i
 })
 
 it('retries a lost publication acknowledgement after relaunch with the same pending bearer', async () => {
-  const { target, newPublication } = fixture()
+  const { records, target, newPublication } = fixture()
   target.call.mockRejectedValueOnce(new Error('reply lost'))
 
   await expect(newPublication().refresh(target)).rejects.toThrow('reply lost')
   await newPublication().refresh(target)
 
-  expect(target.pairing.create).toHaveBeenCalledTimes(1)
+  expect(records.filter(row => row.url.endsWith('/api/auth/pairing-token'))).toHaveLength(1)
   expect(target.call.mock.calls[1]).toEqual(target.call.mock.calls[0])
 })
 

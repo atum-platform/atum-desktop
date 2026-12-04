@@ -28,7 +28,6 @@ import { type WorkAccess, WorkHost } from '../work/sidecar/host'
 import { workHasAttachedTerminal } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
 import { T3McpWithdrawalError, WorkT3McpPublication } from '../work/sidecar/t3-mcp'
-import { createT3PairingCodes } from '../work/sidecar/t3-mcp-session'
 import {
   createWorkGuestHost,
   registerMatrixWorkIpc,
@@ -495,13 +494,10 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
   const mcpCustody = (bound: { key: string; root: string }) => {
     const paths = workSessionPaths(bound)
-    const cli = { ...host.authTools(paths), home: paths.home }
-
     return {
       accountKey: bound.key,
       store: mcpStore(bound),
-      auth: createT3AuthCli(cli),
-      pairing: createT3PairingCodes(cli)
+      auth: createT3AuthCli({ ...host.authTools(paths), home: paths.home })
     }
   }
 
