@@ -628,3 +628,11 @@ Work's pairing page exchanged the startup grant for a browser session and then r
 Five alternating runs per version compared `bc367853` with the new flow in Electron 44.10.1 and packaged Work 0.1.26. Each run launched Work with a fresh local account and mounted the native Work guest. Median pairing time after Work started fell from **1,059 ms to 302 ms (3.51×)**. Median time from guest startup to the rendered Work sidebar fell from **1,460 ms to 1,150 ms**, and the full local Work startup fell from **3,601 ms to 3,227 ms**. The guest loaded two documents before and one after. Reopening Work reused the same authenticated session in every run. The fixture used no external provider sign-in or inference.
 
 The canonical build, typecheck, changed-file lint and 273 focused Work tests passed, including the four opt-in tests against the packaged runtime. An Electron smoke test repeated the first-load and reopen checks after the final cancellation change. The local fixture processes and disposable profiles were removed.
+
+### Let the current Work catalog proceed past stale reads
+
+When Work became ready or the roster changed, the automatic picker queued a fresh pass behind the old plan and consent reads. The next pass can now proceed while a superseded read is pending. Consent and selection writes still run in order, and the picker waits for an active write to return before its next pass. A late label reply cannot replace what the current catalog shows. The welcome still waits for the primary assistant's current selection to settle.
+
+Five alternating runs per version used the Desktop picker, Work surface and relay with simulated device service responses. Compared with `37e9aef3`, median time from a ready Work catalog to the settled decision that releases the welcome went from **1,996 ms to 414 ms** when an earlier plan read took 1,600 ms. When all service responses took 100 ms, the median went from **515 ms to 414 ms**. Every run recorded exactly one consent write and one Codex Sol selection, in that order. The timing ends at the selection receipt and excludes signup, Work startup and model generation.
+
+All 329 focused renderer tests passed, including onboarding, consent, the picker and startup. The canonical Desktop build, typecheck and changed-file lint passed.

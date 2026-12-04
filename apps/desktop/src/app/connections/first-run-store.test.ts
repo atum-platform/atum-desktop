@@ -240,7 +240,7 @@ describe('first-run automatic pick', () => {
   })
 })
 
-it('rechecks the latest roster once when Work becomes ready during discovery', async () => {
+it('selects for the current roster without waiting for a superseded plan read', async () => {
   const work = fakeWork({ labels: { codex: { state: 'ready', label: 'ChatGPT Plus' } }, connected: { codex: CODEX_MODELS } })
   let finish!: (plans: WorkAgentPlans) => void
   work.bridge.readAgentPlans.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
@@ -249,14 +249,61 @@ it('rechecks the latest roster once when Work becomes ready during discovery', a
   await vi.waitFor(() => expect(work.bridge.readAgentPlans).toHaveBeenCalledOnce())
   const ready = runFirstRunAutoPick(deps)
   const roster = runFirstRunAutoPick(deps)
-  finish({ published: false, plans: {}, selection: null })
 
-  expect(await first).toMatchObject({ pick: { kind: 'plan', plan: 'codex' }, wrote: [PRIMARY, SECOND] })
+  try {
+    await vi.waitFor(() => expect(work.bridge.selectRelay).toHaveBeenCalledTimes(2))
+    expect(await first).toMatchObject({ pick: { kind: 'plan', plan: 'codex' }, wrote: [PRIMARY, SECOND] })
+  } finally {
+    finish({ published: false, plans: {}, selection: null })
+  }
+
   await Promise.all([ready, roster])
   expect(work.bridge.readPlanLabels).toHaveBeenCalledTimes(2)
   expect(work.bridge.readPlanConsent).toHaveBeenCalledTimes(1)
   expect(work.bridge.setPlanConsent).toHaveBeenCalledOnce()
   expect(work.bridge.selectRelay.mock.calls.map(call => call[0])).toEqual([PRIMARY, SECOND])
+})
+
+it('keeps a superseded label reply from replacing the current Mac connection', async () => {
+  const starting = fakeWork({ labels: {}, connected: {} })
+  const labels = { codex: { state: 'ready', label: 'ChatGPT Plus' } } satisfies FirstRunLabels
+  const ready = fakeWork({ labels, connected: { codex: CODEX_MODELS } })
+  let finish!: (labels: FirstRunLabels) => void
+  starting.bridge.readPlanLabels.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const first = runFirstRunAutoPick({ work: starting.bridge, agents: AGENTS })
+  await vi.waitFor(() => expect(starting.bridge.readPlanLabels).toHaveBeenCalledOnce())
+  const latest = runFirstRunAutoPick({ work: ready.bridge, agents: AGENTS })
+
+  try {
+    await vi.waitFor(() => expect(ready.bridge.selectRelay).toHaveBeenCalledTimes(2))
+    await latest
+  } finally {
+    finish({})
+    await first
+  }
+
+  expect($firstRunLabels.get()).toEqual(labels)
+  expect(starting.bridge.selectRelay).not.toHaveBeenCalled()
+})
+
+it('waits to start a new catalog pass until an active consent write finishes', async () => {
+  const old = fakeWork({ labels: { codex: { state: 'ready', label: 'ChatGPT Plus' } }, connected: { codex: CODEX_MODELS } })
+  const ready = fakeWork({ labels: { claude: { state: 'ready', label: 'Claude Max' } }, connected: { claude: CLAUDE_MODELS } })
+  let finish!: (value: MatrixWorkPlanConsent) => void
+  old.bridge.setPlanConsent.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const first = runFirstRunAutoPick({ work: old.bridge, agents: AGENTS })
+  await vi.waitFor(() => expect(old.bridge.setPlanConsent).toHaveBeenCalledOnce())
+  const latest = runFirstRunAutoPick({ work: ready.bridge, agents: AGENTS })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(ready.bridge.readPlanLabels).not.toHaveBeenCalled()
+  expect(ready.bridge.readPlanConsent).not.toHaveBeenCalled()
+  expect(ready.bridge.selectRelay).not.toHaveBeenCalled()
+
+  finish(consent('on'))
+  expect(await latest).toMatchObject({ pick: { kind: 'plan', plan: 'claude' }, wrote: [PRIMARY, SECOND] })
+  await first
+  expect(old.bridge.selectRelay).not.toHaveBeenCalled()
+  expect(ready.bridge.setPlanConsent).toHaveBeenCalledOnce()
 })
 
 it('uses a newly ready native plan while the older account fallback is still pending', async () => {

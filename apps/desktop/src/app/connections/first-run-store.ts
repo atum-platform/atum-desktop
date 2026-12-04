@@ -120,8 +120,8 @@ export function bindFirstRunAccount(next: string | null): void {
 
   if (account !== null) {resetAccountConnections()}
   resetFirstRunAsk()
-  releaseFallback?.()
-  releaseFallback = undefined
+  supersedeReads?.()
+  supersedeReads = undefined
   pending = undefined
   running = undefined
   account = next
@@ -185,6 +185,8 @@ export function requestFirstRunRepick(): void {
 export type FirstRunWorkBridge = Pick<MatrixWorkBridge, 'readPlanConsent' | 'setPlanConsent'> &
   Partial<Pick<MatrixWorkBridge, 'readPlanLabels' | 'readAgentPlans' | 'selectRelay'>>
 
+let labelLookupVersion = 0
+
 /** Read this Mac's four connections (T3's own status). A failed read keeps what is known. */
 export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 'readPlanLabels'>> | undefined): Promise<FirstRunLabels> {
   if (!bridge?.readPlanLabels) {
@@ -193,11 +195,15 @@ export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 
 
   try {
     const sameAccount = captureFirstRunAccount()
+    const version = ++labelLookupVersion
+    const workKey = workPlanKey($work.get())
     const next = parseFirstRunLabels(await bridge.readPlanLabels())
 
     if (!sameAccount()) {return {}}
-    flagJustReady($firstRunLabels.get(), next)
-    $firstRunLabels.set(next)
+    if (version === labelLookupVersion && workKey === workPlanKey($work.get())) {
+      flagJustReady($firstRunLabels.get(), next)
+      $firstRunLabels.set(next)
+    }
 
     return next
   } catch {
@@ -271,7 +277,7 @@ function nativeFacts(plans: WorkAgentPlans | null, labels: FirstRunLabels): Firs
 
 /** Resolve the pick, recording consent for a plan first. A plan the owner stopped (or that cannot be granted) is skipped. */
 async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
-  accountGo: Promise<FirstRunFacts['opencodeGo']>, current: () => boolean): Promise<FirstRunPick> {
+  accountGo: Promise<FirstRunFacts['opencodeGo']>, superseded: Promise<undefined>, current: () => boolean): Promise<FirstRunPick> {
   const stopped = new Set<FirstRunProvider | WorkRelaySelection['plan']>()
 
   for (;;) {
@@ -280,13 +286,15 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
 
     if (pick.kind !== 'plan') {
       // Only the fallback depends on the cloud account lookup. Native login and consent win first.
-      return firstRunPick({ ...input, opencodeGo: await accountGo }, stopped)
+      const opencodeGo = await Promise.race([accountGo, superseded])
+
+      return opencodeGo ? firstRunPick({ ...input, opencodeGo }, stopped) : { kind: 'atum' }
     }
 
     try {
-      const consent = await work.readPlanConsent(pick.plan)
+      const consent = await Promise.race([work.readPlanConsent(pick.plan), superseded])
 
-      if (!current()) {return { kind: 'atum' }}
+      if (!consent || !current()) {return { kind: 'atum' }}
 
       if (consent.state === 'on') {
         return pick
@@ -317,14 +325,14 @@ export function firstRunOrder(agents: readonly FirstRunAgent[]): FirstRunAgent[]
 
 let running: Promise<FirstRunAutoPickResult> | undefined
 let pending: FirstRunAutoPickDeps | undefined
-let releaseFallback: (() => void) | undefined
+let supersedeReads: (() => void) | undefined
 
-/** Serialize writes and consume the latest readiness/roster change received during a pass. */
+/** Move past superseded reads and finish any active write before the latest pass. */
 export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRunAutoPickResult> {
   pending = deps
 
   if (running) {
-    releaseFallback?.()
+    supersedeReads?.()
 
     return running
   }
@@ -337,18 +345,17 @@ export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRu
       while (sameAccount() && pending) {
         const latest = pending
         pending = undefined
-        const accountGo = loadFirstRunOpenCodeGo(latest.subscriptions)
-        // A new readiness signal can interrupt this read. Consent and model writes stay serialized.
-        const interrupted = new Promise<FirstRunFacts['opencodeGo']>(resolve => {
-          releaseFallback = () => resolve({ connected: false, models: [] })
+        // Only reads race this signal. Consent and model writes still finish and commit their receipts.
+        const superseded = new Promise<undefined>(resolve => {
+          supersedeReads = () => resolve(undefined)
         })
-        result = await pass(latest, sameAccount, Promise.race([accountGo, interrupted]))
+        result = await pass(latest, sameAccount, loadFirstRunOpenCodeGo(latest.subscriptions), superseded)
       }
 
       return result
     } finally {
       if (sameAccount()) {
-        releaseFallback = undefined
+        supersedeReads = undefined
         running = undefined
       }
     }
@@ -358,28 +365,29 @@ export function runFirstRunAutoPick(deps: FirstRunAutoPickDeps): Promise<FirstRu
 }
 
 async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, sameAccount: () => boolean,
-  accountGo: Promise<FirstRunFacts['opencodeGo']>): Promise<FirstRunAutoPickResult> {
+  accountGo: Promise<FirstRunFacts['opencodeGo']>, superseded: Promise<undefined>): Promise<FirstRunAutoPickResult> {
   const workKey = workPlanKey($work.get())
   const current = () => sameAccount() && !pending && record.enabled && workKey === workPlanKey($work.get())
   const order = firstRunOrder(agents)
   const first = order[0]
 
-  const [labels, firstPlans] = await Promise.all([
+  const inputs = await Promise.race([superseded, Promise.all([
     loadFirstRunLabels(work),
     first && record.enabled && work?.readAgentPlans
       ? work.readAgentPlans(first.principal).catch(() => null)
       : null
-  ])
+  ])])
 
   if (!record.enabled) {
     return { status: 'off', wrote: [] }
   }
 
-  if (!current() || !work || !first) {
+  if (!inputs || !current() || !work || !first) {
     return { status: 'unavailable', wrote: [] }
   }
 
-  const pick = await resolvePick(work, nativeFacts(firstPlans, labels), accountGo, current)
+  const [labels, firstPlans] = inputs
+  const pick = await resolvePick(work, nativeFacts(firstPlans, labels), accountGo, superseded, current)
   const wrote: string[] = []
 
   if (!current()) {return { status: 'unavailable', wrote }}
@@ -394,7 +402,7 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, s
     try {
       if (!current() || record.manual.includes(agent.principal)) {continue}
 
-      const plans = agent === first ? firstPlans : ((await work.readAgentPlans?.(agent.principal)) ?? null)
+      const plans = agent === first ? firstPlans : await Promise.race([work.readAgentPlans?.(agent.principal), superseded])
 
       if (!current() || record.manual.includes(agent.principal)) {continue}
       const selection = plans?.selection ?? null
@@ -450,8 +458,8 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, s
 
 /** Tests only. */
 export function resetFirstRunForTests(): void {
-  releaseFallback?.()
-  releaseFallback = undefined
+  supersedeReads?.()
+  supersedeReads = undefined
   pending = undefined
   account = null
   record = { ...EMPTY, manual: [], auto: {} }
