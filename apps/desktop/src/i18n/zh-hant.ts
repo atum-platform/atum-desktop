@@ -1170,6 +1170,7 @@ export const zhHant = defineLocale({
       submit: '開始對話',
       submitting: '儲存中…',
       submitFailed: '無法儲存你的資訊。請再試一次。',
+      schemaChanged: '表單已變更。請檢查各項內容後再提交。',
       close: '關閉'
     },
     connect: {

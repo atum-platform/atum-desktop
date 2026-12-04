@@ -24,6 +24,7 @@ import {
   type AppDescriptor,
   usesContainedAppOnboarding
 } from '../../../shared/app-catalog'
+import { APP_INTAKE_DIRECT_PROFILE, type AppBotIntakeSetup } from '../../../shared/app-intake'
 import { requiresPlatformConnection } from '../../../shared/app-view/protocol'
 import type { MatrixSnapshot } from '../../../shared/matrix'
 import { appOnboardingCopy, appOnboardingTerms } from '../../../shared/matrix-app-onboarding-copy'
@@ -281,21 +282,32 @@ function present(nodes: ReadonlyArray<ReactElement | false | null | undefined | 
  * mistaken for a room invitation.  Main owns both requests; this component
  * receives only the current catalog projection and result states.
  */
-export function AppBotSetupCard({
-  app,
-  snapshot,
-  onReadyChange
-}: {
+interface AppBotSetupCardProps {
   app: AppDescriptor
   snapshot: MatrixSnapshot
   onReadyChange?: (ready: boolean) => void
-}) {
+}
+
+export function AppBotSetupCard(props: AppBotSetupCardProps) {
+  const { app, snapshot } = props
+  const key = JSON.stringify([
+    snapshot.identity?.userId, snapshot.identity?.deviceId, snapshot.roomId,
+    app.app_id, app.app_version_id, app.intake_profile
+  ])
+  return <AppBotSetup key={key} {...props} />
+}
+
+function AppBotSetup({ app, snapshot, onReadyChange }: AppBotSetupCardProps) {
   const { locale } = useI18n()
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)')
   const appearance = matrixDisplayMode(snapshot.displayPreferences?.appearance.value, systemDark)
   const text = copy[locale]
   const bridge = window.atumMatrix.apps
   const [status, setStatus] = useState<AppBotStatus | null>(null)
+  const [directSetup, setDirectSetup] = useState<AppBotIntakeSetup>()
+  const readyLinkKey = directSetup?.state === 'ready' ? directSetup.linkKey : undefined
+  const lastReadyLink = useRef<string | undefined>(undefined)
+  const statusRead = useRef(0)
   const [intake, setIntake] = useState<'idle' | 'checking' | 'required' | 'complete'>('idle')
   const [intakeOpen, setIntakeOpen] = useState(false)
   const [pending, setPending] = useState(false)
@@ -307,37 +319,105 @@ export function AppBotSetupCard({
   const containedCopy = appOnboardingCopy(locale)
   const containedAppCopy = containedOnboarding ? appOnboardingTerms(locale, app.app) : null
   const botAvailable = Boolean(bot)
-  const guestEnabled = bot?.guest_enabled === true
+  const declaredIntake = app.intake_profile !== undefined
+  const directIntake = app.intake_profile === APP_INTAKE_DIRECT_PROFILE
+  const guestEnabled = bot?.guest_enabled === true && !declaredIntake
   const guestText = guestCopy[locale]
   const [guestBoundary, setGuestBoundary] = useState(false)
   const previousGuest = useRef<string | null>(null)
   const refreshedAfterIntake = useRef(false)
   const setupGeneration = useRef(0)
+  const lastCatalogLink = useRef(app.link.state)
+  const [linkReset, setLinkReset] = useState(0)
 
-  const intakeClient = useMemo<Pick<AtumAppSurfaceClient, 'intakeStatus' | 'submitIntake'>>(
+  useEffect(() => {
+    const previous = lastCatalogLink.current
+    lastCatalogLink.current = app.link.state
+
+    // A successful Connect can refresh the catalog after intake has already settled.
+    // Reset the setup only when a previously linked account stops being linked.
+    if (previous === 'linked' && app.link.state !== 'linked') {
+      setLinkReset(value => value + 1)
+    }
+  }, [app.link.state])
+
+  const ownerUserId = snapshot.identity?.userId
+  const ownerDeviceId = snapshot.identity?.deviceId
+  const roomId = snapshot.roomId
+  const intakeTarget = useMemo(() => ({
+    appVersionId: app.app_version_id, profile: app.intake_profile ?? null, locale,
+    ...(ownerUserId && ownerDeviceId ? { owner: { userId: ownerUserId, deviceId: ownerDeviceId } } : {}),
+    ...(roomId ? { roomId } : {})
+  }), [app.app_version_id, app.intake_profile, locale, ownerUserId, ownerDeviceId, roomId])
+
+  const readStatus = useCallback(async () => {
+    if (!bridge) {
+      throw new Error('app_bot_status_invalid')
+    }
+    const ticket = ++statusRead.current
+    const [status, setup] = await Promise.all([
+      bridge.botStatus(app.app_id),
+      directIntake ? bridge.botIntakeSetup(app.app_id, intakeTarget) : undefined
+    ])
+    return { status: parseBotStatus(status), setup, ticket }
+  }, [app.app_id, bridge, directIntake, intakeTarget])
+
+  const applyStatus = useCallback((value: Awaited<ReturnType<typeof readStatus>>) => {
+    if (value.ticket !== statusRead.current) {
+      return false
+    }
+    const nextKey = value.setup?.state === 'ready' ? value.setup.linkKey : undefined
+    if (lastReadyLink.current && lastReadyLink.current !== nextKey) {
+      setupGeneration.current += 1
+      refreshedAfterIntake.current = false
+      setIntake('idle')
+      setIntakeOpen(false)
+      onReadyChange?.(false)
+    }
+    lastReadyLink.current = nextKey
+    setStatus(value.status)
+    setDirectSetup(value.setup)
+    return true
+  }, [onReadyChange])
+
+  const formTarget = useMemo(() => readyLinkKey ? { ...intakeTarget, linkKey: readyLinkKey } : intakeTarget,
+    [intakeTarget, readyLinkKey])
+
+  const intakeClient = useMemo<Pick<AtumAppSurfaceClient, 'intakeStatus' | 'submitIntake' | 'beginIntake' | 'cancelIntake'>>(
     () => ({
-      intakeStatus: async (): Promise<AppSurfaceResult<IntakeStatus>> => {
+      beginIntake: (id, lifetime) => bridge!.botIntakeBegin(id, formTarget, lifetime),
+      cancelIntake: lifetime => bridge!.botIntakeCancel(lifetime),
+      intakeStatus: async (_appId, lifetime): Promise<AppSurfaceResult<IntakeStatus>> => {
         if (!bridge) {
           return { error: 'app_surface_unavailable' }
         }
 
-        const result = await bridge.botIntakeStatus(app.app_id) as AppSurfaceResult<IntakeStatus>
+        const result = await (lifetime
+          ? bridge.botIntakeStatus(app.app_id, formTarget, lifetime)
+          : bridge.botIntakeStatus(app.app_id, formTarget)) as AppSurfaceResult<IntakeStatus>
+        if (isAppSurfaceFailure(result) && result.error === 'app_intake_link_changed') {
+          void readStatus().then(applyStatus, () => {})
+        }
 
         // Older specialists have no intake route. Capability absence means
         // there is nothing to collect, not that an otherwise ready DM broke.
-        return isAppSurfaceFailure(result) && result.error === 'app_surface_absent'
+        return !declaredIntake && isAppSurfaceFailure(result) && result.error === 'app_surface_absent'
           ? { complete: true, fields: [] }
           : result
       },
-      submitIntake: async (_appId, values): Promise<AppSurfaceResult<IntakeStatus>> => {
-        if (!bridge) {
+      submitIntake: async (_appId, values, draft, lifetime): Promise<AppSurfaceResult<IntakeStatus>> => {
+        if (!bridge || !lifetime) {
           return { error: 'app_surface_unavailable' }
         }
 
-        return await bridge.botIntakeSubmit(app.app_id, values) as AppSurfaceResult<IntakeStatus>
+        const result = await bridge.botIntakeSubmit(app.app_id, values, formTarget, draft, lifetime) as AppSurfaceResult<IntakeStatus>
+        if (isAppSurfaceFailure(result) && result.error === 'app_intake_link_changed') {
+          void readStatus().then(applyStatus, () => {})
+        }
+        return result
       }
     }),
-    [app.app_id, bridge]
+    [app.app_id, applyStatus, bridge, declaredIntake, formTarget, readStatus]
   )
 
   const room = snapshot.rooms.find(value => value.id === snapshot.roomId)
@@ -379,14 +459,29 @@ export function AppBotSetupCard({
     onReadyChange?.(false)
     refreshedAfterIntake.current = true
     const generation = setupGeneration.current
-    void bridge.refresh().then(() => {
+    const completedLink = lastReadyLink.current
+    void bridge.refresh().then(async () => {
       if (generation !== setupGeneration.current) {
         return
       }
 
+      if (directIntake) {
+        const latest = await readStatus()
+        if (generation !== setupGeneration.current) {
+          return
+        }
+        applyStatus(latest)
+        if (generation !== setupGeneration.current) {
+          return
+        }
+        if (latest.setup?.state !== 'ready' || latest.setup.linkKey !== completedLink) {
+          throw new Error('app_intake_link_changed')
+        }
+      }
+
       setIntake('complete')
       onReadyChange?.(true)
-    }, () => {
+    }).catch(() => {
       if (generation !== setupGeneration.current) {
         return
       }
@@ -395,7 +490,7 @@ export function AppBotSetupCard({
       setIntake('idle')
       setFailed(true)
     })
-  }, [bridge, onReadyChange])
+  }, [applyStatus, bridge, directIntake, onReadyChange, readStatus])
 
   const readIntake = useCallback(async () => {
     const generation = setupGeneration.current
@@ -424,7 +519,9 @@ export function AppBotSetupCard({
       }
 
       setIntake('required')
-      setIntakeOpen(true)
+      if (!directIntake) {
+        setIntakeOpen(true)
+      }
     } catch {
       if (generation !== setupGeneration.current) {
         return
@@ -433,14 +530,15 @@ export function AppBotSetupCard({
       setIntake('idle')
       setFailed(true)
     }
-  }, [app.app_id, finishIntake, intakeClient, onReadyChange])
+  }, [app.app_id, directIntake, finishIntake, intakeClient, onReadyChange])
 
   useEffect(() => {
     let live = true
-    const generation = setupGeneration.current + 1
-    setupGeneration.current = generation
+    setupGeneration.current += 1
     refreshedAfterIntake.current = false
+    lastReadyLink.current = undefined
     setStatus(null)
+    setDirectSetup(undefined)
     setIntake('idle')
     setIntakeOpen(false)
     setFailed(false)
@@ -453,13 +551,9 @@ export function AppBotSetupCard({
     let timer: ReturnType<typeof setTimeout> | undefined
 
     const read = (attempt: number) => {
-      void bridge.botStatus(app.app_id).then(value => {
+      void readStatus().then(value => {
         if (live) {
-          try {
-            setStatus(parseBotStatus(value))
-          } catch {
-            setFailed(true)
-          }
+          applyStatus(value)
         }
       }, () => {
         if (!live) {
@@ -482,16 +576,17 @@ export function AppBotSetupCard({
       live = false
       clearTimeout(timer)
 
-      if (setupGeneration.current === generation) {
-        setupGeneration.current += 1
-      }
+      setupGeneration.current += 1
+      statusRead.current += 1
     }
-  }, [app.app_id, botAvailable, bridge, onReadyChange, snapshot.state])
+  }, [applyStatus, botAvailable, bridge, linkReset, onReadyChange, readStatus, snapshot.state])
 
   const consentAccepted =
     status?.consent.state === 'accepted' && status.consent.disclosure_version === shownDisclosureVersion
 
-  const linked = app.link.mode === 'none' || (status?.link.state === 'linked' && status.link.ready && status.link.available)
+  const linked = directIntake
+    ? directSetup?.state === 'ready'
+    : app.link.mode === 'none' || (status?.link.state === 'linked' && status.link.ready && status.link.available)
   const guestState = appBotGuestState(bot, status)
   const guestReady = guestEnabled && appBotGuestReady(status, shownDisclosureVersion)
   const guestMode = guestEnabled && !linked
@@ -513,10 +608,12 @@ export function AppBotSetupCard({
   // What the platform says about that link getting ready; unknown until main reads the link.
   const readiness = snapshotLinked ? link?.connection?.readiness : undefined
   // Linked, but the app is still being set up for this account (provider delivery).
-  const readying = consentAccepted && !linked && (status?.link.state === 'linked' || snapshotLinked)
+  const readying = consentAccepted && !linked && (directIntake
+    ? directSetup?.state === 'waiting'
+    : status?.link.state === 'linked' || snapshotLinked)
   // A link that will not settle by itself: the app is not available, or its delivery is missing
   // or dead-lettered. A fresh link is how it recovers, so Connect is offered again at once.
-  const recover = readying && (status?.link.available === false || readiness === 'unavailable')
+  const recover = !directIntake && readying && (status?.link.available === false || readiness === 'unavailable')
   const [readyLooks, setReadyLooks] = useState(0)
   const [readyWaited, setReadyWaited] = useState(0)
   const readyGaveUp = readyWaited >= READY_WAIT_MS
@@ -527,7 +624,7 @@ export function AppBotSetupCard({
   // While the platform says pending, Connect is never offered again: a second link would not
   // make the first delivery arrive sooner. After the wait it is offered only if the platform
   // no longer says pending (for instance a read that could not tell).
-  const holdConnect = readying && !recover && (!readyGaveUp || readiness === 'pending')
+  const holdConnect = directIntake ? directSetup?.state !== 'connect' : readying && !recover && (!readyGaveUp || readiness === 'pending')
   // The linked Connect flow's own controls and lines (waiting, connecting, failed, Connect).
   // A guest turn never runs this flow: connecting an account is an optional, separate action.
   const flow = !guestEnabled && consentAccepted && !linked && !holdConnect
@@ -580,13 +677,9 @@ export function AppBotSetupCard({
     }
 
     let live = true
-    void bridge.botStatus(app.app_id).then(value => {
+    void readStatus().then(value => {
       if (live) {
-        try {
-          setStatus(parseBotStatus(value))
-        } catch {
-          setFailed(true)
-        }
+        applyStatus(value)
       }
     }, () => {
       if (live) {
@@ -597,7 +690,7 @@ export function AppBotSetupCard({
     return () => {
       live = false
     }
-  }, [app.app_id, botAvailable, bridge, linkPhase, linkedNow])
+  }, [applyStatus, botAvailable, bridge, linkPhase, linkedNow, readStatus])
 
   // A link the app is still readying settles by itself: keep looking, further apart each time.
   // Each look has main read the link (its readiness lands in the snapshot), then the bot.
@@ -614,10 +707,10 @@ export function AppBotSetupCard({
         await bridge.connection(app.app_id, 'read').catch(() => {})
 
         try {
-          const value = parseBotStatus(await bridge.botStatus(app.app_id))
+          const value = await readStatus()
 
           if (live) {
-            setStatus(value)
+            applyStatus(value)
           }
         } catch {
           // The next look, or Check again, recovers.
@@ -634,15 +727,43 @@ export function AppBotSetupCard({
       live = false
       clearTimeout(timer)
     }
-  }, [app.app_id, botAvailable, bridge, readyLooks, waitingOnReady])
+  }, [app.app_id, applyStatus, botAvailable, bridge, readStatus, readyLooks, waitingOnReady])
+
+  // The catalog can remain linked across a relink from another device.
+  // While this chat is visible, re-read the authoritative setup identity.
+  useEffect(() => {
+    if (!directIntake || !readyLinkKey) {
+      return
+    }
+    let live = true
+    let pending = false
+    const recheck = () => {
+      if (pending || document.visibilityState === 'hidden') {
+        return
+      }
+      pending = true
+      void readStatus().then(value => {
+        if (live) {
+          applyStatus(value)
+        }
+      }, () => {}).finally(() => { pending = false })
+    }
+    const timer = setInterval(recheck, 20_000)
+    window.addEventListener('focus', recheck)
+    return () => {
+      live = false
+      clearInterval(timer)
+      window.removeEventListener('focus', recheck)
+    }
+  }, [applyStatus, directIntake, readStatus, readyLinkKey])
 
   useEffect(() => {
-    if (!bridge || !bot || !consentAccepted || !linked) {
+    if (!bridge || !bot || !consentAccepted || !linked || (declaredIntake && !directIntake)) {
       return
     }
 
     void readIntake()
-  }, [botAvailable, bridge, consentAccepted, linked, readIntake])
+  }, [botAvailable, bridge, consentAccepted, declaredIntake, directIntake, linked, readIntake])
 
   if (!bridge || !bot) {
     return null
@@ -659,7 +780,7 @@ export function AppBotSetupCard({
   const botApp = { ...app, bot }
 
   // A disclosure this Atum has no words for cannot be agreed to here: the dialog says to update, with nothing to press.
-  if (!consentAccepted && bot.disclosure_version !== shownDisclosureVersion) {
+  if ((declaredIntake && !directIntake) || (!consentAccepted && bot.disclosure_version !== shownDisclosureVersion)) {
     return <AppStartDialog app={botApp} appearance={appearance} line={text.update(bot.display_name)} lineProps={{ 'data-app-bot-update': true }} />
   }
 
@@ -675,7 +796,7 @@ export function AppBotSetupCard({
         await bridge.connection(app.app_id, 'read').catch(() => {})
       }
 
-      setStatus(parseBotStatus(await bridge.botStatus(app.app_id)))
+      applyStatus(await readStatus())
     } catch {
       setFailed(true)
     } finally {
@@ -684,12 +805,25 @@ export function AppBotSetupCard({
   }
 
   const accept = async () => {
+    const generation = setupGeneration.current
     setPending(true); setFailed(false)
 
     try {
       const accepted = parseBotStatus(await bridge.botConsent(app.app_id, shownDisclosureVersion, locale))
 
-      if (guestEnabled) {
+      if (directIntake) {
+        if (generation !== setupGeneration.current) {
+          return
+        }
+        setDetailsOpen(false)
+        const current = await readStatus()
+        if (generation !== setupGeneration.current) {
+          return
+        }
+        if (applyStatus(current) && current.setup?.state === 'connect') {
+          await bridge.connection(app.app_id, 'begin', { autoConfirm: true })
+        }
+      } else if (guestEnabled) {
         // Start/Resume accepts the same disclosure and prepares the installation in
         // one platform call. No provider login and no account link is implied.
         const current = parseBotStatus(await bridge.botStatus(app.app_id))
@@ -756,7 +890,7 @@ export function AppBotSetupCard({
 
   const retry = () => {
     // A link that is still getting ready is looked at again, never linked a second time.
-    if (!status || (readying && !recover) || (guestEnabled && guestState === 'unavailable')) {
+    if (!status || (directIntake && !directSetup) || (readying && !recover) || (guestEnabled && guestState === 'unavailable')) {
       void refreshStatus()
     } else if (guestEnabled) {
       void (guestState === 'start_required' ? accept() : refreshStatus())
@@ -783,7 +917,7 @@ export function AppBotSetupCard({
     guestEnabled && pending && guestMode && !guestReady && (
       <p className={textClass} data-app-bot-guest="starting" key="guest-starting">{guestText.starting}</p>
     ),
-    consentAccepted && linked && intake === 'checking' && !catalogReady && (
+    consentAccepted && linked && intake === 'checking' && (directIntake || !catalogReady) && (
       <p className={textClass} key="checking">{containedOnboarding ? containedCopy.checking : text.checking}</p>
     ),
     waitingOnReady && (
@@ -819,7 +953,7 @@ export function AppBotSetupCard({
     // Both ways of agreeing are this one button: it records consent to the disclosure the sheet below
     // shows (`accept`), and goes on to start a guest chat, or a self-confirming account link.
     needsConsent && (
-      <Button disabled={pending} key="start" onClick={() => void accept()} size="lg" type="button">{text.startChat}</Button>
+      <Button disabled={pending} key="start" onClick={() => directIntake ? setDetailsOpen(true) : void accept()} size="lg" type="button">{text.startChat}</Button>
     ),
     flow && (!linkPhase || linkPhase === 'idle' || linkPhase === 'failed') && (
       <Button disabled={pending} key="connect" onClick={() => void connect()} size="lg" type="button">{containedOnboarding ? text.startChat : text.connect}</Button>
@@ -901,6 +1035,9 @@ export function AppBotSetupCard({
               {terms.map(term => <li key={term}>{term}</li>)}
             </ol>
             <DialogFooter>
+              {directIntake && (
+                <Button disabled={pending} onClick={() => void accept()} type="button">{text.startChat}</Button>
+              )}
               <Button onClick={() => setDetailsOpen(false)} type="button" variant="secondary">{containedCopy.close}</Button>
             </DialogFooter>
           </DialogContent>
@@ -912,7 +1049,7 @@ export function AppBotSetupCard({
         client={intakeClient}
         onComplete={finishIntake}
         onOpenChange={setIntakeOpen}
-        open={intakeOpen}
+        open={intakeOpen && consentAccepted && linked}
       />
     </>
   )

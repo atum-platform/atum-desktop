@@ -2592,7 +2592,7 @@ function MatrixComposer({
   const composing = useRef(false)
   const [result, setResult] = useState<MatrixInvocationResult | null>(null)
   const [recipient, setRecipient] = useState('')
-  const [botSetupReady, setBotSetupReady] = useState<{ appId: string; ready: boolean } | null>(null)
+  const [botSetupReady, setBotSetupReady] = useState<{ appId: string; scope: string; ready: boolean } | null>(null)
   const [taskStatus, setTaskStatus] = useState<'checking' | 'idle' | 'ready' | 'unavailable'>('idle')
   const [taskNotice, setTaskNotice] = useState<'files_unavailable' | 'delivery_unknown' | null>(null)
   const composer = useRef<ComposerRuntime | null>(null)
@@ -2949,7 +2949,14 @@ function MatrixComposer({
   // for legacy hosted apps and the owner's local assistants.
   const selectableAppRecipients = legacyAppRecipients
 
-  const recipientBot = snapshot.apps?.apps.find(app => app.app_id === recipient)?.bot ?? null
+  const recipientApp = snapshot.apps?.apps.find(app => app.app_id === recipient)
+  const recipientBot = recipientApp?.bot ?? null
+  const directIntakeApp = !threadRootId && room.direct
+    ? snapshot.apps?.apps.find(app => app.app_id === directBotId && app.intake_profile !== undefined)
+    : undefined
+  const setupScope = JSON.stringify([snapshot.identity?.userId, snapshot.identity?.deviceId, room.id,
+    recipientApp?.app_version_id, recipientApp?.intake_profile])
+  const setupReady = botSetupReady?.appId === recipient && botSetupReady.scope === setupScope && botSetupReady.ready
   const recipientBotParticipant = botRecipients.find(app => app.appId === recipient)
 
   const appReady =
@@ -2958,14 +2965,16 @@ function MatrixComposer({
       ? Boolean(
           recipientBotParticipant?.joined &&
           (botApiRoom
-            ? true
+            ? !directIntakeApp || setupReady
             : room.direct
-              ? botSetupReady?.appId === recipient && botSetupReady.ready
+              ? setupReady
               : recipientBotParticipant.ready)
         )
       : appRecipients.some(app => app.appId === recipient && app.ready))
 
-  const onBotSetupReady = useCallback((ready: boolean) => setBotSetupReady({ appId: recipient, ready }), [recipient])
+  const onBotSetupReady = useCallback(
+    (ready: boolean) => setBotSetupReady({ appId: recipient, scope: setupScope, ready }), [recipient, setupScope]
+  )
   const recipientRoom = useRef('')
   const recipientViewer = snapshot.identity?.userId ?? ''
   const recipientRoomId = room.id
@@ -3240,7 +3249,7 @@ function MatrixComposer({
     file: File | null,
     { task = true, reply, echoId }: { task?: boolean; reply?: MatrixMessage; echoId?: string } = {}
   ): Promise<boolean> => {
-    if (!body.trim() && !file) {
+    if ((!body.trim() && !file) || (directIntakeApp && !appReady)) {
       return false
     }
 
@@ -4052,9 +4061,9 @@ function MatrixComposer({
     <AssistantRuntimeProvider runtime={runtime}>
       <MatrixComposerRuntimeRef initialText={initialDraft || undefined} target={composer} />
       <MatrixStoreDraftSeed roomId={threadRootId ? `${room.id}#${threadRootId}` : room.id} />
-      {!botApiRoom && recipient && snapshot.apps?.apps.find(app => app.app_id === recipient)?.bot && (
+      {recipientApp?.bot && (!botApiRoom || directIntakeApp?.app_id === recipient) && (
         <AppBotSetupCard
-          app={snapshot.apps.apps.find(app => app.app_id === recipient)!}
+          app={recipientApp}
           onReadyChange={onBotSetupReady}
           snapshot={snapshot}
         />

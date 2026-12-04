@@ -337,6 +337,7 @@ export const zh = defineLocale({
       submit: '开始对话',
       submitting: '正在保存…',
       submitFailed: '信息保存失败。请重试。',
+      schemaChanged: '表单已更改。请检查各项内容后再提交。',
       close: '关闭'
     },
     connect: {

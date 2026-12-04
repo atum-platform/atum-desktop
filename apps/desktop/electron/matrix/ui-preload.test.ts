@@ -142,17 +142,29 @@ describe('Matrix UI preload window appearance', () => {
 })
 
 describe('Matrix UI preload app-bot intake', () => {
-  it('forwards only the catalog app id and declared field values on fixed operations', async () => {
+  it('forwards catalog metadata, draft identity and declared field values on fixed operations', async () => {
     electron.invoke.mockClear()
     const apps = bridge().apps!
     const appId = '00000000-0000-4000-8000-11e594f48195'
 
-    await apps.botIntakeStatus(appId)
-    await apps.botIntakeSubmit(appId, { preferred_name: 'Minh' })
+    const intakeTarget = {
+      appVersionId: appId, profile: 'atum.app-intake-direct/1', locale: 'vi',
+      owner: { userId: '@owner:test', deviceId: 'TEST' }
+    }
+    const intakeDraft = { schemaRevision: 'revision-1', sessionId: appId }
+    const intakeLifetime = appId
+    await apps.botIntakeSetup(appId, intakeTarget)
+    await apps.botIntakeBegin(appId, intakeTarget, intakeLifetime)
+    await apps.botIntakeStatus(appId, intakeTarget, intakeLifetime)
+    await apps.botIntakeSubmit(appId, { preferred_name: 'Minh' }, intakeTarget, intakeDraft, intakeLifetime)
+    await apps.botIntakeCancel(intakeLifetime)
 
     expect(electron.invoke.mock.calls).toEqual([
-      ['matrix:ui', { kind: 'appBotIntakeStatus', appId }],
-      ['matrix:ui', { kind: 'appBotIntakeSubmit', appId, values: { preferred_name: 'Minh' } }]
+      ['matrix:ui', { kind: 'appBotIntakeSetup', appId, intakeTarget }],
+      ['matrix:ui', { kind: 'appBotIntakeBegin', appId, intakeTarget, intakeLifetime }],
+      ['matrix:ui', { kind: 'appBotIntakeStatus', appId, intakeTarget, intakeLifetime }],
+      ['matrix:ui', { kind: 'appBotIntakeSubmit', appId, values: { preferred_name: 'Minh' }, intakeTarget, intakeDraft, intakeLifetime }],
+      ['matrix:ui', { kind: 'appBotIntakeCancel', intakeLifetime }]
     ])
   })
 
