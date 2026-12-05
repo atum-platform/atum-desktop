@@ -67,6 +67,20 @@ export function snapshotForRoom(snapshot: MatrixSnapshot): MatrixSnapshot {
 }
 
 /**
+ * The user the room's own agent answers as: its roster row by principal (a secondary or cloud agent
+ * such as Luna), else the singular assistant. Typing and Stop read this, so they follow the agent
+ * that actually answers this chat rather than the default one.
+ */
+export function roomAgentUserId(
+  snapshot: Pick<MatrixSnapshot, 'agents' | 'assistant'>,
+  room: Pick<MatrixRoom, 'agentPrincipal'>
+): string | undefined {
+  const agent = room.agentPrincipal ? snapshot.agents?.find(each => each.principal === room.agentPrincipal) : undefined
+
+  return agent?.userId ?? snapshot.assistant?.userId
+}
+
+/**
  * The room's own assistant readiness: its roster row (by principal, else by the chat's assistant user),
  * else the singular primary state. In a multi-agent account a message's in-place Retry waits on the
  * assistant that answers this room, not on the default one.

@@ -513,6 +513,7 @@ import {
   primaryAgent,
   roomAgentActivity,
   roomAgentHermes,
+  roomAgentUserId,
   snapshotForRoom
 } from './room-agent'
 import { RoomUpgradeBand } from './room-upgrade-band'
@@ -4139,7 +4140,7 @@ function MatrixComposer({
     room.assistant &&
     matrixAgentTyping({
       roomId: room.id,
-      agentId: snapshot.assistant?.userId,
+      agentId: roomAgentUserId(snapshot, room),
       typing: snapshot.typing,
       turns: snapshot.localTurns,
       running: snapshot.hermesActivity?.roomId === room.id && snapshot.hermesActivity.state === 'running'
@@ -6445,7 +6446,7 @@ function Conversation({
     room.assistant &&
     matrixAgentTyping({
       roomId: room.id,
-      agentId: snapshot.assistant?.userId,
+      agentId: roomAgentUserId(snapshot, room),
       typing: snapshot.typing,
       turns: snapshot.localTurns,
       // This room's run only: the agent-wide running flag is also up for the launch's model
