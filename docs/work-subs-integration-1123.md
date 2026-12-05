@@ -1,5 +1,15 @@
 # Desktop Work subscriptions assembly — 2026-11-23
 
+## Model Picker plan consent (2026-12-05)
+
+REQ-PROTON-LEAK-01 Slice 3 tracks scheduled use of connected Work plans selected in the assistant Model Picker. The Desktop change is built locally and awaits review and release.
+
+After the platform saves a Codex, Claude or Antigravity selection, Desktop reads the plan consent record. A first grant names the selected assistant and this Mac when its plan fact is connected, and includes scheduled use. An active grant gains only missing coverage and retains its existing assistants, Macs and scheduled-use setting. The owner consent service accepts `agents: "all"`, so adding a Mac keeps all-owner scope. OpenCode Go and first-run selections keep their existing consent flows.
+
+An off record with a grant timestamp, revoke timestamp or nonzero revision stays off. Desktop serializes consent changes for the same plan locally, and returns the saved selection if a consent call fails. The platform consent write has no revision precondition. An overlapping write from another client can still race with this read and update, so enforcing revocation precedence across clients requires a conditional platform write.
+
+Local verification covers the picker IPC and platform request, first-run and Connect behavior, recorded revocations, all-owner and named grants, concurrent selections, and consent service failures. The focused Vitest run passed 316 tests across seven files. Review and installed-app verification are pending.
+
 Owner request: “Subs still don't work … no way for me to connect my subs”; “re-architect the connections setup … account level”; “make things work first”. State: assembly in progress, not live. Local-only lane; no push, PR, CI, deployment, credentials, or nested agents.
 
 Base: origin/main 9259f675. Existing implementation is adopted through the requested branch merges, rather than adding another connection or relay layer.

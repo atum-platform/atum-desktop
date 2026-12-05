@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { MATRIX_WORK_IPC, type MatrixWorkGuest, type MatrixWorkProjection, WORK_STARTUP_PLAN_WAIT_MS } from '../../../shared/matrix-work'
+import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 import type { OwnerViewPort } from '../session/pairing'
 import type { OpenOwnerView } from '../session/session'
 import type { WorkIncarnation } from '../sidecar/process'
 
 import { registerMatrixWorkIpc } from './ipc'
-import type { WorkConsentRecord } from './plan-contract'
+import type { WorkConsentRecord, WorkSubscriptionState } from './plan-contract'
 import { projectWorkConsent } from './projection'
 import { WorkSurface, type WorkSurfaceOptions, type WorkSurfaceParts } from './surface'
 
@@ -936,6 +937,163 @@ describe('WorkSurface: native Connect and account consent', () => {
     await expect(surface.readPlanConsent()).rejects.toThrow('roster_offline')
     await expect(surface.readPlanConsent()).resolves.toMatchObject({ state: 'off', eligible: [] })
     surface.attach(undefined)
+  })
+})
+
+describe('WorkSurface: Model Picker consent', () => {
+  const principal = '00000000-0000-4000-8000-00000000b001'
+  const otherAgent = '00000000-0000-4000-8000-00000000b002'
+  const mac = '00000000-0000-4000-8000-00000000a001'
+  const otherMac = '00000000-0000-4000-8000-00000000a002'
+  const off: WorkConsentRecord = { provider: 'codex', state: 'off', agents: [], devices: [], alsoWhenScheduled: false, revision: 0 }
+
+  const on: WorkConsentRecord = {
+    ...off, state: 'on', agents: [otherAgent], devices: [otherMac], alsoWhenScheduled: true, revision: 1, grantedAt: 1
+  }
+
+  function picker(record: WorkConsentRecord, status: WorkSubscriptionState['facts'][number]['status'] = 'connected') {
+    const { provider: plan } = record
+    const selection = { provider: 'atum-work' as const, plan, model: 'test-model', revision: 1 }
+    const select = vi.fn(async () => selection)
+
+    const snapshot: WorkSubscriptionState = {
+      issuedAt: 2, consent: record, facts: [{ deviceServiceId: mac, provider: plan, status }]
+    }
+
+    const consent = {
+      read: vi.fn(async () => snapshot),
+      set: vi.fn<NonNullable<WorkSurfaceParts['consent']>['set']>(async input => ({ ...on, ...input, provider: plan })),
+      revoke: vi.fn(async () => ({ ...record, state: 'off' as const, revision: 2, revokedAt: 2 }))
+    }
+
+    const { parts, surface } = harness({ relay: { readPlans: vi.fn(), select }, consent, deviceServiceId: () => mac })
+    surface.attach(parts)
+
+    return { surface, consent, select, selection, snapshot, pick: () => surface.selectRelay(principal, selection.model, plan) }
+  }
+
+  it.each<WorkRelayPlan>(['codex', 'antigravity', 'claude'])('grants first use of %s for the selected assistant and this Mac', async provider => {
+    const { pick, selection, consent } = picker({ ...off, provider })
+
+    await expect(pick()).resolves.toEqual(selection)
+    expect(consent.read).toHaveBeenCalledExactlyOnceWith(provider)
+    expect(consent.set).toHaveBeenCalledExactlyOnceWith({ provider, agents: [principal], devices: [mac], alsoWhenScheduled: true })
+  })
+
+  it.each([{ revokedAt: 2 }, { grantedAt: 1 }, { revision: 1 }])('leaves consent off when the record has prior history (%j)', async history => {
+    const { pick, selection, consent } = picker({ ...off, ...history })
+
+    await expect(pick()).resolves.toEqual(selection)
+    expect(consent.set).not.toHaveBeenCalled()
+  })
+
+  it('keeps an all-owner grant that already names this Mac', async () => {
+    const { pick, consent } = picker({ ...on, agents: 'all', devices: [mac, otherMac] })
+
+    await pick()
+    expect(consent.set).not.toHaveBeenCalled()
+  })
+
+  it('adds a connected Mac without narrowing all-owner scope', async () => {
+    const { pick, consent } = picker({ ...on, agents: 'all' })
+
+    await pick()
+    expect(consent.set).toHaveBeenCalledExactlyOnceWith({ provider: 'codex', agents: 'all', devices: [otherMac, mac], alsoWhenScheduled: true })
+  })
+
+  it.each([
+    { agents: [otherAgent], devices: [otherMac] },
+    { agents: [otherAgent], devices: [otherMac, mac] },
+    { agents: [otherAgent, principal], devices: [otherMac] }
+  ])('adds missing coverage while preserving named assistants and Macs (%j)', async scope => {
+    const { pick, consent } = picker({ ...on, ...scope })
+
+    await pick()
+    expect(consent.set).toHaveBeenCalledExactlyOnceWith({
+      provider: 'codex', agents: [otherAgent, principal], devices: [otherMac, mac], alsoWhenScheduled: true
+    })
+  })
+
+  it('preserves an active grant’s scheduled-use setting when adding coverage', async () => {
+    const { pick, consent } = picker({ ...on, alsoWhenScheduled: false })
+
+    await pick()
+    expect(consent.set).toHaveBeenCalledExactlyOnceWith({
+      provider: 'codex', agents: [otherAgent, principal], devices: [otherMac, mac], alsoWhenScheduled: false
+    })
+  })
+
+  it('leaves consent off when this Mac has no connected plan', async () => {
+    const { pick, selection, consent } = picker(off, 'disconnected')
+
+    await expect(pick()).resolves.toEqual(selection)
+    expect(consent.set).not.toHaveBeenCalled()
+  })
+
+  it('leaves OpenCode Go and first-run consent to their existing paths', async () => {
+    const go = picker({ ...off, provider: 'opencode-go' })
+    const firstRun = picker(off)
+
+    await go.pick()
+    await firstRun.surface.selectRelay(principal, firstRun.selection.model, 'codex', undefined, 0)
+    expect(go.consent.read).not.toHaveBeenCalled()
+    expect(firstRun.consent.read).not.toHaveBeenCalled()
+  })
+
+  it.each(['read', 'set'] as const)('returns the saved selection when consent %s fails', async operation => {
+    const { pick, selection, consent } = picker(off)
+    consent[operation].mockRejectedValueOnce(new Error('offline'))
+
+    await expect(pick()).resolves.toEqual(selection)
+  })
+
+  it('does not attempt consent if the selection is refused', async () => {
+    const { pick, select, consent } = picker(off)
+    select.mockRejectedValueOnce(new Error('device_services_403'))
+
+    await expect(pick()).rejects.toThrow('device_services_403')
+    expect(consent.read).not.toHaveBeenCalled()
+  })
+
+  it('keeps Stop using in order with an in-flight picker grant', async () => {
+    const { pick, surface, consent, snapshot } = picker(off)
+    let finishRead!: (value: WorkSubscriptionState) => void
+    consent.read.mockReturnValueOnce(new Promise(resolve => {finishRead = resolve}))
+
+    const picking = pick()
+    await vi.waitFor(() => expect(consent.read).toHaveBeenCalledOnce())
+    const revoking = surface.revokePlanConsent()
+    expect(consent.revoke).not.toHaveBeenCalled()
+    finishRead(snapshot)
+
+    await picking
+    await expect(revoking).resolves.toEqual({ state: 'off' })
+    expect(consent.set).toHaveBeenCalledBefore(consent.revoke)
+  })
+
+  it('keeps both assistants when two selections extend the same plan concurrently', async () => {
+    const { pick, surface, selection, consent, snapshot } = picker(off)
+    let record = snapshot.consent
+    consent.read.mockImplementation(async () => ({ ...snapshot, consent: record }))
+    consent.set.mockImplementation(async input => (record = { ...on, ...input }))
+
+    await Promise.all([pick(), surface.selectRelay(otherAgent, selection.model, 'codex')])
+
+    expect(record.agents).toEqual([principal, otherAgent])
+    expect(record.devices).toEqual([mac])
+    expect(record.alsoWhenScheduled).toBe(true)
+  })
+
+  it('drops the consent write when the owner changes while the read is in flight', async () => {
+    const { pick, surface, consent, snapshot } = picker(off)
+    consent.read.mockImplementationOnce(async () => {
+      surface.attach(undefined)
+
+      return snapshot
+    })
+
+    await pick()
+    expect(consent.set).not.toHaveBeenCalled()
   })
 })
 
