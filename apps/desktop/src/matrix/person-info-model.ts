@@ -336,7 +336,9 @@ async function slot<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-function readThumbnail(roomId: string, eventId: string): Promise<string | null> {
+/** A photo's or video's picture by room and event, through the shared in-memory cache: a `data:` URL, or
+ * null when it has none. A failed read is not remembered, so asking again retries. */
+export function readThumbnail(roomId: string, eventId: string): Promise<string | null> {
   const key = `${roomId}\u0000${eventId}`
 
   if (thumbnails.has(key)) {

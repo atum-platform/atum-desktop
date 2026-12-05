@@ -1,16 +1,20 @@
-import { useEffect, useState } from 'react'
+import { type CSSProperties, useEffect, useRef, useState } from 'react'
 
-import { ArrowUpRight, Pin } from '@/lib/icons'
+import { ImageActionButton, ImageLightbox, type ImageLightboxStatus } from '@/components/chat/zoomable-image'
+import { useI18n } from '@/i18n'
+import { ArrowUpRight, Pin, Play, Spinner } from '@/lib/icons'
 
 import type { MatrixMessage, MatrixRoom } from '../../shared/matrix'
 import { isTeamSpaceRoom } from '../../shared/matrix-company-channel-room'
-import { matrixGeoPoint } from '../../shared/matrix-rich-content'
+import { matrixGeoPoint, type MatrixRichMessage } from '../../shared/matrix-rich-content'
 
-import { MatrixFileSave } from './message-actions'
+import { photoFit } from './assistant-card/photo'
+import { MatrixFileCard, MatrixFileSave } from './message-actions'
+import { readThumbnail } from './person-info-model'
 import { MatrixPollRow } from './poll/row'
 import { type RichContentCopy, useRichContentCopy } from './rich-content-copy'
 import { runMatrixCommand } from './text-document-actions'
-import { MatrixVoicePlayer } from './voice-note/player'
+import { MatrixVoicePlayer, voiceTime } from './voice-note/player'
 
 async function loadMedia(roomId: string, eventId: string, mime: string) {
   const bytes = await runMatrixCommand({ kind: 'download', roomId, eventId, inline: true })
@@ -55,6 +59,382 @@ function MatrixSticker({ body, eventId, roomId, mime }: {
   return src
     ? <img alt={body} className="max-h-40 max-w-40 object-contain" onError={() => setSrc(undefined)} src={src} />
     : <span>{body}</span>
+}
+
+/** Decrypted bytes as a `data:` URL: the Matrix window's CSP paints `data:` images, never `blob:`
+ * (main.ts `img-src 'self' data: atum-look:`). */
+function blobDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+
+    reader.onload = () =>
+      typeof reader.result === 'string' && reader.result.startsWith('data:')
+        ? resolve(reader.result)
+        : reject(new Error('matrix_file_unavailable'))
+    reader.onerror = () => reject(new Error('matrix_file_unavailable'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+const MEDIA_EDGE = 320
+const MEDIA_MIN_WIDTH = 120
+
+/** The frame a photo or video takes before its picture arrives, from the event's own size, so
+ * nothing below it moves when it loads. */
+function mediaFrame(width: number | undefined, height: number | undefined, fallback: string): CSSProperties {
+  if (!width || !height) {
+    return { aspectRatio: fallback, maxWidth: '100%', width: MEDIA_EDGE }
+  }
+
+  const fit = photoFit(width, height, MEDIA_EDGE)
+
+  return { aspectRatio: `${width} / ${height}`, maxWidth: '100%', width: Math.max(MEDIA_MIN_WIDTH, fit.width) }
+}
+
+type MediaLoad = { state: 'loading' } | { state: 'ready'; url: string } | { state: 'error' }
+
+/** A photo or video that could not load: said in place, with Try again and Save (never a blank box). */
+function MatrixMediaUnavailable({
+  label,
+  message,
+  retry,
+  retryLabel,
+  save
+}: {
+  label: string
+  message: MatrixMessage
+  retry(): void
+  retryLabel: string
+  save?: () => void
+}) {
+  return (
+    <div className="flex max-w-80 flex-col gap-1" data-matrix-media="unavailable">
+      <MatrixFileCard
+        action={save ? <MatrixFileSave name={message.body} onSave={save} /> : undefined}
+        name={message.body}
+        size={message.attachmentSize}
+      />
+      <div className="flex items-center gap-2 px-1 text-(length:--atum-t-label) text-(--atum-ink-muted)">
+        <span className="min-w-0 flex-1" role="status">{label}</span>
+        <button
+          className="shrink-0 rounded-(--ak-r-md) px-2 py-0.5 font-medium text-(--atum-ink) hover:bg-(--atum-sunk) focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
+          onClick={retry}
+          type="button"
+        >
+          {retryLabel}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** One photo in the chat: its thumbnail in a frame sized from the event, opening the full picture
+ * in the shared lightbox. Every picture is a decrypted `data:` URL. */
+function MatrixPhotoBubble({
+  message,
+  rich,
+  roomId,
+  save
+}: {
+  message: MatrixMessage
+  rich: Extract<MatrixRichMessage, { kind: 'image' }>
+  roomId: string
+  save?: () => void
+}) {
+  const copy = useRichContentCopy()
+  const imageCopy = useI18n().t.desktop
+  const [attempt, setAttempt] = useState(0)
+  const [thumb, setThumb] = useState<MediaLoad>({ state: 'loading' })
+  const [full, setFull] = useState<MediaLoad>({ state: 'loading' })
+  const [fullAttempt, setFullAttempt] = useState(0)
+  const [open, setOpen] = useState(false)
+  const fullReady = full.state === 'ready'
+  const label = message.body.trim() || copy.openPhoto
+
+  // The thumbnail (encrypted `thumbnail_file`, a small encrypted original, or the server's scaled
+  // plain picture); a photo with none shows its full bytes instead.
+  useEffect(() => {
+    let live = true
+
+    setThumb({ state: 'loading' })
+    void readThumbnail(roomId, message.id)
+      .then(async url => {
+        if (url) {
+          return { url, full: false }
+        }
+
+        return { url: await blobDataUrl(await loadMedia(roomId, message.id, rich.mimeType)), full: true }
+      })
+      .then(
+        value => {
+          if (!live) {
+            return
+          }
+
+          setThumb({ state: 'ready', url: value.url })
+
+          if (value.full) {
+            setFull({ state: 'ready', url: value.url })
+          }
+        },
+        () => live && setThumb({ state: 'error' })
+      )
+
+    return () => {
+      live = false
+    }
+  }, [attempt, message.id, rich.mimeType, roomId])
+
+  // The full picture, only once the lightbox opens; the thumbnail stays on screen meanwhile.
+  useEffect(() => {
+    if (!open || fullReady) {
+      return
+    }
+
+    let live = true
+
+    setFull({ state: 'loading' })
+    loadMedia(roomId, message.id, rich.mimeType)
+      .then(blobDataUrl)
+      .then(
+        url => live && setFull({ state: 'ready', url }),
+        () => live && setFull({ state: 'error' })
+      )
+
+    return () => {
+      live = false
+    }
+  }, [fullAttempt, fullReady, message.id, open, rich.mimeType, roomId])
+
+  const frame = mediaFrame(rich.width, rich.height, '4 / 3')
+
+  if (thumb.state === 'error') {
+    return (
+      <MatrixMediaUnavailable
+        label={copy.photoUnavailable}
+        message={message}
+        retry={() => setAttempt(count => count + 1)}
+        retryLabel={copy.mediaRetry}
+        save={save}
+      />
+    )
+  }
+
+  if (thumb.state === 'loading') {
+    return (
+      <span
+        aria-hidden
+        className="block animate-pulse rounded-(--atum-r-card) bg-(--atum-sunk)"
+        data-matrix-photo="loading"
+        style={frame}
+      />
+    )
+  }
+
+  const status: ImageLightboxStatus | undefined =
+    full.state === 'loading'
+      ? { state: 'loading', label: copy.loadingMedia }
+      : full.state === 'error'
+        ? {
+            state: 'error',
+            label: copy.photoUnavailable,
+            retry: { label: copy.mediaRetry, onRetry: () => setFullAttempt(count => count + 1) }
+          }
+        : undefined
+
+  return (
+    <figure className="group/image relative m-0 max-w-full" data-matrix-photo style={frame}>
+      <button
+        aria-label={copy.openPhoto}
+        className="block size-full overflow-hidden rounded-(--atum-r-card) border border-(--atum-border) bg-(--atum-sunk) focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
+        onClick={() => setOpen(true)}
+        type="button"
+      >
+        <img
+          alt={label}
+          className="block size-full object-cover"
+          onError={() => setThumb({ state: 'error' })}
+          src={thumb.url}
+        />
+      </button>
+      {save && (
+        <ImageActionButton className="group-hover/image:opacity-100" copy={imageCopy} onClick={save} saving={false} />
+      )}
+      <ImageLightbox
+        alt={label}
+        copy={imageCopy}
+        onClick={() => save?.()}
+        onOpenChange={setOpen}
+        open={open}
+        saving={false}
+        showCloseButton
+        src={full.state === 'ready' ? full.url : thumb.url}
+        status={status}
+        title={label}
+      />
+    </figure>
+  )
+}
+
+type VideoPlayback = { state: 'idle' } | { state: 'loading' } | { state: 'ready'; src: string } | { state: 'error' }
+
+/** One video in the chat: its poster (or a plain surface) with Play. The bytes are fetched only
+ * when Play is pressed, then played from an object URL (`media-src` allows `blob:`) that is
+ * revoked when it is replaced or the row goes, as the voice player does. */
+function MatrixVideoBubble({
+  message,
+  rich,
+  roomId,
+  save
+}: {
+  message: MatrixMessage
+  rich: Extract<MatrixRichMessage, { kind: 'video' }>
+  roomId: string
+  save?: () => void
+}) {
+  const copy = useRichContentCopy()
+  const [poster, setPoster] = useState<string | null | undefined>(rich.hasThumbnail ? undefined : null)
+  const [playback, setPlayback] = useState<VideoPlayback>({ state: 'idle' })
+  const objectUrl = useRef<string | undefined>(undefined)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    if (!rich.hasThumbnail) {
+      return
+    }
+
+    let live = true
+
+    void readThumbnail(roomId, message.id).then(
+      url => live && setPoster(url),
+      () => live && setPoster(null)
+    )
+
+    return () => {
+      live = false
+    }
+  }, [message.id, rich.hasThumbnail, roomId])
+
+  useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+
+      if (objectUrl.current) {
+        URL.revokeObjectURL(objectUrl.current)
+        objectUrl.current = undefined
+      }
+    }
+  }, [])
+
+  const release = () => {
+    if (objectUrl.current) {
+      URL.revokeObjectURL(objectUrl.current)
+      objectUrl.current = undefined
+    }
+  }
+
+  const play = async () => {
+    if (playback.state === 'loading') {
+      return
+    }
+
+    release()
+    setPlayback({ state: 'loading' })
+
+    try {
+      const blob = await loadMedia(roomId, message.id, rich.mimeType)
+
+      if (!mounted.current) {
+        return
+      }
+
+      const src = URL.createObjectURL(blob)
+      objectUrl.current = src
+      setPlayback({ state: 'ready', src })
+    } catch {
+      if (mounted.current) {
+        setPlayback({ state: 'error' })
+      }
+    }
+  }
+
+  const frame = mediaFrame(rich.width, rich.height, '16 / 9')
+  const name = message.body.trim() || copy.playVideo
+
+  return (
+    <figure className="m-0 flex max-w-full flex-col gap-1" data-matrix-video={playback.state}>
+      <div className="relative overflow-hidden rounded-(--atum-r-card) border border-(--atum-border) bg-(--atum-sunk)" style={frame}>
+        {playback.state === 'ready' ? (
+          <video
+            autoPlay
+            className="block size-full bg-black object-contain"
+            controls
+            onError={() => {
+              release()
+              setPlayback({ state: 'error' })
+            }}
+            playsInline
+            src={playback.src}
+          />
+        ) : (
+          <>
+            {poster === undefined ? (
+              <span aria-hidden className="absolute inset-0 animate-pulse bg-(--atum-sunk)" data-matrix-video-poster="loading" />
+            ) : poster ? (
+              <img
+                alt=""
+                className="absolute inset-0 block size-full object-cover"
+                data-matrix-video-poster
+                onError={() => setPoster(null)}
+                src={poster}
+              />
+            ) : null}
+            {playback.state !== 'error' && (
+              <button
+                aria-label={copy.playVideo}
+                className="absolute inset-0 grid place-items-center focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
+                disabled={playback.state === 'loading'}
+                onClick={() => void play()}
+                type="button"
+              >
+                <span className="grid size-12 place-items-center rounded-full bg-black/55 text-white shadow-sm backdrop-blur">
+                  {playback.state === 'loading' ? (
+                    <Spinner className="size-5 animate-spin" label={copy.loadingMedia} />
+                  ) : (
+                    <Play aria-hidden className="size-5 translate-x-px" />
+                  )}
+                </span>
+              </button>
+            )}
+            {rich.duration !== undefined && playback.state !== 'error' && (
+              <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded-full bg-black/55 px-1.5 text-[11px] leading-5 text-white tabular-nums">
+                {voiceTime(rich.duration)}
+              </span>
+            )}
+          </>
+        )}
+      </div>
+      <figcaption className="flex max-w-80 items-center gap-2 px-1 text-(length:--atum-t-label) text-(--atum-ink-muted)">
+        {playback.state === 'error' ? (
+          <>
+            <span className="min-w-0 flex-1" role="status">{copy.videoUnavailable}</span>
+            <button
+              className="shrink-0 rounded-(--ak-r-md) px-2 py-0.5 font-medium text-(--atum-ink) hover:bg-(--atum-sunk) focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
+              onClick={() => void play()}
+              type="button"
+            >
+              {copy.mediaRetry}
+            </button>
+          </>
+        ) : (
+          <span className="min-w-0 flex-1 truncate">{name}</span>
+        )}
+        {save && <MatrixFileSave name={message.body} onSave={save} />}
+      </figcaption>
+    </figure>
+  )
 }
 
 // Coordinates as clients write them (`lat,lon`, optional altitude) and a `geo:` URI with its
@@ -111,6 +491,12 @@ export function MatrixRichRow({ message, room, save }: { message: MatrixMessage;
 
     case 'sticker':
       return <MatrixSticker body={message.body} eventId={message.id} mime={rich.mimeType} roomId={roomId} />
+
+    case 'image':
+      return <MatrixPhotoBubble message={message} rich={rich} roomId={roomId} save={save} />
+
+    case 'video':
+      return <MatrixVideoBubble message={message} rich={rich} roomId={roomId} save={save} />
 
     case 'location':
       return (

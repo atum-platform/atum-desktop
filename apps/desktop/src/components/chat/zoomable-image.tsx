@@ -2,10 +2,10 @@
 
 import { type ComponentProps, useState } from 'react'
 
-import { Dialog, DialogContent } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { useImageDownload } from '@/hooks/use-image-download'
 import { useI18n } from '@/i18n'
-import { Download } from '@/lib/icons'
+import { Download, Spinner } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 export interface ZoomableImageProps extends ComponentProps<'img'> {
@@ -59,6 +59,15 @@ export function ZoomableImage({ className, containerClassName, src, alt, slot, .
   )
 }
 
+/** While a lightbox upgrades from a thumbnail to the full picture: still loading, or it could not. */
+export interface ImageLightboxStatus {
+  state: 'loading' | 'error'
+  /** Announced while loading, shown on error. */
+  label: string
+  /** Error only: the action that loads it again. */
+  retry?: { label: string; onRetry: () => void }
+}
+
 export function ImageLightbox({
   alt,
   copy,
@@ -66,7 +75,10 @@ export function ImageLightbox({
   onOpenChange,
   open,
   saving,
-  src
+  showCloseButton = false,
+  src,
+  status,
+  title
 }: {
   alt?: string
   copy: ImageActionCopy
@@ -74,21 +86,52 @@ export function ImageLightbox({
   onOpenChange: (open: boolean) => void
   open: boolean
   saving: boolean
+  /** A visible Close control (the picture itself also closes it). */
+  showCloseButton?: boolean
   src: string
+  status?: ImageLightboxStatus
+  /** The dialog's accessible name; the picture's alt text when omitted. */
+  title?: string
 }) {
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent
+        aria-describedby={undefined}
         className="block w-auto max-h-[calc(100vh-12rem)] max-w-[calc(100vw-12rem)] overflow-visible border-0 bg-transparent p-0 shadow-none"
-        showCloseButton={false}
+        showCloseButton={showCloseButton}
       >
-        <div className="group/lightbox relative inline-block">
+        <DialogTitle className="sr-only">{title || alt || copy.downloadImage}</DialogTitle>
+        <div className="group/lightbox relative inline-block" data-image-lightbox-state={status?.state ?? 'ready'}>
           <img
             alt={alt ?? ''}
             className="block max-h-[calc(100vh-12rem)] max-w-[calc(100vw-12rem)] cursor-zoom-out select-auto rounded-lg object-contain shadow-2xl"
             onClick={() => onOpenChange(false)}
             src={src}
           />
+          {status?.state === 'loading' && (
+            <span className="pointer-events-none absolute bottom-2 left-2 grid size-8 place-items-center rounded-full bg-background/80 text-muted-foreground shadow-sm backdrop-blur">
+              <Spinner className="size-4 animate-spin" label={status.label} />
+            </span>
+          )}
+          {status?.state === 'error' && (
+            <div
+              className="absolute inset-x-2 bottom-2 flex items-center gap-2 rounded-md bg-background/90 px-3 py-2 text-sm text-foreground shadow-sm backdrop-blur"
+            >
+              <span className="min-w-0 flex-1" role="status">{status.label}</span>
+              {status.retry && (
+                <button
+                  className="shrink-0 rounded-md px-2 py-1 font-medium hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                  onClick={event => {
+                    event.stopPropagation()
+                    status.retry?.onRetry()
+                  }}
+                  type="button"
+                >
+                  {status.retry.label}
+                </button>
+              )}
+            </div>
+          )}
           <ImageActionButton
             className="group-hover/lightbox:opacity-100"
             copy={copy}
