@@ -8,6 +8,7 @@ import type { IpcMainInvokeEvent, WebContents } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MATRIX_WORK_IPC } from '../../../shared/matrix-work'
+import { WORK_LEARNING_CHANNEL } from '../../../shared/work-question'
 import { workSessionPaths } from '../session/paths'
 
 import { WORK_DELIVERABLE_OPEN_CHANNEL, WORK_DELIVERABLE_STATUS_CHANNEL } from './deliverable-contract'
@@ -93,6 +94,7 @@ function lab() {
   const settingsRouteChanged = vi.fn()
   const deliverableStatus = vi.fn(deliverablePorts.deliverableStatus)
   const openDeliverable = vi.fn(deliverablePorts.openDeliverable)
+  const submitLearning = vi.fn(async () => ({ status: 'started', threadId: 'unexpected' }))
 
   const log = vi.fn()
   let active = account
@@ -101,6 +103,7 @@ function lab() {
     ...deliverablePorts,
     deliverableStatus,
     openDeliverable,
+    submitLearning,
     connectAssertion,
     log,
     surfaceModeChanged,
@@ -117,7 +120,7 @@ function lab() {
   host.registerOwnerPreload()
 
   return {
-    host, log, openProtons, sidebarChanged, surfaceModeChanged, settingsRouteChanged, connectAssertion, deliverableStatus, openDeliverable,
+    host, log, openProtons, sidebarChanged, surfaceModeChanged, settingsRouteChanged, connectAssertion, deliverableStatus, openDeliverable, submitLearning,
     changeGeneration: () => { active = { ...account, generation: 2 } }
   }
 }
@@ -429,6 +432,21 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
 
     expect(starts.mock.calls).toEqual([['/bundled'], ['/target'], ['/target']])
     expect(handlers).toEqual(ownerHandlers)
+  })
+
+  it('neutralizes WORK_LEARNING_CHANNEL by returning standalone without invoking submitLearning', async () => {
+    const { host, submitLearning } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const contents = sender()
+    host.bindOwnerView(incarnation, contents)
+    const event = { sender: contents, senderFrame: { parent: null, detached: false, url: incarnation.origin + '/' } } as unknown as IpcMainInvokeEvent
+    const submit = handlers.get(WORK_LEARNING_CHANNEL)!
+
+    await expect(submit(event, { threadId: 't1', requestId: 'r1', text: 'hello' })).resolves.toEqual({ status: 'standalone' })
+    expect(submitLearning).not.toHaveBeenCalled()
+    await host.stop()
+    await expect(submit(event, { threadId: 't1', requestId: 'r1', text: 'hello' })).resolves.toEqual({ status: 'standalone' })
+    expect(submitLearning).not.toHaveBeenCalled()
   })
 })
 

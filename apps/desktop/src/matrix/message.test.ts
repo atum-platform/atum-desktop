@@ -15,6 +15,7 @@ import {
   MATRIX_COMPANY_PRIVATE_COS_STATE_EVENT
 } from '../../shared/matrix-company-private-cos'
 import { MATRIX_TRANSIENT_REDACTION_REASON, matrixHideEndedTransientLines } from '../../shared/matrix-transient-lines'
+import { WORK_ANSWER_KEY, WORK_LEARNING_MSGTYPE, WORK_REQUEST_KEY } from '../../shared/work-question'
 
 import { matrixMessage } from './message'
 
@@ -1227,4 +1228,59 @@ it('projects the agent’s Google switch line (S2) and never yours or a malforme
   ]) {
     expect(matrixMessage(event(broken, '@assistant:test'), '@owner:test', new Set())?.googleSwitch).toBeUndefined()
   }
+})
+
+it('filters leaked Work learning protocol events while keeping ask_my_agent questions and answers', () => {
+  const validAnswer = {
+    v: 1,
+    request_id: 'req-1',
+    state: 'answered',
+    data_class: 'non_google',
+    part: 1,
+    parts: 1
+  }
+
+  for (const leaked of [
+    { msgtype: WORK_LEARNING_MSGTYPE, body: 'Learning prompt' },
+    { msgtype: 'm.text', body: 'Learning prompt', [WORK_REQUEST_KEY]: { v: 1, intent: 'learning', request_id: 'req-1' } },
+    { msgtype: 'm.text', body: '\u2063', [WORK_ANSWER_KEY]: { ...validAnswer, learning: { status: 'standalone' } } },
+    { msgtype: 'm.text', body: '\u2063', [WORK_ANSWER_KEY]: validAnswer }
+  ]) {
+    expect(matrixMessage(event(leaked, '@assistant:test'), '@owner:test', new Set())).toBeNull()
+  }
+
+  const ordinary = matrixMessage(event({ msgtype: 'm.text', body: 'Hello' }, '@owner:test'), '@owner:test', new Set())
+  expect(ordinary).toMatchObject({ body: 'Hello' })
+  expect(ordinary?.askedFromWork).toBeUndefined()
+
+  const question = matrixMessage(
+    event(
+      {
+        msgtype: 'm.text',
+        body: 'What is our Q3 target?',
+        [WORK_REQUEST_KEY]: { v: 1, intent: 'question', request_id: 'req-2', source: 'work', thread_id: 'thread-1' }
+      },
+      '@owner:test'
+    ),
+    '@owner:test',
+    new Set()
+  )
+
+  expect(question).toMatchObject({ body: 'What is our Q3 target?', askedFromWork: true })
+
+  const answer = matrixMessage(
+    event(
+      {
+        msgtype: 'm.text',
+        body: 'Our Q3 target is 10k.',
+        [WORK_ANSWER_KEY]: validAnswer
+      },
+      '@assistant:test'
+    ),
+    '@owner:test',
+    new Set()
+  )
+
+  expect(answer).toMatchObject({ body: 'Our Q3 target is 10k.' })
+  expect(answer?.askedFromWork).toBeUndefined()
 })

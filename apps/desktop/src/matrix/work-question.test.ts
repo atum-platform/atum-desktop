@@ -5,6 +5,13 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { MATRIX_PLAIN_SENDER_DEVICE, type MatrixInvocationMessage } from '../../shared/matrix'
 import { MATRIX_FIND_TURN } from '../../shared/matrix-turn'
+import {
+  isWorkLearningProtocolEvent,
+  isWorkQuestionRequest,
+  WORK_ANSWER_KEY,
+  WORK_LEARNING_MSGTYPE,
+  WORK_REQUEST_KEY
+} from '../../shared/work-question'
 
 import { readWorkAnswer, trustedWorkReply } from './work-question'
 it('requires exact room, sender, relation and encryption trust', () => {
@@ -189,4 +196,63 @@ it('recovers past 100 events after reconnect and bounds the number of history re
   f.pages.set('2', { chunk: [result, { ...answer(query.eventId), sender: '@owner:test' }] })
   expect(await readWorkAnswer(f.client, query)).toEqual({ body: 'caught-up', dataClass: 'non_google' })
   expect(f.fetchRoomEvent).toHaveBeenCalledTimes(1)
+})
+
+it('classifies Work learning protocol events separately from ask_my_agent questions and answers', () => {
+  const validAnswer = {
+    v: 1,
+    request_id: 'req-1',
+    state: 'answered',
+    data_class: 'non_google',
+    part: 1,
+    parts: 1
+  }
+
+  for (const leaked of [
+    { msgtype: WORK_LEARNING_MSGTYPE, body: 'Draft a memo' },
+    { msgtype: 'm.text', body: 'Draft a memo', [WORK_REQUEST_KEY]: { v: 1, intent: 'learning', request_id: 'req-1' } },
+    {
+      msgtype: 'm.text',
+      body: '\u2063',
+      [WORK_ANSWER_KEY]: { ...validAnswer, learning: { threadId: 'work-learning-1', runId: 'run-1' } }
+    },
+    { msgtype: 'm.text', body: 'raw learning ack', [WORK_ANSWER_KEY]: { learning: { status: 'standalone' } } },
+    { msgtype: 'm.text', body: '\u2063', [WORK_ANSWER_KEY]: validAnswer }
+  ]) {
+    expect(isWorkLearningProtocolEvent(leaked)).toBe(true)
+    expect(isWorkQuestionRequest(leaked)).toBe(false)
+  }
+
+  const ordinary = { msgtype: 'm.text', body: 'Hello there' }
+
+  const askQuestion = {
+    msgtype: 'm.text',
+    body: 'What did we decide on pricing?',
+    [WORK_REQUEST_KEY]: { v: 1, intent: 'question', request_id: 'req-2', source: 'work', thread_id: 'thread-1' }
+  }
+
+  const askAnswer = { msgtype: 'm.text', body: 'We picked tier B.', [WORK_ANSWER_KEY]: validAnswer }
+  const arrayPayloads = { msgtype: 'm.text', body: 'array', [WORK_REQUEST_KEY]: ['question'], [WORK_ANSWER_KEY]: [] }
+
+  expect(isWorkLearningProtocolEvent(ordinary)).toBe(false)
+  expect(isWorkQuestionRequest(ordinary)).toBe(false)
+
+  expect(isWorkLearningProtocolEvent(askQuestion)).toBe(false)
+  expect(isWorkQuestionRequest(askQuestion)).toBe(true)
+
+  expect(isWorkLearningProtocolEvent(askAnswer)).toBe(false)
+  expect(isWorkQuestionRequest(askAnswer)).toBe(false)
+
+  expect(isWorkLearningProtocolEvent(arrayPayloads)).toBe(false)
+  expect(isWorkQuestionRequest(arrayPayloads)).toBe(false)
+
+  // A malformed learning msgtype carrying intent: 'question' is still treated as learning, never as a question.
+  const spoofed = {
+    msgtype: WORK_LEARNING_MSGTYPE,
+    body: 'spoofed',
+    [WORK_REQUEST_KEY]: { v: 1, intent: 'question' }
+  }
+
+  expect(isWorkLearningProtocolEvent(spoofed)).toBe(true)
+  expect(isWorkQuestionRequest(spoofed)).toBe(false)
 })

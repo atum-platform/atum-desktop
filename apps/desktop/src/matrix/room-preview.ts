@@ -3,6 +3,7 @@ import { EventType, M_POLL_START, type MatrixEvent, MsgType, RelationType, type 
 import { MATRIX_ROOM_PREVIEW_MAX, type MatrixRoomPreview } from '../../shared/matrix'
 import { matrixCompanyPresentationClaimed } from '../../shared/matrix-company-presentation'
 import { matrixProgressMarker } from '../../shared/matrix-progress-marker'
+import { isWorkLearningProtocolEvent } from '../../shared/work-question'
 
 import { matrixMentionScanText } from './matrix-mentions'
 import { companyPresentationOf, removedWorkingLine, shownContent } from './message'
@@ -88,10 +89,22 @@ function senderName(room: Room, userId: string): string | undefined {
   return known ? bounded(known, SENDER_MAX) : undefined
 }
 
+function isHiddenWorkLearningEvent(event: MatrixEvent): boolean {
+  return (
+    event.getType() === EventType.RoomMessage &&
+    !event.isDecryptionFailure() &&
+    isWorkLearningProtocolEvent(event.getOriginalContent())
+  )
+}
+
 /** An event a person sees as a message: a room message, a sticker, or one not decrypted (yet,
  * or once deleted, when an encrypted event no longer says what it was). Decrypted, an event
  * is what it says it is: a reaction or a call event is never a message. */
 function messageLike(event: MatrixEvent): boolean {
+  if (isHiddenWorkLearningEvent(event)) {
+    return false
+  }
+
   const type = event.getType()
 
   return type === EventType.RoomMessage || type === EventType.Sticker || type === EventType.RoomMessageEncrypted || M_POLL_START.matches(type)
@@ -290,7 +303,7 @@ export function matrixMutedDirectMentions(
     const sender = event.getSender()
 
     if (!sender || sender === ownUserId || ignored.has(sender) || event.getType() !== EventType.RoomMessage ||
-      event.isRelation(RelationType.Replace) || event.isRedacted()) {
+      isHiddenWorkLearningEvent(event) || event.isRelation(RelationType.Replace) || event.isRedacted()) {
       continue
     }
 

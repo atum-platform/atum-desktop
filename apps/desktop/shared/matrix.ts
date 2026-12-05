@@ -499,6 +499,8 @@ export interface MatrixMessage {
   thread?: boolean
   /** Fresh message content re-sent by a forward. Display only; carries no source identity. */
   forwarded?: true
+  /** A question sent to this assistant from Work (`ask_my_agent`). Display only. */
+  askedFromWork?: true
   /** Standard `m.thread` root. Present only with `thread`; never a separate audience. */
   threadRootId?: string
   /** An `m.notice`: automated status, such as the assistant saying it held a reply. Never an

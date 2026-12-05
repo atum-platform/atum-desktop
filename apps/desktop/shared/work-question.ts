@@ -76,3 +76,45 @@ export function workAnswer(value: unknown): WorkAnswer | undefined {
 
   return a as WorkAnswer
 }
+
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+export function isWorkLearningProtocolEvent(content: Record<string, unknown>): boolean {
+  if (content.msgtype === WORK_LEARNING_MSGTYPE) {
+    return true
+  }
+
+  const rawReq = plainRecord(content[WORK_REQUEST_KEY])
+
+  if (rawReq?.intent === 'learning') {
+    return true
+  }
+
+  const answer = content[WORK_ANSWER_KEY]
+
+  if (workAnswer(answer)?.learning !== undefined) {
+    return true
+  }
+
+  const rawAns = plainRecord(answer)
+
+  if (rawAns?.learning !== undefined) {
+    return true
+  }
+
+  return answer !== undefined && content.body === '\u2063'
+}
+
+export function isWorkQuestionRequest(content: Record<string, unknown>): boolean {
+  if (content.msgtype === WORK_LEARNING_MSGTYPE) {
+    return false
+  }
+
+  const rawReq = plainRecord(content[WORK_REQUEST_KEY])
+
+  return rawReq?.intent === 'question'
+}
