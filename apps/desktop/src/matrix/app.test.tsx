@@ -5897,6 +5897,137 @@ describe('isolated Matrix composition', () => {
     expect(bridge.command).not.toHaveBeenCalled()
   })
 
+  // REQ-LUNA-RETRY-01: a cloud assistant has no in-place run on this Mac; main refuses one.
+  const cloudControls: MatrixSnapshot = {
+    ...controlsState,
+    rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' })),
+    agents: [
+      { principal: 'cloud-t', userId: '@atum:test', ready: true, isDefault: true, atumModel: true, hermes: 'ready', answering: 'cloud' }
+    ]
+  }
+
+  it("asks a cloud assistant's unanswered message again through the message box, never in place on this Mac", async () => {
+    const { emit, bridge } = fixture()
+    emit(cloudControls)
+    openMessageActions()
+    const retry = await screen.findByRole('menuitem', { name: 'Retry' })
+    expect(retry.getAttribute('aria-disabled')).not.toBe('true')
+    fireEvent.click(retry)
+    await waitFor(() => expect(bridge.sendAssistant).toHaveBeenCalledWith('!assistant:test', 'Existing request', 'en'))
+    expect(bridge.invokeHermes).not.toHaveBeenCalled()
+  })
+
+  it("never runs a cloud assistant's thread reply in place on this Mac", async () => {
+    const { emit, bridge } = fixture()
+    const root = controlsState.messages[0]!
+
+    const reply = {
+      ...root,
+      id: '$thread-reply',
+      body: 'One more detail',
+      timestamp: 2,
+      thread: true as const,
+      threadRootId: root.id,
+      replyTo: root.id
+    }
+
+    emit({
+      ...cloudControls,
+      threads: [
+        {
+          root,
+          replies: [reply],
+          participantIds: ['@owner:test'],
+          replyCount: 1,
+          lastActivityAt: 2,
+          unread: false,
+          highlights: 0,
+          followed: true
+        }
+      ]
+    })
+
+    const summary = await waitFor(() => {
+      const found = window.document.querySelector<HTMLElement>(`[data-matrix-thread-summary="${root.id}"]`)
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+
+    fireEvent.click(summary)
+
+    const panel = await waitFor(() => {
+      const found = window.document.querySelector<HTMLElement>('[data-matrix-thread-panel]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+
+    const trigger = await waitFor(() => {
+      const found = panel.querySelector<HTMLElement>('[data-matrix-message-id="$thread-reply"] [data-matrix-message-actions]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    expect(await screen.findByRole('menu')).toBeTruthy()
+    const retry = screen.queryByRole('menuitem', { name: 'Retry' })
+
+    if (retry) {
+      fireEvent.click(retry)
+    }
+
+    expect(bridge.invokeHermes).not.toHaveBeenCalled()
+  })
+
+  it("runs a Mac-run second assistant's unanswered message in place on its own readiness", async () => {
+    const { emit, bridge } = fixture()
+
+    emit({
+      ...controlsState,
+      // The default assistant is not ready; the room's own assistant is.
+      hermes: 'unavailable',
+      roomId: '!second:test',
+      rooms: [
+        controlsState.rooms[0]!,
+        {
+          ...assistantFields,
+          participants: [
+            { userId: '@owner:test', membership: 'join' },
+            { userId: '@second:test', membership: 'join' }
+          ],
+          id: '!second:test',
+          name: 'Second',
+          membership: 'join',
+          encrypted: true,
+          assistant: true,
+          agentPrincipal: 'second'
+        }
+      ],
+      agents: [
+        { principal: 'main', userId: '@atum:test', ready: false, isDefault: true, atumModel: true, hermes: 'unavailable' },
+        {
+          principal: 'second',
+          userId: '@second:test',
+          ready: true,
+          isDefault: false,
+          atumModel: true,
+          hermes: 'ready',
+          readiness: { phase: 'ready', since: 1 }
+        }
+      ]
+    })
+
+    openMessageActions()
+    const retry = await screen.findByRole('menuitem', { name: 'Retry' })
+    expect(retry.getAttribute('aria-disabled')).not.toBe('true')
+    fireEvent.click(retry)
+    await screen.findByText('Cancelled. Nothing was run.')
+    expect(bridge.invokeHermes).toHaveBeenCalledWith('!second:test', '$request', 'en')
+    expect(bridge.sendAssistant).not.toHaveBeenCalled()
+  })
+
   it("shows the assistant's notice about a held reply as a quiet line, and the reply still runs in place", async () => {
     const { emit, bridge } = fixture()
 
