@@ -8,6 +8,7 @@ import {
   MATRIX_COMPANY_PRIVATE_COS_STATE_EVENT
 } from '../../shared/matrix-company-private-cos'
 import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient-lines'
+import { WORK_ANSWER_KEY, WORK_LEARNING_MSGTYPE, WORK_REQUEST_KEY } from '../../shared/work-question'
 
 import { conversationRoom } from './conversations'
 import { matrixMutedDirectMentions, matrixPreviewLine, matrixRoomDialogue, matrixRoomPreview, matrixRoomUnread } from './room-preview'
@@ -544,5 +545,98 @@ describe('a muted Team Space room’s own mentions', () => {
     receipt(last.getId()!)
 
     expect(matrixMutedDirectMentions(room, me)).toBe(0)
+  })
+})
+
+describe('leaked Work learning protocol events in room summaries', () => {
+  const validAnswer = {
+    v: 1,
+    request_id: 'req-1',
+    state: 'answered',
+    data_class: 'non_google',
+    part: 1,
+    parts: 1
+  }
+
+  it('skips leaked learning events in preview, dialogue, unread, and muted direct mentions while keeping ask_my_agent', async () => {
+    const { room, event, add, receipt } = fixture()
+
+    const create = new MatrixEvent({
+      type: EventType.RoomCreate,
+      state_key: '',
+      event_id: '$create-work',
+      sender: me,
+      room_id: room.roomId,
+      origin_server_ts: 500,
+      content: { creator: me, type: MATRIX_ASSISTANT_ROOM_TYPE }
+    })
+
+    room.currentState.setStateEvents([create])
+    await room.addLiveEvents([create], { addToState: false })
+
+    await add(
+      event(me, {
+        msgtype: WORK_LEARNING_MSGTYPE,
+        body: 'Hidden learning request',
+        'm.mentions': { user_ids: [lan] },
+        [WORK_REQUEST_KEY]: { v: 1, intent: 'learning', request_id: 'req-1' }
+      }),
+      event(lan, {
+        msgtype: 'm.text',
+        body: '\u2063',
+        'm.mentions': { user_ids: [me] },
+        [WORK_ANSWER_KEY]: { ...validAnswer, learning: { threadId: 'work-learning-1', runId: 'run-1' } }
+      })
+    )
+
+    expect(matrixRoomPreview(room, me)).toBeUndefined()
+    expect(matrixRoomDialogue(room)).toBe('none')
+    expect(matrixRoomUnread(room, me)).toBe(false)
+    expect(matrixMutedDirectMentions(room, me)).toBe(0)
+
+    const asked = await add(
+      event(me, {
+        msgtype: 'm.text',
+        body: 'Where is the deck?',
+        [WORK_REQUEST_KEY]: { v: 1, intent: 'question', request_id: 'req-2' }
+      })
+    )
+
+    expect(matrixRoomDialogue(room)).toBe('started')
+    expect(matrixRoomPreview(room, me)).toMatchObject({ own: true, kind: 'text', text: 'Where is the deck?' })
+
+    const answered = await add(
+      event(lan, {
+        msgtype: 'm.text',
+        body: '@minh It is in Drive.',
+        'm.mentions': { user_ids: [me] },
+        [WORK_ANSWER_KEY]: validAnswer
+      })
+    )
+
+    expect(matrixRoomPreview(room, me)).toMatchObject({ own: false, kind: 'text', text: '@minh It is in Drive.' })
+    expect(matrixRoomUnread(room, me)).toBe(true)
+    expect(matrixMutedDirectMentions(room, me)).toBe(1)
+
+    // Once the real answer is read, a newer leaked learning event must not re-dirty preview, unread, or mentions.
+    receipt(answered.getId()!)
+    await add(
+      event(lan, {
+        msgtype: 'm.text',
+        body: '@minh leaked learning ping',
+        'm.mentions': { user_ids: [me] },
+        [WORK_REQUEST_KEY]: { v: 1, intent: 'learning', request_id: 'req-3' }
+      }),
+      event(lan, {
+        msgtype: 'm.text',
+        body: '\u2063',
+        'm.mentions': { user_ids: [me] },
+        [WORK_ANSWER_KEY]: validAnswer
+      })
+    )
+    expect(matrixRoomPreview(room, me)).toMatchObject({ own: false, kind: 'text', text: '@minh It is in Drive.' })
+    expect(matrixRoomUnread(room, me)).toBe(false)
+    expect(matrixMutedDirectMentions(room, me)).toBe(0)
+    expect(asked.getId()).toBeTruthy()
   })
 })

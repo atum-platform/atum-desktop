@@ -1533,6 +1533,11 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
               {chat.forwarded}
             </p>
           )}
+          {message.askedFromWork && (
+            <p className="mb-1 flex items-center gap-1 text-xs text-(--atum-ink-muted)" data-matrix-asked-from-work>
+              {chat.askedFromWork}
+            </p>
+          )}
           {message.redacted ? (
             <>
               <MatrixDeletedMessage />

@@ -34,6 +34,7 @@ import { matrixProgressMarker, matrixProgressPresentation } from '../../shared/m
 import { matrixGoogleRouteSwitch, matrixSubscriptionFallback } from '../../shared/matrix-subscription-fallback'
 import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient-lines'
 import { MATRIX_CRON_KEY, matrixTurnMarker } from '../../shared/matrix-turn'
+import { isWorkLearningProtocolEvent, isWorkQuestionRequest } from '../../shared/work-question'
 
 import { parseBotApiMessage } from './app-bots/bot-api'
 import { MATRIX_FORWARDED_KEY } from './forward-content'
@@ -446,6 +447,10 @@ export function matrixMessage(
   // Markers and relations come from the message as first sent; only what it shows follows
   // its sender's latest edit.
   const original = event.getOriginalContent()
+
+  if (!failed && eventType === EventType.RoomMessage && isWorkLearningProtocolEvent(original)) {
+    return null
+  }
   const { content, edited, editedAt } = failed ? { content: original, edited: false } : shownContent(event, room)
   const mentions = failed ? undefined : matrixMentionProjection(content['m.mentions'])
   const privateCosGreeting = failed ? undefined : privateCosGreetingLinks(event, content, room)
@@ -608,6 +613,7 @@ export function matrixMessage(
     ...(subscriptionFallback ? { subscriptionFallback } : {}),
     ...(googleSwitch ? { googleSwitch } : {}),
     ...(!failed && original[MATRIX_FORWARDED_KEY] === true ? { forwarded: true as const } : {}),
+    ...(!failed && isWorkQuestionRequest(original) ? { askedFromWork: true as const } : {}),
     ...(thread ? { thread: true, threadRootId } : {}),
     ...(!failed && original.msgtype === 'm.notice' ? { notice: true } : {}),
     ...(reactions ? { reactions } : {}),

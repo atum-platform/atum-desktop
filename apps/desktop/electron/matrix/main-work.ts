@@ -13,7 +13,6 @@ import type { StagedWorkUpdate } from '../atum-staged-swap/state'
 import type { SafeStorageLike } from '../encrypted-store'
 import { admitConnector } from '../work/connector/admission'
 import { ConnectorHttp } from '../work/connector/http'
-import { submitWorkLearning } from '../work/connector/learning'
 import { matrixConnector, type OwnerSdkHost } from '../work/connector/matrix'
 import { ConnectorService } from '../work/connector/service'
 import type { ShellMcpOptions } from '../work/connector/shell-mcp'
@@ -605,21 +604,6 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     // The owner view reads Work’s balance through the model proxy.
     readAccess: () => readWorkAccess(deps.model, deps.wallet),
     openProtons: deps.openProtons,
-    submitLearning: (owner, value, current) => submitWorkLearning(value, {
-      owner: deps.ownerHost,
-      primary: () => deps.primaryWorkAssistant?.(),
-      agent: deps.agentMatrixUser,
-      server: () => {
-        const deviceId = deps.deviceServiceId()
-        const bound = account()
-        if (deviceId && bound?.key === owner.key && !workStopping &&
-            !revokedDevices.has(deviceId) && t3Mcp.isPublished(mcpStore(bound), deviceId)) {
-          return 'work-' + deviceId.slice(0, 8).toLowerCase()
-        }
-      },
-      document: value => deliverables.learningDocument(owner, value),
-      current: () => !deps.closing() && current()
-    }),
     deliverableMessage: (owner, message, current, signal) =>
       account() ? deliverables.message(owner, message, current, signal) : Promise.resolve(undefined),
     deliverableStatus: (owner, identity) => deliverables.status(owner, identity),

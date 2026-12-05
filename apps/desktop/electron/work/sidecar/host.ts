@@ -463,15 +463,8 @@ export class WorkHost {
   }
 
   registerOwnerPreload(): void {
-    ipcMain.handle(WORK_LEARNING_CHANNEL, async (event, value: unknown) => {
-      const view = this.ownerCaller(event)
-      const account = this.binding?.account
-      const current = () => this.ownerCaller(event) === view
-
-      if (!view || !account || !this.options.submitLearning) {return { status: 'unavailable' }}
-
-      return this.options.submitLearning(account, value, current)
-    })
+    // Keep the channel registered so stale preloads/renderers fall back cleanly without unhandled IPC errors.
+    ipcMain.handle(WORK_LEARNING_CHANNEL, async () => ({ status: 'standalone' as const }))
     ipcMain.handle(WORK_ASSERTION_CHANNEL, async event => {
       const view = this.ownerCaller(event)
       const account = this.options.account()
