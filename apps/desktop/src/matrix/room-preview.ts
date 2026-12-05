@@ -116,7 +116,7 @@ function previewOf(
   ownUserId: string,
   ignored: ReadonlySet<string>,
   companyAgent: string | undefined
-): MatrixRoomPreview | null {
+): { preview: MatrixRoomPreview; replacementId?: string } | null {
   const sender = event.getSender()
 
   // An edit is not a message of its own (the message it changes shows its words), and a
@@ -132,25 +132,25 @@ function previewOf(
   if (event.isRedacted() || event.localRedactionEvent()) {
     // An agent's working line, cleared when its turn ended, was never a message: the row keeps
     // the message before it, as the transcript does.
-    return removedWorkingLine(event) ? null : { ...base, kind: 'deleted' }
+    return removedWorkingLine(event) ? null : { preview: { ...base, kind: 'deleted' } }
   }
 
   // Not decrypted (yet): Element says "Waiting for this message"; the row says the same.
   if (event.isDecryptionFailure() || event.getType() === EventType.RoomMessageEncrypted) {
-    return { ...base, kind: 'unreadable' }
+    return { preview: { ...base, kind: 'unreadable' } }
   }
 
   if (event.getType() === EventType.Sticker) {
-    return { ...base, kind: 'sticker' }
+    return { preview: { ...base, kind: 'sticker' } }
   }
 
   if (M_POLL_START.matches(event.getType())) {
     const text = matrixPollStart(event)?.question.text
-    return text ? { ...base, kind: 'text', text: matrixPreviewLine(text) } : null
+    return text ? { preview: { ...base, kind: 'text', text: matrixPreviewLine(text) } } : null
   }
 
   const original = event.getOriginalContent()
-  const { content, edited } = shownContent(event, room)
+  const { content, edited, replacementId } = shownContent(event, room)
   // A company-claimed content is read only as company presentation (never as a personal marker), and
   // skips the preview only when the room-local projection admits it and the agent the platform binds to
   // the room (`companyAgent`, never inferred from who is in it) sent it.
@@ -174,26 +174,50 @@ function previewOf(
   const media = typeof content.msgtype === 'string' ? MEDIA[content.msgtype] : undefined
 
   if (media) {
-    return { ...base, kind: media }
+    return { preview: { ...base, kind: media }, ...(replacementId ? { replacementId } : {}) }
   }
 
   if (content.msgtype === MsgType.File) {
     const name = matrixPreviewLine(body)
 
-    return { ...base, kind: 'file', ...(name ? { text: name } : {}) }
+    return {
+      preview: { ...base, kind: 'file', ...(name ? { text: name } : {}) },
+      ...(replacementId ? { replacementId } : {})
+    }
   }
 
   const relation = event.getOriginalContent()['m.relates_to'] as { 'm.in_reply_to'?: unknown } | undefined
   const text = matrixPreviewLine(relation?.['m.in_reply_to'] ? withoutReplyFallback(body) : body)
 
   // A message with no words (an empty body) says nothing worth a row's line.
-  return text ? { ...base, kind: 'text', text } : null
+  return text ? { preview: { ...base, kind: 'text', text }, ...(replacementId ? { replacementId } : {}) } : null
+}
+
+function backingEventIds(raw: MatrixEvent, event: MatrixEvent, replacementId?: string): string[] {
+  const ids = new Set<string>()
+
+  for (const id of [
+    event.getId(),
+    raw.getId(),
+    replacementId,
+    event.replacingEventId?.(),
+    event.replacingEvent?.()?.getId?.(),
+    raw.replacingEventId?.(),
+    raw.replacingEvent?.()?.getId?.()
+  ]) {
+    if (typeof id === 'string' && id) {
+      ids.add(id)
+    }
+  }
+
+  return [...ids]
 }
 
 export interface MatrixRoomPreviewMatch {
   preview: MatrixRoomPreview
   event: MatrixEvent
   eventId?: string
+  eventIds: string[]
   sender?: string
 }
 
@@ -214,15 +238,17 @@ export function matrixRoomPreviewMatch(
   for (let index = events.length - 1; index >= 0; index--) {
     const raw = events[index]!
     const event = projectEvent ? projectEvent(raw) : raw
-    const preview = previewOf(event, room, ownUserId, ignored, companyAgent)
+    const matched = previewOf(event, room, ownUserId, ignored, companyAgent)
 
-    if (preview) {
-      const eventId = event.getId()
+    if (matched) {
+      const eventId = event.getId() ?? raw.getId()
+      const eventIds = backingEventIds(raw, event, matched.replacementId)
       const sender = event.getSender()
 
       return {
-        preview,
+        preview: matched.preview,
         event,
+        eventIds,
         ...(eventId ? { eventId } : {}),
         ...(sender ? { sender } : {})
       }

@@ -52,7 +52,7 @@ import {
 import { roomPredecessor, roomSuccessor } from './room-upgrade'
 import { teamSpaceAccountKey, teamSpaceKey } from './team-space/keys'
 import { $companyPrivateCos } from './team-space/private-cos-store'
-import { matrixRoomTimelineEvents } from './threads'
+import { matrixContiguousTimelineEvents, matrixRoomTimelineEvents } from './threads'
 
 declare module 'matrix-js-sdk' {
   interface RoomAccountDataEvents {
@@ -336,7 +336,7 @@ export function conversationRoom(
   // Preview, dialogue and unread are three views of one loaded room snapshot. Compute the
   // compatibility timeline once so thread enumeration is not repeated for every row field.
   const timeline = room.getLiveTimeline()
-  const timelineEvents = matrixRoomTimelineEvents(room, timeline, timeline.getEvents(), roster?.directRooms)
+  const timelineEvents = matrixRoomTimelineEvents(room, timeline, matrixContiguousTimelineEvents(timeline), roster?.directRooms)
 
   const successor = roomSuccessor(client, room)
   const predecessor = roomPredecessor(client, room)
