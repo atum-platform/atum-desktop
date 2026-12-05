@@ -6167,9 +6167,9 @@ export async function startMatrixSdk(
 
           if (attachMedia?.thumbnail) {
             // Revalidate room encryption state immediately before thumbnail upload:
-            // if m.room.encryption arrived during the original upload (or during the crypto-store await),
-            // abort plaintext upload and restart cleanly with encrypted attachment + encrypted thumbnail uploads.
-            if (!(await isStillPlainRoom())) {
+            // recheck plainRoom synchronously at the call site after awaiting the crypto store
+            // so zero microtasks separate the check from uploadMatrixAttachment.
+            if (!(await isStillPlainRoom()) || !plainRoom(joinedRoom(command.roomId))) {
               return sendEncryptedFile()
             }
 
@@ -6193,8 +6193,9 @@ export async function startMatrixSdk(
           }
 
           // Revalidate room encryption state immediately before sendEvent:
-          // never send plaintext media URLs into a newly encrypted room.
-          if (!(await isStillPlainRoom())) {
+          // recheck plainRoom synchronously at the call site after awaiting the crypto store
+          // so zero microtasks separate the check from client.sendEvent.
+          if (!(await isStillPlainRoom()) || !plainRoom(joinedRoom(command.roomId))) {
             return sendEncryptedFile()
           }
 

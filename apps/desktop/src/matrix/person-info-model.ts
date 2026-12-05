@@ -379,7 +379,9 @@ export function evictThumbnail(
   eventId: string,
   options: Pick<ReadThumbnailOptions, 'thumbnailOnly'> = {}
 ): void {
-  forget(thumbnailKey(roomId, eventId, options.thumbnailOnly))
+  const key = thumbnailKey(roomId, eventId, options.thumbnailOnly)
+  forget(key)
+  thumbnailReads.delete(key)
 }
 
 /** A photo's or video's picture by room and event, through the shared in-memory cache: a `data:` URL, or
@@ -404,7 +406,9 @@ export function readThumbnail(
     return pending
   }
 
-  const request = slot(() =>
+  let request!: Promise<string | null>
+
+  request = slot(() =>
     window.atumMatrix.command({
       kind: 'roomSharedThumbnail',
       roomId,
@@ -414,7 +418,10 @@ export function readThumbnail(
   )
     .then(value => {
       const url = typeof value === 'string' && value.startsWith('data:image/') ? value : null
-      remember(key, url)
+
+      if (thumbnailReads.get(key) === request) {
+        remember(key, url)
+      }
 
       return url
     })

@@ -571,6 +571,32 @@ describe('the thumbnail cache', () => {
     await readThumbnail(room.id, '$1')
     expect(command).toHaveBeenCalledTimes(6)
   })
+
+  it('never lets an older overlapping retry response overwrite a newer cached thumbnail', async () => {
+    const first = deferred<string>()
+    const second = deferred<string>()
+    let calls = 0
+    const command = vi.fn(() => {
+      calls++
+
+      return calls === 1 ? first.promise : second.promise
+    })
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+
+    const staleRead = readThumbnail(room.id, '$race', { thumbnailOnly: true })
+    const freshRead = readThumbnail(room.id, '$race', { thumbnailOnly: true, bypassCache: true })
+
+    // Newer retry settles first and populates the cache.
+    second.resolve('data:image/jpeg;base64,FRESH')
+    await expect(freshRead).resolves.toBe('data:image/jpeg;base64,FRESH')
+
+    // Older overlapping read settles late with stale bytes: must not overwrite the cache.
+    first.resolve('data:image/jpeg;base64,STALE')
+    await expect(staleRead).resolves.toBe('data:image/jpeg;base64,STALE')
+
+    await expect(readThumbnail(room.id, '$race', { thumbnailOnly: true })).resolves.toBe('data:image/jpeg;base64,FRESH')
+    expect(command).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('a video in the chat', () => {
