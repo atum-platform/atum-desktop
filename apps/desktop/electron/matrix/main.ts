@@ -90,6 +90,7 @@ import type { AtumPetBinding } from '../../shared/atum-account-preferences'
 import { ATUM_AGENT_PORTABILITY_SCHEMA_VERSION } from '../../shared/atum-agent-portability'
 import type { AtumDocumentRecoveryWriteInput } from '../../shared/atum-office/document-recovery'
 import type { MatrixBackgroundSweepSettingWrite } from '../../shared/background-sweep'
+import type { BetaFeaturesWrite } from '../../shared/beta-features'
 import { isBotApiRoomForApp } from '../../shared/bot-api-room'
 import {
   DEFAULT_DESKTOP_LOCALE,
@@ -758,6 +759,7 @@ import {
   matrixExternalLink,
   matrixOpenLink,
   matrixPdfBelowTitlebar,
+  parseMatrixBetaFeaturesSet,
   parseMatrixCommand,
   parseMatrixNewSignInDismiss,
   parseMatrixSignInMethod,
@@ -22151,6 +22153,18 @@ async function start() {
         } catch {
           return null
         }
+      }
+
+      // The Settings Beta switch's account part (platform spec/account-beta-features.md): the
+      // domain bearer never leaves main, and the renderer gets the platform's answer or why not.
+      if (request?.kind === 'betaFeaturesSet') {
+        const { beta } = parseMatrixBetaFeaturesSet(request)
+
+        if (closing || !config.domain) {
+          return { failed: 'retry' } satisfies BetaFeaturesWrite
+        }
+
+        return await account.setBetaFeatures(beta, AbortSignal.timeout(10_000))
       }
 
       // 0333: the owner's own coarse location and its one switch. Native only, account-scoped,

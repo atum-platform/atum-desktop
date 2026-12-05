@@ -27,6 +27,7 @@ import type {
   MatrixBackgroundSweepSetting,
   MatrixBackgroundSweepSettingWrite
 } from '../../shared/background-sweep'
+import type { BetaFeaturesWrite } from '../../shared/beta-features'
 import type { DesktopLocale } from '../../shared/desktop-locale'
 import { LOOK_PACK_NEGOTIATION_HEADER, LOOK_PACK_NEGOTIATION_VALUE } from '../../shared/look-pack'
 import type {
@@ -131,7 +132,7 @@ import { requestMatrixCompanyBrain } from './company-project-brain'
 import { requestTeamSpaceWave2, type TeamSpaceWave2Route } from './company-team-space-wave2'
 import { type MatrixConfig, matrixConfigurationKey } from './config'
 import type { MatrixDiskReserve } from './disk-reserve'
-import { ensureDomainAssistant, ownerLanguageReport, readDomainIdentity, readDomainJson } from './domain'
+import { ensureDomainAssistant, ownerLanguageReport, readDomainIdentity, readDomainJson, writeAccountBeta } from './domain'
 import type { NativeCloudFileGrant } from './drive-task'
 import {
   agentCredential,
@@ -2781,6 +2782,29 @@ export class MatrixAccount {
   /** The one switch. Off clears the platform's coarse value and stops later reports. */
   setOwnerLocationEnabled(enabled: boolean, signal?: AbortSignal): Promise<MatrixOwnerLocationView> {
     return this.ownerLocationRequest('PUT', { enabled }, signal)
+  }
+
+  /** The Settings Beta switch's account part. An answer that outlives this sign-in is dropped as
+   * `retry`, so it never lands on the account that replaced it. */
+  async setBetaFeatures(beta: boolean, signal?: AbortSignal): Promise<BetaFeaturesWrite> {
+    const generation = this.generation
+    let grant: DomainGrant
+
+    try {
+      grant = await this.agentGrant()
+    } catch {
+      return { failed: 'retry' }
+    }
+
+    const result = await writeAccountBeta(this.config.domain!.resource, grant, beta, signal)
+
+    try {
+      return generation === this.generation && this.domainOwner().domain?.sessionId === grant.sessionId
+        ? result
+        : { failed: 'retry' }
+    } catch {
+      return { failed: 'retry' }
+    }
   }
 
   private async ownerLocationRequest(

@@ -1,5 +1,5 @@
 import { AGENT_HOMES_CLOUD_ONLY } from '../../shared/agent-home-cloud-only'
-import { readBetaFeatures } from '../../shared/beta-features'
+import { type BetaFeaturesWrite, readBetaFeatures, readBetaFeaturesWrite } from '../../shared/beta-features'
 import { type DesktopLocale, isDesktopLocale } from '../../shared/desktop-locale'
 import type { MatrixDomainIdentity } from '../../shared/matrix'
 
@@ -52,6 +52,45 @@ export async function readDomainIdentity(resource: string, grant: NativeGrant): 
     principal: data.principal,
     ...(readBetaFeatures(data) ? { betaFeatures: true as const } : {})
   }
+}
+
+/**
+ * The Settings Beta switch's account part (platform `spec/account-beta-features.md`): one PUT to
+ * the named resource with the domain bearer. The platform's answer is the new setting; 400 and 403
+ * refuse it for good, and anything else (503 while self-service is paused or undetermined, 401, a
+ * network failure, a malformed body) leaves it to the next sign-in or refresh.
+ */
+export async function writeAccountBeta(
+  resource: string,
+  grant: NativeGrant,
+  beta: boolean,
+  signal?: AbortSignal
+): Promise<BetaFeaturesWrite> {
+  let response: Response
+
+  try {
+    response = await fetch(`${resource}/account/beta`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${grant.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ beta }),
+      redirect: 'error',
+      cache: 'no-store',
+      credentials: 'omit',
+      signal: signal ?? AbortSignal.timeout(10_000)
+    })
+  } catch {
+    return { failed: 'retry' }
+  }
+
+  if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) {
+    await response.body?.cancel()
+
+    return { failed: response.status === 400 || response.status === 403 ? 'refused' : 'retry' }
+  }
+
+  const betaFeatures = readBetaFeaturesWrite(await readDomainJson(response, 1_024).catch(() => null))
+
+  return betaFeatures === null ? { failed: 'retry' } : { betaFeatures }
 }
 
 /**

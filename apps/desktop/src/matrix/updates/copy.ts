@@ -4,9 +4,15 @@ import type { AtumUpdateState } from '../../../shared/atum-update-flow'
 
 export interface UpdateCopy {
   available: string
+  /** Retained for the mobile export: the phone's update channel row reads these two keys. */
   beta: string
   betaHelp: string
   channelFailed: string
+  /** The one Settings Beta switch: the beta update channel and this account's beta features. */
+  earlyAccess: string
+  earlyAccessHelp: string
+  /** The account part did not take (refused, paused or offline); the channel choice stands. */
+  earlyAccessFailed: string
   check: string
   checkFailed: string
   checking: string
@@ -50,6 +56,9 @@ const en: UpdateCopy = {
   beta: 'Try beta updates',
   betaHelp: 'Get new versions earlier. You can switch back at any time.',
   channelFailed: 'Could not change the update channel. Please try again.',
+  earlyAccess: 'Beta',
+  earlyAccessHelp: 'Get new features and builds early.',
+  earlyAccessFailed: 'Could not change beta features for your account.',
   check: 'Check for updates',
   checkFailed: 'Could not check for updates. Please try again.',
   checking: 'Checking for updates…',
@@ -93,6 +102,9 @@ const copy: Record<Locale, UpdateCopy> = {
     beta: 'Dùng bản cập nhật beta',
     betaHelp: 'Nhận phiên bản mới sớm hơn. Bạn có thể chuyển lại bất cứ lúc nào.',
     channelFailed: 'Chưa đổi được kênh cập nhật. Hãy thử lại.',
+    earlyAccess: 'Beta',
+    earlyAccessHelp: 'Nhận tính năng và bản dựng mới sớm hơn.',
+    earlyAccessFailed: 'Chưa đổi được tính năng beta cho tài khoản của bạn.',
     check: 'Kiểm tra bản cập nhật',
     checkFailed: 'Chưa kiểm tra được bản cập nhật. Hãy thử lại.',
     checking: 'Đang kiểm tra bản cập nhật…',
@@ -135,6 +147,9 @@ const copy: Record<Locale, UpdateCopy> = {
     beta: 'ベータ版アップデートを試す',
     betaHelp: '新しいバージョンを早く入手できます。いつでも戻せます。',
     channelFailed: 'アップデート チャンネルを変更できませんでした。もう一度お試しください。',
+    earlyAccess: 'ベータ',
+    earlyAccessHelp: '新しい機能とビルドをいち早く利用できます。',
+    earlyAccessFailed: 'アカウントのベータ機能を変更できませんでした。',
     check: 'アップデートを確認',
     checkFailed: 'アップデートを確認できませんでした。もう一度お試しください。',
     checking: 'アップデートを確認中…',
@@ -180,6 +195,9 @@ const copy: Record<Locale, UpdateCopy> = {
     beta: '试用 Beta 更新',
     betaHelp: '更早获取新版本，随时可以切回。',
     channelFailed: '无法更改更新频道。请重试。',
+    earlyAccess: 'Beta',
+    earlyAccessHelp: '抢先体验新功能和新版本。',
+    earlyAccessFailed: '无法更改你账户的 Beta 功能。',
     check: '检查更新',
     checkFailed: '无法检查更新。请重试。',
     checking: '正在检查更新…',
@@ -220,6 +238,9 @@ const copy: Record<Locale, UpdateCopy> = {
     beta: '試用 Beta 更新',
     betaHelp: '更早取得新版本，隨時可以切回。',
     channelFailed: '無法變更更新頻道。請再試一次。',
+    earlyAccess: 'Beta',
+    earlyAccessHelp: '搶先體驗新功能和新版本。',
+    earlyAccessFailed: '無法變更你帳號的 Beta 功能。',
     check: '檢查更新',
     checkFailed: '無法檢查更新。請再試一次。',
     checking: '正在檢查更新…',

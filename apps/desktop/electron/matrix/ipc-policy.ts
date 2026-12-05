@@ -279,6 +279,24 @@ export function parseMatrixTurnReply(value: unknown): MatrixTurnReply | undefine
   return { eventId: reply.eventId, quote: reply.quote }
 }
 
+/** `betaFeaturesSet`: the Settings Beta switch's account part carries exactly one boolean. */
+export function parseMatrixBetaFeaturesSet(value: unknown): { beta: boolean } {
+  const row = value as Record<string, unknown> | null
+
+  if (
+    !row ||
+    typeof row !== 'object' ||
+    Array.isArray(row) ||
+    row.kind !== 'betaFeaturesSet' ||
+    typeof row.enabled !== 'boolean' ||
+    Object.keys(row).some(key => key !== 'kind' && key !== 'enabled')
+  ) {
+    throw new Error('matrix_beta_features_invalid')
+  }
+
+  return { beta: row.enabled }
+}
+
 export function parseMatrixCommand(value: unknown): MatrixCommand {
   const row = value as Record<string, unknown>
 

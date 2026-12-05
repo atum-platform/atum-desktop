@@ -11,6 +11,7 @@ import {
   matrixExternalLink,
   matrixOpenLink,
   matrixPdfBelowTitlebar,
+  parseMatrixBetaFeaturesSet,
   parseMatrixCommand,
   parseMatrixNewSignInDismiss,
   parseMatrixSignInMethod,
@@ -1212,6 +1213,26 @@ describe('reading what a chat has shared, for its info panel', () => {
       { kind: 'roomSharedThumbnail', roomId: '!r:test', eventId: 'e' }
     ]) {
       expect(() => parseMatrixCommand(invalid)).toThrow('matrix_command_invalid')
+    }
+  })
+})
+
+describe('the Settings Beta switch request', () => {
+  it('carries exactly one boolean and nothing the renderer could aim elsewhere', () => {
+    expect(parseMatrixBetaFeaturesSet({ kind: 'betaFeaturesSet', enabled: true })).toEqual({ beta: true })
+    expect(parseMatrixBetaFeaturesSet({ kind: 'betaFeaturesSet', enabled: false })).toEqual({ beta: false })
+
+    for (const request of [
+      null,
+      [],
+      { kind: 'betaFeaturesSet' },
+      { kind: 'betaFeaturesSet', enabled: 'true' },
+      { kind: 'betaFeaturesSet', enabled: 1 },
+      { kind: 'betaFeaturesSet', enabled: true, principal: 'someone-else' },
+      { kind: 'betaFeaturesSet', enabled: true, url: 'https://evil.test' },
+      { kind: 'ownerLocationSetEnabled', enabled: true }
+    ]) {
+      expect(() => parseMatrixBetaFeaturesSet(request)).toThrow('matrix_beta_features_invalid')
     }
   })
 })

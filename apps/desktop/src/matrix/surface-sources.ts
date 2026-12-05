@@ -14,11 +14,14 @@ import {
 import type { MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
 import type { MatrixDriveView } from '../../shared/matrix-drive'
 
+import { betaWriteEpoch, reconcileAccountBetaOnRead } from './beta-enrolment'
+import { $matrixDesktopServices } from './desktop-services'
+
 type SourceSnapshot = Pick<
   MatrixSnapshot,
   'identity' | 'homeserver' | 'petScope' | 'state' | 'apps' | 'companyWorkspaceEnabled'
 >
-type SourceBridge = Pick<MatrixUiBridge, 'drive' | 'companies' | 'betaFeatures'>
+type SourceBridge = Pick<MatrixUiBridge, 'drive' | 'companies' | 'betaFeatures' | 'setBetaFeatures'>
 
 export interface LocalSurfaceFacts {
   apps: boolean
@@ -109,17 +112,28 @@ export function attachLocalSurfaceSource(
   }
 }
 
-/** Reads this profile's beta answer once it is ready; a failed or late read changes nothing. */
-export function readProfileBetaFeatures(profile: string, read: SourceBridge['betaFeatures']): () => void {
+/**
+ * Reads this profile's beta answer once it is ready; a failed or late read changes nothing, nor does
+ * one that a Settings Beta write overtook. A read that lands goes on to the account reconcile
+ * (beta-enrolment.ts), which sends a choice the platform has not confirmed yet.
+ */
+export function readProfileBetaFeatures(
+  profile: string,
+  read: SourceBridge['betaFeatures'],
+  landed?: (granted: boolean) => () => void
+): () => void {
   let live = true
+  let cleanup: (() => void) | undefined
 
   if (read) {
     void (async () => {
+      const epoch = betaWriteEpoch()
+
       try {
         const granted = await read()
 
-        if (live) {
-          applyBetaFeatures(profile, granted)
+        if (live && epoch === betaWriteEpoch() && applyBetaFeatures(profile, granted) && typeof granted === 'boolean') {
+          cleanup = landed?.(granted)
         }
       } catch {
         /* Keep the last answer. */
@@ -129,6 +143,7 @@ export function readProfileBetaFeatures(profile: string, read: SourceBridge['bet
 
   return () => {
     live = false
+    cleanup?.()
   }
 }
 
@@ -142,13 +157,17 @@ export function useMatrixSurfaces(snapshot: SourceSnapshot, bridge: SourceBridge
   const apps = Boolean(snapshot.apps)
   const companyWorkspace = Boolean(snapshot.companyWorkspaceEnabled)
   const betaFeatures = betaFeaturesFor(profile, beta)
-  const { drive, companies, betaFeatures: readBeta } = bridge
+  const { drive, companies, betaFeatures: readBeta, setBetaFeatures } = bridge
 
   useLayoutEffect(() => {
     activateBetaFeaturesProfile(profile)
 
-    return profile && state === 'ready' ? readProfileBetaFeatures(profile, readBeta) : undefined
-  }, [profile, state, generation, readBeta])
+    return profile && state === 'ready'
+      ? readProfileBetaFeatures(profile, readBeta, granted =>
+          reconcileAccountBetaOnRead(profile, granted, { betaFeatures: readBeta, setBetaFeatures }, $matrixDesktopServices)
+        )
+      : undefined
+  }, [profile, state, generation, readBeta, setBetaFeatures])
 
   useLayoutEffect(() => {
     activateSurfaceProfile(profile)

@@ -22,6 +22,7 @@ import type {
   AtumDocumentRecoveryWriteResult
 } from './atum-office/document-recovery'
 import type { MatrixBackgroundSweepBridge } from './background-sweep'
+import type { BetaFeaturesWrite } from './beta-features'
 import type {
   ConsumerBrowserNotice,
   ConsumerBrowserPopup,
@@ -2282,6 +2283,8 @@ export interface MatrixUiBridge {
   ownerLocation?: MatrixOwnerLocationBridge
   /** Whether this account has beta features (shared/beta-features.ts); null when it cannot be read now. */
   betaFeatures?(): Promise<boolean | null>
+  /** The Settings Beta switch's account part: the platform's confirmed setting, or why it is unchanged. */
+  setBetaFeatures?(beta: boolean): Promise<BetaFeaturesWrite>
   drive?: MatrixDriveBridge
   /** Self-work slice A: the owner's Work view and "Assistants can start work here" (shared/matrix-work.ts). */
   work?: MatrixWorkBridge

@@ -73,3 +73,60 @@ export function applyBetaFeatures(profile: string, granted: boolean | null): boo
 export function betaFeaturesFor(profile: string | null, projection = $betaFeatures.get()): boolean {
   return Boolean(profile) && projection.profile === profile && projection.granted
 }
+
+/**
+ * The Settings Beta switch's account write for the active profile (src/matrix/beta-enrolment.ts).
+ * `failed` stays until the next write, so the switch says honestly that the account part did not
+ * take, and never spins.
+ */
+export interface BetaEnrolmentState {
+  profile: string | null
+  state: 'idle' | 'saving' | 'failed'
+}
+
+export const $betaEnrolment = atom<BetaEnrolmentState>({ profile: null, state: 'idle' })
+
+export function betaEnrolmentFor(profile: string | null, enrolment = $betaEnrolment.get()): BetaEnrolmentState['state'] {
+  return profile && enrolment.profile === profile ? enrolment.state : 'idle'
+}
+
+const INTENT_PREFIX = 'atum.desktop.beta.intent.v1:'
+const CHANNEL_CHECKED_PREFIX = 'atum.desktop.beta.channel-checked.v1:'
+
+function stored(prefix: string, profile: string): string | null {
+  try {
+    return (storage ?? browserStorage())?.getItem(prefix + encodeURIComponent(profile)) ?? null
+  } catch {
+    return null
+  }
+}
+
+function store(prefix: string, profile: string, value: string): void {
+  try {
+    ;(storage ?? browserStorage())?.setItem(prefix + encodeURIComponent(profile), value)
+  } catch {
+    /* Without persistence the intent lasts this run only. */
+  }
+}
+
+/** The account value the person last chose that the platform has not confirmed yet, if any. */
+export function betaIntentFor(profile: string): boolean | undefined {
+  const value = stored(INTENT_PREFIX, profile)
+
+  return value === 'true' ? true : value === 'false' ? false : undefined
+}
+
+/** `undefined` clears it: confirmed, or refused for good. */
+export function rememberBetaIntent(profile: string, beta: boolean | undefined): void {
+  store(INTENT_PREFIX, profile, beta === undefined ? '' : String(beta))
+}
+
+/** Whether this profile's one look at a beta update channel chosen before the switch enrolled
+ * accounts has happened (beta-enrolment.ts reconcileAccountBeta). */
+export function betaChannelChecked(profile: string): boolean {
+  return stored(CHANNEL_CHECKED_PREFIX, profile) === 'true'
+}
+
+export function markBetaChannelChecked(profile: string): void {
+  store(CHANNEL_CHECKED_PREFIX, profile, 'true')
+}
