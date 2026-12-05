@@ -1525,3 +1525,33 @@ class TestSessionAuthorityDrainWalHaltResilience:
             assert "sess-1" not in authority.steer_transfers
         finally:
             db.close()
+
+    def test_receipt_and_pending_receipt_handle_partial_uninitialized_authority_instance(self):
+        """Regression: test harnesses constructing SessionAuthority via object.__new__()
+        without __init__() must not raise AttributeError on _admission_sessions."""
+        from gateway.session_authority import SessionAuthority
+
+        authority = object.__new__(SessionAuthority)
+        authority.profile_id = "default"
+        authority.epoch = 1
+        authority.launch_sources = {"sess-partial": "cli"}
+
+        queued_row = {
+            "admission_id": "adm-partial-1",
+            "target_session_id": "sess-partial",
+            "seq": 1,
+            "status": "queued",
+            "outcome": None,
+            "owner_epoch": 1,
+            "generation": None,
+            "request_id": "req-partial-1",
+            "payload": {"text": "hello"},
+        }
+        pending = authority._pending_receipt(queued_row)
+        assert pending.admission_id == "adm-partial-1"
+        assert authority._admission_session_map().get("adm-partial-1") == "sess-partial"
+
+        terminal_row = {**queued_row, "status": "terminal", "outcome": "completed"}
+        receipt = authority._receipt(terminal_row)
+        assert receipt.status == "terminal"
+        assert "adm-partial-1" not in authority._admission_session_map()

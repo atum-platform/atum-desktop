@@ -127,7 +127,7 @@ class _TrackedWaiters(dict):
         self._authority = authority
 
     def _track(self, admission_id):
-        sessions = self._authority._admission_sessions
+        sessions = self._authority._admission_session_map()
         if admission_id in sessions:
             return
         try:
@@ -421,14 +421,21 @@ class SessionAuthority:
                 return
         raise RuntimeStoreError('not_found')
 
+    def _admission_session_map(self):
+        sessions = getattr(self, '_admission_sessions', None)
+        if sessions is None:
+            sessions = self._admission_sessions = {}
+        return sessions
+
     def _receipt(self, row):
         status, outcome = row['status'], row['outcome']
         if outcome == STEERING:  # handed to the running claim: it reads as that execution until settled
             status, outcome = 'started', None
+        sessions = self._admission_session_map()
         if status == 'terminal':
-            self._admission_sessions.pop(row['admission_id'], None)
+            sessions.pop(row['admission_id'], None)
         else:
-            self._admission_sessions[row['admission_id']] = row['target_session_id']
+            sessions[row['admission_id']] = row['target_session_id']
         return AdmissionReceipt(row['admission_id'], SessionRef(self.profile_id, row['target_session_id']),
                                 row['seq'], status, outcome, row['owner_epoch'] or self.epoch, row['generation'])
 
@@ -491,7 +498,7 @@ class SessionAuthority:
             if reason == 'session_busy' and admission_id not in self.native_waiters:
                 continue
             self.native_waiters.discard(admission_id)
-            self._admission_sessions.pop(admission_id, None)
+            self._admission_session_map().pop(admission_id, None)
             waiter = self.waiters.pop(admission_id, None)
             if waiter is not None and not waiter.done():
                 waiter.set_exception(RuntimeStoreError(reason))
@@ -500,7 +507,7 @@ class SessionAuthority:
         """Drop local delivery/waiter state for one admission and fail its waiter promptly."""
         self.pending_deliveries.pop(admission_id, None)
         self.native_waiters.discard(admission_id)
-        self._admission_sessions.pop(admission_id, None)
+        self._admission_session_map().pop(admission_id, None)
         waiter = self.waiters.pop(admission_id, None)
         if waiter is not None and not waiter.done():
             waiter.set_exception(exc)
@@ -535,7 +542,7 @@ class SessionAuthority:
         # Unconditionally fail all remaining process-local waiters owned by ref.session_id
         # (including terminal/steering admissions excluded from list_session_admissions and
         # recovered Bot watchers), whether _pause() succeeded or failed.
-        for aid, sid in list(self._admission_sessions.items()):
+        for aid, sid in list(self._admission_session_map().items()):
             if sid == ref.session_id:
                 self._fail_waiter(aid, exc)
         live = self.sessions.get(ref.session_id)
@@ -938,7 +945,7 @@ class SessionAuthority:
         # Published once: a later exact retry re-collects media but never repeats the completion.
         self.cancel_obligations.discard(admission_id)
         self.native_waiters.discard(admission_id)
-        self._admission_sessions.pop(admission_id, None)
+        self._admission_session_map().pop(admission_id, None)
         waiter = self.waiters.pop(admission_id, None)
         if waiter is not None and not waiter.done():
             waiter.set_result(None)
@@ -1437,7 +1444,7 @@ class SessionAuthority:
                                     # An operator discarded uncertainty while recovery yielded. There is
                                     # no committed answer to replay; its queued successor may now run.
                                     self.native_waiters.discard(admission_id)
-                                    self._admission_sessions.pop(admission_id, None)
+                                    self._admission_session_map().pop(admission_id, None)
                                     waiter = self.waiters.pop(admission_id, None)
                                     if waiter is not None and not waiter.done():
                                         waiter.set_exception(RuntimeStoreError('unknown_execution'))
@@ -1506,7 +1513,7 @@ class SessionAuthority:
         released = None
         if adopter is not None and getattr(adopter, '_gateway_active_turn_token', None):
             released = adopter._gateway_marker_released = asyncio.Event()
-        self._admission_sessions.pop(admission_id, None)
+        self._admission_session_map().pop(admission_id, None)
         waiter = self.waiters.pop(admission_id, None)
         if waiter is None or waiter.done():
             return
