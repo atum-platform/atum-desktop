@@ -32,6 +32,15 @@
    Scheduled runs re-arm as before. The existing `current === status` guard keeps a stale timer
    from overwriting a newer attempt or a different turn.
 
+3. Typing label (review round 2, P1). `Conversation` still added `snapshot.assistant?.userId`
+   to the typing list whenever `agentTyping` was true. The typing resolver also treated that user
+   as the chat's assistant. Luna typing therefore read "Luna and Atum are typing…". A new helper,
+   `roomRosterAgent(snapshot, room)` (in `room-agent.ts`), now supplies the room's own agent for
+   the typing user (`agentTyping` and the `workingLine` fallback), for its name, and as
+   `conversationAgent` in `resolveMatrixTypingParticipants`. The resolver now matches
+   `snapshot.assistant` only when no roster row is known. The thread panel resolves its typing
+   agent the same way.
+
 Not changed: `matrixWorkingLine` and the agent desk's `screenWorking`. Both already use the
 resolved room agent (`matrixAgentDeskAgent`).
 
@@ -40,7 +49,9 @@ resolved room agent (`matrixAgentDeskAgent`).
 - New tests: `use-cloud-stop.test.tsx` (re-arm while working, working read when the timer fires,
   stale timer vs newer turn; the old "settles quietly" case now runs with `working: false`),
   `room-agent.test.ts` (`roomAgentUserId` resolution and fallback), and `app.test.tsx` (Luna's chat:
-  Stop appears for Luna's typing, not for the singular assistant's, and stops `$luna-ask`).
+  Stop appears for Luna's typing, not for the singular assistant's, and stops `$luna-ask`; the
+  label reads "Luna is typing…" alone, and "Atum is typing…" for the Mac assistant's own typing).
+  The round-2 label assertions fail against the round-1 `app.tsx`.
 - The new app test and the two new re-arm hook tests fail against the `origin/main` sources and
   pass with the fix.
 - Focused Vitest, desktop typecheck, ESLint on the touched files, public guard and

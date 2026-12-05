@@ -75,9 +75,15 @@ export function roomAgentUserId(
   snapshot: Pick<MatrixSnapshot, 'agents' | 'assistant'>,
   room: Pick<MatrixRoom, 'agentPrincipal'>
 ): string | undefined {
-  const agent = room.agentPrincipal ? snapshot.agents?.find(each => each.principal === room.agentPrincipal) : undefined
+  return roomRosterAgent(snapshot, room)?.userId ?? snapshot.assistant?.userId
+}
 
-  return agent?.userId ?? snapshot.assistant?.userId
+/** The roster row of the agent this room belongs to, by principal; none for a room without one. */
+export function roomRosterAgent(
+  snapshot: Pick<MatrixSnapshot, 'agents'>,
+  room: Pick<MatrixRoom, 'agentPrincipal'>
+): MatrixAgentView | undefined {
+  return room.agentPrincipal ? snapshot.agents?.find(each => each.principal === room.agentPrincipal) : undefined
 }
 
 /**

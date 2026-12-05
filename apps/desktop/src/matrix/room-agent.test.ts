@@ -11,6 +11,7 @@ import {
   primaryAgent,
   roomAgentHermes,
   roomAgentUserId,
+  roomRosterAgent,
   snapshotForRoom
 } from './room-agent'
 
@@ -228,5 +229,8 @@ describe("the user a room's agent types as", () => {
     expect(roomAgentUserId({ agents, assistant }, {})).toBe('@default:test')
     expect(roomAgentUserId({ assistant }, { agentPrincipal: 'luna' })).toBe('@default:test')
     expect(roomAgentUserId({}, {})).toBeUndefined()
+    expect(roomRosterAgent({ agents }, { agentPrincipal: 'luna' })).toBe(agents[1])
+    expect(roomRosterAgent({ agents }, { agentPrincipal: 'gone' })).toBeUndefined()
+    expect(roomRosterAgent({ agents }, {})).toBeUndefined()
   })
 })

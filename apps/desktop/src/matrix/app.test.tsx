@@ -3392,6 +3392,7 @@ describe('isolated Matrix composition', () => {
         {
           principal: 'luna',
           userId: '@luna:test',
+          name: 'Luna',
           ready: false,
           isDefault: true,
           atumModel: true,
@@ -3401,6 +3402,7 @@ describe('isolated Matrix composition', () => {
         {
           principal: 'atum-mac',
           userId: '@atum:test',
+          name: 'Atum',
           ready: true,
           isDefault: false,
           atumModel: true,
@@ -3416,9 +3418,14 @@ describe('isolated Matrix composition', () => {
     // The singular assistant typing says nothing about Luna's turn.
     emit({ ...luna, typing: ['@atum:test'] })
     expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    expect(screen.getByRole('status', { name: 'Atum is typing…' })).toBeTruthy()
+    expect(screen.queryByRole('status', { name: /Luna/ })).toBeNull()
 
+    // Luna typing is Luna alone: this Mac's assistant is not added beside her.
     emit({ ...luna, typing: ['@luna:test'] })
     const stop = await screen.findByRole('button', { name: 'Stop' })
+    expect(screen.getByRole('status', { name: 'Luna is typing…' })).toBeTruthy()
+    expect(screen.queryByRole('status', { name: /Atum/ })).toBeNull()
     expect(stop.hasAttribute('disabled')).toBe(false)
     fireEvent.click(stop)
     await waitFor(() =>
