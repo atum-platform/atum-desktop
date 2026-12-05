@@ -1,4 +1,5 @@
 import { ConversationUnavailableError, EarlierConversationError } from '../../shared/agent-conversation'
+import { isMatrixPeopleSearchFailureCode } from '../../shared/matrix-people-search'
 
 /** The SDK seam reports only the SDK's declared refusal vocabulary. Raw server or SDK
  * error text remains generic even when it happens to look like an Atum code. */
@@ -196,7 +197,8 @@ export function matrixSdkErrorCode(value: unknown): string {
 
   const text = value instanceof Error ? value.message : value
 
-  return typeof text === 'string' && (CLOSED.has(text) || CANCELLED.test(text) || isPrivateCosJoinFailureCode(text)) ? text : MATRIX_SDK_FAILED
+  return typeof text === 'string' && (CLOSED.has(text) || CANCELLED.test(text) || isPrivateCosJoinFailureCode(text) ||
+    isMatrixPeopleSearchFailureCode(text)) ? text : MATRIX_SDK_FAILED
 }
 
 export interface EarlierConversationPayload {

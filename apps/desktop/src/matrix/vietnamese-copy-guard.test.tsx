@@ -16,6 +16,7 @@ import { matrixAppCopy } from './app-copy'
 import { mobileChatCopy, mobilePhoneCopy, mobileScreensCopy } from './mobile-copy'
 import { petCopy } from './pet-copy'
 import { scenarioSnapshot } from './playground/fixtures'
+import { richContentCopy } from './rich-content-copy'
 import { rosterCreateCopy } from './roster-create-copy'
 import { MatrixSettingsSheet } from './settings-sheet'
 import { matrixStoreCopy } from './store/store-copy'
@@ -155,7 +156,8 @@ describe('the Vietnamese words', () => {
       accessBand: matrixAgentAccessBandCopy.vi,
       phone: mobilePhoneCopy.vi,
       phoneChat: mobileChatCopy.vi,
-      phoneScreens: mobileScreensCopy.vi
+      phoneScreens: mobileScreensCopy.vi,
+      richContent: richContentCopy('vi')
     }
 
     const found = Object.entries(sources).flatMap(([source, copy]) =>

@@ -1,10 +1,11 @@
 import type { MatrixAliasRequest, MatrixAliasView } from '../../shared/matrix-aliases'
-import type {
-  MatrixPeoplePrivacyResponse,
-  MatrixPeopleSearchRequest,
-  MatrixPeopleSearchResponse,
-  MatrixPeopleSearchSdkCommand,
-  MatrixPeopleSearchValue
+import {
+  type MatrixPeoplePrivacyResponse,
+  matrixPeopleSearchRefusal,
+  type MatrixPeopleSearchRequest,
+  type MatrixPeopleSearchResponse,
+  type MatrixPeopleSearchSdkCommand,
+  type MatrixPeopleSearchValue
 } from '../../shared/matrix-people-search'
 
 import { MatrixAliasError } from './aliases'
@@ -72,7 +73,7 @@ function value(raw: unknown, limit: number): MatrixPeopleSearchValue {
 function refusal(error: unknown): MatrixPeopleSearchResponse {
   return error instanceof MatrixAliasError
     ? { ok: false, error: error.code, ...(error.retryAfterSeconds ? { retryAfterSeconds: error.retryAfterSeconds } : {}) }
-    : { ok: false, error: 'unavailable' }
+    : matrixPeopleSearchRefusal(error)
 }
 
 export async function handleMatrixPeopleSearch(input: unknown, context: Context): Promise<MatrixPeopleSearchResponse> {

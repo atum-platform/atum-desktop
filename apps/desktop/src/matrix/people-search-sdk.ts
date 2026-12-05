@@ -2,6 +2,7 @@ import type { MatrixClient } from 'matrix-js-sdk'
 
 import {
   MATRIX_PEOPLE_DISCOVERY_ACCOUNT_DATA,
+  matrixPeopleSearchFailureCode,
   type MatrixPeopleSearchSdkCommand,
   type MatrixPeopleSearchValue
 } from '../../shared/matrix-people-search'
@@ -19,7 +20,13 @@ export async function searchMatrixPeople(
     (command.exactUserId !== undefined && !USER_ID.test(command.exactUserId))) {
     return unavailable()
   }
-  const response = await client.searchUserDirectory({ term: command.query, limit: command.limit })
+  let response: Awaited<ReturnType<MatrixClient['searchUserDirectory']>>
+  try {
+    response = await client.searchUserDirectory({ term: command.query, limit: command.limit })
+  } catch (error) {
+    // Keep the homeserver's recovery class (rate limit + delay, expired session) across the seam.
+    throw new Error(matrixPeopleSearchFailureCode(error))
+  }
   if (!Array.isArray(response.results) || typeof response.limited !== 'boolean') {
     return unavailable()
   }

@@ -3,7 +3,11 @@ import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixAliasBridge } from '../../shared/matrix-aliases'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { isCompanyConversationRoom } from '../../shared/matrix-company-channel-room'
-import type { MatrixPeopleSearchBridge, MatrixPeopleSearchPerson } from '../../shared/matrix-people-search'
+import type {
+  MatrixPeopleSearchBridge,
+  MatrixPeopleSearchPerson,
+  MatrixPeopleSearchResponse
+} from '../../shared/matrix-people-search'
 
 import { requestMatrixHandles } from './person-handle-contacts'
 import { forgetMatrixHandle, matrixHandleAccount, rememberMatrixHandle } from './person-handles'
@@ -157,26 +161,54 @@ export function mergePeople(
   return [...merged.values()]
 }
 
-export async function searchPeopleDirectory(
+/** Why a directory search gave no answer: too fast, a session that ended, or anything else. */
+export type MatrixPeopleDirectoryFailure = 'limit' | 'signedOut' | 'unavailable'
+
+/**
+ * A directory search's whole answer. A failure is its own state, never an empty list: "no one
+ * matched" and "couldn't ask" must read differently on screen.
+ */
+export type MatrixPeopleDirectoryResult =
+  | { state: 'ready'; results: MatrixPeopleSearchPerson[]; limited: boolean }
+  | { state: 'failed'; reason: MatrixPeopleDirectoryFailure; retryAfterSeconds?: number }
+
+/**
+ * Search the people directory and say plainly how it went. A query under two characters, or a
+ * build with no bridge, is an empty ready answer (nothing was asked); a refusal or a rejected
+ * bridge call is `failed` with its reason and, for a rate limit, when to try again.
+ */
+export async function searchPeopleDirectoryResult(
   bridge: MatrixPeopleSearchBridge | undefined,
   query: string,
   limit = 20
-): Promise<MatrixPeopleSearchPerson[]> {
+): Promise<MatrixPeopleDirectoryResult> {
   const text = query.trim()
   if (!bridge || [...text].length < 2) {
-    return []
+    return { state: 'ready', results: [], limited: false }
   }
   // The account this search was asked for: an answer that lands after a sign-out or a switch
   // (A → signed out → A included) teaches nothing and asks nothing for whoever is signed in now.
   const account = matrixHandleAccount()
-  const response = await bridge.search({ query: text, limit })
+  let response: MatrixPeopleSearchResponse
+  try {
+    response = await bridge.search({ query: text, limit })
+  } catch {
+    return { state: 'failed', reason: 'unavailable' }
+  }
   if (!response.ok) {
-    throw new Error(`matrix_people_search_${response.error}`)
+    const reason: MatrixPeopleDirectoryFailure =
+      response.error === 'limit' ? 'limit' : response.error === 'authentication' ? 'signedOut' : 'unavailable'
+    return {
+      state: 'failed',
+      reason,
+      ...(reason === 'limit' && response.retryAfterSeconds ? { retryAfterSeconds: response.retryAfterSeconds } : {})
+    }
   }
+  const { limited, results } = response.value
   if (matrixHandleAccount().generation !== account.generation) {
-    return response.value.results
+    return { state: 'ready', results, limited }
   }
-  for (const person of response.value.results) {
+  for (const person of results) {
     if (person.handle) {
       rememberMatrixHandle(person.userId, person.handle)
     }
@@ -185,10 +217,25 @@ export async function searchPeopleDirectory(
   // every list that searches (global, company invite, pickers) shows the handle under the name.
   requestMatrixHandles(
     account.owner,
-    response.value.results.filter(person => !person.handle).map(person => person.userId),
+    results.filter(person => !person.handle).map(person => person.userId),
     account.generation
   )
-  return response.value.results
+  return { state: 'ready', results, limited }
+}
+
+/** The directory's people, or a thrown `matrix_people_search_<code>` (the bridge's own code)
+ * for callers that only need to know it failed. */
+export async function searchPeopleDirectory(
+  bridge: MatrixPeopleSearchBridge | undefined,
+  query: string,
+  limit = 20
+): Promise<MatrixPeopleSearchPerson[]> {
+  const result = await searchPeopleDirectoryResult(bridge, query, limit)
+  if (result.state === 'failed') {
+    const code = result.reason === 'signedOut' ? 'authentication' : result.reason
+    throw new Error(`matrix_people_search_${code}`)
+  }
+  return result.results
 }
 
 /** The most recent direct conversation with someone: reusing it beats making a second. */
