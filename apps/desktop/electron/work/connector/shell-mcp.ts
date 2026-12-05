@@ -4,7 +4,8 @@ import { pipeline } from 'node:stream/promises'
 // These are Shell routes. Shell decides which data and tools the account can access.
 const SHELL_SERVERS = new Map([
   ['/mcp/google', '/api/mcp/google'],
-  ['/mcp/owner-chats', '/api/mcp/owner-chats']
+  ['/mcp/owner-chats', '/api/mcp/owner-chats'],
+  ['/mcp/agent-learning', '/api/mcp/agent-learning']
 ])
 
 const MAX_BODY_BYTES = 4_000_000
