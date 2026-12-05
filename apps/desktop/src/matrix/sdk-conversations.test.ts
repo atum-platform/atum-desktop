@@ -3051,6 +3051,321 @@ it('does not request scrollback when a new assistant chat already reaches room c
   expect(messages).not.toHaveBeenCalled()
 })
 
+it('preserves a room preview and timestamp across a limited timeline reset and refreshes via bounded backfill', async () => {
+  const f = await fixture()
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  const chat = f.client.getRoom('!other:test')!
+
+  await chat.addLiveEvents([
+    new MatrixEvent({
+      type: EventType.RoomMessage,
+      event_id: '$poon-initial',
+      room_id: chat.roomId,
+      sender: bob,
+      origin_server_ts: 1000,
+      content: { msgtype: 'm.text', body: 'See you tomorrow' }
+    })
+  ], { addToState: true })
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await vi.waitFor(() => {
+    expect(f.latest().rooms.find(item => item.id === chat.roomId)?.preview).toMatchObject({
+      kind: 'text',
+      text: 'See you tomorrow',
+      at: 1000
+    })
+  })
+
+  const backfill = deferred<Awaited<ReturnType<MatrixClient['createMessagesRequest']>>>()
+  const messages = vi.spyOn(f.client, 'createMessagesRequest').mockReturnValueOnce(backfill.promise)
+
+  // Simulate a limited /sync reset leaving only a non-previewable member state event.
+  chat.resetLiveTimeline('before-gap', null)
+  await chat.addLiveEvents([
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      event_id: '$poon-avatar',
+      room_id: chat.roomId,
+      state_key: bob,
+      sender: bob,
+      origin_server_ts: 2000,
+      content: { membership: 'join', displayname: 'Poon Nguyen' }
+    })
+  ], { addToState: true })
+  f.client.emit(RoomEvent.TimelineReset, chat, chat.getUnfilteredTimelineSet(), true)
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+
+  // Preview text and timestamp stay visible rather than wiping to empty while backfill is pending.
+  const preserved = f.latest().rooms.find(item => item.id === chat.roomId)
+  expect(preserved?.preview).toMatchObject({ kind: 'text', text: 'See you tomorrow', at: 1000 })
+  expect(preserved?.lastActiveAt).toBe(1000)
+
+  await vi.waitFor(() => expect(messages).toHaveBeenCalledWith(chat.roomId, 'before-gap', expect.any(Number), Direction.Backward))
+
+  backfill.resolve({
+    chunk: [
+      {
+        type: EventType.RoomMessage,
+        event_id: '$poon-latest',
+        room_id: chat.roomId,
+        sender: bob,
+        origin_server_ts: 1900,
+        content: { msgtype: 'm.text', body: 'Dinner at 7?' }
+      }
+    ],
+    start: 'before-gap',
+    end: 'before-latest'
+  })
+
+  await vi.waitFor(() => {
+    const recovered = f.latest().rooms.find(item => item.id === chat.roomId)
+    expect(recovered?.preview).toMatchObject({ kind: 'text', text: 'Dinner at 7?', at: 1900 })
+    expect(recovered?.lastActiveAt).toBe(1900)
+  })
+})
+
+it('backfills unselected assistant and human chat previews without opening them while skipping brand-new empty rooms', async () => {
+  const f = await fixture()
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+
+  const assistant = holdAssistantRoom(f.client, '!alfred:test', {
+    creator: alice, ownerId: alice, agentId: bob, ownerMembership: 'join', agentMembership: 'join'
+  })
+  const working = {
+    type: EventType.RoomMessage, event_id: '$work-1', room_id: assistant.roomId, sender: bob, origin_server_ts: 500, content: {}
+  }
+  await assistant.addLiveEvents([
+    new MatrixEvent(working),
+    new MatrixEvent({
+      type: EventType.RoomRedaction, event_id: '$work-clear', room_id: assistant.roomId, sender: bob,
+      origin_server_ts: 501, redacts: working.event_id, content: { reason: MATRIX_TRANSIENT_REDACTION_REASON }
+    })
+  ], { addToState: true })
+  assistant.getLiveTimeline().setPaginationToken('alfred-before', Direction.Backward)
+
+  const human = f.client.getRoom('!other:test')!
+  await human.addLiveEvents([
+    new MatrixEvent({
+      type: EventType.Reaction, event_id: '$react-only', room_id: human.roomId, sender: bob, origin_server_ts: 600,
+      content: { 'm.relates_to': { rel_type: 'm.annotation', event_id: '$older', key: '👍' } }
+    })
+  ], { addToState: true })
+  human.getLiveTimeline().setPaginationToken('human-before', Direction.Backward)
+
+  const brandNew = room(f.client, '!fresh:test')
+  brandNew.currentState.setStateEvents([
+    new MatrixEvent({ type: EventType.RoomCreate, event_id: '$fresh-create', room_id: brandNew.roomId, state_key: '', sender: alice, origin_server_ts: 700, content: { creator: alice } })
+  ])
+  await brandNew.addLiveEvents([
+    new MatrixEvent({ type: EventType.RoomCreate, event_id: '$fresh-create', room_id: brandNew.roomId, state_key: '', sender: alice, origin_server_ts: 700, content: { creator: alice } })
+  ], { addToState: true })
+  brandNew.getLiveTimeline().setPaginationToken('fresh-at-create', Direction.Backward)
+
+  const messages = vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (targetRoomId, from) => {
+    if (targetRoomId === assistant.roomId && from === 'alfred-before') {
+      return {
+        chunk: [{
+          type: EventType.RoomMessage, event_id: '$alfred-msg', room_id: assistant.roomId, sender: bob,
+          origin_server_ts: 450, content: { msgtype: 'm.text', body: 'Agenda is ready' }
+        }],
+        start: 'alfred-before',
+        end: 'alfred-older'
+      }
+    }
+
+    if (targetRoomId === human.roomId && from === 'human-before') {
+      return {
+        chunk: [{
+          type: EventType.RoomMessage, event_id: '$poon-msg', room_id: human.roomId, sender: bob,
+          origin_server_ts: 550, content: { msgtype: 'm.text', body: 'On my way' }
+        }],
+        start: 'human-before',
+        end: 'human-older'
+      }
+    }
+
+    return { chunk: [], start: from ?? '', end: undefined }
+  })
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+
+  await vi.waitFor(() => {
+    expect(f.latest().rooms.find(item => item.id === assistant.roomId)?.preview).toMatchObject({
+      kind: 'text', text: 'Agenda is ready', at: 450
+    })
+    expect(f.latest().rooms.find(item => item.id === human.roomId)?.preview).toMatchObject({
+      kind: 'text', text: 'On my way', at: 550
+    })
+  })
+
+  expect(f.latest().rooms.find(item => item.id === brandNew.roomId)?.preview).toBeUndefined()
+  expect(messages.mock.calls.some(([targetRoomId]) => targetRoomId === brandNew.roomId)).toBe(false)
+})
+
+it('backfills a selected non-assistant chat with a non-previewable tail on open', async () => {
+  const f = await fixture()
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  const chat = f.client.getRoom('!other:test')!
+
+  await chat.addLiveEvents([
+    new MatrixEvent({
+      type: EventType.RoomTopic,
+      event_id: '$topic-only',
+      room_id: chat.roomId,
+      state_key: '',
+      sender: bob,
+      origin_server_ts: 900,
+      content: { topic: 'Lunch' }
+    })
+  ], { addToState: true })
+  chat.getLiveTimeline().setPaginationToken('chat-before-tail', Direction.Backward)
+
+  vi.spyOn(f.client, 'createMessagesRequest').mockResolvedValueOnce({
+    chunk: [
+      {
+        type: EventType.RoomMessage,
+        event_id: '$chat-older',
+        room_id: chat.roomId,
+        sender: bob,
+        origin_server_ts: 850,
+        content: { msgtype: 'm.text', body: 'See you at noon' }
+      }
+    ],
+    start: 'chat-before-tail',
+    end: 'chat-older-end'
+  })
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await f.sdk.command({ kind: 'select', roomId: chat.roomId })
+
+  await vi.waitFor(() => {
+    expect(f.latest().roomId).toBe(chat.roomId)
+    expect(f.latest().messages).toContainEqual(expect.objectContaining({ id: '$chat-older', body: 'See you at noon' }))
+    expect(f.latest().rooms.find(item => item.id === chat.roomId)?.preview).toMatchObject({
+      kind: 'text',
+      text: 'See you at noon',
+      at: 850
+    })
+  })
+})
+
+it('invalidates remembered previews on redaction or ignore and preserves E2EE roster cache stripping after encrypted backfill', async () => {
+  const f = await fixture()
+  const encrypted = f.client.getRoom('!other:test')!
+  encrypted.currentState.setStateEvents([
+    new MatrixEvent({
+      type: EventType.RoomEncryption,
+      event_id: '$enc-state',
+      room_id: encrypted.roomId,
+      state_key: '',
+      sender: alice,
+      origin_server_ts: 100,
+      content: { algorithm: 'm.megolm.v1.aes-sha2' }
+    })
+  ])
+
+  const decrypt = vi.spyOn(f.client, 'decryptEventIfNeeded').mockImplementation(async event => {
+    if (event.getId() === '$enc-secret') {
+      await decryptReportFixture(event, EventType.RoomMessage, 'Top secret E2EE words')
+    }
+  })
+
+  // Start with a non-previewable tail on an encrypted room so background backfill runs and decrypts it.
+  encrypted.getLiveTimeline().setPaginationToken('enc-before', Direction.Backward)
+  vi.spyOn(f.client, 'createMessagesRequest').mockResolvedValueOnce({
+    chunk: [
+      {
+        type: EventType.RoomMessageEncrypted,
+        event_id: '$enc-secret',
+        room_id: encrypted.roomId,
+        sender: bob,
+        origin_server_ts: 1200,
+        content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'cipher-fixture' }
+      }
+    ],
+    start: 'enc-before',
+    end: 'enc-older'
+  })
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+
+  await vi.waitFor(() => {
+    expect(f.latest().rooms.find(item => item.id === encrypted.roomId)?.preview).toMatchObject({
+      kind: 'text',
+      text: 'Top secret E2EE words',
+      at: 1200
+    })
+  })
+  expect(decrypt).toHaveBeenCalled()
+
+  // Main's roster cache must still strip encrypted preview text and sender at rest.
+  const data = new Map<string, string>()
+  const cache = new MatrixRosterSnapshotCache(
+    {
+      getItem: key => data.get(key) ?? null,
+      setItem: (key, value) => {
+        data.set(key, value)
+      },
+      removeItem: key => {
+        data.delete(key)
+      }
+    },
+    0
+  )
+
+  const liveEncrypted = f.latest().rooms.find(item => item.id === encrypted.roomId)!
+  const readySnapshot: MatrixSnapshot = {
+    ...f.latest(),
+    state: 'ready',
+    homeserver: 'https://matrix.test',
+    identity: { userId: alice, deviceId: 'DEVICE' }
+  }
+
+  expect(
+    cache.save(readySnapshot, [
+      {
+        roomId: encrypted.roomId,
+        slot: 'chat',
+        name: 'Encrypted chat',
+        encrypted: true,
+        preview: liveEncrypted.preview
+      }
+    ])
+  ).toBe(true)
+  cache.flush()
+
+  const persisted = data.get('roster-v2') ?? ''
+  expect(persisted).not.toContain('Top secret E2EE words')
+  expect(persisted).not.toContain('Bob')
+  expect(cache.view({ ...readySnapshot, state: 'connecting', rooms: [] })).toEqual([
+    {
+      roomId: encrypted.roomId,
+      slot: 'chat',
+      name: 'Encrypted chat',
+      encrypted: true,
+      preview: { kind: 'text', own: false, at: 1200 }
+    }
+  ])
+
+  // If the remembered event is later redacted before a limited reset, never serve its stale text.
+  encrypted.resetLiveTimeline('enc-after-redact', null)
+  f.client.emit(
+    RoomEvent.Redaction,
+    new MatrixEvent({
+      type: EventType.RoomRedaction,
+      event_id: '$redact-secret',
+      room_id: encrypted.roomId,
+      sender: bob,
+      redacts: '$enc-secret',
+      content: {}
+    }),
+    encrypted
+  )
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+
+  expect(f.latest().rooms.find(item => item.id === encrypted.roomId)?.preview).toBeUndefined()
+})
+
 it('waits for real encrypted scrollback before exposing the room-start search target', async () => {
   const f = await fixture()
   const selected = f.client.getRoom('!first:test')!

@@ -67,7 +67,7 @@ import {
   isCanonicalMatrixRoomId
 } from '../../shared/matrix-app-bot-dm'
 import { appGroupBinding, MATRIX_APP_GROUP_TYPE } from '../../shared/matrix-app-room'
-import { isAssistantRoom, MATRIX_ASSISTANT_ROOM_TYPE, plainAgentRoom, plainRoom } from '../../shared/matrix-assistant-room'
+import { MATRIX_ASSISTANT_ROOM_TYPE, plainAgentRoom, plainRoom } from '../../shared/matrix-assistant-room'
 import {
   companyRoomTargetBinding,
   MATRIX_COMPANY_CHANNEL_TYPE,
@@ -257,6 +257,7 @@ import { matrixRichMedia } from './rich-media'
 import { roomSelection } from './room-navigation'
 import { writeRoomMute, writeRoomNotificationMode } from './room-notification-mode'
 import { matrixRoomPolicy } from './room-policy'
+import type { MatrixRoomPreviewMatch } from './room-preview'
 import { readMatrixRoomShared, readMatrixRoomSharedThumbnail } from './room-shared'
 import { joinRoomSuccessor, replacedRoomIds } from './room-upgrade'
 import { matrixSavedMessages } from './saved-messages'
@@ -892,8 +893,20 @@ export async function startMatrixSdk(
   >()
 
   let dirtyTimer: ReturnType<typeof setTimeout> | undefined
+  let previewBackfillTimer: ReturnType<typeof setTimeout> | undefined
   const timelineWindows = new Map<string, { timeline: ReturnType<Room['getLiveTimeline']>; limit: number }>()
-  const emptyAssistantAttempts = new WeakMap<ReturnType<Room['getLiveTimeline']>, number>()
+  const emptyTimelineAttempts = new WeakMap<ReturnType<Room['getLiveTimeline']>, number>()
+  const rememberedPreviews = new Map<string, Omit<MatrixRoomPreviewMatch, 'event'>>()
+  const previewBackfillDone = new WeakSet<ReturnType<Room['getLiveTimeline']>>()
+  const previewBackfillFailures = new WeakMap<ReturnType<Room['getLiveTimeline']>, number>()
+  const previewBackfillInFlight = new Set<string>()
+  const previewDecryptTried = new WeakSet<MatrixEvent>()
+  let previewBackfillCandidates: { room: Room; timeline: ReturnType<Room['getLiveTimeline']>; lastActiveAt: number }[] = []
+
+  const PREVIEW_BACKFILL_DELAY_MS = 150
+  const PREVIEW_BACKFILL_CONCURRENCY = 2
+  const PREVIEW_BACKFILL_MAX_PAGES = 3
+  const PREVIEW_BACKFILL_MAX_FAILURES = 2
 
   let searchFocus: {
     revision: number
@@ -1213,6 +1226,12 @@ export async function startMatrixSdk(
     const appBots = appBotDmRooms(client)
 
     const replaced = replacedRoomIds(client)
+    const redactedSet = new Set(redactedEventIds)
+    const nextPreviewBackfillCandidates: {
+      room: Room
+      timeline: ReturnType<Room['getLiveTimeline']>
+      lastActiveAt: number
+    }[] = []
 
     const projectedRooms = client
       .getRooms()
@@ -1220,12 +1239,95 @@ export async function startMatrixSdk(
       .filter(r => !ignoredInvitation(client, r, ignored))
       .map(r => {
         const appBot = appBots.get(r.roomId)
-        const roomTyping = r.getMyMembership() === 'join' ? typingIn(r, ignored) : undefined
+        const joined = r.getMyMembership() === 'join'
+        const roomTyping = joined ? typingIn(r, ignored) : undefined
         const plain = plainConfirmed(r)
         const encryptionPending = !plain && !r.hasEncryptionStateEvent() && plainVerdicts.get(r.roomId) !== false
+        const liveTimeline = r.getLiveTimeline()
+        const liveEvents = liveTimeline.getEvents()
+        const reachesStart = timelineReachesStart(
+          liveEvents,
+          liveEvents.length,
+          liveTimeline.getPaginationToken(Direction.Backward)
+        )
+        let needsPreviewBackfill = false
+
+        const projectedRoom = conversationRoom(client, r, {
+          ...roster,
+          plainConfirmed: plain,
+          encryptionPending,
+          projectEvent: event => keyRetry.project(event),
+          resolvePreview: match => {
+            if (!joined) {
+              rememberedPreviews.delete(r.roomId)
+
+              return match?.preview
+            }
+
+            if (match) {
+              rememberedPreviews.set(r.roomId, {
+                preview: match.preview,
+                ...(match.eventId ? { eventId: match.eventId } : {}),
+                ...(match.sender ? { sender: match.sender } : {})
+              })
+
+              if (
+                state === 'ready' &&
+                !degraded &&
+                match.event.isEncrypted() &&
+                match.event.getType() === EventType.RoomMessageEncrypted &&
+                !match.event.isDecryptionFailure() &&
+                !previewDecryptTried.has(match.event)
+              ) {
+                previewDecryptTried.add(match.event)
+                void client.decryptEventIfNeeded(match.event).catch(() => {})
+              }
+
+              return match.preview
+            }
+
+            if (reachesStart) {
+              rememberedPreviews.delete(r.roomId)
+
+              return undefined
+            }
+
+            needsPreviewBackfill = true
+            const remembered = rememberedPreviews.get(r.roomId)
+
+            if (
+              remembered &&
+              !(remembered.sender && ignored.has(remembered.sender)) &&
+              !(remembered.eventId && redactedSet.has(remembered.eventId))
+            ) {
+              return remembered.preview
+            }
+
+            if (remembered) {
+              rememberedPreviews.delete(r.roomId)
+            }
+
+            return undefined
+          }
+        })
+
+        if (
+          needsPreviewBackfill &&
+          r.roomId !== roomId &&
+          !previewBackfillInFlight.has(r.roomId) &&
+          !previewBackfillDone.has(liveTimeline) &&
+          (previewBackfillFailures.get(liveTimeline) ?? 0) < PREVIEW_BACKFILL_MAX_FAILURES &&
+          (r.hasEncryptionStateEvent() || plain || plainVerdicts.get(r.roomId) === false)
+        ) {
+          nextPreviewBackfillCandidates.push({
+            room: r,
+            timeline: liveTimeline,
+            lastActiveAt: projectedRoom.lastActiveAt ?? 0
+          })
+        }
 
         return {
-          ...conversationRoom(client, r, { ...roster, plainConfirmed: plain, encryptionPending }),
+          ...projectedRoom,
           conversation: projectedConversationMarker(r, configuration.userId),
           conversationOwnerId: configuration.userId,
           ...(roomTyping?.length ? { typing: roomTyping } : {}),
@@ -1356,16 +1458,24 @@ export async function startMatrixSdk(
       error: state === 'error' ? 'matrix_signed_out' : conversationNotice
     })
 
-    const projected = projectedRooms.find(value => value.id === roomId)
-    const peer = projected?.participants?.find(value => value.userId !== configuration.userId)
-
     if (
       room && history && state === 'ready' && !degraded && !focus && !hasVisibleMessages &&
-      projected && isAssistantRoom(projected, configuration.userId, peer?.userId) &&
+      room.getMyMembership() === 'join' &&
       !timelineReachesStart(historyEvents, history.limit, history.timeline.getPaginationToken(Direction.Backward)) &&
       (room.hasEncryptionStateEvent() || plainConfirmed(room) || plainVerdicts.get(room.roomId) === false)
     ) {
-      void recoverEmptyAssistantTimeline(room, history).catch(() => {})
+      void recoverEmptyTimeline(room, history).catch(() => {})
+    }
+
+    if (state === 'ready' && !degraded && nextPreviewBackfillCandidates.length > 0) {
+      previewBackfillCandidates = nextPreviewBackfillCandidates.sort(
+        (left, right) => right.lastActiveAt - left.lastActiveAt || left.room.roomId.localeCompare(right.room.roomId)
+      )
+      schedulePreviewBackfill()
+    } else {
+      previewBackfillCandidates = []
+      clearTimeout(previewBackfillTimer)
+      previewBackfillTimer = undefined
     }
 
     return hasVisibleMessages
@@ -1459,9 +1569,10 @@ export async function startMatrixSdk(
     return { page, hasVisibleMessages }
   }
 
-  // A sync gap can leave only auxiliary events (for example, cleared working lines).
-  // With no transcript rows the scroll handler cannot ask for older pages.
-  async function recoverEmptyAssistantTimeline(room: Room, history: ReturnType<typeof timelineWindow>) {
+  // A sync gap or limited sync can leave only auxiliary events (cleared working lines,
+  // reactions, edits, state or hidden protocol events). With no transcript rows the scroll
+  // handler cannot ask for older pages, so any selected joined room recovers automatically.
+  async function recoverEmptyTimeline(room: Room, history: ReturnType<typeof timelineWindow>) {
     const { timeline } = history
     const revision = selectionRevision
 
@@ -1469,11 +1580,11 @@ export async function startMatrixSdk(
       !stopped && state === 'ready' && roomId === room.roomId && selectionRevision === revision &&
       room.getMyMembership() === 'join' && room.getLiveTimeline() === timeline
 
-    if (emptyAssistantAttempts.get(timeline) === revision) {
+    if (previewBackfillInFlight.has(room.roomId) || emptyTimelineAttempts.get(timeline) === revision) {
       return
     }
 
-    emptyAssistantAttempts.set(timeline, revision)
+    emptyTimelineAttempts.set(timeline, revision)
 
     while (active()) {
       const token = timeline.getPaginationToken(Direction.Backward)
@@ -1484,6 +1595,125 @@ export async function startMatrixSdk(
           (page.visible === visible && token === timeline.getPaginationToken(Direction.Backward))) {
         return
       }
+    }
+  }
+
+  function schedulePreviewBackfill() {
+    if (stopped || appBotMode || previewBackfillTimer || previewBackfillCandidates.length === 0) {
+      return
+    }
+
+    previewBackfillTimer = setTimeout(() => {
+      previewBackfillTimer = undefined
+      pumpPreviewBackfill()
+    }, PREVIEW_BACKFILL_DELAY_MS)
+  }
+
+  function pumpPreviewBackfill() {
+    if (stopped || appBotMode || state !== 'ready' || degraded) {
+      return
+    }
+
+    while (previewBackfillInFlight.size < PREVIEW_BACKFILL_CONCURRENCY && previewBackfillCandidates.length > 0) {
+      const next = previewBackfillCandidates.shift()!
+
+      if (
+        next.room.roomId === roomId ||
+        next.room.getMyMembership() !== 'join' ||
+        next.room.getLiveTimeline() !== next.timeline ||
+        previewBackfillInFlight.has(next.room.roomId) ||
+        previewBackfillDone.has(next.timeline) ||
+        (previewBackfillFailures.get(next.timeline) ?? 0) >= PREVIEW_BACKFILL_MAX_FAILURES
+      ) {
+        continue
+      }
+
+      void recoverRoomPreview(next.room, next.timeline)
+    }
+  }
+
+  // Bounded background preview backfill for unselected joined rooms whose live timeline
+  // was truncated by a limited sync or cold-restored without a previewable message.
+  async function recoverRoomPreview(room: Room, timeline: ReturnType<Room['getLiveTimeline']>) {
+    const active = () =>
+      !stopped &&
+      !appBotMode &&
+      state === 'ready' &&
+      !degraded &&
+      roomId !== room.roomId &&
+      room.getMyMembership() === 'join' &&
+      room.getLiveTimeline() === timeline
+
+    previewBackfillInFlight.add(room.roomId)
+
+    try {
+      const hasLivePreview = () =>
+        Boolean(
+          conversationRoom(client, room, {
+            directRooms: directRoomIds(client),
+            ignored: new Set(client.getIgnoredUsers()),
+            projectEvent: event => keyRetry.project(event)
+          }).preview
+        )
+
+      for (let page = 0; page < PREVIEW_BACKFILL_MAX_PAGES && active(); page++) {
+        const beforeEvents = timeline.getEvents()
+        const token = timeline.getPaginationToken(Direction.Backward)
+
+        if (timelineReachesStart(beforeEvents, beforeEvents.length, token) || hasLivePreview()) {
+          previewBackfillDone.add(timeline)
+
+          return
+        }
+
+        const seen = new Set(beforeEvents)
+        await client.scrollback(room, MATRIX_TIMELINE_PAGE_EVENTS)
+
+        if (!active()) {
+          return
+        }
+
+        const afterEvents = timeline.getEvents()
+        const learned = afterEvents.filter(event => !seen.has(event) && event.isEncrypted())
+
+        if (learned.length > 0) {
+          await Promise.allSettled(learned.map(event => client.decryptEventIfNeeded(event)))
+        }
+
+        if (!active()) {
+          return
+        }
+
+        changed()
+
+        const nextToken = timeline.getPaginationToken(Direction.Backward)
+
+        if (
+          hasLivePreview() ||
+          timelineReachesStart(afterEvents, afterEvents.length, nextToken) ||
+          (afterEvents.length === seen.size && nextToken === token)
+        ) {
+          previewBackfillDone.add(timeline)
+
+          return
+        }
+      }
+
+      if (active()) {
+        previewBackfillDone.add(timeline)
+      }
+    } catch {
+      if (room.getLiveTimeline() === timeline) {
+        previewBackfillFailures.set(timeline, (previewBackfillFailures.get(timeline) ?? 0) + 1)
+      }
+    } finally {
+      previewBackfillInFlight.delete(room.roomId)
+
+      if (!stopped && roomId === room.roomId) {
+        changed()
+      }
+
+      pumpPreviewBackfill()
     }
   }
 
@@ -1597,8 +1827,9 @@ export async function startMatrixSdk(
   client.on(RoomEvent.TimelineReset, room => {
     if (room?.hasEncryptionStateEvent()) {
       rosterPrivateHistoryRevision++
-      changed()
     }
+
+    changed()
   })
   client.on(RoomEvent.MyMembership, roomChanged)
   client.on(RoomEvent.LocalEchoUpdated, event => {
@@ -1706,6 +1937,8 @@ export async function startMatrixSdk(
   client.on(RoomEvent.RedactionCancelled, activityContentChanged)
   client.on(RoomMemberEvent.Typing, changed)
   client.on(ClientEvent.DeleteRoom, deletedRoomId => {
+    rememberedPreviews.delete(deletedRoomId)
+
     // A bot room made here is remembered until sync holds it. A room forgotten elsewhere
     // (another client's Delete chat) is no longer one to open.
     for (const [appId, direct] of createdAppBotDms) {
@@ -5806,6 +6039,11 @@ export async function startMatrixSdk(
       }
 
       clearTimeout(dirtyTimer)
+      clearTimeout(previewBackfillTimer)
+      previewBackfillTimer = undefined
+      previewBackfillCandidates = []
+      previewBackfillInFlight.clear()
+      rememberedPreviews.clear()
       client.stopClient()
       await store.save(true)
     }

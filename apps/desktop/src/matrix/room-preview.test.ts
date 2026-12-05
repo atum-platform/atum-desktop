@@ -146,6 +146,39 @@ describe('a chat row’s preview line', () => {
 
     expect(matrixRoomPreview(room, me, new Set([bao]))).toMatchObject({ sender: 'Lan', text: 'Done, the window table' })
   })
+
+  it('keeps the latest message preview and timestamp past more than 60 trailing non-previewable events', async () => {
+    const { room, event, add } = fixture()
+    const message = await add(event(lan, { msgtype: 'm.text', body: 'Still here after a busy turn' }))
+
+    const trailing: MatrixEvent[] = []
+
+    for (let index = 0; index < 35; index++) {
+      const line = event(lan, { msgtype: 'm.notice', body: `Step ${index}` })
+      const clear = new MatrixEvent({
+        type: EventType.RoomRedaction,
+        event_id: `$clear-step-${index}`,
+        sender: lan,
+        room_id: room.roomId,
+        origin_server_ts: message.getTs() + index * 2 + 1,
+        redacts: line.getId(),
+        content: { reason: MATRIX_TRANSIENT_REDACTION_REASON }
+      })
+      line.makeRedacted(clear, room)
+      trailing.push(line, clear)
+    }
+
+    await add(...trailing)
+
+    expect(room.getLiveTimeline().getEvents().length).toBeGreaterThan(70)
+    expect(matrixRoomPreview(room, me)).toMatchObject({
+      own: false,
+      sender: 'Lan',
+      kind: 'text',
+      text: 'Still here after a busy turn',
+      at: message.getTs()
+    })
+  })
 })
 
 describe('the agent’s progress line in a chat row', () => {

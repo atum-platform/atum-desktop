@@ -17,7 +17,7 @@ import { matrixRoomTimelineEvents } from './threads'
  * the live timeline the SDK already holds; neither is ever an authority for anything.
  */
 
-/** How far back a row looks for its latest message, or for what is still unread. */
+/** How far back a row looks for what is still unread. */
 const LOOK_BACK = 60
 
 /** A sender's name in a preview, at most. */
@@ -190,6 +190,48 @@ function previewOf(
   return text ? { ...base, kind: 'text', text } : null
 }
 
+export interface MatrixRoomPreviewMatch {
+  preview: MatrixRoomPreview
+  event: MatrixEvent
+  eventId?: string
+  sender?: string
+}
+
+/**
+ * The latest message a person would see in this chat, together with its source event.
+ * Scans the entire loaded timeline so long bursts of non-previewable tail events (cleared
+ * working lines, redactions, reactions, edits, state or hidden protocol events) never drop
+ * an already-loaded message preview.
+ */
+export function matrixRoomPreviewMatch(
+  room: Room,
+  ownUserId: string,
+  ignored: ReadonlySet<string> = new Set(),
+  events: MatrixEvent[] = matrixRoomTimelineEvents(room),
+  companyAgent?: string,
+  projectEvent?: (event: MatrixEvent) => MatrixEvent
+): MatrixRoomPreviewMatch | undefined {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const raw = events[index]!
+    const event = projectEvent ? projectEvent(raw) : raw
+    const preview = previewOf(event, room, ownUserId, ignored, companyAgent)
+
+    if (preview) {
+      const eventId = event.getId()
+      const sender = event.getSender()
+
+      return {
+        preview,
+        event,
+        ...(eventId ? { eventId } : {}),
+        ...(sender ? { sender } : {})
+      }
+    }
+  }
+
+  return undefined
+}
+
 /**
  * The latest message a person would see in this chat, as its row previews it. `companyAgent` is the
  * company agent the platform binds to this room (a private Chief of Staff room's), when known: only its
@@ -200,17 +242,10 @@ export function matrixRoomPreview(
   ownUserId: string,
   ignored: ReadonlySet<string> = new Set(),
   events: MatrixEvent[] = matrixRoomTimelineEvents(room),
-  companyAgent?: string
+  companyAgent?: string,
+  projectEvent?: (event: MatrixEvent) => MatrixEvent
 ): MatrixRoomPreview | undefined {
-  for (let index = events.length - 1; index >= Math.max(0, events.length - LOOK_BACK); index--) {
-    const preview = previewOf(events[index]!, room, ownUserId, ignored, companyAgent)
-
-    if (preview) {
-      return preview
-    }
-  }
-
-  return undefined
+  return matrixRoomPreviewMatch(room, ownUserId, ignored, events, companyAgent, projectEvent)?.preview
 }
 
 /**
