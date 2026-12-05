@@ -304,21 +304,47 @@ export function useMatrixRoomShared(
 /** Pictures already read this window, by room and event: a small in-memory cache, never disk. */
 const THUMBNAIL_LIMIT = 96
 const THUMBNAIL_PARALLEL = 4
+/** At most this many `data:` URL characters (about bytes: base64 is one byte a character) kept at once, so a room
+ * of old photos whose small originals stand in for thumbnails (up to 8 MiB each) can't pile up hundreds of MiB. */
+export const MATRIX_THUMBNAIL_CACHE_CHARS = 48 * 1024 * 1024
 const thumbnails = new Map<string, string | null>()
 const thumbnailReads = new Map<string, Promise<string | null>>()
 const waiting: Array<() => void> = []
 let reading = 0
+let cachedChars = 0
+
+function forget(key: string) {
+  const value = thumbnails.get(key)
+  cachedChars -= value?.length ?? 0
+  thumbnails.delete(key)
+}
 
 function remember(key: string, value: string | null) {
-  if (thumbnails.size >= THUMBNAIL_LIMIT) {
+  forget(key)
+  const size = value?.length ?? 0
+
+  // One picture larger than the whole budget is shown by whoever asked for it, never kept.
+  if (size > MATRIX_THUMBNAIL_CACHE_CHARS) {
+    return
+  }
+
+  while (thumbnails.size > 0 && (thumbnails.size >= THUMBNAIL_LIMIT || cachedChars + size > MATRIX_THUMBNAIL_CACHE_CHARS)) {
     const oldest = thumbnails.keys().next().value
 
-    if (oldest !== undefined) {
-      thumbnails.delete(oldest)
+    if (oldest === undefined) {
+      break
     }
+
+    forget(oldest)
   }
 
   thumbnails.set(key, value)
+  cachedChars += size
+}
+
+/** Test seam: how many `data:` URL characters the cache holds now. */
+export function matrixThumbnailCacheCharsForTest(): number {
+  return cachedChars
 }
 
 async function slot<T>(run: () => Promise<T>): Promise<T> {
@@ -368,6 +394,7 @@ export function readThumbnail(roomId: string, eventId: string): Promise<string |
 /** Test seam: forget every picture, as a new window would. */
 export function resetMatrixRoomSharedThumbnailsForTest() {
   thumbnails.clear()
+  cachedChars = 0
   thumbnailReads.clear()
   waiting.length = 0
   reading = 0

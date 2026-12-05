@@ -41,6 +41,30 @@ They now send and show photos and videos inline, the way other Matrix clients do
 - **Copy** (`rich-content-copy.ts`): new strings in all five locales (en, vi, ja, zh, zh-hant). The photo
   strings come from `bot-api-copy.ts`, so a photo is described the same way everywhere.
 
+## R2-B: UI fixes after the first cross-family review
+
+- **Bounded memory:**
+  - A timeline row never downloads a photo's original. A photo with no thumbnail, or a thumbnail that
+    failed, shows a frame with **Open photo** that loads the original in the lightbox.
+  - The lightbox lets the original go when it closes.
+  - Thumbnails and posters are read only once a row is within about a screen of view
+    (`IntersectionObserver`), still four at a time.
+  - The shared thumbnail cache (`person-info-model.ts`) now caps both entry count (96) and total
+    `data:` URL size (48 MiB), dropping the oldest entries first.
+- **Composer aborts:** each preparation gets an `AbortController` signal. Replacing or removing the
+  file, switching rooms or unmounting aborts it, and an abort unstages the file silently.
+- **Codec fallback:** a readable video that comes back with `prepared.fallbackFile` is staged as an
+  ordinary file (`m.file`).
+- **Lightbox resilience:** a new picture is decoded off screen and swapped in only after it loads. If
+  it doesn't decode, the picture already on screen stays, and a *Photo unavailable* notice with
+  *Try again* appears (retrying the same bytes decodes them again). If the thumbnail fails, the row
+  shows *Preview unavailable* with *Try again* and still opens the original.
+- **P2 fixes:**
+  - The lightbox has its own round Close button at the corner, with Download beside it at `right-12`.
+    The two targets no longer overlap.
+  - `mediaFrame` keeps both sides within 320 px, so a 100 × 1000 portrait is 32 × 320.
+  - Forward is hidden on `m.video` rows, because `forward-content.ts` refuses them.
+
 ## Verification
 
 Focused Vitest suites:
@@ -54,6 +78,5 @@ Also run: desktop typecheck, ESLint on the touched files, `scripts/public_guard.
 
 ## Known follow-ups (not blocking)
 
-- A re-encoded photo keeps its original file name, so a `.png` converted to JPEG still ends in `.png`.
 - No app-level test covers the Team Space fence for the Photos picker. The fence is the explicit
   `!teamSpaceBox` check in both staging and send.

@@ -1264,7 +1264,9 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   const forwardableKind = message.own || person || (agent && !status && !message.interim && !(message.checkIn && ownAssistant))
 
   const onForward = action?.forward && actionable && forwardableKind && !message.notice && !message.progress &&
-    !message.companyFile && (Boolean(text) || message.attachment) && !(botApi?.photo && !message.attachment)
+    !message.companyFile && (Boolean(text) || message.attachment) && !(botApi?.photo && !message.attachment) &&
+    // Forwarding re-sends only text, files and photos (forward-content.ts refuses `m.video`).
+    message.rich?.kind !== 'video'
     ? () => action.forward?.(message, message.own ? t.dm.you : (name ?? message.sender))
     : undefined
 
@@ -2601,7 +2603,9 @@ function MatrixComposer({
   // thumbnail made): Send waits while that runs, and one that can't be read is said, never sent raw.
   const [stagedMedia, setStagedMedia] = useState<{ file: File; prepared?: PreparedMediaAttachment } | null>(null)
   const [mediaUnreadable, setMediaUnreadable] = useState(false)
-  const preparingFile = useRef<File | null>(null)
+  // The one preparation in flight. Replacing or removing the file, switching rooms or closing the box aborts it,
+  // so a quick run of large pictures never decodes two at once.
+  const preparing = useRef<AbortController | null>(null)
   const preparingMedia = Boolean(staged && stagedMedia?.file === staged && !stagedMedia.prepared)
   // Answering one message or changing one of yours (launch night): a bar above the input.
   const [mode, setMode] = useState<MatrixComposerMode | null>(null)
@@ -2740,7 +2744,8 @@ function MatrixComposer({
       return
     }
 
-    preparingFile.current = null
+    preparing.current?.abort()
+    preparing.current = null
     setStagedMedia(null)
     setMediaUnreadable(false)
     setFileTooLarge(file.size > MATRIX_MAX_FILE_BYTES)
@@ -2761,26 +2766,42 @@ function MatrixComposer({
     }
 
     event.target.value = ''
-    preparingFile.current = file
+    preparing.current?.abort()
+    const controller = new AbortController()
+    preparing.current = controller
     setMediaUnreadable(false)
     setFileTooLarge(false)
     setStaged(file)
     setStagedMedia({ file })
     input.current?.focus({ preventScroll: true })
 
-    void (kind === 'image' ? prepareImageAttachment(file) : prepareVideoAttachment(file)).then(
+    const { signal } = controller
+
+    void (kind === 'image' ? prepareImageAttachment(file, { signal }) : prepareVideoAttachment(file, { signal })).then(
       prepared => {
-        if (preparingFile.current === file) {
-          preparingFile.current = null
-          setStagedMedia({ file, prepared })
-        }
-      },
-      (error: unknown) => {
-        if (preparingFile.current !== file) {
+        if (preparing.current !== controller) {
           return
         }
 
-        preparingFile.current = null
+        preparing.current = null
+        // A readable video whose codec this window can't play goes as an ordinary file, never as an inline video
+        // nobody here could watch.
+        setStagedMedia(prepared.fallbackFile || !prepared.media ? null : { file, prepared })
+      },
+      (error: unknown) => {
+        // Aborted: replaced, removed, another room, or the box closed. Whatever is still waiting on it goes, silently.
+        if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+          setStagedMedia(current => (current?.file === file ? null : current))
+          setStaged(current => (current === file ? null : current))
+
+          return
+        }
+
+        if (preparing.current !== controller) {
+          return
+        }
+
+        preparing.current = null
         setStagedMedia(null)
         setStaged(current => (current === file ? null : current))
 
@@ -2792,6 +2813,12 @@ function MatrixComposer({
       }
     )
   }, [stageAttachment, teamSpaceBox])
+
+  // A preparation never outlives its room or its box.
+  useEffect(() => () => {
+    preparing.current?.abort()
+    preparing.current = null
+  }, [room.id])
 
   const updateDraftText = useCallback(
     (text: string, persist = true, sync = persist) => {
@@ -3525,7 +3552,7 @@ function MatrixComposer({
           name: prepared?.name ?? file.name,
           contentType: prepared?.contentType ?? (file.type || 'application/octet-stream'),
           bytes: prepared?.bytes ?? new Uint8Array(await file.arrayBuffer()),
-          ...(prepared ? { media: prepared.media } : {}),
+          ...(prepared?.media ? { media: prepared.media } : {}),
           ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
         })
         attached = true
@@ -4787,7 +4814,8 @@ function MatrixComposer({
                               aria-label={chat.removeFile(staged.name)}
                               disabled={sending}
                               onClick={() => {
-                                preparingFile.current = null
+                                preparing.current?.abort()
+                                preparing.current = null
                                 setStaged(null)
                                 setStagedMedia(null)
                                 input.current?.focus({ preventScroll: true })

@@ -7,10 +7,15 @@ import { I18nProvider, type Locale } from '@/i18n'
 import type { MatrixMessage, MatrixRoom, MatrixUiBridge } from '../../shared/matrix'
 import type { MatrixPoll } from '../../shared/matrix-rich-content'
 
-import { resetMatrixRoomSharedThumbnailsForTest } from './person-info-model'
+import {
+  MATRIX_THUMBNAIL_CACHE_CHARS,
+  matrixThumbnailCacheCharsForTest,
+  readThumbnail,
+  resetMatrixRoomSharedThumbnailsForTest
+} from './person-info-model'
 import { richContentCopy } from './rich-content-copy'
 import { matrixRichMedia } from './rich-media'
-import { MatrixRichRow } from './rich-row'
+import { MatrixRichRow, mediaFrame } from './rich-row'
 
 const room: MatrixRoom = { id: '!room:test', membership: 'join', name: 'Room', encrypted: false }
 
@@ -245,8 +250,17 @@ function expectNoBlobImages() {
   }
 }
 
+/** The lightbox swaps to a new picture only once it decodes: jsdom loads no images, so a test says when it did. */
+function pendingImage(dialog: HTMLElement) {
+  return dialog.querySelector<HTMLImageElement>('img[data-image-lightbox-pending]')
+}
+
+function shownImage(dialog: HTMLElement) {
+  return within(dialog).getByRole('img', { name: 'beach.jpg' })
+}
+
 describe('a photo in the chat', () => {
-  it('holds its frame while loading, shows the thumbnail, and opens the full picture in the lightbox with Save', async () => {
+  it('holds its frame while loading, shows the thumbnail, and opens the full picture in the lightbox with Save and Close', async () => {
     const thumbnail = deferred<unknown>()
 
     const command = vi.fn(async (request: Command) => {
@@ -274,45 +288,123 @@ describe('a photo in the chat', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open photo' }))
     const dialog = await screen.findByRole('dialog', { name: 'beach.jpg' })
-    await waitFor(() =>
-      expect(within(dialog).getByRole('img', { name: 'beach.jpg' }).getAttribute('src')).toBe('data:image/jpeg;base64,BAUG')
-    )
+    // The thumbnail shows at once while the original downloads.
+    expect(shownImage(dialog).getAttribute('src')).toBe('data:image/jpeg;base64,AQID')
+    await waitFor(() => expect(pendingImage(dialog)?.getAttribute('src')).toBe('data:image/jpeg;base64,BAUG'))
     expect(command).toHaveBeenLastCalledWith({ kind: 'download', inline: true, roomId: room.id, eventId: base.id })
+    fireEvent.load(pendingImage(dialog)!)
+    expect(shownImage(dialog).getAttribute('src')).toBe('data:image/jpeg;base64,BAUG')
+    expect(pendingImage(dialog)).toBeNull()
     expectNoBlobImages()
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Download image' }))
+    // Download and Close are two separate corner targets, both reachable from the keyboard.
+    const download = within(dialog).getByRole('button', { name: 'Download image' })
+    const close = within(dialog).getByRole('button', { name: 'Close' })
+    expect(download.className).toContain('right-12')
+    expect(close.className).toContain('right-2')
+    expect(close.className).not.toContain('right-12')
+    expect(download.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    for (const control of [download, close]) {
+      expect((control as HTMLButtonElement).disabled).toBe(false)
+      control.focus()
+      expect(window.document.activeElement).toBe(control)
+    }
+
+    fireEvent.click(download)
     expect(save).toHaveBeenCalledOnce()
-    expect(within(dialog).getByRole('button', { name: 'Close' })).toBeTruthy()
+    expect(screen.getByRole('dialog')).toBeTruthy()
+
+    fireEvent.click(close)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    // The original was let go on close: opening again reads it again.
+    fireEvent.click(screen.getByRole('button', { name: 'Open photo' }))
+    await waitFor(() => expect(command.mock.calls.filter(([request]) => request.kind === 'download')).toHaveLength(2))
   })
 
-  it('shows the full picture in place when the photo has no thumbnail', async () => {
+  it('downloads nothing for a photo with no thumbnail until it is opened', async () => {
     const command = vi.fn(async (request: Command) => (request.kind === 'roomSharedThumbnail' ? null : new Uint8Array([1, 2, 3])))
     window.atumMatrix = { command } as unknown as MatrixUiBridge
-    render(<MatrixRichRow message={photo} room={room} />)
+    const save = vi.fn()
+    const view = render(<MatrixRichRow message={photo} room={room} save={save} />)
 
-    expect((await screen.findByRole('img', { name: 'beach.jpg' })).getAttribute('src')).toBe('data:image/jpeg;base64,AQID')
-    expect(command).toHaveBeenCalledWith({ kind: 'download', inline: true, roomId: room.id, eventId: base.id })
+    const open = await screen.findByRole('button', { name: 'Open photo' })
+    expect(view.container.querySelector('[data-matrix-photo="none"]')).not.toBeNull()
+    expect(screen.queryByRole('img')).toBeNull()
+    expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'roomSharedThumbnail', roomId: room.id, eventId: base.id })
+    fireEvent.click(screen.getByRole('button', { name: 'Save beach.jpg' }))
+    expect(save).toHaveBeenCalledOnce()
+
+    fireEvent.click(open)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.querySelector('[data-image-lightbox-placeholder]')).not.toBeNull()
+    await waitFor(() => expect(pendingImage(dialog)?.getAttribute('src')).toBe('data:image/jpeg;base64,AQID'))
+    expect(command).toHaveBeenLastCalledWith({ kind: 'download', inline: true, roomId: room.id, eventId: base.id })
+    fireEvent.load(pendingImage(dialog)!)
+    expect(shownImage(dialog).getAttribute('src')).toBe('data:image/jpeg;base64,AQID')
   })
 
-  it('says a photo that could not load, keeps Save, and loads it on Try again', async () => {
+  it('reads no thumbnail until the photo is near view', async () => {
+    const watching: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = []
+
+    class Observer {
+      constructor(callback: (entries: Array<{ isIntersecting: boolean }>) => void) {
+        watching.push(callback)
+      }
+
+      observe() {}
+
+      disconnect() {}
+    }
+
+    vi.stubGlobal('IntersectionObserver', Observer)
+
+    try {
+      const command = vi.fn(async () => 'data:image/jpeg;base64,AQID')
+      window.atumMatrix = { command } as unknown as MatrixUiBridge
+      render(<MatrixRichRow message={photo} room={room} />)
+
+      expect(command).not.toHaveBeenCalled()
+      await act(async () => watching.at(-1)!([{ isIntersecting: true }]))
+      expect((await screen.findByRole('img', { name: 'beach.jpg' })).getAttribute('src')).toBe('data:image/jpeg;base64,AQID')
+      expect(command).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('says a thumbnail that failed, still opens the original, and reads the thumbnail again on Try again', async () => {
     let fail = true
 
     const command = vi.fn(async (request: Command) => {
-      if (fail) {
-        throw new Error('offline')
+      if (request.kind === 'roomSharedThumbnail') {
+        if (fail) {
+          throw new Error('thumbnail 404')
+        }
+
+        return 'data:image/jpeg;base64,AQID'
       }
 
-      return request.kind === 'roomSharedThumbnail' ? 'data:image/jpeg;base64,AQID' : null
+      return new Uint8Array([4, 5, 6])
     })
 
     window.atumMatrix = { command } as unknown as MatrixUiBridge
     const save = vi.fn()
     render(<MatrixRichRow message={photo} room={room} save={save} />)
 
-    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Photo unavailable'))
-    expect(screen.queryByRole('img')).toBeNull()
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Preview unavailable'))
     fireEvent.click(screen.getByRole('button', { name: 'Save beach.jpg' }))
     expect(save).toHaveBeenCalledOnce()
+
+    // Recovery from the original, not a dead end.
+    fireEvent.click(screen.getByRole('button', { name: 'Open photo' }))
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(pendingImage(dialog)?.getAttribute('src')).toBe('data:image/jpeg;base64,BAUG'))
+    fireEvent.load(pendingImage(dialog)!)
+    expect(shownImage(dialog).getAttribute('src')).toBe('data:image/jpeg;base64,BAUG')
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
     fail = false
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
@@ -320,7 +412,7 @@ describe('a photo in the chat', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
 
-  it('keeps the thumbnail in the lightbox when the full picture fails, with Try again', async () => {
+  it('keeps the thumbnail in the lightbox when the full picture fails to download, with Try again', async () => {
     let full = 0
 
     const command = vi.fn(async (request: Command) => {
@@ -343,13 +435,72 @@ describe('a photo in the chat', () => {
     const dialog = await screen.findByRole('dialog')
 
     await waitFor(() => expect(within(dialog).getByRole('status').textContent).toBe('Photo unavailable'))
-    expect(within(dialog).getByRole('img', { name: 'beach.jpg' }).getAttribute('src')).toBe('data:image/jpeg;base64,AQID')
+    expect(shownImage(dialog).getAttribute('src')).toBe('data:image/jpeg;base64,AQID')
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }))
-    await waitFor(() =>
-      expect(within(dialog).getByRole('img', { name: 'beach.jpg' }).getAttribute('src')).toBe('data:image/jpeg;base64,BAUG')
-    )
+    await waitFor(() => expect(pendingImage(dialog)?.getAttribute('src')).toBe('data:image/jpeg;base64,BAUG'))
+    fireEvent.load(pendingImage(dialog)!)
+    expect(shownImage(dialog).getAttribute('src')).toBe('data:image/jpeg;base64,BAUG')
     expect(within(dialog).queryByRole('status')).toBeNull()
+  })
+
+  it('keeps the good thumbnail when the full picture does not decode, and decodes it again on Try again', async () => {
+    const command = vi.fn(async (request: Command) =>
+      request.kind === 'roomSharedThumbnail' ? 'data:image/jpeg;base64,AQID' : new Uint8Array([4, 5, 6])
+    )
+
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+    render(<MatrixRichRow message={photo} room={room} save={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open photo' }))
+    const dialog = await screen.findByRole('dialog')
+
+    await waitFor(() => expect(pendingImage(dialog)).not.toBeNull())
+    fireEvent.error(pendingImage(dialog)!)
+
+    expect(shownImage(dialog).getAttribute('src')).toBe('data:image/jpeg;base64,AQID')
+    await waitFor(() => expect(within(dialog).getByRole('status').textContent).toBe('Photo unavailable'))
+    expect(pendingImage(dialog)).toBeNull()
+
+    // The same bytes again are tried again, not remembered as broken.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(pendingImage(dialog)?.getAttribute('src')).toBe('data:image/jpeg;base64,BAUG'))
+    fireEvent.load(pendingImage(dialog)!)
+    expect(shownImage(dialog).getAttribute('src')).toBe('data:image/jpeg;base64,BAUG')
+  })
+})
+
+describe('the media frame', () => {
+  it('keeps both sides within 320 px, the tallest portrait included', () => {
+    const portrait = mediaFrame(100, 1000, '4 / 3')
+    expect(portrait.width).toBe(32)
+    expect(portrait.maxHeight).toBe(320)
+    expect(portrait.aspectRatio).toBe('100 / 1000')
+
+    expect(mediaFrame(1600, 1200, '4 / 3').width).toBe(320)
+    expect(mediaFrame(4000, 100, '4 / 3').width).toBe(320)
+    // A tiny picture still gets a tappable frame, and a square one stays square.
+    expect(mediaFrame(10, 10, '4 / 3').width).toBe(120)
+    expect(mediaFrame(undefined, undefined, '16 / 9')).toMatchObject({ aspectRatio: '16 / 9', width: 320, maxHeight: 320 })
+  })
+})
+
+describe('the thumbnail cache', () => {
+  it('keeps no more than its byte budget, dropping the oldest first', async () => {
+    const big = `data:image/jpeg;base64,${'A'.repeat(Math.floor(MATRIX_THUMBNAIL_CACHE_CHARS / 3))}`
+    const command = vi.fn(async () => big)
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+
+    for (const eventId of ['$1', '$2', '$3', '$4', '$5']) {
+      await readThumbnail(room.id, eventId)
+    }
+
+    expect(matrixThumbnailCacheCharsForTest()).toBeLessThanOrEqual(MATRIX_THUMBNAIL_CACHE_CHARS)
+    expect(matrixThumbnailCacheCharsForTest()).toBe(big.length * 2)
+    // The newest stays cached, the oldest was dropped and is read again.
+    await readThumbnail(room.id, '$5')
+    expect(command).toHaveBeenCalledTimes(5)
+    await readThumbnail(room.id, '$1')
+    expect(command).toHaveBeenCalledTimes(6)
   })
 })
 
@@ -489,8 +640,9 @@ describe.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)('photo and video wor
     window.atumMatrix = { command } as unknown as MatrixUiBridge
     const view = renderIn(locale, photo)
 
-    await waitFor(() => expect(screen.getByRole('status').textContent).toBe(copy.photoUnavailable))
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe(copy.previewUnavailable))
     expect(screen.getByRole('button', { name: copy.mediaRetry })).toBeTruthy()
+    expect(screen.getByRole('button', { name: copy.openPhoto })).toBeTruthy()
     view.unmount()
 
     renderIn(locale, { ...video, rich: { kind: 'video', mimeType: 'video/mp4' } })
@@ -500,7 +652,7 @@ describe.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)('photo and video wor
 
   it('has every photo, video and staging word, apart from English where it is not English', () => {
     const english = richContentCopy('en')
-    const keys = ['openPhoto', 'photoUnavailable', 'playVideo', 'videoUnavailable', 'mediaRetry', 'loadingMedia', 'preparingMedia', 'mediaUnreadable'] as const
+    const keys = ['openPhoto', 'photoUnavailable', 'previewUnavailable', 'playVideo', 'videoUnavailable', 'mediaRetry', 'loadingMedia', 'preparingMedia', 'mediaUnreadable'] as const
 
     for (const key of keys) {
       expect(copy[key].trim()).not.toBe('')

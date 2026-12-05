@@ -32,6 +32,7 @@ const en = {
   playVideo: 'Play video',
   videoUnavailable: 'Video unavailable',
   mediaRetry: 'Try again',
+  previewUnavailable: 'Preview unavailable',
   loadingMedia: 'Loading…',
   preparingMedia: 'Preparing to send…',
   mediaUnreadable: 'This photo or video could not be read. Choose another file.'
@@ -66,6 +67,7 @@ const vi: RichContentCopy = {
   playVideo: 'Phát video',
   videoUnavailable: 'Không tải được video',
   mediaRetry: 'Thử lại',
+  previewUnavailable: 'Không tải được bản xem trước',
   loadingMedia: 'Đang tải…',
   preparingMedia: 'Đang chuẩn bị gửi…',
   mediaUnreadable: 'Không đọc được ảnh hoặc video này. Hãy chọn tệp khác.'
@@ -98,6 +100,7 @@ const ja: RichContentCopy = {
   playVideo: '動画を再生',
   videoUnavailable: '動画を表示できません',
   mediaRetry: 'もう一度試す',
+  previewUnavailable: 'プレビューを表示できません',
   loadingMedia: '読み込み中…',
   preparingMedia: '送信の準備中…',
   mediaUnreadable: 'この写真または動画を読み込めませんでした。別のファイルを選んでください。'
@@ -130,6 +133,7 @@ const zh: RichContentCopy = {
   playVideo: '播放视频',
   videoUnavailable: '视频不可用',
   mediaRetry: '重试',
+  previewUnavailable: '预览不可用',
   loadingMedia: '正在加载…',
   preparingMedia: '正在准备发送…',
   mediaUnreadable: '无法读取此照片或视频，请选择其他文件。'
@@ -162,6 +166,7 @@ const zhHant: RichContentCopy = {
   playVideo: '播放影片',
   videoUnavailable: '影片無法使用',
   mediaRetry: '再試一次',
+  previewUnavailable: '預覽無法使用',
   loadingMedia: '載入中…',
   preparingMedia: '正在準備傳送…',
   mediaUnreadable: '無法讀取此照片或影片，請選擇其他檔案。'

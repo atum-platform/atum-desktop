@@ -1,15 +1,15 @@
-import { type CSSProperties, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from 'react'
 
 import { ImageActionButton, ImageLightbox, type ImageLightboxStatus } from '@/components/chat/zoomable-image'
 import { useI18n } from '@/i18n'
-import { ArrowUpRight, Pin, Play, Spinner } from '@/lib/icons'
+import { ArrowUpRight, Photo, Pin, Play, Spinner } from '@/lib/icons'
 
 import type { MatrixMessage, MatrixRoom } from '../../shared/matrix'
 import { isTeamSpaceRoom } from '../../shared/matrix-company-channel-room'
 import { matrixGeoPoint, type MatrixRichMessage } from '../../shared/matrix-rich-content'
 
 import { photoFit } from './assistant-card/photo'
-import { MatrixFileCard, MatrixFileSave } from './message-actions'
+import { MatrixFileSave } from './message-actions'
 import { readThumbnail } from './person-info-model'
 import { MatrixPollRow } from './poll/row'
 import { type RichContentCopy, useRichContentCopy } from './rich-content-copy'
@@ -80,56 +80,67 @@ const MEDIA_EDGE = 320
 const MEDIA_MIN_WIDTH = 120
 
 /** The frame a photo or video takes before its picture arrives, from the event's own size, so
- * nothing below it moves when it loads. */
-function mediaFrame(width: number | undefined, height: number | undefined, fallback: string): CSSProperties {
+ * nothing below it moves when it loads. Both sides stay within 320 px: the 120 px minimum width
+ * never stretches a tall portrait past that height. */
+export function mediaFrame(width: number | undefined, height: number | undefined, fallback: string): CSSProperties {
   if (!width || !height) {
-    return { aspectRatio: fallback, maxWidth: '100%', width: MEDIA_EDGE }
+    return { aspectRatio: fallback, maxHeight: MEDIA_EDGE, maxWidth: '100%', width: MEDIA_EDGE }
   }
 
   const fit = photoFit(width, height, MEDIA_EDGE)
+  const widest = Math.max(1, Math.floor((MEDIA_EDGE * width) / height))
 
-  return { aspectRatio: `${width} / ${height}`, maxWidth: '100%', width: Math.max(MEDIA_MIN_WIDTH, fit.width) }
+  return {
+    aspectRatio: `${width} / ${height}`,
+    maxHeight: MEDIA_EDGE,
+    maxWidth: '100%',
+    width: Math.min(Math.max(MEDIA_MIN_WIDTH, fit.width), widest, MEDIA_EDGE)
+  }
 }
 
-type MediaLoad = { state: 'loading' } | { state: 'ready'; url: string } | { state: 'error' }
+/** True once the element is within a screen or so of view (always, where there is no
+ * IntersectionObserver): a long room reads only the pictures someone may see. */
+function useNearViewport(): [(element: Element | null) => void, boolean] {
+  const [near, setNear] = useState(() => typeof IntersectionObserver !== 'function')
+  const observer = useRef<IntersectionObserver | null>(null)
 
-/** A photo or video that could not load: said in place, with Try again and Save (never a blank box). */
-function MatrixMediaUnavailable({
-  label,
-  message,
-  retry,
-  retryLabel,
-  save
-}: {
-  label: string
-  message: MatrixMessage
-  retry(): void
-  retryLabel: string
-  save?: () => void
-}) {
-  return (
-    <div className="flex max-w-80 flex-col gap-1" data-matrix-media="unavailable">
-      <MatrixFileCard
-        action={save ? <MatrixFileSave name={message.body} onSave={save} /> : undefined}
-        name={message.body}
-        size={message.attachmentSize}
-      />
-      <div className="flex items-center gap-2 px-1 text-(length:--atum-t-label) text-(--atum-ink-muted)">
-        <span className="min-w-0 flex-1" role="status">{label}</span>
-        <button
-          className="shrink-0 rounded-(--ak-r-md) px-2 py-0.5 font-medium text-(--atum-ink) hover:bg-(--atum-sunk) focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
-          onClick={retry}
-          type="button"
-        >
-          {retryLabel}
-        </button>
-      </div>
-    </div>
-  )
+  const ref = useCallback((element: Element | null) => {
+    observer.current?.disconnect()
+    observer.current = null
+
+    if (!element || typeof IntersectionObserver !== 'function') {
+      return
+    }
+
+    const watch = new IntersectionObserver(
+      entries => {
+        if (entries.some(entry => entry.isIntersecting)) {
+          watch.disconnect()
+          setNear(true)
+        }
+      },
+      { rootMargin: '800px 0px' }
+    )
+
+    watch.observe(element)
+    observer.current = watch
+  }, [])
+
+  useEffect(() => () => observer.current?.disconnect(), [])
+
+  return [ref, near]
 }
+
+type PhotoThumb = { state: 'loading' } | { state: 'ready'; url: string } | { state: 'none' } | { state: 'error' }
+type PhotoFull = { state: 'idle' } | { state: 'loading' } | { state: 'ready'; url: string } | { state: 'error' }
+
+const FULL_IDLE: PhotoFull = { state: 'idle' }
 
 /** One photo in the chat: its thumbnail in a frame sized from the event, opening the full picture
- * in the shared lightbox. Every picture is a decrypted `data:` URL. */
+ * in the shared lightbox. The row only ever holds a thumbnail (read through the shared, bounded
+ * cache, once the row is near view); the original is fetched when the lightbox opens and let go
+ * when it closes. With no thumbnail, or one that failed, the frame still opens the original. Every
+ * picture is a decrypted `data:` URL. */
 function MatrixPhotoBubble({
   message,
   rich,
@@ -143,51 +154,37 @@ function MatrixPhotoBubble({
 }) {
   const copy = useRichContentCopy()
   const imageCopy = useI18n().t.desktop
+  const [nearRef, near] = useNearViewport()
   const [attempt, setAttempt] = useState(0)
-  const [thumb, setThumb] = useState<MediaLoad>({ state: 'loading' })
-  const [full, setFull] = useState<MediaLoad>({ state: 'loading' })
+  const [thumb, setThumb] = useState<PhotoThumb>({ state: 'loading' })
+  const [full, setFull] = useState<PhotoFull>(FULL_IDLE)
   const [fullAttempt, setFullAttempt] = useState(0)
   const [open, setOpen] = useState(false)
-  const fullReady = full.state === 'ready'
   const label = message.body.trim() || copy.openPhoto
 
-  // The thumbnail (encrypted `thumbnail_file`, a small encrypted original, or the server's scaled
-  // plain picture); a photo with none shows its full bytes instead.
   useEffect(() => {
+    if (!near) {
+      return
+    }
+
     let live = true
 
     setThumb({ state: 'loading' })
-    void readThumbnail(roomId, message.id)
-      .then(async url => {
-        if (url) {
-          return { url, full: false }
-        }
-
-        return { url: await blobDataUrl(await loadMedia(roomId, message.id, rich.mimeType)), full: true }
-      })
-      .then(
-        value => {
-          if (!live) {
-            return
-          }
-
-          setThumb({ state: 'ready', url: value.url })
-
-          if (value.full) {
-            setFull({ state: 'ready', url: value.url })
-          }
-        },
-        () => live && setThumb({ state: 'error' })
-      )
+    readThumbnail(roomId, message.id).then(
+      url => live && setThumb(url ? { state: 'ready', url } : { state: 'none' }),
+      () => live && setThumb({ state: 'error' })
+    )
 
     return () => {
       live = false
     }
-  }, [attempt, message.id, rich.mimeType, roomId])
+  }, [attempt, message.id, near, roomId])
 
-  // The full picture, only once the lightbox opens; the thumbnail stays on screen meanwhile.
+  // The original, only while the lightbox is open; closing it lets the bytes go.
   useEffect(() => {
-    if (!open || fullReady) {
+    if (!open) {
+      setFull(current => (current.state === 'idle' ? current : FULL_IDLE))
+
       return
     }
 
@@ -204,21 +201,9 @@ function MatrixPhotoBubble({
     return () => {
       live = false
     }
-  }, [fullAttempt, fullReady, message.id, open, rich.mimeType, roomId])
+  }, [fullAttempt, message.id, open, rich.mimeType, roomId])
 
   const frame = mediaFrame(rich.width, rich.height, '4 / 3')
-
-  if (thumb.state === 'error') {
-    return (
-      <MatrixMediaUnavailable
-        label={copy.photoUnavailable}
-        message={message}
-        retry={() => setAttempt(count => count + 1)}
-        retryLabel={copy.mediaRetry}
-        save={save}
-      />
-    )
-  }
 
   if (thumb.state === 'loading') {
     return (
@@ -226,6 +211,7 @@ function MatrixPhotoBubble({
         aria-hidden
         className="block animate-pulse rounded-(--atum-r-card) bg-(--atum-sunk)"
         data-matrix-photo="loading"
+        ref={nearRef}
         style={frame}
       />
     )
@@ -242,36 +228,79 @@ function MatrixPhotoBubble({
           }
         : undefined
 
+  const lightbox = (
+    <ImageLightbox
+      alt={label}
+      copy={imageCopy}
+      onClick={() => save?.()}
+      onDecodeError={() => setFull({ state: 'error' })}
+      onOpenChange={setOpen}
+      open={open}
+      saving={false}
+      showCloseButton
+      src={full.state === 'ready' ? full.url : thumb.state === 'ready' ? thumb.url : undefined}
+      status={status}
+      title={label}
+    />
+  )
+
+  if (thumb.state === 'ready') {
+    return (
+      <figure className="group/image relative m-0 max-w-full" data-matrix-photo style={frame}>
+        <button
+          aria-label={copy.openPhoto}
+          className="block size-full overflow-hidden rounded-(--atum-r-card) border border-(--atum-border) bg-(--atum-sunk) focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
+          onClick={() => setOpen(true)}
+          type="button"
+        >
+          <img
+            alt={label}
+            className="block size-full object-cover"
+            onError={() => setThumb({ state: 'error' })}
+            src={thumb.url}
+          />
+        </button>
+        {save && (
+          <ImageActionButton className="group-hover/image:opacity-100" copy={imageCopy} onClick={save} saving={false} />
+        )}
+        {lightbox}
+      </figure>
+    )
+  }
+
+  // No thumbnail, or it failed: the frame opens the original on demand, never a dead end.
   return (
-    <figure className="group/image relative m-0 max-w-full" data-matrix-photo style={frame}>
+    <figure className="m-0 flex max-w-full flex-col gap-1" data-matrix-photo={thumb.state}>
       <button
         aria-label={copy.openPhoto}
-        className="block size-full overflow-hidden rounded-(--atum-r-card) border border-(--atum-border) bg-(--atum-sunk) focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
+        className="grid place-items-center gap-1 overflow-hidden rounded-(--atum-r-card) border border-(--atum-border) bg-(--atum-sunk) text-(--atum-ink-muted) hover:text-(--atum-ink) focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
         onClick={() => setOpen(true)}
+        style={frame}
         type="button"
       >
-        <img
-          alt={label}
-          className="block size-full object-cover"
-          onError={() => setThumb({ state: 'error' })}
-          src={thumb.url}
-        />
+        <span className="flex flex-col items-center gap-1 text-(length:--atum-t-label)">
+          <Photo aria-hidden className="size-6" />
+          {copy.openPhoto}
+        </span>
       </button>
-      {save && (
-        <ImageActionButton className="group-hover/image:opacity-100" copy={imageCopy} onClick={save} saving={false} />
-      )}
-      <ImageLightbox
-        alt={label}
-        copy={imageCopy}
-        onClick={() => save?.()}
-        onOpenChange={setOpen}
-        open={open}
-        saving={false}
-        showCloseButton
-        src={full.state === 'ready' ? full.url : thumb.url}
-        status={status}
-        title={label}
-      />
+      <figcaption className="flex max-w-80 items-center gap-2 px-1 text-(length:--atum-t-label) text-(--atum-ink-muted)">
+        {thumb.state === 'error' ? (
+          <>
+            <span className="min-w-0 flex-1" role="status">{copy.previewUnavailable}</span>
+            <button
+              className="shrink-0 rounded-(--ak-r-md) px-2 py-0.5 font-medium text-(--atum-ink) hover:bg-(--atum-sunk) focus-visible:outline-2 focus-visible:outline-(--atum-accent)"
+              onClick={() => setAttempt(count => count + 1)}
+              type="button"
+            >
+              {copy.mediaRetry}
+            </button>
+          </>
+        ) : (
+          <span className="min-w-0 flex-1 truncate">{message.body}</span>
+        )}
+        {save && <MatrixFileSave name={message.body} onSave={save} />}
+      </figcaption>
+      {lightbox}
     </figure>
   )
 }
@@ -293,13 +322,14 @@ function MatrixVideoBubble({
   save?: () => void
 }) {
   const copy = useRichContentCopy()
+  const [nearRef, near] = useNearViewport()
   const [poster, setPoster] = useState<string | null | undefined>(rich.hasThumbnail ? undefined : null)
   const [playback, setPlayback] = useState<VideoPlayback>({ state: 'idle' })
   const objectUrl = useRef<string | undefined>(undefined)
   const mounted = useRef(true)
 
   useEffect(() => {
-    if (!rich.hasThumbnail) {
+    if (!rich.hasThumbnail || !near) {
       return
     }
 
@@ -313,7 +343,7 @@ function MatrixVideoBubble({
     return () => {
       live = false
     }
-  }, [message.id, rich.hasThumbnail, roomId])
+  }, [message.id, near, rich.hasThumbnail, roomId])
 
   useEffect(() => {
     mounted.current = true
@@ -365,7 +395,11 @@ function MatrixVideoBubble({
 
   return (
     <figure className="m-0 flex max-w-full flex-col gap-1" data-matrix-video={playback.state}>
-      <div className="relative overflow-hidden rounded-(--atum-r-card) border border-(--atum-border) bg-(--atum-sunk)" style={frame}>
+      <div
+        className="relative overflow-hidden rounded-(--atum-r-card) border border-(--atum-border) bg-(--atum-sunk)"
+        ref={nearRef}
+        style={frame}
+      >
         {playback.state === 'ready' ? (
           <video
             autoPlay
