@@ -1,4 +1,4 @@
-import type { MatrixAgentView, MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixAgentView, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import { isAssistantRoom, matrixPrimaryAgent } from '../../shared/matrix-assistant-room'
 
 import { resolveProjectedConversation } from './conversation-marker'
@@ -64,6 +64,25 @@ export function snapshotForRoom(snapshot: MatrixSnapshot): MatrixSnapshot {
     // An app's turn runs in its own room; it never pauses another agent's.
     appTurn: snapshot.appTurn?.roomId === room.id ? snapshot.appTurn : undefined
   }
+}
+
+/**
+ * The room's own assistant readiness: its roster row (by principal, else by the chat's assistant user),
+ * else the singular primary state. In a multi-agent account a message's in-place Retry waits on the
+ * assistant that answers this room, not on the default one.
+ */
+export function roomAgentHermes(
+  snapshot: Pick<MatrixSnapshot, 'agents' | 'hermes'>,
+  room: Pick<MatrixRoom, 'agentPrincipal'>,
+  assistantUserId?: string
+): MatrixSnapshot['hermes'] {
+  const agent = room.agentPrincipal
+    ? snapshot.agents?.find(each => each.principal === room.agentPrincipal)
+    : assistantUserId
+      ? snapshot.agents?.find(each => each.userId === assistantUserId)
+      : undefined
+
+  return agent?.hermes ?? snapshot.hermes
 }
 
 /**

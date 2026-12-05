@@ -3,7 +3,15 @@ import { describe, expect, it } from 'vitest'
 import type { MatrixAgentView, MatrixSnapshot } from '../../shared/matrix'
 
 import { agentStatus } from './agent-roster'
-import { agentRoomId, anyAgentPrompts, assistantTarget, otherAgents, primaryAgent, snapshotForRoom } from './room-agent'
+import {
+  agentRoomId,
+  anyAgentPrompts,
+  assistantTarget,
+  otherAgents,
+  primaryAgent,
+  roomAgentHermes,
+  snapshotForRoom
+} from './room-agent'
 
 const readiness = { phase: 'ready' as const, since: 1 }
 
@@ -196,4 +204,15 @@ it('projects a roster cloud primary without local enrollment into its own chat',
     atumModel: cloud.atumModel
   })
   expect(snapshotForRoom({ ...state, roomId: '!group' }).assistant).toBeUndefined()
+})
+
+describe('roomAgentHermes', () => {
+  const agents = [agent('default', { hermes: 'unavailable' }), agent('second', { hermes: 'running' })]
+
+  it("reads the room's own agent by principal, else by the chat's assistant user, else the singular state", () => {
+    expect(roomAgentHermes({ agents, hermes: 'ready' }, { agentPrincipal: 'second' })).toBe('running')
+    expect(roomAgentHermes({ agents, hermes: 'ready' }, {}, '@second:test')).toBe('running')
+    expect(roomAgentHermes({ agents, hermes: 'ready' }, { agentPrincipal: 'gone' })).toBe('ready')
+    expect(roomAgentHermes({ hermes: 'invalid' }, {}, '@second:test')).toBe('invalid')
+  })
 })

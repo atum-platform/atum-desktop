@@ -11,6 +11,7 @@ import { logAppChatFailures } from './app-bots/open-chat'
 import { assistantBlocked } from './assistant-policy'
 import { sendAssistantMessage } from './assistant-send'
 import { matrixCloudAgentAnswersInCloud } from './cloud-agent-placement'
+import { MATRIX_CLOUD_AGENT_UNSUPPORTED } from './device/cloud-agent'
 import { parseMatrixCommand, requireMatrixCaller } from './ipc-policy'
 import { dispatchMatrixCommand } from './message-dispatch'
 import { logNotesSelfOpenFailures } from './notes-self-log'
@@ -71,7 +72,14 @@ function mainCode(name: string, context: Record<string, unknown>, ipc = false) {
 }
 
 
-function fixture(options: { cloud?: boolean; reasons?: HoldReason[]; moving?: boolean; migration?: boolean; hostReady?: boolean } = {}) {
+function fixture(options: {
+  cloud?: boolean
+  cloudOnly?: boolean
+  reasons?: HoldReason[]
+  moving?: boolean
+  migration?: boolean
+  hostReady?: boolean
+} = {}) {
   const ui = { webContents: { mainFrame: { url: 'atum-matrix://ui/matrix.html' } } }
   const agent = { role: 'agent', operation: false, listener: { snapshot: () => ({ state: 'idle' }) } }
   const human = { queue: { command: vi.fn(async () => '$sent') } }
@@ -96,7 +104,8 @@ function fixture(options: { cloud?: boolean; reasons?: HoldReason[]; moving?: bo
     cloudPrincipal: () => 'luna', movingAgents: new Set(options.moving ? ['luna'] : []),
     homeMigrationForOwner: () => ({ holds: { held: () => options.migration ?? false } }),
     agentHome: { isHeld: (principal: string) => holds.has(principal), holds },
-    isCloudAgent: () => options.cloud ?? true, isCloudOnlyAgent: () => false,
+    isCloudAgent: () => options.cloud ?? true, isCloudOnlyAgent: () => options.cloudOnly ?? false,
+    MATRIX_CLOUD_AGENT_UNSUPPORTED,
     cloudAgentMacRole: () => 'standby', matrixCloudAgentAnswersInCloud,
     account: { identity: () => ({ userId: '@owner:test' }) },
     hosts: new Map<string, unknown>([['human', human], ['agent', { ready: options.hostReady ?? false }]]),
@@ -173,5 +182,33 @@ describe('cloud assistant owner send IPC', () => {
     const f = fixture({ cloud: false, hostReady: true, reasons: ['standDown'] })
     await expect(f.send()).rejects.toThrow('matrix_agent_unavailable')
     expect(f.human.queue.command).not.toHaveBeenCalled()
+  })
+})
+
+// REQ-LUNA-RETRY-01: the local-capability refusal names a settled cloud agent's state, and keeps every fence.
+describe('refuseCloudAgent', () => {
+  const refuse = (options: Parameters<typeof fixture>[0]) => () =>
+    (fixture(options).context.refuseCloudAgent as (agent: unknown) => void)({})
+
+  it('says a cloud-only agent on its steady-state stand-down is cloud-only, not unavailable', () => {
+    expect(refuse({ cloudOnly: true, reasons: ['standDown'] })).toThrow(MATRIX_CLOUD_AGENT_UNSUPPORTED)
+    expect(refuse({ cloudOnly: true })).toThrow(MATRIX_CLOUD_AGENT_UNSUPPORTED)
+  })
+
+  it.each<[string, Parameters<typeof fixture>[0]]>([
+    ['a drain hold beside stand-down', { cloudOnly: true, reasons: ['standDown', 'drain'] }],
+    ['a quiesce hold', { cloudOnly: true, reasons: ['quiesce'] }],
+    ['an in-flight move', { cloudOnly: true, moving: true }],
+    ['an owner migration hold', { cloudOnly: true, migration: true }]
+  ])('keeps an active move (%s) unavailable for now', (_name, options) => {
+    expect(refuse(options)).toThrow('matrix_agent_unavailable')
+  })
+
+  it('keeps the stand-down writer fence for an agent that is not cloud-only', () => {
+    expect(refuse({ cloud: false, reasons: ['standDown'] })).toThrow('matrix_agent_unavailable')
+  })
+
+  it('lets a local agent with no hold through', () => {
+    expect(refuse({ cloud: false })).not.toThrow()
   })
 })

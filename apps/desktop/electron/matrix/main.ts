@@ -2642,12 +2642,20 @@ function migrationLocalAgent(principal: string, userId: string): MigrationLocalA
 
 /** Local-only capabilities require this Mac to be an enabled policy destination. */
 function refuseCloudAgent(agentRuntime: MatrixAgentRuntime | undefined): void {
-  if (isMovingAgent(agentRuntime)) {
+  // A move in flight is a passing state: "not available right now" is true.
+  if (isActivelyMovingAgent(agentRuntime)) {
     throw new Error('matrix_agent_unavailable')
   }
 
+  // A settled cloud agent (a stand-down alone is its steady state) has no local capability here,
+  // and saying "not available right now" would invite a retry that can never succeed.
   if (isCloudOnlyAgent(agentRuntime)) {
     throw new Error(MATRIX_CLOUD_AGENT_UNSUPPORTED)
+  }
+
+  // A stand-down still fences this Mac's local writers for an agent that is not cloud-only.
+  if (isMovingAgent(agentRuntime)) {
+    throw new Error('matrix_agent_unavailable')
   }
 }
 
