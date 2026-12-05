@@ -38,6 +38,10 @@ export async function plainRoomAnswer(
       })
     ])
 
+    if (!plainRoom(room)) {
+      return false
+    }
+
     return typeof encrypted === 'boolean' ? !encrypted : undefined
   } catch {
     return undefined

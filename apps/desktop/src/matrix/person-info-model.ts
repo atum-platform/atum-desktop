@@ -304,21 +304,47 @@ export function useMatrixRoomShared(
 /** Pictures already read this window, by room and event: a small in-memory cache, never disk. */
 const THUMBNAIL_LIMIT = 96
 const THUMBNAIL_PARALLEL = 4
+/** At most this many `data:` URL characters (about bytes: base64 is one byte a character) kept at once, so a room
+ * of old photos whose small originals stand in for thumbnails (up to 8 MiB each) can't pile up hundreds of MiB. */
+export const MATRIX_THUMBNAIL_CACHE_CHARS = 48 * 1024 * 1024
 const thumbnails = new Map<string, string | null>()
 const thumbnailReads = new Map<string, Promise<string | null>>()
 const waiting: Array<() => void> = []
 let reading = 0
+let cachedChars = 0
+
+function forget(key: string) {
+  const value = thumbnails.get(key)
+  cachedChars -= value?.length ?? 0
+  thumbnails.delete(key)
+}
 
 function remember(key: string, value: string | null) {
-  if (thumbnails.size >= THUMBNAIL_LIMIT) {
+  forget(key)
+  const size = value?.length ?? 0
+
+  // One picture larger than the whole budget is shown by whoever asked for it, never kept.
+  if (size > MATRIX_THUMBNAIL_CACHE_CHARS) {
+    return
+  }
+
+  while (thumbnails.size > 0 && (thumbnails.size >= THUMBNAIL_LIMIT || cachedChars + size > MATRIX_THUMBNAIL_CACHE_CHARS)) {
     const oldest = thumbnails.keys().next().value
 
-    if (oldest !== undefined) {
-      thumbnails.delete(oldest)
+    if (oldest === undefined) {
+      break
     }
+
+    forget(oldest)
   }
 
   thumbnails.set(key, value)
+  cachedChars += size
+}
+
+/** Test seam: how many `data:` URL characters the cache holds now. */
+export function matrixThumbnailCacheCharsForTest(): number {
+  return cachedChars
 }
 
 async function slot<T>(run: () => Promise<T>): Promise<T> {
@@ -336,27 +362,74 @@ async function slot<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-function readThumbnail(roomId: string, eventId: string): Promise<string | null> {
-  const key = `${roomId}\u0000${eventId}`
+export interface ReadThumbnailOptions {
+  /** Timeline previews only: never fall back to downloading/decrypting an encrypted original. */
+  thumbnailOnly?: boolean
+  /** Evict any cached entry before reading (e.g. after a browser decode failure on retry). */
+  bypassCache?: boolean
+}
 
-  if (thumbnails.has(key)) {
+function thumbnailKey(roomId: string, eventId: string, thumbnailOnly?: boolean): string {
+  return thumbnailOnly ? `${roomId}\u0000${eventId}\u0000thumb` : `${roomId}\u0000${eventId}`
+}
+
+/** Evict a cached thumbnail (for example when the browser rejects its bytes on decode). */
+export function evictThumbnail(
+  roomId: string,
+  eventId: string,
+  options: Pick<ReadThumbnailOptions, 'thumbnailOnly'> = {}
+): void {
+  const key = thumbnailKey(roomId, eventId, options.thumbnailOnly)
+  forget(key)
+  thumbnailReads.delete(key)
+}
+
+/** A photo's or video's picture by room and event, through the shared in-memory cache: a `data:` URL, or
+ * null when it has none. A failed read is not remembered, so asking again retries. */
+export function readThumbnail(
+  roomId: string,
+  eventId: string,
+  options: ReadThumbnailOptions = {}
+): Promise<string | null> {
+  const { bypassCache = false, thumbnailOnly = false } = options
+  const key = thumbnailKey(roomId, eventId, thumbnailOnly)
+
+  if (bypassCache) {
+    forget(key)
+  } else if (thumbnails.has(key)) {
     return Promise.resolve(thumbnails.get(key)!)
   }
 
-  const pending = thumbnailReads.get(key)
+  const pending = bypassCache ? undefined : thumbnailReads.get(key)
 
   if (pending) {
     return pending
   }
 
-  const request = slot(() => window.atumMatrix.command({ kind: 'roomSharedThumbnail', roomId, eventId }))
+  let request!: Promise<string | null>
+
+  request = slot(() =>
+    window.atumMatrix.command({
+      kind: 'roomSharedThumbnail',
+      roomId,
+      eventId,
+      ...(thumbnailOnly ? { thumbnailOnly: true as const } : {})
+    })
+  )
     .then(value => {
       const url = typeof value === 'string' && value.startsWith('data:image/') ? value : null
-      remember(key, url)
+
+      if (thumbnailReads.get(key) === request) {
+        remember(key, url)
+      }
 
       return url
     })
-    .finally(() => thumbnailReads.delete(key))
+    .finally(() => {
+      if (thumbnailReads.get(key) === request) {
+        thumbnailReads.delete(key)
+      }
+    })
 
   thumbnailReads.set(key, request)
 
@@ -366,6 +439,7 @@ function readThumbnail(roomId: string, eventId: string): Promise<string | null> 
 /** Test seam: forget every picture, as a new window would. */
 export function resetMatrixRoomSharedThumbnailsForTest() {
   thumbnails.clear()
+  cachedChars = 0
   thumbnailReads.clear()
   waiting.length = 0
   reading = 0

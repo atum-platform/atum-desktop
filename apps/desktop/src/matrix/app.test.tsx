@@ -64,6 +64,7 @@ import { $firstRunGreetingFailed, $firstRunGreetingSent, resetFirstRunGreetingFo
 import { requestFounderChat } from './founder/founder-store'
 import { $matrixLastChatByAccount } from './last-chat'
 import { resetMatrixMacSourcesNotice } from './mac-sources-notice'
+import type { PreparedMediaAttachment } from './media-prepare'
 import { $outgoingEchoes } from './outgoing-echo'
 import { matrixHandleAccount, rememberMatrixHandle, resetMatrixHandlesForTest } from './person-handles'
 import { COMPANY_AI_ANSWER_FIXTURE, playgroundCompanyDesktopAdapter } from './playground/company-ai-fixtures'
@@ -99,6 +100,19 @@ async function openNewAssistant() {
 const CONNECTIONS = /Connections|Use your ChatGPT subscription/
 
 vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn(async () => 'data:image/png;base64,ZmFrZQ==') } }))
+
+// Photo and video preparation (canvas, `<video>` decode) is covered in media-prepare.test.ts; the composer's own
+// staging, Send gate and error states are driven here through these two seams.
+const mediaPrepare = vi.hoisted(() => ({
+  image: vi.fn<(file: File, options?: { signal?: AbortSignal }) => Promise<PreparedMediaAttachment>>(),
+  video: vi.fn<(file: File, options?: { signal?: AbortSignal }) => Promise<PreparedMediaAttachment>>()
+}))
+
+vi.mock('./media-prepare', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  prepareImageAttachment: (file: File, options?: { signal?: AbortSignal }) => mediaPrepare.image(file, options),
+  prepareVideoAttachment: (file: File, options?: { signal?: AbortSignal }) => mediaPrepare.video(file, options)
+}))
 
 const HUB_INSTALL = { source: 'hermes_hub' as const, id: 'official/creative/pixel-art' }
 
@@ -10869,7 +10883,7 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     const trigger = within(root).getByRole('button', { name: 'Add' })
 
     // The two attach entries are both the ordinary picker: images, and everything else.
-    expect((within(root).getByLabelText('Photos and videos') as HTMLInputElement).accept).toBe('image/*')
+    expect((within(root).getByLabelText('Photos and videos') as HTMLInputElement).accept).toBe('image/*,video/*')
     expect(within(root).getByLabelText('Attach file (up to 20 MB)')).toBeTruthy()
 
     fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
@@ -13168,6 +13182,199 @@ describe("Home's chat (launch night, second wave)", () => {
     fireEvent.keyDown(screen.getByRole('textbox', { name: COMPOSER }), { key: 'Enter' })
     await waitFor(() => expect(command).toHaveBeenCalledTimes(2))
     expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'send' }))
+  })
+
+  it('prepares a photo from the Photos picker: Send waits, a data: thumbnail shows, and the photo goes as inline media', async () => {
+    mediaPrepare.image.mockReset()
+    mediaPrepare.video.mockReset()
+    let finish: (prepared: PreparedMediaAttachment) => void = () => {}
+    mediaPrepare.image.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+    await openChat({ ...ready, roomId: group.id, messages: [] }, command)
+    const photo = new File(['raw'], 'beach.jpg', { type: 'image/jpeg' })
+
+    fireEvent.change(screen.getByLabelText('Photos and videos'), { target: { files: [photo] } })
+
+    expect(mediaPrepare.image).toHaveBeenCalledExactlyOnceWith(photo, { signal: expect.any(AbortSignal) })
+    const chip = window.document.querySelector<HTMLElement>('[data-matrix-staged-file]')!
+    expect(within(chip).getByText('beach.jpg')).toBeTruthy()
+    expect(chip.querySelector('[data-matrix-staged-preview="preparing"]')).not.toBeNull()
+    expect(within(chip).getByRole('status').textContent).toBe('Preparing to send…')
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(true)
+    // Enter can't send it either while it is being prepared.
+    fireEvent.keyDown(screen.getByRole('textbox', { name: COMPOSER }), { key: 'Enter' })
+    expect(command).not.toHaveBeenCalled()
+
+    const bytes = new Uint8Array([1, 2, 3])
+
+    const media = {
+      kind: 'image' as const,
+      mimeType: 'image/jpeg',
+      width: 4,
+      height: 3,
+      thumbnail: { bytes: new Uint8Array([4]), mimeType: 'image/jpeg' as const, width: 4, height: 3 }
+    }
+
+    act(() => finish({ name: 'beach.jpg', bytes, contentType: 'image/jpeg', media, previewUrl: 'data:image/jpeg;base64,BA==' }))
+
+    const preview = await waitFor(() => {
+      const image = chip.querySelector<HTMLImageElement>('img[data-matrix-staged-preview]')
+      expect(image).not.toBeNull()
+
+      return image!
+    })
+    // The window's CSP paints `data:` images only, never `blob:`.
+    expect(preview.getAttribute('src')).toBe('data:image/jpeg;base64,BA==')
+    expect(within(chip).queryByRole('status')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledExactlyOnceWith({
+        kind: 'attach',
+        roomId: group.id,
+        name: 'beach.jpg',
+        contentType: 'image/jpeg',
+        bytes,
+        media
+      })
+    )
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
+  })
+
+  it('says a photo that could not be read and a video that is too big, and sends neither', async () => {
+    mediaPrepare.image.mockReset()
+    mediaPrepare.video.mockReset()
+    mediaPrepare.image.mockImplementation(async () => { throw new Error('media_unreadable') })
+    mediaPrepare.video.mockImplementation(async () => { throw new Error('matrix_file_invalid') })
+    const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+    await openChat({ ...ready, roomId: group.id, messages: [] }, command)
+    const photos = screen.getByLabelText('Photos and videos')
+
+    fireEvent.change(photos, { target: { files: [new File(['?'], 'broken.heic', { type: 'image/heic' })] } })
+    await waitFor(() =>
+      expect(window.document.querySelector('[data-matrix-media-unreadable]')?.textContent).toBe(
+        'This photo or video could not be read. Choose another file.'
+      )
+    )
+    expect(window.document.querySelector('[data-matrix-media-unreadable]')!.getAttribute('role')).toBe('status')
+    expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
+
+    fireEvent.change(photos, { target: { files: [new File(['v'], 'trip.mp4', { type: 'video/mp4' })] } })
+    expect(window.document.querySelector('[data-matrix-media-unreadable]')).toBeNull()
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toBe('Choose a file no larger than 20 MB.')
+    expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
+    expect(command).not.toHaveBeenCalled()
+  })
+
+  it('stages a readable video this window cannot play as an ordinary file', async () => {
+    mediaPrepare.image.mockReset()
+    mediaPrepare.video.mockReset()
+    const bytes = new Uint8Array([9, 9])
+    mediaPrepare.video.mockImplementation(async file => ({ name: file.name, bytes, contentType: 'video/quicktime', fallbackFile: true }))
+    const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+    await openChat({ ...ready, roomId: group.id, messages: [] }, command)
+    const hevc = new File(['hevc'], 'hevc.mov', { type: 'video/quicktime' })
+    Object.defineProperty(hevc, 'arrayBuffer', { value: async () => new TextEncoder().encode('hevc').buffer })
+
+    fireEvent.change(screen.getByLabelText('Photos and videos'), { target: { files: [hevc] } })
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-preview]')).toBeNull())
+    expect(window.document.querySelector('[data-matrix-media-unreadable]')).toBeNull()
+    const chip = window.document.querySelector<HTMLElement>('[data-matrix-staged-file]')!
+    expect(within(chip).getByText('hevc.mov')).toBeTruthy()
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement).disabled).toBe(false))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(command).toHaveBeenCalledOnce())
+    expect(command.mock.calls[0]![0]).toMatchObject({ kind: 'attach', name: 'hevc.mov', contentType: 'video/quicktime' })
+    expect(command.mock.calls[0]![0]).not.toHaveProperty('media')
+  })
+
+  it('aborts a preparation when its photo is replaced or removed, and never shows the stale one', async () => {
+    mediaPrepare.image.mockReset()
+    mediaPrepare.video.mockReset()
+    const signals: AbortSignal[] = []
+    const finishers: Array<(prepared: PreparedMediaAttachment) => void> = []
+
+    mediaPrepare.image.mockImplementation((_file, options?: { signal?: AbortSignal }) => new Promise((resolve, reject) => {
+      signals.push(options!.signal!)
+      finishers.push(resolve)
+      options!.signal!.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+    }))
+
+    const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+    await openChat({ ...ready, roomId: group.id, messages: [] }, command)
+    const photos = screen.getByLabelText('Photos and videos')
+    const first = new File(['1'], 'first.jpg', { type: 'image/jpeg' })
+    const second = new File(['2'], 'second.jpg', { type: 'image/jpeg' })
+
+    fireEvent.change(photos, { target: { files: [first] } })
+    fireEvent.change(photos, { target: { files: [second] } })
+    expect(signals).toHaveLength(2)
+    expect(signals[0]!.aborted).toBe(true)
+    expect(signals[1]!.aborted).toBe(false)
+    await waitFor(() => {
+      const chip = window.document.querySelector<HTMLElement>('[data-matrix-staged-file]')!
+      expect(within(chip).getByText('second.jpg')).toBeTruthy()
+      expect(within(chip).queryByText('first.jpg')).toBeNull()
+    })
+    expect(window.document.querySelector('[data-matrix-media-unreadable]')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove second.jpg' }))
+    expect(signals[1]!.aborted).toBe(true)
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
+    expect(window.document.querySelector('[data-matrix-media-unreadable]')).toBeNull()
+    expect(command).not.toHaveBeenCalled()
+  })
+
+  it('offers Forward for a received photo but not a received video, which forwarding cannot carry', async () => {
+    const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+
+    const { view } = await openChat(
+      {
+        ...ready,
+        roomId: group.id,
+        members: [
+          { userId: owner.userId, name: 'Owner', membership: 'join', canRemove: false },
+          { userId: '@linh:test', name: 'Linh', membership: 'join', canRemove: false }
+        ],
+        messages: [
+          message('$photo', {
+            own: false, sender: '@linh:test', body: 'beach.jpg', attachment: true,
+            rich: { kind: 'image', mimeType: 'image/jpeg', width: 4, height: 3 }
+          }),
+          message('$video', {
+            own: false, sender: '@linh:test', body: 'trip.mp4', attachment: true,
+            rich: { kind: 'video', mimeType: 'video/mp4' }
+          })
+        ]
+      },
+      command
+    )
+
+    const row = (id: string) => view.container.querySelector<HTMLElement>(`[data-matrix-message-id="${id}"]`)!
+    await waitFor(() => expect(row('$photo').querySelector('[data-matrix-forward]')).not.toBeNull())
+    expect(within(row('$video')).getByRole('button', { name: 'Play video' })).toBeTruthy()
+    expect(row('$video').querySelector('[data-matrix-forward]')).toBeNull()
+  })
+
+  it('stages anything else from the Photos picker as an ordinary file, unprepared', async () => {
+    mediaPrepare.image.mockReset()
+    mediaPrepare.video.mockReset()
+    const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+    await openChat({ ...ready, roomId: group.id, messages: [] }, command)
+    const vector = new File(['<svg/>'], 'logo.svg', { type: 'image/svg+xml' })
+    Object.defineProperty(vector, 'arrayBuffer', { value: async () => new TextEncoder().encode('<svg/>').buffer })
+
+    fireEvent.change(screen.getByLabelText('Photos and videos'), { target: { files: [vector] } })
+    expect(mediaPrepare.image).not.toHaveBeenCalled()
+    expect(window.document.querySelector('[data-matrix-staged-preview]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() => expect(command).toHaveBeenCalledOnce())
+    expect(command.mock.calls[0]![0]).toMatchObject({ kind: 'attach', name: 'logo.svg', contentType: 'image/svg+xml' })
+    expect(command.mock.calls[0]![0]).not.toHaveProperty('media')
   })
 
   it('keeps the staged file and the words when the send fails, and Try again sends both', async () => {

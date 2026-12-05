@@ -1,7 +1,10 @@
 import { type Locale, useI18n } from '@/i18n'
 
-/** Polls and shared places in a chat: the composer's "+" items, the dialog that makes them,
- * and the rows that show them. Five locales, changed together. */
+import { botApiCopy } from './app-bots/bot-api-copy'
+
+/** Polls, shared places, photos and videos in a chat: the composer's "+" items, the dialog that makes them,
+ * and the rows that show them. Five locales, changed together. Photo words reuse the bot-api
+ * photo view's (`bot-api-copy.ts`) so one photo reads the same wherever it is shown. */
 const en = {
   createPoll: 'Create poll',
   shareLocation: 'Share a place',
@@ -23,7 +26,16 @@ const en = {
   pollClosed: 'Poll closed',
   pollResultsWhenClosed: 'Results appear when closed',
   endPoll: 'End poll',
-  tryAgain: 'Try again'
+  tryAgain: 'Try again',
+  openPhoto: botApiCopy('en').openPhoto,
+  photoUnavailable: botApiCopy('en').photoUnavailable,
+  playVideo: 'Play video',
+  videoUnavailable: 'Video unavailable',
+  mediaRetry: 'Try again',
+  previewUnavailable: 'Preview unavailable',
+  loadingMedia: 'Loading…',
+  preparingMedia: 'Preparing to send…',
+  mediaUnreadable: 'This photo or video could not be read. Choose another file.'
 }
 
 export type RichContentCopy = typeof en
@@ -49,7 +61,16 @@ const vi: RichContentCopy = {
   pollClosed: 'Bình chọn đã kết thúc',
   pollResultsWhenClosed: 'Kết quả hiện khi bình chọn kết thúc',
   endPoll: 'Kết thúc bình chọn',
-  tryAgain: 'Thử lại'
+  tryAgain: 'Thử lại',
+  openPhoto: botApiCopy('vi').openPhoto,
+  photoUnavailable: botApiCopy('vi').photoUnavailable,
+  playVideo: 'Phát video',
+  videoUnavailable: 'Không tải được video',
+  mediaRetry: 'Thử lại',
+  previewUnavailable: 'Không tải được bản xem trước',
+  loadingMedia: 'Đang tải…',
+  preparingMedia: 'Đang chuẩn bị gửi…',
+  mediaUnreadable: 'Không đọc được ảnh hoặc video này. Hãy chọn tệp khác.'
 }
 
 const ja: RichContentCopy = {
@@ -73,7 +94,16 @@ const ja: RichContentCopy = {
   pollClosed: 'アンケートは終了しました',
   pollResultsWhenClosed: '結果は終了後に表示されます',
   endPoll: 'アンケートを終了',
-  tryAgain: 'もう一度試す'
+  tryAgain: 'もう一度試す',
+  openPhoto: botApiCopy('ja').openPhoto,
+  photoUnavailable: botApiCopy('ja').photoUnavailable,
+  playVideo: '動画を再生',
+  videoUnavailable: '動画を表示できません',
+  mediaRetry: 'もう一度試す',
+  previewUnavailable: 'プレビューを表示できません',
+  loadingMedia: '読み込み中…',
+  preparingMedia: '送信の準備中…',
+  mediaUnreadable: 'この写真または動画を読み込めませんでした。別のファイルを選んでください。'
 }
 
 const zh: RichContentCopy = {
@@ -97,7 +127,16 @@ const zh: RichContentCopy = {
   pollClosed: '投票已结束',
   pollResultsWhenClosed: '投票结束后显示结果',
   endPoll: '结束投票',
-  tryAgain: '重试'
+  tryAgain: '重试',
+  openPhoto: botApiCopy('zh').openPhoto,
+  photoUnavailable: botApiCopy('zh').photoUnavailable,
+  playVideo: '播放视频',
+  videoUnavailable: '视频不可用',
+  mediaRetry: '重试',
+  previewUnavailable: '预览不可用',
+  loadingMedia: '正在加载…',
+  preparingMedia: '正在准备发送…',
+  mediaUnreadable: '无法读取此照片或视频，请选择其他文件。'
 }
 
 const zhHant: RichContentCopy = {
@@ -121,7 +160,16 @@ const zhHant: RichContentCopy = {
   pollClosed: '投票已結束',
   pollResultsWhenClosed: '投票結束後顯示結果',
   endPoll: '結束投票',
-  tryAgain: '再試一次'
+  tryAgain: '再試一次',
+  openPhoto: botApiCopy('zh-hant').openPhoto,
+  photoUnavailable: botApiCopy('zh-hant').photoUnavailable,
+  playVideo: '播放影片',
+  videoUnavailable: '影片無法使用',
+  mediaRetry: '再試一次',
+  previewUnavailable: '預覽無法使用',
+  loadingMedia: '載入中…',
+  preparingMedia: '正在準備傳送…',
+  mediaUnreadable: '無法讀取此照片或影片，請選擇其他檔案。'
 }
 
 const copies: Record<Locale, RichContentCopy> = { en, vi, ja, zh, 'zh-hant': zhHant }
