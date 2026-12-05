@@ -112,7 +112,7 @@ import type { MatrixPetIntentEnvelope, MatrixPetIntentProjection } from './matri
 import type { MatrixPresenceSnapshot, MatrixStatusInput } from './matrix-presence'
 import type { MatrixProfileMetadata, MatrixProfilesBridge, MatrixProfileSdkCommand } from './matrix-profile'
 import type { MatrixProgressMarker, MatrixProgressPresentation, MatrixScheduleIdentity } from './matrix-progress-marker'
-import type { MatrixPollCommand, MatrixRichMessage, MatrixVoiceNote, MatrixVoiceTranscriptionProvider } from './matrix-rich-content'
+import type { MatrixAttachMedia, MatrixPollCommand, MatrixRichMessage, MatrixVoiceNote, MatrixVoiceTranscriptionProvider } from './matrix-rich-content'
 import type { MatrixRoomSharedSection } from './matrix-room-shared'
 import type { MatrixRoomPredecessor, MatrixRoomSuccessor } from './matrix-room-upgrade'
 import type { MatrixRosterSearchCommand } from './matrix-roster-search'
@@ -1771,6 +1771,7 @@ export type MatrixCommand =
       name: string
       contentType?: string
       bytes: Uint8Array
+      media?: MatrixAttachMedia
       voiceNote?: MatrixVoiceNote
       transcriptionProvider?: MatrixVoiceTranscriptionProvider
       matrixTransactionId?: string

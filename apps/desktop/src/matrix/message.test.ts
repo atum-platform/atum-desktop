@@ -394,16 +394,68 @@ it("carries a file's size as its own event states it, and nothing it can't trust
   ).not.toHaveProperty('attachmentSize')
 })
 
-it('shows a photo (m.image) as an attachment like a file, and never a video', () => {
-  const media = (msgtype: string) =>
+it('projects encrypted m.image and m.video as rich attachments without downgrading plain URLs in encrypted rooms', () => {
+  const media = (content: Record<string, unknown>) =>
     matrixMessage(
-      event({ msgtype, body: 'IMG_1.jpg', file: { url: 'mxc://test/a' }, info: { size: 99 } }, '@linh:test'),
+      event(content, '@linh:test'),
       '@owner:test',
       new Set()
     )
 
-  expect(media('m.image')).toMatchObject({ attachment: true, body: 'IMG_1.jpg', attachmentSize: 99 })
-  expect(media('m.video')).toMatchObject({ attachment: false })
+  expect(
+    media({
+      msgtype: 'm.image',
+      body: 'IMG_1.jpg',
+      file: { url: 'mxc://test/a' },
+      info: {
+        mimetype: 'image/jpeg',
+        size: 99,
+        w: 1200,
+        h: 800,
+        thumbnail_file: { url: 'mxc://test/thumb' }
+      }
+    })
+  ).toMatchObject({
+    attachment: true,
+    body: 'IMG_1.jpg',
+    attachmentSize: 99,
+    rich: { kind: 'image', mimeType: 'image/jpeg', width: 1200, height: 800, hasThumbnail: true }
+  })
+
+  expect(
+    media({
+      msgtype: 'm.video',
+      body: 'clip.mp4',
+      file: { url: 'mxc://test/v' },
+      info: {
+        mimetype: 'video/mp4',
+        size: 512,
+        w: 1920,
+        h: 1080,
+        duration: 4200,
+        thumbnail_file: { url: 'mxc://test/vthumb' }
+      }
+    })
+  ).toMatchObject({
+    attachment: true,
+    body: 'clip.mp4',
+    attachmentSize: 512,
+    rich: { kind: 'video', mimeType: 'video/mp4', width: 1920, height: 1080, duration: 4200, hasThumbnail: true }
+  })
+
+  // Plain URLs in an encrypted/unconfirmed room never downgrade into attachments or rich media.
+  expect(
+    media({ msgtype: 'm.video', body: 'clip.mp4', url: 'mxc://test/plain-v', info: { mimetype: 'video/mp4' } })
+  ).toMatchObject({ attachment: false })
+  expect(
+    media({ msgtype: 'm.video', body: 'clip.mp4', url: 'mxc://test/plain-v', info: { mimetype: 'video/mp4' } })?.rich
+  ).toBeUndefined()
+  expect(
+    media({ msgtype: 'm.image', body: 'IMG_1.jpg', url: 'mxc://test/plain-i', info: { mimetype: 'image/jpeg' } })
+  ).toMatchObject({ attachment: false })
+  expect(
+    media({ msgtype: 'm.image', body: 'IMG_1.jpg', url: 'mxc://test/plain-i', info: { mimetype: 'image/jpeg' } })?.rich
+  ).toBeUndefined()
 })
 
 describe("Matrix's own message features in the projection (launch night)", () => {

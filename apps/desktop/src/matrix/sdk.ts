@@ -1,4 +1,4 @@
-import { Attachment } from '@matrix-org/matrix-sdk-crypto-wasm'
+import { Attachment, type EncryptedAttachment } from '@matrix-org/matrix-sdk-crypto-wasm'
 import {
   ClientEvent,
   ConnectionError,
@@ -82,7 +82,7 @@ import { MATRIX_GOOGLE_PROVENANCE_KEY } from '../../shared/matrix-google-tools'
 import { MATRIX_GROUP_AGENT_LIMIT } from '../../shared/matrix-group-room'
 import { MATRIX_MODEL_ACCOUNT_DATA, matrixModelChoiceContent, parseMatrixModel } from '../../shared/matrix-models'
 import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
-import { isMatrixOggOpus, MATRIX_VOICE_MIME, MATRIX_VOICE_TRANSCRIPTION_PROFILE, matrixGeoPoint, matrixVoiceNote } from '../../shared/matrix-rich-content'
+import { isMatrixOggOpus, MATRIX_VOICE_MIME, MATRIX_VOICE_TRANSCRIPTION_PROFILE, matrixAttachMedia, matrixGeoPoint, matrixVoiceNote } from '../../shared/matrix-rich-content'
 import { createMatrixSyncHealth, matrixSyncTokenRefused } from '../../shared/matrix-sync-health'
 import { MATRIX_TASK_FILES_KEY, parseMatrixTaskFilesPromise } from '../../shared/matrix-task-files'
 import type { MatrixUndecryptableObservation } from '../../shared/matrix-undecryptable'
@@ -6033,6 +6033,12 @@ export async function startMatrixSdk(
           throw new Error('matrix_file_invalid')
         }
 
+        const attachMedia = matrixAttachMedia(command.media)
+
+        if (command.media !== undefined && (!attachMedia || voice)) {
+          throw new Error('matrix_command_invalid')
+        }
+
         let transcriptionProvider
 
         if (voice && 'voiceNoteAssistant' in command) {
@@ -6055,14 +6061,30 @@ export async function startMatrixSdk(
           transcriptionProvider = consent.provider
         }
 
-        const info = voice
+        const mimeType = voice ? MATRIX_VOICE_MIME : attachMedia ? attachMedia.mimeType : 'application/octet-stream'
+        const info: Record<string, unknown> = voice
           ? { mimetype: MATRIX_VOICE_MIME, size: command.bytes.byteLength, duration: voice.duration }
-          : { mimetype: 'application/octet-stream', size: command.bytes.byteLength }
+          : attachMedia
+            ? {
+                mimetype: attachMedia.mimeType,
+                size: command.bytes.byteLength,
+                ...(attachMedia.width !== undefined && attachMedia.height !== undefined
+                  ? { w: attachMedia.width, h: attachMedia.height }
+                  : {}),
+                ...(attachMedia.duration !== undefined ? { duration: attachMedia.duration } : {})
+              }
+            : { mimetype: 'application/octet-stream', size: command.bytes.byteLength }
         const media = voice
           ? { msgtype: MsgType.Audio as const, body: command.name, info,
               'org.matrix.msc3245.voice': {}, 'org.matrix.msc1767.audio': voice,
               ...(transcriptionProvider ? { [MATRIX_VOICE_TRANSCRIPTION_PROFILE]: transcriptionProvider } : {}) }
-          : { msgtype: MsgType.File as const, body: command.name, info }
+          : attachMedia
+            ? {
+                msgtype: attachMedia.kind === 'image' ? (MsgType.Image as const) : (MsgType.Video as const),
+                body: command.name,
+                info
+              }
+            : { msgtype: MsgType.File as const, body: command.name, info }
 
         // A room without encryption (every 0.20 chat): the bytes as they are and a plain mxc URL,
         // the form phones and Element X send and show there. A room with encryption keeps the
@@ -6071,14 +6093,36 @@ export async function startMatrixSdk(
           const upload = await uploadMatrixAttachment(
             client,
             new Uint8Array(command.bytes),
-            { type: info.mimetype, includeFilename: false },
+            { type: mimeType, includeFilename: false },
             attachmentUploadDeadline
           )
+
+          let eventInfo = info
+
+          if (attachMedia?.thumbnail) {
+            const thumbUpload = await uploadMatrixAttachment(
+              client,
+              new Uint8Array(attachMedia.thumbnail.bytes),
+              { type: attachMedia.thumbnail.mimeType, includeFilename: false },
+              attachmentUploadDeadline
+            )
+
+            eventInfo = {
+              ...info,
+              thumbnail_url: thumbUpload.content_uri,
+              thumbnail_info: {
+                mimetype: attachMedia.thumbnail.mimeType,
+                size: attachMedia.thumbnail.bytes.byteLength,
+                w: attachMedia.thumbnail.width,
+                h: attachMedia.thumbnail.height
+              }
+            }
+          }
 
           return client.sendEvent(
             command.roomId,
             EventType.RoomMessage,
-            { ...media, filename: command.name, url: upload.content_uri },
+            { ...media, info: eventInfo, filename: command.name, url: upload.content_uri } as never,
             command.matrixTransactionId
           )
         }
@@ -6088,9 +6132,13 @@ export async function startMatrixSdk(
             return sendPlainFile()
           }
 
-          const encrypted = Attachment.encrypt(command.bytes)
+          let encrypted: EncryptedAttachment | undefined
+          let encryptedThumb: EncryptedAttachment | undefined
 
           try {
+            encrypted = Attachment.encrypt(command.bytes)
+            encryptedThumb = attachMedia?.thumbnail ? Attachment.encrypt(attachMedia.thumbnail.bytes) : undefined
+
             const upload = await uploadMatrixAttachment(
               client,
               new Uint8Array(encrypted.encryptedData),
@@ -6098,17 +6146,44 @@ export async function startMatrixSdk(
               attachmentUploadDeadline
             )
 
+            let eventInfo = info
+
+            if (attachMedia?.thumbnail && encryptedThumb) {
+              const thumbUpload = await uploadMatrixAttachment(
+                client,
+                new Uint8Array(encryptedThumb.encryptedData),
+                { type: 'application/octet-stream', includeFilename: false },
+                attachmentUploadDeadline
+              )
+
+              eventInfo = {
+                ...info,
+                thumbnail_file: {
+                  ...JSON.parse(encryptedThumb.mediaEncryptionInfo!),
+                  url: thumbUpload.content_uri
+                },
+                thumbnail_info: {
+                  mimetype: attachMedia.thumbnail.mimeType,
+                  size: attachMedia.thumbnail.bytes.byteLength,
+                  w: attachMedia.thumbnail.width,
+                  h: attachMedia.thumbnail.height
+                }
+              }
+            }
+
             return await client.sendEvent(
               command.roomId,
               EventType.RoomMessage,
               {
                 ...media,
+                info: eventInfo,
                 file: { ...JSON.parse(encrypted.mediaEncryptionInfo!), url: upload.content_uri }
-              },
+              } as never,
               command.matrixTransactionId
             )
           } finally {
-            encrypted.free()
+            encryptedThumb?.free()
+            encrypted?.free()
           }
         }
 
@@ -6136,8 +6211,14 @@ export async function startMatrixSdk(
         const content = event.getContent()
         const media = matrixRichMedia(event.getType(), content)
 
-        if (command.inline && (Object.hasOwn(content, MATRIX_COMPANY_FILE) ||
-          (media?.kind !== 'voice' && media?.kind !== 'sticker'))) {
+        if (
+          command.inline &&
+          (Object.hasOwn(content, MATRIX_COMPANY_FILE) ||
+            (media?.kind !== 'voice' &&
+              media?.kind !== 'sticker' &&
+              media?.kind !== 'image' &&
+              media?.kind !== 'video'))
+        ) {
           throw new Error('matrix_file_unavailable')
         }
 

@@ -36,13 +36,13 @@ describe('one download path for an encrypted file and, in a room without encrypt
     )
   })
 
-  it('downloads an m.image the way it does an m.file, and still refuses video', async () => {
+  it('downloads m.image and m.video in plain and encrypted rooms while enforcing no plaintext downgrade and refusing non-voice audio', async () => {
     const { client, request } = server(bytes)
 
     await expect(
       downloadMatrixAttachment(
         client,
-        { msgtype: 'm.image', body: 'IMG_1.jpg', url: 'mxc://test/plain-id' },
+        { msgtype: 'm.image', body: 'IMG_1.jpg', url: 'mxc://test/plain-img' },
         { plain: true }
       )
     ).resolves.toEqual({ name: 'IMG_1.jpg', bytes })
@@ -50,11 +50,39 @@ describe('one download path for an encrypted file and, in a room without encrypt
     await expect(
       downloadMatrixAttachment(
         client,
-        { msgtype: 'm.video', body: 'clip.mp4', url: 'mxc://test/plain-id' },
+        { msgtype: 'm.video', body: 'clip.mp4', url: 'mxc://test/plain-vid', info: { mimetype: 'video/mp4' } },
+        { plain: true }
+      )
+    ).resolves.toEqual({ name: 'clip.mp4', bytes })
+    expect(request).toHaveBeenCalledTimes(2)
+
+    // Plain m.video / m.image URLs are still refused in encrypted rooms (no downgrade).
+    await expect(
+      downloadMatrixAttachment(
+        client,
+        { msgtype: 'm.video', body: 'clip.mp4', url: 'mxc://test/plain-vid' }
+      )
+    ).rejects.toThrow('matrix_file_unavailable')
+    await expect(
+      downloadMatrixAttachment(
+        client,
+        { msgtype: 'm.audio', body: 'song.mp3', url: 'mxc://test/plain-audio' },
         { plain: true }
       )
     ).rejects.toThrow('matrix_file_unavailable')
-    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledTimes(2)
+
+    const encrypted = Attachment.encrypt(bytes)
+    const videoFile = { ...JSON.parse(encrypted.mediaEncryptionInfo!), url: 'mxc://test/enc-vid' }
+    const encryptedServer = server(new Uint8Array(encrypted.encryptedData))
+    encrypted.free()
+
+    await expect(
+      downloadMatrixAttachment(
+        encryptedServer.client,
+        { msgtype: 'm.video', body: 'secret.mp4', file: videoFile, info: { mimetype: 'video/mp4' } }
+      )
+    ).resolves.toEqual({ name: 'secret.mp4', bytes })
   })
 
   it('never takes a plain URL otherwise, so an encrypted room keeps encrypted files only', async () => {

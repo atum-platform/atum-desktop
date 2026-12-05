@@ -447,6 +447,9 @@ describe('an SDK hosted in the same process (G8-36)', () => {
 
     expect(matrixSdkCommandTimeout({ kind: 'rooms' })).toBe(MATRIX_SDK_COMMAND_TIMEOUT_MS)
     expect(matrixSdkCommandTimeout(attachment)).toBe(MATRIX_SDK_ATTACHMENT_COMMAND_TIMEOUT_MS)
+    expect(matrixSdkCommandTimeout({ kind: 'download', roomId: '!room:test', eventId: '$media', inline: true })).toBe(
+      MATRIX_SDK_ATTACHMENT_COMMAND_TIMEOUT_MS
+    )
     expect(matrixSdkCommandTimeout({ kind: 'appBotReadMedia' })).toBe(MATRIX_SDK_ATTACHMENT_COMMAND_TIMEOUT_MS)
     expect(matrixSdkCommandTimeout({ kind: 'appBotApiSend', photo: { bytes_base64: 'AA==' } })).toBe(MATRIX_SDK_ATTACHMENT_COMMAND_TIMEOUT_MS)
     expect(matrixSdkCommandTimeout({ kind: 'appBotApiSend' })).toBe(MATRIX_SDK_COMMAND_TIMEOUT_MS)

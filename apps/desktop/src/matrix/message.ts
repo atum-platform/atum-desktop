@@ -522,18 +522,21 @@ export function matrixMessage(
   if (eventType && M_POLL_START.matches(eventType) && !poll) {
     return null
   }
-  const rich = failed || !eventType ? undefined : matrixRichMedia(eventType, original)
+  const plainMedia =
+    room !== undefined &&
+    plainRoom(room) &&
+    plainConfirmed &&
+    !event.isEncrypted()
+  const rich = failed || !eventType ? undefined : matrixRichMedia(eventType, original, { plain: plainMedia })
   const file =
     protectedFile !== undefined
       ? Boolean(protectedFile)
       : !failed &&
-        (matrixAttachmentMsgtype(original.msgtype) || rich?.kind === 'voice' || rich?.kind === 'sticker') &&
-        (Boolean(original.file) ||
-          (room !== undefined &&
-            plainRoom(room) &&
-            plainConfirmed &&
-            !event.isEncrypted() &&
-            typeof original.url === 'string'))
+        (matrixAttachmentMsgtype(original.msgtype) ||
+          rich?.kind === 'video' ||
+          rich?.kind === 'voice' ||
+          rich?.kind === 'sticker') &&
+        (Boolean(original.file) || (plainMedia && typeof original.url === 'string'))
 
   const size = file ? attachmentSize(original.info) : undefined
   const id = event.getId() ?? ''

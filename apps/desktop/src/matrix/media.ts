@@ -19,9 +19,12 @@ export async function downloadMatrixAttachment(
 ) {
   const file = content.file
   const url: unknown = file ? file.url : options.plain ? content.url : undefined
+  const richKind = matrixRichMedia('m.room.message', content)?.kind
 
-  if ((!matrixAttachmentMsgtype(content.msgtype) && matrixRichMedia('m.room.message', content)?.kind !== 'voice') ||
-    typeof url !== 'string') {
+  if (
+    (!matrixAttachmentMsgtype(content.msgtype) && richKind !== 'voice' && richKind !== 'video') ||
+    typeof url !== 'string'
+  ) {
     throw new Error('matrix_file_unavailable')
   }
 

@@ -32,7 +32,7 @@ import {
   normalizeMatrixStatusText,
   validMatrixStatusInput
 } from '../../shared/matrix-presence'
-import { matrixGeoPoint, matrixVoiceNote, matrixVoiceTranscriptionProvider } from '../../shared/matrix-rich-content'
+import { matrixAttachMedia, matrixGeoPoint, matrixVoiceNote, matrixVoiceTranscriptionProvider } from '../../shared/matrix-rich-content'
 import {
   MATRIX_ROOM_SHARED_MAX_ITEMS,
   MATRIX_ROOM_SHARED_SECTIONS,
@@ -947,12 +947,17 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
     case 'attach': {
       const voiceNote = matrixVoiceNote(row.voiceNote)
       const transcriptionProvider = matrixVoiceTranscriptionProvider(row.transcriptionProvider)
+      const media = matrixAttachMedia(row.media)
 
       if (row.voiceNote !== undefined && (!voiceNote || row.threadRootId !== undefined)) {
         throw new Error('matrix_command_invalid')
       }
 
       if (row.transcriptionProvider !== undefined && (!voiceNote || !transcriptionProvider)) {
+        throw new Error('matrix_command_invalid')
+      }
+
+      if (row.media !== undefined && (!media || voiceNote)) {
         throw new Error('matrix_command_invalid')
       }
 
@@ -973,6 +978,7 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
             ? row.contentType
             : 'application/octet-stream',
         bytes: row.bytes,
+        ...(media ? { media } : {}),
         ...(voiceNote ? { voiceNote } : {}),
         ...(transcriptionProvider ? { transcriptionProvider } : {}),
         ...(row.threadRootId === undefined ? {} : { threadRootId: text('threadRootId', 1024, '$') }),
