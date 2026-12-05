@@ -1341,3 +1341,187 @@ class TestSessionAuthorityDrainWalHaltResilience:
                 await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             db.close()
+
+    @pytest.mark.asyncio
+    async def test_drain_fails_waiter_promptly_on_real_session_db_corruption_latch(
+        self, tmp_path, monkeypatch
+    ):
+        """Sol R2 P1: StateDbCorruptError subclasses sqlite3.DatabaseError (sqlite3.Error), so
+        settle_with_retry and recover_failed_settlement must re-raise it immediately without
+        retrying/sleeping and _drain must fail and clean up the native waiter."""
+        import asyncio
+        from gateway import session_settlement_recovery as ssr
+        from hermes_state import StateDbCorruptError
+        from hermes_state_health import STORAGE_CORRUPT, reset_storage_state, storage_state
+        from hermes_state_runtime import claim_session_input
+
+        authority, ref, _live, _row, db = self._make_authority(tmp_path / "corrupt_latch")
+        real_conn = db._conn
+        try:
+            claimed = claim_session_input(db, epoch=authority.epoch, session_id="sess-1")
+            aid = claimed["admission_id"]
+            waiter = asyncio.get_running_loop().create_future()
+            authority.waiters[aid] = waiter
+            authority.native_waiters.add(aid)
+            authority.pending_deliveries[aid] = {"text": "pending"}
+
+            class _MalformedConn:
+                def execute(self, *_a, **_kw):
+                    raise sqlite3.DatabaseError("database disk image is malformed")
+
+                def __getattr__(self, name):
+                    return getattr(real_conn, name)
+
+            sleep_calls = []
+
+            async def fail_if_slept(delay, *_a, **_kw):
+                sleep_calls.append(delay)
+                raise AssertionError(f"unexpected retry sleep({delay}) on StateDbCorruptError")
+
+            monkeypatch.setattr(ssr.asyncio, "sleep", fail_if_slept)
+            monkeypatch.setattr(authority, "_claim_with_retry", AsyncMock(return_value=(claimed, claimed)))
+
+            async def fake_exec_corrupts_db(_ref, _live, _row):
+                # Simulate structural corruption surfacing when settlement writes to SQLite.
+                db._conn = _MalformedConn()
+                return "reply text", "completed"
+
+            monkeypatch.setattr(authority, "_execute_claimed", fake_exec_corrupts_db)
+
+            await asyncio.wait_for(authority._drain(ref), timeout=1.0)
+
+            assert sleep_calls == []
+            assert db._db_corrupt is True
+            assert storage_state(db.db_path) == STORAGE_CORRUPT
+            assert waiter.done()
+            with pytest.raises(StateDbCorruptError):
+                waiter.result()
+            assert aid not in authority.waiters
+            assert aid not in authority.native_waiters
+            assert aid not in authority._admission_sessions
+            assert aid not in authority.pending_deliveries
+        finally:
+            db._conn = real_conn
+            db.close()
+            reset_storage_state(db.db_path)
+
+    @pytest.mark.asyncio
+    async def test_publish_transfers_partial_failure_preserves_first_steered_and_fails_separate_bot_watcher(
+        self, tmp_path, monkeypatch
+    ):
+        """Sol R2 P2: when publish_transfers() fails on the second transfer lookup, the first
+        transfer's steered completion stays intact while the second transfer's waiter and any
+        separate Bot reply watcher future are both failed and cleaned up."""
+        import asyncio
+        from gateway import session_queued_controls as sqc
+        from hermes_state_runtime import admit_session_input, claim_session_input, steer_session_input
+
+        authority, ref, live, _row, db = self._make_authority(tmp_path / "partial_publish_transfers")
+        try:
+            claimed = claim_session_input(db, epoch=authority.epoch, session_id="sess-1")
+            steer_row_1 = admit_session_input(
+                db,
+                epoch=authority.epoch,
+                principal_id="messaging:owner",
+                session_id="sess-1",
+                request_id="req-partial-1",
+                payload={"text": "first steer"},
+            )
+            steer_row_2 = admit_session_input(
+                db,
+                epoch=authority.epoch,
+                principal_id="bot:peer",
+                session_id="sess-1",
+                request_id="req-partial-2",
+                payload={"text": "second steer"},
+            )
+            for srow in (steer_row_1, steer_row_2):
+                steered, fresh = steer_session_input(
+                    db,
+                    epoch=authority.epoch,
+                    admission_id=srow["admission_id"],
+                    generation=claimed["generation"],
+                )
+                assert fresh and steered["status"] == "terminal" and steered["outcome"] == "steering"
+
+            active_aid = claimed["admission_id"]
+            steer_aid_1 = steer_row_1["admission_id"]
+            steer_aid_2 = steer_row_2["admission_id"]
+
+            loop = asyncio.get_running_loop()
+            active_waiter = loop.create_future()
+            steer_waiter_1 = loop.create_future()
+            steer_waiter_2 = loop.create_future()
+            separate_bot_watcher_fut = loop.create_future()
+            authority.waiters[active_aid] = active_waiter
+            authority.waiters[steer_aid_1] = steer_waiter_1
+            authority.waiters[steer_aid_2] = steer_waiter_2
+            authority.native_waiters.add(steer_aid_2)
+            # Separate Bot reply watcher future (distinct object from authority.waiters[steer_aid_2]).
+            authority._bot_reply_watchers = {
+                "deliv-separate": (steer_aid_2, None, separate_bot_watcher_fut)
+            }
+            authority.steer_transfers["sess-1"] = (
+                claimed["generation"],
+                {steer_aid_1: True, steer_aid_2: True},
+            )
+
+            published_outcomes = []
+            orig_settle_cancelled = authority._settle_cancelled
+
+            def spy_settle_cancelled(r, aid, outcome="cancelled"):
+                published_outcomes.append((aid, outcome))
+                return orig_settle_cancelled(r, aid, outcome=outcome)
+
+            monkeypatch.setattr(authority, "_settle_cancelled", spy_settle_cancelled)
+
+            real_get_admission = sqc.get_session_admission
+            real_publish_transfers = sqc.publish_transfers
+            in_publish_transfers = False
+            transfer_lookups = []
+
+            def wrapped_publish_transfers(*args, **kwargs):
+                nonlocal in_publish_transfers
+                in_publish_transfers = True
+                try:
+                    return real_publish_transfers(*args, **kwargs)
+                finally:
+                    in_publish_transfers = False
+
+            def fail_on_second_transfer(target_db, *, admission_id):
+                if in_publish_transfers:
+                    transfer_lookups.append(admission_id)
+                    if admission_id == steer_aid_2:
+                        raise sqlite3.OperationalError("second transfer read fault")
+                return real_get_admission(target_db, admission_id=admission_id)
+
+            monkeypatch.setattr(sqc, "publish_transfers", wrapped_publish_transfers)
+            monkeypatch.setattr(sqc, "get_session_admission", fail_on_second_transfer)
+            claims = iter([(claimed, claimed)])
+            monkeypatch.setattr(
+                authority, "_claim_with_retry", AsyncMock(side_effect=lambda *_a, **_kw: next(claims, None))
+            )
+            monkeypatch.setattr(authority, "_execute_claimed", AsyncMock(return_value=("reply", "completed")))
+
+            await asyncio.wait_for(authority._drain(ref), timeout=2.0)
+            if live.task is not None and not live.task.done():
+                await asyncio.wait_for(live.task, timeout=2.0)
+
+            assert active_waiter.done() and active_waiter.result() == "reply"
+            assert transfer_lookups == [steer_aid_1, steer_aid_2]
+            # First transfer preserved its steered completion.
+            assert published_outcomes == [(steer_aid_1, "steered")]
+            assert steer_waiter_1.done() and steer_waiter_1.result() is None
+            # Second transfer waiter AND separate Bot watcher future both failed promptly.
+            for fut in (steer_waiter_2, separate_bot_watcher_fut):
+                assert fut.done()
+                with pytest.raises(sqlite3.OperationalError, match="second transfer read fault"):
+                    fut.result()
+            assert steer_aid_1 not in authority.waiters
+            assert steer_aid_2 not in authority.waiters
+            assert steer_aid_2 not in authority.native_waiters
+            assert steer_aid_1 not in authority._admission_sessions
+            assert steer_aid_2 not in authority._admission_sessions
+            assert "sess-1" not in authority.steer_transfers
+        finally:
+            db.close()

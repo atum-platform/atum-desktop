@@ -39,6 +39,7 @@ def _transfers(authority, live, row):
 
 
 async def recover_failed_settlement(authority, row):
+    from hermes_state_errors import StateDbCorruptError
     # A full disk or held SQLite writer may also block the recovery stamp. Retain this owner
     # and its captured result until the storage fence can commit; never manufacture a reply.
     while True:
@@ -46,6 +47,8 @@ async def recover_failed_settlement(authority, row):
             from gateway.session_runtime_workers import track_mutation
             writer = track_mutation(authority, asyncio.to_thread(_mark_unknown, authority, row))
             return await asyncio.shield(writer)
+        except StateDbCorruptError:
+            raise
         except (OSError, sqlite3.Error):
             await asyncio.sleep(1)
 
@@ -209,10 +212,13 @@ async def settle_with_retry(authority, live, ref, row, response, outcome, captur
     read back by ``finish_result``, and a failure after the commit (``settled`` set) never retries.
     A fence refusal (``RuntimeStoreError``) is not transient and is raised at once."""
     from gateway.session_runtime_workers import track_mutation
+    from hermes_state_errors import StateDbCorruptError
     for delay in (*_SETTLE_RETRY_DELAYS_S, None):
         try:
             return await asyncio.shield(track_mutation(authority, asyncio.to_thread(
                 commit_and_publish, authority, live, ref, row, response, outcome, captured, settlement)))
+        except StateDbCorruptError:
+            raise
         except (OSError, sqlite3.Error) as exc:
             if delay is None or 'settled' in settlement:
                 raise
