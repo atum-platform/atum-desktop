@@ -505,7 +505,14 @@ import {
   rightPanelToggleCopy,
   setMatrixRightPanel
 } from './right-panel'
-import { anyAgentPrompts, assistantTarget, primaryAgent, roomAgentActivity, snapshotForRoom } from './room-agent'
+import {
+  anyAgentPrompts,
+  assistantTarget,
+  primaryAgent,
+  roomAgentActivity,
+  roomAgentHermes,
+  snapshotForRoom
+} from './room-agent'
 import { RoomUpgradeBand } from './room-upgrade-band'
 import { MatrixRosterConversations } from './roster-conversations'
 import { useRosterCopy } from './roster-copy'
@@ -1199,8 +1206,12 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
     : undefined
 
   // An unanswered message on the room path runs in place, without posting a second copy;
-  // anything else is asked again with the same words, through the message box.
-  const runInPlace = Boolean(action?.room.assistant && action.hermes && !message.turn && !answered && !local)
+  // anything else is asked again with the same words, through the message box. A cloud
+  // assistant has no in-place run on this Mac (main refuses it): its Retry goes through the
+  // message box, which hands the words to the cloud inbox (`sendAssistant`).
+  const runInPlace = Boolean(
+    action?.room.assistant && !action.cloud && action.hermes && !message.turn && !answered && !local
+  )
 
   // A file you sent can be run in place too (the assistant reads it); asking again needs words.
   const retryOwn =
@@ -5200,7 +5211,7 @@ function MatrixThreadDetail({
               offline: snapshot.state === 'offline',
               accountKey,
               captureCard,
-              cloud: false,
+              cloud: Boolean(cloudRoomAgent(snapshot, room)),
               assistantUserId: snapshot.assistant?.userId,
               ownerUserId: snapshot.identity?.userId,
               ownerDeviceId: snapshot.identity?.deviceId,
@@ -5210,7 +5221,7 @@ function MatrixThreadDetail({
               assistantName,
               fail,
               openAppBot: appId => openAppBotChat(snapshot, appId, locale, fail),
-              hermes: snapshot.hermes,
+              hermes: roomAgentHermes(snapshot, room, snapshot.assistant?.userId),
               listening: false,
               recover: false,
               assistantEligible: false,
@@ -6440,7 +6451,7 @@ function Conversation({
               assistantName,
               fail,
               openAppBot: appId => openAppBotChat(snapshot, appId, locale, fail),
-              hermes: snapshot.hermes,
+              hermes: roomAgentHermes(snapshot, room, assistantUserId),
               listening: Boolean(
                 room.assistant &&
                 snapshot.hermesListening?.state === 'listening' &&
