@@ -33,6 +33,7 @@
     "icon": "assets/icon-mac.icns",
     "gatekeeperAssess": false,
     "hardenedRuntime": true,
+    "notarize": false,
     "extendInfo": {
       "CFBundleDisplayName": "Atum Matrix Candidate",
       "LSHasLocalizedDisplayName": true,

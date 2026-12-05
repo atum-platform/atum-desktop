@@ -145,6 +145,16 @@ describe('the app shows Atum but keeps its identity', () => {
     }
   )
 
+  it('disables electron-builder built-in notarization in matrix-release-builder.json so afterSign notarizes after deep signing', () => {
+    const builder = JSON.parse(
+      readFileSync(path.resolve(import.meta.dirname, '../..', 'matrix-release-builder.json'), 'utf8')
+    ) as {
+      mac?: { notarize?: unknown }
+    }
+
+    expect(builder.mac?.notarize).toBe(false)
+  })
+
   it('reads the service configuration from the folder installed copies were set up with', () => {
     const appData = '/home/example/Library/Application Support'
 
