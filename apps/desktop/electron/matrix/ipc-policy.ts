@@ -1038,7 +1038,16 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
     }
 
     case 'roomSharedThumbnail':
-      return { kind: 'roomSharedThumbnail', roomId: roomId(), eventId: text('eventId', 1024, '$') }
+      if (row.thumbnailOnly !== undefined && row.thumbnailOnly !== true) {
+        throw new Error('matrix_command_invalid')
+      }
+
+      return {
+        kind: 'roomSharedThumbnail',
+        roomId: roomId(),
+        eventId: text('eventId', 1024, '$'),
+        ...(row.thumbnailOnly === true ? { thumbnailOnly: true as const } : {})
+      }
 
     // A local echo's id (`~` + room + transaction), never a server event: the SDK re-checks it
     // is this account's own unsent message before it sends or drops anything.

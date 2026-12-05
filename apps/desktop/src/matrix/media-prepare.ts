@@ -448,6 +448,67 @@ async function encodeJpegThumbnail(
   return undefined
 }
 
+let bitmapDecodeChain: Promise<void> = Promise.resolve()
+
+function waitForPriorOrAbort(prior: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) {
+    return prior
+  }
+
+  if (signal.aborted) {
+    return Promise.reject(abortError())
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(abortError())
+
+    signal.addEventListener('abort', onAbort, { once: true })
+    void prior.then(
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      },
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      }
+    )
+  })
+}
+
+/**
+ * Serializes `createImageBitmap` allocations across rapid file replacements: waits for any prior
+ * in-flight decode + `bitmap.close()` to settle before allocating the next bitmap, while still
+ * letting an aborted queued caller exit immediately.
+ */
+async function runSerializedImagePreparation<T>(
+  signal: AbortSignal | undefined,
+  work: () => Promise<T>
+): Promise<T> {
+  throwIfAborted(signal)
+
+  const prior = bitmapDecodeChain
+  let release!: () => void
+
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+
+  bitmapDecodeChain = prior.then(
+    () => gate,
+    () => gate
+  )
+
+  try {
+    await waitForPriorOrAbort(prior, signal)
+    throwIfAborted(signal)
+
+    return await work()
+  } finally {
+    release()
+  }
+}
+
 async function decodeImageBitmap(file: File, signal?: AbortSignal): Promise<ImageBitmap> {
   throwIfAborted(signal)
 
@@ -530,36 +591,38 @@ export async function prepareImageAttachment(
       assertSourceDimensionsWithinBounds(headerDimensions.width, headerDimensions.height)
     }
 
-    const bitmap = await decodeImageBitmap(file, signal)
+    return runSerializedImagePreparation(signal, async () => {
+      const bitmap = await decodeImageBitmap(file, signal)
 
-    try {
-      const width = Math.round(bitmap.width)
-      const height = Math.round(bitmap.height)
+      try {
+        const width = Math.round(bitmap.width)
+        const height = Math.round(bitmap.height)
 
-      assertSourceDimensionsWithinBounds(width, height)
+        assertSourceDimensionsWithinBounds(width, height)
 
-      const thumbnail = await encodeJpegThumbnail(bitmap, width, height, signal)
+        const thumbnail = await encodeJpegThumbnail(bitmap, width, height, signal)
 
-      throwIfAborted(signal)
+        throwIfAborted(signal)
 
-      const previewUrl = thumbnail ? photoPreviewUrl({ bytes: thumbnail.bytes, type: 'image/jpeg' }) : undefined
+        const previewUrl = thumbnail ? photoPreviewUrl({ bytes: thumbnail.bytes, type: 'image/jpeg' }) : undefined
 
-      return {
-        name: matrixMediaFilenameForMime(file.name, 'image/gif'),
-        bytes,
-        contentType: 'image/gif',
-        media: {
-          kind: 'image',
-          mimeType: 'image/gif',
-          width,
-          height,
-          ...(thumbnail ? { thumbnail } : {})
-        },
-        ...(previewUrl ? { previewUrl } : {})
+        return {
+          name: matrixMediaFilenameForMime(file.name, 'image/gif'),
+          bytes,
+          contentType: 'image/gif',
+          media: {
+            kind: 'image',
+            mimeType: 'image/gif',
+            width,
+            height,
+            ...(thumbnail ? { thumbnail } : {})
+          },
+          ...(previewUrl ? { previewUrl } : {})
+        }
+      } finally {
+        bitmap.close?.()
       }
-    } finally {
-      bitmap.close?.()
-    }
+    })
   }
 
   const headerBytes = await readHeaderPrefix(file)
@@ -572,84 +635,86 @@ export async function prepareImageAttachment(
     assertSourceDimensionsWithinBounds(headerDimensions.width, headerDimensions.height)
   }
 
-  const bitmap = await decodeImageBitmap(file, signal)
+  return runSerializedImagePreparation(signal, async () => {
+    const bitmap = await decodeImageBitmap(file, signal)
 
-  try {
-    throwIfAborted(signal)
-
-    const fullSize = photoFit(bitmap.width, bitmap.height, MATRIX_MEDIA_IMAGE_MAX_EDGE)
-    const canvas = document.createElement('canvas')
-    canvas.width = fullSize.width
-    canvas.height = fullSize.height
-    const context = canvas.getContext('2d')
-
-    if (!context) {
-      throw new Error('media_unreadable')
-    }
-
-    context.drawImage(bitmap, 0, 0, fullSize.width, fullSize.height)
-
-    const attempts: Array<readonly ['image/png' | 'image/jpeg', number | undefined]> =
-      ALPHA_IMAGE_MIMES.has(mime) && canvasHasAlpha(context, fullSize.width, fullSize.height)
-        ? [
-            ['image/png', undefined],
-            ['image/jpeg', MATRIX_MEDIA_JPEG_QUALITY],
-            ['image/jpeg', MATRIX_MEDIA_JPEG_FALLBACK_QUALITY]
-          ]
-        : [
-            ['image/jpeg', MATRIX_MEDIA_JPEG_QUALITY],
-            ['image/jpeg', MATRIX_MEDIA_JPEG_FALLBACK_QUALITY]
-          ]
-
-    let encoded: { bytes: Uint8Array; mimeType: 'image/png' | 'image/jpeg' } | undefined
-    let sawOversized = false
-
-    for (const [type, quality] of attempts) {
+    try {
       throwIfAborted(signal)
 
-      const candidate = await canvasToBytes(canvas, type, quality)
+      const fullSize = photoFit(bitmap.width, bitmap.height, MATRIX_MEDIA_IMAGE_MAX_EDGE)
+      const canvas = document.createElement('canvas')
+      canvas.width = fullSize.width
+      canvas.height = fullSize.height
+      const context = canvas.getContext('2d')
+
+      if (!context) {
+        throw new Error('media_unreadable')
+      }
+
+      context.drawImage(bitmap, 0, 0, fullSize.width, fullSize.height)
+
+      const attempts: Array<readonly ['image/png' | 'image/jpeg', number | undefined]> =
+        ALPHA_IMAGE_MIMES.has(mime) && canvasHasAlpha(context, fullSize.width, fullSize.height)
+          ? [
+              ['image/png', undefined],
+              ['image/jpeg', MATRIX_MEDIA_JPEG_QUALITY],
+              ['image/jpeg', MATRIX_MEDIA_JPEG_FALLBACK_QUALITY]
+            ]
+          : [
+              ['image/jpeg', MATRIX_MEDIA_JPEG_QUALITY],
+              ['image/jpeg', MATRIX_MEDIA_JPEG_FALLBACK_QUALITY]
+            ]
+
+      let encoded: { bytes: Uint8Array; mimeType: 'image/png' | 'image/jpeg' } | undefined
+      let sawOversized = false
+
+      for (const [type, quality] of attempts) {
+        throwIfAborted(signal)
+
+        const candidate = await canvasToBytes(canvas, type, quality)
+
+        throwIfAborted(signal)
+
+        if (!candidate) {
+          continue
+        }
+
+        if (candidate.byteLength <= MATRIX_MAX_FILE_BYTES) {
+          encoded = { bytes: candidate, mimeType: type }
+
+          break
+        }
+
+        sawOversized = true
+      }
+
+      if (!encoded) {
+        throw new Error(sawOversized ? 'matrix_file_invalid' : 'media_unreadable')
+      }
+
+      const thumbnail = await encodeJpegThumbnail(bitmap, fullSize.width, fullSize.height, signal)
 
       throwIfAborted(signal)
 
-      if (!candidate) {
-        continue
+      const previewUrl = thumbnail ? photoPreviewUrl({ bytes: thumbnail.bytes, type: 'image/jpeg' }) : undefined
+
+      return {
+        name: matrixMediaFilenameForMime(file.name, encoded.mimeType),
+        bytes: encoded.bytes,
+        contentType: encoded.mimeType,
+        media: {
+          kind: 'image',
+          mimeType: encoded.mimeType,
+          width: fullSize.width,
+          height: fullSize.height,
+          ...(thumbnail ? { thumbnail } : {})
+        },
+        ...(previewUrl ? { previewUrl } : {})
       }
-
-      if (candidate.byteLength <= MATRIX_MAX_FILE_BYTES) {
-        encoded = { bytes: candidate, mimeType: type }
-
-        break
-      }
-
-      sawOversized = true
+    } finally {
+      bitmap.close?.()
     }
-
-    if (!encoded) {
-      throw new Error(sawOversized ? 'matrix_file_invalid' : 'media_unreadable')
-    }
-
-    const thumbnail = await encodeJpegThumbnail(bitmap, fullSize.width, fullSize.height, signal)
-
-    throwIfAborted(signal)
-
-    const previewUrl = thumbnail ? photoPreviewUrl({ bytes: thumbnail.bytes, type: 'image/jpeg' }) : undefined
-
-    return {
-      name: matrixMediaFilenameForMime(file.name, encoded.mimeType),
-      bytes: encoded.bytes,
-      contentType: encoded.mimeType,
-      media: {
-        kind: 'image',
-        mimeType: encoded.mimeType,
-        width: fullSize.width,
-        height: fullSize.height,
-        ...(thumbnail ? { thumbnail } : {})
-      },
-      ...(previewUrl ? { previewUrl } : {})
-    }
-  } finally {
-    bitmap.close?.()
-  }
+  })
 }
 
 function waitForVideoEvent(
@@ -657,7 +722,7 @@ function waitForVideoEvent(
   events: readonly string[],
   timeoutMs: number,
   signal?: AbortSignal
-): Promise<'ok' | 'failed' | 'aborted'> {
+): Promise<'ok' | 'error' | 'timeout' | 'aborted'> {
   if (signal?.aborted) {
     return Promise.resolve('aborted')
   }
@@ -665,7 +730,7 @@ function waitForVideoEvent(
   return new Promise(resolve => {
     let settled = false
 
-    const finish = (outcome: 'ok' | 'failed' | 'aborted') => {
+    const finish = (outcome: 'ok' | 'error' | 'timeout' | 'aborted') => {
       if (settled) {
         return
       }
@@ -683,9 +748,9 @@ function waitForVideoEvent(
     }
 
     const onSuccess = () => finish('ok')
-    const onError = () => finish('failed')
+    const onError = () => finish('error')
     const onAbort = () => finish('aborted')
-    const timer = setTimeout(() => finish('failed'), Math.max(0, timeoutMs))
+    const timer = setTimeout(() => finish('timeout'), Math.max(0, timeoutMs))
 
     for (const name of events) {
       video.addEventListener(name, onSuccess, { once: true })
@@ -767,22 +832,26 @@ async function probeVideoMedia(
         ? 'ok'
         : remaining > 0
           ? await waitForVideoEvent(video, ['loadeddata', 'canplay', 'seeked'], remaining, signal)
-          : 'failed'
+          : 'timeout'
 
     if (frameOutcome === 'aborted' || signal?.aborted) {
       throw abortError()
     }
 
-    if (frameOutcome === 'ok') {
-      try {
-        thumbnail = await encodeJpegThumbnail(video, rawWidth, rawHeight, signal)
-      } catch (error) {
-        if ((error as Error)?.name === 'AbortError' || signal?.aborted) {
-          throw abortError()
-        }
+    // Container metadata parsed, but the video decoder failed to decode a first frame
+    // (e.g., unsupported video codec inside MP4/MOV): fall back to ordinary m.file.
+    if (frameOutcome !== 'ok') {
+      return { playable: false }
+    }
 
-        thumbnail = undefined
+    try {
+      thumbnail = await encodeJpegThumbnail(video, rawWidth, rawHeight, signal)
+    } catch (error) {
+      if ((error as Error)?.name === 'AbortError' || signal?.aborted) {
+        throw abortError()
       }
+
+      thumbnail = undefined
     }
 
     throwIfAborted(signal)

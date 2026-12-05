@@ -283,4 +283,24 @@ describe('a shared photo’s picture', () => {
       readMatrixRoomSharedThumbnail(client, { msgtype: 'm.image', body: 'a.jpg', url: 'mxc://s/a' }, false)
     ).resolves.toBeNull()
   })
+
+  it('never downloads or decrypts an encrypted original when thumbnailOnly is set, even under 8 MiB', async () => {
+    const encrypted = Attachment.encrypt(JPEG)
+    const file = { ...JSON.parse(encrypted.mediaEncryptionInfo!), url: 'mxc://s/small-original' }
+    const ciphertext = new Uint8Array(encrypted.encryptedData)
+    encrypted.free()
+    const authedRequest = vi.fn(async () => new Blob([ciphertext]))
+    const client = { http: { authedRequest } } as never
+    const content = { msgtype: 'm.image', body: 'a.jpg', file, info: { mimetype: 'image/jpeg', size: 1024 } }
+
+    // Timeline inline preview (thumbnailOnly: true): refuses original download entirely.
+    await expect(readMatrixRoomSharedThumbnail(client, content, false, { thumbnailOnly: true })).resolves.toBeNull()
+    expect(authedRequest).not.toHaveBeenCalled()
+
+    // Info panel (thumbnailOnly omitted): still falls back to small encrypted photo.
+    await expect(readMatrixRoomSharedThumbnail(client, content, false)).resolves.toBe(
+      `data:image/jpeg;base64,${Buffer.from(JPEG).toString('base64')}`
+    )
+    expect(authedRequest).toHaveBeenCalledTimes(1)
+  })
 })

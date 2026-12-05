@@ -1160,6 +1160,71 @@ describe('sending a file', () => {
     }
   )
 
+  it('never uploads plaintext media when m.room.encryption arrives during the pending crypto-store check', async () => {
+    const f = await sdkFor(owner, client => holdRoom(client, '!store-race:test', { encrypted: false }))
+    const server = homeserver(f.client)
+    const room = f.client.getRoom('!store-race:test')!
+    const payload = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0xaa, 0xbb])
+    const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0xcc, 0xdd])
+    const uploadedTypes: string[] = []
+    let resolveStore!: (encrypted: boolean) => void
+
+    const crypto = f.client.getCrypto()!
+    vi.spyOn(crypto, 'isEncryptionEnabledInRoom').mockImplementationOnce(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveStore = resolve
+        })
+    )
+
+    server.upload.mockImplementation((async (blob: Blob, options?: { type?: string }) => {
+      uploadedTypes.push(options?.type ?? blob.type)
+      const uri = `mxc://test/media${uploadedTypes.length}`
+      server.media.set(uri, new Uint8Array(await blob.arrayBuffer()))
+
+      return { content_uri: uri }
+    }) as never)
+
+    const pending = f.sdk.command({
+      kind: 'attach',
+      roomId: '!store-race:test',
+      name: 'photo.jpg',
+      contentType: 'image/jpeg',
+      bytes: payload,
+      media: {
+        kind: 'image',
+        mimeType: 'image/jpeg',
+        width: 800,
+        height: 600,
+        thumbnail: { bytes: thumbBytes, mimeType: 'image/jpeg', width: 400, height: 300 }
+      }
+    })
+
+    // Wait until isEncryptionEnabledInRoom has been called, then flip room encryption mid-await.
+    await vi.waitFor(() => expect(resolveStore).toBeTypeOf('function'))
+    room.currentState.setStateEvents([
+      new MatrixEvent({
+        type: EventType.RoomEncryption,
+        room_id: '!store-race:test',
+        state_key: '',
+        sender: owner,
+        content: { algorithm: 'm.megolm.v1.aes-sha2' }
+      })
+    ])
+    resolveStore(false)
+
+    await pending
+
+    // Zero plaintext uploads: both main and thumbnail went straight through encrypted upload.
+    expect(uploadedTypes).toEqual(['application/octet-stream', 'application/octet-stream'])
+    expect(server.send).toHaveBeenCalledTimes(1)
+    const sentContent = server.send.mock.calls[0]![2] as unknown as Record<string, unknown>
+    expect(sentContent).not.toHaveProperty('url')
+    expect((sentContent.info as Record<string, unknown>)).not.toHaveProperty('thumbnail_url')
+    expect(sentContent.file).toMatchObject({ url: 'mxc://test/media1' })
+    expect((sentContent.info as Record<string, unknown>).thumbnail_file).toMatchObject({ url: 'mxc://test/media2' })
+  })
+
   it('gates assistant upload with synced, per-provider Matrix account data', async () => {
     const assistant = '@agent:test'
     const roomId = '!assistant:test'

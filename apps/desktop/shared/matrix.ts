@@ -1786,8 +1786,10 @@ export type MatrixCommand =
    * it has. `from` continues where the previous read stopped. Answers `MatrixRoomSharedPage`. */
   | { kind: 'roomShared'; roomId: string; section: MatrixRoomSharedSection; limit: number; from?: string }
   /** A shared photo's or video's picture for the info panel, as a data URL (or null): its
-   * thumbnail, else the photo itself within `MATRIX_ROOM_SHARED_THUMBNAIL_MAX_BYTES`. */
-  | { kind: 'roomSharedThumbnail'; roomId: string; eventId: string }
+   * thumbnail, else (when `thumbnailOnly` is absent) the photo itself within
+   * `MATRIX_ROOM_SHARED_THUMBNAIL_MAX_BYTES`. Timeline previews pass `thumbnailOnly: true` so
+   * encrypted originals are never downloaded or decrypted until the lightbox opens. */
+  | { kind: 'roomSharedThumbnail'; roomId: string; eventId: string; thumbnailOnly?: true }
   /** One of your own messages that didn't send (its local id): send it again, or drop it. */
   | { kind: 'resend' | 'discard'; roomId: string; eventId: string }
   /** A portable room notification mode. Existing mute controls select Off or restore the default. */

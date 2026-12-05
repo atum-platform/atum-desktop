@@ -307,6 +307,72 @@ describe('prepareImageAttachment', () => {
     expect(close).toHaveBeenCalledTimes(1)
   })
 
+  it('serializes createImageBitmap across concurrent photo replacements so two large decodes never overlap', async () => {
+    mockCanvasEncoding()
+    const events: string[] = []
+    let activeBitmaps = 0
+    let maxActiveBitmaps = 0
+    let resolveFirst!: (bitmap: ImageBitmap) => void
+
+    const closeFirst = vi.fn(() => {
+      activeBitmaps--
+      events.push('close:1')
+    })
+
+    const closeSecond = vi.fn(() => {
+      activeBitmaps--
+      events.push('close:2')
+    })
+
+    const decodeSpy = vi.fn((file: File) => {
+      events.push(`decode:${file.name}`)
+      activeBitmaps++
+      maxActiveBitmaps = Math.max(maxActiveBitmaps, activeBitmaps)
+
+      if (file.name === 'photo-1.jpg') {
+        return new Promise<ImageBitmap>(resolve => {
+          resolveFirst = resolve
+        })
+      }
+
+      return Promise.resolve({ width: 6000, height: 6000, close: closeSecond } as unknown as ImageBitmap)
+    })
+
+    vi.stubGlobal('createImageBitmap', decodeSpy)
+
+    const firstController = new AbortController()
+    const secondController = new AbortController()
+
+    const first = prepareImageAttachment(fileWithBytes(jpegHeader(6000, 6000), 'photo-1.jpg', 'image/jpeg'), {
+      signal: firstController.signal
+    })
+
+    first.catch(() => {})
+
+    await vi.waitFor(() => expect(decodeSpy).toHaveBeenCalledTimes(1))
+
+    // User replaces the staged 36 MP photo: abort first, immediately start second.
+    firstController.abort()
+
+    const second = prepareImageAttachment(fileWithBytes(jpegHeader(6000, 6000), 'photo-2.jpg', 'image/jpeg'), {
+      signal: secondController.signal
+    })
+
+    // Give microtasks a turn: second decode must NOT start until first settles and closes.
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(decodeSpy).toHaveBeenCalledTimes(1)
+
+    resolveFirst({ width: 6000, height: 6000, close: closeFirst } as unknown as ImageBitmap)
+
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+    const prepared = await second
+
+    expect(prepared.name).toBe('photo-2.jpg')
+    expect(maxActiveBitmaps).toBe(1)
+    expect(events).toEqual(['decode:photo-1.jpg', 'close:1', 'decode:photo-2.jpg', 'close:2'])
+  })
+
   it('preserves animated GIF bytes <= 20 MiB without canvas flattening and rejects GIF > 20 MiB', async () => {
     const close = vi.fn()
     vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 640, height: 480, close }) as unknown as ImageBitmap))
@@ -447,7 +513,33 @@ describe('prepareVideoAttachment', () => {
     await expect(prepareVideoAttachment(file)).rejects.toThrow('disk_read_failed')
   })
 
-  it('keeps inline m.video metadata and omits only thumbnail when playable video poster encoding fails', async () => {
+  it('falls back to ordinary file when loadedmetadata succeeds but first-frame decode errors', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:video-fixture-frame-err')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+    mockVideoElement(video => {
+      Object.defineProperty(video, 'videoWidth', { value: 1920, configurable: true })
+      Object.defineProperty(video, 'videoHeight', { value: 1080, configurable: true })
+      Object.defineProperty(video, 'duration', { value: 5.0, configurable: true })
+      Object.defineProperty(video, 'readyState', { value: 1, configurable: true })
+      video.dispatchEvent(new Event('loadedmetadata'))
+      queueMicrotask(() => video.dispatchEvent(new Event('error')))
+    })
+
+    const prepared = await prepareVideoAttachment(fileWithBytes(MP4_BYTES, 'hevc-track.mp4', 'video/mp4'))
+
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:video-fixture-frame-err')
+    expect(prepared).toEqual({
+      name: 'hevc-track.mp4',
+      bytes: MP4_BYTES,
+      contentType: 'video/mp4',
+      fallbackFile: true
+    })
+    expect(prepared.media).toBeUndefined()
+    expect(prepared.previewUrl).toBeUndefined()
+  })
+
+  it('keeps inline m.video metadata and omits only thumbnail when poster canvas encoding fails after a frame decoded cleanly', async () => {
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:video-fixture-canvas-fail')
     const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     mockCanvasEncoding({ contextAvailable: false })
@@ -456,8 +548,12 @@ describe('prepareVideoAttachment', () => {
       Object.defineProperty(video, 'videoWidth', { value: 1280, configurable: true })
       Object.defineProperty(video, 'videoHeight', { value: 720, configurable: true })
       Object.defineProperty(video, 'duration', { value: 4.5, configurable: true })
-      Object.defineProperty(video, 'readyState', { value: 2, configurable: true })
+      Object.defineProperty(video, 'readyState', { value: 1, configurable: true })
       video.dispatchEvent(new Event('loadedmetadata'))
+      queueMicrotask(() => {
+        Object.defineProperty(video, 'readyState', { value: 2, configurable: true })
+        video.dispatchEvent(new Event('loadeddata'))
+      })
     })
 
     const prepared = await prepareVideoAttachment(fileWithBytes(MP4_BYTES, 'clip.webm', 'video/webm'))

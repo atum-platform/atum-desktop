@@ -362,29 +362,67 @@ async function slot<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+export interface ReadThumbnailOptions {
+  /** Timeline previews only: never fall back to downloading/decrypting an encrypted original. */
+  thumbnailOnly?: boolean
+  /** Evict any cached entry before reading (e.g. after a browser decode failure on retry). */
+  bypassCache?: boolean
+}
+
+function thumbnailKey(roomId: string, eventId: string, thumbnailOnly?: boolean): string {
+  return thumbnailOnly ? `${roomId}\u0000${eventId}\u0000thumb` : `${roomId}\u0000${eventId}`
+}
+
+/** Evict a cached thumbnail (for example when the browser rejects its bytes on decode). */
+export function evictThumbnail(
+  roomId: string,
+  eventId: string,
+  options: Pick<ReadThumbnailOptions, 'thumbnailOnly'> = {}
+): void {
+  forget(thumbnailKey(roomId, eventId, options.thumbnailOnly))
+}
+
 /** A photo's or video's picture by room and event, through the shared in-memory cache: a `data:` URL, or
  * null when it has none. A failed read is not remembered, so asking again retries. */
-export function readThumbnail(roomId: string, eventId: string): Promise<string | null> {
-  const key = `${roomId}\u0000${eventId}`
+export function readThumbnail(
+  roomId: string,
+  eventId: string,
+  options: ReadThumbnailOptions = {}
+): Promise<string | null> {
+  const { bypassCache = false, thumbnailOnly = false } = options
+  const key = thumbnailKey(roomId, eventId, thumbnailOnly)
 
-  if (thumbnails.has(key)) {
+  if (bypassCache) {
+    forget(key)
+  } else if (thumbnails.has(key)) {
     return Promise.resolve(thumbnails.get(key)!)
   }
 
-  const pending = thumbnailReads.get(key)
+  const pending = bypassCache ? undefined : thumbnailReads.get(key)
 
   if (pending) {
     return pending
   }
 
-  const request = slot(() => window.atumMatrix.command({ kind: 'roomSharedThumbnail', roomId, eventId }))
+  const request = slot(() =>
+    window.atumMatrix.command({
+      kind: 'roomSharedThumbnail',
+      roomId,
+      eventId,
+      ...(thumbnailOnly ? { thumbnailOnly: true as const } : {})
+    })
+  )
     .then(value => {
       const url = typeof value === 'string' && value.startsWith('data:image/') ? value : null
       remember(key, url)
 
       return url
     })
-    .finally(() => thumbnailReads.delete(key))
+    .finally(() => {
+      if (thumbnailReads.get(key) === request) {
+        thumbnailReads.delete(key)
+      }
+    })
 
   thumbnailReads.set(key, request)
 

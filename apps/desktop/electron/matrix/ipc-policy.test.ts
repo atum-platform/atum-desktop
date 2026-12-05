@@ -1357,6 +1357,14 @@ describe('reading what a chat has shared, for its info panel', () => {
       roomId: '!r:test',
       eventId: '$e'
     })
+    expect(
+      parseMatrixCommand({ kind: 'roomSharedThumbnail', roomId: '!r:test', eventId: '$e', thumbnailOnly: true })
+    ).toEqual({
+      kind: 'roomSharedThumbnail',
+      roomId: '!r:test',
+      eventId: '$e',
+      thumbnailOnly: true
+    })
   })
 
   it('refuses an unknown section, an unbounded limit, a malformed token or a non-event id', () => {
@@ -1366,7 +1374,8 @@ describe('reading what a chat has shared, for its info panel', () => {
       { kind: 'roomShared', roomId: '!r:test', section: 'links', limit: 61 },
       { kind: 'roomShared', roomId: '!r:test', section: 'links', limit: 3, from: 'has space' },
       { kind: 'roomShared', roomId: 'r:test', section: 'links', limit: 3 },
-      { kind: 'roomSharedThumbnail', roomId: '!r:test', eventId: 'e' }
+      { kind: 'roomSharedThumbnail', roomId: '!r:test', eventId: 'e' },
+      { kind: 'roomSharedThumbnail', roomId: '!r:test', eventId: '$e', thumbnailOnly: false }
     ]) {
       expect(() => parseMatrixCommand(invalid)).toThrow('matrix_command_invalid')
     }

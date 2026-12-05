@@ -16,6 +16,7 @@ import {
 import { richContentCopy } from './rich-content-copy'
 import { matrixRichMedia } from './rich-media'
 import { MatrixRichRow, mediaFrame } from './rich-row'
+import { readMatrixRoomSharedThumbnail } from './room-shared'
 
 const room: MatrixRoom = { id: '!room:test', membership: 'join', name: 'Room', encrypted: false }
 
@@ -284,7 +285,12 @@ describe('a photo in the chat', () => {
     await act(async () => thumbnail.resolve('data:image/jpeg;base64,AQID'))
     const inline = await screen.findByRole('img', { name: 'beach.jpg' })
     expect(inline.getAttribute('src')).toBe('data:image/jpeg;base64,AQID')
-    expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'roomSharedThumbnail', roomId: room.id, eventId: base.id })
+    expect(command).toHaveBeenCalledExactlyOnceWith({
+      kind: 'roomSharedThumbnail',
+      roomId: room.id,
+      eventId: base.id,
+      thumbnailOnly: true
+    })
 
     fireEvent.click(screen.getByRole('button', { name: 'Open photo' }))
     const dialog = await screen.findByRole('dialog', { name: 'beach.jpg' })
@@ -323,16 +329,49 @@ describe('a photo in the chat', () => {
     await waitFor(() => expect(command.mock.calls.filter(([request]) => request.kind === 'download')).toHaveLength(2))
   })
 
-  it('downloads nothing for a photo with no thumbnail until it is opened', async () => {
-    const command = vi.fn(async (request: Command) => (request.kind === 'roomSharedThumbnail' ? null : new Uint8Array([1, 2, 3])))
+  it('downloads nothing for an encrypted photo with no thumbnail (even <8 MiB) via the real thumbnail reader until opened', async () => {
+    // Exercise the real unstubbed readMatrixRoomSharedThumbnail path on an encrypted original (<8 MiB)
+    // with no thumbnail_file descriptor: timeline preview must not download or decrypt the original.
+    const authedRequest = vi.fn(async () => new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])]))
+    const encryptedPhotoWithoutThumb = {
+      msgtype: 'm.image',
+      body: 'beach.jpg',
+      file: { url: 'mxc://test/encrypted-original', v: 'v2' },
+      info: { mimetype: 'image/jpeg', size: 2048, w: 1600, h: 1200 }
+    }
+
+    const command = vi.fn(async (request: Command) => {
+      if (request.kind === 'roomSharedThumbnail') {
+        return readMatrixRoomSharedThumbnail(
+          { http: { authedRequest } } as never,
+          encryptedPhotoWithoutThumb,
+          false,
+          { thumbnailOnly: request.thumbnailOnly }
+        )
+      }
+
+      return new Uint8Array([1, 2, 3])
+    })
+
     window.atumMatrix = { command } as unknown as MatrixUiBridge
     const save = vi.fn()
-    const view = render(<MatrixRichRow message={photo} room={room} save={save} />)
+    const encryptedPhoto: MatrixMessage = {
+      ...photo,
+      encrypted: true,
+      rich: { kind: 'image', mimeType: 'image/jpeg', width: 1600, height: 1200 }
+    }
+    const view = render(<MatrixRichRow message={encryptedPhoto} room={{ ...room, encrypted: true }} save={save} />)
 
     const open = await screen.findByRole('button', { name: 'Open photo' })
     expect(view.container.querySelector('[data-matrix-photo="none"]')).not.toBeNull()
     expect(screen.queryByRole('img')).toBeNull()
-    expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'roomSharedThumbnail', roomId: room.id, eventId: base.id })
+    expect(authedRequest).not.toHaveBeenCalled()
+    expect(command).toHaveBeenCalledExactlyOnceWith({
+      kind: 'roomSharedThumbnail',
+      roomId: room.id,
+      eventId: base.id,
+      thumbnailOnly: true
+    })
     fireEvent.click(screen.getByRole('button', { name: 'Save beach.jpg' }))
     expect(save).toHaveBeenCalledOnce()
 
@@ -343,6 +382,36 @@ describe('a photo in the chat', () => {
     expect(command).toHaveBeenLastCalledWith({ kind: 'download', inline: true, roomId: room.id, eventId: base.id })
     fireEvent.load(pendingImage(dialog)!)
     expect(shownImage(dialog).getAttribute('src')).toBe('data:image/jpeg;base64,AQID')
+  })
+
+  it('evicts a cached thumbnail rejected by the browser so Try again re-fetches instead of reading stale cache', async () => {
+    let calls = 0
+    const command = vi.fn(async (request: Command) => {
+      if (request.kind === 'roomSharedThumbnail') {
+        calls++
+
+        return calls === 1 ? 'data:image/jpeg;base64,BAD1' : 'data:image/jpeg;base64,AQID'
+      }
+
+      return new Uint8Array([4, 5, 6])
+    })
+
+    window.atumMatrix = { command } as unknown as MatrixUiBridge
+    render(<MatrixRichRow message={photo} room={room} save={vi.fn()} />)
+
+    const firstImg = await screen.findByRole('img', { name: 'beach.jpg' })
+    expect(firstImg.getAttribute('src')).toBe('data:image/jpeg;base64,BAD1')
+    expect(calls).toBe(1)
+
+    // Browser rejects the cached data URL: must show Preview unavailable and evict cache.
+    fireEvent.error(firstImg)
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Preview unavailable'))
+
+    // Try again must actually re-fetch from the SDK instead of reusing the evicted cache entry.
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    const retriedImg = await screen.findByRole('img', { name: 'beach.jpg' })
+    expect(retriedImg.getAttribute('src')).toBe('data:image/jpeg;base64,AQID')
+    expect(calls).toBe(2)
   })
 
   it('reads no thumbnail until the photo is near view', async () => {
@@ -547,7 +616,12 @@ describe('a video in the chat', () => {
     expect(poster.getAttribute('src')).toBe('data:image/jpeg;base64,AQID')
     expect(screen.getByText('1:05')).toBeTruthy()
     // No eager download: only the poster was read.
-    expect(command).toHaveBeenCalledExactlyOnceWith({ kind: 'roomSharedThumbnail', roomId: room.id, eventId: base.id })
+    expect(command).toHaveBeenCalledExactlyOnceWith({
+      kind: 'roomSharedThumbnail',
+      roomId: room.id,
+      eventId: base.id,
+      thumbnailOnly: true
+    })
 
     fireEvent.click(screen.getByRole('button', { name: 'Play video' }))
 

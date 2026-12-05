@@ -6145,7 +6145,17 @@ export async function startMatrixSdk(
           }
         }
 
+        const isStillPlainRoom = async () => {
+          const current = joinedRoom(command.roomId)
+
+          return (await confirmedPlainRoom(client, current)) && plainRoom(joinedRoom(command.roomId))
+        }
+
         const sendPlainFile = async () => {
+          if (!plainRoom(joinedRoom(command.roomId))) {
+            return sendEncryptedFile()
+          }
+
           const upload = await uploadMatrixAttachment(
             client,
             new Uint8Array(command.bytes),
@@ -6157,9 +6167,9 @@ export async function startMatrixSdk(
 
           if (attachMedia?.thumbnail) {
             // Revalidate room encryption state immediately before thumbnail upload:
-            // if m.room.encryption arrived during the original upload, abort plaintext upload
-            // and restart cleanly with encrypted attachment + encrypted thumbnail uploads.
-            if (!(await confirmedPlainRoom(client, joinedRoom(command.roomId)))) {
+            // if m.room.encryption arrived during the original upload (or during the crypto-store await),
+            // abort plaintext upload and restart cleanly with encrypted attachment + encrypted thumbnail uploads.
+            if (!(await isStillPlainRoom())) {
               return sendEncryptedFile()
             }
 
@@ -6184,7 +6194,7 @@ export async function startMatrixSdk(
 
           // Revalidate room encryption state immediately before sendEvent:
           // never send plaintext media URLs into a newly encrypted room.
-          if (!(await confirmedPlainRoom(client, joinedRoom(command.roomId)))) {
+          if (!(await isStillPlainRoom())) {
             return sendEncryptedFile()
           }
 
@@ -6197,7 +6207,7 @@ export async function startMatrixSdk(
         }
 
         const sendFile = async () => {
-          if (await confirmedPlainRoom(client, attachRoom)) {
+          if (await isStillPlainRoom()) {
             return sendPlainFile()
           }
 
@@ -6272,7 +6282,9 @@ export async function startMatrixSdk(
           return null
         }
 
-        return readMatrixRoomSharedThumbnail(client, event.getContent(), plain)
+        return readMatrixRoomSharedThumbnail(client, event.getContent(), plain, {
+          thumbnailOnly: command.thumbnailOnly === true
+        })
       }
 
       case 'devices':

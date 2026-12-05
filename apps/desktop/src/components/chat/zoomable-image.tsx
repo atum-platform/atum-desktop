@@ -133,6 +133,15 @@ export function ImageLightbox({
               alt={alt ?? ''}
               className="block max-h-[calc(100vh-12rem)] max-w-[calc(100vw-12rem)] cursor-zoom-out select-auto rounded-lg object-contain shadow-2xl"
               onClick={() => onOpenChange(false)}
+              onError={() => {
+                const failed = shown
+                setShown(undefined)
+                setRejected(failed)
+
+                if (failed === src) {
+                  onDecodeError?.()
+                }
+              }}
               src={shown}
             />
           ) : (
@@ -167,6 +176,7 @@ export function ImageLightbox({
                   className="shrink-0 rounded-md px-2 py-1 font-medium hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                   onClick={event => {
                     event.stopPropagation()
+                    setRejected(undefined)
                     status.retry?.onRetry()
                   }}
                   type="button"

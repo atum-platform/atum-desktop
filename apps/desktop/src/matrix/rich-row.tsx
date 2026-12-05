@@ -10,7 +10,7 @@ import { matrixGeoPoint, type MatrixRichMessage } from '../../shared/matrix-rich
 
 import { photoFit } from './assistant-card/photo'
 import { MatrixFileSave } from './message-actions'
-import { readThumbnail } from './person-info-model'
+import { evictThumbnail, readThumbnail } from './person-info-model'
 import { MatrixPollRow } from './poll/row'
 import { type RichContentCopy, useRichContentCopy } from './rich-content-copy'
 import { runMatrixCommand } from './text-document-actions'
@@ -170,7 +170,7 @@ function MatrixPhotoBubble({
     let live = true
 
     setThumb({ state: 'loading' })
-    readThumbnail(roomId, message.id).then(
+    readThumbnail(roomId, message.id, { thumbnailOnly: true, bypassCache: attempt > 0 }).then(
       url => live && setThumb(url ? { state: 'ready', url } : { state: 'none' }),
       () => live && setThumb({ state: 'error' })
     )
@@ -256,7 +256,10 @@ function MatrixPhotoBubble({
           <img
             alt={label}
             className="block size-full object-cover"
-            onError={() => setThumb({ state: 'error' })}
+            onError={() => {
+              evictThumbnail(roomId, message.id, { thumbnailOnly: true })
+              setThumb({ state: 'error' })
+            }}
             src={thumb.url}
           />
         </button>
@@ -335,7 +338,7 @@ function MatrixVideoBubble({
 
     let live = true
 
-    void readThumbnail(roomId, message.id).then(
+    void readThumbnail(roomId, message.id, { thumbnailOnly: true }).then(
       url => live && setPoster(url),
       () => live && setPoster(null)
     )
@@ -421,7 +424,10 @@ function MatrixVideoBubble({
                 alt=""
                 className="absolute inset-0 block size-full object-cover"
                 data-matrix-video-poster
-                onError={() => setPoster(null)}
+                onError={() => {
+                  evictThumbnail(roomId, message.id, { thumbnailOnly: true })
+                  setPoster(null)
+                }}
                 src={poster}
               />
             ) : null}
