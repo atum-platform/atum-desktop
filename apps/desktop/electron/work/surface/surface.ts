@@ -461,16 +461,22 @@ export class WorkSurface {
     if (this.parts !== parts) {return}
 
     const device = parts.deviceServiceId?.()
-    const connectedHere = device && facts.some(fact => fact.deviceServiceId === device && fact.status === 'connected')
 
     if (record.state === 'off') {
-      if (!connectedHere || record.grantedAt !== undefined || record.revokedAt !== undefined || record.revision !== 0) {return}
+      if (record.grantedAt !== undefined || record.revokedAt !== undefined || record.revision !== 0) {return}
 
-      await this.changePlanAccess(() => consent.set({ provider: plan, agents: [principal], devices: [device], alsoWhenScheduled: true }))
+      const devices = [...new Set(facts.filter(fact => fact.status === 'connected').map(fact => fact.deviceServiceId))]
+
+      if (!devices.length && device) {devices.push(device)}
+      if (!devices.length) {return}
+
+      // Keep account-wide coverage, including eligible assistants without a per-Mac announcement.
+      await this.changePlanAccess(() => consent.set({ provider: plan, agents: 'all', devices, alsoWhenScheduled: true }))
 
       return
     }
 
+    const connectedHere = device && facts.some(fact => fact.deviceServiceId === device && fact.status === 'connected')
     const addAgent = record.agents !== 'all' && !record.agents.includes(principal)
     const addDevice = connectedHere && !record.devices.includes(device)
 

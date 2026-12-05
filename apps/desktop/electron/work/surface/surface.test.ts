@@ -951,14 +951,16 @@ describe('WorkSurface: Model Picker consent', () => {
     ...off, state: 'on', agents: [otherAgent], devices: [otherMac], alsoWhenScheduled: true, revision: 1, grantedAt: 1
   }
 
-  function picker(record: WorkConsentRecord, status: WorkSubscriptionState['facts'][number]['status'] = 'connected') {
+  function picker(
+    record: WorkConsentRecord,
+    facts: WorkSubscriptionState['facts'] = [{ deviceServiceId: mac, provider: record.provider, status: 'connected' }],
+    thisDevice: () => string | undefined = () => mac
+  ) {
     const { provider: plan } = record
     const selection = { provider: 'atum-work' as const, plan, model: 'test-model', revision: 1 }
     const select = vi.fn(async () => selection)
 
-    const snapshot: WorkSubscriptionState = {
-      issuedAt: 2, consent: record, facts: [{ deviceServiceId: mac, provider: plan, status }]
-    }
+    const snapshot: WorkSubscriptionState = { issuedAt: 2, consent: record, facts }
 
     const consent = {
       read: vi.fn(async () => snapshot),
@@ -966,18 +968,33 @@ describe('WorkSurface: Model Picker consent', () => {
       revoke: vi.fn(async () => ({ ...record, state: 'off' as const, revision: 2, revokedAt: 2 }))
     }
 
-    const { parts, surface } = harness({ relay: { readPlans: vi.fn(), select }, consent, deviceServiceId: () => mac })
+    const { parts, surface } = harness({
+      relay: { readPlans: vi.fn(), select }, consent, deviceServiceId: thisDevice, eligiblePlanAgents: async () => [principal, otherAgent]
+    })
     surface.attach(parts)
 
     return { surface, consent, select, selection, snapshot, pick: () => surface.selectRelay(principal, selection.model, plan) }
   }
 
-  it.each<WorkRelayPlan>(['codex', 'antigravity', 'claude'])('grants first use of %s for the selected assistant and this Mac', async provider => {
-    const { pick, selection, consent } = picker({ ...off, provider })
+  it.each<WorkRelayPlan>(['codex', 'antigravity', 'claude'])('grants first use of %s for all assistants on both connected Macs', async provider => {
+    const facts: WorkSubscriptionState['facts'] = [
+      { provider, deviceServiceId: mac, status: 'connected' },
+      { provider, deviceServiceId: otherMac, status: 'connected' },
+      { provider, deviceServiceId: mac, status: 'connected' },
+      { provider, deviceServiceId: '00000000-0000-4000-8000-00000000a003', status: 'disconnected' }
+    ]
+    const { pick, selection, consent, surface } = picker({ ...off, provider }, facts)
 
     await expect(pick()).resolves.toEqual(selection)
     expect(consent.read).toHaveBeenCalledExactlyOnceWith(provider)
-    expect(consent.set).toHaveBeenCalledExactlyOnceWith({ provider, agents: [principal], devices: [mac], alsoWhenScheduled: true })
+    expect(consent.set).toHaveBeenCalledExactlyOnceWith({ provider, agents: 'all', devices: [mac, otherMac], alsoWhenScheduled: true })
+
+    const receipt = await consent.set.mock.results[0]!.value
+    consent.read.mockResolvedValueOnce({ issuedAt: 3, consent: receipt, facts })
+    await expect(surface.readPlanConsent(provider)).resolves.toMatchObject({
+      state: 'on', allOwnerAgents: true, agents: [principal, otherAgent], alsoWhenScheduled: true,
+      macs: [{ id: mac, thisMac: true, named: true }, { id: otherMac, thisMac: false, named: true }]
+    })
   })
 
   it.each([{ revokedAt: 2 }, { grantedAt: 1 }, { revision: 1 }])('leaves consent off when the record has prior history (%j)', async history => {
@@ -1023,8 +1040,25 @@ describe('WorkSurface: Model Picker consent', () => {
     })
   })
 
-  it('leaves consent off when this Mac has no connected plan', async () => {
-    const { pick, selection, consent } = picker(off, 'disconnected')
+  it('falls back to this Mac when no connected facts are available', async () => {
+    const { pick, selection, consent } = picker(off, [])
+
+    await expect(pick()).resolves.toEqual(selection)
+    expect(consent.set).toHaveBeenCalledExactlyOnceWith({ provider: 'codex', agents: 'all', devices: [mac], alsoWhenScheduled: true })
+  })
+
+  it('uses only the reported connected Macs when this Mac is disconnected', async () => {
+    const { pick, consent } = picker(off, [
+      { provider: 'codex', deviceServiceId: mac, status: 'disconnected' },
+      { provider: 'codex', deviceServiceId: otherMac, status: 'connected' }
+    ])
+
+    await pick()
+    expect(consent.set).toHaveBeenCalledExactlyOnceWith({ provider: 'codex', agents: 'all', devices: [otherMac], alsoWhenScheduled: true })
+  })
+
+  it('leaves consent off without a connected fact or a registered Mac', async () => {
+    const { pick, selection, consent } = picker(off, [], () => undefined)
 
     await expect(pick()).resolves.toEqual(selection)
     expect(consent.set).not.toHaveBeenCalled()
@@ -1072,14 +1106,15 @@ describe('WorkSurface: Model Picker consent', () => {
   })
 
   it('keeps both assistants when two selections extend the same plan concurrently', async () => {
-    const { pick, surface, selection, consent, snapshot } = picker(off)
+    const existing = { ...on, agents: ['00000000-0000-4000-8000-00000000b003'], devices: [mac] }
+    const { pick, surface, selection, consent, snapshot } = picker(existing)
     let record = snapshot.consent
     consent.read.mockImplementation(async () => ({ ...snapshot, consent: record }))
     consent.set.mockImplementation(async input => (record = { ...on, ...input }))
 
     await Promise.all([pick(), surface.selectRelay(otherAgent, selection.model, 'codex')])
 
-    expect(record.agents).toEqual([principal, otherAgent])
+    expect(record.agents).toEqual([...existing.agents, principal, otherAgent])
     expect(record.devices).toEqual([mac])
     expect(record.alsoWhenScheduled).toBe(true)
   })

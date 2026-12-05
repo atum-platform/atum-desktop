@@ -339,7 +339,8 @@ describe('createMatrixWork', () => {
       const requests = fetcher.mock.calls.map(([, options]) => JSON.parse(String(options?.body)))
 
       expect(requests.filter(body => body.operation === 'work_consent_set')).toEqual([{
-        operation: 'work_consent_set', provider: 'antigravity', agents: [principal], devices: [deps.deviceServiceId()], alsoWhenScheduled: true
+        operation: 'work_consent_set', provider: 'antigravity', agents: firstRun ? [principal] : 'all',
+        devices: [deps.deviceServiceId()], alsoWhenScheduled: true
       }])
     } finally {
       finish()
