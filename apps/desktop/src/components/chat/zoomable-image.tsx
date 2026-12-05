@@ -195,7 +195,7 @@ export function ImageLightbox({
           />
           {showCloseButton && (
             <DialogClose asChild>
-              <button aria-label={t.common.close} className={cn(LIGHTBOX_CONTROL, 'right-2')} title={t.common.close} type="button">
+              <button aria-label={t.common.close} className={cn(LIGHTBOX_CONTROL, 'right-2')} type="button">
                 <X aria-hidden className="size-4" />
               </button>
             </DialogClose>

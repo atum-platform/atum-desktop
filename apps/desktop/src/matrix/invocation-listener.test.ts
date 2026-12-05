@@ -753,13 +753,21 @@ describe('rooms without end-to-end encryption', () => {
   })
 
   it('drops a plain scan whose room turned encryption on meanwhile', async () => {
-    let calls = 0
-    const { client } = plainScanClient([[plainScanEvent('$new', 3_000)]], () => calls++ > 0)
+    let encrypted = false
+    const { client, createMessagesRequest } = plainScanClient([[plainScanEvent('$new', 3_000)]], () => encrypted)
+    const original = createMessagesRequest.getMockImplementation()!
+    createMessagesRequest.mockImplementation(async (...args) => {
+      encrypted = true
+
+      return original(...args)
+    })
+
     await expect(scanMatrixInvocations(client, automaticWatch())).resolves.toEqual({
       hints: [],
       complete: false,
       undecryptable: false
     })
+    expect(createMessagesRequest).toHaveBeenCalledTimes(1)
   })
 
   // A crypto store that does not answer in time (PLAIN_ANSWER_MS) is no answer: the scan fails, so
