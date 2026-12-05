@@ -895,6 +895,49 @@ class TestHealthDetailedEndpoint:
                 assert (await resp.json())["status"] == "ok"
         probe.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_health_detailed_surfaces_deleted_wal_generation_from_session_db(
+        self, adapter, tmp_path, monkeypatch
+    ):
+        """GET /health/detailed forwards the cached/override SessionDB to collect_runtime_readiness
+        without lazily opening a new DB handle, surfacing deleted_wal_generation when latched."""
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        adapter._running = True
+        adapter._session_db = types.SimpleNamespace(_db_wal_generation_lost=True)
+        app = _create_app(adapter)
+        with patch("gateway.status.read_runtime_status", return_value={
+            "gateway_state": "running",
+            "platforms": {"telegram": {"state": "connected"}},
+            "session_store": {"status": "ok"},
+            "active_agents": 0,
+            "exit_reason": None,
+            "updated_at": "2026-04-14T00:00:00Z",
+        }), patch("gateway.run._resolve_gateway_model", return_value="test/model"), patch(
+            "gateway.readiness.shutil.disk_usage",
+            return_value=types.SimpleNamespace(total=100, used=25, free=75),
+        ):
+            async with TestClient(TestServer(app)) as cli:
+                resp = await cli.get("/health/detailed")
+                assert resp.status == 200
+                data = await resp.json()
+                assert data["status"] == "degraded"
+                assert data["readiness"]["process_healthy"] is False
+                assert data["readiness"]["alert"] == {"code": "deleted_wal_generation"}
+                assert data["readiness"]["checks"]["state_db"] == {
+                    "status": "degraded",
+                    "detail": "deleted_wal_generation",
+                }
+                assert data["readiness"]["checks"]["session_store"] == {
+                    "status": "unavailable",
+                    "detail": "deleted_wal_generation",
+                }
+        # Confirm non-opening lookup when no SessionDB is cached or overridden.
+        adapter._session_db = None
+        with patch("hermes_state_registry.acquire", side_effect=AssertionError("must not open DB")):
+            assert adapter._readiness_session_db() is None
+
 
     def test_readiness_work_counts_include_stopping_runs(self, adapter):
         """Regression: _handle_stop_run() sets status="stopping" and holds it
