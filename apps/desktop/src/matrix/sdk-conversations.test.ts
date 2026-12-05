@@ -3805,6 +3805,599 @@ it('clears remembered preview for an unselected room when membership leaves, res
   rejoinBackfill.resolve({ chunk: [], start: 'after-rejoin-gap', end: undefined })
 })
 
+async function threadSupportFixture(selectInitial = true) {
+  const actual = await vi.importActual<typeof MatrixSdk>('matrix-js-sdk')
+
+  const client = actual.createClient({
+    baseUrl: 'https://matrix.test',
+    userId: alice,
+    deviceId: 'DEVICE',
+    timelineSupport: true
+  })
+
+  vi.mocked(createClient).mockReturnValue(client)
+  vi.stubGlobal('indexedDB', {})
+  vi.spyOn(client, 'initRustCrypto').mockResolvedValue(undefined)
+  vi.spyOn(client, 'getCrypto').mockReturnValue({
+    globalBlacklistUnverifiedDevices: false,
+    isEncryptionEnabledInRoom: async () => false
+  } as unknown as ReturnType<MatrixClient['getCrypto']>)
+  vi.spyOn(client, 'startClient').mockImplementation(async opts => {
+    ;(client as unknown as { clientOpts: unknown }).clientOpts = opts ?? {}
+  })
+  vi.spyOn(client, 'stopClient').mockImplementation(() => {})
+  vi.spyOn(client, 'getAccountDataFromServer').mockResolvedValue({})
+  vi.spyOn(client, 'setAccountDataRaw').mockResolvedValue({})
+
+  const createSupportedRoom = (id: string, membership = 'join', encrypted = true) => {
+    const value = new Room(id, client, alice, { timelineSupport: true })
+    value.currentState.setStateEvents([
+      new MatrixEvent({
+        type: EventType.RoomCreate,
+        state_key: '',
+        room_id: id,
+        sender: alice,
+        origin_server_ts: 1,
+        content: { creator: alice }
+      }),
+      ...(encrypted
+        ? [
+            new MatrixEvent({
+              type: EventType.RoomEncryption,
+              state_key: '',
+              room_id: id,
+              sender: alice,
+              origin_server_ts: 2,
+              content: { algorithm: 'm.megolm.v1.aes-sha2' }
+            })
+          ]
+        : []),
+      new MatrixEvent({
+        type: EventType.RoomMember,
+        state_key: alice,
+        room_id: id,
+        sender: alice,
+        origin_server_ts: 3,
+        content: { membership }
+      }),
+      new MatrixEvent({
+        type: EventType.RoomMember,
+        state_key: bob,
+        room_id: id,
+        sender: bob,
+        origin_server_ts: 4,
+        content: { membership: 'join' }
+      })
+    ])
+    value.updateMyMembership(membership)
+    client.store.storeRoom(value)
+    client.reEmitter.reEmit(value, [RoomEvent.Timeline, RoomEvent.TimelineReset, RoomEvent.Redaction, RoomEvent.MyMembership])
+
+    return value
+  }
+
+  createSupportedRoom('!first:test')
+  createSupportedRoom('!other:test')
+  const snapshots: MatrixSnapshot[] = []
+
+  const sdk = await startMatrixSdk(
+    {
+      baseUrl: 'https://matrix.test',
+      userId: alice,
+      deviceId: 'DEVICE',
+      accessToken: 'fixture',
+      storageKey: btoa('0'.repeat(32)),
+      threadSupport: true
+    },
+    vi.fn(),
+    value => snapshots.push(value)
+  )
+
+  stops.push(sdk.stop)
+
+  if (selectInitial) {
+    await sdk.command({ kind: 'select', roomId: '!first:test' })
+  }
+
+  return { client, sdk, snapshots, latest: () => snapshots.at(-1)!, createSupportedRoom }
+}
+
+it('ingests and decrypts older threaded replies during backward pagination with threadSupport enabled', async () => {
+  const f = await threadSupportFixture(false)
+  expect(f.client.supportsThreads()).toBe(true)
+
+  // Group room (3 joined members, not in m.direct): legacy assistant replies with io.atum.result
+  // surface in the flat transcript via threads.ts, while ordinary group thread replies stay in room threads.
+  const group = f.createSupportedRoom('!group-threaded:test', 'join', true)
+  group.currentState.setStateEvents([
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: '@carol:test',
+      room_id: group.roomId,
+      sender: '@carol:test',
+      origin_server_ts: 5,
+      content: { membership: 'join' }
+    })
+  ])
+  await group.addLiveEvents(
+    [
+      new MatrixEvent({
+        type: EventType.RoomMessage,
+        event_id: '$group-latest',
+        room_id: group.roomId,
+        sender: alice,
+        origin_server_ts: 5000,
+        content: { msgtype: 'm.text', body: 'Latest group message' }
+      })
+    ],
+    { addToState: true }
+  )
+  group.getLiveTimeline().setPaginationToken('group-older', Direction.Backward)
+
+  // Flat DM room (listed in m.direct): limited sync leaves only a topic event; background backfill
+  // recovers an encrypted older threaded reply into room.getThreads() and the roster preview.
+  const dm = f.createSupportedRoom('!dm-threaded:test', 'join', true)
+  f.client.store.storeAccountDataEvents([
+    new MatrixEvent({
+      type: EventType.Direct,
+      content: { [bob]: [dm.roomId] }
+    })
+  ])
+  await dm.addLiveEvents(
+    [
+      new MatrixEvent({
+        type: EventType.RoomTopic,
+        event_id: '$dm-topic',
+        room_id: dm.roomId,
+        state_key: '',
+        sender: bob,
+        origin_server_ts: 6000,
+        content: { topic: 'DM topic' }
+      })
+    ],
+    { addToState: true }
+  )
+  dm.getLiveTimeline().setPaginationToken('dm-older', Direction.Backward)
+
+  const decrypt = vi.spyOn(f.client, 'decryptEventIfNeeded').mockImplementation(async event => {
+    if (event.getId() === '$legacy-assistant-reply') {
+      await event.attemptDecryption({
+        decryptEvent: async () => ({
+          clearEvent: {
+            type: EventType.RoomMessage,
+            content: {
+              msgtype: 'm.text',
+              body: 'Legacy assistant threaded summary',
+              'io.atum.result': { ok: true },
+              'm.relates_to': { rel_type: 'm.thread', event_id: '$group-root' }
+            }
+          },
+          senderCurve25519Key: 'fixture',
+          claimedEd25519Key: 'fixture'
+        })
+      } as unknown as Parameters<MatrixEvent['attemptDecryption']>[0])
+    } else if (event.getId() === '$dm-thread-reply') {
+      await event.attemptDecryption({
+        decryptEvent: async () => ({
+          clearEvent: {
+            type: EventType.RoomMessage,
+            content: {
+              msgtype: 'm.text',
+              body: 'Encrypted DM threaded answer',
+              'm.relates_to': { rel_type: 'm.thread', event_id: '$dm-root' }
+            }
+          },
+          senderCurve25519Key: 'fixture',
+          claimedEd25519Key: 'fixture'
+        })
+      } as unknown as Parameters<MatrixEvent['attemptDecryption']>[0])
+    }
+  })
+
+  const messages = vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (targetRoomId, from) => {
+    if (targetRoomId === group.roomId && from === 'group-older') {
+      return {
+        chunk: [
+          // Unsafe entry matching matrix-js-sdk's noUnsafeEventProps guard must be skipped cleanly.
+          {
+            type: EventType.RoomMessage,
+            event_id: '$unsafe',
+            room_id: group.roomId,
+            sender: '__proto__',
+            origin_server_ts: 1700,
+            content: { msgtype: 'm.text', body: 'Ignored unsafe event' }
+          },
+          {
+            type: EventType.RoomMessage,
+            event_id: '$group-normal-reply',
+            room_id: group.roomId,
+            sender: '@carol:test',
+            origin_server_ts: 1600,
+            content: {
+              msgtype: 'm.text',
+              body: 'Regular group thread reply',
+              'm.relates_to': { rel_type: 'm.thread', event_id: '$group-root' }
+            }
+          },
+          {
+            type: EventType.RoomMessageEncrypted,
+            event_id: '$legacy-assistant-reply',
+            room_id: group.roomId,
+            sender: bob,
+            origin_server_ts: 1500,
+            content: {
+              algorithm: 'm.megolm.v1.aes-sha2',
+              ciphertext: 'fixture',
+              'm.relates_to': { rel_type: 'm.thread', event_id: '$group-root' }
+            }
+          },
+          {
+            type: EventType.RoomMessage,
+            event_id: '$group-root',
+            room_id: group.roomId,
+            sender: alice,
+            origin_server_ts: 1000,
+            content: { msgtype: 'm.text', body: 'Ask assistant in group' }
+          }
+        ],
+        start: 'group-older',
+        end: undefined
+      }
+    }
+
+    if (targetRoomId === dm.roomId && from === 'dm-older') {
+      return {
+        chunk: [
+          {
+            type: EventType.RoomMessageEncrypted,
+            event_id: '$dm-thread-reply',
+            room_id: dm.roomId,
+            sender: bob,
+            origin_server_ts: 2500,
+            content: {
+              algorithm: 'm.megolm.v1.aes-sha2',
+              ciphertext: 'fixture',
+              'm.relates_to': { rel_type: 'm.thread', event_id: '$dm-root' }
+            }
+          },
+          {
+            type: EventType.RoomMessage,
+            event_id: '$dm-root',
+            room_id: dm.roomId,
+            sender: alice,
+            origin_server_ts: 2000,
+            content: { msgtype: 'm.text', body: 'DM root question' }
+          }
+        ],
+        start: 'dm-older',
+        end: undefined
+      }
+    }
+
+    return { chunk: [], start: from ?? '', end: undefined }
+  })
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await f.sdk.command({ kind: 'select', roomId: group.roomId })
+
+  // Concurrent pagination calls on the same target timeline deduplicate to a single /messages request.
+  await Promise.all([
+    f.sdk.command({ kind: 'paginateTimeline', roomId: group.roomId }),
+    f.sdk.command({ kind: 'paginateTimeline', roomId: group.roomId })
+  ])
+
+  expect(messages.mock.calls.filter(([id, from]) => id === group.roomId && from === 'group-older')).toHaveLength(1)
+  expect(group.getThread('$group-root')?.events.map(event => event.getId())).toEqual(
+    expect.arrayContaining(['$group-root', '$legacy-assistant-reply', '$group-normal-reply'])
+  )
+  expect(f.latest().messages.map(message => message.id)).toEqual(['$group-root', '$legacy-assistant-reply', '$group-latest'])
+  expect(f.latest().messages.find(message => message.id === '$legacy-assistant-reply')?.body).toBe(
+    'Legacy assistant threaded summary'
+  )
+
+  // Unselected flat DM recovers its encrypted threaded reply into room.getThreads() and the roster preview.
+  await vi.waitFor(() => {
+    expect(dm.getThread('$dm-root')?.events.map(event => event.getId())).toEqual(
+      expect.arrayContaining(['$dm-root', '$dm-thread-reply'])
+    )
+    expect(f.latest().rooms.find(item => item.id === dm.roomId)?.preview).toMatchObject({
+      kind: 'text',
+      text: 'Encrypted DM threaded answer',
+      at: 2500
+    })
+  })
+  expect(decrypt).toHaveBeenCalledWith(expect.objectContaining({ event: expect.objectContaining({ event_id: '$legacy-assistant-reply' }) }))
+  expect(decrypt).toHaveBeenCalledWith(expect.objectContaining({ event: expect.objectContaining({ event_id: '$dm-thread-reply' }) }))
+})
+
+it('preserves the replacement live timeline cursor when an in-flight empty response resolves across a limited reset with threadSupport enabled', async () => {
+  const f = await threadSupportFixture(true)
+  expect(f.client.supportsThreads()).toBe(true)
+
+  const bgRoom = f.client.getRoom('!other:test')!
+  await bgRoom.addLiveEvents(
+    [
+      new MatrixEvent({
+        type: EventType.RoomTopic,
+        event_id: '$ts-bg-topic',
+        room_id: bgRoom.roomId,
+        state_key: '',
+        sender: bob,
+        origin_server_ts: 100,
+        content: { topic: 'Initial' }
+      })
+    ],
+    { addToState: true }
+  )
+  const oldTimeline = bgRoom.getLiveTimeline()
+  oldTimeline.setPaginationToken('ts-old-token', Direction.Backward)
+
+  const oldRequest = deferred<Awaited<ReturnType<MatrixClient['createMessagesRequest']>>>()
+  const newRequest = deferred<Awaited<ReturnType<MatrixClient['createMessagesRequest']>>>()
+  const newCalled = deferred<void>()
+
+  const messages = vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (targetRoomId, from) => {
+    if (targetRoomId === bgRoom.roomId && from === 'ts-old-token') {
+      return oldRequest.promise
+    }
+
+    if (targetRoomId === bgRoom.roomId && from === 'ts-new-token') {
+      newCalled.resolve(undefined)
+
+      return newRequest.promise
+    }
+
+    return { chunk: [], start: from ?? '', end: undefined }
+  })
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await vi.waitFor(() => {
+    expect(messages).toHaveBeenCalledWith(bgRoom.roomId, 'ts-old-token', expect.any(Number), Direction.Backward, undefined)
+  })
+
+  // Limited sync replaces room.getLiveTimeline() with a fresh valid backward token while oldRequest is in flight.
+  bgRoom.resetLiveTimeline('ts-new-token', null)
+  const replacementTimeline = bgRoom.getLiveTimeline()
+  expect(replacementTimeline).not.toBe(oldTimeline)
+
+  // Stale empty response finishes on oldTimeline; replacementTimeline's cursor must remain intact.
+  oldRequest.resolve({ chunk: [], start: 'ts-old-token', end: undefined })
+  await newCalled.promise
+
+  expect(oldTimeline.getPaginationToken(Direction.Backward)).toBeNull()
+  expect(replacementTimeline.getPaginationToken(Direction.Backward)).toBe('ts-new-token')
+
+  newRequest.resolve({
+    chunk: [
+      {
+        type: EventType.RoomMessage,
+        event_id: '$ts-recovered',
+        room_id: bgRoom.roomId,
+        sender: bob,
+        origin_server_ts: 400,
+        content: { msgtype: 'm.text', body: 'Recovered on replacement timeline' }
+      }
+    ],
+    start: 'ts-new-token',
+    end: undefined
+  })
+
+  await vi.waitFor(() => {
+    expect(f.latest().rooms.find(item => item.id === bgRoom.roomId)?.preview).toMatchObject({
+      kind: 'text',
+      text: 'Recovered on replacement timeline',
+      at: 400
+    })
+  })
+})
+
+it('evicts remembered previews via ClientEvent.Event when threadSupport drops redactions for discarded targets', async () => {
+  const f = await threadSupportFixture(true)
+  expect(f.client.supportsThreads()).toBe(true)
+
+  const origV10 = f.createSupportedRoom('!ts-orig-v10:test', 'join', false)
+  const origV11 = f.createSupportedRoom('!ts-orig-v11:test', 'join', false)
+  const editV10 = f.createSupportedRoom('!ts-edit-v10:test', 'join', false)
+  const editV11 = f.createSupportedRoom('!ts-edit-v11:test', 'join', false)
+
+  await origV10.addLiveEvents(
+    [
+      new MatrixEvent({
+        type: EventType.RoomMessage,
+        event_id: '$ts-orig-v10',
+        room_id: origV10.roomId,
+        sender: bob,
+        origin_server_ts: 1000,
+        content: { msgtype: 'm.text', body: 'Secret v10 original' }
+      })
+    ],
+    { addToState: true }
+  )
+
+  await origV11.addLiveEvents(
+    [
+      new MatrixEvent({
+        type: EventType.RoomMessage,
+        event_id: '$ts-orig-v11',
+        room_id: origV11.roomId,
+        sender: bob,
+        origin_server_ts: 1010,
+        content: { msgtype: 'm.text', body: 'Secret v11 original' }
+      })
+    ],
+    { addToState: true }
+  )
+
+  const editOrig10 = new MatrixEvent({
+    type: EventType.RoomMessage,
+    event_id: '$ts-edit-orig-v10',
+    room_id: editV10.roomId,
+    sender: bob,
+    origin_server_ts: 1020,
+    content: { msgtype: 'm.text', body: 'Original before v10 edit' }
+  })
+
+  const edit10 = new MatrixEvent({
+    type: EventType.RoomMessage,
+    event_id: '$ts-edit-v10',
+    room_id: editV10.roomId,
+    sender: bob,
+    origin_server_ts: 1025,
+    content: {
+      msgtype: 'm.text',
+      body: '* Secret v10 edit',
+      'm.new_content': { msgtype: 'm.text', body: 'Secret v10 edit' },
+      'm.relates_to': { rel_type: 'm.replace', event_id: '$ts-edit-orig-v10' }
+    }
+  })
+
+  await editV10.addLiveEvents([editOrig10, edit10], { addToState: true })
+  editOrig10.makeReplaced(edit10)
+
+  const editOrig11 = new MatrixEvent({
+    type: EventType.RoomMessage,
+    event_id: '$ts-edit-orig-v11',
+    room_id: editV11.roomId,
+    sender: bob,
+    origin_server_ts: 1030,
+    content: { msgtype: 'm.text', body: 'Original before v11 edit' }
+  })
+
+  const edit11 = new MatrixEvent({
+    type: EventType.RoomMessage,
+    event_id: '$ts-edit-v11',
+    room_id: editV11.roomId,
+    sender: bob,
+    origin_server_ts: 1035,
+    content: {
+      msgtype: 'm.text',
+      body: '* Secret v11 edit',
+      'm.new_content': { msgtype: 'm.text', body: 'Secret v11 edit' },
+      'm.relates_to': { rel_type: 'm.replace', event_id: '$ts-edit-orig-v11' }
+    }
+  })
+
+  await editV11.addLiveEvents([editOrig11, edit11], { addToState: true })
+  editOrig11.makeReplaced(edit11)
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await vi.waitFor(() => {
+    expect(f.latest().rooms.find(item => item.id === origV10.roomId)?.preview?.text).toBe('Secret v10 original')
+    expect(f.latest().rooms.find(item => item.id === origV11.roomId)?.preview?.text).toBe('Secret v11 original')
+    expect(f.latest().rooms.find(item => item.id === editV10.roomId)?.preview?.text).toBe('Secret v10 edit')
+    expect(f.latest().rooms.find(item => item.id === editV11.roomId)?.preview?.text).toBe('Secret v11 edit')
+  })
+
+  // Hold backfill pending so eviction is verified strictly on the live redaction path.
+  const holdBackfill = deferred<Awaited<ReturnType<MatrixClient['createMessagesRequest']>>>()
+  vi.spyOn(f.client, 'createMessagesRequest').mockReturnValue(holdBackfill.promise)
+
+  // Limited sync discards the original timelines.
+  origV10.resetLiveTimeline('v10-orig-gap', null)
+  origV11.resetLiveTimeline('v11-orig-gap', null)
+  editV10.resetLiveTimeline('v10-edit-gap', null)
+  editV11.resetLiveTimeline('v11-edit-gap', null)
+
+  await vi.waitFor(() => {
+    expect(f.latest().rooms.find(item => item.id === origV10.roomId)?.preview?.text).toBe('Secret v10 original')
+    expect(f.latest().rooms.find(item => item.id === origV11.roomId)?.preview?.text).toBe('Secret v11 original')
+    expect(f.latest().rooms.find(item => item.id === editV10.roomId)?.preview?.text).toBe('Secret v10 edit')
+    expect(f.latest().rooms.find(item => item.id === editV11.roomId)?.preview?.text).toBe('Secret v11 edit')
+  })
+
+  const origV10Timeline = vi.fn()
+  const origV10Redaction = vi.fn()
+  const editV10Timeline = vi.fn()
+  const editV10Redaction = vi.fn()
+  const origV11Redaction = vi.fn()
+  const editV11Redaction = vi.fn()
+  origV10.on(RoomEvent.Timeline, origV10Timeline)
+  origV10.on(RoomEvent.Redaction, origV10Redaction)
+  editV10.on(RoomEvent.Timeline, editV10Timeline)
+  editV10.on(RoomEvent.Redaction, editV10Redaction)
+  origV11.on(RoomEvent.Redaction, origV11Redaction)
+  editV11.on(RoomEvent.Redaction, editV11Redaction)
+
+  const redactions = [
+    {
+      targetRoom: origV10,
+      event: new MatrixEvent({
+        type: EventType.RoomRedaction,
+        event_id: '$ts-redact-orig-v10',
+        room_id: origV10.roomId,
+        sender: bob,
+        origin_server_ts: 2000,
+        redacts: '$ts-orig-v10',
+        content: {}
+      })
+    },
+    {
+      targetRoom: origV11,
+      event: new MatrixEvent({
+        type: EventType.RoomRedaction,
+        event_id: '$ts-redact-orig-v11',
+        room_id: origV11.roomId,
+        sender: bob,
+        origin_server_ts: 2010,
+        content: { redacts: '$ts-orig-v11' }
+      })
+    },
+    {
+      targetRoom: editV10,
+      event: new MatrixEvent({
+        type: EventType.RoomRedaction,
+        event_id: '$ts-redact-edit-v10',
+        room_id: editV10.roomId,
+        sender: bob,
+        origin_server_ts: 2020,
+        redacts: '$ts-edit-v10',
+        content: {}
+      })
+    },
+    {
+      targetRoom: editV11,
+      event: new MatrixEvent({
+        type: EventType.RoomRedaction,
+        event_id: '$ts-redact-edit-v11',
+        room_id: editV11.roomId,
+        sender: bob,
+        origin_server_ts: 2030,
+        content: { redacts: '$ts-edit-v11' }
+      })
+    }
+  ]
+
+  // Reproduce SyncApi: addLiveEvents runs first (with threadSupport: true, legacy redactions for discarded
+  // targets are dropped by Room.eventShouldLiveIn so neither RoomEvent.Timeline nor RoomEvent.Redaction fires).
+  for (const { targetRoom, event } of redactions) {
+    await targetRoom.addLiveEvents([event], { addToState: true })
+  }
+
+  expect(origV10Timeline).not.toHaveBeenCalled()
+  expect(origV10Redaction).not.toHaveBeenCalled()
+  expect(editV10Timeline).not.toHaveBeenCalled()
+  expect(editV10Redaction).not.toHaveBeenCalled()
+  expect(origV11Redaction).not.toHaveBeenCalled()
+  expect(editV11Redaction).not.toHaveBeenCalled()
+
+  // SyncApi then emits ClientEvent.Event for every synced timeline event regardless of eventShouldLiveIn.
+  for (const { event } of redactions) {
+    f.client.emit(ClientEvent.Event, event)
+  }
+
+  await vi.waitFor(() => {
+    expect(f.latest().rooms.find(item => item.id === origV10.roomId)?.preview).toBeUndefined()
+    expect(f.latest().rooms.find(item => item.id === origV11.roomId)?.preview).toBeUndefined()
+    expect(f.latest().rooms.find(item => item.id === editV10.roomId)?.preview).toBeUndefined()
+    expect(f.latest().rooms.find(item => item.id === editV11.roomId)?.preview).toBeUndefined()
+  })
+
+  holdBackfill.resolve({ chunk: [], start: 'gap', end: undefined })
+  expect(f.client.listenerCount(ClientEvent.Event)).toBe(1)
+  await f.sdk.stop()
+  expect(f.client.listenerCount(ClientEvent.Event)).toBe(0)
+})
+
 it('waits for real encrypted scrollback before exposing the room-start search target', async () => {
   const f = await fixture()
   const selected = f.client.getRoom('!first:test')!
