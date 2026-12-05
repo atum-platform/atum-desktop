@@ -193,6 +193,12 @@ TOOLSETS = {
         "messaging, audio, or clarify UI",
         [t for t in _CODING_TOOLS if t != "clarify"],
     ),
+    "hermes-work": _ts(
+        "Atum Work workspace toolset — core file, terminal, web, browser, vision, "
+        "image generation, skills, todo, memory, and delegation tools without "
+        "audio, clarify UI, local cron, kanban, or computer use",
+        _core_without("text_to_speech", "clarify", "cronjob_manage", "computer_use", kanban=False),
+    ),
     "hermes-api-server": _ts(
         "OpenAI-compatible API server — full agent tools accessible via HTTP (no "
         "interactive UI tools like clarify or send_message)",

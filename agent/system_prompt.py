@@ -553,11 +553,25 @@ def _cron_delivery_hint(agent: Any) -> str:
     return f"Delivery destination ({deliver_key}): {hint}" if hint else ""
 
 
+def _platform_hint_key(agent: Any) -> str:
+    """Built-in hint key selected by ``agent.platform_hint``, else ``agent.platform``."""
+    configured = getattr(agent, "_platform_hint_key", None)
+    if isinstance(configured, str) and configured.strip():
+        return configured.strip().lower()
+    return (getattr(agent, "platform", None) or "").lower().strip()
+
+
 def platform_hint(agent: Any) -> str:
     """Built-in/plugin platform hint + Telegram rich-messages opt-in + config
     override + desktop TUI clarifier; cron agents also carry their delivery channel's hint."""
     platform_key = (agent.platform or "").lower().strip()
-    _effective_hint = _resolve_platform_hint(agent, platform_key, _default_platform_hint(platform_key))
+    hint_key = _platform_hint_key(agent)
+    configured_default = _default_platform_hint(hint_key) if hint_key and hint_key != platform_key else ""
+    if configured_default:
+        _effective_hint = _resolve_platform_hint(agent, hint_key, configured_default)
+        _effective_hint = _resolve_platform_hint(agent, platform_key, _effective_hint)
+    else:
+        _effective_hint = _resolve_platform_hint(agent, platform_key, _default_platform_hint(platform_key))
     if platform_key == "tui" and _effective_hint:
         _effective_hint = _tui_embedded_pane_clarifier(_effective_hint)
     if platform_key == "cron":

@@ -1,9 +1,11 @@
 # Managed ACP profiles
 
 Use `self-work.yaml` as the base for the owner's managed Work provider. Supply
-the model, gateway settings and credentials during provisioning. The editor
-uses `hermes-acp` without connection management or computer use. Terminal
-approvals are manual and auxiliary title generation is off.
+the model, gateway settings and credentials during provisioning. The Work
+profile uses `hermes-work` (retaining `image_generate` alongside core workspace
+tools) without connection management or computer use, and selects the
+`atum_work` platform hint. Terminal approvals are manual and auxiliary title
+generation is off.
 
 Launch the prepared runtime with `python -P -B -X utf8 -m acp_adapter.managed`
 and the trusted runtime source on `PYTHONPATH`. The managed viewer answers ACP

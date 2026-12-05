@@ -111,6 +111,19 @@ export function workRuntimeEnvironment(root: string, resources: string, shellPat
   }
 }
 
+export function workAuthoringEnvironment(resources: string): Record<string, string> {
+  const python = join(resources, 'runtime', 'python', 'bin', 'python3.14')
+  const authoring = join(resources, 'runtime', 'work-authoring')
+  const validatePptx = join(authoring, 'validate-pptx.py')
+  const validateXlsx = join(authoring, 'validate-xlsx.py')
+
+  return {
+    ...(existsSync(python) ? { ATUM_WORK_PYTHON: python } : {}),
+    ...(existsSync(validatePptx) ? { ATUM_WORK_VALIDATE_PPTX: validatePptx } : {}),
+    ...(existsSync(validateXlsx) ? { ATUM_WORK_VALIDATE_XLSX: validateXlsx } : {})
+  }
+}
+
 export function workThreadMcpEnvironment(origins: readonly string[]): Record<string, string> {
   const allowed = origins.filter(origin => {
     const url = URL.parse(origin)
@@ -155,6 +168,7 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
   } : undefined
   // Keep Node IPC in slot 3 so the desktop control pipes remain on fds 4 and 5.
   const nodeIpc = trial || options.deliverableMessage ? 'ipc' : 'ignore'
+  const authoring = workAuthoringEnvironment(resources)
   const designSkill = join(resources, 'runtime', 'work-authoring', 'work-design', 'SKILL.md')
 
   const child = spawn(python, ['-P', '-B', '-X', 'utf8', join(resources, 'work-runtime', 'supervisor.py')], {
@@ -198,6 +212,7 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
     managedProvider: ATUM_WORK_PROVIDER,
     gateway: {
       ...environment,
+      ...authoring,
       ...Object.fromEntries(Object.entries(credentials).filter(([key]) => !key.startsWith('ATUM_WORK_'))),
       ATUM_MANAGED_MODEL_DEFAULT: ATUM_WORK_DEFAULT_ALIAS,
       HERMES_HOME: profile
@@ -206,6 +221,7 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
     executable: join(resources, 'work-runtime', 't3'),
     environment: {
       ...environment,
+      ...authoring,
       ...workCompileCacheEnvironment(options.compileCache),
       ...workThreadMcpEnvironment(WORK_THREAD_MCP_ORIGINS),
       ...(options.deliverableMessage ? {

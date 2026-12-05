@@ -160,6 +160,27 @@ class TestToolsetConsistency:
             assert "tools" in ts, f"{name} missing tools"
             assert "includes" in ts, f"{name} missing includes"
 
+    def test_hermes_work_toolset_retains_image_generate_unlike_hermes_acp(self):
+        assert validate_toolset("hermes-work") is True
+        work_tools = set(resolve_toolset("hermes-work", include_registry=False))
+        acp_tools = set(resolve_toolset("hermes-acp", include_registry=False))
+
+        assert {
+            "read_file", "write_file", "patch", "search_files",
+            "terminal", "process_manage",
+            "web_search", "web_extract",
+            "vision_analyze", "image_generate",
+            "skills_list", "skill_view", "skill_manage",
+            "browser_exec",
+            "todo_list", "memory", "session_search",
+            "execute_code", "delegate_task",
+        } <= work_tools
+        assert "image_generate" not in acp_tools
+        assert work_tools - acp_tools == {"image_generate"}
+        for excluded in ("text_to_speech", "clarify", "cronjob_manage", "computer_use"):
+            assert excluded not in work_tools
+        assert not any(tool.startswith("kanban_") for tool in work_tools)
+
 class TestPluginToolsets:
     def test_get_all_toolsets_includes_plugin_toolset(self, monkeypatch):
         reg = ToolRegistry()
