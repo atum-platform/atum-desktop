@@ -1,6 +1,7 @@
 import {
   EventType,
   type MatrixClient,
+  type MatrixEvent,
   MsgType,
   NotificationCountType,
   Preset,
@@ -14,7 +15,7 @@ import {
   LOOK_ROOM_ACCOUNT_DATA_TYPE,
   type LookRoomAccountData
 } from '../../shared/look-pack'
-import { MATRIX_CHAT_TITLE_MAX, MATRIX_GROUP_TOPIC_MAX, type MatrixMember, type MatrixRoom } from '../../shared/matrix'
+import { MATRIX_CHAT_TITLE_MAX, MATRIX_GROUP_TOPIC_MAX, type MatrixMember, type MatrixRoom, type MatrixRoomPreview } from '../../shared/matrix'
 import { appGroupBinding, MATRIX_APP_GROUP_BINDING, MATRIX_APP_GROUP_TYPE } from '../../shared/matrix-app-room'
 import { isManagedSignupRoom, MATRIX_ASSISTANT_ROOM_TYPE, plainAgentRoom } from '../../shared/matrix-assistant-room'
 import { companyChannelRoomBinding, companyConversationRoomBinding } from '../../shared/matrix-company-channel-room'
@@ -41,11 +42,17 @@ import { matrixMarkedUnread } from './message-commands'
 import { matrixReadableRoomName } from './person-name'
 import { plainRoomAnswer } from './plain-room'
 import { readRoomNotificationMode } from './room-notification-mode'
-import { matrixMutedDirectMentions, matrixRoomDialogue, matrixRoomPreview, matrixRoomUnread } from './room-preview'
+import {
+  matrixMutedDirectMentions,
+  matrixRoomDialogue,
+  matrixRoomPreviewMatch,
+  type MatrixRoomPreviewMatch,
+  matrixRoomUnread
+} from './room-preview'
 import { roomPredecessor, roomSuccessor } from './room-upgrade'
 import { teamSpaceAccountKey, teamSpaceKey } from './team-space/keys'
 import { $companyPrivateCos } from './team-space/private-cos-store'
-import { matrixRoomTimelineEvents } from './threads'
+import { matrixContiguousTimelineEvents, matrixRoomTimelineEvents } from './threads'
 
 declare module 'matrix-js-sdk' {
   interface RoomAccountDataEvents {
@@ -259,6 +266,8 @@ export function conversationRoom(
     ignored?: ReadonlySet<string>
     plainConfirmed?: boolean
     encryptionPending?: boolean
+    projectEvent?: (event: MatrixEvent) => MatrixEvent
+    resolvePreview?: (match: MatrixRoomPreviewMatch | undefined) => MatrixRoomPreview | undefined
   }
 ): MatrixRoom {
   const notificationMode = readRoomNotificationMode(client, room)
@@ -327,7 +336,7 @@ export function conversationRoom(
   // Preview, dialogue and unread are three views of one loaded room snapshot. Compute the
   // compatibility timeline once so thread enumeration is not repeated for every row field.
   const timeline = room.getLiveTimeline()
-  const timelineEvents = matrixRoomTimelineEvents(room, timeline, timeline.getEvents(), roster?.directRooms)
+  const timelineEvents = matrixRoomTimelineEvents(room, timeline, matrixContiguousTimelineEvents(timeline), roster?.directRooms)
 
   const successor = roomSuccessor(client, room)
   const predecessor = roomPredecessor(client, room)
@@ -423,7 +432,11 @@ export function conversationRoom(
       )?.agentUserId
     : undefined
 
-  const preview = own ? matrixRoomPreview(room, own, ignored, timelineEvents, companyAgent) : undefined
+  const match = own
+    ? matrixRoomPreviewMatch(room, own, ignored, timelineEvents, companyAgent, roster?.projectEvent)
+    : undefined
+
+  const preview = roster?.resolvePreview ? roster.resolvePreview(match) : match?.preview
 
   // A chat is as recent as its latest message, as Element orders it: a reaction, an edit or
   // someone joining does not move it up the list.

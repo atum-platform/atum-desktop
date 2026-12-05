@@ -11,7 +11,14 @@ import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient
 import { WORK_ANSWER_KEY, WORK_LEARNING_MSGTYPE, WORK_REQUEST_KEY } from '../../shared/work-question'
 
 import { conversationRoom } from './conversations'
-import { matrixMutedDirectMentions, matrixPreviewLine, matrixRoomDialogue, matrixRoomPreview, matrixRoomUnread } from './room-preview'
+import {
+  matrixMutedDirectMentions,
+  matrixPreviewLine,
+  matrixRoomDialogue,
+  matrixRoomPreview,
+  matrixRoomPreviewMatch,
+  matrixRoomUnread
+} from './room-preview'
 import { teamSpaceKey } from './team-space/keys'
 import { $companyPrivateCos, type CompanyPrivateCosState } from './team-space/private-cos-store'
 
@@ -108,6 +115,32 @@ describe('a chat row’s preview line', () => {
 
     expect(matrixRoomPreview(room, me)).toMatchObject({ own: false, sender: 'Lan', kind: 'text', text: 'Yes, 8pm' })
     expect(matrixRoomPreview(room, me)?.at).toBe(answer.getTs())
+
+    const match = matrixRoomPreviewMatch(room, me)
+    expect(match?.eventId).toBe(answer.getId())
+    expect(match?.eventIds).toEqual(expect.arrayContaining([answer.getId()!, edit.getId()!]))
+
+    const projected = new MatrixEvent({
+      type: EventType.RoomMessage,
+      event_id: answer.getId(),
+      room_id: room.roomId,
+      sender: lan,
+      origin_server_ts: answer.getTs(),
+      content: { msgtype: 'm.text', body: 'Yes, 7pm' }
+    })
+    const projectedEdit = event(lan, {
+      msgtype: 'm.text',
+      body: '* Yes, 9pm',
+      'm.new_content': { msgtype: 'm.text', body: 'Yes, 9pm' },
+      'm.relates_to': { rel_type: 'm.replace', event_id: answer.getId() }
+    })
+    projected.makeReplaced(projectedEdit)
+
+    const projectedMatch = matrixRoomPreviewMatch(room, me, new Set(), undefined, undefined, raw =>
+      raw === answer ? projected : raw
+    )
+    expect(projectedMatch?.preview).toMatchObject({ kind: 'text', text: 'Yes, 9pm' })
+    expect(projectedMatch?.eventIds).toEqual(expect.arrayContaining([answer.getId()!, edit.getId()!, projectedEdit.getId()!]))
   })
 
   it('names files and media by what they are, a deleted message as deleted, and an unread one as waiting', async () => {
@@ -145,6 +178,39 @@ describe('a chat row’s preview line', () => {
     )
 
     expect(matrixRoomPreview(room, me, new Set([bao]))).toMatchObject({ sender: 'Lan', text: 'Done, the window table' })
+  })
+
+  it('keeps the latest message preview and timestamp past more than 60 trailing non-previewable events', async () => {
+    const { room, event, add } = fixture()
+    const message = await add(event(lan, { msgtype: 'm.text', body: 'Still here after a busy turn' }))
+
+    const trailing: MatrixEvent[] = []
+
+    for (let index = 0; index < 35; index++) {
+      const line = event(lan, { msgtype: 'm.notice', body: `Step ${index}` })
+      const clear = new MatrixEvent({
+        type: EventType.RoomRedaction,
+        event_id: `$clear-step-${index}`,
+        sender: lan,
+        room_id: room.roomId,
+        origin_server_ts: message.getTs() + index * 2 + 1,
+        redacts: line.getId(),
+        content: { reason: MATRIX_TRANSIENT_REDACTION_REASON }
+      })
+      line.makeRedacted(clear, room)
+      trailing.push(line, clear)
+    }
+
+    await add(...trailing)
+
+    expect(room.getLiveTimeline().getEvents().length).toBeGreaterThan(70)
+    expect(matrixRoomPreview(room, me)).toMatchObject({
+      own: false,
+      sender: 'Lan',
+      kind: 'text',
+      text: 'Still here after a busy turn',
+      at: message.getTs()
+    })
   })
 })
 

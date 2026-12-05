@@ -20,11 +20,63 @@ import { MATRIX_COMPANY_CHANNEL_TYPE, MATRIX_COMPANY_CONVERSATION_TYPE } from '.
 import { matrixEventThreadRoot } from './attention'
 import { matrixThreadRoom, matrixThreadRoomKind } from './thread-room'
 
+/**
+ * Backward pagination with `timelineSupport: true` can splice the live timeline onto an earlier
+ * retained timeline via `setNeighbouringTimeline(prev, Direction.Backward)`. Return the oldest
+ * timeline in that contiguous chain so pagination tokens and further backward fetches keep following it.
+ */
+export function matrixBackwardTimeline(timeline: EventTimeline): EventTimeline {
+  let cursor = timeline
+  const seen = new Set<EventTimeline>([cursor])
+
+  while (typeof cursor.getNeighbouringTimeline === 'function') {
+    const previous = cursor.getNeighbouringTimeline(Direction.Backward)
+
+    if (!previous || seen.has(previous)) {
+      break
+    }
+
+    seen.add(previous)
+    cursor = previous
+  }
+
+  return cursor
+}
+
+/**
+ * Events across `timeline` and any contiguous backward neighbours spliced onto it after
+ * bridging a limited sync gap. Returns `timeline.getEvents()` directly in the common case
+ * with no backward neighbour.
+ */
+export function matrixContiguousTimelineEvents(timeline: EventTimeline): MatrixEvent[] {
+  if (typeof timeline.getNeighbouringTimeline !== 'function' || !timeline.getNeighbouringTimeline(Direction.Backward)) {
+    return timeline.getEvents()
+  }
+
+  const chain: EventTimeline[] = [timeline]
+  const seen = new Set<EventTimeline>([timeline])
+  let cursor = timeline
+
+  while (typeof cursor.getNeighbouringTimeline === 'function') {
+    const previous = cursor.getNeighbouringTimeline(Direction.Backward)
+
+    if (!previous || seen.has(previous)) {
+      break
+    }
+
+    seen.add(previous)
+    chain.push(previous)
+    cursor = previous
+  }
+
+  return chain.reverse().flatMap(part => part.getEvents())
+}
+
 /** Threads stay on their own timeline. Flat rooms still surface loaded replies as before. */
 export function matrixRoomTimelineEvents(
   room: Room,
   timeline: EventTimeline = room.getLiveTimeline(),
-  events: MatrixEvent[] = timeline.getEvents(),
+  events: MatrixEvent[] = matrixContiguousTimelineEvents(timeline),
   directRooms?: ReadonlySet<string>
 ): MatrixEvent[] {
   const kind = matrixThreadRoomKind(room, directRooms)

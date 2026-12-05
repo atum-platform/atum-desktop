@@ -181,7 +181,7 @@ function privateCosGreetingLinks(
     : undefined
 }
 
-type Shown = { content: Record<string, unknown>; edited: boolean; editedAt?: number }
+type Shown = { content: Record<string, unknown>; edited: boolean; editedAt?: number; replacementId?: string }
 
 /**
  * A deletion by the event's own sender with the agent-turns removal reason: a working line its
@@ -296,7 +296,14 @@ function companyShownContent(event: MatrixEvent, original: Record<string, unknow
     }
   }
 
-  return shown ? { content: shown.content, edited: true, editedAt: shown.at } : { content: original, edited: false }
+  return shown
+    ? {
+        content: shown.content,
+        edited: true,
+        editedAt: shown.at,
+        ...(shown.id ? { replacementId: shown.id } : {})
+      }
+    : { content: original, edited: false }
 }
 
 /**
@@ -320,9 +327,15 @@ export function shownContent(event: MatrixEvent, room?: Room): Shown {
   }
 
   const next = record(replacement.getContent()['m.new_content'])
+  const replacementId = replacement.getId()
 
   return next && typeof next.body === 'string' && typeof next.msgtype === 'string' && !matrixAttachmentMsgtype(original.msgtype)
-    ? { content: next, edited: true, editedAt: replacement.getTs() }
+    ? {
+        content: next,
+        edited: true,
+        editedAt: replacement.getTs(),
+        ...(replacementId ? { replacementId } : {})
+      }
     : { content: original, edited: false }
 }
 
