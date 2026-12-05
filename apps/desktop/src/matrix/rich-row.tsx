@@ -4,9 +4,11 @@ import { ArrowUpRight, Pin } from '@/lib/icons'
 
 import type { MatrixMessage, MatrixRoom } from '../../shared/matrix'
 import { isTeamSpaceRoom } from '../../shared/matrix-company-channel-room'
+import { matrixGeoPoint } from '../../shared/matrix-rich-content'
 
 import { MatrixFileSave } from './message-actions'
 import { MatrixPollRow } from './poll/row'
+import { type RichContentCopy, useRichContentCopy } from './rich-content-copy'
 import { runMatrixCommand } from './text-document-actions'
 import { MatrixVoicePlayer } from './voice-note/player'
 
@@ -55,7 +57,38 @@ function MatrixSticker({ body, eventId, roomId, mime }: {
     : <span>{body}</span>
 }
 
+// Coordinates as clients write them (`lat,lon`, optional altitude) and a `geo:` URI with its
+// optional uncertainty.
+const COORDINATES = String.raw`-?\d{1,3}(?:\.\d+)?,\s*-?\d{1,3}(?:\.\d+)?(?:,-?\d+(?:\.\d+)?)?`
+const GEO_URI = String.raw`geo:${COORDINATES}(?:;u=\d+(?:\.\d+)?)?`
+// Only the exact text clients generate for a place whose sender wrote no caption: Atum's
+// `Location: lat,lon` (the SDK's locationSend), a bare `geo:` URI or coordinate pair, and Element's
+// `Location geo:… at <ISO-8601 time>`. Anything else, even prose that holds coordinates or
+// "at …", is the sender's own caption and is shown as written.
+const LOCATION_FALLBACK_BODIES = [
+  new RegExp(String.raw`^Location: (${COORDINATES})$`, 'u'),
+  new RegExp(String.raw`^(${GEO_URI})$`, 'iu'),
+  new RegExp(String.raw`^(${COORDINATES})$`, 'u'),
+  new RegExp(String.raw`^Location (${GEO_URI}) at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$`, 'u')
+]
+
+/** A place's label in the reader's language: its sender's caption when there is one, else
+ * localized words around its coordinates (never the sender's English fallback text). */
+export function matrixLocationLabel(body: string, geoUri: string, copy: RichContentCopy): string {
+  const text = body.trim()
+  if (!text) {
+    return copy.openLocation
+  }
+  const fallback = LOCATION_FALLBACK_BODIES.map(shape => shape.exec(text)?.[1]).find(Boolean)
+  if (!fallback || !matrixGeoPoint(fallback)) {
+    return text
+  }
+  const [latitude, longitude] = geoUri.slice('geo:'.length).split(',')
+  return copy.place(`${latitude}, ${longitude}`)
+}
+
 export function MatrixRichRow({ message, room, save }: { message: MatrixMessage; room: MatrixRoom; save?: () => void }) {
+  const copy = useRichContentCopy()
   const roomId = room.id
   const [mapError, setMapError] = useState(false)
   const { rich } = message
@@ -88,10 +121,10 @@ export function MatrixRichRow({ message, room, save }: { message: MatrixMessage;
             type="button"
           >
             <Pin aria-hidden className="size-4 shrink-0" />
-            <span className="min-w-0 break-words">{message.body || 'Open location'}</span>
+            <span className="min-w-0 break-words">{matrixLocationLabel(message.body, rich.geoUri, copy)}</span>
             <ArrowUpRight aria-hidden className="size-4 shrink-0" />
           </button>
-          {mapError && <span role="status">Could not open the map.</span>}
+          {mapError && <span role="status">{copy.mapOpenFailed}</span>}
         </div>
       )
 

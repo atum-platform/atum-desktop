@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { Button } from '@/components/ui/button'
@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 
 import type { MatrixAgentView, MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixAliasBridge } from '../../shared/matrix-aliases'
+import type { MatrixPeopleSearchPerson } from '../../shared/matrix-people-search'
 
 import { useMatrixAvatarFace } from './avatar-face'
 import {
@@ -17,11 +18,12 @@ import {
   knownPeople,
   lookupPerson,
   lookupPersonByEmail,
+  type MatrixPeopleDirectoryFailure,
   type MatrixPersonHolder,
   type MatrixPersonLookup,
   notPeople,
   parsePersonQuery,
-  searchPeopleDirectory
+  searchPeopleDirectoryResult
 } from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
 import { personHandleText } from './person-handle-line'
@@ -60,7 +62,16 @@ type SearchState =
   | { state: 'invite'; query: string; email: string }
   | { state: 'searching'; query: string }
   | { state: 'nameOnly'; query: string }
-  | { state: 'done'; query: string; result: MatrixPersonLookup }
+  | { state: 'done'; query: string; result: MatrixPersonLookup; retryAt?: number }
+
+/** The directory's name search, apart from Find: its own query, answer and failure. */
+type PeopleDirectoryState =
+  | { state: 'idle' }
+  | { state: 'searching'; query: string }
+  | { state: 'ready'; query: string; results: readonly MatrixPeopleSearchPerson[]; limited: boolean }
+  | { state: 'failed'; query: string; reason: MatrixPeopleDirectoryFailure; retryAt?: number }
+
+const NO_ONE: readonly FoundPerson[] = []
 
 export const PERSON_AVATAR = 'size-(--atum-avatar-md) shrink-0 rounded-(--atum-r-avatar) text-[0.8125rem] leading-none'
 
@@ -130,6 +141,97 @@ export function QuietLine({ children, className }: { children: ReactNode; classN
   )
 }
 
+/** When a rate limit asking to wait `retryAfterSeconds` (from now) ends, as a clock deadline
+ * to spread into a failed state; nothing when the server gave no delay. */
+export function retryDeadline(retryAfterSeconds: number | undefined): { retryAt?: number } {
+  return retryAfterSeconds && retryAfterSeconds > 0 ? { retryAt: Date.now() + retryAfterSeconds * 1000 } : {}
+}
+
+/** A finished Find (by @name or email), carrying its rate limit's deadline so the refusal
+ * counts down: every lookup path settles through here. */
+export function finishedLookup(query: string, result: MatrixPersonLookup) {
+  return {
+    state: 'done' as const,
+    query,
+    result,
+    ...(result.state === 'failed' && result.reason === 'limit' ? retryDeadline(result.retryAfterSeconds) : {})
+  }
+}
+
+/**
+ * Whole seconds left until `retryAt`, ticking once a second and stopping at 0; `undefined` with
+ * no deadline. A new deadline (a new rate-limit answer) restarts it; unmount clears the tick.
+ */
+export function useRetrySeconds(retryAt: number | undefined): number | undefined {
+  const [clock, setClock] = useState(() => ({ retryAt, now: Date.now() }))
+  // A new deadline reads the clock now, not at the previous deadline's last tick.
+  const current = clock.retryAt === retryAt ? clock : { retryAt, now: Date.now() }
+  if (current !== clock) {
+    setClock(current)
+  }
+
+  useEffect(() => {
+    if (retryAt === undefined || retryAt <= Date.now()) {
+      return
+    }
+    const id = window.setInterval(() => {
+      const now = Date.now()
+      setClock({ retryAt, now })
+      if (now >= retryAt) {
+        window.clearInterval(id)
+      }
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [retryAt])
+
+  return retryAt === undefined ? undefined : Math.max(0, Math.ceil((retryAt - current.now) / 1000))
+}
+
+/** A search refusal in plain words; a rate limit counts down to its deadline, then says so. */
+export function SearchRefusalText({ reason, retryAt }: { reason: MatrixPeopleDirectoryFailure; retryAt?: number }) {
+  const copy = useRosterCreateCopy()
+  const seconds = useRetrySeconds(reason === 'limit' ? retryAt : undefined)
+
+  return reason === 'limit'
+    ? seconds === undefined
+      ? copy.rateLimitedSoon
+      : seconds > 0
+        ? copy.rateLimited(seconds)
+        : copy.rateLimitOver
+    : reason === 'signedOut'
+      ? copy.signedOut
+      : copy.searchFailed
+}
+
+/**
+ * The people directory couldn't answer: said plainly (too fast, signed out, or unreachable)
+ * with a way to ask again, so a failed search never passes for "no one matched".
+ */
+export function PeopleDirectoryNotice({
+  className,
+  onRetry,
+  reason,
+  retryAt
+}: {
+  className?: string
+  onRetry(): void
+  reason: MatrixPeopleDirectoryFailure
+  retryAt?: number
+}) {
+  const copy = useRosterCreateCopy()
+
+  return (
+    <div className={cn('grid gap-1.5', className)} data-matrix-people-directory-failed={reason}>
+      <NoticeBand role="status" tone={reason === 'limit' ? 'notice' : 'failure'}>
+        <SearchRefusalText reason={reason} retryAt={retryAt} />
+      </NoticeBand>
+      <Button className="justify-self-start" onClick={onRetry} size="sm" type="button" variant="secondary">
+        {copy.retrySearch}
+      </Button>
+    </div>
+  )
+}
+
 /**
  * Find someone new by their exact public @name (the directory never lists people), or by a
  * complete Matrix address for those who know theirs. The query is the caller's, so it can
@@ -170,16 +272,40 @@ export function PersonSearch({
   const copy = useRosterCreateCopy()
   const handles = useMatrixHandles(snapshot.identity?.userId)
   const [search, setSearch] = useState<SearchState>({ state: 'idle' })
-  const [directory, setDirectory] = useState<readonly FoundPerson[]>([])
-  useMatrixHandleContacts(snapshot.identity?.userId,directory.map(person=>person.userId),Boolean(snapshot.domainEnabled))
+  // The name search's own state, apart from Find's: a snapshot update never re-asks the
+  // directory, and neither one's answer (or failure) can overwrite the other's.
+  const [directoryState, setDirectoryState] = useState<PeopleDirectoryState>({ state: 'idle' })
+  const [directoryRetry, setDirectoryRetry] = useState(0)
+  const directoryRetried = useRef(false)
   const generation = useRef(0)
-  // The name search's own counter: a snapshot update re-runs it, and must never drop Find's answer.
   const directoryGeneration = useRef(0)
   const findRef = useRef<() => void>(() => {})
   const mounted = useRef(false)
   const seeded = useRef<number | undefined>(undefined)
   const parsed = parsePersonQuery(query)
   const current: SearchState = search.state !== 'idle' && search.query === query ? search : { state: 'idle' }
+  const directoryNow = useMemo<PeopleDirectoryState>(
+    () => (directoryState.state !== 'idle' && directoryState.query === query ? directoryState : { state: 'idle' }),
+    [directoryState, query]
+  )
+  // Who the directory found, minus anyone the roster already lists: filtered here, at render,
+  // so a snapshot that changes who is known re-filters without a second request.
+  const directory = useMemo<readonly FoundPerson[]>(() => {
+    if (directoryNow.state !== 'ready') {
+      return NO_ONE
+    }
+    const excluded = notPeople(snapshot)
+    const known = new Set(knownPeople(snapshot).map(person => person.userId))
+    return directoryNow.results
+      .filter(person => !excluded.has(person.userId) && !known.has(person.userId))
+      .map(person => ({
+        userId: person.userId,
+        name: person.name,
+        ...(person.handle ? { handle: person.handle } : {}),
+        holder: 'person' as const
+      }))
+  }, [directoryNow, snapshot])
+  useMatrixHandleContacts(snapshot.identity?.userId,directory.map(person=>person.userId),Boolean(snapshot.domainEnabled))
 
   useEffect(() => {
     mounted.current = true
@@ -189,39 +315,50 @@ export function PersonSearch({
     }
   }, [])
 
+  // Any change of text ends the Find in flight (even back to the same text): a newer generation,
+  // so its late answer is dropped, and no "Searching…" left behind. In the commit itself, so no
+  // answer can land between the render and the reset.
+  useLayoutEffect(() => {
+    generation.current += 1
+    setSearch(current => (current.state === 'idle' ? current : { state: 'idle' }))
+  }, [query])
+
   useEffect(() => {
     const text = query.trim()
     const bridge = typeof window === 'undefined' ? undefined : window.atumMatrix?.people
     const mine = ++directoryGeneration.current
+    // Retry asks again at once; typing waits for the pause.
+    const delay = directoryRetried.current ? 0 : 250
+    directoryRetried.current = false
     if (disabled || !bridge || [...text].length < 2 || parsePersonQuery(query).kind === 'email') {
-      setDirectory([])
+      setDirectoryState({ state: 'idle' })
       return
     }
-    setDirectory([])
     const timer = setTimeout(() => {
-      setSearch({ state: 'searching', query })
-      void searchPeopleDirectory(bridge, text).then(results => {
+      setDirectoryState({ state: 'searching', query })
+      void searchPeopleDirectoryResult(bridge, text).then(result => {
         if (!mounted.current || directoryGeneration.current !== mine) {
           return
         }
-        const excluded = notPeople(snapshot)
-        const known = new Set(knownPeople(snapshot).map(person => person.userId))
-        setDirectory(results.filter(person => !excluded.has(person.userId) && !known.has(person.userId)).map(person => ({
-          userId: person.userId,
-          name: person.name,
-          ...(person.handle ? { handle: person.handle } : {}),
-          holder: 'person' as const
-        })))
-        setSearch({ state: 'idle' })
-      }, () => {
-        if (mounted.current && directoryGeneration.current === mine) {
-          setDirectory([])
-          setSearch({ state: 'idle' })
-        }
+        setDirectoryState(
+          result.state === 'ready'
+            ? { state: 'ready', query, results: result.results, limited: result.limited }
+            : {
+                state: 'failed',
+                query,
+                reason: result.reason,
+                ...(result.reason === 'limit' ? retryDeadline(result.retryAfterSeconds) : {})
+              }
+        )
       })
-    }, 250)
+    }, delay)
     return () => clearTimeout(timer)
-  }, [disabled, query, snapshot])
+  }, [directoryRetry, disabled, query])
+
+  const retryDirectory = () => {
+    directoryRetried.current = true
+    setDirectoryRetry(value => value + 1)
+  }
 
   // An email is looked up by itself once typing settles: someone on Atum, or an invitation.
   useEffect(() => {
@@ -231,6 +368,9 @@ export function PersonSearch({
     const timer = setTimeout(() => findRef.current(), 400)
     return () => clearTimeout(timer)
   }, [disabled, query])
+
+  // Whether Find number `mine` may still answer: only the newest, asked since the text last changed.
+  const settles = (mine: number) => mounted.current && generation.current === mine
 
   const find = () => {
     // Only the newest search may answer; an older one still in flight is dropped.
@@ -243,10 +383,10 @@ export function PersonSearch({
     } else if (parsed.kind === 'email') {
       setSearch({ state: 'searching', query })
       void lookupPersonByEmail(bridge, parsed.email, window.atumMatrix?.people).then(result => {
-        if (mounted.current && generation.current === mine) {
+        if (settles(mine)) {
           setSearch(result.state === 'missing' && invite
             ? { state: 'invite', query, email: parsed.email }
-            : { state: 'done', query, result })
+            : finishedLookup(query, result))
         }
       })
     } else if (parsed.kind === 'matrixId') {
@@ -259,8 +399,8 @@ export function PersonSearch({
     } else {
       setSearch({ state: 'searching', query })
       void lookupPerson(bridge, parsed.handle).then(result => {
-        if (mounted.current && generation.current === mine) {
-          setSearch({ state: 'done', query, result })
+        if (settles(mine)) {
+          setSearch(finishedLookup(query, result))
         }
       })
     }
@@ -311,6 +451,26 @@ export function PersonSearch({
         <PersonInviteRow email={current.email} invite={invite} key={current.email} />
       ) : (
         <PersonSearchAnswer offer={offer} search={current} snapshot={snapshot} />
+      )}
+      {directoryNow.state === 'searching' && current.state === 'idle' && (
+        <div
+          aria-live="polite"
+          className="flex items-center gap-2 py-1 text-(length:--atum-t-caption) text-(--atum-ink-muted)"
+          data-matrix-person-directory-searching
+          role="status"
+        >
+          <Spinner className="size-4 animate-spin" />
+          {copy.searching}
+        </div>
+      )}
+      {/* Independent of Find: when both fail, the name search still says when to try again and
+          keeps its own Retry (Find's failure stays under the Find form, above). */}
+      {directoryNow.state === 'failed' && (
+        <PeopleDirectoryNotice
+          onRetry={retryDirectory}
+          reason={directoryNow.reason}
+          retryAt={directoryNow.retryAt}
+        />
       )}
       {directory.length > 0 && (
         <div aria-live="polite" className="grid gap-1" data-matrix-person-directory role="status">
@@ -382,15 +542,11 @@ function PersonSearchAnswer({
 
   if (result.state === 'failed') {
     return (
-      <NoticeBand role="status" tone={result.reason === 'limit' ? 'notice' : 'failure'}>
-        {result.reason === 'limit'
-          ? result.retryAfterSeconds
-            ? copy.rateLimited(result.retryAfterSeconds)
-            : copy.rateLimitedSoon
-          : result.reason === 'signedOut'
-            ? copy.signedOut
-            : copy.searchFailed}
-      </NoticeBand>
+      <div data-matrix-person-find-failed={result.reason}>
+        <NoticeBand role="status" tone={result.reason === 'limit' ? 'notice' : 'failure'}>
+          <SearchRefusalText reason={result.reason} retryAt={search.retryAt} />
+        </NoticeBand>
+      </div>
     )
   }
 

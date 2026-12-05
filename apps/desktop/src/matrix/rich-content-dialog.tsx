@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 
 import { matrixGeoPoint } from '../../shared/matrix-rich-content'
 
+import { useRichContentCopy } from './rich-content-copy'
 import { runMatrixCommand } from './text-document-actions'
 
 export function MatrixRichContentDialog({ kind, roomId, close, sent }: {
@@ -14,6 +15,7 @@ export function MatrixRichContentDialog({ kind, roomId, close, sent }: {
   close(): void
   sent?(): void
 }) {
+  const copy = useRichContentCopy()
   const [input, setInput] = useState('')
   const [options, setOptions] = useState(['', ''])
   const [undisclosed, setUndisclosed] = useState(false)
@@ -52,24 +54,24 @@ export function MatrixRichContentDialog({ kind, roomId, close, sent }: {
   return (
     <Dialog onOpenChange={open => { if (!open && !busy) {close()} }} open>
       <DialogContent showCloseButton={!busy}>
-        <DialogTitle>{poll ? 'Create poll' : 'Share a place'}</DialogTitle>
+        <DialogTitle>{poll ? copy.createPoll : copy.shareLocation}</DialogTitle>
         <DialogDescription className={poll ? 'sr-only' : undefined}>
-          {poll ? 'Add a question and at least two options.' : 'Enter the latitude and longitude of the place you want to share.'}
+          {poll ? copy.pollDescription : copy.locationDescription}
         </DialogDescription>
         <form className="grid gap-3" onSubmit={event => void submit(event)}>
           <Input
-            aria-label={poll ? 'Question' : 'Latitude, longitude'}
+            aria-label={poll ? copy.question : copy.coordinates}
             disabled={busy}
             maxLength={poll ? 500 : 128}
             onChange={event => setInput(event.currentTarget.value)}
-            placeholder={poll ? 'Question' : 'Latitude, longitude'}
+            placeholder={poll ? copy.question : copy.coordinates}
             value={input}
           />
           {poll && (
             <>
               {options.map((option, index) => (
                 <Input
-                  aria-label={`Option ${index + 1}`}
+                  aria-label={copy.option(index + 1)}
                   disabled={busy}
                   key={index}
                   maxLength={240}
@@ -77,7 +79,7 @@ export function MatrixRichContentDialog({ kind, roomId, close, sent }: {
                     const value = event.currentTarget.value
                     setOptions(previous => previous.map((entry, i) => index === i ? value : entry))
                   }}
-                  placeholder={`Option ${index + 1}`}
+                  placeholder={copy.option(index + 1)}
                   value={option}
                 />
               ))}
@@ -89,16 +91,16 @@ export function MatrixRichContentDialog({ kind, roomId, close, sent }: {
                 type="button"
                 variant="text"
               >
-                Add option
+                {copy.addOption}
               </Button>
               <label className="flex items-center gap-2 text-sm">
                 <input checked={undisclosed} disabled={busy} onChange={event => setUndisclosed(event.currentTarget.checked)} type="checkbox" />
-                Hide results until the poll closes
+                {copy.hideResults}
               </label>
             </>
           )}
-          {failed && <span className="text-sm" role="status">Could not send. Try again.</span>}
-          <Button className="justify-self-end" disabled={!canSend || busy} type="submit">Send</Button>
+          {failed && <span className="text-sm" role="status">{copy.sendFailed}</span>}
+          <Button className="justify-self-end" disabled={!canSend || busy} type="submit">{copy.send}</Button>
         </form>
       </DialogContent>
     </Dialog>

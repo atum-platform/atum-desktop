@@ -16,6 +16,7 @@ import { BarChart3, Calendar, Files, ImageIcon, Paperclip, Pin, Sparkles } from 
 import { $betaFeatures } from '@/store/beta-features'
 
 import { useMatrixCopy } from './copy'
+import { useRichContentCopy } from './rich-content-copy'
 
 /**
  * The composer's paperclip (T3's attach control, owner 2026-11-24): one small menu instead of a file picker. The two attach entries are
@@ -59,6 +60,7 @@ export function ComposerPlusMenu({
   onAction(kind: ComposerPlusKind): void
 }) {
   const copy = useMatrixCopy()
+  const rich = useRichContentCopy()
   const { t } = useI18n()
   const kinds = composerPlusKinds(availability)
   // Skills wait for beta accounts (store/beta-features.ts): the entry stays, greyed "Coming soon".
@@ -71,8 +73,8 @@ export function ComposerPlusMenu({
   const labels: Record<ComposerPlusKind, string> = {
     photos: copy.attachPhotos,
     files: copy.attachFiles,
-    poll: 'Create poll',
-    location: 'Share a place',
+    poll: rich.createPoll,
+    location: rich.shareLocation,
     routines: copy.addRoutines,
     skills: copy.addSkills
   }

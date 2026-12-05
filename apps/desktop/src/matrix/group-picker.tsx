@@ -1,4 +1,4 @@
-import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, type RefObject, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { AppCatalogAvatar } from '@/app/atum/app-catalog-presentation'
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
@@ -10,6 +10,7 @@ import { Check, Search, X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import type { MatrixMember, MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixPeopleSearchPerson } from '../../shared/matrix-people-search'
 
 import { useGroupPickerCopy } from './group-picker-copy'
 import {
@@ -25,12 +26,18 @@ import {
   toggleCandidate
 } from './group-picker-model'
 import { MainAgentBadge } from './main-agent-badge'
-import { directRoomWith, lookupPerson, type MatrixPersonLookup, parsePersonQuery } from './people'
-import { searchPeopleDirectory } from './people'
+import {
+  directRoomWith,
+  lookupPerson,
+  type MatrixPeopleDirectoryFailure,
+  type MatrixPersonLookup,
+  parsePersonQuery,
+  searchPeopleDirectoryResult
+} from './people'
 import { useMatrixHandleContacts } from './person-handle-contacts'
 import { personHandleText } from './person-handle-line'
 import { useMatrixHandles } from './person-handles'
-import { PERSON_AVATAR, QuietLine } from './person-search'
+import { finishedLookup, PeopleDirectoryNotice, PERSON_AVATAR, QuietLine, retryDeadline, SearchRefusalText } from './person-search'
 import { MatrixProfileAvatar } from './profile-avatar'
 import { useRosterCreateCopy } from './roster-create-copy'
 import { matrixRosterAgentName } from './roster-model'
@@ -87,7 +94,16 @@ export type GroupPickerDraft = ReturnType<typeof useGroupPickerDraft>
 type Lookup =
   | { state: 'idle' }
   | { state: 'searching'; query: string }
-  | { state: 'done'; query: string; result: MatrixPersonLookup }
+  | { state: 'done'; query: string; result: MatrixPersonLookup; retryAt?: number }
+
+/** The directory's name search, apart from the @name lookup: its own query, answer and failure. */
+type DirectoryState =
+  | { state: 'idle' }
+  | { state: 'searching'; query: string }
+  | { state: 'ready'; query: string; results: readonly MatrixPeopleSearchPerson[] }
+  | { state: 'failed'; query: string; reason: MatrixPeopleDirectoryFailure; retryAt?: number }
+
+const NO_CANDIDATES: readonly GroupCandidate[] = []
 
 export interface GroupPickerProps {
   /** Everyone who could be picked (`groupCandidates`). */
@@ -137,15 +153,32 @@ export function GroupPicker({
   const roster = useRosterCreateCopy()
   const { locale, t } = useI18n()
   const [lookup, setLookup] = useState<Lookup>({ state: 'idle' })
-  const [directory, setDirectory] = useState<readonly GroupCandidate[]>([])
+  // The name search's own state and counter, apart from the @name lookup's: neither can
+  // overwrite the other's answer, and a directory failure is said, never shown as no one.
+  const [directoryState, setDirectoryState] = useState<DirectoryState>({ state: 'idle' })
+  const [directoryRetry, setDirectoryRetry] = useState(0)
+  const directoryRetried = useRef(false)
+  const directoryGeneration = useRef(0)
   const generation = useRef(0)
   const mounted = useRef(false)
   const parsed = parsePersonQuery(query)
   const current: Lookup = lookup.state !== 'idle' && lookup.query === query ? lookup : { state: 'idle' }
+  const directoryNow = useMemo<DirectoryState>(
+    () => (directoryState.state !== 'idle' && directoryState.query === query ? directoryState : { state: 'idle' }),
+    [directoryState, query]
+  )
   const scopeKey = `${snapshot.petScope ?? ''}/${snapshot.identity?.userId}/${snapshot.identity?.deviceId}`
   const bridge = typeof window === 'undefined' ? undefined : window.atumMatrix?.aliases
   const peopleBridge = typeof window === 'undefined' ? undefined : window.atumMatrix?.people
   const handles = useMatrixHandles(snapshot.identity?.userId)
+
+  // Any change of text ends the @name lookup in flight (even back to the same text): a newer
+  // generation, so its late answer never picks (or invites) anyone, and no "Searching…" left
+  // behind. In the commit itself, so no answer can land between the render and the reset.
+  useLayoutEffect(() => {
+    generation.current += 1
+    setLookup(current => (current.state === 'idle' ? current : { state: 'idle' }))
+  }, [query])
 
   useEffect(() => {
     mounted.current = true
@@ -157,34 +190,52 @@ export function GroupPicker({
 
   useEffect(() => {
     const text = query.trim()
-    const mine = ++generation.current
+    const mine = ++directoryGeneration.current
+    // Retry asks again at once; typing waits for the pause.
+    const delay = directoryRetried.current ? 0 : 250
+    directoryRetried.current = false
     if (disabled || [...text].length < 2 || !peopleBridge) {
-      setDirectory([])
+      setDirectoryState({ state: 'idle' })
       return
     }
-    setDirectory([])
-    setLookup({ state: 'searching', query })
+    setDirectoryState({ state: 'searching', query })
     const timer = setTimeout(() => {
-      void searchPeopleDirectory(peopleBridge, text).then(results => {
-        if (!mounted.current || generation.current !== mine) {
+      void searchPeopleDirectoryResult(peopleBridge, text).then(result => {
+        if (!mounted.current || directoryGeneration.current !== mine) {
           return
         }
-        const excluded = new Set([
-          snapshot.identity?.userId,
-          ...(snapshot.agents ?? []).map(agent => agent.userId)
-        ].filter((id): id is string => Boolean(id)))
-        setDirectory(results.filter(person => !excluded.has(person.userId)).map(person =>
-          foundCandidate({ userId: person.userId, name: person.name, ...(person.handle ? { handle: person.handle } : {}) }, members)))
-        setLookup({ state: 'idle' })
-      }, () => {
-        if (mounted.current && generation.current === mine) {
-          setDirectory([])
-          setLookup({ state: 'idle' })
-        }
+        setDirectoryState(
+          result.state === 'ready'
+            ? { state: 'ready', query, results: result.results }
+            : {
+                state: 'failed',
+                query,
+                reason: result.reason,
+                ...(result.reason === 'limit' ? retryDeadline(result.retryAfterSeconds) : {})
+              }
+        )
       })
-    }, 250)
+    }, delay)
     return () => clearTimeout(timer)
-  }, [disabled, members, peopleBridge, query, snapshot.agents, snapshot.identity?.userId])
+  }, [directoryRetry, disabled, peopleBridge, query])
+
+  const retryDirectory = () => {
+    directoryRetried.current = true
+    setDirectoryRetry(value => value + 1)
+  }
+
+  // Who the directory found, minus you and your assistants; filtered at render, so a snapshot
+  // or member list that changes never asks the directory again.
+  const ownerId = snapshot.identity?.userId
+  const agents = snapshot.agents
+  const directory = useMemo<readonly GroupCandidate[]>(() => {
+    if (directoryNow.state !== 'ready') {
+      return NO_CANDIDATES
+    }
+    const excluded = new Set([ownerId, ...(agents ?? []).map(agent => agent.userId)].filter((id): id is string => Boolean(id)))
+    return directoryNow.results.filter(person => !excluded.has(person.userId)).map(person =>
+      foundCandidate({ userId: person.userId, name: person.name, ...(person.handle ? { handle: person.handle } : {}) }, members))
+  }, [agents, directoryNow, members, ownerId])
 
   // A person's @handle, once the directory vouched for it, shows under their name and finds them.
   const withHandle = (candidate: GroupCandidate): GroupCandidate =>
@@ -261,7 +312,7 @@ export function GroupPicker({
     setLookup({ state: 'searching', query })
     void lookupPerson(bridge, parsed.handle).then(result => {
       if (mounted.current && generation.current === mine) {
-        setLookup({ state: 'done', query, result })
+        setLookup(finishedLookup(query, result))
         remember(result)
       }
     })
@@ -354,7 +405,9 @@ export function GroupPicker({
         <span aria-atomic aria-live="polite" className="sr-only">
           {query.trim() ? t.atum.roster.results(shown.length) : ''}
         </span>
-        {offerFind && current.state !== 'done' && (
+        {/* A failed @name lookup keeps its row, so Find can be asked again; its failure stays
+            scoped under it, apart from the name search's own notice and Retry below. */}
+        {offerFind && (current.state !== 'done' || current.result.state === 'failed') && (
           <button
             className="atum-row flex min-h-12 w-full items-center gap-3 rounded-(--atum-r-row) px-2 text-left disabled:opacity-45"
             data-group-picker-find
@@ -375,7 +428,17 @@ export function GroupPicker({
             </span>
           </button>
         )}
-        {current.state === 'done' && <LookupAnswer result={current.result} snapshot={snapshot} />}
+        {current.state === 'done' && <LookupAnswer result={current.result} retryAt={current.retryAt} snapshot={snapshot} />}
+        {/* Independent of the @name lookup: when both fail, the name search still says when to
+            try again and keeps its own Retry. */}
+        {directoryNow.state === 'failed' && (
+          <PeopleDirectoryNotice
+            className="px-2 py-1"
+            onRetry={retryDirectory}
+            reason={directoryNow.reason}
+            retryAt={directoryNow.retryAt}
+          />
+        )}
         {assistantsNote && (
           <QuietLine className="px-2 pb-1">
             <span data-group-picker-assistants-note>{copy.assistantsNote}</span>
@@ -426,7 +489,7 @@ export function GroupPicker({
             </ul>
           </section>
         ))}
-        {sections.length === 0 && !offerFind && current.state === 'idle' && (
+        {sections.length === 0 && !offerFind && current.state === 'idle' && directoryNow.state !== 'searching' && directoryNow.state !== 'failed' && (
           <p className="px-2 py-8 text-center text-(length:--atum-t-control) text-(--atum-ink-muted)" role="status">
             {query.trim() ? copy.noMatches : copy.nothingYet}
           </p>
@@ -518,7 +581,15 @@ function PickerRow({
 }
 
 /** What an @name lookup found, when it isn't simply a person now in the list. */
-function LookupAnswer({ result, snapshot }: { result: MatrixPersonLookup; snapshot: MatrixSnapshot }) {
+function LookupAnswer({
+  result,
+  retryAt,
+  snapshot
+}: {
+  result: MatrixPersonLookup
+  retryAt?: number
+  snapshot: MatrixSnapshot
+}) {
   const roster = useRosterCreateCopy()
   const { t } = useI18n()
 
@@ -528,15 +599,11 @@ function LookupAnswer({ result, snapshot }: { result: MatrixPersonLookup; snapsh
 
   if (result.state === 'failed') {
     return (
-      <NoticeBand role="status" tone={result.reason === 'limit' ? 'notice' : 'failure'}>
-        {result.reason === 'limit'
-          ? result.retryAfterSeconds
-            ? roster.rateLimited(result.retryAfterSeconds)
-            : roster.rateLimitedSoon
-          : result.reason === 'signedOut'
-            ? roster.signedOut
-            : roster.searchFailed}
-      </NoticeBand>
+      <div className="px-2 py-1" data-group-picker-find-failed={result.reason}>
+        <NoticeBand role="status" tone={result.reason === 'limit' ? 'notice' : 'failure'}>
+          <SearchRefusalText reason={result.reason} retryAt={retryAt} />
+        </NoticeBand>
+      </div>
     )
   }
 

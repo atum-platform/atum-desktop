@@ -1,4 +1,8 @@
+import { MatrixError } from 'matrix-js-sdk'
 import { describe, expect, it, vi } from 'vitest'
+
+import { matrixPeopleSearchFailureCode } from '../../shared/matrix-people-search'
+import { matrixSdkCommandError, matrixSdkErrorPayload } from '../../src/matrix/sdk-error-code'
 
 import { handleMatrixPeoplePrivacy, handleMatrixPeopleSearch } from './main-people-search'
 
@@ -75,5 +79,48 @@ describe('people search IPC', () => {
     const context = fixture()
     await expect(handleMatrixPeoplePrivacy({}, context)).resolves.toEqual({ ok: true, enabled: true })
     await expect(handleMatrixPeoplePrivacy({ enabled: false }, context)).resolves.toEqual({ ok: true, enabled: false })
+  })
+
+  it.each([
+    [
+      'a native 429 M_LIMIT_EXCEEDED keeps its rate limit and retry delay',
+      new MatrixError({ errcode: 'M_LIMIT_EXCEEDED', error: 'Too Many Requests', retry_after_ms: 30_000 }, 429),
+      'matrix_people_search_limit:retry_after_ms=30000',
+      { ok: false, error: 'limit', retryAfterSeconds: 30 }
+    ],
+    [
+      'a native 401 M_UNKNOWN_TOKEN keeps its expired-session recovery',
+      new MatrixError({ errcode: 'M_UNKNOWN_TOKEN', error: 'Invalid access token passed.' }, 401),
+      'matrix_people_search_authentication',
+      { ok: false, error: 'authentication' }
+    ],
+    [
+      'any other homeserver failure is unavailable',
+      new MatrixError({ errcode: 'M_UNKNOWN', error: 'Internal error' }, 500),
+      'matrix_people_search_unavailable',
+      { ok: false, error: 'unavailable' }
+    ]
+  ])('%s across SDK → host seam → main', async (_name, failure, wire, refusal) => {
+    // What searchMatrixPeople throws for this homeserver failure (asserted in people-search-sdk.test.ts).
+    const thrown = new Error(matrixPeopleSearchFailureCode(failure))
+    // What the SDK host serves, structurally cloned across the process boundary, then rehydrated.
+    const payload = structuredClone(matrixSdkErrorPayload(thrown))
+    expect(payload).toBe(wire)
+    const context = fixture()
+    context.sdk.mockRejectedValue(matrixSdkCommandError(payload))
+
+    await expect(handleMatrixPeopleSearch({ query: 'lan', limit: 20 }, context)).resolves.toEqual(refusal)
+  })
+
+  it('still returns an exact public handle when the native directory is rate limited', async () => {
+    const context = fixture()
+    context.alias.mockResolvedValue({
+      kind: 'lookup', handle: 'poon', state: 'assigned', principalKind: 'human', matrixUser: '@user-opaque:test'
+    } as never)
+    context.sdk.mockRejectedValue(matrixSdkCommandError('matrix_people_search_limit:retry_after_ms=30000'))
+
+    await expect(handleMatrixPeopleSearch({ query: 'poon', limit: 20 }, context)).resolves.toMatchObject({
+      ok: true, value: { results: [{ userId: '@user-opaque:test', handle: 'poon' }] }
+    })
   })
 })

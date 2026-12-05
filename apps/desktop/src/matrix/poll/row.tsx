@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 
 import type { MatrixPoll, MatrixPollCommand } from '../../../shared/matrix-rich-content'
+import { useRichContentCopy } from '../rich-content-copy'
 import { runMatrixCommand } from '../text-document-actions'
 
 export function MatrixPollRow({ eventId, roomId, poll, readOnly }: {
@@ -11,8 +12,10 @@ export function MatrixPollRow({ eventId, roomId, poll, readOnly }: {
   poll: MatrixPoll
   readOnly: boolean
 }) {
+  const copy = useRichContentCopy()
   const [pending, setPending] = useState(false)
-  const [fault, setFault] = useState('')
+  // Which failure to show, not its words: the words follow the language even after it changes.
+  const [fault, setFault] = useState<'' | 'load' | 'update'>('')
   const [retry, setRetry] = useState(0)
   const ready = poll.ready
 
@@ -24,7 +27,7 @@ export function MatrixPollRow({ eventId, roomId, poll, readOnly }: {
     let current = true
     void runMatrixCommand({ kind: 'pollRead', roomId, eventId }).catch(() => {
       if (current) {
-        setFault('Could not load poll.')
+        setFault('load')
       }
     })
 
@@ -40,7 +43,7 @@ export function MatrixPollRow({ eventId, roomId, poll, readOnly }: {
     try {
       await runMatrixCommand(action)
     } catch {
-      setFault('Could not update poll. Try again.')
+      setFault('update')
     } finally {
       setPending(false)
     }
@@ -75,23 +78,23 @@ export function MatrixPollRow({ eventId, roomId, poll, readOnly }: {
             >
               <span className="min-w-0 break-words">{answer.text}</span>
               {answer.votes !== undefined && (
-                <span className="shrink-0 text-xs">{answer.votes} {answer.votes === 1 ? 'vote' : 'votes'}</span>
+                <span className="shrink-0 text-xs">{copy.votes(answer.votes)}</span>
               )}
             </button>
           )
         })}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-(--ak-ink-3)">
-        {poll.ended ? <span>Poll closed</span> : poll.undisclosed ? <span>Results appear when closed</span> : null}
+        {poll.ended ? <span>{copy.pollClosed}</span> : poll.undisclosed ? <span>{copy.pollResultsWhenClosed}</span> : null}
         {!readOnly && poll.canEnd && (
           <Button disabled={pending} onClick={() => void submit({ kind: 'pollEnd', roomId, eventId })} size="sm" type="button" variant="text">
-            End poll
+            {copy.endPoll}
           </Button>
         )}
-        {fault && <span role="status">{fault}</span>}
+        {fault && <span role="status">{fault === 'load' ? copy.pollLoadFailed : copy.pollUpdateFailed}</span>}
         {fault && !ready && (
           <Button onClick={() => { setFault(''); setRetry(value => value + 1) }} size="sm" type="button" variant="text">
-            Try again
+            {copy.tryAgain}
           </Button>
         )}
       </div>

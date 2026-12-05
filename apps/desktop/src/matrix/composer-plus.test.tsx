@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { I18nProvider } from '@/i18n'
 import { $betaFeatures } from '@/store/beta-features'
 
 import {
@@ -9,6 +10,7 @@ import {
   composerPlusKinds,
   ComposerPlusMenu
 } from './composer-plus'
+import { richContentCopy } from './rich-content-copy'
 
 // A beta account sees every entry; the public state has its own block below.
 beforeEach(() => $betaFeatures.set({ profile: 'plus-test', granted: true }))
@@ -120,6 +122,36 @@ describe('the composer plus menu', () => {
     renderMenu({ photos: false, files: false, routines: false, skills: false })
 
     expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+  })
+})
+
+describe('polls and places', () => {
+  it.each(['en', 'vi'] as const)('offers them in %s when the chat has them, and runs each', async locale => {
+    const copy = richContentCopy(locale)
+    const onAction = vi.fn()
+    render(
+      <I18nProvider configClient={null} initialLocale={locale}>
+        <ComposerPlusMenu
+          availability={{ photos: false, files: false, poll: true, location: true, routines: false, skills: false }}
+          onAction={onAction}
+        />
+      </I18nProvider>
+    )
+    openMenu(screen.getByRole('button'))
+
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual([copy.createPoll, copy.shareLocation])
+
+    const place = within(menu).getByRole('menuitem', { name: copy.shareLocation })
+    fireEvent.pointerDown(place)
+    fireEvent.pointerUp(place)
+    fireEvent.click(place)
+    expect(onAction).toHaveBeenCalledExactlyOnceWith('location')
+  })
+
+  it('keeps the English words for English and none of them in Vietnamese', () => {
+    expect([richContentCopy('en').createPoll, richContentCopy('en').shareLocation]).toEqual(['Create poll', 'Share a place'])
+    expect([richContentCopy('vi').createPoll, richContentCopy('vi').shareLocation]).toEqual(['Tạo bình chọn', 'Chia sẻ địa điểm'])
   })
 })
 
