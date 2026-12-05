@@ -42,6 +42,40 @@ describe('the crypto store’s word on a plain room', () => {
     expect(encrypted.isEncryptionEnabledInRoom).not.toHaveBeenCalled()
   })
 
+  it('rechecks synced room encryption after the crypto-store promise resolves when m.room.encryption arrives mid-await', async () => {
+    let syncedEncrypted = false
+    let resolveStore!: (encrypted: boolean) => void
+
+    const room = {
+      roomId: '!race:test',
+      hasEncryptionStateEvent: () => syncedEncrypted
+    }
+
+    const client = {
+      getCrypto: () => ({
+        isEncryptionEnabledInRoom: vi.fn(
+          () =>
+            new Promise<boolean>(resolve => {
+              resolveStore = resolve
+            })
+        )
+      })
+    } as unknown as Pick<MatrixClient, 'getCrypto'>
+
+    const pendingAnswer = plainRoomAnswer(client, room)
+    syncedEncrypted = true
+    resolveStore(false)
+
+    await expect(pendingAnswer).resolves.toBe(false)
+
+    syncedEncrypted = false
+    const pendingConfirmed = confirmedPlainRoom(client, room)
+    syncedEncrypted = true
+    resolveStore(false)
+
+    await expect(pendingConfirmed).resolves.toBe(false)
+  })
+
   it('has no answer without crypto or on an error, which counts as encrypted', async () => {
     const failing = fixture('plain', async () => {
       throw new Error('store unavailable')

@@ -32,7 +32,14 @@ import {
   normalizeMatrixStatusText,
   validMatrixStatusInput
 } from '../../shared/matrix-presence'
-import { matrixGeoPoint, matrixVoiceNote, matrixVoiceTranscriptionProvider } from '../../shared/matrix-rich-content'
+import {
+  matrixAttachMedia,
+  matrixGeoPoint,
+  matrixMediaFilenameForMime,
+  matrixVoiceNote,
+  matrixVoiceTranscriptionProvider,
+  sniffMatrixMediaMime
+} from '../../shared/matrix-rich-content'
 import {
   MATRIX_ROOM_SHARED_MAX_ITEMS,
   MATRIX_ROOM_SHARED_SECTIONS,
@@ -73,6 +80,16 @@ export function requireMatrixCaller(event: SenderEvent, expected: Caller | undef
   ) {
     throw new Error('matrix_ipc_denied')
   }
+}
+
+/** Sanitizes a downloaded Matrix attachment's Save dialog filename and aligns its extension with the actual bytes. */
+export function matrixSaveDialogFilename(name: string, bytes: Uint8Array): string {
+  const sanitized = name.replace(/[\\/]|\p{Cc}/gu, '_') || 'attachment'
+  const sniffed = sniffMatrixMediaMime(bytes)
+
+  return sniffed
+    ? matrixMediaFilenameForMime(sanitized, sniffed, { replaceOnlyKnownMediaExt: true })
+    : sanitized
 }
 
 /** An overlay names no agent, position, room or file; main owns all authority. */
@@ -947,12 +964,17 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
     case 'attach': {
       const voiceNote = matrixVoiceNote(row.voiceNote)
       const transcriptionProvider = matrixVoiceTranscriptionProvider(row.transcriptionProvider)
+      const media = matrixAttachMedia(row.media)
 
       if (row.voiceNote !== undefined && (!voiceNote || row.threadRootId !== undefined)) {
         throw new Error('matrix_command_invalid')
       }
 
       if (row.transcriptionProvider !== undefined && (!voiceNote || !transcriptionProvider)) {
+        throw new Error('matrix_command_invalid')
+      }
+
+      if (row.media !== undefined && (!media || voiceNote)) {
         throw new Error('matrix_command_invalid')
       }
 
@@ -973,6 +995,7 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
             ? row.contentType
             : 'application/octet-stream',
         bytes: row.bytes,
+        ...(media ? { media } : {}),
         ...(voiceNote ? { voiceNote } : {}),
         ...(transcriptionProvider ? { transcriptionProvider } : {}),
         ...(row.threadRootId === undefined ? {} : { threadRootId: text('threadRootId', 1024, '$') }),
@@ -1015,7 +1038,16 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
     }
 
     case 'roomSharedThumbnail':
-      return { kind: 'roomSharedThumbnail', roomId: roomId(), eventId: text('eventId', 1024, '$') }
+      if (row.thumbnailOnly !== undefined && row.thumbnailOnly !== true) {
+        throw new Error('matrix_command_invalid')
+      }
+
+      return {
+        kind: 'roomSharedThumbnail',
+        roomId: roomId(),
+        eventId: text('eventId', 1024, '$'),
+        ...(row.thumbnailOnly === true ? { thumbnailOnly: true as const } : {})
+      }
 
     // A local echo's id (`~` + room + transaction), never a server event: the SDK re-checks it
     // is this account's own unsent message before it sends or drops anything.

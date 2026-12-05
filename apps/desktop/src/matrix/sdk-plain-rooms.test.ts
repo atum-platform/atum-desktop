@@ -850,6 +850,477 @@ describe('sending a file', () => {
     expect(server.upload).not.toHaveBeenCalled()
   })
 
+  it('uploads plain m.image and m.video with thumbnails and info in a plain chat and downloads them inline', async () => {
+    const f = await sdkFor(owner, client => holdRoom(client, '!room:test'))
+    const server = homeserver(f.client)
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02])
+    const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x03, 0x04])
+    const videoBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])
+
+    const imageEventId = (await f.sdk.command({
+      kind: 'attach',
+      roomId: '!room:test',
+      name: 'sunset.jpg',
+      contentType: 'image/jpeg',
+      bytes: jpegBytes,
+      media: {
+        kind: 'image',
+        mimeType: 'image/jpeg',
+        width: 2560,
+        height: 1440,
+        thumbnail: { bytes: thumbBytes, mimeType: 'image/jpeg', width: 800, height: 450 }
+      }
+    })) as string
+
+    expect(server.send.mock.calls[0]![2]).toEqual({
+      msgtype: 'm.image',
+      body: 'sunset.jpg',
+      filename: 'sunset.jpg',
+      url: 'mxc://test/media1',
+      info: {
+        mimetype: 'image/jpeg',
+        size: jpegBytes.byteLength,
+        w: 2560,
+        h: 1440,
+        thumbnail_url: 'mxc://test/media2',
+        thumbnail_info: { mimetype: 'image/jpeg', size: thumbBytes.byteLength, w: 800, h: 450 }
+      }
+    })
+    expect(server.media.get('mxc://test/media1')).toEqual(jpegBytes)
+    expect(server.media.get('mxc://test/media2')).toEqual(thumbBytes)
+    await expect(
+      f.sdk.command({ kind: 'download', roomId: '!room:test', eventId: imageEventId, inline: true })
+    ).resolves.toEqual({ name: 'sunset.jpg', bytes: jpegBytes })
+
+    const videoEventId = (await f.sdk.command({
+      kind: 'attach',
+      roomId: '!room:test',
+      name: 'clip.mp4',
+      contentType: 'video/mp4',
+      bytes: videoBytes,
+      media: {
+        kind: 'video',
+        mimeType: 'video/mp4',
+        width: 1920,
+        height: 1080,
+        duration: 8500,
+        thumbnail: { bytes: thumbBytes, mimeType: 'image/jpeg', width: 800, height: 450 }
+      }
+    })) as string
+
+    expect(server.send.mock.calls[1]![2]).toEqual({
+      msgtype: 'm.video',
+      body: 'clip.mp4',
+      filename: 'clip.mp4',
+      url: 'mxc://test/media3',
+      info: {
+        mimetype: 'video/mp4',
+        size: videoBytes.byteLength,
+        w: 1920,
+        h: 1080,
+        duration: 8500,
+        thumbnail_url: 'mxc://test/media4',
+        thumbnail_info: { mimetype: 'image/jpeg', size: thumbBytes.byteLength, w: 800, h: 450 }
+      }
+    })
+    await expect(
+      f.sdk.command({ kind: 'download', roomId: '!room:test', eventId: videoEventId, inline: true })
+    ).resolves.toEqual({ name: 'clip.mp4', bytes: videoBytes })
+  })
+
+  it.each([
+    {
+      label: 'image',
+      name: 'secret.jpg',
+      payload: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x11, 0x22, 0x33]),
+      media: {
+        kind: 'image' as const,
+        mimeType: 'image/jpeg',
+        width: 1600,
+        height: 900
+      },
+      expectedMsgtype: 'm.image'
+    },
+    {
+      label: 'video',
+      name: 'secret.mp4',
+      payload: new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]),
+      media: {
+        kind: 'video' as const,
+        mimeType: 'video/mp4',
+        width: 1280,
+        height: 720,
+        duration: 3200
+      },
+      expectedMsgtype: 'm.video'
+    }
+  ])(
+    'encrypts both payload and thumbnail for $label in an encrypted room and round-trips inline download + roomSharedThumbnail',
+    async ({ name, payload, media, expectedMsgtype }) => {
+      const f = await sdkFor(owner, client => holdRoom(client, '!enc:test', { encrypted: true }))
+      const server = homeserver(f.client)
+      const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0xaa, 0xbb, 0xcc, 0xdd])
+
+      const sentClearContent = new Map<string, Record<string, unknown>>()
+      server.send.mockImplementation((async (roomId: string, _type: string, content: Record<string, unknown>) => {
+        const eventId = `$enc${sentClearContent.size + 1}`
+        sentClearContent.set(eventId, content)
+
+        return { event_id: eventId }
+      }) as never)
+
+      vi.spyOn(f.client, 'fetchRoomEvent').mockImplementation((async (roomId: string, eventId: string) => ({
+        type: EventType.RoomMessageEncrypted,
+        room_id: roomId,
+        event_id: eventId,
+        sender: owner,
+        origin_server_ts: 1,
+        content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'cipher' }
+      })) as never)
+      vi.spyOn(f.client, 'decryptEventIfNeeded').mockImplementation((async (ev: MatrixEvent) => {
+        const clear = sentClearContent.get(ev.getId()!)
+        if (clear) {
+          ;(ev as unknown as { clearEvent: unknown }).clearEvent = {
+            type: EventType.RoomMessage,
+            content: clear
+          }
+        }
+      }) as never)
+
+      const eventId = (await f.sdk.command({
+        kind: 'attach',
+        roomId: '!enc:test',
+        name,
+        contentType: media.mimeType,
+        bytes: payload,
+        media: {
+          ...media,
+          thumbnail: { bytes: thumbBytes, mimeType: 'image/jpeg', width: 640, height: 360 }
+        }
+      })) as string
+
+      const content = sentClearContent.get(eventId)!
+      const info = content.info as Record<string, unknown>
+      expect(content.msgtype).toBe(expectedMsgtype)
+      expect(content).not.toHaveProperty('url')
+      expect(info).not.toHaveProperty('thumbnail_url')
+      expect(content.file).toMatchObject({ url: 'mxc://test/media1' })
+      expect(info.thumbnail_file).toMatchObject({ url: 'mxc://test/media2' })
+      expect(info.thumbnail_info).toEqual({
+        mimetype: 'image/jpeg',
+        size: thumbBytes.byteLength,
+        w: 640,
+        h: 360
+      })
+
+      // Ciphertext uploaded to homeserver must not equal plaintext bytes.
+      expect(server.media.get('mxc://test/media1')).not.toEqual(payload)
+      expect(server.media.get('mxc://test/media2')).not.toEqual(thumbBytes)
+
+      // Inline download decrypts the main payload.
+      await expect(
+        f.sdk.command({ kind: 'download', roomId: '!enc:test', eventId, inline: true })
+      ).resolves.toEqual({ name, bytes: payload })
+
+      // roomSharedThumbnail decrypts info.thumbnail_file and returns a CSP-safe JPEG data: URL.
+      const thumbDataUrl = (await f.sdk.command({
+        kind: 'roomSharedThumbnail',
+        roomId: '!enc:test',
+        eventId
+      })) as string | null
+      expect(thumbDataUrl).toBe(`data:image/jpeg;base64,${Buffer.from(thumbBytes).toString('base64')}`)
+    }
+  )
+
+  it('keeps inline download blocked for company-file events and generic m.file events', async () => {
+    const f = await sdkFor(owner, client => holdRoom(client, '!room:test'))
+    vi.spyOn(f.client, 'fetchRoomEvent').mockResolvedValueOnce({
+      type: EventType.RoomMessage,
+      room_id: '!room:test',
+      event_id: '$company-img',
+      sender: owner,
+      origin_server_ts: 1,
+      content: {
+        msgtype: 'm.image',
+        body: 'deck.png',
+        url: 'mxc://test/company',
+        'io.atum.company_file': { v: 2, file_id: 'f1' }
+      }
+    } as never)
+
+    await expect(
+      f.sdk.command({ kind: 'download', roomId: '!room:test', eventId: '$company-img', inline: true })
+    ).rejects.toThrow('matrix_file_unavailable')
+
+    vi.spyOn(f.client, 'fetchRoomEvent').mockResolvedValueOnce({
+      type: EventType.RoomMessage,
+      room_id: '!room:test',
+      event_id: '$generic-file',
+      sender: owner,
+      origin_server_ts: 1,
+      content: { msgtype: 'm.file', body: 'notes.txt', url: 'mxc://test/notes' }
+    } as never)
+
+    await expect(
+      f.sdk.command({ kind: 'download', roomId: '!room:test', eventId: '$generic-file', inline: true })
+    ).rejects.toThrow('matrix_file_unavailable')
+  })
+
+  it.each(['before_thumbnail', 'before_send'] as const)(
+    'aborts plaintext media send and restarts encrypted when m.room.encryption arrives %s',
+    async racePoint => {
+      const f = await sdkFor(owner, client => holdRoom(client, '!race:test', { encrypted: false }))
+      const server = homeserver(f.client)
+      const room = f.client.getRoom('!race:test')!
+      const payload = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x12, 0x34, 0x56])
+      const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x78, 0x9a, 0xbc])
+      const activateAtUpload = racePoint === 'before_thumbnail' ? 1 : 2
+      let uploadCalls = 0
+      const uploadedTypes: string[] = []
+
+      const activateEncryption = () => {
+        room.currentState.setStateEvents([
+          new MatrixEvent({
+            type: EventType.RoomEncryption,
+            room_id: '!race:test',
+            state_key: '',
+            sender: owner,
+            content: { algorithm: 'm.megolm.v1.aes-sha2' }
+          })
+        ])
+      }
+
+      server.upload.mockImplementation((async (blob: Blob, options?: { type?: string }) => {
+        uploadCalls += 1
+        uploadedTypes.push(options?.type ?? blob.type)
+        const uri = `mxc://test/media${uploadCalls}`
+        server.media.set(uri, new Uint8Array(await blob.arrayBuffer()))
+
+        if (uploadCalls === activateAtUpload) {
+          activateEncryption()
+        }
+
+        return { content_uri: uri }
+      }) as never)
+
+      await f.sdk.command({
+        kind: 'attach',
+        roomId: '!race:test',
+        name: 'race.jpg',
+        contentType: 'image/jpeg',
+        bytes: payload,
+        media: {
+          kind: 'image',
+          mimeType: 'image/jpeg',
+          width: 1200,
+          height: 800,
+          thumbnail: { bytes: thumbBytes, mimeType: 'image/jpeg', width: 600, height: 400 }
+        }
+      })
+
+      // Plaintext sendEvent must never run; only one encrypted sendEvent may be emitted.
+      expect(server.send).toHaveBeenCalledTimes(1)
+      const sentContent = server.send.mock.calls[0]![2] as unknown as Record<string, unknown>
+      const sentInfo = sentContent.info as Record<string, unknown>
+      expect(sentContent.msgtype).toBe('m.image')
+      expect(sentContent).not.toHaveProperty('url')
+      expect(sentInfo).not.toHaveProperty('thumbnail_url')
+
+      const fileDesc = sentContent.file as { url: string }
+      const thumbDesc = sentInfo.thumbnail_file as { url: string }
+      expect(fileDesc?.url).toMatch(/^mxc:\/\/test\/media\d+$/)
+      expect(thumbDesc?.url).toMatch(/^mxc:\/\/test\/media\d+$/)
+
+      if (racePoint === 'before_thumbnail') {
+        // 1 initial plain main upload + 2 restarted encrypted uploads (never a plain thumbnail upload!).
+        expect(uploadCalls).toBe(3)
+        expect(uploadedTypes).toEqual(['image/jpeg', 'application/octet-stream', 'application/octet-stream'])
+      } else {
+        // 2 initial plain uploads (main + thumb) + 2 restarted encrypted uploads (never a plain sendEvent!).
+        expect(uploadCalls).toBe(4)
+        expect(uploadedTypes).toEqual([
+          'image/jpeg',
+          'image/jpeg',
+          'application/octet-stream',
+          'application/octet-stream'
+        ])
+      }
+
+      // Uploaded ciphertext at the sent descriptors decrypts back to the exact original and thumbnail bytes.
+      const encMain = new EncryptedAttachment(server.media.get(fileDesc.url)!, JSON.stringify(fileDesc))
+      const encThumb = new EncryptedAttachment(server.media.get(thumbDesc.url)!, JSON.stringify(thumbDesc))
+
+      try {
+        expect(Attachment.decrypt(encMain)).toEqual(payload)
+        expect(Attachment.decrypt(encThumb)).toEqual(thumbBytes)
+      } finally {
+        encThumb.free()
+        encMain.free()
+      }
+    }
+  )
+
+  it('never uploads plaintext media when m.room.encryption arrives during the pending crypto-store check', async () => {
+    const f = await sdkFor(owner, client => holdRoom(client, '!store-race:test', { encrypted: false }))
+    const server = homeserver(f.client)
+    const room = f.client.getRoom('!store-race:test')!
+    const payload = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0xaa, 0xbb])
+    const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0xcc, 0xdd])
+    const uploadedTypes: string[] = []
+    let resolveStore!: (encrypted: boolean) => void
+
+    const crypto = f.client.getCrypto()!
+    vi.spyOn(crypto, 'isEncryptionEnabledInRoom').mockImplementationOnce(
+      () =>
+        new Promise<boolean>(resolve => {
+          resolveStore = resolve
+        })
+    )
+
+    server.upload.mockImplementation((async (blob: Blob, options?: { type?: string }) => {
+      uploadedTypes.push(options?.type ?? blob.type)
+      const uri = `mxc://test/media${uploadedTypes.length}`
+      server.media.set(uri, new Uint8Array(await blob.arrayBuffer()))
+
+      return { content_uri: uri }
+    }) as never)
+
+    const pending = f.sdk.command({
+      kind: 'attach',
+      roomId: '!store-race:test',
+      name: 'photo.jpg',
+      contentType: 'image/jpeg',
+      bytes: payload,
+      media: {
+        kind: 'image',
+        mimeType: 'image/jpeg',
+        width: 800,
+        height: 600,
+        thumbnail: { bytes: thumbBytes, mimeType: 'image/jpeg', width: 400, height: 300 }
+      }
+    })
+
+    // Wait until isEncryptionEnabledInRoom has been called, then flip room encryption mid-await.
+    await vi.waitFor(() => expect(resolveStore).toBeTypeOf('function'))
+    room.currentState.setStateEvents([
+      new MatrixEvent({
+        type: EventType.RoomEncryption,
+        room_id: '!store-race:test',
+        state_key: '',
+        sender: owner,
+        content: { algorithm: 'm.megolm.v1.aes-sha2' }
+      })
+    ])
+    resolveStore(false)
+
+    await pending
+
+    // Zero plaintext uploads: both main and thumbnail went straight through encrypted upload.
+    expect(uploadedTypes).toEqual(['application/octet-stream', 'application/octet-stream'])
+    expect(server.send).toHaveBeenCalledTimes(1)
+    const sentContent = server.send.mock.calls[0]![2] as unknown as Record<string, unknown>
+    expect(sentContent).not.toHaveProperty('url')
+    expect((sentContent.info as Record<string, unknown>)).not.toHaveProperty('thumbnail_url')
+    expect(sentContent.file).toMatchObject({ url: 'mxc://test/media1' })
+    expect((sentContent.info as Record<string, unknown>).thumbnail_file).toMatchObject({ url: 'mxc://test/media2' })
+  })
+
+  it.each(['before_thumbnail_upload', 'before_send_event'] as const)(
+    'closes the post-await microtask gap with a synchronous guard right %s',
+    async stage => {
+      const f = await sdkFor(owner, client => holdRoom(client, '!sync-guard:test', { encrypted: false }))
+      const server = homeserver(f.client)
+      const room = f.client.getRoom('!sync-guard:test')!
+      const payload = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x21, 0x22])
+      const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x31, 0x32])
+      const uploadedTypes: string[] = []
+      const armAfterUpload = stage === 'before_thumbnail_upload' ? 1 : 2
+      let armed = false
+      let checksAfterArmed = 0
+
+      const realHasEncryption = room.hasEncryptionStateEvent.bind(room)
+      vi.spyOn(room, 'hasEncryptionStateEvent').mockImplementation(() => {
+        if (armed) {
+          checksAfterArmed += 1
+
+          // Let the 3 checks inside `isStillPlainRoom()` pass (pre-store, post-store, helper return),
+          // then flip room encryption right before the synchronous call-site guard executes.
+          if (checksAfterArmed === 4) {
+            armed = false
+            room.currentState.setStateEvents([
+              new MatrixEvent({
+                type: EventType.RoomEncryption,
+                room_id: '!sync-guard:test',
+                state_key: '',
+                sender: owner,
+                content: { algorithm: 'm.megolm.v1.aes-sha2' }
+              })
+            ])
+          }
+        }
+
+        return realHasEncryption()
+      })
+
+      server.upload.mockImplementation((async (blob: Blob, options?: { type?: string }) => {
+        uploadedTypes.push(options?.type ?? blob.type)
+        const uri = `mxc://test/media${uploadedTypes.length}`
+        server.media.set(uri, new Uint8Array(await blob.arrayBuffer()))
+
+        if (uploadedTypes.length === armAfterUpload) {
+          armed = true
+        }
+
+        return { content_uri: uri }
+      }) as never)
+
+      await f.sdk.command({
+        kind: 'attach',
+        roomId: '!sync-guard:test',
+        name: 'guard.jpg',
+        contentType: 'image/jpeg',
+        bytes: payload,
+        media: {
+          kind: 'image',
+          mimeType: 'image/jpeg',
+          width: 1000,
+          height: 800,
+          thumbnail: { bytes: thumbBytes, mimeType: 'image/jpeg', width: 500, height: 400 }
+        }
+      })
+
+      expect(server.send).toHaveBeenCalledTimes(1)
+      const sentContent = server.send.mock.calls[0]![2] as unknown as Record<string, unknown>
+      const sentInfo = sentContent.info as Record<string, unknown>
+      expect(sentContent).not.toHaveProperty('url')
+      expect(sentInfo).not.toHaveProperty('thumbnail_url')
+
+      if (stage === 'before_thumbnail_upload') {
+        expect(uploadedTypes).toEqual(['image/jpeg', 'application/octet-stream', 'application/octet-stream'])
+      } else {
+        expect(uploadedTypes).toEqual([
+          'image/jpeg',
+          'image/jpeg',
+          'application/octet-stream',
+          'application/octet-stream'
+        ])
+      }
+
+      const fileDesc = sentContent.file as { url: string }
+      const thumbDesc = sentInfo.thumbnail_file as { url: string }
+      const encMain = new EncryptedAttachment(server.media.get(fileDesc.url)!, JSON.stringify(fileDesc))
+      const encThumb = new EncryptedAttachment(server.media.get(thumbDesc.url)!, JSON.stringify(thumbDesc))
+
+      try {
+        expect(Attachment.decrypt(encMain)).toEqual(payload)
+        expect(Attachment.decrypt(encThumb)).toEqual(thumbBytes)
+      } finally {
+        encThumb.free()
+        encMain.free()
+      }
+    }
+  )
+
   it('gates assistant upload with synced, per-provider Matrix account data', async () => {
     const assistant = '@agent:test'
     const roomId = '!assistant:test'

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { APP_VIEW_IPC } from '../../shared/app-view/ipc'
 import { ATUM_MAILBOXES, atumMailLink } from '../../shared/atum-company'
 import { MATRIX_MAX_FILE_BYTES } from '../../shared/matrix'
+import { MATRIX_ROOM_SHARED_THUMBNAIL_MAX_BYTES } from '../../shared/matrix-room-shared'
 
 import { matrixConfigurationKey, parseMatrixConfig } from './config'
 import {
@@ -11,6 +12,7 @@ import {
   matrixExternalLink,
   matrixOpenLink,
   matrixPdfBelowTitlebar,
+  matrixSaveDialogFilename,
   parseMatrixCommand,
   parseMatrixNewSignInDismiss,
   parseMatrixSignInMethod,
@@ -1051,6 +1053,161 @@ describe('Matrix boundary', () => {
     expect(() => parseMatrixCommand({ kind: 'create', name: 'test', invite: ['not an mxid'] })).toThrow()
     expect(() => parseMatrixCommand({ kind: 'select', roomId: 'https://example.test' })).toThrow()
   })
+
+  it('validates attach media metadata, MIME allowlists, dimensions, thumbnail bounds, and voiceNote mutual exclusion', () => {
+    const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
+    const imageMedia = {
+      kind: 'image' as const,
+      mimeType: 'image/jpeg',
+      width: 2560,
+      height: 1440,
+      thumbnail: { bytes: thumbBytes, mimeType: 'image/jpeg' as const, width: 800, height: 450 }
+    }
+
+    expect(
+      parseMatrixCommand({
+        kind: 'attach',
+        roomId: '!r:test',
+        name: 'photo.jpg',
+        contentType: 'image/jpeg',
+        bytes: new Uint8Array([1, 2, 3]),
+        media: imageMedia
+      })
+    ).toEqual({
+      kind: 'attach',
+      roomId: '!r:test',
+      name: 'photo.jpg',
+      contentType: 'image/jpeg',
+      bytes: new Uint8Array([1, 2, 3]),
+      media: imageMedia
+    })
+
+    const videoMedia = {
+      kind: 'video' as const,
+      mimeType: 'video/mp4',
+      width: 1920,
+      height: 1080,
+      duration: 5_000,
+      thumbnail: { bytes: thumbBytes, mimeType: 'image/jpeg' as const, width: 800, height: 450 }
+    }
+
+    expect(
+      parseMatrixCommand({
+        kind: 'attach',
+        roomId: '!r:test',
+        name: 'clip.mp4',
+        contentType: 'video/mp4',
+        bytes: new Uint8Array([1, 2, 3]),
+        media: videoMedia
+      })
+    ).toMatchObject({ kind: 'attach', media: videoMedia })
+
+    // Video without probed metadata/thumbnail (codec fallback) is still valid.
+    expect(
+      parseMatrixCommand({
+        kind: 'attach',
+        roomId: '!r:test',
+        name: 'clip.mov',
+        contentType: 'video/quicktime',
+        bytes: new Uint8Array([1, 2, 3]),
+        media: { kind: 'video', mimeType: 'video/quicktime' }
+      })
+    ).toMatchObject({ kind: 'attach', media: { kind: 'video', mimeType: 'video/quicktime' } })
+
+    // Rejects voiceNote + media together.
+    expect(() =>
+      parseMatrixCommand({
+        kind: 'attach',
+        roomId: '!r:test',
+        name: 'both.jpg',
+        bytes: new Uint8Array([1]),
+        voiceNote: { duration: 1000, waveform: [10] },
+        media: imageMedia
+      })
+    ).toThrow('matrix_command_invalid')
+
+    const invalidMediaCases = [
+      // Disallowed MIME types
+      { kind: 'image', mimeType: 'image/svg+xml', width: 100, height: 100 },
+      { kind: 'image', mimeType: 'text/html', width: 100, height: 100 },
+      { kind: 'image', mimeType: 'video/mp4', width: 100, height: 100 },
+      { kind: 'video', mimeType: 'video/x-matroska', width: 100, height: 100 },
+      { kind: 'video', mimeType: 'image/jpeg', width: 100, height: 100 },
+      // Missing / non-positive / fractional / oversized dimensions
+      { kind: 'image', mimeType: 'image/jpeg' },
+      { kind: 'image', mimeType: 'image/jpeg', width: 0, height: 100 },
+      { kind: 'image', mimeType: 'image/jpeg', width: -10, height: 100 },
+      { kind: 'image', mimeType: 'image/jpeg', width: 100.5, height: 100 },
+      { kind: 'image', mimeType: 'image/jpeg', width: 16_385, height: 100 },
+      { kind: 'video', mimeType: 'video/mp4', width: 100 },
+      { kind: 'video', mimeType: 'video/mp4', width: 100, height: 16_385 },
+      // Invalid duration
+      { kind: 'image', mimeType: 'image/jpeg', width: 100, height: 100, duration: 1000 },
+      { kind: 'video', mimeType: 'video/mp4', duration: -1 },
+      { kind: 'video', mimeType: 'video/mp4', duration: 1.5 },
+      // Invalid / oversized thumbnail
+      {
+        kind: 'image',
+        mimeType: 'image/jpeg',
+        width: 100,
+        height: 100,
+        thumbnail: {
+          bytes: new Uint8Array(MATRIX_ROOM_SHARED_THUMBNAIL_MAX_BYTES + 1),
+          mimeType: 'image/jpeg',
+          width: 100,
+          height: 100
+        }
+      },
+      {
+        kind: 'image',
+        mimeType: 'image/jpeg',
+        width: 100,
+        height: 100,
+        thumbnail: { bytes: new Uint8Array(), mimeType: 'image/jpeg', width: 100, height: 100 }
+      },
+      {
+        kind: 'image',
+        mimeType: 'image/jpeg',
+        width: 100,
+        height: 100,
+        thumbnail: { bytes: thumbBytes, mimeType: 'image/svg+xml', width: 100, height: 100 }
+      },
+      {
+        kind: 'image',
+        mimeType: 'image/jpeg',
+        width: 100,
+        height: 100,
+        thumbnail: { bytes: thumbBytes, mimeType: 'image/jpeg', width: 0, height: 100 }
+      }
+    ]
+
+    for (const badMedia of invalidMediaCases) {
+      expect(() =>
+        parseMatrixCommand({
+          kind: 'attach',
+          roomId: '!r:test',
+          name: 'bad',
+          bytes: new Uint8Array([1]),
+          media: badMedia
+        })
+      ).toThrow('matrix_command_invalid')
+    }
+  })
+
+  it('aligns Desktop Save dialog filenames with sniffed image/video bytes while keeping generic files intact', () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])
+    const mp4 = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
+    const text = new TextEncoder().encode('plain notes')
+
+    expect(matrixSaveDialogFilename('camera.png', jpeg)).toBe('camera.jpg')
+    expect(matrixSaveDialogFilename('camera.jpeg', jpeg)).toBe('camera.jpeg')
+    expect(matrixSaveDialogFilename('sunset', png)).toBe('sunset.png')
+    expect(matrixSaveDialogFilename('clip.mov', mp4)).toBe('clip.mp4')
+    expect(matrixSaveDialogFilename('backup.bin', jpeg)).toBe('backup.bin')
+    expect(matrixSaveDialogFilename('notes.txt', text)).toBe('notes.txt')
+    expect(matrixSaveDialogFilename('photo\x00.png', jpeg)).toBe('photo_.jpg')
+  })
   it('public configuration cannot send credentials to an insecure remote endpoint or silently retarget a vault', () => {
     const config = parseMatrixConfig({
       issuer: 'https://id.example.test',
@@ -1200,6 +1357,14 @@ describe('reading what a chat has shared, for its info panel', () => {
       roomId: '!r:test',
       eventId: '$e'
     })
+    expect(
+      parseMatrixCommand({ kind: 'roomSharedThumbnail', roomId: '!r:test', eventId: '$e', thumbnailOnly: true })
+    ).toEqual({
+      kind: 'roomSharedThumbnail',
+      roomId: '!r:test',
+      eventId: '$e',
+      thumbnailOnly: true
+    })
   })
 
   it('refuses an unknown section, an unbounded limit, a malformed token or a non-event id', () => {
@@ -1209,7 +1374,8 @@ describe('reading what a chat has shared, for its info panel', () => {
       { kind: 'roomShared', roomId: '!r:test', section: 'links', limit: 61 },
       { kind: 'roomShared', roomId: '!r:test', section: 'links', limit: 3, from: 'has space' },
       { kind: 'roomShared', roomId: 'r:test', section: 'links', limit: 3 },
-      { kind: 'roomSharedThumbnail', roomId: '!r:test', eventId: 'e' }
+      { kind: 'roomSharedThumbnail', roomId: '!r:test', eventId: 'e' },
+      { kind: 'roomSharedThumbnail', roomId: '!r:test', eventId: '$e', thumbnailOnly: false }
     ]) {
       expect(() => parseMatrixCommand(invalid)).toThrow('matrix_command_invalid')
     }

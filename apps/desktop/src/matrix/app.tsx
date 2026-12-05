@@ -151,7 +151,7 @@ import {
 } from '../../shared/matrix-notes-self'
 import type { MatrixPageId } from '../../shared/matrix-pages'
 import type { MatrixProfileTarget } from '../../shared/matrix-profile'
-import { matrixHumanVoiceRoom } from '../../shared/matrix-rich-content'
+import { MATRIX_MEDIA_VIDEO_MIME_TYPES, matrixHumanVoiceRoom } from '../../shared/matrix-rich-content'
 import type { MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
 import type { MatrixSavedMessagesSnapshot } from '../../shared/matrix-saved-messages'
 import { isMatrixVerificationPending } from '../../shared/matrix-security'
@@ -417,6 +417,7 @@ import {
   matrixMentionMatch,
   matrixSendMentionsFit
 } from './matrix-mentions'
+import { type PreparedMediaAttachment, prepareImageAttachment, prepareVideoAttachment } from './media-prepare'
 import { MatrixPersonAvatar } from './member-avatar'
 import {
   MatrixDeletedMessage,
@@ -496,6 +497,7 @@ import { useMatrixReadAttention } from './read-attention'
 import { matrixFirstUnreadMessageId } from './read-marker'
 import { matrixReadinessCopy, matrixSetupCooldown } from './readiness-copy'
 import { ResultRecoveryOutcome, useResultRecovery } from './result-recovery'
+import { richContentCopy } from './rich-content-copy'
 import { MatrixRichContentDialog } from './rich-content-dialog'
 import { MatrixRichRow } from './rich-row'
 import {
@@ -1262,7 +1264,9 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   const forwardableKind = message.own || person || (agent && !status && !message.interim && !(message.checkIn && ownAssistant))
 
   const onForward = action?.forward && actionable && forwardableKind && !message.notice && !message.progress &&
-    !message.companyFile && (Boolean(text) || message.attachment) && !(botApi?.photo && !message.attachment)
+    !message.companyFile && (Boolean(text) || message.attachment) && !(botApi?.photo && !message.attachment) &&
+    // Forwarding re-sends only text, files and photos (forward-content.ts refuses `m.video`).
+    message.rich?.kind !== 'video'
     ? () => action.forward?.(message, message.own ? t.dm.you : (name ?? message.sender))
     : undefined
 
@@ -2409,6 +2413,22 @@ function MatrixSendButton({
   )
 }
 
+/** What the Photos picker's file becomes: an inline photo (any picture the window can decode, re-encoded
+ * without its metadata) or video (the formats other Matrix apps play). Anything else goes as a file. */
+function stagedMediaKind(file: File): 'image' | 'video' | undefined {
+  const type = file.type.split(';', 1)[0]!.trim().toLowerCase()
+
+  if (type.startsWith('image/') && type !== 'image/svg+xml') {
+    return 'image'
+  }
+
+  if ((MATRIX_MEDIA_VIDEO_MIME_TYPES as readonly string[]).includes(type) || (!type && /\.(mp4|m4v|webm|mov)$/i.test(file.name))) {
+    return 'video'
+  }
+
+  return undefined
+}
+
 function MatrixComposer({
   assistantName,
   bind,
@@ -2579,6 +2599,14 @@ function MatrixComposer({
   // A chosen file waits in the box as a chip until Send; it goes first, as its own message.
   const [staged, setStaged] = useState<File | null>(null)
   const [fileTooLarge, setFileTooLarge] = useState(false)
+  // A photo or video from the Photos picker is prepared before it can go (metadata stripped, resized, a
+  // thumbnail made): Send waits while that runs, and one that can't be read is said, never sent raw.
+  const [stagedMedia, setStagedMedia] = useState<{ file: File; prepared?: PreparedMediaAttachment } | null>(null)
+  const [mediaUnreadable, setMediaUnreadable] = useState(false)
+  // The one preparation in flight. Replacing or removing the file, switching rooms or closing the box aborts it,
+  // so a quick run of large pictures never decodes two at once.
+  const preparing = useRef<AbortController | null>(null)
+  const preparingMedia = Boolean(staged && stagedMedia?.file === staged && !stagedMedia.prepared)
   // Answering one message or changing one of yours (launch night): a bar above the input.
   const [mode, setMode] = useState<MatrixComposerMode | null>(null)
 
@@ -2716,10 +2744,81 @@ function MatrixComposer({
       return
     }
 
+    preparing.current?.abort()
+    preparing.current = null
+    setStagedMedia(null)
+    setMediaUnreadable(false)
     setFileTooLarge(file.size > MATRIX_MAX_FILE_BYTES)
     setStaged(file.size > MATRIX_MAX_FILE_BYTES ? null : file)
     input.current?.focus({ preventScroll: true })
   }, [])
+
+  // The Photos picker: a photo or video outside Team Space is prepared as inline media. Team Space keeps its
+  // Company Drive file path (the main process sends every attachment there), and other files stage as files.
+  const stagePhotoOrVideo = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    const kind = file && !teamSpaceBox ? stagedMediaKind(file) : undefined
+
+    if (!file || !kind) {
+      stageAttachment(event)
+
+      return
+    }
+
+    event.target.value = ''
+    preparing.current?.abort()
+    const controller = new AbortController()
+    preparing.current = controller
+    setMediaUnreadable(false)
+    setFileTooLarge(false)
+    setStaged(file)
+    setStagedMedia({ file })
+    input.current?.focus({ preventScroll: true })
+
+    const { signal } = controller
+
+    void (kind === 'image' ? prepareImageAttachment(file, { signal }) : prepareVideoAttachment(file, { signal })).then(
+      prepared => {
+        if (preparing.current !== controller) {
+          return
+        }
+
+        preparing.current = null
+        // A readable video whose codec this window can't play goes as an ordinary file, never as an inline video
+        // nobody here could watch.
+        setStagedMedia(prepared.fallbackFile || !prepared.media ? null : { file, prepared })
+      },
+      (error: unknown) => {
+        // Aborted: replaced, removed, another room, or the box closed. Whatever is still waiting on it goes, silently.
+        if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+          setStagedMedia(current => (current?.file === file ? null : current))
+          setStaged(current => (current === file ? null : current))
+
+          return
+        }
+
+        if (preparing.current !== controller) {
+          return
+        }
+
+        preparing.current = null
+        setStagedMedia(null)
+        setStaged(current => (current === file ? null : current))
+
+        if (error instanceof Error && error.message === 'matrix_file_invalid') {
+          setFileTooLarge(true)
+        } else {
+          setMediaUnreadable(true)
+        }
+      }
+    )
+  }, [stageAttachment, teamSpaceBox])
+
+  // A preparation never outlives its room or its box.
+  useEffect(() => () => {
+    preparing.current?.abort()
+    preparing.current = null
+  }, [room.id])
 
   const updateDraftText = useCallback(
     (text: string, persist = true, sync = persist) => {
@@ -3260,6 +3359,15 @@ function MatrixComposer({
       return false
     }
 
+    // A staged photo or video still being prepared: nothing goes yet (Send is off meanwhile); the words stay.
+    if (file && stagedMedia?.file === file && !stagedMedia.prepared) {
+      if (body.trim() && !composer.current?.getState().text.trim()) {
+        composer.current?.setText(body)
+      }
+
+      return false
+    }
+
     // The channel's state is not known yet: nothing is posted. The words stay in the box; no error is raised.
     if (channelUnknown) {
       if (body.trim() && !composer.current?.getState().text.trim()) {
@@ -3435,16 +3543,21 @@ function MatrixComposer({
 
     try {
       if (file) {
+        // A prepared photo or video goes as inline media (never in Team Space, whose files take the Company Drive path).
+        const prepared = !teamSpaceBox && stagedMedia?.file === file ? stagedMedia.prepared : undefined
+
         await runMatrixCommand({
           kind: 'attach',
           roomId: room.id,
-          name: file.name,
-          contentType: file.type || 'application/octet-stream',
-          bytes: new Uint8Array(await file.arrayBuffer()),
+          name: prepared?.name ?? file.name,
+          contentType: prepared?.contentType ?? (file.type || 'application/octet-stream'),
+          bytes: prepared?.bytes ?? new Uint8Array(await file.arrayBuffer()),
+          ...(prepared?.media ? { media: prepared.media } : {}),
           ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
         })
         attached = true
         setStaged(current => (current === file ? null : current))
+        setStagedMedia(current => (current?.file === file ? null : current))
 
         if (!body.trim()) {
           onSent?.()
@@ -4355,7 +4468,7 @@ function MatrixComposer({
                     <MatrixVoiceStart start={() => void voiceNote.start()} />
                   )}
                   <MatrixSendButton
-                    disabled={disabled || paused || sending}
+                    disabled={disabled || paused || sending || preparingMedia}
                     editing={mode?.kind === 'edit'}
                     file={Boolean(staged) && mode?.kind !== 'edit'}
                     label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
@@ -4486,7 +4599,8 @@ function MatrixComposer({
                   !event.currentTarget.value.trim() &&
                   !paused &&
                   !disabled &&
-                  !sending
+                  !sending &&
+                  !preparingMedia
                 ) {
                   event.preventDefault()
                   void sendMessage('', staged).catch(() => {})
@@ -4569,11 +4683,11 @@ function MatrixComposer({
               <>
                 <ComposerPlusMenu availability={plusAvailability} disabled={disabled} onAction={runComposerPlus} />
                 <input
-                  accept="image/*"
+                  accept="image/*,video/*"
                   aria-label={copy.attachPhotos}
                   className="sr-only"
                   disabled={disabled || Boolean(recipient) || attachClosed}
-                  onChange={stageAttachment}
+                  onChange={stagePhotoOrVideo}
                   ref={photoInput}
                   tabIndex={-1}
                   type="file"
@@ -4674,28 +4788,55 @@ function MatrixComposer({
                   />
                 )}
                 {staged && (
-                  <div className="px-1 pt-1" data-matrix-staged-file>
-                    <MatrixFileCard
-                      action={
-                        <Tip label={chat.removeFile(staged.name)}>
-                          <Button
-                            aria-label={chat.removeFile(staged.name)}
-                            disabled={sending}
-                            onClick={() => {
-                              setStaged(null)
-                              input.current?.focus({ preventScroll: true })
-                            }}
-                            size="icon-sm"
-                            type="button"
-                            variant="ghost"
-                          >
-                            <X aria-hidden />
-                          </Button>
-                        </Tip>
-                      }
-                      name={staged.name}
-                      size={staged.size}
-                    />
+                  <div className="flex flex-col gap-1 px-1 pt-1" data-matrix-staged-file>
+                    <div className="flex items-center gap-2">
+                      {/* The staged photo's or video's thumbnail: a `data:` URL, as the window's CSP paints no `blob:` image. */}
+                      {stagedMedia?.file === staged && (
+                        stagedMedia.prepared?.previewUrl ? (
+                          <img
+                            alt=""
+                            className="size-12 shrink-0 rounded-(--ak-r-md) border border-(--atum-border) object-cover"
+                            data-matrix-staged-preview
+                            src={stagedMedia.prepared.previewUrl}
+                          />
+                        ) : stagedMedia.prepared ? null : (
+                          <span
+                            aria-hidden
+                            className="block size-12 shrink-0 animate-pulse rounded-(--ak-r-md) bg-(--atum-sunk)"
+                            data-matrix-staged-preview="preparing"
+                          />
+                        )
+                      )}
+                      <MatrixFileCard
+                        action={
+                          <Tip label={chat.removeFile(staged.name)}>
+                            <Button
+                              aria-label={chat.removeFile(staged.name)}
+                              disabled={sending}
+                              onClick={() => {
+                                preparing.current?.abort()
+                                preparing.current = null
+                                setStaged(null)
+                                setStagedMedia(null)
+                                input.current?.focus({ preventScroll: true })
+                              }}
+                              size="icon-sm"
+                              type="button"
+                              variant="ghost"
+                            >
+                              <X aria-hidden />
+                            </Button>
+                          </Tip>
+                        }
+                        name={staged.name}
+                        size={(stagedMedia?.file === staged ? stagedMedia.prepared?.bytes.byteLength : undefined) ?? staged.size}
+                      />
+                    </div>
+                    {preparingMedia && (
+                      <span className="px-1 text-xs text-(--atum-ink-muted)" data-matrix-preparing-media role="status">
+                        {richContentCopy(locale).preparingMedia}
+                      </span>
+                    )}
                   </div>
                 )}
               </>
@@ -4731,6 +4872,15 @@ function MatrixComposer({
           role="alert"
         >
           {copy.fileTooLarge}
+        </p>
+      )}
+      {mediaUnreadable && (
+        <p
+          className="mx-auto w-[min(var(--composer-width),calc(100%-2rem))] px-3 pb-2 text-xs text-(--atum-danger)"
+          data-matrix-media-unreadable
+          role="status"
+        >
+          {richContentCopy(locale).mediaUnreadable}
         </p>
       )}
       {result && (

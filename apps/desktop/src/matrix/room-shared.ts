@@ -195,7 +195,8 @@ function dataUrl(bytes: Uint8Array): string | null {
 export async function readMatrixRoomSharedThumbnail(
   client: SharedClient,
   content: IContent,
-  plain: boolean
+  plain: boolean,
+  options: { thumbnailOnly?: boolean } = {}
 ): Promise<string | null> {
   const msgtype = content.msgtype
   const info = content.info && typeof content.info === 'object' ? (content.info as Record<string, unknown>) : {}
@@ -225,6 +226,10 @@ export async function readMatrixRoomSharedThumbnail(
   }
 
   if (file) {
+    if (options.thumbnailOnly) {
+      return null
+    }
+
     const size = Number(info.size)
     const parts = mxcParts(file.url)
 
@@ -239,6 +244,22 @@ export async function readMatrixRoomSharedThumbnail(
 
   if (!plain) {
     return null
+  }
+
+  if (msgtype === 'm.image' && info.thumbnail_url) {
+    try {
+      const thumbnail = await readMatrixPlainThumbnail(client, info.thumbnail_url)
+
+      if (thumbnail) {
+        return thumbnail
+      }
+    } catch {
+      /* Fall back to homeserver-scaled original when sender thumbnail_url fails. */
+    }
+
+    if (info.thumbnail_url === content.url) {
+      return null
+    }
   }
 
   return readMatrixPlainThumbnail(client, msgtype === 'm.image' ? content.url : info.thumbnail_url)
