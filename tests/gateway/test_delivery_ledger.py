@@ -1247,3 +1247,97 @@ class TestSessionAuthorityDrainWalHaltResilience:
             assert not authority.waiters
         finally:
             db.close()
+
+    @pytest.mark.asyncio
+    async def test_drain_fails_steered_waiter_when_publish_transfers_raises_operational_error(
+        self, tmp_path, monkeypatch
+    ):
+        """Sol R1 P1: if get_session_admission raises inside publish_transfers() during _drain's
+        finally block, every unresolved transfer admission_id must have its waiter (and any Bot
+        reply watcher) failed and cleaned from _admission_sessions / waiters / native_waiters."""
+        import asyncio
+        from gateway import session_bot, session_queued_controls as sqc
+        from hermes_state_runtime import admit_session_input, claim_session_input, steer_session_input
+
+        authority, ref, _live, _row, db = self._make_authority(tmp_path / "publish_transfers_err")
+        try:
+            claimed = claim_session_input(db, epoch=authority.epoch, session_id="sess-1")
+            steer_row_1 = admit_session_input(
+                db,
+                epoch=authority.epoch,
+                principal_id="messaging:owner",
+                session_id="sess-1",
+                request_id="req-steer-1",
+                payload={"text": "first steer"},
+            )
+            steer_row_2 = admit_session_input(
+                db,
+                epoch=authority.epoch,
+                principal_id="bot:peer",
+                session_id="sess-1",
+                request_id="req-steer-2",
+                payload={"text": "second bot steer"},
+            )
+            for srow in (steer_row_1, steer_row_2):
+                steered, fresh = steer_session_input(
+                    db,
+                    epoch=authority.epoch,
+                    admission_id=srow["admission_id"],
+                    generation=claimed["generation"],
+                )
+                assert fresh and steered["status"] == "terminal" and steered["outcome"] == "steering"
+
+            active_aid = claimed["admission_id"]
+            steer_aid_1 = steer_row_1["admission_id"]
+            steer_aid_2 = steer_row_2["admission_id"]
+
+            active_waiter = asyncio.get_running_loop().create_future()
+            steer_waiter_1 = asyncio.get_running_loop().create_future()
+            authority.waiters[active_aid] = active_waiter
+            authority.waiters[steer_aid_1] = steer_waiter_1
+            authority.native_waiters.add(steer_aid_1)
+
+            async def noop_record_reply(_auth, _home, _key, fut):
+                try:
+                    await fut
+                except Exception:
+                    pass
+
+            monkeypatch.setattr(session_bot, "_record_reply", noop_record_reply)
+            session_bot._watch_reply(authority, tmp_path, "deliv-steer-bot", steer_aid_2)
+            steer_waiter_2 = authority.waiters[steer_aid_2]
+
+            authority.steer_transfers["sess-1"] = (
+                claimed["generation"],
+                {steer_aid_1: True, steer_aid_2: True},
+            )
+
+            # First claim runs the claimed turn; second claim returns idle so _drain exits cleanly.
+            claims = iter([(claimed, claimed), None])
+            monkeypatch.setattr(
+                authority, "_claim_with_retry", AsyncMock(side_effect=lambda *_a, **_kw: next(claims))
+            )
+            monkeypatch.setattr(authority, "_execute_claimed", AsyncMock(return_value=("reply", "completed")))
+
+            def fail_get_admission(*_a, **_kw):
+                raise sqlite3.OperationalError("disk I/O error during transfer read")
+
+            monkeypatch.setattr(sqc, "get_session_admission", fail_get_admission)
+
+            await asyncio.wait_for(authority._drain(ref), timeout=2.0)
+
+            assert active_waiter.done() and active_waiter.result() == "reply"
+            for aid, waiter in ((steer_aid_1, steer_waiter_1), (steer_aid_2, steer_waiter_2)):
+                assert waiter.done()
+                with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+                    waiter.result()
+                assert aid not in authority.waiters
+                assert aid not in authority.native_waiters
+                assert aid not in authority._admission_sessions
+            assert "sess-1" not in authority.steer_transfers
+
+            tasks = list(getattr(authority, "_bot_receipt_tasks", ()))
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            db.close()

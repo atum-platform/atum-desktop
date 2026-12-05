@@ -505,6 +505,16 @@ class SessionAuthority:
         if waiter is not None and not waiter.done():
             waiter.set_exception(exc)
 
+    def _fail_admission_waiters(self, admission_id, exc):
+        """Fail the local waiter and any Bot reply watcher for one admission."""
+        self._fail_waiter(admission_id, exc)
+        watchers = getattr(self, '_bot_reply_watchers', None) or {}
+        for watcher in list(watchers.values()):
+            if isinstance(watcher, tuple) and watcher and watcher[0] == admission_id:
+                watcher_fut = watcher[2] if len(watcher) >= 3 else None
+                if watcher_fut is not None and not watcher_fut.done():
+                    watcher_fut.set_exception(exc)
+
     def _fail_waiter_and_pause(self, ref, exc, *, admission_id=None, pause_reason='unknown_execution'):
         """Release the active admission waiter (if any) with ``exc`` and attempt a best-effort
         session pause without letting a halted store or non-pending rows (e.g. terminal/steering
@@ -536,7 +546,7 @@ class SessionAuthority:
             steer_entry = self.steer_transfers.pop(ref.session_id, None)
         if steer_entry is not None:
             for aid in list(steer_entry[1]):
-                self._fail_waiter(aid, exc)
+                self._fail_admission_waiters(aid, exc)
         watchers = getattr(self, '_bot_reply_watchers', None) or {}
         receipt_index = getattr(self, '_bot_receipt_index', None) or {}
         for key, watcher in list(watchers.items()):

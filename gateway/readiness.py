@@ -23,13 +23,21 @@ def _check(status: str, detail: str | None = None, **extra: Any) -> dict[str, An
 
 
 def _is_wal_generation_lost(home: Path, session_db: Any = None) -> bool:
-    """Return True if *session_db* or any live shared SessionDB for ``home/state.db``
-    has latched ``_db_wal_generation_lost``. Strictly read-only: never opens a handle."""
+    """Return True if *session_db* (for ``home/state.db``) or any live shared SessionDB for
+    ``home/state.db`` has latched ``_db_wal_generation_lost``. Strictly read-only: never opens
+    a handle."""
+    target = (home / "state.db").expanduser().resolve(strict=False)
     if session_db is not None and bool(getattr(session_db, "_db_wal_generation_lost", False)):
-        return True
+        db_path = getattr(session_db, "db_path", None)
+        if db_path is None:
+            return True
+        try:
+            if Path(db_path).expanduser().resolve(strict=False) == target:
+                return True
+        except OSError:
+            pass
     try:
         from hermes_state_registry import live_shared_session_dbs
-        target = (home / "state.db").expanduser().resolve(strict=False)
         for db in live_shared_session_dbs():
             if not bool(getattr(db, "_db_wal_generation_lost", False)):
                 continue
@@ -124,12 +132,12 @@ def _probe_session_store(runtime_status: dict[str, Any], state_db_probe: dict[st
     return _check("ok" if state_db_probe.get("status") == "ok" else "unavailable")
 
 
-def _recovery_health(runtime, home):
+def _recovery_health(runtime, home, *, skip_db_probe: bool = False):
     """Attention never requests a process restart. Pauses follow canonical admission state."""
     platforms = runtime.get('platforms') or {}
     pauses, wedge, alert = [], None, None
     unknown = None
-    if (home / 'state.db').exists():
+    if not skip_db_probe and (home / 'state.db').exists():
         try:
             with closing(sqlite3.connect(f"file:{(home / 'state.db').as_posix()}?mode=ro", uri=True, timeout=1)) as conn:
                 unknown = dict(conn.execute(
@@ -192,7 +200,10 @@ def collect_runtime_readiness(
     checks["home_storage"] = _check("ok" if all(
         path.is_dir() and os.access(path, os.W_OK | os.X_OK) for path in storage_paths
     ) else "unavailable")
-    health = _recovery_health(runtime, home)
+    health = _recovery_health(
+        runtime, home,
+        skip_db_probe=wal_generation_lost or state_db_probe.get("detail") == "corrupt",
+    )
     platforms = runtime.get("platforms") or {}
     if (checks["home_storage"]["status"] != "ok"
             or home_initialization_failed(home)

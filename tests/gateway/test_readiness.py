@@ -202,3 +202,105 @@ def test_readiness_surfaces_deleted_wal_generation_from_shared_registry_scoped_t
         release(db_a)
 
 
+def test_readiness_ignores_explicit_session_db_from_other_profile(tmp_path, monkeypatch):
+    """Sol R1 P2-1: explicit session_db with a db_path belonging to profile A must not poison
+    readiness for profile B, while matching profile A still reports deleted_wal_generation."""
+    home_a = tmp_path / "profile_a"
+    home_b = tmp_path / "profile_b"
+    home_a.mkdir()
+    home_b.mkdir()
+    with sqlite3.connect(home_a / "state.db") as conn:
+        conn.execute("CREATE TABLE probe (id INTEGER PRIMARY KEY)")
+    with sqlite3.connect(home_b / "state.db") as conn:
+        conn.execute("CREATE TABLE probe (id INTEGER PRIMARY KEY)")
+    monkeypatch.setattr(
+        "gateway.readiness.shutil.disk_usage",
+        lambda _path: SimpleNamespace(total=100, used=20, free=80),
+    )
+
+    latched_a = SimpleNamespace(_db_wal_generation_lost=True, db_path=home_a / "state.db")
+    runtime = {
+        "gateway_state": "running",
+        "platforms": {},
+        "session_store": {"status": "ok"},
+    }
+
+    monkeypatch.setenv("HERMES_HOME", str(home_b))
+    res_b = collect_runtime_readiness(
+        configured_model="test/model",
+        runtime_status=runtime,
+        session_db=latched_a,
+    )
+    assert res_b["status"] == "ok"
+    assert res_b["process_healthy"] is True
+    assert res_b["alert"] is None
+
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+    res_a = collect_runtime_readiness(
+        configured_model="test/model",
+        runtime_status=runtime,
+        session_db=latched_a,
+    )
+    assert res_a["status"] == "degraded"
+    assert res_a["process_healthy"] is False
+    assert res_a["alert"] == {"code": "deleted_wal_generation"}
+
+
+def test_readiness_opens_zero_sqlite_connections_when_wal_lost_or_corrupt_latched(
+    tmp_path, monkeypatch
+):
+    """Sol R1 P2-2: when deleted_wal_generation or storage corruption is already latched,
+    neither _probe_state_db nor _recovery_health opens state.db via sqlite3.connect."""
+    from hermes_state_health import mark_storage_corrupt, reset_storage_state
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    db_path = home / "state.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE probe (id INTEGER PRIMARY KEY)")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(
+        "gateway.readiness.shutil.disk_usage",
+        lambda _path: SimpleNamespace(total=100, used=20, free=80),
+    )
+
+    connect_calls: list[tuple] = []
+
+    def spy_connect(*args, **kwargs):
+        connect_calls.append((args, kwargs))
+        raise AssertionError("sqlite3.connect must not be called when storage halt is latched")
+
+    monkeypatch.setattr("gateway.readiness.sqlite3.connect", spy_connect)
+    runtime = {
+        "gateway_state": "running",
+        "platforms": {},
+        "session_store": {"status": "ok"},
+    }
+
+    # 1) WAL generation lost latch
+    halted_db = SimpleNamespace(_db_wal_generation_lost=True, db_path=db_path)
+    wal_res = collect_runtime_readiness(
+        configured_model="test/model",
+        runtime_status=runtime,
+        session_db=halted_db,
+    )
+    assert wal_res["status"] == "degraded"
+    assert wal_res["process_healthy"] is False
+    assert wal_res["alert"] == {"code": "deleted_wal_generation"}
+    assert connect_calls == []
+
+    # 2) Structural corruption latch
+    mark_storage_corrupt(db_path, "database disk image is malformed")
+    try:
+        corrupt_res = collect_runtime_readiness(
+            configured_model="test/model",
+            runtime_status=runtime,
+        )
+        assert corrupt_res["status"] == "degraded"
+        assert corrupt_res["process_healthy"] is False
+        assert corrupt_res["checks"]["state_db"] == {"status": "degraded", "detail": "corrupt"}
+        assert connect_calls == []
+    finally:
+        reset_storage_state(db_path)
+
+

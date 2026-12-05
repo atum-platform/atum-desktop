@@ -193,17 +193,28 @@ def publish_transfers(authority, ref, generation):
     """After the claim's settlement: each admission it carried publishes the outcome it settled to
     (``steered``, or ``cancelled`` for an interrupted transfer, as a turn's completion reports it)."""
     live = authority.sessions.get(ref.session_id)
-    entry = authority.steer_transfers.get(ref.session_id)
-    if live is None or entry is None or entry[0] != generation:
+    if live is None:
         return
     with live.event_stream.lock:
+        entry = authority.steer_transfers.get(ref.session_id)
+        if entry is None or entry[0] != generation:
+            return
         authority.steer_transfers.pop(ref.session_id, None)
-    for admission_id in entry[1]:
-        row = get_session_admission(authority.db, admission_id=admission_id)
-        if row is not None and row['status'] == 'terminal' and row['outcome'] in ('steered', 'interrupted'):
-            authority._settle_cancelled(ref, admission_id,
-                                        outcome='steered' if row['outcome'] == 'steered' else 'cancelled')
-    authority._publish_pending(ref)  # an undelivered transfer is queued again
+        transfer_ids = list(entry[1])
+    settled_ids = set()
+    try:
+        for admission_id in transfer_ids:
+            row = get_session_admission(authority.db, admission_id=admission_id)
+            if row is not None and row['status'] == 'terminal' and row['outcome'] in ('steered', 'interrupted'):
+                authority._settle_cancelled(ref, admission_id,
+                                            outcome='steered' if row['outcome'] == 'steered' else 'cancelled')
+                settled_ids.add(admission_id)
+        authority._publish_pending(ref)  # an undelivered transfer is queued again
+    except Exception as exc:
+        for admission_id in transfer_ids:
+            if admission_id not in settled_ids:
+                authority._fail_admission_waiters(admission_id, exc)
+        raise
 
 
 async def replace_queued(connection, ref, params):
