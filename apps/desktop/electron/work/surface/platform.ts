@@ -85,8 +85,8 @@ export async function reportSubscription(call: ReturnType<typeof deviceServiceCa
 /** The owner's consent for background use of a plan (gate 4b-2). Only the owner's own app writes it. */
 export interface WorkConsentClient {
   read(provider?: WorkRelayPlan, modelEfforts?: boolean): Promise<WorkSubscriptionState>
-  /** Names assistants and Macs (never "all"); the same scope again changes nothing on the platform. */
-  set(input: { provider?: WorkRelayPlan; agents: string[]; devices: string[]; alsoWhenScheduled: boolean }): Promise<WorkConsentRecord>
+  /** Names assistants and Macs. Main can retain an existing all-owner grant with `all`. */
+  set(input: { provider?: WorkRelayPlan; agents: WorkConsentRecord['agents']; devices: string[]; alsoWhenScheduled: boolean }): Promise<WorkConsentRecord>
   revoke(provider?: WorkRelayPlan): Promise<WorkConsentRecord>
 }
 
@@ -131,7 +131,7 @@ export function createWorkConsentClient(options: DeviceServicePlatformOptions): 
       record(
         await call('work_consent_set', {
           provider: input.provider ?? 'codex',
-          agents: [...input.agents],
+          agents: input.agents,
           devices: [...input.devices],
           alsoWhenScheduled: input.alsoWhenScheduled
         }), input.provider ?? 'codex'
