@@ -30,6 +30,7 @@ describe.skipIf(!python || process.platform === 'win32')('Work startup settings'
     const settingsPath = join(paths.userdata, 'settings.json')
     const observed = join(root, 'observed.json')
     const pythonBin = join(resources, 'runtime', 'python', 'bin')
+    const workAuthoring = join(resources, 'runtime', 'work-authoring')
     const workRuntime = join(resources, 'work-runtime')
     const profiles = join(resources, 'runtime', 'hermes-agent', 'acp_adapter', 'profiles')
 
@@ -44,11 +45,13 @@ describe.skipIf(!python || process.platform === 'win32')('Work startup settings'
     vi.stubEnv('CODEX_HOME', join(root, 'fixture-codex'))
 
     try {
-      await Promise.all([pythonBin, workRuntime, profiles, paths.userdata].map(directory => mkdir(directory, { recursive: true })))
+      await Promise.all([pythonBin, workAuthoring, workRuntime, profiles, paths.userdata].map(directory => mkdir(directory, { recursive: true })))
       // A symlink relocates a venv interpreter away from pyvenv.cfg and loses
       // its site-packages (PyYAML in CI). Invoke the original path instead.
       const quotedPython = "'" + python!.replaceAll("'", "'\\''") + "'"
       await writeFile(join(pythonBin, 'python3.14'), `#!/bin/sh\nexec ${quotedPython} "$@"\n`, { mode: 0o700 })
+      await writeFile(join(workAuthoring, 'validate-pptx.py'), '# fixture\n')
+      await writeFile(join(workAuthoring, 'validate-xlsx.py'), '# fixture\n')
       await copyFile(join(__dirname, 'supervisor.py'), join(workRuntime, 'actual_supervisor.py'))
 
       await copyFile(resolve(__dirname, '../../../../../acp_adapter/profiles/self-work.yaml'), join(profiles, 'self-work.yaml'))
@@ -70,8 +73,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def run(spec, children, channel):
     env = spec["gateway"]
+    owner_config = yaml.safe_load((Path(env["HERMES_HOME"]) / "config.yaml").read_text())
+    authoring_keys = ("ATUM_WORK_PYTHON", "ATUM_WORK_VALIDATE_PPTX", "ATUM_WORK_VALIDATE_XLSX")
     Path(${JSON.stringify(observed)}).write_text(json.dumps({
-        "gatewayProfile": [env["ATUM_MANAGED_MODEL_DEFAULT"], yaml.safe_load((Path(env["HERMES_HOME"]) / "config.yaml").read_text())["model"], env["HOME"]],
+        "gatewayProfile": [env["ATUM_MANAGED_MODEL_DEFAULT"], owner_config["model"], env["HOME"]],
+        "ownerToolsets": owner_config.get("platform_toolsets"),
+        "ownerPlatformHint": (owner_config.get("agent") or {}).get("platform_hint"),
+        "workAuthoringEnv": {k: spec["environment"].get(k) for k in authoring_keys},
+        "gatewayAuthoringEnv": {k: env.get(k) for k in authoring_keys},
         "workThreadMcpOrigin": spec["environment"].get("T3CODE_THREAD_MCP_ORIGIN"),
         "gatewayThreadMcpOrigin": env.get("T3CODE_THREAD_MCP_ORIGIN"),
     }))
@@ -98,8 +107,19 @@ actual.main()
       expect(settings.defaultModelSelection).toEqual({ instanceId: 'atum-managed', model: 'atum-managed:nguyet-thuc' })
       expect(settings.textGenerationModelSelection).toEqual(settings.defaultModelSelection)
       const defaultProfile = ['nguyet-thuc', { provider: 'atum-managed', default: 'nguyet-thuc' }]
+
+      const expectedAuthoring = {
+        ATUM_WORK_PYTHON: join(pythonBin, 'python3.14'),
+        ATUM_WORK_VALIDATE_PPTX: join(workAuthoring, 'validate-pptx.py'),
+        ATUM_WORK_VALIDATE_XLSX: join(workAuthoring, 'validate-xlsx.py')
+      }
+
       expect(JSON.parse(await readFile(observed, 'utf8'))).toEqual({
         gatewayProfile: [...defaultProfile, homedir()],
+        ownerToolsets: { acp: ['hermes-work'] },
+        ownerPlatformHint: 'atum_work',
+        workAuthoringEnv: expectedAuthoring,
+        gatewayAuthoringEnv: expectedAuthoring,
         workThreadMcpOrigin: 'https://modeb-ta.atumplatform.com',
         gatewayThreadMcpOrigin: null
       })

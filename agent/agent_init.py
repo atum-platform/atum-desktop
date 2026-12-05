@@ -1449,6 +1449,14 @@ def _apply_agent_section(agent, _agent_cfg):
 
     # platform_hints: <platform>: {append|replace}, stored verbatim (agent/system_prompt.py).
     agent._platform_hint_overrides = _cfg_dict(_agent_cfg, "platform_hints")
+    # Profile-selected built-in platform hint key (e.g. ``atum_work`` in ``self-work.yaml``)
+    # without changing ``agent.platform`` (which stays ``acp`` for transport, persistence and toolsets).
+    _platform_hint_key = _agent_section.get("platform_hint")
+    agent._platform_hint_key = (
+        _platform_hint_key.strip().lower()
+        if isinstance(_platform_hint_key, str) and _platform_hint_key.strip()
+        else ""
+    )
 
     # App-level API retry count (wraps each model API call). Default 3; 1 = single attempt.
     try:

@@ -132,6 +132,9 @@ server.run()
 def test_profile_disables_connections_and_title_inference_before_a_turn(tmp_path):
     import hermes_yaml
 
+    from agent.agent_init import _apply_agent_section
+    from agent.prompt_builder import PLATFORM_HINTS
+    from agent.system_prompt import platform_hint
     from agent.title_generator import _auto_title_enabled
     from hermes_cli.tools_config import _get_platform_tools
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -139,13 +142,26 @@ def test_profile_disables_connections_and_title_inference_before_a_turn(tmp_path
 
     profile = ROOT / 'acp_adapter/profiles'
     cfg = hermes_yaml.safe_load((profile / 'self-work.yaml').read_text())
+    assert cfg['platform_toolsets']['acp'] == ['hermes-work']
+    assert cfg['agent']['platform_hint'] == 'atum_work'
     selected = _get_platform_tools(cfg, 'acp')
     names = {tool for toolset in selected for tool in resolve_toolset(toolset)}
     disabled = {tool for toolset in cfg['agent']['disabled_toolsets'] for tool in resolve_toolset(toolset)}
     surface = names - disabled
-    assert {'terminal', 'read_file', 'write_file', 'browser_exec'} <= surface
+    assert {
+        'terminal', 'read_file', 'write_file', 'browser_exec',
+        'web_search', 'vision_analyze', 'image_generate',
+        'skills_list', 'todo_list', 'memory', 'delegate_task',
+    } <= surface
     assert 'manage_connections' not in surface
     assert 'computer_use' not in surface
+    assert 'text_to_speech' not in surface
+    assert 'clarify' not in surface
+    assert 'cronjob_manage' not in surface
+
+    work_agent = SimpleNamespace(platform='acp', run_budget_seconds=None)
+    _apply_agent_section(work_agent, cfg)
+    assert platform_hint(work_agent) == PLATFORM_HINTS['atum_work']
 
     assert cfg['approvals']['mode'] == 'manual'
     (tmp_path / 'config.yaml').write_text(json.dumps(cfg))

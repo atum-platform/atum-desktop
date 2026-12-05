@@ -1,8 +1,9 @@
 # Install as config.yaml in a dedicated owner-managed gateway profile.
 platform_toolsets:
-  acp: [hermes-acp]
+  acp: [hermes-work]
 agent:
   coding_context: "off"
+  platform_hint: atum_work
   disabled_toolsets: [connections, computer_use]
 approvals:
   mode: manual

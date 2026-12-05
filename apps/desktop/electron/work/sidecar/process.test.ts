@@ -1,6 +1,10 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
-import { workPairingOrigin, workProvider, workThreadMcpEnvironment } from './process'
+import { workAuthoringEnvironment, workPairingOrigin, workProvider, workThreadMcpEnvironment } from './process'
 
 describe('Work pairing handoff', () => {
   it('accepts the pinned loopback form and returns only the origin', () => {
@@ -53,4 +57,35 @@ describe('Work thread MCP environment', () => {
 it('starts the owner provider with the managed gateway wait enabled', () => {
   const provider = workProvider('/python', '/account/work/owner')
   expect(provider.config.commandArgs.slice(-3)).toEqual(['-m', 'acp_adapter.managed', '--wait-for-gateway'])
+})
+
+describe('Work authoring environment', () => {
+  it('exports bundled Python and Office validators only when staged under resources/runtime', () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-authoring-env-'))
+
+    try {
+      expect(workAuthoringEnvironment(root)).toEqual({})
+
+      const pythonDir = join(root, 'runtime', 'python', 'bin')
+      const authoringDir = join(root, 'runtime', 'work-authoring')
+      mkdirSync(pythonDir, { recursive: true })
+      mkdirSync(authoringDir, { recursive: true })
+
+      const python = join(pythonDir, 'python3.14')
+      const validatePptx = join(authoringDir, 'validate-pptx.py')
+      const validateXlsx = join(authoringDir, 'validate-xlsx.py')
+      writeFileSync(python, '')
+      expect(workAuthoringEnvironment(root)).toEqual({ ATUM_WORK_PYTHON: python })
+
+      writeFileSync(validatePptx, '')
+      writeFileSync(validateXlsx, '')
+      expect(workAuthoringEnvironment(root)).toEqual({
+        ATUM_WORK_PYTHON: python,
+        ATUM_WORK_VALIDATE_PPTX: validatePptx,
+        ATUM_WORK_VALIDATE_XLSX: validateXlsx
+      })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
