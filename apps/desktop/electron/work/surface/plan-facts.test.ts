@@ -257,4 +257,13 @@ describe('native Work plan facts', () => {
     await expect(createWorkConsentClient(target.platform).read('codex')).resolves.toEqual({ issuedAt: 10, consent, facts })
     expect(bodies).toEqual([{ operation: 'work_subscription_read', provider: 'codex' }])
   })
+
+  it('writes an existing all-owner scope as the platform literal', async () => {
+    const input = { provider: 'codex' as const, agents: 'all' as const, devices: [deviceServiceId], alsoWhenScheduled: true }
+    const receipt = { ...input, state: 'on', revision: 2 }
+    const { target, bodies } = fixture(() => Response.json(receipt))
+
+    await expect(createWorkConsentClient(target.platform).set(input)).resolves.toEqual(receipt)
+    expect(bodies).toEqual([{ operation: 'work_consent_set', ...input }])
+  })
 })
