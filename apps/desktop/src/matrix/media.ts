@@ -2,6 +2,7 @@ import { Attachment, EncryptedAttachment } from '@matrix-org/matrix-sdk-crypto-w
 import { type IContent, type MatrixClient, Method } from 'matrix-js-sdk'
 
 import { MATRIX_MAX_FILE_BYTES, MATRIX_MEDIA_TIMEOUT_MS, matrixAttachmentMsgtype } from '../../shared/matrix'
+import { matrixMediaFilenameForMime, sniffMatrixMediaMime } from '../../shared/matrix-rich-content'
 import { MATRIX_ROOM_SHARED_THUMBNAIL_MAX_BYTES } from '../../shared/matrix-room-shared'
 
 import { matrixRichMedia } from './rich-media'
@@ -48,24 +49,36 @@ export async function downloadMatrixAttachment(
     throw new Error('matrix_file_invalid')
   }
 
-  const name =
+  const rawName =
     typeof content.filename === 'string'
       ? content.filename
       : typeof content.body === 'string'
         ? content.body
         : 'attachment'
 
+  let resolvedBytes: Uint8Array
+
   if (!file) {
-    return { name, bytes }
+    resolvedBytes = bytes
+  } else {
+    const encrypted = new EncryptedAttachment(bytes, JSON.stringify(file))
+
+    try {
+      resolvedBytes = Attachment.decrypt(encrypted)
+    } finally {
+      encrypted.free()
+    }
   }
 
-  const encrypted = new EncryptedAttachment(bytes, JSON.stringify(file))
+  const isRichMedia = content.msgtype === 'm.image' || content.msgtype === 'm.video' || richKind === 'voice'
+  const infoMime =
+    typeof (content.info as { mimetype?: unknown } | undefined)?.mimetype === 'string'
+      ? (content.info as { mimetype: string }).mimetype
+      : undefined
+  const effectiveMime = isRichMedia ? (sniffMatrixMediaMime(resolvedBytes) ?? infoMime) : undefined
+  const name = effectiveMime ? matrixMediaFilenameForMime(rawName, effectiveMime) : rawName
 
-  try {
-    return { name, bytes: Attachment.decrypt(encrypted) }
-  } finally {
-    encrypted.free()
-  }
+  return { name, bytes: resolvedBytes }
 }
 
 /** Keep SDK auth/refresh; bound media and explicit read/moderation requests, not sync. */

@@ -1,5 +1,5 @@
 import type { MatrixRoom } from './matrix'
-import { MATRIX_ROOM_SHARED_THUMBNAIL_MAX_BYTES } from './matrix-room-shared'
+import { MATRIX_ROOM_SHARED_THUMBNAIL_MAX_BYTES, matrixRoomSharedImageType } from './matrix-room-shared'
 
 export const MATRIX_VOICE_MIME = 'audio/ogg'
 export const MATRIX_VOICE_MAX_MS = 120_000
@@ -243,3 +243,152 @@ export type MatrixPollCommand =
   | { kind: 'pollRead' | 'pollEnd'; roomId: string; eventId: string }
   | { kind: 'pollVote'; roomId: string; eventId: string; answers: string[] }
   | { kind: 'pollCreate'; roomId: string; question: string; options: string[]; undisclosed: boolean }
+
+const MEDIA_MIME_EXTENSIONS: Record<string, { canonical: string; compatible: readonly string[] }> = {
+  'image/jpeg': { canonical: '.jpg', compatible: ['.jpg', '.jpeg', '.jpe'] },
+  'image/png': { canonical: '.png', compatible: ['.png'] },
+  'image/webp': { canonical: '.webp', compatible: ['.webp'] },
+  'image/gif': { canonical: '.gif', compatible: ['.gif'] },
+  'image/avif': { canonical: '.avif', compatible: ['.avif'] },
+  'video/mp4': { canonical: '.mp4', compatible: ['.mp4', '.m4v'] },
+  'video/webm': { canonical: '.webm', compatible: ['.webm'] },
+  'video/quicktime': { canonical: '.mov', compatible: ['.mov', '.qt'] },
+  'audio/ogg': { canonical: '.ogg', compatible: ['.ogg', '.oga', '.opus'] }
+}
+
+const KNOWN_MEDIA_EXTENSIONS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.jpe',
+  '.png',
+  '.webp',
+  '.gif',
+  '.avif',
+  '.heic',
+  '.heif',
+  '.bmp',
+  '.tif',
+  '.tiff',
+  '.svg',
+  '.ico',
+  '.mp4',
+  '.m4v',
+  '.webm',
+  '.mov',
+  '.qt',
+  '.mkv',
+  '.avi',
+  '.ogg',
+  '.oga',
+  '.opus'
+])
+
+const MP4_BRANDS = new Set(['isom', 'iso2', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'm4v ', 'f4v ', 'mp4v', 'dash'])
+
+function asciiAt(bytes: Uint8Array, offset: number, length: number): string {
+  if (offset < 0 || offset + length > bytes.length) {
+    return ''
+  }
+
+  let out = ''
+
+  for (let index = 0; index < length; index++) {
+    out += String.fromCharCode(bytes[offset + index]!)
+  }
+
+  return out
+}
+
+/** Sniffs image/video container MIME directly from bytes (never trusting untrusted metadata). */
+export function sniffMatrixMediaMime(bytes: Uint8Array): string | undefined {
+  const image = matrixRoomSharedImageType(bytes)
+
+  if (image) {
+    return image
+  }
+
+  if (bytes.length >= 12 && asciiAt(bytes, 4, 4) === 'ftyp') {
+    const boxSize =
+      ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0
+
+    const end = Math.min(bytes.length, boxSize >= 12 ? boxSize : bytes.length, 64)
+    const brands: string[] = [asciiAt(bytes, 8, 4).toLowerCase()]
+
+    for (let offset = 16; offset + 4 <= end; offset += 4) {
+      brands.push(asciiAt(bytes, offset, 4).toLowerCase())
+    }
+
+    if (brands.includes('avif') || brands.includes('avis')) {
+      return 'image/avif'
+    }
+
+    if (brands[0] === 'qt  ' || brands.includes('qt  ')) {
+      return 'video/quicktime'
+    }
+
+    if (brands.some(brand => MP4_BRANDS.has(brand))) {
+      return 'video/mp4'
+    }
+  }
+
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x1a &&
+    bytes[1] === 0x45 &&
+    bytes[2] === 0xdf &&
+    bytes[3] === 0xa3
+  ) {
+    const header = asciiAt(bytes, 0, Math.min(bytes.length, 64)).toLowerCase()
+
+    if (header.includes('webm')) {
+      return 'video/webm'
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Aligns a media filename's extension with its actual encoded MIME type so staging, Matrix
+ * `body`/`filename`, and Desktop Save dialogs agree with the bytes on disk.
+ */
+export function matrixMediaFilenameForMime(
+  name: string,
+  mimeType: string | undefined,
+  options: { replaceOnlyKnownMediaExt?: boolean } = {}
+): string {
+  const trimmed = name.trim()
+  const normalizedMime = mimeType ? mimeType.split(';', 1)[0]!.trim().toLowerCase() : ''
+  const spec = MEDIA_MIME_EXTENSIONS[normalizedMime]
+
+  if (!spec) {
+    return trimmed || 'attachment'
+  }
+
+  if (!trimmed) {
+    const stem = normalizedMime.startsWith('video/')
+      ? 'video'
+      : normalizedMime.startsWith('audio/')
+        ? 'audio'
+        : 'image'
+
+    return `${stem}${spec.canonical}`
+  }
+
+  const dot = trimmed.lastIndexOf('.')
+  const ext = dot > 0 && dot < trimmed.length - 1 ? trimmed.slice(dot).toLowerCase() : ''
+
+  if (ext && spec.compatible.includes(ext)) {
+    return trimmed
+  }
+
+  if (ext && KNOWN_MEDIA_EXTENSIONS.has(ext)) {
+    return `${trimmed.slice(0, dot)}${spec.canonical}`
+  }
+
+  if (ext && options.replaceOnlyKnownMediaExt) {
+    return trimmed
+  }
+
+  return `${trimmed}${spec.canonical}`
+}

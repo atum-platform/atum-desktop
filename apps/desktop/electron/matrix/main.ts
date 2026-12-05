@@ -758,6 +758,7 @@ import {
   matrixExternalLink,
   matrixOpenLink,
   matrixPdfBelowTitlebar,
+  matrixSaveDialogFilename,
   parseMatrixCommand,
   parseMatrixNewSignInDismiss,
   parseMatrixSignInMethod,
@@ -26545,7 +26546,7 @@ async function start() {
           }
 
           const target = await dialog.showSaveDialog(ui!, {
-            defaultPath: path.basename(file.name).replace(/[\\/]|\p{Cc}/gu, '_')
+            defaultPath: matrixSaveDialogFilename(path.basename(file.name), file.bytes)
           })
 
           // The dialog can outlive logout or SDK replacement. Decrypted bytes

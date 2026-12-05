@@ -207,6 +207,56 @@ describe('a shared photo’s picture', () => {
     )
   })
 
+  it('prefers sender-supplied thumbnail_url on plain images before falling back to homeserver-scaled original', async () => {
+    const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 8, 7])
+    const origBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3])
+
+    // Happy path: thumbnail_url succeeds and original content.url is not requested.
+    const authedFirst = vi.fn(async (_method: string, path: string) =>
+      path === '/media/thumbnail/s/thumb' ? new Blob([thumbBytes]) : new Blob([origBytes])
+    )
+    const content = {
+      msgtype: 'm.image',
+      body: 'a.jpg',
+      url: 'mxc://s/orig',
+      info: { thumbnail_url: 'mxc://s/thumb' }
+    }
+
+    await expect(
+      readMatrixRoomSharedThumbnail({ http: { authedRequest: authedFirst } } as never, content, true)
+    ).resolves.toBe(`data:image/jpeg;base64,${Buffer.from(thumbBytes).toString('base64')}`)
+    expect(authedFirst).toHaveBeenCalledTimes(1)
+    expect(authedFirst).toHaveBeenCalledWith(
+      'GET',
+      '/media/thumbnail/s/thumb',
+      expect.objectContaining({ width: '320', method: 'scale' }),
+      undefined,
+      expect.objectContaining({ prefix: '/_matrix/client/v1' })
+    )
+
+    // Fallback path: when thumbnail_url fails, falls back cleanly to content.url.
+    const authedFallback = vi.fn(async (_method: string, path: string) => {
+      if (path === '/media/thumbnail/s/thumb') {
+        throw new Error('404')
+      }
+
+      return new Blob([origBytes])
+    })
+
+    await expect(
+      readMatrixRoomSharedThumbnail({ http: { authedRequest: authedFallback } } as never, content, true)
+    ).resolves.toBe(`data:image/jpeg;base64,${Buffer.from(origBytes).toString('base64')}`)
+    expect(authedFallback.mock.calls.map(call => call[1])).toEqual([
+      '/media/thumbnail/s/thumb',
+      '/media/thumbnail/s/orig'
+    ])
+
+    // Encrypted room still refuses plain thumbnail_url (no E2EE downgrade).
+    await expect(
+      readMatrixRoomSharedThumbnail({ http: { authedRequest: authedFirst } } as never, content, false)
+    ).resolves.toBeNull()
+  })
+
   it('decrypts an encrypted photo’s own thumbnail, and refuses a plain URL in an encrypted room', async () => {
     const encrypted = Attachment.encrypt(JPEG)
     const thumbnail = { ...JSON.parse(encrypted.mediaEncryptionInfo!), url: 'mxc://s/thumb' }

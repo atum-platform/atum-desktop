@@ -32,7 +32,14 @@ import {
   normalizeMatrixStatusText,
   validMatrixStatusInput
 } from '../../shared/matrix-presence'
-import { matrixAttachMedia, matrixGeoPoint, matrixVoiceNote, matrixVoiceTranscriptionProvider } from '../../shared/matrix-rich-content'
+import {
+  matrixAttachMedia,
+  matrixGeoPoint,
+  matrixMediaFilenameForMime,
+  matrixVoiceNote,
+  matrixVoiceTranscriptionProvider,
+  sniffMatrixMediaMime
+} from '../../shared/matrix-rich-content'
 import {
   MATRIX_ROOM_SHARED_MAX_ITEMS,
   MATRIX_ROOM_SHARED_SECTIONS,
@@ -73,6 +80,16 @@ export function requireMatrixCaller(event: SenderEvent, expected: Caller | undef
   ) {
     throw new Error('matrix_ipc_denied')
   }
+}
+
+/** Sanitizes a downloaded Matrix attachment's Save dialog filename and aligns its extension with the actual bytes. */
+export function matrixSaveDialogFilename(name: string, bytes: Uint8Array): string {
+  const sanitized = name.replace(/[\\/]|\p{Cc}/gu, '_') || 'attachment'
+  const sniffed = sniffMatrixMediaMime(bytes)
+
+  return sniffed
+    ? matrixMediaFilenameForMime(sanitized, sniffed, { replaceOnlyKnownMediaExt: true })
+    : sanitized
 }
 
 /** An overlay names no agent, position, room or file; main owns all authority. */

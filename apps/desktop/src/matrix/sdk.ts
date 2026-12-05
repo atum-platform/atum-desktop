@@ -6089,49 +6089,7 @@ export async function startMatrixSdk(
         // A room without encryption (every 0.20 chat): the bytes as they are and a plain mxc URL,
         // the form phones and Element X send and show there. A room with encryption keeps the
         // encrypted descriptor (`file`) and never gets plain media.
-        const sendPlainFile = async () => {
-          const upload = await uploadMatrixAttachment(
-            client,
-            new Uint8Array(command.bytes),
-            { type: mimeType, includeFilename: false },
-            attachmentUploadDeadline
-          )
-
-          let eventInfo = info
-
-          if (attachMedia?.thumbnail) {
-            const thumbUpload = await uploadMatrixAttachment(
-              client,
-              new Uint8Array(attachMedia.thumbnail.bytes),
-              { type: attachMedia.thumbnail.mimeType, includeFilename: false },
-              attachmentUploadDeadline
-            )
-
-            eventInfo = {
-              ...info,
-              thumbnail_url: thumbUpload.content_uri,
-              thumbnail_info: {
-                mimetype: attachMedia.thumbnail.mimeType,
-                size: attachMedia.thumbnail.bytes.byteLength,
-                w: attachMedia.thumbnail.width,
-                h: attachMedia.thumbnail.height
-              }
-            }
-          }
-
-          return client.sendEvent(
-            command.roomId,
-            EventType.RoomMessage,
-            { ...media, info: eventInfo, filename: command.name, url: upload.content_uri } as never,
-            command.matrixTransactionId
-          )
-        }
-
-        const sendFile = async () => {
-          if (await confirmedPlainRoom(client, attachRoom)) {
-            return sendPlainFile()
-          }
-
+        const sendEncryptedFile = async () => {
           let encrypted: EncryptedAttachment | undefined
           let encryptedThumb: EncryptedAttachment | undefined
 
@@ -6185,6 +6143,65 @@ export async function startMatrixSdk(
             encryptedThumb?.free()
             encrypted?.free()
           }
+        }
+
+        const sendPlainFile = async () => {
+          const upload = await uploadMatrixAttachment(
+            client,
+            new Uint8Array(command.bytes),
+            { type: mimeType, includeFilename: false },
+            attachmentUploadDeadline
+          )
+
+          let eventInfo = info
+
+          if (attachMedia?.thumbnail) {
+            // Revalidate room encryption state immediately before thumbnail upload:
+            // if m.room.encryption arrived during the original upload, abort plaintext upload
+            // and restart cleanly with encrypted attachment + encrypted thumbnail uploads.
+            if (!(await confirmedPlainRoom(client, joinedRoom(command.roomId)))) {
+              return sendEncryptedFile()
+            }
+
+            const thumbUpload = await uploadMatrixAttachment(
+              client,
+              new Uint8Array(attachMedia.thumbnail.bytes),
+              { type: attachMedia.thumbnail.mimeType, includeFilename: false },
+              attachmentUploadDeadline
+            )
+
+            eventInfo = {
+              ...info,
+              thumbnail_url: thumbUpload.content_uri,
+              thumbnail_info: {
+                mimetype: attachMedia.thumbnail.mimeType,
+                size: attachMedia.thumbnail.bytes.byteLength,
+                w: attachMedia.thumbnail.width,
+                h: attachMedia.thumbnail.height
+              }
+            }
+          }
+
+          // Revalidate room encryption state immediately before sendEvent:
+          // never send plaintext media URLs into a newly encrypted room.
+          if (!(await confirmedPlainRoom(client, joinedRoom(command.roomId)))) {
+            return sendEncryptedFile()
+          }
+
+          return client.sendEvent(
+            command.roomId,
+            EventType.RoomMessage,
+            { ...media, info: eventInfo, filename: command.name, url: upload.content_uri } as never,
+            command.matrixTransactionId
+          )
+        }
+
+        const sendFile = async () => {
+          if (await confirmedPlainRoom(client, attachRoom)) {
+            return sendPlainFile()
+          }
+
+          return sendEncryptedFile()
         }
 
         return command.matrixTransactionId

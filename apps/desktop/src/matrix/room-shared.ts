@@ -241,6 +241,22 @@ export async function readMatrixRoomSharedThumbnail(
     return null
   }
 
+  if (msgtype === 'm.image' && info.thumbnail_url) {
+    try {
+      const thumbnail = await readMatrixPlainThumbnail(client, info.thumbnail_url)
+
+      if (thumbnail) {
+        return thumbnail
+      }
+    } catch {
+      /* Fall back to homeserver-scaled original when sender thumbnail_url fails. */
+    }
+
+    if (info.thumbnail_url === content.url) {
+      return null
+    }
+  }
+
   return readMatrixPlainThumbnail(client, msgtype === 'm.image' ? content.url : info.thumbnail_url)
 }
 

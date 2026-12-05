@@ -85,6 +85,52 @@ describe('one download path for an encrypted file and, in a room without encrypt
     ).resolves.toEqual({ name: 'secret.mp4', bytes })
   })
 
+  it('aligns Save filename extension with decrypted media bytes and MIME in both plain and encrypted rooms', async () => {
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+    const mp4Bytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
+
+    // Plain room: mismatched .png extension and extensionless caption both resolve to .jpg from JPEG bytes.
+    const plainServer = server(jpegBytes)
+    await expect(
+      downloadMatrixAttachment(
+        plainServer.client,
+        { msgtype: 'm.image', body: 'camera.png', url: 'mxc://test/plain-jpeg', info: { mimetype: 'image/jpeg' } },
+        { plain: true }
+      )
+    ).resolves.toEqual({ name: 'camera.jpg', bytes: jpegBytes })
+    await expect(
+      downloadMatrixAttachment(
+        plainServer.client,
+        { msgtype: 'm.image', body: 'Sunset over Hue', url: 'mxc://test/plain-jpeg', info: { mimetype: 'image/jpeg' } },
+        { plain: true }
+      )
+    ).resolves.toEqual({ name: 'Sunset over Hue.jpg', bytes: jpegBytes })
+
+    // Encrypted room: decrypted JPEG bytes override stale .png filename/info.mimetype.
+    const encImage = Attachment.encrypt(jpegBytes)
+    const imageFile = { ...JSON.parse(encImage.mediaEncryptionInfo!), url: 'mxc://test/enc-jpeg' }
+    const encImageServer = server(new Uint8Array(encImage.encryptedData))
+    encImage.free()
+    await expect(
+      downloadMatrixAttachment(
+        encImageServer.client,
+        { msgtype: 'm.image', body: 'camera.png', file: imageFile, info: { mimetype: 'image/png' } }
+      )
+    ).resolves.toEqual({ name: 'camera.jpg', bytes: jpegBytes })
+
+    // Encrypted room: decrypted MP4 bytes align .mov filename to .mp4.
+    const encVideo = Attachment.encrypt(mp4Bytes)
+    const videoFile = { ...JSON.parse(encVideo.mediaEncryptionInfo!), url: 'mxc://test/enc-mp4' }
+    const encVideoServer = server(new Uint8Array(encVideo.encryptedData))
+    encVideo.free()
+    await expect(
+      downloadMatrixAttachment(
+        encVideoServer.client,
+        { msgtype: 'm.video', body: 'clip.mov', file: videoFile, info: { mimetype: 'video/mp4' } }
+      )
+    ).resolves.toEqual({ name: 'clip.mp4', bytes: mp4Bytes })
+  })
+
   it('never takes a plain URL otherwise, so an encrypted room keeps encrypted files only', async () => {
     const { client, request } = server(bytes)
 

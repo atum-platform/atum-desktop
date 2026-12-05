@@ -1066,6 +1066,100 @@ describe('sending a file', () => {
     ).rejects.toThrow('matrix_file_unavailable')
   })
 
+  it.each(['before_thumbnail', 'before_send'] as const)(
+    'aborts plaintext media send and restarts encrypted when m.room.encryption arrives %s',
+    async racePoint => {
+      const f = await sdkFor(owner, client => holdRoom(client, '!race:test', { encrypted: false }))
+      const server = homeserver(f.client)
+      const room = f.client.getRoom('!race:test')!
+      const payload = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x12, 0x34, 0x56])
+      const thumbBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x78, 0x9a, 0xbc])
+      const activateAtUpload = racePoint === 'before_thumbnail' ? 1 : 2
+      let uploadCalls = 0
+      const uploadedTypes: string[] = []
+
+      const activateEncryption = () => {
+        room.currentState.setStateEvents([
+          new MatrixEvent({
+            type: EventType.RoomEncryption,
+            room_id: '!race:test',
+            state_key: '',
+            sender: owner,
+            content: { algorithm: 'm.megolm.v1.aes-sha2' }
+          })
+        ])
+      }
+
+      server.upload.mockImplementation((async (blob: Blob, options?: { type?: string }) => {
+        uploadCalls += 1
+        uploadedTypes.push(options?.type ?? blob.type)
+        const uri = `mxc://test/media${uploadCalls}`
+        server.media.set(uri, new Uint8Array(await blob.arrayBuffer()))
+
+        if (uploadCalls === activateAtUpload) {
+          activateEncryption()
+        }
+
+        return { content_uri: uri }
+      }) as never)
+
+      await f.sdk.command({
+        kind: 'attach',
+        roomId: '!race:test',
+        name: 'race.jpg',
+        contentType: 'image/jpeg',
+        bytes: payload,
+        media: {
+          kind: 'image',
+          mimeType: 'image/jpeg',
+          width: 1200,
+          height: 800,
+          thumbnail: { bytes: thumbBytes, mimeType: 'image/jpeg', width: 600, height: 400 }
+        }
+      })
+
+      // Plaintext sendEvent must never run; only one encrypted sendEvent may be emitted.
+      expect(server.send).toHaveBeenCalledTimes(1)
+      const sentContent = server.send.mock.calls[0]![2] as unknown as Record<string, unknown>
+      const sentInfo = sentContent.info as Record<string, unknown>
+      expect(sentContent.msgtype).toBe('m.image')
+      expect(sentContent).not.toHaveProperty('url')
+      expect(sentInfo).not.toHaveProperty('thumbnail_url')
+
+      const fileDesc = sentContent.file as { url: string }
+      const thumbDesc = sentInfo.thumbnail_file as { url: string }
+      expect(fileDesc?.url).toMatch(/^mxc:\/\/test\/media\d+$/)
+      expect(thumbDesc?.url).toMatch(/^mxc:\/\/test\/media\d+$/)
+
+      if (racePoint === 'before_thumbnail') {
+        // 1 initial plain main upload + 2 restarted encrypted uploads (never a plain thumbnail upload!).
+        expect(uploadCalls).toBe(3)
+        expect(uploadedTypes).toEqual(['image/jpeg', 'application/octet-stream', 'application/octet-stream'])
+      } else {
+        // 2 initial plain uploads (main + thumb) + 2 restarted encrypted uploads (never a plain sendEvent!).
+        expect(uploadCalls).toBe(4)
+        expect(uploadedTypes).toEqual([
+          'image/jpeg',
+          'image/jpeg',
+          'application/octet-stream',
+          'application/octet-stream'
+        ])
+      }
+
+      // Uploaded ciphertext at the sent descriptors decrypts back to the exact original and thumbnail bytes.
+      const encMain = new EncryptedAttachment(server.media.get(fileDesc.url)!, JSON.stringify(fileDesc))
+      const encThumb = new EncryptedAttachment(server.media.get(thumbDesc.url)!, JSON.stringify(thumbDesc))
+
+      try {
+        expect(Attachment.decrypt(encMain)).toEqual(payload)
+        expect(Attachment.decrypt(encThumb)).toEqual(thumbBytes)
+      } finally {
+        encThumb.free()
+        encMain.free()
+      }
+    }
+  )
+
   it('gates assistant upload with synced, per-provider Matrix account data', async () => {
     const assistant = '@agent:test'
     const roomId = '!assistant:test'

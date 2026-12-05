@@ -12,6 +12,7 @@ import {
   matrixExternalLink,
   matrixOpenLink,
   matrixPdfBelowTitlebar,
+  matrixSaveDialogFilename,
   parseMatrixCommand,
   parseMatrixNewSignInDismiss,
   parseMatrixSignInMethod,
@@ -1191,6 +1192,21 @@ describe('Matrix boundary', () => {
         })
       ).toThrow('matrix_command_invalid')
     }
+  })
+
+  it('aligns Desktop Save dialog filenames with sniffed image/video bytes while keeping generic files intact', () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00])
+    const mp4 = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
+    const text = new TextEncoder().encode('plain notes')
+
+    expect(matrixSaveDialogFilename('camera.png', jpeg)).toBe('camera.jpg')
+    expect(matrixSaveDialogFilename('camera.jpeg', jpeg)).toBe('camera.jpeg')
+    expect(matrixSaveDialogFilename('sunset', png)).toBe('sunset.png')
+    expect(matrixSaveDialogFilename('clip.mov', mp4)).toBe('clip.mp4')
+    expect(matrixSaveDialogFilename('backup.bin', jpeg)).toBe('backup.bin')
+    expect(matrixSaveDialogFilename('notes.txt', text)).toBe('notes.txt')
+    expect(matrixSaveDialogFilename('photo\x00.png', jpeg)).toBe('photo_.jpg')
   })
   it('public configuration cannot send credentials to an insecure remote endpoint or silently retarget a vault', () => {
     const config = parseMatrixConfig({
