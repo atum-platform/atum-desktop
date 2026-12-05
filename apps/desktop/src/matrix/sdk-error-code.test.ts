@@ -96,4 +96,27 @@ it('roundtrips bounded private join diagnostics and drops arbitrary response tex
   expect(privateCosJoinFailure({httpStatus:403,errcode:'secret\nresponse'}).message)
     .toBe('matrix_private_cos_join_request_failed:http=403:errcode=unknown')
   expect(matrixSdkErrorCode(error.message+':secret')).toBe(MATRIX_SDK_FAILED)
+
+})
+
+describe('the people directory failure codes', () => {
+  it('keeps the people directory’s closed failure codes (rate limit + delay, expired session) and nothing looser', () => {
+    for (const code of [
+      'matrix_people_search_limit:retry_after_ms=30000',
+      'matrix_people_search_limit',
+      'matrix_people_search_authentication',
+      'matrix_people_search_unavailable'
+    ]) {
+      expect(matrixSdkErrorPayload(new Error(code))).toBe(code)
+      expect(matrixSdkCommandError(structuredClone(matrixSdkErrorPayload(new Error(code)))).message).toBe(code)
+    }
+    for (const forged of [
+      'matrix_people_search_limit:retry_after_ms=0',
+      'matrix_people_search_limit:retry_after_ms=abc',
+      'matrix_people_search_limit:retry_after_ms=30000:extra',
+      'matrix_people_search_denied'
+    ]) {
+      expect(matrixSdkErrorPayload(new Error(forged))).toBe(MATRIX_SDK_FAILED)
+    }
+  })
 })

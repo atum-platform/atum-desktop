@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixAliasBridge, MatrixAliasResult } from '../../shared/matrix-aliases'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
+import type { MatrixPeopleSearchBridge, MatrixPeopleSearchResponse } from '../../shared/matrix-people-search'
 
 import {
   assistantPersona,
@@ -12,7 +13,9 @@ import {
   lookupPerson,
   matchesName,
   mergePeople,
-  parsePersonQuery
+  parsePersonQuery,
+  searchPeopleDirectory,
+  searchPeopleDirectoryResult
 } from './people'
 
 const ME = '@me:test'
@@ -257,6 +260,65 @@ describe('merged people search', () => {
       { userId: '@nguyen:test', name: 'Nguyễn', roomId: '!dm:test' },
       { userId: '@linh:test', name: 'Linh' }
     ])
+  })
+})
+
+describe('the people directory answer', () => {
+  const directory = (answer: MatrixPeopleSearchResponse | Error): MatrixPeopleSearchBridge => ({
+    search: vi.fn(async () => {
+      if (answer instanceof Error) {
+        throw answer
+      }
+
+      return answer
+    }),
+    privacy: vi.fn(),
+    setPrivacy: vi.fn()
+  })
+
+  it('is ready with the people and whether the list was cut short', async () => {
+    const bridge = directory({ ok: true, value: { limited: true, results: [{ userId: '@lan:test', name: 'Lan', handle: 'lan' }] } })
+
+    await expect(searchPeopleDirectoryResult(bridge, ' lan ', 5)).resolves.toEqual({
+      state: 'ready',
+      results: [{ userId: '@lan:test', name: 'Lan', handle: 'lan' }],
+      limited: true
+    })
+    expect(bridge.search).toHaveBeenCalledExactlyOnceWith({ query: 'lan', limit: 5 })
+  })
+
+  it('asks nothing for under two characters or without a bridge, and says so as an empty ready answer', async () => {
+    const bridge = directory({ ok: true, value: { limited: false, results: [] } })
+
+    await expect(searchPeopleDirectoryResult(bridge, ' l ')).resolves.toEqual({ state: 'ready', results: [], limited: false })
+    await expect(searchPeopleDirectoryResult(undefined, 'lan')).resolves.toEqual({ state: 'ready', results: [], limited: false })
+    expect(bridge.search).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ ok: false, error: 'limit', retryAfterSeconds: 12 }, { state: 'failed', reason: 'limit', retryAfterSeconds: 12 }],
+    [{ ok: false, error: 'limit' }, { state: 'failed', reason: 'limit' }],
+    [{ ok: false, error: 'authentication' }, { state: 'failed', reason: 'signedOut' }],
+    [{ ok: false, error: 'unavailable' }, { state: 'failed', reason: 'unavailable' }],
+    [{ ok: false, error: 'invalid' }, { state: 'failed', reason: 'unavailable' }],
+    [new Error('bridge gone'), { state: 'failed', reason: 'unavailable' }]
+  ] as const)('fails plainly, never as an empty list (%#)', async (answer, expected) => {
+    await expect(searchPeopleDirectoryResult(directory(answer as MatrixPeopleSearchResponse | Error), 'lan')).resolves.toEqual(expected)
+  })
+
+  it('still throws for callers that only catch, with the bridge’s own code', async () => {
+    await expect(searchPeopleDirectory(directory({ ok: false, error: 'authentication' }), 'lan')).rejects.toThrow(
+      'matrix_people_search_authentication'
+    )
+    await expect(searchPeopleDirectory(directory({ ok: false, error: 'limit', retryAfterSeconds: 3 }), 'lan')).rejects.toThrow(
+      'matrix_people_search_limit'
+    )
+    await expect(searchPeopleDirectory(directory(new Error('bridge gone')), 'lan')).rejects.toThrow(
+      'matrix_people_search_unavailable'
+    )
+    await expect(
+      searchPeopleDirectory(directory({ ok: true, value: { limited: false, results: [{ userId: '@lan:test', name: 'Lan' }] } }), 'lan')
+    ).resolves.toEqual([{ userId: '@lan:test', name: 'Lan' }])
   })
 })
 
