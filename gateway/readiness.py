@@ -15,14 +15,37 @@ from utils import load_yaml_file_readonly
 
 _DISK_DEGRADED_PERCENT = 90.0
 _CONNECTED_STATES = {"connected", "running", "ok"}
+_WAL_GENERATION_LOST_CODE = "deleted_wal_generation"
 
 
 def _check(status: str, detail: str | None = None, **extra: Any) -> dict[str, Any]:
     return {"status": status, **({"detail": detail} if detail else {}), **extra}
 
 
-def _probe_state_db(home: Path) -> dict[str, Any]:
-    """Read-only schema probe plus the process-wide corruption latch (``hermes_state_health``).
+def _is_wal_generation_lost(home: Path, session_db: Any = None) -> bool:
+    """Return True if *session_db* or any live shared SessionDB for ``home/state.db``
+    has latched ``_db_wal_generation_lost``. Strictly read-only: never opens a handle."""
+    if session_db is not None and bool(getattr(session_db, "_db_wal_generation_lost", False)):
+        return True
+    try:
+        from hermes_state_registry import live_shared_session_dbs
+        target = (home / "state.db").expanduser().resolve(strict=False)
+        for db in live_shared_session_dbs():
+            if not bool(getattr(db, "_db_wal_generation_lost", False)):
+                continue
+            db_path = getattr(db, "db_path", None)
+            if db_path is None:
+                continue
+            if Path(db_path).expanduser().resolve(strict=False) == target:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _probe_state_db(home: Path, *, wal_generation_lost: bool = False) -> dict[str, Any]:
+    """Read-only schema probe plus the process-wide corruption latch (``hermes_state_health``)
+    and sticky WAL-generation-loss latch (``SessionDB._db_wal_generation_lost``).
 
     The schema read only catches an unreadable header or schema; damage deeper in the file
     surfaces when a reader or writer touches it, and those publish into the latch. Reporting
@@ -31,10 +54,12 @@ def _probe_state_db(home: Path) -> dict[str, Any]:
     from hermes_state_health import STORAGE_CORRUPT, note_storage_error, storage_state
 
     path = home / "state.db"
-    if not path.exists():
-        return _check("ok", "not initialized")
     if storage_state(path) == STORAGE_CORRUPT:
         return _check("degraded", STORAGE_CORRUPT)
+    if wal_generation_lost:
+        return _check("degraded", _WAL_GENERATION_LOST_CODE)
+    if not path.exists():
+        return _check("ok", "not initialized")
     try:
         # Read-only schema query: catches unreadable/corrupt DBs without competing with
         # writers. ``closing`` is required — sqlite3's context manager only commits/rolls
@@ -84,10 +109,13 @@ def _probe_gateway(runtime_status: dict[str, Any]) -> dict[str, Any]:
 
 
 def _probe_session_store(runtime_status: dict[str, Any], state_db_probe: dict[str, Any]) -> dict[str, Any]:
-    """Report the running gateway cache state, not an independent reopen.  A corrupt store is
-    unavailable whatever the cache says: an open handle on a damaged file is not a working one."""
+    """Report the running gateway cache state, not an independent reopen.  A corrupt or
+    WAL-halted store is unavailable whatever the cache says: an open handle on a damaged
+    or split-WAL file is not a working one."""
     if state_db_probe.get("detail") == "corrupt":
         return _check("unavailable", "corrupt")
+    if state_db_probe.get("detail") == _WAL_GENERATION_LOST_CODE:
+        return _check("unavailable", _WAL_GENERATION_LOST_CODE)
     runtime_store = runtime_status.get("session_store")
     state = str(runtime_store.get("status") or "unknown") if isinstance(runtime_store, dict) else ""
     if state in {"ok", "unavailable", "retrying"}:
@@ -132,13 +160,14 @@ def _recovery_health(runtime, home):
 def collect_runtime_readiness(
     *, configured_model: str, runtime_status: dict[str, Any] | None, active_api_runs: int = 0,
     process_completion_queue_depth: int = 0, active_delegations: int = 0,
-    open_operations: int | None = None,
+    open_operations: int | None = None, session_db: Any = None,
 ) -> dict[str, Any]:
     """Bounded readiness diagnostics, no runtime mutation.  Even authenticated, probes
     expose status and counts only: never config values, credentials, paths, payloads."""
     home = get_hermes_home()
     runtime = runtime_status if isinstance(runtime_status, dict) else {}
-    state_db_probe = _probe_state_db(home)
+    wal_generation_lost = _is_wal_generation_lost(home, session_db)
+    state_db_probe = _probe_state_db(home, wal_generation_lost=wal_generation_lost)
     from hermes_cli.turn_admission import admission_readiness
 
     checks = {
@@ -169,9 +198,12 @@ def collect_runtime_readiness(
             or home_initialization_failed(home)
             or checks["state_db"]["status"] != "ok"
             or checks["session_store"]["status"] != "ok"
+            or wal_generation_lost
             or any(isinstance(v, dict) and v.get("error_code") == "adapter_unavailable"
                    for v in platforms.values())):
         health["process_healthy"] = False
+    if wal_generation_lost:
+        health["alert"] = {"code": _WAL_GENERATION_LOST_CODE}
     from gateway.control_socket import query_gateway_control
     import time
     sleep = dict(idle=False, idle_since=None, observed_at=time.time(),

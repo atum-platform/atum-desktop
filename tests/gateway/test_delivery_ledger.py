@@ -808,3 +808,442 @@ class TestOwnerAlivePidProbe:
 
         monkeypatch.setattr(status, "_pid_exists", boom)
         assert dl._owner_alive(12345, 999, status.get_process_epoch()) is False
+
+
+class TestSessionAuthorityDrainWalHaltResilience:
+    """REQ-LUNA-WAL-01 Slice B: _drain must never strand waiters on fatal storage halts."""
+
+    @staticmethod
+    def _make_authority(tmp_path):
+        from types import SimpleNamespace
+        from gateway.session_authority import LiveSession, SessionAuthority
+        from gateway.session_contract import SessionRef
+        from hermes_state import SessionDB
+        from hermes_state_runtime import admit_session_input, begin_runtime_epoch
+
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        db = SessionDB(tmp_path / "authority.db")
+        db.create_session("sess-1", source="matrix")
+        epoch = begin_runtime_epoch(db, instance_id="test-wal-halt")
+        runner = SimpleNamespace(_draining=False)
+        authority = SessionAuthority(
+            runner, profile_id="default", instance_id="test-wal-halt", db=db, epoch=epoch
+        )
+        ref = SessionRef("default", "sess-1")
+        live = LiveSession(source=SimpleNamespace(platform=None), route="matrix:room-1")
+        authority.sessions[ref.session_id] = live
+        row = admit_session_input(
+            db,
+            epoch=epoch,
+            principal_id="messaging:owner",
+            session_id=ref.session_id,
+            request_id="req-1",
+            payload={"text": "hello"},
+        )
+        authority._receipt(row)
+        return authority, ref, live, row, db
+
+    @pytest.mark.asyncio
+    async def test_drain_fails_waiter_when_settlement_recovery_hits_deleted_wal(
+        self, tmp_path, monkeypatch
+    ):
+        import asyncio
+        from gateway import session_authority as sa, session_settlement_recovery as ssr
+        from hermes_state import DeletedWalGenerationError
+
+        authority, ref, _live, row, db = self._make_authority(tmp_path)
+        try:
+            aid = row["admission_id"]
+            waiter = asyncio.get_running_loop().create_future()
+            authority.waiters[aid] = waiter
+            authority.native_waiters.add(aid)
+            authority.pending_deliveries[aid] = {"text": "pending"}
+            claimed = dict(row, status="started", generation=1)
+
+            async def fake_claim(_ref, _live):
+                return claimed, claimed
+
+            async def fake_exec(_ref, _live, _row):
+                return "reply text", "completed"
+
+            async def fail_settle(*_a, **_kw):
+                raise DeletedWalGenerationError("deleted state.db-wal or state.db-shm")
+
+            async def fail_recover(*_a, **_kw):
+                raise DeletedWalGenerationError("deleted state.db-wal or state.db-shm")
+
+            def fail_list(*_a, **_kw):
+                raise DeletedWalGenerationError("deleted state.db-wal or state.db-shm")
+
+            monkeypatch.setattr(authority, "_claim_with_retry", fake_claim)
+            monkeypatch.setattr(authority, "_execute_claimed", fake_exec)
+            monkeypatch.setattr(ssr, "settle_with_retry", fail_settle)
+            monkeypatch.setattr(ssr, "recover_failed_settlement", fail_recover)
+            monkeypatch.setattr(sa, "list_session_admissions", fail_list)
+
+            await asyncio.wait_for(authority._drain(ref), timeout=2.0)
+
+            assert waiter.done()
+            with pytest.raises(DeletedWalGenerationError):
+                waiter.result()
+            assert aid not in authority.waiters
+            assert aid not in authority.native_waiters
+            assert aid not in authority.pending_deliveries
+        finally:
+            db.close()
+
+    @pytest.mark.asyncio
+    async def test_drain_preserves_runtime_store_error_and_unknown_status_paths(
+        self, tmp_path, monkeypatch
+    ):
+        import asyncio
+        from gateway import session_authority as sa, session_ingress as si, session_settlement_recovery as ssr
+        from hermes_state_runtime import RuntimeStoreError
+
+        # 1) RuntimeStoreError during recover_failed_settlement -> unknown_execution
+        authority, ref, _live, row, db = self._make_authority(tmp_path / "case1")
+        try:
+            aid = row["admission_id"]
+            waiter = asyncio.get_running_loop().create_future()
+            authority.waiters[aid] = waiter
+            authority.native_waiters.add(aid)
+            claimed = dict(row, status="started", generation=1)
+
+            monkeypatch.setattr(authority, "_claim_with_retry", AsyncMock(return_value=(claimed, claimed)))
+            monkeypatch.setattr(authority, "_execute_claimed", AsyncMock(return_value=("reply", "completed")))
+            monkeypatch.setattr(ssr, "settle_with_retry", AsyncMock(side_effect=RuntimeError("boom")))
+            monkeypatch.setattr(
+                ssr, "recover_failed_settlement", AsyncMock(side_effect=RuntimeStoreError("stale_generation"))
+            )
+
+            await asyncio.wait_for(authority._drain(ref), timeout=2.0)
+
+            assert waiter.done()
+            with pytest.raises(RuntimeStoreError) as exc_info:
+                waiter.result()
+            assert exc_info.value.reason == "unknown_execution"
+            assert aid not in authority.waiters
+            assert aid not in authority.native_waiters
+        finally:
+            db.close()
+
+        # 2) status == 'unknown' after recovery -> retain_unsettled_delivery + _pause('unknown_execution')
+        authority2, ref2, _live2, row2, db2 = self._make_authority(tmp_path / "case2")
+        try:
+            aid2 = row2["admission_id"]
+            waiter2 = asyncio.get_running_loop().create_future()
+            authority2.waiters[aid2] = waiter2
+            authority2.native_waiters.add(aid2)
+            claimed2 = dict(row2, status="started", generation=1)
+            retained = []
+
+            monkeypatch.setattr(authority2, "_claim_with_retry", AsyncMock(return_value=(claimed2, claimed2)))
+            monkeypatch.setattr(authority2, "_execute_claimed", AsyncMock(return_value=("reply", "completed")))
+            monkeypatch.setattr(ssr, "settle_with_retry", AsyncMock(side_effect=RuntimeError("boom")))
+            monkeypatch.setattr(ssr, "recover_failed_settlement", AsyncMock(return_value="unknown"))
+            monkeypatch.setattr(
+                sa, "get_session_admission", lambda *_a, **_kw: {**claimed2, "status": "unknown"}
+            )
+            monkeypatch.setattr(si, "retain_unsettled_delivery", lambda _auth, a: retained.append(a))
+            monkeypatch.setattr(authority2, "_publish_pending", lambda _ref: None)
+
+            await asyncio.wait_for(authority2._drain(ref2), timeout=2.0)
+
+            assert retained == [aid2]
+            assert waiter2.done()
+            with pytest.raises(RuntimeStoreError) as exc_info2:
+                waiter2.result()
+            assert exc_info2.value.reason == "unknown_execution"
+        finally:
+            db2.close()
+
+    @pytest.mark.asyncio
+    async def test_drain_outer_safety_net_fails_waiters_on_claim_wal_halt_and_preserves_cancel(
+        self, tmp_path, monkeypatch
+    ):
+        import asyncio
+        from gateway import session_authority as sa
+        from hermes_state import DeletedWalGenerationError
+
+        authority, ref, _live, row, db = self._make_authority(tmp_path / "outer")
+        try:
+            aid = row["admission_id"]
+            waiter = asyncio.get_running_loop().create_future()
+            authority.waiters[aid] = waiter
+            authority.native_waiters.add(aid)
+
+            monkeypatch.setattr(
+                authority,
+                "_claim_with_retry",
+                AsyncMock(side_effect=DeletedWalGenerationError("deleted state.db-wal or state.db-shm")),
+            )
+            monkeypatch.setattr(
+                sa,
+                "list_session_admissions",
+                lambda *_a, **_kw: (_ for _ in ()).throw(DeletedWalGenerationError("wal gone")),
+            )
+
+            with pytest.raises(DeletedWalGenerationError):
+                await asyncio.wait_for(authority._drain(ref), timeout=2.0)
+
+            assert waiter.done()
+            with pytest.raises(DeletedWalGenerationError):
+                waiter.result()
+            assert aid not in authority.waiters
+            assert aid not in authority.native_waiters
+        finally:
+            db.close()
+
+        # asyncio.CancelledError must propagate without failing waiters as an unexpected exception.
+        authority2, ref2, _live2, row2, db2 = self._make_authority(tmp_path / "cancel")
+        try:
+            aid2 = row2["admission_id"]
+            waiter2 = asyncio.get_running_loop().create_future()
+            authority2.waiters[aid2] = waiter2
+            monkeypatch.setattr(authority2, "_claim_with_retry", AsyncMock(side_effect=asyncio.CancelledError()))
+
+            with pytest.raises(asyncio.CancelledError):
+                await authority2._drain(ref2)
+            assert not waiter2.done()
+        finally:
+            db2.close()
+
+    @pytest.mark.asyncio
+    async def test_drain_fails_steered_waiter_when_reads_still_work_and_wal_halted(
+        self, tmp_path, monkeypatch
+    ):
+        """P1-1: terminal/steering rows are excluded by list_session_admissions(); when reads still
+        work while writes hit DeletedWalGenerationError, both active and steered waiters must fail
+        promptly, steer_transfers must clear, and unrelated sessions must stay untouched."""
+        import asyncio
+        from types import SimpleNamespace
+        from gateway.session_authority import LiveSession
+        from hermes_state import DeletedWalGenerationError
+        from hermes_state_runtime import admit_session_input, claim_session_input, steer_session_input
+
+        authority, ref1, _live1, _row1, db = self._make_authority(tmp_path / "p1_1")
+        try:
+            # Second live session that must remain completely untouched.
+            db.create_session("sess-2", source="matrix")
+            authority.sessions["sess-2"] = LiveSession(
+                source=SimpleNamespace(platform=None), route="matrix:room-2"
+            )
+            other_row = admit_session_input(
+                db,
+                epoch=authority.epoch,
+                principal_id="messaging:owner",
+                session_id="sess-2",
+                request_id="req-other",
+                payload={"text": "other session"},
+            )
+            authority._receipt(other_row)
+            other_waiter = asyncio.get_running_loop().create_future()
+            authority.waiters[other_row["admission_id"]] = other_waiter
+
+            # Real SQLite claim on sess-1 + real terminal/steering transfer on sess-1.
+            claimed = claim_session_input(db, epoch=authority.epoch, session_id="sess-1")
+            steer_row = admit_session_input(
+                db,
+                epoch=authority.epoch,
+                principal_id="messaging:owner",
+                session_id="sess-1",
+                request_id="req-steer",
+                payload={"text": "follow-up steer"},
+            )
+            steered, fresh = steer_session_input(
+                db, epoch=authority.epoch, admission_id=steer_row["admission_id"], generation=claimed["generation"]
+            )
+            assert fresh and steered["status"] == "terminal" and steered["outcome"] == "steering"
+
+            active_aid = claimed["admission_id"]
+            steer_aid = steer_row["admission_id"]
+            active_waiter = asyncio.get_running_loop().create_future()
+            steer_waiter = asyncio.get_running_loop().create_future()
+            authority.waiters[active_aid] = active_waiter
+            authority.native_waiters.add(active_aid)
+            authority.waiters[steer_aid] = steer_waiter
+            authority.steer_transfers["sess-1"] = (claimed["generation"], {steer_aid: True})
+
+            # Latch the real WAL-generation-lost sticky fault on SessionDB: writes raise
+            # DeletedWalGenerationError while read_ctx (list_session_admissions in _pause) still works.
+            db._db_wal_generation_lost = True
+            monkeypatch.setattr(authority, "_claim_with_retry", AsyncMock(return_value=(claimed, claimed)))
+            monkeypatch.setattr(authority, "_execute_claimed", AsyncMock(return_value=("reply", "completed")))
+
+            await asyncio.wait_for(authority._drain(ref1), timeout=2.0)
+
+            assert active_waiter.done()
+            with pytest.raises(DeletedWalGenerationError):
+                active_waiter.result()
+            assert steer_waiter.done()
+            with pytest.raises(DeletedWalGenerationError):
+                steer_waiter.result()
+            assert "sess-1" not in authority.steer_transfers
+            assert active_aid not in authority.waiters
+            assert steer_aid not in authority.waiters
+            assert not other_waiter.done()
+        finally:
+            db.close()
+
+    @pytest.mark.asyncio
+    async def test_drain_fails_recovered_bot_waiter_via_watch_reply_with_multiple_sessions(
+        self, tmp_path, monkeypatch
+    ):
+        """P1-2: recovered Bot waiters registered via session_bot._watch_reply() bypass _receipt(),
+        so _TrackedWaiters + _bot_reply_watchers/_bot_receipt_index must fail them per-session even
+        with multiple live sessions and both claim + pause-read failures, leaving other sessions alone."""
+        import asyncio
+        from types import SimpleNamespace
+        from gateway import session_authority as sa, session_bot
+        from gateway.session_authority import LiveSession
+        from gateway.session_bot_mailbox import remember_receipt
+        from hermes_state_runtime import admit_session_input
+
+        authority, ref1, _live1, _row1, db = self._make_authority(tmp_path / "p1_2")
+        try:
+            # Second live session that must remain completely untouched on non-StateDbReplacedError faults.
+            db.create_session("sess-2", source="matrix")
+            authority.sessions["sess-2"] = LiveSession(
+                source=SimpleNamespace(platform=None), route="matrix:room-2"
+            )
+            other_row = admit_session_input(
+                db,
+                epoch=authority.epoch,
+                principal_id="messaging:owner",
+                session_id="sess-2",
+                request_id="req-other",
+                payload={"text": "healthy session"},
+            )
+            authority._receipt(other_row)
+            other_waiter = asyncio.get_running_loop().create_future()
+            authority.waiters[other_row["admission_id"]] = other_waiter
+
+            # Recovered Bot admission on sess-1: NOT passed through authority._receipt().
+            bot_row = admit_session_input(
+                db,
+                epoch=authority.epoch,
+                principal_id="bot:peer",
+                session_id="sess-1",
+                request_id="req-bot-recovered",
+                payload={"text": "bot delivery"},
+            )
+            bot_aid = bot_row["admission_id"]
+            authority._admission_sessions.pop(bot_aid, None)
+
+            # Avoid spawning background disk writes in _record_reply; keep real _watch_reply wiring.
+            async def noop_record_reply(_auth, _home, _key, fut):
+                try:
+                    await fut
+                except Exception:
+                    pass
+
+            monkeypatch.setattr(session_bot, "_record_reply", noop_record_reply)
+            session_bot._watch_reply(authority, tmp_path, "deliv-1", bot_aid)
+            remember_receipt(
+                authority, tmp_path, {"delivery_id": "deliv-1", "session_id": "sess-1", "status": "queued"}
+            )
+            # _TrackedWaiters.setdefault automatically indexed bot_aid -> sess-1.
+            assert authority._admission_sessions.get(bot_aid) == "sess-1"
+            bot_waiter = authority.waiters[bot_aid]
+
+            # Also verify fallback via _bot_reply_watchers + _bot_receipt_index even if _admission_sessions missed it.
+            bot_row2 = admit_session_input(
+                db,
+                epoch=authority.epoch,
+                principal_id="bot:peer",
+                session_id="sess-1",
+                request_id="req-bot-recovered-2",
+                payload={"text": "bot delivery 2"},
+            )
+            bot_aid2 = bot_row2["admission_id"]
+            session_bot._watch_reply(authority, tmp_path, "deliv-2", bot_aid2)
+            remember_receipt(
+                authority, tmp_path, {"delivery_id": "deliv-2", "session_id": "sess-1", "status": "queued"}
+            )
+            authority._admission_sessions.pop(bot_aid2, None)
+            bot_waiter2 = authority.waiters[bot_aid2]
+
+            # Inject synthetic non-StateDbReplacedError failure on BOTH claim and pause-read.
+            monkeypatch.setattr(
+                authority, "_claim_with_retry", AsyncMock(side_effect=RuntimeError("claim storage fault"))
+            )
+            monkeypatch.setattr(
+                sa,
+                "list_session_admissions",
+                lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("pause read fault")),
+            )
+
+            with pytest.raises(RuntimeError, match="claim storage fault"):
+                await asyncio.wait_for(authority._drain(ref1), timeout=2.0)
+
+            assert bot_waiter.done()
+            with pytest.raises(RuntimeError, match="claim storage fault"):
+                bot_waiter.result()
+            assert bot_waiter2.done()
+            with pytest.raises(RuntimeError, match="claim storage fault"):
+                bot_waiter2.result()
+            assert bot_aid not in authority.waiters
+            assert bot_aid2 not in authority.waiters
+            # Unrelated healthy session waiter stays intact.
+            assert not other_waiter.done()
+            # Drain background noop_record_reply tasks cleanly before event loop shutdown.
+            tasks = list(getattr(authority, "_bot_receipt_tasks", ()))
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            db.close()
+
+    @pytest.mark.asyncio
+    async def test_drain_state_db_replaced_error_fails_all_waiters_across_sessions_when_pause_fails(
+        self, tmp_path, monkeypatch
+    ):
+        """When pause cleanup fails AND the fault is StateDbReplacedError (including
+        DeletedWalGenerationError), the entire DB handle is halted so waiters across all live
+        sessions on that authority fail promptly instead of hanging."""
+        import asyncio
+        from types import SimpleNamespace
+        from gateway import session_authority as sa
+        from gateway.session_authority import LiveSession
+        from hermes_state import StateDbReplacedError
+        from hermes_state_runtime import admit_session_input
+
+        authority, ref1, _live1, row1, db = self._make_authority(tmp_path / "replaced_multi")
+        try:
+            db.create_session("sess-2", source="matrix")
+            authority.sessions["sess-2"] = LiveSession(
+                source=SimpleNamespace(platform=None), route="matrix:room-2"
+            )
+            row2 = admit_session_input(
+                db,
+                epoch=authority.epoch,
+                principal_id="messaging:owner",
+                session_id="sess-2",
+                request_id="req-2",
+                payload={"text": "other session"},
+            )
+            w1 = asyncio.get_running_loop().create_future()
+            w2 = asyncio.get_running_loop().create_future()
+            authority.waiters[row1["admission_id"]] = w1
+            authority.waiters[row2["admission_id"]] = w2
+            # Drop session index on row2 to prove the db_halted sweep still fails it.
+            authority._admission_sessions.pop(row2["admission_id"], None)
+
+            monkeypatch.setattr(
+                authority, "_claim_with_retry", AsyncMock(side_effect=StateDbReplacedError("state.db replaced"))
+            )
+            monkeypatch.setattr(
+                sa,
+                "list_session_admissions",
+                lambda *_a, **_kw: (_ for _ in ()).throw(StateDbReplacedError("state.db replaced")),
+            )
+
+            with pytest.raises(StateDbReplacedError):
+                await asyncio.wait_for(authority._drain(ref1), timeout=2.0)
+
+            for fut in (w1, w2):
+                assert fut.done()
+                with pytest.raises(StateDbReplacedError):
+                    fut.result()
+            assert not authority.waiters
+        finally:
+            db.close()
