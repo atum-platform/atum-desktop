@@ -1,5 +1,6 @@
 import { type DragEvent, useCallback, useEffect, useRef, useState } from 'react'
 
+import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
 import { Upload } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
@@ -27,12 +28,18 @@ export interface ComposerFileDrop {
  * Drag-and-drop for a chat pane: files dragged in from Finder stage in the pane's composer. Only an OS
  * file drag is taken (a room dragged in the sidebar, text or a link passes by), a depth count keeps
  * the overlay steady while the pointer crosses child elements, and where the box takes no files the
- * drop is still consumed (Electron never opens the file) but nothing is offered or staged.
+ * drop is still consumed (Electron never opens the file) but nothing is offered or staged. Esc is
+ * "never mind" (as in the workspace's own file drop, use-file-drop-zone.ts): the frame goes and the
+ * drop that ends the gesture is swallowed.
  */
 export function useComposerFileDrop(target: ComposerDropTarget | null | undefined): ComposerFileDrop {
   const depth = useRef(0)
+  // Esc cancelled this gesture. The depth count stays as it is, so crossing into a child (a nested
+  // dragenter) never brings the frame back; a new gesture (depth 0) clears it.
+  const aborted = useRef(false)
   const [over, setOver] = useState(false)
   const canAttach = Boolean(target?.canAttach)
+  const active = over && canAttach
   const targetRef = useRef(target)
   targetRef.current = target
 
@@ -43,14 +50,52 @@ export function useComposerFileDrop(target: ComposerDropTarget | null | undefine
     }
   }, [canAttach])
 
+  // Native drag-and-drop can't be cancelled from the page: Esc takes the frame away and arms the guard
+  // that swallows the trailing drop. The top Escape layer, stopped in capture, so nothing behind the
+  // drag (a dialog, the reply bar) also takes this Esc.
+  useEffect(() => {
+    if (!active) {
+      return
+    }
+
+    const releaseLayer = pushEscapeLayer(ESCAPE_PRIORITY.drag)
+
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') {
+        return
+      }
+
+      event.preventDefault()
+      event.stopPropagation()
+      aborted.current = true
+      setOver(false)
+    }
+
+    window.addEventListener('keydown', onKey, true)
+
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      releaseLayer()
+    }
+  }, [active])
+
   const onDragEnter = useCallback((event: DragEvent<HTMLElement>) => {
     if (!isExternalFileDrag(event.dataTransfer?.types)) {
       return
     }
 
     event.preventDefault()
+
+    // A new gesture (not a child re-entered) is taken again after an Esc.
+    if (depth.current === 0) {
+      aborted.current = false
+    }
+
     depth.current += 1
-    setOver(true)
+
+    if (!aborted.current) {
+      setOver(true)
+    }
   }, [])
 
   const onDragOver = useCallback((event: DragEvent<HTMLElement>) => {
@@ -59,7 +104,7 @@ export function useComposerFileDrop(target: ComposerDropTarget | null | undefine
     }
 
     event.preventDefault()
-    event.dataTransfer.dropEffect = targetRef.current?.canAttach ? 'copy' : 'none'
+    event.dataTransfer.dropEffect = targetRef.current?.canAttach && !aborted.current ? 'copy' : 'none'
   }, [])
 
   const onDragLeave = useCallback((event: DragEvent<HTMLElement>) => {
@@ -82,9 +127,11 @@ export function useComposerFileDrop(target: ComposerDropTarget | null | undefine
     event.preventDefault()
     depth.current = 0
     setOver(false)
+    const cancelled = aborted.current
+    aborted.current = false
     const current = targetRef.current
 
-    if (!current?.canAttach) {
+    if (cancelled || !current?.canAttach) {
       return
     }
 
@@ -92,7 +139,7 @@ export function useComposerFileDrop(target: ComposerDropTarget | null | undefine
     current.attachDropped(files, directories)
   }, [])
 
-  return { active: over && canAttach, handlers: { onDragEnter, onDragOver, onDragLeave, onDrop } }
+  return { active, handlers: { onDragEnter, onDragOver, onDragLeave, onDrop } }
 }
 
 /** The pane's drop affordance: a quiet dashed frame over the chat, with one line saying what a drop does. */

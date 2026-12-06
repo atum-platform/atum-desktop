@@ -276,6 +276,48 @@ describe('retrying a failed send', () => {
     expect(requestPaths).toEqual([requestPaths[0], requestPaths[1], requestPaths[0], requestPaths[1]])
   })
 
+  it('keeps a staged file’s failed message in the pending list and retries that same message under its transaction', async () => {
+    const roomId = '!attach-retry:test'
+    const transactionId = 'atum-a-0b6f1c2e-6d0a-4f43-9d1e-2a4c8f0e7b11'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    const upload = vi.spyOn(f.client, 'uploadContent').mockResolvedValue({ content_uri: 'mxc://test/once' } as never)
+    const writes: string[] = []
+
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      writes.push(path)
+
+      if (writes.length === 1) {
+        throw new ConnectionError('private transport detail')
+      }
+
+      return { event_id: '$file-delivered' }
+    })
+
+    const attach = () => f.sdk.command(parseMatrixCommand({
+      kind: 'attach', roomId, name: 'notes.txt', bytes: new Uint8Array([1, 2, 3]), matrixTransactionId: transactionId
+    }))
+
+    // Uploaded, then the event send failed: the SDK keeps the message and its Try now owns it.
+    await expect(attach()).rejects.toHaveProperty('message', 'matrix_send_failed_pending')
+    const pending = room.getPendingEvents()
+
+    expect(pending).toHaveLength(1)
+    expect(pending[0]!.getTxnId()).toBe(transactionId)
+    expect(pending[0]!.status).toBe(EventStatus.NOT_SENT)
+
+    // A second attempt under the same transaction resends that message: no second upload, no second message.
+    await expect(attach()).resolves.toBe('$file-delivered')
+    expect(upload).toHaveBeenCalledOnce()
+    expect(writes).toHaveLength(2)
+    expect(writes[1]).toBe(writes[0])
+    expect(writes[0]).toContain(encodeURIComponent(transactionId))
+  })
+
   it.each(['echo before HTTP failure', 'service limit then recovery', 'connection then recovery', 'missing transaction'] as const)(
     'uses the original event through the host seam: %s',
     async scenario => {

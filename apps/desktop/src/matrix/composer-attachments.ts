@@ -96,42 +96,26 @@ export function droppedFiles(data: Pick<DataTransfer, 'files' | 'items'> | null 
   return { files, directories }
 }
 
-const fileKey = (file: File) => `${file.name}\u0000${file.size}\u0000${file.type}\u0000${file.lastModified}`
-
 /**
- * Every file the clipboard holds. Chromium exposes a pasted file through both `files` and `items`, as
- * different File objects for the same blob: one copy of each is kept.
+ * Every file the clipboard holds. Chromium exposes a pasted file through both `files` and `items`, and
+ * builds a separate File for each read: a pasted screenshot's two copies can even differ in
+ * `lastModified` by a few milliseconds, so no key can tell them apart. `files` is the list when it holds
+ * anything; `items` is read only when `files` is empty.
  */
 export function clipboardFiles(data: Pick<DataTransfer, 'files' | 'items'> | null | undefined): File[] {
   if (!data) {
     return []
   }
 
-  const files: File[] = []
-  const seen = new Set<File>()
-  const keys = new Set<string>()
+  const files = Array.from((data.files ?? []) as ArrayLike<File>)
 
-  const add = (file: File | null) => {
-    if (!file || seen.has(file) || keys.has(fileKey(file))) {
-      return
-    }
-
-    seen.add(file)
-    keys.add(fileKey(file))
-    files.push(file)
+  if (files.length > 0) {
+    return files
   }
 
-  for (const file of Array.from((data.files ?? []) as ArrayLike<File>)) {
-    add(file)
-  }
+  const items = data.items ? Array.from(data.items as ArrayLike<DataTransferItem>) : []
 
-  for (const item of data.items ? Array.from(data.items as ArrayLike<DataTransferItem>) : []) {
-    if (item.kind === 'file') {
-      add(item.getAsFile())
-    }
-  }
-
-  return files
+  return items.filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => Boolean(file))
 }
 
 const IMAGE_EXTENSIONS: Record<string, string> = {
@@ -207,6 +191,14 @@ export function pastedAttachments(data: ClipboardLike | null | undefined, canAtt
   }
 
   return files.map(file => namePastedFile(file, now))
+}
+
+/**
+ * The transaction a staged file keeps until it went (MATRIX_COMPOSER_ATTACH_TXN): Send after a failure
+ * retries the same message, so a file is never posted twice.
+ */
+export function stagedTransactionId(): string {
+  return `atum-a-${crypto.randomUUID()}`
 }
 
 /** Which inline media a file becomes outside Team Space: a decodable picture, a playable video, or neither (a file). */

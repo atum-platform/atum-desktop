@@ -119,6 +119,25 @@ describe('clipboardFiles', () => {
     expect(clipboardFiles({ files: fileList([shot]), items: items([{ kind: 'file', file: twin }]) })).toEqual([shot])
     expect(clipboardFiles({ files: fileList([]), items: items([{ kind: 'file', file: twin }]) })).toEqual([twin])
   })
+
+  it('stages one pasted screenshot when Chromium gives its files and items copies different lastModified times', () => {
+    // Chromium 152 builds a new PNG File per read: same bytes, `lastModified` 5 ms apart.
+    const shot = new File(['png-bytes'], 'image.png', { type: 'image/png', lastModified: 1_765_000_000_000 })
+    const twin = new File(['png-bytes'], 'image.png', { type: 'image/png', lastModified: 1_765_000_000_005 })
+
+    expect(clipboardFiles({ files: fileList([shot]), items: items([{ kind: 'file', file: twin }]) })).toEqual([shot])
+    expect(pastedAttachments(clipboard({ files: [shot], itemSpecs: [{ kind: 'file', file: twin }] }), true, NOW)).toHaveLength(1)
+  })
+
+  it('reads every file item when files is empty, skipping items with no file', () => {
+    const one = new File(['1'], 'one.txt')
+    const two = new File(['2'], 'two.txt')
+
+    expect(clipboardFiles({
+      files: fileList([]),
+      items: items([{ kind: 'file', file: one }, { kind: 'string', type: 'text/plain' }, { kind: 'file', file: null }, { kind: 'file', file: two }])
+    })).toEqual([one, two])
+  })
 })
 
 describe('namePastedFile', () => {

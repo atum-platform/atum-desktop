@@ -295,7 +295,7 @@ import {
 } from './company-presentation-hooks'
 import { $companyAIStatuses, companySpaceScope } from './company-space-store'
 import { companyTurnMemory } from './company-turn-memory'
-import { MAX_STAGED_FILES, pastedAttachments, planStagedFiles, stagedMediaKind } from './composer-attachments'
+import { MAX_STAGED_FILES, pastedAttachments, planStagedFiles, stagedMediaKind, stagedTransactionId } from './composer-attachments'
 import { ComposerDock } from './composer-dock'
 import {
   clearLocalMatrixDraftsForIdentity,
@@ -2435,9 +2435,13 @@ function MatrixSendButton({
  * (outside Team Space) is prepared first (`media` until `prepared`): an inline photo (any picture the
  * window can decode, re-encoded without its metadata) or video (the formats other Matrix apps play).
  * Anything else goes as a file. Each preparation has its own abort. */
+const NO_STAGED: readonly StagedAttachment[] = []
+
 interface StagedAttachment {
   id: string
   file: File
+  /** Its Matrix transaction from staging until it went: every attempt sends the same message. */
+  transactionId: string
   media?: 'image' | 'video'
   prepared?: PreparedMediaAttachment
   controller?: AbortController
@@ -2799,7 +2803,9 @@ function MatrixComposer({
         if (!signal.aborted) {
           updateStaged(current => current.map(entry => entry.id !== id
             ? entry
-            : prepared.fallbackFile || !prepared.media ? { id, file } : { id, file, media: entry.media, prepared }))
+            : prepared.fallbackFile || !prepared.media
+              ? { id, file, transactionId: entry.transactionId }
+              : { id, file, transactionId: entry.transactionId, media: entry.media, prepared }))
         }
 
         settle()
@@ -2844,7 +2850,12 @@ function MatrixComposer({
       const kind = media && !teamSpaceBox ? stagedMediaKind(file) : undefined
       stagedIds.current += 1
 
-      return { id: `staged-${stagedIds.current}`, file, ...(kind ? { media: kind, controller: new AbortController() } : {}) }
+      return {
+        id: `staged-${stagedIds.current}`,
+        file,
+        transactionId: stagedTransactionId(),
+        ...(kind ? { media: kind, controller: new AbortController() } : {})
+      }
     })
 
     updateStaged(current => [...current, ...added])
@@ -3389,7 +3400,12 @@ function MatrixComposer({
 
   // The box takes files exactly where its `+` offers them: not to an app recipient, not where Team Space closes
   // attachments, not in a thread outside Company Files, and never into an edit. Drop and paste follow the same gate.
-  const canAttach = !disabled && !recipient && !attachClosed && !(threadRootId && !companyFiles) && mode?.kind !== 'edit'
+  // Staged files go only where the box takes files: choosing an app recipient (or Team Space closing attachments)
+  // keeps them staged but out of sight and never sent, until the conversation takes files again.
+  const attachEligible = !recipient && !attachClosed && !(threadRootId && !companyFiles)
+  const sendableStaged = attachEligible ? staged : NO_STAGED
+  const hasSendableStaged = sendableStaged.length > 0
+  const canAttach = !disabled && attachEligible && mode?.kind !== 'edit'
   const canAttachRef = useRef(canAttach)
   canAttachRef.current = canAttach
 
@@ -3426,9 +3442,13 @@ function MatrixComposer({
   // message. Resolves true once the words (or the files alone) went out.
   const sendMessage = async (
     body: string,
-    attachments: readonly StagedAttachment[],
+    staging: readonly StagedAttachment[],
     { task = true, reply, echoId }: { task?: boolean; reply?: MatrixMessage; echoId?: string } = {}
   ): Promise<boolean> => {
+    // Files go only where the box takes them now: never to an app recipient, nor the whole room on its way
+    // to one. They stay staged for when the conversation takes files again.
+    const attachments = attachEligible ? staging : NO_STAGED
+
     if ((!body.trim() && attachments.length === 0) || (directIntakeApp && !appReady)) {
       return false
     }
@@ -3614,23 +3634,40 @@ function MatrixComposer({
       }
     }
 
+    // Set once every file went and the words are on their way.
+    let wordsStarted = false
+
     try {
       if (attachments.length > 0) {
         for (const attachment of attachments) {
           // The box's own entry, with the preparation that finished since Send was pressed.
-          const { file, prepared: ready } = stagedRef.current.find(entry => entry.id === attachment.id) ?? attachment
+          const { file, prepared: ready, transactionId } = stagedRef.current.find(entry => entry.id === attachment.id) ?? attachment
           // A prepared photo or video goes as inline media (never in Team Space, whose files take the Company Drive path).
           const prepared = teamSpaceBox ? undefined : ready
 
-          await runMatrixCommand({
-            kind: 'attach',
-            roomId: room.id,
-            name: prepared?.name ?? file.name,
-            contentType: prepared?.contentType ?? (file.type || 'application/octet-stream'),
-            bytes: prepared?.bytes ?? new Uint8Array(await file.arrayBuffer()),
-            ...(prepared?.media ? { media: prepared.media } : {}),
-            ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
-          })
+          try {
+            // The file's own transaction on every attempt: a Send after a failure retries the same
+            // message (the SDK resends its kept event, Synapse deduplicates), never a second one.
+            await runMatrixCommand({
+              kind: 'attach',
+              roomId: room.id,
+              name: prepared?.name ?? file.name,
+              contentType: prepared?.contentType ?? (file.type || 'application/octet-stream'),
+              bytes: prepared?.bytes ?? new Uint8Array(await file.arrayBuffer()),
+              ...(prepared?.media ? { media: prepared.media } : {}),
+              matrixTransactionId: transactionId,
+              ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
+            })
+          } catch (error) {
+            // The SDK kept this file's message, failed, with its own Try now: it leaves the box, so it
+            // has one way to be retried. The files after it and the words stay.
+            if (matrixSendHasPendingEvent(error)) {
+              unstage(attachment.id)
+            }
+
+            throw error
+          }
+
           // Gone, so never sent twice: a later file's failure keeps only the ones still waiting.
           unstage(attachment.id)
         }
@@ -3641,6 +3678,8 @@ function MatrixComposer({
           return true
         }
       }
+
+      wordsStarted = true
 
       if (task && hasTaskFiles) {
         const bridge = window.atumMatrix.drive
@@ -3819,6 +3858,11 @@ function MatrixComposer({
       if (matrixSendHasPendingEvent(error)) {
         if (echo) {
           dropOutgoingEchoes([echo])
+        }
+
+        // A file's message was kept: the words never left, so they go back in the box (never over another draft).
+        if (!wordsStarted && body.trim() && !composer.current?.getState().text.trim()) {
+          restore()
         }
 
         reportMatrixWindowFailure('chat.send', error, snapshot.state !== 'offline', true)
@@ -4008,7 +4052,7 @@ function MatrixComposer({
   // bar goes once its message went out; a failure keeps it, and the words go back in the box.
   const submitBox = async (typed: string) => {
     const replying = mode?.kind === 'reply' ? mode.message : undefined
-    const slash = teamSpaceBox && mode?.kind !== 'edit' && !hasStaged ? parseTeamSpaceSlash(typed.trim()) : null
+    const slash = teamSpaceBox && mode?.kind !== 'edit' && !hasSendableStaged ? parseTeamSpaceSlash(typed.trim()) : null
     setSlashNotice(null)
 
     if (slash?.kind === 'unknown') {
@@ -4080,7 +4124,7 @@ function MatrixComposer({
   retryBoxRef.current = () => {
     const text = composer.current?.getState().text ?? ''
 
-    if (retryingRef.current || mode?.kind === 'edit' || sending || (!text.trim() && !hasStaged)) {
+    if (retryingRef.current || mode?.kind === 'edit' || sending || (!text.trim() && !hasSendableStaged)) {
       return
     }
 
@@ -4550,9 +4594,9 @@ function MatrixComposer({
                     <MatrixVoiceStart start={() => void voiceNote.start()} />
                   )}
                   <MatrixSendButton
-                    disabled={disabled || paused || sending || preparingMedia}
+                    disabled={disabled || paused || sending || (preparingMedia && attachEligible)}
                     editing={mode?.kind === 'edit'}
-                    file={hasStaged && mode?.kind !== 'edit'}
+                    file={hasSendableStaged && mode?.kind !== 'edit'}
                     label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
                     onSendFile={() => void sendMessage('', staged).catch(() => {})}
                   />
@@ -4678,7 +4722,7 @@ function MatrixComposer({
                   event.key === 'Enter' &&
                   !event.shiftKey &&
                   !event.nativeEvent.isComposing &&
-                  hasStaged &&
+                  hasSendableStaged &&
                   !event.currentTarget.value.trim() &&
                   !paused &&
                   !disabled &&
@@ -4832,7 +4876,7 @@ function MatrixComposer({
           stacked
           surfaceRef={node => void node?.setAttribute('data-pet-perch', 'composer')}
           top={
-            notice || slashNotice || (teamSpaceBox && formattingOpen) || mode || hasStaged || mentionOptions.length > 0 ||
+            notice || slashNotice || (teamSpaceBox && formattingOpen) || mode || hasSendableStaged || mentionOptions.length > 0 ||
             companyAINotice ? (
               <>
                 {notice}
@@ -4885,9 +4929,9 @@ function MatrixComposer({
                     onCancel={cancelMode}
                   />
                 )}
-                {hasStaged && (
+                {hasSendableStaged && (
                   <div className="flex max-h-56 flex-wrap gap-2 overflow-y-auto px-1 pt-1" data-matrix-staged-files>
-                    {staged.map(item => (
+                    {sendableStaged.map(item => (
                       <div className="flex flex-col gap-1" data-matrix-staged-file key={item.id}>
                         <div className="flex items-center gap-2">
                           {/* A staged photo's or video's thumbnail: a `data:` URL, as the window's CSP paints no `blob:` image. */}
