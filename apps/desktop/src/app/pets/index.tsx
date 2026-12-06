@@ -2,20 +2,26 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
-import { AdoptPetDialog } from '@/app/atum/adopt-pet-dialog'
-import { $atumAgents } from '@/app/atum/agents'
 import { PriceTag } from '@/app/atum/price-tag'
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useI18n } from '@/i18n'
 import { isAcquirable } from '@/lib/atum-price'
-import { Egg } from '@/lib/icons'
+import { Egg, Loader2 } from '@/lib/icons'
 import { $atumAccountScopeId } from '@/store/atum-messaging'
 import { $atumShellEnabled } from '@/store/atum-shell'
 import { refreshAtumStoreCatalog } from '@/store/atum-store-catalog'
 import { $storePetRows } from '@/store/atum-store-pets'
-import { $petInfoByAgent, type PetInfo, petInfoFor } from '@/store/pet'
-import { $petGallery, $petGalleryStatus, loadPetGallery, rankedGalleryPets, type StorePetRow } from '@/store/pet-gallery'
+import { $petInfo, type PetInfo } from '@/store/pet'
+import {
+  $petBusy,
+  $petGallery,
+  $petGalleryStatus,
+  adoptWorkPet,
+  loadPetGallery,
+  rankedGalleryPets,
+  type StorePetRow
+} from '@/store/pet-gallery'
 import { openPetGenerate } from '@/store/pet-generate'
 import { $gatewayState } from '@/store/session'
 
@@ -27,24 +33,13 @@ import { MeetStage } from './meet-stage'
 import { $petSheets } from './store'
 
 /**
- * The Pet Store: a shelf of living pets — and, since Discover is the
- * storefront, this IS the Pets shelf: it renders inside the Discover panel
- * (`discover-panel.tsx`), as a docked pane beside the chat (`route-tile.tsx`,
- * identity from the path), and — with the legacy shell — as the `/pets` page.
+ * The Pet Store: a shelf of living pets for Work.
  *
- * Three shelves, each from data the gateway sends rather than a name anyone
- * typed here — *From Atum* (`bundled`), *Popular* (petdex `curated`), and
- * *Hatch your own* (the generator). Every card animates from its real sheet;
- * tapping one opens the Meet stage, where the pet performs on command before
- * anyone commits. Adoption asks "for which assistant?" and then plays the
- * hatch. Searching collapses the shelves into one result list.
- *
- * This is where you *find* a pet. Changing the one an assistant has stays in
- * that assistant's sheet; managing what is installed stays in Settings.
+ * Pets are owner-level and live in Work, so adopting sets the owner's Work pet directly
+ * without asking "for which assistant?".
  */
 
 const SHELF_CAP = 24
-/** A card: the 96px sprite plus its padding — a column is never narrower. */
 
 export function PetStoreView() {
   const { locale, t } = useI18n()
@@ -55,20 +50,50 @@ export function PetStoreView() {
   const gallery = useStore($petGallery)
   const rows = useStore($storePetRows)
   const status = useStore($petGalleryStatus)
+  const busySlug = useStore($petBusy)
+  const petInfo = useStore($petInfo)
   const accountId = useStore($atumAccountScopeId)
-  const agents = useStore($atumAgents)
-  useStore($petInfoByAgent)
   const [query, setQuery] = useState('')
   const [ownedOnly, setOwnedOnly] = useState(false)
   const [meeting, setMeeting] = useState<StorePetRow | null>(null)
-  const [adopting, setAdopting] = useState<StorePetRow | null>(null)
-  const [celebrating, setCelebrating] = useState<null | { agentId: string; pet: StorePetRow; sheet: null | PetInfo }>(null)
+  const [activeWorkSlug, setActiveWorkSlug] = useState<string | null>(null)
+  const [celebrating, setCelebrating] = useState<null | { pet: StorePetRow; sheet: null | PetInfo }>(null)
 
   useEffect(() => {
     if (gatewayState === 'open') {
       void loadPetGallery(requestGateway)
     }
   }, [gatewayState, requestGateway])
+
+  useEffect(() => {
+    const readPet = window.atumMatrix?.work?.readPet
+
+    if (!readPet) {
+      return
+    }
+
+    let alive = true
+    void readPet()
+      .then(view => {
+        if (!alive) {
+          return
+        }
+
+        const slug =
+          view.selection.pet?.enabled && view.selection.pet.ref?.kind === 'bundled'
+            ? view.selection.pet.ref.slug
+            : view.standIn && view.sprite?.slug
+              ? view.sprite.slug
+              : null
+
+        setActiveWorkSlug(slug)
+      })
+      .catch(() => {})
+
+    return () => {
+      alive = false
+    }
+  }, [accountId])
 
   useEffect(() => {
     if (accountId) {
@@ -80,55 +105,58 @@ export function PetStoreView() {
   const loading = status === 'loading' && pets.length === 0
   const merged = useMemo(() => (gallery ? { ...gallery, pets: rows } : null), [gallery, rows])
   const rankedAll = useMemo(() => rankedGalleryPets(merged, query), [merged, query])
-  // The library is a filter on the shelf, not a page: Owned means an
-  // entitlement exists, and the chip narrows every shelf to exactly that.
   const ranked = useMemo(() => (ownedOnly ? rankedAll.filter(pet => pet.owned) : rankedAll), [ownedOnly, rankedAll])
   const fromAtum = useMemo(() => ranked.filter(pet => pet.bundled), [ranked])
   const popular = useMemo(() => ranked.filter(pet => !pet.bundled && pet.curated).slice(0, SHELF_CAP), [ranked])
   const searching = query.trim().length > 0
 
-  const nameOf = (id: string) => agents.find(agent => agent.id === id)?.title || t.atum.roster.assistant
+  const isActivePet = (slug: string) =>
+    activeWorkSlug === slug || (activeWorkSlug === null && Boolean(petInfo.enabled) && petInfo.slug === slug)
 
-  const owners = (slug: string) =>
-    agents
-      .filter(agent => {
-        const info = petInfoFor(agent.id)
-
-        return Boolean(info.enabled) && info.slug === slug
-      })
-      .map(agent => nameOf(agent.id))
+  const owners = (slug: string) => (isActivePet(slug) ? ['Work'] : [])
 
   const formatAmount = (amount: number) => new Intl.NumberFormat(locale).format(amount)
 
+  const adoptDirectly = useCallback(
+    async (pet: StorePetRow) => {
+      const ok = await adoptWorkPet(requestGateway, pet.slug, t.atum.discover.adoptFailed)
+
+      if (ok) {
+        setActiveWorkSlug(pet.slug)
+        setMeeting(null)
+        setCelebrating({ pet, sheet: $petSheets.get()[pet.slug] ?? null })
+      }
+    },
+    [requestGateway, t.atum.discover.adoptFailed]
+  )
+
   const pill = (pet: StorePetRow) => {
-    const adopted = owners(pet.slug).length > 0
-    // A price this build cannot read is not an invitation. Label it and stop.
-    // Owned is always an invitation: the entitlement is the acquisition.
+    const adopted = isActivePet(pet.slug)
     const offerable = adopted || pet.owned || isAcquirable(pet.price)
+    const busy = busySlug === pet.slug
 
     return (
       <button
+        aria-busy={busy || undefined}
         className={`shrink-0 rounded-full px-3.5 py-[7px] text-(length:--atum-t-control) font-medium ${adopted ? 'bg-(--atum-hover) text-(--atum-ink) hover:bg-(--atum-pressed)' : 'bg-(--atum-ink) text-(--atum-on-accent)'} ${offerable ? '' : 'opacity-50'}`}
         data-atum-adopt={pet.slug}
-        disabled={!offerable}
+        disabled={!offerable || busy}
         onClick={event => {
           event.stopPropagation()
-          setAdopting(pet)
+          void adoptDirectly(pet)
         }}
         type="button"
       >
-        {adopted || pet.owned ? t.atum.discover.adopt : <PriceTag copy={t.atum.discover} formatAmount={formatAmount} price={pet.price} />}
+        {busy ? (
+          <Loader2 aria-hidden className="size-4 animate-spin" />
+        ) : adopted || pet.owned ? (
+          t.atum.discover.adopt
+        ) : (
+          <PriceTag copy={t.atum.discover} formatAmount={formatAmount} price={pet.price} />
+        )}
       </button>
     )
   }
-
-  const onAdopted = useCallback((agentId: string, pet: StorePetRow) => {
-    setAdopting(null)
-    setMeeting(null)
-    // The celebration keeps the sheet it starts with: a picture, not a cache
-    // entry, so nothing the shelf loads behind it can take it away.
-    setCelebrating({ agentId, pet, sheet: $petSheets.get()[pet.slug] ?? null })
-  }, [])
 
   const shelf = (title: string, items: StorePetRow[], testId: string) =>
     items.length === 0 ? null : (
@@ -137,8 +165,6 @@ export function PetStoreView() {
         <div className="grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-3.5">
           {items.map(pet => (
             <LivePetCard key={pet.slug} onOpen={() => setMeeting(pet)} owners={owners(pet.slug)} pet={pet}>
-              {/* Owned is an entitlement, never an install: a bundled or
-                  petdex pet somebody has carries no badge. */}
               {pet.owned && (
                 <span className="-mt-2 text-(length:--atum-t-caption) text-(--atum-ink-faint)" data-atum-owned-badge>{t.atum.discover.owned}</span>
               )}
@@ -175,9 +201,6 @@ export function PetStoreView() {
                 {t.atum.discover.owned}
               </button>
             </div>
-            {/* The mirror of pet-settings' link in: acquiring lives here,
-                managing stays in Settings → appearance. The Settings overlay
-                opens over the storefront, so a plain navigate is the way out. */}
             <button
               className="mt-1 self-start text-(length:--atum-t-control) text-(--atum-ink-muted) underline underline-offset-2 hover:text-(--atum-ink)"
               data-atum-manage-pets
@@ -232,11 +255,15 @@ export function PetStoreView() {
         </div>
       </div>
 
-      <MeetStage onAdopt={() => setAdopting(meeting)} onOpenChange={open => { if (!open) {setMeeting(null)} }} owners={meeting ? owners(meeting.slug) : []} pet={meeting} />
-      <AdoptPetDialog onAdopted={onAdopted} onOpenChange={open => { if (!open) {setAdopting(null)} }} pet={adopting} />
+      <MeetStage
+        onAdopt={() => meeting && void adoptDirectly(meeting)}
+        onOpenChange={open => { if (!open) {setMeeting(null)} }}
+        owners={meeting ? owners(meeting.slug) : []}
+        pet={meeting}
+      />
       {celebrating && (
         <AdoptCelebration
-          assistantName={nameOf(celebrating.agentId)}
+          assistantName="Work"
           onDone={() => setCelebrating(null)}
           petName={celebrating.pet.displayName}
           sheet={celebrating.sheet}

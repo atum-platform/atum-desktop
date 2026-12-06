@@ -11,7 +11,13 @@ import type { MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../../shared/matrix-assistant-room'
 import type { MatrixStoreItem } from '../../../shared/matrix-store'
 
-import { $matrixStoreDraft, MatrixStoreDraftSeed, matrixStoreTryAction, matrixStoreTryRoom } from './store-try'
+import {
+  $matrixStoreDraft,
+  MatrixStoreDraftSeed,
+  matrixStoreHatchAction,
+  matrixStoreTryAction,
+  matrixStoreTryRoom
+} from './store-try'
 
 afterEach(() => {
   cleanup()
@@ -83,10 +89,10 @@ const skill = {
 } as unknown as MatrixStoreItem
 
 describe('Try it now', () => {
-  it('tries a skill in the newest chat with the assistant that has it, and a pet with the default assistant', () => {
+  it('tries a skill in the newest chat with the assistant that has it, and never picks a chat room for a pet', () => {
     expect(matrixStoreTryRoom(snapshot, skill, MOON_ID)).toBe('!moon:test')
     expect(matrixStoreTryRoom(snapshot, skill, ATUM_ID)).toBe('!atum-new:test')
-    expect(matrixStoreTryRoom(snapshot, { kind: 'pet' }, MOON_ID)).toBe('!atum-new:test')
+    expect(matrixStoreTryRoom(snapshot, { kind: 'pet' }, MOON_ID)).toBeNull()
   })
 
   it('offers nothing when that assistant has no chat yet', () => {
@@ -101,6 +107,71 @@ describe('Try it now', () => {
     matrixStoreTryAction(snapshot, skill, MOON_ID, 'vi')!()
     expect($matrixStoreDraft.get()).toEqual({ roomId: '!moon:test', text: 'Lên kế hoạch cuối tuần ở Đà Lạt.' })
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: '!moon:test' }))
+  })
+
+  it('tries a pet in Work by starting a visit and selecting the bundled pet, without touching assistant chats', async () => {
+    const petItem = {
+      kind: 'pet',
+      itemId: 'pet/mochi',
+      tryPrompt: { en: 'Try Mochi', vi: 'Thử Mochi' }
+    } as unknown as MatrixStoreItem
+
+    expect(matrixStoreTryAction(snapshot, petItem, MOON_ID, 'en')).toBeNull()
+
+    const open = vi.fn(async () => {})
+    const beginPetVisit = vi.fn(async () => ({ startedAt: '2026-12-06T00:00:00Z', endsAt: '2026-12-06T00:30:00Z', serverTime: '2026-12-06T00:00:00Z' }))
+    const readPet = vi.fn(async () => ({
+      freshness: 'current' as const,
+      selection: {
+        owner: 'owner-1',
+        revision: 4,
+        pet: { ref: { kind: 'bundled' as const, slug: 'gigi' as const }, enabled: true, scale: 1.2 },
+        provenance: 'explicit' as const,
+        access: 'visiting' as const,
+        visitEndsAt: '2026-12-06T00:30:00Z',
+        serverTime: '2026-12-06T00:00:00Z'
+      },
+      roaming: false,
+      sprite: null,
+      standIn: false
+    }))
+    const writePet = vi.fn(async () => ({
+      freshness: 'current' as const,
+      selection: {
+        owner: 'owner-1',
+        revision: 5,
+        pet: { ref: { kind: 'bundled' as const, slug: 'mochi' as const }, enabled: true, scale: 1.2 },
+        provenance: 'explicit' as const,
+        access: 'visiting' as const,
+        visitEndsAt: '2026-12-06T00:30:00Z',
+        serverTime: '2026-12-06T00:00:01Z'
+      },
+      roaming: false,
+      sprite: null,
+      standIn: false
+    }))
+    const command = vi.fn(async () => null)
+
+    window.atumMatrix = {
+      command,
+      work: { open, beginPetVisit, readPet, writePet }
+    } as unknown as typeof window.atumMatrix
+
+    const action = matrixStoreTryAction(snapshot, petItem, MOON_ID, 'en')
+    expect(action).not.toBeNull()
+    action!()
+
+    await waitFor(() => expect(open).toHaveBeenCalledOnce())
+    await waitFor(() => expect(beginPetVisit).toHaveBeenCalledOnce())
+    await waitFor(() =>
+      expect(writePet).toHaveBeenCalledWith(4, {
+        ref: { kind: 'bundled', slug: 'mochi' },
+        enabled: true,
+        scale: 1.2
+      })
+    )
+    expect(command).not.toHaveBeenCalled()
+    expect(matrixStoreHatchAction(snapshot, 'describe')).toBeNull()
   })
 })
 

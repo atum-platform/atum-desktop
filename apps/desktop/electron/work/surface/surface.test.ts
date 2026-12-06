@@ -1339,7 +1339,45 @@ describe('registerMatrixWorkIpc', () => {
       revokePlanConsent: vi.fn(async () => ({ state: 'off' as const, agents: [], eligible: [], macs: [], alsoWhenScheduled: false })),
       readAccountConsent: vi.fn(async () => ({ state: 'off' as const, alsoWhenScheduled: false, revision: 0, pausedPlans: [] })),
       setAccountConsent: vi.fn(async () => ({ state: 'on' as const, alsoWhenScheduled: true, revision: 1, grantedAt: 1, pausedPlans: [] })),
-      revokeAccountConsent: vi.fn(async () => ({ state: 'off' as const, alsoWhenScheduled: false, revision: 2, grantedAt: 1, revokedAt: 2, pausedPlans: [] }))
+      revokeAccountConsent: vi.fn(async () => ({ state: 'off' as const, alsoWhenScheduled: false, revision: 2, grantedAt: 1, revokedAt: 2, pausedPlans: [] })),
+      readPet: vi.fn(async () => ({
+        freshness: 'current' as const,
+        selection: {
+          owner: 'owner-1',
+          revision: 1,
+          pet: null,
+          provenance: null,
+          access: 'available' as const,
+          visitEndsAt: null,
+          serverTime: '2026-12-06T00:00:00Z'
+        },
+        roaming: false,
+        sprite: null
+      })),
+      writePet: vi.fn(async () => ({
+        freshness: 'current' as const,
+        selection: {
+          owner: 'owner-1',
+          revision: 2,
+          pet: { ref: { kind: 'bundled' as const, slug: 'gigi' as const }, enabled: true, scale: 1 },
+          provenance: 'explicit' as const,
+          access: 'owned' as const,
+          visitEndsAt: null,
+          serverTime: '2026-12-06T00:00:01Z'
+        },
+        roaming: false,
+        sprite: null
+      })),
+      readPetCatalog: vi.fn(async () => ({
+        owner: 'owner-1',
+        serverTime: '2026-12-06T00:00:00Z',
+        items: [],
+        personal: [],
+        visit: { state: 'none' as const, startedAt: null, endsAt: null },
+        hatch: { offer: null, creditEntitlementId: null, roundsLeft: 0 }
+      })),
+      beginPetVisit: vi.fn(async () => {}),
+      openPetOverlay: vi.fn(async () => {})
     }
 
     const requireUi = vi.fn()

@@ -1,8 +1,18 @@
 import { type AccountConnectionsView } from './account-connections'
+import { type AtumPetBinding, parsePetBinding } from './atum-account-preferences'
 import type { FirstRunLabels } from './first-run-labels'
+import type {
+  WorkPetCatalog,
+  WorkPetHostState,
+  WorkPetSnapshot,
+  WorkPetView,
+  WorkPetWritePatch
+} from './matrix-work-pet'
 import { WORK_RELAY_PLANS, type WorkRelayPlan } from './matrix-work-relay'
 import { WORK_RELAY_EFFORTS } from './matrix-work-relay'
 import type { WorkPlanModel, WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayLimit, WorkRelayMachine, WorkRelaySelection } from './matrix-work-relay'
+
+export type { WorkPetCatalog, WorkPetHostState, WorkPetSnapshot, WorkPetView, WorkPetWritePatch }
 
 /**
  * The Work surface (self-work slice A, lane DW): what the Matrix window may know about Work on this Mac.
@@ -224,10 +234,11 @@ export function parseWorkSidebar(value: unknown): WorkSidebarSnapshot | null {
 }
 
 /**
- * What waits in the view's thread list, for Work's rail badge (layout r2 G): threads asking the person
- * (an approval or an answer) and threads that finished since the person last looked. Counts only.
+ * What waits in the view's thread list, for Work's rail badge (layout r2 G) and the pop-out pet:
+ * threads asking the person (an approval or an answer), threads actively working, and threads that
+ * finished since the person last looked. Counts only.
  */
-export interface WorkAttentionSnapshot { waiting: number; finished: number }
+export interface WorkAttentionSnapshot { waiting: number; finished: number; working?: number }
 
 export function parseWorkAttention(value: unknown): WorkAttentionSnapshot | null {
   if (!value || typeof value !== 'object') {
@@ -237,9 +248,19 @@ export function parseWorkAttention(value: unknown): WorkAttentionSnapshot | null
   const row = value as Record<string, unknown>
   const count = (entry: unknown) => typeof entry === 'number' && Number.isInteger(entry) && entry >= 0 && entry <= 10_000
 
-  return count(row.waiting) && count(row.finished)
-    ? { waiting: row.waiting as number, finished: row.finished as number }
-    : null
+  if (!count(row.waiting) || !count(row.finished)) {
+    return null
+  }
+
+  if (row.working !== undefined && !count(row.working)) {
+    return null
+  }
+
+  return {
+    waiting: row.waiting as number,
+    finished: row.finished as number,
+    working: row.working === undefined ? 0 : (row.working as number)
+  }
 }
 
 /** T3 commands the Work title band offers as buttons over the roster column (spec §1.4). */
@@ -283,6 +304,12 @@ export type MatrixWorkRequest =
   | { kind: 'localPlanAction'; plan: WorkLocalPlan; action: WorkLocalPlanAction }
   /** Settings: Work itself on or off for this account on this Mac (§8.5). */
   | { kind: 'setWork'; on: boolean }
+  /** Owner-level Work pet (REQ-PETS-TO-WORK-01 D2). */
+  | { kind: 'readPet' }
+  | { kind: 'writePet'; revision: number; pet: AtumPetBinding }
+  | { kind: 'readPetCatalog' }
+  | { kind: 'beginPetVisit' }
+  | { kind: 'openPetOverlay' }
 
 export interface MatrixWorkBridge {
   getSurfaceMode(): Promise<WorkSurfaceModeSnapshot | null>
@@ -330,6 +357,12 @@ export interface MatrixWorkBridge {
   revokeAccountConsent?(): Promise<WorkAccountConsentRecord>
   /** Turn Work on or off on this Mac. Off stops what runs and refuses to start it; on lets it start again. */
   setWork(on: boolean): Promise<void>
+  /** Owner-level Work pet read/write/catalog/visit and pop-out overlay (REQ-PETS-TO-WORK-01 D2). */
+  readPet?(): Promise<WorkPetView>
+  writePet?(revision: number, pet: AtumPetBinding): Promise<WorkPetView>
+  readPetCatalog?(): Promise<WorkPetCatalog>
+  beginPetVisit?(): Promise<void>
+  openPetOverlay?(): Promise<void>
   subscribe(listener: (projection: MatrixWorkProjection | null) => void): () => void
   /** Push notification when main updates model bootstrap, plan status, or consent revisions. */
   onBootstrapUpdated?(listener: (event: WorkBootstrapUpdatedEvent) => void): () => void
@@ -555,6 +588,25 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
 
     case 'setWork':
       return keys.length === 2 && typeof row.on === 'boolean' ? { kind: 'setWork', on: row.on } : null
+
+    case 'readPet':
+    case 'readPetCatalog':
+    case 'beginPetVisit':
+    case 'openPetOverlay':
+      return keys.length === 1 ? { kind: row.kind } : null
+
+    case 'writePet': {
+      if (keys.length !== 3 || !safeNonNegativeInt(row.revision)) {
+        return null
+      }
+
+      try {
+        return { kind: 'writePet', revision: row.revision, pet: parsePetBinding(row.pet) }
+      } catch {
+        return null
+      }
+    }
+
     default:
       return null
   }

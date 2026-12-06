@@ -1503,31 +1503,19 @@ describe('the header’s "…" menu', () => {
 describe('the pet row', () => {
   const withStore = (base: MatrixSnapshot) => ({ ...base, apps: { apps: [] }, petScope: 'scope' }) as unknown as MatrixSnapshot
 
-  it('is absent until a pet is chosen; "Choose a pet…" is in the menu', async () => {
-    window.atumMatrix = { ...window.atumMatrix, pets: { read: vi.fn(async () => ({ sprite: null })) } } as unknown as MatrixUiBridge
-    await openLan(undefined, withStore(snapshot()))
-    await screen.findByText('Xong')
-
-    expect(window.document.querySelector('[data-assistant-card-pet]')).toBeNull()
-    expect(within(await openMore()).getByRole('menuitem', { name: 'Chọn thú cưng…' })).toBeTruthy()
-  })
-
-  it('shows its pet by name once chosen, and the menu offers to change it', async () => {
+  it('never renders a pet row or pet menu item on an assistant card (pets live in Work)', async () => {
     window.atumMatrix = {
       ...window.atumMatrix,
       pets: { read: vi.fn(async () => ({ sprite: { enabled: true, displayName: 'Pip' } })) }
     } as unknown as MatrixUiBridge
     await openLan(undefined, withStore(snapshot()))
+    await screen.findByText('Xong')
 
-    const row = await waitFor(() => {
-      const found = window.document.querySelector<HTMLElement>('[data-assistant-card-pet]')
-      expect(found?.textContent).toContain('Pip')
-
-      return found!
-    })
-
-    expect(row.closest('[data-assistant-card-section="chat"]')).toBeTruthy()
-    expect(within(await openMore()).getByRole('menuitem', { name: 'Đổi thú cưng…' })).toBeTruthy()
+    expect(window.document.querySelector('[data-assistant-card-pet]')).toBeNull()
+    const menu = await openMore()
+    expect(menu.querySelector('[data-assistant-card-menu-pet]')).toBeNull()
+    expect(within(menu).queryByRole('menuitem', { name: 'Chọn thú cưng…' })).toBeNull()
+    expect(within(menu).queryByRole('menuitem', { name: 'Đổi thú cưng…' })).toBeNull()
   })
 })
 

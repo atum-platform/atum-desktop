@@ -18,7 +18,7 @@ import type * as SheetStore from './store'
  * the moment it arrives — the request itself is `pet.sheet`'s business.
  */
 
-const adoptPetFor = vi.fn()
+const adoptWorkPet = vi.fn()
 const loadPetGallery = vi.fn()
 const loadPetThumb = vi.fn()
 const loadPetSheet = vi.fn()
@@ -26,7 +26,7 @@ const openPetGenerate = vi.fn()
 
 vi.mock('@/store/pet-gallery', async importOriginal => ({
   ...(await importOriginal<typeof PetGallery>()),
-  adoptPetFor,
+  adoptWorkPet,
   loadPetGallery,
   loadPetThumb
 }))
@@ -125,7 +125,7 @@ beforeEach(() => {
   $petGallery.set(structuredClone(GALLERY))
   clearAtumStoreCatalog()
   resetPetSheets()
-  adoptPetFor.mockReset().mockResolvedValue(true)
+  adoptWorkPet.mockReset().mockResolvedValue(true)
   loadPetGallery.mockReset().mockResolvedValue(undefined)
   loadPetThumb.mockReset().mockResolvedValue(null)
   loadPetSheet.mockReset().mockResolvedValue(null)
@@ -170,13 +170,14 @@ describe('the Pet Store', () => {
     expect(screen.getByText('No pets match ‘zzz’.')).toBeTruthy()
   })
 
-  it('reads the price on the pill until somebody has the pet, then the verb, and names who has it', () => {
-    $petInfoByAgent.set({ marketing: { displayName: 'Boba', enabled: true, slug: 'boba' } })
+  it('reads the price on the pill until it is active in Work, then the verb, and labels it Work', () => {
+    $petInfoByAgent.set({ default: { displayName: 'Boba', enabled: true, slug: 'boba' } })
+    syncActivePetViews()
     const { container } = renderStore()
 
     expect(container.querySelector('[data-pet-card="mochi"] [data-atum-adopt]')?.textContent).toBe('Free')
     expect(container.querySelector('[data-pet-card="boba"] [data-atum-adopt]')?.textContent).toBe('Adopt')
-    expect(container.querySelector('[data-pet-card="boba"]')?.textContent).toContain('Marketing')
+    expect(container.querySelector('[data-pet-card="boba"]')?.textContent).toContain('Work')
   })
 
   it('hands "Hatch your own" to the generator', () => {
@@ -222,21 +223,17 @@ describe('the Pet Store', () => {
     expect(screen.getByRole('button', { name: 'Lounge' }).getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('adopts from the stage for the chosen assistant, then hatches', async () => {
+  it('adopts from the stage directly for Work without an assistant chooser, then hatches', async () => {
     const { container } = renderStore()
     fireEvent.click(screen.getByRole('button', { name: 'Boba' }))
     await screen.findByRole('dialog')
 
-    fireEvent.click(container.ownerDocument.querySelector('[data-atum-meet-adopt]')!)
-    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Give Boba to…'))
-
-    fireEvent.click(screen.getAllByRole('radio')[1]!)
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Adopt', hidden: false }))
+      fireEvent.click(container.ownerDocument.querySelector('[data-atum-meet-adopt]')!)
     })
 
-    await waitFor(() => expect(adoptPetFor).toHaveBeenCalledWith(expect.anything(), 'boba', 'marketing', expect.any(String)))
-    // The stage and the question both step aside for the hatch.
+    await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'boba', expect.any(String)))
+    // No "Give Boba to…" assistant chooser dialog; the stage steps aside for the hatch.
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const celebration = container.ownerDocument.querySelector('[data-atum-adopt-celebration]')
 
@@ -264,11 +261,9 @@ describe('the Pet Store', () => {
     expect($petSheets.get().boba).toBeTruthy()
     expect(container.ownerDocument.querySelector('[data-atum-meet-stage] canvas')).toBeTruthy()
 
-    // Adopt: the hatch keeps the picture it started with even after the stage closes and the cache moves on.
-    fireEvent.click(container.ownerDocument.querySelector('[data-atum-meet-adopt]')!)
-    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Give Boba to…'))
+    // Adopt directly: the hatch keeps the picture it started with even after the stage closes and the cache moves on.
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Adopt', hidden: false }))
+      fireEvent.click(container.ownerDocument.querySelector('[data-atum-meet-adopt]')!)
     })
     await waitFor(() => expect(container.ownerDocument.querySelector('[data-atum-adopt-celebration]')).toBeTruthy())
 

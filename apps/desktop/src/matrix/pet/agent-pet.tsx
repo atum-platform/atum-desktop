@@ -98,7 +98,7 @@ export function AgentPet({ bridge, scope, agent, snapshot, onSettings, onStore, 
   useEffect(
     () =>
       display?.onAction(value => {
-        if (value.target.scope !== scope || value.target.agent !== agent) {
+        if (!value.target || value.target.scope !== scope || value.target.agent !== agent) {
           return false
         }
 

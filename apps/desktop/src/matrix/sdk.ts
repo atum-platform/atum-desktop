@@ -249,7 +249,6 @@ import {
   searchLoadedPrivateMessages,
   searchPersonalMessages
 } from './personal-message-search'
-import { createPetLiveEvents } from './pet/live-events'
 import { changeMatrixMessagePin, matrixPinnedMessages } from './pinned-events'
 import { confirmedPlainRoom, plainRoomAnswer, withJoinedWireType } from './plain-room'
 import { matrixPollCommand } from './poll/model'
@@ -864,7 +863,6 @@ export async function startMatrixSdk(
     }
   })
 
-  const petLive = createPetLiveEvents<MatrixEvent>()
   const keyRetry = matrixTimelineKeyRetry(client, changed)
   const backupAvailability = matrixBackupAvailability(client, changed)
   let appBotWatching = false
@@ -1167,7 +1165,7 @@ export async function startMatrixSdk(
       client.getUserId(),
       ignored,
       room,
-      petLive.has(event, room.roomId),
+      false,
       plainConfirmed(room),
       groupThreads
     )
@@ -1257,8 +1255,6 @@ export async function startMatrixSdk(
     if (room) {
       unreadFromSeen.set(room.roomId, matrixUnreadFrom(room))
     }
-
-    petLive.loaded(room?.roomId ?? null)
 
     const history = room ? timelineWindow(room) : null
     const focus = searchFocus?.room === room && searchFocus.revision === selectionRevision &&
@@ -2123,9 +2119,6 @@ export async function startMatrixSdk(
   client.on(ClientEvent.Room, roomChanged)
   client.on(RoomEvent.Timeline, (event, room, toStart, removed, data) => {
     if (room?.hasEncryptionStateEvent()) {rosterPrivateHistoryRevision++}
-    if (!stopped && !appBotMode && state === 'ready') {
-      petLive.observed(event, room?.roomId ?? '', Boolean(toStart), Boolean(removed), data?.liveEvent === true)
-    }
 
     if (room?.getType() === MATRIX_NOTES_SELF_ROOM_TYPE) {
       void notesSelf.observedRoom().catch(() => {})

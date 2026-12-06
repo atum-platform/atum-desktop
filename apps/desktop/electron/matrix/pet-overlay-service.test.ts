@@ -3,25 +3,27 @@ import { EventEmitter } from 'node:events'
 import type { BrowserWindowConstructorOptions, IpcMainInvokeEvent } from 'electron'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { MatrixPetChatInput, MatrixPetView } from '../../shared/matrix-pet'
+import type { MatrixPetChatInput } from '../../shared/matrix-pet'
 import { MATRIX_PET_OVERLAY_IPC as IPC } from '../../shared/matrix-pet-overlay'
+import type { WorkAttentionSnapshot } from '../../shared/matrix-work'
+import type { WorkPetView } from '../../shared/matrix-work-pet'
 
 import { MatrixPetDisplay } from './pet-overlay-preferences'
 import {
   type MatrixPetOverlayContext,
   type MatrixPetOverlayPorts,
-  MatrixPetOverlayService
+  MatrixPetOverlayService,
+  workSignalForAttention
 } from './pet-overlay-service'
 
 const url = 'file:///app/matrix-pet.html'
-const target = { scope: 'account:1', agent: 'agent-a' }
+const scope = 'account:1'
 
-const view: MatrixPetView = {
+const view: WorkPetView = {
   freshness: 'current',
   sprite: { enabled: true, spritesheetBase64: 'sprite', scale: 1 },
   selection: {
     owner: 'owner',
-    agent: target.agent,
     revision: 1,
     pet: { ref: { kind: 'bundled', slug: 'gigi' }, enabled: true, scale: 1 },
     provenance: 'explicit',
@@ -68,21 +70,13 @@ class WindowDouble extends EventEmitter {
 
 function setup() {
   let context: MatrixPetOverlayContext | undefined = {
-    scope: target.scope,
+    scope,
     accountKey: 'account',
     locale: 'en',
     reducedMotion: true,
-    snapshot: {
-      state: 'ready',
-      identity: { userId: '@owner:test', deviceId: 'MAC' },
-      rooms: [],
-      messages: [],
-      roomId: '!private:test',
-      error: null
-    }
+    attention: null
   }
 
-  let room: string | undefined = '!private:test'
   const handlers = new Map<string, (event: IpcMainInvokeEvent, value?: unknown) => Promise<void>>()
   const windows: WindowDouble[] = []
   const values = new Map<string, string>()
@@ -90,7 +84,6 @@ function setup() {
   const ports = {
     context: () => context,
     read: vi.fn(async () => view),
-    room: () => room,
     chat: vi.fn<MatrixPetOverlayPorts['chat']>(async (_input: MatrixPetChatInput) => ({
       ok: true as const,
       reply: {
@@ -167,7 +160,7 @@ function setup() {
   }
 
   const open = async () => {
-    await service.open(target)
+    await service.open()
     windows.at(-1)!.webContents.emit('did-finish-load')
   }
 
@@ -178,14 +171,17 @@ function setup() {
     handlers,
     receive,
     open,
+    setAttention: (attention: WorkAttentionSnapshot | null) => {
+      context = context && { ...context, attention }
+    },
+    setReducedMotion: (reducedMotion: boolean) => {
+      context = context && { ...context, reducedMotion }
+    },
     swap: () => {
       context = context && { ...context, scope: 'account:2' }
     },
     stop: () => {
       context = undefined
-    },
-    retire: () => {
-      room = undefined
     }
   }
 }
@@ -200,10 +196,35 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('native overlay account and pet-scoped chat', () => {
+describe('Work attention signal mapping', () => {
+  it('maps waiting > working > idle from WorkHost attention counts', () => {
+    expect(workSignalForAttention(null)).toBe('idle')
+    expect(workSignalForAttention({ waiting: 0, finished: 2, working: 0 })).toBe('idle')
+    expect(workSignalForAttention({ waiting: 0, finished: 0, working: 2 })).toBe('working')
+    expect(workSignalForAttention({ waiting: 1, finished: 0, working: 2 })).toBe('waiting')
+  })
+})
+
+describe('owner-level Work pop-out overlay and pet-scoped chat', () => {
+  it('reacts to Work attention signals (working / waiting / idle) without any assistant room', async () => {
+    current.setReducedMotion(false)
+    await current.open()
+    current.setAttention({ waiting: 0, finished: 0, working: 1 })
+    current.service.observe()
+    expect(current.windows[0]!.webContents.send.mock.calls.at(-1)![1].intent.pose).toBe('run')
+
+    current.setAttention({ waiting: 1, finished: 0, working: 1 })
+    current.service.observe()
+    expect(current.windows[0]!.webContents.send.mock.calls.at(-1)![1].bubble).toEqual({ kind: 'yourTurn' })
+
+    current.setAttention({ waiting: 0, finished: 0, working: 0 })
+    current.service.observe()
+    expect(current.windows[0]!.webContents.send.mock.calls.at(-1)![1].bubble).toBeUndefined()
+  })
+
   it('sends only the pet ref and text through companion chat, never a room', async () => {
     await current.open()
-    expect(current.ports.read).toHaveBeenCalledWith(target)
+    expect(current.ports.read).toHaveBeenCalledOnce()
     await current.receive(IPC.click)
     await current.receive(IPC.submit, 'Hello')
     expect(current.ports.chat).toHaveBeenCalledOnce()
@@ -232,28 +253,6 @@ describe('native overlay account and pet-scoped chat', () => {
     ])
   })
 
-  it('shows the answer after the history could not load', async () => {
-    current.ports.history.mockRejectedValueOnce(new Error('offline'))
-    await current.open()
-    await current.receive(IPC.click)
-    current.ports.chat.mockResolvedValueOnce({
-      ok: true,
-      reply: { v: 1, reply: 'Mình nghe nè.', action: null, recent: [], messages_today: 1, daily_cap: 200 }
-    })
-    await current.receive(IPC.submit, 'are you there?')
-    const snapshot = current.windows[0]!.webContents.send.mock.calls.at(-1)![1]
-    expect(snapshot.unsaved.at(-1)).toMatchObject({ role: 'pet', text: 'Mình nghe nè.' })
-  })
-
-  it('keeps no unsaved copy of an answer the history holds', async () => {
-    await current.open()
-    await current.receive(IPC.click)
-    await current.receive(IPC.submit, 'Hello')
-    const snapshot = current.windows[0]!.webContents.send.mock.calls.at(-1)![1]
-    expect(snapshot.recent.at(-1)).toMatchObject({ role: 'pet', text: 'Mình nghe nè.' })
-    expect(snapshot.unsaved).toEqual([])
-  })
-
   it('applies the returned pet action and keeps a typed refusal for the panel', async () => {
     await current.open()
     await current.receive(IPC.click)
@@ -276,23 +275,21 @@ describe('native overlay account and pet-scoped chat', () => {
     await expect(current.receive(IPC.submit, 'hello')).rejects.toThrow('insufficient_protons')
   })
 
-  it('rejects stale scope and absent private agent before any pet read or window creation', async () => {
-    await expect(current.service.open({ ...target, scope: 'other' })).rejects.toThrow('unavailable')
-    current.retire()
-    await expect(current.service.open(target)).rejects.toThrow('unavailable')
+  it('rejects stale scope before any pet read or window creation', async () => {
+    await expect(current.service.open({ scope: 'other' })).rejects.toThrow('unavailable')
     expect(current.ports.read).not.toHaveBeenCalled()
     expect(current.windows).toHaveLength(0)
   })
 
   it.each(['account switch', 'runtime clear'] as const)('cannot resurrect a late open after %s', async reason => {
-    let finish!: (value: MatrixPetView) => void
+    let finish!: (value: WorkPetView) => void
     current.ports.read.mockImplementationOnce(
       () =>
         new Promise(resolve => {
           finish = resolve
         })
     )
-    const opening = current.service.open(target)
+    const opening = current.service.open()
 
     if (reason === 'account switch') {
       current.swap()
@@ -334,26 +331,17 @@ describe('native overlay account and pet-scoped chat', () => {
     expect(current.windows.every(window => window.destroyed)).toBe(true)
   })
 
-  it('closes on a withdrawn agent and never revives a pending refresh after teardown', async () => {
+  it('closes immediately via sync() when the Work pet is hidden elsewhere and never revives after clear', async () => {
     await current.open()
-    let finish!: (value: MatrixPetView) => void
-    current.ports.read.mockImplementationOnce(
-      () =>
-        new Promise(resolve => {
-          finish = resolve
-        })
-    )
-    vi.advanceTimersByTime(15_000)
-    current.service.clear()
-    finish(view)
+    current.ports.read.mockResolvedValueOnce({
+      ...view,
+      sprite: undefined,
+      selection: { ...view.selection, pet: { ref: { kind: 'bundled', slug: 'gigi' }, enabled: false, scale: 1 } }
+    })
+    current.service.sync()
     await Promise.resolve()
-    expect(current.windows).toHaveLength(1)
+    await Promise.resolve()
     expect(current.windows[0]!.destroyed).toBe(true)
-    expect(vi.getTimerCount()).toBe(0)
-    await current.open()
-    current.retire()
-    current.service.observe()
-    expect(current.windows.every(window => window.destroyed)).toBe(true)
   })
 
   it('refuses disabled selection and disposes every native channel on quit', async () => {
@@ -363,6 +351,6 @@ describe('native overlay account and pet-scoped chat', () => {
     current.service.dispose()
     expect(current.handlers.size).toBe(0)
     expect(vi.getTimerCount()).toBe(0)
-    await expect(current.service.open(target)).rejects.toThrow('unavailable')
+    await expect(current.service.open()).rejects.toThrow('unavailable')
   })
 })

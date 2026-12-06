@@ -12,6 +12,8 @@ import {
 import { normalize } from '@/lib/text'
 import { type PetInfo, petInfoFor, petProfile, setPetInfo } from '@/store/pet'
 
+import { MATRIX_BUNDLED_PETS, MATRIX_PET_DEFAULT_SCALE } from '../../shared/matrix-pet'
+
 /**
  * Feature store for the petdex gallery picker (Cmd+K "Pets…" + Settings).
  *
@@ -421,6 +423,65 @@ async function mutate(
 /** Install (if needed) + activate a pet. Optimistically marks it active. */
 export function adoptPet(request: GatewayRequest, slug: string, fallback: string): Promise<boolean> {
   return adoptPetFor(request, slug, petProfile(), fallback)
+}
+
+const PERSONAL_PET_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
+
+/**
+ * Adopt a pet directly as the owner-level Work pet (`/api/matrix/v1/work/pet`).
+ * Falls back to legacy `adoptPet` when the Matrix Work pet bridge is absent.
+ */
+export async function adoptWorkPet(
+  request: GatewayRequest,
+  slug: string,
+  fallback: string
+): Promise<boolean> {
+  const work = typeof window !== 'undefined' ? window.atumMatrix?.work : undefined
+
+  if (work?.readPet && work?.writePet) {
+    const ref = MATRIX_BUNDLED_PETS.includes(slug as (typeof MATRIX_BUNDLED_PETS)[number])
+      ? ({ kind: 'bundled' as const, slug: slug as (typeof MATRIX_BUNDLED_PETS)[number] })
+      : PERSONAL_PET_UUID.test(slug)
+        ? ({ kind: 'personal' as const, pet_id: slug })
+        : null
+
+    if (ref) {
+      $petBusy.set(slug)
+      $petGalleryError.set(null)
+
+      try {
+        const current = await work.readPet()
+
+        if (current.freshness !== 'current') {
+          throw new Error(fallback)
+        }
+
+        const scale = current.selection.pet?.scale ?? MATRIX_PET_DEFAULT_SCALE
+        const updated = await work.writePet(current.selection.revision, { ref, enabled: true, scale })
+
+        patchGallery(g => ({
+          ...g,
+          enabled: true,
+          active: slug,
+          pets: g.pets.map(p => (p.slug === slug ? { ...p, installed: true } : p))
+        }))
+
+        if (updated.sprite) {
+          setPetInfo(updated.sprite)
+        }
+
+        return true
+      } catch (error) {
+        $petGalleryError.set(error instanceof Error ? error.message : fallback)
+
+        return false
+      } finally {
+        $petBusy.set(null)
+      }
+    }
+  }
+
+  return adoptPet(request, slug, fallback)
 }
 
 /**

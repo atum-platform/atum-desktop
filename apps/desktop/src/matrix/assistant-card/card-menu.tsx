@@ -11,7 +11,7 @@ import {
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { AtSign, Camera, Copy, MoreHorizontal, PawPrint, Pencil, Photo, Trash2, Wrench } from '@/lib/icons'
+import { AtSign, Camera, Copy, MoreHorizontal, Pencil, Photo, Trash2, Wrench } from '@/lib/icons'
 
 import type { MatrixAgentView, MatrixSnapshot } from '../../../shared/matrix'
 import { matrixAliasCopy } from '../../../shared/matrix-alias-copy'
@@ -75,9 +75,7 @@ export function CardMenu({
   onAdvanced,
   onDelete,
   onHandleChanged,
-  onPet,
   onRename,
-  pet,
   photo,
   ready,
   snapshot
@@ -90,11 +88,8 @@ export function CardMenu({
   /** Absent for the primary, which cannot be deleted. */
   onDelete?(): void
   onHandleChanged(handle: string): void
-  /** Opens the Store's pets; absent where there is no Store. */
-  onPet?(): void
   /** Absent where the name cannot change here. */
   onRename?(): void
-  pet?: string
   photo?: CardPhotoActions
   ready: boolean
   snapshot: MatrixSnapshot
@@ -110,7 +105,7 @@ export function CardMenu({
   const afterClose = useRef<(() => void) | undefined>(undefined)
   const bridge = window.atumMatrix?.aliases
 
-  const hasItems = Boolean(photo || onRename || handle.value || handle.editable || onPet || onAdvanced || onDelete)
+  const hasItems = Boolean(photo || onRename || handle.value || handle.editable || onAdvanced || onDelete)
 
   if (!hasItems) {
     return null
@@ -189,12 +184,6 @@ export function CardMenu({
                 >
                   <AtSign aria-hidden />
                   {copy.menuChangeHandle}
-                </DropdownMenuItem>
-              )}
-              {onPet && (
-                <DropdownMenuItem data-assistant-card-menu-pet onSelect={onPet}>
-                  <PawPrint aria-hidden />
-                  {pet ? copy.menuPetChange : copy.menuPetChoose}
                 </DropdownMenuItem>
               )}
               {onAdvanced && (

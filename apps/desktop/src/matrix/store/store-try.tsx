@@ -3,10 +3,11 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { useEffect } from 'react'
 
+import { setWorkActive } from '@/app/work/store'
+
 import type { MatrixSnapshot } from '../../../shared/matrix'
+import { MATRIX_BUNDLED_PETS, MATRIX_PET_DEFAULT_SCALE } from '../../../shared/matrix-pet'
 import type { MatrixStoreItem } from '../../../shared/matrix-store'
-import { $matrixPetHatchRequest } from '../pet/hatch-request'
-import { matrixPetRoom } from '../pet/room'
 import { projectMatrixRoster } from '../roster-model'
 import { runMatrixCommand } from '../text-document-actions'
 
@@ -16,33 +17,88 @@ import { localizedStoreText } from './store-card'
  * that gave way to its agent's main conversation (app.tsx). The composer takes it once. */
 export const $matrixStoreDraft = atom<{ roomId: string; text: string } | null>(null)
 
+function bundledPetSlugFromItemId(itemId: string): (typeof MATRIX_BUNDLED_PETS)[number] | undefined {
+  if (!itemId.startsWith('pet/')) {
+    return undefined
+  }
+
+  const slug = itemId.slice('pet/'.length)
+
+  return MATRIX_BUNDLED_PETS.includes(slug as (typeof MATRIX_BUNDLED_PETS)[number])
+    ? (slug as (typeof MATRIX_BUNDLED_PETS)[number])
+    : undefined
+}
+
 /**
  * The chat an item is tried in: the newest chat with the assistant that has it — the
- * chosen assistant for a skill or a hire, the default assistant for a pet. Null when that
- * assistant has no chat yet; the Store then offers no "Try it now" rather than a dead end.
+ * chosen assistant for a skill or a hire. Pets live in Work (owner-level), never in an
+ * assistant chat, so `item.kind === 'pet'` returns null here.
  */
 export function matrixStoreTryRoom(
   snapshot: MatrixSnapshot,
   item: Pick<MatrixStoreItem, 'kind'>,
   assistantId?: string
 ): string | null {
+  if (item.kind === 'pet') {
+    return null
+  }
+
   const { groups } = projectMatrixRoster(snapshot)
 
-  const group =
-    item.kind === 'pet' || !assistantId
-      ? groups.find(value => value.agent.isDefault)
-      : groups.find(value => value.agent.assistantId === assistantId)
+  const group = !assistantId
+    ? groups.find(value => value.agent.isDefault)
+    : groups.find(value => value.agent.assistantId === assistantId)
 
   return group?.rooms[0]?.id ?? null
 }
 
-/** Opens that chat with the item's example prompt in the composer, unsent; null when there is no chat. */
+/**
+ * Opens an item to try it:
+ * - For pets: starts an owner-level Work pet visit (`/api/matrix/v1/work/pets/visit`), selects the
+ *   bundled pet on `/api/matrix/v1/work/pet` when applicable, and opens Work.
+ * - For skills/hires: opens the assistant's chat with the example prompt in the composer, unsent.
+ */
 export function matrixStoreTryAction(
   snapshot: MatrixSnapshot,
   item: MatrixStoreItem,
   assistantId: string | undefined,
   locale: string
 ): (() => void) | null {
+  if (item.kind === 'pet') {
+    const work = typeof window !== 'undefined' ? window.atumMatrix?.work : undefined
+
+    if (!work) {
+      return null
+    }
+
+    const slug = bundledPetSlugFromItemId(item.itemId)
+
+    return () => {
+      setWorkActive(true)
+      void work.open().catch(() => {})
+      void (async () => {
+        try {
+          await work.beginPetVisit?.()
+
+          if (slug && work.readPet && work.writePet) {
+            const current = await work.readPet()
+
+            if (current.freshness === 'current') {
+              const scale = current.selection.pet?.scale ?? MATRIX_PET_DEFAULT_SCALE
+              await work.writePet(current.selection.revision, {
+                ref: { kind: 'bundled', slug },
+                enabled: true,
+                scale
+              })
+            }
+          }
+        } catch {
+          // Visit activation or selection is best-effort; Work still opens cleanly.
+        }
+      })()
+    }
+  }
+
   const roomId = matrixStoreTryRoom(snapshot, item, assistantId)
 
   if (!roomId) {
@@ -58,25 +114,14 @@ export function matrixStoreTryAction(
 }
 
 /**
- * The Hatch card's way in: the chat a pet is tried in, with its companion's hatch panel open
- * on the description and photo. The panel quotes the hatch and charges it only when the
- * person hatches the draft they pick (or uses a hatch credit they hold), so the Store buys
- * nothing here. Null when that chat would show no companion; the card then sells the credit.
+ * Assistant chats no longer mount a pet stage (`REQ-PETS-TO-WORK-01` D2), so the Hatch card
+ * falls back to its Store credit purchase flow until Work-hosted hatching arrives.
  */
 export function matrixStoreHatchAction(
-  snapshot: MatrixSnapshot,
-  mode: 'describe' | 'photo' = 'describe'
+  _snapshot: MatrixSnapshot,
+  _mode: 'describe' | 'photo' = 'describe'
 ): (() => void) | null {
-  const roomId = matrixStoreTryRoom(snapshot, { kind: 'pet' })
-
-  if (!roomId || !matrixPetRoom(snapshot, roomId)) {
-    return null
-  }
-
-  return () => {
-    $matrixPetHatchRequest.set({ roomId, ...(mode === 'photo' ? { choosePhoto: true as const } : {}) })
-    void runMatrixCommand({ kind: 'select', roomId }).catch(() => $matrixPetHatchRequest.set(null))
-  }
+  return null
 }
 
 /** Mounted inside a chat's composer: puts the draft left for that chat in the box and focuses it. */

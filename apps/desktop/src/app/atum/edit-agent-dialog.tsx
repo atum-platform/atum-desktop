@@ -1,7 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { type FC, useEffect, useRef, useState } from 'react'
 
-import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -16,7 +15,6 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
 import { ipcErrorMessage } from '@/lib/ipc-error'
-import { adoptPetFor } from '@/store/pet-gallery'
 
 import { $atumAgents, ATUM_AGENT_ID, type AtumAgent } from './agents'
 import {
@@ -30,7 +28,6 @@ import {
   uploadAtumAssistantAvatar,
   validateAtumAssistantAvatar
 } from './assistant-directory'
-import { AtumAssistantPetField } from './assistant-pet-field'
 import { AtumAssistantPhotoField } from './assistant-photo-field'
 import { AGENT_TEXT_MAX, ATUM_ASSISTANT_NAME_MAX } from './create-agent'
 import { type AtumAgentInstructions, editAtumAgent, loadAtumAgentInstructions } from './edit-agent'
@@ -55,15 +52,12 @@ export const AtumEditAgentDialog: FC<{
 }> = ({ agent, onClose }) => {
   const { t, locale } = useI18n()
   const copy = t.atum.agents
-  const { requestGateway } = useGatewayRequest()
   const directory = useStore($atumAssistantDirectory)
 
   const [name, setName] = useState('')
   const nameTouched = useRef(false)
   const [photo, setPhoto] = useState<File | null>(null)
   const [photoProgress, setPhotoProgress] = useState<number | null>(null)
-  // Staged like the photo: null means "leave this assistant's pet alone".
-  const [pet, setPet] = useState<null | string>(null)
   const [persona, setPersona] = useState('')
   const [job, setJob] = useState('')
   // `loading` until the instructions arrive; `null` when they are hand-written.
@@ -76,10 +70,7 @@ export const AtumEditAgentDialog: FC<{
   const hosted = agent ? hostedAtumAssistant(directory, agent.identityId, agent.isDefault) : null
   const currentName = agent?.isDefault ? hosted?.displayName || agent.title : agent?.title || ''
   const nameChanged = name.trim() !== currentName.trim()
-  // A staged pet is a save in its own right. Signed out, the master's name is
-  // not even available (it comes from the hosted directory), and the pet has
-  // nothing to do with the name — it is written to the assistant's own profile.
-  const canSubmit = !nameTooLong && (Boolean(name.trim()) || (Boolean(pet) && Boolean(agent?.isDefault)))
+  const canSubmit = !nameTooLong && Boolean(name.trim())
 
   // Every open starts from what the assistant IS now, not from what the last
   // edit left in these boxes.
@@ -92,7 +83,6 @@ export const AtumEditAgentDialog: FC<{
     setName(currentName)
     setPhoto(null)
     setPhotoProgress(null)
-    setPet(null)
     setPersona('')
     setJob('')
     setInstructions(agent.isDefault ? null : 'loading')
@@ -201,17 +191,6 @@ export const AtumEditAgentDialog: FC<{
         }
       }
 
-      // The pet is cosmetic and its own RPC, so it is applied after the identity
-      // write lands: a failure here must not cost the user their rename. It is
-      // reported rather than swallowed, because they explicitly picked one.
-      if (pet) {
-        const adopted = await adoptPetFor(requestGateway, pet, agent.id, copy.petFailed)
-
-        if (!adopted) {
-          throw new Error('assistant_pet_failed')
-        }
-      }
-
       if (photo) {
         const invalid = validateAtumAssistantAvatar(photo)
 
@@ -249,7 +228,6 @@ export const AtumEditAgentDialog: FC<{
         assistant_avatar_wrong_type: copy.photoWrongType,
         // Upstream's optimistic-concurrency code, same meaning as a stale profile.
         assistant_definition_conflict: copy.changedElsewhere,
-        assistant_pet_failed: copy.petFailed,
         assistant_profile_stale: copy.changedElsewhere
       }
 
@@ -341,10 +319,6 @@ export const AtumEditAgentDialog: FC<{
               </p>
             )}
           </div>
-
-          {/* Beside the photo, because a pet is the same kind of thing: what
-              this assistant looks like, not a setting about pets in general. */}
-          <AtumAssistantPetField agentId={agentId} disabled={busy} onChange={setPet} onClose={close} value={pet} />
 
           {!agent?.isDefault && instructions === null ? (
             <p className="text-(length:--atum-t-body) text-(--atum-ink-muted)" data-atum-agent-instructions-custom>

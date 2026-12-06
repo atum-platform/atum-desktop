@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
-import type { MatrixSnapshot } from '../../shared/matrix'
-import { matrixPetChatRef, type MatrixPetTarget, type MatrixPetView } from '../../shared/matrix-pet'
 import type { MatrixPetOverlayAction, MatrixPetOverlaySnapshot } from '../../shared/matrix-pet-overlay'
+import type { WorkAttentionSnapshot } from '../../shared/matrix-work'
+import { workPetChatRef, type WorkPetView } from '../../shared/matrix-work-pet'
 import { petChatAnswered, petChatUnsaved } from '../../shared/pet-chat-thread'
 import type {
   AtumPetChatHistoryResult,
@@ -11,10 +11,27 @@ import type {
   AtumPetChatTurn
 } from '../../shared/pet-chat/atum-pet-chat'
 import { petChatCommand } from '../../shared/pet-engine/chat-action'
-import { petWorkFor } from '../../src/matrix/pet/presentation'
+import type { PetSignals } from '../../shared/pet-engine/types'
 
 import { type MatrixPetOverlayData, type MatrixPetOverlayHost, MatrixPetOverlays } from './pet-overlay'
 import type { MatrixPetDisplay } from './pet-overlay-preferences'
+
+/** Derives the pop-out pet's work pose from WorkHost's live attention counts. */
+export function workSignalForAttention(attention: WorkAttentionSnapshot | null | undefined): PetSignals['work'] {
+  if (!attention) {
+    return 'idle'
+  }
+
+  if (attention.waiting > 0) {
+    return 'waiting'
+  }
+
+  if ((attention.working ?? 0) > 0) {
+    return 'working'
+  }
+
+  return 'idle'
+}
 
 export interface MatrixPetOverlayContext {
   accountKey: string
@@ -22,14 +39,12 @@ export interface MatrixPetOverlayContext {
   locale: MatrixPetOverlaySnapshot['locale']
   reducedMotion: boolean
   dark?: boolean
-  snapshot: MatrixSnapshot
+  attention?: WorkAttentionSnapshot | null
 }
 
 export interface MatrixPetOverlayPorts {
   context(): MatrixPetOverlayContext | undefined
-  read(target: MatrixPetTarget): Promise<MatrixPetView>
-  /** Resolves only the enrolled agent's private owner room from native facts. */
-  room(agent: string): string | undefined
+  read(): Promise<WorkPetView>
   /** Pet-scoped companion chat; the overlay never names a room or agent. */
   chat(input: {
     ref: AtumPetChatRef
@@ -38,12 +53,12 @@ export interface MatrixPetOverlayPorts {
     locale: MatrixPetOverlayContext['locale']
   }): Promise<AtumPetChatResult>
   history(ref: AtumPetChatRef): Promise<AtumPetChatHistoryResult>
-  action(target: MatrixPetTarget, action: MatrixPetOverlayAction): Promise<void>
+  action(action: MatrixPetOverlayAction): Promise<void>
 }
 
 interface Binding {
-  target: MatrixPetTarget
-  view: MatrixPetView
+  scope: string
+  view: WorkPetView
   ref: AtumPetChatRef
   recent: AtumPetChatTurn[]
   /** Every turn answered while this overlay is bound; what the history lacks is shown, never stored. */
@@ -52,7 +67,11 @@ interface Binding {
   refreshing?: boolean
 }
 
-/** Joins the window registry to the native pet reader and the pet's own chat. */
+function sameChatRef(left: AtumPetChatRef, right: AtumPetChatRef): boolean {
+  return JSON.stringify(left) === JSON.stringify(right)
+}
+
+/** Joins the window registry to the owner-level Work pet reader, Work attention, and companion chat. */
 export class MatrixPetOverlayService {
   readonly windows: MatrixPetOverlays
   private readonly bindings = new Map<string, Binding>()
@@ -71,7 +90,11 @@ export class MatrixPetOverlayService {
       restore: key => display.position(key),
       remember: (key, point) => display.remember(key, point),
       submit: (key, text) => this.submit(key, text),
-      action: (key, action) => ports.action(this.current(key).binding.target, action)
+      action: (key, action) => {
+        this.current(key)
+
+        return ports.action(action)
+      }
     })
     this.windows.setShowReplyExcerpt(display.read().showReplyExcerpt)
   }
@@ -87,28 +110,25 @@ export class MatrixPetOverlayService {
     return preferences
   }
 
-  async open(target: MatrixPetTarget) {
+  async open(target?: { scope?: string }) {
     const context = this.ports.context()
 
     if (
       this.disposed ||
       !context ||
-      !target ||
-      target.scope !== context.scope ||
-      typeof target.agent !== 'string' ||
-      !this.ports.room(target.agent)
+      (target?.scope !== undefined && target.scope !== context.scope)
     ) {
       throw new Error('matrix_pet_overlay_unavailable')
     }
 
-    const key = JSON.stringify([context.accountKey, target.agent])
+    const key = JSON.stringify([context.accountKey, 'work'])
     const epoch = this.epoch
     const request = {}
     this.pending.set(key, request)
-    let view: MatrixPetView
+    let view: WorkPetView
 
     try {
-      view = await this.ports.read({ scope: target.scope, agent: target.agent })
+      view = await this.ports.read()
     } catch (error) {
       if (this.pending.get(key) === request) {
         this.pending.delete(key)
@@ -126,25 +146,29 @@ export class MatrixPetOverlayService {
     if (
       !currentRequest ||
       this.epoch !== epoch ||
-      this.ports.context()?.scope !== context.scope ||
-      !this.ports.room(target.agent)
+      this.ports.context()?.scope !== context.scope
     ) {
       throw new Error('matrix_pet_overlay_unavailable')
     }
 
-    const ref = matrixPetChatRef(view)
+    const ref = workPetChatRef(view)
 
     if (!ref) {
       throw new Error('matrix_pet_overlay_unavailable')
     }
 
-    const binding: Binding = {
-      target: { scope: context.scope, agent: target.agent },
-      view,
-      ref,
-      recent: [],
-      session: []
-    }
+    const existing = this.bindings.get(key)
+
+    const binding: Binding =
+      existing && existing.scope === context.scope && sameChatRef(existing.ref, ref)
+        ? { ...existing, view }
+        : {
+            scope: context.scope,
+            view,
+            ref,
+            recent: [],
+            session: []
+          }
 
     const data = this.data(binding)
     this.bindings.set(key, binding)
@@ -152,19 +176,32 @@ export class MatrixPetOverlayService {
     try {
       this.windows.open({ ...data, agentKey: key })
     } catch (error) {
-      this.bindings.delete(key)
+      if (!existing) {
+        this.bindings.delete(key)
+      }
+
       throw error
     }
 
-    void this.loadHistory(key, binding)
+    if (!existing || !sameChatRef(existing.ref, ref)) {
+      void this.loadHistory(key, binding)
+    }
+
     this.observe()
     this.timer ??= setInterval(() => {
       this.observe()
 
-      for (const [key, each] of this.bindings) {
-        void this.refresh(key, each)
+      for (const [eachKey, each] of this.bindings) {
+        void this.refresh(eachKey, each)
       }
     }, 15_000)
+  }
+
+  /** Re-reads the Work pet right away (e.g., after a Hide, Size, or Pet change in Settings/Work). */
+  sync() {
+    for (const [key, binding] of this.bindings) {
+      void this.refresh(key, binding)
+    }
   }
 
   observe() {
@@ -212,24 +249,21 @@ export class MatrixPetOverlayService {
   private current(key: string) {
     const binding = this.bindings.get(key)
     const context = this.ports.context()
-    const room = binding && this.ports.room(binding.target.agent)
 
-    if (!binding || !context || context.scope !== binding.target.scope || !room || !this.windows.has(key)) {
+    if (!binding || !context || context.scope !== binding.scope || !this.windows.has(key)) {
       throw new Error('matrix_pet_overlay_unavailable')
     }
 
-    return { binding, context, room }
+    return { binding, context }
   }
 
   private data(binding: Binding): Omit<MatrixPetOverlayData, 'agentKey'> {
     const context = this.ports.context()
-    const room = this.ports.room(binding.target.agent)
     const until = binding.view.visitEndsAt ?? binding.view.selection.visitEndsAt
 
     if (
       !context ||
-      context.scope !== binding.target.scope ||
-      !room ||
+      context.scope !== binding.scope ||
       !binding.view.sprite?.enabled ||
       (until && Date.parse(until) <= Date.now())
     ) {
@@ -241,7 +275,7 @@ export class MatrixPetOverlayService {
       dark: context.dark,
       locale: context.locale,
       reducedMotion: context.reducedMotion,
-      work: petWorkFor({ ...context.snapshot, roomId: room }),
+      work: workSignalForAttention(context.attention),
       recent: binding.recent,
       unsaved: petChatUnsaved(binding.recent, binding.session),
       reply: binding.reply
@@ -272,14 +306,32 @@ export class MatrixPetOverlayService {
     binding.refreshing = true
 
     try {
-      const view = await this.ports.read(binding.target)
+      const view = await this.ports.read()
 
       if (this.bindings.get(key) !== binding) {
         return
       }
 
       this.current(key)
+      const nextRef = workPetChatRef(view)
+
+      if (!nextRef || !view.sprite?.enabled) {
+        this.windows.close(key)
+        this.bindings.delete(key)
+
+        return
+      }
+
       binding.view = view
+
+      if (!sameChatRef(binding.ref, nextRef)) {
+        binding.ref = nextRef
+        binding.recent = []
+        binding.session = []
+        binding.reply = undefined
+        void this.loadHistory(key, binding)
+      }
+
       this.windows.update({ ...this.data(binding), agentKey: key })
     } catch {
       if (this.bindings.get(key) === binding) {

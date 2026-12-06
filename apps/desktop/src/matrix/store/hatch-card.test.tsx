@@ -328,119 +328,24 @@ describe('the Store Hatch card', () => {
 })
 
 describe('Hatch from the Store', () => {
-  const hatchPanelRequest = { roomId: ATUM_ROOM }
-
-  it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)(
-    'says in %s that a pet can be made from a photo, and when the hatch is charged',
-    locale => {
-      const copy = matrixStoreCopy(locale)
-      renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')], locale, undefined, { companion: true })
-      fireEvent.click(hatchCards()[0])
-      const dialog = screen.getByRole('dialog')
-
-      expect(dialog.querySelector('[data-store-hatch-how]')).toBeNull()
-      expect(dialog.querySelector('[data-store-hatch-charge]')?.textContent).toBe(copy.hatchChargedOnHatch)
-      expect(within(dialog).getByRole('button', { name: copy.hatchChoosePhoto })).toBeTruthy()
-      expect(within(dialog).getByRole('button', { name: copy.hatchDescribe })).toBeTruthy()
-      expect(dialog.querySelector('[data-store-acquire]')).toBeNull()
-
-      if (locale !== 'en') {
-        for (const key of ['hatchChoosePhoto', 'hatchDescribe', 'hatchChargedOnHatch', 'hatchCreditReady'] as const) {
-          expect(copy[key]).not.toBe(matrixStoreCopy('en')[key])
-        }
-      }
-    }
-  )
-
-  it('opens the companion’s hatch panel in the default assistant’s chat and buys nothing', async () => {
-    const copy = matrixStoreCopy('en')
-
+  it('never routes Hatch into an assistant chat even when a default assistant chat exists (pets live in Work)', async () => {
     const { store, command } = renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')], 'en', undefined, {
       companion: true
     })
 
     fireEvent.click(hatchCards()[0])
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: copy.hatchDescribe }))
-
-    expect($matrixPetHatchRequest.get()).toEqual(hatchPanelRequest)
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: ATUM_ROOM }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    // The hatch panel quotes and charges the hatch itself, only when a draft is hatched.
-    expect(store.purchase).not.toHaveBeenCalled()
-  })
-
-  it('opens the native photo picker path directly instead of explaining it in prose', async () => {
-    const copy = matrixStoreCopy('en')
-    const { command } = renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')], 'en', undefined, {
-      companion: true
-    })
-
-    fireEvent.click(hatchCards()[0])
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: copy.hatchChoosePhoto }))
-
-    expect($matrixPetHatchRequest.get()).toEqual({ ...hatchPanelRequest, choosePhoto: true })
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: ATUM_ROOM }))
-  })
-
-  it('opens the panel for a hatch credit already held, which hatching uses with no new charge', async () => {
-    const copy = matrixStoreCopy('en')
-
-    const { store, command } = renderStore(
-      [
-        hatch('pet/hatch-first'),
-        hatch('pet/hatch', { ownership: { state: 'owned', source: 'purchase', assistantIds: [], until: null } })
-      ],
-      'en',
-      undefined,
-      { companion: true },
-      [credit('pet/hatch')]
-    )
-
-    fireEvent.click(hatchCards()[0])
     const dialog = screen.getByRole('dialog')
-    expect(dialog.querySelector('[data-owned]')).toBeTruthy()
-    expect(dialog.querySelector('[data-store-hatch-charge]')?.textContent).toBe(copy.hatchCreditReady)
 
-    fireEvent.click(within(dialog).getByRole('button', { name: copy.hatchDescribe }))
+    expect(within(dialog).queryByRole('button', { name: matrixStoreCopy('en').hatchChoosePhoto })).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: matrixStoreCopy('en').hatchDescribe })).toBeNull()
+    expect(dialog.querySelector('[data-store-hatch-how]')?.textContent).toContain(matrixStoreCopy('en').hatchHow)
+    expect(dialog.querySelector('[data-store-hatch-charge]')).toBeNull()
 
-    expect($matrixPetHatchRequest.get()).toEqual(hatchPanelRequest)
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: ATUM_ROOM }))
-    expect(store.purchase).not.toHaveBeenCalled()
-  })
+    fireEvent.click(dialog.querySelector('[data-store-acquire]') as HTMLButtonElement)
 
-  it('says a held first-hatch credit is used, even while the regular hatch row reads available', () => {
-    renderStore([hatch('pet/hatch')], 'en', undefined, { companion: true, wallet: wallet(10_000) }, [
-      credit('pet/hatch-first')
-    ])
-
-    fireEvent.click(hatchCards()[0])
-    const dialog = screen.getByRole('dialog')
-    expect(dialog.querySelector('[data-store-hatch-charge]')?.textContent).toBe(matrixStoreCopy('en').hatchCreditReady)
-    // No charge is coming, so a short balance asks for no top-up.
-    expect(dialog.querySelector('[data-store-hatch-topup]')).toBeNull()
-  })
-
-  it('does not infer Hatch coverage from the displayed balance', () => {
-    const { openTopUp } = renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')], 'en', undefined, {
-      companion: true,
-      wallet: wallet(10_000)
-    })
-
-    fireEvent.click(hatchCards()[0])
-    const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByRole('button', { name: matrixStoreCopy('en').hatchChoosePhoto })).toBeTruthy()
-    expect(dialog.querySelector('[data-store-hatch-topup]')).toBeNull()
-    expect(openTopUp).not.toHaveBeenCalled()
-  })
-
-  it('offers no top-up when the balance covers the hatch price', () => {
-    renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')], 'en', undefined, {
-      companion: true,
-      wallet: wallet(100_000)
-    })
-
-    fireEvent.click(hatchCards()[0])
-    expect(screen.getByRole('dialog').querySelector('[data-store-hatch-topup]')).toBeNull()
+    await waitFor(() => expect(store.purchase).toHaveBeenCalledTimes(1))
+    expect(command).not.toHaveBeenCalled()
+    expect($matrixPetHatchRequest.get()).toBeNull()
   })
 
   it('keeps selling the hatch credit when no chat can show a companion', async () => {

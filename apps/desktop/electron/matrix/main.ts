@@ -294,6 +294,12 @@ import { saveUserSelectedFile } from '../user-selected-file-save'
 import { createWordMacAdapter } from '../word-companion-mac'
 import { createWordLiveMacAdapter } from '../word-live-mac'
 import { fetchConnectAssertion } from '../work/sidecar/connect-assertion'
+import {
+  requestMatrixWorkPet,
+  requestMatrixWorkPetCatalog,
+  requestMatrixWorkPetVisit,
+  WorkPets
+} from '../work/sidecar/work-pet'
 
 import { MatrixAccount } from './account'
 import { matrixAccountLogLine } from './account-events'
@@ -2236,6 +2242,7 @@ function matrixWorkspaceDriveRoots(): string[] {
 }
 
 let pets: MatrixPets | undefined
+let workPets: WorkPets | undefined
 let petOverlays: MatrixPetOverlayService | undefined
 // Every focus re-reads the companion; the house dog's picture is decoded once.
 const readBundledPet = cachedBundledPetReader(readMatrixBundledPet)
@@ -4340,6 +4347,34 @@ function petOwnerPrincipal(scope: string): string | undefined {
   }
 
   return undefined
+}
+
+async function resolvePetOwnerPrincipal(scope: string): Promise<string | undefined> {
+  if (petOwner?.scope === scope) {
+    return petOwner.principal
+  }
+
+  if (!account) {
+    return undefined
+  }
+
+  if (!petOwnerReading) {
+    petOwnerReading = account
+      .readDomain(false)
+      .then(identity => {
+        if (petScopeToken() === scope && typeof identity.principal === 'string' && identity.principal) {
+          petOwner = { scope, principal: identity.principal }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        petOwnerReading = undefined
+      })
+  }
+
+  await petOwnerReading
+
+  return petOwner?.scope === scope ? petOwner.principal : undefined
 }
 
 async function privatePetIntentSurface(
@@ -18541,6 +18576,69 @@ async function start() {
 
   setInterval(() => void operatorMoveTick(), OPERATOR_MOVE_TICK_MS).unref()
   personalPetCache = new MatrixPersonalPetCache(path.join(app.getPath('userData'), 'matrix-personal-pets'))
+  const resolvePetSprite = async (
+    scope: { key: string },
+    binding: AtumPetBinding,
+    catalog?: { personal: AtumPersonalPet[] }
+  ) => {
+    if (!runtime || !binding.ref) {
+      throw new Error('matrix_pet_asset_unavailable')
+    }
+
+    const ref = binding.ref
+
+    if (ref.kind === 'bundled') {
+      return readBundledPet(runtime, ref.slug, binding.scale)
+    }
+
+    if (ref.kind !== 'personal' || !personalPetCache) {
+      throw new Error('matrix_pet_asset_unavailable')
+    }
+
+    if (!catalog) {
+      return readCachedMatrixPersonalPetById(runtime, personalPetCache, scope.key, ref.pet_id, binding.scale)
+    }
+
+    const record = catalog.personal.find(pet => pet.pet_id === ref.pet_id)
+
+    if (!record) {
+      personalPetCache.invalidatePet(scope.key, ref.pet_id)
+      throw new Error('matrix_pet_asset_unavailable')
+    }
+
+    const library = await account.personalPets(AbortSignal.timeout(15_000))
+
+    const confirmed = library.find(
+      pet => pet.pet_id === record.pet_id && pet.content_sha256 === record.content_sha256 && !pet.deleted_at
+    )
+
+    if (!confirmed) {
+      personalPetCache.invalidatePet(scope.key, ref.pet_id)
+      throw new Error('matrix_pet_asset_unavailable')
+    }
+
+    try {
+      return await readCachedMatrixPersonalPet(
+        runtime,
+        personalPetCache,
+        scope.key,
+        confirmed.content_sha256,
+        binding.scale
+      )
+    } catch {
+      // An absent or invalid receipt falls through to the authoritative,
+      // owner-authorized content download below.
+    }
+
+    const bundle = await account.personalPetContent(confirmed.content_sha256, AbortSignal.timeout(60_000))
+
+    if (bundle.sha256 !== confirmed.content_sha256) {
+      throw new Error('matrix_pet_asset_unavailable')
+    }
+
+    return readMatrixPersonalPet(runtime, personalPetCache, scope.key, bundle, confirmed.pet_id, binding.scale)
+  }
+
   pets = new MatrixPets({
     scope: target => {
       const scope = account.appScope()
@@ -18580,63 +18678,46 @@ async function start() {
     request: (scope, write) => account.agentPet(scope.assistantId, scope, AbortSignal.timeout(15_000), write),
     catalog: scope => account.agentPets(scope.assistantId, scope, AbortSignal.timeout(15_000)),
     visit: scope => account.beginAgentPetVisit(scope.assistantId, AbortSignal.timeout(15_000)),
-    sprite: async (scope, binding, catalog) => {
-      if (!runtime || !binding.ref) {
-        throw new Error('matrix_pet_asset_unavailable')
+    sprite: resolvePetSprite
+  })
+
+  workPets = new WorkPets({
+    scope: async () => {
+      const scope = account.appScope()
+      const token = petScopeToken()
+
+      if (closing || !state.identity || !scope || !token || account.sessionEnded() || account.signOutPending()) {
+        return null
       }
 
-      const ref = binding.ref
+      const owner = await resolvePetOwnerPrincipal(token)
 
-      if (ref.kind === 'bundled') {
-        return readBundledPet(runtime, ref.slug, binding.scale)
+      if (!owner || closing || petScopeToken() !== token) {
+        return null
       }
 
-      if (ref.kind !== 'personal' || !personalPetCache) {
-        throw new Error('matrix_pet_asset_unavailable')
-      }
-
-      if (!catalog) {
-        return readCachedMatrixPersonalPetById(runtime, personalPetCache, scope.key, ref.pet_id, binding.scale)
-      }
-
-      const record = catalog.personal.find(pet => pet.pet_id === ref.pet_id)
-
-      if (!record) {
-        personalPetCache.invalidatePet(scope.key, ref.pet_id)
-        throw new Error('matrix_pet_asset_unavailable')
-      }
-
-      const library = await account.personalPets(AbortSignal.timeout(15_000))
-
-      const confirmed = library.find(
-        pet => pet.pet_id === record.pet_id && pet.content_sha256 === record.content_sha256 && !pet.deleted_at
-      )
-
-      if (!confirmed) {
-        personalPetCache.invalidatePet(scope.key, ref.pet_id)
-        throw new Error('matrix_pet_asset_unavailable')
-      }
-
-      try {
-        return await readCachedMatrixPersonalPet(
-          runtime,
-          personalPetCache,
-          scope.key,
-          confirmed.content_sha256,
-          binding.scale
-        )
-      } catch {
-        // An absent or invalid receipt falls through to the authoritative,
-        // owner-authorized content download below.
-      }
-
-      const bundle = await account.personalPetContent(confirmed.content_sha256, AbortSignal.timeout(60_000))
-
-      if (bundle.sha256 !== confirmed.content_sha256) {
-        throw new Error('matrix_pet_asset_unavailable')
-      }
-
-      return readMatrixPersonalPet(runtime, personalPetCache, scope.key, bundle, confirmed.pet_id, binding.scale)
+      return { key: scope.accountKey, generation: scope.generation, owner }
+    },
+    cache: outcomeStore,
+    roaming: (scope, signal) => account.petRoaming(scope.owner, AbortSignal.any([signal, AbortSignal.timeout(10_000)])),
+    request: (scope, write) =>
+      account.s1Request(
+        (accessToken, resource, signal) => requestMatrixWorkPet(resource, accessToken, scope.owner, signal, write),
+        AbortSignal.timeout(15_000)
+      ),
+    catalog: scope =>
+      account.s1Request(
+        (accessToken, resource, signal) => requestMatrixWorkPetCatalog(resource, accessToken, scope.owner, signal),
+        AbortSignal.timeout(15_000)
+      ),
+    visit: () =>
+      account.s1Request(
+        (accessToken, resource, signal) => requestMatrixWorkPetVisit(resource, accessToken, signal),
+        AbortSignal.timeout(15_000)
+      ),
+    sprite: resolvePetSprite,
+    onChanged: () => {
+      petOverlays?.sync()
     }
   })
 
@@ -18644,37 +18725,30 @@ async function start() {
     new EncryptedStore(path.join(app.getPath('userData'), 'matrix-pet-display.json'), safeStorage)
   )
 
-  const petOverlayRoom = (principal: string) => {
-    const agent = allAgents().find(each => !each.closed && each.agentPrincipal === principal)
-
-    return agent?.assistantId && enrollmentOf(agent).identity?.agentPrincipal === principal
-      ? matrixAgentHomeRoom(state.rooms, state.identity?.userId, agent.userId)
-      : undefined
-  }
-
   petOverlays = new MatrixPetOverlayService(
     {
       context: () => {
         const scope = account.appScope()
+        const token = petScopeToken()
 
         return !closing &&
           state.state === 'ready' &&
           state.identity &&
           scope &&
+          token &&
           !account.sessionEnded() &&
           !account.signOutPending()
           ? {
               accountKey: scope.accountKey,
-              scope: petScopeToken()!,
-              snapshot: state,
+              scope: token,
+              attention: work?.attention() ?? null,
               locale: matrixAppMenuLocale(state, app.getPreferredSystemLanguages()),
               dark: nativeTheme.shouldUseDarkColors,
               reducedMotion: systemPreferences.getAnimationSettings().prefersReducedMotion
             }
           : undefined
       },
-      read: target => pets!.read(target),
-      room: petOverlayRoom,
+      read: () => workPets!.read(),
       chat: async input => {
         try {
           return { ok: true as const, reply: await account.petChat(input, AbortSignal.timeout(60_000)) }
@@ -18695,13 +18769,15 @@ async function start() {
           }
         }
       },
-      action: async (target, action) => {
-        if (closing || target.scope !== petScopeToken()) {
+      action: async action => {
+        const token = petScopeToken()
+
+        if (closing || !token || !workPets) {
           throw new Error('matrix_pet_overlay_unavailable')
         }
 
         if (action === 'hide') {
-          const view = await pets!.read(target)
+          const view = await workPets.read()
 
           const binding =
             view.selection.pet ??
@@ -18709,31 +18785,25 @@ async function start() {
               ? { ref: { kind: 'bundled' as const, slug: 'gigi' }, enabled: true, scale: view.sprite.scale ?? 1 }
               : undefined)
 
-          if (!binding || target.scope !== petScopeToken()) {
+          if (!binding || petScopeToken() !== token) {
             throw new Error('matrix_pet_overlay_unavailable')
           }
 
-          await pets!.write(target, view.selection.revision, { ...binding, enabled: false })
+          await workPets.write(view.selection.revision, { ...binding, enabled: false })
 
           return
         }
 
-        const roomId = petOverlayRoom(target.agent)
-
-        if (!roomId) {
-          throw new Error('matrix_pet_overlay_unavailable')
-        }
-
-        await command(parseMatrixCommand({ kind: 'select', roomId }))
-
-        if (closing || target.scope !== petScopeToken() || !ui || ui.isDestroyed()) {
+        if (closing || petScopeToken() !== token || !ui || ui.isDestroyed()) {
           throw new Error('matrix_pet_overlay_unavailable')
         }
 
         raiseWindow('pet')
 
-        if (action === 'change' || action === 'size' || action === 'store' || action === 'settings') {
-          ui.webContents.send(MATRIX_PET_DISPLAY_ACTION, { target, action })
+        if (action === 'chat') {
+          ui.webContents.send(MATRIX_PET_DISPLAY_ACTION, { action: 'work' })
+        } else if (action === 'change' || action === 'size' || action === 'store' || action === 'settings') {
+          ui.webContents.send(MATRIX_PET_DISPLAY_ACTION, { action })
         }
       }
     },
@@ -21285,6 +21355,35 @@ async function start() {
       eligiblePlanAgents: async () => (await account.agents(AbortSignal.timeout(15_000)))
         .filter(agent => agent.status === 'active').map(agent => agent.principal).sort().slice(0, 256),
       openProtons: () => shell.openExternal(`${domain.resource}/payments/protons`),
+      workPet: {
+        getHostState: () =>
+          workPets ? workPets.readHostState() : Promise.resolve({ enabled: false, status: 'unavailable' as const }),
+        writeEnabled: patch =>
+          workPets ? workPets.writeEnabled(patch) : Promise.resolve({ enabled: false, status: 'unavailable' as const }),
+        read: () => (workPets ? workPets.read() : Promise.reject(new Error('matrix_pet_unavailable'))),
+        write: (revision, pet) =>
+          workPets ? workPets.write(revision, pet) : Promise.reject(new Error('matrix_pet_unavailable')),
+        catalog: () => (workPets ? workPets.catalog() : Promise.reject(new Error('matrix_pet_unavailable'))),
+        beginVisit: () => (workPets ? workPets.beginVisit() : Promise.reject(new Error('matrix_pet_unavailable'))),
+        openStore: async () => {
+          if (closing || !ui || ui.isDestroyed()) {
+            return
+          }
+
+          raiseWindow('pet')
+          ui.webContents.send(MATRIX_PET_DISPLAY_ACTION, { action: 'store' })
+        },
+        openOverlay: async () => {
+          if (!petOverlays || closing || !state.identity) {
+            throw new Error('matrix_pet_overlay_unavailable')
+          }
+
+          await petOverlays.open()
+        }
+      },
+      onAttentionChanged: () => {
+        petOverlays?.observe()
+      },
       publish: (channel, projection) => {
         ui?.webContents.send(channel, projection)
         if (channel === MATRIX_WORK_IPC.changed && projection && state.firstRunWorkPending &&
