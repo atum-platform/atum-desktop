@@ -276,6 +276,150 @@ describe('retrying a failed send', () => {
     expect(requestPaths).toEqual([requestPaths[0], requestPaths[1], requestPaths[0], requestPaths[1]])
   })
 
+  it('keeps a staged file’s failed message in the pending list and retries that same message under its transaction', async () => {
+    const roomId = '!attach-retry:test'
+    const transactionId = 'atum-a-0b6f1c2e-6d0a-4f43-9d1e-2a4c8f0e7b11'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    const upload = vi.spyOn(f.client, 'uploadContent').mockResolvedValue({ content_uri: 'mxc://test/once' } as never)
+    const writes: string[] = []
+
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      writes.push(path)
+
+      if (writes.length === 1) {
+        throw new ConnectionError('private transport detail')
+      }
+
+      return { event_id: '$file-delivered' }
+    })
+
+    const attach = () => f.sdk.command(parseMatrixCommand({
+      kind: 'attach', roomId, name: 'notes.txt', bytes: new Uint8Array([1, 2, 3]), matrixTransactionId: transactionId
+    }))
+
+    // Uploaded, then the event send failed: the SDK keeps the message and its Try now owns it.
+    await expect(attach()).rejects.toHaveProperty('message', 'matrix_send_failed_pending')
+    const pending = room.getPendingEvents()
+
+    expect(pending).toHaveLength(1)
+    expect(pending[0]!.getTxnId()).toBe(transactionId)
+    expect(pending[0]!.status).toBe(EventStatus.NOT_SENT)
+
+    // A second attempt under the same transaction resends that message: no second upload, no second message.
+    await expect(attach()).resolves.toBe('$file-delivered')
+    expect(upload).toHaveBeenCalledOnce()
+    expect(writes).toHaveLength(2)
+    expect(writes[1]).toBe(writes[0])
+    expect(writes[0]).toContain(encodeURIComponent(transactionId))
+  })
+
+  it('hands off a failed Team Space v2 companyFileSend to its pending transcript event while preserving v1 errors', async () => {
+    const companyId = '00000000-0000-4000-8000-49e71e77e770'
+    const channelId = '00000000-0000-4000-8000-349a589e80e1'
+    const fileIdV2 = '00000000-0000-4000-8000-1b481f0c36d7'
+    const fileIdV1 = '00000000-0000-4000-8000-1b481f0c36d8'
+    const requestV2 = '00000000-0000-4000-8000-ba95bd789610'
+    const requestV1 = '00000000-0000-4000-8000-abcb17778b70'
+    const roomId = '!company-file-retry:test'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+
+    room.currentState.setStateEvents([new MatrixEvent({
+      type: EventType.RoomCreate,
+      state_key: '',
+      room_id: roomId,
+      event_id: '$company-create',
+      sender: owner,
+      content: {
+        type: MATRIX_COMPANY_CHANNEL_TYPE,
+        room_version: MATRIX_COMPANY_CHANNEL_ROOM_VERSION,
+        [MATRIX_COMPANY_CHANNEL_BINDING]: { companyId, channelId }
+      }
+    })])
+
+    const writes: string[] = []
+    let failWrites = true
+
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      writes.push(path)
+
+      if (failWrites) {
+        throw new ConnectionError('private transport detail')
+      }
+
+      return { event_id: '$company-file-delivered' }
+    })
+
+    // Team Space v2: upload and publish already finished before companyFileSend, so a failed pending
+    // Matrix event must reject with matrix_send_failed_pending and hand retry ownership to resend.
+    const txnV2 = `atum-cf-${requestV2}`
+
+    await expect(f.sdk.command({
+      kind: 'companyFileSend',
+      roomId,
+      requestId: requestV2,
+      matrixTransactionId: txnV2,
+      file: {
+        v: 2,
+        company_id: companyId,
+        audience: { kind: 'channel', channel_id: channelId, visibility: 'private' },
+        file_id: fileIdV2,
+        revision: 1,
+        name: 'plans.txt',
+        content_type: 'text/plain',
+        size: 3,
+        sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+      }
+    })).rejects.toHaveProperty('message', 'matrix_send_failed_pending')
+
+    const pendingV2 = room.getPendingEvents().find(event => event.getTxnId() === txnV2)
+
+    expect(pendingV2).toBeDefined()
+    expect(pendingV2!.status).toBe(EventStatus.NOT_SENT)
+
+    // Transcript Try now resends the exact pending event under the same atum-cf- transaction.
+    failWrites = false
+    await expect(f.sdk.command({
+      kind: 'resend',
+      roomId,
+      eventId: pendingV2!.getId()!
+    })).resolves.toBe('$company-file-delivered')
+    expect(writes).toHaveLength(2)
+    expect(writes[1]).toBe(writes[0])
+    expect(writes[0]).toContain(encodeURIComponent(txnV2))
+
+    // Legacy v1 still performs platform publish after companyFileSend, so main retains retry ownership.
+    failWrites = true
+    const txnV1 = `atum-cf-${requestV1}`
+
+    await expect(f.sdk.command({
+      kind: 'companyFileSend',
+      roomId,
+      requestId: requestV1,
+      matrixTransactionId: txnV1,
+      file: {
+        v: 1,
+        company_id: companyId,
+        channel_id: channelId,
+        file_id: fileIdV1,
+        revision: 1,
+        name: 'legacy.txt',
+        content_type: 'text/plain',
+        size: 3,
+        sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+      }
+    })).rejects.not.toHaveProperty('message', 'matrix_send_failed_pending')
+  })
+
   it.each(['echo before HTTP failure', 'service limit then recovery', 'connection then recovery', 'missing transaction'] as const)(
     'uses the original event through the host seam: %s',
     async scenario => {

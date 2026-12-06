@@ -101,7 +101,6 @@ import { type AppDescriptor, appLocalizedCopy } from '../../shared/app-catalog'
 import type { MatrixAppHistoryEntry } from '../../shared/app-history'
 import type { LookRoomAccountData } from '../../shared/look-pack'
 import {
-  MATRIX_MAX_FILE_BYTES,
   MATRIX_MAX_TURN_INPUTS,
   type MatrixAgentView,
   type MatrixCacheRosterResult,
@@ -151,7 +150,7 @@ import {
 } from '../../shared/matrix-notes-self'
 import type { MatrixPageId } from '../../shared/matrix-pages'
 import type { MatrixProfileTarget } from '../../shared/matrix-profile'
-import { MATRIX_MEDIA_VIDEO_MIME_TYPES, matrixHumanVoiceRoom } from '../../shared/matrix-rich-content'
+import { matrixHumanVoiceRoom } from '../../shared/matrix-rich-content'
 import type { MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
 import type { MatrixSavedMessagesSnapshot } from '../../shared/matrix-saved-messages'
 import { isMatrixVerificationPending } from '../../shared/matrix-security'
@@ -296,6 +295,7 @@ import {
 } from './company-presentation-hooks'
 import { $companyAIStatuses, companySpaceScope } from './company-space-store'
 import { companyTurnMemory } from './company-turn-memory'
+import { MAX_STAGED_FILES, pastedAttachments, planStagedFiles, stagedMediaKind, stagedTransactionId } from './composer-attachments'
 import { ComposerDock } from './composer-dock'
 import {
   clearLocalMatrixDraftsForIdentity,
@@ -304,6 +304,7 @@ import {
   setLocalMatrixDraft,
   useMatrixDraftWriter
 } from './composer-draft'
+import { ComposerDropOverlay, useComposerFileDrop } from './composer-drop-zone'
 import { focusMatrixComposer } from './composer-focus'
 import {
   type ComposerPlusAvailability,
@@ -2266,6 +2267,10 @@ interface MatrixComposerActions {
   editMessage(message: MatrixMessage): void
   /** What the person has typed (not an edit's words), for a chat that gives way to another. */
   draft(): string
+  /** The box takes files now (drag-and-drop over the chat pane offers itself only then). */
+  canAttach: boolean
+  /** Files dropped on the chat pane stage here; `directories` folders were dropped too (never staged). */
+  attachDropped(files: readonly File[], directories: number): void
 }
 
 interface AppBotMessageOutcome {
@@ -2426,20 +2431,27 @@ function MatrixSendButton({
   )
 }
 
-/** What the Photos picker's file becomes: an inline photo (any picture the window can decode, re-encoded
- * without its metadata) or video (the formats other Matrix apps play). Anything else goes as a file. */
-function stagedMediaKind(file: File): 'image' | 'video' | undefined {
-  const type = file.type.split(';', 1)[0]!.trim().toLowerCase()
+/** One file waiting in the box until Send. A photo or video from the Photos picker, a drop or a paste
+ * (outside Team Space) is prepared first (`media` until `prepared`): an inline photo (any picture the
+ * window can decode, re-encoded without its metadata) or video (the formats other Matrix apps play).
+ * Anything else goes as a file. Each preparation has its own abort. */
+const NO_STAGED: readonly StagedAttachment[] = []
 
-  if (type.startsWith('image/') && type !== 'image/svg+xml') {
-    return 'image'
-  }
+interface StagedAttachment {
+  id: string
+  file: File
+  /** Its Matrix transaction from staging until it went: every attempt sends the same message. */
+  transactionId: string
+  media?: 'image' | 'video'
+  prepared?: PreparedMediaAttachment
+  controller?: AbortController
+}
 
-  if ((MATRIX_MEDIA_VIDEO_MIME_TYPES as readonly string[]).includes(type) || (!type && /\.(mp4|m4v|webm|mov)$/i.test(file.name))) {
-    return 'video'
-  }
-
-  return undefined
+/** Why some chosen, dropped or pasted files stayed out of the box. */
+interface AttachNotice {
+  tooLarge?: boolean
+  overflow?: boolean
+  folders?: boolean
 }
 
 function MatrixComposer({
@@ -2609,17 +2621,29 @@ function MatrixComposer({
       : undefined
 
   const [sending, setSending] = useState(false)
-  // A chosen file waits in the box as a chip until Send; it goes first, as its own message.
-  const [staged, setStaged] = useState<File | null>(null)
-  const [fileTooLarge, setFileTooLarge] = useState(false)
-  // A photo or video from the Photos picker is prepared before it can go (metadata stripped, resized, a
-  // thumbnail made): Send waits while that runs, and one that can't be read is said, never sent raw.
-  const [stagedMedia, setStagedMedia] = useState<{ file: File; prepared?: PreparedMediaAttachment } | null>(null)
+  // Chosen, dropped or pasted files wait in the box as chips until Send; each goes first, as its own message.
+  // `stagedRef` is the list as of now (several adds can land before a render); the state mirrors it.
+  const [staged, setStagedState] = useState<readonly StagedAttachment[]>([])
+  const stagedRef = useRef<readonly StagedAttachment[]>([])
+  const stagedIds = useRef(0)
+
+  const updateStaged = useCallback((next: (current: readonly StagedAttachment[]) => readonly StagedAttachment[]) => {
+    stagedRef.current = next(stagedRef.current)
+    setStagedState(stagedRef.current)
+  }, [])
+
+  const [attachNotice, setAttachNotice] = useState<AttachNotice | null>(null)
+  const fileTooLarge = Boolean(attachNotice?.tooLarge)
+  // A photo or video is prepared before it can go (metadata stripped, resized, a thumbnail made): Send waits
+  // while that runs, and one that can't be read is said, never sent raw.
   const [mediaUnreadable, setMediaUnreadable] = useState(false)
-  // The one preparation in flight. Replacing or removing the file, switching rooms or closing the box aborts it,
-  // so a quick run of large pictures never decodes two at once.
-  const preparing = useRef<AbortController | null>(null)
-  const preparingMedia = Boolean(staged && stagedMedia?.file === staged && !stagedMedia.prepared)
+  // The one preparation in flight: the others wait their turn, so a quick run of large pictures never decodes two
+  // at once. Removing a file, switching rooms or closing the box aborts its preparation.
+  const preparingId = useRef<string | null>(null)
+  const preparingMedia = staged.some(item => item.media && !item.prepared)
+  const hasStaged = staged.length > 0
+  // Drive files the next turn reads count against the same ten-input bound as staged files.
+  const driveInputs = useRef(0)
   // Answering one message or changing one of yours (launch night): a bar above the input.
   const [mode, setMode] = useState<MatrixComposerMode | null>(null)
 
@@ -2666,7 +2690,7 @@ function MatrixComposer({
     broadcast: 'channel' | 'here'
     /** The joined people (other than the sender) the question names: Mattermost's member count. */
     audience: number
-    file: File | null
+    attachments: readonly StagedAttachment[]
     reply?: MatrixMessage
     resolve(sent: boolean): void
     task: boolean
@@ -2748,90 +2772,130 @@ function MatrixComposer({
     }
   }
 
-  const stageAttachment = useCallback((event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    event.target.value = ''
+  // The next photo or video waiting to be prepared starts once none is in flight. A readable video whose codec this
+  // window can't play goes as an ordinary file, never as an inline video nobody here could watch.
+  const prepareNext = useRef(() => {})
 
-    // The composer stages one file at a time (inside the controller's ten-input bound).
-    if (!file) {
+  prepareNext.current = () => {
+    if (preparingId.current) {
       return
     }
 
-    preparing.current?.abort()
-    preparing.current = null
-    setStagedMedia(null)
-    setMediaUnreadable(false)
-    setFileTooLarge(file.size > MATRIX_MAX_FILE_BYTES)
-    setStaged(file.size > MATRIX_MAX_FILE_BYTES ? null : file)
-    input.current?.focus({ preventScroll: true })
-  }, [])
+    const item = stagedRef.current.find(entry => entry.media && !entry.prepared && entry.controller && !entry.controller.signal.aborted)
 
-  // The Photos picker: a photo or video outside Team Space is prepared as inline media. Team Space keeps its
-  // Company Drive file path (the main process sends every attachment there), and other files stage as files.
-  const stagePhotoOrVideo = useCallback((event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    const kind = file && !teamSpaceBox ? stagedMediaKind(file) : undefined
-
-    if (!file || !kind) {
-      stageAttachment(event)
-
+    if (!item?.controller || !item.media) {
       return
     }
 
-    event.target.value = ''
-    preparing.current?.abort()
-    const controller = new AbortController()
-    preparing.current = controller
-    setMediaUnreadable(false)
-    setFileTooLarge(false)
-    setStaged(file)
-    setStagedMedia({ file })
-    input.current?.focus({ preventScroll: true })
+    const { id, file } = item
+    const { signal } = item.controller
+    preparingId.current = id
 
-    const { signal } = controller
+    const settle = () => {
+      if (preparingId.current === id) {
+        preparingId.current = null
+        prepareNext.current()
+      }
+    }
 
-    void (kind === 'image' ? prepareImageAttachment(file, { signal }) : prepareVideoAttachment(file, { signal })).then(
+    void (item.media === 'image' ? prepareImageAttachment(file, { signal }) : prepareVideoAttachment(file, { signal })).then(
       prepared => {
-        if (preparing.current !== controller) {
-          return
+        if (!signal.aborted) {
+          updateStaged(current => current.map(entry => entry.id !== id
+            ? entry
+            : prepared.fallbackFile || !prepared.media
+              ? { id, file, transactionId: entry.transactionId }
+              : { id, file, transactionId: entry.transactionId, media: entry.media, prepared }))
         }
 
-        preparing.current = null
-        // A readable video whose codec this window can't play goes as an ordinary file, never as an inline video
-        // nobody here could watch.
-        setStagedMedia(prepared.fallbackFile || !prepared.media ? null : { file, prepared })
+        settle()
       },
       (error: unknown) => {
-        // Aborted: replaced, removed, another room, or the box closed. Whatever is still waiting on it goes, silently.
-        if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
-          setStagedMedia(current => (current?.file === file ? null : current))
-          setStaged(current => (current === file ? null : current))
+        // Whatever failed or was aborted (removed, another room, the box closed) leaves the box; only a failure is said.
+        updateStaged(current => current.filter(entry => entry.id !== id))
 
-          return
+        if (!signal.aborted && !(error instanceof Error && error.name === 'AbortError')) {
+          if (error instanceof Error && error.message === 'matrix_file_invalid') {
+            setAttachNotice(current => ({ ...current, tooLarge: true }))
+          } else {
+            setMediaUnreadable(true)
+          }
         }
 
-        if (preparing.current !== controller) {
-          return
-        }
-
-        preparing.current = null
-        setStagedMedia(null)
-        setStaged(current => (current === file ? null : current))
-
-        if (error instanceof Error && error.message === 'matrix_file_invalid') {
-          setFileTooLarge(true)
-        } else {
-          setMediaUnreadable(true)
-        }
+        settle()
       }
     )
-  }, [stageAttachment, teamSpaceBox])
+  }
 
-  // A preparation never outlives its room or its box.
+  // Every way into the box ends here: the `+` pickers, a drop on the chat and a paste. `media`: a photo or video goes
+  // as inline media (outside Team Space, whose files take the protected Company Drive path). Files over 20 MB, past the
+  // box's ten-input bound (counting Drive files the turn reads) or folders stay out, and the box says why; the rest stage.
+  const stageFiles = useCallback((files: readonly File[], { media, directories = 0 }: { media: boolean; directories?: number }) => {
+    const plan = planStagedFiles(files, { staged: stagedRef.current.length, driveInputs: driveInputs.current })
+    setMediaUnreadable(false)
+
+    setAttachNotice(plan.tooLarge.length || plan.overflow.length || directories
+      ? {
+          ...(plan.tooLarge.length ? { tooLarge: true } : {}),
+          ...(plan.overflow.length ? { overflow: true } : {}),
+          ...(directories ? { folders: true } : {})
+        }
+      : null)
+
+    if (plan.accepted.length === 0) {
+      return
+    }
+
+    const added = plan.accepted.map((file): StagedAttachment => {
+      const kind = media && !teamSpaceBox ? stagedMediaKind(file) : undefined
+      stagedIds.current += 1
+
+      return {
+        id: `staged-${stagedIds.current}`,
+        file,
+        transactionId: stagedTransactionId(),
+        ...(kind ? { media: kind, controller: new AbortController() } : {})
+      }
+    })
+
+    updateStaged(current => [...current, ...added])
+    input.current?.focus({ preventScroll: true })
+    prepareNext.current()
+  }, [teamSpaceBox, updateStaged])
+
+  // One staged file leaves the box: removed with its ×, or sent. Its preparation, if any, is aborted.
+  const unstage = useCallback((id: string) => {
+    stagedRef.current.find(entry => entry.id === id)?.controller?.abort()
+    updateStaged(current => current.filter(entry => entry.id !== id))
+
+    if (preparingId.current === id) {
+      preparingId.current = null
+      prepareNext.current()
+    }
+  }, [updateStaged])
+
+  // The Files picker stages files as files; the Photos picker prepares photos and videos as inline media.
+  const stageAttachment = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ''
+    stageFiles(files, { media: false })
+  }, [stageFiles])
+
+  const stagePhotoOrVideo = useCallback((event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ''
+    stageFiles(files, { media: true })
+  }, [stageFiles])
+
+  // No preparation outlives its room or its box, and another room's files never wait in this one.
   useEffect(() => () => {
-    preparing.current?.abort()
-    preparing.current = null
-  }, [room.id])
+    for (const entry of stagedRef.current) {
+      entry.controller?.abort()
+    }
+
+    preparingId.current = null
+    updateStaged(() => [])
+  }, [room.id, updateStaged])
 
   const updateDraftText = useCallback(
     (text: string, persist = true, sync = persist) => {
@@ -3015,6 +3079,7 @@ function MatrixComposer({
       : []
 
   const hasTaskFiles = taskSelections.length > 0
+  driveInputs.current = taskSelections.filter(selection => selection.mode === 'read').length
   const taskSelectionKey = taskSelections.map(value => `${value.id}:${value.mode}:${value.name}`).join('|')
 
   const [appResult, setAppResult] = useState<{
@@ -3226,7 +3291,7 @@ function MatrixComposer({
     composerBotTargets.length === 1 &&
     composerBotTargets[0]!.ready &&
     Boolean(window.atumMatrix.apps) &&
-    !staged &&
+    !hasStaged &&
     !appBotGroupMessageError({ body: draftText, attachment: false, edited: false, decryptable: true })
       ? composerBotTargets[0]!
       : null
@@ -3333,6 +3398,17 @@ function MatrixComposer({
   const disabled = channelArchived || channelUnknown || closedForRoom ||
     (room.roomType === MATRIX_NOTES_SELF_ROOM_TYPE && !notesSelfRoom)
 
+  // The box takes files exactly where its `+` offers them: not to an app recipient, not where Team Space closes
+  // attachments, not in a thread outside Company Files, and never into an edit. Drop and paste follow the same gate.
+  // Staged files go only where the box takes files: choosing an app recipient (or Team Space closing attachments)
+  // keeps them staged but out of sight and never sent, until the conversation takes files again.
+  const attachEligible = !recipient && !attachClosed && !(threadRootId && !companyFiles)
+  const sendableStaged = attachEligible ? staged : NO_STAGED
+  const hasSendableStaged = sendableStaged.length > 0
+  const canAttach = !disabled && attachEligible && mode?.kind !== 'edit'
+  const canAttachRef = useRef(canAttach)
+  canAttachRef.current = canAttach
+
   // A send that did not go out says what happened, in this chat's terms (chat-error.ts
   // `matrixSendFailure`): an assistant that can't start on this Mac or can't be reached is named,
   // never "finishing another step". Where pressing Send again can help, the band offers Try
@@ -3359,21 +3435,26 @@ function MatrixComposer({
     )
   }
 
-  // One path for the composer, a retried question and a staged file: the file goes first
-  // as its own message, then the words through the room's own path. A retry never carries
-  // the staged Drive files (`task: false`). `reply`: the words answer that message. Resolves
-  // true once the words (or the file alone) went out.
+  // One path for the composer, a retried question and staged files: the files go first, one
+  // by one, each as its own message, then the words through the room's own path. A file that
+  // fails stops the rest: the ones that went leave the box, the others and the words stay. A
+  // retry never carries the staged Drive files (`task: false`). `reply`: the words answer that
+  // message. Resolves true once the words (or the files alone) went out.
   const sendMessage = async (
     body: string,
-    file: File | null,
+    staging: readonly StagedAttachment[],
     { task = true, reply, echoId }: { task?: boolean; reply?: MatrixMessage; echoId?: string } = {}
   ): Promise<boolean> => {
-    if ((!body.trim() && !file) || (directIntakeApp && !appReady)) {
+    // Files go only where the box takes them now: never to an app recipient, nor the whole room on its way
+    // to one. They stay staged for when the conversation takes files again.
+    const attachments = attachEligible ? staging : NO_STAGED
+
+    if ((!body.trim() && attachments.length === 0) || (directIntakeApp && !appReady)) {
       return false
     }
 
     // A staged photo or video still being prepared: nothing goes yet (Send is off meanwhile); the words stay.
-    if (file && stagedMedia?.file === file && !stagedMedia.prepared) {
+    if (attachments.some(attachment => attachment.media && !attachment.prepared)) {
       if (body.trim() && !composer.current?.getState().text.trim()) {
         composer.current?.setText(body)
       }
@@ -3402,10 +3483,10 @@ function MatrixComposer({
       return false
     }
 
-    // The cloud controller reads at most ten inputs in one turn: the staged file plus each Drive
-    // file it reads. Refuse here, before anything leaves the box; the file and selections stay.
+    // The cloud controller reads at most ten inputs in one turn: the staged files plus each Drive
+    // file it reads. Refuse here, before anything leaves the box; the files and selections stay.
     const turnInputs =
-      (file ? 1 : 0) + (task && hasTaskFiles ? taskSelections.filter(selection => selection.mode === 'read').length : 0)
+      attachments.length + (task && hasTaskFiles ? taskSelections.filter(selection => selection.mode === 'read').length : 0)
 
     if (turnInputs > MATRIX_MAX_TURN_INPUTS) {
       if (body.trim() && !composer.current?.getState().text.trim()) {
@@ -3483,7 +3564,7 @@ function MatrixComposer({
 
       return new Promise<boolean>(resolve => {
         const confirmation = {
-          body, broadcast: matrixBroadcastConfirmationKind(broadcast), audience: broadcastAudience.length, file, reply, resolve, task
+          body, broadcast: matrixBroadcastConfirmationKind(broadcast), audience: broadcastAudience.length, attachments, reply, resolve, task
         }
         roomMentionConfirmationRef.current = confirmation
         setRoomMentionConfirmation(confirmation)
@@ -3495,7 +3576,6 @@ function MatrixComposer({
     setAppResult(null)
     setTaskNotice(null)
     let taskSendStarted = false
-    let attached = !file
     const appBridge = window.atumMatrix.apps
 
     const addressedBotTargets =
@@ -3508,7 +3588,7 @@ function MatrixComposer({
     const addressedBotProblem = addressedBotTarget
       ? appBotGroupMessageError({
           body,
-          attachment: Boolean(file),
+          attachment: attachments.length > 0,
           edited: false,
           decryptable: true
         })
@@ -3535,7 +3615,7 @@ function MatrixComposer({
     ]
 
     const echo = echoId ?? (
-      !threadRootId && !file && body.trim() && !(task && hasTaskFiles) && (localPath || plainSend)
+      !threadRootId && attachments.length === 0 && body.trim() && !(task && hasTaskFiles) && (localPath || plainSend)
         ? addOutgoingEcho(room.id, body, {
             replyTo: echoReplyTo,
             ...(echoMentions.length || roomMention
@@ -3554,23 +3634,43 @@ function MatrixComposer({
       }
     }
 
-    try {
-      if (file) {
-        // A prepared photo or video goes as inline media (never in Team Space, whose files take the Company Drive path).
-        const prepared = !teamSpaceBox && stagedMedia?.file === file ? stagedMedia.prepared : undefined
+    // Set once every file went and the words are on their way.
+    let wordsStarted = false
 
-        await runMatrixCommand({
-          kind: 'attach',
-          roomId: room.id,
-          name: prepared?.name ?? file.name,
-          contentType: prepared?.contentType ?? (file.type || 'application/octet-stream'),
-          bytes: prepared?.bytes ?? new Uint8Array(await file.arrayBuffer()),
-          ...(prepared?.media ? { media: prepared.media } : {}),
-          ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
-        })
-        attached = true
-        setStaged(current => (current === file ? null : current))
-        setStagedMedia(current => (current?.file === file ? null : current))
+    try {
+      if (attachments.length > 0) {
+        for (const attachment of attachments) {
+          // The box's own entry, with the preparation that finished since Send was pressed.
+          const { file, prepared: ready, transactionId } = stagedRef.current.find(entry => entry.id === attachment.id) ?? attachment
+          // A prepared photo or video goes as inline media (never in Team Space, whose files take the Company Drive path).
+          const prepared = teamSpaceBox ? undefined : ready
+
+          try {
+            // The file's own transaction on every attempt: a Send after a failure retries the same
+            // message (the SDK resends its kept event, Synapse deduplicates), never a second one.
+            await runMatrixCommand({
+              kind: 'attach',
+              roomId: room.id,
+              name: prepared?.name ?? file.name,
+              contentType: prepared?.contentType ?? (file.type || 'application/octet-stream'),
+              bytes: prepared?.bytes ?? new Uint8Array(await file.arrayBuffer()),
+              ...(prepared?.media ? { media: prepared.media } : {}),
+              matrixTransactionId: transactionId,
+              ...(companyFiles && threadRootId ? { threadRootId, replyTo: reply?.id ?? threadRootId } : {})
+            })
+          } catch (error) {
+            // The SDK kept this file's message, failed, with its own Try now: it leaves the box, so it
+            // has one way to be retried. The files after it and the words stay.
+            if (matrixSendHasPendingEvent(error)) {
+              unstage(attachment.id)
+            }
+
+            throw error
+          }
+
+          // Gone, so never sent twice: a later file's failure keeps only the ones still waiting.
+          unstage(attachment.id)
+        }
 
         if (!body.trim()) {
           onSent?.()
@@ -3578,6 +3678,8 @@ function MatrixComposer({
           return true
         }
       }
+
+      wordsStarted = true
 
       if (task && hasTaskFiles) {
         const bridge = window.atumMatrix.drive
@@ -3758,6 +3860,11 @@ function MatrixComposer({
           dropOutgoingEchoes([echo])
         }
 
+        // A file's message was kept: the words never left, so they go back in the box (never over another draft).
+        if (!wordsStarted && body.trim() && !composer.current?.getState().text.trim()) {
+          restore()
+        }
+
         reportMatrixWindowFailure('chat.send', error, snapshot.state !== 'offline', true)
 
         return false
@@ -3919,7 +4026,7 @@ function MatrixComposer({
     onSent?.()
 
     if (editing.reask) {
-      await sendRef.current(body, null, { task: false }).catch(() => false)
+      await sendRef.current(body, [], { task: false }).catch(() => false)
     }
   }
 
@@ -3941,11 +4048,11 @@ function MatrixComposer({
     }
   })
 
-  // The box's words (the runtime has already emptied it) and its staged file go out. The reply
+  // The box's words (the runtime has already emptied it) and its staged files go out. The reply
   // bar goes once its message went out; a failure keeps it, and the words go back in the box.
   const submitBox = async (typed: string) => {
     const replying = mode?.kind === 'reply' ? mode.message : undefined
-    const slash = teamSpaceBox && mode?.kind !== 'edit' && !staged ? parseTeamSpaceSlash(typed.trim()) : null
+    const slash = teamSpaceBox && mode?.kind !== 'edit' && !hasSendableStaged ? parseTeamSpaceSlash(typed.trim()) : null
     setSlashNotice(null)
 
     if (slash?.kind === 'unknown') {
@@ -4017,7 +4124,7 @@ function MatrixComposer({
   retryBoxRef.current = () => {
     const text = composer.current?.getState().text ?? ''
 
-    if (retryingRef.current || mode?.kind === 'edit' || sending || (!text.trim() && !staged)) {
+    if (retryingRef.current || mode?.kind === 'edit' || sending || (!text.trim() && !hasSendableStaged)) {
       return
     }
 
@@ -4061,7 +4168,7 @@ function MatrixComposer({
     roomMentionConfirmed.current = true
 
     try {
-      const sent = await sendRef.current(pending.body, pending.file, {
+      const sent = await sendRef.current(pending.body, pending.attachments, {
         task: pending.task,
         reply: pending.reply
       })
@@ -4084,8 +4191,8 @@ function MatrixComposer({
     bind?.({
       ready,
       replies,
-      send: (body, retry) => sendRef.current(body, null, { task: false, ...retry }),
-      resend: body => void sendRef.current(body, null, { task: false }).catch(() => {}),
+      send: (body, retry) => sendRef.current(body, [], { task: false, ...retry }),
+      resend: body => void sendRef.current(body, [], { task: false }).catch(() => {}),
       edit: body => {
         composer.current?.setText(body)
         focusInput()
@@ -4102,9 +4209,15 @@ function MatrixComposer({
       },
       editMessage: message => beginEditRef.current(message),
       draft: () =>
-        (modeRef.current?.kind === 'edit' ? draftBeforeEdit.current : composer.current?.getState().text) ?? ''
+        (modeRef.current?.kind === 'edit' ? draftBeforeEdit.current : composer.current?.getState().text) ?? '',
+      canAttach,
+      attachDropped: (files, directories) => {
+        if (canAttachRef.current) {
+          stageFiles(files, { media: true, directories })
+        }
+      }
     })
-  }, [bind, focusInput, ready, replies])
+  }, [bind, canAttach, focusInput, ready, replies, stageFiles])
 
   useEffect(() => () => bind?.(null), [bind])
 
@@ -4476,19 +4589,19 @@ function MatrixComposer({
                 <>
                   {/* Voice notes sit beside Send, never in its place (owner 2026-11-29). */}
                   {!disabled && !paused && !sending && !attachClosed && !teamSpaceBox &&
-                    !threadRootId && !recipient && !directBotId && !mode && !staged && !draftText.trim() &&
+                    !threadRootId && !recipient && !directBotId && !mode && !hasStaged && !draftText.trim() &&
                     voiceRoom && window.atumMatrix.voice && (
                     <MatrixVoiceStart start={() => void voiceNote.start()} />
                   )}
                   <MatrixSendButton
-                    disabled={disabled || paused || sending || preparingMedia}
+                    disabled={disabled || paused || sending || (preparingMedia && attachEligible)}
                     editing={mode?.kind === 'edit'}
-                    file={Boolean(staged) && mode?.kind !== 'edit'}
+                    file={hasSendableStaged && mode?.kind !== 'edit'}
                     label={mode?.kind === 'edit' ? chat.saveEdit : copy.send}
                     onSendFile={() => void sendMessage('', staged).catch(() => {})}
                   />
                   {/* Mattermost's split Send: schedule this message, where the platform serves scheduled posts. */}
-                  {teamSpaceBox && scheduledPosts && scheduleCompanyId && !mode && !staged && (
+                  {teamSpaceBox && scheduledPosts && scheduleCompanyId && !mode && !hasStaged && (
                     <ScheduleSendMenu disabled={disabled || paused || sending || !draftText.trim()} onSchedule={async at => {
                       const body = draftText.trim()
                       // One attempt per message, kept across view changes: a retry after a lost answer resends the
@@ -4520,6 +4633,7 @@ function MatrixComposer({
           className={voiceNote.state.kind !== 'idle' ? 'hidden' : undefined}
           input={
             <ComposerPrimitive.Input
+              addAttachmentOnPaste={false}
               aria-describedby={fileTooLarge ? `matrix-file-too-large-${room.id}` : undefined}
               aria-label={composerPrompt}
               className="min-h-[1.625rem] w-full resize-none bg-transparent px-1 py-1 text-(--atum-ink) outline-none"
@@ -4602,13 +4716,13 @@ function MatrixComposer({
                   return
                 }
 
-                // A staged file with no words: Enter sends the file, as the button does.
+                // Staged files with no words: Enter sends the files, as the button does.
                 if (
                   mode?.kind !== 'edit' &&
                   event.key === 'Enter' &&
                   !event.shiftKey &&
                   !event.nativeEvent.isComposing &&
-                  staged &&
+                  hasSendableStaged &&
                   !event.currentTarget.value.trim() &&
                   !paused &&
                   !disabled &&
@@ -4618,6 +4732,18 @@ function MatrixComposer({
                   event.preventDefault()
                   void sendMessage('', staged).catch(() => {})
                 }
+              }}
+              onPaste={event => {
+                // A pasted screenshot, copied image or Finder file stages like a dropped one (and a Finder file's name,
+                // also on the clipboard as text, never lands in the box). Words paste as words.
+                const files = pastedAttachments(event.clipboardData, canAttach)
+
+                if (files.length === 0) {
+                  return
+                }
+
+                event.preventDefault()
+                stageFiles(files, { media: true })
               }}
               onSelect={event => setMentionCursor(event.currentTarget.selectionStart ?? event.currentTarget.value.length)}
               placeholder={
@@ -4686,6 +4812,7 @@ function MatrixComposer({
                   aria-label={copy.attach}
                   className="sr-only"
                   disabled={disabled || Boolean(recipient) || attachClosed}
+                  multiple
                   onChange={stageAttachment}
                   ref={fileInput}
                   tabIndex={-1}
@@ -4700,6 +4827,7 @@ function MatrixComposer({
                   aria-label={copy.attachPhotos}
                   className="sr-only"
                   disabled={disabled || Boolean(recipient) || attachClosed}
+                  multiple
                   onChange={stagePhotoOrVideo}
                   ref={photoInput}
                   tabIndex={-1}
@@ -4709,6 +4837,7 @@ function MatrixComposer({
                   aria-label={copy.attach}
                   className="sr-only"
                   disabled={disabled || Boolean(recipient) || attachClosed}
+                  multiple
                   onChange={stageAttachment}
                   ref={fileInput}
                   tabIndex={-1}
@@ -4747,7 +4876,7 @@ function MatrixComposer({
           stacked
           surfaceRef={node => void node?.setAttribute('data-pet-perch', 'composer')}
           top={
-            notice || slashNotice || (teamSpaceBox && formattingOpen) || mode || staged || mentionOptions.length > 0 ||
+            notice || slashNotice || (teamSpaceBox && formattingOpen) || mode || hasSendableStaged || mentionOptions.length > 0 ||
             companyAINotice ? (
               <>
                 {notice}
@@ -4800,56 +4929,57 @@ function MatrixComposer({
                     onCancel={cancelMode}
                   />
                 )}
-                {staged && (
-                  <div className="flex flex-col gap-1 px-1 pt-1" data-matrix-staged-file>
-                    <div className="flex items-center gap-2">
-                      {/* The staged photo's or video's thumbnail: a `data:` URL, as the window's CSP paints no `blob:` image. */}
-                      {stagedMedia?.file === staged && (
-                        stagedMedia.prepared?.previewUrl ? (
-                          <img
-                            alt=""
-                            className="size-12 shrink-0 rounded-(--ak-r-md) border border-(--atum-border) object-cover"
-                            data-matrix-staged-preview
-                            src={stagedMedia.prepared.previewUrl}
+                {hasSendableStaged && (
+                  <div className="flex max-h-56 flex-wrap gap-2 overflow-y-auto px-1 pt-1" data-matrix-staged-files>
+                    {sendableStaged.map(item => (
+                      <div className="flex flex-col gap-1" data-matrix-staged-file key={item.id}>
+                        <div className="flex items-center gap-2">
+                          {/* A staged photo's or video's thumbnail: a `data:` URL, as the window's CSP paints no `blob:` image. */}
+                          {item.media && (
+                            item.prepared?.previewUrl ? (
+                              <img
+                                alt=""
+                                className="size-12 shrink-0 rounded-(--ak-r-md) border border-(--atum-border) object-cover"
+                                data-matrix-staged-preview
+                                src={item.prepared.previewUrl}
+                              />
+                            ) : item.prepared ? null : (
+                              <span
+                                aria-hidden
+                                className="block size-12 shrink-0 animate-pulse rounded-(--ak-r-md) bg-(--atum-sunk)"
+                                data-matrix-staged-preview="preparing"
+                              />
+                            )
+                          )}
+                          <MatrixFileCard
+                            action={
+                              <Tip label={chat.removeFile(item.file.name)}>
+                                <Button
+                                  aria-label={chat.removeFile(item.file.name)}
+                                  disabled={sending}
+                                  onClick={() => {
+                                    unstage(item.id)
+                                    input.current?.focus({ preventScroll: true })
+                                  }}
+                                  size="icon-sm"
+                                  type="button"
+                                  variant="ghost"
+                                >
+                                  <X aria-hidden />
+                                </Button>
+                              </Tip>
+                            }
+                            name={item.file.name}
+                            size={item.prepared?.bytes.byteLength ?? item.file.size}
                           />
-                        ) : stagedMedia.prepared ? null : (
-                          <span
-                            aria-hidden
-                            className="block size-12 shrink-0 animate-pulse rounded-(--ak-r-md) bg-(--atum-sunk)"
-                            data-matrix-staged-preview="preparing"
-                          />
-                        )
-                      )}
-                      <MatrixFileCard
-                        action={
-                          <Tip label={chat.removeFile(staged.name)}>
-                            <Button
-                              aria-label={chat.removeFile(staged.name)}
-                              disabled={sending}
-                              onClick={() => {
-                                preparing.current?.abort()
-                                preparing.current = null
-                                setStaged(null)
-                                setStagedMedia(null)
-                                input.current?.focus({ preventScroll: true })
-                              }}
-                              size="icon-sm"
-                              type="button"
-                              variant="ghost"
-                            >
-                              <X aria-hidden />
-                            </Button>
-                          </Tip>
-                        }
-                        name={staged.name}
-                        size={(stagedMedia?.file === staged ? stagedMedia.prepared?.bytes.byteLength : undefined) ?? staged.size}
-                      />
-                    </div>
-                    {preparingMedia && (
-                      <span className="px-1 text-xs text-(--atum-ink-muted)" data-matrix-preparing-media role="status">
-                        {richContentCopy(locale).preparingMedia}
-                      </span>
-                    )}
+                        </div>
+                        {item.media && !item.prepared && (
+                          <span className="px-1 text-xs text-(--atum-ink-muted)" data-matrix-preparing-media role="status">
+                            {richContentCopy(locale).preparingMedia}
+                          </span>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 )}
               </>
@@ -4885,6 +5015,17 @@ function MatrixComposer({
           role="alert"
         >
           {copy.fileTooLarge}
+        </p>
+      )}
+      {(attachNotice?.overflow || attachNotice?.folders) && (
+        <p
+          className="mx-auto w-[min(var(--composer-width),calc(100%-2rem))] px-3 pb-2 text-xs text-(--atum-ink-muted)"
+          data-matrix-attach-notice={attachNotice.overflow ? 'overflow' : 'folders'}
+          role="status"
+        >
+          {[attachNotice.overflow ? copy.tooManyFiles(MAX_STAGED_FILES) : '', attachNotice.folders ? copy.folderNotSupported : '']
+            .filter(Boolean)
+            .join(' ')}
         </p>
       )}
       {mediaUnreadable && (
@@ -5152,6 +5293,8 @@ function MatrixThreadDetail({
   const captureCard = useCompanyBoardCapture(accountKey, room)
   const [composer, setComposer] = useState<MatrixComposerActions | null>(null)
   const threadComposer = useMemo(() => (composer ? { ...composer, replies: false } : null), [composer])
+  // Files dragged from Finder onto the thread stage in its own box (where its box takes files).
+  const threadDrop = useComposerFileDrop(composer)
   const [followPending, setFollowPending] = useState(false)
   const [followed, setFollowed] = useState(Boolean(summary?.followed))
   const readAttempt = useRef<string | null>(null)
@@ -5323,8 +5466,9 @@ function MatrixThreadDetail({
   const followLabel = followed ? copy.unfollow : copy.follow
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col" data-matrix-drop-zone="thread" {...threadDrop.handlers}>
       {forwarding.dialog}
+      <ComposerDropOverlay active={threadDrop.active} />
       <div className="flex min-h-0 flex-1 flex-col">
         <div className="flex shrink-0 items-center gap-2 border-b border-(--atum-line) py-2 ps-3 pe-12">
           {onBack && (
@@ -6007,6 +6151,9 @@ function Conversation({
     setComposerState(next)
   }, [])
 
+  // Files dragged from Finder anywhere over the chat (its transcript or its box) stage in the box.
+  const chatDrop = useComposerFileDrop(composer)
+
   // Words another screen asked for in this chat's box (Drive's "Ask Atum about it"): taken once, here.
   const composerAsk = useStore($matrixComposerAsk)
 
@@ -6558,9 +6705,12 @@ function Conversation({
       data-team-space-layout={companyChannel || companyConversation || undefined}
     >
       {forwarding.dialog}
+      {/* The chat column's drop frame: beside an open side panel it covers the chat only. */}
+      <ComposerDropOverlay active={chatDrop.active} className={sidePanelOpen && !compact ? 'end-[26rem]' : undefined} />
       {/* At phone width the thread is the content view. Keep the covered channel out of
-          keyboard and screen-reader navigation without changing the desktop split view. */}
-      <div className="contents" inert={(compact && sidePanelOpen) || undefined}>
+          keyboard and screen-reader navigation without changing the desktop split view. The drop zone sits here
+          (events bubble through `display: contents`), so a drop on the thread panel stays the thread's. */}
+      <div className="contents" data-matrix-drop-zone="chat" inert={(compact && sidePanelOpen) || undefined} {...chatDrop.handlers}>
         <AssistantRuntimeProvider runtime={transcript}>
           {cloudAgent && <MatrixCloudAccessBand agent={cloudAgent} />}
           <LinkedDocumentNotice room={room} snapshot={snapshot} />

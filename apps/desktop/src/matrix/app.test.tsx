@@ -4575,6 +4575,51 @@ describe('isolated Matrix composition', () => {
       })))
     })
 
+    it('offers no drop frame and stages no dropped or pasted file where the conversation’s attachments are closed', async () => {
+      const command = vi.fn(async () => '$file')
+      const companies = companyWorkspaceWithConversation('!dm:test', () => 'active')
+      const { emit } = fixture(undefined, 'en', workplacePages(), command, undefined, companies)
+      emit({
+        ...controlsState,
+        canSend: true,
+        companyWorkspaceEnabled: true,
+        roomId: '!dm:test',
+        rooms: [controlsState.rooms[0]!, dm()]
+      })
+      const box = await screen.findByRole('textbox', { name: COMPOSER })
+      await waitFor(() => expect(window.document.querySelector('[data-attach-closed]')).toBeTruthy())
+      const notes = new File(['private'], 'private.txt')
+
+      const drag = {
+        dataTransfer: {
+          types: ['Files'],
+          files: [notes],
+          items: [{ kind: 'file', type: '', getAsFile: () => notes, webkitGetAsEntry: () => ({ isDirectory: false }) }],
+          dropEffect: 'none'
+        }
+      }
+
+      const zone = window.document.querySelector<HTMLElement>('[data-matrix-drop-zone="chat"]')!
+      fireEvent.dragEnter(zone, drag)
+      expect(window.document.querySelector('[data-matrix-drop-overlay]')).toBeNull()
+      // The OS file is still kept from opening in the window.
+      expect(fireEvent.dragOver(zone, drag)).toBe(false)
+      expect(fireEvent.drop(zone, drag)).toBe(false)
+
+      const paste = {
+        clipboardData: {
+          types: ['Files', 'text/plain'],
+          files: [notes],
+          items: [{ kind: 'file', type: '', getAsFile: () => notes }],
+          getData: () => 'private.txt'
+        }
+      }
+
+      expect(fireEvent.paste(box, paste)).toBe(true)
+      expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
+      expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'attach' }))
+    })
+
     it('is named for the other person in the header, from the platform’s record', async () => {
       const companies = companyWorkspaceWithConversation('!dm:test', () => 'active')
 
@@ -8006,6 +8051,80 @@ describe('isolated Matrix composition', () => {
       expect(send).toHaveBeenCalledOnce()
     }
   )
+
+  it('keeps a staged file out of an app recipient’s send and sends it once the conversation is chosen again', async () => {
+    const { emit, bridge } = fixture()
+    await screen.findByRole('button', { name: 'Continue with Google' })
+    const send = vi.fn(async () => ({ eventId: '$app-request', result: { state: 'published' as const, eventId: '$app-reply' } }))
+    bridge.apps = { send, invoke: vi.fn(), onReturn: () => () => {} } as unknown as MatrixUiBridge['apps']
+    vi.mocked(bridge.command).mockImplementation(async input => (input.kind === 'attach' ? '$file' : null))
+
+    const app: AppDescriptor = {
+      app: 'river',
+      app_id: '00000000-0000-4000-8000-11e594f48195',
+      app_version_id: '00000000-0000-4000-8000-e79acd97ac88',
+      name: { en: 'River' },
+      subtitle: null,
+      description: null,
+      icon: null,
+      accent: null,
+      affiliation: null,
+      verified: true,
+      availability: 'available',
+      roster_default: false,
+      roster_order: 0,
+      supported_modes: ['direct'],
+      has_surface: false,
+      link: { mode: 'external_account', state: 'linked' }
+    }
+
+    emit({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@owner:test', deviceId: 'D' },
+      apps: { state: 'ready', apps: [app], connections: {} },
+      appParticipants: [{ appId: app.app_id, userId: '@river:test', ready: true }],
+      roomId: '!app:test',
+      rooms: [{
+        id: '!app:test',
+        name: 'App room',
+        membership: 'join',
+        encrypted: true,
+        roomType: 'io.atum.app_group.v1',
+        appGroup: { owner: '@owner:test', app: '@river:test' },
+        participants: [
+          { userId: '@owner:test', membership: 'join' },
+          { userId: '@river:test', membership: 'join' },
+          { userId: '@other:test', membership: 'join' }
+        ]
+      }]
+    })
+
+    const composer = await screen.findByRole('textbox', { name: COMPOSER })
+    const notes = new File(['notes'], 'notes.txt')
+    Object.defineProperty(notes, 'arrayBuffer', { value: async () => new TextEncoder().encode('notes').buffer })
+    fireEvent.change(screen.getByLabelText('Attach file (up to 20 MB)'), { target: { files: [notes] } })
+    expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(1)
+
+    const recipients = () => within(screen.getByRole('group', { name: 'Send to' }))
+    fireEvent.click(recipients().getByRole('button', { name: 'River' }))
+    // Addressed to the app: the staged file is out of sight and never posted to the room on the way.
+    expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
+    fireEvent.change(composer, { target: { value: 'Addressed hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(send).toHaveBeenCalledWith(app.app_id, '!app:test', 'Addressed hello', 'en'))
+    expect(bridge.command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'attach' }))
+
+    // Back to the conversation: the file is still staged and goes as it would have.
+    fireEvent.click(recipients().getAllByRole('button')[0]!)
+    await waitFor(() => expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() =>
+      expect(bridge.command).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'attach', roomId: '!app:test', name: 'notes.txt' }))
+    )
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
+    expect(send).toHaveBeenCalledOnce()
+  })
 
   it.each([
     ['meeting', 'joins'],
@@ -13299,7 +13418,8 @@ describe("Home's chat (launch night, second wave)", () => {
         name: 'beach.jpg',
         contentType: 'image/jpeg',
         bytes,
-        media
+        media,
+        matrixTransactionId: expect.stringMatching(/^atum-a-[A-Za-z0-9-]{8,57}$/)
       })
     )
     await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
@@ -13354,7 +13474,7 @@ describe("Home's chat (launch night, second wave)", () => {
     expect(command.mock.calls[0]![0]).not.toHaveProperty('media')
   })
 
-  it('aborts a preparation when its photo is replaced or removed, and never shows the stale one', async () => {
+  it('prepares staged photos one at a time, and aborts a preparation when its photo is removed, never showing the stale one', async () => {
     mediaPrepare.image.mockReset()
     mediaPrepare.video.mockReset()
     const signals: AbortSignal[] = []
@@ -13374,20 +13494,327 @@ describe("Home's chat (launch night, second wave)", () => {
 
     fireEvent.change(photos, { target: { files: [first] } })
     fireEvent.change(photos, { target: { files: [second] } })
-    expect(signals).toHaveLength(2)
+    // Both wait in the box; only one decodes at a time.
+    expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(2)
+    expect(signals).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove first.jpg' }))
     expect(signals[0]!.aborted).toBe(true)
+    await waitFor(() => expect(signals).toHaveLength(2))
     expect(signals[1]!.aborted).toBe(false)
+    finishers[0]!({ name: 'first.jpg', bytes: new Uint8Array([1]), contentType: 'image/jpeg', previewUrl: 'data:image/jpeg;base64,AQ==' })
     await waitFor(() => {
-      const chip = window.document.querySelector<HTMLElement>('[data-matrix-staged-file]')!
-      expect(within(chip).getByText('second.jpg')).toBeTruthy()
-      expect(within(chip).queryByText('first.jpg')).toBeNull()
+      const chips = window.document.querySelectorAll<HTMLElement>('[data-matrix-staged-file]')
+      expect(chips).toHaveLength(1)
+      expect(within(chips[0]!).getByText('second.jpg')).toBeTruthy()
     })
+    expect(window.document.querySelector('img[data-matrix-staged-preview]')).toBeNull()
     expect(window.document.querySelector('[data-matrix-media-unreadable]')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove second.jpg' }))
     expect(signals[1]!.aborted).toBe(true)
     await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
     expect(window.document.querySelector('[data-matrix-media-unreadable]')).toBeNull()
+    expect(command).not.toHaveBeenCalled()
+  })
+
+  /** A drag from Finder: `Files` in its types, each file as an item (a folder's entry says so). */
+  function fileDrag(files: File[], { folders = [] as File[], types = ['Files'] } = {}) {
+    const entries = [...files.map(file => ({ file, directory: false })), ...folders.map(file => ({ file, directory: true }))]
+
+    return {
+      dataTransfer: {
+        types,
+        files: entries.map(entry => entry.file),
+        items: entries.map(entry => ({
+          kind: 'file',
+          type: entry.file.type,
+          getAsFile: () => entry.file,
+          webkitGetAsEntry: () => ({ isDirectory: entry.directory })
+        })),
+        dropEffect: 'none'
+      }
+    }
+  }
+
+  const readable = (file: File, text: string) => {
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(text).buffer })
+
+    return file
+  }
+
+  const dropZone = () => window.document.querySelector<HTMLElement>('[data-matrix-drop-zone="chat"]')!
+  const overlay = () => window.document.querySelector<HTMLElement>('[data-matrix-drop-overlay]')
+
+  const preparedPhoto = (file: File) => ({
+    name: file.name,
+    bytes: new Uint8Array([7]),
+    contentType: 'image/jpeg',
+    media: {
+      kind: 'image' as const,
+      mimeType: 'image/jpeg',
+      width: 4,
+      height: 3,
+      thumbnail: { bytes: new Uint8Array([8]), mimeType: 'image/jpeg' as const, width: 4, height: 3 }
+    },
+    previewUrl: 'data:image/jpeg;base64,Bw=='
+  })
+
+  it('shows a steady drop frame for files from Finder over the chat, and ignores drags that carry no files', async () => {
+    await openChat({ ...ready, roomId: group.id, messages: [] })
+    const notes = new File(['hello'], 'notes.txt')
+
+    // Text or a sidebar room dragged over the chat is not a file drop.
+    fireEvent.dragEnter(dropZone(), fileDrag([], { types: ['text/plain'] }))
+    fireEvent.dragEnter(dropZone(), fileDrag([], { types: ['application/x-atum-team-space-room'] }))
+    expect(overlay()).toBeNull()
+
+    fireEvent.dragEnter(dropZone(), fileDrag([notes]))
+    expect(overlay()?.textContent).toBe('Drop files to attach')
+    // Crossing into a child and back out of the parent keeps the frame (no flicker).
+    const transcript = window.document.querySelector<HTMLElement>('[data-matrix-transcript], [data-slot="composer-rich-input"]')!
+    fireEvent.dragEnter(transcript, fileDrag([notes]))
+    fireEvent.dragLeave(dropZone(), fileDrag([notes]))
+    expect(overlay()).not.toBeNull()
+    expect(fireEvent.dragOver(transcript, fileDrag([notes]))).toBe(false)
+    fireEvent.dragLeave(transcript, fileDrag([notes]))
+    expect(overlay()).toBeNull()
+
+    fireEvent.dragEnter(dropZone(), fileDrag([notes]))
+    expect(overlay()).not.toBeNull()
+    fireEvent.drop(dropZone(), fileDrag([notes]))
+    expect(overlay()).toBeNull()
+  })
+
+  it('stages a dropped photo and several files with previews, and sends each in order before the words', async () => {
+    mediaPrepare.image.mockReset()
+    mediaPrepare.video.mockReset()
+    mediaPrepare.image.mockImplementation(async file => preparedPhoto(file))
+    const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+    await openChat({ ...ready, roomId: group.id, messages: [] }, command)
+    const photo = new File(['raw'], 'beach.jpg', { type: 'image/jpeg' })
+    const pdf = readable(new File(['pdf'], 'report.pdf', { type: 'application/pdf' }), 'pdf')
+    const pptx = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    const deck = readable(new File(['pptx'], 'deck.pptx', { type: pptx }), 'pptx')
+
+    fireEvent.dragEnter(dropZone(), fileDrag([photo, pdf, deck]))
+    expect(fireEvent.drop(dropZone(), fileDrag([photo, pdf, deck]))).toBe(false)
+
+    await waitFor(() => expect(window.document.querySelector('img[data-matrix-staged-preview]')).not.toBeNull())
+    const chips = [...window.document.querySelectorAll<HTMLElement>('[data-matrix-staged-file]')]
+    expect(chips.map(chip => chip.querySelector('[data-matrix-file-card]')?.textContent?.split(/\d/)[0])).toEqual([
+      'beach.jpg', 'report.pdf', 'deck.pptx'
+    ])
+    expect(chips[0]!.querySelector('img[data-matrix-staged-preview]')!.getAttribute('src')).toBe('data:image/jpeg;base64,Bw==')
+    expect(command).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value: 'From the trip' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(4))
+    expect(command.mock.calls[0]![0]).toEqual({
+      kind: 'attach', roomId: group.id, name: 'beach.jpg', contentType: 'image/jpeg',
+      bytes: new Uint8Array([7]), media: preparedPhoto(photo).media, matrixTransactionId: expect.stringMatching(/^atum-a-/)
+    })
+    // Each staged file has its own transaction.
+    expect(new Set(command.mock.calls.slice(0, 3).map(([request]) => (request as { matrixTransactionId?: string }).matrixTransactionId)).size)
+      .toBe(3)
+    expect(command.mock.calls[1]![0]).toMatchObject({ kind: 'attach', name: 'report.pdf', contentType: 'application/pdf' })
+    expect(command.mock.calls[1]![0]).not.toHaveProperty('media')
+    expect(command.mock.calls[2]![0]).toMatchObject({ kind: 'attach', name: 'deck.pptx' })
+    expect(command.mock.calls[3]![0]).toEqual({ kind: 'send', roomId: group.id, body: 'From the trip' })
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
+  })
+
+  it('keeps only the unsent files and the words when one upload fails partway', async () => {
+    const command = vi.fn<MatrixUiBridge['command']>(async request => {
+      if (request.kind === 'attach' && request.name === 'two.txt') {
+        throw new Error("Error invoking remote method 'matrix:ui': Error: matrix_not_ready")
+      }
+
+      return null
+    })
+
+    await openChat({ ...ready, roomId: group.id, messages: [] }, command)
+    const files = ['one.txt', 'two.txt', 'three.txt'].map(name => readable(new File([name], name), name))
+    fireEvent.change(screen.getByLabelText('Attach file (up to 20 MB)'), { target: { files } })
+    expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(3)
+    const box = screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'Three notes' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-failure]')).not.toBeNull())
+    await waitFor(() => expect(box.value).toBe('Three notes'))
+    const left = [...window.document.querySelectorAll<HTMLElement>('[data-matrix-staged-file]')]
+    expect(left.map(chip => within(chip).getByText(/\.txt$/).textContent)).toEqual(['two.txt', 'three.txt'])
+    expect(command.mock.calls.filter(([request]) => request.kind === 'attach').map(([request]) => (request as { name: string }).name))
+      .toEqual(['one.txt', 'two.txt'])
+    expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'send' }))
+  })
+
+  it('retries a file whose upload failed under the same transaction, so it posts once', async () => {
+    let attempts = 0
+
+    const command = vi.fn<MatrixUiBridge['command']>(async request => {
+      if (request.kind === 'attach' && attempts++ === 0) {
+        throw new Error("Error invoking remote method 'matrix:ui': Error: matrix_not_ready")
+      }
+
+      return request.kind === 'attach' ? '$file' : null
+    })
+
+    await openChat({ ...ready, roomId: group.id, messages: [] }, command)
+    fireEvent.change(screen.getByLabelText('Attach file (up to 20 MB)'), {
+      target: { files: [readable(new File(['notes'], 'notes.txt'), 'notes')] }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-failure]')).not.toBeNull())
+    expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
+    const attaches = command.mock.calls.map(([request]) => request).filter(request => request.kind === 'attach')
+    expect(attaches).toHaveLength(2)
+    expect(attaches[0]!.matrixTransactionId).toMatch(/^atum-a-[A-Za-z0-9-]{8,57}$/)
+    expect(attaches[1]!.matrixTransactionId).toBe(attaches[0]!.matrixTransactionId)
+  })
+
+  it('hands a file whose message failed at send to its bubble: it leaves the box, never posts twice, and the rest wait', async () => {
+    const pendingId = '~!group:test:file-failed'
+    const snapshot = { ...ready, roomId: group.id, messages: [] }
+    let emit!: (snapshot: MatrixSnapshot) => void
+
+    const command = vi.fn<MatrixUiBridge['command']>(async request => {
+      if (request.kind === 'attach' && request.name === 'one.txt') {
+        // Uploaded, then the event send failed: the SDK keeps the failed message in its pending list.
+        emit({ ...snapshot, messages: [message(pendingId, { body: 'one.txt', failed: true, timestamp: Date.now() })] })
+        throw new Error("Error invoking remote method 'matrix:ui': Error: matrix_send_failed_pending")
+      }
+
+      if (request.kind === 'resend') {
+        emit({ ...snapshot, messages: [message('$one', { body: 'one.txt', sent: true })] })
+
+        return '$one'
+      }
+
+      return request.kind === 'attach' ? '$two' : '$words'
+    })
+
+    const chat = await openChat(snapshot, command)
+    emit = chat.emit
+    const files = ['one.txt', 'two.txt'].map(name => readable(new File([name], name), name))
+    fireEvent.change(screen.getByLabelText('Attach file (up to 20 MB)'), { target: { files } })
+    const box = screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'Two notes' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    const retry = await screen.findByRole('button', { name: 'Try now' })
+    // The failed file's only retry is its bubble; the next file and the words stay in the box.
+    await waitFor(() => expect(box.value).toBe('Two notes'))
+    const left = [...window.document.querySelectorAll<HTMLElement>('[data-matrix-staged-file]')]
+    expect(left.map(chip => within(chip).getByText(/\.txt$/).textContent)).toEqual(['two.txt'])
+
+    fireEvent.click(retry)
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'resend', roomId: group.id, eventId: pendingId }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'send', roomId: group.id, body: 'Two notes' }))
+    const attaches = command.mock.calls.map(([request]) => request).filter(request => request.kind === 'attach')
+    expect(attaches.map(request => (request as { name: string }).name)).toEqual(['one.txt', 'two.txt'])
+    expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
+  })
+
+  it('says why dropped folders, oversized files and files past the limit stayed out, and stages the rest', async () => {
+    await openChat({ ...ready, roomId: group.id, messages: [] })
+    const big = new File(['x'], 'huge.mov')
+    Object.defineProperty(big, 'size', { value: MATRIX_MAX_FILE_BYTES + 1 })
+    const notes = new File(['hello'], 'notes.txt')
+
+    fireEvent.drop(dropZone(), fileDrag([big, notes], { folders: [new File([], 'Holiday')] }))
+    expect(screen.getByRole('alert').textContent).toBe('Choose a file no larger than 20 MB.')
+    expect(window.document.querySelector('[data-matrix-attach-notice]')?.textContent)
+      .toBe('Folders can’t be attached. Drop the files inside instead.')
+    expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(1)
+
+    const many = Array.from({ length: 10 }, (_, index) => new File(['x'], `f${index}.txt`))
+    fireEvent.change(screen.getByLabelText('Attach file (up to 20 MB)'), { target: { files: many } })
+    expect(window.document.querySelectorAll('[data-matrix-staged-file]')).toHaveLength(10)
+    expect(window.document.querySelector('[data-matrix-attach-notice="overflow"]')?.textContent)
+      .toBe('Attach up to 10 files at a time. The rest weren’t added.')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  /** What the system clipboard offers a paste: its files (also as items) and any text flavours. */
+  function clipboardPaste(files: File[], text: Record<string, string> = {}) {
+    return {
+      clipboardData: {
+        types: [...(files.length ? ['Files'] : []), ...Object.keys(text)],
+        files,
+        items: [
+          ...files.map(file => ({ kind: 'file', type: file.type, getAsFile: () => file })),
+          ...Object.keys(text).map(type => ({ kind: 'string', type, getAsFile: () => null }))
+        ],
+        getData: (type: string) => text[type] ?? ''
+      }
+    }
+  }
+
+  it('stages a pasted screenshot as an inline photo under a clean name and sends it as prepared media', async () => {
+    mediaPrepare.image.mockReset()
+    mediaPrepare.video.mockReset()
+    mediaPrepare.image.mockImplementation(async file => ({ ...preparedPhoto(file), contentType: 'image/png' }))
+    const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+    await openChat({ ...ready, roomId: group.id, messages: [] }, command)
+    const shot = new File(['png'], 'image.png', { type: 'image/png' })
+    const box = screen.getByRole('textbox', { name: COMPOSER })
+
+    expect(fireEvent.paste(box, clipboardPaste([shot]))).toBe(false)
+    expect(mediaPrepare.image).toHaveBeenCalledOnce()
+    const pasted = mediaPrepare.image.mock.calls[0]![0]
+    expect(pasted.name).toMatch(/^Pasted image \d{4}-\d{2}-\d{2} at \d{2}\.\d{2}\.\d{2}\.png$/)
+    await waitFor(() => expect(window.document.querySelector('img[data-matrix-staged-preview]')).not.toBeNull())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(command).toHaveBeenCalledOnce())
+    expect(command.mock.calls[0]![0]).toMatchObject({ kind: 'attach', name: pasted.name, contentType: 'image/png', media: expect.any(Object) })
+  })
+
+  it('stages a file pasted from Finder without its name landing in the box, and leaves a text paste alone', async () => {
+    mediaPrepare.image.mockReset()
+    const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+    await openChat({ ...ready, roomId: group.id, messages: [] }, command)
+    const box = screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+
+    // Plain and formatted words are typing: never consumed, nothing staged.
+    expect(fireEvent.paste(box, clipboardPaste([], { 'text/plain': 'hello' }))).toBe(true)
+    expect(fireEvent.paste(box, clipboardPaste([], { 'text/html': '<b>hello</b>', 'text/plain': 'hello' }))).toBe(true)
+    expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
+
+    const pdf = readable(new File(['pdf'], 'contract.pdf', { type: 'application/pdf' }), 'pdf')
+    expect(fireEvent.paste(box, clipboardPaste([pdf], { 'text/plain': 'contract.pdf' }))).toBe(false)
+    expect(box.value).toBe('')
+    expect(within(window.document.querySelector<HTMLElement>('[data-matrix-staged-file]')!).getByText('contract.pdf')).toBeTruthy()
+    expect(mediaPrepare.image).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await waitFor(() => expect(command).toHaveBeenCalledOnce())
+    expect(command.mock.calls[0]![0]).toMatchObject({ kind: 'attach', name: 'contract.pdf', contentType: 'application/pdf' })
+  })
+
+  it('offers no drop and stages nothing while editing a message, but still keeps the file from opening', async () => {
+    const command = vi.fn<MatrixUiBridge['command']>(async () => null)
+
+    await openChat({ ...ready, roomId: group.id, messages: [message('$mine', { body: 'Draft agenda' })] }, command)
+    const box = screen.getByRole('textbox', { name: COMPOSER }) as HTMLTextAreaElement
+    fireEvent.keyDown(box, { key: 'ArrowUp' })
+    await waitFor(() => expect(box.value).toBe('Draft agenda'))
+    const notes = new File(['hello'], 'notes.txt')
+
+    fireEvent.dragEnter(dropZone(), fileDrag([notes]))
+    expect(overlay()).toBeNull()
+    expect(fireEvent.dragOver(dropZone(), fileDrag([notes]))).toBe(false)
+    expect(fireEvent.drop(dropZone(), fileDrag([notes]))).toBe(false)
+    expect(fireEvent.paste(box, clipboardPaste([notes], { 'text/plain': 'notes.txt' }))).toBe(true)
+    expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
     expect(command).not.toHaveBeenCalled()
   })
 

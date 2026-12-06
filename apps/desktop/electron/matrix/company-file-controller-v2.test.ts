@@ -83,4 +83,23 @@ describe('audience-scoped protected company files', () => {
       .rejects.toThrow('matrix_company_file_denied')
     expect(p.download).toHaveBeenCalledTimes(2)
   })
+
+  it('propagates matrix_send_failed_pending when the post-publish Matrix send keeps a failed pending event', async () => {
+    const p = ports()
+
+    p.sdk.mockImplementation(async command => {
+      if (command.kind === 'companyFileContext') {
+        return { companyId: COMPANY, target: { kind: 'channel', channelId: CHANNEL }, roomId: ROOM }
+      }
+
+      throw new Error('matrix_send_failed_pending')
+    })
+
+    await expect(sendCompanyFileV2({
+      roomId: ROOM, name: file.name, contentType: file.content_type, bytes: new TextEncoder().encode('abc')
+    }, authority, p, AbortSignal.timeout(1_000))).rejects.toThrow('matrix_send_failed_pending')
+
+    expect(p.platform.mock.calls.map(call => call[0].action)).toEqual(['reserve-v2', 'publish-v2'])
+    expect(p.upload).toHaveBeenCalledTimes(1)
+  })
 })
