@@ -190,6 +190,13 @@ describe('native callback lifetime', () => {
       flow.cancel()
     }
   )
+  it('refuses a way-in hint outside the contract from any caller, before listening', async () => {
+    for (const entry of ['Apple', 'password', 'google&prompt=none', '']) {
+      await expect(authorizeNative({ ...options(), entry: entry as never })).rejects.toThrow(
+        'matrix_sign_in_entry_invalid'
+      )
+    }
+  })
   it('checks state before library redemption and consumes the callback once', async () => {
     vi.mocked(oidc.authorizationCodeGrant).mockResolvedValue(token() as never)
     const input = options()

@@ -3190,6 +3190,25 @@ describe('signing in again over an ended session ', () => {
     return { device: () => deviceId }
   }
 
+  it.each(['apple', 'google', 'email', 'create'] as const)(
+    'sends no atum_entry over an ended session, even when %s was chosen',
+    async method => {
+      const { account } = await ended()
+      browserAs('alice', '@alice:test')
+      vi.mocked(oidc.refreshTokenGrant).mockResolvedValueOnce({
+        access_token: 'domain-proved',
+        refresh_token: 'domain-proved-refresh',
+        expires_in: 300
+      } as never)
+
+      await expect(account.signIn(method)).resolves.toMatchObject({ replaced: { userId: '@alice:test' } })
+      const calls = vi.mocked(authorizeNative).mock.calls
+
+      expect(calls.length).toBeGreaterThan(0)
+      expect(calls.every(([options]) => !('entry' in options))).toBe(true)
+    }
+  )
+
   it('resumes the same person on the same record: a new device and keys, everything else kept', async () => {
     const { account, read, before, open, log } = await ended()
     const browser = browserAs('alice', '@alice:test')
@@ -3201,6 +3220,12 @@ describe('signing in again over an ended session ', () => {
     } as never)
 
     await expect(account.signIn()).resolves.toEqual({ domain: true, replaced: { userId: '@alice:test', deviceId: 'A' } })
+
+    // Signing in again over an ended session picks no way in for the person: MAS's chooser does.
+    for (const [options] of vi.mocked(authorizeNative).mock.calls) {
+      expect(options).not.toHaveProperty('entry')
+    }
+
     const after = read()
     expect(after.sessionEnded).toBeUndefined()
     expect(after).toMatchObject({

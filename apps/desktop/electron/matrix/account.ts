@@ -1381,9 +1381,10 @@ export class MatrixAccount {
         issuer: this.config.issuer,
         port: this.config.callbackPort,
         scope: `openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:${deviceId}`,
-        // A repair re-proves whoever owns this Mac, whichever way they first came in: MAS's own
+        // Only a fresh sign-in picks the way in. A repair, or signing in again over an ended
+        // session, re-proves whoever owns this Mac, whichever way they first came in: MAS's own
         // chooser (or its live browser session), never a provider picked for them.
-        ...(repairOwner ? {} : { entry: method }),
+        ...(repairOwner || ended ? {} : { entry: method }),
         prepare: async (grant, browserLanguage) => {
           const signupLanguage = chosenLanguage ?? browserLanguage
           const response = await fetch(`${this.config.server}/_matrix/client/v3/account/whoami`, {

@@ -35,9 +35,14 @@ using MAS's `atum_entry` hint. Slice 1 is live on production MAS
   loopback callback, cancellation, timeout and the issuer check are unchanged. MAS still owns
   the grant. When MAS can't honour a hint (an older template set, a custom homeserver, a
   method that is turned off), it shows its ordinary chooser.
-- `MatrixAccount.signInOwner` opens `login.authorizationUrl` directly. Owner-device repair sends
-  **no** hint. A repair has to re-prove whoever owns this Mac, so MAS's chooser (or its live
-  browser session) decides. Repair accepts any method except `create`.
+- `MatrixAccount.signInOwner` opens `login.authorizationUrl` directly. Only a fresh sign-in
+  sends the hint. Owner-device repair and signing in again over an ended session
+  (`matrix_session_ended`) send **no** hint. Both have to re-prove whoever owns this Mac, so
+  MAS's chooser (or its live browser session) decides. Repair accepts any method except
+  `create`.
+- `authorizeNative` checks `entry` against the contract's four values itself
+  (`matrix_sign_in_entry_invalid`), so a caller outside the IPC boundary cannot forward anything
+  else onto the URL.
 - **Deleted:** `matrixSignInEntry`, the server-side `/authorize` probe and the HTML scrape for a
   sole `/upstream/authorize/<ULID>` link. It broke once MAS offered both Apple and Google: with
   two providers there was no sole provider, so "Continue with Google" fell back to the MAS
@@ -67,6 +72,7 @@ using MAS's `atum_entry` hint. Slice 1 is live on production MAS
 | `vitest run src/matrix/app.test.tsx` | 523 tests. A full run had 3 failures, all tests that expected Google as the first way in. Those 3 were fixed and re-run with 4 other sign-in tests (7 passed). An earlier run under heavy host load had 11 timeouts, all in unrelated local-chat tests. They passed on the re-run. |
 | `vitest run` `account-unavailable`, `sign-in`, `ipc-policy` | Passed |
 | ESLint on the touched files | 0 errors. The only warnings are older padding warnings in `ipc-policy.ts` and the existing test files. |
+| Review R1 fixes: `vitest run` `account-domain`, `authorization`, `account-owner-repair`; electron `tsc` | 312 tests passed; `tsc` passed |
 | `git diff --check` | Passed |
 | `scripts/public_guard.py --base origin/main` | Run on the commit (see the hand-off report) |
 

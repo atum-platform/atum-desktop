@@ -37,6 +37,9 @@ function browserSignInLanguage(header: string | undefined): DesktopLocale | unde
   )
 }
 
+/** The only `atum_entry` values MAS reads (atum-platform docs/contracts/auth-entry-hint.md). */
+const ENTRY_HINTS: ReadonlySet<string> = new Set<MatrixSignInMethod>(['apple', 'google', 'email', 'create'])
+
 /** Library-owned OAuth; this adapter owns only the callback and commit lifetime. */
 export async function authorizeNative<T>({
   config,
@@ -73,6 +76,11 @@ export async function authorizeNative<T>({
   entry?: MatrixSignInMethod
   timeoutMs?: number
 }) {
+  // Every caller, not only the IPC boundary: nothing else rides on the authorization URL.
+  if (entry !== undefined && !ENTRY_HINTS.has(entry)) {
+    throw new Error('matrix_sign_in_entry_invalid')
+  }
+
   const verifier = oidc.randomPKCECodeVerifier()
   const challenge = await oidc.calculatePKCECodeChallenge(verifier)
   const state = oidc.randomState()
