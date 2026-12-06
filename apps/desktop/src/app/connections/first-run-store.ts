@@ -23,7 +23,15 @@ import {
 import { WORK_RELAY_PLANS, type WorkRelayPlan, type WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
 import { captureFirstRunAccount, resetFirstRunAsk, setFirstRunHasConnectedPlans } from './first-run-controller'
-import { $workAccountConsent, grantAccountPlanUse, resetAccountConnections, syncWorkAccountConsentRecord } from './store'
+import {
+  $workAccountConsent,
+  captureWorkAccountConsentEpoch,
+  grantAccountPlanUse,
+  recordWorkAccountConsentError,
+  resetAccountConnections,
+  resetWorkAccountConsent,
+  syncWorkAccountConsentRecord
+} from './store'
 
 /**
  * First-run automatic pick (owner 2026-11-27): while the launch screen shows, read what this Mac already has, choose the
@@ -209,7 +217,12 @@ export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 
     if (version === labelLookupVersion && workKey === workPlanKey($work.get())) {
       flagJustReady($firstRunLabels.get(), next)
       $firstRunLabels.set(next)
-      setFirstRunHasConnectedPlans(Object.values(next).some(entry => entry?.state === 'ready'))
+      const readyPlans = WORK_RELAY_PLANS.filter(plan => {
+        const key = plan === 'opencode-go' ? 'opencode' : plan
+
+        return next[key]?.state === 'ready'
+      })
+      setFirstRunHasConnectedPlans(readyPlans.length > 0, readyPlans)
     }
 
     return next
@@ -301,18 +314,29 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
     }
 
     try {
-      if (work.readAccountConsent && work.setAccountConsent) {
+      if (work.readAccountConsent) {
+        const epoch = captureWorkAccountConsentEpoch()
+
         if (!accountConsentLoaded) {
-          const rawAccount = await Promise.race([work.readAccountConsent(), superseded])
+          let rawAccount: unknown
+          try {
+            rawAccount = await Promise.race([work.readAccountConsent(), superseded])
+          } catch (readError) {
+            if (current()) {recordWorkAccountConsentError(readError, epoch)}
+            throw readError
+          }
 
           if (!rawAccount || !current()) {return { kind: 'atum' }}
 
           const parsed = parseWorkAccountConsentRecord(rawAccount)
 
-          if (!parsed) {throw new Error('work_consent_bad_reply')}
+          if (!parsed) {
+            recordWorkAccountConsentError('work_consent_bad_reply', epoch)
+            throw new Error('work_consent_bad_reply')
+          }
 
-          syncWorkAccountConsentRecord(parsed)
-          accountConsent = parsed
+          syncWorkAccountConsentRecord(parsed, { epoch, isWrite: false })
+          accountConsent = $workAccountConsent.get().record ?? parsed
           accountConsentLoaded = true
         }
 
@@ -325,29 +349,9 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
           continue
         }
 
-        // Explicit account-level revoke (or prior history): NEVER auto-re-grant.
-        if (
-          accountConsent!.revokedAt !== undefined ||
-          accountConsent!.grantedAt !== undefined ||
-          accountConsent!.revision !== 0
-        ) {
-          for (const plan of WORK_RELAY_PLANS) {stopped.add(plan)}
-          continue
-        }
-
-        if (await grantAccountPlanUse(work, pick.plan, undefined, current, true)) {
-          accountConsent = $workAccountConsent.get().record ?? {
-            state: 'on',
-            alsoWhenScheduled: true,
-            revision: 1,
-            grantedAt: Date.now(),
-            pausedPlans: []
-          }
-
-          return pick
-        }
-
-        stopped.add(pick.plan)
+        // Unattended auto-pick NEVER silently grants or re-grants account consent behind the user's
+        // back. Leave Work plans unselected so onboarding / 1-click consent prompts handle approval.
+        for (const plan of WORK_RELAY_PLANS) {stopped.add(plan)}
         continue
       }
 
@@ -601,6 +605,7 @@ export function resetFirstRunForTests(): void {
   $firstRunDecision.set(undefined)
   $firstRunAutoEnabled.set(true)
   $firstRunJustReady.set(new Set())
+  resetWorkAccountConsent()
   resetFirstRunAsk()
 }
 

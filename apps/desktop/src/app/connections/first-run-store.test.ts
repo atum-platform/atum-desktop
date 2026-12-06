@@ -22,6 +22,7 @@ import {
   runFirstRunAutoPick,
   setFirstRunAutoEnabled
 } from './first-run-store'
+import { $workAccountConsent } from './store'
 
 const MAC = { id: 'mac-1', name: 'MacBook', thisMac: true, named: true }
 const PRIMARY = 'agent-primary'
@@ -583,7 +584,7 @@ it('settles an explicitly absent Work catalog without retrying', async () => {
 })
 
 describe('first-run auto-pick with account-level Work consent', () => {
-  it('grants once-and-done account consent when never granted', async () => {
+  it('never silently grants account consent behind the user’s back when consent is off (P1-2)', async () => {
     const work = fakeWork({
       labels: { claude: { state: 'ready', label: 'Claude Pro' }, codex: { state: 'ready', label: 'ChatGPT Plus' } },
       connected: { claude: CLAUDE_MODELS, codex: CODEX_MODELS }
@@ -591,9 +592,29 @@ describe('first-run auto-pick with account-level Work consent', () => {
     const readAccountConsent = vi.fn(async () => ({
       state: 'off' as const, alsoWhenScheduled: false, revision: 0, pausedPlans: []
     }))
-    const setAccountConsent = vi.fn(async () => ({
+    const setAccountConsent = vi.fn()
+
+    const result = await runFirstRunAutoPick({
+      work: { ...work.bridge, readAccountConsent, setAccountConsent },
+      agents: AGENTS
+    })
+
+    expect(result).toEqual({ status: 'done', pick: { kind: 'atum' }, wrote: [] })
+    expect(readAccountConsent).toHaveBeenCalledOnce()
+    expect(setAccountConsent).not.toHaveBeenCalled()
+    expect(work.bridge.setPlanConsent).not.toHaveBeenCalled()
+    expect(work.bridge.selectRelay).not.toHaveBeenCalled()
+  })
+
+  it('picks the top connected plan when account consent is already on', async () => {
+    const work = fakeWork({
+      labels: { claude: { state: 'ready', label: 'Claude Pro' }, codex: { state: 'ready', label: 'ChatGPT Plus' } },
+      connected: { claude: CLAUDE_MODELS, codex: CODEX_MODELS }
+    })
+    const readAccountConsent = vi.fn(async () => ({
       state: 'on' as const, alsoWhenScheduled: true, revision: 1, grantedAt: 1_700_000_000_000, pausedPlans: []
     }))
+    const setAccountConsent = vi.fn()
 
     const result = await runFirstRunAutoPick({
       work: { ...work.bridge, readAccountConsent, setAccountConsent },
@@ -601,9 +622,7 @@ describe('first-run auto-pick with account-level Work consent', () => {
     })
 
     expect(result).toMatchObject({ status: 'done', pick: { kind: 'plan', plan: 'claude', model: 'claude-sonnet-5-5' }, wrote: [PRIMARY, SECOND] })
-    expect(readAccountConsent).toHaveBeenCalledOnce()
-    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
-    expect(work.bridge.setPlanConsent).not.toHaveBeenCalled()
+    expect(setAccountConsent).not.toHaveBeenCalled()
   })
 
   it('never auto-re-grants when accountConsent.revokedAt is set', async () => {
@@ -629,6 +648,35 @@ describe('first-run auto-pick with account-level Work consent', () => {
     expect(result).toEqual({ status: 'done', pick: { kind: 'atum' }, wrote: [] })
     expect(setAccountConsent).not.toHaveBeenCalled()
     expect(work.bridge.selectRelay).not.toHaveBeenCalled()
+  })
+
+  it('preserves a visible retryable error in $workAccountConsent when readAccountConsent fails (P1-6)', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const work = fakeWork({
+        labels: { claude: { state: 'ready', label: 'Claude Pro' } },
+        connected: { claude: CLAUDE_MODELS }
+      })
+      const readAccountConsent = vi.fn(async () => {
+        throw new Error('device_services_503')
+      })
+
+      const run = runFirstRunAutoPick({
+        work: { ...work.bridge, readAccountConsent, setAccountConsent: vi.fn() },
+        agents: [AGENTS[2]!]
+      })
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      await expect(run).resolves.toEqual({ status: 'done', pick: { kind: 'atum' }, wrote: [] })
+      expect($workAccountConsent.get()).toEqual({
+        status: 'error',
+        record: null,
+        error: 'device_services_503'
+      })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('skips an individually paused plan without unpausing it and picks the next connected plan', async () => {

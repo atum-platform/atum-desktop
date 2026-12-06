@@ -7,11 +7,16 @@ import { parseAccountConnectionsView } from '../../../shared/account-connections
 import { type MatrixWorkBridge, parseWorkAccountConsentRecord } from '../../../shared/matrix-work'
 import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
-import { hasConnectedAccountPlan, setFirstRunAccountHasConnectedPlans } from './first-run-controller'
+import { connectedAccountPlans, setFirstRunAccountHasConnectedPlans } from './first-run-controller'
 import { accountPlanRow } from './view'
 import {
   $workAccountConsent,
+  captureWorkAccountConsentEpoch,
+  type CompletePendingRelayBridge,
+  type CompletePendingRelayResult,
+  completePendingRelaySelection,
   grantWorkAccountConsent,
+  recordWorkAccountConsentError,
   refreshWorkAccountConsent,
   resetWorkAccountConsent,
   revokeWorkAccountConsent,
@@ -23,7 +28,12 @@ import {
 
 export {
   $workAccountConsent,
+  captureWorkAccountConsentEpoch,
+  type CompletePendingRelayBridge,
+  type CompletePendingRelayResult,
+  completePendingRelaySelection,
   grantWorkAccountConsent,
+  recordWorkAccountConsentError,
   refreshWorkAccountConsent,
   resetWorkAccountConsent,
   revokeWorkAccountConsent,
@@ -37,7 +47,8 @@ export {
 export const $accountConnections = atom<AccountConnectionsView | null | undefined>(undefined)
 
 $accountConnections.listen(view => {
-  setFirstRunAccountHasConnectedPlans(hasConnectedAccountPlan(view))
+  const plans = connectedAccountPlans(view)
+  setFirstRunAccountHasConnectedPlans(plans.length > 0, plans)
 })
 
 /**
@@ -119,9 +130,11 @@ export function closeAccountConnect(): void {
 }
 
 /**
- * Grant account-level once-and-done Work consent (`setAccountConsent({ alsoWhenScheduled: true })`)
- * across all connected plans, active Macs, and eligible assistants. Falls back to the legacy
- * per-plan consent path only when running against an older bridge without `setAccountConsent`.
+ * Grant account-level once-and-done Work consent (`setAccountConsent`) across all connected plans,
+ * active Macs, and eligible assistants. When resuming a single paused plan on an already-`on`
+ * account, preserves the owner's existing `alsoWhenScheduled` setting instead of silently expanding
+ * chats-only accounts. Falls back to the legacy per-plan consent path only when running against an
+ * older bridge without `setAccountConsent`.
  */
 export async function grantAccountPlanUse(
   bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'> &
@@ -136,19 +149,22 @@ export async function grantAccountPlanUse(
       if (current && !current()) {return false}
 
       const owner = ownerGeneration
-      const paused = $workAccountConsent.get().record?.pausedPlans.includes(plan)
+      const epoch = captureWorkAccountConsentEpoch()
+      const existing = $workAccountConsent.get().record
+      const paused = Boolean(existing?.pausedPlans.includes(plan))
+      const alsoWhenScheduled = paused && existing?.state === 'on' ? existing.alsoWhenScheduled : true
       const raw = await bridge.setAccountConsent(
-        paused ? { alsoWhenScheduled: true, resumePlan: plan } : { alsoWhenScheduled: true }
+        paused ? { alsoWhenScheduled, resumePlan: plan } : { alsoWhenScheduled }
       )
 
       if (owner !== ownerGeneration || (current && !current())) {return false}
 
       const parsed = parseWorkAccountConsentRecord(raw)
 
-      if (parsed?.state === 'on') {
-        $workAccountConsent.set({ status: 'ready', record: parsed, error: null })
+      if (parsed?.state === 'on' && !parsed.pausedPlans.includes(plan)) {
+        const reconciled = syncWorkAccountConsentRecord(parsed, { epoch, isWrite: true })
 
-        return true
+        return reconciled !== null
       }
 
       return false
@@ -198,13 +214,39 @@ function connectedHere(view: AccountConnectionsView | null | undefined, plan: Ac
   return accountPlanRow(view, plan).here
 }
 
+export interface ContinueAccountConnectOptions {
+  /**
+   * True when the consent sheet was skipped because account consent was already `on` and this plan
+   * was not paused: sign-in completes WITHOUT calling `setAccountConsent` / `grantAccountPlanUse`
+   * so chats-only accounts are never expanded and a mid-sign-in revoke is never undone.
+   */
+  skipConsentGrant?: boolean
+  /**
+   * Account consent revision the user confirmed on the Connect sheet (when known). If a newer
+   * revoke landed while the user was completing sign-in, the grant is skipped rather than undoing it.
+   */
+  acceptedConsentRevision?: number | null
+}
+
+/**
+ * Sign-in-only completion path when the Connect sheet was skipped (consent already `on` and plan
+ * not paused). Opens T3's sign-in screen and polls until connected here without touching consent.
+ */
+export function completeAccountSignInOnly(
+  plan: AccountPlan,
+  bridge: ConnectionsBridge | undefined = workBridge()
+): Promise<void> {
+  return continueAccountConnect({ plan, mode: 'connect' }, bridge, { skipConsentGrant: true })
+}
+
 /**
  * Continue on the sheet. `allow`: record the consent and finish. `connect`: show Work on T3's own sign-in screen for the plan (the
  * maker's own page; Atum never sees the login), then follow the account read until this Mac reports the plan connected.
  */
 export async function continueAccountConnect(
   request: AccountConnectRequest,
-  bridge: ConnectionsBridge | undefined = workBridge()
+  bridge: ConnectionsBridge | undefined = workBridge(),
+  options: ContinueAccountConnectOptions = {}
 ): Promise<void> {
   closeAccountConnect()
   cancelAttempt()
@@ -215,7 +257,84 @@ export async function continueAccountConnect(
     return
   }
 
+  const epoch = captureWorkAccountConsentEpoch()
+  const skipConsentGrant = options.skipConsentGrant === true
+  const initialAcceptedRevision =
+    options.acceptedConsentRevision !== undefined
+      ? options.acceptedConsentRevision
+      : ($workAccountConsent.get().record?.revision ?? null)
+
+  // Capture the tap-time revision from the server if the sheet opened before `$workAccountConsent` loaded.
+  const baselineConsentRead =
+    !skipConsentGrant && initialAcceptedRevision === null && request.mode !== 'allow' && bridge.readAccountConsent
+      ? bridge.readAccountConsent().then(
+          raw => {
+            const parsed = parseWorkAccountConsentRecord(raw)
+
+            if (parsed) {syncWorkAccountConsentRecord(parsed, { epoch, isWrite: false })}
+
+            return parsed
+          },
+          () => null
+        )
+      : undefined
+
   const finishGrant = async () => {
+    if (skipConsentGrant) {
+      if (current()) {finish(request.plan, 'done')}
+
+      return
+    }
+
+    // Verify the latest server consent state before writing so an already-on chats-only account is
+    // never expanded and an explicit mid-sign-in revoke is never undone.
+    if (bridge.readAccountConsent && bridge.setAccountConsent) {
+      try {
+        const baseline = baselineConsentRead ? await baselineConsentRead : null
+        const acceptedRevision = initialAcceptedRevision ?? baseline?.revision ?? null
+        const rawFresh = await bridge.readAccountConsent()
+
+        if (!current()) {return}
+
+        const fresh = parseWorkAccountConsentRecord(rawFresh)
+
+        if (!fresh) {
+          recordWorkAccountConsentError('work_consent_bad_reply', epoch)
+          finish(request.plan, 'failed')
+
+          return
+        }
+
+        syncWorkAccountConsentRecord(fresh, { epoch, isWrite: false })
+
+        // Already covered (e.g., enabled on another device or chats-only): never overwrite/expand.
+        if (fresh.state === 'on' && !fresh.pausedPlans.includes(request.plan)) {
+          finish(request.plan, 'done')
+
+          return
+        }
+
+        // Explicitly revoked AFTER the user clicked Continue: honor the newer revoke!
+        if (
+          acceptedRevision !== null &&
+          fresh.revision !== acceptedRevision &&
+          fresh.state === 'off' &&
+          fresh.revokedAt !== undefined
+        ) {
+          finish(request.plan, 'done')
+
+          return
+        }
+      } catch (error) {
+        if (current()) {
+          recordWorkAccountConsentError(error, epoch)
+          finish(request.plan, 'failed')
+        }
+
+        return
+      }
+    }
+
     const granted = await grantAccountPlanUse(bridge, request.plan, undefined, current)
     if (current()) {finish(request.plan, granted ? 'done' : 'failed')}
   }

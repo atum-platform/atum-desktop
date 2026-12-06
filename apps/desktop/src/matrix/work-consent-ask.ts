@@ -1,12 +1,18 @@
+import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { syncWorkAccountConsentRecord } from '@/app/connections/store'
+import {
+  $workAccountConsent,
+  captureWorkAccountConsentEpoch,
+  syncWorkAccountConsentRecord
+} from '@/app/connections/store'
 
 import { type MatrixWorkBridge, parseWorkAccountConsentRecord } from '../../shared/matrix-work'
 import {
   isOwnerPrivateAssistantRoom,
   presentationPlanToWorkRelayPlan,
   type WorkConsentAskRoomContext,
+  workConsentReceiptSatisfies,
   type WorkConsentRequiredAsk,
   workConsentRequiredSetInput
 } from '../../shared/matrix-work-consent-ask'
@@ -28,7 +34,9 @@ export type WorkConsentAskBridge = Partial<Pick<MatrixWorkBridge, 'setAccountCon
 
 export interface UseWorkConsentAskInput {
   room: WorkConsentAskRoomContext | null | undefined
-  /** The Matrix user ID of this owner-private room's assistant. */
+  /** The signed-in owner's Matrix user ID (required for canonical `isAssistantRoom` check). */
+  ownerUserId?: string
+  /** The Matrix user ID of this owner-private room's bound assistant. */
   assistantUserId: string | undefined
   /** Unfolded room messages so `work_consent_required` notices are visible. */
   messages: readonly WorkConsentAskMessage[]
@@ -53,6 +61,7 @@ export interface WorkConsentAskState {
 interface ActiveAsk {
   signal: string
   roomId: string
+  ownerUserId: string
   assistantUserId: string
   eventId: string
   ask: WorkConsentRequiredAsk
@@ -60,15 +69,18 @@ interface ActiveAsk {
 
 /**
  * Pure: find the latest actionable `work_consent_required` notice in an owner-private assistant DM.
- * Rejects non-private rooms (groups, company channels/conversations, private CoS, app groups/bots),
- * own messages, redacted events, and notices sent by anyone other than the room's assistant.
+ * Enforces canonical `isAssistantRoom(room, ownerUserId, assistantUserId)` (strictly rejecting any
+ * room with a 3rd participant, company channels/conversations, private CoS rooms, app groups, app
+ * bots, unjoined rooms), own messages, redacted events, and notices sent by anyone other than the
+ * room's bound assistant.
  */
 export function latestWorkConsentRequiredMessage(
   room: WorkConsentAskRoomContext | null | undefined,
+  ownerUserId: string | undefined,
   assistantUserId: string | undefined,
   messages: readonly WorkConsentAskMessage[]
 ): { eventId: string; ask: WorkConsentRequiredAsk } | null {
-  if (!isOwnerPrivateAssistantRoom(room) || !assistantUserId) {
+  if (!isOwnerPrivateAssistantRoom(room, ownerUserId, assistantUserId) || !assistantUserId) {
     return null
   }
 
@@ -93,17 +105,19 @@ export function latestWorkConsentRequiredMessage(
 
 /**
  * Observes owner-private assistant DM `m.notice` events with `io.atum.presentation.code ===
- * 'work_consent_required'`, verifies sender & room privacy, manages dismiss/submitting/confirmed/error
- * transitions, and performs the 1-click `setAccountConsent` grant (including `resumePlan` for
- * `scope === 'plan_paused'`).
+ * 'work_consent_required'`, verifies canonical room privacy + sender + live notice presence,
+ * manages dismiss/submitting/confirmed/error transitions, reconciles receipts monotonically through
+ * `$workAccountConsent`, and clears `confirmed` immediately if a later revoke lands.
  */
 export function useWorkConsentAsk({
   room,
+  ownerUserId,
   assistantUserId,
   messages,
   bridge,
   confirmedDismissMs = WORK_CONSENT_CONFIRMED_DISMISS_MS
 }: UseWorkConsentAskInput): WorkConsentAskState {
+  const liveConsent = useStore($workAccountConsent)
   const [active, setActive] = useState<ActiveAsk | null>(null)
   const [phase, setPhase] = useState<WorkConsentAskPhase>('idle')
   const [error, setError] = useState<string | null>(null)
@@ -131,28 +145,60 @@ export function useWorkConsentAsk({
   }, [clearConfirmTimer])
 
   const roomId = room?.id
-  const latest = latestWorkConsentRequiredMessage(room, assistantUserId, messages)
-  const signal = roomId && assistantUserId && latest ? `${roomId}\n${latest.eventId}` : null
+  const roomEligible = isOwnerPrivateAssistantRoom(room, ownerUserId, assistantUserId)
+  const latest = latestWorkConsentRequiredMessage(room, ownerUserId, assistantUserId, messages)
+  const signal = roomId && ownerUserId && assistantUserId && latest ? `${roomId}\n${latest.eventId}` : null
 
-  // Drop active state immediately when leaving the room, changing assistant, or entering a non-private room.
-  const activeBelongsHere =
+  // Invalidate immediately if the source notice event disappeared, was redacted, changed sender,
+  // or the room / owner / assistant lost canonical private-DM eligibility.
+  const sourceStillValid =
     active !== null &&
-    isOwnerPrivateAssistantRoom(room) &&
+    roomEligible &&
     active.roomId === roomId &&
-    active.assistantUserId === assistantUserId
+    active.ownerUserId === ownerUserId &&
+    active.assistantUserId === assistantUserId &&
+    messages.some(
+      message =>
+        message.id === active.eventId &&
+        !message.redacted &&
+        !message.own &&
+        message.sender === assistantUserId &&
+        message.workConsentRequired !== undefined
+    )
 
-  if (active !== null && !activeBelongsHere) {
+  // If a later revoke or account reset invalidates a confirmed receipt, clear `confirmed` immediately.
+  const confirmedRevoked =
+    sourceStillValid &&
+    active !== null &&
+    phase === 'confirmed' &&
+    !workConsentReceiptSatisfies(liveConsent.record, active.ask)
+
+  if (active !== null && !sourceStillValid) {
     attemptRef.current += 1
     clearConfirmTimer()
     setActive(null)
     setPhase('idle')
     setError(null)
-  } else if (signal && latest && roomId && assistantUserId && signal !== active?.signal && !dismissed.has(signal)) {
+  } else if (confirmedRevoked) {
+    attemptRef.current += 1
+    clearConfirmTimer()
+    setPhase('asking')
+    setError(null)
+  } else if (
+    signal &&
+    latest &&
+    roomId &&
+    ownerUserId &&
+    assistantUserId &&
+    signal !== active?.signal &&
+    !dismissed.has(signal)
+  ) {
     attemptRef.current += 1
     clearConfirmTimer()
     setActive({
       signal,
       roomId,
+      ownerUserId,
       assistantUserId,
       eventId: latest.eventId,
       ask: latest.ask
@@ -161,10 +207,13 @@ export function useWorkConsentAsk({
     setError(null)
   }
 
-  const activeRef = useRef(active)
-  activeRef.current = activeBelongsHere ? active : null
-  const phaseRef = useRef(phase)
-  phaseRef.current = activeBelongsHere ? phase : 'idle'
+  const effectiveActive = sourceStillValid ? active : null
+  const effectivePhase: WorkConsentAskPhase = !sourceStillValid ? 'idle' : confirmedRevoked ? 'asking' : phase
+
+  const activeRef = useRef(effectiveActive)
+  activeRef.current = effectiveActive
+  const phaseRef = useRef(effectivePhase)
+  phaseRef.current = effectivePhase
 
   const dismiss = useCallback(() => {
     const current = activeRef.current
@@ -198,7 +247,8 @@ export function useWorkConsentAsk({
     }
 
     const attempt = ++attemptRef.current
-    const payload = workConsentRequiredSetInput(current.ask)
+    const epoch = captureWorkAccountConsentEpoch()
+    const payload = workConsentRequiredSetInput(current.ask, $workAccountConsent.get().record)
     setPhase('submitting')
     setError(null)
 
@@ -211,18 +261,22 @@ export function useWorkConsentAsk({
 
       const parsed = parseWorkAccountConsentRecord(raw)
 
-      if (
-        !parsed ||
-        parsed.state !== 'on' ||
-        (payload.resumePlan && parsed.pausedPlans.includes(payload.resumePlan))
-      ) {
+      if (!parsed || !workConsentReceiptSatisfies(parsed, current.ask)) {
         setPhase('error')
         setError('work_consent_not_confirmed')
 
         return false
       }
 
-      syncWorkAccountConsentRecord(parsed)
+      const reconciled = syncWorkAccountConsentRecord(parsed, { epoch, isWrite: true })
+
+      if (!reconciled || !workConsentReceiptSatisfies(reconciled, current.ask)) {
+        setPhase('error')
+        setError('work_consent_stale')
+
+        return false
+      }
+
       setPhase('confirmed')
       setError(null)
 
@@ -250,14 +304,14 @@ export function useWorkConsentAsk({
     }
   }, [bridge, clearConfirmTimer, confirmedDismissMs])
 
-  const visible = activeBelongsHere && active !== null && phase !== 'idle'
+  const visible = effectiveActive !== null && effectivePhase !== 'idle'
 
   return {
     asking: visible,
-    phase: visible ? phase : 'idle',
-    ask: visible ? active.ask : null,
-    relayPlan: visible ? presentationPlanToWorkRelayPlan(active.ask.plan) : null,
-    eventId: visible ? active.eventId : null,
+    phase: visible ? effectivePhase : 'idle',
+    ask: visible ? effectiveActive.ask : null,
+    relayPlan: visible ? presentationPlanToWorkRelayPlan(effectiveActive.ask.plan) : null,
+    eventId: visible ? effectiveActive.eventId : null,
     error: visible ? error : null,
     allow,
     dismiss

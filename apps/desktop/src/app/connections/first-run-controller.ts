@@ -3,8 +3,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { AccountConnectionsView } from '../../../shared/account-connections'
 import { type MatrixWorkBridge, parseWorkAccountConsentRecord } from '../../../shared/matrix-work'
+import { WORK_RELAY_PLANS, type WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
-import { syncWorkAccountConsentRecord } from './work-account-consent'
+import {
+  captureWorkAccountConsentEpoch,
+  recordWorkAccountConsentError,
+  syncWorkAccountConsentRecord
+} from './work-account-consent'
 
 /**
  * The first run's one sequencer on the desktop (docs/plans/2026-11-28-unified-first-run-and-48h.md, storyboard
@@ -133,42 +138,77 @@ export const $firstRunAsk = atom<FirstRunAskState>(ASK_START)
 export const $firstRunAccountVersion = atom(0)
 /** Updated by first-run label discovery when any AI plan is ready on this Mac. */
 const $firstRunHasConnectedPlans = atom(false)
+/** Specific local relay plans ready on this Mac, when discovered. */
+const $firstRunLocalConnectedPlans = atom<readonly WorkRelayPlan[]>([])
 /** Updated by the account connections store when any AI plan is connected on the account. */
 const $firstRunAccountHasConnectedPlans = atom(false)
+/** Specific account relay plans connected across Macs, when discovered. */
+const $firstRunAccountConnectedPlans = atom<readonly WorkRelayPlan[]>([])
 
 /** Record whether local first-run plan discovery found any connected AI plan on this Mac. */
-export function setFirstRunHasConnectedPlans(connected: boolean): void {
+export function setFirstRunHasConnectedPlans(connected: boolean, plans?: readonly WorkRelayPlan[]): void {
   $firstRunHasConnectedPlans.set(connected)
+  $firstRunLocalConnectedPlans.set(plans ? [...plans] : [])
 }
 
 /** Record whether the account connections view reports any connected AI plan. */
-export function setFirstRunAccountHasConnectedPlans(connected: boolean): void {
+export function setFirstRunAccountHasConnectedPlans(connected: boolean, plans?: readonly WorkRelayPlan[]): void {
   $firstRunAccountHasConnectedPlans.set(connected)
+  $firstRunAccountConnectedPlans.set(plans ? [...plans] : [])
 }
 
 export type FirstRunAccountConsentBridge = Partial<
-  Pick<MatrixWorkBridge, 'readAccountConsent' | 'setAccountConsent'>
+  Pick<MatrixWorkBridge, 'readAccountConsent' | 'setAccountConsent' | 'readPlanConsent'>
 >
 
 export type FirstRunAccountConsentOutcome = 'granted' | 'already_on' | 'revoked' | 'unavailable' | 'aborted'
 
 /** Pure: whether the account connections view reports at least one connected AI plan. */
 export function hasConnectedAccountPlan(view: AccountConnectionsView | null | undefined): boolean {
-  return Boolean(view?.connections.some(row => row.kind === 'plan' && row.status === 'connected'))
+  return connectedAccountPlans(view).length > 0
+}
+
+/** Pure: the connected Work relay plans reported by the account connections view. */
+export function connectedAccountPlans(view: AccountConnectionsView | null | undefined): WorkRelayPlan[] {
+  if (!view) {
+    return []
+  }
+
+  return view.connections.flatMap(row =>
+    row.kind === 'plan' && row.status === 'connected' && (WORK_RELAY_PLANS as readonly string[]).includes(row.id)
+      ? [row.id as WorkRelayPlan]
+      : []
+  )
+}
+
+function knownConnectedPlans(): WorkRelayPlan[] {
+  const combined = new Set<WorkRelayPlan>([
+    ...$firstRunLocalConnectedPlans.get(),
+    ...$firstRunAccountConnectedPlans.get()
+  ])
+
+  return combined.size > 0 ? [...combined] : [...WORK_RELAY_PLANS]
 }
 
 /**
- * Grant account-level Work consent once during onboarding confirmation when any AI plan is
- * connected and consent has never been explicitly revoked. Best-effort: offline/error states
- * return `'unavailable'` and never block onboarding.
+ * Grant account-level Work consent once during explicit onboarding `Sure` confirmation when any
+ * AI plan is connected and neither account consent nor any legacy per-plan consent has ever been
+ * explicitly revoked. Best-effort for onboarding progression (never throws), while preserving a
+ * visible retryable error in `$workAccountConsent` whenever reads/writes fail.
  */
 export async function grantFirstRunWorkAccountConsentIfNeeded(
   bridge?: FirstRunAccountConsentBridge,
-  current?: () => boolean
+  current?: () => boolean,
+  connectedPlans?: readonly WorkRelayPlan[]
 ): Promise<FirstRunAccountConsentOutcome> {
   const work = bridge ?? (typeof window === 'undefined' ? undefined : window.atumMatrix?.work)
+  const epoch = captureWorkAccountConsentEpoch()
 
   if (!work?.readAccountConsent || !work.setAccountConsent) {
+    if (bridge !== undefined || (typeof window !== 'undefined' && window.atumMatrix?.work)) {
+      recordWorkAccountConsentError('work_consent_unavailable', epoch)
+    }
+
     return 'unavailable'
   }
 
@@ -182,18 +222,42 @@ export async function grantFirstRunWorkAccountConsentIfNeeded(
     const parsed = parseWorkAccountConsentRecord(raw)
 
     if (!parsed) {
+      recordWorkAccountConsentError('work_consent_bad_reply', epoch)
+
       return 'unavailable'
     }
 
-    syncWorkAccountConsentRecord(parsed)
+    syncWorkAccountConsentRecord(parsed, { epoch, isWrite: false })
 
     if (parsed.state === 'on') {
       return 'already_on'
     }
 
-    // Never auto-re-grant once explicitly revoked (or when prior consent history exists).
-    if (parsed.revokedAt !== undefined || parsed.grantedAt !== undefined || parsed.revision !== 0) {
+    // Never auto-grant when account consent was previously granted/revoked or any plan is paused.
+    if (
+      parsed.revokedAt !== undefined ||
+      parsed.grantedAt !== undefined ||
+      parsed.revision !== 0 ||
+      parsed.pausedPlans.length > 0
+    ) {
       return 'revoked'
+    }
+
+    // Also verify no legacy per-plan revoke exists on any connected plan before granting.
+    if (work.readPlanConsent) {
+      const plansToCheck = connectedPlans && connectedPlans.length > 0 ? connectedPlans : knownConnectedPlans()
+
+      for (const plan of plansToCheck) {
+        const legacy = await work.readPlanConsent(plan)
+
+        if (current && !current()) {
+          return 'aborted'
+        }
+
+        if (legacy.state === 'off' && (legacy.revokedAt !== undefined || legacy.grantedAt !== undefined)) {
+          return 'revoked'
+        }
+      }
     }
 
     const receiptRaw = await work.setAccountConsent({ alsoWhenScheduled: true })
@@ -205,13 +269,19 @@ export async function grantFirstRunWorkAccountConsentIfNeeded(
     const receipt = parseWorkAccountConsentRecord(receiptRaw)
 
     if (receipt?.state === 'on') {
-      syncWorkAccountConsentRecord(receipt)
+      const reconciled = syncWorkAccountConsentRecord(receipt, { epoch, isWrite: true })
 
-      return 'granted'
+      return reconciled ? 'granted' : 'revoked'
     }
 
+    recordWorkAccountConsentError('work_consent_not_confirmed', epoch)
+
     return 'unavailable'
-  } catch {
+  } catch (error) {
+    if (!current || current()) {
+      recordWorkAccountConsentError(error, epoch)
+    }
+
     return 'unavailable'
   }
 }
@@ -436,6 +506,8 @@ export function resetFirstRunAsk(): void {
   $runner.set(null)
   $firstRunListOpen.set(false)
   $firstRunHasConnectedPlans.set(false)
+  $firstRunLocalConnectedPlans.set([])
   $firstRunAccountHasConnectedPlans.set(false)
+  $firstRunAccountConnectedPlans.set([])
   $firstRunAsk.set(ASK_START)
 }

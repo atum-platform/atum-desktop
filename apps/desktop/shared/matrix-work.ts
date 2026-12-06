@@ -59,6 +59,8 @@ export interface MatrixWorkPlanConsent {
   alsoWhenScheduled: boolean
   /** The platform's time of the grant (ms). Kept after a revoke. */
   grantedAt?: number
+  /** The platform's time of an explicit revoke (ms), when present on the record. */
+  revokedAt?: number
 }
 
 export interface MatrixWorkPlanConsentInput {

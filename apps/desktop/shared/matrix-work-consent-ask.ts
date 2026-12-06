@@ -1,6 +1,8 @@
+import type { MatrixRoom } from './matrix'
+import { isAssistantRoom } from './matrix-assistant-room'
 import { MATRIX_PRESENTATION_KEY } from './matrix-subscription-fallback'
-import type { WorkAccountConsentSetInput } from './matrix-work'
-import type { WorkRelayPlan } from './matrix-work-relay'
+import type { WorkAccountConsentRecord, WorkAccountConsentSetInput } from './matrix-work'
+import { WORK_RELAY_PLANS, type WorkRelayPlan } from './matrix-work-relay'
 
 /**
  * Structured Matrix presentation event emitted when a Work subscription turn (interactive chat or
@@ -9,8 +11,8 @@ import type { WorkRelayPlan } from './matrix-work-relay'
  * Wire shape (`m.notice`, empty `body`, optional `m.relates_to.m.in_reply_to`):
  * `io.atum.presentation: { version: 1, code: "work_consent_required", args: { plan, scope, trigger } }`
  *
- * Fail-closed parser: unknown versions, codes, plans, scopes, triggers, non-empty bodies, or extra
- * keys are rejected as `undefined`.
+ * Fail-closed parser: unknown versions, codes, plans, scopes, triggers, non-empty bodies, empty
+ * `m.relates_to`, or extra keys on any level are rejected as `undefined`.
  */
 export const WORK_CONSENT_PRESENTATION_PLANS = ['chatgpt', 'claude', 'antigravity', 'opencode_go'] as const
 export type WorkConsentPresentationPlan = (typeof WORK_CONSENT_PRESENTATION_PLANS)[number]
@@ -28,20 +30,39 @@ export interface WorkConsentRequiredAsk {
 }
 
 /** Room context checked before surfacing an in-chat Work consent prompt. */
-export interface WorkConsentAskRoomContext {
-  id: string
-  assistant?: boolean
-  companyChannel?: unknown
-  companyConversation?: unknown
-  companyPrivateCos?: unknown
-  appGroup?: unknown
-  appBot?: unknown
-}
+export type WorkConsentAskRoomContext = Pick<MatrixRoom, 'id'> &
+  Partial<
+    Pick<
+      MatrixRoom,
+      | 'assistant'
+      | 'roomType'
+      | 'managedSignupRoom'
+      | 'encrypted'
+      | 'plainAgent'
+      | 'membership'
+      | 'participants'
+      | 'companyPrivateCosClaim'
+      | 'companyPrivateCosBound'
+    >
+  > & {
+    companyChannel?: unknown
+    companyConversation?: unknown
+    companyPrivateCos?: unknown
+    appGroup?: unknown
+    appBot?: unknown
+  }
+
+export type WorkConsentSatisfactionTarget =
+  | WorkConsentRequiredAsk
+  | { plan: WorkRelayPlan | WorkConsentPresentationPlan; scope?: WorkConsentRequiredScope }
 
 const PLANS = new Set<string>(WORK_CONSENT_PRESENTATION_PLANS)
 const SCOPES = new Set<string>(WORK_CONSENT_REQUIRED_SCOPES)
 const TRIGGERS = new Set<string>(WORK_CONSENT_REQUIRED_TRIGGERS)
-const EVENT_ID = /^\$[^\s]{1,254}$/u
+const NOTICE_TOP_LEVEL_KEYS = new Set<string>(['msgtype', 'body', 'm.relates_to', MATRIX_PRESENTATION_KEY])
+const EVENT_ID = /^[$][!-~]+$/u
+const EVENT_ID_MIN_LENGTH = 2
+const EVENT_ID_MAX_LENGTH = 1024
 
 function record(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
@@ -104,28 +125,77 @@ export function workRelayPlanToPresentationPlan(plan: WorkRelayPlan): WorkConsen
   }
 }
 
-/** Build the `work_account_consent_set` input that resolves a `work_consent_required` ask in one click. */
-export function workConsentRequiredSetInput(ask: WorkConsentRequiredAsk): WorkAccountConsentSetInput {
-  return ask.scope === 'plan_paused'
-    ? { alsoWhenScheduled: true, resumePlan: presentationPlanToWorkRelayPlan(ask.plan) }
-    : { alsoWhenScheduled: true }
+/**
+ * Build the `work_account_consent_set` input that resolves a `work_consent_required` ask in one click.
+ * When resuming a single paused plan on an already-`on` account, preserves the owner's existing
+ * `alsoWhenScheduled` preference instead of silently expanding chats-only accounts to scheduled runs.
+ */
+export function workConsentRequiredSetInput(
+  ask: WorkConsentRequiredAsk,
+  currentRecord?: WorkAccountConsentRecord | null
+): WorkAccountConsentSetInput {
+  if (ask.scope === 'plan_paused') {
+    const resumePlan = presentationPlanToWorkRelayPlan(ask.plan)
+    const alsoWhenScheduled = currentRecord?.state === 'on' ? currentRecord.alsoWhenScheduled : true
+
+    return { alsoWhenScheduled, resumePlan }
+  }
+
+  return { alsoWhenScheduled: true }
 }
 
 /**
- * Only an owner-private personal assistant DM room may surface an actionable Work consent prompt.
- * Company channels, company conversations, private CoS rooms, app groups, app bots, and ordinary
- * human/group rooms are strictly excluded.
+ * Verify that a confirmed `WorkAccountConsentRecord` satisfies the requested ask or plan target:
+ * `state === 'on'`, the target plan is not in `pausedPlans`, and when `scope === 'scheduled'`,
+ * `alsoWhenScheduled === true`.
  */
-export function isOwnerPrivateAssistantRoom(room: WorkConsentAskRoomContext | null | undefined): boolean {
-  return Boolean(
-    room &&
-      room.assistant === true &&
-      !room.companyChannel &&
-      !room.companyConversation &&
-      !room.companyPrivateCos &&
-      !room.appGroup &&
-      !room.appBot
-  )
+export function workConsentReceiptSatisfies(
+  consent: WorkAccountConsentRecord | null | undefined,
+  target: WorkConsentSatisfactionTarget
+): boolean {
+  if (!consent || consent.state !== 'on') {
+    return false
+  }
+
+  const relayPlan: WorkRelayPlan | undefined = (WORK_RELAY_PLANS as readonly string[]).includes(target.plan)
+    ? (target.plan as WorkRelayPlan)
+    : presentationPlanToWorkRelayPlan(target.plan)
+
+  if (!relayPlan || consent.pausedPlans.includes(relayPlan)) {
+    return false
+  }
+
+  if (target.scope === 'scheduled' && !consent.alsoWhenScheduled) {
+    return false
+  }
+
+  return true
+}
+
+/**
+ * Canonical owner-private personal assistant DM check for Work consent prompts and inline fallback
+ * actions. Delegates to `isAssistantRoom(room, ownerUserId, assistantUserId)` so rooms with a 3rd
+ * participant, unjoined rooms, company channels/conversations, private CoS rooms, app groups, and
+ * app bots are strictly rejected fail-closed.
+ */
+export function isOwnerPrivateAssistantRoom(
+  room: MatrixRoom | WorkConsentAskRoomContext | null | undefined,
+  ownerUserId?: string,
+  assistantUserId?: string
+): boolean {
+  if (
+    !room ||
+    !ownerUserId ||
+    !assistantUserId ||
+    room.companyChannel ||
+    room.companyConversation ||
+    room.appGroup ||
+    room.appBot
+  ) {
+    return false
+  }
+
+  return isAssistantRoom(room as MatrixRoom, ownerUserId, assistantUserId)
 }
 
 /** Parse a `work_consent_required` `m.notice` event content, or return `undefined` on any mismatch. */
@@ -134,19 +204,30 @@ export function parseWorkConsentRequiredNotice(content: unknown): WorkConsentReq
     return undefined
   }
 
-  if (Object.hasOwn(content, 'm.relates_to') && content['m.relates_to'] !== undefined) {
+  const topKeys = Object.keys(content)
+
+  if (topKeys.some(key => !NOTICE_TOP_LEVEL_KEYS.has(key))) {
+    return undefined
+  }
+
+  if (Object.hasOwn(content, 'm.relates_to')) {
     const relation = content['m.relates_to']
 
-    if (!record(relation)) {
+    if (!record(relation) || !exactKeys(relation, ['m.in_reply_to'])) {
       return undefined
     }
 
-    if (Object.hasOwn(relation, 'm.in_reply_to') && relation['m.in_reply_to'] !== undefined) {
-      const reply = relation['m.in_reply_to']
+    const reply = relation['m.in_reply_to']
 
-      if (!record(reply) || typeof reply.event_id !== 'string' || !EVENT_ID.test(reply.event_id)) {
-        return undefined
-      }
+    if (
+      !record(reply) ||
+      !exactKeys(reply, ['event_id']) ||
+      typeof reply.event_id !== 'string' ||
+      reply.event_id.length < EVENT_ID_MIN_LENGTH ||
+      reply.event_id.length > EVENT_ID_MAX_LENGTH ||
+      !EVENT_ID.test(reply.event_id)
+    ) {
+      return undefined
     }
   }
 

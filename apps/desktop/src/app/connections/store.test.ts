@@ -12,6 +12,8 @@ import {
   $workAccountConsent,
   ACCOUNT_CONNECT_POLL_MS,
   ACCOUNT_CONNECT_WAIT_MS,
+  completeAccountSignInOnly,
+  completePendingRelaySelection,
   continueAccountConnect,
   grantAccountPlanUse,
   grantWorkAccountConsent,
@@ -316,19 +318,95 @@ describe('$workAccountConsent state matrix & once-and-done grantAccountPlanUse',
     expect(readAccountConsent).not.toHaveBeenCalled()
   })
 
-  it('uses setAccountConsent({ alsoWhenScheduled: true }) in grantAccountPlanUse and resumes paused plans', async () => {
-    const setAccountConsent = vi.fn(async () => ON)
+  it('uses setAccountConsent({ alsoWhenScheduled: true }) in grantAccountPlanUse and preserves alsoWhenScheduled when resuming a paused plan', async () => {
+    const setAccountConsent = vi.fn(async input => ({ ...ON, alsoWhenScheduled: input.alsoWhenScheduled, revision: 2 }))
     const port = { ...bridge([]), setAccountConsent }
 
     await expect(grantAccountPlanUse(port, 'codex')).resolves.toBe(true)
     expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
     expect(port.readPlanConsent).not.toHaveBeenCalled()
     expect(port.setPlanConsent).not.toHaveBeenCalled()
-    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: ON, error: null })
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: { ...ON, revision: 2 }, error: null })
 
-    // If the plan is explicitly paused in the account record, grantAccountPlanUse passes resumePlan.
-    $workAccountConsent.set({ status: 'ready', record: { ...ON, pausedPlans: ['claude'] }, error: null })
+    // Chats-only account with Claude paused: resuming Claude preserves alsoWhenScheduled: false.
+    $workAccountConsent.set({
+      status: 'ready',
+      record: { ...ON, alsoWhenScheduled: false, revision: 3, pausedPlans: ['claude'] },
+      error: null
+    })
+    setAccountConsent.mockResolvedValueOnce({ ...ON, alsoWhenScheduled: false, revision: 4, pausedPlans: [] })
     await expect(grantAccountPlanUse(port, 'claude')).resolves.toBe(true)
-    expect(setAccountConsent).toHaveBeenLastCalledWith({ alsoWhenScheduled: true, resumePlan: 'claude' })
+    expect(setAccountConsent).toHaveBeenLastCalledWith({ alsoWhenScheduled: false, resumePlan: 'claude' })
+  })
+
+  it('enforces monotonic reconciliation: delayed rev-1 read and delayed rev-1 grant never overwrite rev-2 revoke (P1-4)', async () => {
+    const slowRead = deferred<WorkAccountConsentRecord>()
+    const slowGrant = deferred<WorkAccountConsentRecord>()
+
+    const reading = refreshWorkAccountConsent({ readAccountConsent: () => slowRead.promise })
+    const granting = grantWorkAccountConsent({ alsoWhenScheduled: true }, { setAccountConsent: () => slowGrant.promise })
+
+    // Revoke lands at revision 2 BEFORE the rev-1 read and rev-1 grant settle.
+    await expect(revokeWorkAccountConsent({ revokeAccountConsent: async () => REVOKED })).resolves.toEqual(REVOKED)
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
+
+    // Delayed rev-1 read arrives: rejected as stale, store stays at rev-2 revoked.
+    slowRead.resolve(ON)
+    await reading
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
+
+    // Delayed rev-1 grant arrives: rejected with work_consent_stale, store stays at rev-2 revoked.
+    slowGrant.resolve(ON)
+    await expect(granting).rejects.toThrow('work_consent_stale')
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
+  })
+
+  it('sign-in-only completion (skipConsentGrant) never writes consent and disclosed sheet respects mid-sign-in revoke (P1-3)', async () => {
+    const setAccountConsent = vi.fn(async () => ON)
+    const readAccountConsent = vi.fn(async () => REVOKED)
+    const port = { ...bridge([ACCOUNT_CONNECTIONS_FIXTURE]), readAccountConsent, setAccountConsent }
+
+    await completeAccountSignInOnly('codex', port)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(port.openPlanConnect).toHaveBeenCalledExactlyOnceWith('codex')
+    expect(setAccountConsent).not.toHaveBeenCalled()
+    expect(port.setPlanConsent).not.toHaveBeenCalled()
+    expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'done' })
+
+    // Disclosed sheet confirmed at revision 0, but owner revoked (revision 2) mid-sign-in: NEVER undo the revoke!
+    const delayedConnections = deferred<AccountConnectionsView>()
+    port.readConnections.mockReturnValueOnce(delayedConnections.promise)
+    $workAccountConsent.set({ status: 'ready', record: OFF, error: null })
+    const connecting = continueAccountConnect({ plan: 'codex', mode: 'connect' }, port, { acceptedConsentRevision: 0 })
+    await vi.advanceTimersByTimeAsync(0)
+    readAccountConsent.mockResolvedValueOnce(REVOKED)
+    delayedConnections.resolve(ACCOUNT_CONNECTIONS_FIXTURE)
+    await connecting
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(setAccountConsent).not.toHaveBeenCalled()
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
+    expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'done' })
+  })
+
+  it('completes a pending relay selection after explicit consent grant (including opencode-go + effort) (P1-1)', async () => {
+    const setAccountConsent = vi.fn(async () => ON)
+    const selectRelay = vi.fn(async () => ({
+      provider: 'atum-work' as const,
+      plan: 'opencode-go' as const,
+      model: 'deepseek-v4.1-flash',
+      effort: 'high' as const,
+      revision: 3
+    }))
+
+    const result = await completePendingRelaySelection(
+      { principal: RIN, plan: 'opencode-go', model: 'deepseek-v4.1-flash', effort: 'high' },
+      { bridge: { setAccountConsent, selectRelay } }
+    )
+
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
+    expect(selectRelay).toHaveBeenCalledExactlyOnceWith(RIN, 'deepseek-v4.1-flash', 'opencode-go', 'high')
+    expect(result.record).toEqual(ON)
+    expect(result.selection.revision).toBe(3)
   })
 })

@@ -1,10 +1,16 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $workAccountConsent, resetAccountConnections } from '@/app/connections/store'
+import {
+  $workAccountConsent,
+  resetAccountConnections,
+  revokeWorkAccountConsent,
+  syncWorkAccountConsentRecord
+} from '@/app/connections/store'
 
+import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import type { WorkAccountConsentRecord } from '../../shared/matrix-work'
-import type { WorkConsentRequiredAsk } from '../../shared/matrix-work-consent-ask'
+import type { WorkConsentAskRoomContext, WorkConsentRequiredAsk } from '../../shared/matrix-work-consent-ask'
 
 import {
   latestWorkConsentRequiredMessage,
@@ -13,15 +19,57 @@ import {
   type WorkConsentAskMessage
 } from './work-consent-ask'
 
+const OWNER = '@owner:atum.chat'
 const ASSISTANT = '@assistant:atum.chat'
-const ROOM = { id: '!dm-1:atum.chat', assistant: true }
-const OTHER_ROOM = { id: '!dm-2:atum.chat', assistant: true }
+
+function makeRoom(id: string, overrides: Partial<WorkConsentAskRoomContext> = {}): WorkConsentAskRoomContext {
+  return {
+    id,
+    assistant: true,
+    roomType: MATRIX_ASSISTANT_ROOM_TYPE,
+    encrypted: true,
+    membership: 'join',
+    participants: [
+      { userId: OWNER, membership: 'join' },
+      { userId: ASSISTANT, membership: 'join' }
+    ],
+    ...overrides
+  }
+}
+
+const ROOM = makeRoom('!dm-1:atum.chat')
+const OTHER_ROOM = makeRoom('!dm-2:atum.chat')
 
 const ON_RECORD: WorkAccountConsentRecord = {
   state: 'on',
   alsoWhenScheduled: true,
   revision: 2,
   grantedAt: 1_700_000_000_000,
+  pausedPlans: []
+}
+
+const CHATS_ONLY_PAUSED: WorkAccountConsentRecord = {
+  state: 'on',
+  alsoWhenScheduled: false,
+  revision: 2,
+  grantedAt: 1_700_000_000_000,
+  pausedPlans: ['claude']
+}
+
+const CHATS_ONLY_RESUMED: WorkAccountConsentRecord = {
+  state: 'on',
+  alsoWhenScheduled: false,
+  revision: 3,
+  grantedAt: 1_700_000_000_000,
+  pausedPlans: []
+}
+
+const REVOKED_LATER: WorkAccountConsentRecord = {
+  state: 'off',
+  alsoWhenScheduled: false,
+  revision: 4,
+  grantedAt: 1_700_000_000_000,
+  revokedAt: 1_700_000_200_000,
   pausedPlans: []
 }
 
@@ -52,44 +100,65 @@ afterEach(() => {
 describe('latestWorkConsentRequiredMessage security fences', () => {
   const ask: WorkConsentRequiredAsk = { plan: 'chatgpt', scope: 'all', trigger: 'chat' }
 
-  it('rejects spoofed senders, own messages, redacted notices, and non-private rooms', () => {
+  it('rejects spoofed senders, own messages, redacted notices, 3-member rooms, and non-private rooms', () => {
     expect(
-      latestWorkConsentRequiredMessage(ROOM, ASSISTANT, [
+      latestWorkConsentRequiredMessage(ROOM, OWNER, ASSISTANT, [
         notice('$1', ask, { sender: '@human:atum.chat' }),
         notice('$2', ask, { own: true }),
         notice('$3', ask, { redacted: true })
       ])
     ).toBeNull()
 
-    expect(latestWorkConsentRequiredMessage({ id: '!grp:atum.chat' }, ASSISTANT, [notice('$1', ask)])).toBeNull()
+    // Regression (P1-5): 3-participant room with assistant: true MUST be rejected.
     expect(
       latestWorkConsentRequiredMessage(
-        { id: '!ch:atum.chat', assistant: true, companyChannel: { companyId: 'c1' } },
+        makeRoom('!three:atum.chat', {
+          participants: [
+            { userId: OWNER, membership: 'join' },
+            { userId: ASSISTANT, membership: 'join' },
+            { userId: '@stranger:atum.chat', membership: 'join' }
+          ]
+        }),
+        OWNER,
+        ASSISTANT,
+        [notice('$1', ask)]
+      )
+    ).toBeNull()
+
+    expect(latestWorkConsentRequiredMessage({ id: '!grp:atum.chat' }, OWNER, ASSISTANT, [notice('$1', ask)])).toBeNull()
+    expect(
+      latestWorkConsentRequiredMessage(
+        makeRoom('!ch:atum.chat', { companyChannel: { companyId: 'c1', channelId: 'ch1' } }),
+        OWNER,
         ASSISTANT,
         [notice('$1', ask)]
       )
     ).toBeNull()
     expect(
       latestWorkConsentRequiredMessage(
-        { id: '!cos:atum.chat', assistant: true, companyPrivateCos: { v: 1 } },
+        makeRoom('!cos:atum.chat', { companyPrivateCosClaim: true }),
+        OWNER,
         ASSISTANT,
         [notice('$1', ask)]
       )
     ).toBeNull()
     expect(
       latestWorkConsentRequiredMessage(
-        { id: '!bot:atum.chat', assistant: true, appBot: { appId: 'a1' } },
+        makeRoom('!bot:atum.chat', { appBot: { appId: 'a1', botUserId: '@bot:atum.chat' } }),
+        OWNER,
         ASSISTANT,
         [notice('$1', ask)]
       )
     ).toBeNull()
-    expect(latestWorkConsentRequiredMessage(ROOM, undefined, [notice('$1', ask)])).toBeNull()
+    expect(latestWorkConsentRequiredMessage(ROOM, undefined, ASSISTANT, [notice('$1', ask)])).toBeNull()
+    expect(latestWorkConsentRequiredMessage(ROOM, OWNER, undefined, [notice('$1', ask)])).toBeNull()
   })
 
   it('picks the latest valid assistant notice in an owner-private DM', () => {
     const routineAsk: WorkConsentRequiredAsk = { plan: 'claude', scope: 'scheduled', trigger: 'routine' }
+
     expect(
-      latestWorkConsentRequiredMessage(ROOM, ASSISTANT, [
+      latestWorkConsentRequiredMessage(ROOM, OWNER, ASSISTANT, [
         notice('$1', ask),
         notice('$2', routineAsk),
         notice('$3', ask, { sender: '@other:atum.chat' })
@@ -101,19 +170,23 @@ describe('latestWorkConsentRequiredMessage security fences', () => {
 describe('useWorkConsentAsk', () => {
   it('handles 1-click allow -> submitting -> confirmed -> auto-dismiss and syncs account consent store', async () => {
     let resolveWrite!: (record: WorkAccountConsentRecord) => void
-
     const setAccountConsent = vi.fn(
       () =>
         new Promise<WorkAccountConsentRecord>(resolve => {
           resolveWrite = resolve
         })
     )
-
     const ask: WorkConsentRequiredAsk = { plan: 'chatgpt', scope: 'all', trigger: 'routine' }
     const messages = [notice('$evt-1', ask)]
 
     const { result } = renderHook(() =>
-      useWorkConsentAsk({ room: ROOM, assistantUserId: ASSISTANT, messages, bridge: { setAccountConsent } })
+      useWorkConsentAsk({
+        room: ROOM,
+        ownerUserId: OWNER,
+        assistantUserId: ASSISTANT,
+        messages,
+        bridge: { setAccountConsent }
+      })
     )
 
     expect(result.current).toMatchObject({
@@ -126,9 +199,11 @@ describe('useWorkConsentAsk', () => {
     })
 
     let pendingAllow!: Promise<boolean>
+
     act(() => {
       pendingAllow = result.current.allow()
     })
+
     expect(result.current.phase).toBe('submitting')
     expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
 
@@ -153,29 +228,112 @@ describe('useWorkConsentAsk', () => {
     expect(result.current.phase).toBe('idle')
   })
 
-  it('passes mapped resumePlan when scope is plan_paused', async () => {
-    const setAccountConsent = vi.fn(async () => ON_RECORD)
-    const ask: WorkConsentRequiredAsk = { plan: 'opencode_go', scope: 'plan_paused', trigger: 'chat' }
+  it('preserves alsoWhenScheduled: false when resuming a single paused plan on a chats-only account (P1-7)', async () => {
+    syncWorkAccountConsentRecord(CHATS_ONLY_PAUSED)
+    const setAccountConsent = vi.fn(async () => CHATS_ONLY_RESUMED)
+    const ask: WorkConsentRequiredAsk = { plan: 'claude', scope: 'plan_paused', trigger: 'chat' }
 
     const { result } = renderHook(() =>
       useWorkConsentAsk({
         room: ROOM,
+        ownerUserId: OWNER,
         assistantUserId: ASSISTANT,
         messages: [notice('$evt-paused', ask)],
         bridge: { setAccountConsent }
       })
     )
 
-    expect(result.current.relayPlan).toBe('opencode-go')
-
     await act(async () => {
       expect(await result.current.allow()).toBe(true)
     })
 
     expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({
-      alsoWhenScheduled: true,
-      resumePlan: 'opencode-go'
+      alsoWhenScheduled: false,
+      resumePlan: 'claude'
     })
+    expect(result.current.phase).toBe('confirmed')
+  })
+
+  it('fails into error when a scheduled scope receipt returns alsoWhenScheduled: false (P1-7)', async () => {
+    const setAccountConsent = vi.fn(async () => CHATS_ONLY_RESUMED)
+    const ask: WorkConsentRequiredAsk = { plan: 'chatgpt', scope: 'scheduled', trigger: 'routine' }
+
+    const { result } = renderHook(() =>
+      useWorkConsentAsk({
+        room: ROOM,
+        ownerUserId: OWNER,
+        assistantUserId: ASSISTANT,
+        messages: [notice('$evt-sched', ask)],
+        bridge: { setAccountConsent }
+      })
+    )
+
+    await act(async () => {
+      expect(await result.current.allow()).toBe(false)
+    })
+
+    expect(result.current.phase).toBe('error')
+    expect(result.current.error).toBe('work_consent_not_confirmed')
+  })
+
+  it('immediately clears confirmed state if consent is revoked after confirmation (P1-4)', async () => {
+    const setAccountConsent = vi.fn(async () => ON_RECORD)
+    const ask: WorkConsentRequiredAsk = { plan: 'chatgpt', scope: 'all', trigger: 'chat' }
+
+    const { result } = renderHook(() =>
+      useWorkConsentAsk({
+        room: ROOM,
+        ownerUserId: OWNER,
+        assistantUserId: ASSISTANT,
+        messages: [notice('$evt-rev', ask)],
+        bridge: { setAccountConsent }
+      })
+    )
+
+    await act(async () => {
+      expect(await result.current.allow()).toBe(true)
+    })
+
+    expect(result.current.phase).toBe('confirmed')
+
+    await act(async () => {
+      await revokeWorkAccountConsent({ revokeAccountConsent: async () => REVOKED_LATER })
+    })
+
+    expect(result.current.phase).toBe('asking')
+    expect(result.current.asking).toBe(true)
+  })
+
+  it('immediately invalidates and hides the card when its source notice event is redacted or disappears (P1-5)', () => {
+    const ask: WorkConsentRequiredAsk = { plan: 'claude', scope: 'all', trigger: 'chat' }
+    const initial = [notice('$evt-live', ask)]
+
+    const { result, rerender } = renderHook(
+      ({ messages, room }: { messages: WorkConsentAskMessage[]; room: WorkConsentAskRoomContext }) =>
+        useWorkConsentAsk({
+          room,
+          ownerUserId: OWNER,
+          assistantUserId: ASSISTANT,
+          messages,
+          bridge: { setAccountConsent: vi.fn() }
+        }),
+      { initialProps: { messages: initial, room: ROOM } }
+    )
+
+    expect(result.current.asking).toBe(true)
+
+    // Redacting the active notice event tears down the card immediately.
+    rerender({ messages: [notice('$evt-live', ask, { redacted: true })], room: ROOM })
+    expect(result.current.asking).toBe(false)
+    expect(result.current.phase).toBe('idle')
+
+    // A fresh unredacted notice opens the card again, then disappearing hides it.
+    rerender({ messages: [notice('$evt-live-2', ask)], room: ROOM })
+    expect(result.current.asking).toBe(true)
+
+    rerender({ messages: [], room: ROOM })
+    expect(result.current.asking).toBe(false)
+    expect(result.current.phase).toBe('idle')
   })
 
   it('surfaces errors cleanly without dismissing and allows retry', async () => {
@@ -189,6 +347,7 @@ describe('useWorkConsentAsk', () => {
     const { result } = renderHook(() =>
       useWorkConsentAsk({
         room: ROOM,
+        ownerUserId: OWNER,
         assistantUserId: ASSISTANT,
         messages: [notice('$evt-err', ask)],
         bridge: { setAccountConsent }
@@ -213,34 +372,19 @@ describe('useWorkConsentAsk', () => {
     expect(result.current.error).toBeNull()
   })
 
-  it('rejects a response that leaves the paused plan paused', async () => {
-    const setAccountConsent = vi.fn(async () => ({ ...ON_RECORD, pausedPlans: ['codex' as const] }))
-    const ask: WorkConsentRequiredAsk = { plan: 'chatgpt', scope: 'plan_paused', trigger: 'chat' }
-
-    const { result } = renderHook(() =>
-      useWorkConsentAsk({
-        room: ROOM,
-        assistantUserId: ASSISTANT,
-        messages: [notice('$evt-still-paused', ask)],
-        bridge: { setAccountConsent }
-      })
-    )
-
-    await act(async () => {
-      expect(await result.current.allow()).toBe(false)
-    })
-
-    expect(result.current.phase).toBe('error')
-    expect(result.current.error).toBe('work_consent_not_confirmed')
-  })
-
   it('dismisses the current event and reopens on a newer event ID', () => {
     const ask: WorkConsentRequiredAsk = { plan: 'antigravity', scope: 'all', trigger: 'chat' }
     const first = [notice('$evt-1', ask)]
 
     const { result, rerender } = renderHook(
-      ({ messages, room }: { messages: WorkConsentAskMessage[]; room: typeof ROOM }) =>
-        useWorkConsentAsk({ room, assistantUserId: ASSISTANT, messages, bridge: { setAccountConsent: vi.fn() } }),
+      ({ messages, room }: { messages: WorkConsentAskMessage[]; room: WorkConsentAskRoomContext }) =>
+        useWorkConsentAsk({
+          room,
+          ownerUserId: OWNER,
+          assistantUserId: ASSISTANT,
+          messages,
+          bridge: { setAccountConsent: vi.fn() }
+        }),
       { initialProps: { messages: first, room: ROOM } }
     )
 

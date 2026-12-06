@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { MATRIX_ASSISTANT_ROOM_TYPE } from './matrix-assistant-room'
 import {
   MATRIX_SUBSCRIPTION_FALLBACK_WHY,
   matrixFoldSubscriptionFallbacks,
@@ -10,15 +11,36 @@ import {
 import {
   parseMatrixWorkRequest,
   parseWorkAccountConsentRecord,
-  parseWorkAccountConsentSetInput
+  parseWorkAccountConsentSetInput,
+  type WorkAccountConsentRecord
 } from './matrix-work'
 import {
   isOwnerPrivateAssistantRoom,
   parseWorkConsentRequiredNotice,
   presentationPlanToWorkRelayPlan,
+  type WorkConsentAskRoomContext,
+  workConsentReceiptSatisfies,
   workConsentRequiredSetInput,
   workRelayPlanToPresentationPlan
 } from './matrix-work-consent-ask'
+
+const OWNER = '@owner:atum.chat'
+const ASSISTANT = '@assistant:atum.chat'
+
+function assistantRoom(overrides: Partial<WorkConsentAskRoomContext> = {}): WorkConsentAskRoomContext {
+  return {
+    id: '!dm:test',
+    assistant: true,
+    roomType: MATRIX_ASSISTANT_ROOM_TYPE,
+    encrypted: true,
+    membership: 'join',
+    participants: [
+      { userId: OWNER, membership: 'join' },
+      { userId: ASSISTANT, membership: 'join' }
+    ],
+    ...overrides
+  }
+}
 
 describe('parseWorkAccountConsentRecord', () => {
   it('accepts valid off and on records matching backend invariants', () => {
@@ -130,7 +152,7 @@ describe('parseWorkAccountConsentSetInput & parseMatrixWorkRequest', () => {
   })
 })
 
-describe('parseWorkConsentRequiredNotice & plan mapping', () => {
+describe('parseWorkConsentRequiredNotice, plan mapping, and receipt satisfaction', () => {
   const validNotice = (
     args: Record<string, unknown> = { plan: 'chatgpt', scope: 'all', trigger: 'chat' },
     extra: Record<string, unknown> = {}
@@ -146,7 +168,7 @@ describe('parseWorkConsentRequiredNotice & plan mapping', () => {
     ...extra
   })
 
-  it('maps presentation plans to Work relay plans and builds set inputs', () => {
+  it('maps presentation plans to Work relay plans and preserves alsoWhenScheduled on single-plan resume', () => {
     expect(presentationPlanToWorkRelayPlan('chatgpt')).toBe('codex')
     expect(presentationPlanToWorkRelayPlan('claude')).toBe('claude')
     expect(presentationPlanToWorkRelayPlan('antigravity')).toBe('antigravity')
@@ -157,24 +179,82 @@ describe('parseWorkConsentRequiredNotice & plan mapping', () => {
     expect(workRelayPlanToPresentationPlan('codex')).toBe('chatgpt')
     expect(workRelayPlanToPresentationPlan('opencode-go')).toBe('opencode_go')
 
+    const chatsOnlyOn: WorkAccountConsentRecord = {
+      state: 'on',
+      alsoWhenScheduled: false,
+      revision: 2,
+      grantedAt: 100,
+      pausedPlans: ['claude']
+    }
+
     expect(workConsentRequiredSetInput({ plan: 'chatgpt', scope: 'all', trigger: 'chat' })).toEqual({
       alsoWhenScheduled: true
     })
-    expect(workConsentRequiredSetInput({ plan: 'claude', scope: 'scheduled', trigger: 'routine' })).toEqual({
+    expect(workConsentRequiredSetInput({ plan: 'claude', scope: 'scheduled', trigger: 'routine' }, chatsOnlyOn)).toEqual({
       alsoWhenScheduled: true
     })
-    expect(workConsentRequiredSetInput({ plan: 'opencode_go', scope: 'plan_paused', trigger: 'chat' })).toEqual({
+    // P1-7: resuming a single paused plan on a chats-only account preserves alsoWhenScheduled: false.
+    expect(workConsentRequiredSetInput({ plan: 'claude', scope: 'plan_paused', trigger: 'chat' }, chatsOnlyOn)).toEqual({
+      alsoWhenScheduled: false,
+      resumePlan: 'claude'
+    })
+    // When account consent is off or unread, resuming defaults alsoWhenScheduled: true.
+    expect(workConsentRequiredSetInput({ plan: 'opencode_go', scope: 'plan_paused', trigger: 'chat' }, null)).toEqual({
       alsoWhenScheduled: true,
       resumePlan: 'opencode-go'
     })
   })
 
-  it('parses valid chat and routine notices and rejects malformed payloads', () => {
+  it('validates receipt satisfaction against requested scope and plan', () => {
+    const chatsOnly: WorkAccountConsentRecord = {
+      state: 'on',
+      alsoWhenScheduled: false,
+      revision: 2,
+      grantedAt: 100,
+      pausedPlans: ['claude']
+    }
+    const fullOn: WorkAccountConsentRecord = {
+      state: 'on',
+      alsoWhenScheduled: true,
+      revision: 3,
+      grantedAt: 100,
+      pausedPlans: []
+    }
+    const off: WorkAccountConsentRecord = {
+      state: 'off',
+      alsoWhenScheduled: false,
+      revision: 4,
+      grantedAt: 100,
+      revokedAt: 200,
+      pausedPlans: []
+    }
+
+    expect(workConsentReceiptSatisfies(off, { plan: 'chatgpt', scope: 'all', trigger: 'chat' })).toBe(false)
+    expect(workConsentReceiptSatisfies(chatsOnly, { plan: 'claude', scope: 'plan_paused', trigger: 'chat' })).toBe(false)
+    expect(workConsentReceiptSatisfies(chatsOnly, { plan: 'chatgpt', scope: 'scheduled', trigger: 'routine' })).toBe(false)
+    expect(workConsentReceiptSatisfies(chatsOnly, { plan: 'chatgpt', scope: 'plan_paused', trigger: 'chat' })).toBe(true)
+    expect(workConsentReceiptSatisfies(fullOn, { plan: 'chatgpt', scope: 'scheduled', trigger: 'routine' })).toBe(true)
+    expect(workConsentReceiptSatisfies(fullOn, { plan: 'opencode-go' })).toBe(true)
+  })
+
+  it('parses valid chat and routine notices and strictly rejects unknown top-level keys, empty relations, and bad event IDs', () => {
     expect(parseWorkConsentRequiredNotice(validNotice())).toEqual({
       plan: 'chatgpt',
       scope: 'all',
       trigger: 'chat'
     })
+
+    // Printable Matrix event IDs from length 2 up to 1024 are accepted.
+    expect(
+      parseWorkConsentRequiredNotice(
+        validNotice(undefined, { 'm.relates_to': { 'm.in_reply_to': { event_id: '$a' } } })
+      )
+    ).toEqual({ plan: 'chatgpt', scope: 'all', trigger: 'chat' })
+    expect(
+      parseWorkConsentRequiredNotice(
+        validNotice(undefined, { 'm.relates_to': { 'm.in_reply_to': { event_id: `$${'x'.repeat(1023)}` } } })
+      )
+    ).toEqual({ plan: 'chatgpt', scope: 'all', trigger: 'chat' })
 
     // Routine notice without m.relates_to is valid.
     expect(
@@ -198,7 +278,14 @@ describe('parseWorkConsentRequiredNotice & plan mapping', () => {
       undefined,
       validNotice(undefined, { body: 'Allow ChatGPT?' }),
       validNotice(undefined, { msgtype: 'm.text' }),
+      validNotice(undefined, { extraTopLevel: true }),
+      validNotice(undefined, { 'm.relates_to': {} }),
+      validNotice(undefined, { 'm.relates_to': { 'm.in_reply_to': { event_id: '$ok' }, rel_type: 'm.thread' } }),
+      validNotice(undefined, { 'm.relates_to': { 'm.in_reply_to': { event_id: '$ok', extra: 1 } } }),
       validNotice(undefined, { 'm.relates_to': 'bad' }),
+      validNotice(undefined, { 'm.relates_to': { 'm.in_reply_to': { event_id: '$' } } }),
+      validNotice(undefined, { 'm.relates_to': { 'm.in_reply_to': { event_id: `$${'x'.repeat(1024)}` } } }),
+      validNotice(undefined, { 'm.relates_to': { 'm.in_reply_to': { event_id: '$bad event' } } }),
       validNotice(undefined, { 'm.relates_to': { 'm.in_reply_to': { event_id: 'not-an-event-id' } } }),
       validNotice({ plan: 'codex', scope: 'all', trigger: 'chat' }),
       validNotice({ plan: 'chatgpt', scope: 'unknown', trigger: 'chat' }),
@@ -227,16 +314,40 @@ describe('parseWorkConsentRequiredNotice & plan mapping', () => {
     }
   })
 
-  it('admits only owner-private personal assistant rooms', () => {
-    expect(isOwnerPrivateAssistantRoom({ id: '!dm:test', assistant: true })).toBe(true)
-    expect(isOwnerPrivateAssistantRoom({ id: '!human:test' })).toBe(false)
-    expect(isOwnerPrivateAssistantRoom({ id: '!dm:test', assistant: false })).toBe(false)
-    expect(isOwnerPrivateAssistantRoom({ id: '!ch:test', assistant: true, companyChannel: { companyId: 'c1' } })).toBe(false)
-    expect(isOwnerPrivateAssistantRoom({ id: '!cc:test', assistant: true, companyConversation: { companyId: 'c1' } })).toBe(false)
-    expect(isOwnerPrivateAssistantRoom({ id: '!cos:test', assistant: true, companyPrivateCos: { v: 1 } })).toBe(false)
-    expect(isOwnerPrivateAssistantRoom({ id: '!ag:test', assistant: true, appGroup: { owner: 'u1', app: 'a1' } })).toBe(false)
-    expect(isOwnerPrivateAssistantRoom({ id: '!bot:test', assistant: true, appBot: { appId: 'a1' } })).toBe(false)
-    expect(isOwnerPrivateAssistantRoom(null)).toBe(false)
+  it('enforces canonical isAssistantRoom checks and rejects 3-participant rooms', () => {
+    expect(isOwnerPrivateAssistantRoom(assistantRoom(), OWNER, ASSISTANT)).toBe(true)
+    expect(isOwnerPrivateAssistantRoom(assistantRoom({ encrypted: false, plainAgent: true }), OWNER, ASSISTANT)).toBe(true)
+
+    // Missing owner or assistant fails closed.
+    expect(isOwnerPrivateAssistantRoom(assistantRoom())).toBe(false)
+    expect(isOwnerPrivateAssistantRoom(assistantRoom(), OWNER, undefined)).toBe(false)
+
+    // Regression (P1-5): a 3-participant room with `assistant: true` MUST be rejected.
+    expect(
+      isOwnerPrivateAssistantRoom(
+        assistantRoom({
+          participants: [
+            { userId: OWNER, membership: 'join' },
+            { userId: ASSISTANT, membership: 'join' },
+            { userId: '@third:atum.chat', membership: 'join' }
+          ]
+        }),
+        OWNER,
+        ASSISTANT
+      )
+    ).toBe(false)
+
+    // Non-assistant, unencrypted non-plain, company, CoS, app-group, app-bot rooms all fail closed.
+    expect(isOwnerPrivateAssistantRoom(assistantRoom({ roomType: undefined }), OWNER, ASSISTANT)).toBe(false)
+    expect(isOwnerPrivateAssistantRoom(assistantRoom({ encrypted: false, plainAgent: false }), OWNER, ASSISTANT)).toBe(false)
+    expect(isOwnerPrivateAssistantRoom(assistantRoom({ membership: 'invite' }), OWNER, ASSISTANT)).toBe(false)
+    expect(isOwnerPrivateAssistantRoom(assistantRoom({ companyChannel: { companyId: 'c1', channelId: 'ch1' } }), OWNER, ASSISTANT)).toBe(false)
+    expect(isOwnerPrivateAssistantRoom(assistantRoom({ companyConversation: { companyId: 'c1', conversationId: 'cv1' } }), OWNER, ASSISTANT)).toBe(false)
+    expect(isOwnerPrivateAssistantRoom(assistantRoom({ companyPrivateCosClaim: true }), OWNER, ASSISTANT)).toBe(false)
+    expect(isOwnerPrivateAssistantRoom(assistantRoom({ companyPrivateCosBound: true }), OWNER, ASSISTANT)).toBe(false)
+    expect(isOwnerPrivateAssistantRoom(assistantRoom({ appGroup: { owner: OWNER, app: 'a1' } }), OWNER, ASSISTANT)).toBe(false)
+    expect(isOwnerPrivateAssistantRoom(assistantRoom({ appBot: { appId: 'a1', botUserId: '@bot:atum.chat' } }), OWNER, ASSISTANT)).toBe(false)
+    expect(isOwnerPrivateAssistantRoom(null, OWNER, ASSISTANT)).toBe(false)
   })
 })
 
