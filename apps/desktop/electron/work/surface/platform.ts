@@ -47,8 +47,25 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
     })
 
     if (!response.ok) {
-      // The status is the only thing a caller may act on (a 400 isolates a bad row; the rest is retried): no body, no text.
-      throw Object.assign(new Error(`device_services_${response.status}`), { status: response.status })
+      // The status and closed-set structured consent code are the only things a caller may act on: no arbitrary body text.
+      let code: string | undefined
+
+      if (response.status === 403) {
+        try {
+          const payload = (await response.json()) as { error?: unknown }
+
+          if (payload && typeof payload === 'object' && payload.error === 'work_consent_required') {
+            code = 'work_consent_required'
+          }
+        } catch {
+          // Empty or non-JSON 403 body: keep status only.
+        }
+      }
+
+      throw Object.assign(new Error(`device_services_${response.status}`), {
+        status: response.status,
+        ...(code ? { code } : {})
+      })
     }
 
     return response.json()

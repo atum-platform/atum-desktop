@@ -12,6 +12,7 @@ import {
   $workAccountConsent,
   ACCOUNT_CONNECT_POLL_MS,
   ACCOUNT_CONNECT_WAIT_MS,
+  beginWorkAccountConsentRead,
   completeAccountSignInOnly,
   completePendingRelaySelection,
   continueAccountConnect,
@@ -19,9 +20,11 @@ import {
   grantWorkAccountConsent,
   loadAccountConnections,
   openAccountConnect,
+  pauseWorkPlanConsent,
   refreshWorkAccountConsent,
   resetAccountConnections,
-  revokeWorkAccountConsent
+  revokeWorkAccountConsent,
+  syncWorkAccountConsentRecord
 } from './store'
 
 const THIS_MAC = ACCOUNT_CONNECTIONS_FIXTURE.thisDevice!
@@ -408,5 +411,150 @@ describe('$workAccountConsent state matrix & once-and-done grantAccountPlanUse',
     expect(selectRelay).toHaveBeenCalledExactlyOnceWith(RIN, 'deepseek-v4.1-flash', 'opencode-go', 'high')
     expect(result.record).toEqual(ON)
     expect(result.selection.revision).toBe(3)
+  })
+
+  it('disclosed Connect ignores nothing on a rejected stale rev-0 read and never undoes a rev-2 revoke (P1-3)', async () => {
+    const delayedFreshRead = deferred<WorkAccountConsentRecord>()
+    const setAccountConsent = vi.fn(async () => ON)
+    const readAccountConsent = vi.fn(() => delayedFreshRead.promise)
+    const port = { ...bridge([ACCOUNT_CONNECTIONS_FIXTURE]), readAccountConsent, setAccountConsent }
+
+    // User opened Connect sheet at rev 0; sign-in finishes and starts `readAccountConsent`.
+    syncWorkAccountConsentRecord(OFF)
+    const connecting = continueAccountConnect({ plan: 'codex', mode: 'connect' }, port, { acceptedConsentRevision: 0 })
+    await vi.waitFor(() => expect(readAccountConsent).toHaveBeenCalledOnce())
+
+    // Meanwhile the user revokes (rev 2) in Settings.
+    await revokeWorkAccountConsent({ revokeAccountConsent: async () => REVOKED })
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
+
+    // Delayed rev-0 read resolves: syncWorkAccountConsentRecord rejects it, so disclosed Connect MUST
+    // honor the newer rev-2 revoke in the store and NEVER call setAccountConsent!
+    delayedFreshRead.resolve(OFF)
+    await connecting
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(setAccountConsent).not.toHaveBeenCalled()
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
+    expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'done' })
+
+    // openAccountConnect exposes typed `skipConsentGrant` for sign-in-only flows.
+    openAccountConnect('claude', 'connect', { skipConsentGrant: true })
+    expect($accountConnect.get()).toEqual({ plan: 'claude', mode: 'connect', skipConsentGrant: true })
+    await continueAccountConnect($accountConnect.get()!, port)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(setAccountConsent).not.toHaveBeenCalled()
+  })
+
+  it('rejects a delayed read at the SAME account revision so per-plan pausedPlans is never cleared (P1-4)', async () => {
+    const rev2Unpaused: WorkAccountConsentRecord = {
+      state: 'on',
+      alsoWhenScheduled: true,
+      revision: 2,
+      grantedAt: 100,
+      pausedPlans: []
+    }
+    const rev2ClaudePaused: WorkAccountConsentRecord = {
+      state: 'on',
+      alsoWhenScheduled: true,
+      revision: 2,
+      grantedAt: 100,
+      pausedPlans: ['claude']
+    }
+
+    // Case 1: Delayed read started BEFORE a per-plan pause (`pauseWorkPlanConsent`) at the same rev 2.
+    const slowPrePauseRead = deferred<WorkAccountConsentRecord>()
+    const reading = refreshWorkAccountConsent({ readAccountConsent: () => slowPrePauseRead.promise })
+
+    const revokePlanConsent = vi.fn(async () => ({ ...CONSENT, state: 'off' as const }))
+    await expect(
+      pauseWorkPlanConsent('claude', {
+        revokePlanConsent,
+        readAccountConsent: async () => rev2ClaudePaused
+      })
+    ).resolves.toEqual(rev2ClaudePaused)
+    expect($workAccountConsent.get().record).toEqual(rev2ClaudePaused)
+
+    // Pre-pause read at the SAME revision 2 finally arrives with `pausedPlans: []` -> MUST be rejected!
+    slowPrePauseRead.resolve(rev2Unpaused)
+    await reading
+    expect($workAccountConsent.get().record).toEqual(rev2ClaudePaused)
+
+    // Case 2: Overlapping passive reads at the same revision — older read cannot clobber newer accepted read.
+    resetAccountConnections()
+    const olderToken = beginWorkAccountConsentRead()
+    const newerToken = beginWorkAccountConsentRead()
+
+    expect(
+      syncWorkAccountConsentRecord(rev2ClaudePaused, {
+        epoch: newerToken.epoch,
+        isWrite: false,
+        readSeq: newerToken.readSeq
+      })
+    ).toEqual(rev2ClaudePaused)
+    expect(
+      syncWorkAccountConsentRecord(rev2Unpaused, {
+        epoch: olderToken.epoch,
+        isWrite: false,
+        readSeq: olderToken.readSeq
+      })
+    ).toBeNull()
+    expect($workAccountConsent.get().record).toEqual(rev2ClaudePaused)
+  })
+
+  it('single-plan resume with empty cache inspects server state, preserves chats-only, and refuses revoked accounts (P1-5)', async () => {
+    const chatsOnlyPaused: WorkAccountConsentRecord = {
+      state: 'on',
+      alsoWhenScheduled: false,
+      revision: 2,
+      grantedAt: 100,
+      pausedPlans: ['claude']
+    }
+    const chatsOnlyResumed: WorkAccountConsentRecord = {
+      state: 'on',
+      alsoWhenScheduled: false,
+      revision: 3,
+      grantedAt: 100,
+      pausedPlans: []
+    }
+
+    // Empty renderer cache (`$workAccountConsent.record === null`) + chats-only account on server:
+    // MUST read server first and send `alsoWhenScheduled: false` (never default `true`).
+    expect($workAccountConsent.get().record).toBeNull()
+    const readAccountConsent = vi.fn(async () => chatsOnlyPaused)
+    const setAccountConsent = vi.fn(async () => chatsOnlyResumed)
+    const selectRelay = vi.fn(async () => ({
+      provider: 'atum-work' as const,
+      plan: 'claude' as const,
+      model: 'claude-opus-5-5',
+      revision: 4
+    }))
+
+    const resumed = await completePendingRelaySelection(
+      { principal: RIN, plan: 'claude', model: 'claude-opus-5-5' },
+      { resumePlan: true, bridge: { readAccountConsent, setAccountConsent, selectRelay } }
+    )
+
+    expect(readAccountConsent).toHaveBeenCalledOnce()
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: false, resumePlan: 'claude' })
+    expect(selectRelay).toHaveBeenCalledOnce()
+    expect(resumed.record).toEqual(chatsOnlyResumed)
+
+    // Revoked account on server (`state: 'off'`): MUST REFUSE single-plan resume and NEVER call setAccountConsent!
+    resetAccountConnections()
+    const readRevoked = vi.fn(async () => REVOKED)
+    const setAfterRevoke = vi.fn(async () => ON)
+    const selectAfterRevoke = vi.fn()
+
+    await expect(
+      completePendingRelaySelection(
+        { principal: RIN, plan: 'claude', model: 'claude-opus-5-5' },
+        { resumePlan: true, bridge: { readAccountConsent: readRevoked, setAccountConsent: setAfterRevoke, selectRelay: selectAfterRevoke } }
+      )
+    ).rejects.toThrow('work_consent_revoked')
+
+    expect(setAfterRevoke).not.toHaveBeenCalled()
+    expect(selectAfterRevoke).not.toHaveBeenCalled()
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
   })
 })

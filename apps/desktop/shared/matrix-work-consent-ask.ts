@@ -127,18 +127,23 @@ export function workRelayPlanToPresentationPlan(plan: WorkRelayPlan): WorkConsen
 
 /**
  * Build the `work_account_consent_set` input that resolves a `work_consent_required` ask in one click.
- * When resuming a single paused plan on an already-`on` account, preserves the owner's existing
- * `alsoWhenScheduled` preference instead of silently expanding chats-only accounts to scheduled runs.
+ * When resuming a single paused plan (`scope === 'plan_paused'`), requires a confirmed `state === 'on'`
+ * account consent record and preserves its `alsoWhenScheduled` verbatim; returns `null` when the
+ * account record is missing or revoked (`state !== 'on'`) so single-plan resume can never silently
+ * flip `alsoWhenScheduled: true` or re-enable a revoked account.
  */
 export function workConsentRequiredSetInput(
   ask: WorkConsentRequiredAsk,
   currentRecord?: WorkAccountConsentRecord | null
-): WorkAccountConsentSetInput {
+): WorkAccountConsentSetInput | null {
   if (ask.scope === 'plan_paused') {
-    const resumePlan = presentationPlanToWorkRelayPlan(ask.plan)
-    const alsoWhenScheduled = currentRecord?.state === 'on' ? currentRecord.alsoWhenScheduled : true
+    if (currentRecord?.state !== 'on') {
+      return null
+    }
 
-    return { alsoWhenScheduled, resumePlan }
+    const resumePlan = presentationPlanToWorkRelayPlan(ask.plan)
+
+    return { alsoWhenScheduled: currentRecord.alsoWhenScheduled, resumePlan }
   }
 
   return { alsoWhenScheduled: true }

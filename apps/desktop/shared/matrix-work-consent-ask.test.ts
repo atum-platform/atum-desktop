@@ -193,16 +193,29 @@ describe('parseWorkConsentRequiredNotice, plan mapping, and receipt satisfaction
     expect(workConsentRequiredSetInput({ plan: 'claude', scope: 'scheduled', trigger: 'routine' }, chatsOnlyOn)).toEqual({
       alsoWhenScheduled: true
     })
-    // P1-7: resuming a single paused plan on a chats-only account preserves alsoWhenScheduled: false.
+    // P1-5 / P1-7: resuming a single paused plan requires a confirmed `state === 'on'` account record
+    // and preserves `alsoWhenScheduled` verbatim; missing or revoked records return null fail-closed.
     expect(workConsentRequiredSetInput({ plan: 'claude', scope: 'plan_paused', trigger: 'chat' }, chatsOnlyOn)).toEqual({
       alsoWhenScheduled: false,
       resumePlan: 'claude'
     })
-    // When account consent is off or unread, resuming defaults alsoWhenScheduled: true.
-    expect(workConsentRequiredSetInput({ plan: 'opencode_go', scope: 'plan_paused', trigger: 'chat' }, null)).toEqual({
+    expect(
+      workConsentRequiredSetInput(
+        { plan: 'opencode_go', scope: 'plan_paused', trigger: 'chat' },
+        { ...chatsOnlyOn, alsoWhenScheduled: true, pausedPlans: ['opencode-go'] }
+      )
+    ).toEqual({
       alsoWhenScheduled: true,
       resumePlan: 'opencode-go'
     })
+    expect(workConsentRequiredSetInput({ plan: 'opencode_go', scope: 'plan_paused', trigger: 'chat' }, null)).toBeNull()
+    expect(workConsentRequiredSetInput({ plan: 'opencode_go', scope: 'plan_paused', trigger: 'chat' })).toBeNull()
+    expect(
+      workConsentRequiredSetInput(
+        { plan: 'claude', scope: 'plan_paused', trigger: 'chat' },
+        { state: 'off', alsoWhenScheduled: false, revision: 3, grantedAt: 100, revokedAt: 200, pausedPlans: [] }
+      )
+    ).toBeNull()
   })
 
   it('validates receipt satisfaction against requested scope and plan', () => {

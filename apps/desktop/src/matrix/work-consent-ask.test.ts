@@ -254,6 +254,55 @@ describe('useWorkConsentAsk', () => {
     expect(result.current.phase).toBe('confirmed')
   })
 
+  it('plan_paused with empty cache inspects fresh server state: preserves chats-only and refuses revoked account (P1-5)', async () => {
+    const ask: WorkConsentRequiredAsk = { plan: 'claude', scope: 'plan_paused', trigger: 'chat' }
+
+    // Empty store + chats-only paused on server -> reads server first and preserves `alsoWhenScheduled: false`.
+    const readChatsOnly = vi.fn(async () => CHATS_ONLY_PAUSED)
+    const setChatsOnly = vi.fn(async () => CHATS_ONLY_RESUMED)
+    const { result: chatsOnlyResult, unmount } = renderHook(() =>
+      useWorkConsentAsk({
+        room: ROOM,
+        ownerUserId: OWNER,
+        assistantUserId: ASSISTANT,
+        messages: [notice('$evt-paused-empty', ask)],
+        bridge: { readAccountConsent: readChatsOnly, setAccountConsent: setChatsOnly }
+      })
+    )
+
+    await act(async () => {
+      expect(await chatsOnlyResult.current.allow()).toBe(true)
+    })
+
+    expect(readChatsOnly).toHaveBeenCalledOnce()
+    expect(setChatsOnly).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: false, resumePlan: 'claude' })
+    expect(chatsOnlyResult.current.phase).toBe('confirmed')
+    unmount()
+
+    // Empty store + revoked account on server -> refuses single-plan resume without calling `setAccountConsent`.
+    resetAccountConnections()
+    const readRevoked = vi.fn(async () => REVOKED_LATER)
+    const setRevoked = vi.fn(async () => ON_RECORD)
+    const { result: revokedResult } = renderHook(() =>
+      useWorkConsentAsk({
+        room: ROOM,
+        ownerUserId: OWNER,
+        assistantUserId: ASSISTANT,
+        messages: [notice('$evt-paused-revoked', ask)],
+        bridge: { readAccountConsent: readRevoked, setAccountConsent: setRevoked }
+      })
+    )
+
+    await act(async () => {
+      expect(await revokedResult.current.allow()).toBe(false)
+    })
+
+    expect(readRevoked).toHaveBeenCalledOnce()
+    expect(setRevoked).not.toHaveBeenCalled()
+    expect(revokedResult.current.phase).toBe('error')
+    expect(revokedResult.current.error).toBe('work_consent_revoked')
+  })
+
   it('fails into error when a scheduled scope receipt returns alsoWhenScheduled: false (P1-7)', async () => {
     const setAccountConsent = vi.fn(async () => CHATS_ONLY_RESUMED)
     const ask: WorkConsentRequiredAsk = { plan: 'chatgpt', scope: 'scheduled', trigger: 'routine' }

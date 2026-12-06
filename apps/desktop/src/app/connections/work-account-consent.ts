@@ -8,7 +8,7 @@ import {
   type WorkAccountConsentSetInput
 } from '../../../shared/matrix-work'
 import { workConsentReceiptSatisfies } from '../../../shared/matrix-work-consent-ask'
-import type { WorkRelayPendingSelection, WorkRelaySelection } from '../../../shared/matrix-work-relay'
+import type { WorkRelayPendingSelection, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
 export type WorkAccountConsentStatus = 'idle' | 'loading' | 'ready' | 'error'
 
@@ -35,6 +35,9 @@ export type WorkAccountConsentBridge = Partial<
   Pick<MatrixWorkBridge, 'readAccountConsent' | 'setAccountConsent' | 'revokeAccountConsent'>
 >
 
+export type PauseWorkPlanBridge = WorkAccountConsentBridge &
+  Partial<Pick<MatrixWorkBridge, 'revokePlanConsent'>>
+
 export type CompletePendingRelayBridge = WorkAccountConsentBridge &
   Partial<Pick<MatrixWorkBridge, 'selectRelay'>>
 
@@ -43,15 +46,26 @@ export interface CompletePendingRelayResult {
   selection: WorkRelaySelection
 }
 
+export interface WorkAccountConsentReadToken {
+  epoch: number
+  readSeq: number
+}
+
 function defaultWorkBridge(): CompletePendingRelayBridge | undefined {
   return typeof window === 'undefined' ? undefined : window.atumMatrix?.work
 }
 
 /** Monotonic per-account epoch; bumped on every account switch / sign-out reset. */
 let accountEpoch = 0
-/** Monotonic mutation sequence within the current account epoch; bumped on every confirmed write. */
-let mutationSequence = 0
-let accountConsentReading: Promise<WorkAccountConsentRecord | null> | undefined
+/** Monotonic per-epoch operation sequence shared by started reads and committed writes. */
+let operationSequence = 0
+/** Sequence number of the latest committed consent write (account set/revoke or per-plan pause/resume). */
+let lastWriteSeq = 0
+/** Highest read sequence accepted by the store in the active epoch. */
+let lastAcceptedReadSeq = 0
+let accountConsentReading:
+  | { epoch: number; readSeq: number; promise: Promise<WorkAccountConsentRecord | null> }
+  | undefined
 
 function consentErrorCode(error: unknown, fallback: string): string {
   if (typeof error === 'string' && error) {
@@ -66,11 +80,41 @@ export function captureWorkAccountConsentEpoch(): number {
   return accountEpoch
 }
 
+/**
+ * Capture a monotonic `(epoch, readSeq)` token BEFORE awaiting any `readAccountConsent` IPC/network
+ * call so delayed reads cannot overwrite a newer write (including same-revision per-plan pause) or
+ * a newer overlapping read.
+ */
+export function beginWorkAccountConsentRead(): WorkAccountConsentReadToken {
+  return {
+    epoch: accountEpoch,
+    readSeq: ++operationSequence
+  }
+}
+
+/**
+ * Mark an out-of-band consent mutation (such as per-plan `revokePlanConsent` pause, which does not
+ * increment `work_account_consents.revision`) so any earlier in-flight read is rejected as stale.
+ */
+export function noteWorkAccountConsentMutation(epoch: number = accountEpoch): void {
+  if (epoch !== accountEpoch) {
+    return
+  }
+
+  lastWriteSeq = ++operationSequence
+  accountConsentReading = undefined
+}
+
+/** True when any consent write/mutation committed after `readSeq` in `epoch` (or the epoch changed). */
+export function hasWorkAccountConsentWriteSince(epoch: number, readSeq: number): boolean {
+  return epoch !== accountEpoch || lastWriteSeq > readSeq
+}
+
 interface ReconcileOptions {
   /** Account epoch captured when the operation started. Defaults to current epoch. */
   epoch?: number
-  /** Mutation sequence captured when a read started; rejects pre-write reads once a newer write lands. */
-  readMutationSeq?: number
+  /** Operation sequence captured BEFORE starting a passive read (`beginWorkAccountConsentRead().readSeq`). */
+  readSeq?: number
   /** True for confirmed write receipts (`set`/`revoke`), false for passive reads. */
   isWrite?: boolean
 }
@@ -85,10 +129,11 @@ type ReconcileResult =
  * Guarantees:
  * - Rejects any response from a prior account epoch (account switch / sign-out).
  * - Rejects malformed or invariant-violating payloads fail-closed.
- * - Rejects any response whose `revision < current.revision` (e.g., delayed rev-1 read or delayed
+ * - Rejects any non-write read whose `readSeq < lastWriteSeq` (even at the SAME revision, e.g.,
+ *   a delayed read racing with a per-plan pause or resume).
+ * - Rejects older overlapping reads (`readSeq < lastAcceptedReadSeq`) at the same revision.
+ * - Rejects any response whose `revision < current.revision` (e.g., delayed rev-0 read or delayed
  *   rev-1 grant arriving after a rev-2 revoke).
- * - Rejects an in-flight read started before a confirmed write unless its revision is strictly newer
- *   than the confirmed write's revision.
  * - On equal revision, never lets a stale `'on'` overwrite a confirmed `'off'` revoke.
  */
 function reconcileWorkAccountConsentRecord(
@@ -109,6 +154,16 @@ function reconcileWorkAccountConsentRecord(
 
   const current = $workAccountConsent.get().record
 
+  if (!options.isWrite && options.readSeq !== undefined) {
+    if (options.readSeq < lastWriteSeq) {
+      return { accepted: false, reason: 'stale_revision' }
+    }
+
+    if (current && parsed.revision === current.revision && options.readSeq < lastAcceptedReadSeq) {
+      return { accepted: false, reason: 'stale_revision' }
+    }
+  }
+
   if (current) {
     if (parsed.revision < current.revision) {
       return { accepted: false, reason: 'stale_revision' }
@@ -117,26 +172,13 @@ function reconcileWorkAccountConsentRecord(
     if (parsed.revision === current.revision && current.state === 'off' && parsed.state === 'on') {
       return { accepted: false, reason: 'stale_revision' }
     }
-
-    if (
-      !options.isWrite &&
-      options.readMutationSeq !== undefined &&
-      options.readMutationSeq !== mutationSequence &&
-      parsed.revision <= current.revision
-    ) {
-      return { accepted: false, reason: 'stale_revision' }
-    }
-  } else if (
-    !options.isWrite &&
-    options.readMutationSeq !== undefined &&
-    options.readMutationSeq !== mutationSequence
-  ) {
-    return { accepted: false, reason: 'stale_revision' }
   }
 
   if (options.isWrite) {
-    mutationSequence += 1
+    lastWriteSeq = ++operationSequence
     accountConsentReading = undefined
+  } else if (options.readSeq !== undefined && options.readSeq > lastAcceptedReadSeq) {
+    lastAcceptedReadSeq = options.readSeq
   }
 
   $workAccountConsent.set({ status: 'ready', record: parsed, error: null })
@@ -165,10 +207,11 @@ export function recordWorkAccountConsentError(error: unknown, epoch: number = ac
  */
 export function syncWorkAccountConsentRecord(
   record: WorkAccountConsentRecord,
-  options: { epoch?: number; isWrite?: boolean } = {}
+  options: { epoch?: number; isWrite?: boolean; readSeq?: number } = {}
 ): WorkAccountConsentRecord | null {
   const result = reconcileWorkAccountConsentRecord(record, {
     epoch: options.epoch,
+    readSeq: options.readSeq,
     isWrite: options.isWrite ?? true
   })
 
@@ -178,7 +221,7 @@ export function syncWorkAccountConsentRecord(
 /**
  * Read the account-level Work consent record (deduplicating concurrent reads per account generation).
  * Never collapses transport, bridge, or validation errors into `state: 'off'`, and never lets an
- * older in-flight read overwrite a newer confirmed write/revoke.
+ * older in-flight read overwrite a newer confirmed write/revoke or same-revision per-plan pause.
  */
 export function refreshWorkAccountConsent(
   bridge: WorkAccountConsentBridge | undefined = defaultWorkBridge()
@@ -189,18 +232,22 @@ export function refreshWorkAccountConsent(
     return Promise.resolve(null)
   }
 
-  const epoch = accountEpoch
-  const startMutationSeq = mutationSequence
+  if (accountConsentReading && accountConsentReading.epoch === accountEpoch) {
+    return accountConsentReading.promise
+  }
+
+  const { epoch, readSeq } = beginWorkAccountConsentRead()
+  const startWriteSeq = lastWriteSeq
   const previous = $workAccountConsent.get()
   $workAccountConsent.set({ status: 'loading', record: previous.record, error: null })
 
-  const currentRead = (accountConsentReading ??= bridge
+  const promise = bridge
     .readAccountConsent()
     .then(
       value => {
         const result = reconcileWorkAccountConsentRecord(value, {
           epoch,
-          readMutationSeq: startMutationSeq,
+          readSeq,
           isWrite: false
         })
 
@@ -208,10 +255,10 @@ export function refreshWorkAccountConsent(
           return result.record
         }
 
-        if (result.reason === 'bad_reply' && startMutationSeq === mutationSequence) {
+        if (result.reason === 'bad_reply' && startWriteSeq === lastWriteSeq && readSeq >= lastAcceptedReadSeq) {
           recordWorkAccountConsentError('work_consent_bad_reply', epoch)
         } else if (result.reason === 'stale_revision') {
-          // A newer confirmed write/revoke already owns the store; restore its ready record cleanly.
+          // A newer confirmed write/revoke or newer read already owns the store; restore its ready record cleanly.
           const latest = $workAccountConsent.get()
 
           if (epoch === accountEpoch && latest.status === 'loading' && latest.record) {
@@ -228,8 +275,8 @@ export function refreshWorkAccountConsent(
           return null
         }
 
-        // If a newer confirmed write succeeded while this read was failing, never clobber it with error.
-        if (startMutationSeq !== mutationSequence) {
+        // If a newer confirmed write or newer read succeeded while this read was failing, never clobber it with error.
+        if (startWriteSeq !== lastWriteSeq || readSeq < lastAcceptedReadSeq) {
           const latest = $workAccountConsent.get()
 
           if (latest.status === 'loading' && latest.record) {
@@ -245,16 +292,116 @@ export function refreshWorkAccountConsent(
       }
     )
     .finally(() => {
-      if (epoch === accountEpoch && accountConsentReading === currentRead) {
+      if (epoch === accountEpoch && accountConsentReading?.promise === promise) {
         accountConsentReading = undefined
       }
-    }))
+    })
 
-  return currentRead
+  accountConsentReading = { epoch, readSeq, promise }
+
+  return promise
+}
+
+/**
+ * Pause one plan via `revokePlanConsent` while fencing earlier same-revision account consent reads
+ * so a delayed pre-pause read can never clear the newly paused plan from `$workAccountConsent`.
+ */
+export async function pauseWorkPlanConsent(
+  plan: WorkRelayPlan,
+  bridge: PauseWorkPlanBridge | undefined = defaultWorkBridge()
+): Promise<WorkAccountConsentRecord | null> {
+  const epoch = accountEpoch
+
+  if (!bridge?.revokePlanConsent) {
+    throw new Error('work_consent_unavailable')
+  }
+
+  await bridge.revokePlanConsent(plan)
+  noteWorkAccountConsentMutation(epoch)
+
+  if (epoch !== accountEpoch) {
+    return null
+  }
+
+  if (!bridge.readAccountConsent) {
+    return $workAccountConsent.get().record
+  }
+
+  return refreshWorkAccountConsent(bridge)
+}
+
+/**
+ * Inspect fresh server account consent before resuming a single paused plan:
+ * - Always reads `readAccountConsent` when available (validated + monotonically synced).
+ * - Refuses when the account is not `on` (e.g. revoked / `off`) so a single-plan resume can NEVER
+ *   silently re-enable a revoked account or flip `alsoWhenScheduled: true`.
+ * - Returns the confirmed `state === 'on'` record so callers preserve `alsoWhenScheduled` verbatim.
+ */
+async function resolveSinglePlanResumeConsent(
+  bridge: WorkAccountConsentBridge | undefined,
+  epoch: number
+): Promise<WorkAccountConsentRecord> {
+  if (bridge?.readAccountConsent) {
+    const read = beginWorkAccountConsentRead()
+
+    if (read.epoch !== epoch) {
+      throw new Error('work_account_changed')
+    }
+
+    const raw = await bridge.readAccountConsent()
+
+    if (epoch !== accountEpoch) {
+      throw new Error('work_account_changed')
+    }
+
+    const parsed = parseWorkAccountConsentRecord(raw)
+
+    if (!parsed) {
+      recordWorkAccountConsentError('work_consent_bad_reply', epoch)
+      throw new Error('work_consent_bad_reply')
+    }
+
+    const reconciled = reconcileWorkAccountConsentRecord(parsed, {
+      epoch,
+      readSeq: read.readSeq,
+      isWrite: false
+    })
+    const effective = reconciled.accepted
+      ? reconciled.record
+      : epoch === accountEpoch
+        ? $workAccountConsent.get().record
+        : null
+
+    if (!effective) {
+      recordWorkAccountConsentError('work_consent_unavailable', epoch)
+      throw new Error('work_consent_unavailable')
+    }
+
+    if (effective.state !== 'on') {
+      throw new Error('work_consent_revoked')
+    }
+
+    return effective
+  }
+
+  const cached = epoch === accountEpoch ? $workAccountConsent.get().record : null
+
+  if (!cached) {
+    recordWorkAccountConsentError('work_consent_unavailable', epoch)
+    throw new Error('work_consent_unavailable')
+  }
+
+  if (cached.state !== 'on') {
+    throw new Error('work_consent_revoked')
+  }
+
+  return cached
 }
 
 /**
  * Grant or update account-level once-and-done Work consent.
+ * When `input.resumePlan` is set (resuming one paused plan), inspects fresh server state first so
+ * `alsoWhenScheduled` is preserved verbatim and a revoked (`state !== 'on'`) account is refused.
  * Routes the receipt through monotonic reconciliation; preserves last known record on error.
  */
 export async function grantWorkAccountConsent(
@@ -275,7 +422,14 @@ export async function grantWorkAccountConsent(
   }
 
   try {
-    const raw = await bridge.setAccountConsent(validated)
+    let payload: WorkAccountConsentSetInput = validated
+
+    if (validated.resumePlan) {
+      const live = await resolveSinglePlanResumeConsent(bridge, epoch)
+      payload = { alsoWhenScheduled: live.alsoWhenScheduled, resumePlan: validated.resumePlan }
+    }
+
+    const raw = await bridge.setAccountConsent(payload)
 
     if (epoch !== accountEpoch) {
       throw new Error('work_account_changed')
@@ -302,7 +456,12 @@ export async function grantWorkAccountConsent(
   } catch (error) {
     if (
       epoch === accountEpoch &&
-      !(error instanceof Error && (error.message === 'work_account_changed' || error.message === 'work_consent_stale'))
+      !(
+        error instanceof Error &&
+        (error.message === 'work_account_changed' ||
+          error.message === 'work_consent_stale' ||
+          error.message === 'work_consent_revoked')
+      )
     ) {
       recordWorkAccountConsentError(error, epoch)
     }
@@ -364,9 +523,10 @@ export async function revokeWorkAccountConsent(
 
 /**
  * Complete a pending Work relay selection returned by `selectRelay` (`needsConsent: true`,
- * `pendingSelection`) after the user explicitly clicks "Allow & use {Model}":
- * 1. Grants account consent (or resumes the paused plan while preserving `alsoWhenScheduled` when
- *    account consent is already `on`).
+ * `pendingSelection`) after the user explicitly clicks "Allow & use {Model}" or "Turn {Plan} back on":
+ * 1. When resuming one paused plan (`resumePlan`), inspects fresh server state via
+ *    `grantWorkAccountConsent`, preserves `server.alsoWhenScheduled` verbatim, and refuses if the
+ *    account was revoked (`state !== 'on'`).
  * 2. Validates the server receipt satisfies `pending.plan`.
  * 3. Replays `selectRelay` to persist the pending selection and verifies it settled without
  *    `needsConsent`.
@@ -382,15 +542,14 @@ export async function completePendingRelaySelection(
   const bridge = options.bridge ?? defaultWorkBridge()
   const current = $workAccountConsent.get().record
   const isResume = Boolean(options.resumePlan || (current?.state === 'on' && current.pausedPlans.includes(pending.plan)))
-  const alsoWhenScheduled =
-    options.alsoWhenScheduled !== undefined
-      ? options.alsoWhenScheduled
-      : isResume && current?.state === 'on'
-        ? current.alsoWhenScheduled
-        : true
 
   const record = await grantWorkAccountConsent(
-    isResume ? { alsoWhenScheduled, resumePlan: pending.plan } : { alsoWhenScheduled },
+    isResume
+      ? {
+          alsoWhenScheduled: current?.state === 'on' ? current.alsoWhenScheduled : false,
+          resumePlan: pending.plan
+        }
+      : { alsoWhenScheduled: options.alsoWhenScheduled ?? true },
     bridge
   )
 
@@ -415,7 +574,9 @@ export async function completePendingRelaySelection(
 /** Drop the departing account's consent state and cancel in-flight read/write attribution. */
 export function resetWorkAccountConsent(): void {
   accountEpoch += 1
-  mutationSequence += 1
+  operationSequence = 0
+  lastWriteSeq = 0
+  lastAcceptedReadSeq = 0
   accountConsentReading = undefined
   $workAccountConsent.set(INITIAL_WORK_ACCOUNT_CONSENT)
 }

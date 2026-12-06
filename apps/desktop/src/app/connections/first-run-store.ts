@@ -25,6 +25,7 @@ import { WORK_RELAY_PLANS, type WorkRelayPlan, type WorkRelaySelection } from '.
 import { captureFirstRunAccount, resetFirstRunAsk, setFirstRunHasConnectedPlans } from './first-run-controller'
 import {
   $workAccountConsent,
+  beginWorkAccountConsentRead,
   captureWorkAccountConsentEpoch,
   grantAccountPlanUse,
   recordWorkAccountConsentError,
@@ -315,9 +316,8 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
 
     try {
       if (work.readAccountConsent) {
-        const epoch = captureWorkAccountConsentEpoch()
-
         if (!accountConsentLoaded) {
+          const { epoch, readSeq } = beginWorkAccountConsentRead()
           let rawAccount: unknown
           try {
             rawAccount = await Promise.race([work.readAccountConsent(), superseded])
@@ -335,8 +335,14 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
             throw new Error('work_consent_bad_reply')
           }
 
-          syncWorkAccountConsentRecord(parsed, { epoch, isWrite: false })
-          accountConsent = $workAccountConsent.get().record ?? parsed
+          const accepted = syncWorkAccountConsentRecord(parsed, { epoch, isWrite: false, readSeq })
+          const effective = accepted ?? (epoch === captureWorkAccountConsentEpoch() ? $workAccountConsent.get().record : null)
+
+          if (!effective) {
+            throw new Error('work_consent_stale')
+          }
+
+          accountConsent = effective
           accountConsentLoaded = true
         }
 
@@ -550,6 +556,10 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, s
         const saved = await work.selectRelay(agent.principal, pick.model, pick.plan, undefined, plans.selectionRevision)
 
         if (!sameAccount()) {break}
+        if (saved.needsConsent || saved.pendingSelection) {
+          if (agent === first) {return fallback()}
+          continue
+        }
         selectionSettled = true
         record = { ...record, auto: { ...record.auto, [agent.principal]: { kind: 'plan', plan: pick.plan, model: pick.model, revision: saved.revision } } }
         save()

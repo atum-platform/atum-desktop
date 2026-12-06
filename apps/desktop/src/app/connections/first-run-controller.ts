@@ -2,11 +2,18 @@ import { atom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { AccountConnectionsView } from '../../../shared/account-connections'
-import { type MatrixWorkBridge, parseWorkAccountConsentRecord } from '../../../shared/matrix-work'
+import {
+  type MatrixWorkBridge,
+  parseWorkAccountConsentRecord,
+  type WorkAccountConsentRecord
+} from '../../../shared/matrix-work'
 import { WORK_RELAY_PLANS, type WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
 import {
+  $workAccountConsent,
+  beginWorkAccountConsentRead,
   captureWorkAccountConsentEpoch,
+  hasWorkAccountConsentWriteSince,
   recordWorkAccountConsentError,
   syncWorkAccountConsentRecord
 } from './work-account-consent'
@@ -190,6 +197,23 @@ function knownConnectedPlans(): WorkRelayPlan[] {
   return combined.size > 0 ? [...combined] : [...WORK_RELAY_PLANS]
 }
 
+function classifyFirstRunConsent(record: WorkAccountConsentRecord): 'already_on' | 'revoked' | 'virgin_off' {
+  if (record.state === 'on') {
+    return 'already_on'
+  }
+
+  if (
+    record.revokedAt !== undefined ||
+    record.grantedAt !== undefined ||
+    record.revision !== 0 ||
+    record.pausedPlans.length > 0
+  ) {
+    return 'revoked'
+  }
+
+  return 'virgin_off'
+}
+
 /**
  * Grant account-level Work consent once during explicit onboarding `Sure` confirmation when any
  * AI plan is connected and neither account consent nor any legacy per-plan consent has ever been
@@ -202,7 +226,8 @@ export async function grantFirstRunWorkAccountConsentIfNeeded(
   connectedPlans?: readonly WorkRelayPlan[]
 ): Promise<FirstRunAccountConsentOutcome> {
   const work = bridge ?? (typeof window === 'undefined' ? undefined : window.atumMatrix?.work)
-  const epoch = captureWorkAccountConsentEpoch()
+  const { epoch, readSeq } = beginWorkAccountConsentRead()
+  const staleAccount = () => epoch !== captureWorkAccountConsentEpoch() || (current !== undefined && !current())
 
   if (!work?.readAccountConsent || !work.setAccountConsent) {
     if (bridge !== undefined || (typeof window !== 'undefined' && window.atumMatrix?.work)) {
@@ -215,7 +240,7 @@ export async function grantFirstRunWorkAccountConsentIfNeeded(
   try {
     const raw = await work.readAccountConsent()
 
-    if (current && !current()) {
+    if (staleAccount()) {
       return 'aborted'
     }
 
@@ -227,20 +252,30 @@ export async function grantFirstRunWorkAccountConsentIfNeeded(
       return 'unavailable'
     }
 
-    syncWorkAccountConsentRecord(parsed, { epoch, isWrite: false })
+    const accepted = syncWorkAccountConsentRecord(parsed, { epoch, isWrite: false, readSeq })
 
-    if (parsed.state === 'on') {
-      return 'already_on'
+    if (!accepted) {
+      if (staleAccount()) {
+        return 'aborted'
+      }
+
+      // Stale read rejected (e.g., delayed rev-0 read resolving after a confirmed revoke): inspect
+      // the newer accepted store record and NEVER proceed to write on a rejected stale read.
+      const latest = $workAccountConsent.get().record
+
+      if (!latest) {
+        return 'unavailable'
+      }
+
+      const latestState = classifyFirstRunConsent(latest)
+
+      return latestState === 'virgin_off' ? 'unavailable' : latestState
     }
 
-    // Never auto-grant when account consent was previously granted/revoked or any plan is paused.
-    if (
-      parsed.revokedAt !== undefined ||
-      parsed.grantedAt !== undefined ||
-      parsed.revision !== 0 ||
-      parsed.pausedPlans.length > 0
-    ) {
-      return 'revoked'
+    const state = classifyFirstRunConsent(accepted)
+
+    if (state !== 'virgin_off') {
+      return state
     }
 
     // Also verify no legacy per-plan revoke exists on any connected plan before granting.
@@ -250,7 +285,7 @@ export async function grantFirstRunWorkAccountConsentIfNeeded(
       for (const plan of plansToCheck) {
         const legacy = await work.readPlanConsent(plan)
 
-        if (current && !current()) {
+        if (staleAccount()) {
           return 'aborted'
         }
 
@@ -260,9 +295,31 @@ export async function grantFirstRunWorkAccountConsentIfNeeded(
       }
     }
 
+    // Re-check account epoch, caller guard, and latest store consent right before writing so a
+    // revoke or account switch that arrived during the legacy plan checks aborts the write.
+    if (staleAccount()) {
+      return 'aborted'
+    }
+
+    const beforeWrite = $workAccountConsent.get().record
+
+    if (!beforeWrite) {
+      return 'unavailable'
+    }
+
+    const beforeWriteState = classifyFirstRunConsent(beforeWrite)
+
+    if (beforeWriteState !== 'virgin_off') {
+      return beforeWriteState
+    }
+
+    if (hasWorkAccountConsentWriteSince(epoch, readSeq)) {
+      return 'unavailable'
+    }
+
     const receiptRaw = await work.setAccountConsent({ alsoWhenScheduled: true })
 
-    if (current && !current()) {
+    if (staleAccount()) {
       return 'aborted'
     }
 
@@ -278,7 +335,7 @@ export async function grantFirstRunWorkAccountConsentIfNeeded(
 
     return 'unavailable'
   } catch (error) {
-    if (!current || current()) {
+    if (!staleAccount()) {
       recordWorkAccountConsentError(error, epoch)
     }
 

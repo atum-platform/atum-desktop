@@ -1213,6 +1213,52 @@ describe('WorkSurface: account-level Work consent', () => {
     expect(select).not.toHaveBeenCalled()
   })
 
+  it.each<WorkRelayPlan>(['codex', 'opencode-go'])(
+    'maps concurrent server-side 403 work_consent_required on %s to needsConsent + pendingSelection (P1-6)',
+    async plan => {
+      const { surface, consent, select } = accountHarness(granted, plan)
+      // Pre-check sees `on`, then a concurrent revoke happens before `work_selection_set` runs:
+      // the server's atomic `requireConsent: true` check rejects with HTTP 403 `work_consent_required`.
+      consent.readAccountConsent
+        .mockResolvedValueOnce(granted)
+        .mockResolvedValueOnce(revoked)
+      select.mockRejectedValueOnce(
+        Object.assign(new Error('device_services_403'), { status: 403, code: 'work_consent_required' })
+      )
+
+      await expect(surface.selectRelay(principal, 'test-model', plan, 'high')).resolves.toEqual({
+        provider: 'atum-work',
+        plan,
+        model: 'test-model',
+        effort: 'high',
+        revision: 0,
+        needsConsent: true,
+        consentProblem: 'revoked',
+        pendingSelection: { principal, plan, model: 'test-model', effort: 'high' }
+      })
+      expect(select).toHaveBeenCalledOnce()
+
+      // Also maps a concurrent per-plan pause to `plan_paused`.
+      const paused: WorkAccountConsentRecord = { ...granted, pausedPlans: [plan] }
+      consent.readAccountConsent
+        .mockResolvedValueOnce(granted)
+        .mockResolvedValueOnce(paused)
+      select.mockRejectedValueOnce(
+        Object.assign(new Error('device_services_403'), { status: 403, code: 'work_consent_required' })
+      )
+
+      await expect(surface.selectRelay(principal, 'test-model', plan)).resolves.toEqual({
+        provider: 'atum-work',
+        plan,
+        model: 'test-model',
+        revision: 0,
+        needsConsent: true,
+        consentProblem: 'plan_paused',
+        pendingSelection: { principal, plan, model: 'test-model' }
+      })
+    }
+  )
+
   it('reads, sets, revokes account consent with account fencing and confirmation checks', async () => {
     const { surface, consent } = accountHarness(neverGranted)
 

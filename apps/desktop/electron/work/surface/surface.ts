@@ -228,6 +228,25 @@ export class WorkSurface {
     if (!parts?.relay) {throw new Error('work_relay_unavailable')}
 
     const targetPlan: WorkRelayPlan = plan ?? 'codex'
+    const pendingSelectionResult = (consentProblem: 'revoked' | 'plan_paused' | 'unavailable'): WorkRelaySelection => {
+      const pendingSelection: WorkRelayPendingSelection = {
+        principal,
+        plan: targetPlan,
+        model,
+        ...(effort ? { effort } : {})
+      }
+
+      return {
+        provider: 'atum-work',
+        plan: targetPlan,
+        model,
+        ...(effort ? { effort } : {}),
+        revision: 0,
+        needsConsent: true,
+        consentProblem,
+        pendingSelection
+      }
+    }
 
     // Interactive model/effort picks check consent BEFORE calling `work_selection_set` (required
     // by `0605` for `opencode-go` and any unconsented/paused account) and NEVER silently auto-grant
@@ -245,27 +264,43 @@ export class WorkSurface {
       if (this.parts !== parts) {throw new Error('work_account_changed')}
 
       if (consentOutcome?.needsConsent) {
-        const pendingSelection: WorkRelayPendingSelection = {
-          principal,
-          plan: targetPlan,
-          model,
-          ...(effort ? { effort } : {})
-        }
-
-        return {
-          provider: 'atum-work',
-          plan: targetPlan,
-          model,
-          ...(effort ? { effort } : {}),
-          revision: 0,
-          needsConsent: true,
-          consentProblem: consentOutcome.consentProblem,
-          pendingSelection
-        }
+        return pendingSelectionResult(consentOutcome.consentProblem)
       }
     }
 
-    return parts.relay.select(principal, model, plan, effort, expectedRevision)
+    try {
+      return await parts.relay.select(principal, model, plan, effort, expectedRevision)
+    } catch (error) {
+      if (this.parts !== parts) {throw new Error('work_account_changed')}
+
+      if (expectedRevision !== undefined) {throw error}
+
+      const explicitConsentError = isExplicitWorkConsentRequiredError(error)
+      const http403 = isHttp403Error(error)
+
+      if (!explicitConsentError && !http403) {throw error}
+
+      if (parts.consent) {
+        const rechecked = await this.serializeConsent(() => this.checkRelayConsentBeforeSelect(parts, targetPlan))
+          .catch((recheckError: unknown): { needsConsent: true; consentProblem: 'revoked' | 'unavailable' } => {
+            if (recheckError instanceof Error && recheckError.message === 'work_account_changed') {throw recheckError}
+
+            return { needsConsent: true, consentProblem: explicitConsentError ? 'revoked' : 'unavailable' }
+          })
+
+        if (this.parts !== parts) {throw new Error('work_account_changed')}
+
+        if (rechecked?.needsConsent) {
+          return pendingSelectionResult(rechecked.consentProblem)
+        }
+      }
+
+      if (explicitConsentError) {
+        return pendingSelectionResult('revoked')
+      }
+
+      throw error
+    }
   }
 
   async retry(): Promise<void> {
@@ -891,4 +926,16 @@ export class WorkSurface {
   private publish(): void {
     this.options.publish(this.projection())
   }
+}
+
+function isExplicitWorkConsentRequiredError(error: unknown): boolean {
+  if (!(error instanceof Error)) {return false}
+
+  return ('code' in error && error.code === 'work_consent_required') || error.message === 'work_consent_required'
+}
+
+function isHttp403Error(error: unknown): boolean {
+  if (!(error instanceof Error)) {return false}
+
+  return ('status' in error && error.status === 403) || /\bdevice_services_403\b/.test(error.message)
 }

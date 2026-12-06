@@ -3,7 +3,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   $workAccountConsent,
+  beginWorkAccountConsentRead,
   captureWorkAccountConsentEpoch,
+  recordWorkAccountConsentError,
   syncWorkAccountConsentRecord
 } from '@/app/connections/store'
 
@@ -30,7 +32,7 @@ export interface WorkConsentAskMessage {
   workConsentRequired?: WorkConsentRequiredAsk
 }
 
-export type WorkConsentAskBridge = Partial<Pick<MatrixWorkBridge, 'setAccountConsent'>>
+export type WorkConsentAskBridge = Partial<Pick<MatrixWorkBridge, 'readAccountConsent' | 'setAccountConsent'>>
 
 export interface UseWorkConsentAskInput {
   room: WorkConsentAskRoomContext | null | undefined
@@ -248,11 +250,65 @@ export function useWorkConsentAsk({
 
     const attempt = ++attemptRef.current
     const epoch = captureWorkAccountConsentEpoch()
-    const payload = workConsentRequiredSetInput(current.ask, $workAccountConsent.get().record)
     setPhase('submitting')
     setError(null)
 
     try {
+      let payload = workConsentRequiredSetInput(current.ask, $workAccountConsent.get().record)
+
+      if (current.ask.scope === 'plan_paused') {
+        let liveRecord = $workAccountConsent.get().record
+
+        if (work.readAccountConsent) {
+          const read = beginWorkAccountConsentRead()
+          const rawLive = await work.readAccountConsent()
+
+          if (!mountedRef.current || attemptRef.current !== attempt || activeRef.current?.signal !== current.signal) {
+            return false
+          }
+
+          if (epoch !== captureWorkAccountConsentEpoch()) {
+            setPhase('error')
+            setError('work_account_changed')
+
+            return false
+          }
+
+          const parsedLive = parseWorkAccountConsentRecord(rawLive)
+
+          if (!parsedLive) {
+            recordWorkAccountConsentError('work_consent_bad_reply', epoch)
+            setPhase('error')
+            setError('work_consent_bad_reply')
+
+            return false
+          }
+
+          const acceptedLive = syncWorkAccountConsentRecord(parsedLive, {
+            epoch,
+            isWrite: false,
+            readSeq: read.readSeq
+          })
+          liveRecord = acceptedLive ?? (epoch === captureWorkAccountConsentEpoch() ? $workAccountConsent.get().record : null)
+        }
+
+        payload = workConsentRequiredSetInput(current.ask, liveRecord)
+
+        if (!payload) {
+          setPhase('error')
+          setError(liveRecord?.state === 'off' ? 'work_consent_revoked' : 'work_consent_unavailable')
+
+          return false
+        }
+      }
+
+      if (!payload) {
+        setPhase('error')
+        setError('work_consent_unavailable')
+
+        return false
+      }
+
       const raw = await work.setAccountConsent(payload)
 
       if (!mountedRef.current || attemptRef.current !== attempt || activeRef.current?.signal !== current.signal) {

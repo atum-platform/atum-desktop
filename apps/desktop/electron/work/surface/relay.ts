@@ -136,7 +136,7 @@ export function createOwnerRelay(
 
       const write = async (revision: number, deviceServiceId?: string | null) => {
         const saved = WorkRelaySelectionSchema.parse(await call('work_selection_set', {
-          agentPrincipal: principal, expectedRevision: revision,
+          agentPrincipal: principal, expectedRevision: revision, requireConsent: true,
           selection: { provider: 'atum-work', plan, model, ...(effort ? { effort } : {}),
             ...(deviceServiceId === undefined ? {} : { deviceServiceId }) }
         }))

@@ -9,7 +9,7 @@ const codex = { provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-astra' }
 const read = { operation: 'work_selection_read', agentPrincipal: principal }
 
 const write = (expectedRevision: number) => ({
-  operation: 'work_selection_set', agentPrincipal: principal, expectedRevision, selection: codex
+  operation: 'work_selection_set', agentPrincipal: principal, expectedRevision, requireConsent: true, selection: codex
 })
 
 const NOW = 1_800_000_000_000
@@ -191,13 +191,33 @@ describe('owner plan selection', () => {
     expect(requests()).toEqual([read])
   })
 
-  it('does not retry a denied selection', async () => {
+  it('does not retry a denied selection and preserves structured work_consent_required code on 403 (P1-6)', async () => {
     const { relay, requests } = ownerRelay([
       Response.json({ revision: 0, selection: null }), new Response(null, { status: 403 })
     ])
 
     await expect(relay.select(principal, codex.model)).rejects.toMatchObject({ status: 403 })
     expect(requests()).toEqual([read, write(0)])
+
+    const goDenied = ownerRelay([
+      Response.json({ revision: 0, selection: null }),
+      Response.json({ error: 'work_consent_required' }, { status: 403 })
+    ])
+
+    await expect(goDenied.relay.select(principal, 'deepseek-v4.1-flash', 'opencode-go')).rejects.toMatchObject({
+      status: 403,
+      code: 'work_consent_required'
+    })
+    expect(goDenied.requests()).toEqual([
+      read,
+      {
+        operation: 'work_selection_set',
+        agentPrincipal: principal,
+        expectedRevision: 0,
+        requireConsent: true,
+        selection: { provider: 'atum-work', plan: 'opencode-go', model: 'deepseek-v4.1-flash' }
+      }
+    ])
   })
 })
 

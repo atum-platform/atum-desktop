@@ -11,34 +11,46 @@ import { connectedAccountPlans, setFirstRunAccountHasConnectedPlans } from './fi
 import { accountPlanRow } from './view'
 import {
   $workAccountConsent,
+  beginWorkAccountConsentRead,
   captureWorkAccountConsentEpoch,
   type CompletePendingRelayBridge,
   type CompletePendingRelayResult,
   completePendingRelaySelection,
   grantWorkAccountConsent,
+  hasWorkAccountConsentWriteSince,
+  noteWorkAccountConsentMutation,
+  type PauseWorkPlanBridge,
+  pauseWorkPlanConsent,
   recordWorkAccountConsentError,
   refreshWorkAccountConsent,
   resetWorkAccountConsent,
   revokeWorkAccountConsent,
   syncWorkAccountConsentRecord,
   type WorkAccountConsentBridge,
+  type WorkAccountConsentReadToken,
   type WorkAccountConsentState,
   type WorkAccountConsentStatus
 } from './work-account-consent'
 
 export {
   $workAccountConsent,
+  beginWorkAccountConsentRead,
   captureWorkAccountConsentEpoch,
   type CompletePendingRelayBridge,
   type CompletePendingRelayResult,
   completePendingRelaySelection,
   grantWorkAccountConsent,
+  hasWorkAccountConsentWriteSince,
+  noteWorkAccountConsentMutation,
+  type PauseWorkPlanBridge,
+  pauseWorkPlanConsent,
   recordWorkAccountConsentError,
   refreshWorkAccountConsent,
   resetWorkAccountConsent,
   revokeWorkAccountConsent,
   syncWorkAccountConsentRecord,
   type WorkAccountConsentBridge,
+  type WorkAccountConsentReadToken,
   type WorkAccountConsentState,
   type WorkAccountConsentStatus
 }
@@ -58,6 +70,11 @@ $accountConnections.listen(view => {
 export interface AccountConnectRequest {
   plan: AccountPlan
   mode?: 'connect' | 'allow'
+  /**
+   * True when signing in should NOT grant or modify account-level Work consent (e.g., an already-on
+   * skipped sheet or an undisclosed onboarding plan row).
+   */
+  skipConsentGrant?: boolean
 }
 
 export const $accountConnect = atom<AccountConnectRequest | null>(null)
@@ -121,8 +138,16 @@ export function loadAccountConnections(bridge: Partial<Pick<MatrixWorkBridge, 'r
 }
 
 /** Every Connect in Atum lands here: Settings, the picker's rail and its greyed rows, the assistant card, onboarding. */
-export function openAccountConnect(plan: AccountPlan, mode: AccountConnectRequest['mode'] = 'connect'): void {
-  $accountConnect.set({ plan, mode })
+export function openAccountConnect(
+  plan: AccountPlan,
+  mode: AccountConnectRequest['mode'] = 'connect',
+  options?: { skipConsentGrant?: boolean }
+): void {
+  $accountConnect.set({
+    plan,
+    mode,
+    ...(options?.skipConsentGrant ? { skipConsentGrant: true } : {})
+  })
 }
 
 export function closeAccountConnect(): void {
@@ -138,7 +163,7 @@ export function closeAccountConnect(): void {
  */
 export async function grantAccountPlanUse(
   bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'> &
-    Partial<Pick<MatrixWorkBridge, 'setAccountConsent'>>,
+    Partial<Pick<MatrixWorkBridge, 'readAccountConsent' | 'setAccountConsent'>>,
   plan: WorkRelayPlan,
   knownConsent?: Awaited<ReturnType<ConnectionsBridge['readPlanConsent']>>,
   current?: () => boolean,
@@ -151,11 +176,20 @@ export async function grantAccountPlanUse(
       const owner = ownerGeneration
       const epoch = captureWorkAccountConsentEpoch()
       const existing = $workAccountConsent.get().record
-      const paused = Boolean(existing?.pausedPlans.includes(plan))
-      const alsoWhenScheduled = paused && existing?.state === 'on' ? existing.alsoWhenScheduled : true
-      const raw = await bridge.setAccountConsent(
-        paused ? { alsoWhenScheduled, resumePlan: plan } : { alsoWhenScheduled }
-      )
+      const paused = Boolean(existing?.state === 'on' && existing.pausedPlans.includes(plan))
+
+      if (paused) {
+        const record = await grantWorkAccountConsent(
+          { alsoWhenScheduled: existing!.alsoWhenScheduled, resumePlan: plan },
+          bridge
+        )
+
+        if (owner !== ownerGeneration || (current && !current())) {return false}
+
+        return record.state === 'on' && !record.pausedPlans.includes(plan)
+      }
+
+      const raw = await bridge.setAccountConsent({ alsoWhenScheduled: true })
 
       if (owner !== ownerGeneration || (current && !current())) {return false}
 
@@ -258,22 +292,34 @@ export async function continueAccountConnect(
   }
 
   const epoch = captureWorkAccountConsentEpoch()
-  const skipConsentGrant = options.skipConsentGrant === true
+  const stale = () => !current() || epoch !== captureWorkAccountConsentEpoch()
+  const skipConsentGrant = options.skipConsentGrant === true || request.skipConsentGrant === true
   const initialAcceptedRevision =
     options.acceptedConsentRevision !== undefined
       ? options.acceptedConsentRevision
       : ($workAccountConsent.get().record?.revision ?? null)
 
   // Capture the tap-time revision from the server if the sheet opened before `$workAccountConsent` loaded.
-  const baselineConsentRead =
+  const baselineRead =
     !skipConsentGrant && initialAcceptedRevision === null && request.mode !== 'allow' && bridge.readAccountConsent
+      ? beginWorkAccountConsentRead()
+      : undefined
+
+  const baselineConsentRead =
+    baselineRead && bridge.readAccountConsent
       ? bridge.readAccountConsent().then(
           raw => {
             const parsed = parseWorkAccountConsentRecord(raw)
 
-            if (parsed) {syncWorkAccountConsentRecord(parsed, { epoch, isWrite: false })}
+            if (!parsed) {return null}
 
-            return parsed
+            const accepted = syncWorkAccountConsentRecord(parsed, {
+              epoch: baselineRead.epoch,
+              isWrite: false,
+              readSeq: baselineRead.readSeq
+            })
+
+            return accepted ?? (baselineRead.epoch === captureWorkAccountConsentEpoch() ? $workAccountConsent.get().record : null)
           },
           () => null
         )
@@ -281,20 +327,21 @@ export async function continueAccountConnect(
 
   const finishGrant = async () => {
     if (skipConsentGrant) {
-      if (current()) {finish(request.plan, 'done')}
+      if (!stale()) {finish(request.plan, 'done')}
 
       return
     }
 
     // Verify the latest server consent state before writing so an already-on chats-only account is
-    // never expanded and an explicit mid-sign-in revoke is never undone.
+    // never expanded and an explicit mid-sign-in revoke (even against a stale read) is never undone.
     if (bridge.readAccountConsent && bridge.setAccountConsent) {
       try {
         const baseline = baselineConsentRead ? await baselineConsentRead : null
         const acceptedRevision = initialAcceptedRevision ?? baseline?.revision ?? null
+        const freshRead = beginWorkAccountConsentRead()
         const rawFresh = await bridge.readAccountConsent()
 
-        if (!current()) {return}
+        if (stale()) {return}
 
         const fresh = parseWorkAccountConsentRecord(rawFresh)
 
@@ -305,28 +352,72 @@ export async function continueAccountConnect(
           return
         }
 
-        syncWorkAccountConsentRecord(fresh, { epoch, isWrite: false })
+        const accepted = syncWorkAccountConsentRecord(fresh, {
+          epoch,
+          isWrite: false,
+          readSeq: freshRead.readSeq
+        })
+        const effective = accepted ?? (epoch === captureWorkAccountConsentEpoch() ? $workAccountConsent.get().record : null)
+
+        if (!effective) {
+          finish(request.plan, 'failed')
+
+          return
+        }
 
         // Already covered (e.g., enabled on another device or chats-only): never overwrite/expand.
-        if (fresh.state === 'on' && !fresh.pausedPlans.includes(request.plan)) {
+        if (effective.state === 'on' && !effective.pausedPlans.includes(request.plan)) {
           finish(request.plan, 'done')
 
           return
         }
 
-        // Explicitly revoked AFTER the user clicked Continue: honor the newer revoke!
+        // Explicitly revoked AFTER the user clicked Continue (or a concurrent revoke rejected our
+        // stale read): honor the newer revoke and never overwrite it!
         if (
-          acceptedRevision !== null &&
-          fresh.revision !== acceptedRevision &&
-          fresh.state === 'off' &&
-          fresh.revokedAt !== undefined
+          effective.state === 'off' &&
+          effective.revokedAt !== undefined &&
+          (accepted === null || (acceptedRevision !== null && effective.revision !== acceptedRevision))
         ) {
           finish(request.plan, 'done')
 
           return
         }
+
+        // If our fresh read was rejected as stale and the store isn't holding a live paused-plan
+        // account we can safely resume, fail closed rather than writing on a stale read.
+        if (accepted === null && !(effective.state === 'on' && effective.pausedPlans.includes(request.plan))) {
+          finish(request.plan, 'failed')
+
+          return
+        }
+
+        // Re-verify right before invoking `grantAccountPlanUse` in case a newer write landed.
+        if (stale()) {return}
+
+        const beforeWrite = $workAccountConsent.get().record
+
+        if (beforeWrite) {
+          if (beforeWrite.state === 'on' && !beforeWrite.pausedPlans.includes(request.plan)) {
+            finish(request.plan, 'done')
+
+            return
+          }
+
+          if (
+            beforeWrite.state === 'off' &&
+            beforeWrite.revokedAt !== undefined &&
+            (acceptedRevision === null
+              ? hasWorkAccountConsentWriteSince(epoch, freshRead.readSeq)
+              : beforeWrite.revision !== acceptedRevision)
+          ) {
+            finish(request.plan, 'done')
+
+            return
+          }
+        }
       } catch (error) {
-        if (current()) {
+        if (!stale()) {
           recordWorkAccountConsentError(error, epoch)
           finish(request.plan, 'failed')
         }
@@ -335,8 +426,8 @@ export async function continueAccountConnect(
       }
     }
 
-    const granted = await grantAccountPlanUse(bridge, request.plan, undefined, current)
-    if (current()) {finish(request.plan, granted ? 'done' : 'failed')}
+    const granted = await grantAccountPlanUse(bridge, request.plan, undefined, () => !stale())
+    if (!stale()) {finish(request.plan, granted ? 'done' : 'failed')}
   }
 
   if (request.mode === 'allow') {
