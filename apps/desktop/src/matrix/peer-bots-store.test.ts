@@ -308,4 +308,106 @@ describe('peer-bots-store (MSG-SLICE-5)', () => {
       room: incomingPendingRoom
     })
   })
+
+  it('invalidates pre-mutation in-flight list requests and discards stale rev-1 responses after revoke', async () => {
+    const activeRev1: MatrixPeerBotRoom = {
+      ...incomingPendingRoom,
+      state: 'active',
+      myState: 'active',
+      revision: 1,
+      activatedAt: '2026-12-05T06:00:00Z'
+    }
+
+    const revokedRev2: MatrixPeerBotRoom = {
+      ...activeRev1,
+      state: 'revoked',
+      myState: 'revoked',
+      revision: 2,
+      revokedAt: '2026-12-05T07:00:00Z'
+    }
+
+    let resolveStaleList!: (response: MatrixPeerBotResponse) => void
+    let resolveFreshList!: (response: MatrixPeerBotResponse) => void
+
+    const request = vi
+      .fn<MatrixPeerBotBridge['request']>()
+      // 1) Initial load seeds active rev-1 room
+      .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [activeRev1] } })
+      // 2) Background list refresh starts while room is still active (rev 1)
+      .mockImplementationOnce(
+        () =>
+          new Promise<MatrixPeerBotResponse>(resolve => {
+            resolveStaleList = resolve
+          })
+      )
+      // 3) Revoke succeeds -> rev 2 revoked
+      .mockResolvedValueOnce({
+        ok: true,
+        value: {
+          kind: 'revoke',
+          revoked: {
+            room: activeRev1.room,
+            state: 'revoked',
+            revision: 2,
+            myState: 'revoked',
+            peerState: 'active'
+          }
+        }
+      })
+      // 4) Post-revoke refresh MUST start a NEW request instead of reusing the stale in-flight list
+      .mockImplementationOnce(
+        () =>
+          new Promise<MatrixPeerBotResponse>(resolve => {
+            resolveFreshList = resolve
+          })
+      )
+
+    const bridge: MatrixPeerBotBridge = { request }
+    bindMatrixPeerBotsOwner(OWNER)
+
+    await loadMatrixPeerBots(ASSISTANT_ID, bridge)
+
+    // Start background refresh while room is still active (rev 1)
+    const staleRefresh = loadMatrixPeerBots(ASSISTANT_ID, bridge, { background: true })
+    expect(request).toHaveBeenCalledTimes(2)
+
+    // Revoke succeeds while the pre-mutation list request is still in flight
+    const revokeResult = await revokeMatrixPeerBotRoom(
+      { action: 'revoke', assistantId: ASSISTANT_ID, roomId: activeRev1.room, leaveRoom: true },
+      bridge
+    )
+
+    expect(revokeResult.ok).toBe(true)
+
+    // Post-revoke refresh started a brand new list request (call #4), NOT reusing call #2
+    expect(request).toHaveBeenCalledTimes(4)
+    expect(request.mock.calls[3][0]).toEqual({ action: 'list', assistantId: ASSISTANT_ID })
+
+    // Stale rev-1 list response resolves late -> MUST be discarded; room stays revoked (rev 2)
+    resolveStaleList({ ok: true, value: { kind: 'list', rooms: [activeRev1] } })
+    await staleRefresh
+
+    const afterStale = $matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list
+    expect(afterStale?.status).toBe('ready')
+
+    if (afterStale?.status === 'ready') {
+      expect(afterStale.grouped.active).toEqual([])
+      expect(afterStale.grouped.revoked).toHaveLength(1)
+      expect(afterStale.grouped.revoked[0]?.state).toBe('revoked')
+      expect(afterStale.grouped.revoked[0]?.revision).toBe(2)
+    }
+
+    // Fresh post-revoke list response resolves -> confirmed rev-2 revoked state persists
+    resolveFreshList({ ok: true, value: { kind: 'list', rooms: [revokedRev2] } })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const afterFresh = $matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list
+    expect(afterFresh?.status).toBe('ready')
+
+    if (afterFresh?.status === 'ready') {
+      expect(afterFresh.grouped.active).toEqual([])
+      expect(afterFresh.grouped.revoked).toEqual([revokedRev2])
+    }
+  })
 })

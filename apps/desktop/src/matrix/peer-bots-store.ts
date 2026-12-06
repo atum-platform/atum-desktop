@@ -95,8 +95,21 @@ let bridgeOverride: MatrixPeerBotBridge | undefined
 let uuidGenerator: () => string = () => globalThis.crypto.randomUUID()
 
 const inFlightLists = new Map<string, Promise<MatrixPeerBotResponse>>()
+const mutationEpochs = new Map<string, number>()
 const inFlightProposes = new Set<string>()
 const inFlightRoomActions = new Set<string>()
+
+function mutationEpochFor(assistantId: string): number {
+  return mutationEpochs.get(assistantId) ?? 0
+}
+
+function bumpMutationEpoch(generation: number, assistantId: string): number {
+  const next = mutationEpochFor(assistantId) + 1
+  mutationEpochs.set(assistantId, next)
+  inFlightLists.delete(`${generation}:${assistantId}`)
+
+  return next
+}
 
 function defaultBridge(): MatrixPeerBotBridge | undefined {
   if (bridgeOverride) {
@@ -121,6 +134,7 @@ function resetStore(owner: string, deviceId: string, handleGeneration: number): 
   generationCounter += 1
   handleGenerationSeen = handleGeneration
   inFlightLists.clear()
+  mutationEpochs.clear()
   inFlightProposes.clear()
   inFlightRoomActions.clear()
   $matrixPeerBots.set({
@@ -271,6 +285,7 @@ export async function loadMatrixPeerBots(
   }
 
   const generation = state.generation
+  const capturedMutationEpoch = mutationEpochFor(assistantId)
   const identity = identityForState(state)
   const prevList = sliceFor(state, assistantId).list
   const prevRooms = existingRoomsOf(prevList)
@@ -293,7 +308,10 @@ export async function loadMatrixPeerBots(
   const pending = resolvedBridge
     .request({ action: 'list', assistantId }, identity)
     .then(result => {
-      if ($matrixPeerBots.get().generation !== generation) {
+      if (
+        $matrixPeerBots.get().generation !== generation ||
+        mutationEpochFor(assistantId) !== capturedMutationEpoch
+      ) {
         return result
       }
 
@@ -344,7 +362,11 @@ export async function loadMatrixPeerBots(
     .catch((): MatrixPeerBotResponse => {
       const fallback: MatrixPeerBotResponse = { ok: false, code: 'unavailable' }
 
-      if ($matrixPeerBots.get().generation === generation && !(options?.preserveReadyOnError && prevList.status === 'ready')) {
+      if (
+        $matrixPeerBots.get().generation === generation &&
+        mutationEpochFor(assistantId) === capturedMutationEpoch &&
+        !(options?.preserveReadyOnError && prevList.status === 'ready')
+      ) {
         updateSlice(generation, assistantId, slice => ({
           ...slice,
           list: {
@@ -429,6 +451,7 @@ export async function proposeMatrixPeerBotRoom(
 
     if (result.ok && result.value.kind === 'propose') {
       const created = result.value.room
+      bumpMutationEpoch(generation, input.assistantId)
       updateSlice(generation, input.assistantId, slice => {
         const nextRooms = upsertPeerBotRoom(existingRoomsOf(slice.list), created)
 
@@ -449,6 +472,10 @@ export async function proposeMatrixPeerBotRoom(
     }
 
     if (!result.ok) {
+      if (result.code === 'disabled') {
+        bumpMutationEpoch(generation, input.assistantId)
+      }
+
       updateSlice(generation, input.assistantId, slice => ({
         ...slice,
         ...(result.code === 'disabled' ? { list: { status: 'disabled' as const } } : {}),
@@ -533,6 +560,7 @@ export async function acceptMatrixPeerBotRoom(
 
     if (result.ok && result.value.kind === 'accept') {
       const accepted = result.value.room
+      bumpMutationEpoch(generation, input.assistantId)
       updateSlice(generation, input.assistantId, slice => {
         const nextRooms = upsertPeerBotRoom(existingRoomsOf(slice.list), accepted)
 
@@ -556,6 +584,10 @@ export async function acceptMatrixPeerBotRoom(
     }
 
     if (!result.ok) {
+      if (result.code === 'disabled') {
+        bumpMutationEpoch(generation, input.assistantId)
+      }
+
       updateSlice(generation, input.assistantId, slice => ({
         ...slice,
         ...(result.code === 'disabled' ? { list: { status: 'disabled' as const } } : {}),
@@ -649,6 +681,7 @@ export async function revokeMatrixPeerBotRoom(
 
     if (result.ok && result.value.kind === 'revoke') {
       const revoked = result.value.revoked
+      bumpMutationEpoch(generation, input.assistantId)
       updateSlice(generation, input.assistantId, slice => {
         const updatedRooms = applyRevokedRoom(existingRoomsOf(slice.list), revoked)
 
@@ -676,6 +709,10 @@ export async function revokeMatrixPeerBotRoom(
     }
 
     if (!result.ok) {
+      if (result.code === 'disabled') {
+        bumpMutationEpoch(generation, input.assistantId)
+      }
+
       updateSlice(generation, input.assistantId, slice => ({
         ...slice,
         ...(result.code === 'disabled' ? { list: { status: 'disabled' as const } } : {}),
