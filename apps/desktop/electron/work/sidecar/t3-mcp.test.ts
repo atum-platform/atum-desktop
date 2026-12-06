@@ -690,3 +690,58 @@ it('restores an acknowledged publication until the native session expires', asyn
   advance(31 * DAY)
   expect(reopened.isPublished(store, deviceServiceId)).toBe(false)
 })
+
+it('R2 P1-4: wake/resetBackoff never joins or accepts a pre-suspend probe resolving after reset', async () => {
+  const { target, newPublication } = fixture()
+  const publication = newPublication()
+
+  // First establish a published tunnel so subsequent refreshes go straight to probing it.
+  await publication.refresh(target)
+  expect(publication.lastTunnelProbe(target.deviceServiceId)?.ok).toBe(true)
+
+  // Replace the probe transport with a controllable deferred for the pre-suspend probe.
+  let releasePreSuspendProbe!: () => void
+  let mcpProbeCalls = 0
+  const preSuspendGate = new Promise<void>(resolve => { releasePreSuspendProbe = resolve })
+  const baseRequest = (publication as unknown as { request: typeof fetch }).request
+  ;(publication as unknown as { request: typeof fetch }).request = async (input, init) => {
+    const url = new URL(String(input))
+
+    if (url.pathname === '/mcp') {
+      mcpProbeCalls += 1
+      const callNum = mcpProbeCalls
+
+      if (callNum === 1) {
+        // Pre-suspend probe hangs past resetBackoff and ignores abort to simulate a late response.
+        await preSuspendGate
+
+        return Response.json({ jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2026-07-28'] } })
+      }
+
+      // Post-wake probe succeeds cleanly.
+      return Response.json({ jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2026-07-28'] } })
+    }
+
+    return baseRequest(input, init)
+  }
+
+  // Start a pre-suspend refresh whose /mcp probe is in flight.
+  const preSuspendRefresh = publication.refresh(target)
+  await vi.waitFor(() => expect(mcpProbeCalls).toBe(1))
+
+  // Suspend / wake resets backoff and advances probeEpoch.
+  const epochBefore = publication.currentProbeEpoch()
+  publication.resetBackoff(target.accountKey)
+  expect(publication.currentProbeEpoch()).toBe(epochBefore + 1)
+  expect(publication.lastTunnelProbe(target.deviceServiceId)).toBeUndefined()
+
+  // Resolve the stale pre-suspend probe AFTER resetBackoff: it MUST NOT populate lastTunnelProbe!
+  releasePreSuspendProbe()
+  await preSuspendRefresh
+  expect(publication.lastTunnelProbe(target.deviceServiceId)).toBeUndefined()
+
+  // Now post-wake refresh launches a brand-new probe (#2) and populates lastTunnelProbe cleanly!
+  await publication.refresh(target)
+  expect(mcpProbeCalls).toBe(2)
+  expect(publication.lastTunnelProbe(target.deviceServiceId)?.ok).toBe(true)
+})

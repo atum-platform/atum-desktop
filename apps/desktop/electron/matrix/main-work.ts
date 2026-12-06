@@ -721,6 +721,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
     const store = mcpStore(active)
     const wasPublished = t3Mcp.isPublished(store, deviceServiceId)
+    const probeEpoch = t3Mcp.currentProbeEpoch()
     void t3Mcp.refresh({
       ...mcpCustody(active),
       deviceServiceId, workOrigin: running.origin, current,
@@ -729,6 +730,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       useLoopbackSessions: hasVerifiedBootstrapAuth(running),
       assertion: () => deps.connectAssertion?.() ?? Promise.reject(new Error('work_connect_unavailable'))
     }).finally(() => {
+      if (t3Mcp.currentProbeEpoch() !== probeEpoch) {return}
+
       const nowPublished = t3Mcp.isPublished(store, deviceServiceId)
 
       if (current() && nowPublished && !sleeping) {

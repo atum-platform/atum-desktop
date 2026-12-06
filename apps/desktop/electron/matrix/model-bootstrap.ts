@@ -145,7 +145,7 @@ export class MatrixModelBootstrapCoordinator {
   private lastSuccessAt = 0
   private unsupported = false
   private inflight?: { epoch: number; promise: Promise<void> }
-  private snapshot?: { owner: ModelBootstrapScope; bootstrap: AgentModelBootstrap; etag?: string }
+  private snapshot?: { owner: ModelBootstrapScope; epoch: number; bootstrap: AgentModelBootstrap; etag?: string }
   private lastError?: string
 
   constructor(private readonly options: MatrixModelBootstrapOptions) {}
@@ -197,55 +197,69 @@ export class MatrixModelBootstrapCoordinator {
     }
 
     const initiatingGeneration = this.generation
-    const now = this.options.now?.() ?? Date.now()
 
-    if (
-      !force &&
-      this.snapshot &&
-      sameScope(this.snapshot.owner, scope) &&
-      this.lastSuccessAt > 0 &&
-      now - this.lastSuccessAt < MODEL_BOOTSTRAP_TTL_MS &&
-      !this.lastError
-    ) {
-      return {
-        status: 'ok',
-        bootstrap: this.snapshot.bootstrap,
-        ...(this.snapshot.etag ? { etag: this.snapshot.etag } : {})
-      }
-    }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const targetEpoch = this.invalidationEpoch
+      const now = this.options.now?.() ?? Date.now()
+      const shouldForce = force || attempt > 0
 
-    await this.refresh(force)
-
-    if (initiatingGeneration !== this.generation || !sameScope(scope, this.owner) || !sameScope(scope, this.options.scope())) {
-      return { status: 'inactive' }
-    }
-
-    if (this.unsupported) {
-      return { status: 'fallback' }
-    }
-
-    if (this.lastError) {
-      if (this.snapshot && sameScope(this.snapshot.owner, scope)) {
+      if (
+        !shouldForce &&
+        this.snapshot &&
+        sameScope(this.snapshot.owner, scope) &&
+        this.snapshot.epoch === targetEpoch &&
+        this.lastSuccessAt > 0 &&
+        now - this.lastSuccessAt < MODEL_BOOTSTRAP_TTL_MS &&
+        !this.lastError
+      ) {
         return {
-          status: 'stale_cached',
+          status: 'ok',
           bootstrap: this.snapshot.bootstrap,
-          ...(this.snapshot.etag ? { etag: this.snapshot.etag } : {}),
-          errorCode: this.lastError
+          ...(this.snapshot.etag ? { etag: this.snapshot.etag } : {})
         }
       }
 
-      return { status: 'error', errorCode: this.lastError }
-    }
+      await this.refresh(shouldForce)
 
-    if (this.snapshot && sameScope(this.snapshot.owner, scope)) {
-      return {
-        status: 'ok',
-        bootstrap: this.snapshot.bootstrap,
-        ...(this.snapshot.etag ? { etag: this.snapshot.etag } : {})
+      if (initiatingGeneration !== this.generation || !sameScope(scope, this.owner) || !sameScope(scope, this.options.scope())) {
+        return { status: 'inactive' }
       }
+
+      if (this.unsupported) {
+        return { status: 'fallback' }
+      }
+
+      // An invalidation superseded the refresh we awaited: re-fetch the fresh post-invalidation
+      // state instead of returning a stale pre-invalidation snapshot as `ok`.
+      if (this.invalidationEpoch !== targetEpoch) {
+        continue
+      }
+
+      if (this.lastError) {
+        if (this.snapshot && sameScope(this.snapshot.owner, scope)) {
+          return {
+            status: 'stale_cached',
+            bootstrap: this.snapshot.bootstrap,
+            ...(this.snapshot.etag ? { etag: this.snapshot.etag } : {}),
+            errorCode: this.lastError
+          }
+        }
+
+        return { status: 'error', errorCode: this.lastError }
+      }
+
+      if (this.snapshot && sameScope(this.snapshot.owner, scope) && this.snapshot.epoch === this.invalidationEpoch) {
+        return {
+          status: 'ok',
+          bootstrap: this.snapshot.bootstrap,
+          ...(this.snapshot.etag ? { etag: this.snapshot.etag } : {})
+        }
+      }
+
+      return { status: 'inactive' }
     }
 
-    return { status: 'inactive' }
+    return { status: 'error', errorCode: 'bootstrap_superseded' }
   }
 
   refresh(force = false): Promise<void> {
@@ -265,7 +279,13 @@ export class MatrixModelBootstrapCoordinator {
 
     const now = this.options.now?.() ?? Date.now()
 
-    if (!force && this.lastSuccessAt > 0 && now - this.lastSuccessAt < MODEL_BOOTSTRAP_TTL_MS && !this.lastError) {
+    if (
+      !force &&
+      this.snapshot?.epoch === this.invalidationEpoch &&
+      this.lastSuccessAt > 0 &&
+      now - this.lastSuccessAt < MODEL_BOOTSTRAP_TTL_MS &&
+      !this.lastError
+    ) {
       return Promise.resolve()
     }
 
@@ -275,19 +295,17 @@ export class MatrixModelBootstrapCoordinator {
 
     const generation = this.generation
     const epoch = this.invalidationEpoch
-    const current = () => generation === this.generation && sameScope(scope, this.owner) && sameScope(scope, this.options.scope())
+    const current = () =>
+      generation === this.generation &&
+      epoch === this.invalidationEpoch &&
+      sameScope(scope, this.owner) &&
+      sameScope(scope, this.options.scope())
 
     const run = (async () => {
       try {
         const result = await this.options.call(AbortSignal.timeout(MODEL_BOOTSTRAP_TIMEOUT_MS), this.etag)
 
         if (!current()) {
-          return
-        }
-
-        // If an invalidation happened while this GET was in flight, do not let pre-write data
-        // stamp fresh TTL or overwrite newer state.
-        if (epoch !== this.invalidationEpoch) {
           return
         }
 
@@ -301,7 +319,7 @@ export class MatrixModelBootstrapCoordinator {
         if (result.status === 304) {
           this.etag = result.etag ?? this.etag
           if (this.snapshot && sameScope(this.snapshot.owner, scope)) {
-            this.snapshot = { ...this.snapshot, etag: this.etag }
+            this.snapshot = { ...this.snapshot, epoch, etag: this.etag }
           }
           this.lastSuccessAt = this.options.now?.() ?? Date.now()
           this.lastError = undefined
@@ -317,7 +335,7 @@ export class MatrixModelBootstrapCoordinator {
         }
 
         this.etag = result.etag
-        this.snapshot = { owner: scope, bootstrap: result.bootstrap, etag: result.etag }
+        this.snapshot = { owner: scope, epoch, bootstrap: result.bootstrap, etag: result.etag }
         this.lastSuccessAt = this.options.now?.() ?? Date.now()
         this.lastError = undefined
         await this.options.onBootstrap(result.bootstrap, {
@@ -328,7 +346,7 @@ export class MatrixModelBootstrapCoordinator {
           isCurrent: current
         })
       } catch (error) {
-        if (!current() || epoch !== this.invalidationEpoch) {
+        if (!current()) {
           return
         }
 

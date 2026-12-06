@@ -2912,8 +2912,8 @@ export function MatrixModelPicker({
   const coldPlansFailed = Boolean(
     readAgentPlans &&
       !hasDurableFace &&
-      agentPlans === undefined &&
-      (coldPlansTimedOut || agentPlansEntry?.status === 'error')
+      ((agentPlans === undefined && coldPlansTimedOut) ||
+        (agentPlans == null && agentPlansEntry?.status === 'error'))
   )
 
   const swrReconciling = Boolean(
@@ -2922,7 +2922,10 @@ export function MatrixModelPicker({
       !pendingModel &&
       !pendingHome &&
       Boolean(readAgentPlans) &&
-      (agentPlans === undefined || agentPlansEntry?.hydratedFromCache || (!workPlansReady && needsThisMacWork))
+      (agentPlans === undefined ||
+        agentPlansEntry?.hydratedFromCache ||
+        (agentPlans == null && agentPlansEntry?.status === 'error') ||
+        (!workPlansReady && needsThisMacWork))
   )
 
   const chipUnknown =

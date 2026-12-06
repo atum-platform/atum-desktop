@@ -162,3 +162,112 @@ it('P1-3: falls through from read-only bootstrap link-state {linked:false,linkab
   expect(await stateResp.json()).toEqual({ linked: true, linkableHere: false, tunnelHostname: connectHost })
   expect(ownerFetch).not.toHaveBeenCalled()
 })
+
+it('R2 P1-3: gives cookie-backed retry a fresh 5 s deadline after a 5.1 s owner pairing', async () => {
+  vi.useFakeTimers()
+  try {
+    const origin = 'http://127.0.0.1:8138'
+    const connectHost = 'slow-pair-mac.example.test'
+    let linked = false
+    let ownerRetrySignalAborted: boolean | undefined
+
+    const directFetch = vi.fn<typeof fetch>(async input => {
+      const url = new URL(String(input))
+      if (url.pathname === '/api/connect/link-state') {
+        return Response.json(
+          linked
+            ? { linked: true, linkableHere: false, tunnelHostname: connectHost }
+            : { linked: false, linkableHere: false }
+        )
+      }
+
+      return new Response(null, { status: 403 })
+    })
+
+    const ownerFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input))
+
+      if (init?.signal?.aborted) {
+        throw init.signal.reason
+      }
+
+      if (url.pathname === '/api/connect/link-state') {
+        ownerRetrySignalAborted = init?.signal?.aborted ?? false
+
+        return Response.json(
+          linked
+            ? { linked: true, linkableHere: true, tunnelHostname: connectHost }
+            : { linked: false, linkableHere: true }
+        )
+      }
+      if (url.pathname === '/.well-known/t3/environment') {
+        return Response.json({ environmentId: 'env-slow-pair' })
+      }
+      if (url.pathname === '/api/connect/link-proof') {
+        return Response.json('signed-proof-slow')
+      }
+      if (url.pathname === '/api/connect/relay-config') {
+        linked = true
+
+        return Response.json({ ok: true })
+      }
+
+      return new Response(null, { status: 404 })
+    })
+
+    const relayFetch = vi.fn<typeof fetch>(async input => {
+      const url = new URL(String(input))
+      if (url.pathname === '/v1/client/environment-link-challenges') {
+        return Response.json({ challenge: 'challenge-slow' })
+      }
+      if (url.pathname === '/v1/client/environment-links') {
+        return Response.json({
+          ok: true,
+          environmentId: 'env-slow-pair',
+          cloudUserId: 'owner-slow',
+          relayIssuer: 'https://relay.atumplatform.com',
+          endpoint: { providerKind: 'cloudflare_tunnel' },
+          endpointRuntime: { providerKind: 'cloudflare_tunnel', connectorToken: 'connector-tok' },
+          environmentCredential: 'env-cred',
+          cloudMintPublicKey: 'mint-pub'
+        })
+      }
+
+      return new Response(null, { status: 404 })
+    })
+
+    // Simulate a 5.1 s pairing (outliving the pre-pairing 5 s AbortSignal.timeout).
+    const onNeedsOwnerPairing = vi.fn(
+      () => new Promise<void>(resolve => { setTimeout(resolve, 5_100) })
+    )
+    const loopbackFetch = createWorkLoopbackFetch(
+      origin,
+      ownerFetch,
+      () => 'loopback-hmac-token',
+      directFetch,
+      onNeedsOwnerPairing
+    )
+
+    const linking = ensureConnectMcpUrl({
+      origin,
+      ownerFetch: loopbackFetch,
+      relayFetch,
+      assertion: async () => 'relay-assertion',
+      current: () => true,
+      signal: new AbortController().signal,
+      disconnect: vi.fn(async () => undefined),
+      canLink: () => true,
+      rememberLink: vi.fn()
+    })
+
+    await vi.advanceTimersByTimeAsync(5_100)
+    const mcpUrl = await linking
+
+    expect(onNeedsOwnerPairing).toHaveBeenCalledOnce()
+    expect(ownerRetrySignalAborted).toBe(false)
+    expect(linked).toBe(true)
+    expect(mcpUrl).toBe(`https://${connectHost}/mcp`)
+  } finally {
+    vi.useRealTimers()
+  }
+})

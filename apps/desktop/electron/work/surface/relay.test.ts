@@ -776,4 +776,73 @@ describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liv
     expect(p1?.selection).toEqual({ ...codex, revision: 3 })
     expect(p2?.selection).toEqual({ ...claude, revision: 4 })
   })
+
+  it('R2 P1-1: drops legacy fallback selection & account cache writes on mid-await cross-account switch', async () => {
+    let epoch = 'acct-A:1'
+    let releaseSelection!: () => void
+    const selectionGate = new Promise<void>(resolve => { releaseSelection = resolve })
+    let selectionCalls = 0
+    let subscriptionCalls = 0
+
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input))
+
+      if (url.pathname.endsWith('/agents/model-bootstrap')) {
+        return new Response(null, { status: 400 })
+      }
+
+      const body = JSON.parse(String(init?.body)) as { operation: string; provider?: string }
+
+      if (body.operation === 'work_selection_read') {
+        selectionCalls += 1
+        if (selectionCalls === 1) {
+          await selectionGate
+
+          return Response.json({ revision: 9, selection: codex })
+        }
+
+        return Response.json({ revision: 2, selection: claude })
+      }
+
+      if (body.operation === 'work_subscription_read') {
+        subscriptionCalls += 1
+
+        return Response.json({
+          issuedAt: NOW,
+          consent: { provider: body.provider ?? 'codex', state: 'on', agents: 'all', devices: [laptop], alsoWhenScheduled: false, revision: 1 },
+          facts: []
+        })
+      }
+
+      return new Response(null, { status: 404 })
+    })
+
+    const relay = createOwnerRelay(
+      async () => catalog,
+      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'shared-tok', fetch: fetcher }),
+      () => NOW,
+      undefined,
+      () => laptop,
+      {
+        bootstrapV2: () => true,
+        accountEpoch: () => epoch
+      }
+    )
+
+    const inflightA = relay.readPlans(principal, 1)
+    await vi.waitFor(() => expect(selectionCalls).toBe(1))
+
+    // Account switches mid-await while legacy work_selection_read is pending.
+    epoch = 'acct-B:2'
+    releaseSelection()
+
+    // Old account's model MUST NOT be returned.
+    expect(await inflightA).toBeNull()
+
+    // New account read MUST NOT hit acct-A's account/selection cache — performs fresh legacy reads.
+    const subsBeforeB = subscriptionCalls
+    const resultB = await relay.readPlans(principal, 1)
+    expect(resultB?.selection).toEqual({ ...claude, revision: 2 })
+    expect(subscriptionCalls).toBeGreaterThan(subsBeforeB)
+  })
 })

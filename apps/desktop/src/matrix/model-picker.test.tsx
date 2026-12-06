@@ -3717,4 +3717,87 @@ describe('Slice 2 Desktop 0 ms SWR first paint, fresh-cache deduplication, push 
       vi.useRealTimers()
     }
   })
+
+  it('R2 P1-6a: cold settled failure keeps inline Retry visible and clickable until recovery', async () => {
+    bindModelNamesAccount('@cold-settled-owner:atum.test')
+    let attempt = 0
+    const readAgentPlans = vi.fn(async (): Promise<WorkAgentPlans> => {
+      if (++attempt === 1) {
+        throw new Error('network_down')
+      }
+
+      return {
+        published: true,
+        plans: { codex: { state: 'connected', models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra' }] } },
+        selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-astra', revision: 9 },
+        status: 'ok'
+      }
+    })
+
+    picker(ROOM, {
+      cloud: true,
+      here: 'cloud',
+      agentPrincipal: '00000000-0000-4000-8000-00000000a298',
+      preferenceScope: 'account:@cold-settled-owner:atum.test',
+      cloudChoice: { offered: ['default'], current: 'default', revision: 1 },
+      bridge: { work: { readAgentPlans, selectRelay: vi.fn() } as unknown as NonNullable<MatrixUiBridge['work']> }
+    })
+
+    // Cold read rejects and settles `agentPlans` to `null` with `status: 'error'`:
+    // inline Retry MUST stay visible (not vanish when agentPlans leaves `undefined`).
+    const retryButton = await waitFor(() => {
+      const btn = window.document.querySelector<HTMLButtonElement>('[data-matrix-plans-retry]')
+      expect(btn).toBeTruthy()
+
+      return btn!
+    })
+    expect(retryButton.textContent).toBe('Try again')
+
+    fireEvent.click(retryButton)
+    expect(await screen.findByRole('button', { name: 'Model: GPT-6.2 Astra' })).toBeTruthy()
+    expect(window.document.querySelector('[data-matrix-plans-retry]')).toBeNull()
+  })
+
+  it('R2 P1-6b: preserves durable cached face when plans read settles with an error and no prior plans snapshot', async () => {
+    const faceAgent = '00000000-0000-4000-8000-00000000a297'
+    bindModelNamesAccount('@face-owner:atum.test')
+    keepAgentModelFace(faceAgent, {
+      displayName: 'Claude Opus 5.5 · High',
+      provider: 'claude-plan',
+      providerLabel: 'Claude',
+      plan: 'claude',
+      model: 'claude-opus-5-5',
+      effort: 'High',
+      selectionRevision: 6
+    })
+
+    const readAgentPlans = vi.fn(async (): Promise<WorkAgentPlans> => ({
+      published: false,
+      plans: {},
+      selection: null,
+      status: 'error',
+      errorCode: 'bootstrap_503'
+    }))
+
+    picker(ROOM, {
+      cloud: true,
+      here: 'cloud',
+      agentPrincipal: faceAgent,
+      preferenceScope: 'account:@face-owner:atum.test',
+      cloudChoice: { offered: ['default'], current: 'default', revision: 1 },
+      bridge: { work: { readAgentPlans, selectRelay: vi.fn() } as unknown as NonNullable<MatrixUiBridge['work']> }
+    })
+
+    // Even after readAgentPlans settles with status: 'error' (agentPlans === null), the durable cached
+    // face MUST stay rendered instead of being displaced by GPT-6 Luna!
+    await waitFor(() => expect(readAgentPlans).toHaveBeenCalledTimes(1))
+    const chip = screen.getByRole('button', { name: 'Model: Claude Opus 5.5 · High' })
+    expect(chip.textContent).toBe('Claude Opus 5.5 · High')
+    expect(chip.querySelector('[data-matrix-model-loading]')).toBeNull()
+
+    // Popover still surfaces the explicit error/retry banner.
+    fireEvent.click(chip)
+    const card = await screen.findByRole('dialog', { name: 'Model' })
+    expect(card.querySelector('[data-matrix-plans-error="error"]')).toBeTruthy()
+  })
 })

@@ -66,14 +66,20 @@ export class T3McpWithdrawalError extends Error {
 }
 
 export class WorkT3McpPublication {
-  private running?: { target: PublicationTarget; abort: AbortController; done: Promise<void> }
+  private running?: { target: PublicationTarget; abort: AbortController; done: Promise<void>; epoch: number }
   private readonly queued = new Map<string, { target: PublicationTarget; done: Promise<void> }>()
   private clearing?: Promise<void>
   private checked?: { accountKey: string; workOrigin: string }
   private linkRetry?: { accountKey: string; delay: number; at: number }
-  private lastProbe?: { deviceServiceId: string; ok: boolean; rttMs?: number; at: number }
+  private probeEpoch = 0
+  private lastProbe?: { deviceServiceId: string; ok: boolean; rttMs?: number; at: number; epoch: number }
 
   constructor(private readonly request: typeof fetch = fetch, private readonly now: () => number = Date.now) {}
+
+  /** Monotonic epoch incremented on sleep/wake/network/stop resets so pre-reset probes can never qualify as fresh. */
+  currentProbeEpoch(): number {
+    return this.probeEpoch
+  }
 
   refresh(target: PublicationTarget): Promise<void> {
     if (!target.current()) {return Promise.resolve()}
@@ -85,9 +91,11 @@ export class WorkT3McpPublication {
     const running = this.running
     if (!this.clearing && running?.target.accountKey === target.accountKey &&
         running.target.deviceServiceId === target.deviceServiceId &&
+        running.epoch === this.probeEpoch &&
         !running.abort.signal.aborted && running.target.current()) {return running.done}
-    if (running && !running.target.current()) {running.abort.abort()}
-    const blocker = this.clearing ?? running?.done
+    if (running && (running.epoch !== this.probeEpoch || !running.target.current())) {running.abort.abort()}
+    const activeRunning = running && running.epoch === this.probeEpoch ? running.done : undefined
+    const blocker = this.clearing ?? activeRunning
     if (!blocker) {return this.start(target)}
 
     // Keep the refresh visible while another target publishes or a withdrawal finishes.
@@ -104,8 +112,11 @@ export class WorkT3McpPublication {
 
   private start(target: PublicationTarget): Promise<void> {
     const abort = new AbortController()
-    const done = Promise.resolve().then(() => this.publish(target, abort.signal)).finally(() => { this.running = undefined })
-    this.running = { target, abort, done }
+    const epoch = this.probeEpoch
+    const done = Promise.resolve().then(() => this.publish(target, abort.signal, epoch)).finally(() => {
+      if (this.running?.done === done) {this.running = undefined}
+    })
+    this.running = { target, abort, done, epoch }
 
     return done
   }
@@ -115,8 +126,9 @@ export class WorkT3McpPublication {
     if (this.linkRetry?.accountKey === accountKey) {this.linkRetry = undefined}
   }
 
-  /** Immediately clear transient link retry cooldown and cached probe health (e.g. on sleep/wake/network change). */
+  /** Immediately clear transient link retry cooldown, abort pre-wake refresh, and advance probe epoch. */
   resetBackoff(accountKey?: string): void {
+    this.probeEpoch += 1
     if (!accountKey || this.linkRetry?.accountKey === accountKey) {
       this.linkRetry = undefined
     }
@@ -124,11 +136,22 @@ export class WorkT3McpPublication {
     if (!accountKey || this.checked?.accountKey === accountKey) {
       this.checked = undefined
     }
+    if (this.running && (!accountKey || this.running.target.accountKey === accountKey)) {
+      this.running.abort.abort()
+      this.running = undefined
+    }
+    for (const [key, queued] of this.queued) {
+      if (!accountKey || queued.target.accountKey === accountKey) {
+        this.queued.delete(key)
+      }
+    }
   }
 
-  /** Latest tunnel probe outcome for this device, used by 30 s `work_heartbeat`. */
+  /** Latest tunnel probe outcome for this device in the current probe epoch, used by 30 s `work_heartbeat`. */
   lastTunnelProbe(deviceServiceId: string): { ok: boolean; rttMs?: number; at: number } | undefined {
-    return this.lastProbe?.deviceServiceId === deviceServiceId ? this.lastProbe : undefined
+    return this.lastProbe?.deviceServiceId === deviceServiceId && this.lastProbe.epoch === this.probeEpoch
+      ? { ok: this.lastProbe.ok, ...(this.lastProbe.rttMs !== undefined ? { rttMs: this.lastProbe.rttMs } : {}), at: this.lastProbe.at }
+      : undefined
   }
 
   /** Only an acknowledged, unexpired publication counts. No online check is needed. */
@@ -160,10 +183,19 @@ export class WorkT3McpPublication {
     }
   }
 
-  private async probe(connectUrl: string, credential: string, signal: AbortSignal, deviceServiceId?: string): Promise<'accepted' | 'rejected' | 'unavailable'> {
+  private async probe(
+    connectUrl: string,
+    credential: string,
+    signal: AbortSignal,
+    deviceServiceId?: string,
+    expectedEpoch?: number
+  ): Promise<'accepted' | 'rejected' | 'unavailable'> {
     // Native stateless discovery authenticates the bearer without opening a session or calling a tool.
     const version = '2026-07-28'
     const startedAt = this.now()
+    const canRecord = () => Boolean(
+      deviceServiceId && !signal.aborted && (expectedEpoch === undefined || expectedEpoch === this.probeEpoch)
+    )
     const response = await this.request(connectUrl, {
       method: 'POST', credentials: 'omit', redirect: 'error',
       signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
@@ -185,7 +217,9 @@ export class WorkT3McpPublication {
 
     if (response?.status === 401 && response.headers.get('www-authenticate')?.includes('error="invalid_token"')) {
       await response.body?.cancel().catch(() => undefined)
-      if (deviceServiceId) {this.lastProbe = { deviceServiceId, ok: false, at: this.now() }}
+      if (canRecord()) {
+        this.lastProbe = { deviceServiceId: deviceServiceId!, ok: false, at: this.now(), epoch: this.probeEpoch }
+      }
 
       return 'rejected'
     }
@@ -196,16 +230,22 @@ export class WorkT3McpPublication {
     if (!response?.ok) {await response?.body?.cancel().catch(() => undefined)}
 
     const accepted = Array.isArray(reply?.result?.supportedVersions) && reply.result.supportedVersions.includes(version)
-    if (deviceServiceId) {
+    if (canRecord()) {
       const rttMs = Math.max(0, Math.min(600_000, Math.round(this.now() - startedAt)))
-      this.lastProbe = { deviceServiceId, ok: accepted, ...(accepted ? { rttMs } : {}), at: this.now() }
+      this.lastProbe = {
+        deviceServiceId: deviceServiceId!,
+        ok: accepted,
+        ...(accepted ? { rttMs } : {}),
+        at: this.now(),
+        epoch: this.probeEpoch
+      }
     }
 
     return accepted ? 'accepted' : 'unavailable'
   }
 
-  private async publish(target: PublicationTarget, signal: AbortSignal): Promise<void> {
-    const current = () => !signal.aborted && target.current()
+  private async publish(target: PublicationTarget, signal: AbortSignal, epoch: number): Promise<void> {
+    const current = () => !signal.aborted && epoch === this.probeEpoch && target.current()
 
     if (!current()) {return}
 
@@ -306,7 +346,7 @@ export class WorkT3McpPublication {
       store.set(STORE_KEY, JSON.stringify(state))
     }
     if (!state.pending && published?.credential && reusable(published) &&
-        await this.probe(connectUrl, published.credential, signal, deviceServiceId) !== 'rejected') {return}
+        await this.probe(connectUrl, published.credential, signal, deviceServiceId, epoch) !== 'rejected') {return}
     if (!current()) {return}
 
     if (!state.pending) {
@@ -360,12 +400,12 @@ export class WorkT3McpPublication {
 
     // Keep the candidate in encrypted storage until C1 acknowledges it, so an ambiguous response retries the same token.
     const { credential, sessionId, expiresAt } = state.pending
-    let acceptance = await this.probe(connectUrl, credential, signal, deviceServiceId)
+    let acceptance = await this.probe(connectUrl, credential, signal, deviceServiceId, epoch)
     for (const wait of published ? [] : TUNNEL_RETRY_DELAYS_MS) {
       if (acceptance !== 'unavailable' || !current()) {break}
       await delay(wait, undefined, { signal })
       if (!current()) {return}
-      acceptance = await this.probe(connectUrl, credential, signal, deviceServiceId)
+      acceptance = await this.probe(connectUrl, credential, signal, deviceServiceId, epoch)
     }
 
     if (!current()) {return}
@@ -395,8 +435,10 @@ export class WorkT3McpPublication {
   }
 
   stop(): void {
+    this.probeEpoch += 1
     this.queued.clear()
     this.running?.abort.abort()
+    this.running = undefined
     this.lastProbe = undefined
   }
 

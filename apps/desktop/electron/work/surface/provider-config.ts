@@ -194,7 +194,25 @@ export function createWorkLoopbackFetch(
                 await response.body?.cancel().catch(() => undefined)
                 await onNeedsOwnerPairing?.()
 
-                return ownerFetch(input, init)
+                const priorSignal = init?.signal
+
+                if (
+                  priorSignal?.aborted &&
+                  (priorSignal.reason as { name?: string } | undefined)?.name !== 'TimeoutError'
+                ) {
+                  throw priorSignal.reason
+                }
+
+                // Owner pairing can take up to 20 s, outliving the pre-pairing 5 s read deadline.
+                // Start the cookie-backed retry with a fresh 5 s deadline (while preserving an
+                // active caller signal if it has not already timed out).
+                const retryTimeout = AbortSignal.timeout(5_000)
+                const freshSignal =
+                  priorSignal && !priorSignal.aborted
+                    ? AbortSignal.any([priorSignal, retryTimeout])
+                    : retryTimeout
+
+                return ownerFetch(input, { ...init, signal: freshSignal })
               }
             }
 

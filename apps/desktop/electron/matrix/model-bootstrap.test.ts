@@ -351,4 +351,83 @@ describe('MatrixModelBootstrapCoordinator', () => {
     expect(p3?.status).toBe('ok')
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
+
+  it('R2 P1-7: invalidation mid-flight neither runs Main adoption for the stale snapshot nor returns stale snapshot as ok to Work', async () => {
+    const scope = { accountKey: 'acct-1', generation: 1 }
+    let fetchCount = 0
+    let releaseSecondFetch!: (response: Response) => void
+    let releaseAdoptGate!: () => void
+    const adoptGate = new Promise<void>(resolve => { releaseAdoptGate = resolve })
+    const adoptedRevisions: number[] = []
+    const finalizedRevisions: number[] = []
+
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      fetchCount += 1
+
+      if (fetchCount === 1) {
+        return new Response(JSON.stringify(sampleBootstrap(10)), {
+          status: 200,
+          headers: { 'content-type': 'application/json', etag: '"mb1-10"' }
+        })
+      }
+
+      if (fetchCount === 2) {
+        return new Promise<Response>(resolve => { releaseSecondFetch = resolve })
+      }
+
+      return new Response(JSON.stringify(sampleBootstrap(12)), {
+        status: 200,
+        headers: { 'content-type': 'application/json', etag: '"mb1-12"' }
+      })
+    })
+
+    const coordinator = new MatrixModelBootstrapCoordinator({
+      scope: () => scope,
+      call: (signal, etag) =>
+        requestMatrixAgentModelBootstrap('https://api.example.test/api/matrix/v1', 'tok-1', signal, { etag, fetch: fetcher }),
+      onBootstrap: async (bootstrap, meta) => {
+        if (!meta.isCurrent()) {return}
+        adoptedRevisions.push(bootstrap.snapshotRevision)
+
+        if (bootstrap.snapshotRevision === 10) {
+          await adoptGate
+        }
+
+        if (!meta.isCurrent()) {return}
+        finalizedRevisions.push(bootstrap.snapshotRevision)
+      },
+      onFallback: vi.fn(),
+      enabled: () => true,
+      now: () => NOW
+    })
+    coordinator.activate(scope)
+
+    // Case A: Invalidation fires while Main's onBootstrap is awaiting destination adoption ->
+    // `meta.isCurrent()` flips false so stale rev 10 NEVER finalizes!
+    const initialRefresh = coordinator.refresh()
+    await vi.waitFor(() => expect(adoptedRevisions).toEqual([10]))
+    coordinator.invalidate()
+    releaseAdoptGate()
+    await initialRefresh
+    expect(finalizedRevisions).toEqual([])
+
+    // Case B: Invalidation fires mid-flight while `readForRelay()` is awaiting GET #2 (stale rev 11) ->
+    // Main NEVER adopts rev 11 AND `readForRelay()` re-fetches GET #3 and returns fresh rev 12 (never stale rev 10/11)!
+    const relayRead = coordinator.readForRelay()
+    await vi.waitFor(() => expect(fetchCount).toBe(2))
+
+    coordinator.invalidate()
+    releaseSecondFetch(new Response(JSON.stringify(sampleBootstrap(11)), {
+      status: 200,
+      headers: { 'content-type': 'application/json', etag: '"mb1-11-stale"' }
+    }))
+
+    const outcome = await relayRead
+    expect(outcome.status).toBe('ok')
+    if (outcome.status === 'ok') {
+      expect(outcome.bootstrap.snapshotRevision).toBe(12)
+    }
+    expect(adoptedRevisions).not.toContain(11)
+    expect(finalizedRevisions).toEqual([12])
+  })
 })

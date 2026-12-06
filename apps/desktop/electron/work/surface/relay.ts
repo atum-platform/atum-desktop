@@ -235,8 +235,8 @@ export function createOwnerRelay(
   const pendingBootstrap = new Map<string, Promise<BootstrapFetchOutcome>>()
   const pendingLegacyAccount = new Map<string, ReturnType<typeof readLegacyAccountPlans>>()
 
-  function ownerKey(endpoint: string, bearer: string): string {
-    return JSON.stringify([endpoint, bearer])
+  function ownerKey(endpoint: string, bearer: string, epoch?: string): string {
+    return JSON.stringify([endpoint, bearer, epoch ?? ''])
   }
 
   function isEpochCurrent(initiatingEpoch: string | undefined): boolean {
@@ -297,7 +297,7 @@ export function createOwnerRelay(
       return
     }
 
-    const key = ownerKey(endpoint, bearer)
+    const key = ownerKey(endpoint, bearer, expectedEpoch ?? relayOptions?.accountEpoch?.())
     const existing = cache.get(key)
     cache.set(key, entryFromBootstrap(bootstrap, etag, existing, existing?.revision ?? 0))
   }
@@ -312,7 +312,7 @@ export function createOwnerRelay(
     }
 
     const endpoint = owner.options.endpoint
-    const key = ownerKey(endpoint, owner.bearer)
+    const key = ownerKey(endpoint, owner.bearer, initiatingEpoch)
     const existing = cache.get(key)
 
     // When Main supplies a shared coordinator, both Main and Work share ONE in-flight GET and
@@ -510,9 +510,10 @@ export function createOwnerRelay(
 
   function sharedLegacyAccountPlans(
     { options, bearer }: Awaited<ReturnType<typeof ownerOptions>>,
-    revision: number
+    revision: number,
+    initiatingEpoch?: string
   ) {
-    const key = ownerKey(options.endpoint, bearer)
+    const key = ownerKey(options.endpoint, bearer, initiatingEpoch)
     const existing = cache.get(key)
     const at = now()
 
@@ -525,7 +526,7 @@ export function createOwnerRelay(
       return Promise.resolve({ account: existing.account, hadFailure: false as const })
     }
 
-    const inflightKey = JSON.stringify([options.endpoint, bearer, revision])
+    const inflightKey = JSON.stringify([options.endpoint, bearer, revision, initiatingEpoch ?? ''])
     const pending = pendingLegacyAccount.get(inflightKey)
 
     if (pending) {
@@ -534,6 +535,10 @@ export function createOwnerRelay(
 
     const result = readLegacyAccountPlans(options, existing?.account)
       .then(outcome => {
+        if (!isEpochCurrent(initiatingEpoch)) {
+          return outcome
+        }
+
         const prev = cache.get(key)
         cache.set(key, {
           revision,
@@ -550,7 +555,9 @@ export function createOwnerRelay(
         return outcome
       })
       .finally(() => {
-        pendingLegacyAccount.delete(inflightKey)
+        if (pendingLegacyAccount.get(inflightKey) === result) {
+          pendingLegacyAccount.delete(inflightKey)
+        }
       })
     pendingLegacyAccount.set(inflightKey, result)
 
@@ -600,7 +607,7 @@ export function createOwnerRelay(
 
       if (!isEpochCurrent(initiatingEpoch)) {return null}
 
-      const key = ownerKey(owner.options.endpoint, owner.bearer)
+      const key = ownerKey(owner.options.endpoint, owner.bearer, initiatingEpoch)
 
       if (bootstrapV2()) {
         const result = await fetchBootstrap(owner, revision, initiatingEpoch)
@@ -659,7 +666,9 @@ export function createOwnerRelay(
         }
       }
 
-      // Legacy fallback path (404 on pre-Slice-1 Shell or ATUM_WORK_BOOTSTRAP_V2=0).
+      // Legacy fallback path (400/404/405 on pre-Slice-1 Shell or ATUM_WORK_BOOTSTRAP_V2=0).
+      if (!isEpochCurrent(initiatingEpoch)) {return null}
+
       const prior = cache.get(key)
       let selectionValue: z.infer<typeof selectionSnapshot> | undefined
       let selectionError: unknown
@@ -668,8 +677,12 @@ export function createOwnerRelay(
           value => { selectionValue = value },
           error => { selectionError = error }
         ),
-        sharedLegacyAccountPlans(owner, revision)
+        sharedLegacyAccountPlans(owner, revision, initiatingEpoch)
       ])
+
+      if (!isEpochCurrent(initiatingEpoch)) {
+        return null
+      }
 
       if (!selectionValue) {
         const cachedSelection = prior?.selections.get(principal)
@@ -683,6 +696,10 @@ export function createOwnerRelay(
         }
 
         throw selectionError
+      }
+
+      if (!isEpochCurrent(initiatingEpoch)) {
+        return null
       }
 
       const currentEntry = cache.get(key)
