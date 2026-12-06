@@ -13,11 +13,17 @@ import {
 } from '../../../shared/first-run-pick'
 import type { MatrixCloudModelChoiceView } from '../../../shared/matrix-models'
 import type { MatrixSubscriptionsStatus } from '../../../shared/matrix-subscriptions'
-import type { MatrixWorkBridge, MatrixWorkProjection, WorkAgentPlans } from '../../../shared/matrix-work'
+import {
+  type MatrixWorkBridge,
+  type MatrixWorkProjection,
+  parseWorkAccountConsentRecord,
+  type WorkAccountConsentRecord,
+  type WorkAgentPlans
+} from '../../../shared/matrix-work'
 import { WORK_RELAY_PLANS, type WorkRelayPlan, type WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
-import { captureFirstRunAccount, resetFirstRunAsk } from './first-run-controller'
-import { grantAccountPlanUse, resetAccountConnections } from './store'
+import { captureFirstRunAccount, resetFirstRunAsk, setFirstRunHasConnectedPlans } from './first-run-controller'
+import { $workAccountConsent, grantAccountPlanUse, resetAccountConnections, syncWorkAccountConsentRecord } from './store'
 
 /**
  * First-run automatic pick (owner 2026-11-27): while the launch screen shows, read what this Mac already has, choose the
@@ -183,7 +189,7 @@ export function requestFirstRunRepick(): void {
 }
 
 export type FirstRunWorkBridge = Pick<MatrixWorkBridge, 'readPlanConsent' | 'setPlanConsent'> &
-  Partial<Pick<MatrixWorkBridge, 'readPlanLabels' | 'readAgentPlans' | 'selectRelay'>>
+  Partial<Pick<MatrixWorkBridge, 'readPlanLabels' | 'readAgentPlans' | 'selectRelay' | 'readAccountConsent' | 'setAccountConsent'>>
 
 let labelLookupVersion = 0
 
@@ -203,6 +209,7 @@ export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 
     if (version === labelLookupVersion && workKey === workPlanKey($work.get())) {
       flagJustReady($firstRunLabels.get(), next)
       $firstRunLabels.set(next)
+      setFirstRunHasConnectedPlans(Object.values(next).some(entry => entry?.state === 'ready'))
     }
 
     return next
@@ -279,6 +286,8 @@ function nativeFacts(plans: WorkAgentPlans | null, labels: FirstRunLabels): Firs
 async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
   accountGo: Promise<FirstRunFacts['opencodeGo']>, superseded: Promise<undefined>, current: () => boolean, retried: boolean): Promise<FirstRunPick> {
   const stopped = new Set<FirstRunProvider | WorkRelaySelection['plan']>()
+  let accountConsent: WorkAccountConsentRecord | undefined
+  let accountConsentLoaded = false
 
   for (;;) {
     if (!current()) {return { kind: 'atum' }}
@@ -292,6 +301,62 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
     }
 
     try {
+      if (work.readAccountConsent && work.setAccountConsent) {
+        if (!accountConsentLoaded) {
+          const rawAccount = await Promise.race([work.readAccountConsent(), superseded])
+
+          if (!rawAccount || !current()) {return { kind: 'atum' }}
+
+          const parsed = parseWorkAccountConsentRecord(rawAccount)
+
+          if (!parsed) {throw new Error('work_consent_bad_reply')}
+
+          syncWorkAccountConsentRecord(parsed)
+          accountConsent = parsed
+          accountConsentLoaded = true
+        }
+
+        if (accountConsent!.state === 'on') {
+          if (!accountConsent!.pausedPlans.includes(pick.plan)) {
+            return pick
+          }
+
+          stopped.add(pick.plan)
+          continue
+        }
+
+        // Explicit account-level revoke (or prior history): NEVER auto-re-grant.
+        if (
+          accountConsent!.revokedAt !== undefined ||
+          accountConsent!.grantedAt !== undefined ||
+          accountConsent!.revision !== 0
+        ) {
+          for (const plan of WORK_RELAY_PLANS) {stopped.add(plan)}
+          continue
+        }
+
+        if (await grantAccountPlanUse(work, pick.plan, undefined, current, true)) {
+          accountConsent = $workAccountConsent.get().record ?? {
+            state: 'on',
+            alsoWhenScheduled: true,
+            revision: 1,
+            grantedAt: Date.now(),
+            pausedPlans: []
+          }
+
+          return pick
+        }
+
+        stopped.add(pick.plan)
+        continue
+      }
+
+      // Legacy fallback when talking to an older bridge without account-level consent methods.
+      if ($workAccountConsent.get().record?.revokedAt !== undefined) {
+        for (const plan of WORK_RELAY_PLANS) {stopped.add(plan)}
+        continue
+      }
+
       const consent = await Promise.race([work.readPlanConsent(pick.plan), superseded])
 
       if (!consent || !current()) {return { kind: 'atum' }}

@@ -1,6 +1,11 @@
 import { atom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import type { AccountConnectionsView } from '../../../shared/account-connections'
+import { type MatrixWorkBridge, parseWorkAccountConsentRecord } from '../../../shared/matrix-work'
+
+import { syncWorkAccountConsentRecord } from './work-account-consent'
+
 /**
  * The first run's one sequencer on the desktop (docs/plans/2026-11-28-unified-first-run-and-48h.md, storyboard
  * docs/mockups/new-user-flow/). It decides what the first chat shows, in order, and holds everything else back:
@@ -126,6 +131,90 @@ const ASK_START: FirstRunAskState = { phase: 'ask', ran: [], connectedGates: [],
 
 export const $firstRunAsk = atom<FirstRunAskState>(ASK_START)
 export const $firstRunAccountVersion = atom(0)
+/** Updated by first-run label discovery when any AI plan is ready on this Mac. */
+const $firstRunHasConnectedPlans = atom(false)
+/** Updated by the account connections store when any AI plan is connected on the account. */
+const $firstRunAccountHasConnectedPlans = atom(false)
+
+/** Record whether local first-run plan discovery found any connected AI plan on this Mac. */
+export function setFirstRunHasConnectedPlans(connected: boolean): void {
+  $firstRunHasConnectedPlans.set(connected)
+}
+
+/** Record whether the account connections view reports any connected AI plan. */
+export function setFirstRunAccountHasConnectedPlans(connected: boolean): void {
+  $firstRunAccountHasConnectedPlans.set(connected)
+}
+
+export type FirstRunAccountConsentBridge = Partial<
+  Pick<MatrixWorkBridge, 'readAccountConsent' | 'setAccountConsent'>
+>
+
+export type FirstRunAccountConsentOutcome = 'granted' | 'already_on' | 'revoked' | 'unavailable' | 'aborted'
+
+/** Pure: whether the account connections view reports at least one connected AI plan. */
+export function hasConnectedAccountPlan(view: AccountConnectionsView | null | undefined): boolean {
+  return Boolean(view?.connections.some(row => row.kind === 'plan' && row.status === 'connected'))
+}
+
+/**
+ * Grant account-level Work consent once during onboarding confirmation when any AI plan is
+ * connected and consent has never been explicitly revoked. Best-effort: offline/error states
+ * return `'unavailable'` and never block onboarding.
+ */
+export async function grantFirstRunWorkAccountConsentIfNeeded(
+  bridge?: FirstRunAccountConsentBridge,
+  current?: () => boolean
+): Promise<FirstRunAccountConsentOutcome> {
+  const work = bridge ?? (typeof window === 'undefined' ? undefined : window.atumMatrix?.work)
+
+  if (!work?.readAccountConsent || !work.setAccountConsent) {
+    return 'unavailable'
+  }
+
+  try {
+    const raw = await work.readAccountConsent()
+
+    if (current && !current()) {
+      return 'aborted'
+    }
+
+    const parsed = parseWorkAccountConsentRecord(raw)
+
+    if (!parsed) {
+      return 'unavailable'
+    }
+
+    syncWorkAccountConsentRecord(parsed)
+
+    if (parsed.state === 'on') {
+      return 'already_on'
+    }
+
+    // Never auto-re-grant once explicitly revoked (or when prior consent history exists).
+    if (parsed.revokedAt !== undefined || parsed.grantedAt !== undefined || parsed.revision !== 0) {
+      return 'revoked'
+    }
+
+    const receiptRaw = await work.setAccountConsent({ alsoWhenScheduled: true })
+
+    if (current && !current()) {
+      return 'aborted'
+    }
+
+    const receipt = parseWorkAccountConsentRecord(receiptRaw)
+
+    if (receipt?.state === 'on') {
+      syncWorkAccountConsentRecord(receipt)
+
+      return 'granted'
+    }
+
+    return 'unavailable'
+  } catch {
+    return 'unavailable'
+  }
+}
 
 /** Records source gates connected during this account's first run so a card -> transcript remount keeps them as Connected. */
 export function recordFirstRunConnectedGates(gates: readonly string[]): void {
@@ -155,6 +244,8 @@ export interface FirstRunAskRunner {
   admitLearning(): Promise<void>
   /** Not now: open rows read Skipped; learning starts on what is connected, or is declined when nothing is. */
   notNow(): Promise<void>
+  /** Optional: whether any AI plan is connected for this account or Mac. */
+  hasConnectedPlans?(): boolean
 }
 
 const $runner = atom<FirstRunAskRunner | null>(null)
@@ -212,7 +303,10 @@ export function firstRunNextStep(from: number, pending: readonly FirstRunSureSte
  * Sure: every pending step in order, each settling before the next starts, then Google as one tap (or done). A step the person
  * denies, skips or leaves settles quietly and the next one runs.
  */
-export async function runFirstRunSure(waitMs = FIRST_RUN_RUNNER_WAIT_MS): Promise<void> {
+export async function runFirstRunSure(
+  waitMs = FIRST_RUN_RUNNER_WAIT_MS,
+  options?: { work?: FirstRunAccountConsentBridge }
+): Promise<void> {
   if ($firstRunAsk.get().phase !== 'ask') {
     return
   }
@@ -247,6 +341,16 @@ export async function runFirstRunSure(waitMs = FIRST_RUN_RUNNER_WAIT_MS): Promis
 
   const runner = await currentRunner(waitMs)
   if (!current()) {return}
+
+  const hasConnectedPlans =
+    runner?.hasConnectedPlans?.() ??
+    ($firstRunHasConnectedPlans.get() || $firstRunAccountHasConnectedPlans.get())
+
+  if (hasConnectedPlans) {
+    await grantFirstRunWorkAccountConsentIfNeeded(options?.work, current)
+    if (!current()) {return}
+  }
+
   // Everything may have connected automatically: Sure is then the yes for learning on it.
   await runner?.admitLearning().catch(() => undefined)
 
@@ -331,5 +435,7 @@ export function resetFirstRunAsk(): void {
   $firstRunAccountVersion.set($firstRunAccountVersion.get() + 1)
   $runner.set(null)
   $firstRunListOpen.set(false)
+  $firstRunHasConnectedPlans.set(false)
+  $firstRunAccountHasConnectedPlans.set(false)
   $firstRunAsk.set(ASK_START)
 }

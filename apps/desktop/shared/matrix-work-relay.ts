@@ -25,6 +25,13 @@ export interface WorkRelaySelection {
   /** An explicitly selected Mac, when the platform has one. */
   deviceServiceId?: string
   revision: number
+  /**
+   * Present when the selection was saved, but account-level Work consent is off, paused for this
+   * plan, or could not be confirmed (never silently swallowed).
+   */
+  needsConsent?: true
+  /** Why consent is still needed after selecting this model, when `needsConsent` is true. */
+  consentProblem?: 'revoked' | 'plan_paused' | 'unavailable'
 }
 
 /** Native options the Work relay can carry when advertised by a model. */

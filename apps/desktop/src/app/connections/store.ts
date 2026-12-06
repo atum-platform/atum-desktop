@@ -4,13 +4,41 @@ import { setWorkActive } from '@/app/work/store'
 
 import type { AccountConnectionsView, AccountPlan } from '../../../shared/account-connections'
 import { parseAccountConnectionsView } from '../../../shared/account-connections'
-import type { MatrixWorkBridge } from '../../../shared/matrix-work'
+import { type MatrixWorkBridge, parseWorkAccountConsentRecord } from '../../../shared/matrix-work'
 import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
+import { hasConnectedAccountPlan, setFirstRunAccountHasConnectedPlans } from './first-run-controller'
 import { accountPlanRow } from './view'
+import {
+  $workAccountConsent,
+  grantWorkAccountConsent,
+  refreshWorkAccountConsent,
+  resetWorkAccountConsent,
+  revokeWorkAccountConsent,
+  syncWorkAccountConsentRecord,
+  type WorkAccountConsentBridge,
+  type WorkAccountConsentState,
+  type WorkAccountConsentStatus
+} from './work-account-consent'
+
+export {
+  $workAccountConsent,
+  grantWorkAccountConsent,
+  refreshWorkAccountConsent,
+  resetWorkAccountConsent,
+  revokeWorkAccountConsent,
+  syncWorkAccountConsentRecord,
+  type WorkAccountConsentBridge,
+  type WorkAccountConsentState,
+  type WorkAccountConsentStatus
+}
 
 /** The account's connections, one read for every feature. `undefined`: not read yet; `null`: nothing could answer here. */
 export const $accountConnections = atom<AccountConnectionsView | null | undefined>(undefined)
+
+$accountConnections.listen(view => {
+  setFirstRunAccountHasConnectedPlans(hasConnectedAccountPlan(view))
+})
 
 /**
  * The one connect sheet, open for one plan. `allow`: the plan is connected already and only the account's consent is missing (the
@@ -31,7 +59,8 @@ export interface AccountConnectProgress {
 export const $accountConnectProgress = atom<AccountConnectProgress | null>(null)
 
 export type ConnectionsBridge = Pick<MatrixWorkBridge, 'openPlanConnect' | 'readPlanConsent' | 'setPlanConsent'> &
-  Partial<Pick<MatrixWorkBridge, 'readConnections'>>
+  Partial<Pick<MatrixWorkBridge, 'readConnections'>> &
+  WorkAccountConsentBridge
 
 function workBridge(): ConnectionsBridge | undefined {
   return typeof window === 'undefined' ? undefined : window.atumMatrix?.work
@@ -90,20 +119,41 @@ export function closeAccountConnect(): void {
 }
 
 /**
- * Q1 (owner 11-23): connecting a plan is the consent for every assistant of the account, through this Mac. The platform's record
- * still names assistants and Macs (C5 makes "all" a value), so this names every assistant Work knows and this Mac, scheduled work
- * included (Q2). Best effort: a failure here never blocks the plan, which still works in Work, and
- * a cloud turn that cannot use it answers on Atum's everyday model. Onboarding can propagate RPC
- * failures to retry a fresh consent read before it chooses a fallback.
+ * Grant account-level once-and-done Work consent (`setAccountConsent({ alsoWhenScheduled: true })`)
+ * across all connected plans, active Macs, and eligible assistants. Falls back to the legacy
+ * per-plan consent path only when running against an older bridge without `setAccountConsent`.
  */
 export async function grantAccountPlanUse(
-  bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'>,
+  bridge: Pick<ConnectionsBridge, 'readPlanConsent' | 'setPlanConsent'> &
+    Partial<Pick<MatrixWorkBridge, 'setAccountConsent'>>,
   plan: WorkRelayPlan,
   knownConsent?: Awaited<ReturnType<ConnectionsBridge['readPlanConsent']>>,
   current?: () => boolean,
   propagateErrors = false
 ): Promise<boolean> {
   try {
+    if (bridge.setAccountConsent) {
+      if (current && !current()) {return false}
+
+      const owner = ownerGeneration
+      const paused = $workAccountConsent.get().record?.pausedPlans.includes(plan)
+      const raw = await bridge.setAccountConsent(
+        paused ? { alsoWhenScheduled: true, resumePlan: plan } : { alsoWhenScheduled: true }
+      )
+
+      if (owner !== ownerGeneration || (current && !current())) {return false}
+
+      const parsed = parseWorkAccountConsentRecord(raw)
+
+      if (parsed?.state === 'on') {
+        $workAccountConsent.set({ status: 'ready', record: parsed, error: null })
+
+        return true
+      }
+
+      return false
+    }
+
     const consent = knownConsent ?? await bridge.readPlanConsent(plan)
 
     if (current && !current()) {return false}
@@ -233,11 +283,12 @@ export function dismissAccountConnectProgress(): void {
   $accountConnectProgress.set(null)
 }
 
-/** Drop the departing account’s registry, pending reads and connection flow. */
+/** Drop the departing account’s registry, account consent, pending reads and connection flow. */
 export function resetAccountConnections(): void {
   cancelAttempt()
   ownerGeneration++
   reading = undefined
+  resetWorkAccountConsent()
   $accountConnections.set(undefined)
   $accountConnect.set(null)
   $accountConnectProgress.set(null)

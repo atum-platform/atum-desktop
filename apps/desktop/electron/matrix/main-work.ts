@@ -893,7 +893,16 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
           return consentFor().set(input)
         },
-        revoke: plan => consentFor().revoke(plan)
+        revoke: plan => consentFor().revoke(plan),
+        readAccountConsent: () => consentFor().readAccountConsent(),
+        async setAccountConsent(input) {
+          if (input.resumePlan) {
+            await refreshPlanFacts(input.resumePlan).catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
+          }
+
+          return consentFor().setAccountConsent(input)
+        },
+        revokeAccountConsent: () => consentFor().revokeAccountConsent()
       }
     }
   }

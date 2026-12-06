@@ -41,6 +41,27 @@ export const WorkConsentRecordSchema = z
   .strict()
 export type WorkConsentRecord = z.infer<typeof WorkConsentRecordSchema>
 
+/** Account-level once-and-done Work consent (`work_account_consent_read` / `_set` / `_revoke`). */
+export const WorkAccountConsentRecordSchema = z
+  .object({
+    state: z.enum(['on', 'off']),
+    alsoWhenScheduled: z.boolean(),
+    revision: safe,
+    grantedAt: safe.optional(),
+    revokedAt: safe.optional(),
+    pausedPlans: z
+      .array(z.enum(WORK_RELAY_PLANS))
+      .max(WORK_RELAY_PLANS.length)
+      .refine(plans => new Set(plans).size === plans.length)
+  })
+  .strict()
+  .refine(data =>
+    data.state === 'off'
+      ? !data.alsoWhenScheduled && data.pausedPlans.length === 0
+      : data.grantedAt !== undefined && data.revision >= 1 && data.revokedAt === undefined
+  )
+export type WorkAccountConsentContractRecord = z.infer<typeof WorkAccountConsentRecordSchema>
+
 /** `work.subscription.state` (`work_subscription_read`): the consent record and each Mac's plan fact. */
 export const WorkSubscriptionStateSchema = z
   .object({

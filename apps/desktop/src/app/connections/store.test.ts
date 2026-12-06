@@ -3,19 +3,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $workActive, resetWorkStoreForTests } from '@/app/work/store'
 
 import { ACCOUNT_CONNECTIONS_FIXTURE, type AccountConnectionsView } from '../../../shared/account-connections'
-import type { MatrixWorkPlanConsent } from '../../../shared/matrix-work'
+import type { MatrixWorkPlanConsent, WorkAccountConsentRecord } from '../../../shared/matrix-work'
 
 import {
   $accountConnect,
   $accountConnections,
   $accountConnectProgress,
+  $workAccountConsent,
   ACCOUNT_CONNECT_POLL_MS,
   ACCOUNT_CONNECT_WAIT_MS,
   continueAccountConnect,
   grantAccountPlanUse,
+  grantWorkAccountConsent,
   loadAccountConnections,
   openAccountConnect,
-  resetAccountConnections
+  refreshWorkAccountConsent,
+  resetAccountConnections,
+  revokeWorkAccountConsent
 } from './store'
 
 const THIS_MAC = ACCOUNT_CONNECTIONS_FIXTURE.thisDevice!
@@ -240,5 +244,91 @@ describe('loadAccountConnections', () => {
     resetAccountConnections()
     await loadAccountConnections({})
     expect($accountConnections.get()).toBeNull()
+  })
+})
+
+describe('$workAccountConsent state matrix & once-and-done grantAccountPlanUse', () => {
+  const OFF: WorkAccountConsentRecord = { state: 'off', alsoWhenScheduled: false, revision: 0, pausedPlans: [] }
+  const ON: WorkAccountConsentRecord = { state: 'on', alsoWhenScheduled: true, revision: 1, grantedAt: 1_700_000_000_000, pausedPlans: [] }
+  const REVOKED: WorkAccountConsentRecord = {
+    state: 'off', alsoWhenScheduled: false, revision: 2, grantedAt: 1_700_000_000_000, revokedAt: 1_700_000_100_000, pausedPlans: []
+  }
+
+  it('tracks idle -> loading -> ready and deduplicates concurrent reads', async () => {
+    expect($workAccountConsent.get()).toEqual({ status: 'idle', record: null, error: null })
+
+    const pending = deferred<WorkAccountConsentRecord>()
+    const readAccountConsent = vi.fn(() => pending.promise)
+
+    const first = refreshWorkAccountConsent({ readAccountConsent })
+    const second = refreshWorkAccountConsent({ readAccountConsent })
+    expect(second).toBe(first)
+    expect($workAccountConsent.get()).toEqual({ status: 'loading', record: null, error: null })
+
+    pending.resolve(ON)
+    await expect(first).resolves.toEqual(ON)
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: ON, error: null })
+    expect(readAccountConsent).toHaveBeenCalledOnce()
+  })
+
+  it('never collapses read, bad-reply, or unavailable errors into state: off', async () => {
+    await expect(refreshWorkAccountConsent({})).resolves.toBeNull()
+    expect($workAccountConsent.get()).toEqual({ status: 'error', record: null, error: 'work_consent_unavailable' })
+
+    await expect(
+      refreshWorkAccountConsent({ readAccountConsent: async () => { throw new Error('device_services_503') } })
+    ).resolves.toBeNull()
+    expect($workAccountConsent.get()).toEqual({ status: 'error', record: null, error: 'device_services_503' })
+
+    await expect(
+      refreshWorkAccountConsent({ readAccountConsent: async () => ({ state: 'off', alsoWhenScheduled: true, revision: 0, pausedPlans: [] }) })
+    ).resolves.toBeNull()
+    expect($workAccountConsent.get()).toEqual({ status: 'error', record: null, error: 'work_consent_bad_reply' })
+
+    // A later error preserves the last confirmed record rather than wiping it to off.
+    await expect(refreshWorkAccountConsent({ readAccountConsent: async () => ON })).resolves.toEqual(ON)
+    await expect(
+      refreshWorkAccountConsent({ readAccountConsent: async () => { throw new Error('offline') } })
+    ).resolves.toBeNull()
+    expect($workAccountConsent.get()).toEqual({ status: 'error', record: ON, error: 'offline' })
+  })
+
+  it('grants, revokes, resets on account switch, and drops stale responses from departed accounts', async () => {
+    const readAccountConsent = vi.fn(async () => OFF)
+    const setAccountConsent = vi.fn(async () => ON)
+    const revokeAccountConsent = vi.fn(async () => REVOKED)
+
+    await expect(grantWorkAccountConsent({ alsoWhenScheduled: true }, { setAccountConsent })).resolves.toEqual(ON)
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: ON, error: null })
+
+    await expect(revokeWorkAccountConsent({ revokeAccountConsent })).resolves.toEqual(REVOKED)
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
+
+    // Late read from departed account is discarded after resetAccountConnections().
+    const stale = deferred<WorkAccountConsentRecord>()
+    const inFlight = refreshWorkAccountConsent({ readAccountConsent: () => stale.promise })
+    resetAccountConnections()
+    expect($workAccountConsent.get()).toEqual({ status: 'idle', record: null, error: null })
+
+    stale.resolve(ON)
+    await expect(inFlight).resolves.toBeNull()
+    expect($workAccountConsent.get()).toEqual({ status: 'idle', record: null, error: null })
+    expect(readAccountConsent).not.toHaveBeenCalled()
+  })
+
+  it('uses setAccountConsent({ alsoWhenScheduled: true }) in grantAccountPlanUse and resumes paused plans', async () => {
+    const setAccountConsent = vi.fn(async () => ON)
+    const port = { ...bridge([]), setAccountConsent }
+
+    await expect(grantAccountPlanUse(port, 'codex')).resolves.toBe(true)
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
+    expect(port.readPlanConsent).not.toHaveBeenCalled()
+    expect(port.setPlanConsent).not.toHaveBeenCalled()
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: ON, error: null })
+
+    // If the plan is explicitly paused in the account record, grantAccountPlanUse passes resumePlan.
+    $workAccountConsent.set({ status: 'ready', record: { ...ON, pausedPlans: ['claude'] }, error: null })
+    await expect(grantAccountPlanUse(port, 'claude')).resolves.toBe(true)
+    expect(setAccountConsent).toHaveBeenLastCalledWith({ alsoWhenScheduled: true, resumePlan: 'claude' })
   })
 })

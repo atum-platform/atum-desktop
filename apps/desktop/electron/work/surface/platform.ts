@@ -1,6 +1,8 @@
+import type { WorkAccountConsentRecord, WorkAccountConsentSetInput } from '../../../shared/matrix-work'
 import type { WorkRelayPlan } from '../../../shared/matrix-work-relay'
 
 import {
+  WorkAccountConsentRecordSchema,
   type WorkConsentRecord,
   WorkConsentRecordSchema,
   type WorkSubscriptionReport,
@@ -22,6 +24,7 @@ export interface DeviceServicePlatformOptions {
 
 const nativePlanOperations = new Set([
   'work_subscription_report', 'work_subscription_read', 'work_consent_set', 'work_consent_revoke',
+  'work_account_consent_read', 'work_account_consent_set', 'work_account_consent_revoke',
   'work_selection_read', 'work_selection_set', 'work_plan_eligibility_read', 'work_sync_pull'
 ])
 
@@ -82,17 +85,21 @@ export async function reportSubscription(call: ReturnType<typeof deviceServiceCa
   }
 }
 
-/** The owner's consent for background use of a plan (gate 4b-2). Only the owner's own app writes it. */
+/** The owner's consent for background use of a plan (gate 4b-2) and account-level Work consent. Only the owner's own app writes it. */
 export interface WorkConsentClient {
   read(provider?: WorkRelayPlan, modelEfforts?: boolean): Promise<WorkSubscriptionState>
   /** Names assistants and Macs. Main can retain an existing all-owner grant with `all`. */
   set(input: { provider?: WorkRelayPlan; agents: WorkConsentRecord['agents']; devices: string[]; alsoWhenScheduled: boolean }): Promise<WorkConsentRecord>
   revoke(provider?: WorkRelayPlan): Promise<WorkConsentRecord>
+  readAccountConsent(): Promise<WorkAccountConsentRecord>
+  setAccountConsent(input: WorkAccountConsentSetInput): Promise<WorkAccountConsentRecord>
+  revokeAccountConsent(): Promise<WorkAccountConsentRecord>
 }
 
 /**
- * `work_subscription_read`, `work_consent_set`, `work_consent_revoke` on the same device-services endpoint, with the owner's bearer.
- * A reply that is not the contract's record is an error, so the page never shows a consent the platform did not record.
+ * `work_subscription_read`, `work_consent_set`, `work_consent_revoke`, and `work_account_consent_*`
+ * on the same device-services endpoint, with the owner's bearer. A reply that is not the contract's
+ * record is an error, so the page never shows a consent the platform did not record.
  */
 export function createWorkConsentClient(options: DeviceServicePlatformOptions): WorkConsentClient {
   const call = deviceServiceCall(options)
@@ -101,6 +108,16 @@ export function createWorkConsentClient(options: DeviceServicePlatformOptions): 
     const parsed = WorkConsentRecordSchema.safeParse(value)
 
     if (!parsed.success || parsed.data.provider !== provider) {
+      throw Object.assign(new Error('device_services_bad_reply'), { status: 502 })
+    }
+
+    return parsed.data
+  }
+
+  const accountRecord = (value: unknown): WorkAccountConsentRecord => {
+    const parsed = WorkAccountConsentRecordSchema.safeParse(value)
+
+    if (!parsed.success) {
       throw Object.assign(new Error('device_services_bad_reply'), { status: 502 })
     }
 
@@ -136,6 +153,15 @@ export function createWorkConsentClient(options: DeviceServicePlatformOptions): 
           alsoWhenScheduled: input.alsoWhenScheduled
         }), input.provider ?? 'codex'
       ),
-    revoke: async (provider = 'codex') => record(await call('work_consent_revoke', { provider }), provider)
+    revoke: async (provider = 'codex') => record(await call('work_consent_revoke', { provider }), provider),
+    readAccountConsent: async () => accountRecord(await call('work_account_consent_read', {})),
+    setAccountConsent: async input =>
+      accountRecord(
+        await call('work_account_consent_set', {
+          alsoWhenScheduled: input.alsoWhenScheduled,
+          ...(input.resumePlan !== undefined ? { resumePlan: input.resumePlan } : {})
+        })
+      ),
+    revokeAccountConsent: async () => accountRecord(await call('work_account_consent_revoke', {}))
   }
 }

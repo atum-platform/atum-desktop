@@ -581,3 +581,76 @@ it('settles an explicitly absent Work catalog without retrying', async () => {
   })
   expect(readAgentPlans).toHaveBeenCalledOnce()
 })
+
+describe('first-run auto-pick with account-level Work consent', () => {
+  it('grants once-and-done account consent when never granted', async () => {
+    const work = fakeWork({
+      labels: { claude: { state: 'ready', label: 'Claude Pro' }, codex: { state: 'ready', label: 'ChatGPT Plus' } },
+      connected: { claude: CLAUDE_MODELS, codex: CODEX_MODELS }
+    })
+    const readAccountConsent = vi.fn(async () => ({
+      state: 'off' as const, alsoWhenScheduled: false, revision: 0, pausedPlans: []
+    }))
+    const setAccountConsent = vi.fn(async () => ({
+      state: 'on' as const, alsoWhenScheduled: true, revision: 1, grantedAt: 1_700_000_000_000, pausedPlans: []
+    }))
+
+    const result = await runFirstRunAutoPick({
+      work: { ...work.bridge, readAccountConsent, setAccountConsent },
+      agents: AGENTS
+    })
+
+    expect(result).toMatchObject({ status: 'done', pick: { kind: 'plan', plan: 'claude', model: 'claude-sonnet-5-5' }, wrote: [PRIMARY, SECOND] })
+    expect(readAccountConsent).toHaveBeenCalledOnce()
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
+    expect(work.bridge.setPlanConsent).not.toHaveBeenCalled()
+  })
+
+  it('never auto-re-grants when accountConsent.revokedAt is set', async () => {
+    const work = fakeWork({
+      labels: { claude: { state: 'ready', label: 'Claude Pro' }, codex: { state: 'ready', label: 'ChatGPT Plus' } },
+      connected: { claude: CLAUDE_MODELS, codex: CODEX_MODELS }
+    })
+    const readAccountConsent = vi.fn(async () => ({
+      state: 'off' as const,
+      alsoWhenScheduled: false,
+      revision: 2,
+      grantedAt: 1_700_000_000_000,
+      revokedAt: 1_700_000_100_000,
+      pausedPlans: []
+    }))
+    const setAccountConsent = vi.fn()
+
+    const result = await runFirstRunAutoPick({
+      work: { ...work.bridge, readAccountConsent, setAccountConsent },
+      agents: AGENTS
+    })
+
+    expect(result).toEqual({ status: 'done', pick: { kind: 'atum' }, wrote: [] })
+    expect(setAccountConsent).not.toHaveBeenCalled()
+    expect(work.bridge.selectRelay).not.toHaveBeenCalled()
+  })
+
+  it('skips an individually paused plan without unpausing it and picks the next connected plan', async () => {
+    const work = fakeWork({
+      labels: { claude: { state: 'ready', label: 'Claude Pro' }, codex: { state: 'ready', label: 'ChatGPT Plus' } },
+      connected: { claude: CLAUDE_MODELS, codex: CODEX_MODELS }
+    })
+    const readAccountConsent = vi.fn(async () => ({
+      state: 'on' as const,
+      alsoWhenScheduled: true,
+      revision: 3,
+      grantedAt: 1_700_000_000_000,
+      pausedPlans: ['claude' as const]
+    }))
+    const setAccountConsent = vi.fn()
+
+    const result = await runFirstRunAutoPick({
+      work: { ...work.bridge, readAccountConsent, setAccountConsent },
+      agents: AGENTS
+    })
+
+    expect(result.pick).toEqual({ kind: 'plan', plan: 'codex', model: 'gpt-6.2-sol' })
+    expect(setAccountConsent).not.toHaveBeenCalled()
+  })
+})

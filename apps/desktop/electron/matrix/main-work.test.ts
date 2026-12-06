@@ -289,6 +289,13 @@ describe('createMatrixWork', () => {
           return Response.json({ provider, agents, devices, alsoWhenScheduled, state: 'on', revision: 1 })
         }
 
+        case 'work_account_consent_read':
+          return Response.json({ state: 'off', alsoWhenScheduled: false, revision: 0, pausedPlans: [] })
+
+        case 'work_account_consent_set':
+          writes.push('account_consent')
+          return Response.json({ state: 'on', alsoWhenScheduled: body.alsoWhenScheduled, revision: 1, grantedAt: 1, pausedPlans: [] })
+
         case 'work_selection_read':
           return Response.json({ selection: null, revision: 0 })
 
@@ -335,13 +342,19 @@ describe('createMatrixWork', () => {
       await expect(invoke({
         kind: 'selectRelay', principal, plan: 'antigravity', model, ...(firstRun ? { expectedRevision: 0 } : {})
       })).resolves.toEqual({ provider: 'atum-work', plan: 'antigravity', model, revision: 1 })
-      expect(writes).toEqual(firstRun ? ['report:antigravity', 'consent', 'selection'] : ['report:antigravity', 'selection', 'consent'])
+      expect(writes).toEqual(firstRun ? ['report:antigravity', 'consent', 'selection'] : ['report:antigravity', 'selection', 'account_consent'])
       const requests = fetcher.mock.calls.map(([, options]) => JSON.parse(String(options?.body)))
 
-      expect(requests.filter(body => body.operation === 'work_consent_set')).toEqual([{
-        operation: 'work_consent_set', provider: 'antigravity', agents: firstRun ? [principal] : 'all',
-        devices: [deps.deviceServiceId()], alsoWhenScheduled: true
-      }])
+      if (firstRun) {
+        expect(requests.filter(body => body.operation === 'work_consent_set')).toEqual([{
+          operation: 'work_consent_set', provider: 'antigravity', agents: [principal],
+          devices: [deps.deviceServiceId()], alsoWhenScheduled: true
+        }])
+      } else {
+        expect(requests.filter(body => body.operation === 'work_account_consent_set')).toEqual([{
+          operation: 'work_account_consent_set', alsoWhenScheduled: true
+        }])
+      }
     } finally {
       finish()
       await work.quit()

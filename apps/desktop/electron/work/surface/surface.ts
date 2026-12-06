@@ -8,6 +8,8 @@ import type {
   MatrixWorkPlanConsentInput,
   MatrixWorkProjection,
   MatrixWorkViewState,
+  WorkAccountConsentRecord,
+  WorkAccountConsentSetInput,
   WorkAgentPlans,
   WorkAttentionSnapshot,
   WorkBandCommand,
@@ -15,7 +17,7 @@ import type {
   WorkSidebarSnapshot,
   WorkSurfaceModeSnapshot
 } from '../../../shared/matrix-work'
-import { WORK_SETTINGS_PAGES, WORK_STARTUP_PLAN_WAIT_MS } from '../../../shared/matrix-work'
+import { parseWorkAccountConsentRecord, WORK_SETTINGS_PAGES, WORK_STARTUP_PLAN_WAIT_MS } from '../../../shared/matrix-work'
 import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 import type { WorkLocalPlan, WorkLocalPlanAction, WorkLocalPlanAuthAction, WorkLocalPlanStates } from '../../../shared/work-local-plans'
 import type { OwnerViewPort } from '../session/pairing'
@@ -48,8 +50,9 @@ export interface WorkSurfaceParts {
   readPlanLabels?(): Promise<FirstRunLabels>
   readLocalPlans?(): Promise<WorkLocalPlanStates>
   setupLocalPlan?(plan: WorkLocalPlan, action: WorkLocalPlanAuthAction): Promise<string | void>
-  /** The owner's consent client (gate 4b-2), and this Mac's device-service id so the page can name "This Mac". */
-  consent?: Pick<WorkConsentClient, 'read' | 'revoke' | 'set'>
+  /** The owner's consent client (gate 4b-2 & account-level consent), and this Mac's device-service id so the page can name "This Mac". */
+  consent?: Pick<WorkConsentClient, 'read' | 'revoke' | 'set'> &
+    Partial<Pick<WorkConsentClient, 'readAccountConsent' | 'setAccountConsent' | 'revokeAccountConsent'>>
   deviceServiceId?(): string | undefined
   eligiblePlanAgents?(): Promise<string[]>
 }
@@ -116,7 +119,7 @@ export class WorkSurface {
   private planStatusRevision = 0
   private planReadRevision = 0
   private planAccessWrites = 0
-  private readonly planConsentChanges = new Map<WorkRelayPlan, Promise<unknown>>()
+  private consentChange: Promise<unknown> | undefined
   private navigationRequest = 0
   /** T3’s own provider setup screen, opened once the view is painted. */
   private pendingPath: string | undefined
@@ -136,7 +139,7 @@ export class WorkSurface {
     this.cancelRecovery()
     this.generation++
     this.planReadRevision++
-    this.planConsentChanges.clear()
+    this.consentChange = undefined
     this.closeView()
     this.parts = parts
     this.beginNavigation()
@@ -227,9 +230,17 @@ export class WorkSurface {
     const saved = await parts.relay.select(principal, model, plan, effort, expectedRevision)
 
     // First run supplies an expected revision and manages consent before selecting.
-    if (this.parts === parts && expectedRevision === undefined && saved.plan !== 'opencode-go') {
-      await this.serializePlanConsent(saved.plan, () => this.ensureRelayConsent(parts, saved.plan, principal))
-        .catch(() => this.options.log?.('[atum-work] plan_selection_consent_failed'))
+    if (this.parts === parts && expectedRevision === undefined) {
+      const consentOutcome = await this.serializeConsent(() => this.ensureRelayConsent(parts, saved.plan, principal))
+        .catch((): { needsConsent: true; consentProblem: 'unavailable' } => {
+          this.options.log?.('[atum-work] plan_selection_consent_failed')
+
+          return { needsConsent: true, consentProblem: 'unavailable' }
+        })
+
+      if (consentOutcome?.needsConsent) {
+        return { ...saved, ...consentOutcome }
+      }
     }
 
     return saved
@@ -421,7 +432,7 @@ export class WorkSurface {
     const parts = this.parts
     const consent = this.consentDoor()
 
-    const receipt = await this.changePlanAccess(() => this.serializePlanConsent(plan ?? 'codex', () => {
+    const receipt = await this.changePlanAccess(() => this.serializeConsent(() => {
       if (this.parts !== parts) {throw new Error('work_account_changed')}
 
       return consent.set({
@@ -439,7 +450,7 @@ export class WorkSurface {
     const parts = this.parts
     const consent = this.consentDoor()
 
-    const receipt = await this.changePlanAccess(() => this.serializePlanConsent(plan ?? 'codex', () => {
+    const receipt = await this.changePlanAccess(() => this.serializeConsent(() => {
       if (this.parts !== parts) {throw new Error('work_account_changed')}
 
       return plan ? consent.revoke(plan) : consent.revoke()
@@ -451,36 +462,130 @@ export class WorkSurface {
     return { state: receipt.state }
   }
 
-  private async ensureRelayConsent(parts: WorkSurfaceParts, plan: WorkRelayPlan, principal: string): Promise<void> {
+  /** Account-level once-and-done Work consent read, fenced to the attached account. */
+  async readAccountConsent(): Promise<WorkAccountConsentRecord> {
+    const parts = this.parts
+    const consent = this.accountConsentDoor()
+    const raw = await consent.readAccountConsent()
+
+    if (this.parts !== parts) {throw new Error('work_account_changed')}
+
+    const parsed = parseWorkAccountConsentRecord(raw)
+
+    if (!parsed) {throw new Error('work_consent_bad_reply')}
+
+    return parsed
+  }
+
+  /** Grant or update account-level once-and-done Work consent (optionally resuming a paused plan). */
+  async setAccountConsent(input: WorkAccountConsentSetInput): Promise<WorkAccountConsentRecord> {
+    const parts = this.parts
+    const consent = this.accountConsentDoor()
+
+    const raw = await this.changePlanAccess(() => this.serializeConsent(() => {
+      if (this.parts !== parts) {throw new Error('work_account_changed')}
+
+      return consent.setAccountConsent(input)
+    }))
+
+    if (this.parts !== parts) {throw new Error('work_account_changed')}
+
+    const parsed = parseWorkAccountConsentRecord(raw)
+
+    if (!parsed || parsed.state !== 'on') {throw new Error('work_consent_not_confirmed')}
+
+    return parsed
+  }
+
+  /** Revoke account-level Work consent across all Macs and plans. */
+  async revokeAccountConsent(): Promise<WorkAccountConsentRecord> {
+    const parts = this.parts
+    const consent = this.accountConsentDoor()
+
+    const raw = await this.changePlanAccess(() => this.serializeConsent(() => {
+      if (this.parts !== parts) {throw new Error('work_account_changed')}
+
+      return consent.revokeAccountConsent()
+    }))
+
+    if (this.parts !== parts) {throw new Error('work_account_changed')}
+
+    const parsed = parseWorkAccountConsentRecord(raw)
+
+    if (!parsed || parsed.state !== 'off') {throw new Error('work_consent_not_confirmed')}
+
+    return parsed
+  }
+
+  private async ensureRelayConsent(
+    parts: WorkSurfaceParts,
+    plan: WorkRelayPlan,
+    principal: string
+  ): Promise<{ needsConsent: true; consentProblem: 'revoked' | 'plan_paused' | 'unavailable' } | undefined> {
     const consent = parts.consent
 
-    if (this.parts !== parts || !consent) {return}
+    if (this.parts !== parts || !consent) {return undefined}
+
+    if (consent.readAccountConsent && consent.setAccountConsent) {
+      const rawAccount = await consent.readAccountConsent()
+
+      if (this.parts !== parts) {return undefined}
+
+      const account = parseWorkAccountConsentRecord(rawAccount)
+
+      if (!account) {throw new Error('work_consent_bad_reply')}
+
+      if (account.state === 'on') {
+        return account.pausedPlans.includes(plan)
+          ? { needsConsent: true, consentProblem: 'plan_paused' }
+          : undefined
+      }
+
+      // Explicit prior revoke or prior history: never silently auto-re-grant.
+      if (account.revokedAt !== undefined || account.grantedAt !== undefined || account.revision !== 0) {
+        return { needsConsent: true, consentProblem: 'revoked' }
+      }
+
+      const rawReceipt = await this.changePlanAccess(() =>
+        consent.setAccountConsent!({ alsoWhenScheduled: true })
+      )
+
+      if (this.parts !== parts) {return undefined}
+
+      const receipt = parseWorkAccountConsentRecord(rawReceipt)
+
+      return receipt?.state === 'on' ? undefined : { needsConsent: true, consentProblem: 'unavailable' }
+    }
 
     const { consent: record, facts } = await consent.read(plan)
 
-    if (this.parts !== parts) {return}
+    if (this.parts !== parts) {return undefined}
 
     const device = parts.deviceServiceId?.()
 
     if (record.state === 'off') {
-      if (record.grantedAt !== undefined || record.revokedAt !== undefined || record.revision !== 0) {return}
+      if (record.grantedAt !== undefined || record.revokedAt !== undefined || record.revision !== 0) {
+        return { needsConsent: true, consentProblem: 'revoked' }
+      }
 
       const devices = [...new Set(facts.filter(fact => fact.status === 'connected').map(fact => fact.deviceServiceId))]
 
       if (!devices.length && device) {devices.push(device)}
-      if (!devices.length) {return}
+      if (!devices.length) {return { needsConsent: true, consentProblem: 'unavailable' }}
 
       // Keep account-wide coverage, including eligible assistants without a per-Mac announcement.
-      await this.changePlanAccess(() => consent.set({ provider: plan, agents: 'all', devices, alsoWhenScheduled: true }))
+      await this.changePlanAccess(() => consent.set({
+        provider: plan, agents: 'all', devices, alsoWhenScheduled: plan !== 'opencode-go'
+      }))
 
-      return
+      return undefined
     }
 
     const connectedHere = device && facts.some(fact => fact.deviceServiceId === device && fact.status === 'connected')
     const addAgent = record.agents !== 'all' && !record.agents.includes(principal)
     const addDevice = connectedHere && !record.devices.includes(device)
 
-    if (!addAgent && !addDevice) {return}
+    if (!addAgent && !addDevice) {return undefined}
 
     // Keep the owner's existing scope and scheduled-use choice when adding coverage.
     await this.changePlanAccess(() => consent.set({
@@ -489,18 +594,20 @@ export class WorkSurface {
       devices: addDevice ? [...record.devices, device] : record.devices,
       alsoWhenScheduled: record.alsoWhenScheduled
     }))
+
+    return undefined
   }
 
-  /** Serialize each plan's local read/modify/write with explicit consent changes. */
-  private async serializePlanConsent<T>(plan: WorkRelayPlan, change: () => Promise<T>): Promise<T> {
-    const previous = this.planConsentChanges.get(plan)
+  /** Serialize consent read/modify/write operations so picker auto-grants and revokes stay strictly ordered. */
+  private async serializeConsent<T>(change: () => Promise<T>): Promise<T> {
+    const previous = this.consentChange
     const next = previous ? previous.then(change, change) : change()
-    this.planConsentChanges.set(plan, next)
+    this.consentChange = next
 
     try {
       return await next
     } finally {
-      if (this.planConsentChanges.get(plan) === next) {this.planConsentChanges.delete(plan)}
+      if (this.consentChange === next) {this.consentChange = undefined}
     }
   }
 
@@ -549,6 +656,20 @@ export class WorkSurface {
     }
 
     return consent
+  }
+
+  private accountConsentDoor(): Pick<WorkConsentClient, 'readAccountConsent' | 'setAccountConsent' | 'revokeAccountConsent'> {
+    const consent = this.parts?.consent
+
+    if (!consent?.readAccountConsent || !consent.setAccountConsent || !consent.revokeAccountConsent) {
+      throw Object.assign(new Error('work_consent_unavailable'), { code: 'work_consent_unavailable' })
+    }
+
+    return {
+      readAccountConsent: consent.readAccountConsent,
+      setAccountConsent: consent.setAccountConsent,
+      revokeAccountConsent: consent.revokeAccountConsent
+    }
   }
 
   private async followPendingSettings(): Promise<void> {

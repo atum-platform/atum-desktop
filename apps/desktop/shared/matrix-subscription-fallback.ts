@@ -30,6 +30,35 @@ export interface MatrixSubscriptionFallback {
   servedBy: string
 }
 
+/** Non-UI fallback reason bucket: preserves `consent_off` distinctly so UI can offer 1-click consent. */
+export type MatrixSubscriptionFallbackWhy = 'consent_off' | 'offline' | 'limit' | 'slow' | 'other'
+
+export const MATRIX_SUBSCRIPTION_FALLBACK_WHY: Record<
+  MatrixSubscriptionFallbackReason,
+  MatrixSubscriptionFallbackWhy
+> = {
+  consent_off: 'consent_off',
+  switch_off: 'other',
+  offline: 'offline',
+  rate_limited: 'limit',
+  timeout: 'slow',
+  refused: 'other',
+  grant_invalid: 'other',
+  unattended: 'other'
+}
+
+export function matrixSubscriptionFallbackWhy(
+  reason: MatrixSubscriptionFallbackReason
+): MatrixSubscriptionFallbackWhy {
+  return MATRIX_SUBSCRIPTION_FALLBACK_WHY[reason]
+}
+
+export function matrixSubscriptionFallbackNeedsConsent(
+  fallback: MatrixSubscriptionFallback | undefined
+): boolean {
+  return fallback?.reason === 'consent_off'
+}
+
 const PLANS = new Set<string>(['chatgpt', 'claude', 'antigravity', 'opencode_go'])
 const REASONS = new Set<string>(['consent_off', 'switch_off', 'offline', 'refused', 'rate_limited', 'timeout', 'grant_invalid', 'unattended'])
 const SERVED_BY = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/u
@@ -136,6 +165,7 @@ interface FoldLine {
   /** Set on the answer a fallback notice names. */
   answeredByFallback?: MatrixSubscriptionFallback
   googleSwitch?: MatrixGoogleRouteSwitch
+  workConsentRequired?: unknown
 }
 
 /**
@@ -143,7 +173,9 @@ interface FoldLine {
  * its own: each one marks the answer it replies to (same sender, already in view), which draws the
  * line; a notice whose answer is not in view shows nothing. A Google switch line shows once: the
  * first in view stays, any later one is dropped. With `agents`, a switch line from anyone else is
- * not one (it stays an ordinary message). Order is kept.
+ * not one (it stays an ordinary message). A `work_consent_required` notice from an agent is hidden
+ * from transcript bubbles because native consent chrome renders it; from anyone else its marker is
+ * stripped. Order is kept.
  */
 export function matrixFoldSubscriptionFallbacks<T extends FoldLine>(
   messages: readonly T[],
@@ -158,8 +190,9 @@ export function matrixFoldSubscriptionFallbacks<T extends FoldLine>(
   }
 
   const switches = messages.some(message => message.googleSwitch)
+  const consentAsks = messages.some(message => message.workConsentRequired)
 
-  if (!notices.size && !switches) {
+  if (!notices.size && !switches && !consentAsks) {
     return [...messages]
   }
 
@@ -168,6 +201,16 @@ export function matrixFoldSubscriptionFallbacks<T extends FoldLine>(
   return messages.flatMap(message => {
     if (!message.own && message.subscriptionFallback) {
       return []
+    }
+
+    if (message.workConsentRequired) {
+      if (!message.own && (!agents || agents.has(message.sender))) {
+        return []
+      }
+
+      const { workConsentRequired: _ignored, ...plain } = message
+
+      return [plain as T]
     }
 
     if (message.googleSwitch) {
@@ -224,7 +267,13 @@ export function matrixLatestAnswerFallback(
       continue
     }
 
-    if (message.googleSwitch || message.progress || message.transientRemoved || message.redacted) {
+    if (
+      message.googleSwitch ||
+      message.workConsentRequired ||
+      message.progress ||
+      message.transientRemoved ||
+      message.redacted
+    ) {
       continue
     }
 
