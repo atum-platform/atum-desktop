@@ -1668,7 +1668,7 @@ export type MatrixCommand =
   /** Human-readable Matrix status_msg with a client-side expiry; display/attention only. */
   | { kind: 'setStatus'; status: MatrixStatusInput | null }
   | ({ kind: 'displayPreference'; identity: MatrixIdentity } & MatrixDisplayPreferenceChange)
-  | { kind: 'setInvitePrivacy'; mode: MatrixInvitePrivacyMode }
+  | { kind: 'setInvitePrivacy'; identity: MatrixIdentity; mode: MatrixInvitePrivacyMode }
   | ({ kind: 'notificationPolicy'; identity: MatrixIdentity } & MatrixNotificationPolicyChange)
   /** The owner's check-in settings: on or off, the morning brief's time, the first-run line seen. */
   | { kind: 'checkInsChange'; identity: MatrixIdentity; change: MatrixCheckInChange }

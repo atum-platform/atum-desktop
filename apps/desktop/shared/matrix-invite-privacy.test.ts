@@ -27,9 +27,10 @@ describe('matrix-invite-privacy', () => {
     expect(parseMatrixInvitePrivacy(null)).toEqual({ mode: 'everyone', valid: true })
   })
 
-  it('parses each valid 1-key mode payload', () => {
+  it('parses each valid mode payload and matches Synapse guard read semantics when extra keys are present', () => {
     for (const mode of MATRIX_INVITE_PRIVACY_MODES) {
       expect(parseMatrixInvitePrivacy({ mode })).toEqual({ mode, valid: true })
+      expect(parseMatrixInvitePrivacy({ mode, extra: true, version: 2 })).toEqual({ mode, valid: true })
     }
   })
 
@@ -39,8 +40,8 @@ describe('matrix-invite-privacy', () => {
       { mode: 'unknown' },
       { mode: '' },
       { mode: 42 },
-      { mode: 'everyone', extra: true },
       { other: 'everyone' },
+      Object.create({ mode: 'everyone' }),
       [],
       ['everyone'],
       'everyone',

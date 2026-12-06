@@ -400,3 +400,63 @@ it('fails closed on decryption failure, encrypted payloads, Private CoS rooms, a
   expect(preview).not.toContain('abcdefghijklmnopqrstuvwxyz')
   expect(preview).not.toContain('mxc://')
 })
+
+it('applies URL redaction and safe-text sanitization to sender and room labels even when previews are off', () => {
+  const f = fixture()
+  f.watcher.stop()
+  const prefs: MatrixDisplayPreferences = {
+    appearance: { value: 'system', writable: true },
+    textSize: { value: 100, writable: true },
+    language: { value: 'en', writable: true },
+    notifications: { value: true, writable: true },
+    sound: { value: true, writable: true },
+    notificationPreviews: { value: false, writable: true }
+  }
+
+  f.room.currentState.setStateEvents([
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: '@alice:test',
+      sender: '@alice:test',
+      room_id: f.room.roomId,
+      content: { membership: 'join', displayname: 'Alice' }
+    }),
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: '@bob:test',
+      sender: '@bob:test',
+      room_id: f.room.roomId,
+      content: {
+        membership: 'join',
+        displayname: 'Bob https://app.atum.test/j#secretToken0123456789ABCDEFGH \u202e'
+      }
+    }),
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: '@carol:test',
+      sender: '@carol:test',
+      room_id: f.room.roomId,
+      content: { membership: 'join', displayname: 'Carol' }
+    })
+  ])
+  f.room.name = 'Room https://user:pass@127.0.0.1/join?token=secret999 mxc://srv/hidden'
+
+  const watcher = watchMatrixNotifications(
+    f.client,
+    () => true,
+    f.offer,
+    undefined,
+    undefined,
+    { displayPreferences: () => prefs, directRooms: () => new Set() }
+  )
+
+  f.timeline(f.event('$label-sanitize', {}, { msgtype: 'm.text', body: 'Private body omitted' }))
+  expect(f.offer).toHaveBeenCalledExactlyOnceWith({
+    roomId: '!room:test',
+    eventId: '$label-sanitize',
+    sound: true,
+    title: 'Bob https://app.atum.test',
+    subtitle: 'Room https://127.0.0.1'
+  })
+  watcher.stop()
+})

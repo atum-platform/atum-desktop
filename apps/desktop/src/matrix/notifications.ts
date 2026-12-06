@@ -20,6 +20,7 @@ import {
 } from '../../shared/matrix-company-private-cos-claim'
 import type { MatrixDisplayPreferences } from '../../shared/matrix-display-preferences'
 import type { MatrixNotificationPolicyContent } from '../../shared/matrix-notification-policy'
+import { sanitizeMatrixNotificationText } from '../../shared/matrix-notification-text'
 
 import { matrixEventAttentionKind, matrixEventThreadRoot } from './attention'
 import { MATRIX_TITLE_ACCOUNT_DATA, matrixChatTitle } from './conversations'
@@ -27,7 +28,6 @@ import { isOpaqueMatrixId, matrixPersonName, matrixReadableRoomName } from './pe
 import { readRoomNotificationMode } from './room-notification-mode'
 
 const PRIVATE_COS_NOTIFICATION_ROOM_LIMIT = 1_000
-const SENSITIVE_URL = /\b(?:https?:\/\/|mxc:\/\/)[^\s<>()]+/giu
 
 type AttachmentPreviewKind = 'image' | 'video' | 'audio' | 'file' | 'location'
 
@@ -74,27 +74,6 @@ export interface MatrixNotificationContext {
   directRooms?: () => ReadonlySet<string>
 }
 
-function sanitizeNotificationText(value: unknown, max: number): string | undefined {
-  if (typeof value !== 'string') {
-    return undefined
-  }
-
-  const bounded = value.length > max * 8 ? value.slice(0, max * 8) : value
-  const cleaned = bounded
-    .replace(/[\r\n\t]+/gu, ' ')
-    .replace(/\p{Cc}/gu, '')
-    .replace(/\s+/gu, ' ')
-    .trim()
-
-  if (!cleaned) {
-    return undefined
-  }
-
-  const chars = [...cleaned]
-
-  return chars.length <= max ? cleaned : `${chars.slice(0, max - 1).join('').trimEnd()}…`
-}
-
 function withoutReplyFallback(body: string): string {
   const lines = body.replace(/\r\n?/gu, '\n').split('\n')
   let start = 0
@@ -106,38 +85,11 @@ function withoutReplyFallback(body: string): string {
   return start > 0 && start < lines.length && !lines[start]!.trim() ? lines.slice(start + 1).join('\n') : body
 }
 
-function redactSensitiveUrls(text: string): string {
-  return text.replace(SENSITIVE_URL, raw => {
-    if (/^mxc:\/\//iu.test(raw)) {
-      return ''
-    }
-
-    const match = /^(.*?)([.,!?;:]*)$/u.exec(raw)
-    const candidate = match?.[1] ?? raw
-    const trailing = match?.[2] ?? ''
-
-    try {
-      const parsed = new URL(candidate)
-      const hasOpaquePathToken = parsed.pathname
-        .split('/')
-        .some(segment => segment.length >= 24 && /^[A-Za-z0-9_~.%-]+$/u.test(segment))
-
-      if (parsed.username || parsed.password || parsed.search || parsed.hash || hasOpaquePathToken) {
-        return `${parsed.origin}${trailing}`
-      }
-
-      return raw
-    } catch {
-      return ''
-    }
-  })
-}
-
 function senderDisplayName(room: Room | null | undefined, sender: string): string | undefined {
   const memberName = matrixPersonName(room?.getMember(sender)?.name, sender)
   const raw = memberName ?? (isOpaqueMatrixId(sender) ? undefined : /^@([^:]+):/u.exec(sender)?.[1])
 
-  return sanitizeNotificationText(raw, MATRIX_NOTIFICATION_TITLE_MAX)
+  return sanitizeMatrixNotificationText(raw, MATRIX_NOTIFICATION_TITLE_MAX)
 }
 
 function roomDisplayName(room: Room | null | undefined): string | undefined {
@@ -148,7 +100,7 @@ function roomDisplayName(room: Room | null | undefined): string | undefined {
   const custom = matrixChatTitle(room.getAccountData(MATRIX_TITLE_ACCOUNT_DATA)?.getContent()?.title)
 
   if (custom) {
-    return sanitizeNotificationText(custom, MATRIX_NOTIFICATION_SUBTITLE_MAX)
+    return sanitizeMatrixNotificationText(custom, MATRIX_NOTIFICATION_SUBTITLE_MAX)
   }
 
   if (!room.name || room.name === room.roomId || room.name === 'Empty room') {
@@ -157,7 +109,7 @@ function roomDisplayName(room: Room | null | undefined): string | undefined {
 
   const readable = matrixReadableRoomName(room.name)
 
-  return sanitizeNotificationText(readable, MATRIX_NOTIFICATION_SUBTITLE_MAX)
+  return sanitizeMatrixNotificationText(readable, MATRIX_NOTIFICATION_SUBTITLE_MAX)
 }
 
 /** Fail-closed preview body builder for OS notifications. Returns `undefined` whenever
@@ -226,7 +178,7 @@ export function buildMatrixNotificationPreviewBody(
     const relation = rawContent['m.relates_to'] as { 'm.in_reply_to'?: unknown } | undefined
     const unwrapped = relation?.['m.in_reply_to'] ? withoutReplyFallback(rawContent.body) : rawContent.body
 
-    return sanitizeNotificationText(redactSensitiveUrls(unwrapped), MATRIX_NOTIFICATION_BODY_MAX)
+    return sanitizeMatrixNotificationText(unwrapped, MATRIX_NOTIFICATION_BODY_MAX)
   }
 
   return undefined

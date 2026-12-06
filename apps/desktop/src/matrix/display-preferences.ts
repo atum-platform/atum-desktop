@@ -63,7 +63,8 @@ export function matrixDisplayPreferences(
     language,
     notifications: true,
     sound: true,
-    notificationPreviews: true,
+    // Fail closed until initial sync confirms absence or a valid cached v1 record says true.
+    notificationPreviews: false,
     // Read receipts and typing are visible to other people unless the person opts out
     // Preserve user-visible identity, state and recovery behavior across connection changes.
     shareActivity: true
@@ -75,9 +76,11 @@ export function matrixDisplayPreferences(
     const raw = client.getAccountData(MATRIX_DISPLAY_EVENTS[field])?.getContent()
     const parsed = content(field, raw)
 
-    // Cached valid cosmetics can render before reconnect; only confirmed absence
-    // after initial sync resets defaults. Readiness still gates every write.
-    if (parsed || (ready && raw === undefined)) {
+    // Preview privacy fails closed on any present malformed or unsupported schema record;
+    // the on-by-default `true` is reserved strictly for a confirmed absent preference.
+    if (field === 'notificationPreviews' && raw !== undefined && !parsed) {
+      confirmed.notificationPreviews = false
+    } else if (parsed || (ready && raw === undefined)) {
       if (field === 'appearance') {
         confirmed.appearance = parsed
           ? (matrixDisplayPreferenceChange(field, parsed.value).value as MatrixAppearanceMode)

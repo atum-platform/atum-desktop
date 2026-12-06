@@ -321,3 +321,27 @@ it('surfaces a refused PUT, retains its last synced projection, and releases the
 it('rejects the retired model-picker display preference', () => {
   expect(() => matrixDisplayPreferenceChange('modelPicker', true)).toThrow('invalid')
 })
+
+it('fails closed on notificationPreviews before sync confirms absence and on present malformed or unsupported records', () => {
+  const fresh = server().device()
+  const type = MATRIX_DISPLAY_EVENTS.notificationPreviews
+
+  // Fresh SDK before initial sync confirms absence: fails closed until ready confirms absence.
+  expect(fresh.preferences.snapshot(false).notificationPreviews).toEqual({ value: false, writable: false })
+  expect(fresh.preferences.snapshot(true).notificationPreviews).toEqual({ value: true, writable: true })
+
+  // Fresh SDK with a present malformed/unsupported record never defaults to true.
+  for (const malformed of [{ version: 2, value: true }, { version: 1, value: 'yes' }, {}]) {
+    const d = server().device()
+    d.echo(type, malformed)
+    expect(d.preferences.snapshot(false).notificationPreviews).toEqual({ value: false, writable: false })
+    expect(d.preferences.snapshot(true).notificationPreviews).toEqual({ value: false, writable: false })
+  }
+
+  // Mid-session transition from valid true to a newer/malformed record fails closed immediately.
+  const upgraded = server().device()
+  upgraded.echo(type, { version: 1, value: true })
+  expect(upgraded.preferences.snapshot(true).notificationPreviews).toEqual({ value: true, writable: true })
+  upgraded.echo(type, { version: 2, value: true })
+  expect(upgraded.preferences.snapshot(true).notificationPreviews).toEqual({ value: false, writable: false })
+})

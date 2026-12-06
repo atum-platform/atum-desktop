@@ -573,7 +573,13 @@ describe('Settings › Privacy › Who can invite you', () => {
     expect(options).toEqual(['Everyone', 'People I already chat with', 'People only (no friends’ assistants)'])
     fireEvent.click(screen.getByRole('option', { name: 'People I already chat with' }))
 
-    await waitFor(() => expect(commandMock()).toHaveBeenCalledWith({ kind: 'setInvitePrivacy', mode: 'contacts_only' }))
+    await waitFor(() =>
+      expect(commandMock()).toHaveBeenCalledWith({
+        kind: 'setInvitePrivacy',
+        identity: baseSnapshot.identity,
+        mode: 'contacts_only'
+      })
+    )
     // In flight: the pending choice shows, the picker is locked and says it is saving.
     expect(picker().textContent).toContain('People I already chat with')
     expect(picker().disabled).toBe(true)
@@ -616,7 +622,13 @@ describe('Settings › Privacy › Who can invite you', () => {
 
     fireEvent.click(picker())
     fireEvent.click(await screen.findByRole('option', { name: 'Everyone' }))
-    await waitFor(() => expect(commandMock()).toHaveBeenCalledWith({ kind: 'setInvitePrivacy', mode: 'everyone' }))
+    await waitFor(() =>
+      expect(commandMock()).toHaveBeenCalledWith({
+        kind: 'setInvitePrivacy',
+        identity: baseSnapshot.identity,
+        mode: 'everyone'
+      })
+    )
 
     rerendered(rerender, invite({ mode: 'everyone', writable: true }))
     await waitFor(() => expect(picker().disabled).toBe(false))

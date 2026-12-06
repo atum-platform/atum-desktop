@@ -26400,6 +26400,7 @@ async function start() {
 
         if (
           input.kind === 'displayPreference' ||
+          input.kind === 'setInvitePrivacy' ||
           input.kind === 'checkInsChange' ||
           input.kind === 'checkInsFeedback'
         ) {

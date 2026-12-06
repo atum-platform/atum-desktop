@@ -1,5 +1,6 @@
-import type { MatrixClient } from 'matrix-js-sdk'
+import { type MatrixClient, Method } from 'matrix-js-sdk'
 
+import type { MatrixIdentity } from '../../shared/matrix'
 import {
   MATRIX_INVITE_PRIVACY_ACCOUNT_DATA,
   type MatrixInvitePrivacy,
@@ -14,19 +15,49 @@ declare module 'matrix-js-sdk' {
   }
 }
 
+/** Upper bound for PUT + direct server GET confirmation so a stalled write never wedges `busy`. */
+export const MATRIX_INVITE_PRIVACY_WRITE_TIMEOUT_MS = 15_000
+
+function withDeadline<T>(work: Promise<T>, deadlineMs: number, code: string): Promise<T> {
+  const remaining = deadlineMs - Date.now()
+
+  if (remaining <= 0) {
+    return Promise.reject(new Error(code))
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(code)), remaining)
+
+    work.then(
+      value => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      error => {
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
+}
+
 /** Reactive projection and server-confirmed writer for global `io.atum.privacy.invites` account data. */
 export function matrixInvitePrivacy(
   client: MatrixClient,
+  identity: MatrixIdentity,
   active: () => boolean,
-  changed?: () => void
+  changed?: () => void,
+  timeoutMs = MATRIX_INVITE_PRIVACY_WRITE_TIMEOUT_MS
 ) {
   let lastConfirmed: { mode: MatrixInvitePrivacyMode; valid: boolean } = { mode: 'everyone', valid: true }
   let serverConfirmed: { mode: MatrixInvitePrivacyMode; valid: boolean } | undefined
+  let observedSeq = 0
   let busy = false
 
   return {
     observed(type: string) {
       if (type === MATRIX_INVITE_PRIVACY_ACCOUNT_DATA) {
+        observedSeq++
         serverConfirmed = undefined
       }
     },
@@ -55,8 +86,16 @@ export function matrixInvitePrivacy(
         ...(lastConfirmed.valid ? {} : { invalid: true })
       }
     },
-    async set(mode: MatrixInvitePrivacyMode): Promise<MatrixInvitePrivacyMode> {
-      const payload = serializeMatrixInvitePrivacy(mode)
+    async set(input: { identity: MatrixIdentity; mode: MatrixInvitePrivacyMode }): Promise<MatrixInvitePrivacyMode> {
+      const payload = serializeMatrixInvitePrivacy(input.mode)
+
+      if (
+        input.identity.userId !== identity.userId ||
+        input.identity.deviceId !== identity.deviceId ||
+        client.getUserId() !== identity.userId
+      ) {
+        throw new Error('matrix_invite_privacy_stale')
+      }
 
       if (!active()) {
         throw new Error('matrix_invite_privacy_unavailable')
@@ -67,31 +106,67 @@ export function matrixInvitePrivacy(
       }
 
       busy = true
+      const startObserved = observedSeq
+      const deadline = Date.now() + timeoutMs
+      const path = `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${MATRIX_INVITE_PRIVACY_ACCOUNT_DATA}`
 
       try {
-        await client.setAccountDataRaw(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA as never, payload as never)
+        await withDeadline(
+          client.setAccountDataRaw(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA as never, payload as never),
+          deadline,
+          'matrix_invite_privacy_timeout'
+        )
 
-        if (!active()) {
+        if (!active() || client.getUserId() !== identity.userId) {
           throw new Error('matrix_invite_privacy_stale')
         }
 
-        const confirmedRaw = await client.getAccountDataFromServer(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA as never)
+        // Direct HTTP GET bypasses matrix-js-sdk's getAccountDataFromServer() local cache
+        // after initial sync so PUT-before-sync-echo confirms the real server state.
+        const confirmedRaw = await withDeadline(
+          client.http.authedRequest<unknown>(Method.Get, path),
+          deadline,
+          'matrix_invite_privacy_timeout'
+        )
 
-        if (!active()) {
+        if (!active() || client.getUserId() !== identity.userId) {
           throw new Error('matrix_invite_privacy_stale')
         }
 
         const confirmed = parseMatrixInvitePrivacy(confirmedRaw)
 
-        if (!confirmed.valid || confirmed.mode !== mode) {
+        // A competing sync echo arrived while this write was in flight: never clobber
+        // the live sync store with our pre-echo confirmation cache.
+        if (observedSeq !== startObserved) {
+          const synced = parseMatrixInvitePrivacy(
+            client.getAccountData(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)?.getContent()
+          )
+
+          changed?.()
+
+          if (!confirmed.valid || confirmed.mode !== input.mode || !synced.valid || synced.mode !== input.mode) {
+            throw new Error('matrix_invite_privacy_conflict')
+          }
+
+          return input.mode
+        }
+
+        if (!confirmed.valid) {
           throw new Error('matrix_invite_privacy_unconfirmed')
+        }
+
+        if (confirmed.mode !== input.mode) {
+          serverConfirmed = confirmed
+          lastConfirmed = confirmed
+          changed?.()
+          throw new Error('matrix_invite_privacy_conflict')
         }
 
         serverConfirmed = confirmed
         lastConfirmed = confirmed
         changed?.()
 
-        return mode
+        return input.mode
       } finally {
         busy = false
       }

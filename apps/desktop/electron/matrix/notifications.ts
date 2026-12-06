@@ -30,7 +30,8 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
 }) {
   // `armed`: its room has been seen with unread notifications since the banner went up, so a
   // later zero means it was read, never that the count simply had not arrived yet.
-  const shown = new Map<Notification, { roomId: string; armed: boolean }>()
+  // `rich`: the banner displayed a message preview body and must be dismissed if previews turn off.
+  const shown = new Map<Notification, { roomId: string; armed: boolean; rich: boolean }>()
   const seen = new Set<string>()
   let owner: Host | undefined
   let generation = 0
@@ -87,12 +88,16 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
         return
       }
 
+      const previewsEnabled = current.snapshot.displayPreferences?.notificationPreviews?.value === true
+
       // The SDK's count drops to zero once the conversation is acknowledged (a private
       // receipt from any of this account's devices): its banners are then stale.
+      // Turning message previews off immediately dismisses retained rich banners so
+      // previously shown message text does not linger on screen.
       for (const [notification, banner] of [...shown]) {
         const count = unread(current.snapshot, banner.roomId)
 
-        if (count === undefined || (banner.armed && count === 0)) {
+        if ((banner.rich && !previewsEnabled) || count === undefined || (banner.armed && count === 0)) {
           dismiss(notification)
         } else if (count > 0) {
           banner.armed = true
@@ -181,7 +186,11 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
 
           forget()
         })
-        shown.set(notification, { roomId, armed: (unread(snapshot, roomId) ?? 0) > 0 })
+        shown.set(notification, {
+          roomId,
+          armed: (unread(snapshot, roomId) ?? 0) > 0,
+          rich: Boolean(previewsEnabled && safeBody)
+        })
 
         // Bound retained native handles, not Matrix history or push rules.
         if (shown.size > 8) {

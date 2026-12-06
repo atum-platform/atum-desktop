@@ -105,6 +105,66 @@ it('falls back to the generic localized body whenever notificationPreviews is of
   })
 })
 
+it('dismisses retained rich OS banners during reconcile() as soon as notificationPreviews turns off', () => {
+  const f = fixture()
+  const room = f.current.snapshot.rooms[0]!
+  f.current.snapshot.rooms.push({ id: '!second:test', name: 'second', membership: 'join', encrypted: true })
+  const second = f.current.snapshot.rooms[1]!
+  room.unreadNotifications = 2
+  second.unreadNotifications = 2
+
+  f.offer({ ...f.hint, eventId: '$rich', title: 'Bob', body: 'Confidential preview text' })
+  f.offer({ roomId: '!second:test', eventId: '$generic', sound: true, title: 'Carol' })
+  const [richBanner, genericBanner] = f.instances
+
+  f.notifications.reconcile()
+  expect(richBanner!.close).not.toHaveBeenCalled()
+  expect(genericBanner!.close).not.toHaveBeenCalled()
+
+  // Turning previews off closes existing unread rich banners immediately while leaving generic ones intact.
+  f.current.snapshot.displayPreferences!.notificationPreviews = { value: false, writable: true }
+  f.notifications.reconcile()
+  expect(richBanner!.close).toHaveBeenCalledOnce()
+  expect(genericBanner!.close).not.toHaveBeenCalled()
+
+  // Dismissed rich banner can no longer navigate; unread counts stay untouched.
+  richBanner!.emit('click')
+  expect(f.open).not.toHaveBeenCalled()
+  expect(room.unreadNotifications).toBe(2)
+})
+
+it('applies URL redaction and safe-text sanitization to title and subtitle even when previews are off', () => {
+  const f = fixture()
+  f.current.snapshot.displayPreferences!.notificationPreviews = { value: false, writable: true }
+  f.offer({
+    ...f.hint,
+    eventId: '$url-labels',
+    title: 'Bob https://app.atum.test/j#secretToken0123456789ABCDEFGH',
+    subtitle: 'Ops https://user:pass@127.0.0.1/auth?token=secret123',
+    body: 'Hidden body'
+  })
+
+  expect(f.create).toHaveBeenCalledExactlyOnceWith({
+    title: 'Bob https://app.atum.test',
+    subtitle: 'Ops https://127.0.0.1',
+    body: 'You have a new message.',
+    silent: false
+  })
+
+  f.offer({
+    ...f.hint,
+    eventId: '$mxc-only-title',
+    title: 'mxc://server.test/secret-media',
+    subtitle: 'mxc://server.test/room-media'
+  })
+
+  expect(f.create).toHaveBeenLastCalledWith({
+    title: 'Atum',
+    body: 'You have a new message.',
+    silent: false
+  })
+})
+
 it.each(['agent', 'app:moon'])('refuses %s SDKs even with human-like payloads', role => {
   const f = fixture()
   f.offer(f.hint, role)

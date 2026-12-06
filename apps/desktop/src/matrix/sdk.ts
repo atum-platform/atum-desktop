@@ -962,7 +962,7 @@ export async function startMatrixSdk(
   // An account that never chose a language is shown in the system's, where Atum speaks it.
   const systemLanguage = desktopLocaleFor(globalThis.navigator?.languages) ?? DEFAULT_DESKTOP_LOCALE
   const displayPreferences = matrixDisplayPreferences(client, configuration, () => !stopped, systemLanguage)
-  const invitePrivacy = matrixInvitePrivacy(client, () => !stopped && state === 'ready', changed)
+  const invitePrivacy = matrixInvitePrivacy(client, configuration, () => !stopped && state === 'ready', changed)
   const notificationPolicy = matrixNotificationPolicy(client, configuration, () => !stopped && state === 'ready')
   const changingNotificationModes = new Set<string>()
   let privateCosNotificationRoomIds = initialPrivateCosNotificationRoomIds
@@ -3304,11 +3304,7 @@ export async function startMatrixSdk(
         return null
 
       case 'setInvitePrivacy':
-        if (state !== 'ready') {
-          throw new Error('matrix_invite_privacy_unavailable')
-        }
-
-        await invitePrivacy.set(command.mode)
+        await invitePrivacy.set(command)
 
         return null
 

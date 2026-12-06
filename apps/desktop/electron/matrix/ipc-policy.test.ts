@@ -1384,27 +1384,35 @@ describe('reading what a chat has shared, for its info panel', () => {
 })
 
 describe('invite privacy command and notification hint boundary', () => {
-  it('validates setInvitePrivacy strictly against the closed 3-value union and strips extra fields', () => {
+  it('validates setInvitePrivacy strictly against the closed 3-value union and initiating identity, stripping extra fields', () => {
+    const identity = { userId: '@alice:test', deviceId: 'ONE' }
+
     for (const mode of ['everyone', 'contacts_only', 'friend_bots_off'] as const) {
-      expect(parseMatrixCommand({ kind: 'setInvitePrivacy', mode, extra: 'drop' })).toEqual({
+      expect(parseMatrixCommand({ kind: 'setInvitePrivacy', identity, mode, extra: 'drop' })).toEqual({
         kind: 'setInvitePrivacy',
+        identity,
         mode
       })
     }
 
     for (const invalid of [
-      { kind: 'setInvitePrivacy' },
-      { kind: 'setInvitePrivacy', mode: 'nobody' },
-      { kind: 'setInvitePrivacy', mode: 'EVERYONE' },
-      { kind: 'setInvitePrivacy', mode: '' },
-      { kind: 'setInvitePrivacy', mode: null },
-      { kind: 'setInvitePrivacy', mode: 1 }
+      { kind: 'setInvitePrivacy', mode: 'everyone' },
+      { kind: 'setInvitePrivacy', identity: null, mode: 'everyone' },
+      { kind: 'setInvitePrivacy', identity: { userId: 'alice', deviceId: 'ONE' }, mode: 'everyone' },
+      { kind: 'setInvitePrivacy', identity: { userId: '@alice:test', deviceId: '' }, mode: 'everyone' },
+      { kind: 'setInvitePrivacy', identity: { userId: '@alice:test', deviceId: 'X'.repeat(300) }, mode: 'everyone' },
+      { kind: 'setInvitePrivacy', identity },
+      { kind: 'setInvitePrivacy', identity, mode: 'nobody' },
+      { kind: 'setInvitePrivacy', identity, mode: 'EVERYONE' },
+      { kind: 'setInvitePrivacy', identity, mode: '' },
+      { kind: 'setInvitePrivacy', identity, mode: null },
+      { kind: 'setInvitePrivacy', identity, mode: 1 }
     ]) {
       expect(() => parseMatrixCommand(invalid)).toThrow('matrix_command_invalid')
     }
   })
 
-  it('validates and sanitizes MatrixNotificationHint title, subtitle and body at the IPC boundary', () => {
+  it('validates, redacts URLs, and sanitizes MatrixNotificationHint title, subtitle and body at the IPC boundary', () => {
     expect(parseMatrixNotificationHint({ roomId: '!r:test', eventId: '$e', sound: true })).toEqual({
       roomId: '!r:test',
       eventId: '$e',
@@ -1416,9 +1424,9 @@ describe('invite privacy command and notification hint boundary', () => {
         roomId: '!r:test',
         eventId: '$e',
         sound: false,
-        title: '  Alice\x00\x07\nBob  ',
-        subtitle: '\tDesign\r\nTeam\x1b',
-        body: 'Hello\n\tworld\x00!',
+        title: '  Alice\x00\x07\nBob \u202e https://app.atum.test/j#secretToken0123456789ABCDEFGH  ',
+        subtitle: '\tDesign\r\nTeam\x1b https://user:pass@127.0.0.1/auth?tok\x00en=secret123',
+        body: 'Hello\n\tworld\x00! mxc://srv/secret https://example.test/reset/a1b2c3d4e5f6g7h8i9j0k1l2m3n4',
         action: 'execute',
         hasReply: true,
         actions: [{ type: 'button', text: 'Reply' }]
@@ -1427,9 +1435,9 @@ describe('invite privacy command and notification hint boundary', () => {
       roomId: '!r:test',
       eventId: '$e',
       sound: false,
-      title: 'Alice Bob',
-      subtitle: 'Design Team',
-      body: 'Hello world!'
+      title: 'Alice Bob https://app.atum.test',
+      subtitle: 'Design Team https://127.0.0.1',
+      body: 'Hello world! https://example.test'
     })
 
     const bounded = parseMatrixNotificationHint({
@@ -1451,7 +1459,7 @@ describe('invite privacy command and notification hint boundary', () => {
         roomId: '!r:test',
         eventId: '$e',
         sound: true,
-        title: '\x00\x07\n\t  ',
+        title: '\x00\x07\n\t  mxc://srv/only',
         subtitle: '\r\n',
         body: '\x1f'
       })

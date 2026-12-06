@@ -18,6 +18,8 @@ export function isMatrixInvitePrivacyMode(value: unknown): value is MatrixInvite
 }
 
 /** Absent (`undefined`/`null`) defaults to `{ mode: 'everyone', valid: true }`.
+ * Matches Synapse `AtumInviteGuard` read semantics: accepts any plain object whose own
+ * `mode` is in the closed 3-mode union even when extra keys are present.
  * Any malformed record or unknown mode returns `{ mode: 'everyone', valid: false }` so callers
  * can flag/repair instead of misrepresenting Synapse's fail-closed `M_FORBIDDEN` state. */
 export function parseMatrixInvitePrivacy(value: unknown): { mode: MatrixInvitePrivacyMode; valid: boolean } {
@@ -30,9 +32,8 @@ export function parseMatrixInvitePrivacy(value: unknown): { mode: MatrixInvitePr
   }
 
   const row = value as Record<string, unknown>
-  const keys = Object.keys(row)
 
-  if (keys.length !== 1 || keys[0] !== 'mode' || !isMatrixInvitePrivacyMode(row.mode)) {
+  if (!Object.hasOwn(row, 'mode') || !isMatrixInvitePrivacyMode(row.mode)) {
     return { mode: 'everyone', valid: false }
   }
 

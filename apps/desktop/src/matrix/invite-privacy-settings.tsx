@@ -134,6 +134,7 @@ export function InvitePrivacySetting({ snapshot }: { snapshot: MatrixSnapshot })
     return null
   }
 
+  const identity = snapshot.identity
   const invalid = projection?.invalid === true
   const disabled = !projection?.writable || snapshot.state !== 'ready' || Boolean(pending)
   const value = pending?.mode ?? (projection && !invalid ? projection.mode : '')
@@ -146,7 +147,7 @@ export function InvitePrivacySetting({ snapshot }: { snapshot: MatrixSnapshot })
 
     setFailed(false)
     setPending({ mode: next, acknowledged: false })
-    void window.atumMatrix.command({ kind: 'setInvitePrivacy', mode: next }).then(
+    void window.atumMatrix.command({ kind: 'setInvitePrivacy', identity, mode: next }).then(
       () => {
         if (live.current) {
           setPending({ mode: next, acknowledged: true })

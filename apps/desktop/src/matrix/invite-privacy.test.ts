@@ -9,7 +9,7 @@ import {
 import type * as MatrixSdk from 'matrix-js-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import { MATRIX_INVITE_PRIVACY_ACCOUNT_DATA } from '../../shared/matrix-invite-privacy'
 
 import { matrixInvitePrivacy } from './invite-privacy'
@@ -28,6 +28,7 @@ vi.mock('matrix-js-sdk', async importOriginal => {
   }
 })
 
+const IDENTITY: MatrixIdentity = { userId: '@alice:test', deviceId: 'ONE' }
 const stops: Array<() => Promise<void>> = []
 
 afterEach(async () => {
@@ -35,20 +36,65 @@ afterEach(async () => {
     await stops.pop()!()
   }
 
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
-async function realClient() {
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (error: unknown) => void
+
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+
+  return { promise, resolve, reject }
+}
+
+/** Real SDK HTTP serialization + local MemoryStore with explicit sync-echo delivery.
+ * PUT persists on the mock homeserver without immediately mutating the local sync store,
+ * reproducing real Matrix PUT-before-sync-echo behavior after initial sync completes. */
+function accountDataServer() {
+  const records = new Map<string, Record<string, unknown>>()
+
+  const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+    const url = new URL(String(input))
+    const match = url.pathname.match(/\/user\/([^/]+)\/account_data\/(.+)$/)!
+    const key = `${decodeURIComponent(match[1]!)}:${decodeURIComponent(match[2]!)}`
+
+    if (init?.method === 'PUT') {
+      records.set(key, JSON.parse(String(init.body)))
+
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
+
+    const value = records.get(key)
+
+    return new Response(JSON.stringify(value ?? { errcode: 'M_NOT_FOUND', error: 'Not found' }), {
+      status: value ? 200 : 404,
+      headers: { 'Content-Type': 'application/json' }
+    })
+  })
+
+  return { records, fetcher }
+}
+
+async function realClient(
+  fetcher?: typeof fetch,
+  identity: MatrixIdentity = IDENTITY
+) {
   const store = new MemoryStore()
   const mod = await vi.importActual<typeof MatrixSdk>('matrix-js-sdk')
 
   const client = mod.createClient({
     baseUrl: 'https://matrix.test',
-    userId: '@alice:test',
-    deviceId: 'ONE',
+    userId: identity.userId,
+    deviceId: identity.deviceId,
     accessToken: 'fixture',
-    store
+    store,
+    ...(fetcher ? { fetchFn: fetcher } : {})
   })
 
   vi.spyOn(client, 'startClient').mockResolvedValue(undefined)
@@ -57,23 +103,21 @@ async function realClient() {
   vi.spyOn(client, 'getCrypto').mockReturnValue({ globalBlacklistUnverifiedDevices: false } as unknown as ReturnType<
     MatrixClient['getCrypto']
   >)
-  vi.spyOn(client, 'setAccountDataRaw').mockResolvedValue({})
-  vi.spyOn(client, 'getAccountDataFromServer').mockResolvedValue(null as never)
 
   return client
 }
 
-async function sdkFixture() {
+async function sdkFixture(fetcher?: typeof fetch) {
   vi.stubGlobal('indexedDB', {})
-  const client = await realClient()
+  const client = await realClient(fetcher)
   vi.mocked(createClient).mockReturnValue(client as unknown as MatrixClient)
   const snapshots: MatrixSnapshot[] = []
 
   const sdk = await startMatrixSdk(
     {
       baseUrl: 'https://matrix.test',
-      userId: '@alice:test',
-      deviceId: 'ONE',
+      userId: IDENTITY.userId,
+      deviceId: IDENTITY.deviceId,
       accessToken: 'fixture',
       storageKey: btoa('0'.repeat(32))
     },
@@ -89,50 +133,155 @@ async function sdkFixture() {
 }
 
 describe('matrixInvitePrivacy helper', () => {
-  it('writes exact 1-key payload and confirms via getAccountDataFromServer', async () => {
-    const client = await realClient()
+  it('succeeds on PUT-before-sync-echo even when initial sync is complete and local cache still holds the old mode', async () => {
+    const server = accountDataServer()
+    server.records.set(`@alice:test:${MATRIX_INVITE_PRIVACY_ACCOUNT_DATA}`, { mode: 'everyone' })
+    const client = await realClient(server.fetcher)
+
+    // Populate stale sync cache and simulate post-initial-sync state where
+    // matrix-js-sdk's getAccountDataFromServer() reads only the local store.
+    client.store.storeAccountDataEvents([
+      new MatrixEvent({ type: MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, content: { mode: 'everyone' } })
+    ])
+    vi.spyOn(client, 'isInitialSyncComplete').mockReturnValue(true)
+
+    // Sanity check: matrix-js-sdk's built-in helper would return the stale local value.
+    expect(await client.getAccountDataFromServer(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)).toEqual({ mode: 'everyone' })
+
     let ready = true
     const changed = vi.fn()
-    const privacy = matrixInvitePrivacy(client, () => ready, changed)
+    const privacy = matrixInvitePrivacy(client, IDENTITY, () => ready, changed)
 
     expect(privacy.snapshot(false)).toEqual({ mode: 'everyone', writable: false })
     expect(privacy.snapshot(true)).toEqual({ mode: 'everyone', writable: true })
 
-    vi.spyOn(client, 'getAccountDataFromServer').mockResolvedValueOnce({ mode: 'contacts_only' } as never)
-    await privacy.set('contacts_only')
+    await expect(privacy.set({ identity: IDENTITY, mode: 'contacts_only' })).resolves.toBe('contacts_only')
 
-    expect(client.setAccountDataRaw).toHaveBeenCalledWith(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, {
-      mode: 'contacts_only'
-    })
-    expect(client.getAccountDataFromServer).toHaveBeenCalledWith(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)
+    // Exact 1-key payload saved on the server; local sync store still holds the old mode.
+    expect(server.records.get(`@alice:test:${MATRIX_INVITE_PRIVACY_ACCOUNT_DATA}`)).toEqual({ mode: 'contacts_only' })
+    expect(client.getAccountData(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)?.getContent()).toEqual({ mode: 'everyone' })
     expect(changed).toHaveBeenCalledOnce()
     expect(privacy.snapshot(true)).toEqual({ mode: 'contacts_only', writable: true })
 
-    // Server confirmation mismatch fails closed without overwriting snapshot
-    vi.spyOn(client, 'getAccountDataFromServer').mockResolvedValueOnce({ mode: 'everyone' } as never)
-    await expect(privacy.set('friend_bots_off')).rejects.toThrow('unconfirmed')
+    // Delayed sync echo arrives and seamlessly hands authority back to the sync store.
+    client.store.storeAccountDataEvents([
+      new MatrixEvent({ type: MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, content: { mode: 'contacts_only' } })
+    ])
+    privacy.observed(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)
     expect(privacy.snapshot(true)).toEqual({ mode: 'contacts_only', writable: true })
 
-    // Offline refuses writes
+    // Offline refuses writes without issuing HTTP.
     ready = false
-    await expect(privacy.set('everyone')).rejects.toThrow('unavailable')
+    const callsBefore = server.fetcher.mock.calls.length
+    await expect(privacy.set({ identity: IDENTITY, mode: 'everyone' })).rejects.toThrow('unavailable')
+    expect(server.fetcher).toHaveBeenCalledTimes(callsBefore)
+  })
+
+  it('preserves a competing newer sync update arriving while a write is in flight and after a write settles', async () => {
+    const server = accountDataServer()
+    const client = await realClient(server.fetcher)
+    vi.spyOn(client, 'isInitialSyncComplete').mockReturnValue(true)
+
+    const changed = vi.fn()
+    const privacy = matrixInvitePrivacy(client, IDENTITY, () => true, changed)
+
+    // Case 1: competing newer sync update arrives while PUT/GET is in flight.
+    const pendingGet = deferred<unknown>()
+    vi.spyOn(client.http, 'authedRequest').mockReturnValueOnce(pendingGet.promise as never)
+    vi.spyOn(client, 'setAccountDataRaw').mockResolvedValueOnce({})
+
+    const inFlight = privacy.set({ identity: IDENTITY, mode: 'contacts_only' })
+    await vi.waitFor(() => expect(client.http.authedRequest).toHaveBeenCalledOnce())
+
+    // Another device writes friend_bots_off and its sync echo lands before our GET settles.
+    client.store.storeAccountDataEvents([
+      new MatrixEvent({ type: MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, content: { mode: 'friend_bots_off' } })
+    ])
+    privacy.observed(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)
+
+    // Even if our stale GET returned contacts_only, we must NOT clobber friend_bots_off.
+    pendingGet.resolve({ mode: 'contacts_only' })
+    await expect(inFlight).rejects.toThrow('conflict')
+    expect(privacy.snapshot(true)).toEqual({ mode: 'friend_bots_off', writable: true })
+
+    // Case 2: competing newer sync update arrives after a write settled (before its own echo).
+    vi.restoreAllMocks()
+    vi.spyOn(client, 'isInitialSyncComplete').mockReturnValue(true)
+    await privacy.set({ identity: IDENTITY, mode: 'everyone' })
+    expect(privacy.snapshot(true)).toEqual({ mode: 'everyone', writable: true })
+
+    client.store.storeAccountDataEvents([
+      new MatrixEvent({ type: MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, content: { mode: 'contacts_only' } })
+    ])
+    privacy.observed(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)
+    expect(privacy.snapshot(true)).toEqual({ mode: 'contacts_only', writable: true })
+  })
+
+  it('bounds stalled SDK writes so a hung PUT cannot wedge busy forever', async () => {
+    vi.useFakeTimers()
+    const server = accountDataServer()
+    const client = await realClient(server.fetcher)
+    const privacy = matrixInvitePrivacy(client, IDENTITY, () => true, undefined, 50)
+
+    const hung = deferred<{}>()
+    vi.spyOn(client, 'setAccountDataRaw').mockReturnValueOnce(hung.promise)
+
+    const first = privacy.set({ identity: IDENTITY, mode: 'contacts_only' })
+    await expect(privacy.set({ identity: IDENTITY, mode: 'friend_bots_off' })).rejects.toThrow('pending')
+
+    const rejection = expect(first).rejects.toThrow('timeout')
+    await vi.advanceTimersByTimeAsync(50)
+    await rejection
+
+    // Busy flag is released and a subsequent real write succeeds cleanly.
+    await expect(privacy.set({ identity: IDENTITY, mode: 'friend_bots_off' })).resolves.toBe('friend_bots_off')
+    expect(privacy.snapshot(true)).toEqual({ mode: 'friend_bots_off', writable: true })
+  })
+
+  it('rejects stale account or device identity before performing any HTTP write', async () => {
+    const server = accountDataServer()
+    const client = await realClient(server.fetcher)
+    const privacy = matrixInvitePrivacy(client, IDENTITY, () => true)
+
+    for (const stale of [
+      { userId: '@bob:test', deviceId: 'ONE' },
+      { userId: '@alice:test', deviceId: 'TWO' }
+    ]) {
+      await expect(privacy.set({ identity: stale, mode: 'contacts_only' })).rejects.toThrow('stale')
+    }
+
+    expect(server.fetcher).not.toHaveBeenCalled()
   })
 })
 
 describe('SDK invitePrivacy projection and setInvitePrivacy command', () => {
-  it('reactively projects io.atum.privacy.invites on sync and AccountData, flags malformed state, and repairs via setInvitePrivacy', async () => {
-    const f = await sdkFixture()
+  it('reactively projects io.atum.privacy.invites on sync and AccountData, flags malformed state, rejects stale identity, and repairs via real HTTP', async () => {
+    const server = accountDataServer()
+    const f = await sdkFixture(server.fetcher)
 
     expect(f.latest().invitePrivacy).toEqual({ mode: 'everyone', writable: false })
-    await expect(f.sdk.command({ kind: 'setInvitePrivacy', mode: 'contacts_only' })).rejects.toThrow('unavailable')
+    await expect(
+      f.sdk.command({ kind: 'setInvitePrivacy', identity: IDENTITY, mode: 'contacts_only' })
+    ).rejects.toThrow('unavailable')
 
     f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+    vi.spyOn(f.client, 'isInitialSyncComplete').mockReturnValue(true)
     expect(f.latest().invitePrivacy).toEqual({ mode: 'everyone', writable: true })
 
-    // Reactive cross-device AccountData update
+    // Stale account/device identity is rejected before HTTP
+    await expect(
+      f.sdk.command({
+        kind: 'setInvitePrivacy',
+        identity: { userId: '@other:test', deviceId: 'ONE' },
+        mode: 'contacts_only'
+      })
+    ).rejects.toThrow('stale')
+    expect(server.fetcher).not.toHaveBeenCalled()
+
+    // Reactive cross-device AccountData update (including extra keys accepted by Synapse guard)
     const remote = new MatrixEvent({
       type: MATRIX_INVITE_PRIVACY_ACCOUNT_DATA,
-      content: { mode: 'friend_bots_off' }
+      content: { mode: 'friend_bots_off', extra_from_other_client: true }
     })
 
     f.client.store.storeAccountDataEvents([remote])
@@ -153,14 +302,12 @@ describe('SDK invitePrivacy projection and setInvitePrivacy command', () => {
       expect(f.latest().invitePrivacy).toEqual({ mode: 'everyone', writable: true, invalid: true })
     )
 
-    // Repair via setInvitePrivacy command: writes exact 1-key payload and confirms from server
-    vi.spyOn(f.client, 'getAccountDataFromServer').mockResolvedValueOnce({ mode: 'contacts_only' } as never)
-    await f.sdk.command({ kind: 'setInvitePrivacy', mode: 'contacts_only' })
+    // Repair via setInvitePrivacy command: writes exact 1-key payload & confirms via direct GET before sync echo
+    await f.sdk.command({ kind: 'setInvitePrivacy', identity: IDENTITY, mode: 'contacts_only' })
 
-    expect(f.client.setAccountDataRaw).toHaveBeenCalledWith(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, {
+    expect(server.records.get(`@alice:test:${MATRIX_INVITE_PRIVACY_ACCOUNT_DATA}`)).toEqual({
       mode: 'contacts_only'
     })
-    expect(f.client.getAccountDataFromServer).toHaveBeenCalledWith(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)
     await vi.waitFor(() =>
       expect(f.latest().invitePrivacy).toEqual({ mode: 'contacts_only', writable: true })
     )

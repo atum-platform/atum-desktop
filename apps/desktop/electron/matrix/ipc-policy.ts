@@ -30,6 +30,7 @@ import { isMatrixInvitePrivacyMode } from '../../shared/matrix-invite-privacy'
 import { parseMatrixEffort, parseMatrixModel } from '../../shared/matrix-models'
 import { MATRIX_NOTES_SELF_COMPANY_ID } from '../../shared/matrix-notes-self'
 import { matrixNotificationPolicyChange, validMatrixNotificationOverride } from '../../shared/matrix-notification-policy'
+import { sanitizeMatrixNotificationText } from '../../shared/matrix-notification-text'
 import { MATRIX_PET_OVERLAY_IPC, type MatrixPetOverlayAction } from '../../shared/matrix-pet-overlay'
 import {
   MATRIX_STATUS_EMOJI_MAX,
@@ -301,31 +302,11 @@ export function parseMatrixTurnReply(value: unknown): MatrixTurnReply | undefine
   return { eventId: reply.eventId, quote: reply.quote }
 }
 
-/** Sanitize one notification display string at the IPC boundary: strip control chars,
- * collapse whitespace to a single line, and bound to `max` code points. */
-export function sanitizeMatrixNotificationText(value: unknown, max: number): string | undefined {
-  if (typeof value !== 'string') {
-    return undefined
-  }
-
-  const bounded = value.length > max * 8 ? value.slice(0, max * 8) : value
-  const cleaned = bounded
-    .replace(/[\r\n\t]+/gu, ' ')
-    .replace(/\p{Cc}/gu, '')
-    .replace(/\s+/gu, ' ')
-    .trim()
-
-  if (!cleaned) {
-    return undefined
-  }
-
-  const chars = [...cleaned]
-
-  return chars.length <= max ? cleaned : `${chars.slice(0, max - 1).join('').trimEnd()}…`
-}
+export { sanitizeMatrixNotificationText }
 
 /** Validate and sanitize an SDK notification hint at the main-process IPC boundary.
- * Strips unknown properties (e.g. caller-chosen native actions) and bounds display text. */
+ * Strips unknown properties (e.g. caller-chosen native actions) and applies safe-text /
+ * URL-redaction and length bounds to every display field. */
 export function parseMatrixNotificationHint(value: unknown): MatrixNotificationHint | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return null
@@ -530,7 +511,8 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
 
     case 'deviceIsolation':
     case 'peerIdentity':
-    case 'displayPreference': {
+    case 'displayPreference':
+    case 'setInvitePrivacy': {
       const identity = row.identity as { userId?: unknown; deviceId?: unknown } | null
 
       if (
@@ -563,19 +545,23 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
           action: row.action
         }
       }
+      if (row.kind === 'setInvitePrivacy') {
+        if (!isMatrixInvitePrivacyMode(row.mode)) {
+          throw new Error('matrix_command_invalid')
+        }
+
+        return {
+          kind: 'setInvitePrivacy',
+          identity: { userId: identity.userId, deviceId: identity.deviceId },
+          mode: row.mode
+        }
+      }
 
       return {
         kind: 'displayPreference',
         identity: { userId: identity.userId, deviceId: identity.deviceId },
         ...matrixDisplayPreferenceChange(row.field, row.value)
       }
-    }
-    case 'setInvitePrivacy': {
-      if (!isMatrixInvitePrivacyMode(row.mode)) {
-        throw new Error('matrix_command_invalid')
-      }
-
-      return { kind: 'setInvitePrivacy', mode: row.mode }
     }
     case 'notificationPolicy': {
       const identity = row.identity as { userId?: unknown; deviceId?: unknown } | undefined
