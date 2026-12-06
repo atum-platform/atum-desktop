@@ -110,16 +110,66 @@ describe('what the Stop control says after an owner Stop', () => {
     expect(view.result.current.refused).toBe(false)
   })
 
-  it('settles quietly when no final arrives in a short while', async () => {
+  it('settles quietly when no final arrives in a short while and the agent is no longer working', async () => {
     vi.useFakeTimers()
     const view = mount()
     const request = deferred()
     press(view, request)
     await act(async () => request.settle('stopping'))
+    view.rerender({ messages: [], room, snapshot, working: false })
     act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS - 1))
     expect(view.result.current.stopping).toBe(true)
     act(() => vi.advanceTimersByTime(1))
-    expect(view.result.current).toMatchObject({ stopping: false, refused: false, requested: true })
+    expect(view.result.current).toMatchObject({ stopping: false, refused: false, requested: true, ready: false })
+  })
+
+  it('re-arms Stop when the turn is still working after the wait, and a second press asks again', async () => {
+    vi.useFakeTimers()
+    const view = mount()
+    const first = deferred()
+    const run = vi.fn(() => first.promise)
+    state.run = run
+    act(() => view.result.current.stop())
+    await act(async () => first.settle('stopping'))
+    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS - 1))
+    expect(view.result.current).toMatchObject({ stopping: true, requested: true, ready: false })
+    act(() => vi.advanceTimersByTime(1))
+    expect(view.result.current).toMatchObject({ stopping: false, refused: false, requested: false, ready: true })
+
+    const second = deferred()
+    run.mockImplementation(() => second.promise)
+    act(() => view.result.current.stop())
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(view.result.current).toMatchObject({ stopping: true, requested: true, ready: false })
+  })
+
+  it('reads working when the wait ends, not when Stop was pressed', async () => {
+    vi.useFakeTimers()
+    const view = mount()
+    view.rerender({ messages: [], room, snapshot, working: false })
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.settle('stopping'))
+    // The typing signal comes back: the turn is still running.
+    view.rerender({ messages: [], room, snapshot, working: true })
+    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS))
+    expect(view.result.current).toMatchObject({ stopping: false, requested: false, ready: true })
+  })
+
+  it('never lets an old wait clobber a newer Stop on another turn', async () => {
+    vi.useFakeTimers()
+    const view = mount('$first')
+    const first = deferred()
+    press(view, first)
+    await act(async () => first.settle('stopping'))
+    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS - 1))
+
+    state.target = '$second'
+    view.rerender({ messages: [], room, snapshot, working: true })
+    const second = deferred()
+    press(view, second)
+    act(() => vi.advanceTimersByTime(1))
+    expect(view.result.current).toMatchObject({ target: '$second', stopping: true, requested: true, ready: false })
   })
 
   it('shows the failure copy when Stop fails or gets no answer, and allows another try', async () => {

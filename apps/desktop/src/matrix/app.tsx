@@ -513,6 +513,8 @@ import {
   primaryAgent,
   roomAgentActivity,
   roomAgentHermes,
+  roomAgentUserId,
+  roomRosterAgent,
   snapshotForRoom
 } from './room-agent'
 import { RoomUpgradeBand } from './room-upgrade-band'
@@ -4139,7 +4141,7 @@ function MatrixComposer({
     room.assistant &&
     matrixAgentTyping({
       roomId: room.id,
-      agentId: snapshot.assistant?.userId,
+      agentId: roomAgentUserId(snapshot, room),
       typing: snapshot.typing,
       turns: snapshot.localTurns,
       running: snapshot.hermesActivity?.roomId === room.id && snapshot.hermesActivity.state === 'running'
@@ -5075,7 +5077,8 @@ function resolveMatrixTypingParticipants({
       }
     }
 
-    if (room.assistant && (userId === snapshot.assistant?.userId || userId === conversationAgent?.userId || userId === room.id)) {
+    // The room's own agent is the chat's assistant; the singular assistant stands in only when no roster row is known.
+    if (room.assistant && (userId === (conversationAgent?.userId ?? snapshot.assistant?.userId) || userId === room.id)) {
       return {
         id: userId,
         name: assistantName,
@@ -5217,10 +5220,13 @@ function MatrixThreadDetail({
     addThreadTypingUser(companyPresentation?.agentUserId ?? workingLine.sender)
   }
 
-  const threadConversationAgent = snapshot.agents?.find(agent => agent.userId === snapshot.assistant?.userId)
+  const threadConversationAgent =
+    roomRosterAgent(snapshot, room) ?? snapshot.agents?.find(agent => agent.userId === snapshot.assistant?.userId)
 
   const threadTypingParticipants = resolveMatrixTypingParticipants({
-    assistantName,
+    assistantName: threadConversationAgent
+      ? matrixRosterAgentName(threadConversationAgent, t.matrixShell.assistantName)
+      : assistantName,
     boundCompanyAgentName: companyName,
     companyAI,
     companyPresentation,
@@ -6445,7 +6451,7 @@ function Conversation({
     room.assistant &&
     matrixAgentTyping({
       roomId: room.id,
-      agentId: snapshot.assistant?.userId,
+      agentId: roomAgentUserId(snapshot, room),
       typing: snapshot.typing,
       turns: snapshot.localTurns,
       // This room's run only: the agent-wide running flag is also up for the launch's model
@@ -6479,20 +6485,26 @@ function Conversation({
     addTypingUser(userId)
   }
 
+  // The agent this chat belongs to types and is named here, not this Mac's singular assistant.
+  const typingAgent = roomRosterAgent(snapshot, room) ?? conversationAgent
+  const typingAgentId = typingAgent?.userId ?? snapshot.assistant?.userId
+
   if (agentTyping) {
-    addTypingUser(snapshot.assistant?.userId ?? conversationAgent?.userId ?? room.id)
+    addTypingUser(typingAgentId ?? room.id)
   }
 
   if (workingLine) {
-    addTypingUser(companyPresentation?.agentUserId ?? workingLine.sender ?? snapshot.assistant?.userId ?? room.id)
+    addTypingUser(companyPresentation?.agentUserId ?? workingLine.sender ?? typingAgentId ?? room.id)
   }
 
   const typingParticipants = resolveMatrixTypingParticipants({
-    assistantName,
+    assistantName: typingAgent && typingAgent !== conversationAgent
+      ? matrixRosterAgentName(typingAgent, t.matrixShell.assistantName)
+      : assistantName,
     boundCompanyAgentName: privateCosName,
     companyAI,
     companyPresentation,
-    conversationAgent,
+    conversationAgent: typingAgent,
     defaultAssistantTitle: t.matrixShell.assistantName,
     people,
     room,

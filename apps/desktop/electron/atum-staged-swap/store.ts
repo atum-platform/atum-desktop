@@ -1,4 +1,9 @@
-import {
+import path from 'node:path'
+
+import { rawFs } from './raw-fs'
+import { type Journal, parseJournal } from './state'
+
+const {
   appendFileSync,
   closeSync,
   existsSync,
@@ -10,10 +15,7 @@ import {
   rmSync,
   statSync,
   writeSync
-} from 'node:fs'
-import path from 'node:path'
-
-import { type Journal, parseJournal } from './state'
+} = rawFs
 
 /** Everything the staged swap keeps on disk outside the bundles themselves. */
 export const stageRoot = (home: string, id: string) => path.join(home, 'Library', 'Caches', id, 'staged-swap')

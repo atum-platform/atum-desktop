@@ -68,13 +68,23 @@ export function useMatrixCloudStop({
     setStatus(null)
   }, [room?.id, roomAgent?.principal, snapshot.identity?.userId])
 
+  // The settle timer reads whether the turn is still working when it fires, not when it was set.
+  const workingNow = useRef(working)
+
+  useEffect(() => {
+    workingNow.current = working
+  }, [working])
+
   useEffect(() => {
     if (status?.result !== 'stopping') {
       return
     }
 
     const settle = window.setTimeout(() => {
-      const settled: StopStatus | null = status.scheduled ? null : { ...status, result: 'settled' }
+      // A turn still working after the wait did not stop: Stop re-arms so it can be pressed again.
+      // A scheduled run re-arms likewise; otherwise the Stop settles quietly until its target clears.
+      const settled: StopStatus | null =
+        status.scheduled || workingNow.current ? null : { ...status, result: 'settled' }
 
       setStatus(current => current === status ? settled : current)
     }, MATRIX_STOP_SETTLE_MS)
