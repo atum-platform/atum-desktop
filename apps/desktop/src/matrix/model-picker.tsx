@@ -17,7 +17,13 @@ import { workRelayServedByName } from '@/app/work/relay-chrome'
 import { WORK_RELAY_PLAN_NAMES, workRelayChipText, workRelayCopy } from '@/app/work/relay-copy'
 import { workRelayFallbackReason, workRelayPickerView } from '@/app/work/relay-view'
 import type { WorkRelayFix, WorkRelayPickerView } from '@/app/work/relay-view'
-import { $work, setWorkActive, useWorkPlansSettled } from '@/app/work/store'
+import {
+  $work,
+  $workBootstrapRevision,
+  setWorkActive,
+  useWorkPlansSettled,
+  WORK_PLANS_GRACE_MS
+} from '@/app/work/store'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
@@ -106,10 +112,20 @@ import {
   beginAgentPlansWrite,
   failAgentPlansRead,
   failAgentPlansWrite,
+  isAgentPlansFresh,
   settleAgentPlansRead
 } from './agent-plans-store'
 import { ChatGptTrainingConfirm } from './chatgpt-training-confirm'
-import { agentModelName, keepAgentModelLabel, lastAgentModelLabel } from './model-names'
+import {
+  AGENT_MODEL_FACE_PROVIDERS,
+  type AgentModelFaceProvider,
+  type AgentModelFaceSnapshot,
+  agentModelName,
+  keepAgentModelFace,
+  keepAgentModelLabel,
+  lastAgentModelFace,
+  lastAgentModelLabel
+} from './model-names'
 import { useModelPickerCopy } from './model-picker-copy'
 import { pickerEffortChoice } from './model-picker-effort-column'
 import { type PickerFilterSource } from './model-picker-filter'
@@ -431,6 +447,7 @@ export function MatrixModelPicker({
   const copy = t.matrixShell
   const words = useModelPickerCopy()
   const work = useStore($work)
+  const bootstrapRevision = useStore($workBootstrapRevision)
   const workPlansReady = useWorkPlansSettled()
   const workHere = Boolean(work)
   const accountConnections = useStore($accountConnections)
@@ -451,28 +468,89 @@ export function MatrixModelPicker({
   // A pick in flight in either picker is named at once, and stays named through the picker closing.
   const shownPlanSelection = agentPlansShownSelection(agentPlansEntry)
 
-  // Re-read on focus so the chip catches a selection saved on another device.
-  // Local Work status changes still cover the hidden Work startup.
+  // Durable account-scoped SWR face for 0 ms first paint on cold restart: renders immediately
+  // without a skeleton hold while live bootstrap reconciles in the background.
+  const cachedFace = cloud ? lastAgentModelFace(agentPrincipal) : undefined
+  const hasDurableFace = Boolean(cachedFace)
+
+  // Bound true first-ever cold loading (no durable cached face and no plans yet) to 4 s:
+  // if the read stalls past WORK_PLANS_GRACE_MS, exit the pulsing skeleton into an explicit
+  // retryable error state while preserving any cached face on subsequent refresh failures.
+  const [coldPlansTimedOut, setColdPlansTimedOut] = useState(false)
+  const [coldRetryNonce, setColdRetryNonce] = useState(0)
+
+  useEffect(() => {
+    if (!readAgentPlans || !plansKey || agentPlans !== undefined || hasDurableFace) {
+      setColdPlansTimedOut(false)
+
+      return
+    }
+
+    setColdPlansTimedOut(false)
+    const timer = setTimeout(() => {
+      setColdPlansTimedOut(true)
+    }, WORK_PLANS_GRACE_MS)
+
+    return () => clearTimeout(timer)
+  }, [agentPlans, coldRetryNonce, hasDurableFace, plansKey, readAgentPlans])
+
+  const refreshPlans = (force = false) => {
+    if (!readAgentPlans || !agentPrincipal || !plansKey) {return}
+    if (!force && isAgentPlansFresh(plansKey)) {return}
+
+    if (force) {
+      setColdPlansTimedOut(false)
+      setColdRetryNonce(previous => previous + 1)
+    }
+
+    const read = beginAgentPlansRead(plansKey)
+    void readAgentPlans(agentPrincipal).then(
+      value => settleAgentPlansRead(read, value),
+      error => failAgentPlansRead(read, error instanceof Error ? error.message : 'read_failed')
+    )
+  }
+
+  const lastInvalidationRef = useRef<{
+    plansKey?: string
+    planStatusRevision?: number
+    bootstrapRevision: number
+    workView?: string
+  }>({ bootstrapRevision })
+
+  // Reconcile on mount, push invalidations (`matrix:work:bootstrap-updated` / `planStatusRevision`),
+  // and stale focus/open — skipping redundant IPC/HTTP storms while cache is fresh within 30 s.
   useEffect(() => {
     if (!readAgentPlans || !agentPrincipal || !plansKey) {return}
 
-    const refresh = () => {
+    const prev = lastInvalidationRef.current
+    const invalidated =
+      prev.plansKey === plansKey &&
+      (prev.planStatusRevision !== planStatusRevision ||
+        prev.bootstrapRevision !== bootstrapRevision ||
+        prev.workView !== work?.view)
+    lastInvalidationRef.current = { plansKey, planStatusRevision, bootstrapRevision, workView: work?.view }
+
+    const run = (force = false) => {
+      if (!force && isAgentPlansFresh(plansKey)) {return}
+
       const read = beginAgentPlansRead(plansKey)
       void readAgentPlans(agentPrincipal).then(
         value => settleAgentPlansRead(read, value),
-        () => failAgentPlansRead(read)
+        error => failAgentPlansRead(read, error instanceof Error ? error.message : 'read_failed')
       )
     }
 
-    refresh()
-    window.addEventListener('focus', refresh)
+    run(invalidated)
 
-    return () => window.removeEventListener('focus', refresh)
-  }, [agentPrincipal, open, plansKey, readAgentPlans, work?.view, planStatusRevision])
+    const onFocus = () => run(false)
+    window.addEventListener('focus', onFocus)
+
+    return () => window.removeEventListener('focus', onFocus)
+  }, [agentPrincipal, bootstrapRevision, open, plansKey, readAgentPlans, work?.view, planStatusRevision])
 
   useEffect(() => {
     if (open) {void loadAccountConnections()}
-  }, [open, work?.view, planStatusRevision])
+  }, [open, work?.view, planStatusRevision, bootstrapRevision])
 
   const planReadReason = readAgentPlans && agentPlans === undefined ? words.modelsLoading : words.modelsUnavailable
 
@@ -2782,15 +2860,18 @@ export function MatrixModelPicker({
   const named = choosesModel || Boolean(connected) || Boolean(displayRoute) || Boolean(homeDisplayRoute)
   const targetName = readyCatalog?.agentName ?? words.thisAssistant
 
-  // The chip's name once this cloud agent's real model is known, kept for its next cold start.
+  // The chip's name and full durable SWR face once this cloud agent's real model is known, kept for 0 ms cold paint.
   const shownChipLabel = useRef<string | undefined>(undefined)
+  const shownChipFace = useRef<Omit<AgentModelFaceSnapshot, 'confirmedAt'> | undefined>(undefined)
 
   useEffect(() => {
     keepAgentModelLabel(agentPrincipal, shownChipLabel.current)
+    keepAgentModelFace(agentPrincipal, shownChipFace.current)
   })
 
   if (!choosesModel && !listable && !efforts.length && !onAdvanced && !onSubscriptions && !backToAtum) {
     shownChipLabel.current = undefined
+    shownChipFace.current = undefined
 
     return null
   }
@@ -2815,12 +2896,54 @@ export function MatrixModelPicker({
   }
 
 
-  // Until Work's providers answer and this agent's plan read lands, the chip names nothing and warns
-  // of nothing: any name would be a guess, and a plan read made before Work is up says every plan is
-  // off (owner 2026-11-29: the launch showed the old default and then plan errors). A pick in flight
-  // still names itself; a failed read (null) falls back as before.
-  const chipUnknown = Boolean(readAgentPlans) && !pendingCloudSubscription && !pendingModel && !pendingHome &&
-    (!workPlansReady || agentPlans === undefined)
+  // Only hold on `!workPlansReady` when this agent's selection actually depends on this Mac
+  // (or on true first-ever cold launch with no durable cached face, bounded to WORK_PLANS_GRACE_MS = 4 s).
+  const needsThisMacWork =
+    agentPlans === undefined
+      ? !hasDurableFace
+      : Boolean(
+          agentPlans?.selection &&
+            (!agentPlans.selection.deviceServiceId ||
+              agentPlans.machines?.[agentPlans.selection.plan]?.some(
+                machine => machine.id === agentPlans.selection?.deviceServiceId && machine.thisMac
+              ))
+        )
+
+  const coldPlansFailed = Boolean(
+    readAgentPlans &&
+      !hasDurableFace &&
+      ((agentPlans === undefined && coldPlansTimedOut) ||
+        (agentPlans == null && agentPlansEntry?.status === 'error'))
+  )
+
+  const swrReconciling = Boolean(
+    hasDurableFace &&
+      !pendingCloudSubscription &&
+      !pendingModel &&
+      !pendingHome &&
+      Boolean(readAgentPlans) &&
+      (agentPlans === undefined ||
+        agentPlansEntry?.hydratedFromCache ||
+        (agentPlans == null && agentPlansEntry?.status === 'error') ||
+        (!workPlansReady && needsThisMacWork))
+  )
+
+  const chipUnknown =
+    Boolean(readAgentPlans) &&
+    !pendingCloudSubscription &&
+    !pendingModel &&
+    !pendingHome &&
+    !hasDurableFace &&
+    !coldPlansFailed &&
+    ((!workPlansReady && needsThisMacWork) || agentPlans === undefined)
+
+  const plansReadProblem = Boolean(
+    readAgentPlans &&
+      (coldPlansFailed ||
+        (agentPlansEntry &&
+          (agentPlansEntry.status === 'error' ||
+            (agentPlansEntry.status === 'stale_cached' && Boolean(agentPlansEntry.errorCode)))))
+  )
 
   // The saved plan cannot answer now: the chip carries one danger glyph and says why. The account
   // read (while the card is open) is fresher than the snapshot; both go through the adapter.
@@ -2867,7 +2990,7 @@ export function MatrixModelPicker({
         })
       : undefined
 
-  const chipWarning = chipUnknown ? undefined : relayChip ??
+  const chipWarning = chipUnknown ? undefined : coldPlansFailed ? words.modelsUnavailable : relayChip ??
     (chipDown && savedCloudPlan
       ? words.planUnavailable[chipDown](
           savedCloudPlan.source === 'openrouter_free' ? 'Atum Free'
@@ -2911,32 +3034,72 @@ export function MatrixModelPicker({
     cloudAnswersHere && !macAnswers && !switching && !choiceLoading && (cloudChoiceFailed || defaultUnconfirmed) && atumNamed
   )
 
-  const chipLabel = choiceLoading
-    ? (lastAgentModelLabel(agentPrincipal) ?? words.modelLoading)
-    : choiceUnconfirmed
-      ? (lastAgentModelLabel(agentPrincipal) ?? MATRIX_MODEL_NAME_PENDING)
-      : knownChipLabel
+  const chipLabel = swrReconciling && cachedFace
+    ? cachedFace.displayName
+    : coldPlansFailed
+      ? words.modelsUnavailable
+      : choiceLoading
+        ? (lastAgentModelLabel(agentPrincipal) ?? words.modelLoading)
+        : choiceUnconfirmed
+          ? (lastAgentModelLabel(agentPrincipal) ?? MATRIX_MODEL_NAME_PENDING)
+          : knownChipLabel
 
-  const chipPlaceholder = choiceLoading || choiceUnconfirmed
+  const chipPlaceholder = !swrReconciling && (coldPlansFailed || choiceLoading || choiceUnconfirmed)
   const chipNameKnown =
     !chipPlaceholder &&
     !chipLabel.startsWith(words.modelLoading) &&
     chipLabel !== MATRIX_MODEL_NAME_PENDING &&
     !chipLabel.startsWith(`${MATRIX_MODEL_NAME_PENDING} · `)
 
-  // Kept after this render commits (the effect sits above the early return, hooks keep their order).
-  // Only a confirmed name is kept: never a loading word, the neutral word, or a placeholder.
-  shownChipLabel.current = cloud && chipNameKnown && !switching && !chipUnknown ? chipLabel : undefined
-
-  // The chip's mark names the same connection as its name: the current row's, else the saved plan's,
-  // else Atum's own line-up.
+  // The chip's mark names the same connection as its name: the cached SWR face while reconciling,
+  // else the current row's, else the saved plan's, else Atum's own line-up.
   const chipRoute: Pick<MatrixModelRoute, 'provider' | 'providerLabel'> =
-    currentRoute ??
-    (savedCloudPlan?.source === 'openrouter_free'
-      ? { provider: 'atum-free', providerLabel: 'Atum Free' }
-      : chipPlanProvider
-      ? { provider: chipPlanProvider, providerLabel: matrixSubscriptionProviderLabel(chipPlanProvider) }
-      : { provider: 'atum', providerLabel: atumProvider })
+    swrReconciling && cachedFace
+      ? {
+          provider: cachedFace.provider,
+          providerLabel: cachedFace.providerLabel ?? (cachedFace.provider === 'atum' ? atumProvider : cachedFace.provider)
+        }
+      : currentRoute ??
+        (savedCloudPlan?.source === 'openrouter_free'
+          ? { provider: 'atum-free', providerLabel: 'Atum Free' }
+          : chipPlanProvider
+            ? { provider: chipPlanProvider, providerLabel: matrixSubscriptionProviderLabel(chipPlanProvider) }
+            : { provider: 'atum', providerLabel: atumProvider })
+
+  // Kept after this render commits (the effect sits above the early return, hooks keep their order).
+  // Only a live confirmed name/face is kept: never a loading word, neutral word, or SWR placeholder.
+  const liveConfirmed = Boolean(
+    cloud && chipNameKnown && !switching && !chipUnknown && !swrReconciling && !coldPlansFailed && !agentPlansEntry?.hydratedFromCache
+  )
+  shownChipLabel.current = liveConfirmed ? chipLabel : undefined
+
+  const faceProvider = AGENT_MODEL_FACE_PROVIDERS.find(each => each === chipRoute.provider) as AgentModelFaceProvider | undefined
+  const activePlanMachines = shownPlanSelection ? agentPlans?.machines?.[shownPlanSelection.plan] : undefined
+  const onlineMachines = activePlanMachines?.filter(machine => machine.online) ?? []
+  const primaryMachine = onlineMachines[0] ?? activePlanMachines?.[0]
+  shownChipFace.current = liveConfirmed && faceProvider
+    ? {
+        displayName: chipLabel,
+        provider: faceProvider,
+        providerLabel: chipRoute.providerLabel,
+        ...(shownPlanSelection ? { plan: shownPlanSelection.plan, model: shownPlanSelection.model } : {}),
+        ...(answeringEffort ? { effort: answeringEffort } : {}),
+        ...(shownPlanSelection?.revision !== undefined || agentPlans?.selectionRevision !== undefined
+          ? { selectionRevision: shownPlanSelection?.revision ?? agentPlans?.selectionRevision }
+          : {}),
+        ...(activePlanMachines?.length
+          ? {
+              machineSummary: {
+                onlineCount: onlineMachines.length,
+                totalCount: activePlanMachines.length,
+                ...(primaryMachine?.name ? { primaryName: primaryMachine.name } : {}),
+                ...(primaryMachine?.thisMac ? { thisMac: true } : {}),
+                ...(shownPlanSelection?.deviceServiceId ? { pinnedDeviceId: shownPlanSelection.deviceServiceId } : {})
+              }
+            }
+          : {})
+      }
+    : undefined
 
   const rowTooltip = (route: MatrixModelRoute) => {
     const shelf = shelfById.get(route.id)
@@ -2961,6 +3124,7 @@ export function MatrixModelPicker({
   }
 
   return (
+    <>
     <Popover onOpenChange={changeOpen} open={open}>
       {trigger ? (
         <PopoverTrigger asChild>{typeof trigger === 'function'
@@ -2978,7 +3142,7 @@ export function MatrixModelPicker({
             <button
               aria-label={
                 named && !chipUnknown
-                  ? `${copy.modelPicker}: ${chipPlaceholder ? chipLabel : label}${chipWarning && chipDown !== 'reconnect' ? ` · ${chipWarning}` : ''}`
+                  ? `${copy.modelPicker}: ${swrReconciling || chipPlaceholder ? chipLabel : label}${chipWarning && chipDown !== 'reconnect' ? ` · ${chipWarning}` : ''}`
                   : copy.modelPicker
               }
               className={PICKER_TRIGGER}
@@ -3118,6 +3282,22 @@ export function MatrixModelPicker({
                 </div>
               )}
 
+              {plansReadProblem && (
+                <p
+                  className="shrink-0 border-t border-(--atum-line) px-2 py-1.5 text-xs leading-snug text-(--atum-danger)"
+                  data-matrix-plans-error={agentPlansEntry?.status ?? 'timeout'}
+                  role="alert"
+                >
+                  {words.modelsUnavailable}{' '}
+                  <button
+                    className="underline underline-offset-2"
+                    onClick={() => refreshPlans(true)}
+                    type="button"
+                  >
+                    {words.modelsRetry}
+                  </button>
+                </p>
+              )}
               {problem && (
                 <p
                   className="shrink-0 px-2 py-1 text-xs leading-snug text-(--atum-danger)"
@@ -3272,5 +3452,16 @@ export function MatrixModelPicker({
         />
       )}
     </Popover>
+    {coldPlansFailed && (
+      <button
+        className="ms-1 text-xs text-(--atum-danger) underline underline-offset-2"
+        data-matrix-plans-retry
+        onClick={() => refreshPlans(true)}
+        type="button"
+      >
+        {words.modelsRetry}
+      </button>
+    )}
+    </>
   )
 }

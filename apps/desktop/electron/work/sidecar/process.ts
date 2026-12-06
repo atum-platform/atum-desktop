@@ -55,6 +55,8 @@ export interface WorkIncarnation {
   delegateRecoveryToSurface?(): void
   trial?: TrialHandle
   takePairingUrl(): string | undefined
+  /** Main-only rotating HMAC token for direct loopback RPC/HTTP auth on Work 0.1.31+. */
+  desktopBootstrapToken?(): string | undefined
 }
 
 export interface WorkStartOptions {
@@ -241,10 +243,14 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
   return { child, stop, exited, home, secret }
 }
 
-function desktopToken(secret: string): string {
-  const window = Math.floor(Date.now() / (12 * 60 * 60 * 1000))
+export function desktopBootstrapTokenFor(secret: string, nowMs: number = Date.now()): string {
+  const window = Math.floor(nowMs / (12 * 60 * 60 * 1000))
 
   return createHmac('sha256', secret).update(`t3-desktop-bootstrap:${window}`).digest('hex')
+}
+
+function desktopToken(secret: string): string {
+  return desktopBootstrapTokenFor(secret)
 }
 
 function startupEvent<T>() {
@@ -531,7 +537,8 @@ export class WorkSidecar {
           grant = undefined
 
           return url
-        }
+        },
+        ...(secret ? { desktopBootstrapToken: () => (this.current() === incarnation ? desktopToken(secret) : undefined) } : {})
       }
 
       const deliverableMessage = this.options.deliverableMessage

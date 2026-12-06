@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { ensureConnectMcpUrl } from '../surface/connect-endpoint'
+import { listLoopbackWorkSessionIds } from '../surface/provider-config'
 
 import { issueT3McpSession, type SecretStore, type SessionIdSource } from './t3-mcp-session'
 
@@ -13,6 +14,7 @@ const FIRST_LINK_RETRY_MS = 2 * 60_000
 const MAX_LINK_RETRY_MS = 30 * 60_000
 const TUNNEL_RETRY_DELAYS_MS = [500, 1_000, 2_000]
 const TUNNEL_UNAVAILABLE = new Set([502, 503, 504, 530])
+export const WORK_T3_MCP_SET_TIMEOUT_MS = 15_000
 
 interface Published {
   deviceServiceId: string
@@ -46,6 +48,8 @@ interface PublicationTarget extends Custody {
   deviceServiceId: string
   workOrigin: string
   ownerFetch: typeof fetch
+  /** Use direct loopback `GET /api/auth/sessions` (Work 0.1.31+) before falling back to `t3` CLI. */
+  useLoopbackSessions?: boolean
   assertion(): Promise<string>
   current(): boolean
   call: DeviceCall
@@ -62,14 +66,37 @@ export class T3McpWithdrawalError extends Error {
   }
 }
 
+interface ActivePublication {
+  target: PublicationTarget
+  abort: AbortController
+  done: Promise<void>
+  epoch: number
+}
+
+interface InFlightRemoteSet {
+  accountKey: string
+  deviceServiceId: string
+  clearedAfterWithdraw: boolean
+  clearShell?: { deviceServiceId: string; call: DeviceCall }
+}
+
 export class WorkT3McpPublication {
-  private running?: { target: PublicationTarget; abort: AbortController; done: Promise<void> }
+  private running?: ActivePublication
+  private readonly active = new Set<ActivePublication>()
+  private readonly inFlightRemoteSets = new Set<InFlightRemoteSet>()
   private readonly queued = new Map<string, { target: PublicationTarget; done: Promise<void> }>()
   private clearing?: Promise<void>
   private checked?: { accountKey: string; workOrigin: string }
   private linkRetry?: { accountKey: string; delay: number; at: number }
+  private probeEpoch = 0
+  private lastProbe?: { deviceServiceId: string; ok: boolean; rttMs?: number; at: number; epoch: number }
 
   constructor(private readonly request: typeof fetch = fetch, private readonly now: () => number = Date.now) {}
+
+  /** Monotonic epoch incremented on sleep/wake/network/stop resets so pre-reset probes can never qualify as fresh. */
+  currentProbeEpoch(): number {
+    return this.probeEpoch
+  }
 
   refresh(target: PublicationTarget): Promise<void> {
     if (!target.current()) {return Promise.resolve()}
@@ -81,9 +108,11 @@ export class WorkT3McpPublication {
     const running = this.running
     if (!this.clearing && running?.target.accountKey === target.accountKey &&
         running.target.deviceServiceId === target.deviceServiceId &&
+        running.epoch === this.probeEpoch &&
         !running.abort.signal.aborted && running.target.current()) {return running.done}
-    if (running && !running.target.current()) {running.abort.abort()}
-    const blocker = this.clearing ?? running?.done
+    if (running && (running.epoch !== this.probeEpoch || !running.target.current())) {running.abort.abort()}
+    const activeRunning = running && running.epoch === this.probeEpoch ? running.done : undefined
+    const blocker = this.clearing ?? activeRunning
     if (!blocker) {return this.start(target)}
 
     // Keep the refresh visible while another target publishes or a withdrawal finishes.
@@ -100,8 +129,20 @@ export class WorkT3McpPublication {
 
   private start(target: PublicationTarget): Promise<void> {
     const abort = new AbortController()
-    const done = Promise.resolve().then(() => this.publish(target, abort.signal)).finally(() => { this.running = undefined })
-    this.running = { target, abort, done }
+    const epoch = this.probeEpoch
+    const entry: ActivePublication = {
+      target,
+      abort,
+      epoch,
+      done: Promise.resolve()
+    }
+    const done = Promise.resolve().then(() => this.publish(target, abort.signal, epoch)).finally(() => {
+      this.active.delete(entry)
+      if (this.running === entry) {this.running = undefined}
+    })
+    entry.done = done
+    this.active.add(entry)
+    this.running = entry
 
     return done
   }
@@ -109,6 +150,34 @@ export class WorkT3McpPublication {
   allowConnectLink(accountKey: string, store: SecretStore): void {
     store.delete(LINK_KEY)
     if (this.linkRetry?.accountKey === accountKey) {this.linkRetry = undefined}
+  }
+
+  /** Immediately clear transient link retry cooldown, abort pre-wake refresh, and advance probe epoch. */
+  resetBackoff(accountKey?: string): void {
+    this.probeEpoch += 1
+    if (!accountKey || this.linkRetry?.accountKey === accountKey) {
+      this.linkRetry = undefined
+    }
+    this.lastProbe = undefined
+    if (!accountKey || this.checked?.accountKey === accountKey) {
+      this.checked = undefined
+    }
+    if (this.running && (!accountKey || this.running.target.accountKey === accountKey)) {
+      this.running.abort.abort()
+      this.running = undefined
+    }
+    for (const [key, queued] of this.queued) {
+      if (!accountKey || queued.target.accountKey === accountKey) {
+        this.queued.delete(key)
+      }
+    }
+  }
+
+  /** Latest tunnel probe outcome for this device in the current probe epoch, used by 30 s `work_heartbeat`. */
+  lastTunnelProbe(deviceServiceId: string): { ok: boolean; rttMs?: number; at: number } | undefined {
+    return this.lastProbe?.deviceServiceId === deviceServiceId && this.lastProbe.epoch === this.probeEpoch
+      ? { ok: this.lastProbe.ok, ...(this.lastProbe.rttMs !== undefined ? { rttMs: this.lastProbe.rttMs } : {}), at: this.lastProbe.at }
+      : undefined
   }
 
   /** Only an acknowledged, unexpired publication counts. No online check is needed. */
@@ -140,9 +209,19 @@ export class WorkT3McpPublication {
     }
   }
 
-  private async probe(connectUrl: string, credential: string, signal: AbortSignal): Promise<'accepted' | 'rejected' | 'unavailable'> {
+  private async probe(
+    connectUrl: string,
+    credential: string,
+    signal: AbortSignal,
+    deviceServiceId?: string,
+    expectedEpoch?: number
+  ): Promise<'accepted' | 'rejected' | 'unavailable'> {
     // Native stateless discovery authenticates the bearer without opening a session or calling a tool.
     const version = '2026-07-28'
+    const startedAt = this.now()
+    const canRecord = () => Boolean(
+      deviceServiceId && !signal.aborted && (expectedEpoch === undefined || expectedEpoch === this.probeEpoch)
+    )
     const response = await this.request(connectUrl, {
       method: 'POST', credentials: 'omit', redirect: 'error',
       signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
@@ -164,6 +243,9 @@ export class WorkT3McpPublication {
 
     if (response?.status === 401 && response.headers.get('www-authenticate')?.includes('error="invalid_token"')) {
       await response.body?.cancel().catch(() => undefined)
+      if (canRecord()) {
+        this.lastProbe = { deviceServiceId: deviceServiceId!, ok: false, at: this.now(), epoch: this.probeEpoch }
+      }
 
       return 'rejected'
     }
@@ -173,12 +255,23 @@ export class WorkT3McpPublication {
 
     if (!response?.ok) {await response?.body?.cancel().catch(() => undefined)}
 
-    return Array.isArray(reply?.result?.supportedVersions) && reply.result.supportedVersions.includes(version)
-      ? 'accepted' : 'unavailable'
+    const accepted = Array.isArray(reply?.result?.supportedVersions) && reply.result.supportedVersions.includes(version)
+    if (canRecord()) {
+      const rttMs = Math.max(0, Math.min(600_000, Math.round(this.now() - startedAt)))
+      this.lastProbe = {
+        deviceServiceId: deviceServiceId!,
+        ok: accepted,
+        ...(accepted ? { rttMs } : {}),
+        at: this.now(),
+        epoch: this.probeEpoch
+      }
+    }
+
+    return accepted ? 'accepted' : 'unavailable'
   }
 
-  private async publish(target: PublicationTarget, signal: AbortSignal): Promise<void> {
-    const current = () => !signal.aborted && target.current()
+  private async publish(target: PublicationTarget, signal: AbortSignal, epoch: number): Promise<void> {
+    const current = () => !signal.aborted && epoch === this.probeEpoch && target.current()
 
     if (!current()) {return}
 
@@ -241,7 +334,10 @@ export class WorkT3McpPublication {
     if (!current()) {return}
 
     if (!checked()) {
-      const sessions = await auth.sessionIds(SESSION_LABEL)
+      const loopbackSessions = target.useLoopbackSessions
+        ? await listLoopbackWorkSessionIds(workOrigin, target.ownerFetch, SESSION_LABEL, signal)
+        : undefined
+      const sessions = loopbackSessions ?? await auth.sessionIds(SESSION_LABEL)
       const known = [state.published?.sessionId, state.pending?.sessionId]
       await Promise.all(sessions.filter(id => !known.includes(id)).map(id => this.revoke(auth, id)))
 
@@ -258,7 +354,13 @@ export class WorkT3McpPublication {
       this.checked = { accountKey, workOrigin }
     }
 
-    if (!connectUrl || !current()) {return}
+    if (!connectUrl || !current()) {
+      if (!connectUrl && this.lastProbe?.deviceServiceId === deviceServiceId) {
+        this.lastProbe = undefined
+      }
+
+      return
+    }
 
     const reusable = (record: Published) => record.deviceServiceId === deviceServiceId &&
       record.connectUrl === connectUrl && record.expiresAt - this.now() >= RENEW_BEFORE_MS
@@ -270,7 +372,7 @@ export class WorkT3McpPublication {
       store.set(STORE_KEY, JSON.stringify(state))
     }
     if (!state.pending && published?.credential && reusable(published) &&
-        await this.probe(connectUrl, published.credential, signal) !== 'rejected') {return}
+        await this.probe(connectUrl, published.credential, signal, deviceServiceId, epoch) !== 'rejected') {return}
     if (!current()) {return}
 
     if (!state.pending) {
@@ -324,12 +426,12 @@ export class WorkT3McpPublication {
 
     // Keep the candidate in encrypted storage until C1 acknowledges it, so an ambiguous response retries the same token.
     const { credential, sessionId, expiresAt } = state.pending
-    let acceptance = await this.probe(connectUrl, credential, signal)
+    let acceptance = await this.probe(connectUrl, credential, signal, deviceServiceId, epoch)
     for (const wait of published ? [] : TUNNEL_RETRY_DELAYS_MS) {
       if (acceptance !== 'unavailable' || !current()) {break}
       await delay(wait, undefined, { signal })
       if (!current()) {return}
-      acceptance = await this.probe(connectUrl, credential, signal)
+      acceptance = await this.probe(connectUrl, credential, signal, deviceServiceId, epoch)
     }
 
     if (!current()) {return}
@@ -341,16 +443,59 @@ export class WorkT3McpPublication {
     }
     if (acceptance !== 'accepted') {throw new Error('work_t3_mcp_probe_unavailable')}
 
-    const set = () => target.call('work_t3_mcp_set', { deviceServiceId, connectUrl, credential, expiresAt })
+    const runRemoteSet = async (): Promise<void> => {
+      const record: InFlightRemoteSet = {
+        accountKey,
+        deviceServiceId,
+        clearedAfterWithdraw: false
+      }
+      this.inFlightRemoteSets.add(record)
+
+      const remotePromise = Promise.resolve().then(() =>
+        target.call('work_t3_mcp_set', { deviceServiceId, connectUrl, credential, expiresAt })
+      )
+
+      // Track the underlying remote `set` independently of our timeout wrapper: if a timed-out `set`
+      // settles AFTER `clear()` already withdrew the device — whether resolved OR rejected after a
+      // lost response on a server-committed write — issue a trailing best-effort clear so remote
+      // state cannot stay published.
+      const onSettled = (): void => {
+        this.inFlightRemoteSets.delete(record)
+        if (record.clearedAfterWithdraw && record.clearShell) {
+          void Promise.resolve()
+            .then(() => record.clearShell!.call('work_t3_mcp_clear', { deviceServiceId: record.clearShell!.deviceServiceId }))
+            .catch(() => undefined)
+        }
+      }
+      void remotePromise.then(onSettled, onSettled)
+
+      const timerAbort = new AbortController()
+      const timeout = delay(WORK_T3_MCP_SET_TIMEOUT_MS, undefined, { signal: timerAbort.signal }).then(() => {
+        throw new DOMException('work_t3_mcp_set_timeout', 'TimeoutError')
+      })
+
+      try {
+        await Promise.race([remotePromise, timeout])
+      } finally {
+        timerAbort.abort()
+        void timeout.catch(() => undefined)
+      }
+    }
+
     try {
-      await set()
+      await runRemoteSet()
     } catch (error) {
       const transient = error instanceof Error && 'status' in error
         ? typeof error.status === 'number' && error.status >= 500 && error.status < 600
         : error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError')
       if (!transient || !current()) {throw error}
-      await set()
+      await runRemoteSet()
     }
+    // If stop()/resetBackoff()/clear() superseded this run while `work_t3_mcp_set` was in flight,
+    // never promote `state.pending` into `published` (so `isPublished()` stays false while `clear()`
+    // revokes `state.pending` and sends `work_t3_mcp_clear`).
+    if (!current()) {return}
+
     store.set(STORE_KEY, JSON.stringify({ published: state.pending }))
     this.checked = undefined
 
@@ -359,8 +504,13 @@ export class WorkT3McpPublication {
   }
 
   stop(): void {
+    this.probeEpoch += 1
     this.queued.clear()
-    this.running?.abort.abort()
+    for (const entry of this.active) {
+      entry.abort.abort()
+    }
+    this.running = undefined
+    this.lastProbe = undefined
   }
 
   private async withdraw(target: Custody, options: ClearOptions = {}): Promise<void> {
@@ -407,21 +557,38 @@ export class WorkT3McpPublication {
   }
 
   async clear(target: Custody, options: ClearOptions = {}): Promise<void> {
-    // A device-revoke callback and retirement can overlap. Serialize both with publication and each other.
+    // A device-revoke callback and retirement can overlap. Serialize both with publication (including
+    // any in-flight run already aborted by stop()/resetBackoff()) and each other.
     const previous = this.clearing
-    const running = this.running?.target.accountKey === target.accountKey ? this.running : undefined
+    const matchingActive = [...this.active].filter(entry => entry.target.accountKey === target.accountKey)
     const queuedDevice = options.revokedDeviceServiceId ?? options.shell?.deviceServiceId
     for (const [key, queued] of this.queued) {
       if (queued.target.accountKey === target.accountKey && (!queuedDevice || queued.target.deviceServiceId === queuedDevice)) {
         this.queued.delete(key)
       }
     }
-    if (running && (!options.revokedDeviceServiceId || running.target.deviceServiceId === options.revokedDeviceServiceId)) {
-      running.abort.abort()
+    for (const entry of matchingActive) {
+      if (!options.revokedDeviceServiceId || entry.target.deviceServiceId === options.revokedDeviceServiceId) {
+        entry.abort.abort()
+      }
     }
     const done = (async () => {
       await previous?.catch(() => undefined)
-      await running?.done.catch(() => undefined)
+      await Promise.allSettled(matchingActive.map(entry => entry.done))
+
+      // Any remote `work_t3_mcp_set` still pending after active publications settled (e.g. timed
+      // out earlier) must trigger a trailing best-effort `work_t3_mcp_clear` if it subsequently
+      // resolves and commits on the server.
+      for (const record of this.inFlightRemoteSets) {
+        if (record.accountKey === target.accountKey &&
+            (!options.revokedDeviceServiceId || record.deviceServiceId === options.revokedDeviceServiceId)) {
+          record.clearedAfterWithdraw = true
+          if (options.shell) {
+            record.clearShell = options.shell
+          }
+        }
+      }
+
       await this.withdraw(target, options)
     })()
     this.clearing = done

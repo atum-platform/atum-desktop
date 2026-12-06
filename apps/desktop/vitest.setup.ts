@@ -51,6 +51,7 @@ if (typeof window !== 'undefined') {
     const names = typeof window === 'undefined' ? undefined : window.localStorage
     names?.removeItem('atum.matrix.model-names.v2')
     names?.removeItem('atum.matrix.agent-model-labels.v2')
+    names?.removeItem('atum.matrix.agent-model-bootstrap.v1')
     // Some suites delete or stub `window` mid-test; only touch storage that is still there.
     const storage = typeof window === 'undefined' ? undefined : window.localStorage
     for (const key of storage ? Object.keys(storage) : []) {

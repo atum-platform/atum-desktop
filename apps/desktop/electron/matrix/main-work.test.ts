@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { IpcMainInvokeEvent } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { MATRIX_WORK_IPC, type MatrixWorkProjection, WORK_STARTUP_PLAN_READY_WAIT_MS, type WorkAttentionSnapshot, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
+import { MATRIX_WORK_IPC, type MatrixWorkProjection, WORK_STARTUP_PLAN_READY_WAIT_MS, type WorkAttentionSnapshot, type WorkBootstrapUpdatedEvent, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
 import { type OpenOwnerView, type OwnerViewPort, WorkSession, workSessionPaths } from '../work/session'
 import { WorkHost } from '../work/sidecar/host'
 import type { WorkIncarnation } from '../work/sidecar/process'
@@ -165,6 +165,7 @@ describe('createMatrixWork', () => {
 
     const logs: string[] = []
     const published: (MatrixWorkProjection | WorkSurfaceModeSnapshot | WorkSidebarSnapshot | WorkAttentionSnapshot | null)[] = []
+    const bootstrapEvents: WorkBootstrapUpdatedEvent[] = []
     const state = { closing: false }
 
     const deps: MatrixWorkDeps = {
@@ -196,13 +197,19 @@ describe('createMatrixWork', () => {
       agentMatrixUser: async () => null,
       eligiblePlanAgents: async () => [],
       openProtons: async () => {},
-      publish: (_channel, projection) => void published.push(projection),
+      publish: (channel, projection) => {
+        if (channel === MATRIX_WORK_IPC.bootstrapUpdated) {
+          bootstrapEvents.push(projection as WorkBootstrapUpdatedEvent)
+        } else {
+          published.push(projection as MatrixWorkProjection | WorkSurfaceModeSnapshot | WorkSidebarSnapshot | WorkAttentionSnapshot | null)
+        }
+      },
       closing: () => state.closing,
       log: line => void logs.push(line),
       ...overrides
     }
 
-    return { work: createMatrixWork(deps), logs, published, state, deps }
+    return { work: createMatrixWork(deps), logs, published, bootstrapEvents, state, deps }
   }
 
   const read = () => handlers.get(MATRIX_WORK_IPC.request)!({} as IpcMainInvokeEvent, { kind: 'read' })
@@ -481,6 +488,7 @@ describe('createMatrixWork', () => {
 
     expect(await read()).not.toBeNull()
     expect(logs).not.toContain('[atum-work] bind_failed work_model_unavailable')
+    await work.quit()
   })
 
   it('has no account to bind before the owner principal and this Mac\'s enrollment exist, or while the app quits', async () => {
@@ -705,5 +713,256 @@ describe('createMatrixWork', () => {
 
     await expect(work.retire()).resolves.toBeUndefined()
     await expect(work.quit()).resolves.toBeUndefined()
+  })
+
+  it('starts headless t3 with verified Work 0.1.31 loopback desktopBootstrapToken and hydrates cached freshness without opening a hidden WebView', async () => {
+    const { work, published, bootstrapEvents } = build({ deviceServicesEndpoint: () => undefined }, true)
+    const incarnation: WorkIncarnation = {
+      id: 'headless-incarnation',
+      accountKey: 'a'.repeat(64),
+      generation: 1,
+      origin: 'http://127.0.0.1:34295',
+      home: '/unused-fixture',
+      pid: 456,
+      exited: new Promise(() => {}),
+      takePairingUrl: () => undefined,
+      desktopBootstrapToken: () => 'loopback-bootstrap-hmac'
+    }
+
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
+      if (String(input).endsWith('/api/connect/link-state')) {
+        return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac.example.test' })
+      }
+
+      return new Response(null, { status: 404 })
+    }))
+
+    let pushProviders!: (providers: unknown[]) => void
+    const watch = vi.spyOn(modelDefault, 'watchWorkModelDefault').mockImplementation((_origin, owner, _signal, _current, onProviders) => {
+      expect(owner.bootstrapToken?.()).toBe('loopback-bootstrap-hmac')
+      pushProviders = providers => onProviders?.(providers)
+
+      return { ready: Promise.resolve(), refresh: new Promise(() => {}) }
+    })
+    const openOwnerView = vi.spyOn(WorkSession.prototype, 'openOwnerView')
+    const startSession = vi.spyOn(WorkSession.prototype, 'start').mockResolvedValue(incarnation)
+    const current = vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+
+    try {
+      await work.activate()
+      await vi.waitFor(() => expect(watch).toHaveBeenCalledOnce())
+      // Heavy Electron WebContentsView stays lazy — never opened during headless relay startup.
+      expect(openOwnerView).not.toHaveBeenCalled()
+      expect(startSession).not.toHaveBeenCalled()
+
+      // Disk-cached provider snapshot tagged `freshness: 'cached'` settles plansReady immediately.
+      pushProviders([{
+        instanceId: 'codex',
+        driver: 'codex',
+        enabled: true,
+        installed: true,
+        status: 'ready',
+        freshness: 'cached',
+        auth: { status: 'authenticated', type: 'chatgpt' },
+        models: [{ slug: 'gpt-6.2-astra', name: 'GPT-6.2 Astra', isCustom: false }]
+      }])
+
+      await vi.waitFor(() => expect(published.at(-1)).toMatchObject({ plansReady: true }))
+      expect(bootstrapEvents.at(-1)).toMatchObject({ reason: 'plan_status' })
+    } finally {
+      vi.unstubAllGlobals()
+      await work.quit()
+      current.mockRestore()
+      startSession.mockRestore()
+      openOwnerView.mockRestore()
+      watch.mockRestore()
+    }
+  })
+
+  it('P1-2: falls back automatically to openOwnerView when older Work 0.1.30 rejects loopback desktopBootstrapToken with 401', async () => {
+    const { work } = build({ deviceServicesEndpoint: () => undefined }, true)
+    const incarnation: WorkIncarnation = {
+      id: 'legacy-0130-incarnation',
+      accountKey: 'a'.repeat(64),
+      generation: 1,
+      origin: 'http://127.0.0.1:34296',
+      home: '/unused-fixture',
+      pid: 457,
+      exited: new Promise(() => {}),
+      takePairingUrl: () => undefined,
+      desktopBootstrapToken: () => 'ignored-by-work-0130'
+    }
+
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
+      if (String(input).endsWith('/api/connect/link-state')) {
+        return new Response(null, { status: 401 })
+      }
+
+      return new Response(null, { status: 404 })
+    }))
+
+    const openOwnerView = vi.spyOn(WorkSession.prototype, 'openOwnerView').mockResolvedValue({
+      state: 'failed',
+      reason: 'fixture_stop'
+    } as Awaited<ReturnType<WorkSession['openOwnerView']>>)
+    const current = vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+    const watch = vi.spyOn(modelDefault, 'watchWorkModelDefault')
+
+    try {
+      await work.activate()
+      await vi.waitFor(() => expect(openOwnerView).toHaveBeenCalledOnce())
+      expect(watch).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+      await work.quit()
+      current.mockRestore()
+      openOwnerView.mockRestore()
+      watch.mockRestore()
+    }
+  })
+
+  it('P1-4: never advertises online on wake with missing/failed probe, emits online only after fresh passing probe, and serializes suspend after in-flight online', async () => {
+    const { work, deps, bootstrapEvents } = build({}, true)
+    const incarnation: WorkIncarnation = {
+      id: 'heartbeat-incarnation',
+      accountKey: 'a'.repeat(64),
+      generation: 1,
+      origin: 'http://127.0.0.1:34297',
+      home: '/unused-fixture',
+      pid: 458,
+      exited: new Promise(() => {}),
+      takePairingUrl: () => undefined,
+      desktopBootstrapToken: () => 'loopback-hb-token'
+    }
+
+    const heartbeats: { tunnelState: string; deviceServiceId: string; accountId: string; routeEpoch: number; avgRttMs?: number }[] = []
+    let releaseSlowOnline: (() => void) | undefined
+    let holdNextOnline = false
+
+    const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).endsWith('/api/connect/link-state')) {
+        return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac.example.test' })
+      }
+
+      const body = JSON.parse(String(init?.body)) as {
+        operation: string
+        deviceServiceId: string
+        accountId: string
+        routeEpoch: number
+        tunnelState?: string
+        avgRttMs?: number
+      }
+
+      if (body.operation === 'work_heartbeat' && body.tunnelState) {
+        if (body.tunnelState === 'online' && holdNextOnline) {
+          holdNextOnline = false
+          await new Promise<void>(resolve => { releaseSlowOnline = resolve })
+        }
+
+        heartbeats.push({
+          tunnelState: body.tunnelState,
+          deviceServiceId: body.deviceServiceId,
+          accountId: body.accountId,
+          routeEpoch: body.routeEpoch,
+          ...(body.avgRttMs !== undefined ? { avgRttMs: body.avgRttMs } : {})
+        })
+
+        return Response.json({
+          deviceServiceId: body.deviceServiceId,
+          routeEpoch: body.routeEpoch,
+          tunnelState: body.tunnelState,
+          liveness: body.tunnelState,
+          livenessSource: 'heartbeat',
+          lastHeartbeatAt: Date.now(),
+          recordedAt: Date.now()
+        })
+      }
+
+      return Response.json({ ok: true })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    let probeState: { ok: boolean; rttMs?: number; at: number } | undefined
+    let probeOutcomeOnRefresh: { ok: boolean; rttMs?: number } | undefined
+
+    const current = vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+    const watch = vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({
+      ready: Promise.resolve(),
+      refresh: new Promise(() => {})
+    })
+    const resetBackoff = vi.spyOn(WorkT3McpPublication.prototype, 'resetBackoff').mockImplementation(() => {
+      probeState = undefined
+    })
+    const isPublished = vi.spyOn(WorkT3McpPublication.prototype, 'isPublished').mockReturnValue(true)
+    const lastProbe = vi.spyOn(WorkT3McpPublication.prototype, 'lastTunnelProbe').mockImplementation(() => probeState)
+    const refreshMcp = vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async () => {
+      if (probeOutcomeOnRefresh) {
+        probeState = { ...probeOutcomeOnRefresh, at: Date.now() }
+      }
+    })
+
+    try {
+      await work.activate()
+      await vi.waitFor(() => expect(watch).toHaveBeenCalledOnce())
+      // Mark Work host ready so mcpTimer is active for tunnel refreshes (mirroring real runtime).
+      await work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
+      // Give initial refreshT3Mcp a tick; probeOutcomeOnRefresh is undefined -> NO `online` heartbeat!
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(heartbeats.some(row => row.tunnelState === 'online')).toBe(false)
+
+      // (a1) Suspend emits `sleeping`.
+      work.suspend()
+      await vi.waitFor(() => expect(heartbeats.at(-1)?.tunnelState).toBe('sleeping'))
+
+      // (a2) Wake with MISSING probe (tunnel refresh did not verify probe) MUST NOT emit `online`!
+      probeOutcomeOnRefresh = undefined
+      work.wake()
+      await new Promise(resolve => setTimeout(resolve, 30))
+      expect(resetBackoff).toHaveBeenCalled()
+      expect(bootstrapEvents.some(event => event.reason === 'wake')).toBe(true)
+      expect(heartbeats.some(row => row.tunnelState === 'online')).toBe(false)
+
+      // (a3) Wake with FAILED probe MUST NOT emit `online` (emits `degraded` only).
+      probeOutcomeOnRefresh = { ok: false }
+      work.wake()
+      await vi.waitFor(() => expect(heartbeats.at(-1)?.tunnelState).toBe('degraded'))
+      expect(heartbeats.some(row => row.tunnelState === 'online')).toBe(false)
+
+      // (b) Wake with fresh PASSING probe DOES emit `online` (with RTT) once refresh completes!
+      probeOutcomeOnRefresh = { ok: true, rttMs: 42 }
+      work.wake()
+      await vi.waitFor(() => expect(heartbeats.at(-1)?.tunnelState).toBe('online'))
+      expect(heartbeats.at(-1)).toMatchObject({
+        tunnelState: 'online',
+        deviceServiceId: deps.deviceServiceId(),
+        accountId: '67000000-0000-4000-8000-0000000000a1',
+        routeEpoch: 1,
+        avgRttMs: 42
+      })
+
+      // (c) `suspend()` arriving while an earlier `online` write is in flight serializes cleanly so
+      // `sleeping` is ALWAYS the final heartbeat (never clobbered by the older `online` write!).
+      holdNextOnline = true
+      probeOutcomeOnRefresh = { ok: true, rttMs: 18 }
+      work.networkOnline()
+      await vi.waitFor(() => expect(releaseSlowOnline).toBeDefined())
+
+      work.suspend()
+      releaseSlowOnline?.()
+      await vi.waitFor(() => expect(heartbeats.at(-1)?.tunnelState).toBe('sleeping'))
+      // Confirm the ordering of the tail writes: the in-flight online completed BEFORE sleeping was sent.
+      expect(heartbeats.slice(-2).map(row => row.tunnelState)).toEqual(['online', 'sleeping'])
+      expect(refreshMcp).toHaveBeenCalled()
+    } finally {
+      releaseSlowOnline?.()
+      vi.unstubAllGlobals()
+      current.mockRestore()
+      watch.mockRestore()
+      resetBackoff.mockRestore()
+      isPublished.mockRestore()
+      lastProbe.mockRestore()
+      refreshMcp.mockRestore()
+      await work.quit()
+    }
   })
 })

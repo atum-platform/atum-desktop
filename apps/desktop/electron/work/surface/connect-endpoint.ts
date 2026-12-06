@@ -1,5 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 
+import { withLoopbackTimeout } from './provider-config'
+
 const RELAY = 'https://relay.atumplatform.com'
 const LINK_FEATURES = { managedTunnelsEnabled: true, notificationsEnabled: false, liveActivitiesEnabled: false }
 
@@ -27,9 +29,12 @@ export async function ensureConnectMcpUrl(options: ConnectOptions): Promise<stri
 
   const json = async (request: typeof fetch, url: string, init: RequestInit, timeout = 5_000) => {
     if (!current()) {throw new Error('work_account_changed')}
+    if (signal.aborted) {throw signal.reason}
 
-    const response = await request(url, { ...init, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) })
+    const response = await request(url, { ...init, redirect: 'error', signal: withLoopbackTimeout(signal, timeout) })
 
+    if (!current()) {throw new Error('work_account_changed')}
+    if (signal.aborted) {throw signal.reason}
     if (!response.ok) {throw new Error('work_connect_unavailable')}
 
     return response.json()

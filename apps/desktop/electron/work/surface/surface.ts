@@ -13,6 +13,7 @@ import type {
   WorkAgentPlans,
   WorkAttentionSnapshot,
   WorkBandCommand,
+  WorkBootstrapUpdatedEvent,
   WorkSettingsPage,
   WorkSidebarSnapshot,
   WorkSurfaceModeSnapshot
@@ -25,7 +26,7 @@ import type { OpenOwnerView } from '../session/session'
 import type { WorkAccess, WorkSettingsRouting } from '../sidecar/host'
 import type { WorkIncarnation } from '../sidecar/process'
 
-import type { WorkConsentClient } from './platform'
+import { isWorkBootstrapV2Enabled, type WorkConsentClient } from './platform'
 import { projectWorkConsent, workPlanConnectPath } from './projection'
 
 /** The parts of one signed-in account's Work. Main builds them (lanes S, R, G) and hands them over. */
@@ -33,8 +34,11 @@ export interface WorkSurfaceParts {
   relay?: {
     readPlans(principal: string, revision?: number): Promise<WorkAgentPlans | null>
     select(principal: string, model: string, plan?: WorkRelayPlan, effort?: WorkRelayEffort, expectedRevision?: number): Promise<WorkRelaySelection>
+    invalidate?(): void
   }
   session: { openOwnerView(createView: (incarnation: WorkIncarnation) => Promise<OwnerViewPort>, signal: AbortSignal): Promise<OpenOwnerView> }
+  /** Start the headless Work daemon immediately without creating a hidden Electron WebContentsView. */
+  startHeadless?(): Promise<void>
   /** S's per-account Work off marker (§8.5). Off: nothing starts, the page says so. */
   enabled(): boolean
   /** Work's providers answered for the running server (its native plans are known). */
@@ -60,11 +64,11 @@ export interface WorkSurfaceParts {
 export interface WorkSurfaceOptions {
   /** Whether the current startup allows a speculative open at all. */
   canPrewarm?(): boolean
+  /** Override `ATUM_WORK_BOOTSTRAP_V2` check (tests or explicit config). */
+  bootstrapV2?(): boolean
   getSurfaceMode?(): Promise<WorkSurfaceModeSnapshot | null>
   getSidebar?(): WorkSidebarSnapshot | null
   getAttention?(): WorkAttentionSnapshot | null
-  /** Defer speculative work briefly while the host is busy. */
-  isHostBusy?(): boolean
   runCommand?(command: WorkBandCommand): Promise<boolean>
   openRelayApproval?(target: WorkRelayApprovalTarget): Promise<boolean>
   setSurfaceMode?(projectId: string, mode: 'work' | 'code'): Promise<void>
@@ -74,6 +78,8 @@ export interface WorkSurfaceOptions {
   returnToEntry?(entry: string): Promise<boolean>
   createView(incarnation: WorkIncarnation, signal: AbortSignal, publishGuest: (guest: MatrixWorkGuest) => void): Promise<OwnerViewPort>
   publish(projection: MatrixWorkProjection | null): void
+  /** Push invalidation to renderer when bootstrap, selection, plan status, or consent changes. */
+  publishBootstrapUpdated?(event: WorkBootstrapUpdatedEvent): void
   /** Stable codes only: never a URL, a token or a path. */
   log?(line: string): void
   /** The owner's Work switch (§8.5): off runs the cutoff and stops the server, on lets it start again. */
@@ -83,7 +89,6 @@ export interface WorkSurfaceOptions {
 /** A run must last this long before a crash resets the reconnect backoff (matches the sidecar). */
 const HEALTHY_RUN_MS = 60_000
 const PREWARM_CHECK_MS = 2_000
-const PREWARM_MAX_LOAD_WAIT_MS = 30_000
 const COLD_START_RETRY_MS = 250
 const COLD_START_RETRY_ERRORS = new Set([
   'work_start_failed', 'work_desktop_control_unavailable', 'work_listener_unavailable'
@@ -113,6 +118,7 @@ export class WorkSurface {
   private recoveryFailures = 0
   private phase: ViewPhase = 'idle'
   private opening: Promise<void> | undefined
+  private headlessStarted = false
   private protons: MatrixWorkProjection['protons'] = 'unknown'
   private planLimits: MatrixWorkProjection['planLimits']
   private generation = 0
@@ -142,23 +148,46 @@ export class WorkSurface {
     this.consentChange = undefined
     this.closeView()
     this.parts = parts
+    this.headlessStarted = false
     this.beginNavigation()
     this.phase = 'idle'
     this.protons = 'unknown'
     this.publish()
 
-    if (parts) {this.schedulePrewarm(performance.now() + PREWARM_MAX_LOAD_WAIT_MS, 0)}
+    if (parts) {this.schedulePrewarm(0)}
   }
 
-  /** One hidden owner view, using the same pairing, account teardown and crash recovery as a visible open. */
-  private schedulePrewarm(loadDeadline: number, delayMs: number): void {
+  /**
+   * Start the headless Work daemon immediately (0 ms, never gated on `loadavg`) while keeping
+   * the heavy Electron `WebContentsView` lazy until `open()` is called. Under `ATUM_WORK_BOOTSTRAP_V2=0`
+   * (or when `startHeadless` is absent), falls back to legacy hidden owner-view prewarm.
+   */
+  private schedulePrewarm(delayMs: number): void {
     clearTimeout(this.prewarmTimer)
     this.prewarmTimer = setTimeout(() => {
-      if (!this.parts?.enabled()) {return}
+      const parts = this.parts
 
-      if (this.options.canPrewarm?.() === false ||
-          (performance.now() < loadDeadline && this.options.isHostBusy?.())) {
-        this.schedulePrewarm(loadDeadline, PREWARM_CHECK_MS)
+      if (!parts?.enabled()) {return}
+
+      if (this.options.canPrewarm?.() === false) {
+        this.schedulePrewarm(PREWARM_CHECK_MS)
+
+        return
+      }
+
+      const useHeadless = (this.options.bootstrapV2 ? this.options.bootstrapV2() : isWorkBootstrapV2Enabled()) &&
+        Boolean(parts.startHeadless)
+
+      if (useHeadless && parts.startHeadless) {
+        if (this.headlessStarted) {return}
+        this.headlessStarted = true
+        const generation = this.generation
+        void parts.startHeadless().catch(() => {
+          if (generation === this.generation) {
+            this.headlessStarted = false
+            this.options.log?.('[work-surface] headless_start_failed')
+          }
+        })
 
         return
       }
@@ -171,6 +200,24 @@ export class WorkSurface {
   /** A verified first welcome needs the catalog before the startup wait expires. */
   startForFirstRun(): void {
     if (this.phase === 'idle' && this.parts?.enabled() && this.options.canPrewarm?.() !== false) {
+      clearTimeout(this.prewarmTimer)
+      const useHeadless = (this.options.bootstrapV2 ? this.options.bootstrapV2() : isWorkBootstrapV2Enabled()) &&
+        Boolean(this.parts.startHeadless)
+
+      if (useHeadless && this.parts.startHeadless) {
+        if (this.headlessStarted) {return}
+        this.headlessStarted = true
+        const generation = this.generation
+        void this.parts.startHeadless().catch(() => {
+          if (generation === this.generation) {
+            this.headlessStarted = false
+            this.options.log?.('[work-surface] headless_start_failed')
+          }
+        })
+
+        return
+      }
+
       void this.open()
     }
   }
@@ -193,10 +240,16 @@ export class WorkSurface {
     }
   }
 
-  planStatusChanged(): void {
+  planStatusChanged(reason: WorkBootstrapUpdatedEvent['reason'] = 'plan_status', principals?: readonly string[]): void {
     this.planStatusRevision++
     this.planReadRevision++
+    this.parts?.relay?.invalidate?.()
     this.publish()
+    this.options.publishBootstrapUpdated?.({
+      revision: this.planStatusRevision,
+      ...(principals ? { principals } : {}),
+      reason
+    })
   }
 
   /** The renderer's read also refreshes the balance, so the Add Protons action follows a top-up. */
@@ -269,7 +322,18 @@ export class WorkSurface {
     }
 
     try {
-      return await parts.relay.select(principal, model, plan, effort, expectedRevision)
+      const saved = await parts.relay.select(principal, model, plan, effort, expectedRevision)
+
+      if (this.parts === parts) {
+        this.planReadRevision++
+        this.options.publishBootstrapUpdated?.({
+          revision: this.planReadRevision,
+          principals: [principal],
+          reason: 'selection'
+        })
+      }
+
+      return saved
     } catch (error) {
       if (this.parts !== parts) {throw new Error('work_account_changed')}
 
@@ -630,12 +694,18 @@ export class WorkSurface {
   private async changePlanAccess<T>(write: () => Promise<T>): Promise<T> {
     this.planAccessWrites++
     this.planReadRevision++
+    this.parts?.relay?.invalidate?.()
 
     try {
       return await write()
     } finally {
       this.planAccessWrites--
       this.planReadRevision++
+      this.parts?.relay?.invalidate?.()
+      this.options.publishBootstrapUpdated?.({
+        revision: this.planReadRevision,
+        reason: 'consent'
+      })
     }
   }
 

@@ -6,12 +6,16 @@ import {
   $agentPlans,
   acknowledgeAgentPlanCleared,
   acknowledgeAgentPlanSelection,
+  AGENT_PLANS_CACHE_KEY,
   agentPlansKey,
   agentPlansShownSelection,
   beginAgentPlansRead,
   beginAgentPlansWrite,
   bindAgentPlansAccount,
+  failAgentPlansRead,
   failAgentPlansWrite,
+  invalidateAgentPlansFreshness,
+  isAgentPlansFresh,
   resetAgentPlansForTests,
   settleAgentPlansRead
 } from './agent-plans-store'
@@ -136,6 +140,61 @@ describe('the shared Mac-plan view', () => {
       acknowledgeAgentPlanSelection(pick, astra(3))
       expect(shown()).toBeNull()
       expect($agentPlans.get()[KEY]?.pending).toBeUndefined()
+    })
+  })
+
+  describe('durable SWR persistence, freshness TTL, account wipe, and zero error-as-empty', () => {
+    it('hydrates verified snapshots across cold restart for the same account and wipes on sign-out / switch', () => {
+      settleAgentPlansRead(beginAgentPlansRead(KEY), plans(opus(2)))
+      expect(isAgentPlansFresh(KEY)).toBe(true)
+      expect(window.localStorage.getItem(AGENT_PLANS_CACHE_KEY)).not.toBeNull()
+
+      // Simulate cold restart (storage retained, memory reset) for the same account.
+      resetAgentPlansForTests(false)
+      bindAgentPlansAccount('@owner:test')
+      expect($agentPlans.get()[KEY]).toMatchObject({
+        value: plans(opus(2)),
+        status: 'stale_cached',
+        hydratedFromCache: true
+      })
+      // Hydrated SWR entry is rendered immediately but still triggers background reconciliation.
+      expect(isAgentPlansFresh(KEY)).toBe(false)
+
+      // Switching accounts wipes storage so Account B never sees Account A's plans.
+      bindAgentPlansAccount('@other:test')
+      expect($agentPlans.get()).toEqual({})
+      expect(window.localStorage.getItem(AGENT_PLANS_CACHE_KEY)).toBeNull()
+    })
+
+    it('preserves last verified snapshot as stale_cached on refresh failure and marks cold failure as error', () => {
+      // Cold failure -> explicit error status (never silent undefined).
+      failAgentPlansRead(beginAgentPlansRead(KEY), 'bootstrap_503')
+      expect($agentPlans.get()[KEY]).toMatchObject({
+        value: null,
+        status: 'error',
+        errorCode: 'bootstrap_503'
+      })
+
+      // Verified read succeeds -> fresh.
+      settleAgentPlansRead(beginAgentPlansRead(KEY), plans(astra(5)))
+      expect($agentPlans.get()[KEY]).toMatchObject({ status: 'ok', value: plans(astra(5)) })
+      expect(isAgentPlansFresh(KEY)).toBe(true)
+
+      // Subsequent failure preserves verified snapshot with explicit stale_cached status.
+      failAgentPlansRead(beginAgentPlansRead(KEY), 'network_offline')
+      expect($agentPlans.get()[KEY]).toMatchObject({
+        value: plans(astra(5)),
+        status: 'stale_cached',
+        errorCode: 'network_offline'
+      })
+      expect(isAgentPlansFresh(KEY)).toBe(false)
+
+      // Push invalidation marks fresh entries stale without blanking values.
+      settleAgentPlansRead(beginAgentPlansRead(KEY), plans(astra(6)))
+      expect(isAgentPlansFresh(KEY)).toBe(true)
+      invalidateAgentPlansFreshness(['agent-1'])
+      expect(isAgentPlansFresh(KEY)).toBe(false)
+      expect(selection()).toEqual(astra(6))
     })
   })
 })

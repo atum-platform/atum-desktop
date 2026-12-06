@@ -4,12 +4,10 @@ import type { WorkAgentPlans } from '../../shared/matrix-work'
 import type { WorkRelayPlan, WorkRelaySelection } from '../../shared/matrix-work-relay'
 
 /**
- * A cloud agent's Mac-plan view (`work.readAgentPlans`), shared by every picker mounted for it.
- *
- * The composer's chip and the side panel's Model row are separate pickers for the same agent. Each
- * used to hold its own copy, so a switch made in one left the other naming the old plan (and treating
- * a click on it as "already current") until its own re-read came back. One entry per account and agent
- * fixes that: both read it, and a write acknowledged by either updates it for both.
+ * A cloud agent's Mac-plan view (`work.readAgentPlans`), shared by every picker mounted for it,
+ * backed by a versioned, account-scoped durable SWR cache (`AGENT_PLANS_CACHE_KEY`) so cold
+ * opens paint in 0 ms and refresh failures preserve the last verified snapshot with an explicit
+ * status (`ok` | `stale_cached` | `error`) instead of error-as-empty.
  *
  * Ordering, so nothing late brings back what a newer write replaced:
  * - Writes are numbered when they start. An acknowledgement applies only if no later-started write
@@ -19,23 +17,40 @@ import type { WorkRelayPlan, WorkRelaySelection } from '../../shared/matrix-work
  * - Clearing the plan (an acknowledged Atum write: 0536's `work_selection_clear`) keeps a tombstone at
  *   the highest plan revision known, so a read or acknowledgement at or below it cannot resurrect it.
  *   A new plan pick gets a higher revision on the server and passes.
- * - Everything belongs to one signed-in session: signing out or changing account empties the store,
- *   and any read or write begun in an earlier session is ignored when it settles.
- *
- * Acknowledgements are store-level: they never depend on the picker that started them staying open.
- *
- * In flight (owner 2026-11-27: closing the picker flashed the old model before the new one): a write
- * that names its intent is shown as `pending` from the moment it starts until it is acknowledged or
- * fails, so every picker names the pick at once, and a read that overlaps it (begun before it
- * started, or settling while it is still out) is dropped: such a read can only carry the server's
- * state from before the write. The latest-started write in flight is the one shown.
+ * - Everything belongs to one signed-in session: signing out or changing account empties the store
+ *   and wipes the durable SWR cache, and any read or write begun in an earlier session is ignored.
  */
 export type AgentPlansIntent = { kind: 'select'; plan: WorkRelayPlan; model: string } | { kind: 'clear' }
 
+export type AgentPlansReadStatus = 'ok' | 'stale_cached' | 'error'
+
 export interface AgentPlansEntry {
   value: WorkAgentPlans | null
+  /** Explicit freshness/error status (never silent error-as-empty). */
+  status?: AgentPlansReadStatus
+  /** Non-secret error code when `status` is `'stale_cached'` or `'error'`. */
+  errorCode?: string
+  /** Epoch ms when this entry was last confirmed by a live read or acknowledged write. */
+  confirmedAt?: number
+  /** Epoch ms when a refresh failed and fell back to cached state (or errored cold). */
+  staleAt?: number
+  /** True when hydrated from durable SWR storage before a live read settles in this session. */
+  hydratedFromCache?: boolean
   /** The latest-started write still in flight, shown in place of `value.selection`. */
   pending?: AgentPlansIntent
+}
+
+export const AGENT_PLANS_CACHE_KEY = 'atum.matrix.agent-plans-swr.v1'
+export const AGENT_PLANS_CACHE_SCHEMA_VERSION = 1 as const
+/** Default freshness window before focus/open triggers a background re-read. */
+export const AGENT_PLANS_FRESH_TTL_MS = 30_000
+const CACHED_ENTRIES_MAX = 128
+
+interface PersistedAgentPlansCache {
+  schemaVersion: typeof AGENT_PLANS_CACHE_SCHEMA_VERSION
+  accountKey: string
+  updatedAt: number
+  entries: Record<string, { value: WorkAgentPlans; confirmedAt: number }>
 }
 
 interface KeyState {
@@ -53,6 +68,8 @@ interface KeyState {
   lastWriteStart: number
   /** Writes in flight that named their intent, by start number. */
   inflight: Map<number, AgentPlansIntent>
+  /** Epoch ms when the last live verified read settled (0 when invalidated or hydrated-only). */
+  freshAt: number
 }
 
 export const $agentPlans = atom<Readonly<Record<string, AgentPlansEntry>>>({})
@@ -62,11 +79,114 @@ let account: string | null = null
 let sequence = 0
 let keys = new Map<string, KeyState>()
 
+function storage(): Storage | undefined {
+  try {
+    return typeof window === 'undefined' ? undefined : (window.localStorage ?? undefined)
+  } catch {
+    return undefined
+  }
+}
+
+function removePersistedCache(): void {
+  try {
+    storage()?.removeItem(AGENT_PLANS_CACHE_KEY)
+  } catch {
+    // Blocked storage has nothing to remove.
+  }
+}
+
+function persistEntries(accountKey: string): void {
+  const current = $agentPlans.get()
+  const persisted: Record<string, { value: WorkAgentPlans; confirmedAt: number }> = {}
+
+  for (const [key, entry] of Object.entries(current).slice(-CACHED_ENTRIES_MAX)) {
+    if (entry.value && entry.confirmedAt !== undefined && entry.status !== 'error') {
+      const { status: _s, errorCode: _e, staleAt: _t, ...cleanValue } = entry.value
+      persisted[key] = { value: cleanValue, confirmedAt: entry.confirmedAt }
+    }
+  }
+
+  const payload: PersistedAgentPlansCache = {
+    schemaVersion: AGENT_PLANS_CACHE_SCHEMA_VERSION,
+    accountKey,
+    updatedAt: Date.now(),
+    entries: persisted
+  }
+
+  try {
+    storage()?.setItem(AGENT_PLANS_CACHE_KEY, JSON.stringify(payload))
+  } catch {
+    // Private window or quota full: in-memory store continues uninterrupted.
+  }
+}
+
+function hydrateEntries(accountKey: string): Record<string, AgentPlansEntry> {
+  try {
+    const raw = storage()?.getItem(AGENT_PLANS_CACHE_KEY)
+
+    if (!raw) {
+      return {}
+    }
+
+    const parsed = JSON.parse(raw) as Partial<PersistedAgentPlansCache> | null
+
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      parsed.schemaVersion !== AGENT_PLANS_CACHE_SCHEMA_VERSION ||
+      parsed.accountKey !== accountKey ||
+      !parsed.entries ||
+      typeof parsed.entries !== 'object' ||
+      Array.isArray(parsed.entries)
+    ) {
+      removePersistedCache()
+
+      return {}
+    }
+
+    const hydrated: Record<string, AgentPlansEntry> = {}
+
+    for (const [key, item] of Object.entries(parsed.entries)) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        item.value &&
+        typeof item.value === 'object' &&
+        typeof item.confirmedAt === 'number' &&
+        Number.isSafeInteger(item.confirmedAt) &&
+        item.confirmedAt >= 0
+      ) {
+        hydrated[key] = {
+          value: item.value,
+          status: 'stale_cached',
+          confirmedAt: item.confirmedAt,
+          hydratedFromCache: true
+        }
+        seen(key, item.value.selection ?? null)
+      }
+    }
+
+    return hydrated
+  } catch {
+    removePersistedCache()
+
+    return {}
+  }
+}
+
 function state(key: string): KeyState {
   let found = keys.get(key)
 
   if (!found) {
-    found = { acknowledged: 0, appliedWrite: 0, settledRead: 0, highestRevision: 0, lastWriteStart: 0, inflight: new Map() }
+    found = {
+      acknowledged: 0,
+      appliedWrite: 0,
+      settledRead: 0,
+      highestRevision: 0,
+      lastWriteStart: 0,
+      inflight: new Map(),
+      freshAt: 0
+    }
     keys.set(key, found)
   }
 
@@ -78,24 +198,69 @@ export function agentPlansKey(scope: string, agentPrincipal: string): string {
 }
 
 /**
- * The signed-in account (its Matrix user ID), or null once signed out. A change of account, including
- * signing out and back in as the same person, starts a new session: the store empties and anything
- * still in flight from before is ignored.
+ * The signed-in account (its Matrix user ID), or null once signed out.
+ * - Switching account or signing out wipes the durable SWR cache cleanly so account B never sees account A.
+ * - Cold launch binding (`null -> next`) hydrates this account's durable SWR cache for 0 ms first paint.
  */
 export function bindAgentPlansAccount(next: string | null): void {
   if (next === account) {
     return
   }
 
+  if (account !== null && account !== next) {
+    removePersistedCache()
+  }
+
   account = next
   generation += 1
   keys = new Map()
-  $agentPlans.set({})
+  $agentPlans.set(next ? hydrateEntries(next) : {})
 }
 
 /** The signed-in session the entries belong to; it changes whenever `bindAgentPlansAccount` empties the store. */
 export function agentPlansSession(): number {
   return generation
+}
+
+/** True when a live verified read settled for `key` within `ttlMs` and has not been invalidated. */
+export function isAgentPlansFresh(key: string, now: number = Date.now(), ttlMs: number = AGENT_PLANS_FRESH_TTL_MS): boolean {
+  const entry = $agentPlans.get()[key]
+  const known = keys.get(key)
+
+  return Boolean(
+    entry &&
+    !entry.hydratedFromCache &&
+    entry.status === 'ok' &&
+    known &&
+    known.freshAt > 0 &&
+    now - known.freshAt < ttlMs
+  )
+}
+
+/**
+ * Mark cached entries stale so the next refresh/focus reconciles from main without blanking
+ * any currently rendered values.
+ */
+export function invalidateAgentPlansFreshness(principals?: readonly string[]): void {
+  const filter = principals?.length ? new Set(principals) : undefined
+
+  for (const [key, known] of keys) {
+    if (filter) {
+      let principal: unknown
+
+      try {
+        principal = (JSON.parse(key) as unknown[])[1]
+      } catch {
+        continue
+      }
+
+      if (typeof principal !== 'string' || !filter.has(principal)) {
+        continue
+      }
+    }
+
+    known.freshAt = 0
+  }
 }
 
 export interface AgentPlansRead {
@@ -154,9 +319,36 @@ function latestPending(key: string): AgentPlansIntent | undefined {
   return latest?.[1]
 }
 
-function put(key: string, value: WorkAgentPlans | null): void {
+function put(
+  key: string,
+  value: WorkAgentPlans | null,
+  meta?: Omit<AgentPlansEntry, 'value' | 'pending'>
+): void {
   const pending = latestPending(key)
-  $agentPlans.set({ ...$agentPlans.get(), [key]: pending ? { value, pending } : { value } })
+  const existing = $agentPlans.get()[key]
+  const nextEntry: AgentPlansEntry = {
+    value,
+    ...(meta?.status !== undefined ? { status: meta.status } : existing?.status ? { status: existing.status } : {}),
+    ...(meta && 'errorCode' in meta
+      ? meta.errorCode ? { errorCode: meta.errorCode } : {}
+      : existing?.errorCode ? { errorCode: existing.errorCode } : {}),
+    ...(meta?.confirmedAt !== undefined
+      ? { confirmedAt: meta.confirmedAt }
+      : existing?.confirmedAt !== undefined ? { confirmedAt: existing.confirmedAt } : {}),
+    ...(meta && 'staleAt' in meta
+      ? meta.staleAt !== undefined ? { staleAt: meta.staleAt } : {}
+      : existing?.staleAt !== undefined ? { staleAt: existing.staleAt } : {}),
+    ...(meta && 'hydratedFromCache' in meta
+      ? meta.hydratedFromCache ? { hydratedFromCache: true } : {}
+      : existing?.hydratedFromCache ? { hydratedFromCache: true } : {}),
+    ...(pending ? { pending } : {})
+  }
+
+  $agentPlans.set({ ...$agentPlans.get(), [key]: nextEntry })
+
+  if (account && nextEntry.value && nextEntry.status === 'ok') {
+    persistEntries(account)
+  }
 }
 
 /** Re-publishes the entry after its writes in flight changed; nothing to show before the first read. */
@@ -192,21 +384,87 @@ export function settleAgentPlansRead(read: AgentPlansRead, value: WorkAgentPlans
     return
   }
 
-  state(read.key).settledRead = read.read
+  const known = state(read.key)
+  known.settledRead = read.read
+  const existing = $agentPlans.get()[read.key]
+  const now = Date.now()
+
+  // Main explicitly surfaced an error with no cached snapshot: preserve renderer's cached value if present (zero error-as-empty).
+  if (value?.status === 'error') {
+    known.freshAt = 0
+
+    if (existing?.value) {
+      put(read.key, existing.value, {
+        status: 'stale_cached',
+        errorCode: value.errorCode ?? 'read_failed',
+        staleAt: value.staleAt ?? now,
+        hydratedFromCache: false
+      })
+    } else {
+      put(read.key, null, {
+        status: 'error',
+        errorCode: value.errorCode ?? 'read_failed',
+        staleAt: value.staleAt ?? now,
+        hydratedFromCache: false
+      })
+    }
+
+    return
+  }
+
+  if (value?.status === 'stale_cached') {
+    known.freshAt = 0
+    seen(read.key, value.selection ?? null)
+    put(read.key, { ...value, selection: alive(read.key, value.selection) }, {
+      status: 'stale_cached',
+      errorCode: value.errorCode ?? 'refresh_failed',
+      staleAt: value.staleAt ?? now,
+      hydratedFromCache: false
+    })
+
+    return
+  }
+
   seen(read.key, value?.selection ?? null)
-  put(read.key, value ? { ...value, selection: alive(read.key, value.selection) } : null)
+  known.freshAt = now
+  put(read.key, value ? { ...value, selection: alive(read.key, value.selection) } : null, {
+    status: 'ok',
+    errorCode: undefined,
+    staleAt: undefined,
+    confirmedAt: now,
+    hydratedFromCache: false
+  })
 }
 
-/** A failed read keeps what the entry already knows; with nothing known it settles as unavailable. */
-export function failAgentPlansRead(read: AgentPlansRead): void {
+/**
+ * A failed read preserves any known-good snapshot (`status: 'stale_cached'`) and surfaces an explicit
+ * error when nothing is cached (`status: 'error'`), never swallowing into silent empty state.
+ */
+export function failAgentPlansRead(read: AgentPlansRead, errorCode = 'read_failed'): void {
   if (!readCurrent(read)) {
     return
   }
 
-  state(read.key).settledRead = read.read
+  const known = state(read.key)
+  known.settledRead = read.read
+  known.freshAt = 0
+  const existing = $agentPlans.get()[read.key]
+  const now = Date.now()
 
-  if (!$agentPlans.get()[read.key]) {
-    put(read.key, null)
+  if (existing?.value) {
+    put(read.key, existing.value, {
+      status: 'stale_cached',
+      errorCode,
+      staleAt: now,
+      hydratedFromCache: false
+    })
+  } else {
+    put(read.key, null, {
+      status: 'error',
+      errorCode,
+      staleAt: now,
+      hydratedFromCache: false
+    })
   }
 }
 
@@ -283,9 +541,17 @@ export function acknowledgeAgentPlanSelection(write: AgentPlansWrite, saved: Wor
   seen(write.key, saved)
   const entry = $agentPlans.get()[write.key]
   const selection = alive(write.key, saved)
+  const now = Date.now()
 
   if (entry?.value && selection && selection.revision >= (entry.value.selection?.revision ?? 0)) {
-    put(write.key, { ...entry.value, selection })
+    state(write.key).freshAt = now
+    put(write.key, { ...entry.value, selection }, {
+      status: 'ok',
+      errorCode: undefined,
+      staleAt: undefined,
+      confirmedAt: now,
+      hydratedFromCache: false
+    })
   } else {
     republish(write.key)
   }
@@ -303,9 +569,17 @@ export function acknowledgeAgentPlanCleared(write: AgentPlansWrite): void {
   const known = state(write.key)
   const entry = $agentPlans.get()[write.key]
   known.tombstone = Math.max(known.tombstone ?? 0, known.highestRevision, entry?.value?.selection?.revision ?? 0)
+  const now = Date.now()
 
   if (entry?.value?.selection) {
-    put(write.key, { ...entry.value, selection: null })
+    known.freshAt = now
+    put(write.key, { ...entry.value, selection: null }, {
+      status: 'ok',
+      errorCode: undefined,
+      staleAt: undefined,
+      confirmedAt: now,
+      hydratedFromCache: false
+    })
   } else {
     republish(write.key)
   }
@@ -331,11 +605,15 @@ export function acknowledgeAgentPlanSelectionForAgent(agentPrincipal: string, sa
   }
 }
 
-/** Tests only: a fresh store with no session. */
-export function resetAgentPlansForTests(): void {
+/** Tests only: a fresh store with no session (simulates cold app restart; storage untouched unless `clearStorage`). */
+export function resetAgentPlansForTests(clearStorage = true): void {
   generation += 1
   account = null
   sequence = 0
   keys = new Map()
   $agentPlans.set({})
+
+  if (clearStorage) {
+    removePersistedCache()
+  }
 }

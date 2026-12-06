@@ -3,12 +3,19 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { ATUM_WORK_MODEL, ATUM_WORK_PROVIDER } from '../sidecar/process'
 
 import { pickWorkSubscription } from './plan-capabilities'
-import { type OwnerFetch, WORK_PROVIDER_REFRESH, workOwnerSocketUrl } from './provider-config'
+import {
+  openWorkWebSocket,
+  type OwnerFetch,
+  WORK_PROVIDER_REFRESH,
+  workOwnerSocketTarget,
+  type WorkSocketTarget
+} from './provider-config'
 
 const atum = { instanceId: ATUM_WORK_PROVIDER, model: ATUM_WORK_MODEL }
 const SUBSCRIBE_ID = '1'
 const REFRESH_ID = '2'
 const STARTUP_RETRY_MS = [250, 750, 1_500, 3_000]
+const STARTUP_BACKOFF_MAX_MS = 15_000
 const RECONNECT_MAX_MS = 30_000
 const HEALTHY_RUN_MS = 60_000
 type Selection = typeof atum
@@ -37,7 +44,13 @@ interface RpcFrame {
   exit?: { _tag: string; value?: { defaultModelSelection?: unknown; providers?: unknown } }
 }
 
-/** Refresh and watch the paired owner's native catalog on the same T3 connection. */
+/**
+ * Refresh and watch the owner's native catalog on one T3 RPC WebSocket.
+ *
+ * Uses direct loopback `desktopBootstrapToken` auth (Work 0.1.31+) when available and
+ * falls back cleanly to cookie ticket auth (Work 0.1.30) on rejection. Never dies after
+ * finite startup retries: uses bounded self-healing backoff tied strictly to `signal`.
+ */
 export function watchWorkModelDefault(
   origin: string, owner: OwnerFetch, signal: AbortSignal, current: () => boolean, onProviders?: (providers: unknown[]) => void
 ): { ready: Promise<void>; refresh: Promise<unknown[] | undefined> } {
@@ -54,15 +67,16 @@ export function watchWorkModelDefault(
   let automatic: Selection = atum
   let hasConnected = false
   let refreshSettled = false
+  let preferBootstrap = Boolean(owner.bootstrapToken)
   const settleRefresh = (result: unknown[] | undefined) => {
     if (refreshSettled) {return}
     refreshSettled = true
     markRefresh(result)
   }
 
-  const watch = (url: URL, retryRefresh: boolean) =>
+  const watch = (target: WorkSocketTarget, retryRefresh: boolean) =>
     new Promise<boolean>(resolve => {
-      const socket = new WebSocket(url)
+      const socket = openWorkWebSocket(target)
       const refreshTimer = refreshSettled ? undefined : setTimeout(() => {
         if (retryRefresh || !receivedConfig) {close()} else {finishRefresh(undefined)}
       }, WORK_PROVIDER_REFRESH.timeoutMs)
@@ -70,7 +84,8 @@ export function watchWorkModelDefault(
       let providers: unknown
       let requestId = 2
       let writing: { id: string; selection: Selection } | undefined
-      let defaultWriteAllowed = true
+      // Loopback bootstrap auth is strictly read-only for settings; only cookie owner sockets may write defaultModelSelection.
+      let defaultWriteAllowed = target.authMode === 'cookie'
       let streamFinished = false
       let refreshFinished = refreshSettled
       let receivedConfig = false
@@ -182,17 +197,22 @@ export function watchWorkModelDefault(
     })
 
   void (async () => {
-    let startupRetry = 0
+    let startupAttempt = 0
     let refreshAttempt = 0
     let reconnectMs = STARTUP_RETRY_MS[0]
 
     try {
       while (active()) {
         const startedAt = Date.now()
-        const url = await workOwnerSocketUrl(origin, owner, signal).catch(() => undefined)
+        const target = await workOwnerSocketTarget(origin, owner, signal, preferBootstrap).catch(() => undefined)
         if (!active()) {return}
         const retryRefresh = !refreshSettled && refreshAttempt < STARTUP_RETRY_MS.length
-        const connected = Boolean(url && await watch(url, retryRefresh).catch(() => false))
+        const connected = Boolean(target && await watch(target, retryRefresh).catch(() => false))
+
+        if (!connected && target?.authMode === 'bootstrap') {
+          // Older Work 0.1.30 rejects loopback bearer WS upgrade: switch cleanly to cookie ticket auth.
+          preferBootstrap = false
+        }
 
         markReady()
         if (!active()) {return}
@@ -200,11 +220,22 @@ export function watchWorkModelDefault(
           refreshAttempt++
           if (refreshAttempt > STARTUP_RETRY_MS.length) {settleRefresh(undefined)}
         }
-        if (connected && Date.now() - startedAt >= HEALTHY_RUN_MS) {reconnectMs = STARTUP_RETRY_MS[0]}
-        // An unreachable startup has a finite retry budget. After a reply, keep recovering the live watch for this owner.
-        const wait = hasConnected ? reconnectMs : STARTUP_RETRY_MS[startupRetry++]
-        if (wait === undefined) {return}
-        if (hasConnected) {reconnectMs = Math.min(RECONNECT_MAX_MS, reconnectMs * 2)}
+        if (connected && Date.now() - startedAt >= HEALTHY_RUN_MS) {
+          reconnectMs = STARTUP_RETRY_MS[0]
+          startupAttempt = 0
+        }
+
+        // Bounded self-healing backoff tied strictly to `signal` — never permanently exits on slow startup.
+        let wait: number
+        if (hasConnected) {
+          wait = reconnectMs
+          reconnectMs = Math.min(RECONNECT_MAX_MS, reconnectMs * 2)
+        } else {
+          const idx = startupAttempt++
+          wait = idx < STARTUP_RETRY_MS.length
+            ? STARTUP_RETRY_MS[idx]!
+            : Math.min(STARTUP_BACKOFF_MAX_MS, 5_000 * 2 ** Math.min(idx - STARTUP_RETRY_MS.length, 2))
+        }
         await delay(wait, undefined, { signal, ref: false })
       }
     } finally {

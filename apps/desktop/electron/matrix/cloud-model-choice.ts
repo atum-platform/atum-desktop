@@ -441,6 +441,38 @@ export class MatrixCloudModelChoices {
     await this.read(agentPrincipal)
   }
 
+  /** Adopt one offer delivered by the consolidated `GET /agents/model-bootstrap` response. */
+  adoptBootstrapOffer(agentPrincipal: string, raw: unknown): boolean {
+    if (!sameScope(this.owner, this.options.scope())) {
+      return false
+    }
+
+    const offer = parseMatrixCloudModelOffer(raw, agentPrincipal)
+
+    if (!offer) {
+      return false
+    }
+
+    const held = this.entries.get(agentPrincipal)?.offer
+
+    if (held && offer.revision < held.revision) {
+      return false
+    }
+
+    const now = this.options.now?.() ?? Date.now()
+    rememberMatrixModelNames(offer.models)
+    this.entries.set(agentPrincipal, {
+      offer,
+      view: matrixCloudModelView(offer),
+      refreshedAt: now,
+      refreshing: false,
+      answered: true
+    })
+    this.options.changed()
+
+    return true
+  }
+
   /** Read the offer now if it is stale; never throws and never blocks a publish. */
   refresh(agentPrincipal: string): void {
     if (!this.options.scope()) {

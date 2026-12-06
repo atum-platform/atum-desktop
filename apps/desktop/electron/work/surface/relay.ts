@@ -12,8 +12,18 @@ import {
   type WorkRelaySelection
 } from '../../../shared/matrix-work-relay'
 
-import { WorkRelaySelectionSchema, type WorkSubscriptionState } from './plan-contract'
-import { createWorkConsentClient, deviceServiceCall, type DeviceServicePlatformOptions } from './platform'
+import {
+  type AgentModelBootstrap,
+  AgentModelBootstrapSchema,
+  WorkRelaySelectionSchema,
+  type WorkSubscriptionState
+} from './plan-contract'
+import {
+  createWorkConsentClient,
+  deviceServiceCall,
+  type DeviceServicePlatformOptions,
+  isWorkBootstrapV2Enabled
+} from './platform'
 
 /**
  * The selection read. `efforts` (the levels the platform keeps with a plan selection) is read when
@@ -29,8 +39,14 @@ const selectionSnapshot = z.object({
 /**
  * A Mac's plan fact is re-sent at least hourly while its Work runs (plan-facts.ts REFRESH_MS, checked
  * every minute). Silence for longer than this means the Mac is asleep, quit or off the network.
+ * Used only for legacy facts that predate `0606_work_liveness_and_bootstrap.sql`.
  */
 export const WORK_RELAY_MACHINE_FRESH_MS = 90 * 60_000
+
+/** In-memory TTL for coalesced account/bootstrap reads; invalidated immediately on writes/revisions. */
+export const WORK_RELAY_CACHE_TTL_MS = 30_000
+
+const BOOTSTRAP_TIMEOUT_MS = 20_000
 
 /** The owner's Macs that report one plan, as the picker shows them: non-secret identity and state only. */
 function workRelayMachines(
@@ -42,15 +58,117 @@ function workRelayMachines(
 
   return state.facts
     .filter(fact => !allowed || allowed.has(fact.deviceServiceId))
-    .map(fact => ({
-      id: fact.deviceServiceId,
-      name: fact.displayName ?? '',
-      kind: workRelayMachineKind(fact.displayName),
-      online: fact.status === 'connected' && !(disconnectedHere && fact.deviceServiceId === thisDevice) &&
-        (fact.observedAt === undefined || now - fact.observedAt <= WORK_RELAY_MACHINE_FRESH_MS),
-      ...(fact.models ? { models: fact.models.map(model => model.id) } : {}),
-      ...(thisDevice && fact.deviceServiceId === thisDevice ? { thisMac: true as const } : {})
-    }))
+    .map(fact => {
+      const online = fact.liveness !== undefined
+        ? fact.liveness === 'online' && fact.status === 'connected' && !(disconnectedHere && fact.deviceServiceId === thisDevice)
+        : fact.status === 'connected' && !(disconnectedHere && fact.deviceServiceId === thisDevice) &&
+          (fact.observedAt === undefined || now - fact.observedAt <= WORK_RELAY_MACHINE_FRESH_MS)
+
+      return {
+        id: fact.deviceServiceId,
+        name: fact.displayName ?? '',
+        kind: workRelayMachineKind(fact.displayName),
+        online,
+        ...(fact.liveness !== undefined ? { liveness: fact.liveness } : {}),
+        ...(fact.livenessSource !== undefined ? { livenessSource: fact.livenessSource } : {}),
+        ...(fact.lastHeartbeatAt !== undefined ? { lastHeartbeatAt: fact.lastHeartbeatAt } : {}),
+        ...(fact.models ? { models: fact.models.map(model => model.id) } : {}),
+        ...(thisDevice && fact.deviceServiceId === thisDevice ? { thisMac: true as const } : {})
+      }
+    })
+}
+
+function bootstrapEndpointFor(deviceServicesEndpoint: string): string | undefined {
+  try {
+    const url = new URL(deviceServicesEndpoint)
+
+    if (!url.pathname.endsWith('/device-services')) {
+      return undefined
+    }
+
+    url.pathname = `${url.pathname.slice(0, -'/device-services'.length)}/agents/model-bootstrap`
+    url.search = '?includeAccount=1'
+    url.hash = ''
+
+    return url.href
+  } catch {
+    return undefined
+  }
+}
+
+function errorCodeFrom(error: unknown): string {
+  if (error instanceof Error) {
+    if ('status' in error && typeof error.status === 'number') {
+      return `http_${error.status}`
+    }
+
+    if (error.name === 'TimeoutError') {
+      return 'timeout'
+    }
+
+    return error.message || 'request_failed'
+  }
+
+  return 'request_failed'
+}
+
+function isHttpStatus(error: unknown, status: number): boolean {
+  return error instanceof Error && 'status' in error && error.status === status
+}
+
+function accountMapFromBootstrap(bootstrap: AgentModelBootstrap): Map<WorkRelayPlan, WorkSubscriptionState> {
+  const map = new Map<WorkRelayPlan, WorkSubscriptionState>()
+  const snapshot = bootstrap.accountSnapshot
+
+  if (!snapshot) {
+    return map
+  }
+
+  for (const plan of WORK_RELAY_PLANS) {
+    const entry = snapshot.plans[plan]
+
+    if (entry) {
+      map.set(plan, {
+        issuedAt: snapshot.issuedAt,
+        consent: entry.consent,
+        facts: entry.facts
+      })
+    }
+  }
+
+  return map
+}
+
+interface AccountCacheEntry {
+  revision: number
+  cacheEpoch: number
+  fetchedAt: number
+  etag?: string
+  snapshotRevision?: number
+  bootstrap?: AgentModelBootstrap
+  account: Map<WorkRelayPlan, WorkSubscriptionState>
+  selections: Map<string, z.infer<typeof selectionSnapshot>>
+  errorCode?: string
+}
+
+export type WorkRelaySharedBootstrapResult =
+  | { status: 'ok'; bootstrap: AgentModelBootstrap; etag?: string }
+  | { status: 'stale_cached'; bootstrap: AgentModelBootstrap; etag?: string; errorCode: string }
+  | { status: 'fallback' }
+  | { status: 'error'; errorCode: string }
+  | { status: 'inactive' }
+
+export interface CreateOwnerRelayOptions {
+  /** Override `ATUM_WORK_BOOTSTRAP_V2` check (tests or explicit config). */
+  bootstrapV2?: () => boolean
+  /** Current signed-in account epoch/generation string; changes abort in-flight bootstrap writes/callbacks. */
+  accountEpoch?: () => string | undefined
+  /** Shared account-scoped bootstrap coordinator (deduplicates Main + Work into 1 HTTP GET). */
+  sharedBootstrap?: () => Promise<WorkRelaySharedBootstrapResult>
+  /** Notifies the shared bootstrap coordinator on local writes/invalidations. */
+  onInvalidate?: () => void
+  /** Callback invoked whenever a standalone `WorkRelay` fetches a fresh `model-bootstrap` payload. */
+  onBootstrap?: (bootstrap: AgentModelBootstrap, meta?: { isCurrent: () => boolean }) => void
 }
 
 /** The native plan catalog and the existing owner-scoped selection protocol. */
@@ -60,8 +178,11 @@ export function createOwnerRelay(
   now: () => number = Date.now,
   beforeSelect?: (plan: WorkRelayPlan) => Promise<void>,
   /** This Mac's device service id, so its own row can be told apart (the place icon). */
-  thisDevice?: () => string | undefined
+  thisDevice?: () => string | undefined,
+  relayOptions?: CreateOwnerRelayOptions
 ) {
+  const bootstrapV2 = relayOptions?.bootstrapV2 ?? (() => isWorkBootstrapV2Enabled())
+
   async function readSelection(call: ReturnType<typeof deviceServiceCall>, principal: string) {
     return selectionSnapshot.parse(await call('work_selection_read', { agentPrincipal: principal }))
   }
@@ -74,60 +195,528 @@ export function createOwnerRelay(
     return { bearer, options: { ...options, bearer: async () => bearer } }
   }
 
-  async function readAccountPlans(options: DeviceServicePlatformOptions) {
+  async function readLegacyAccountPlans(
+    options: DeviceServicePlatformOptions,
+    previous?: ReadonlyMap<WorkRelayPlan, WorkSubscriptionState>
+  ): Promise<{ account: Map<WorkRelayPlan, WorkSubscriptionState>; errorCode?: string; hadFailure: boolean }> {
     const consent = createWorkConsentClient(options)
+    let firstError: string | undefined
+    let hadFailure = false
+
     const rows = await Promise.all(WORK_RELAY_PLANS.map(async plan => {
       try {
         return [plan, await consent.read(plan, plan !== 'opencode-go')] as const
-      } catch {
-        return undefined
+      } catch (error) {
+        // Legacy endpoints return 404 when a plan has never been reported for the account.
+        if (isHttpStatus(error, 404)) {
+          return undefined
+        }
+
+        hadFailure = true
+        firstError ??= errorCodeFrom(error)
+        const preserved = previous?.get(plan)
+
+        return preserved ? ([plan, preserved] as const) : undefined
       }
     }))
 
-    return new Map(rows.filter(row => row !== undefined))
+    return {
+      account: new Map(rows.filter((row): row is readonly [WorkRelayPlan, WorkSubscriptionState] => row !== undefined)),
+      ...(firstError ? { errorCode: firstError } : {}),
+      hadFailure
+    }
   }
 
-  const pendingAccountPlans = new Map<string, ReturnType<typeof readAccountPlans>>()
+  // Account-scoped in-memory cache keyed by [endpoint, bearer].
+  const cache = new Map<string, AccountCacheEntry>()
+  const bootstrapUnsupportedEndpoints = new Set<string>()
+  let cacheEpoch = 0
+  type BootstrapFetchOutcome = { entry?: AccountCacheEntry; fallback?: true; errorCode?: string; aborted?: true }
+  const pendingBootstrap = new Map<string, Promise<BootstrapFetchOutcome>>()
+  const pendingLegacyAccount = new Map<string, ReturnType<typeof readLegacyAccountPlans>>()
 
-  function sharedAccountPlans({ options, bearer }: Awaited<ReturnType<typeof ownerOptions>>, revision: number) {
-    const key = JSON.stringify([options.endpoint, bearer, revision])
-    const pending = pendingAccountPlans.get(key)
+  function ownerKey(endpoint: string, bearer: string, epoch?: string): string {
+    return JSON.stringify([endpoint, bearer, epoch ?? ''])
+  }
 
-    if (pending) {return pending}
+  function isEpochCurrent(initiatingEpoch: string | undefined): boolean {
+    if (!relayOptions?.accountEpoch) {
+      return true
+    }
 
-    const result = readAccountPlans(options).finally(() => {pendingAccountPlans.delete(key)})
-    pendingAccountPlans.set(key, result)
+    const current = relayOptions.accountEpoch()
+
+    return current !== undefined && current === initiatingEpoch
+  }
+
+  function entryFromBootstrap(
+    bootstrap: AgentModelBootstrap,
+    etag: string | undefined,
+    existing: AccountCacheEntry | undefined,
+    revision: number
+  ): AccountCacheEntry {
+    const selections = new Map(existing?.selections ?? [])
+
+    for (const agent of bootstrap.agents) {
+      selections.set(agent.agentPrincipal, {
+        revision: agent.workSelection.revision,
+        selection: agent.workSelection.selection,
+        efforts: agent.workSelection.efforts
+      })
+    }
+
+    return {
+      revision,
+      cacheEpoch,
+      fetchedAt: now(),
+      etag: etag ?? existing?.etag,
+      snapshotRevision: bootstrap.snapshotRevision,
+      bootstrap,
+      account: bootstrap.accountSnapshot ? accountMapFromBootstrap(bootstrap) : (existing?.account ?? new Map()),
+      selections
+    }
+  }
+
+  function invalidate(): void {
+    cacheEpoch += 1
+    pendingBootstrap.clear()
+    for (const entry of cache.values()) {
+      entry.fetchedAt = 0
+    }
+    relayOptions?.onInvalidate?.()
+  }
+
+  function seedBootstrap(
+    endpoint: string,
+    bearer: string,
+    bootstrap: AgentModelBootstrap,
+    etag?: string,
+    expectedEpoch?: string
+  ): void {
+    if (expectedEpoch !== undefined && !isEpochCurrent(expectedEpoch)) {
+      return
+    }
+
+    const key = ownerKey(endpoint, bearer, expectedEpoch ?? relayOptions?.accountEpoch?.())
+    const existing = cache.get(key)
+    cache.set(key, entryFromBootstrap(bootstrap, etag, existing, existing?.revision ?? 0))
+  }
+
+  async function fetchBootstrap(
+    owner: Awaited<ReturnType<typeof ownerOptions>>,
+    revision: number,
+    initiatingEpoch: string | undefined
+  ): Promise<BootstrapFetchOutcome> {
+    if (!isEpochCurrent(initiatingEpoch)) {
+      return { aborted: true }
+    }
+
+    const endpoint = owner.options.endpoint
+    const key = ownerKey(endpoint, owner.bearer, initiatingEpoch)
+    const existing = cache.get(key)
+
+    // When Main supplies a shared coordinator, both Main and Work share ONE in-flight GET and
+    // ONE cached snapshot independent of per-surface `surfaceRevision`.
+    if (relayOptions?.sharedBootstrap) {
+      const shared = await relayOptions.sharedBootstrap()
+
+      if (!isEpochCurrent(initiatingEpoch)) {
+        return { aborted: true }
+      }
+
+      if (shared.status === 'inactive') {
+        return { aborted: true }
+      }
+
+      if (shared.status === 'fallback') {
+        return { fallback: true }
+      }
+
+      if (shared.status === 'error') {
+        return {
+          ...(existing ? { entry: existing } : {}),
+          errorCode: shared.errorCode
+        }
+      }
+
+      if (!shared.bootstrap.accountSnapshot) {
+        return {
+          ...(existing ? { entry: existing } : {}),
+          errorCode: 'bootstrap_bad_reply'
+        }
+      }
+
+      const updated = entryFromBootstrap(shared.bootstrap, shared.etag, existing, revision)
+      cache.set(key, updated)
+
+      if (shared.status === 'stale_cached') {
+        return { entry: updated, errorCode: shared.errorCode }
+      }
+
+      return { entry: updated }
+    }
+
+    const url = bootstrapEndpointFor(endpoint)
+
+    if (!url || bootstrapUnsupportedEndpoints.has(endpoint)) {
+      return { fallback: true }
+    }
+
+    const at = now()
+
+    // Key V2 bootstrap freshness by invalidation epoch (never per-surface `surfaceRevision`), so
+    // seeded snapshots and concurrent reads across revisions coalesce into a single GET.
+    if (
+      existing?.bootstrap &&
+      existing.cacheEpoch === cacheEpoch &&
+      at - existing.fetchedAt < WORK_RELAY_CACHE_TTL_MS &&
+      !existing.errorCode
+    ) {
+      return { entry: existing }
+    }
+
+    const runEpoch = cacheEpoch
+    const inflightKey = JSON.stringify([endpoint, owner.bearer, runEpoch])
+    const pending = pendingBootstrap.get(inflightKey)
+
+    if (pending) {
+      return pending
+    }
+
+    const run = (async (): Promise<BootstrapFetchOutcome> => {
+      const doFetch = owner.options.fetch ?? fetch
+
+      try {
+        const response = await doFetch(url, {
+          method: 'GET',
+          redirect: 'error',
+          headers: {
+            accept: 'application/json',
+            authorization: `Bearer ${owner.bearer}`,
+            ...(existing?.etag ? { 'if-none-match': existing.etag } : {})
+          },
+          signal: AbortSignal.timeout(BOOTSTRAP_TIMEOUT_MS)
+        })
+
+        if (!isEpochCurrent(initiatingEpoch)) {
+          await response.body?.cancel().catch(() => undefined)
+
+          return { aborted: true }
+        }
+
+        // Older Shells before Slice 1 may reject model-bootstrap with 400, 404, or 405.
+        if (response.status === 400 || response.status === 404 || response.status === 405) {
+          await response.body?.cancel().catch(() => undefined)
+          bootstrapUnsupportedEndpoints.add(endpoint)
+
+          return { fallback: true }
+        }
+
+        if (response.status === 304 && existing?.bootstrap) {
+          const nextEtag = response.headers.get('etag') ?? existing.etag
+          const updated: AccountCacheEntry = {
+            ...existing,
+            revision,
+            cacheEpoch: runEpoch,
+            fetchedAt: now(),
+            etag: nextEtag,
+            errorCode: undefined
+          }
+
+          if (runEpoch === cacheEpoch && isEpochCurrent(initiatingEpoch)) {
+            cache.set(key, updated)
+          }
+
+          return { entry: updated }
+        }
+
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined)
+
+          return {
+            ...(existing ? { entry: existing } : {}),
+            errorCode: `bootstrap_${response.status}`
+          }
+        }
+
+        const raw: unknown = await response.json()
+
+        if (!isEpochCurrent(initiatingEpoch)) {
+          return { aborted: true }
+        }
+
+        const parsed = AgentModelBootstrapSchema.safeParse(raw)
+
+        if (!parsed.success || !parsed.data.accountSnapshot) {
+          return {
+            ...(existing ? { entry: existing } : {}),
+            errorCode: 'bootstrap_bad_reply'
+          }
+        }
+
+        const etag = response.headers.get('etag') ?? undefined
+        const selections = new Map<string, z.infer<typeof selectionSnapshot>>()
+
+        for (const agent of parsed.data.agents) {
+          selections.set(agent.agentPrincipal, {
+            revision: agent.workSelection.revision,
+            selection: agent.workSelection.selection,
+            efforts: agent.workSelection.efforts
+          })
+        }
+
+        const updated: AccountCacheEntry = {
+          revision,
+          cacheEpoch: runEpoch,
+          fetchedAt: now(),
+          etag,
+          snapshotRevision: parsed.data.snapshotRevision,
+          bootstrap: parsed.data,
+          account: accountMapFromBootstrap(parsed.data),
+          selections
+        }
+
+        if (!isEpochCurrent(initiatingEpoch)) {
+          return { aborted: true }
+        }
+
+        if (runEpoch === cacheEpoch) {
+          cache.set(key, updated)
+        }
+
+        relayOptions?.onBootstrap?.(parsed.data, { isCurrent: () => isEpochCurrent(initiatingEpoch) })
+
+        return { entry: updated }
+      } catch (error) {
+        if (!isEpochCurrent(initiatingEpoch)) {
+          return { aborted: true }
+        }
+
+        return {
+          ...(existing ? { entry: existing } : {}),
+          errorCode: errorCodeFrom(error)
+        }
+      }
+    })().finally(() => {
+      if (pendingBootstrap.get(inflightKey) === run) {
+        pendingBootstrap.delete(inflightKey)
+      }
+    })
+
+    pendingBootstrap.set(inflightKey, run)
+
+    return run
+  }
+
+  function sharedLegacyAccountPlans(
+    { options, bearer }: Awaited<ReturnType<typeof ownerOptions>>,
+    revision: number,
+    initiatingEpoch?: string
+  ) {
+    const key = ownerKey(options.endpoint, bearer, initiatingEpoch)
+    const existing = cache.get(key)
+    const at = now()
+
+    if (
+      existing &&
+      existing.revision === revision &&
+      at - existing.fetchedAt < WORK_RELAY_CACHE_TTL_MS &&
+      !existing.errorCode
+    ) {
+      return Promise.resolve({ account: existing.account, hadFailure: false as const })
+    }
+
+    const inflightKey = JSON.stringify([options.endpoint, bearer, revision, initiatingEpoch ?? ''])
+    const pending = pendingLegacyAccount.get(inflightKey)
+
+    if (pending) {
+      return pending
+    }
+
+    const result = readLegacyAccountPlans(options, existing?.account)
+      .then(outcome => {
+        if (!isEpochCurrent(initiatingEpoch)) {
+          return outcome
+        }
+
+        const prev = cache.get(key)
+        cache.set(key, {
+          revision,
+          cacheEpoch,
+          fetchedAt: now(),
+          etag: prev?.etag,
+          snapshotRevision: prev?.snapshotRevision,
+          bootstrap: prev?.bootstrap,
+          account: outcome.account,
+          selections: prev?.selections ?? new Map(),
+          errorCode: outcome.errorCode
+        })
+
+        return outcome
+      })
+      .finally(() => {
+        if (pendingLegacyAccount.get(inflightKey) === result) {
+          pendingLegacyAccount.delete(inflightKey)
+        }
+      })
+    pendingLegacyAccount.set(inflightKey, result)
 
     return result
   }
 
+  function projectPlans(
+    catalog: Omit<WorkAgentPlans, 'selection'>,
+    account: ReadonlyMap<WorkRelayPlan, WorkSubscriptionState>,
+    selectionRow: z.infer<typeof selectionSnapshot>,
+    statusInfo?: { status: 'ok' | 'stale_cached' | 'error'; errorCode?: string; staleAt?: number }
+  ): WorkAgentPlans {
+    const at = now()
+    const device = thisDevice?.()
+    const machines: NonNullable<WorkAgentPlans['machines']> = {}
+
+    for (const [plan, state] of account) {
+      const rows = workRelayMachines(state, at, device, catalog.plans[plan]?.state === 'disconnected')
+
+      if (rows.length) {
+        machines[plan] = rows
+      }
+    }
+
+    const { revision: selectionRevision, selection, efforts } = selectionRow
+
+    return {
+      ...withAccountModels(catalog, account, machines, selection),
+      selectionRevision,
+      selection: selection && { ...selection, revision: selectionRevision },
+      ...(machines && Object.keys(machines).length ? { machines } : {}),
+      ...(efforts && efforts.length > 1 ? { efforts } : {}),
+      ...(statusInfo ? statusInfo : { status: 'ok' as const })
+    }
+  }
+
   return {
+    invalidate,
+    seedBootstrap,
     async readPlans(principal: string, revision = 0): Promise<WorkAgentPlans | null> {
+      const initiatingEpoch = relayOptions?.accountEpoch?.()
       const catalog = await readCatalog()
 
-      if (!catalog) {return null}
+      if (!catalog || !isEpochCurrent(initiatingEpoch)) {return null}
 
       const owner = await ownerOptions()
-      const [{ revision: selectionRevision, selection, efforts }, account] = await Promise.all([
-        readSelection(deviceServiceCall(owner.options), principal), sharedAccountPlans(owner, revision)
+
+      if (!isEpochCurrent(initiatingEpoch)) {return null}
+
+      const key = ownerKey(owner.options.endpoint, owner.bearer, initiatingEpoch)
+
+      if (bootstrapV2()) {
+        const result = await fetchBootstrap(owner, revision, initiatingEpoch)
+
+        if (result.aborted || !isEpochCurrent(initiatingEpoch)) {
+          return null
+        }
+
+        if (!result.fallback) {
+          if (result.errorCode) {
+            const cachedSelection = result.entry?.selections.get(principal)
+
+            if (result.entry && cachedSelection) {
+              return projectPlans(catalog, result.entry.account, cachedSelection, {
+                status: 'stale_cached',
+                errorCode: result.errorCode,
+                staleAt: now()
+              })
+            }
+
+            return {
+              ...catalog,
+              selection: null,
+              status: 'error',
+              errorCode: result.errorCode,
+              staleAt: now()
+            }
+          }
+
+          if (result.entry) {
+            let selectionRow = result.entry.selections.get(principal)
+
+            if (!selectionRow) {
+              // Newly created agent beyond bootstrap's 64-agent page: read its selection while reusing accountSnapshot.
+              try {
+                selectionRow = await readSelection(deviceServiceCall(owner.options), principal)
+
+                if (!isEpochCurrent(initiatingEpoch)) {
+                  return null
+                }
+
+                result.entry.selections.set(principal, selectionRow)
+              } catch (error) {
+                return {
+                  ...catalog,
+                  selection: null,
+                  status: 'error',
+                  errorCode: errorCodeFrom(error),
+                  staleAt: now()
+                }
+              }
+            }
+
+            return projectPlans(catalog, result.entry.account, selectionRow, { status: 'ok' })
+          }
+        }
+      }
+
+      // Legacy fallback path (400/404/405 on pre-Slice-1 Shell or ATUM_WORK_BOOTSTRAP_V2=0).
+      if (!isEpochCurrent(initiatingEpoch)) {return null}
+
+      const prior = cache.get(key)
+      let selectionValue: z.infer<typeof selectionSnapshot> | undefined
+      let selectionError: unknown
+      const [, accountOutcome] = await Promise.all([
+        readSelection(deviceServiceCall(owner.options), principal).then(
+          value => { selectionValue = value },
+          error => { selectionError = error }
+        ),
+        sharedLegacyAccountPlans(owner, revision, initiatingEpoch)
       ])
-      const at = now()
-      const device = thisDevice?.()
-      const machines: NonNullable<WorkAgentPlans['machines']> = {}
 
-      for (const [plan, state] of account) {
-        const rows = workRelayMachines(state, at, device, catalog.plans[plan]?.state === 'disconnected')
-
-        if (rows.length) {machines[plan] = rows}
+      if (!isEpochCurrent(initiatingEpoch)) {
+        return null
       }
 
-      return {
-        ...withAccountModels(catalog, account, machines, selection),
-        selectionRevision,
-        selection: selection && { ...selection, revision: selectionRevision },
-        ...(machines && Object.keys(machines).length ? { machines } : {}),
-        ...(efforts && efforts.length > 1 ? { efforts } : {})
+      if (!selectionValue) {
+        const cachedSelection = prior?.selections.get(principal)
+
+        if (cachedSelection) {
+          return projectPlans(catalog, accountOutcome.account.size ? accountOutcome.account : prior!.account, cachedSelection, {
+            status: 'stale_cached',
+            errorCode: errorCodeFrom(selectionError),
+            staleAt: now()
+          })
+        }
+
+        throw selectionError
       }
+
+      if (!isEpochCurrent(initiatingEpoch)) {
+        return null
+      }
+
+      const currentEntry = cache.get(key)
+
+      if (currentEntry) {
+        currentEntry.selections.set(principal, selectionValue)
+      }
+
+      const statusInfo = accountOutcome.hadFailure
+        ? {
+            status: accountOutcome.account.size > 0 ? ('stale_cached' as const) : ('error' as const),
+            errorCode: accountOutcome.errorCode ?? 'account_plans_failed',
+            staleAt: now()
+          }
+        : { status: 'ok' as const }
+
+      return projectPlans(catalog, accountOutcome.account, selectionValue, statusInfo)
     },
     async select(principal: string, model: string, plan: WorkRelayPlan = 'codex', effort?: WorkRelayEffort, expectedRevision?: number) {
       await beforeSelect?.(plan)
@@ -144,6 +733,8 @@ export function createOwnerRelay(
             saved.deviceServiceId !== (deviceServiceId ?? undefined)) {
           throw new Error('work_selection_receipt_mismatch')
         }
+
+        invalidate()
 
         return saved
       }

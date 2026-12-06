@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { expect, it, vi } from 'vitest'
 
-import { WorkT3McpPublication } from './t3-mcp'
+import { WORK_T3_MCP_SET_TIMEOUT_MS, WorkT3McpPublication } from './t3-mcp'
 import { memorySecretStore } from './t3-mcp-session'
 
 vi.mock('node:timers/promises', () => ({
@@ -689,4 +689,222 @@ it('restores an acknowledged publication until the native session expires', asyn
 
   advance(31 * DAY)
   expect(reopened.isPublished(store, deviceServiceId)).toBe(false)
+})
+
+it('R2 P1-4: wake/resetBackoff never joins or accepts a pre-suspend probe resolving after reset', async () => {
+  const { target, newPublication } = fixture()
+  const publication = newPublication()
+
+  // First establish a published tunnel so subsequent refreshes go straight to probing it.
+  await publication.refresh(target)
+  expect(publication.lastTunnelProbe(target.deviceServiceId)?.ok).toBe(true)
+
+  // Replace the probe transport with a controllable deferred for the pre-suspend probe.
+  let releasePreSuspendProbe!: () => void
+  let mcpProbeCalls = 0
+  const preSuspendGate = new Promise<void>(resolve => { releasePreSuspendProbe = resolve })
+  const baseRequest = (publication as unknown as { request: typeof fetch }).request
+  ;(publication as unknown as { request: typeof fetch }).request = async (input, init) => {
+    const url = new URL(String(input))
+
+    if (url.pathname === '/mcp') {
+      mcpProbeCalls += 1
+      const callNum = mcpProbeCalls
+
+      if (callNum === 1) {
+        // Pre-suspend probe hangs past resetBackoff and ignores abort to simulate a late response.
+        await preSuspendGate
+
+        return Response.json({ jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2026-07-28'] } })
+      }
+
+      // Post-wake probe succeeds cleanly.
+      return Response.json({ jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2026-07-28'] } })
+    }
+
+    return baseRequest(input, init)
+  }
+
+  // Start a pre-suspend refresh whose /mcp probe is in flight.
+  const preSuspendRefresh = publication.refresh(target)
+  await vi.waitFor(() => expect(mcpProbeCalls).toBe(1))
+
+  // Suspend / wake resets backoff and advances probeEpoch.
+  const epochBefore = publication.currentProbeEpoch()
+  publication.resetBackoff(target.accountKey)
+  expect(publication.currentProbeEpoch()).toBe(epochBefore + 1)
+  expect(publication.lastTunnelProbe(target.deviceServiceId)).toBeUndefined()
+
+  // Resolve the stale pre-suspend probe AFTER resetBackoff: it MUST NOT populate lastTunnelProbe!
+  releasePreSuspendProbe()
+  await preSuspendRefresh
+  expect(publication.lastTunnelProbe(target.deviceServiceId)).toBeUndefined()
+
+  // Now post-wake refresh launches a brand-new probe (#2) and populates lastTunnelProbe cleanly!
+  await publication.refresh(target)
+  expect(mcpProbeCalls).toBe(2)
+  expect(publication.lastTunnelProbe(target.deviceServiceId)?.ok).toBe(true)
+})
+
+it('R3 P1-4: stop() during an in-flight publication write keeps clear() serialized and never restores isPublished() === true', async () => {
+  const { target, sessions, newPublication } = fixture()
+  const publication = newPublication()
+
+  let finishSet!: () => void
+  let notifySetStarted!: () => void
+  const setStarted = new Promise<void>(resolve => { notifySetStarted = resolve })
+  const setDone = new Promise<void>(resolve => { finishSet = resolve })
+
+  target.call.mockImplementation(async operation => {
+    if (operation === 'work_t3_mcp_set') {
+      notifySetStarted()
+      await setDone
+    }
+  })
+
+  const refresh = publication.refresh(target)
+  await setStarted
+
+  // Stop runs while `work_t3_mcp_set` is in flight, immediately followed by `clear()` (matching retire/setWork(false)).
+  publication.stop()
+  const clearing = publication.clear(target, {
+    shell: { deviceServiceId: target.deviceServiceId, call: target.call }
+  })
+
+  // `clear()` MUST wait for the in-flight `work_t3_mcp_set` before sending `work_t3_mcp_clear`!
+  await Promise.resolve()
+  expect(target.call.mock.calls.map(([operation]) => operation)).toEqual(['work_t3_mcp_set'])
+  expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
+
+  // Now the late `work_t3_mcp_set` settles: it must NOT promote `isPublished()` to true, and `clear()` runs right after!
+  finishSet()
+  await Promise.all([refresh, clearing])
+
+  expect(target.call.mock.calls.map(([operation]) => operation)).toEqual(['work_t3_mcp_set', 'work_t3_mcp_clear'])
+  expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
+  expect(sessions.size).toBe(0)
+})
+
+it('R4 P1-4: a timed-out remote set that resolves after stop()/clear() immediately triggers a trailing work_t3_mcp_clear', async () => {
+  vi.useFakeTimers()
+  try {
+    const { target, sessions, newPublication } = fixture()
+    const publication = newPublication()
+
+    let resolveLateTransportSet!: () => void
+    let remotePublished = false
+    const lateSetPromise = new Promise<void>(resolve => {
+      resolveLateTransportSet = () => {
+        remotePublished = true
+        resolve()
+      }
+    })
+    let notifySetStarted!: () => void
+    const setStarted = new Promise<void>(resolve => { notifySetStarted = resolve })
+
+    target.call.mockImplementation(async operation => {
+      if (operation === 'work_t3_mcp_set') {
+        notifySetStarted()
+        await lateSetPromise
+
+        return
+      }
+      if (operation === 'work_t3_mcp_clear') {
+        remotePublished = false
+      }
+    })
+
+    const refresh = publication.refresh(target)
+    await setStarted
+
+    // Stop while `work_t3_mcp_set` is hung, then let the set timeout wrapper fire so `refresh` rejects.
+    publication.stop()
+    const refreshError = refresh.catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(WORK_T3_MCP_SET_TIMEOUT_MS)
+    expect(await refreshError).toMatchObject({ name: 'TimeoutError' })
+
+    // `clear()` completes while the underlying transport `work_t3_mcp_set` is still in flight.
+    await publication.clear(target, {
+      shell: { deviceServiceId: target.deviceServiceId, call: target.call }
+    })
+    expect(target.call.mock.calls.map(([operation]) => operation)).toEqual(['work_t3_mcp_set', 'work_t3_mcp_clear'])
+    expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
+    expect(sessions.size).toBe(0)
+
+    // Now the late timed-out transport `work_t3_mcp_set` commits remotely AFTER `clear()` finished!
+    resolveLateTransportSet()
+
+    // Trailing best-effort `work_t3_mcp_clear` MUST fire immediately so remote state ends cleared!
+    await vi.waitFor(() =>
+      expect(target.call.mock.calls.map(([operation]) => operation)).toEqual([
+        'work_t3_mcp_set',
+        'work_t3_mcp_clear',
+        'work_t3_mcp_clear'
+      ])
+    )
+    expect(remotePublished).toBe(false)
+    expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('R5 P1-4: a timed-out remote set that commits then loses its response (rejects) after stop()/clear() still triggers a trailing work_t3_mcp_clear', async () => {
+  vi.useFakeTimers()
+  try {
+    const { target, sessions, newPublication } = fixture()
+    const publication = newPublication()
+
+    let failLateTransportSetAfterCommit!: () => void
+    let remotePublished = false
+    const lateSetPromise = new Promise<void>((_, reject) => {
+      failLateTransportSetAfterCommit = () => {
+        remotePublished = true
+        reject(new TypeError('network connection lost after server commit'))
+      }
+    })
+    let notifySetStarted!: () => void
+    const setStarted = new Promise<void>(resolve => { notifySetStarted = resolve })
+
+    target.call.mockImplementation(async operation => {
+      if (operation === 'work_t3_mcp_set') {
+        notifySetStarted()
+        await lateSetPromise
+
+        return
+      }
+      if (operation === 'work_t3_mcp_clear') {
+        remotePublished = false
+      }
+    })
+
+    const refresh = publication.refresh(target)
+    await setStarted
+
+    publication.stop()
+    const refreshError = refresh.catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(WORK_T3_MCP_SET_TIMEOUT_MS)
+    expect(await refreshError).toMatchObject({ name: 'TimeoutError' })
+
+    await publication.clear(target, {
+      shell: { deviceServiceId: target.deviceServiceId, call: target.call }
+    })
+    expect(target.call.mock.calls.map(([operation]) => operation)).toEqual(['work_t3_mcp_set', 'work_t3_mcp_clear'])
+    expect(sessions.size).toBe(0)
+
+    // Server commits the late set, then drops the HTTP response so remotePromise rejects.
+    failLateTransportSetAfterCommit()
+
+    await vi.waitFor(() =>
+      expect(target.call.mock.calls.map(([operation]) => operation)).toEqual([
+        'work_t3_mcp_set',
+        'work_t3_mcp_clear',
+        'work_t3_mcp_clear'
+      ])
+    )
+    expect(remotePublished).toBe(false)
+    expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
 })

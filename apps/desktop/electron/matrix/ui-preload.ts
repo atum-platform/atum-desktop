@@ -58,7 +58,7 @@ import type {
 } from '../../shared/matrix-video-consent'
 import { MATRIX_VOICE_IPC } from '../../shared/matrix-voice'
 import { MATRIX_WINDOW_CHANNELS, type MatrixWindowFacts } from '../../shared/matrix-window'
-import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkAttentionSnapshot } from '../../shared/matrix-work'
+import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkAttentionSnapshot, type WorkBootstrapUpdatedEvent } from '../../shared/matrix-work'
 
 const invoke = (kind: string) => ipcRenderer.invoke(channel.ui, { kind })
 
@@ -188,6 +188,12 @@ const bridge: MatrixUiBridge = {
       ipcRenderer.on(MATRIX_WORK_IPC.changed, receive)
 
       return () => ipcRenderer.removeListener(MATRIX_WORK_IPC.changed, receive)
+    },
+    onBootstrapUpdated: listener => {
+      const receive = (_event: Electron.IpcRendererEvent, event: WorkBootstrapUpdatedEvent) => listener(event)
+      ipcRenderer.on(MATRIX_WORK_IPC.bootstrapUpdated, receive)
+
+      return () => ipcRenderer.removeListener(MATRIX_WORK_IPC.bootstrapUpdated, receive)
     }
   },
   companies: {
