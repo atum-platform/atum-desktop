@@ -63,6 +63,9 @@ const en = {
     'Compare fingerprints with the other device before verifying. This grants encrypted key sharing, not permission to run tools.',
   empty: 'No messages yet.',
   fileTooLarge: 'Choose a file no larger than 20 MB.',
+  dropFiles: 'Drop files to attach',
+  tooManyFiles: (max: number) => `Attach up to ${max} files at a time. The rest weren’t added.`,
+  folderNotSupported: 'Folders can’t be attached. Drop the files inside instead.',
   signOutPending:
     'Local access is closed. Local key or server cleanup is still pending; check the connection and runtime, then retry Sign out.',
   sessionExpired: 'This session was revoked or expired. Sign out before signing in again.'
@@ -137,6 +140,9 @@ const copies: Record<Locale, Copy> = {
       'So sánh dấu vân tay với thiết bị kia trước khi xác minh. Thao tác này cho phép chia sẻ khóa mã hóa, không cấp quyền chạy công cụ.',
     empty: 'Chưa có tin nhắn.',
     fileTooLarge: 'Chọn tệp không lớn hơn 20 MB.',
+    dropFiles: 'Thả tệp để đính kèm',
+    tooManyFiles: (max: number) => `Mỗi lần đính kèm tối đa ${max} tệp. Các tệp còn lại chưa được thêm.`,
+    folderNotSupported: 'Không đính kèm được thư mục. Hãy thả các tệp bên trong.',
     signOutPending:
       'Đã khóa truy cập cục bộ. Chưa xóa xong khóa cục bộ hoặc thu hồi trên máy chủ; kiểm tra kết nối và môi trường chạy rồi thử Đăng xuất lại.',
     sessionExpired: 'Phiên đã bị thu hồi hoặc hết hạn. Đăng xuất trước khi đăng nhập lại.'
@@ -206,6 +212,9 @@ const copies: Record<Locale, Copy> = {
       '検証前に他の端末とフィンガープリントを照合してください。暗号鍵の共有を許可しますが、ツール実行権限は付与しません。',
     empty: 'メッセージはまだありません。',
     fileTooLarge: '20 MB 以下のファイルを選択してください。',
+    dropFiles: 'ドロップして添付',
+    tooManyFiles: (max: number) => `一度に添付できるのは ${max} ファイルまでです。残りは追加されませんでした。`,
+    folderNotSupported: 'フォルダは添付できません。中のファイルをドロップしてください。',
     signOutPending:
       'ローカルアクセスは閉じました。ローカルキーまたはサーバーのクリーンアップが保留中です。接続と実行環境を確認してログアウトを再試行してください。',
     sessionExpired: 'セッションは失効しました。ログアウトしてから再度ログインしてください。'
@@ -269,6 +278,9 @@ const copies: Record<Locale, Copy> = {
     deviceHelp: '验证前请与另一台设备比对指纹。这会允许共享加密密钥，但不授权执行工具。',
     empty: '暂无消息。',
     fileTooLarge: '请选择不超过 20 MB 的文件。',
+    dropFiles: '拖放文件以附加',
+    tooManyFiles: (max: number) => `一次最多附加 ${max} 个文件，其余文件未添加。`,
+    folderNotSupported: '无法附加文件夹，请拖放其中的文件。',
     signOutPending: '本地访问已关闭。本地密钥或服务器清理仍待完成；检查连接和运行环境后重试退出。',
     sessionExpired: '会话已撤销或过期。请先退出再重新登录。'
   },
@@ -331,6 +343,9 @@ const copies: Record<Locale, Copy> = {
     deviceHelp: '驗證前請與另一台裝置比對指紋。這會允許共用加密金鑰，但不授權執行工具。',
     empty: '尚無訊息。',
     fileTooLarge: '請選擇不超過 20 MB 的檔案。',
+    dropFiles: '拖放檔案以附加',
+    tooManyFiles: (max: number) => `一次最多附加 ${max} 個檔案，其餘檔案未加入。`,
+    folderNotSupported: '無法附加資料夾，請拖放其中的檔案。',
     signOutPending: '本機存取已關閉。本機金鑰或伺服器清理仍待完成；檢查連線和執行環境後重試登出。',
     sessionExpired: '工作階段已撤銷或過期。請先登出再重新登入。'
   }
