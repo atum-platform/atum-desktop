@@ -4,10 +4,12 @@ import path from 'node:path'
 // the presentation pieces it shares with that chat: the composer surface, the message clock and
 // the app's icons. None of them reads an account, a room or the network.
 const ALLOWED =
-  /^(?:matrix-pet\.html$|src\/styles\.css$|src\/matrix\/pet\/(?:overlay-root\.(?:tsx|css)|overlay-copy\.ts|hit-box\.ts|chat-box\.tsx|pet-face\.tsx)$|src\/matrix\/(?:pet-copy|message-time)\.ts$|src\/components\/(?:ui|pet)\/|src\/components\/chat\/composer-dock\.ts$|src\/app\/chat\/composer\/composer-surface\.tsx$|src\/lib\/(?:utils\.ts|icons\.ts|phosphor-icon\.tsx)$|src\/i18n(?:[./]|$)|shared\/pet(?:\.ts$|-engine\/)|shared\/pet-chat\/atum-pet-chat\.ts$|shared\/matrix-pet-overlay\.ts$|@atum\/kit\/(?:src\/icon\.tsx|dist\/phosphor-icons\.json)$)/u
+  /^(?:matrix-pet\.html$|src\/styles\.css$|src\/matrix\/pet\/(?:overlay-root\.(?:tsx|css)|overlay-copy\.ts|hit-box\.ts|chat-box\.tsx|pet-face\.tsx)$|src\/matrix\/(?:pet-copy|message-time)\.ts$|src\/components\/(?:ui|pet)\/|src\/components\/chat\/composer-dock\.ts$|src\/app\/chat\/composer\/composer-surface\.tsx$|src\/lib\/(?:utils\.ts|icons\.ts|phosphor-icon\.tsx)$|src\/i18n(?:[./]|$)|shared\/pet(?:\.ts$|-engine\/)|shared\/pet-chat\/atum-pet-chat\.ts$|shared\/matrix-pet-overlay\.ts$|@atum\/kit\/(?:src\/icon\.tsx|dist\/phosphor-icons\.json|pet\/(?:pet\.ts|hit-box\.ts|pet-face\.tsx|pet-sprite-canvas\.tsx|sprite-key\.ts|rest\.ts|surface-model\.ts|dom-world\.ts|menu\.tsx|popover\.tsx|stage\.tsx|engine\/[a-z-]+\.ts))$)/u
 /** The Atum Kit workspace package lives beside the app, wherever the install links it from. Only
- * its icon module is presentation the overlay may take; it is recorded under the package name. */
-const KIT_ICON = /\/packages\/atum-kit\/(src\/icon\.tsx|dist\/phosphor-icons\.json)$/u
+ * its icon and portable pet presentation modules may enter the overlay; they are recorded under
+ * the package name. */
+const KIT_MODULE =
+  /\/packages\/atum-kit\/(src\/icon\.tsx|dist\/phosphor-icons\.json|pet\/(?:pet\.ts|hit-box\.ts|pet-face\.tsx|pet-sprite-canvas\.tsx|sprite-key\.ts|rest\.ts|surface-model\.ts|dom-world\.ts|menu\.tsx|popover\.tsx|stage\.tsx|engine\/[a-z-]+\.ts))$/u
 const FORBIDDEN_PACKAGE =
   /(?:^|[/@])(?:electron|matrix-js-sdk|matrix-sdk-crypto-wasm|sandbox-runtime)(?:[/@]|$)|json-rpc-gateway/iu
 
@@ -28,7 +30,7 @@ export function matrixPetRendererModules(ids, root) {
     if (id.startsWith('\0') || id.includes('/node_modules/')) {
       continue
     }
-    const kit = KIT_ICON.exec(id)
+    const kit = KIT_MODULE.exec(id)
     if (kit) {
       local.push(`@atum/kit/${kit[1]}`)
       continue
