@@ -61,7 +61,7 @@ import { boundedMatrixFetch } from './media'
 import { openPreviewSummaries } from './preview-summary-store'
 import { READ_SETTLE_MS } from './read-receipts'
 import { publicReaderLookup } from './read-state'
-import { roomSelection } from './room-navigation'
+import { roomSelection, sortConversations } from './room-navigation'
 import {
   MATRIX_ASSISTANT_INVITE_WAIT_MS,
   MATRIX_ASSISTANT_POST_CREATE_SETTLE_MS,
@@ -3074,6 +3074,11 @@ it('preserves a room preview and timestamp across a limited timeline reset and r
   const f = await fixture()
   Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
   const chat = f.client.getRoom('!other:test')!
+  const newer = f.client.getRoom('!first:test')!
+  await newer.addLiveEvents([
+    new MatrixEvent(previewEvent(newer.roomId, '$other-conversation', 1600, 'A newer conversation'))
+  ], { addToState: true })
+  const rankedRooms = () => sortConversations(f.latest().rooms).map(room => room.id)
 
   await chat.addLiveEvents([
     new MatrixEvent({
@@ -3117,7 +3122,8 @@ it('preserves a room preview and timestamp across a limited timeline reset and r
   // Preview text and timestamp stay visible rather than wiping to empty while backfill is pending.
   const preserved = f.latest().rooms.find(item => item.id === chat.roomId)
   expect(preserved?.preview).toMatchObject({ kind: 'text', text: 'See you tomorrow', at: 1000 })
-  expect(preserved?.lastActiveAt).toBe(2000)
+  expect(preserved?.lastActiveAt).toBe(1000)
+  expect(rankedRooms()).toEqual([newer.roomId, chat.roomId])
 
   await vi.waitFor(() =>
     expect(messages).toHaveBeenCalledWith(chat.roomId, 'before-gap', expect.any(Number), Direction.Backward, undefined)
@@ -3141,7 +3147,8 @@ it('preserves a room preview and timestamp across a limited timeline reset and r
   await vi.waitFor(() => {
     const recovered = f.latest().rooms.find(item => item.id === chat.roomId)
     expect(recovered?.preview).toMatchObject({ kind: 'text', text: 'Dinner at 7?', at: 1900 })
-    expect(recovered?.lastActiveAt).toBe(2000)
+    expect(recovered?.lastActiveAt).toBe(1900)
+    expect(rankedRooms()).toEqual([chat.roomId, newer.roomId])
   })
 })
 
@@ -5492,6 +5499,52 @@ it('acquires history without a cursor on an uninitialized joined timeline, and s
   await vi.waitFor(() => expect(f.latest().rooms.find(item => item.id === waiting.roomId)?.preview)
     .toMatchObject({ text: 'From the head', at: 500 }))
   expect(messages.mock.calls.map(([id, from]) => [id, from])).toEqual([[waiting.roomId, null]])
+})
+
+it.each(['selected', 'unselected'])('pauses preview recovery behind an unreadable newest event in a %s room', async mode => {
+  vi.useFakeTimers()
+  try {
+    const f = await fixture()
+    const id = mode === 'selected' ? '!first:test' : '!other:test'
+    const chat = f.client.getRoom(id)!
+    const event = new MatrixEvent({
+      ...previewEvent(id, '$without-key', 2000, ''),
+      type: EventType.RoomMessageEncrypted,
+      content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'fixture' }
+    })
+    vi.spyOn(event, 'isDecryptionFailure').mockReturnValue(true)
+    await chat.addLiveEvents([event], { addToState: true })
+    chat.getLiveTimeline().setPaginationToken('older', Direction.Backward)
+    const page = vi.spyOn(f.client, 'createMessagesRequest')
+      .mockImplementation(async (_id, from) => ({ start: from!, end: `${from}-next`, chunk: [] }))
+
+    f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(f.latest().rooms.find(room => room.id === id)?.preview).toMatchObject({ kind: 'unreadable', at: 2000 })
+    expect(page).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('treats a repeated server history token as exhausted', async () => {
+  vi.useFakeTimers()
+  try {
+    const f = await fixture()
+    const chat = f.client.getRoom('!other:test')!
+    chat.getLiveTimeline().setPaginationToken('stationary', Direction.Backward)
+    const page = vi.spyOn(f.client, 'createMessagesRequest')
+      .mockResolvedValue({ start: 'stationary', end: 'stationary', chunk: [] })
+
+    f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(page).toHaveBeenCalledExactlyOnceWith(chat.roomId, 'stationary', expect.any(Number), Direction.Backward, undefined)
+    expect(chat.getLiveTimeline().getPaginationToken(Direction.Backward)).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('keeps encrypted preview words out of IndexedDB and re-arms after ciphertext decrypts to an edit', async () => {

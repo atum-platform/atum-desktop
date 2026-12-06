@@ -388,7 +388,7 @@ export function conversationRoom(
     favourite: Object.hasOwn(room.tags, 'm.favourite'),
     favouriteOrder: typeof order === 'number' && Number.isFinite(order) && order >= 0 && order <= 1 ? order : undefined,
     ...(Object.hasOwn(room.tags, 'm.lowpriority') ? { lowPriority: true } : {}),
-    lastActiveAt: room.getLastActiveTimestamp(),
+    lastActiveAt: joined ? creation?.getTs() : room.getLastActiveTimestamp(),
     direct,
     ...(direct ? { peerAvatarMxc: directPeerAvatarMxc(room, own, direct, appGroup) } : {}),
     canInvite:
@@ -446,7 +446,7 @@ export function conversationRoom(
     : undefined
   const preview = roster?.resolvePreview ? roster.resolvePreview(find) : find()?.preview
 
-  return { ...view, ...(dialogue ? { dialogue } : {}), ...(preview ? { preview } : {}) }
+  return { ...view, ...(dialogue ? { dialogue } : {}), ...(preview ? { preview, lastActiveAt: preview.at } : {}) }
 }
 
 /**

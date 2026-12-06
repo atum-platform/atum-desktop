@@ -1293,6 +1293,7 @@ export async function startMatrixSdk(
 
     const replaced = replacedRoomIds(client)
     const nextPreviewBackfillCandidates: PreviewCandidate[] = []
+    let selectedPreviewUnreadable = false
 
     for (const [id, record] of rememberedPreviews) {
       const knownRoom = client.getRoom(id)
@@ -1374,6 +1375,9 @@ export async function startMatrixSdk(
               match = find(redactions)
             }
             const unreadable = match?.preview.kind === 'unreadable'
+            if (r === room) {
+              selectedPreviewUnreadable = unreadable
+            }
             if (match && unreadable && state === 'ready' && !degraded && !previewDecryptTried.has(match.event)) {
               previewDecryptTried.add(match.event)
               if (!match.event.isDecryptionFailure()) {
@@ -1385,7 +1389,9 @@ export async function startMatrixSdk(
             const slower = !confirmed && match ? find(redactions, item => Boolean(confirmedPreview(item))) : undefined
             const candidate = confirmed ?? (slower && confirmedPreview(slower))
             const result = reconcilePreview(r, known, candidate, redactions)
-            needsPreviewBackfill = result.state !== 'resolved' || unreadable
+            // Paging older events cannot resolve this candidate. A decrypt event will
+            // reproject the room and resume recovery if the candidate was auxiliary.
+            needsPreviewBackfill = !unreadable && result.state !== 'resolved'
 
             if (result.state === 'resolved') {
               const source = slower ?? match
@@ -1556,7 +1562,7 @@ export async function startMatrixSdk(
     })
 
     if (
-      room && history && state === 'ready' && !degraded && !focus && !hasVisibleMessages &&
+      room && history && state === 'ready' && !degraded && !focus && !hasVisibleMessages && !selectedPreviewUnreadable &&
       room.getMyMembership() === 'join' &&
       !nextPreviewBackfillCandidates.some(candidate => candidate.room === room) &&
       !timelineReachesStart(
@@ -1638,7 +1644,7 @@ export async function startMatrixSdk(
           .filter(event => !event.room_id || event.room_id === room.roomId)
           .map(event => mapper({ ...event, room_id: room.roomId }))
         const [timelineEvents, threadedEvents, unknownRelations] = room.partitionThreadedEvents(matrixEvents)
-        const atEnd = res.end == null || (!recovery && res.end === res.start)
+        const atEnd = res.end == null || res.end === res.start || res.end === token
         const nextToken = atEnd ? null : (res.end ?? null)
 
         target.getTimelineSet().addEventsToTimeline(timelineEvents, true, false, target, nextToken)

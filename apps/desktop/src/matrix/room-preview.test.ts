@@ -417,7 +417,7 @@ describe('a chat’s unread state', () => {
     expect(matrixRoomUnread(room, me)).toBe(false)
   })
 
-  it('projects counts, highlights, unread and the preview onto the room, with a separate activity clock', async () => {
+  it('projects counts, highlights and unread while reactions leave roster recency at the message time', async () => {
     const { client, room, event, add } = fixture()
     const message = await add(event(lan, { msgtype: 'm.text', body: '@Minh can you look?' }))
     const reaction = event(bao, { 'm.relates_to': { rel_type: 'm.annotation', event_id: message.getId(), key: '👀' } }, EventType.Reaction)
@@ -437,7 +437,7 @@ describe('a chat’s unread state', () => {
       preview: { own: false, sender: 'Lan', kind: 'text', text: '@Minh can you look?' }
     })
     expect(projected.preview?.at).toBe(message.getTs())
-    expect(projected.lastActiveAt).toBe(reaction.getTs())
+    expect(projected.lastActiveAt).toBe(message.getTs())
     expect(reaction.getTs()).toBeGreaterThan(message.getTs())
   })
 
