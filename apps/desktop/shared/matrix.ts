@@ -2674,6 +2674,10 @@ export const MATRIX_MAX_FILE_BYTES = 20 * 1024 * 1024
 /** The cloud controller admits at most ten inputs in one turn: the chat attachment plus the
  * Drive files it reads (`packages/cloud-controllerCLOUD_ATTACHMENT_MAX_COUNT`). */
 export const MATRIX_MAX_TURN_INPUTS = 10
+/** The transaction ID a file staged in the chat box keeps from staging until it went: `atum-a-` and
+ * a random ID. Every attempt to send it reuses it, so the SDK and Synapse see one message. The prefix
+ * is the renderer's own: main's fixed transactions (`atum-f-`, `atum-cf-`) can never be named. */
+export const MATRIX_COMPOSER_ATTACH_TXN = /^atum-a-[A-Za-z0-9-]{8,57}$/
 /** How long one media download may take: room for a file of MATRIX_MAX_FILE_BYTES on a slow link. */
 export const MATRIX_MEDIA_TIMEOUT_MS = 60_000
 /** The longest name a person can give a chat of theirs (`chatTitle`). */
