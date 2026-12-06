@@ -126,9 +126,10 @@ await renderer({
 })
 execFileSync(process.execPath, [path.join(root, 'scripts/renderer-brand.mjs'), out], { stdio: 'inherit' })
 for (const name of ['main', 'ui-preload', 'sdk-preload', 'pages-preload', 'app-panel-preload', 'pet-overlay-preload', 'work-preload']) {
+  const outfile = path.join(out, name === 'pet-overlay-preload' ? 'matrix-pet-preload.js' : `matrix-${name}.${name === 'main' ? 'mjs' : 'js'}`)
   const result = await bundle({
     entryPoints: [path.join(root, name === 'work-preload' ? 'electron/work/sidecar/preload.ts' : `electron/matrix/${name}.ts`)],
-    outfile: path.join(out, name === 'pet-overlay-preload' ? 'matrix-pet-preload.js' : `matrix-${name}.${name === 'main' ? 'mjs' : 'js'}`),
+    outfile,
     bundle: true,
     platform: 'node',
     format: name === 'main' ? 'esm' : 'cjs',
@@ -138,7 +139,7 @@ for (const name of ['main', 'ui-preload', 'sdk-preload', 'pages-preload', 'app-p
     metafile: true,
     ...(name === 'main'
       ? {
-          banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+          banner: { js: "import { createRequire as __atumBannerCreateRequire } from 'node:module'; const require = __atumBannerCreateRequire(import.meta.url);" },
           // S1: the device hub is compiled in. Production builds leave it empty (only the
           // production hub); a dev build for the SSM port-forward sets ws://127.0.0.1:<port>/v1,
           // and a release refuses any override (deviceHubDefine).
@@ -146,6 +147,9 @@ for (const name of ['main', 'ui-preload', 'sdk-preload', 'pages-preload', 'app-p
         }
       : {})
   })
+  if (name === 'main') {
+    execFileSync(process.execPath, ['--check', outfile], { stdio: 'inherit' })
+  }
   bundledPackages.addMetafile(result.metafile)
   const modules = Object.keys(result.metafile.inputs)
     .map(file => path.relative(root, path.resolve(file)))

@@ -98,15 +98,17 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
 
   const seconds = activeCountdown ? Math.max(0, Math.ceil((deadline - now) / 1000)) : 0
   const failed = failure !== null || state.errorContext !== null
+  const preparing = state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
 
   const label = activeCountdown
     ? restartCountdown[locale](seconds)
     : !state.enabled ? copy.unavailable
       : state.status === 'checking' ? copy.checking
-        : state.status === 'downloading' ? copy.downloading(state.downloadPercent)
-          : failure ?? (action === 'install' ? (state.errorContext === 'install' ? copy.installFailed : copy.readyLabel)
-            : state.errorContext ? copy.retry
-              : action === 'download' ? copy.available : state.status === 'up-to-date' ? copy.upToDate : copy.check)
+        : preparing ? copy.preparing
+          : state.status === 'downloading' ? copy.downloading(state.downloadPercent)
+            : failure ?? (action === 'install' ? (state.errorContext === 'install' ? copy.installFailed : copy.readyLabel)
+              : state.errorContext ? copy.retry
+                : action === 'download' ? copy.available : state.status === 'up-to-date' ? copy.upToDate : copy.check)
 
   const glyph: RailUpdateGlyph = activeCountdown || (pending && action === 'install')
     ? 'restarting'
@@ -227,7 +229,10 @@ function RailUpdateGlyphMark({ glyph, percent }: { glyph: RailUpdateGlyph; perce
       return <Spinner aria-hidden className="atum-rail-foot-ring animate-spin motion-reduce:animate-none" size={20} />
 
     case 'downloading':
-      return <Spinner aria-hidden className="atum-rail-foot-ring" size={20} value={percent} />
+      // At 100% the archive is downloaded and staging/verification is running; show an indeterminate spinner.
+      return percent !== null && percent >= 100
+        ? <Spinner aria-hidden className="atum-rail-foot-ring animate-spin motion-reduce:animate-none" size={20} />
+        : <Spinner aria-hidden className="atum-rail-foot-ring" size={20} value={percent} />
 
     default:
       return (

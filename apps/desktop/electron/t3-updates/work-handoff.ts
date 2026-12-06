@@ -7,6 +7,9 @@ import type { WorkDesktopUpdateHandler, WorkDesktopUpdateRequest } from '../work
 type Connection = Parameters<WorkDesktopUpdateHandler>[1]
 type Prepare = Extract<WorkDesktopUpdateRequest, { type: 'requestDesktopUpdate' }>
 
+/** Covers slow-connection 757 MB ZIP downloads plus unthrottled verification without premature timeout. */
+const DESKTOP_UPDATE_PREPARE_TIMEOUT_MS = 8 * 60_000
+
 class WorkUpdateRefusal extends Error {}
 
 export function workDesktopUpdateHandler(updates: {
@@ -110,7 +113,7 @@ export function workDesktopUpdateHandler(updates: {
     }
     const pending = { id: request.requestId, connection, abort: new AbortController() }
     active = pending
-    const deadline = AbortSignal.timeout(4 * 60_000)
+    const deadline = AbortSignal.timeout(DESKTOP_UPDATE_PREPARE_TIMEOUT_MS)
     const signal = AbortSignal.any([deadline, pending.abort.signal, connection.signal])
     void prepare(request, connection, signal).catch(error => {
       if (connection.current() && !pending.abort.signal.aborted) {
