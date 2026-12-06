@@ -474,6 +474,7 @@ function MatrixRoomRow({
         className="atum-row flex h-12 items-center"
         data-current={selected ? 'true' : undefined}
         data-matrix-room={room.id}
+        data-preview-room={room.membership === 'join' ? room.id : undefined}
         {...data}
       >
         <button
@@ -588,6 +589,7 @@ function MatrixAppBotRow({
         className="atum-row flex h-12 items-center"
         data-current={selected ? 'true' : undefined}
         data-matrix-app-bot={app.app_id}
+        data-preview-room={shown?.membership === 'join' ? shown.id : undefined}
       >
         <button
           aria-busy={pending ? true : undefined}
@@ -1141,6 +1143,67 @@ export function MatrixRosterConversations({
   const cacheFailuresRef = useRef(0)
   const cacheRetryTimerRef = useRef<number | undefined>(undefined)
   const mountedRef = useRef(true)
+  const rosterRef = useRef<HTMLElement>(null)
+  const previewScope = snapshot.identity ? JSON.stringify(snapshot.identity) : null
+
+  useEffect(() => {
+    const root = rosterRef.current
+    if (!ready || !previewScope || !root || typeof IntersectionObserver === 'undefined') {
+      return
+    }
+
+    const observed = new Set<Element>()
+    const visible = new Set<Element>()
+    let sent = ''
+    const report = () => {
+      const roomIds = [...new Set([...visible].flatMap(row => row.getAttribute('data-preview-room') ?? []))]
+        .sort().slice(0, 64)
+      const key = roomIds.join('\0')
+      if (sent !== key) {
+        sent = key
+        void window.atumMatrix?.command({ kind: 'rosterPreviewViewport', roomIds }).catch(() => {})
+      }
+    }
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting && observed.has(entry.target)) {
+          visible.add(entry.target)
+        } else {
+          visible.delete(entry.target)
+        }
+      }
+      report()
+    })
+    const observeRows = () => {
+      const rows = new Set(root.querySelectorAll('[data-preview-room]'))
+      for (const row of observed) {
+        if (!rows.has(row)) {
+          observer.unobserve(row)
+          observed.delete(row)
+          visible.delete(row)
+        }
+      }
+      for (const row of rows) {
+        if (!observed.has(row)) {
+          observed.add(row)
+          observer.observe(row)
+        }
+      }
+      report()
+    }
+    const mutations = new MutationObserver(observeRows)
+    mutations.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-preview-room'] })
+    observeRows()
+
+    return () => {
+      mutations.disconnect()
+      observer.disconnect()
+      if (sent) {
+        visible.clear()
+        report()
+      }
+    }
+  }, [ready, previewScope])
 
   useEffect(() => {
     mountedRef.current = true
@@ -1382,6 +1445,7 @@ export function MatrixRosterConversations({
       data-matrix-cached-roster={usingCache ? '' : undefined}
       data-matrix-roster-conversations
       onKeyDown={walk}
+      ref={rosterRef}
     >
       <RosterMenuHost>
         {!ready && snapshot.identity && (
@@ -1557,7 +1621,7 @@ export function MatrixRosterConversations({
           }
 
           return (
-            <section data-matrix-agent={agent.principal} key={agent.principal}>
+            <section data-matrix-agent={agent.principal} data-preview-room={spoken?.id} key={agent.principal}>
               <RosterAgentMenu agent={agent} name={name} onEditAgent={onEditAgent} ready={ready}>
                 <div className="atum-row flex h-12 items-center" data-current={here || undefined}>
                   <button

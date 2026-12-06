@@ -25930,6 +25930,12 @@ async function start() {
           return { saved }
         }
 
+        if (input.kind === 'rosterPreviewViewport') {
+          const owner = hosts.get('human')
+          const joined = new Set(state.rooms.filter(room => room.membership === 'join').map(room => room.id))
+          return owner?.queue.command({ ...input, roomIds: input.roomIds.filter(id => joined.has(id)) })
+        }
+
         if (
           input.kind === 'declineAndBlock' &&
           ((officialAccounts && !officialAccounts.snapshot()) ||

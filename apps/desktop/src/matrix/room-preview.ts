@@ -115,13 +115,17 @@ function previewOf(
   room: Room,
   ownUserId: string,
   ignored: ReadonlySet<string>,
-  companyAgent: string | undefined
+  companyAgent: string | undefined,
+  originalOnly = false
 ): { preview: MatrixRoomPreview; replacementId?: string } | null {
   const sender = event.getSender()
+  const original = event.getOriginalContent()
+  const relation = original['m.relates_to'] as { rel_type?: unknown; 'm.in_reply_to'?: unknown } | undefined
 
   // An edit is not a message of its own (the message it changes shows its words), and a
-  // reaction only decorates one.
-  if (!sender || ignored.has(sender) || event.isRelation(RelationType.Replace) || !messageLike(event)) {
+  // reaction only decorates one. Some encrypted events only reveal their relation after decrypting.
+  if (!sender || ignored.has(sender) || event.isRelation(RelationType.Replace) ||
+      relation?.rel_type === RelationType.Replace || !messageLike(event)) {
     return null
   }
 
@@ -149,8 +153,7 @@ function previewOf(
     return text ? { preview: { ...base, kind: 'text', text: matrixPreviewLine(text) } } : null
   }
 
-  const original = event.getOriginalContent()
-  const { content, edited, replacementId } = shownContent(event, room)
+  const { content, edited, replacementId } = originalOnly ? { content: original, edited: false } : shownContent(event, room)
   // A company-claimed content is read only as company presentation (never as a personal marker), and
   // skips the preview only when the room-local projection admits it and the agent the platform binds to
   // the room (`companyAgent`, never inferred from who is in it) sent it.
@@ -165,7 +168,7 @@ function previewOf(
 
   // The agent's one progress line (agent-turns/1.3, or a company agent's 1.6 line) is never a chat's
   // preview: the row keeps the last message until the answer arrives.
-  if (!own && (claimed ? companyLine : matrixProgressMarker(content))) {
+  if (!own && (claimed ? companyLine : matrixProgressMarker(original) || matrixProgressMarker(content))) {
     return null
   }
 
@@ -186,39 +189,20 @@ function previewOf(
     }
   }
 
-  const relation = event.getOriginalContent()['m.relates_to'] as { 'm.in_reply_to'?: unknown } | undefined
   const text = matrixPreviewLine(relation?.['m.in_reply_to'] ? withoutReplyFallback(body) : body)
 
   // A message with no words (an empty body) says nothing worth a row's line.
   return text ? { preview: { ...base, kind: 'text', text }, ...(replacementId ? { replacementId } : {}) } : null
 }
 
-function backingEventIds(raw: MatrixEvent, event: MatrixEvent, replacementId?: string): string[] {
-  const ids = new Set<string>()
-
-  for (const id of [
-    event.getId(),
-    raw.getId(),
-    replacementId,
-    event.replacingEventId?.(),
-    event.replacingEvent?.()?.getId?.(),
-    raw.replacingEventId?.(),
-    raw.replacingEvent?.()?.getId?.()
-  ]) {
-    if (typeof id === 'string' && id) {
-      ids.add(id)
-    }
-  }
-
-  return [...ids]
-}
-
 export interface MatrixRoomPreviewMatch {
   preview: MatrixRoomPreview
   event: MatrixEvent
   eventId?: string
-  eventIds: string[]
   sender?: string
+  replacementId?: string
+  replacement?: MatrixEvent
+  original?: MatrixRoomPreview
 }
 
 /**
@@ -233,24 +217,46 @@ export function matrixRoomPreviewMatch(
   ignored: ReadonlySet<string> = new Set(),
   events: MatrixEvent[] = matrixRoomTimelineEvents(room),
   companyAgent?: string,
-  projectEvent?: (event: MatrixEvent) => MatrixEvent
+  projectEvent?: (event: MatrixEvent) => MatrixEvent,
+  redacted?: ReadonlySet<string>,
+  accept?: (match: MatrixRoomPreviewMatch) => boolean
 ): MatrixRoomPreviewMatch | undefined {
   for (let index = events.length - 1; index >= 0; index--) {
     const raw = events[index]!
     const event = projectEvent ? projectEvent(raw) : raw
-    const matched = previewOf(event, room, ownUserId, ignored, companyAgent)
+    const eventId = event.getId() ?? raw.getId()
+    if (eventId && redacted?.has(eventId)) {
+      continue
+    }
+
+    let matched = previewOf(event, room, ownUserId, ignored, companyAgent)
+    if (matched?.replacementId && redacted?.has(matched.replacementId)) {
+      matched = previewOf(event, room, ownUserId, ignored, companyAgent, true)
+    }
 
     if (matched) {
-      const eventId = event.getId() ?? raw.getId()
-      const eventIds = backingEventIds(raw, event, matched.replacementId)
+      const { preview, replacementId } = matched
       const sender = event.getSender()
+      const replacement = replacementId && (event.replacingEvent()?.getId() === replacementId
+        ? event.replacingEvent() ?? undefined
+        : room.findEventById?.(replacementId) ?? (eventId
+          ? room.relations.getChildEventsForEvent(eventId, RelationType.Replace, EventType.RoomMessage)
+            ?.getRelations().find(edit => edit.getId() === replacementId)
+          : undefined))
+      const original = replacementId ? previewOf(event, room, ownUserId, ignored, companyAgent, true)?.preview : undefined
 
-      return {
-        preview: matched.preview,
+      const match = {
+        preview,
         event,
-        eventIds,
         ...(eventId ? { eventId } : {}),
-        ...(sender ? { sender } : {})
+        ...(sender ? { sender } : {}),
+        ...(replacementId ? { replacementId } : {}),
+        ...(replacement ? { replacement } : {}),
+        ...(original ? { original } : {})
+      }
+
+      if (!accept || accept(match)) {
+        return match
       }
     }
   }

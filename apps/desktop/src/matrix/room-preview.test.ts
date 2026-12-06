@@ -118,7 +118,8 @@ describe('a chat row’s preview line', () => {
 
     const match = matrixRoomPreviewMatch(room, me)
     expect(match?.eventId).toBe(answer.getId())
-    expect(match?.eventIds).toEqual(expect.arrayContaining([answer.getId()!, edit.getId()!]))
+    expect(match?.replacementId).toBe(edit.getId())
+    expect(match?.original).toMatchObject({ text: 'Yes, 7pm', at: answer.getTs() })
 
     const projected = new MatrixEvent({
       type: EventType.RoomMessage,
@@ -140,7 +141,7 @@ describe('a chat row’s preview line', () => {
       raw === answer ? projected : raw
     )
     expect(projectedMatch?.preview).toMatchObject({ kind: 'text', text: 'Yes, 9pm' })
-    expect(projectedMatch?.eventIds).toEqual(expect.arrayContaining([answer.getId()!, edit.getId()!, projectedEdit.getId()!]))
+    expect(projectedMatch?.replacementId).toBe(projectedEdit.getId())
   })
 
   it('names files and media by what they are, a deleted message as deleted, and an unread one as waiting', async () => {
@@ -416,7 +417,7 @@ describe('a chat’s unread state', () => {
     expect(matrixRoomUnread(room, me)).toBe(false)
   })
 
-  it('projects counts, highlights, unread and the preview onto the room, ordered by its latest message', async () => {
+  it('projects counts, highlights, unread and the preview onto the room, with a separate activity clock', async () => {
     const { client, room, event, add } = fixture()
     const message = await add(event(lan, { msgtype: 'm.text', body: '@Minh can you look?' }))
     const reaction = event(bao, { 'm.relates_to': { rel_type: 'm.annotation', event_id: message.getId(), key: '👀' } }, EventType.Reaction)
@@ -435,8 +436,8 @@ describe('a chat’s unread state', () => {
       unread: true,
       preview: { own: false, sender: 'Lan', kind: 'text', text: '@Minh can you look?' }
     })
-    // A reaction does not move the chat up the list: it is as recent as its latest message.
-    expect(projected.lastActiveAt).toBe(message.getTs())
+    expect(projected.preview?.at).toBe(message.getTs())
+    expect(projected.lastActiveAt).toBe(reaction.getTs())
     expect(reaction.getTs()).toBeGreaterThan(message.getTs())
   })
 
