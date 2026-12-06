@@ -837,6 +837,7 @@ export function PetStage({
             className="pointer-events-auto absolute cursor-grab touch-none select-none [-webkit-app-region:no-drag]"
             data-pet-hit-box
             style={hit}
+            tabIndex={-1}
           />
         </Menu>
         <div style={(paint.direction ? gait.mirror : paint.mirror) ? { transform: 'scaleX(-1)' } : undefined}>

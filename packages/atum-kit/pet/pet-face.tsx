@@ -79,9 +79,10 @@ export function PetFace({ sprite, size, className }: { sprite?: PetInfo; size: n
       ) : (
         <svg
           aria-hidden
-          className="size-[55%] text-(--ak-ink-2)"
+          className="text-(--ak-ink-2)"
           fill="currentColor"
           focusable="false"
+          style={{ color: 'var(--ak-ink-2)', height: '55%', width: '55%' }}
           viewBox="0 0 256 256"
           xmlns="http://www.w3.org/2000/svg"
         >
