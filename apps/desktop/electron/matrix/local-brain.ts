@@ -6,7 +6,8 @@ import { type ChildProcess, execFile, spawn as spawnChild } from 'node:child_pro
  * neither account credentials nor arbitrary executable paths cross into it.
  */
 import { createHash } from 'node:crypto'
-import { createReadStream, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { constants, createReadStream, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { open } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
@@ -71,6 +72,7 @@ interface Session {
 }
 
 const ACCOUNT_KEY = /^[a-f0-9]{64}$/i
+const LOCAL_BRAIN_FORMAT_PREFIX = 'atum.local-brain.'
 // Match the provider's bounded JSON-RPC transport. A valid awareness envelope
 // can contain 65,536 Unicode characters, exceeding 64 KiB before JSON escaping.
 const MAX_FRAME_BYTES = 64 * 1024 * 1024
@@ -173,7 +175,7 @@ function readManifest(manifest: string): { bytes: number; sha256: string } {
   const sha256 = gbrain?.sha256
   const bytes = gbrain?.bytes
 
-  if (record.format !== 'atum.local-brain.package/1' || record.platform !== platformKey() || record.entry !== 'src/cli.mjs'
+  if (record.format !== `${LOCAL_BRAIN_FORMAT_PREFIX}package/1` || record.platform !== platformKey() || record.entry !== 'src/cli.mjs'
     || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(sha256)
     || typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 1) {
     throw codedError('matrix_local_brain_manifest_invalid')
@@ -316,6 +318,49 @@ function assertUnlinkedDirectoryPath(base: string, segments: string[]): void {
   }
 }
 
+function accountBrainSegments(owner: MatrixLocalBrainOwner): string[] {
+  return ['accounts', owner.accountKey.toLowerCase(), 'local-brain']
+}
+
+/** Inspect the durable ledger without creating a root or opening the index. */
+async function hasLocalIngest(userData: string, owner: MatrixLocalBrainOwner): Promise<boolean> {
+  const segments = [...accountBrainSegments(owner), 'ledger']
+
+  try {
+    assertUnlinkedDirectoryPath(userData, segments)
+    const file = await open(path.join(userData, ...segments, 'ledger.jsonl'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    let raw: string
+
+    try {
+      if (!(await file.stat()).isFile()) { return false }
+      raw = await file.readFile('utf8')
+    } finally {
+      await file.close()
+    }
+
+    // The provider drops an unterminated final record on replay.
+    const lines = raw.slice(0, raw.lastIndexOf('\n') + 1).split('\n').filter(Boolean)
+    let previous = 'genesis'
+    let accepted = false
+
+    for (const [index, line] of lines.entries()) {
+      const record = JSON.parse(line)
+
+      if (record?.seq !== index + 1 || record.prev !== previous ||
+          (index === 0 && (record.type !== 'genesis' || record.format !== `${LOCAL_BRAIN_FORMAT_PREFIX}ledger/1`))) {
+        return false
+      }
+
+      accepted ||= record.type === 'accept' && typeof record.objectKey === 'string' && typeof record.evidenceId === 'string'
+      previous = createHash('sha256').update(line).digest('hex')
+    }
+
+    return accepted
+  } catch {
+    return false
+  }
+}
+
 /**
  * Supervise one local provider at a time. Calls and readiness are accepted only
  * while the exact account/session generation that started the process remains current.
@@ -331,6 +376,7 @@ export class MatrixLocalBrain {
   private readonly stopTimeoutMs: number
   private readonly userData: string
   private current?: Session
+  private syncAttempt?: { owner: MatrixLocalBrainOwner }
   /** Every provider whose process group has not yet been seen gone. */
   private readonly live = new Set<Session>()
   private intent = 0
@@ -350,6 +396,45 @@ export class MatrixLocalBrain {
     this.stopTimeoutMs = boundedTimeout(options.stopTimeoutMs, DEFAULT_STOP_TIMEOUT_MS)
     this.spawn = options.spawn ?? spawnChild
     this.log = options.log ?? (() => {})
+  }
+
+  /** Main account lifecycle. A failed attempt waits for an explicit SDK retry. */
+  async syncAccount(owner: MatrixLocalBrainOwner | null, retry = false): Promise<boolean> {
+    const previous = this.syncAttempt?.owner
+
+    if (!owner) {
+      if (previous) { await this.stop() }
+
+      return false
+    }
+
+    const unchanged = previous && sameOwner(previous, owner)
+
+    if (unchanged && !retry) { return false }
+
+    this.validateOwner(owner)
+    // Fence the previous account before the ledger check yields to the event loop.
+    const stopping = previous && !unchanged ? this.stop() : undefined
+    const attempt = { owner }
+    this.syncAttempt = attempt
+
+    try {
+      await stopping
+
+      if (this.syncAttempt !== attempt) { return false }
+
+      const enabled = process.env.ATUM_LOCAL_BRAIN_ENABLED === '1' || await hasLocalIngest(this.userData, owner)
+
+      if (!enabled || this.syncAttempt !== attempt) { return false }
+
+      await this.activate(owner)
+
+      return this.syncAttempt === attempt
+    } catch (error) {
+      if (this.syncAttempt === attempt) { throw error }
+
+      return false
+    }
   }
 
   /** Starts the owner-scoped provider, or stops it when Matrix has no active owner. */
@@ -507,6 +592,7 @@ export class MatrixLocalBrain {
 
   /** Stops the current provider. Late ready/RPC messages are fenced before waiting. */
   async stop(): Promise<void> {
+    this.syncAttempt = undefined
     ++this.intent
     this.pendingActivation = undefined
     const session = this.current
@@ -531,6 +617,7 @@ export class MatrixLocalBrain {
    */
   killNow(): number {
     let signalled = 0
+    this.syncAttempt = undefined
     ++this.intent
     this.pendingActivation = undefined
 
@@ -614,10 +701,11 @@ export class MatrixLocalBrain {
       throw codedError('matrix_local_brain_binary_invalid')
     }
 
-    const root = path.join(this.userData, 'accounts', owner.accountKey.toLowerCase(), 'local-brain')
-    assertUnlinkedDirectoryPath(this.userData, ['accounts', owner.accountKey.toLowerCase(), 'local-brain'])
+    const segments = accountBrainSegments(owner)
+    const root = path.join(this.userData, ...segments)
+    assertUnlinkedDirectoryPath(this.userData, segments)
     mkdirSync(root, { recursive: true, mode: 0o700 })
-    assertUnlinkedDirectoryPath(this.userData, ['accounts', owner.accountKey.toLowerCase(), 'local-brain'])
+    assertUnlinkedDirectoryPath(this.userData, segments)
 
     return { cli, binary, binarySha256: signed.sha256, root }
   }
