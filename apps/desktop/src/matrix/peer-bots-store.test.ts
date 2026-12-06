@@ -1,0 +1,266 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type {
+  MatrixPeerBotBridge,
+  MatrixPeerBotResponse,
+  MatrixPeerBotRoom
+} from '../../shared/matrix-peer-bots'
+
+import {
+  $matrixPeerBots,
+  acceptMatrixPeerBotRoom,
+  bindMatrixPeerBotsOwner,
+  createPeerBotProposalDraft,
+  findPendingPeerBotInvite,
+  loadMatrixPeerBots,
+  peerBotProposalDraftToRequest,
+  proposeMatrixPeerBotRoom,
+  resetMatrixPeerBotsStoreForTest,
+  revokeMatrixPeerBotRoom,
+  updatePeerBotProposalDraft
+} from './peer-bots-store'
+import { resetMatrixHandlesForTest } from './person-handles'
+
+const OWNER = { userId: '@alice:atum.test', deviceId: 'DEV_A' }
+const OTHER_OWNER = { userId: '@bob:atum.test', deviceId: 'DEV_B' }
+const ASSISTANT_ID = '00000000-0000-4000-8000-aaaaaaaa1111'
+
+const incomingPendingRoom: MatrixPeerBotRoom = {
+  room: '!incoming:atum.test',
+  role: 'peer',
+  state: 'pending_peer',
+  myState: 'pending',
+  peerState: 'active',
+  myDailyTurns: 20,
+  maxDepth: 3,
+  myScope: null,
+  peerOwnerMxid: '@bob:atum.test',
+  peerAgentMxid: '@agent-0123456789abcdef0123:atum.test',
+  revision: 1,
+  createdAt: '2026-12-05T05:00:00Z',
+  activatedAt: null,
+  revokedAt: null
+}
+
+const outgoingPendingRoom: MatrixPeerBotRoom = {
+  room: '!outgoing:atum.test',
+  role: 'initiator',
+  state: 'pending_peer',
+  myState: 'active',
+  peerState: 'pending',
+  myDailyTurns: 25,
+  maxDepth: 2,
+  myScope: 'Only discuss scheduling.',
+  peerOwnerMxid: '@carol:atum.test',
+  peerAgentMxid: null,
+  revision: 1,
+  createdAt: '2026-12-05T04:00:00Z',
+  activatedAt: null,
+  revokedAt: null
+}
+
+describe('peer-bots-store (MSG-SLICE-5)', () => {
+  beforeEach(() => {
+    resetMatrixHandlesForTest()
+    resetMatrixPeerBotsStoreForTest()
+  })
+
+  afterEach(() => {
+    resetMatrixPeerBotsStoreForTest()
+    resetMatrixHandlesForTest()
+  })
+
+  it('models explicit disabled/error/ready grouped states and detects pending incoming invites', async () => {
+    const bridge: MatrixPeerBotBridge = {
+      request: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, code: 'disabled' })
+        .mockResolvedValueOnce({ ok: false, code: 'unavailable' })
+        .mockResolvedValueOnce({
+          ok: true,
+          value: { kind: 'list', rooms: [incomingPendingRoom, outgoingPendingRoom] }
+        })
+    }
+
+    bindMatrixPeerBotsOwner(OWNER)
+
+    await loadMatrixPeerBots(ASSISTANT_ID, bridge)
+    expect($matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list).toEqual({ status: 'disabled' })
+
+    await loadMatrixPeerBots(ASSISTANT_ID, bridge)
+    expect($matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list).toEqual({
+      status: 'error',
+      code: 'unavailable'
+    })
+
+    await loadMatrixPeerBots(ASSISTANT_ID, bridge)
+    const list = $matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list
+    expect(list?.status).toBe('ready')
+
+    if (list?.status === 'ready') {
+      expect(list.grouped.pendingIncoming).toEqual([incomingPendingRoom])
+      expect(list.grouped.pendingOutgoing).toEqual([outgoingPendingRoom])
+      expect(list.grouped.active).toEqual([])
+      expect(list.grouped.revoked).toEqual([])
+    }
+
+    // Safe Invite Preview matcher finds ONLY incoming pending_peer rooms
+    expect(findPendingPeerBotInvite('!incoming:atum.test')).toEqual({
+      assistantId: ASSISTANT_ID,
+      room: incomingPendingRoom
+    })
+    expect(findPendingPeerBotInvite('!outgoing:atum.test')).toBeUndefined()
+  })
+
+  it('locks concurrent room mutations, applies server response, and refreshes from server', async () => {
+    let resolveAccept!: (response: MatrixPeerBotResponse) => void
+
+    const activeRoom: MatrixPeerBotRoom = {
+      ...incomingPendingRoom,
+      state: 'active',
+      myState: 'active',
+      revision: 2,
+      activatedAt: '2026-12-05T06:00:00Z'
+    }
+
+    const request = vi
+      .fn<MatrixPeerBotBridge['request']>()
+      .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [incomingPendingRoom] } })
+      .mockImplementationOnce(
+        () =>
+          new Promise<MatrixPeerBotResponse>(resolve => {
+            resolveAccept = resolve
+          })
+      )
+      .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [activeRoom] } })
+      .mockResolvedValueOnce({
+        ok: true,
+        value: {
+          kind: 'revoke',
+          revoked: {
+            room: '!incoming:atum.test',
+            state: 'revoked',
+            revision: 3,
+            myState: 'revoked',
+            peerState: 'active'
+          }
+        }
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        value: {
+          kind: 'list',
+          rooms: [{ ...activeRoom, state: 'revoked', myState: 'revoked', revision: 3 }]
+        }
+      })
+
+    const bridge: MatrixPeerBotBridge = { request }
+    bindMatrixPeerBotsOwner(OWNER)
+
+    await loadMatrixPeerBots(ASSISTANT_ID, bridge)
+
+    // Double-click accept: second call rejected by optimistic lock before hitting bridge
+    const firstAccept = acceptMatrixPeerBotRoom(
+      { action: 'accept', assistantId: ASSISTANT_ID, roomId: '!incoming:atum.test', dailyTurns: 20 },
+      bridge
+    )
+
+    const duplicateAccept = await acceptMatrixPeerBotRoom(
+      { action: 'accept', assistantId: ASSISTANT_ID, roomId: '!incoming:atum.test', dailyTurns: 20 },
+      bridge
+    )
+
+    expect(duplicateAccept).toEqual({ ok: false, code: 'conflict' })
+
+    resolveAccept({ ok: true, value: { kind: 'accept', room: { ...activeRoom, activatedAt: null } } })
+    const acceptResult = await firstAccept
+    expect(acceptResult.ok).toBe(true)
+
+    // Wait for background server-confirmed refresh to finish
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const afterAccept = $matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list
+    expect(afterAccept?.status).toBe('ready')
+
+    if (afterAccept?.status === 'ready') {
+      expect(afterAccept.grouped.active).toEqual([activeRoom])
+      expect(afterAccept.grouped.pendingIncoming).toEqual([])
+    }
+
+    // Revoke moves room to revoked and refreshes
+    const revokeResult = await revokeMatrixPeerBotRoom(
+      { action: 'revoke', assistantId: ASSISTANT_ID, roomId: '!incoming:atum.test', leaveRoom: true },
+      bridge
+    )
+
+    expect(revokeResult.ok).toBe(true)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const afterRevoke = $matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list
+    expect(afterRevoke?.status).toBe('ready')
+
+    if (afterRevoke?.status === 'ready') {
+      expect(afterRevoke.grouped.revoked[0]?.revision).toBe(3)
+      expect(afterRevoke.grouped.active).toEqual([])
+    }
+  })
+
+  it('keeps proposal requestId stable across retries and rotates ONLY on field edits', async () => {
+    let seq = 0
+    resetMatrixPeerBotsStoreForTest({ uuid: () => `uuid-${++seq}` })
+
+    const draft1 = createPeerBotProposalDraft({ peerOwnerMxid: '@bob:atum.test' })
+    expect(draft1.requestId).toBe('uuid-1')
+
+    // No-op update keeps identical requestId
+    const sameDraft = updatePeerBotProposalDraft(draft1, { peerOwnerMxid: '@bob:atum.test' })
+    expect(sameDraft).toBe(draft1)
+    expect(sameDraft.requestId).toBe('uuid-1')
+
+    // Retrying proposal sends exact same requestId
+    const request = vi
+      .fn<MatrixPeerBotBridge['request']>()
+      .mockResolvedValueOnce({ ok: false, code: 'unavailable' })
+      .mockResolvedValueOnce({ ok: true, value: { kind: 'propose', room: outgoingPendingRoom } })
+      .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [outgoingPendingRoom] } })
+
+    bindMatrixPeerBotsOwner(OWNER)
+    const payload = peerBotProposalDraftToRequest(ASSISTANT_ID, draft1)
+    await proposeMatrixPeerBotRoom(payload, { request })
+    await proposeMatrixPeerBotRoom(payload, { request })
+
+    expect(request.mock.calls[0][0]).toMatchObject({ action: 'propose', requestId: 'uuid-1' })
+    expect(request.mock.calls[1][0]).toMatchObject({ action: 'propose', requestId: 'uuid-1' })
+
+    // Editing any input field rotates requestId
+    const edited = updatePeerBotProposalDraft(draft1, { dailyTurns: 50 })
+    expect(edited.requestId).toBe('uuid-2')
+  })
+
+  it('wipes state synchronously on account switch and discards late responses', async () => {
+    let resolveList!: (response: MatrixPeerBotResponse) => void
+
+    const bridge: MatrixPeerBotBridge = {
+      request: vi.fn(
+        () =>
+          new Promise<MatrixPeerBotResponse>(resolve => {
+            resolveList = resolve
+          })
+      )
+    }
+
+    bindMatrixPeerBotsOwner(OWNER)
+    const pending = loadMatrixPeerBots(ASSISTANT_ID, bridge)
+
+    bindMatrixPeerBotsOwner(OTHER_OWNER)
+    expect($matrixPeerBots.get().byAssistant).toEqual({})
+
+    resolveList({ ok: true, value: { kind: 'list', rooms: [incomingPendingRoom] } })
+    await pending
+
+    expect($matrixPeerBots.get().owner).toBe(OTHER_OWNER.userId)
+    expect($matrixPeerBots.get().byAssistant).toEqual({})
+  })
+})

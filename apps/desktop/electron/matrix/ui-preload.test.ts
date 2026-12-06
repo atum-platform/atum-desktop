@@ -698,3 +698,90 @@ it('forwards cacheRoster on its dedicated bridge method using the existing comma
     ['matrix:ui', { kind: 'command', command: { kind: 'cacheRoster', rows } }]
   ])
 })
+
+describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () => {
+  it('forwards only closed fields and optional userId+deviceId fence, stripping stray authority fields', async () => {
+    electron.invoke.mockClear()
+    const assistantId = '00000000-0000-4000-8000-aaaaaaaa1111'
+    const identity = { userId: '@alice:test', deviceId: 'DEV_A', accessToken: 'leak' } as unknown as {
+      userId: string
+      deviceId: string
+    }
+
+    await bridge().agentAttribution!.lookup(['@agent-0123456789abcdef0123:test'], identity)
+    await bridge().guestIntro!.list(assistantId, identity)
+    await bridge().guestIntro!.send(
+      {
+        assistantId,
+        mxid: '@bob:test',
+        monthlyMicroUsd: 5_000_000,
+        introMessage: 'Hello',
+        token: 'renderer-leak',
+        url: 'https://evil.test'
+      } as never,
+      identity
+    )
+    await bridge().peerBots!.request(
+      {
+        action: 'propose',
+        assistantId,
+        requestId: 'req-1',
+        peerOwnerMxid: '@bob:test',
+        dailyTurns: 20,
+        maxDepth: 3,
+        scope: 'calendar',
+        peerScope: 'forbidden-leak',
+        owner: 'forged'
+      } as never,
+      identity
+    )
+
+    expect(electron.invoke.mock.calls).toEqual([
+      [
+        'matrix:ui',
+        {
+          kind: 'agent-attribution',
+          mxids: ['@agent-0123456789abcdef0123:test'],
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'guest-list',
+          assistantId,
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'guest-intro',
+          input: {
+            assistantId,
+            mxid: '@bob:test',
+            monthlyMicroUsd: 5_000_000,
+            introMessage: 'Hello'
+          },
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ],
+      [
+        'matrix:ui',
+        {
+          kind: 'peer-bots',
+          input: {
+            action: 'propose',
+            assistantId,
+            requestId: 'req-1',
+            peerOwnerMxid: '@bob:test',
+            dailyTurns: 20,
+            maxDepth: 3,
+            scope: 'calendar'
+          },
+          identity: { userId: '@alice:test', deviceId: 'DEV_A' }
+        }
+      ]
+    ])
+  })
+})

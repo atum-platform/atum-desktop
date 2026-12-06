@@ -41,6 +41,7 @@ import type {
   MatrixSdkConfiguration,
   MatrixSignInMethod
 } from '../../shared/matrix'
+import type { MatrixVerifiedAgentAttribution } from '../../shared/matrix-agent-attribution'
 import type { MatrixAliasChange, MatrixAliasRequest } from '../../shared/matrix-aliases'
 import { isCanonicalMatrixRoomId } from '../../shared/matrix-app-bot-dm'
 import type { MatrixCompanyMutation, MatrixCompanyNativeFamily, MatrixCompanyRequest } from '../../shared/matrix-company'
@@ -53,7 +54,13 @@ import { parseMatrixCompanyBrainRequest } from '../../shared/matrix-company-proj
 import { isDefinitiveCompanyRefusal } from '../../shared/matrix-company-team-space'
 import type { MatrixOfficialAccounts } from '../../shared/matrix-founder'
 import type { MatrixGroupNoticeRequest } from '../../shared/matrix-group-notice'
+import type {
+  MatrixGuestContact,
+  MatrixGuestIntroRequest,
+  MatrixGuestSetRequest
+} from '../../shared/matrix-guest-intro'
 import type { MatrixOwnerLocationView } from '../../shared/matrix-owner-location'
+import type { MatrixPeerBotRequest, MatrixPeerBotValue } from '../../shared/matrix-peer-bots'
 import type { MatrixPetCatalog } from '../../shared/matrix-pet'
 import type { MatrixWalletHistory, MatrixWalletView } from '../../shared/matrix-wallet'
 import type {
@@ -73,6 +80,10 @@ import {
   matrixRefreshFailureCause,
   type MatrixSessionEndCause
 } from './account-events'
+import {
+  MatrixAgentAttributionError,
+  requestMatrixAgentAttribution
+} from './agent-attribution'
 import {
   createMatrixAgent,
   getMatrixAgentSkill,
@@ -154,9 +165,16 @@ import {
   validateAppEnrollmentSelection
 } from './enrollment'
 import type { FirstRunGoogleAuthority } from './first-run-google'
+import {
+  MatrixGuestIntroError,
+  requestMatrixGuestIntro,
+  requestMatrixGuestList,
+  requestMatrixGuestSet
+} from './guest-intro'
 import type { MatrixAppTurn } from './invocation'
 import { MatrixOfficialAccountsError, requestMatrixOfficialAccounts } from './official-accounts'
 import type { OwnerReaderTrustEnrollment, OwnerReaderVerification } from './owner-reader-trust'
+import { MatrixPeerBotError, requestMatrixPeerBots } from './peer-bots'
 import {
   MatrixPetChatAuthenticationError,
   requestMatrixPetChat,
@@ -3930,6 +3948,191 @@ export class MatrixAccount {
     live()
 
     return result
+  }
+
+  /**
+   * Account-generation, `userId`+`deviceId`, `storageKey`, and domain-session fenced
+   * native domain call with a single 401 refresh retry. Stale callers or switched accounts
+   * fail closed before issuing a request and discard any in-flight answer on arrival.
+   */
+  private async runBotCommsDomain<T>(
+    signal: AbortSignal,
+    expectedIdentity: MatrixIdentity | undefined,
+    errors: {
+      authentication: () => Error
+      cancelled: () => Error
+      isAuthentication: (error: unknown) => boolean
+    },
+    send: (resource: string, grant: NativeGrant, owner: AccountRecord) => Promise<T>
+  ): Promise<T> {
+    if (signal.aborted) {
+      throw errors.cancelled()
+    }
+
+    const scope = this.appScope()
+    const resource = this.config.domain?.resource
+
+    if (!scope || !resource) {
+      throw errors.authentication()
+    }
+
+    let owner: AccountRecord
+
+    try {
+      owner = this.domainOwner()
+    } catch {
+      throw errors.authentication()
+    }
+
+    if (
+      expectedIdentity &&
+      (owner.userId !== expectedIdentity.userId || owner.deviceId !== expectedIdentity.deviceId)
+    ) {
+      throw errors.authentication()
+    }
+
+    let grant = await this.agentGrant()
+
+    const live = () => {
+      if (signal.aborted) {
+        throw errors.cancelled()
+      }
+
+      const currentScope = this.appScope()
+      let currentOwner: AccountRecord
+
+      try {
+        currentOwner = this.domainOwner()
+      } catch {
+        throw errors.cancelled()
+      }
+
+      if (
+        !currentScope ||
+        currentScope.accountKey !== scope.accountKey ||
+        currentScope.generation !== scope.generation ||
+        currentOwner.userId !== owner.userId ||
+        currentOwner.deviceId !== owner.deviceId ||
+        currentOwner.storageKey !== owner.storageKey ||
+        currentOwner.domain?.sessionId !== grant.sessionId
+      ) {
+        throw errors.cancelled()
+      }
+    }
+
+    live()
+    let result: T
+
+    try {
+      result = await send(resource, grant, owner)
+    } catch (error) {
+      if (!errors.isAuthentication(error)) {
+        throw error
+      }
+
+      live()
+      const current = this.domainOwner().domain!
+      grant = current.accessToken === grant.accessToken ? await this.refreshDomain() : current
+      live()
+      result = await send(resource, grant, owner)
+    }
+
+    live()
+
+    return result
+  }
+
+  /** MSG-SLICE-4 / MSG-SLICE-5: verified assistant owner attribution lookup (`<= 20` MXIDs). */
+  async agentAttribution(
+    mxids: readonly string[],
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<Readonly<Record<string, MatrixVerifiedAgentAttribution>>> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new MatrixAgentAttributionError('authentication'),
+        cancelled: () => new MatrixAgentAttributionError('cancelled'),
+        isAuthentication: error => error instanceof MatrixAgentAttributionError && error.code === 'authentication'
+      },
+      (resource, grant) => requestMatrixAgentAttribution(resource, grant, mxids, signal)
+    )
+  }
+
+  /** MSG-SLICE-4: list guest contacts for one owned assistant. */
+  async guestList(
+    assistantId: string,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<readonly MatrixGuestContact[]> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new MatrixGuestIntroError('authentication'),
+        cancelled: () => new MatrixGuestIntroError('cancelled'),
+        isAuthentication: error => error instanceof MatrixGuestIntroError && error.code === 'authentication'
+      },
+      (resource, grant) => requestMatrixGuestList(resource, grant, assistantId, signal)
+    )
+  }
+
+  /** MSG-SLICE-4: send idempotent warm outbound intro from one owned assistant to a human friend. */
+  async guestIntro(
+    input: MatrixGuestIntroRequest,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<{ contact: MatrixGuestContact; room: string; introEventId: string }> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new MatrixGuestIntroError('authentication'),
+        cancelled: () => new MatrixGuestIntroError('cancelled'),
+        isAuthentication: error => error instanceof MatrixGuestIntroError && error.code === 'authentication'
+      },
+      (resource, grant, owner) =>
+        requestMatrixGuestIntro(resource, grant, input, signal, { ownerMxid: owner.userId })
+    )
+  }
+
+  /** MSG-SLICE-4: enable/disable or update monthly budget for an existing guest contact. */
+  async guestSet(
+    input: MatrixGuestSetRequest,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixGuestContact> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new MatrixGuestIntroError('authentication'),
+        cancelled: () => new MatrixGuestIntroError('cancelled'),
+        isAuthentication: error => error instanceof MatrixGuestIntroError && error.code === 'authentication'
+      },
+      (resource, grant, owner) =>
+        requestMatrixGuestSet(resource, grant, input, signal, { ownerMxid: owner.userId })
+    )
+  }
+
+  /** MSG-SLICE-5: list, propose, accept, or revoke cross-owner peer-bot rooms. */
+  async peerBots(
+    input: MatrixPeerBotRequest,
+    signal: AbortSignal,
+    expectedIdentity?: MatrixIdentity
+  ): Promise<MatrixPeerBotValue> {
+    return this.runBotCommsDomain(
+      signal,
+      expectedIdentity,
+      {
+        authentication: () => new MatrixPeerBotError('authentication'),
+        cancelled: () => new MatrixPeerBotError('cancelled'),
+        isAuthentication: error => error instanceof MatrixPeerBotError && error.code === 'authentication'
+      },
+      (resource, grant, owner) =>
+        requestMatrixPeerBots(resource, grant, input, signal, { ownerMxid: owner.userId })
+    )
   }
 
   private companyJournalKey(): string {

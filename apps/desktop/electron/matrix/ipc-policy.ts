@@ -22,9 +22,11 @@ import {
 import { matrixCheckInChange, matrixCheckInFeedbackChange } from '../../shared/matrix-check-ins'
 import { matrixDisplayPreferenceChange } from '../../shared/matrix-display-preferences'
 import { MATRIX_DRAFT_TEXT_MAX_BYTES } from '../../shared/matrix-drafts'
+import type { MatrixGuestIntroRequest, MatrixGuestSetRequest } from '../../shared/matrix-guest-intro'
 import { parseMatrixEffort, parseMatrixModel } from '../../shared/matrix-models'
 import { MATRIX_NOTES_SELF_COMPANY_ID } from '../../shared/matrix-notes-self'
 import { matrixNotificationPolicyChange, validMatrixNotificationOverride } from '../../shared/matrix-notification-policy'
+import type { MatrixPeerBotRequest } from '../../shared/matrix-peer-bots'
 import { MATRIX_PET_OVERLAY_IPC, type MatrixPetOverlayAction } from '../../shared/matrix-pet-overlay'
 import {
   MATRIX_STATUS_EMOJI_MAX,
@@ -49,6 +51,14 @@ import {
 import { parseMatrixCachedRoster } from '../../shared/matrix-roster-cache'
 import { parseMatrixShelfModel } from '../../shared/matrix-shelf-models'
 import { parseTeamSpaceSidebarChange } from '../../shared/matrix-team-space-sidebar'
+
+import { parseMatrixAgentAttributionRequest } from './agent-attribution'
+import {
+  parseMatrixGuestIntroRequest,
+  parseMatrixGuestListRequest,
+  parseMatrixGuestSetRequest
+} from './guest-intro'
+import { parseMatrixPeerBotRequest } from './peer-bots'
 
 interface SenderEvent {
   sender: unknown
@@ -1141,4 +1151,123 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
     default:
       throw new Error('matrix_command_invalid')
   }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
+  const set = new Set(allowed)
+
+  return Object.keys(value).every(key => set.has(key))
+}
+
+/** Optional renderer-supplied account fence (`userId` + `deviceId`); closed 2-key shape when present. */
+export function parseMatrixOptionalIdentity(value: unknown): MatrixIdentity | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+
+  if (
+    !isPlainRecord(value) ||
+    !hasOnlyKeys(value, ['userId', 'deviceId']) ||
+    typeof value.userId !== 'string' ||
+    value.userId.length > 1024 ||
+    !/^@[^:\s]+:[^\s]+$/.test(value.userId) ||
+    typeof value.deviceId !== 'string' ||
+    !value.deviceId.length ||
+    value.deviceId.length > 255
+  ) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  return { userId: value.userId, deviceId: value.deviceId }
+}
+
+/** Verifies a renderer-supplied identity fence matches main's active signed-in account and device. */
+export function matchesMatrixIdentity(
+  expected: MatrixIdentity | undefined,
+  actual: MatrixIdentity | null | undefined
+): boolean {
+  if (!expected) {
+    return true
+  }
+
+  return Boolean(actual && actual.userId === expected.userId && actual.deviceId === expected.deviceId)
+}
+
+/** Closed IPC envelope validator for `kind: 'agent-attribution'`. */
+export function parseMatrixAgentAttributionIpc(value: unknown): {
+  mxids: string[]
+  identity?: MatrixIdentity
+} {
+  if (!isPlainRecord(value) || value.kind !== 'agent-attribution' || !hasOnlyKeys(value, ['kind', 'mxids', 'identity'])) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+  const { mxids } = parseMatrixAgentAttributionRequest({ mxids: value.mxids })
+
+  return { mxids, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'guest-list'`. */
+export function parseMatrixGuestListIpc(value: unknown): {
+  assistantId: string
+  identity?: MatrixIdentity
+} {
+  if (!isPlainRecord(value) || value.kind !== 'guest-list' || !hasOnlyKeys(value, ['kind', 'assistantId', 'identity'])) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+  const { assistantId } = parseMatrixGuestListRequest({ assistantId: value.assistantId })
+
+  return { assistantId, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'guest-intro'`. */
+export function parseMatrixGuestIntroIpc(value: unknown): {
+  input: MatrixGuestIntroRequest
+  identity?: MatrixIdentity
+} {
+  if (!isPlainRecord(value) || value.kind !== 'guest-intro' || !hasOnlyKeys(value, ['kind', 'input', 'identity'])) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+  const input = parseMatrixGuestIntroRequest(value.input, identity ? { ownerMxid: identity.userId } : undefined)
+
+  return { input, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'guest-set'`. */
+export function parseMatrixGuestSetIpc(value: unknown): {
+  input: MatrixGuestSetRequest
+  identity?: MatrixIdentity
+} {
+  if (!isPlainRecord(value) || value.kind !== 'guest-set' || !hasOnlyKeys(value, ['kind', 'input', 'identity'])) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+  const input = parseMatrixGuestSetRequest(value.input, identity ? { ownerMxid: identity.userId } : undefined)
+
+  return { input, ...(identity ? { identity } : {}) }
+}
+
+/** Closed IPC envelope validator for `kind: 'peer-bots'`. */
+export function parseMatrixPeerBotIpc(value: unknown): {
+  input: MatrixPeerBotRequest
+  identity?: MatrixIdentity
+} {
+  if (!isPlainRecord(value) || value.kind !== 'peer-bots' || !hasOnlyKeys(value, ['kind', 'input', 'identity'])) {
+    throw new Error('matrix_command_invalid')
+  }
+
+  const identity = parseMatrixOptionalIdentity(value.identity)
+  const input = parseMatrixPeerBotRequest(value.input, identity ? { ownerMxid: identity.userId } : undefined)
+
+  return { input, ...(identity ? { identity } : {}) }
 }

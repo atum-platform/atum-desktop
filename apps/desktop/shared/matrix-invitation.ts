@@ -1,4 +1,5 @@
 import type { MatrixSnapshot } from './matrix'
+import { isQueryEligibleAgentMxid } from './matrix-agent-attribution'
 
 type MatrixInviterFacts = Pick<
   MatrixSnapshot,
@@ -27,6 +28,22 @@ export function matrixAssistantInviter(facts: MatrixInviterFacts, userId: string
   const domain = facts.identity ? serverName(facts.identity.userId) : ''
 
   return Boolean(userId && domain && serverName(userId) === domain && ownAgentOrAppBot(facts, userId))
+}
+
+/**
+ * Candidate assistant check strictly for deciding whether to query `/agents/attribution`:
+ * true for own/catalog bots OR same-homeserver `@agent-<20hex>:<domain>` MXIDs.
+ * Never used by itself to display an owner name or verified attribution badge.
+ */
+export function matrixCandidateAssistantInviter(facts: MatrixInviterFacts, userId: string | undefined): boolean {
+  const domain = facts.identity ? serverName(facts.identity.userId) : ''
+
+  return Boolean(
+    userId &&
+      domain &&
+      ((serverName(userId) === domain && ownAgentOrAppBot(facts, userId)) ||
+        isQueryEligibleAgentMxid(userId, domain))
+  )
 }
 
 /** Decline & block never targets the person, their own assistants, an app's bot or an account Atum

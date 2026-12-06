@@ -213,6 +213,80 @@ const bridge: MatrixUiBridge = {
       void Promise.resolve(ipcRenderer.invoke(channel.ui, { kind: 'aliasDiagnostic', value: line })).catch(() => {})
     }
   },
+  agentAttribution: {
+    lookup: (mxids, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'agent-attribution',
+        mxids: Array.isArray(mxids) ? [...mxids] : mxids,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
+  guestIntro: {
+    list: (assistantId, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'guest-list',
+        assistantId,
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    send: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'guest-intro',
+        input: {
+          assistantId: input.assistantId,
+          mxid: input.mxid,
+          monthlyMicroUsd: input.monthlyMicroUsd,
+          introMessage: input.introMessage
+        },
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      }),
+    set: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'guest-set',
+        input: {
+          assistantId: input.assistantId,
+          mxid: input.mxid,
+          room: input.room,
+          enabled: input.enabled,
+          monthlyMicroUsd: input.monthlyMicroUsd
+        },
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
+  peerBots: {
+    request: (input, identity) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'peer-bots',
+        input:
+          input.action === 'list'
+            ? { action: 'list', assistantId: input.assistantId }
+            : input.action === 'propose'
+              ? {
+                  action: 'propose',
+                  assistantId: input.assistantId,
+                  requestId: input.requestId,
+                  peerOwnerMxid: input.peerOwnerMxid,
+                  ...(input.peerAgentMxid !== undefined ? { peerAgentMxid: input.peerAgentMxid } : {}),
+                  ...(input.dailyTurns !== undefined ? { dailyTurns: input.dailyTurns } : {}),
+                  ...(input.maxDepth !== undefined ? { maxDepth: input.maxDepth } : {}),
+                  ...(input.scope !== undefined ? { scope: input.scope } : {})
+                }
+              : input.action === 'accept'
+                ? {
+                    action: 'accept',
+                    assistantId: input.assistantId,
+                    roomId: input.roomId,
+                    ...(input.dailyTurns !== undefined ? { dailyTurns: input.dailyTurns } : {}),
+                    ...(input.scope !== undefined ? { scope: input.scope } : {})
+                  }
+                : {
+                    action: 'revoke',
+                    assistantId: input.assistantId,
+                    roomId: input.roomId,
+                    leaveRoom: input.leaveRoom
+                  },
+        ...(identity ? { identity: { userId: identity.userId, deviceId: identity.deviceId } } : {})
+      })
+  },
   people: {
     search: input => ipcRenderer.invoke(channel.ui, { kind: 'people-search', input }),
     privacy: () => ipcRenderer.invoke(channel.ui, { kind: 'people-privacy', input: {} }),
