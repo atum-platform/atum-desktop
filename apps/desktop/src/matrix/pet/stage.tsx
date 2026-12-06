@@ -18,7 +18,7 @@ export { PET_STAGE_Z }
 
 export type MatrixPetStageProps = Omit<
   PetStageProps,
-  'SpriteCanvas' | 'Layer' | 'Menu' | 'holdPresentation' | 'diagnostics'
+  'SpriteCanvas' | 'Layer' | 'Menu' | 'holdPresentation' | 'diagnostics' | 'decorative'
 >
 
 /** Measure only the painted pet, rather than holding native views for the
@@ -35,6 +35,7 @@ export function MatrixPetStage(props: MatrixPetStageProps) {
   return (
     <PetStage
       {...props}
+      decorative
       diagnostics={petStageDiagnostics}
       holdPresentation={holdPetPresentation}
       Layer={PetWindowLayer}

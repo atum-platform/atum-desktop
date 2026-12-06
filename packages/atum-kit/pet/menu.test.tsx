@@ -3,6 +3,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clampMenuPosition, type PetAction, PetMenu } from './menu'
+import type { PetInfo } from './pet'
+import { PetStage } from './stage'
 
 const makeActions = (run = vi.fn()): PetAction[] => [
   { id: 'disabled', label: 'Disabled', disabled: true, run },
@@ -10,6 +12,19 @@ const makeActions = (run = vi.fn()): PetAction[] => [
   { id: 'sit', label: 'Sit', run },
   { id: 'hide', label: 'Hide', run }
 ]
+
+const box = (left: number, right: number, top: number, bottom: number) =>
+  ({
+    bottom,
+    height: bottom - top,
+    left,
+    right,
+    toJSON: () => ({}),
+    top,
+    width: right - left,
+    x: left,
+    y: top
+  }) as DOMRect
 
 beforeEach(() => {
   Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024, writable: true })
@@ -19,6 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('Kit PetMenu', () => {
@@ -28,20 +44,10 @@ describe('Kit PetMenu', () => {
 
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       if (this.getAttribute('role') === 'menu') {
-        return {
-          bottom: MENU_H,
-          height: MENU_H,
-          left: 0,
-          right: MENU_W,
-          top: 0,
-          width: MENU_W,
-          x: 0,
-          y: 0,
-          toJSON: () => ({})
-        } as DOMRect
+        return box(0, MENU_W, 0, MENU_H)
       }
 
-      return { bottom: 0, height: 0, left: 0, right: 0, top: 0, width: 0, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+      return box(0, 0, 0, 0)
     })
 
     render(
@@ -60,7 +66,9 @@ describe('Kit PetMenu', () => {
     expect(left + MENU_W).toBeLessThanOrEqual(1024 - 8)
     expect(top).toBeGreaterThanOrEqual(8)
     expect(top + MENU_H).toBeLessThanOrEqual(768 - 8)
-    expect(clampMenuPosition({ x: 1000, y: 756 }, { width: MENU_W, height: MENU_H }, { width: 1024, height: 768 })).toEqual({
+    expect(
+      clampMenuPosition({ x: 1000, y: 756 }, { width: MENU_W, height: MENU_H }, { width: 1024, height: 768 })
+    ).toEqual({
       left: 780,
       top: 576
     })
@@ -115,5 +123,68 @@ describe('Kit PetMenu', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByRole('menu')).toBeNull()
     expect(document.activeElement).toBe(trigger)
+  })
+
+  it('makes PetStage hit-box Tab-reachable (tabIndex=0), opens menu via Shift+F10 / ContextMenu, and restores focus on Escape', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-matrix-pet-stroll') || this.hasAttribute('data-pet-stage-root')) {
+        return box(0, 600, 0, 500)
+      }
+
+      if (this.hasAttribute('data-pet-hit-box')) {
+        return box(100, 180, 400, 480)
+      }
+
+      if (this.getAttribute('role') === 'menu') {
+        return box(0, 220, 0, 140)
+      }
+
+      return box(0, 0, 0, 0)
+    })
+
+    const info: PetInfo = {
+      displayName: 'Gigi',
+      enabled: true,
+      frameH: 208,
+      frameW: 192,
+      loopMs: 1100,
+      scale: 1,
+      size: 1,
+      slug: 'gigi'
+    }
+
+    render(
+      <div data-pet-stage-root>
+        <PetStage actions={makeActions()} info={info} still work="idle" />
+      </div>
+    )
+
+    const hit = document.querySelector<HTMLElement>('[data-pet-hit-box]')!
+    const stageLayer = hit.closest('[data-matrix-pet-stroll]')!
+
+    expect(stageLayer.getAttribute('aria-hidden')).toBeNull()
+    expect(hit.tabIndex).toBe(0)
+    expect(hit.getAttribute('role')).toBe('button')
+    expect(hit.getAttribute('aria-label')).toBe('Gigi pet')
+    expect(hit.getAttribute('aria-haspopup')).toBe('menu')
+
+    hit.focus()
+    expect(document.activeElement).toBe(hit)
+
+    fireEvent.keyDown(hit, { key: 'F10', shiftKey: true })
+    expect(screen.getByRole('menu')).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Wave' }))
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(hit)
+
+    fireEvent.keyDown(hit, { key: 'ContextMenu' })
+    expect(screen.getByRole('menu')).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Wave' }))
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(hit)
   })
 })

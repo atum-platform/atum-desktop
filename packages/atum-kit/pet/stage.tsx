@@ -182,6 +182,10 @@ export interface PetStageProps {
   onMenuOpen?(open: boolean): void
   onPetClick?(): void
   roaming?: boolean
+  /** Mark the stroll overlay decorative (`aria-hidden="true"`, non-tabbable) when the host
+   * provides a separate accessible launcher button. Defaults to `false` so portable embeds are
+   * directly Tab-reachable. */
+  decorative?: boolean
   /** Host adapter hooks; omitted in portable browser/Work embeds. */
   SpriteCanvas?: ComponentType<PetSpriteProps>
   Layer?: ComponentType<PetStageLayerProps>
@@ -232,6 +236,7 @@ export function PetStage({
   onMenuOpen,
   onPetClick,
   roaming = true,
+  decorative = false,
   SpriteCanvas = PetSpriteCanvas,
   Layer = DefaultPetWindowLayer,
   Menu = PetMenu,
@@ -814,10 +819,12 @@ export function PetStage({
 
   const gait = roamWalkRow(paint.direction, sprite.stateRows)
   const hit = petHitBox(sprite, paint.pose, zoom, paint.direction ? gait.mirror : paint.mirror)
+  const interactive = !decorative && paint.visible && (actions.length > 0 || Boolean(onPetClick))
+  const accessibleLabel = sprite.displayName ? `${sprite.displayName} pet` : 'Pet'
 
   const stage = (
     <div
-      aria-hidden
+      aria-hidden={decorative ? 'true' : undefined}
       className="pointer-events-none absolute inset-0 overflow-hidden"
       data-matrix-pet-stroll
       data-pet-stage-window
@@ -833,14 +840,30 @@ export function PetStage({
       >
         <Menu actions={actions} onOpenChange={onMenuOpen}>
           <div
+            aria-haspopup={interactive && actions.length > 0 ? 'menu' : undefined}
+            aria-label={interactive ? accessibleLabel : undefined}
             // The pet stays grabbable where it walks over the title strip.
             className="pointer-events-auto absolute cursor-grab touch-none select-none [-webkit-app-region:no-drag]"
             data-pet-hit-box
+            onKeyDown={
+              interactive && onPetClick
+                ? event => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault()
+                      onPetClick()
+                    }
+                  }
+                : undefined
+            }
+            role={interactive ? 'button' : undefined}
             style={hit}
-            tabIndex={-1}
+            tabIndex={interactive ? 0 : undefined}
           />
         </Menu>
-        <div style={(paint.direction ? gait.mirror : paint.mirror) ? { transform: 'scaleX(-1)' } : undefined}>
+        <div
+          aria-hidden="true"
+          style={(paint.direction ? gait.mirror : paint.mirror) ? { transform: 'scaleX(-1)' } : undefined}
+        >
           <SpriteCanvas
             info={sprite}
             paused={paint.paused}
