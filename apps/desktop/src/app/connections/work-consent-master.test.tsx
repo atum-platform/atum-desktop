@@ -8,7 +8,7 @@ import type { WorkAccountConsentRecord } from '../../../shared/matrix-work'
 
 import { AccountSubscriptionsSection } from './connections-section'
 import { bindFirstRunAccount, resetFirstRunForTests } from './first-run-store'
-import { $accountConnections, $workAccountConsent, resetAccountConnections } from './store'
+import { $accountConnections, $workAccountConsent, refreshWorkAccountConsent, resetAccountConnections } from './store'
 import { WorkAccountConsentMaster } from './work-consent-master'
 
 const ON: WorkAccountConsentRecord = { state: 'on', alsoWhenScheduled: true, revision: 3, grantedAt: 10, pausedPlans: [] }
@@ -189,6 +189,47 @@ describe('Settings › AI plans section', () => {
     await act(async () => fireEvent.click(stop))
     expect(bridge.revokePlanConsent).toHaveBeenCalledWith('codex')
     await waitFor(() => expect(bridge.readAccountConsent).toHaveBeenCalledTimes(2))
+  })
+
+  it('Stop using fences a read already in flight: a late pre-pause answer never clears the pause', async () => {
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+    let answerStale: (value: WorkAccountConsentRecord) => void = () => {}
+    const paused: WorkAccountConsentRecord = { ...ON, pausedPlans: ['codex'] }
+    const readAccountConsent = vi
+      .fn<() => Promise<WorkAccountConsentRecord>>()
+      .mockResolvedValueOnce(ON)
+      // A focus re-read that starts before the pause and answers after it, at the same revision.
+      .mockImplementationOnce(() => new Promise(done => { answerStale = done }))
+      .mockResolvedValue(paused)
+
+    const bridge = {
+      ...bridgeWith(async () => ON),
+      readAccountConsent,
+      openPlanConnect: vi.fn(async () => {}),
+      readConnections: vi.fn(async () => ACCOUNT_CONNECTIONS_FIXTURE),
+      readPlanConsent: vi.fn(async (plan?: string) => ({
+        state: plan === 'codex' ? ('on' as const) : ('off' as const), agents: [], eligible: [], macs: [], alsoWhenScheduled: true, grantedAt: 1
+      })),
+      revokePlanConsent: vi.fn(async () => ({ state: 'off' as const, agents: [], eligible: [], macs: [], alsoWhenScheduled: true })),
+      readPlanLabels: vi.fn(async () => ({ codex: { state: 'ready' as const, label: 'ChatGPT Plus' } }))
+    }
+
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <AccountSubscriptionsSection bridge={bridge} />
+      </I18nProvider>
+    )
+
+    await screen.findByRole('switch', { name: TITLE })
+    void refreshWorkAccountConsent(bridge)
+
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Stop using' })))
+    expect(bridge.revokePlanConsent).toHaveBeenCalledWith('codex')
+    await waitFor(() => expect($workAccountConsent.get().record?.pausedPlans).toEqual(['codex']))
+
+    await act(async () => answerStale(ON))
+    expect($workAccountConsent.get().record?.pausedPlans).toEqual(['codex'])
+    expect(container.querySelector('[data-atum-work-consent-paused="codex"]')).not.toBeNull()
   })
 
   it('hides the switch on a bridge that cannot read the account’s consent', () => {

@@ -3384,14 +3384,18 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
   })
 
   it('a thinking level that needs the allow first is not saved: one click turns the paused plan back on and saves the level', async () => {
-    const setAccountConsent = vi.fn(async () => ({ state: 'on' as const, alsoWhenScheduled: true, revision: 6, grantedAt: 1, pausedPlans: [] }))
+    // The account is on for chats only, with ChatGPT paused: resuming it must keep routines off.
+    const readAccountConsent = vi.fn(async () => ({
+      state: 'on' as const, alsoWhenScheduled: false, revision: 5, grantedAt: 1, pausedPlans: ['codex' as const]
+    }))
+    const setAccountConsent = vi.fn(async () => ({ state: 'on' as const, alsoWhenScheduled: false, revision: 6, grantedAt: 1, pausedPlans: [] }))
     const { selectRelay } = mount(
       plansWith({
         efforts: ['low', 'medium', 'high'],
         selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', effort: 'low', revision: 2 }
       }),
       ['composer'],
-      { setAccountConsent }
+      { readAccountConsent, setAccountConsent }
     )
     selectRelay.mockResolvedValueOnce({
       provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', effort: 'high', revision: 0,
@@ -3408,7 +3412,8 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     expect(column.querySelector('[data-effort-level="Low"]')?.getAttribute('aria-checked')).toBe('true')
 
     await act(async () => fireEvent.click(within(card).getByRole('button', { name: 'Turn ChatGPT back on & use GPT-6 Sol' })))
-    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true, resumePlan: 'codex' })
+    expect(readAccountConsent).toHaveBeenCalled()
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: false, resumePlan: 'codex' })
     expect(selectRelay).toHaveBeenLastCalledWith(AGENT, 'gpt-6-sol', 'codex', 'high')
     expect(within(card).getByRole('status').textContent).toBe('Allowed. Your assistant uses GPT-6 Sol now.')
     await waitFor(() => expect(column.querySelector('[data-effort-level="High"]')?.getAttribute('aria-checked')).toBe('true'))

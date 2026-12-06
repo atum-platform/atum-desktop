@@ -34,7 +34,7 @@ import {
   $accountConnectProgress,
   type ConnectionsBridge,
   openAccountConnect,
-  refreshWorkAccountConsent,
+  pauseWorkPlanConsent,
   type WorkAccountConsentBridge
 } from './store'
 import { useAccountConnections } from './use-account-connections'
@@ -167,15 +167,12 @@ export function AccountSubscriptionsSection({
   // Stop using: the account consent for this plan is revoked on every Mac (it stays off; the automatic pick never re-grants a
   // revoked plan) and the assistants move to the next best plan, or Atum's model.
   const stopUsing = (plan: WorkRelayPlan) => {
-    void bridge?.revokePlanConsent?.(plan)
+    // Pausing one plan fences any account-consent read already in flight (it could otherwise clear the pause), then re-reads.
+    void pauseWorkPlanConsent(plan, bridge)
       .catch(() => undefined)
       .then(() => {
         refreshInUse()
         requestFirstRunRepick()
-
-        if (bridge?.readAccountConsent) {
-          void refreshWorkAccountConsent(bridge)
-        }
       })
   }
 

@@ -26,11 +26,14 @@ export function workConsentPlanName(plan: WorkConsentRequiredAsk['plan']): strin
 export function WorkConsentCard({
   ask,
   phase,
+  error,
   onAllow,
   onDismiss
 }: {
   ask: WorkConsentRequiredAsk
   phase: WorkConsentAskPhase
+  /** The hook's error code: `work_consent_revoked` means the account is off, which a resume cannot fix. */
+  error?: string | null
   onAllow(): void
   onDismiss(): void
 }) {
@@ -81,7 +84,7 @@ export function WorkConsentCard({
 
       {failed && (
         <p className="ak-ask-body ps-11 text-(--atum-danger)" data-matrix-work-consent-error role="alert">
-          {words.failed}
+          {error === 'work_consent_revoked' ? words.accountOff : words.failed}
         </p>
       )}
 

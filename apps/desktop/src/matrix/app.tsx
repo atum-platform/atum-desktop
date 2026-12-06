@@ -6829,6 +6829,7 @@ function Conversation({
               {workConsentAsk.asking && workConsentAsk.ask && (
                 <WorkConsentCard
                   ask={workConsentAsk.ask}
+                  error={workConsentAsk.error}
                   onAllow={() => void workConsentAsk.allow()}
                   onDismiss={workConsentAsk.dismiss}
                   phase={workConsentAsk.phase}

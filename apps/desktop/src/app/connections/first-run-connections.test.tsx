@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { firstRunAutoConnectable } from '@/matrix/first-run-sources'
 
+import { ACCOUNT_CONNECTIONS_FIXTURE } from '../../../shared/account-connections'
 import type { MatrixAgentSourcesView } from '../../../shared/matrix-agent-sources'
 import type { MatrixNativeSshView } from '../../../shared/matrix-native-mac'
 import type { MatrixPermissionsSnapshot } from '../../../shared/matrix-permissions'
@@ -941,10 +942,11 @@ describe('first run: the account’s AI plans, once (REQ-WORK-CONSENT-UX-01)', (
 
   async function drawAsk(
     record: typeof fresh | typeof allowed | typeof revoked,
-    setAccountConsent: ReturnType<typeof vi.fn> = vi.fn(async () => allowed)
+    setAccountConsent: ReturnType<typeof vi.fn> = vi.fn(async () => allowed),
+    extraWork: Record<string, unknown> = {}
   ) {
     window.atumMatrix = {
-      work: { readAccountConsent: vi.fn(async () => record), setAccountConsent }
+      work: { readAccountConsent: vi.fn(async () => record), setAccountConsent, ...extraWork }
     } as unknown as typeof window.atumMatrix
     $firstRunLabels.set({ claude: { state: 'ready', label: 'Claude Pro' } })
 
@@ -995,5 +997,77 @@ describe('first run: the account’s AI plans, once (REQ-WORK-CONSENT-UX-01)', (
     await waitFor(() => expect(container.querySelector('[data-atum-first-run-ai-plans-error]')).toBeNull())
     expect(setAccountConsent).toHaveBeenCalledTimes(2)
     expect($workAccountConsent.get().record?.state).toBe('on')
+  })
+
+  it('Try again never allows for an account that changed while its checks were still running', async () => {
+    const neverAllowed = { state: 'off' as const, agents: [], eligible: [], macs: [], alsoWhenScheduled: false }
+    let release: (value: typeof neverAllowed) => void = () => {}
+    const readPlanConsent = vi.fn(async () => neverAllowed)
+    const setAccountConsent = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(allowed)
+    const { container } = await drawAsk(fresh, setAccountConsent, { readPlanConsent })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sure' }))
+    const note = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[data-atum-first-run-ai-plans-error]')
+      expect(found).not.toBeNull()
+
+      return found!
+    })
+    expect(setAccountConsent).toHaveBeenCalledOnce()
+
+    // The retry's per-plan check is still out when the first run moves to another account.
+    // Only the first check waits; the rest answer at once, so nothing but the account guard can stop the write.
+    readPlanConsent.mockImplementationOnce(() => new Promise(done => { release = done }))
+    const checksBefore = readPlanConsent.mock.calls.length
+    await act(async () => fireEvent.click(within(note).getByRole('button', { name: 'Try again' })))
+    await waitFor(() => expect(readPlanConsent.mock.calls.length).toBeGreaterThan(checksBefore))
+    act(() => resetFirstRunAsk())
+    await act(async () => release(neverAllowed))
+    await act(async () => {})
+
+    expect(setAccountConsent).toHaveBeenCalledOnce()
+  })
+})
+
+describe('first run: signing in from the plan list (REQ-WORK-CONSENT-UX-01)', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(window, 'atumMatrix')
+  })
+
+  it('is sign-in only: it never allows the account’s AI plans, so routines stay off until the consent step', async () => {
+    const setAccountConsent = vi.fn()
+    const setPlanConsent = vi.fn()
+    const openPlanConnect = vi.fn(async () => {})
+    // Nothing connected when the list opens; ChatGPT reports connected on this Mac once the sign-in returns.
+    const readConnections = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(ACCOUNT_CONNECTIONS_FIXTURE)
+    window.atumMatrix = {
+      work: {
+        openPlanConnect,
+        readConnections,
+        readAccountConsent: vi.fn(async () => ({ state: 'off', alsoWhenScheduled: false, revision: 0, pausedPlans: [] })),
+        setAccountConsent,
+        readPlanConsent: vi.fn(),
+        setPlanConsent
+      }
+    } as unknown as typeof window.atumMatrix
+
+    render(
+      <I18nProvider initialLocale="en">
+        <FirstRunConnections />
+      </I18nProvider>
+    )
+
+    const connect = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-atum-first-run-connect="codex"]')
+      expect(found).not.toBeNull()
+
+      return found!
+    })
+    await act(async () => fireEvent.click(connect))
+
+    await waitFor(() => expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'done' }))
+    expect(openPlanConnect).toHaveBeenCalledWith('codex')
+    expect(setAccountConsent).not.toHaveBeenCalled()
+    expect(setPlanConsent).not.toHaveBeenCalled()
   })
 })

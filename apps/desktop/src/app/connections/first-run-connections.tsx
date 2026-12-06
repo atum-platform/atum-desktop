@@ -494,7 +494,8 @@ function AccountFirstRunConnections({
   bridge = typeof window === 'undefined' ? undefined : window.atumMatrix,
   browserImport = typeof window === 'undefined' ? undefined : window.atumBrowserImport,
   className,
-  connect = request => void continueAccountConnect(request),
+  // Signing in from this list is sign-in only: it never allows the account's AI plans (that is Sure's, or the connect sheet's).
+  connect = request => void continueAccountConnect(request, undefined, { skipConsentGrant: true }),
   googleAssistant,
   learningOffered = false,
   nativeMac = typeof window === 'undefined' ? undefined : window.atumMatrix?.nativeMac,
@@ -567,8 +568,9 @@ function AccountFirstRunConnections({
 
   const retryAiPlans = () => {
     setAiPlansRetrying(true)
-    // The same rule as Sure: never re-allows an account or plan the owner turned off.
-    void grantFirstRunWorkAccountConsentIfNeeded().finally(() => setAiPlansRetrying(false))
+    // The same rule as Sure: never re-allows an account or plan the owner turned off, and never writes for an account that is
+    // no longer the one this list belongs to.
+    void grantFirstRunWorkAccountConsentIfNeeded(undefined, currentAccount).finally(() => setAiPlansRetrying(false))
   }
 
   useEffect(() => {

@@ -19,6 +19,8 @@ export interface WorkConsentWords {
     /** The calm settled line before the card leaves on its own. */
     allowed: Record<WorkConsentRequiredScope, (plan: string) => string>
     failed: string
+    /** Resuming one plan was refused because the whole account's AI plans are off: said plainly, never "couldn't reach". */
+    accountOff: string
     tryAgain: string
   }
   /** Beside "Answered with a fallback" when the plan was not allowed yet. */
@@ -98,6 +100,7 @@ const en: WorkConsentWords = {
       plan_paused: plan => `${plan} is back on.`
     },
     failed: 'Couldn’t reach Atum — try again.',
+    accountOff: 'Your AI plans are turned off. Turn them on in Settings › Connections first.',
     tryAgain: 'Try again'
   },
   fallback: {
@@ -172,6 +175,7 @@ const vi: WorkConsentWords = {
       plan_paused: plan => `Đã bật lại ${plan}.`
     },
     failed: 'Chưa kết nối được với Atum — hãy thử lại.',
+    accountOff: 'Các gói AI của bạn đang tắt. Hãy bật trong Cài đặt › Kết nối trước.',
     tryAgain: 'Thử lại'
   },
   fallback: {
@@ -246,6 +250,7 @@ const ja: WorkConsentWords = {
       plan_paused: plan => `${plan} を再開しました。`
     },
     failed: 'Atum に接続できませんでした — もう一度お試しください。',
+    accountOff: 'AI プランはオフになっています。先に設定 › 接続でオンにしてください。',
     tryAgain: 'もう一度'
   },
   fallback: {
@@ -320,6 +325,7 @@ const zh: WorkConsentWords = {
       plan_paused: plan => `已重新开启 ${plan}。`
     },
     failed: '无法连接 Atum — 请重试。',
+    accountOff: '你的 AI 方案已关闭。请先在设置 › 连接中开启。',
     tryAgain: '重试'
   },
   fallback: {
@@ -394,6 +400,7 @@ const zhHant: WorkConsentWords = {
       plan_paused: plan => `已重新開啟 ${plan}。`
     },
     failed: '無法連線 Atum — 請重試。',
+    accountOff: '你的 AI 方案已關閉。請先在設定 › 連線中開啟。',
     tryAgain: '重試'
   },
   fallback: {

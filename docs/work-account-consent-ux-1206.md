@@ -117,6 +117,23 @@ connected AI plan, every Mac, scheduled routines), asked at most once, and never
   chats-only / unsatisfying receipt, 3-person room + redaction, resume keeps chats-only on the card, confirmed card reasks after a
   revoke, first-run visible retry.
 
+## R3: Sol R2 P1 findings, UI side (on top of Neon's plumbing `99647431`)
+
+- **P1-2, first-run Try again.** It now passes the first run's account guard:
+  `grantFirstRunWorkAccountConsentIfNeeded(undefined, currentAccount)`. A Try again whose per-plan checks are still running when
+  the first run moves to another account never writes. The regression test fails without the guard.
+- **P1-3, first-run plan list.** Signing in from the onboarding list is sign-in only. The default `connect` calls
+  `continueAccountConnect(request, undefined, { skipConsentGrant: true })`, so it never allows account-wide (scheduled) use. The
+  consent step is Sure's, or the connect sheet's. The regression test fails without the fix.
+- **P1-4, Stop using.** It calls `pauseWorkPlanConsent(plan, bridge)`, which records the mutation before re-reading. A read already
+  in flight at the same revision cannot clear the new pause when it answers late. The regression test fails without the fence.
+- **P1-5, fail-closed single-plan resume.** Card and picker tests now give a confirmed or freshly read `on` record. New card tests:
+  a fresh read keeps a chats-only account chats-only, and a revoked or never-allowed account is refused with no write. With no
+  record and no way to read one, the resume is refused too. A refused resume on an account that is off now says so plainly ("Your
+  AI plans are turned off. Turn them on in Settings › Connections first."), never "Couldn't reach Atum" (`card.accountOff`, five
+  locales; `WorkConsentCard` takes the hook's `error`). The picker's thinking-level test reads a chats-only account and checks the
+  resume keeps `alsoWhenScheduled: false`.
+
 ## Deferred / known follow-ups
 
 - The composer chip does not yet carry the picker's consent ask when the picker is closed. The in-chat card and the fallback line

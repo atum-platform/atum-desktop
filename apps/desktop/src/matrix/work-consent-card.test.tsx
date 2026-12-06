@@ -161,10 +161,12 @@ describe('WorkConsentCard with useWorkConsentAsk: one click, end to end', () => 
   function Harness({
     messages,
     setAccountConsent,
+    readAccountConsent,
     room = ROOM
   }: {
     messages: WorkConsentAskMessage[]
     setAccountConsent: (input: unknown) => Promise<unknown>
+    readAccountConsent?: () => Promise<unknown>
     room?: WorkConsentAskRoomContext
   }) {
     const state = useWorkConsentAsk({
@@ -172,12 +174,21 @@ describe('WorkConsentCard with useWorkConsentAsk: one click, end to end', () => 
       ownerUserId: OWNER,
       assistantUserId: AGENT,
       messages,
-      bridge: { setAccountConsent: setAccountConsent as never },
+      bridge: {
+        setAccountConsent: setAccountConsent as never,
+        ...(readAccountConsent ? { readAccountConsent: readAccountConsent as never } : {})
+      },
       confirmedDismissMs: 1_000
     })
 
     return state.asking && state.ask ? (
-      <WorkConsentCard ask={state.ask} onAllow={() => void state.allow()} onDismiss={state.dismiss} phase={state.phase} />
+      <WorkConsentCard
+        ask={state.ask}
+        error={state.error}
+        onAllow={() => void state.allow()}
+        onDismiss={state.dismiss}
+        phase={state.phase}
+      />
     ) : null
   }
 
@@ -190,11 +201,13 @@ describe('WorkConsentCard with useWorkConsentAsk: one click, end to end', () => 
 
   it('allows in one click (resuming a paused plan), settles calmly and leaves on its own', async () => {
     vi.useFakeTimers()
+    // The account is on everywhere with only Claude paused (a confirmed record).
+    syncWorkAccountConsentRecord({ state: 'on', alsoWhenScheduled: true, revision: 1, grantedAt: 1, pausedPlans: ['claude'] })
     let resolve: (value: unknown) => void = () => {}
     const setAccountConsent = vi.fn(() => new Promise(done => { resolve = done }))
     draw({ messages: [notice({ plan: 'claude', scope: 'plan_paused', trigger: 'chat' })], setAccountConsent })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Allow & Continue' }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & Continue' })))
     expect(setAccountConsent).toHaveBeenCalledWith({ alsoWhenScheduled: true, resumePlan: 'claude' })
     expect(screen.getByRole('button', { name: 'Allowing…' })).toBeTruthy()
 
@@ -214,6 +227,41 @@ describe('WorkConsentCard with useWorkConsentAsk: one click, end to end', () => 
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & Continue' })))
     expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: false, resumePlan: 'claude' })
     expect(screen.getByRole('status').textContent).toBe('Claude is back on.')
+  })
+
+  it('reads the account fresh before resuming one plan: a chats-only account stays chats-only', async () => {
+    const readAccountConsent = vi.fn(async () => ({
+      state: 'on', alsoWhenScheduled: false, revision: 4, grantedAt: 1, pausedPlans: ['antigravity']
+    }))
+    const setAccountConsent = vi.fn(async () => ({ state: 'on', alsoWhenScheduled: false, revision: 5, grantedAt: 1, pausedPlans: [] }))
+    draw({ messages: [notice({ plan: 'antigravity', scope: 'plan_paused', trigger: 'routine' })], readAccountConsent, setAccountConsent })
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & Continue' })))
+    expect(readAccountConsent).toHaveBeenCalledOnce()
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: false, resumePlan: 'antigravity' })
+    expect(screen.getByRole('status').textContent).toBe('Antigravity is back on.')
+  })
+
+  it.each([
+    ['revoked', { state: 'off', alsoWhenScheduled: false, revision: 6, grantedAt: 1, revokedAt: 2, pausedPlans: [] }],
+    ['never allowed', { state: 'off', alsoWhenScheduled: false, revision: 0, pausedPlans: [] }]
+  ])('refuses to resume one plan on an account that is %s: says the AI plans are off, writes nothing', async (_name, record) => {
+    const readAccountConsent = vi.fn(async () => record)
+    const setAccountConsent = vi.fn()
+    draw({ messages: [notice({ plan: 'claude', scope: 'plan_paused', trigger: 'chat' })], readAccountConsent, setAccountConsent })
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & Continue' })))
+    expect(setAccountConsent).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert').textContent).toBe('Your AI plans are turned off. Turn them on in Settings › Connections first.')
+  })
+
+  it('refuses to resume one plan with no confirmed account record and no way to read one', async () => {
+    const setAccountConsent = vi.fn()
+    draw({ messages: [notice({ plan: 'claude', scope: 'plan_paused', trigger: 'chat' })], setAccountConsent })
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & Continue' })))
+    expect(setAccountConsent).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toBeTruthy()
   })
 
   it('a confirmed card asks again at once if the account is turned off before it leaves', async () => {
