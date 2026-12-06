@@ -4938,8 +4938,27 @@ export async function startMatrixSdk(
       case 'companyFileContext':
         return companyFileContext(joinedRoom(command.roomId), command.threadRootId, command.replyTo)
 
-      case 'companyFileSend':
-        return sendCompanyFile(client, joinedRoom(command.roomId), command)
+      case 'companyFileSend': {
+        const companyRoom = joinedRoom(command.roomId)
+
+        try {
+          return await sendCompanyFile(client, companyRoom, command)
+        } catch (error) {
+          // A v2 company file is already uploaded and published before this Matrix send.
+          // If the SDK kept the failed message in the room's pending list, that message
+          // and its Try now own retry from here so the composer never uploads a second copy.
+          // Legacy v1 still runs platform publish after companyFileSend and keeps main-side recovery.
+          const failed = companyRoom.getEventForTxnId(command.matrixTransactionId)
+
+          if (detachedPendingEvents && command.file.v === 2 && failed &&
+            failed.status === EventStatus.NOT_SENT && companyRoom.getPendingEvent(failed.getId() ?? '')) {
+            snapshot()
+            throw new MatrixSdkSendError('matrix_send_failed_pending', { cause: error })
+          }
+
+          throw error
+        }
+      }
 
       case 'companyFileReference':
         return companyFileReference(client, joinedRoom(command.roomId), command.eventId)
