@@ -848,3 +848,63 @@ it('R4 P1-4: a timed-out remote set that resolves after stop()/clear() immediate
     vi.useRealTimers()
   }
 })
+
+it('R5 P1-4: a timed-out remote set that commits then loses its response (rejects) after stop()/clear() still triggers a trailing work_t3_mcp_clear', async () => {
+  vi.useFakeTimers()
+  try {
+    const { target, sessions, newPublication } = fixture()
+    const publication = newPublication()
+
+    let failLateTransportSetAfterCommit!: () => void
+    let remotePublished = false
+    const lateSetPromise = new Promise<void>((_, reject) => {
+      failLateTransportSetAfterCommit = () => {
+        remotePublished = true
+        reject(new TypeError('network connection lost after server commit'))
+      }
+    })
+    let notifySetStarted!: () => void
+    const setStarted = new Promise<void>(resolve => { notifySetStarted = resolve })
+
+    target.call.mockImplementation(async operation => {
+      if (operation === 'work_t3_mcp_set') {
+        notifySetStarted()
+        await lateSetPromise
+
+        return
+      }
+      if (operation === 'work_t3_mcp_clear') {
+        remotePublished = false
+      }
+    })
+
+    const refresh = publication.refresh(target)
+    await setStarted
+
+    publication.stop()
+    const refreshError = refresh.catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(WORK_T3_MCP_SET_TIMEOUT_MS)
+    expect(await refreshError).toMatchObject({ name: 'TimeoutError' })
+
+    await publication.clear(target, {
+      shell: { deviceServiceId: target.deviceServiceId, call: target.call }
+    })
+    expect(target.call.mock.calls.map(([operation]) => operation)).toEqual(['work_t3_mcp_set', 'work_t3_mcp_clear'])
+    expect(sessions.size).toBe(0)
+
+    // Server commits the late set, then drops the HTTP response so remotePromise rejects.
+    failLateTransportSetAfterCommit()
+
+    await vi.waitFor(() =>
+      expect(target.call.mock.calls.map(([operation]) => operation)).toEqual([
+        'work_t3_mcp_set',
+        'work_t3_mcp_clear',
+        'work_t3_mcp_clear'
+      ])
+    )
+    expect(remotePublished).toBe(false)
+    expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})

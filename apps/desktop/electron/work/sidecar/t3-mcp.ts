@@ -456,21 +456,18 @@ export class WorkT3McpPublication {
       )
 
       // Track the underlying remote `set` independently of our timeout wrapper: if a timed-out `set`
-      // settles AFTER `clear()` already withdrew the device, issue a trailing best-effort clear so
-      // remote state cannot stay published.
-      void remotePromise.then(
-        () => {
-          this.inFlightRemoteSets.delete(record)
-          if (record.clearedAfterWithdraw && record.clearShell) {
-            void Promise.resolve()
-              .then(() => record.clearShell!.call('work_t3_mcp_clear', { deviceServiceId: record.clearShell!.deviceServiceId }))
-              .catch(() => undefined)
-          }
-        },
-        () => {
-          this.inFlightRemoteSets.delete(record)
+      // settles AFTER `clear()` already withdrew the device — whether resolved OR rejected after a
+      // lost response on a server-committed write — issue a trailing best-effort clear so remote
+      // state cannot stay published.
+      const onSettled = (): void => {
+        this.inFlightRemoteSets.delete(record)
+        if (record.clearedAfterWithdraw && record.clearShell) {
+          void Promise.resolve()
+            .then(() => record.clearShell!.call('work_t3_mcp_clear', { deviceServiceId: record.clearShell!.deviceServiceId }))
+            .catch(() => undefined)
         }
-      )
+      }
+      void remotePromise.then(onSettled, onSettled)
 
       const timerAbort = new AbortController()
       const timeout = delay(WORK_T3_MCP_SET_TIMEOUT_MS, undefined, { signal: timerAbort.signal }).then(() => {
