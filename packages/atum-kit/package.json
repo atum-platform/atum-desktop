@@ -8,7 +8,9 @@
     "./atum-kit.css": "./dist/atum-kit.css",
     "./tokens.json": "./tokens.json",
     "./icon": "./src/icon.tsx",
-    "./atum-t3-theme.json": "./dist/atum-t3-theme.json"
+    "./atum-t3-theme.json": "./dist/atum-t3-theme.json",
+    "./pet": "./pet/index.ts",
+    "./pet/*": "./pet/*"
   },
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -21,7 +23,8 @@
     "@phosphor-icons/core": "2.1.1"
   },
   "peerDependencies": {
-    "react": "*"
+    "react": "*",
+    "react-dom": "*"
   },
   "devDependencies": {
     "typescript": "^6.0.3",

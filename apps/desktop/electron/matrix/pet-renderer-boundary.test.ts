@@ -18,7 +18,7 @@ it('bundles the shared pet canvas without the legacy account, profile or session
   const inputs = Object.keys(result.metafile!.inputs).map(file => file.replaceAll('\\', '/'))
 
   expect(result.outputFiles[0]!.contents.byteLength).toBeGreaterThan(0)
-  expect(inputs).toContain('shared/pet.ts')
+  expect(inputs).toContain('../../packages/atum-kit/pet/pet.ts')
   expect(inputs.some(file => /src\/(?:store\/|hermes\.ts|themes\/context\.tsx)/u.test(file))).toBe(false)
   expect(inputs.some(file => file.includes('electron/'))).toBe(false)
 })

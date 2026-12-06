@@ -39,11 +39,23 @@ it('allows the pet chat box and its shared presentation, recording the kit icons
   ].map(file => path.join(root, file))
   expect(
     matrixPetRendererModules(
-      [...ids, '/workspace/packages/atum-kit/src/icon.tsx', '/workspace/packages/atum-kit/dist/phosphor-icons.json'],
+      [
+        ...ids,
+        '/workspace/packages/atum-kit/src/icon.tsx',
+        '/workspace/packages/atum-kit/dist/phosphor-icons.json',
+        '/workspace/packages/atum-kit/pet/pet.ts',
+        '/workspace/packages/atum-kit/pet/pet-sprite-canvas.tsx',
+        '/workspace/packages/atum-kit/pet/pet-face.tsx',
+        '/workspace/packages/atum-kit/pet/hit-box.ts'
+      ],
       root
     )
   ).toEqual([
     '@atum/kit/dist/phosphor-icons.json',
+    '@atum/kit/pet/hit-box.ts',
+    '@atum/kit/pet/pet-face.tsx',
+    '@atum/kit/pet/pet-sprite-canvas.tsx',
+    '@atum/kit/pet/pet.ts',
     '@atum/kit/src/icon.tsx',
     'src/app/chat/composer/composer-surface.tsx',
     'src/lib/icons.ts',
