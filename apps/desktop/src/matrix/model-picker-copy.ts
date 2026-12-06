@@ -2,6 +2,7 @@ import { type Locale, useI18n } from '@/i18n'
 
 import type { MatrixConnectedModelProblem, MatrixEffort } from '../../shared/matrix-models'
 import type { MatrixShelfRetention } from '../../shared/matrix-shelf-models'
+import type { MatrixSubscriptionFallbackWhy } from '../../shared/matrix-subscription-fallback'
 import type { WorkRelayEffort } from '../../shared/matrix-work-relay'
 
 import { taglines } from './model-picker-labels.json'
@@ -44,7 +45,8 @@ interface ModelPickerCopy {
   planUnavailable: Record<'mac_offline' | 'no_mac' | 'reconnect', (plan: string) => string>
   /** The faint line under an answer a fallback model gave, and its tooltip. Never a cost. */
   fallbackAnswer: string
-  fallbackWhy: Record<'offline' | 'limit' | 'slow' | 'other', (plan: string) => string>
+  /** `consent_off` stays its own reason (never `other`): the line beside it offers Allow once. */
+  fallbackWhy: Record<MatrixSubscriptionFallbackWhy, (plan: string) => string>
   /** The once-per-conversation Google switch line; the model is Atum's own name, when known. */
   googleSwitched: (model?: string) => string
   /** The model line under the thinking level, and the list it opens. */
@@ -200,6 +202,7 @@ const en: ModelPickerCopy = {
     `Switched to ${model ?? 'Atum’s model'} for this conversation because it now includes Google data`,
   fallbackAnswer: 'Answered with a fallback',
   fallbackWhy: {
+    consent_off: plan => `${plan} wasn’t allowed for your assistants yet`,
     offline: plan => `${plan} was offline`,
     limit: plan => `${plan} reached its limit`,
     slow: plan => `${plan} didn’t answer in time`,
@@ -307,6 +310,7 @@ const vi: ModelPickerCopy = {
     `Đã chuyển sang ${model ?? 'mô hình của Atum'} cho cuộc trò chuyện này vì giờ có dữ liệu Google`,
   fallbackAnswer: 'Đã trả lời bằng mô hình dự phòng',
   fallbackWhy: {
+    consent_off: plan => `${plan} chưa được cho phép dùng với trợ lý`,
     offline: plan => `Lúc đó ${plan} không kết nối được`,
     limit: plan => `${plan} đã chạm giới hạn`,
     slow: plan => `${plan} không trả lời kịp`,
@@ -413,6 +417,7 @@ const ja: ModelPickerCopy = {
     `Google のデータが含まれるようになったため、この会話は ${model ?? 'Atum のモデル'} に切り替えました`,
   fallbackAnswer: '代替モデルで回答しました',
   fallbackWhy: {
+    consent_off: plan => `${plan} はまだアシスタントに許可されていませんでした`,
     offline: plan => `${plan} がオフラインでした`,
     limit: plan => `${plan} が上限に達しました`,
     slow: plan => `${plan} の応答が間に合いませんでした`,
@@ -519,6 +524,7 @@ const zh: ModelPickerCopy = {
   googleSwitched: model => `此对话现已包含 Google 数据，已切换为 ${model ?? 'Atum 的模型'}`,
   fallbackAnswer: '由备用模型回答',
   fallbackWhy: {
+    consent_off: plan => `${plan} 尚未允许助理使用`,
     offline: plan => `${plan} 当时离线`,
     limit: plan => `${plan} 已达上限`,
     slow: plan => `${plan} 未能及时回答`,
@@ -624,6 +630,7 @@ const zhHant: ModelPickerCopy = {
   googleSwitched: model => `此對話現已包含 Google 資料，已切換為 ${model ?? 'Atum 的模型'}`,
   fallbackAnswer: '由備用模型回答',
   fallbackWhy: {
+    consent_off: plan => `${plan} 尚未允許助理使用`,
     offline: plan => `${plan} 當時離線`,
     limit: plan => `${plan} 已達上限`,
     slow: plan => `${plan} 未能及時回答`,

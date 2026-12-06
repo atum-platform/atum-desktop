@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { useEffect } from 'react'
 
 import { $work } from '@/app/work/store'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
@@ -13,11 +14,13 @@ import {
   $accountConnect,
   $accountConnectProgress,
   closeAccountConnect,
+  completeAccountSignInOnly,
   type ConnectionsBridge,
   continueAccountConnect,
   dismissAccountConnectProgress,
   openAccountConnect
 } from './store'
+import { useWorkAccountConsent } from './use-work-account-consent'
 import { ACCOUNT_PLAN_PICKER_PROVIDER } from './view'
 
 /** A plan's own mark, a squircle (services and apps are squircles; people and assistants are circles). */
@@ -27,8 +30,14 @@ export function AccountPlanMark({ plan, size = 'md' }: { plan: AccountPlan; size
 
 /**
  * The one connect sheet (Work UI spec §3.1, owner Q1). Every Connect opens it. Ask: the plan's mark, "Connect {Plan}", one line, and
- * the one sentence that is the consent (no checkbox). Continue shows Work on T3's own sign-in screen for the plan; the Work title band
- * then says "Finish signing in…" and "… is connected". On a device without Work it says where to connect instead.
+ * the one account-level sentence that is the consent (no checkbox). Continue shows Work on T3's own sign-in screen for the plan; the
+ * Work title band then says "Finish signing in…" and "… is connected". On a device without Work it says where to connect instead.
+ *
+ * Once and done (REQ-WORK-CONSENT-UX-01): when the account's AI plans are already allowed (a confirmed `on` record) and this plan is
+ * not paused, there is nothing to ask, so the sheet never shows: a 2nd or 3rd plan goes straight to its sign-in, and that sign-in never
+ * writes consent (`completeAccountSignInOnly`), so a chats-only account stays chats-only and a revoke during sign-in stands. An
+ * unread, failed or still-loading consent read shows the sheet as before (it never guesses "allowed"); its Continue carries the
+ * consent revision the owner saw, so a revoke that lands while they sign in is never undone.
  *
  * `onLeave` closes whatever covers Work (Settings, the assistant card) so the owner lands on the sign-in screen.
  */
@@ -43,12 +52,38 @@ export function AccountConnectSheet({
   const copy = connectionsCopy(locale)
   const request = useStore($accountConnect)
   const work = useStore($work)
+  const consent = useWorkAccountConsent({ bridge, autoLoad: Boolean(bridge?.readAccountConsent) })
+  const here = Boolean(bridge && work)
 
-  if (!request) {
+  const alreadyAllowed = Boolean(
+    request &&
+      consent.record?.state === 'on' &&
+      consent.status !== 'error' &&
+      !consent.record.pausedPlans.includes(request.plan)
+  )
+
+  const skip = Boolean(request && here && alreadyAllowed)
+
+  useEffect(() => {
+    if (!request || !skip) {
+      return
+    }
+
+    // Already connected and already allowed: nothing left to do.
+    if (request.mode === 'allow') {
+      closeAccountConnect()
+
+      return
+    }
+
+    onLeave?.()
+    void completeAccountSignInOnly(request.plan, bridge)
+  }, [bridge, onLeave, request, skip])
+
+  if (!request || skip) {
     return null
   }
 
-  const here = Boolean(bridge && work)
   const words = copy.sheet
 
   return (
@@ -79,7 +114,7 @@ export function AccountConnectSheet({
                 data-atum-connect-continue
                 onClick={() => {
                   onLeave?.()
-                  void continueAccountConnect(request, bridge)
+                  void continueAccountConnect(request, bridge, { acceptedConsentRevision: consent.record?.revision ?? null })
                 }}
                 type="button"
               >

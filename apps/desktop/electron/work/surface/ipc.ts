@@ -30,6 +30,9 @@ export function registerMatrixWorkIpc(
     | 'retry'
     | 'revokePlanConsent'
     | 'setPlanConsent'
+    | 'readAccountConsent'
+    | 'setAccountConsent'
+    | 'revokeAccountConsent'
     | 'setWork'
   >,
   requireUi: (event: IpcMainInvokeEvent) => void
@@ -101,6 +104,15 @@ export function registerMatrixWorkIpc(
 
       case 'revokePlanConsent':
         return request.plan ? surface.revokePlanConsent(request.plan) : surface.revokePlanConsent()
+
+      case 'readAccountConsent':
+        return surface.readAccountConsent()
+
+      case 'setAccountConsent':
+        return surface.setAccountConsent(request.input)
+
+      case 'revokeAccountConsent':
+        return surface.revokeAccountConsent()
     }
   })
 }

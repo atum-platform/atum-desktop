@@ -1282,6 +1282,29 @@ it('projects the agent’s Google switch line (S2) and never yours or a malforme
   }
 })
 
+it('projects a valid work_consent_required notice and rejects own or malformed notices', () => {
+  const content = {
+    msgtype: 'm.notice',
+    body: '',
+    'm.relates_to': { 'm.in_reply_to': { event_id: '$turn-1' } },
+    'io.atum.presentation': {
+      version: 1,
+      code: 'work_consent_required',
+      args: { plan: 'chatgpt', scope: 'all', trigger: 'chat' }
+    }
+  }
+
+  expect(matrixMessage(event(content, '@assistant:test'), '@owner:test', new Set())).toMatchObject({
+    notice: true,
+    replyTo: '$turn-1',
+    workConsentRequired: { plan: 'chatgpt', scope: 'all', trigger: 'chat' }
+  })
+  expect(matrixMessage(event(content, '@owner:test'), '@owner:test', new Set())?.workConsentRequired).toBeUndefined()
+  expect(
+    matrixMessage(event({ ...content, body: 'Allow?' }, '@assistant:test'), '@owner:test', new Set())?.workConsentRequired
+  ).toBeUndefined()
+})
+
 it('filters leaked Work learning protocol events while keeping ask_my_agent questions and answers', () => {
   const validAnswer = {
     v: 1,

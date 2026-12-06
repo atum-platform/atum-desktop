@@ -46,6 +46,7 @@ export function projectWorkConsent(
       ...(names.has(id) ? { name: names.get(id) } : {})
     })),
     alsoWhenScheduled: on && record.alsoWhenScheduled,
-    ...(record.grantedAt !== undefined ? { grantedAt: record.grantedAt } : {})
+    ...(record.grantedAt !== undefined ? { grantedAt: record.grantedAt } : {}),
+    ...(record.revokedAt !== undefined ? { revokedAt: record.revokedAt } : {})
   }
 }

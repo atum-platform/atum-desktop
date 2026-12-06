@@ -266,4 +266,28 @@ describe('native Work plan facts', () => {
     await expect(createWorkConsentClient(target.platform).set(input)).resolves.toEqual(receipt)
     expect(bodies).toEqual([{ operation: 'work_consent_set', ...input }])
   })
+
+  it('reads, sets, and revokes account-level Work consent and rejects malformed replies', async () => {
+    const offRecord = { state: 'off', alsoWhenScheduled: false, revision: 0, pausedPlans: [] }
+    const onRecord = { state: 'on', alsoWhenScheduled: true, revision: 1, grantedAt: 100, pausedPlans: [] }
+    const revokedRecord = { state: 'off', alsoWhenScheduled: false, revision: 2, grantedAt: 100, revokedAt: 200, pausedPlans: [] }
+    const replies = [offRecord, onRecord, onRecord, revokedRecord, { state: 'off', alsoWhenScheduled: true, revision: 0, pausedPlans: [] }]
+    let index = 0
+    const { target, bodies } = fixture(() => Response.json(replies[index++]))
+    const client = createWorkConsentClient(target.platform)
+
+    await expect(client.readAccountConsent()).resolves.toEqual(offRecord)
+    await expect(client.setAccountConsent({ alsoWhenScheduled: true })).resolves.toEqual(onRecord)
+    await expect(client.setAccountConsent({ alsoWhenScheduled: true, resumePlan: 'claude' })).resolves.toEqual(onRecord)
+    await expect(client.revokeAccountConsent()).resolves.toEqual(revokedRecord)
+    await expect(client.readAccountConsent()).rejects.toThrow('device_services_bad_reply')
+
+    expect(bodies).toEqual([
+      { operation: 'work_account_consent_read' },
+      { operation: 'work_account_consent_set', alsoWhenScheduled: true },
+      { operation: 'work_account_consent_set', alsoWhenScheduled: true, resumePlan: 'claude' },
+      { operation: 'work_account_consent_revoke' },
+      { operation: 'work_account_consent_read' }
+    ])
+  })
 })

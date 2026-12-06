@@ -166,6 +166,7 @@ import {
 import { matrixTurnQuote } from '../../shared/matrix-turn-intake'
 import type { MatrixWindowFacts } from '../../shared/matrix-window'
 import type { MatrixWindowFailureSource } from '../../shared/matrix-window-failure'
+import { isOwnerPrivateAssistantRoom } from '../../shared/matrix-work-consent-ask'
 import { workRelayNoticePlan } from '../../shared/matrix-work-relay'
 import { DAILY_TURNS_DEFAULT, effectiveMode, roomBudget } from '../../shared/room-participation'
 
@@ -641,6 +642,8 @@ import { MatrixWebPreviewOfferCard } from './web-preview-offer'
 import { markWelcomePlayed, MatrixWelcomeStory, welcomePlayed } from './welcome-story'
 import { reportMatrixWindowFailure } from './window-failure'
 import { useMatrixWindowMode } from './window-mode'
+import { useWorkConsentAsk } from './work-consent-ask'
+import { WorkConsentCard } from './work-consent-card'
 import {
   type MatrixDrivePreviewRequest,
   MatrixWorkbench,
@@ -1797,7 +1800,14 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
         </Tip>
       )}
       {message.answeredByFallback && message.relayTurn?.kind !== 'fallback' && !message.redacted && (
-        <SubscriptionFallbackLine className={underText} fallback={message.answeredByFallback} />
+        <SubscriptionFallbackLine
+          allowConsent={
+            message.sender === action?.assistantUserId &&
+            isOwnerPrivateAssistantRoom(action?.room, action?.ownerUserId, action?.assistantUserId)
+          }
+          className={underText}
+          fallback={message.answeredByFallback}
+        />
       )}
       {message.relayTurn && message.relayTurn.kind !== 'none' && !message.redacted && (
         <WorkRelayMessageLine chrome={message.relayTurn} className={underText} plan={workRelayNoticePlan(message.answeredByFallback?.plan)} />
@@ -6120,7 +6130,7 @@ function Conversation({
     teamSpaceTranscript ? snapshot.unreadFromEventId : undefined
   )
 
-  const { messages, latestAnswerId, latestOwnId, matchedEchoes, unansweredMessage, workingLine } = useMemo(() => {
+  const { messages, latestAnswerId, latestOwnId, matchedEchoes, unansweredMessage, workingLine, unfoldedMessages } = useMemo(() => {
     const sources = new Map(snapshot.messages.map(message => [message.id, message]))
     const agents = new Set(agentKey.split('\n').filter(Boolean))
     // The company agent's lines are read like a personal agent's; it never becomes an answerer here.
@@ -6249,6 +6259,8 @@ function Conversation({
       latestOwnId: latestOwn,
       matchedEchoes: matched,
       workingLine: line,
+      // Before the fold: the Work consent card reads the agent's `work_consent_required` notices.
+      unfoldedMessages: visible,
       unansweredMessage: matrixUnansweredOwnerMessage(
         entries.filter(entry => entry.local?.view.state !== 'not_sent').map(entry => entry.message),
         agents
@@ -6280,6 +6292,15 @@ function Conversation({
   // line and outlives it, until allowed or put away (video-consent-ask.ts).
   const videoConsentAsk = useVideoConsentAsk(room?.id, workingLine)
   const videoConsentBridge = window.atumMatrix.subscriptions?.videoConsent ? window.atumMatrix.subscriptions : undefined
+
+  // A Work plan could not be used for want of the account's one consent: one native card above the
+  // box, in the owner's own assistant chat only, 1 click to allow (work-consent-ask.ts).
+  const workConsentAsk = useWorkConsentAsk({
+    room: room && snapshot.roomId === room.id ? room : null,
+    ownerUserId: snapshot.identity?.userId,
+    assistantUserId: matrixAssistantChatUserId(snapshot),
+    messages: unfoldedMessages
+  })
 
   const withVideoConsent = (working: ReactNode) =>
     videoConsentAsk.asking && videoConsentBridge ? (
@@ -6804,6 +6825,15 @@ function Conversation({
                 The first-run Connections list says it for a new account, so this waits until that list is answered. */}
               {room.assistant && !firstRunNoticesHeld && snapshot.identity && (
                 <MatrixMacSourcesNotice scope={`${snapshot.identity.userId}:${snapshot.identity.deviceId}`} />
+              )}
+              {workConsentAsk.asking && workConsentAsk.ask && (
+                <WorkConsentCard
+                  ask={workConsentAsk.ask}
+                  error={workConsentAsk.error}
+                  onAllow={() => void workConsentAsk.allow()}
+                  onDismiss={workConsentAsk.dismiss}
+                  phase={workConsentAsk.phase}
+                />
               )}
               <MatrixComposer
                 assistantName={assistantName}

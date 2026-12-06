@@ -1,9 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { resetWorkAccountConsent, syncWorkAccountConsentRecord } from '@/app/connections/store'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider, type Locale } from '@/i18n'
 
+import type { MatrixUiBridge } from '../../shared/matrix'
 import type { MatrixSubscriptionFallback } from '../../shared/matrix-subscription-fallback'
 
 import { GoogleSwitchLine, SubscriptionFallbackLine } from './subscription-fallback-line'
@@ -22,7 +24,7 @@ function draw(fallback: MatrixSubscriptionFallback, locale: Locale) {
   return container.querySelector<HTMLElement>('[data-matrix-subscription-fallback]')!
 }
 
-const offline: MatrixSubscriptionFallback = { plan: 'chatgpt', reason: 'offline', servedBy: 'nguyet-thuc' }
+const offline: MatrixSubscriptionFallback = { plan: 'chatgpt', reason: 'offline', servedBy: 'gpt-6-luna' }
 
 describe('the line under an answer a fallback gave', () => {
   it.each([
@@ -40,9 +42,9 @@ describe('the line under an answer a fallback gave', () => {
   })
 
   it.each([
-    [{ plan: 'opencode_go', reason: 'rate_limited', servedBy: 'nhat-thuc' }, 'OpenCode Go reached its limit'],
-    [{ plan: 'chatgpt', reason: 'timeout', servedBy: 'nguyet-thuc' }, 'ChatGPT didn’t answer in time'],
-    [{ plan: 'chatgpt', reason: 'grant_invalid', servedBy: 'nguyet-thuc' }, 'ChatGPT was unavailable']
+    [{ plan: 'opencode_go', reason: 'rate_limited', servedBy: 'gpt-6-luna' }, 'OpenCode Go reached its limit'],
+    [{ plan: 'chatgpt', reason: 'timeout', servedBy: 'gpt-6-luna' }, 'ChatGPT didn’t answer in time'],
+    [{ plan: 'chatgpt', reason: 'grant_invalid', servedBy: 'gpt-6-luna' }, 'ChatGPT was unavailable']
   ] as const)('gives one short reason, never a cost (%o)', async (fallback, why) => {
     const shown = draw(fallback, 'en')
 
@@ -89,5 +91,143 @@ describe('the Google switch line (S2)', () => {
 
     expect(shown.textContent).toBe('Switched to GPT-6 Luna for this conversation because it now includes Google data')
     expect(shown.dataset.matrixGoogleSwitch).toBe('nguyet-thuc')
+  })
+})
+
+describe('Allow once beside a fallback the account’s consent caused (REQ-WORK-CONSENT-UX-01)', () => {
+  const consentOff: MatrixSubscriptionFallback = { plan: 'claude', reason: 'consent_off', servedBy: 'gpt-6-luna' }
+  const ON = { state: 'on' as const, alsoWhenScheduled: true, revision: 4, grantedAt: 9, pausedPlans: [] }
+
+  beforeEach(() => resetWorkAccountConsent())
+
+  afterEach(() => {
+    resetWorkAccountConsent()
+    Reflect.deleteProperty(window, 'atumMatrix')
+  })
+
+  function drawAllow(
+    fallback: MatrixSubscriptionFallback,
+    setAccountConsent: (...args: never[]) => Promise<unknown> = vi.fn(async () => ON),
+    allowConsent = true,
+    locale: Locale = 'en'
+  ) {
+    window.atumMatrix = { work: { setAccountConsent } } as unknown as MatrixUiBridge
+    const view = render(
+      <I18nProvider configClient={null} initialLocale={locale}>
+        <TooltipProvider>
+          <SubscriptionFallbackLine allowConsent={allowConsent} fallback={fallback} />
+        </TooltipProvider>
+      </I18nProvider>
+    )
+
+    return { ...view, setAccountConsent }
+  }
+
+  it('keeps consent_off its own reason in the tip, never “unavailable”', async () => {
+    const shown = draw(consentOff, 'en')
+
+    fireEvent.pointerMove(shown, { pointerType: 'mouse' })
+    const tip = (await screen.findByRole('tooltip')).textContent ?? ''
+    expect(tip).toContain('Claude wasn’t allowed for your assistants yet')
+    expect(tip).not.toContain('was unavailable')
+  })
+
+  it('offers Allow once in the owner’s own chat; one click allows the account’s AI plans (said in its tip)', async () => {
+    const { setAccountConsent } = drawAllow(consentOff)
+
+    expect(screen.getByText('Answered with a fallback')).toBeTruthy()
+    const button = screen.getByRole('button', { name: 'Allow once' })
+    expect(button.dataset.matrixFallbackAllowOnce).toBe('account')
+    fireEvent.pointerMove(button, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toContain(
+      'Lets your assistants use your AI plans on all your Macs, including scheduled routines.'
+    )
+
+    await act(async () => fireEvent.click(button))
+
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
+    expect(screen.getByRole('status').textContent).toBe('Allowed')
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+  })
+
+  it('reads Allowed from the live consent: a later revoke in Settings brings Allow once back', async () => {
+    drawAllow(consentOff)
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
+    expect(screen.getByRole('status').textContent).toBe('Allowed')
+
+    act(() => {
+      syncWorkAccountConsentRecord({ state: 'off', alsoWhenScheduled: false, revision: 5, grantedAt: 9, revokedAt: 10, pausedPlans: [] })
+    })
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeTruthy()
+  })
+
+  it('a receipt that does not cover the plan is a failure, never “Allowed”', async () => {
+    drawAllow(consentOff, vi.fn(async () => ({ ...ON, pausedPlans: ['claude'] })))
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
+    expect(screen.getByRole('alert').textContent).toBe('Couldn’t reach Atum — try again.')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('says Allowing… while it saves', async () => {
+    let resolve: (value: unknown) => void = () => {}
+    drawAllow({ ...consentOff, plan: 'opencode_go' }, vi.fn(() => new Promise(done => { resolve = done })) as never)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
+    const saving = screen.getByRole('button', { name: 'Allowing…' }) as HTMLButtonElement
+    expect(saving.disabled).toBe(true)
+    await act(async () => resolve(ON))
+    expect(screen.getByRole('status').textContent).toBe('Allowed')
+  })
+
+  it('a failure says so in place and the button stays to try again', async () => {
+    const setAccountConsent = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(ON)
+    drawAllow(consentOff, setAccountConsent)
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
+    expect(screen.getByRole('alert').textContent).toBe('Couldn’t reach Atum — try again.')
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
+    expect(setAccountConsent).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('is said in Vietnamese', () => {
+    drawAllow(consentOff, undefined, true, 'vi')
+
+    expect(screen.getByRole('button', { name: 'Cho phép một lần' })).toBeTruthy()
+  })
+
+  it.each([
+    ['another reason', { ...consentOff, reason: 'offline' as const }, true],
+    ['outside the owner’s own chat', consentOff, false]
+  ])('offers nothing for %s', (_name, fallback, allowConsent) => {
+    drawAllow(fallback, undefined, allowConsent)
+
+    expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('offers nothing on an old line once the plan is allowed (a confirmed read)', () => {
+    syncWorkAccountConsentRecord(ON)
+    drawAllow(consentOff)
+
+    expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+  })
+
+  it('turns just that plan back on when it alone is paused, keeping a chats-only account chats-only', async () => {
+    syncWorkAccountConsentRecord({ ...ON, alsoWhenScheduled: false, pausedPlans: ['claude'] })
+    const { setAccountConsent } = drawAllow(
+      consentOff,
+      vi.fn(async () => ({ ...ON, revision: 5, alsoWhenScheduled: false, pausedPlans: [] }))
+    )
+
+    const button = screen.getByRole('button', { name: 'Turn Claude back on' })
+    expect(button.dataset.matrixFallbackAllowOnce).toBe('resume')
+    await act(async () => fireEvent.click(button))
+
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: false, resumePlan: 'claude' })
+    expect(screen.getByRole('status').textContent).toBe('Allowed')
   })
 })

@@ -4,7 +4,14 @@ import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { AccountPlanConnectState } from '@/app/connections/connect-sheet'
 import { ACCOUNT_PLAN_NAMES, connectionsCopy } from '@/app/connections/copy'
 import { noteManualModelPick } from '@/app/connections/first-run-store'
-import { $accountConnections, loadAccountConnections, openAccountConnect } from '@/app/connections/store'
+import {
+  $accountConnections,
+  $workAccountConsent,
+  completePendingRelaySelection,
+  grantWorkAccountConsent,
+  loadAccountConnections,
+  openAccountConnect
+} from '@/app/connections/store'
 import { ACCOUNT_PLAN_PICKER_PROVIDER, accountPickerPlans, accountPlanOfPickerProvider, accountPlanRows } from '@/app/connections/view'
 import { workRelayServedByName } from '@/app/work/relay-chrome'
 import { WORK_RELAY_PLAN_NAMES, workRelayChipText, workRelayCopy } from '@/app/work/relay-copy'
@@ -76,19 +83,23 @@ import {
   parseMatrixSubscriptionProvider
 } from '../../shared/matrix-subscriptions'
 import type { WorkAgentPlans } from '../../shared/matrix-work'
+import { workConsentReceiptSatisfies } from '../../shared/matrix-work-consent-ask'
 import {
   WORK_RELAY_PLANS,
   WORK_RELAY_PROVIDER,
   type WorkPlanModel,
   type WorkRelayEffort,
   type WorkRelayMachine,
-  workRelayNoticePlan
+  workRelayNoticePlan,
+  type WorkRelayPendingSelection,
+  type WorkRelayPlan
 } from '../../shared/matrix-work-relay'
 
 import {
   $agentPlans,
   acknowledgeAgentPlanCleared,
   acknowledgeAgentPlanSelection,
+  acknowledgeAgentPlanSelectionForAgent,
   agentPlansKey,
   agentPlansShownSelection,
   beginAgentPlansRead,
@@ -123,6 +134,7 @@ import { MODEL_PICKER_VARS, PICKER_NOTE, PICKER_ROW, PICKER_TRIGGER } from './mo
 import { SharedAgentModelEffort, SharedAgentModelPicker } from './shared-agent-model-picker'
 import { MATRIX_FALLBACK_WHY } from './subscription-fallback-line'
 import { SubscriptionConnectFlow } from './subscriptions'
+import { type WorkConsentPickerProblem, WorkConsentPickerPrompt } from './work-consent-picker-prompt'
 
 type ConnectedCatalog =
   | { status: 'idle' | 'loading' | 'failed' | 'unavailable' }
@@ -293,9 +305,16 @@ export interface MatrixModelPickerRelay {
   view: WorkRelayPickerView
   /**
    * Writes the selection (`work_selection_set`), with a thinking level once the platform keeps one.
-   * Anything but `saved` keeps the pick retryable.
+   * Anything but `saved` keeps the pick retryable. A pick that needs the account's AI plans allowed first comes back unsaved
+   * (`needs_consent`, with `pendingSelection`), and the picker asks for it in one click instead of dropping it; after the allow,
+   * `completePendingRelaySelection` saves it.
    */
-  select(model: string, effort?: WorkRelayEffort): Promise<{ status: string } | undefined>
+  select(model: string, effort?: WorkRelayEffort): Promise<{
+    status: string
+    needsConsent?: true
+    consentProblem?: WorkConsentPickerProblem
+    pendingSelection?: WorkRelayPendingSelection
+  } | undefined>
   /** The owner's Macs that report this plan (`work_subscription_read`), each on or off. */
   machines?: readonly WorkRelayMachine[]
   deviceServiceId?: string
@@ -490,10 +509,25 @@ export function MatrixModelPicker({
               throw error
             }
 
+            // Nothing was saved: the account's AI plans must be allowed first. The pick is not persisted, so every picker
+            // drops it; the ask carries the pending selection to save after the allow.
+            if (saved?.pendingSelection) {
+              if (write) {failAgentPlansWrite(write)}
+
+              return {
+                status: 'needs_consent',
+                needsConsent: true,
+                consentProblem: saved.consentProblem ?? 'unavailable',
+                pendingSelection: saved.pendingSelection
+              }
+            }
+
             // Every picker for this agent sees the acknowledged selection; reads begun before it retire.
             if (write) {acknowledgeAgentPlanSelection(write, saved)}
 
-            return { status: 'saved' }
+            return saved?.needsConsent
+              ? { status: 'saved', needsConsent: true, consentProblem: saved.consentProblem ?? 'unavailable' }
+              : { status: 'saved' }
           },
           fix: () => plan === 'opencode-go' ? window.atumMatrix.work?.openPlanConnect(plan) : openAccountConnect(plan, 'connect')
         }))
@@ -587,6 +621,16 @@ export function MatrixModelPicker({
 
   const [pendingHome, setPendingHome] = useState<PendingHomePick | null>(null)
   const [retryPick, setRetryPick] = useState<PickerRoute | null>(null)
+  // A plan pick (or its thinking level) that needs the account's AI plans allowed: asked here, in one click, never dropped.
+  // `pending` is the unsaved selection to save after the allow; without it the pick was saved and only the allow is left.
+  const [consentAsk, setConsentAsk] = useState<{
+    roomId: string
+    plan: WorkRelayPlan
+    model: string
+    problem: WorkConsentPickerProblem
+    pending?: WorkRelayPendingSelection
+    routeId?: string
+  } | null>(null)
   const [catalog, setCatalog] = useState<ConnectedCatalog>({ status: 'idle' })
   const [subscriptions, setSubscriptions] = useState<SubscriptionCatalog>({ status: 'idle' })
   const [accountSubscriptions, setAccountSubscriptions] = useState<MatrixSubscriptionsStatus | null>(null)
@@ -2088,12 +2132,28 @@ export function MatrixModelPicker({
     setProblem(undefined)
     setEffortNotice(undefined)
     setRetryPick(null)
+    setConsentAsk(null)
     setPendingCloudSubscription({ route: picked.route, saved: false })
 
     setPendingPlanEffort(null)
     void target.select(picked.route.model).then(
       result => {
         if (!context.current()) {
+          return
+        }
+
+        // Not saved yet: ask for the allow, then save it (never treated as persisted before that).
+        if (result?.needsConsent && result.pendingSelection && picked.relayPlan) {
+          setPendingCloudSubscription(null)
+          setConsentAsk({
+            roomId: room.id,
+            plan: picked.relayPlan,
+            model: picked.route.name,
+            problem: result.consentProblem ?? 'unavailable',
+            pending: result.pendingSelection,
+            routeId: picked.route.id
+          })
+
           return
         }
 
@@ -2106,6 +2166,15 @@ export function MatrixModelPicker({
 
         setPendingCloudSubscription({ route: picked.route, saved: true })
         rememberRecent(picked.route.id)
+
+        if (result.needsConsent && picked.relayPlan) {
+          setConsentAsk({
+            roomId: room.id,
+            plan: picked.relayPlan,
+            model: picked.route.name,
+            problem: result.consentProblem ?? 'unavailable'
+          })
+        }
       },
       () => {
         if (!context.current()) {
@@ -2245,6 +2314,36 @@ export function MatrixModelPicker({
     )
   }
 
+  /**
+   * The picker's one-click allow. With a pending (unsaved) selection: allow, check the receipt covers the plan, and save the
+   * selection (`completePendingRelaySelection`), then every picker for this agent shows it. Without one, the pick was already
+   * saved and only the allow is left. `resume` turns just this plan back on and keeps the account's routines setting.
+   */
+  const allowRelayConsent = async (ask: NonNullable<typeof consentAsk>, resume: boolean) => {
+    if (ask.pending) {
+      const { selection } = await completePendingRelaySelection(ask.pending, { resumePlan: resume })
+
+      acknowledgeAgentPlanSelectionForAgent(ask.pending.principal, selection)
+
+      if (ask.routeId) {
+        rememberRecent(ask.routeId)
+      }
+
+      return
+    }
+
+    const record = $workAccountConsent.get().record
+    const receipt = await grantWorkAccountConsent(
+      resume
+        ? { alsoWhenScheduled: record?.state === 'on' ? record.alsoWhenScheduled : true, resumePlan: ask.plan }
+        : { alsoWhenScheduled: true }
+    )
+
+    if (!workConsentReceiptSatisfies(receipt, { plan: ask.plan })) {
+      throw new Error('work_consent_not_confirmed')
+    }
+  }
+
   /** A Mac plan's new level: the same selection write with the same model and the level beside it. */
   const chooseRelayEffort = (plan: PickerRoute, level?: WorkRelayEffort) => {
     const target = relays.find(each => each.view.plan === plan.relayPlan)
@@ -2255,11 +2354,29 @@ export function MatrixModelPicker({
 
     const context = beginSelection()
     setPendingPlanEffort({ value: level ?? null, saved: false })
+    setConsentAsk(null)
 
     void target.select(plan.route.model, level).then(
       result => {
         if (!context.current()) {
           return
+        }
+
+        // A level change runs into the same allow: ask for it here, then save model and level together.
+        if (result?.needsConsent && plan.relayPlan) {
+          setConsentAsk({
+            roomId: room.id,
+            plan: plan.relayPlan,
+            model: plan.route.name,
+            problem: result.consentProblem ?? 'unavailable',
+            ...(result.pendingSelection ? { pending: result.pendingSelection } : {})
+          })
+
+          if (result.pendingSelection) {
+            setPendingPlanEffort(null)
+
+            return
+          }
         }
 
         if (result?.status !== 'saved') {
@@ -3009,6 +3126,16 @@ export function MatrixModelPicker({
                 >
                   {words.switchProblem[problem]}
                 </p>
+              )}
+              {consentAsk && consentAsk.roomId === room.id && (
+                <WorkConsentPickerPrompt
+                  allow={resume => allowRelayConsent(consentAsk, resume)}
+                  key={`${consentAsk.plan}:${consentAsk.model}:${consentAsk.pending?.effort ?? ''}`}
+                  model={consentAsk.model}
+                  onDone={() => setConsentAsk(null)}
+                  plan={consentAsk.plan}
+                  problem={consentAsk.problem}
+                />
               )}
               {retryPick && (
                 <p

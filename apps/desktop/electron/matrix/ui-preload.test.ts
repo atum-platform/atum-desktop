@@ -784,4 +784,19 @@ describe('Matrix UI preload bot-comms bridges (MSG-SLICE-4 & MSG-SLICE-5)', () =
       ]
     ])
   })
+
+  it('forwards account-level Work consent requests cleanly and strips extra renderer fields', async () => {
+    electron.invoke.mockClear()
+    const work = bridge().work!
+
+    await work.readAccountConsent!()
+    await work.setAccountConsent!({ alsoWhenScheduled: true, resumePlan: 'opencode-go', owner: 'forged' } as never)
+    await work.revokeAccountConsent!()
+
+    expect(electron.invoke.mock.calls).toEqual([
+      ['matrix:work:request', { kind: 'readAccountConsent' }],
+      ['matrix:work:request', { kind: 'setAccountConsent', input: { alsoWhenScheduled: true, resumePlan: 'opencode-go' } }],
+      ['matrix:work:request', { kind: 'revokeAccountConsent' }]
+    ])
+  })
 })

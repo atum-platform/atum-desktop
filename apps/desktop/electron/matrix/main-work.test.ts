@@ -261,6 +261,7 @@ describe('createMatrixWork', () => {
     let finish!: () => void
     const slowReport = new Promise<void>(resolve => {finish = resolve})
     let claudeStarted = false
+    let accountConsentOn = false
     const writes: string[] = []
     const fetcher = vi.fn<typeof fetch>(async (_, options) => {
       const body = JSON.parse(String(options?.body))
@@ -288,6 +289,18 @@ describe('createMatrixWork', () => {
           writes.push('consent')
           return Response.json({ provider, agents, devices, alsoWhenScheduled, state: 'on', revision: 1 })
         }
+
+        case 'work_account_consent_read':
+          return Response.json(
+            accountConsentOn
+              ? { state: 'on', alsoWhenScheduled: true, revision: 1, grantedAt: 1, pausedPlans: [] }
+              : { state: 'off', alsoWhenScheduled: false, revision: 0, pausedPlans: [] }
+          )
+
+        case 'work_account_consent_set':
+          accountConsentOn = true
+          writes.push('account_consent')
+          return Response.json({ state: 'on', alsoWhenScheduled: body.alsoWhenScheduled, revision: 1, grantedAt: 1, pausedPlans: [] })
 
         case 'work_selection_read':
           return Response.json({ selection: null, revision: 0 })
@@ -330,18 +343,47 @@ describe('createMatrixWork', () => {
           kind: 'setPlanConsent', plan: 'antigravity',
           consent: { agents: [principal], macs: [deps.deviceServiceId()], alsoWhenScheduled: true }
         })).resolves.toEqual({ state: 'on' })
-      }
 
-      await expect(invoke({
-        kind: 'selectRelay', principal, plan: 'antigravity', model, ...(firstRun ? { expectedRevision: 0 } : {})
-      })).resolves.toEqual({ provider: 'atum-work', plan: 'antigravity', model, revision: 1 })
-      expect(writes).toEqual(firstRun ? ['report:antigravity', 'consent', 'selection'] : ['report:antigravity', 'selection', 'consent'])
+        await expect(invoke({
+          kind: 'selectRelay', principal, plan: 'antigravity', model, expectedRevision: 0
+        })).resolves.toEqual({ provider: 'atum-work', plan: 'antigravity', model, revision: 1 })
+        expect(writes).toEqual(['report:antigravity', 'consent', 'selection'])
+      } else {
+        // Unconsented model picker selection returns pendingSelection + needsConsent without writing selection or consent.
+        await expect(invoke({
+          kind: 'selectRelay', principal, plan: 'antigravity', model
+        })).resolves.toEqual({
+          provider: 'atum-work', plan: 'antigravity', model, revision: 0,
+          needsConsent: true, consentProblem: 'revoked',
+          pendingSelection: { principal, plan: 'antigravity', model }
+        })
+        expect(writes).not.toContain('selection')
+        expect(writes).not.toContain('account_consent')
+
+        // After explicit account consent, completing selectRelay reports and saves cleanly.
+        await expect(invoke({
+          kind: 'setAccountConsent', input: { alsoWhenScheduled: true }
+        })).resolves.toMatchObject({ state: 'on', alsoWhenScheduled: true })
+        await expect(invoke({
+          kind: 'selectRelay', principal, plan: 'antigravity', model
+        })).resolves.toEqual({ provider: 'atum-work', plan: 'antigravity', model, revision: 1 })
+        expect(writes).toContain('report:antigravity')
+        expect(writes).toContain('account_consent')
+        expect(writes).toContain('selection')
+        expect(writes.indexOf('account_consent')).toBeLessThan(writes.indexOf('selection'))
+      }
       const requests = fetcher.mock.calls.map(([, options]) => JSON.parse(String(options?.body)))
 
-      expect(requests.filter(body => body.operation === 'work_consent_set')).toEqual([{
-        operation: 'work_consent_set', provider: 'antigravity', agents: firstRun ? [principal] : 'all',
-        devices: [deps.deviceServiceId()], alsoWhenScheduled: true
-      }])
+      if (firstRun) {
+        expect(requests.filter(body => body.operation === 'work_consent_set')).toEqual([{
+          operation: 'work_consent_set', provider: 'antigravity', agents: [principal],
+          devices: [deps.deviceServiceId()], alsoWhenScheduled: true
+        }])
+      } else {
+        expect(requests.filter(body => body.operation === 'work_account_consent_set')).toEqual([{
+          operation: 'work_account_consent_set', alsoWhenScheduled: true
+        }])
+      }
     } finally {
       finish()
       await work.quit()

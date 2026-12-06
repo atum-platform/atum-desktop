@@ -34,6 +34,7 @@ import { matrixProgressMarker, matrixProgressPresentation } from '../../shared/m
 import { matrixGoogleRouteSwitch, matrixSubscriptionFallback } from '../../shared/matrix-subscription-fallback'
 import { MATRIX_TRANSIENT_REDACTION_REASON } from '../../shared/matrix-transient-lines'
 import { MATRIX_CRON_KEY, matrixTurnMarker } from '../../shared/matrix-turn'
+import { parseWorkConsentRequiredNotice } from '../../shared/matrix-work-consent-ask'
 import { isWorkLearningProtocolEvent, isWorkQuestionRequest } from '../../shared/work-question'
 
 import { parseBotApiMessage } from './app-bots/bot-api'
@@ -592,6 +593,9 @@ export function matrixMessage(
   const subscriptionFallback = !failed && !own ? matrixSubscriptionFallback(original) : undefined
   // The once-per-conversation Google switch line (S2): drawn as one quiet line, not a bubble.
   const googleSwitch = !failed && !own && !subscriptionFallback ? matrixGoogleRouteSwitch(original) : undefined
+  // Structured Work consent prompt (`work_consent_required`): surfaced only in owner-private assistant DMs.
+  const workConsentRequired =
+    !failed && !own && !subscriptionFallback && !googleSwitch ? parseWorkConsentRequiredNotice(original) : undefined
 
   return {
     id,
@@ -628,6 +632,7 @@ export function matrixMessage(
     ...(company ? { company: { ...company.identity, revisedAt: editedAt ?? event.getTs() } } : {}),
     ...(subscriptionFallback ? { subscriptionFallback } : {}),
     ...(googleSwitch ? { googleSwitch } : {}),
+    ...(workConsentRequired ? { workConsentRequired } : {}),
     ...(!failed && original[MATRIX_FORWARDED_KEY] === true ? { forwarded: true as const } : {}),
     ...(!failed && isWorkQuestionRequest(original) ? { askedFromWork: true as const } : {}),
     ...(thread ? { thread: true, threadRootId } : {}),

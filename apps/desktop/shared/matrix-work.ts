@@ -2,7 +2,7 @@ import { type AccountConnectionsView } from './account-connections'
 import type { FirstRunLabels } from './first-run-labels'
 import { WORK_RELAY_PLANS, type WorkRelayPlan } from './matrix-work-relay'
 import { WORK_RELAY_EFFORTS } from './matrix-work-relay'
-import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayLimit, WorkRelayMachine, WorkPlanModel, WorkRelaySelection } from './matrix-work-relay'
+import type { WorkPlanModel, WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayLimit, WorkRelayMachine, WorkRelaySelection } from './matrix-work-relay'
 
 /**
  * The Work surface (self-work slice A, lane DW): what the Matrix window may know about Work on this Mac.
@@ -59,12 +59,33 @@ export interface MatrixWorkPlanConsent {
   alsoWhenScheduled: boolean
   /** The platform's time of the grant (ms). Kept after a revoke. */
   grantedAt?: number
+  /** The platform's time of an explicit revoke (ms), when present on the record. */
+  revokedAt?: number
 }
 
 export interface MatrixWorkPlanConsentInput {
   agents: string[]
   macs: string[]
   alsoWhenScheduled: boolean
+}
+
+/**
+ * Account-level once-and-done Work subscription consent (`work_account_consent_read` / `_set` / `_revoke`).
+ * Covers all connected plans, active enrolled Macs, and eligible personal assistants for the owner unless
+ * revoked (`state === 'off'`) or individually paused (`pausedPlans`).
+ */
+export interface WorkAccountConsentRecord {
+  state: 'on' | 'off'
+  alsoWhenScheduled: boolean
+  revision: number
+  grantedAt?: number
+  revokedAt?: number
+  pausedPlans: WorkRelayPlan[]
+}
+
+export interface WorkAccountConsentSetInput {
+  alsoWhenScheduled: boolean
+  resumePlan?: WorkRelayPlan
 }
 
 /** Token-free status and built-in models from this Mac's direct T3 publication. */
@@ -235,6 +256,9 @@ export type MatrixWorkRequest =
   | { kind: 'readPlanConsent'; plan?: WorkRelayPlan }
   | { kind: 'setPlanConsent'; consent: MatrixWorkPlanConsentInput; plan?: WorkRelayPlan }
   | { kind: 'revokePlanConsent'; plan?: WorkRelayPlan }
+  | { kind: 'readAccountConsent' }
+  | { kind: 'setAccountConsent'; input: WorkAccountConsentSetInput }
+  | { kind: 'revokeAccountConsent' }
   | { kind: 'readConnections' }
   /** First run: this Mac's four connections and their plan names, as T3 reports them (local only). */
   | { kind: 'readPlanLabels' }
@@ -283,6 +307,10 @@ export interface MatrixWorkBridge {
   localPlanAction?(plan: WorkLocalPlan, action: WorkLocalPlanAction): Promise<string | void>
   /** One tap, every Mac: revoke the platform's account-wide consent record. */
   revokePlanConsent(plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>>
+  /** Account-level once-and-done Work subscription consent. Absent on older hosts. */
+  readAccountConsent?(): Promise<WorkAccountConsentRecord>
+  setAccountConsent?(input: WorkAccountConsentSetInput): Promise<WorkAccountConsentRecord>
+  revokeAccountConsent?(): Promise<WorkAccountConsentRecord>
   /** Turn Work on or off on this Mac. Off stops what runs and refuses to start it; on lets it start again. */
   setWork(on: boolean): Promise<void>
   subscribe(listener: (projection: MatrixWorkProjection | null) => void): () => void
@@ -318,6 +346,99 @@ function parseConsentInput(value: unknown): MatrixWorkPlanConsentInput | null {
   const macs = uuidList(row.macs, 32)
 
   return agents && macs ? { agents, macs, alsoWhenScheduled: row.alsoWhenScheduled } : null
+}
+
+const ACCOUNT_CONSENT_KEYS = new Set(['state', 'alsoWhenScheduled', 'revision', 'grantedAt', 'revokedAt', 'pausedPlans'])
+
+function safeNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/** Strict fail-closed validator for `WorkAccountConsentRecord` replies and IPC payloads. */
+export function parseWorkAccountConsentRecord(value: unknown): WorkAccountConsentRecord | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null
+  }
+
+  const row = value as Record<string, unknown>
+  const keys = Object.keys(row)
+
+  if (keys.some(key => !ACCOUNT_CONSENT_KEYS.has(key))) {
+    return null
+  }
+
+  const grantedAt = row.grantedAt === undefined ? undefined : safeNonNegativeInt(row.grantedAt) ? row.grantedAt : null
+  const revokedAt = row.revokedAt === undefined ? undefined : safeNonNegativeInt(row.revokedAt) ? row.revokedAt : null
+
+  if (
+    (row.state !== 'on' && row.state !== 'off') ||
+    typeof row.alsoWhenScheduled !== 'boolean' ||
+    !safeNonNegativeInt(row.revision) ||
+    grantedAt === null ||
+    revokedAt === null ||
+    !Array.isArray(row.pausedPlans) ||
+    row.pausedPlans.length > WORK_RELAY_PLANS.length
+  ) {
+    return null
+  }
+
+  const pausedPlans: WorkRelayPlan[] = []
+  const seen = new Set<WorkRelayPlan>()
+
+  for (const item of row.pausedPlans) {
+    const plan = WORK_RELAY_PLANS.find(candidate => candidate === item)
+
+    if (!plan || seen.has(plan)) {
+      return null
+    }
+
+    seen.add(plan)
+    pausedPlans.push(plan)
+  }
+
+  // Enforce backend state invariants fail-closed.
+  if (row.state === 'off') {
+    if (row.alsoWhenScheduled !== false || pausedPlans.length !== 0) {
+      return null
+    }
+  } else if (grantedAt === undefined || row.revision < 1 || revokedAt !== undefined) {
+    return null
+  }
+
+  return {
+    state: row.state,
+    alsoWhenScheduled: row.alsoWhenScheduled,
+    revision: row.revision,
+    ...(grantedAt !== undefined ? { grantedAt } : {}),
+    ...(revokedAt !== undefined ? { revokedAt } : {}),
+    pausedPlans
+  }
+}
+
+/** Strict fail-closed validator for `WorkAccountConsentSetInput`. */
+export function parseWorkAccountConsentSetInput(value: unknown): WorkAccountConsentSetInput | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null
+  }
+
+  const row = value as Record<string, unknown>
+  const keys = Object.keys(row)
+  const hasResume = Object.hasOwn(row, 'resumePlan')
+  const resumePlan = WORK_RELAY_PLANS.find(plan => plan === row.resumePlan)
+
+  if (
+    typeof row.alsoWhenScheduled !== 'boolean' ||
+    keys.length !== (hasResume ? 2 : 1) ||
+    !Object.hasOwn(row, 'alsoWhenScheduled') ||
+    (hasResume && row.resumePlan !== undefined && !resumePlan)
+  ) {
+    return null
+  }
+
+  return {
+    alsoWhenScheduled: row.alsoWhenScheduled,
+    ...(resumePlan ? { resumePlan } : {})
+  }
 }
 
 /** Main's check of what a renderer may ask. Anything else is refused, not trimmed. */
@@ -379,7 +500,15 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
 
     case 'readLocalPlans':
     case 'readPlanLabels':
+    case 'readAccountConsent':
+    case 'revokeAccountConsent':
       return keys.length === 1 ? { kind: row.kind } : null
+
+    case 'setAccountConsent': {
+      const input = keys.length === 2 ? parseWorkAccountConsentSetInput(row.input) : null
+
+      return input ? { kind: 'setAccountConsent', input } : null
+    }
 
     case 'openSettings': {
       const page = WORK_SETTINGS_PAGES.find(each => each === row.page)

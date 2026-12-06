@@ -165,6 +165,15 @@ const bridge: MatrixUiBridge = {
     readPlanConsent: plan => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readPlanConsent', ...(plan ? { plan } : {}) }),
     setPlanConsent: (consent, plan) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setPlanConsent', consent, ...(plan ? { plan } : {}) }),
     revokePlanConsent: plan => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'revokePlanConsent', ...(plan ? { plan } : {}) }),
+    readAccountConsent: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readAccountConsent' }),
+    setAccountConsent: input => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
+      kind: 'setAccountConsent',
+      input: {
+        alsoWhenScheduled: input.alsoWhenScheduled,
+        ...(input.resumePlan !== undefined ? { resumePlan: input.resumePlan } : {})
+      }
+    }),
+    revokeAccountConsent: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'revokeAccountConsent' }),
     subscribe: listener => {
       const receive = (_event: Electron.IpcRendererEvent, projection: MatrixWorkProjection | null) => listener(projection)
       ipcRenderer.on(MATRIX_WORK_IPC.changed, receive)

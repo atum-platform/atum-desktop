@@ -13,11 +13,26 @@ import {
 } from '../../../shared/first-run-pick'
 import type { MatrixCloudModelChoiceView } from '../../../shared/matrix-models'
 import type { MatrixSubscriptionsStatus } from '../../../shared/matrix-subscriptions'
-import type { MatrixWorkBridge, MatrixWorkProjection, WorkAgentPlans } from '../../../shared/matrix-work'
+import {
+  type MatrixWorkBridge,
+  type MatrixWorkProjection,
+  parseWorkAccountConsentRecord,
+  type WorkAccountConsentRecord,
+  type WorkAgentPlans
+} from '../../../shared/matrix-work'
 import { WORK_RELAY_PLANS, type WorkRelayPlan, type WorkRelaySelection } from '../../../shared/matrix-work-relay'
 
-import { captureFirstRunAccount, resetFirstRunAsk } from './first-run-controller'
-import { grantAccountPlanUse, resetAccountConnections } from './store'
+import { captureFirstRunAccount, resetFirstRunAsk, setFirstRunHasConnectedPlans } from './first-run-controller'
+import {
+  $workAccountConsent,
+  beginWorkAccountConsentRead,
+  captureWorkAccountConsentEpoch,
+  grantAccountPlanUse,
+  recordWorkAccountConsentError,
+  resetAccountConnections,
+  resetWorkAccountConsent,
+  syncWorkAccountConsentRecord
+} from './store'
 
 /**
  * First-run automatic pick (owner 2026-11-27): while the launch screen shows, read what this Mac already has, choose the
@@ -183,7 +198,7 @@ export function requestFirstRunRepick(): void {
 }
 
 export type FirstRunWorkBridge = Pick<MatrixWorkBridge, 'readPlanConsent' | 'setPlanConsent'> &
-  Partial<Pick<MatrixWorkBridge, 'readPlanLabels' | 'readAgentPlans' | 'selectRelay'>>
+  Partial<Pick<MatrixWorkBridge, 'readPlanLabels' | 'readAgentPlans' | 'selectRelay' | 'readAccountConsent' | 'setAccountConsent'>>
 
 let labelLookupVersion = 0
 
@@ -203,6 +218,12 @@ export async function loadFirstRunLabels(bridge: Partial<Pick<MatrixWorkBridge, 
     if (version === labelLookupVersion && workKey === workPlanKey($work.get())) {
       flagJustReady($firstRunLabels.get(), next)
       $firstRunLabels.set(next)
+      const readyPlans = WORK_RELAY_PLANS.filter(plan => {
+        const key = plan === 'opencode-go' ? 'opencode' : plan
+
+        return next[key]?.state === 'ready'
+      })
+      setFirstRunHasConnectedPlans(readyPlans.length > 0, readyPlans)
     }
 
     return next
@@ -279,6 +300,8 @@ function nativeFacts(plans: WorkAgentPlans | null, labels: FirstRunLabels): Firs
 async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
   accountGo: Promise<FirstRunFacts['opencodeGo']>, superseded: Promise<undefined>, current: () => boolean, retried: boolean): Promise<FirstRunPick> {
   const stopped = new Set<FirstRunProvider | WorkRelaySelection['plan']>()
+  let accountConsent: WorkAccountConsentRecord | undefined
+  let accountConsentLoaded = false
 
   for (;;) {
     if (!current()) {return { kind: 'atum' }}
@@ -292,6 +315,58 @@ async function resolvePick(work: FirstRunWorkBridge, input: FirstRunFacts,
     }
 
     try {
+      if (work.readAccountConsent) {
+        if (!accountConsentLoaded) {
+          const { epoch, readSeq } = beginWorkAccountConsentRead()
+          let rawAccount: unknown
+          try {
+            rawAccount = await Promise.race([work.readAccountConsent(), superseded])
+          } catch (readError) {
+            if (current()) {recordWorkAccountConsentError(readError, epoch)}
+            throw readError
+          }
+
+          if (!rawAccount || !current()) {return { kind: 'atum' }}
+
+          const parsed = parseWorkAccountConsentRecord(rawAccount)
+
+          if (!parsed) {
+            recordWorkAccountConsentError('work_consent_bad_reply', epoch)
+            throw new Error('work_consent_bad_reply')
+          }
+
+          const accepted = syncWorkAccountConsentRecord(parsed, { epoch, isWrite: false, readSeq })
+          const effective = accepted ?? (epoch === captureWorkAccountConsentEpoch() ? $workAccountConsent.get().record : null)
+
+          if (!effective) {
+            throw new Error('work_consent_stale')
+          }
+
+          accountConsent = effective
+          accountConsentLoaded = true
+        }
+
+        if (accountConsent!.state === 'on') {
+          if (!accountConsent!.pausedPlans.includes(pick.plan)) {
+            return pick
+          }
+
+          stopped.add(pick.plan)
+          continue
+        }
+
+        // Unattended auto-pick NEVER silently grants or re-grants account consent behind the user's
+        // back. Leave Work plans unselected so onboarding / 1-click consent prompts handle approval.
+        for (const plan of WORK_RELAY_PLANS) {stopped.add(plan)}
+        continue
+      }
+
+      // Legacy fallback when talking to an older bridge without account-level consent methods.
+      if ($workAccountConsent.get().record?.revokedAt !== undefined) {
+        for (const plan of WORK_RELAY_PLANS) {stopped.add(plan)}
+        continue
+      }
+
       const consent = await Promise.race([work.readPlanConsent(pick.plan), superseded])
 
       if (!consent || !current()) {return { kind: 'atum' }}
@@ -481,6 +556,10 @@ async function pass({ agents, work, writeSubscription }: FirstRunAutoPickDeps, s
         const saved = await work.selectRelay(agent.principal, pick.model, pick.plan, undefined, plans.selectionRevision)
 
         if (!sameAccount()) {break}
+        if (saved.needsConsent || saved.pendingSelection) {
+          if (agent === first) {return fallback()}
+          continue
+        }
         selectionSettled = true
         record = { ...record, auto: { ...record.auto, [agent.principal]: { kind: 'plan', plan: pick.plan, model: pick.model, revision: saved.revision } } }
         save()
@@ -536,6 +615,7 @@ export function resetFirstRunForTests(): void {
   $firstRunDecision.set(undefined)
   $firstRunAutoEnabled.set(true)
   $firstRunJustReady.set(new Set())
+  resetWorkAccountConsent()
   resetFirstRunAsk()
 }
 

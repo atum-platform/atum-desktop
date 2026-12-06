@@ -149,6 +149,7 @@ import type { MatrixWalletBridge, MatrixWalletState } from './matrix-wallet'
 import type { MatrixWindowAppearance, MatrixWindowFacts, MatrixWindowMode } from './matrix-window'
 import type { MatrixWindowFailureDiagnostic } from './matrix-window-failure'
 import type { MatrixWorkBridge } from './matrix-work'
+import type { WorkConsentRequiredAsk } from './matrix-work-consent-ask'
 import type { WorkRelayTurnChrome } from './matrix-work-relay'
 import type { MatrixWebPreviewOffer } from './matrix-workbench-preview'
 import type { GroupRecentTarget } from './room-participation/recent'
@@ -531,6 +532,9 @@ export interface MatrixMessage {
   /** The agent's once-per-conversation Google switch line (S2 `google_route_switched`): one quiet
    * line, shown the first time only (`matrixFoldSubscriptionFallbacks`). */
   googleSwitch?: MatrixGoogleRouteSwitch
+  /** The agent's structured Work consent prompt (`work_consent_required`): hidden from transcript
+   * bubbles and surfaced as native 1-click consent chrome in owner-private assistant DMs only. */
+  workConsentRequired?: WorkConsentRequiredAsk
   /** An interim remark of the agent (agent-turns/1.4 `io.atum.interim`): a real message, never the
    * answer. It marks nothing answered and does not stop the no-reply banner. */
   interim?: true

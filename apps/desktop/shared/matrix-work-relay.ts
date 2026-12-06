@@ -12,6 +12,14 @@ export function workRelayNoticePlan(notice: string | undefined): WorkRelayPlan |
   return WORK_RELAY_PLANS.find(plan => WORK_RELAY_PROVIDER[plan].notice === notice)
 }
 
+/** Pending relay selection waiting for explicit user consent before `work_selection_set` runs. */
+export interface WorkRelayPendingSelection {
+  principal: string
+  plan: WorkRelayPlan
+  model: string
+  effort?: WorkRelayEffort
+}
+
 /** `status.selection`: the agent's revisioned model selection. Null when the agent is on an Atum model. */
 export interface WorkRelaySelection {
   provider: 'atum-work'
@@ -25,6 +33,19 @@ export interface WorkRelaySelection {
   /** An explicitly selected Mac, when the platform has one. */
   deviceServiceId?: string
   revision: number
+  /**
+   * Present when account-level Work consent is off, paused for this plan, or could not be
+   * confirmed (never silently swallowed or auto-granted behind the user's back).
+   */
+  needsConsent?: true
+  /** Why consent is still needed before/after selecting this model, when `needsConsent` is true. */
+  consentProblem?: 'revoked' | 'plan_paused' | 'unavailable'
+  /**
+   * Present when the selection RPC was NOT saved yet because consent must be granted first
+   * (e.g., `opencode-go` or unconsented/paused account consent). After explicit consent, call
+   * `completePendingRelaySelection` (or `selectRelay`) with these fields to save it.
+   */
+  pendingSelection?: WorkRelayPendingSelection
 }
 
 /** Native options the Work relay can carry when advertised by a model. */
