@@ -3,11 +3,13 @@ import { type Locale, useI18n } from '@/i18n'
 /** The sign-in window's own words; "Continue with Google" lives in `t.dm`. */
 interface SignInCopy {
   tagline: string
+  /** Apple's own approved button title for each language (Sign in with Apple guidelines). */
+  continueWithApple: string
   continueWithEmail: string
   newHere: string
   createAccount: string
-  /** Under the Google button when the server takes no email sign-in: Google creates accounts too. */
-  newHereGoogle: string
+  /** Under the provider buttons when the server takes no email sign-in: Apple and Google create accounts too. */
+  newHereProvider: string
   /** On the chosen button before the browser has opened (the app checks the saved sign-in). */
   opening: string
   /** On the button the browser is open for, while the window waits. */
@@ -20,6 +22,7 @@ interface SignInCopy {
   createUnavailable: string
   timedOut: string
   /** A sign-in that did not finish, by the way that was tried; trying it again is right there. */
+  failedApple: string
   failedGoogle: string
   failedEmail: string
   failedCreate: string
@@ -53,16 +56,18 @@ interface SignInCopy {
 const copies: Record<Locale, SignInCopy> = {
   en: {
     tagline: 'One place to ask, and it gets done.',
+    continueWithApple: 'Continue with Apple',
     continueWithEmail: 'Continue with email',
     newHere: 'New to Atum?',
     createAccount: 'Create an account',
-    newHereGoogle: 'New to Atum? Continue with Google to create your account.',
+    newHereProvider: 'New to Atum? Continue with Apple or Google to create your account.',
     opening: 'Opening your browser…',
     waiting: 'Waiting for you to finish in your browser…',
     returning: 'Signing you in…',
-    passwordUnavailable: 'Email sign-in isn’t supported yet. Continue with Google for now.',
-    createUnavailable: 'Creating an account with email isn’t supported yet. Continue with Google to create one.',
+    passwordUnavailable: 'Email sign-in isn’t supported yet. Continue with Apple or Google for now.',
+    createUnavailable: 'Creating an account with email isn’t supported yet. Continue with Apple or Google to create one.',
     timedOut: 'Sign-in timed out. Choose a way in to start again.',
+    failedApple: 'Couldn’t sign in with Apple. Check your connection, then try again.',
     failedGoogle: 'Couldn’t sign in with Google. Check your connection, then try again.',
     failedEmail: 'Couldn’t sign in with email. Check your connection, then try again.',
     failedCreate: 'Couldn’t create your account. Check your connection, then try again.',
@@ -82,16 +87,18 @@ const copies: Record<Locale, SignInCopy> = {
   },
   vi: {
     tagline: 'Một nơi để hỏi, rồi mọi việc được hoàn thành.',
+    continueWithApple: 'Tiếp tục với Apple',
     continueWithEmail: 'Tiếp tục với email',
     newHere: 'Mới dùng Atum?',
     createAccount: 'Tạo tài khoản',
-    newHereGoogle: 'Mới dùng Atum? Tiếp tục với Google để tạo tài khoản.',
+    newHereProvider: 'Mới dùng Atum? Tiếp tục với Apple hoặc Google để tạo tài khoản.',
     opening: 'Đang mở trình duyệt…',
     waiting: 'Đang chờ bạn hoàn tất trong trình duyệt…',
     returning: 'Đang đăng nhập…',
-    passwordUnavailable: 'Hiện chưa hỗ trợ đăng nhập bằng email. Tạm thời bạn hãy tiếp tục với Google.',
-    createUnavailable: 'Hiện chưa hỗ trợ tạo tài khoản bằng email. Tạm thời bạn hãy tiếp tục với Google để tạo tài khoản.',
+    passwordUnavailable: 'Hiện chưa hỗ trợ đăng nhập bằng email. Tạm thời bạn hãy tiếp tục với Apple hoặc Google.',
+    createUnavailable: 'Hiện chưa hỗ trợ tạo tài khoản bằng email. Tạm thời bạn hãy tiếp tục với Apple hoặc Google để tạo tài khoản.',
     timedOut: 'Phiên đăng nhập đã hết thời gian. Hãy chọn một cách đăng nhập để bắt đầu lại.',
+    failedApple: 'Chưa đăng nhập được bằng Apple. Kiểm tra kết nối rồi thử lại.',
     failedGoogle: 'Chưa đăng nhập được bằng Google. Kiểm tra kết nối rồi thử lại.',
     failedEmail: 'Chưa đăng nhập được bằng email. Kiểm tra kết nối rồi thử lại.',
     failedCreate: 'Chưa tạo được tài khoản. Kiểm tra kết nối rồi thử lại.',
@@ -111,16 +118,18 @@ const copies: Record<Locale, SignInCopy> = {
   },
   ja: {
     tagline: 'ここで頼めば、あとは完了まで。',
+    continueWithApple: 'Appleで続ける',
     continueWithEmail: 'メールで続行',
     newHere: 'Atum は初めてですか？',
     createAccount: 'アカウントを作成',
-    newHereGoogle: 'Atum は初めてですか？Google で続行するとアカウントが作成されます。',
+    newHereProvider: 'Atum は初めてですか？Apple または Google で続行するとアカウントが作成されます。',
     opening: 'ブラウザを開いています…',
     waiting: 'ブラウザでの操作が終わるのを待っています…',
     returning: 'サインインしています…',
-    passwordUnavailable: 'メールでのログインはまだ利用できません。今は Google で続行してください。',
-    createUnavailable: 'メールでのアカウント作成はまだ利用できません。今は Google で続行してアカウントを作成してください。',
+    passwordUnavailable: 'メールでのログインはまだ利用できません。今は Apple または Google で続行してください。',
+    createUnavailable: 'メールでのアカウント作成はまだ利用できません。今は Apple または Google で続行してアカウントを作成してください。',
     timedOut: 'ログインがタイムアウトしました。続行する方法を選んで、もう一度始めてください。',
+    failedApple: 'Apple でログインできませんでした。接続を確認して、もう一度お試しください。',
     failedGoogle: 'Google でログインできませんでした。接続を確認して、もう一度お試しください。',
     failedEmail: 'メールでログインできませんでした。接続を確認して、もう一度お試しください。',
     failedCreate: 'アカウントを作成できませんでした。接続を確認して、もう一度お試しください。',
@@ -140,16 +149,18 @@ const copies: Record<Locale, SignInCopy> = {
   },
   zh: {
     tagline: '只需开口，事情就在这里完成。',
+    continueWithApple: '通过 Apple 继续',
     continueWithEmail: '使用邮箱继续',
     newHere: '第一次使用 Atum？',
     createAccount: '创建账号',
-    newHereGoogle: '第一次使用 Atum？使用 Google 继续即可创建账号。',
+    newHereProvider: '第一次使用 Atum？使用 Apple 或 Google 继续即可创建账号。',
     opening: '正在打开浏览器…',
     waiting: '正在等待你在浏览器中完成…',
     returning: '正在登录…',
-    passwordUnavailable: '邮箱登录暂未开放。请先使用 Google 继续。',
-    createUnavailable: '暂不支持用邮箱创建账号。请先使用 Google 继续来创建账号。',
+    passwordUnavailable: '邮箱登录暂未开放。请先使用 Apple 或 Google 继续。',
+    createUnavailable: '暂不支持用邮箱创建账号。请先使用 Apple 或 Google 继续来创建账号。',
     timedOut: '登录已超时。请选择一种方式重新开始。',
+    failedApple: '无法使用 Apple 登录。请检查连接后重试。',
     failedGoogle: '无法使用 Google 登录。请检查连接后重试。',
     failedEmail: '无法使用邮箱登录。请检查连接后重试。',
     failedCreate: '无法创建账号。请检查连接后重试。',
@@ -169,16 +180,18 @@ const copies: Record<Locale, SignInCopy> = {
   },
   'zh-hant': {
     tagline: '只要開口，事情就在這裡完成。',
+    continueWithApple: '透過 Apple 繼續',
     continueWithEmail: '使用電子郵件繼續',
     newHere: '第一次使用 Atum？',
     createAccount: '建立帳號',
-    newHereGoogle: '第一次使用 Atum？使用 Google 繼續即可建立帳號。',
+    newHereProvider: '第一次使用 Atum？使用 Apple 或 Google 繼續即可建立帳號。',
     opening: '正在開啟瀏覽器…',
     waiting: '正在等待你在瀏覽器中完成…',
     returning: '正在登入…',
-    passwordUnavailable: '電子郵件登入尚未開放。請先使用 Google 繼續。',
-    createUnavailable: '暫不支援用電子郵件建立帳號。請先使用 Google 繼續來建立帳號。',
+    passwordUnavailable: '電子郵件登入尚未開放。請先使用 Apple 或 Google 繼續。',
+    createUnavailable: '暫不支援用電子郵件建立帳號。請先使用 Apple 或 Google 繼續來建立帳號。',
     timedOut: '登入已逾時。請選擇一種方式重新開始。',
+    failedApple: '無法使用 Apple 登入。請檢查連線後再試一次。',
     failedGoogle: '無法使用 Google 登入。請檢查連線後再試一次。',
     failedEmail: '無法使用電子郵件登入。請檢查連線後再試一次。',
     failedCreate: '無法建立帳號。請檢查連線後再試一次。',
