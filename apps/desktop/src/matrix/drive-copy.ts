@@ -112,6 +112,8 @@ interface DriveCopy {
     tooLarge: string
     tooMany: string
     failed: string
+    /** The person opened another folder while the drop or paste was being read: nothing was added. */
+    moved: string
     skipped: string
     pastedImage: string
   }
@@ -283,6 +285,7 @@ export const matrixDriveCopy: Record<Locale, DriveCopy> = {
       tooLarge: 'That’s too much to add at once. Drop up to 100 MB, with no file over 50 MB.',
       tooMany: 'That’s too many items to add at once. Drop up to 100 files.',
       failed: 'Couldn’t add those files to Drive. Try again.',
+      moved: 'You opened another folder before those files were ready, so nothing was added. Drop them again here.',
       skipped: '{count} hidden or unsupported items were left out.',
       pastedImage: 'Pasted image'
     },
@@ -522,6 +525,7 @@ export const matrixDriveCopy: Record<Locale, DriveCopy> = {
       tooLarge: 'Quá nhiều dữ liệu để thêm cùng lúc. Mỗi lần tối đa 100 MB, mỗi tệp không quá 50 MB.',
       tooMany: 'Quá nhiều mục để thêm cùng lúc. Mỗi lần tối đa 100 tệp.',
       failed: 'Chưa thêm được các tệp này vào Drive. Hãy thử lại.',
+      moved: 'Bạn đã mở thư mục khác trước khi các tệp sẵn sàng nên chưa thêm gì. Hãy thả lại ở đây.',
       skipped: 'Đã bỏ qua {count} mục ẩn hoặc không được hỗ trợ.',
       pastedImage: 'Ảnh đã dán'
     },
@@ -761,6 +765,7 @@ export const matrixDriveCopy: Record<Locale, DriveCopy> = {
       tooLarge: '一度に追加できる量を超えています。合計 100 MB まで、1 ファイル 50 MB までです。',
       tooMany: '一度に追加できる項目数を超えています。100 ファイルまでです。',
       failed: 'Drive に追加できませんでした。もう一度お試しください。',
+      moved: 'ファイルの準備が終わる前に別のフォルダを開いたため、何も追加していません。ここにもう一度ドロップしてください。',
       skipped: '隠しファイルや対応していない項目 {count} 件を除外しました。',
       pastedImage: 'ペーストした画像'
     },
@@ -1008,6 +1013,7 @@ export const matrixDriveCopy: Record<Locale, DriveCopy> = {
       tooLarge: '一次添加的内容过多。每次最多 100 MB，单个文件不超过 50 MB。',
       tooMany: '一次添加的项目过多。每次最多 100 个文件。',
       failed: '未能将这些文件添加到 Drive，请重试。',
+      moved: '文件准备好之前你打开了另一个文件夹，因此未添加任何内容。请在这里重新拖放。',
       skipped: '已略过 {count} 个隐藏或不支持的项目。',
       pastedImage: '粘贴的图片'
     },
@@ -1240,6 +1246,7 @@ export const matrixDriveCopy: Record<Locale, DriveCopy> = {
       tooLarge: '一次加入的內容過多。每次最多 100 MB，單一檔案不超過 50 MB。',
       tooMany: '一次加入的項目過多。每次最多 100 個檔案。',
       failed: '未能將這些檔案加入 Drive，請重試。',
+      moved: '檔案準備好之前你開啟了另一個檔案夾，因此未加入任何內容。請在這裡重新拖放。',
       skipped: '已略過 {count} 個隱藏或不支援的項目。',
       pastedImage: '貼上的圖片'
     },

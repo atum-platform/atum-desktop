@@ -19197,6 +19197,8 @@ async function start() {
     engine: driveEngine,
     store: new EncryptedStore(path.join(app.getPath('userData'), 'drive.json'), safeStorage),
     userData: app.getPath('userData'),
+    // Drops and pastes write through the native helper's pinned directory descriptors.
+    python: () => runtime?.python,
     chooseUpload: async kind => {
       if (!ui || ui.isDestroyed()) {
         return undefined

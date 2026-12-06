@@ -12,6 +12,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs'
 import type * as NodeFs from 'node:fs'
@@ -35,6 +36,7 @@ import {
 } from './drive'
 import { MATRIX_DRIVE_CHAIN_WAIT_MS } from './drive-chain'
 import { MatrixDriveImport } from './drive-import'
+import { executeNativeDriveImport, type NativeDriveImportInput } from './drive-import-native'
 
 // A path replaced by another directory between two of the checks on it is made real here: the hook
 // runs just before the real `realpathSync` answers, on the path the test names.
@@ -73,6 +75,7 @@ function fixture(
       refused: string | undefined,
       owner: { issuer: string; subject: string }
     ) => Promise<{ accessToken: string; expiresAt?: number } | null>
+    python?: () => string | undefined
   } = () => ({})
 ) {
   const home = realpathSync(mkdtempSync(path.join(tmpdir(), 'atum-drive-test-')))
@@ -117,6 +120,7 @@ function fixture(
     changed: vi.fn(),
     spawn: vi.fn(() => child as unknown as ChildProcessWithoutNullStreams),
     log: vi.fn(),
+    python: () => dropPython,
     ...extra(home)
   }
 
@@ -3336,10 +3340,13 @@ it.skipIf(!process.env.ATUM_BENCH_DRIVE_LIST)('measures a warm 500-file local di
   process.stdout.write(`Directory read median ms ${samples.slice(3).toSorted((a, b) => a - b)[7]}\n`)
 })
 
+const dropPython = process.env.WORK_DOCX_PYTHON ?? 'python3'
+
 it('drop and paste write bytes under the open folder or a listed folder row, never over what is there', async () => {
   const f = fixture()
-  await f.enrolled()
+  const first = await f.enrolled()
   const bytes = (text: string) => new TextEncoder().encode(text)
+  const open = (view: { folderId?: string }) => ({ openFolderId: view.folderId! })
   mkdirSync(path.join(f.root, 'Trip'))
   mkdirSync(path.join(f.root, 'Docs'))
   writeFileSync(path.join(f.root, 'Docs', 'plan.txt'), 'kept')
@@ -3352,7 +3359,7 @@ it('drop and paste write bytes under the open folder or a listed folder row, nev
     { pathSegments: ['Trip', 'Day 1', 'a.jpg'], bytes: bytes('a') },
     { pathSegments: ['Trip', 'Day 1', 'a.jpg'], bytes: bytes('a again') },
     { pathSegments: ['Trip', 'b.jpg'], bytes: bytes('b') }
-  ])
+  ], open(first))
 
   expect(readFileSync(path.join(f.root, 'notes.txt'), 'utf8')).toBe('kept')
   expect(readFileSync(path.join(f.root, 'notes 2.txt'), 'utf8')).toBe('new')
@@ -3362,29 +3369,56 @@ it('drop and paste write bytes under the open folder or a listed folder row, nev
   expect(readFileSync(path.join(f.root, 'Trip 2', 'b.jpg'), 'utf8')).toBe('b')
   expect(view.rows.map(row => row.name)).toEqual(expect.arrayContaining(['notes 2.txt', 'Trip 2']))
   expect(JSON.stringify(view)).not.toContain(f.root)
+  expect(view.folderId).toBe(first.folderId)
 
   // Onto a folder row by its opaque id, while the open folder stays the root.
   const docs = view.rows.find(row => row.name === 'Docs')!
-  const after = await f.drive.uploadItems([{ pathSegments: ['plan.txt'], bytes: bytes('dropped') }], docs.id)
+  const after = await f.drive.uploadItems([{ pathSegments: ['plan.txt'], bytes: bytes('dropped') }], { targetFolderId: docs.id })
   expect(readFileSync(path.join(f.root, 'Docs', 'plan.txt'), 'utf8')).toBe('kept')
   expect(readFileSync(path.join(f.root, 'Docs', 'plan 2.txt'), 'utf8')).toBe('dropped')
   expect(after.canGoBack).toBe(false)
 
-  // Inside an entered folder, the open folder is the default target.
+  // Inside an entered folder, the open folder is the default target, under a new opaque folder id.
   const entered = await f.drive.enter(after.rows.find(row => row.name === 'Docs')!.id)
-  const inside = await f.drive.uploadItems([{ pathSegments: ['Pasted image.png'], bytes: bytes('png') }])
+  expect(entered.folderId).toMatch(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u)
+  expect(entered.folderId).not.toBe(first.folderId)
+  const inside = await f.drive.uploadItems([{ pathSegments: ['Pasted image.png'], bytes: bytes('png') }], open(entered))
   expect(entered.folderLabel).toBe('Docs')
   expect(inside.rows.map(row => row.name)).toContain('Pasted image.png')
   expect(existsSync(path.join(f.root, 'Docs', 'Pasted image.png'))).toBe(true)
 
   // A file row, an unknown id or a bad shape is refused before anything is written.
   const file = inside.rows.find(row => row.name === 'plan.txt')!
-  await expect(f.drive.uploadItems([{ pathSegments: ['x.txt'], bytes: bytes('x') }], file.id)).rejects.toThrow('unavailable')
-  await expect(f.drive.uploadItems([{ pathSegments: ['x.txt'], bytes: bytes('x') }], '00000000-0000-4000-8000-0000000000aa')).rejects.toThrow('unavailable')
-  await expect(f.drive.uploadItems([{ pathSegments: ['..', 'x.txt'], bytes: bytes('x') }])).rejects.toThrow('request_invalid')
-  await expect(f.drive.uploadItems([{ pathSegments: ['big.bin'], bytes: new Uint8Array(50 * 1024 * 1024 + 1) }])).rejects.toThrow('upload_too_large')
+  await expect(f.drive.uploadItems([{ pathSegments: ['x.txt'], bytes: bytes('x') }], { targetFolderId: file.id })).rejects.toThrow('unavailable')
+  await expect(f.drive.uploadItems([{ pathSegments: ['x.txt'], bytes: bytes('x') }], { targetFolderId: '00000000-0000-4000-8000-0000000000aa' })).rejects.toThrow('unavailable')
+  await expect(f.drive.uploadItems([{ pathSegments: ['..', 'x.txt'], bytes: bytes('x') }], open(inside))).rejects.toThrow('request_invalid')
+  await expect(f.drive.uploadItems([{ pathSegments: ['big.bin'], bytes: new Uint8Array(50 * 1024 * 1024 + 1) }], open(inside))).rejects.toThrow('upload_too_large')
   expect(existsSync(path.join(f.root, 'Docs', 'x.txt'))).toBe(false)
   expect(existsSync(path.join(f.root, 'x.txt'))).toBe(false)
+})
+
+it('a drop or paste read while the person opened another folder is refused, never written into the new folder', async () => {
+  const f = fixture()
+  const atRoot = await f.enrolled()
+  mkdirSync(path.join(f.root, 'Docs'))
+  const listed = await f.drive.read()
+
+  // The window captured the root's folder id at the drop; the person then opened Docs before it was read.
+  const entered = await f.drive.enter(listed.rows.find(row => row.name === 'Docs')!.id)
+  await expect(
+    f.drive.uploadItems([{ pathSegments: ['late.txt'], bytes: new Uint8Array([1]) }], { openFolderId: atRoot.folderId! })
+  ).rejects.toThrow('matrix_drive_folder_changed')
+  expect(existsSync(path.join(f.root, 'Docs', 'late.txt'))).toBe(false)
+  expect(existsSync(path.join(f.root, 'late.txt'))).toBe(false)
+
+  // Back at the root is a new folder id too: the old one never becomes valid again.
+  const back = await f.drive.back()
+  expect(back.folderId).not.toBe(atRoot.folderId)
+  expect(back.folderId).not.toBe(entered.folderId)
+  await expect(
+    f.drive.uploadItems([{ pathSegments: ['late.txt'], bytes: new Uint8Array([1]) }], { openFolderId: atRoot.folderId! })
+  ).rejects.toThrow('matrix_drive_folder_changed')
+  expect(existsSync(path.join(f.root, 'late.txt'))).toBe(false)
 })
 
 it('drop never follows a link out of Drive: a linked folder row or a linked existing file is not written through', async () => {
@@ -3401,18 +3435,162 @@ it('drop never follows a link out of Drive: a linked folder row or a linked exis
 
   // A linked folder is never a listed folder row; a linked file's name is simply taken.
   expect(view.rows.find(row => row.name === 'Linked')?.kind).not.toBe('folder')
-  await f.drive.uploadItems([{ pathSegments: ['secret.txt'], bytes: new TextEncoder().encode('dropped') }])
+  await f.drive.uploadItems([{ pathSegments: ['secret.txt'], bytes: new TextEncoder().encode('dropped') }], { openFolderId: view.folderId! })
   expect(readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside')
   expect(readFileSync(path.join(f.root, 'secret 2.txt'), 'utf8')).toBe('dropped')
 
   // A listed folder swapped for a link after listing is refused.
   rmSync(path.join(f.root, 'Real'), { recursive: true })
   symlinkSync(outside, path.join(f.root, 'Real'))
-  await expect(f.drive.uploadItems([{ pathSegments: ['x.txt'], bytes: new Uint8Array([1]) }], real.id)).rejects.toThrow('unavailable')
+  await expect(f.drive.uploadItems([{ pathSegments: ['x.txt'], bytes: new Uint8Array([1]) }], { targetFolderId: real.id })).rejects.toThrow('unavailable')
   expect(readdirSync(outside)).toEqual(['secret.txt'])
 
   // Withdrawn custody: no write at all.
   f.changeOwner()
-  await expect(f.drive.uploadItems([{ pathSegments: ['y.txt'], bytes: new Uint8Array([1]) }])).rejects.toThrow()
+  await expect(f.drive.uploadItems([{ pathSegments: ['y.txt'], bytes: new Uint8Array([1]) }], { openFolderId: view.folderId! })).rejects.toThrow()
   expect(existsSync(path.join(f.root, 'y.txt'))).toBe(false)
+})
+
+it('without the native helper a drop is refused before anything is written', async () => {
+  const f = fixture(() => ({ python: () => undefined }))
+  const view = await f.enrolled()
+  await expect(f.drive.uploadItems([{ pathSegments: ['a.txt'], bytes: new Uint8Array([1]) }], { openFolderId: view.folderId! })).rejects.toThrow('matrix_drive_file_unavailable')
+  expect(existsSync(path.join(f.root, 'a.txt'))).toBe(false)
+})
+
+/** The native helper directly, with its folder pinned as main pins it; `between(n)` runs, as main's
+ * per-item recheck does, just before item `n` is written, so a test can swap folders mid-drop. */
+function nativeDrop(root: string, folder: string[], items: { pathSegments: string[]; text: string }[], between: (index: number) => void = () => {}) {
+  const rootStat = lstatSync(root)
+  const folderStat = lstatSync(path.join(root, ...folder))
+  const payload = items.map(item => new TextEncoder().encode(item.text))
+  let asked = 0
+
+  const input: NativeDriveImportInput = {
+    mode: 'drop-place',
+    home: root,
+    target: { root, dev: rootStat.dev, ino: rootStat.ino, ownerKey: 'test' },
+    drop: {
+      folder,
+      folderIdentity: [folderStat.dev, folderStat.ino],
+      items: items.map((item, index) => ({ pathSegments: item.pathSegments, size: payload[index]!.byteLength }))
+    }
+  }
+
+  return executeNativeDriveImport(dropPython, input, undefined, () => {
+    between(asked++)
+
+    return true
+  }, undefined, payload)
+}
+
+function dropRoots() {
+  const home = realpathSync(mkdtempSync(path.join(tmpdir(), 'atum-drive-drop-')))
+  fixtures.push(home)
+  const root = path.join(home, 'Drive')
+  const outside = path.join(home, 'outside')
+  mkdirSync(root)
+  mkdirSync(outside)
+
+  return { root, outside }
+}
+
+it('native drop: a nested folder swapped for a link mid-drop is refused, never written through', async () => {
+  const { root, outside } = dropRoots()
+
+  const reply = await nativeDrop(root, [], [
+    { pathSegments: ['Trip', 'Day 1', 'a.jpg'], text: 'a' },
+    { pathSegments: ['Trip', 'Day 1', 'b.jpg'], text: 'b' }
+  ], index => {
+    if (index === 1) {
+      // After the first file, "Day 1" (which already exists) becomes a link out of Drive.
+      renameSync(path.join(root, 'Trip', 'Day 1'), path.join(root, 'Trip', 'Day 1 moved'))
+      symlinkSync(outside, path.join(root, 'Trip', 'Day 1'))
+    }
+  })
+
+  expect(reply).toMatchObject({ state: 'refused', added: 1 })
+  expect(readdirSync(outside)).toEqual([])
+  expect(readFileSync(path.join(root, 'Trip', 'Day 1 moved', 'a.jpg'), 'utf8')).toBe('a')
+})
+
+it('native drop: a parent swapped for a link mid-drop keeps writing into the pinned real folder inside Drive', async () => {
+  const { root, outside } = dropRoots()
+
+  const reply = await nativeDrop(root, [], [
+    { pathSegments: ['Trip', 'a.jpg'], text: 'a' },
+    { pathSegments: ['Trip', 'Day 1', 'b.jpg'], text: 'b' }
+  ], index => {
+    if (index === 1) {
+      renameSync(path.join(root, 'Trip'), path.join(root, 'Trip moved'))
+      symlinkSync(outside, path.join(root, 'Trip'))
+    }
+  })
+
+  expect(reply).toMatchObject({ state: 'completed', added: 2 })
+  expect(readdirSync(outside)).toEqual([])
+  expect(readFileSync(path.join(root, 'Trip moved', 'Day 1', 'b.jpg'), 'utf8')).toBe('b')
+})
+
+it('native drop: a file name taken by a link mid-drop is skipped for the next free name, never written through', async () => {
+  const { root, outside } = dropRoots()
+  writeFileSync(path.join(outside, 'secret.txt'), 'outside')
+
+  const reply = await nativeDrop(root, [], [
+    { pathSegments: ['first.txt'], text: '1' },
+    { pathSegments: ['secret.txt'], text: 'dropped' }
+  ], index => {
+    if (index === 1) {
+      symlinkSync(path.join(outside, 'secret.txt'), path.join(root, 'secret.txt'))
+    }
+  })
+
+  expect(reply).toMatchObject({ state: 'completed', added: 2 })
+  expect(readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside')
+  expect(readFileSync(path.join(root, 'secret 2.txt'), 'utf8')).toBe('dropped')
+})
+
+it('native drop: the destination swapped after main pinned it (for a link, or another folder) is refused', async () => {
+  const { root, outside } = dropRoots()
+  mkdirSync(path.join(root, 'Docs'))
+  const rootStat = lstatSync(root)
+  const docs = lstatSync(path.join(root, 'Docs'))
+
+  const run = () =>
+    executeNativeDriveImport(dropPython, {
+      mode: 'drop-place',
+      home: root,
+      target: { root, dev: rootStat.dev, ino: rootStat.ino, ownerKey: 'test' },
+      drop: { folder: ['Docs'], folderIdentity: [docs.dev, docs.ino], items: [{ pathSegments: ['x.txt'], size: 1 }] }
+    }, undefined, () => true, undefined, [new Uint8Array([1])])
+
+  renameSync(path.join(root, 'Docs'), path.join(root, 'Docs pinned'))
+  symlinkSync(outside, path.join(root, 'Docs'))
+  expect(await run()).toMatchObject({ state: 'refused', added: 0 })
+
+  unlinkSync(path.join(root, 'Docs'))
+  mkdirSync(path.join(root, 'Docs'))
+  expect(await run()).toMatchObject({ state: 'changed', added: 0 })
+  expect(readdirSync(outside)).toEqual([])
+  expect(readdirSync(path.join(root, 'Docs'))).toEqual([])
+  expect(readdirSync(path.join(root, 'Docs pinned'))).toEqual([])
+})
+
+it('native drop: a recheck that no longer holds stops before the next write', async () => {
+  const { root } = dropRoots()
+  const rootStat = lstatSync(root)
+
+  const reply = await executeNativeDriveImport(dropPython, {
+    mode: 'drop-place',
+    home: root,
+    target: { root, dev: rootStat.dev, ino: rootStat.ino, ownerKey: 'test' },
+    drop: { folder: [], folderIdentity: [rootStat.dev, rootStat.ino], items: [{ pathSegments: ['a.txt'], size: 1 }, { pathSegments: ['b.txt'], size: 1 }] }
+  }, undefined, (() => {
+    let calls = 0
+
+    return () => calls++ === 0
+  })(), undefined, [new Uint8Array([1]), new Uint8Array([2])])
+
+  expect(reply).toMatchObject({ state: 'cancelled', added: 1 })
+  expect(readdirSync(root)).toEqual(['a.txt'])
 })

@@ -57,6 +57,7 @@ import {
   matrixDriveRootEnrolled,
   openMatrixDriveMarker
 } from './drive-folder'
+import { executeNativeDriveImport } from './drive-import-native'
 import { searchDriveNames } from './drive-search'
 import { isDrivePathVisible } from './drive-visibility'
 
@@ -332,7 +333,21 @@ export class MatrixDrive {
   private offlineTimer?: ReturnType<typeof setTimeout>
   private problem?: MatrixDriveProblem
   private binding?: Binding
-  private folder = ''
+  private openFolder = ''
+  /** Opaque name for the open folder as the window sees it (`view.folderId`): a new one whenever the
+   * open folder changes, so a drop or paste read while the person moved on is refused, not misplaced. */
+  private folderToken = randomUUID()
+
+  private get folder(): string {
+    return this.openFolder
+  }
+
+  private set folder(folder: string) {
+    if (folder !== this.openFolder) {
+      this.openFolder = folder
+      this.folderToken = randomUUID()
+    }
+  }
   private rows = new Map<string, Row>()
   private searchRows = new Map<string, Row>()
   private searchRequest?: { id: string; controller: AbortController }
@@ -431,6 +446,9 @@ export class MatrixDrive {
       openPath(file: string): Promise<string>
       /** The folder panel's Share: the system share menu over a folder main resolved (never a window path). */
       shareFolder?(folder: string): void
+      /** The owned stdlib Python that runs the native fd-relative helper (drops and pastes); absent
+       * refuses them. */
+      python?(): string | undefined
       /** Native PDF views are main-owned and must end with their Drive lease. */
       closeNativePreview?(token: string): void
       changed(view: MatrixDriveView): void
@@ -1443,6 +1461,7 @@ export class MatrixDrive {
       rootLabel: this.binding ? path.basename(this.binding.root) : undefined,
       rootLocation: this.binding ? matrixDriveFolderLocation(this.binding.root) : undefined,
       folderLabel: this.folder ? path.basename(this.folder) : undefined,
+      folderId: this.folderToken,
       canGoBack: Boolean(this.folder),
       // The engine state is presentation-only here. A verified enrolled root remains a usable
       // local cache while its sync process reconnects, asks to sign in, or reports an error.
@@ -1971,6 +1990,7 @@ export class MatrixDrive {
         rows: listingRows,
         truncated: visible.length > 500,
         folderLabel: this.folder ? path.basename(this.folder) : undefined,
+        folderId: this.folderToken,
         canGoBack: Boolean(this.folder)
       }
       this.options.changed(this.view)
@@ -3825,92 +3845,101 @@ export class MatrixDrive {
     return this.read()
   }
 
-  /** Dropped or pasted bytes, into the open folder or into one listed folder row (by its opaque id, as
-   * `enter`). The window names items only by plain segments; main allocates every top name with
-   * `freeName`, creates each dropped folder fresh, and writes with `wx`: nothing there is overwritten
-   * and no write leaves the checked folder. Drive's sync takes it from there. */
-  async uploadItems(value: unknown, targetFolderId?: string): Promise<MatrixDriveView> {
+  /** Dropped or pasted bytes, into the open folder (by the opaque `folderId` the window was showing when
+   * the drop or paste happened) or into one listed folder row (by its opaque id, as `enter`). The window
+   * names items only by plain segments. Main pins the destination by identity here, and the native
+   * helper writes every byte through a directory descriptor walked from the bound root without
+   * following a link: each dropped folder is created fresh, an existing nested folder counts only as
+   * a real folder, and every file is created exclusively under the next free name. Nothing is
+   * overwritten and no write leaves the pinned folder. Drive's sync takes it from there. */
+  async uploadItems(
+    value: unknown,
+    destination: { openFolderId: string } | { targetFolderId: string }
+  ): Promise<MatrixDriveView> {
     this.activate()
     const items = parseDriveUploadItems(value)
-    const folder = targetFolderId === undefined ? await this.openFolderPath() : await this.folderRowPath(targetFolderId)
-    // A dropped folder's own name, once per drop: its children all land under the one fresh folder.
-    const tops = new Map<string, string>()
+    const python = this.options.python?.()
+    const target = this.importTarget()
 
-    for (const { pathSegments, bytes } of items) {
-      let directory = folder
-
-      if (pathSegments.length > 1) {
-        const dropped = pathSegments[0]!
-        let top = tops.get(dropped)
-
-        if (top === undefined) {
-          top = await this.freeName(folder, dropped)
-          // Not recursive: a name taken since `freeName` looked fails here instead of being reused.
-          await mkdir(path.join(folder, top))
-          tops.set(dropped, top)
-        }
-
-        directory = path.join(folder, top)
-
-        for (const segment of pathSegments.slice(1, -1)) {
-          directory = path.join(directory, segment)
-
-          try {
-            await mkdir(directory)
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-              throw error
-            }
-          }
-        }
-
-        // Every segment is a plain name under the real folder, so its real path is itself: a link
-        // anywhere on the way makes it differ.
-        const stat = await lstat(directory)
-
-        if (!stat.isDirectory() || (await realpath(directory)) !== directory) {
-          throw new Error('matrix_drive_file_unavailable')
-        }
-      }
-
-      await this.writeNewFile(directory, pathSegments.at(-1)!, bytes)
+    if (!python || !target) {
+      throw new Error('matrix_drive_file_unavailable')
     }
 
-    return this.read()
+    const folder =
+      'openFolderId' in destination
+        ? await this.openFolderPin(destination.openFolderId, target.root)
+        : this.folderRowPin(destination.targetFolderId, target.root)
+
+    const reply = await executeNativeDriveImport(
+      python,
+      {
+        mode: 'drop-place',
+        home: this.options.userData,
+        target,
+        drop: {
+          folder: folder.parts,
+          folderIdentity: folder.identity,
+          items: items.map(({ pathSegments, bytes }) => ({ pathSegments, size: bytes.byteLength }))
+        }
+      },
+      undefined,
+      () => {
+        const current = this.importTarget()
+
+        return Boolean(
+          current &&
+            current.root === target.root &&
+            current.dev === target.dev &&
+            current.ino === target.ino &&
+            current.ownerKey === target.ownerKey
+        )
+      },
+      undefined,
+      items.map(item => item.bytes)
+    )
+
+    if (reply.state === 'completed') {
+      return this.read()
+    }
+
+    // Some of the drop may already be written: list again, then say why the rest wasn't.
+    await this.read().catch(() => {})
+
+    throw new Error(reply.state === 'changed' ? 'matrix_drive_folder_changed' : 'matrix_drive_file_unavailable')
   }
 
-  /** `name` in `directory`, else the next free `name 2.ext`: `wx` never follows or replaces what is there. */
-  private async writeNewFile(directory: string, name: string, bytes: Uint8Array): Promise<void> {
-    try {
-      await writeFile(path.join(directory, name), bytes, { flag: 'wx' })
-
-      return
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        throw error
-      }
+  /** The open folder, only while it is still the one the window showed at the drop or paste: a person
+   * who moved to another folder meanwhile never has the files land there instead. */
+  private async openFolderPin(token: string, root: string): Promise<{ parts: string[]; identity: [number, number] }> {
+    if (token !== this.folderToken) {
+      throw new Error('matrix_drive_folder_changed')
     }
 
-    const parsed = path.parse(name)
-    await writeFile(path.join(directory, await this.freeName(directory, parsed.name, parsed.ext)), bytes, { flag: 'wx' })
+    const folder = this.folder
+
+    if (folder && !isDrivePathVisible(folder, true)) {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    const stat = await lstat(path.join(root, folder))
+
+    if (!stat.isDirectory() || token !== this.folderToken) {
+      throw new Error(token !== this.folderToken ? 'matrix_drive_folder_changed' : 'matrix_drive_file_unavailable')
+    }
+
+    return { parts: folder ? folder.split(path.sep) : [], identity: [stat.dev, stat.ino] }
   }
 
   /** A listed folder row, by its opaque id, as `enter` resolves it: real, visible and inside Drive's root. */
-  private async folderRowPath(id: string): Promise<string> {
+  private folderRowPin(id: string, root: string): { parts: string[]; identity: [number, number] } {
     const row = this.resolve(id)
-    const root = this.requiredLocalBrowseRoot()
+    const relative = path.relative(root, row.path)
 
-    if (row.kind !== 'folder' || !isDrivePathVisible(path.relative(root, row.path), true)) {
+    if (row.kind !== 'folder' || !relative || !isDrivePathVisible(relative, true)) {
       throw new Error('matrix_drive_file_unavailable')
     }
 
-    const [realRoot, realFolder] = await Promise.all([realpath(root), realpath(row.path)])
-
-    if (!realFolder.startsWith(realRoot + path.sep)) {
-      throw new Error('matrix_drive_file_unavailable')
-    }
-
-    return realFolder
+    return { parts: relative.split(path.sep), identity: [row.dev, row.ino] }
   }
 
   /** Share from Drive's folder panel: the open folder, resolved here, handed to the system share menu. */
@@ -3963,9 +3992,17 @@ export function parseDriveUploadItems(value: unknown): MatrixDriveUploadItem[] {
 
   const files = new Set<string>()
   const folders = new Set<string>()
+  const items: MatrixDriveUploadItem[] = []
   let total = 0
 
-  const items = value.map((item: unknown): MatrixDriveUploadItem => {
+  // Indexed loops, never map/every: a hole in a sparse array is refused instead of skipped.
+  for (let index = 0; index < value.length; index++) {
+    if (!(index in value)) {
+      throw new Error('matrix_drive_request_invalid')
+    }
+
+    const item: unknown = value[index]
+
     if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join(',') !== 'bytes,pathSegments') {
       throw new Error('matrix_drive_request_invalid')
     }
@@ -3976,10 +4013,21 @@ export function parseDriveUploadItems(value: unknown): MatrixDriveUploadItem[] {
       !Array.isArray(pathSegments) ||
       pathSegments.length === 0 ||
       pathSegments.length > MATRIX_DRIVE_UPLOAD_LIMITS.depth ||
-      !pathSegments.every(validDriveUploadSegment) ||
       !(bytes instanceof Uint8Array)
     ) {
       throw new Error('matrix_drive_request_invalid')
+    }
+
+    const segments: string[] = []
+
+    for (let part = 0; part < pathSegments.length; part++) {
+      const segment: unknown = pathSegments[part]
+
+      if (!(part in pathSegments) || !validDriveUploadSegment(segment)) {
+        throw new Error('matrix_drive_request_invalid')
+      }
+
+      segments.push(segment)
     }
 
     if (bytes.byteLength > MATRIX_DRIVE_UPLOAD_LIMITS.fileBytes) {
@@ -3993,16 +4041,16 @@ export function parseDriveUploadItems(value: unknown): MatrixDriveUploadItem[] {
     }
 
     // A top-level file and a dropped folder never meet: each top name is allocated fresh.
-    if (pathSegments.length > 1) {
-      files.add(pathSegments.join('/'))
+    if (segments.length > 1) {
+      files.add(segments.join('/'))
     }
 
-    for (let end = 1; end < pathSegments.length; end++) {
-      folders.add(pathSegments.slice(0, end).join('/'))
+    for (let end = 1; end < segments.length; end++) {
+      folders.add(segments.slice(0, end).join('/'))
     }
 
-    return { pathSegments: [...pathSegments], bytes }
-  })
+    items.push({ pathSegments: segments, bytes })
+  }
 
   if ([...files].some(file => folders.has(file))) {
     throw new Error('matrix_drive_request_invalid')

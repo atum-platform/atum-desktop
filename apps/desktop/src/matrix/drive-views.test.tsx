@@ -352,8 +352,8 @@ it('drops onto a folder row in the column and gallery views by its opaque id, hi
   for (const layout of ['column', 'gallery'] as const) {
     setMatrixDriveLayout(layout)
     const { bridge } = treeBridge(TREE)
-    const uploadItems = vi.fn(async () => ({ ...(await bridge.read()), canBrowseLocally: true }))
-    const read = async () => ({ ...(await bridge.read()), canBrowseLocally: true })
+    const uploadItems = vi.fn(async () => ({ ...(await bridge.read()), canBrowseLocally: true, folderId: 'root-folder' }))
+    const read = async () => ({ ...(await bridge.read()), canBrowseLocally: true, folderId: 'root-folder' })
     renderDrive({ ...bridge, read, uploadItems })
 
     const docs = await screen.findByRole('option', { name: 'Docs' })
@@ -365,7 +365,7 @@ it('drops onto a folder row in the column and gallery views by its opaque id, hi
     expect(id).toMatch(/Docs/)
     fireEvent.drop(docs, { dataTransfer: transfer })
     await waitFor(() => expect(uploadItems).toHaveBeenCalledOnce())
-    expect((uploadItems.mock.calls[0] as unknown[])[1]).toBe(id)
+    expect((uploadItems.mock.calls[0] as unknown[])[1]).toEqual({ targetFolderId: id })
     expect(docs.hasAttribute('data-matrix-drive-drop-target')).toBe(false)
     cleanup()
   }

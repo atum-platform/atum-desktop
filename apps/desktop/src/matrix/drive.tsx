@@ -991,6 +991,7 @@ export function MatrixDrive({
     locale,
     rows: shownRows,
     folderLabel: view.canGoBack ? view.folderLabel : undefined,
+    openFolderId: view.folderId,
     container: dropContainer,
     onView: accept,
     onFailed: () => {

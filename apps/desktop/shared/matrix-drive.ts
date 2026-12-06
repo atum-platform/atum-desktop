@@ -107,6 +107,9 @@ export interface MatrixDriveView {
    * the folder's name elsewhere; never an absolute path. Never sent back to main. */
   rootLocation?: string
   folderLabel?: string
+  /** Opaque name for the open folder, new whenever it changes. A drop or paste into the open folder
+   * sends back the one it saw, so main never writes into a folder the person has since left. */
+  folderId?: string
   canGoBack: boolean
   rows: MatrixDriveRow[]
   truncated: boolean
@@ -212,9 +215,13 @@ export interface MatrixDriveBridge {
   create?(entry: 'folder' | 'document', name: string): Promise<MatrixDriveView>
   /** Upload files… / Upload a folder… into the open folder, through main's own picker. */
   upload?(entry: 'files' | 'folder'): Promise<MatrixDriveView | { cancelled: true }>
-  /** Dropped or pasted bytes, named only by plain path segments under the open folder (or under one
-   * listed folder row by its opaque id). Main allocates names and never overwrites; no native path. */
-  uploadItems?(items: MatrixDriveUploadItem[], targetFolderId?: string): Promise<MatrixDriveView>
+  /** Dropped or pasted bytes, named only by plain path segments under the open folder the window saw
+   * (`view.folderId`) or under one listed folder row (its opaque id). Main allocates names and never
+   * overwrites; no native path. */
+  uploadItems?(
+    items: MatrixDriveUploadItem[],
+    destination: { openFolderId: string } | { targetFolderId: string }
+  ): Promise<MatrixDriveView>
   taskStatus(roomId: string): Promise<{ state: 'ready' | 'unavailable' }>
   sendTask(input: MatrixDriveTaskInput): Promise<MatrixDriveTaskResult>
   /** Optional until the owned native import composition is present; absent hides its entry. */

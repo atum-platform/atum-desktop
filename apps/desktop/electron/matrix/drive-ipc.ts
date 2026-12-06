@@ -7,6 +7,9 @@ import type { MatrixDriveImport } from './drive-import'
 import { validDriveSearchQuery } from './drive-search'
 import { parseDriveTaskInput } from './drive-task'
 
+/** Main's opaque ids (folder rows, the open folder) are lowercase random UUIDs. */
+const DRIVE_UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
+
 export function registerMatrixDriveIpc(
   ipc: Pick<IpcMain, 'handle'>,
   drive: MatrixDrive,
@@ -86,18 +89,15 @@ export function registerMatrixDriveIpc(
     // its opaque id. Checked whole here and again in main's Drive before anything is written.
     if (request.kind === 'uploadItems') {
       const keys = Object.keys(request).sort().join(',')
+      const id = keys === 'items,kind,openFolderId' ? request.openFolderId : keys === 'items,kind,targetFolderId' ? request.targetFolderId : undefined
 
-      if (
-        (keys !== 'items,kind' && keys !== 'items,kind,targetFolderId') ||
-        (keys.endsWith('targetFolderId') &&
-          (typeof request.targetFolderId !== 'string' || !/^[a-f0-9-]{36}$/u.test(request.targetFolderId)))
-      ) {
+      if (typeof id !== 'string' || !DRIVE_UUID.test(id)) {
         throw new Error('matrix_drive_request_invalid')
       }
 
       const items = parseDriveUploadItems(request.items)
 
-      return drive.uploadItems(items, request.targetFolderId as string | undefined)
+      return drive.uploadItems(items, keys.endsWith('openFolderId') ? { openFolderId: id } : { targetFolderId: id })
     }
 
     if (

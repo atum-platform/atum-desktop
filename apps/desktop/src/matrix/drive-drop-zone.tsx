@@ -51,6 +51,7 @@ export function useDriveDropZone({
   locale,
   rows,
   folderLabel,
+  openFolderId,
   container,
   onView,
   onFailed
@@ -61,6 +62,9 @@ export function useDriveDropZone({
   rows: readonly MatrixDriveRow[]
   /** The open folder's name; absent at Drive's root. */
   folderLabel?: string
+  /** Main's opaque name for the open folder (`view.folderId`). Captured at the drop or paste, so files
+   * read while the person moved to another folder never land there instead. */
+  openFolderId?: string
   /** Where a paste counts as "in Drive" (with nothing focused, the page body also does). */
   container: RefObject<HTMLElement | null>
   onView(view: MatrixDriveView): void
@@ -76,7 +80,9 @@ export function useDriveDropZone({
   const aborted = useRef(false)
   const alive = useRef(true)
   const busy = useRef(false)
-  const active = enabled && Boolean(uploadItems)
+  const shownFolder = useRef(openFolderId)
+  shownFolder.current = openFolderId
+  const active = enabled && Boolean(uploadItems) && Boolean(openFolderId)
 
   useEffect(() => {
     alive.current = true
@@ -99,6 +105,7 @@ export function useDriveDropZone({
   }, [active])
 
   // Esc during a drag: the overlay goes and the drop that follows is ignored, as chat's file drop does.
+  // The drag depth stays: a nested dragenter later in the same gesture must not bring the overlay back.
   useEffect(() => {
     if (!dragging) {
       return
@@ -111,7 +118,8 @@ export function useDriveDropZone({
         event.preventDefault()
         event.stopPropagation()
         aborted.current = true
-        reset()
+        setDragging(false)
+        setTargetId(null)
       }
     }
 
@@ -123,7 +131,10 @@ export function useDriveDropZone({
     }
   }, [dragging])
 
-  const start = async (reading: Promise<DriveDropRead | null>, folderId: string | undefined) => {
+  const start = async (
+    reading: Promise<DriveDropRead | null>,
+    destination: { openFolderId: string } | { targetFolderId: string }
+  ) => {
     if (!uploadItems) {
       return
     }
@@ -139,8 +150,17 @@ export function useDriveDropZone({
         return
       }
 
+      // Reading took a moment: if another folder is open now, nothing goes anywhere (main checks too).
+      if ('openFolderId' in destination && shownFolder.current !== destination.openFolderId) {
+        if (alive.current) {
+          setNotice({ text: copy.moved })
+        }
+
+        return
+      }
+
       if (read.items.length) {
-        const next = await uploadItems(read.items, folderId)
+        const next = await uploadItems(read.items, destination)
 
         if (alive.current) {
           onView(next)
@@ -165,7 +185,9 @@ export function useDriveDropZone({
               : copy.tooLarge
             : message.includes('matrix_drive_upload_too_large')
               ? copy.tooLarge
-              : copy.failed
+              : message.includes('matrix_drive_folder_changed')
+                ? copy.moved
+                : copy.failed
       })
 
       if (!(error instanceof DriveDropError)) {
@@ -241,12 +263,14 @@ export function useDriveDropZone({
     reset()
     aborted.current = false
 
-    if (!active || claimed || busy.current) {
+    if (!active || claimed || busy.current || !openFolderId) {
       return
     }
 
+    const row = folderUnder(event.target)
+
     // Read now, inside the event: the drop's items can't be read once it returns.
-    void start(readDroppedDriveItems(event.dataTransfer), folderUnder(event.target) ?? undefined)
+    void start(readDroppedDriveItems(event.dataTransfer), row ? { targetFolderId: row } : { openFolderId })
   }
 
   // Paste: on the page with nothing focused, or anywhere in Drive outside a text field.
@@ -265,13 +289,14 @@ export function useDriveDropZone({
       !inDrive ||
       isEditableTarget(event.target) ||
       !hasClipboardFiles(event.clipboardData) ||
-      busy.current
+      busy.current ||
+      !openFolderId
     ) {
       return
     }
 
     event.preventDefault()
-    void start(readPastedDriveItems(event.clipboardData, copy.pastedImage), undefined)
+    void start(readPastedDriveItems(event.clipboardData, copy.pastedImage), { openFolderId })
   }
 
   useEffect(() => {
