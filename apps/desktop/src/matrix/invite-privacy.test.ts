@@ -1,15 +1,20 @@
 import {
   ClientEvent,
   createClient,
+  EventType,
   type MatrixClient,
   MatrixEvent,
   MemoryStore,
+  Method,
+  PushRuleActionName,
+  Room,
+  RoomEvent,
   SyncState
 } from 'matrix-js-sdk'
 import type * as MatrixSdk from 'matrix-js-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixIdentity, MatrixNotificationHint, MatrixSnapshot } from '../../shared/matrix'
 import { MATRIX_INVITE_PRIVACY_ACCOUNT_DATA } from '../../shared/matrix-invite-privacy'
 
 import { matrixInvitePrivacy } from './invite-privacy'
@@ -107,7 +112,10 @@ async function realClient(
   return client
 }
 
-async function sdkFixture(fetcher?: typeof fetch) {
+async function sdkFixture(
+  fetcher?: typeof fetch,
+  onNotification: (hint: MatrixNotificationHint) => void = () => {}
+) {
   vi.stubGlobal('indexedDB', {})
   const client = await realClient(fetcher)
   vi.mocked(createClient).mockReturnValue(client as unknown as MatrixClient)
@@ -124,7 +132,9 @@ async function sdkFixture(fetcher?: typeof fetch) {
     vi.fn(async () => ({ ok: false as const, reauthenticate: false })),
     snap => {
       snapshots.push(snap)
-    }
+    },
+    undefined,
+    onNotification
   )
 
   stops.push(() => sdk.stop())
@@ -185,13 +195,14 @@ describe('matrixInvitePrivacy helper', () => {
     const changed = vi.fn()
     const privacy = matrixInvitePrivacy(client, IDENTITY, () => true, changed)
 
-    // Case 1: competing newer sync update arrives while PUT/GET is in flight.
+    // Case 1: competing newer sync update from another device arrives while confirmation GET is in flight.
     const pendingGet = deferred<unknown>()
-    vi.spyOn(client.http, 'authedRequest').mockReturnValueOnce(pendingGet.promise as never)
-    vi.spyOn(client, 'setAccountDataRaw').mockResolvedValueOnce({})
+    const authed = vi.spyOn(client.http, 'authedRequest')
+      .mockResolvedValueOnce({} as never)
+      .mockReturnValueOnce(pendingGet.promise as never)
 
     const inFlight = privacy.set({ identity: IDENTITY, mode: 'contacts_only' })
-    await vi.waitFor(() => expect(client.http.authedRequest).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(authed).toHaveBeenCalledTimes(2))
 
     // Another device writes friend_bots_off and its sync echo lands before our GET settles.
     client.store.storeAccountDataEvents([
@@ -217,25 +228,125 @@ describe('matrixInvitePrivacy helper', () => {
     expect(privacy.snapshot(true)).toEqual({ mode: 'contacts_only', writable: true })
   })
 
-  it('bounds stalled SDK writes so a hung PUT cannot wedge busy forever', async () => {
+  it('aborts a timed-out PUT on the wire so a subsequent retry cannot be overwritten by the late request', async () => {
     vi.useFakeTimers()
     const server = accountDataServer()
-    const client = await realClient(server.fetcher)
+    let stalledPutSignal: AbortSignal | undefined
+    let stalledPutCount = 0
+
+    const abortAwareFetch = vi.fn<typeof fetch>((input, init) => {
+      if (init?.method === 'PUT' && stalledPutCount === 0) {
+        stalledPutCount++
+        stalledPutSignal = init.signal ?? undefined
+
+        return new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            // If not aborted, this late PUT would overwrite the server back to 'everyone'!
+            if (!init.signal?.aborted) {
+              void server.fetcher(input, init).then(resolve, reject)
+            }
+          }, 200)
+
+          init.signal?.addEventListener('abort', () => {
+            clearTimeout(timer)
+            reject(new DOMException('Aborted', 'AbortError'))
+          })
+        })
+      }
+
+      return server.fetcher(input, init)
+    })
+
+    const client = await realClient(abortAwareFetch)
     const privacy = matrixInvitePrivacy(client, IDENTITY, () => true, undefined, 50)
 
-    const hung = deferred<{}>()
-    vi.spyOn(client, 'setAccountDataRaw').mockReturnValueOnce(hung.promise)
-
-    const first = privacy.set({ identity: IDENTITY, mode: 'contacts_only' })
-    await expect(privacy.set({ identity: IDENTITY, mode: 'friend_bots_off' })).rejects.toThrow('pending')
+    const first = privacy.set({ identity: IDENTITY, mode: 'everyone' })
+    await expect(privacy.set({ identity: IDENTITY, mode: 'contacts_only' })).rejects.toThrow('pending')
 
     const rejection = expect(first).rejects.toThrow('timeout')
     await vi.advanceTimersByTimeAsync(50)
     await rejection
 
-    // Busy flag is released and a subsequent real write succeeds cleanly.
-    await expect(privacy.set({ identity: IDENTITY, mode: 'friend_bots_off' })).resolves.toBe('friend_bots_off')
-    expect(privacy.snapshot(true)).toEqual({ mode: 'friend_bots_off', writable: true })
+    // The in-flight HTTP PUT was genuinely aborted when the deadline expired.
+    expect(stalledPutSignal?.aborted).toBe(true)
+
+    // Retry saves contacts_only cleanly, and even well past the original 200ms delay nothing overwrites it.
+    await expect(privacy.set({ identity: IDENTITY, mode: 'contacts_only' })).resolves.toBe('contacts_only')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(server.records.get(`@alice:test:${MATRIX_INVITE_PRIVACY_ACCOUNT_DATA}`)).toEqual({ mode: 'contacts_only' })
+    expect(privacy.snapshot(true)).toEqual({ mode: 'contacts_only', writable: true })
+  })
+
+  it('does not let a delayed sync echo from save #1 fail save #2 or revert the UI back to save #1', async () => {
+    const server = accountDataServer()
+    const client = await realClient(server.fetcher)
+    vi.spyOn(client, 'isInitialSyncComplete').mockReturnValue(true)
+
+    const privacy = matrixInvitePrivacy(client, IDENTITY, () => true)
+
+    // Save #1 succeeds (contacts_only); its sync echo has NOT arrived yet.
+    await expect(privacy.set({ identity: IDENTITY, mode: 'contacts_only' })).resolves.toBe('contacts_only')
+    expect(privacy.snapshot(true)).toEqual({ mode: 'contacts_only', writable: true })
+
+    // Sub-case A: Save #1's delayed sync echo arrives while Save #2's PUT is in flight.
+    const put2 = deferred<Response>()
+    let interceptPut2 = true
+
+    const origFetch = server.fetcher
+    const fetchSpy = vi.fn<typeof fetch>((input, init) => {
+      if (init?.method === 'PUT' && interceptPut2) {
+        interceptPut2 = false
+
+        return put2.promise.then(async () => origFetch(input, init))
+      }
+
+      return origFetch(input, init)
+    })
+
+    const client2 = await realClient(fetchSpy)
+    vi.spyOn(client2, 'isInitialSyncComplete').mockReturnValue(true)
+    const privacy2 = matrixInvitePrivacy(client2, IDENTITY, () => true)
+
+    // Save #1 on client2
+    interceptPut2 = false
+    await privacy2.set({ identity: IDENTITY, mode: 'contacts_only' })
+
+    // Save #2 on client2 (PUT deferred while Save #1's delayed echo arrives)
+    interceptPut2 = true
+    const save2 = privacy2.set({ identity: IDENTITY, mode: 'friend_bots_off' })
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(3))
+
+    client2.store.storeAccountDataEvents([
+      new MatrixEvent({ type: MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, content: { mode: 'contacts_only' } })
+    ])
+    privacy2.observed(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)
+
+    put2.resolve(new Response('{}', { status: 200 }))
+    await expect(save2).resolves.toBe('friend_bots_off')
+    expect(privacy2.snapshot(true)).toEqual({ mode: 'friend_bots_off', writable: true })
+
+    // Sub-case B: Save #2's delayed sync echo (friend_bots_off) arrives while Save #3's direct GET is in flight.
+    const get3 = deferred<unknown>()
+    const spy = vi.spyOn(client2.http, 'authedRequest')
+      .mockImplementationOnce(async (method, path, query, body) => {
+        expect(method).toBe(Method.Put)
+        server.records.set(`@alice:test:${MATRIX_INVITE_PRIVACY_ACCOUNT_DATA}`, body as Record<string, unknown>)
+
+        return {} as never
+      })
+      .mockReturnValueOnce(get3.promise as never)
+
+    const save3 = privacy2.set({ identity: IDENTITY, mode: 'everyone' })
+    await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(2))
+
+    client2.store.storeAccountDataEvents([
+      new MatrixEvent({ type: MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, content: { mode: 'friend_bots_off' } })
+    ])
+    privacy2.observed(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)
+
+    get3.resolve({ mode: 'everyone' })
+    await expect(save3).resolves.toBe('everyone')
+    expect(privacy2.snapshot(true)).toEqual({ mode: 'everyone', writable: true })
   })
 
   it('rejects stale account or device identity before performing any HTTP write', async () => {
@@ -315,5 +426,70 @@ describe('SDK invitePrivacy projection and setInvitePrivacy command', () => {
     // Going offline flips writable to false while retaining last confirmed mode
     f.client.emit(ClientEvent.Sync, SyncState.Stopped, SyncState.Prepared)
     expect(f.latest().invitePrivacy).toEqual({ mode: 'contacts_only', writable: false })
+  })
+
+  it('keeps absent notificationPreviews fail-closed during cache-only PREPARED until a live non-cache sync arrives', async () => {
+    const hints: MatrixNotificationHint[] = []
+    const f = await sdkFixture(undefined, hint => hints.push(hint))
+
+    const room = new Room('!room:test', f.client, IDENTITY.userId)
+    room.updateMyMembership('join')
+    f.client.store.storeRoom(room)
+    f.client.pushRules = {
+      global: {
+        override: [{
+          rule_id: 'fixture',
+          default: false,
+          enabled: true,
+          conditions: [],
+          actions: [PushRuleActionName.Notify]
+        }]
+      }
+    }
+
+    // Cache-only PREPARED must NOT default absent notificationPreviews to true.
+    f.client.emit(ClientEvent.Sync, SyncState.Prepared, null, { fromCache: true } as never)
+    expect(f.latest().displayPreferences?.notificationPreviews).toEqual({ value: false, writable: true })
+
+    // Live message arriving before non-cache sync must NOT leak preview body.
+    const cachedEra = new MatrixEvent({
+      event_id: '$before-live-sync',
+      room_id: room.roomId,
+      type: EventType.RoomMessage,
+      sender: '@bob:test',
+      content: { msgtype: 'm.text', body: 'Should stay hidden before live sync' }
+    })
+
+    f.client.emit(RoomEvent.Timeline, cachedEra, room, false, false, {
+      liveEvent: true,
+      timeline: room.getLiveTimeline()
+    })
+    expect(hints).toHaveLength(1)
+    expect(hints[0]).toEqual({ roomId: '!room:test', eventId: '$before-live-sync', sound: false, title: 'bob' })
+
+    // Once a live non-cache homeserver sync arrives with absent record, default true unlocks cleanly.
+    f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared, { fromCache: false } as never)
+    expect(f.latest().displayPreferences?.notificationPreviews).toEqual({ value: true, writable: true })
+
+    const afterLive = new MatrixEvent({
+      event_id: '$after-live-sync',
+      room_id: room.roomId,
+      type: EventType.RoomMessage,
+      sender: '@bob:test',
+      content: { msgtype: 'm.text', body: 'Visible after live sync' }
+    })
+
+    f.client.emit(RoomEvent.Timeline, afterLive, room, false, false, {
+      liveEvent: true,
+      timeline: room.getLiveTimeline()
+    })
+    expect(hints).toHaveLength(2)
+    expect(hints[1]).toEqual({
+      roomId: '!room:test',
+      eventId: '$after-live-sync',
+      sound: false,
+      title: 'bob',
+      body: 'Visible after live sync'
+    })
   })
 })

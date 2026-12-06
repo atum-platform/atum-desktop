@@ -1,17 +1,64 @@
-const SENSITIVE_URL = /\b(?:https?:\/\/|mxc:\/\/)[^\s<>()]+/giu
+const SENSITIVE_URL = /\b(?:https?:\/\/|mxc:\/\/)[^\s<>]+/giu
 const BIDI_CONTROLS = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu
+
+function countChar(text: string, target: string): number {
+  let count = 0
+
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === target) {
+      count++
+    }
+  }
+
+  return count
+}
+
+/** Peel trailing sentence punctuation and unmatched closing brackets/parens from a URL match,
+ * while preserving balanced or nested parentheses inside the URL itself (e.g. wiki paths). */
+function splitTrailingUrlPunctuation(raw: string): { candidate: string; trailing: string } {
+  let end = raw.length
+
+  while (end > 0) {
+    const ch = raw[end - 1]!
+
+    if (ch === '.' || ch === ',' || ch === '!' || ch === '?' || ch === ';' || ch === ':') {
+      end--
+      continue
+    }
+
+    if (ch === ')') {
+      const slice = raw.slice(0, end)
+
+      if (countChar(slice, ')') > countChar(slice, '(')) {
+        end--
+        continue
+      }
+    }
+
+    if (ch === ']') {
+      const slice = raw.slice(0, end)
+
+      if (countChar(slice, ']') > countChar(slice, '[')) {
+        end--
+        continue
+      }
+    }
+
+    break
+  }
+
+  return { candidate: raw.slice(0, end), trailing: raw.slice(end) }
+}
 
 /** Redact `mxc://` URLs and strip credentials, query parameters, fragments, and opaque
  * token-like path segments from `http(s)://` URLs before text reaches native OS notifications. */
 export function redactMatrixNotificationUrls(text: string): string {
   return text.replace(SENSITIVE_URL, raw => {
-    if (/^mxc:\/\//iu.test(raw)) {
-      return ''
-    }
+    const { candidate, trailing } = splitTrailingUrlPunctuation(raw)
 
-    const match = /^(.*?)([.,!?;:]*)$/u.exec(raw)
-    const candidate = match?.[1] ?? raw
-    const trailing = match?.[2] ?? ''
+    if (/^mxc:\/\//iu.test(candidate)) {
+      return trailing
+    }
 
     try {
       const parsed = new URL(candidate)
@@ -25,7 +72,7 @@ export function redactMatrixNotificationUrls(text: string): string {
 
       return raw
     } catch {
-      return ''
+      return trailing
     }
   })
 }

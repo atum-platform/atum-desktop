@@ -1424,9 +1424,9 @@ describe('invite privacy command and notification hint boundary', () => {
         roomId: '!r:test',
         eventId: '$e',
         sound: false,
-        title: '  Alice\x00\x07\nBob \u202e https://app.atum.test/j#secretToken0123456789ABCDEFGH  ',
-        subtitle: '\tDesign\r\nTeam\x1b https://user:pass@127.0.0.1/auth?tok\x00en=secret123',
-        body: 'Hello\n\tworld\x00! mxc://srv/secret https://example.test/reset/a1b2c3d4e5f6g7h8i9j0k1l2m3n4',
+        title: '  Alice\x00\x07\nBob \u202e https://example.org/wiki/Foo_(bar)?token=secret#frag  ',
+        subtitle: '\tDesign\r\nTeam\x1b (see https://example.org/wiki/A_(b_(c))?tok\x00en=secret123).',
+        body: 'Hello\n\tworld\x00! mxc://srv/secret https://example.org/wiki/Clean_(page) https://user:pass@127.0.0.1/auth?k=1',
         action: 'execute',
         hasReply: true,
         actions: [{ type: 'button', text: 'Reply' }]
@@ -1435,9 +1435,9 @@ describe('invite privacy command and notification hint boundary', () => {
       roomId: '!r:test',
       eventId: '$e',
       sound: false,
-      title: 'Alice Bob https://app.atum.test',
-      subtitle: 'Design Team https://127.0.0.1',
-      body: 'Hello world! https://example.test'
+      title: 'Alice Bob https://example.org',
+      subtitle: 'Design Team (see https://example.org).',
+      body: 'Hello world! https://example.org/wiki/Clean_(page) https://127.0.0.1'
     })
 
     const bounded = parseMatrixNotificationHint({

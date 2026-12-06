@@ -18,24 +18,44 @@ declare module 'matrix-js-sdk' {
 /** Upper bound for PUT + direct server GET confirmation so a stalled write never wedges `busy`. */
 export const MATRIX_INVITE_PRIVACY_WRITE_TIMEOUT_MS = 15_000
 
-function withDeadline<T>(work: Promise<T>, deadlineMs: number, code: string): Promise<T> {
+function withAbortableDeadline<T>(
+  run: (signal: AbortSignal, remainingMs: number) => Promise<T>,
+  deadlineMs: number,
+  code: string
+): Promise<T> {
   const remaining = deadlineMs - Date.now()
 
   if (remaining <= 0) {
     return Promise.reject(new Error(code))
   }
 
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(code)), remaining)
+  const controller = new AbortController()
 
-    work.then(
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true
+        controller.abort(new Error(code))
+        reject(new Error(code))
+      }
+    }, remaining)
+
+    run(controller.signal, remaining).then(
       value => {
-        clearTimeout(timer)
-        resolve(value)
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          resolve(value)
+        }
       },
       error => {
-        clearTimeout(timer)
-        reject(error)
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          reject(controller.signal.aborted ? new Error(code) : error)
+        }
       }
     )
   })
@@ -106,13 +126,19 @@ export function matrixInvitePrivacy(
       }
 
       busy = true
-      const startObserved = observedSeq
+      const previousMode = lastConfirmed.valid ? lastConfirmed.mode : undefined
       const deadline = Date.now() + timeoutMs
       const path = `/user/${encodeURIComponent(client.getSafeUserId())}/account_data/${MATRIX_INVITE_PRIVACY_ACCOUNT_DATA}`
 
       try {
-        await withDeadline(
-          client.setAccountDataRaw(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA as never, payload as never),
+        // Use authedRequest with AbortSignal + localTimeoutMs so a timed-out PUT is genuinely
+        // cancelled on the wire instead of landing late and clobbering a later retry.
+        await withAbortableDeadline(
+          (abortSignal, localTimeoutMs) =>
+            client.http.authedRequest<unknown>(Method.Put, path, undefined, payload, {
+              abortSignal,
+              localTimeoutMs
+            }),
           deadline,
           'matrix_invite_privacy_timeout'
         )
@@ -121,10 +147,18 @@ export function matrixInvitePrivacy(
           throw new Error('matrix_invite_privacy_stale')
         }
 
+        // Snapshot observedSeq *after* PUT completes: any sync echo that arrived before PUT
+        // finished (e.g. a delayed echo from an earlier save) strictly predates the direct GET.
+        const observedAfterPut = observedSeq
+
         // Direct HTTP GET bypasses matrix-js-sdk's getAccountDataFromServer() local cache
         // after initial sync so PUT-before-sync-echo confirms the real server state.
-        const confirmedRaw = await withDeadline(
-          client.http.authedRequest<unknown>(Method.Get, path),
+        const confirmedRaw = await withAbortableDeadline(
+          (abortSignal, localTimeoutMs) =>
+            client.http.authedRequest<unknown>(Method.Get, path, undefined, undefined, {
+              abortSignal,
+              localTimeoutMs
+            }),
           deadline,
           'matrix_invite_privacy_timeout'
         )
@@ -135,20 +169,38 @@ export function matrixInvitePrivacy(
 
         const confirmed = parseMatrixInvitePrivacy(confirmedRaw)
 
-        // A competing sync echo arrived while this write was in flight: never clobber
-        // the live sync store with our pre-echo confirmation cache.
-        if (observedSeq !== startObserved) {
+        if (observedSeq !== observedAfterPut) {
           const synced = parseMatrixInvitePrivacy(
             client.getAccountData(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)?.getContent()
           )
 
-          changed?.()
+          // Delayed sync echo from the immediately preceding save arriving during this save's
+          // confirmation GET must not fail or revert a save whose PUT + direct GET both succeeded.
+          if (
+            confirmed.valid &&
+            confirmed.mode === input.mode &&
+            synced.valid &&
+            previousMode !== undefined &&
+            synced.mode === previousMode
+          ) {
+            serverConfirmed = confirmed
+            lastConfirmed = confirmed
+            changed?.()
 
-          if (!confirmed.valid || confirmed.mode !== input.mode || !synced.valid || synced.mode !== input.mode) {
-            throw new Error('matrix_invite_privacy_conflict')
+            return input.mode
           }
 
-          return input.mode
+          if (confirmed.valid && confirmed.mode === input.mode && synced.valid && synced.mode === input.mode) {
+            lastConfirmed = confirmed
+            changed?.()
+
+            return input.mode
+          }
+
+          // A genuinely competing newer sync echo won: preserve the live sync store.
+          serverConfirmed = undefined
+          changed?.()
+          throw new Error('matrix_invite_privacy_conflict')
         }
 
         if (!confirmed.valid) {

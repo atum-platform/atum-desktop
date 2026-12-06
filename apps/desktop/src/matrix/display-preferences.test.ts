@@ -326,9 +326,10 @@ it('fails closed on notificationPreviews before sync confirms absence and on pre
   const fresh = server().device()
   const type = MATRIX_DISPLAY_EVENTS.notificationPreviews
 
-  // Fresh SDK before initial sync confirms absence: fails closed until ready confirms absence.
+  // Fresh SDK before initial sync confirms absence: fails closed until live non-cache sync confirms absence.
   expect(fresh.preferences.snapshot(false).notificationPreviews).toEqual({ value: false, writable: false })
-  expect(fresh.preferences.snapshot(true).notificationPreviews).toEqual({ value: true, writable: true })
+  expect(fresh.preferences.snapshot(true, false).notificationPreviews).toEqual({ value: false, writable: true })
+  expect(fresh.preferences.snapshot(true, true).notificationPreviews).toEqual({ value: true, writable: true })
 
   // Fresh SDK with a present malformed/unsupported record never defaults to true.
   for (const malformed of [{ version: 2, value: true }, { version: 1, value: 'yes' }, {}]) {

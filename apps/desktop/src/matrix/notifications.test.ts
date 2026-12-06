@@ -389,14 +389,15 @@ it('fails closed on decryption failure, encrypted payloads, Private CoS rooms, a
   expect(f.offer).not.toHaveBeenCalled()
   cosWatcher.stop()
 
-  // URLs with tokens, fragments, credentials, or mxc:// are redacted
+  // URLs with tokens, fragments, credentials, or mxc:// are redacted (including balanced/nested parens)
   const withTokenUrl = f.event('$url', {}, {
     msgtype: 'm.text',
-    body: 'Open https://app.atum.test/j#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG or https://example.test/auth?token=secret123 or mxc://srv/abc'
+    body: 'Open https://app.atum.test/j#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG or (see https://example.org/wiki/Foo_(bar_(baz))?token=secret123#frag). or mxc://srv/abc'
   })
   const preview = buildMatrixNotificationPreviewBody(withTokenUrl, { displayPreferences: prefs })
-  expect(preview).toBe('Open https://app.atum.test or https://example.test or')
+  expect(preview).toBe('Open https://app.atum.test or (see https://example.org). or')
   expect(preview).not.toContain('secret123')
+  expect(preview).not.toContain('#frag')
   expect(preview).not.toContain('abcdefghijklmnopqrstuvwxyz')
   expect(preview).not.toContain('mxc://')
 })
@@ -428,7 +429,7 @@ it('applies URL redaction and safe-text sanitization to sender and room labels e
       room_id: f.room.roomId,
       content: {
         membership: 'join',
-        displayname: 'Bob https://app.atum.test/j#secretToken0123456789ABCDEFGH \u202e'
+        displayname: 'Bob https://example.org/wiki/Foo_(bar)?token=secret#frag \u202e'
       }
     }),
     new MatrixEvent({
@@ -439,7 +440,7 @@ it('applies URL redaction and safe-text sanitization to sender and room labels e
       content: { membership: 'join', displayname: 'Carol' }
     })
   ])
-  f.room.name = 'Room https://user:pass@127.0.0.1/join?token=secret999 mxc://srv/hidden'
+  f.room.name = 'Room (https://example.org/wiki/A_(b_(c))?token=secret999) https://user:pass@127.0.0.1/join?k=1 mxc://srv/hidden'
 
   const watcher = watchMatrixNotifications(
     f.client,
@@ -455,8 +456,8 @@ it('applies URL redaction and safe-text sanitization to sender and room labels e
     roomId: '!room:test',
     eventId: '$label-sanitize',
     sound: true,
-    title: 'Bob https://app.atum.test',
-    subtitle: 'Room https://127.0.0.1'
+    title: 'Bob https://example.org',
+    subtitle: 'Room (https://example.org) https://127.0.0.1'
   })
   watcher.stop()
 })

@@ -47,7 +47,8 @@ export function matrixDisplayPreferences(
   client: MatrixClient,
   identity: MatrixIdentity,
   active: () => boolean,
-  language: DesktopLocale = DEFAULT_DESKTOP_LOCALE
+  language: DesktopLocale = DEFAULT_DESKTOP_LOCALE,
+  liveSynced?: () => boolean
 ) {
   const confirmed: {
     appearance: MatrixAppearanceMode
@@ -72,15 +73,16 @@ export function matrixDisplayPreferences(
 
   const busy = new Set<MatrixDisplayPreferenceChange['field']>()
 
-  function read(field: MatrixDisplayPreferenceChange['field'], ready: boolean) {
+  function read(field: MatrixDisplayPreferenceChange['field'], ready: boolean, serverSynced: boolean) {
     const raw = client.getAccountData(MATRIX_DISPLAY_EVENTS[field])?.getContent()
     const parsed = content(field, raw)
 
     // Preview privacy fails closed on any present malformed or unsupported schema record;
-    // the on-by-default `true` is reserved strictly for a confirmed absent preference.
+    // the on-by-default `true` is reserved strictly for a confirmed absent preference from
+    // a live non-cache homeserver sync (never cache-only PREPARED).
     if (field === 'notificationPreviews' && raw !== undefined && !parsed) {
       confirmed.notificationPreviews = false
-    } else if (parsed || (ready && raw === undefined)) {
+    } else if (parsed || (raw === undefined && (field === 'notificationPreviews' ? ready && serverSynced : ready))) {
       if (field === 'appearance') {
         confirmed.appearance = parsed
           ? (matrixDisplayPreferenceChange(field, parsed.value).value as MatrixAppearanceMode)
@@ -107,15 +109,15 @@ export function matrixDisplayPreferences(
   }
 
   return {
-    snapshot(ready: boolean): MatrixDisplayPreferences {
+    snapshot(ready: boolean, serverSynced = liveSynced ? liveSynced() : ready): MatrixDisplayPreferences {
       return {
-        appearance: read('appearance', ready),
-        textSize: read('textSize', ready),
-        language: read('language', ready),
-        notifications: read('notifications', ready),
-        sound: read('sound', ready),
-        notificationPreviews: read('notificationPreviews', ready),
-        shareActivity: read('shareActivity', ready)
+        appearance: read('appearance', ready, serverSynced),
+        textSize: read('textSize', ready, serverSynced),
+        language: read('language', ready, serverSynced),
+        notifications: read('notifications', ready, serverSynced),
+        sound: read('sound', ready, serverSynced),
+        notificationPreviews: read('notificationPreviews', ready, serverSynced),
+        shareActivity: read('shareActivity', ready, serverSynced)
       } as MatrixDisplayPreferences
     },
     async change(input: MatrixDisplayPreferenceChange & { identity: MatrixIdentity }) {

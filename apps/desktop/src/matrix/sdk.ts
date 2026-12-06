@@ -961,7 +961,14 @@ export async function startMatrixSdk(
   const shortcuts = appShortcuts(client, () => !stopped, changed)
   // An account that never chose a language is shown in the system's, where Atum speaks it.
   const systemLanguage = desktopLocaleFor(globalThis.navigator?.languages) ?? DEFAULT_DESKTOP_LOCALE
-  const displayPreferences = matrixDisplayPreferences(client, configuration, () => !stopped, systemLanguage)
+  let liveSynced = false
+  const displayPreferences = matrixDisplayPreferences(
+    client,
+    configuration,
+    () => !stopped,
+    systemLanguage,
+    () => liveSynced
+  )
   const invitePrivacy = matrixInvitePrivacy(client, configuration, () => !stopped && state === 'ready', changed)
   const notificationPolicy = matrixNotificationPolicy(client, configuration, () => !stopped && state === 'ready')
   const changingNotificationModes = new Set<string>()
@@ -1077,7 +1084,7 @@ export async function startMatrixSdk(
     () => notificationPolicy.snapshot(state === 'ready'),
     id => privateCosNotificationRoomIds.has(id),
     {
-      displayPreferences: () => displayPreferences.snapshot(state === 'ready'),
+      displayPreferences: () => displayPreferences.snapshot(state === 'ready', liveSynced),
       directRooms: () => directRoomIds(client)
     }
   )
@@ -1411,7 +1418,7 @@ export async function startMatrixSdk(
     publish({
       state,
       ...(degraded && state === 'ready' ? { degraded: true as const } : {}),
-      displayPreferences: displayPreferences.snapshot(state === 'ready'),
+      displayPreferences: displayPreferences.snapshot(state === 'ready', liveSynced),
       invitePrivacy: invitePrivacy.snapshot(state === 'ready'),
       notificationPolicy: notificationPolicy.snapshot(state === 'ready'),
       checkIns: checkIns.snapshot(state === 'ready'),
@@ -1867,6 +1874,12 @@ export async function startMatrixSdk(
     observingSync = false
     degraded = health === 'degraded'
     state = health === 'offline' ? 'offline' : 'ready'
+
+    const fromCache = Boolean(data && typeof data === 'object' && 'fromCache' in data && data.fromCache === true)
+
+    if (!fromCache && (status === 'PREPARED' || status === 'SYNCING')) {
+      liveSynced = true
+    }
 
     // `SYNCING` can be the poll transition before restored rooms have been applied.
     // `PREPARED` is emitted after initial sync processing and is the first safe app-bot
