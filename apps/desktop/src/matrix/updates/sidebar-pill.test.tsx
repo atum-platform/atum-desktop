@@ -65,6 +65,7 @@ it.each([
   [{ status: 'checking' }, 'checking', 'Checking for updates…'],
   [{ status: 'available', availableVersion: '1.1.0' }, 'available', 'Update available'],
   [{ status: 'downloading', availableVersion: '1.1.0', downloadPercent: 42 }, 'downloading', 'Downloading update… 42%'],
+  [{ status: 'downloading', availableVersion: '1.1.0', downloadPercent: 100 }, 'downloading', 'Preparing update…'],
   [{ status: 'downloaded', downloadedVersion: '1.1.0' }, 'ready', 'Update ready — restart to install'],
   [{ status: 'error', errorContext: 'check', message: 'offline' }, 'error', 'Try again']
 ] as const)('draws %o as one rail glyph, %s, with no words in the rail', (overrides, glyph, label) => {
@@ -85,6 +86,17 @@ it('fills a bare 20px download ring to the reported progress, with no circle and
   expect(ring.classList.contains('atum-rail-foot-ring')).toBe(true)
   expect(view.container.querySelector('[data-atum-update-circle]')).toBeNull()
   expect(view.container.querySelector('[data-atum-nav-badge]')).toBeNull()
+})
+
+it('shows an indeterminate spinning preparing indicator instead of a fixed 100% ring once downloadPercent reaches 100', () => {
+  const { view } = renderPill({ status: 'downloading', availableVersion: '1.1.0', downloadPercent: 100 })
+  const button = screen.getByRole('button', { name: 'Preparing update…' })
+  const spinner = button.querySelector('svg')!
+
+  expect(button.getAttribute('data-atum-update-glyph')).toBe('downloading')
+  expect(spinner.classList.contains('atum-rail-foot-ring')).toBe(true)
+  expect(spinner.classList.contains('animate-spin')).toBe(true)
+  expect(view.container.querySelector('[data-spinner-value]')).toBeNull()
 })
 
 it.each([

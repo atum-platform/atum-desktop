@@ -17,7 +17,15 @@ import { createInitialDesktopUpdateState } from '../../vendor/t3-updates/apps/de
 import type { DesktopRuntimeInfo, DesktopUpdateChannel, DesktopUpdateState } from '../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
 
 import { createMacUpdatePort } from './mac'
-import { DesktopAppSettings, DesktopBackendPool, DesktopConfig, DesktopEnvironment, DesktopSshEnvironment, ElectronWindow } from './services'
+import {
+  DesktopAppSettings,
+  DesktopBackendPool,
+  DesktopConfig,
+  DesktopEnvironment,
+  DesktopSshEnvironment,
+  ElectronWindow,
+  registerDesktopObservabilityLogSink
+} from './services'
 import type { DesktopUpdateSettings } from './settings-contract'
 
 const wireChannel = (channel: unknown): DesktopUpdateChannel => channel === 'beta' ? 'nightly' : 'latest'
@@ -64,7 +72,11 @@ export function createAtumUpdates(options: Options) {
       lastAutoOffer = key
       // The normal service reservation waits for the in-flight check to finish.
       queueMicrotask(() => {
-        void run(updates => updates.download)?.catch(() => options.log('[updates] automatic download failed'))
+        void run(updates => updates.download)?.catch(error => {
+          const detail = error instanceof Error ? error.message : String(error)
+
+          options.log(`[updates] automatic download failed: ${detail}`)
+        })
       })
     }
   }
@@ -72,9 +84,17 @@ export function createAtumUpdates(options: Options) {
   return {
     state: () => state,
     status(): AtumUpdateStatus {
+      const mappedState = state.status === 'disabled'
+        ? 'unavailable'
+        : state.status === 'up-to-date' || state.status === 'available'
+          ? 'idle'
+          : state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
+            ? 'preparing'
+            : state.status
+
       return {
         armed: state.enabled, packaged: options.packaged, channel: savedChannel(state.channel),
-        state: state.status === 'disabled' ? 'unavailable' : state.status === 'up-to-date' || state.status === 'available' ? 'idle' : state.status,
+        state: mappedState,
         version: state.downloadedVersion ?? state.availableVersion,
         checkedAt: state.checkedAt ? Date.parse(state.checkedAt) : null,
         progress: state.downloadPercent,
@@ -89,8 +109,10 @@ export function createAtumUpdates(options: Options) {
         const { channel, deferred } = await options.settings.migrate(options.version)
         if (deferred) {return false}
         state = createInitialDesktopUpdateState(options.version, runtimeInfo, wireChannel(channel))
+        const releaseLogSink = registerDesktopObservabilityLogSink(options.log)
         const mac = createMacUpdatePort({
           ...options.native,
+          log: options.log,
           checkedOffer: version => {offer = version ? { version, channel: state.channel } : null}
         })
         const settings = DesktopAppSettings.DesktopAppSettings
@@ -135,16 +157,27 @@ export function createAtumUpdates(options: Options) {
         runtime = {
           run: effect => host.runPromise(effect),
           stop: async () => {
-            await Effect.runPromise(Scope.close(scope, Exit.void))
-            await host.dispose()
+            try {
+              await Effect.runPromise(Scope.close(scope, Exit.void))
+              await host.dispose()
+            } finally {
+              releaseLogSink()
+            }
           }
         }
-        await host.runPromise(Effect.flatMap(Updates.DesktopUpdates, service => service.configure).pipe(
-          Effect.provideService(Scope.Scope, scope)
-        ))
+        try {
+          await host.runPromise(Effect.flatMap(Updates.DesktopUpdates, service => service.configure).pipe(
+            Effect.provideService(Scope.Scope, scope)
+          ))
+        } catch (error) {
+          releaseLogSink()
+          throw error
+        }
         return state.enabled
-      })().catch(() => {
-        options.log('[updates] initialization failed')
+      })().catch(error => {
+        const detail = error instanceof Error ? error.message : String(error)
+
+        options.log(`[updates] initialization failed: ${detail}`)
         return false
       })
       return started

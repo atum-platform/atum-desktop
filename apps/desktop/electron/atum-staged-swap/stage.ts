@@ -1,16 +1,18 @@
-import { execFile } from 'node:child_process'
-import { type BigIntStats, lstatSync, readdirSync, readlinkSync, realpathSync } from 'node:fs'
-import fs from 'node:fs/promises'
+import { execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
 import semver from 'semver'
 
-import { cleanStaleStages, retireBackup } from './cleanup'
+import { cleanStaleStages, removeAtBackgroundPriority, retireBackup } from './cleanup'
+import { rawFs, rawFsPromises } from './raw-fs'
 import {
   ATUM_BUNDLE_ID,
   blockingProcesses,
+  describeSnapshotDiff,
   ineligible,
   isNotarizedAssessment,
   isPinnedTeam,
@@ -18,6 +20,7 @@ import {
   parseProcesses,
   PINNED_REQUIREMENT,
   type ProcessRow,
+  safeArchivePath,
   safeArchivePaths,
   sameSigningTeam,
   type Snapshot,
@@ -36,6 +39,19 @@ export { stageRoot } from './store'
 
 const execute = promisify(execFile)
 
+const STAGE_COMMAND_TIMEOUT_MS = 15 * 60_000
+const STAGE_COMMAND_MAX_BUFFER = 32 * 1024 ** 2
+const MAX_DIAGNOSTIC_STDERR = 8 * 1024
+const MAX_ARCHIVE_LINE_BYTES = 65_536
+const MAX_INFO_PLIST_BYTES = 1024 * 1024
+const HASH_CHUNK_BYTES = 1024 * 1024
+
+const CRITICAL_BUNDLE_PATHS = new Set([
+  'Contents/Info.plist',
+  'Contents/_CodeSignature/CodeResources',
+  'Contents/Resources/app.asar'
+])
+
 export interface RunResult {
   stdout: string
   stderr: string
@@ -43,9 +59,208 @@ export interface RunResult {
 
 export type Run = (executable: string, args: string[]) => Promise<RunResult>
 
-/** Everything runs at background priority; the person is still using the Mac. */
+/** Active staging commands run unthrottled so unpacking and verification do not starve under PRIO_DARWIN_BG. */
+export const runStageCommand: Run = (executable, args) =>
+  execute(executable, args, { timeout: STAGE_COMMAND_TIMEOUT_MS, maxBuffer: STAGE_COMMAND_MAX_BUFFER })
+
+/** Legacy background-priority runner retained for callers that explicitly want PRIO_DARWIN_BG throttling. */
 export const runAtBackgroundPriority: Run = (executable, args) =>
-  execute('/usr/sbin/taskpolicy', ['-b', executable, ...args], { timeout: 15 * 60_000, maxBuffer: 4 * 1024 ** 2 })
+  execute('/usr/sbin/taskpolicy', ['-b', executable, ...args], {
+    timeout: STAGE_COMMAND_TIMEOUT_MS,
+    maxBuffer: STAGE_COMMAND_MAX_BUFFER
+  })
+
+function isBenignNoSuchXattrText(text: string): boolean {
+  const lines = text.split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
+
+  return lines.length > 0 && lines.every(line => line.includes('No such xattr'))
+}
+
+/** Stream `unzip -Z -1` line-by-line in O(1) memory so large app archives never hit an execFile maxBuffer limit. */
+export function verifyArchivePathsStream(
+  zip: string,
+  options: { command?: string; args?: string[]; timeoutMs?: number } = {}
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const command = options.command ?? '/usr/bin/unzip'
+    const args = options.args ?? ['-Z', '-1', zip]
+    const timeoutMs = options.timeoutMs ?? STAGE_COMMAND_TIMEOUT_MS
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    let settled = false
+    let count = 0
+    let remainder = ''
+    let stderr = ''
+
+    const finish = (error?: Error) => {
+      if (settled) {return}
+      settled = true
+      clearTimeout(timer)
+      if (error) {reject(error)} else {resolve()}
+    }
+
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      finish(new Error(`Archive listing timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+
+    const checkLine = (line: string): boolean => {
+      if (!safeArchivePath(line)) {
+        child.kill('SIGKILL')
+        finish(new Error('Unsafe archive paths'))
+
+        return false
+      }
+      count++
+
+      return true
+    }
+
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      if (settled) {return}
+      let start = 0
+
+      while (true) {
+        const newline = chunk.indexOf('\n', start)
+
+        if (newline === -1) {
+          remainder += chunk.slice(start)
+          if (remainder.length > MAX_ARCHIVE_LINE_BYTES) {
+            child.kill('SIGKILL')
+            finish(new Error('Unsafe archive paths'))
+          }
+          break
+        }
+        const line = remainder + chunk.slice(start, newline)
+
+        remainder = ''
+        start = newline + 1
+        if (!checkLine(line)) {return}
+      }
+    })
+
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk: string) => {
+      if (stderr.length < MAX_DIAGNOSTIC_STDERR) {
+        stderr += chunk.slice(0, MAX_DIAGNOSTIC_STDERR - stderr.length)
+      }
+    })
+
+    child.once('error', error => finish(error))
+    child.once('close', (code, signal) => {
+      if (settled) {return}
+      if (code !== 0) {
+        const detail = stderr.trim()
+
+        finish(new Error(`${path.basename(command)} failed (${signal ?? `exit ${code}`})${detail ? `: ${detail}` : ''}`))
+
+        return
+      }
+      if (remainder.length > 0 && !checkLine(remainder)) {return}
+      if (count === 0) {
+        finish(new Error('Unsafe archive paths'))
+
+        return
+      }
+      finish()
+    })
+  })
+}
+
+/** Recursively strip `com.apple.quarantine` directly via spawn without buffering xattr listings in memory. */
+export function stripQuarantineStream(
+  bundle: string,
+  options: { command?: string; args?: string[]; timeoutMs?: number } = {}
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const command = options.command ?? '/usr/bin/xattr'
+    const args = options.args ?? ['-r', '-d', 'com.apple.quarantine', bundle]
+    const timeoutMs = options.timeoutMs ?? STAGE_COMMAND_TIMEOUT_MS
+    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] })
+    let settled = false
+    let stderr = ''
+    let stderrRemainder = ''
+    let sawBenignXattr = false
+    let sawNonBenignStderr = false
+
+    const finish = (error?: Error) => {
+      if (settled) {return}
+      settled = true
+      clearTimeout(timer)
+      if (error) {reject(error)} else {resolve()}
+    }
+
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      finish(new Error(`xattr quarantine removal timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+
+    const inspectStderrLine = (line: string) => {
+      const trimmed = line.trim()
+
+      if (!trimmed) {return}
+      if (trimmed.includes('No such xattr')) {sawBenignXattr = true} else {sawNonBenignStderr = true}
+    }
+
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk: string) => {
+      if (stderr.length < MAX_DIAGNOSTIC_STDERR) {
+        stderr += chunk.slice(0, MAX_DIAGNOSTIC_STDERR - stderr.length)
+      }
+      let start = 0
+
+      while (true) {
+        const newline = chunk.indexOf('\n', start)
+
+        if (newline === -1) {
+          stderrRemainder += chunk.slice(start)
+          break
+        }
+        inspectStderrLine(stderrRemainder + chunk.slice(start, newline))
+        stderrRemainder = ''
+        start = newline + 1
+      }
+    })
+
+    child.once('error', error => finish(error))
+    child.once('close', (code, signal) => {
+      if (settled) {return}
+      if (stderrRemainder) {inspectStderrLine(stderrRemainder)}
+      if (code === 0 || (sawBenignXattr && !sawNonBenignStderr)) {
+        finish()
+
+        return
+      }
+      const detail = stderr.trim()
+
+      finish(new Error(`${path.basename(command)} failed (${signal ?? `exit ${code}`})${detail ? `: ${detail}` : ''}`))
+    })
+  })
+}
+
+async function removeStagedDirectory(directory: string): Promise<void> {
+  try {
+    await rawFsPromises.rm(directory, { recursive: true, force: true })
+  } catch {
+    await removeAtBackgroundPriority(directory).catch(() => false)
+  }
+}
+
+function formatStageError(error: unknown): string {
+  if (!error || typeof error !== 'object') {return String(error)}
+  const record = error as { code?: unknown; message?: unknown; stderr?: unknown }
+  const parts: string[] = []
+
+  if (typeof record.code === 'string' || typeof record.code === 'number') {parts.push(`code=${record.code}`)}
+  if (typeof record.message === 'string' && record.message.trim()) {
+    parts.push(record.message.replace(/[\r\n]+/gu, ' ').trim().slice(0, 320))
+  }
+  if (typeof record.stderr === 'string' && record.stderr.trim()) {
+    parts.push(`stderr=${record.stderr.replace(/[\r\n]+/gu, ' ').trim().slice(0, 256)}`)
+  }
+
+  return parts.length ? parts.join(' ') : String(error)
+}
 
 /** The system calls the staged swap makes, so tests can run the real code against disposable bundles. */
 export interface StageTools {
@@ -56,56 +271,149 @@ export interface StageTools {
   macMajor: () => number
   /** The click-time stat-walk of the staged bundle (a test can make it slow). */
   seal: (bundle: string) => Promise<Snapshot>
+  /** Validate archive paths before extraction; defaults to streaming `unzip -Z -1`. */
+  verifyArchivePaths: (zip: string) => Promise<void>
+  /** Recursively strip `com.apple.quarantine` without buffering xattr output. */
+  stripQuarantine: (bundle: string) => Promise<void>
+  /** Remove a failed or abandoned extraction directory. */
+  removeDirectory: (directory: string) => Promise<void>
 }
 
-const realTools = (run: Run): StageTools => ({
+const realTools = (run: Run, useMockedRun: boolean): StageTools => ({
   run,
   processes: async () => parseProcesses((await run('/bin/ps', ['-ww', '-axo', 'pid=,ppid=,comm='])).stdout),
   spawnWaiter,
   seal: snapshot,
-  gktoolPresent: () => fs.access('/usr/bin/gktool').then(() => true, () => false),
+  gktoolPresent: () => rawFsPromises.access('/usr/bin/gktool').then(() => true, () => false),
   macMajor: () => {
     const darwin = Number(os.release().split('.')[0])
 
     return darwin >= 20 ? darwin - 9 : 0
-  }
+  },
+  verifyArchivePaths: useMockedRun
+    ? async zip => {
+      const listing = await run('/usr/bin/unzip', ['-Z', '-1', zip])
+
+      if (!safeArchivePaths(listing.stdout)) {throw new Error('Unsafe archive paths')}
+    }
+    : zip => verifyArchivePathsStream(zip),
+  stripQuarantine: useMockedRun
+    ? async bundle => {
+      try {
+        await run('/usr/bin/xattr', ['-r', '-d', 'com.apple.quarantine', bundle])
+      } catch (error) {
+        const stderr = typeof (error as { stderr?: unknown } | null)?.stderr === 'string'
+          ? (error as { stderr: string }).stderr
+          : error instanceof Error ? error.message : ''
+
+        if (!isBenignNoSuchXattrText(stderr)) {throw error}
+      }
+    }
+    : bundle => stripQuarantineStream(bundle),
+  removeDirectory: removeStagedDirectory
 })
 
+function parseBundleExecutablePath(bundle: string): string | null {
+  const plistPath = path.join(bundle, 'Contents', 'Info.plist')
+
+  try {
+    const stat = rawFs.lstatSync(plistPath)
+
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_INFO_PLIST_BYTES) {return null}
+
+    const xml = rawFs.readFileSync(plistPath, 'utf8')
+    const match = /<key>\s*CFBundleExecutable\s*<\/key>\s*<string>([^<]+)<\/string>/u.exec(xml)
+    const executable = match?.[1]?.trim()
+
+    if (!executable || executable.includes('/') || !safeArchivePath(executable)) {return null}
+
+    return `Contents/MacOS/${executable}`
+  } catch {
+    return null
+  }
+}
+
+function isCriticalBundleFile(relative: string, executablePath: string | null): boolean {
+  const normalized = relative.split(path.sep).join('/')
+
+  if (CRITICAL_BUNDLE_PATHS.has(normalized)) {return true}
+
+  if (executablePath && normalized === executablePath) {return true}
+
+  return normalized.startsWith('Contents/MacOS/') && !normalized.slice('Contents/MacOS/'.length).includes('/')
+}
+
+function hashFile(file: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256')
+    const stream = rawFs.createReadStream(file, { highWaterMark: HASH_CHUNK_BYTES })
+
+    stream.on('error', reject)
+    stream.on('data', chunk => hash.update(chunk))
+    stream.on('end', () => resolve(hash.digest('hex')))
+  })
+}
+
+function hashFileSync(file: string): string {
+  const hash = createHash('sha256')
+  const fd = rawFs.openSync(file, 'r')
+  const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES)
+
+  try {
+    while (true) {
+      const read = rawFs.readSync(fd, buffer, 0, buffer.length, null)
+
+      if (read <= 0) {break}
+      hash.update(buffer.subarray(0, read))
+    }
+  } finally {
+    rawFs.closeSync(fd)
+  }
+
+  return hash.digest('hex')
+}
+
 /** One seal entry per path. lstat never follows links. A regular file with a second hard link is refused:
- * the other name could be written from outside the bundle after the swap. */
-function sealEntry(stat: BigIntStats, link: string): string {
-  const fields: Array<bigint | string> = [stat.dev, stat.ino, stat.ctimeNs, stat.size, stat.mode, stat.uid, stat.gid]
+ * the other name could be written from outside the bundle after the swap.
+ * Omits `ctimeNs` because macOS spctl/syspolicyd/mds legitimately mutate ctime when attaching xattrs;
+ * critical bundle files additionally carry a SHA-256 content digest to catch backdated-mtime tampers. */
+function sealEntry(stat: BigIntStats, link: string, digest = ''): string {
+  const fields: Array<bigint | string> = [stat.dev, stat.ino, stat.mtimeNs, stat.size, stat.mode, stat.uid, stat.gid]
 
   if (stat.isFile()) {
     if (stat.nlink > 1n) {throw new Error('Staged hard link')}
     fields.push(stat.nlink)
   }
 
-  return [...fields, link].join(':')
+  return digest ? [...fields, link, digest].join(':') : [...fields, link].join(':')
 }
 
 const insideBundle = (destination: string, root: string) => destination === root || destination.startsWith(`${root}${path.sep}`)
 
-/** Stat seal of a whole bundle: dev, inode, ctime, size, mode, owner and link target of every entry. */
+/** Stat + critical-file SHA-256 seal of a whole bundle via unpatched `original-fs` (never recurses into `.asar`). */
 export async function snapshot(bundle: string): Promise<Snapshot> {
   const entries: Snapshot = Object.create(null)
-  const root = await fs.realpath(bundle)
+  const root = await rawFsPromises.realpath(bundle)
+  const executablePath = parseBundleExecutablePath(bundle)
 
   async function visit(relative: string): Promise<void> {
     const file = path.join(bundle, relative)
-    const stat = await fs.lstat(file, { bigint: true })
+    const stat = await rawFsPromises.lstat(file, { bigint: true })
     let link = ''
+    let digest = ''
 
     if (stat.isSymbolicLink()) {
-      link = await fs.readlink(file)
+      link = await rawFsPromises.readlink(file)
 
-      if (!insideBundle(await fs.realpath(file), root)) {throw new Error('Staged symlink escapes bundle')}
+      if (!insideBundle(await rawFsPromises.realpath(file), root)) {throw new Error('Staged symlink escapes bundle')}
+    } else if (stat.isFile() && isCriticalBundleFile(relative, executablePath)) {
+      digest = await hashFile(file)
     }
 
-    entries[relative] = sealEntry(stat, link)
+    entries[relative] = sealEntry(stat, link, digest)
 
     if (stat.isDirectory()) {
-      for (const name of (await fs.readdir(file)).sort()) {await visit(path.join(relative, name))}
+      for (const name of (await rawFsPromises.readdir(file)).sort()) {await visit(path.join(relative, name))}
     }
   }
 
@@ -117,23 +425,27 @@ export async function snapshot(bundle: string): Promise<Snapshot> {
 /** The same seal, synchronously: the post-swap check must not yield to the event loop. */
 export function snapshotSync(bundle: string): Snapshot {
   const entries: Snapshot = Object.create(null)
-  const root = realpathSync(bundle)
+  const root = rawFs.realpathSync(bundle)
+  const executablePath = parseBundleExecutablePath(bundle)
 
   function visit(relative: string): void {
     const file = path.join(bundle, relative)
-    const stat = lstatSync(file, { bigint: true })
+    const stat = rawFs.lstatSync(file, { bigint: true })
     let link = ''
+    let digest = ''
 
     if (stat.isSymbolicLink()) {
-      link = readlinkSync(file)
+      link = rawFs.readlinkSync(file)
 
-      if (!insideBundle(realpathSync(file), root)) {throw new Error('Staged symlink escapes bundle')}
+      if (!insideBundle(rawFs.realpathSync(file), root)) {throw new Error('Staged symlink escapes bundle')}
+    } else if (stat.isFile() && isCriticalBundleFile(relative, executablePath)) {
+      digest = hashFileSync(file)
     }
 
-    entries[relative] = sealEntry(stat, link)
+    entries[relative] = sealEntry(stat, link, digest)
 
     if (stat.isDirectory()) {
-      for (const name of readdirSync(file).sort()) {visit(path.join(relative, name))}
+      for (const name of rawFs.readdirSync(file).sort()) {visit(path.join(relative, name))}
     }
   }
 
@@ -176,7 +488,9 @@ export class StagedSwap {
 
   constructor(private readonly options: StagedSwapOptions) {
     this.root = stageRoot(options.home, options.id)
-    this.tools = { ...realTools(options.tools?.run ?? runAtBackgroundPriority), ...options.tools }
+    const customRun = options.tools?.run
+
+    this.tools = { ...realTools(customRun ?? runStageCommand, Boolean(customRun)), ...options.tools }
   }
 
   get ready(): boolean {
@@ -203,6 +517,14 @@ export class StagedSwap {
     return JSON.parse((await this.tools.run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist])).stdout)
   }
 
+  private async cleanupDirectory(directory: string): Promise<void> {
+    try {
+      await this.tools.removeDirectory(directory)
+    } catch (cleanupError) {
+      this.options.log(`[updates] stage cleanup failed dir=${directory} error=${formatStageError(cleanupError)}`)
+    }
+  }
+
   /** Sweep, then decide whether staging is allowed at all. Throws a reason; the caller falls back to stock. */
   private async assertEligible(zip: string, version: string): Promise<{ uid: number; gid: number }> {
     const target = this.options.target
@@ -212,17 +534,19 @@ export class StagedSwap {
 
     if (!semver.valid(version) || !semver.gt(version, this.options.version)) {throw new Error('Staged version must increase')}
 
-    const [old, parentStat, cache, archive] = await Promise.all([fs.stat(target), fs.stat(parent), fs.stat(this.root), fs.stat(zip)])
-    const disk = await fs.statfs(this.root)
+    const [old, parentStat, cache, archive] = await Promise.all([
+      rawFsPromises.stat(target), rawFsPromises.stat(parent), rawFsPromises.stat(this.root), rawFsPromises.stat(zip)
+    ])
+    const disk = await rawFsPromises.statfs(this.root)
     const size = Number((await this.tools.run('/usr/bin/du', ['-sk', target])).stdout.trim().split(/\s/u)[0]) * 1024
 
     const reason = ineligible({
       enabled: this.options.enabled(),
       macMajor: this.tools.macMajor(),
       gktool: await this.tools.gktoolPresent(),
-      translocated: target.includes('/AppTranslocation/') || await fs.realpath(target) !== target,
-      writable: await fs.access(parent, fs.constants.W_OK).then(() => true, () => false) &&
-        await fs.access(target, fs.constants.W_OK).then(() => true, () => false),
+      translocated: target.includes('/AppTranslocation/') || await rawFsPromises.realpath(target) !== target,
+      writable: await rawFsPromises.access(parent, rawFs.constants.W_OK).then(() => true, () => false) &&
+        await rawFsPromises.access(target, rawFs.constants.W_OK).then(() => true, () => false),
       sameVolume: parentStat.dev === cache.dev,
       freeBytes: Number(disk.bavail) * Number(disk.bsize),
       bundleBytes: size,
@@ -240,7 +564,7 @@ export class StagedSwap {
     this.seal = null
     this.recheck = null
     this.stagedVersion = version
-    await fs.mkdir(this.root, { recursive: true, mode: 0o700 })
+    await rawFsPromises.mkdir(this.root, { recursive: true, mode: 0o700 })
 
     // First, unconditionally: the 1.5 GB copy is what a low-disk Mac cannot afford to keep.
     await cleanStaleStages({ home: this.options.home, id: this.options.id }).catch(() => [])
@@ -251,52 +575,69 @@ export class StagedSwap {
       handoffDirectory: this.options.handoffDirectory, canRetire: this.options.canRetireBackup, log: this.options.log
     }).catch(() => false)
 
-    if (await fs.lstat(path.join(this.root, 'previous.app')).then(() => true, () => false)) {
+    if (await rawFsPromises.lstat(path.join(this.root, 'previous.app')).then(() => true, () => false)) {
       throw new Error('Rollback copy still retained')
     }
 
     const owner = await this.assertEligible(zip, version)
     // Unique extraction directory, never merge an archive into an earlier app tree.
-    const directory = await fs.mkdtemp(path.join(this.root, 'update-'))
+    const directory = await rawFsPromises.mkdtemp(path.join(this.root, 'update-'))
+    let phase = 'unpack'
 
     try {
       const bundle = await this.unpack(zip, directory)
 
       this.move('stage')
+      phase = 'normalize'
       await this.timed('normalize', () => this.normalize(bundle, owner))
       // Prewarm first: anything it legitimately touches is part of the baseline, not a difference.
+      phase = 'prewarm'
       await this.timed('prewarm', () => this.tools.run('/usr/bin/gktool', ['scan', bundle]))
 
       // The seal is taken before any verification and must still match after it, so the bytes that were
       // verified are the bytes that get installed.
+      phase = 'snapshot'
       const sealed = await this.timed('snapshot', () => snapshot(bundle))
 
       this.move('verify')
+      phase = 'verify'
       await this.timed('verify', () => this.verify(bundle, version))
 
-      if (!snapshotMatches(sealed, await snapshot(bundle))) {throw new Error('Staged bundle changed during verification')}
+      phase = 'verify-snapshot'
+      const verified = await snapshot(bundle)
+
+      if (!snapshotMatches(sealed, verified)) {
+        const diff = describeSnapshotDiff(sealed, verified)
+
+        this.options.log(`[updates] stage snapshot mismatch phase=verify count=${diff.total} paths=${diff.sample.join(', ')}`)
+        throw new Error('Staged bundle changed during verification')
+      }
       this.seal = sealed
       this.bundle = bundle
       this.move('ready')
     } catch (error) {
+      const failureLine = `[updates] stage failure phase=${phase} error=${formatStageError(error)}`
+
+      this.options.log(failureLine)
+      appendProgress(this.root, failureLine)
       this.move('failure')
-      await fs.rm(directory, { recursive: true, force: true })
+      await this.cleanupDirectory(directory)
       throw error
     }
   }
 
   private async unpack(zip: string, directory: string): Promise<string> {
     return this.timed('unpack', async () => {
-      const listing = await this.tools.run('/usr/bin/unzip', ['-Z', '-1', zip])
-
-      if (!safeArchivePaths(listing.stdout)) {throw new Error('Unsafe archive paths')}
+      await this.tools.verifyArchivePaths(zip)
       await this.tools.run('/usr/bin/ditto', ['-x', '-k', zip, directory])
-      const apps = (await fs.readdir(directory)).filter(name => name.endsWith('.app'))
+      const apps = (await rawFsPromises.readdir(directory)).filter(name => name.endsWith('.app'))
 
       if (apps.length !== 1) {throw new Error('Archive must contain exactly one app')}
       const bundle = path.join(directory, apps[0])
 
-      if ((await fs.lstat(bundle)).isSymbolicLink() || await fs.realpath(bundle) !== bundle) {throw new Error('Invalid staged root')}
+      if ((await rawFsPromises.lstat(bundle)).isSymbolicLink() || await rawFsPromises.realpath(bundle) !== bundle) {
+        throw new Error('Invalid staged root')
+      }
 
       return bundle
     })
@@ -304,14 +645,12 @@ export class StagedSwap {
 
   /** Permissions, ownership, time and quarantine, before the seal. The trust checks come after. */
   private async normalize(bundle: string, owner: { uid: number; gid: number }): Promise<void> {
-    await fs.chmod(bundle, 0o755)
+    await rawFsPromises.chmod(bundle, 0o755)
     const touched = new Date()
 
-    await fs.utimes(bundle, touched, touched)
-    await fs.chown(bundle, owner.uid, owner.gid)
-    const attrs = await this.tools.run('/usr/bin/xattr', ['-r', bundle])
-
-    if (attrs.stdout.includes('com.apple.quarantine')) {await this.tools.run('/usr/bin/xattr', ['-r', '-d', 'com.apple.quarantine', bundle])}
+    await rawFsPromises.utimes(bundle, touched, touched)
+    await rawFsPromises.chown(bundle, owner.uid, owner.gid)
+    await this.tools.stripQuarantine(bundle)
   }
 
   private async verify(bundle: string, version: string): Promise<void> {
@@ -359,7 +698,7 @@ export class StagedSwap {
     this.bundle = null
     this.seal = null
 
-    if (path.dirname(directory) === this.root) {await fs.rm(directory, { recursive: true, force: true }).catch(() => undefined)}
+    if (path.dirname(directory) === this.root) {await this.cleanupDirectory(directory)}
   }
 
   async assertPrepared(expectedVersion: string): Promise<void> {
@@ -381,7 +720,22 @@ export class StagedSwap {
   /** Start the stat-walk at the click so it overlaps the teardown instead of following it. */
   beginRestart(): void {
     if (this.bundle && this.seal && !this.recheck) {
-      this.recheck = this.timed('recheck', async () => snapshotMatches(this.seal!, await this.tools.seal(this.bundle!))).catch(() => false)
+      this.recheck = this.timed('recheck', async () => {
+        const current = await this.tools.seal(this.bundle!)
+        const matched = snapshotMatches(this.seal!, current)
+
+        if (!matched) {
+          const diff = describeSnapshotDiff(this.seal!, current)
+
+          this.options.log(`[updates] stage snapshot mismatch phase=recheck count=${diff.total} paths=${diff.sample.join(', ')}`)
+        }
+
+        return matched
+      }).catch(error => {
+        this.options.log(`[updates] stage recheck failed: ${formatStageError(error)}`)
+
+        return false
+      })
     }
   }
 
@@ -449,10 +803,22 @@ export class StagedSwap {
     }
 
     // The staged tree was only ever checked in a user-writable folder. Now that it sits in the target, where
-    // other teams' code cannot write, confirm nothing moved. The root's ctime is the rename itself.
+    // other teams' code cannot write, confirm nothing moved.
     let intact = false
 
-    try {intact = snapshotMatches(this.seal, snapshotSync(target), [''])} catch {intact = false}
+    try {
+      const afterSwap = snapshotSync(target)
+
+      intact = snapshotMatches(this.seal, afterSwap, [''])
+      if (!intact) {
+        const diff = describeSnapshotDiff(this.seal, afterSwap, [''])
+
+        this.options.log(`[updates] stage snapshot mismatch phase=post-swap count=${diff.total} paths=${diff.sample.join(', ')}`)
+      }
+    } catch (error) {
+      this.options.log(`[updates] stage post-swap snapshot failed: ${formatStageError(error)}`)
+      intact = false
+    }
 
     if (!intact) {
       undoSwapSync(target, bundle, backup)

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
-import fs from 'node:fs/promises'
 import path from 'node:path'
 
+import { rawFsPromises } from './raw-fs'
 import { isUpdateDirectory, type Journal } from './state'
 import { markerExists, markShown, readJournal, removeJournal, stageRoot } from './store'
 
@@ -14,7 +14,7 @@ export const removeAtBackgroundPriority: Remove = (...paths) => new Promise(reso
   child.once('exit', code => resolve(code === 0))
 })
 
-const exists = (file: string) => fs.lstat(file).then(() => true, () => false)
+const exists = (file: string) => rawFsPromises.lstat(file).then(() => true, () => false)
 
 /**
  * Delete staged copies nothing references. Safe to run at any time, whatever the eligibility, the switch
@@ -36,7 +36,7 @@ export async function cleanStaleStages(options: {
   const keep = journal && backupExists ? path.dirname(journal.next) : null
   const doomed: string[] = []
 
-  for (const name of await fs.readdir(root).catch(() => [] as string[])) {
+  for (const name of await rawFsPromises.readdir(root).catch(() => [] as string[])) {
     const directory = path.join(root, name)
 
     if (isUpdateDirectory(name) && directory !== keep) {doomed.push(directory)}
@@ -69,10 +69,10 @@ export async function retireBackup(options: {
   const remove = options.remove ?? removeAtBackgroundPriority
 
   for (const entry of [journal.backup, directory]) {
-    const stat = await fs.lstat(entry).catch(() => null)
+    const stat = await rawFsPromises.lstat(entry).catch(() => null)
 
     // Symlinks or paths that resolve elsewhere are never followed into a delete.
-    if (stat && (stat.isSymbolicLink() || await fs.realpath(entry) !== entry)) {return false}
+    if (stat && (stat.isSymbolicLink() || await rawFsPromises.realpath(entry) !== entry)) {return false}
   }
 
   if (!await remove(journal.backup, directory)) {

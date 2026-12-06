@@ -1,9 +1,8 @@
 import { execFile } from 'node:child_process'
-import { renameSync } from 'node:fs'
-import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { rawFs, rawFsPromises } from './raw-fs'
 import {
   type Journal,
   launchDecision,
@@ -82,7 +81,7 @@ export async function terminateBundleProcesses(bundle: string): Promise<void> {
   }
 }
 
-const exists = (file: string) => fs.lstat(file).then(() => true, () => false)
+const exists = (file: string) => rawFsPromises.lstat(file).then(() => true, () => false)
 
 function which(self: string, journal: Journal): LaunchFacts['self'] {
   if (self === journal.target) {return 'target'}
@@ -114,7 +113,7 @@ export async function recoverStagedSwap(options: RecoveryOptions): Promise<boole
     const journal = readJournal(options.home, root)
 
     if (!journal) {return null}
-    const self = await fs.realpath(options.bundle).catch(() => options.bundle)
+    const self = await rawFsPromises.realpath(options.bundle).catch(() => options.bundle)
     const startedPid = readStartedPid(options.handoffDirectory)
 
     const decision = launchDecision({
@@ -182,7 +181,7 @@ async function recoverUnderLock(
   await (options.verify ?? defaultVerify)(journal.backup)
 
   if (decision === 'restore-missing-target') {
-    renameSync(journal.backup, journal.target)
+    rawFs.renameSync(journal.backup, journal.target)
   } else {
     // Do not terminate ourselves: when the new version is the one running, exit() ends it.
     if (which(self, journal) !== 'target') {await (options.terminate ?? terminateBundleProcesses)(journal.target)}

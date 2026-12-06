@@ -1,12 +1,17 @@
+import { execFile } from 'node:child_process'
+import * as nodeFs from 'node:fs'
 import { renameSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { promisify } from 'node:util'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { resolveRawFs } from './raw-fs'
 import { snapshot, snapshotSync } from './stage'
 import {
   blockingProcesses,
+  describeSnapshotDiff,
   ineligible,
   isNotarizedAssessment,
   isPinnedTeam,
@@ -14,6 +19,7 @@ import {
   type LaunchFacts,
   parseJournal,
   parseProcesses,
+  safeArchivePath,
   safeArchivePaths,
   sameSigningTeam,
   snapshotMatches,
@@ -23,6 +29,8 @@ import {
   undoSwapSync
 } from './state'
 import { temporaryRoots } from './test-fixtures'
+
+const execute = promisify(execFile)
 
 const roots = temporaryRoots()
 
@@ -35,9 +43,13 @@ const eligible = {
 
 describe('staging trust', () => {
   it('rejects archive paths that could escape extraction', () => {
+    expect(safeArchivePath('Test.app/Contents/MacOS/Test')).toBe(true)
     expect(safeArchivePaths('Test.app/Contents/MacOS/Test\nTest.app/Contents/Info.plist\n')).toBe(true)
 
-    for (const name of ['/tmp/escape', '../escape', 'App/../../escape', 'App\\escape', 'App\u0000escape']) {expect(safeArchivePaths(name)).toBe(false)}
+    for (const name of ['', '/tmp/escape', '../escape', 'App/../../escape', 'App\\escape', 'App\u0000escape']) {
+      expect(safeArchivePath(name)).toBe(false)
+      expect(safeArchivePaths(name)).toBe(false)
+    }
   })
 
   it('requires matching nonempty Developer ID teams, and the pinned one', () => {
@@ -130,6 +142,77 @@ describe('seal', () => {
     expect(snapshotMatches(before, after, [''])).toBe(true)
     await fs.writeFile(path.join(moved, 'file'), 'y')
     expect(snapshotMatches(before, await snapshot(moved), [''])).toBe(false)
+  })
+
+  it.skipIf(process.platform !== 'darwin')('ignores ctime-only xattr writes while still catching backdated-mtime content tampers on critical bundle files', async () => {
+    const bundle = await roots.make()
+    const infoPlist = path.join(bundle, 'Contents', 'Info.plist')
+    const codeResources = path.join(bundle, 'Contents', '_CodeSignature', 'CodeResources')
+    const executable = path.join(bundle, 'Contents', 'MacOS', 'Atum')
+    const appAsar = path.join(bundle, 'Contents', 'Resources', 'app.asar')
+
+    await fs.mkdir(path.dirname(codeResources), { recursive: true })
+    await fs.mkdir(path.dirname(executable), { recursive: true })
+    await fs.mkdir(path.dirname(appAsar), { recursive: true })
+    await fs.writeFile(infoPlist, '<plist><dict><key>CFBundleExecutable</key><string>Atum</string></dict></plist>')
+    await fs.writeFile(codeResources, '<plist><dict><key>files</key><dict/></dict></plist>')
+    await fs.writeFile(executable, '#!/bin/sh\necho ok\n', { mode: 0o755 })
+    await fs.writeFile(appAsar, 'original-asar-bytes')
+
+    const before = await snapshot(bundle)
+    expect(snapshotMatches(before, snapshotSync(bundle))).toBe(true)
+
+    // macOS spctl/syspolicyd/mds write extended attributes that mutate ctimeNs without altering file bytes or mtimeNs.
+    const statBefore = await fs.lstat(appAsar, { bigint: true })
+    await execute('/usr/bin/xattr', ['-w', 'com.atum.test.gatekeeper', 'assessed', appAsar])
+    const statAfterXattr = await fs.lstat(appAsar, { bigint: true })
+    expect(statAfterXattr.ctimeNs).toBeGreaterThanOrEqual(statBefore.ctimeNs)
+    expect(snapshotMatches(before, await snapshot(bundle))).toBe(true)
+    expect(snapshotMatches(before, snapshotSync(bundle))).toBe(true)
+
+    // Overwriting a critical file with same-size bytes AND backdating mtime to the original timestamp must still fail via SHA-256 digest.
+    const origStat = await fs.stat(appAsar)
+    await fs.writeFile(appAsar, 'tampered-asar-bytes')
+    await fs.utimes(appAsar, origStat.atime, origStat.mtime)
+
+    const afterTamper = await snapshot(bundle)
+    expect(snapshotMatches(before, afterTamper)).toBe(false)
+    expect(snapshotMatches(before, snapshotSync(bundle))).toBe(false)
+    expect(describeSnapshotDiff(before, afterTamper)).toEqual({
+      total: 1,
+      sample: ['changed:Contents/Resources/app.asar']
+    })
+  })
+
+  it('summarizes missing, added, and changed paths capped at the requested sample limit', () => {
+    const before = { a: '1', b: '2', c: '3', d: '4', e: '5', f: '6' }
+    const after = { a: 'changed', b: '2', c: 'changed', g: '7', h: '8' }
+
+    const diff = describeSnapshotDiff(before, after, [], 5)
+    expect(diff.total).toBe(7)
+    expect(diff.sample).toEqual([
+      'changed:a',
+      'changed:c',
+      'missing:d',
+      'missing:e',
+      'missing:f'
+    ])
+  })
+})
+
+describe('rawFs resolution', () => {
+  it('loads original-fs under Electron and falls back to node:fs outside Electron or on failure', () => {
+    const fakeOriginal = { lstatSync: vi.fn(), promises: { rm: vi.fn() } }
+    const load = vi.fn(() => fakeOriginal)
+
+    expect(resolveRawFs('44.10.1', load)).toBe(fakeOriginal)
+    expect(load).toHaveBeenCalledExactlyOnceWith('original-fs')
+
+    load.mockClear()
+    expect(resolveRawFs(undefined, load)).toBe(nodeFs)
+    expect(load).not.toHaveBeenCalled()
+
+    expect(resolveRawFs('44.10.1', () => {throw new Error('MODULE_NOT_FOUND')})).toBe(nodeFs)
   })
 })
 
