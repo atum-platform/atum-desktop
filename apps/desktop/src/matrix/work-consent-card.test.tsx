@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $workAccountConsent, resetWorkAccountConsent } from '@/app/connections/store'
+import { $workAccountConsent, resetWorkAccountConsent, syncWorkAccountConsentRecord } from '@/app/connections/store'
 import { WORK_CONSENT_COPY } from '@/app/connections/work-consent-copy'
 import { I18nProvider, type Locale } from '@/i18n'
 
@@ -17,8 +17,19 @@ import {
 import { useWorkConsentAsk, type WorkConsentAskMessage, type WorkConsentAskPhase } from './work-consent-ask'
 import { WorkConsentCard, workConsentPlanName } from './work-consent-card'
 
-const ROOM: WorkConsentAskRoomContext = { id: '!dm:atum.chat', assistant: true }
+const OWNER = '@an:atum.chat'
 const AGENT = '@nova:atum.chat'
+const ROOM: WorkConsentAskRoomContext = {
+  id: '!dm:atum.chat',
+  assistant: true,
+  roomType: 'io.atum.assistant',
+  encrypted: true,
+  membership: 'join',
+  participants: [
+    { userId: OWNER, membership: 'join' },
+    { userId: AGENT, membership: 'join' }
+  ] as WorkConsentAskRoomContext['participants']
+}
 const ON: WorkAccountConsentRecord = { state: 'on', alsoWhenScheduled: true, revision: 2, grantedAt: 5, pausedPlans: [] }
 
 beforeEach(() => resetWorkAccountConsent())
@@ -158,6 +169,7 @@ describe('WorkConsentCard with useWorkConsentAsk: one click, end to end', () => 
   }) {
     const state = useWorkConsentAsk({
       room,
+      ownerUserId: OWNER,
       assistantUserId: AGENT,
       messages,
       bridge: { setAccountConsent: setAccountConsent as never },
@@ -194,6 +206,29 @@ describe('WorkConsentCard with useWorkConsentAsk: one click, end to end', () => 
     expect(screen.queryByRole('status')).toBeNull()
   })
 
+  it('resuming one paused plan keeps a chats-only account chats-only', async () => {
+    syncWorkAccountConsentRecord({ state: 'on', alsoWhenScheduled: false, revision: 1, grantedAt: 1, pausedPlans: ['claude'] })
+    const setAccountConsent = vi.fn(async () => ({ state: 'on', alsoWhenScheduled: false, revision: 2, grantedAt: 1, pausedPlans: [] }))
+    draw({ messages: [notice({ plan: 'claude', scope: 'plan_paused', trigger: 'chat' })], setAccountConsent })
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & Continue' })))
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: false, resumePlan: 'claude' })
+    expect(screen.getByRole('status').textContent).toBe('Claude is back on.')
+  })
+
+  it('a confirmed card asks again at once if the account is turned off before it leaves', async () => {
+    const setAccountConsent = vi.fn(async () => ON)
+    draw({ messages: [notice({ plan: 'chatgpt', scope: 'all', trigger: 'chat' })], setAccountConsent })
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & Continue' })))
+    expect(screen.getByRole('status')).toBeTruthy()
+
+    act(() => {
+      syncWorkAccountConsentRecord({ state: 'off', alsoWhenScheduled: false, revision: 3, grantedAt: 5, revokedAt: 6, pausedPlans: [] })
+    })
+    expect(screen.getByRole('button', { name: 'Allow & Continue' })).toBeTruthy()
+  })
+
   it('a failed allow says so and retries from the same button', async () => {
     const setAccountConsent = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(ON)
     draw({ messages: [notice({ plan: 'chatgpt', scope: 'all', trigger: 'routine' })], setAccountConsent })
@@ -214,6 +249,28 @@ describe('WorkConsentCard with useWorkConsentAsk: one click, end to end', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
     expect(screen.queryByRole('region')).toBeNull()
     expect(setAccountConsent).not.toHaveBeenCalled()
+  })
+
+  it('never shows in a room with a third person, and leaves at once when the notice is redacted', () => {
+    const ask = notice({ plan: 'chatgpt', scope: 'all', trigger: 'chat' })
+    const third = {
+      ...ROOM,
+      participants: [...(ROOM.participants ?? []), { userId: '@guest:atum.chat', membership: 'join' }]
+    } as WorkConsentAskRoomContext
+    const { container, rerender } = draw({ messages: [ask], room: third, setAccountConsent: vi.fn() })
+
+    expect(container.textContent).toBe('')
+
+    const view = (messages: WorkConsentAskMessage[]) => (
+      <I18nProvider configClient={null} initialLocale="en">
+        <Harness messages={messages} setAccountConsent={vi.fn()} />
+      </I18nProvider>
+    )
+
+    rerender(view([ask]))
+    expect(screen.getByRole('region')).toBeTruthy()
+    rerender(view([{ ...ask, redacted: true }]))
+    expect(screen.queryByRole('region')).toBeNull()
   })
 
   it('never shows in a group or company room', () => {

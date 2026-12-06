@@ -23,7 +23,12 @@ export interface WorkConsentWords {
   }
   /** Beside "Answered with a fallback" when the plan was not allowed yet. */
   fallback: {
+    /** Account-level allow (nothing allowed yet): every plan, Mac and routine. */
     allowOnce: string
+    /** Said (as the button's tip) before an account-level allow. */
+    allowHelp: string
+    /** One paused plan only: the account's other settings stay as they are. */
+    resume(plan: string): string
     allowing: string
     allowed: string
     failed: string
@@ -32,9 +37,19 @@ export interface WorkConsentWords {
   picker: {
     problem: Record<'revoked' | 'plan_paused' | 'unavailable', (plan: string) => string>
     allowAndUse(model: string): string
+    /** One paused plan only: turns that plan back on and keeps the routines setting. */
+    resumeAndUse(plan: string, model: string): string
+    /** Under the problem line, what the click does. */
+    accountHelp: string
+    resumeHelp: string
     allowing: string
     allowed(model: string): string
     failed: string
+  }
+  /** The first run's ask, when Sure could not allow the AI plans. */
+  firstRun: {
+    failed: string
+    tryAgain: string
   }
   /** Settings › Connections › AI plans: the one switch for every plan, Mac and routine. */
   settings: {
@@ -87,6 +102,8 @@ const en: WorkConsentWords = {
   },
   fallback: {
     allowOnce: 'Allow once',
+    allowHelp: 'Lets your assistants use your AI plans on all your Macs, including scheduled routines.',
+    resume: plan => `Turn ${plan} back on`,
     allowing: 'Allowing…',
     allowed: 'Allowed',
     failed: 'Couldn’t reach Atum — try again.'
@@ -98,9 +115,16 @@ const en: WorkConsentWords = {
       unavailable: plan => `Couldn’t confirm ${plan} is allowed yet.`
     },
     allowAndUse: model => `Allow & use ${model}`,
+    resumeAndUse: (plan, model) => `Turn ${plan} back on & use ${model}`,
+    accountHelp: 'Turns on your AI plans for your assistants on all your Macs, including scheduled routines.',
+    resumeHelp: 'Your other AI plan settings stay the same.',
     allowing: 'Allowing…',
     allowed: model => `Allowed. Your assistant uses ${model} now.`,
     failed: 'Couldn’t reach Atum — try again.'
+  },
+  firstRun: {
+    failed: 'Couldn’t allow your AI plans.',
+    tryAgain: 'Try again'
   },
   settings: {
     title: 'Let assistants use your connected AI plans',
@@ -152,6 +176,8 @@ const vi: WorkConsentWords = {
   },
   fallback: {
     allowOnce: 'Cho phép một lần',
+    allowHelp: 'Cho trợ lý dùng các gói AI trên mọi máy Mac của bạn, kể cả tác vụ định kỳ.',
+    resume: plan => `Bật lại ${plan}`,
     allowing: 'Đang cho phép…',
     allowed: 'Đã cho phép',
     failed: 'Chưa kết nối được với Atum — hãy thử lại.'
@@ -163,9 +189,16 @@ const vi: WorkConsentWords = {
       unavailable: plan => `Chưa xác nhận được ${plan} đã được cho phép.`
     },
     allowAndUse: model => `Cho phép và dùng ${model}`,
+    resumeAndUse: (plan, model) => `Bật lại ${plan} và dùng ${model}`,
+    accountHelp: 'Bật các gói AI cho trợ lý trên mọi máy Mac của bạn, kể cả tác vụ định kỳ.',
+    resumeHelp: 'Các cài đặt gói AI khác của bạn giữ nguyên.',
     allowing: 'Đang cho phép…',
     allowed: model => `Đã cho phép. Trợ lý của bạn giờ dùng ${model}.`,
     failed: 'Chưa kết nối được với Atum — hãy thử lại.'
+  },
+  firstRun: {
+    failed: 'Chưa cho phép được các gói AI của bạn.',
+    tryAgain: 'Thử lại'
   },
   settings: {
     title: 'Cho trợ lý dùng các gói AI đã kết nối',
@@ -217,6 +250,8 @@ const ja: WorkConsentWords = {
   },
   fallback: {
     allowOnce: '一度だけ許可',
+    allowHelp: 'すべての Mac で、定期ルーティンも含めてアシスタントが AI プランを使えるようになります。',
+    resume: plan => `${plan} を再開`,
     allowing: '許可しています…',
     allowed: '許可しました',
     failed: 'Atum に接続できませんでした — もう一度お試しください。'
@@ -228,9 +263,16 @@ const ja: WorkConsentWords = {
       unavailable: plan => `${plan} が許可されているか確認できませんでした。`
     },
     allowAndUse: model => `許可して ${model} を使う`,
+    resumeAndUse: (plan, model) => `${plan} を再開して ${model} を使う`,
+    accountHelp: 'すべての Mac で、定期ルーティンも含めてアシスタントの AI プラン利用をオンにします。',
+    resumeHelp: 'ほかの AI プランの設定はそのままです。',
     allowing: '許可しています…',
     allowed: model => `許可しました。アシスタントは ${model} を使います。`,
     failed: 'Atum に接続できませんでした — もう一度お試しください。'
+  },
+  firstRun: {
+    failed: 'AI プランを許可できませんでした。',
+    tryAgain: 'もう一度'
   },
   settings: {
     title: 'アシスタントが接続済みの AI プランを使う',
@@ -282,6 +324,8 @@ const zh: WorkConsentWords = {
   },
   fallback: {
     allowOnce: '允许一次',
+    allowHelp: '让你的助理在你所有的 Mac 上使用 AI 方案，包括定时任务。',
+    resume: plan => `重新开启 ${plan}`,
     allowing: '正在允许…',
     allowed: '已允许',
     failed: '无法连接 Atum — 请重试。'
@@ -293,9 +337,16 @@ const zh: WorkConsentWords = {
       unavailable: plan => `尚未确认 ${plan} 是否已获允许。`
     },
     allowAndUse: model => `允许并使用 ${model}`,
+    resumeAndUse: (plan, model) => `重新开启 ${plan} 并使用 ${model}`,
+    accountHelp: '为助理在你所有的 Mac 上开启 AI 方案，包括定时任务。',
+    resumeHelp: '你的其他 AI 方案设置保持不变。',
     allowing: '正在允许…',
     allowed: model => `已允许。你的助理现在使用 ${model}。`,
     failed: '无法连接 Atum — 请重试。'
+  },
+  firstRun: {
+    failed: '无法允许使用你的 AI 方案。',
+    tryAgain: '重试'
   },
   settings: {
     title: '让助理使用你已连接的 AI 方案',
@@ -347,6 +398,8 @@ const zhHant: WorkConsentWords = {
   },
   fallback: {
     allowOnce: '允許一次',
+    allowHelp: '讓你的助理在你所有的 Mac 上使用 AI 方案，包括定時任務。',
+    resume: plan => `重新開啟 ${plan}`,
     allowing: '正在允許…',
     allowed: '已允許',
     failed: '無法連線 Atum — 請重試。'
@@ -358,9 +411,16 @@ const zhHant: WorkConsentWords = {
       unavailable: plan => `尚未確認 ${plan} 是否已獲允許。`
     },
     allowAndUse: model => `允許並使用 ${model}`,
+    resumeAndUse: (plan, model) => `重新開啟 ${plan} 並使用 ${model}`,
+    accountHelp: '為助理在你所有的 Mac 上開啟 AI 方案，包括定時任務。',
+    resumeHelp: '你的其他 AI 方案設定保持不變。',
     allowing: '正在允許…',
     allowed: model => `已允許。你的助理現在使用 ${model}。`,
     failed: '無法連線 Atum — 請重試。'
+  },
+  firstRun: {
+    failed: '無法允許使用你的 AI 方案。',
+    tryAgain: '重試'
   },
   settings: {
     title: '讓助理使用你已連線的 AI 方案',

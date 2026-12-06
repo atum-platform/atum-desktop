@@ -939,8 +939,10 @@ describe('first run: the account’s AI plans, once (REQ-WORK-CONSENT-UX-01)', (
     expect(firstRunAiPlansPending(true, { status: 'loading', record: null })).toBe(false)
   })
 
-  async function drawAsk(record: typeof fresh | typeof allowed | typeof revoked) {
-    const setAccountConsent = vi.fn(async () => allowed)
+  async function drawAsk(
+    record: typeof fresh | typeof allowed | typeof revoked,
+    setAccountConsent: ReturnType<typeof vi.fn> = vi.fn(async () => allowed)
+  ) {
     window.atumMatrix = {
       work: { readAccountConsent: vi.fn(async () => record), setAccountConsent }
     } as unknown as typeof window.atumMatrix
@@ -974,5 +976,24 @@ describe('first run: the account’s AI plans, once (REQ-WORK-CONSENT-UX-01)', (
     fireEvent.click(screen.getByRole('button', { name: 'Sure' }))
     await waitFor(() => expect($firstRunAsk.get().phase).not.toBe('ask'))
     expect(setAccountConsent).not.toHaveBeenCalled()
+  })
+
+  it('a failed allow during Sure stays visible with Try again, and Try again allows', async () => {
+    const setAccountConsent = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(allowed)
+    const { container } = await drawAsk(fresh, setAccountConsent)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sure' }))
+    const note = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[data-atum-first-run-ai-plans-error]')
+      expect(found).not.toBeNull()
+
+      return found!
+    })
+    expect(within(note).getByRole('alert').textContent).toBe('Couldn’t allow your AI plans.')
+
+    await act(async () => fireEvent.click(within(note).getByRole('button', { name: 'Try again' })))
+    await waitFor(() => expect(container.querySelector('[data-atum-first-run-ai-plans-error]')).toBeNull())
+    expect(setAccountConsent).toHaveBeenCalledTimes(2)
+    expect($workAccountConsent.get().record?.state).toBe('on')
   })
 })

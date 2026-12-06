@@ -4,13 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetWorkAccountConsent, syncWorkAccountConsentRecord } from '@/app/connections/store'
 import { I18nProvider, type Locale } from '@/i18n'
 
-import type { MatrixUiBridge } from '../../shared/matrix'
-import type { WorkAccountConsentRecord } from '../../shared/matrix-work'
 import type { WorkRelayPlan } from '../../shared/matrix-work-relay'
 
-import { type WorkConsentPickerProblem, WorkConsentPickerPrompt } from './work-consent-picker-prompt'
+import { type WorkConsentPickerProblem, WorkConsentPickerPrompt, workConsentPickerResumes } from './work-consent-picker-prompt'
 
-const ON: WorkAccountConsentRecord = { state: 'on', alsoWhenScheduled: true, revision: 2, grantedAt: 1, pausedPlans: [] }
+const MODEL = 'Claude Sonnet 5.5'
 
 beforeEach(() => resetWorkAccountConsent())
 
@@ -18,84 +16,91 @@ afterEach(() => {
   cleanup()
   vi.useRealTimers()
   resetWorkAccountConsent()
-  Reflect.deleteProperty(window, 'atumMatrix')
 })
 
 function draw(
   problem: WorkConsentPickerProblem,
-  setAccountConsent: (input: unknown) => Promise<unknown> = vi.fn(async () => ON),
+  allow: (resume: boolean) => Promise<void> = vi.fn(async () => {}),
   plan: WorkRelayPlan = 'claude',
   locale: Locale = 'en'
 ) {
-  window.atumMatrix = { work: { setAccountConsent } } as unknown as MatrixUiBridge
   const onDone = vi.fn()
   render(
     <I18nProvider configClient={null} initialLocale={locale}>
-      <WorkConsentPickerPrompt model="Claude Sonnet 5.5" onDone={onDone} plan={plan} problem={problem} settleMs={1_000} />
+      <WorkConsentPickerPrompt allow={allow} model={MODEL} onDone={onDone} plan={plan} problem={problem} settleMs={1_000} />
     </I18nProvider>
   )
 
-  return { onDone, setAccountConsent }
+  return { allow, onDone }
 }
 
 describe('the model picker’s one-click allow', () => {
+  it('resumes only for a paused plan', () => {
+    expect(workConsentPickerResumes('claude', 'plan_paused', null)).toBe(true)
+    expect(workConsentPickerResumes('claude', 'unavailable', { state: 'on', pausedPlans: ['claude'] })).toBe(true)
+    expect(workConsentPickerResumes('claude', 'revoked', { state: 'off', pausedPlans: [] })).toBe(false)
+    expect(workConsentPickerResumes('claude', 'unavailable', { state: 'on', pausedPlans: ['codex'] })).toBe(false)
+  })
+
   it.each([
-    ['revoked', 'Your AI plans are turned off for your assistants.', { alsoWhenScheduled: true }],
-    ['plan_paused', 'Claude is paused for your assistants.', { alsoWhenScheduled: true, resumePlan: 'claude' }],
-    ['unavailable', 'Couldn’t confirm Claude is allowed yet.', { alsoWhenScheduled: true }]
-  ] as const)('%s: says why in one line and allows in one click', async (problem, line, input) => {
+    ['revoked', 'Your AI plans are turned off for your assistants.'],
+    ['unavailable', 'Couldn’t confirm Claude is allowed yet.']
+  ] as const)('%s: an account-level allow, said as one: every Mac and routine', async (problem, line) => {
     vi.useFakeTimers()
-    const { onDone, setAccountConsent } = draw(problem)
+    const { allow, onDone } = draw(problem)
 
     expect(screen.getByText(line)).toBeTruthy()
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & use Claude Sonnet 5.5' })))
+    expect(screen.getByText('Turns on your AI plans for your assistants on all your Macs, including scheduled routines.')).toBeTruthy()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: `Allow & use ${MODEL}` })))
 
-    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith(input)
-    expect(screen.getByRole('status').textContent).toBe('Allowed. Your assistant uses Claude Sonnet 5.5 now.')
+    expect(allow).toHaveBeenCalledExactlyOnceWith(false)
+    expect(screen.getByRole('status').textContent).toBe(`Allowed. Your assistant uses ${MODEL} now.`)
     act(() => vi.advanceTimersByTime(1_000))
     expect(onDone).toHaveBeenCalledOnce()
   })
 
-  it('resumes the plan when the account read already shows it paused', async () => {
-    syncWorkAccountConsentRecord({ ...ON, pausedPlans: ['codex'] })
-    const { setAccountConsent } = draw('unavailable', undefined, 'codex')
+  it('plan_paused: turns only that plan back on and says the rest stays the same', async () => {
+    const { allow } = draw('plan_paused')
 
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & use Claude Sonnet 5.5' })))
-    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true, resumePlan: 'codex' })
+    expect(screen.getByText('Claude is paused for your assistants.')).toBeTruthy()
+    expect(screen.getByText('Your other AI plan settings stay the same.')).toBeTruthy()
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: `Turn Claude back on & use ${MODEL}` })))
+
+    expect(allow).toHaveBeenCalledExactlyOnceWith(true)
+  })
+
+  it('resumes when the account read already shows the plan paused', async () => {
+    syncWorkAccountConsentRecord({ state: 'on', alsoWhenScheduled: false, revision: 2, grantedAt: 1, pausedPlans: ['codex'] })
+    const { allow } = draw('unavailable', undefined, 'codex')
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: `Turn ChatGPT back on & use ${MODEL}` })))
+    expect(allow).toHaveBeenCalledExactlyOnceWith(true)
   })
 
   it('says Allowing… while it saves', () => {
-    draw('revoked', vi.fn(() => new Promise(() => {})))
+    draw('revoked', vi.fn(() => new Promise<void>(() => {})))
 
-    fireEvent.click(screen.getByRole('button', { name: 'Allow & use Claude Sonnet 5.5' }))
+    fireEvent.click(screen.getByRole('button', { name: `Allow & use ${MODEL}` }))
     expect((screen.getByRole('button', { name: 'Allowing…' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('a failure says so and the same button tries again; never closes silently', async () => {
-    const setAccountConsent = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(ON)
-    const { onDone } = draw('revoked', setAccountConsent)
+    const allow = vi.fn().mockRejectedValueOnce(new Error('work_consent_not_confirmed')).mockResolvedValueOnce(undefined)
+    const { onDone } = draw('revoked', allow)
 
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & use Claude Sonnet 5.5' })))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: `Allow & use ${MODEL}` })))
     expect(screen.getByRole('alert').textContent).toBe('Couldn’t reach Atum — try again.')
     expect(onDone).not.toHaveBeenCalled()
 
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & use Claude Sonnet 5.5' })))
-    expect(setAccountConsent).toHaveBeenCalledTimes(2)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: `Allow & use ${MODEL}` })))
+    expect(allow).toHaveBeenCalledTimes(2)
     expect(screen.getByRole('status')).toBeTruthy()
-  })
-
-  it('a reply that still shows the plan paused is a failure, not “allowed”', async () => {
-    draw('plan_paused', vi.fn(async () => ({ ...ON, pausedPlans: ['claude'] })))
-
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow & use Claude Sonnet 5.5' })))
-    expect(screen.getByRole('alert')).toBeTruthy()
-    expect(screen.queryByRole('status')).toBeNull()
   })
 
   it('is said in Vietnamese', () => {
     draw('plan_paused', undefined, 'antigravity', 'vi')
 
     expect(screen.getByText('Antigravity đang tạm dừng với trợ lý của bạn.')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Cho phép và dùng Claude Sonnet 5.5' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: `Bật lại Antigravity và dùng ${MODEL}` })).toBeTruthy()
   })
 })

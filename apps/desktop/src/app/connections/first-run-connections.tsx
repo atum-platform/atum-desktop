@@ -36,6 +36,7 @@ import {
   firstRunChoose,
   firstRunNotNow,
   type FirstRunSureStep,
+  grantFirstRunWorkAccountConsentIfNeeded,
   hasConnectedAccountPlan,
   registerFirstRunAskRunner,
   runFirstRunAutoPass,
@@ -48,6 +49,7 @@ import { $accountConnectProgress, type AccountConnectProgress, continueAccountCo
 import { useAccountConnections } from './use-account-connections'
 import { useWorkAccountConsent } from './use-work-account-consent'
 import { accountPlanMacNames, accountPlanRow, accountPlanUse } from './view'
+import { workConsentCopy } from './work-consent-copy'
 
 /** The owner's order (2026-11-27): ChatGPT, Claude, Antigravity, OpenCode. Ready rows rise to the top, as in T3's Agents list. */
 const ROW_ORDER: readonly FirstRunProvider[] = ['codex', 'claude', 'antigravity', 'opencode']
@@ -344,6 +346,7 @@ const ASK_NOTE = 'min-w-0 px-0.5 text-[0.75rem] leading-[1.125rem] text-(--atum-
  */
 function AskRow({
   aiPlansLine,
+  aiPlansRetry,
   copy,
   googleNotice,
   googleRecoveryNotice,
@@ -354,6 +357,8 @@ function AskRow({
 }: {
   /** What Sure also does when an AI plan is connected and the account's AI plans are not allowed yet. */
   aiPlansLine?: string
+  /** Sure could not allow the AI plans: said once, with Try again, until it works. */
+  aiPlansRetry?: { failed: string; tryAgain: string; busy: boolean; onRetry(): void }
   copy: FirstRunConnectionsWords
   /** Said before the Google tap when connecting it pauses an assistant on Atum Free (google-connection-settings.tsx). */
   googleNotice?: string
@@ -419,6 +424,20 @@ function AskRow({
       {phase === 'ask' && aiPlansLine && (
         <span className={ASK_NOTE} data-atum-first-run-ai-plans>
           {aiPlansLine}
+        </span>
+      )}
+      {phase !== 'ask' && aiPlansRetry && (
+        <span className={cn(ASK_NOTE, 'flex flex-wrap items-center gap-x-(--ak-s2)')} data-atum-first-run-ai-plans-error>
+          <span role="alert">{aiPlansRetry.failed}</span>
+          <button
+            aria-busy={aiPlansRetry.busy || undefined}
+            className="font-medium text-(--atum-ink) underline-offset-2 hover:underline disabled:opacity-60"
+            disabled={aiPlansRetry.busy}
+            onClick={aiPlansRetry.onRetry}
+            type="button"
+          >
+            {aiPlansRetry.tryAgain}
+          </button>
         </span>
       )}
       {(phase === 'google' || phase === 'done') && googleRecoveryNotice && (
@@ -542,6 +561,15 @@ function AccountFirstRunConnections({
     autoLoad: hasConnectedPlans && typeof window !== 'undefined' && Boolean(window.atumMatrix?.work?.readAccountConsent)
   })
   const aiPlansPending = firstRunAiPlansPending(hasConnectedPlans, consent)
+  const [aiPlansRetrying, setAiPlansRetrying] = useState(false)
+  // Sure ran and allowing the AI plans failed (recorded in the account consent store): visible, with Try again, never silent.
+  const aiPlansFailed = hasConnectedPlans && ask.phase !== 'ask' && consent.status === 'error' && consent.record?.state !== 'on'
+
+  const retryAiPlans = () => {
+    setAiPlansRetrying(true)
+    // The same rule as Sure: never re-allows an account or plan the owner turned off.
+    void grantFirstRunWorkAccountConsentIfNeeded().finally(() => setAiPlansRetrying(false))
+  }
 
   useEffect(() => {
     if (!trackOpen) {
@@ -718,6 +746,11 @@ function AccountFirstRunConnections({
       <section aria-label={copy.header} className={cn('w-full text-start', className)} data-atum-first-run-connections="ask" ref={list}>
         <AskRow
           aiPlansLine={aiPlansPending ? copy.ask.aiPlans : undefined}
+          aiPlansRetry={
+            aiPlansFailed
+              ? { ...workConsentCopy(locale).firstRun, busy: aiPlansRetrying, onRetry: retryAiPlans }
+              : undefined
+          }
           copy={copy}
           googleNotice={googleNotice}
           googleRecoveryNotice={googleRecoveryNotice}

@@ -105,7 +105,12 @@ describe('Allow once beside a fallback the account’s consent caused (REQ-WORK-
     Reflect.deleteProperty(window, 'atumMatrix')
   })
 
-  function drawAllow(fallback: MatrixSubscriptionFallback, setAccountConsent = vi.fn(async () => ON), allowConsent = true, locale: Locale = 'en') {
+  function drawAllow(
+    fallback: MatrixSubscriptionFallback,
+    setAccountConsent: (...args: never[]) => Promise<unknown> = vi.fn(async () => ON),
+    allowConsent = true,
+    locale: Locale = 'en'
+  ) {
     window.atumMatrix = { work: { setAccountConsent } } as unknown as MatrixUiBridge
     const view = render(
       <I18nProvider configClient={null} initialLocale={locale}>
@@ -127,15 +132,43 @@ describe('Allow once beside a fallback the account’s consent caused (REQ-WORK-
     expect(tip).not.toContain('was unavailable')
   })
 
-  it('offers Allow once in the owner’s own chat; one click allows and turns the plan back on', async () => {
+  it('offers Allow once in the owner’s own chat; one click allows the account’s AI plans (said in its tip)', async () => {
     const { setAccountConsent } = drawAllow(consentOff)
 
     expect(screen.getByText('Answered with a fallback')).toBeTruthy()
-    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
+    const button = screen.getByRole('button', { name: 'Allow once' })
+    expect(button.dataset.matrixFallbackAllowOnce).toBe('account')
+    fireEvent.pointerMove(button, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toContain(
+      'Lets your assistants use your AI plans on all your Macs, including scheduled routines.'
+    )
 
-    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true, resumePlan: 'claude' })
+    await act(async () => fireEvent.click(button))
+
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
     expect(screen.getByRole('status').textContent).toBe('Allowed')
     expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+  })
+
+  it('reads Allowed from the live consent: a later revoke in Settings brings Allow once back', async () => {
+    drawAllow(consentOff)
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
+    expect(screen.getByRole('status').textContent).toBe('Allowed')
+
+    act(() => {
+      syncWorkAccountConsentRecord({ state: 'off', alsoWhenScheduled: false, revision: 5, grantedAt: 9, revokedAt: 10, pausedPlans: [] })
+    })
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeTruthy()
+  })
+
+  it('a receipt that does not cover the plan is a failure, never “Allowed”', async () => {
+    drawAllow(consentOff, vi.fn(async () => ({ ...ON, pausedPlans: ['claude'] })))
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Allow once' })))
+    expect(screen.getByRole('alert').textContent).toBe('Couldn’t reach Atum — try again.')
+    expect(screen.queryByRole('status')).toBeNull()
   })
 
   it('says Allowing… while it saves', async () => {
@@ -183,10 +216,18 @@ describe('Allow once beside a fallback the account’s consent caused (REQ-WORK-
     expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
   })
 
-  it('still offers it when that plan alone is paused', () => {
-    syncWorkAccountConsentRecord({ ...ON, pausedPlans: ['claude'] })
-    drawAllow(consentOff)
+  it('turns just that plan back on when it alone is paused, keeping a chats-only account chats-only', async () => {
+    syncWorkAccountConsentRecord({ ...ON, alsoWhenScheduled: false, pausedPlans: ['claude'] })
+    const { setAccountConsent } = drawAllow(
+      consentOff,
+      vi.fn(async () => ({ ...ON, revision: 5, alsoWhenScheduled: false, pausedPlans: [] }))
+    )
 
-    expect(screen.getByRole('button', { name: 'Allow once' })).toBeTruthy()
+    const button = screen.getByRole('button', { name: 'Turn Claude back on' })
+    expect(button.dataset.matrixFallbackAllowOnce).toBe('resume')
+    await act(async () => fireEvent.click(button))
+
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: false, resumePlan: 'claude' })
+    expect(screen.getByRole('status').textContent).toBe('Allowed')
   })
 })

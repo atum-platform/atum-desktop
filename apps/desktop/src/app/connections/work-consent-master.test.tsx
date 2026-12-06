@@ -30,7 +30,8 @@ afterEach(() => {
 function bridgeWith(read: () => Promise<unknown>) {
   return {
     readAccountConsent: vi.fn(read) as never as () => Promise<WorkAccountConsentRecord>,
-    setAccountConsent: vi.fn(async () => ON),
+    // A confirmed grant is always a newer revision than what it replaces.
+    setAccountConsent: vi.fn(async () => ({ ...ON, revision: 9 })),
     revokeAccountConsent: vi.fn(async () => OFF)
   }
 }

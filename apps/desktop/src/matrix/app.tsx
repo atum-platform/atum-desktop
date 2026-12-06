@@ -1801,7 +1801,10 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
       )}
       {message.answeredByFallback && message.relayTurn?.kind !== 'fallback' && !message.redacted && (
         <SubscriptionFallbackLine
-          allowConsent={isOwnerPrivateAssistantRoom(action?.room)}
+          allowConsent={
+            message.sender === action?.assistantUserId &&
+            isOwnerPrivateAssistantRoom(action?.room, action?.ownerUserId, action?.assistantUserId)
+          }
           className={underText}
           fallback={message.answeredByFallback}
         />
@@ -6294,7 +6297,8 @@ function Conversation({
   // box, in the owner's own assistant chat only, 1 click to allow (work-consent-ask.ts).
   const workConsentAsk = useWorkConsentAsk({
     room: room && snapshot.roomId === room.id ? room : null,
-    assistantUserId: snapshot.assistant?.userId,
+    ownerUserId: snapshot.identity?.userId,
+    assistantUserId: matrixAssistantChatUserId(snapshot),
     messages: unfoldedMessages
   })
 

@@ -92,6 +92,31 @@ connected AI plan, every Mac, scheduled routines), asked at most once, and never
 - `npm run typecheck`, `npx eslint --quiet` on touched files, the full desktop Vitest run, `python3 scripts/public_guard.py --base
   origin/main` and `git diff --check`. The commit message has the exact results.
 
+## R2: Sol R1 P1 findings, UI side (on top of Neon's plumbing `5074a207`)
+
+- **P1-1 / P1-6, model picker.** A `selectRelay` reply with `pendingSelection` (model pick or thinking-level change) is not saved:
+  the pending pick is dropped from the shared agent-plans store (`failAgentPlansWrite`), the chip keeps naming what answers now,
+  and the inline prompt asks. Its click runs `completePendingRelaySelection(pending, { resumePlan })`, which allows, checks the
+  receipt covers the plan, and replays `selectRelay`. The saved selection is then acknowledged for every picker of that agent.
+  The words differ by case: an account-level allow says it covers every Mac and routine ("Allow & use {Model}"). A paused plan
+  says only that plan comes back and the rest stays the same ("Turn {Plan} back on & use {Model}").
+- **P1-3, connect sheet.** The skipped sheet calls `completeAccountSignInOnly` and never writes consent, so a chats-only account
+  stays chats-only and a revoke during sign-in stands. An `allow`-mode request with nothing to allow just closes. Continue on a
+  shown sheet passes `acceptedConsentRevision` (the revision the owner saw).
+- **P1-4 / P1-7, fallback line.** "Allowed" is derived from the live `$workAccountConsent` through `workConsentReceiptSatisfies`, so
+  a later revoke brings the action back. On an `on` account with this plan paused, the button reads "Turn {Plan} back on" and
+  sends `{ alsoWhenScheduled: <current>, resumePlan }`. Otherwise "Allow once" is account-level, says so in its tip, and sends
+  `{ alsoWhenScheduled: true }`. A receipt that does not cover the plan is an inline, retryable failure.
+- **P1-5, strict room check.** `useWorkConsentAsk` gets `ownerUserId` and the chat's assistant (`matrixAssistantChatUserId`), and the
+  fallback line's `allowConsent` uses `isOwnerPrivateAssistantRoom(room, ownerUserId, assistantUserId)` and requires the sender to
+  be that assistant. A room with a third person never shows either. A redacted source notice removes the card at once.
+- **P1-6, first run.** When Sure's allow fails (`recordWorkAccountConsentError`), the ask row keeps "Couldn't allow your AI plans."
+  with Try again. Try again reruns `grantFirstRunWorkAccountConsentIfNeeded`, the same never-re-allow-after-revoke rule.
+- Tests: picker pending model pick + pending thinking level (no save before the allow, replay after), skipped sheet writes no
+  consent (on and chats-only, revoke mid-sign-in), Continue honours a mid-sign-in revoke, fallback live revoke / resume keeps
+  chats-only / unsatisfying receipt, 3-person room + redaction, resume keeps chats-only on the card, confirmed card reasks after a
+  revoke, first-run visible retry.
+
 ## Deferred / known follow-ups
 
 - The composer chip does not yet carry the picker's consent ask when the picker is closed. The in-chat card and the fallback line

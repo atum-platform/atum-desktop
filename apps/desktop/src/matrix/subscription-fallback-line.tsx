@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { grantWorkAccountConsent } from '@/app/connections/store'
+import { $workAccountConsent, grantWorkAccountConsent } from '@/app/connections/store'
 import { useWorkAccountConsent } from '@/app/connections/use-work-account-consent'
 import { useWorkConsentCopy } from '@/app/connections/work-consent-copy'
 import { WORK_RELAY_PLAN_NAMES } from '@/app/work/relay-copy'
@@ -18,7 +18,7 @@ import {
   matrixSubscriptionFallbackWhy
 } from '../../shared/matrix-subscription-fallback'
 import { matrixSubscriptionProviderLabel } from '../../shared/matrix-subscriptions'
-import { presentationPlanToWorkRelayPlan } from '../../shared/matrix-work-consent-ask'
+import { presentationPlanToWorkRelayPlan, workConsentReceiptSatisfies } from '../../shared/matrix-work-consent-ask'
 import { workRelayNoticePlan } from '../../shared/matrix-work-relay'
 
 import { useModelPickerCopy } from './model-picker-copy'
@@ -29,7 +29,7 @@ import { useModelPickerCopy } from './model-picker-copy'
  */
 export const MATRIX_FALLBACK_WHY = MATRIX_SUBSCRIPTION_FALLBACK_WHY
 
-type AllowPhase = 'idle' | 'saving' | 'allowed' | 'failed'
+type AllowPhase = 'idle' | 'saving' | 'sent' | 'failed'
 
 /**
  * The one faint line under an answer a fallback model gave (agent-turns/1.7): it says only that,
@@ -37,9 +37,14 @@ type AllowPhase = 'idle' | 'saving' | 'allowed' | 'failed'
  * price: the owner's 2026-11-11 rule.
  *
  * When the plan could not answer because the account's AI plans were not allowed yet
- * (`consent_off`) and this is the owner's own assistant chat (`allowConsent`), a quiet "Allow once"
- * sits beside the line: one click allows the account's AI plans (and turns this plan back on if it
- * was paused), says so in place, and a failure says so too, never silently.
+ * (`consent_off`) and this is the owner's own assistant chat (`allowConsent`, decided by the
+ * strict owner + assistant room check), a quiet action sits beside the line:
+ * - nothing allowed yet: "Allow once", an account-level allow (its tip says so: every plan, Mac and
+ *   routine);
+ * - the account is on but this one plan is paused: "Turn {Plan} back on", which keeps the account's
+ *   routines setting as it is.
+ * "Allowed" is read from the live account consent, never latched: a later revoke in Settings brings
+ * the action back at once. A receipt that does not cover this plan is a failure, said in place.
  */
 export function SubscriptionFallbackLine({
   fallback,
@@ -58,24 +63,28 @@ export function SubscriptionFallbackLine({
   const offerAllow = allowConsent && matrixSubscriptionFallbackNeedsConsent(fallback)
   const consent = useWorkAccountConsent({ autoLoad: offerAllow })
   const [phase, setPhase] = useState<AllowPhase>('idle')
-  const resumePlan = presentationPlanToWorkRelayPlan(fallback.plan)
-
-  // An old line whose plan is allowed by now (confirmed by a fresh read) offers nothing to fix.
-  const alreadyAllowed =
-    consent.status === 'ready' &&
-    consent.record?.state === 'on' &&
-    !consent.record.pausedPlans.includes(resumePlan)
+  const target = { plan: presentationPlanToWorkRelayPlan(fallback.plan) }
+  const covered = workConsentReceiptSatisfies(consent.record, target)
+  // Only one plan is paused on an account that is otherwise on: resume just that plan.
+  const resumeOnly = consent.record?.state === 'on' && consent.record.pausedPlans.includes(target.plan)
 
   const allow = async () => {
     if (phase === 'saving') {
       return
     }
 
+    const record = $workAccountConsent.get().record
+    const input =
+      record?.state === 'on'
+        ? { alsoWhenScheduled: record.alsoWhenScheduled, resumePlan: target.plan }
+        : { alsoWhenScheduled: true }
+
     setPhase('saving')
 
     try {
-      await grantWorkAccountConsent({ alsoWhenScheduled: true, resumePlan })
-      setPhase('allowed')
+      const receipt = await grantWorkAccountConsent(input)
+
+      setPhase(workConsentReceiptSatisfies(receipt, target) ? 'sent' : 'failed')
     } catch {
       setPhase('failed')
     }
@@ -94,34 +103,45 @@ export function SubscriptionFallbackLine({
     </Tip>
   )
 
-  if (!offerAllow || (alreadyAllowed && phase === 'idle')) {
+  // Allowed by now, and not something this line just did: an old line offers nothing to fix.
+  if (!offerAllow || (covered && phase !== 'sent')) {
     return line
   }
+
+  // Shown only while the live consent still covers the plan; a later revoke brings the action back.
+  const allowed = phase === 'sent' && covered
+  const state = allowed ? 'allowed' : phase === 'sent' ? 'idle' : phase
+
+  const button = (
+    <button
+      aria-busy={state === 'saving' || undefined}
+      className="font-medium text-(--atum-ink-muted) underline-offset-2 hover:text-(--atum-ink) hover:underline disabled:opacity-60"
+      data-matrix-fallback-allow-once={resumeOnly ? 'resume' : 'account'}
+      disabled={state === 'saving'}
+      onClick={() => void allow()}
+      type="button"
+    >
+      {state === 'saving' ? consentWords.allowing : resumeOnly ? consentWords.resume(plan) : consentWords.allowOnce}
+    </button>
+  )
 
   return (
     <span
       className={cn('flex w-fit flex-wrap items-center gap-x-(--ak-s2) gap-y-0.5 text-xs', className)}
-      data-matrix-fallback-allow={phase}
+      data-matrix-fallback-allow={state}
     >
       {line}
-      {phase === 'allowed' ? (
+      {allowed ? (
         <span className="inline-flex items-center gap-1 text-(--atum-ink-muted)" role="status">
           <Check aria-hidden className="size-3" />
           {consentWords.allowed}
         </span>
+      ) : resumeOnly ? (
+        button
       ) : (
-        <button
-          aria-busy={phase === 'saving' || undefined}
-          className="font-medium text-(--atum-ink-muted) underline-offset-2 hover:text-(--atum-ink) hover:underline disabled:opacity-60"
-          data-matrix-fallback-allow-once
-          disabled={phase === 'saving'}
-          onClick={() => void allow()}
-          type="button"
-        >
-          {phase === 'saving' ? consentWords.allowing : consentWords.allowOnce}
-        </button>
+        <Tip label={consentWords.allowHelp}>{button}</Tip>
       )}
-      {phase === 'failed' && (
+      {state === 'failed' && (
         <span className="text-(--atum-danger)" data-matrix-fallback-allow-error role="alert">
           {consentWords.failed}
         </span>

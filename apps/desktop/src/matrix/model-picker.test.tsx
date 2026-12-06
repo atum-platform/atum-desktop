@@ -31,6 +31,7 @@ import {
 import type { MatrixSubscriptionFallback } from '../../shared/matrix-subscription-fallback'
 import type { MatrixChatGptTrainingStatus } from '../../shared/matrix-subscriptions'
 import type { WorkAgentPlans } from '../../shared/matrix-work'
+import type { WorkRelaySelection as WorkRelaySelectionForTest } from '../../shared/matrix-work-relay'
 
 import { bindModelNamesAccount, learnAgentModelNames } from './model-names'
 import { MatrixModelPicker, type MatrixModelPickerRelay } from './model-picker'
@@ -3186,7 +3187,35 @@ describe('relay R1: plan rows from the relay view-model (lane U1)', () => {
     expect(chip.textContent).not.toMatch(/Proton|\$/u)
   })
 
-  it('asks to allow the account’s AI plans in one click when a saved pick still needs it, never dropping it', async () => {
+  it('a pick that needs the allow first is not saved: one click allows, then saves it (never dropped)', async () => {
+    const allowed = { state: 'on' as const, alsoWhenScheduled: true, revision: 5, grantedAt: 1, pausedPlans: [] }
+    const setAccountConsent = vi.fn(async () => allowed)
+    const selectRelay = vi.fn(async (_agent: string, model: string, plan: 'codex') => ({ provider: 'atum-work' as const, plan, model, revision: 4 }))
+    const pendingSelection = { principal: AGENT, plan: 'codex' as const, model: 'gpt-6-sol' }
+    const { select } = relayPicker({ plan: 'codex', rows: 'selectable' }, 'offline', {
+      select: async () => ({ status: 'needs_consent', needsConsent: true, consentProblem: 'revoked', pendingSelection }),
+      work: { setAccountConsent, selectRelay } as never
+    })
+    const card = await open('Model: GPT-6 Luna')
+    await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
+    fireEvent.click(rail(card, 'openai-codex'))
+    fireEvent.click(row(card, SOL_ROUTE))
+    await waitFor(() => expect(select).toHaveBeenCalledWith('gpt-6-sol'))
+
+    expect(await within(card).findByText('Your AI plans are turned off for your assistants.')).toBeTruthy()
+    expect(card.querySelector('[data-matrix-model-retry]')).toBeNull()
+    // Not saved yet: the chip still names what answers now.
+    expect(screen.getByRole('button', { name: 'Model: GPT-6 Luna' })).toBeTruthy()
+    expect(selectRelay).not.toHaveBeenCalled()
+
+    await act(async () => fireEvent.click(within(card).getByRole('button', { name: 'Allow & use GPT-6 Sol' })))
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
+    expect(selectRelay).toHaveBeenCalledExactlyOnceWith(AGENT, 'gpt-6-sol', 'codex', undefined)
+    expect(within(card).getByRole('status').textContent).toBe('Allowed. Your assistant uses GPT-6 Sol now.')
+    resetWorkAccountConsent()
+  })
+
+  it('a saved pick that still needs the allow asks for it in one click', async () => {
     const allowed = { state: 'on' as const, alsoWhenScheduled: true, revision: 5, grantedAt: 1, pausedPlans: [] }
     const setAccountConsent = vi.fn(async () => allowed)
     const { select } = relayPicker({ plan: 'codex', rows: 'selectable' }, 'offline', {
@@ -3241,13 +3270,17 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     ...extra
   })
 
-  const mount = (plans: WorkAgentPlans, surfaces: readonly ('composer' | 'card')[] = ['composer']) => {
+  const mount = (
+    plans: WorkAgentPlans,
+    surfaces: readonly ('composer' | 'card')[] = ['composer'],
+    extraWork: Partial<NonNullable<MatrixUiBridge['work']>> = {}
+  ) => {
     const selectRelay = vi.fn(async (_agent: string, model: string, plan: 'codex', effort?: 'low' | 'medium' | 'high') =>
-      ({ provider: 'atum-work' as const, plan, model, ...(effort ? { effort } : {}), revision: 3 }))
+      ({ provider: 'atum-work' as const, plan, model, ...(effort ? { effort } : {}), revision: 3 }) as WorkRelaySelectionForTest)
 
     window.atumMatrix = {
       command: vi.fn(async () => null),
-      work: { readAgentPlans: vi.fn(async () => plans), selectRelay } as unknown as NonNullable<MatrixUiBridge['work']>
+      work: { readAgentPlans: vi.fn(async () => plans), selectRelay, ...extraWork } as unknown as NonNullable<MatrixUiBridge['work']>
     } as unknown as MatrixUiBridge
 
     const shared = {
@@ -3348,6 +3381,38 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(AGENT, 'gpt-6-sol', 'codex', 'high'))
     await waitFor(() =>
       expect(column.querySelector('[data-effort-level="High"]')?.getAttribute('aria-checked')).toBe('true'))
+  })
+
+  it('a thinking level that needs the allow first is not saved: one click turns the paused plan back on and saves the level', async () => {
+    const setAccountConsent = vi.fn(async () => ({ state: 'on' as const, alsoWhenScheduled: true, revision: 6, grantedAt: 1, pausedPlans: [] }))
+    const { selectRelay } = mount(
+      plansWith({
+        efforts: ['low', 'medium', 'high'],
+        selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', effort: 'low', revision: 2 }
+      }),
+      ['composer'],
+      { setAccountConsent }
+    )
+    selectRelay.mockResolvedValueOnce({
+      provider: 'atum-work', plan: 'codex', model: 'gpt-6-sol', effort: 'high', revision: 0,
+      needsConsent: true, consentProblem: 'plan_paused',
+      pendingSelection: { principal: AGENT, plan: 'codex', model: 'gpt-6-sol', effort: 'high' }
+    })
+
+    const card = await openOn(await screen.findByRole('button', { name: 'Model: GPT-6 Sol · Low' }))
+    const column = card.querySelector<HTMLElement>('[data-matrix-model-effort-column]')!
+    fireEvent.click(column.querySelector<HTMLElement>('[data-effort-level="High"]')!)
+
+    expect(await within(card).findByText('ChatGPT is paused for your assistants.')).toBeTruthy()
+    // Not saved: the level stays as it was.
+    expect(column.querySelector('[data-effort-level="Low"]')?.getAttribute('aria-checked')).toBe('true')
+
+    await act(async () => fireEvent.click(within(card).getByRole('button', { name: 'Turn ChatGPT back on & use GPT-6 Sol' })))
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true, resumePlan: 'codex' })
+    expect(selectRelay).toHaveBeenLastCalledWith(AGENT, 'gpt-6-sol', 'codex', 'high')
+    expect(within(card).getByRole('status').textContent).toBe('Allowed. Your assistant uses GPT-6 Sol now.')
+    await waitFor(() => expect(column.querySelector('[data-effort-level="High"]')?.getAttribute('aria-checked')).toBe('true'))
+    resetWorkAccountConsent()
   })
 
   it('offers the selected Claude model’s native default and Max, with no unsupported choices', async () => {

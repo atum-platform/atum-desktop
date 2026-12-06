@@ -14,6 +14,7 @@ import {
   $accountConnect,
   $accountConnectProgress,
   closeAccountConnect,
+  completeAccountSignInOnly,
   type ConnectionsBridge,
   continueAccountConnect,
   dismissAccountConnectProgress,
@@ -33,8 +34,10 @@ export function AccountPlanMark({ plan, size = 'md' }: { plan: AccountPlan; size
  * Work title band then says "Finish signing in…" and "… is connected". On a device without Work it says where to connect instead.
  *
  * Once and done (REQ-WORK-CONSENT-UX-01): when the account's AI plans are already allowed (a confirmed `on` record) and this plan is
- * not paused, there is nothing to ask, so the sheet never shows: a 2nd or 3rd plan goes straight to its sign-in. An unread, failed or
- * still-loading consent read shows the sheet as before (it never guesses "allowed").
+ * not paused, there is nothing to ask, so the sheet never shows: a 2nd or 3rd plan goes straight to its sign-in, and that sign-in never
+ * writes consent (`completeAccountSignInOnly`), so a chats-only account stays chats-only and a revoke during sign-in stands. An
+ * unread, failed or still-loading consent read shows the sheet as before (it never guesses "allowed"); its Continue carries the
+ * consent revision the owner saw, so a revoke that lands while they sign in is never undone.
  *
  * `onLeave` closes whatever covers Work (Settings, the assistant card) so the owner lands on the sign-in screen.
  */
@@ -62,10 +65,19 @@ export function AccountConnectSheet({
   const skip = Boolean(request && here && alreadyAllowed)
 
   useEffect(() => {
-    if (request && skip) {
-      onLeave?.()
-      void continueAccountConnect(request, bridge)
+    if (!request || !skip) {
+      return
     }
+
+    // Already connected and already allowed: nothing left to do.
+    if (request.mode === 'allow') {
+      closeAccountConnect()
+
+      return
+    }
+
+    onLeave?.()
+    void completeAccountSignInOnly(request.plan, bridge)
   }, [bridge, onLeave, request, skip])
 
   if (!request || skip) {
@@ -102,7 +114,7 @@ export function AccountConnectSheet({
                 data-atum-connect-continue
                 onClick={() => {
                   onLeave?.()
-                  void continueAccountConnect(request, bridge)
+                  void continueAccountConnect(request, bridge, { acceptedConsentRevision: consent.record?.revision ?? null })
                 }}
                 type="button"
               >

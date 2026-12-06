@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $work, resetWorkStoreForTests } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 
+import { ACCOUNT_CONNECTIONS_FIXTURE } from '../../../shared/account-connections'
+
 import { AccountConnectProgress, AccountConnectSheet } from './connect-sheet'
 import { $accountConnectProgress, openAccountConnect, resetAccountConnections, syncWorkAccountConsentRecord } from './store'
 
@@ -108,6 +110,68 @@ describe('AccountConnectSheet: once and done (REQ-WORK-CONSENT-UX-01)', () => {
     expect(leave).toHaveBeenCalledOnce()
     expect(bridge.openPlanConnect).toHaveBeenCalledWith('claude')
     expect($accountConnectProgress.get()).toEqual({ plan: 'claude', phase: 'signing_in' })
+  })
+
+  it.each([
+    ['on everywhere', allowed],
+    ['on for chats only', { ...allowed, alsoWhenScheduled: false }]
+  ])('a skipped sheet signs in only (%s): it never writes consent, even if a revoke lands mid-sign-in', async (_name, record) => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    syncWorkAccountConsentRecord(record)
+    const revoked = { state: 'off' as const, alsoWhenScheduled: false, revision: 7, grantedAt: 10, revokedAt: 20, pausedPlans: [] }
+    const bridge = {
+      ...port(),
+      // ChatGPT reports connected on this Mac as soon as the sign-in returns.
+      readConnections: vi.fn(async () => ACCOUNT_CONNECTIONS_FIXTURE),
+      // The sheet's own read sees the allowed account; any later read sees the revoke.
+      readAccountConsent: vi.fn().mockResolvedValueOnce(record).mockResolvedValue(revoked),
+      setAccountConsent: vi.fn(async () => allowed)
+    }
+    show(<AccountConnectSheet bridge={bridge} />)
+    await act(async () => {})
+
+    await act(async () => openAccountConnect('codex'))
+    await vi.waitFor(() => expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'done' }))
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(bridge.openPlanConnect).toHaveBeenCalledWith('codex')
+    expect(bridge.setAccountConsent).not.toHaveBeenCalled()
+    expect(bridge.setPlanConsent).not.toHaveBeenCalled()
+  })
+
+  it('an already-connected plan with nothing to allow just closes (allow mode)', async () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    syncWorkAccountConsentRecord(allowed)
+    const bridge = { ...port(), setAccountConsent: vi.fn(async () => allowed) }
+    show(<AccountConnectSheet bridge={bridge} />)
+
+    await act(async () => openAccountConnect('codex', 'allow'))
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(bridge.openPlanConnect).not.toHaveBeenCalled()
+    expect(bridge.setAccountConsent).not.toHaveBeenCalled()
+  })
+
+  it('Continue on a shown sheet carries the revision the owner saw: a revoke during sign-in is never undone', async () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    const seen = { state: 'off' as const, alsoWhenScheduled: false, revision: 0, pausedPlans: [] }
+    const revoked = { state: 'off' as const, alsoWhenScheduled: false, revision: 2, grantedAt: 10, revokedAt: 20, pausedPlans: [] }
+    syncWorkAccountConsentRecord(seen, { isWrite: false })
+    const bridge = {
+      ...port(),
+      readConnections: vi.fn(async () => ACCOUNT_CONNECTIONS_FIXTURE),
+      readAccountConsent: vi.fn(async () => seen),
+      setAccountConsent: vi.fn(async () => allowed)
+    }
+    show(<AccountConnectSheet bridge={bridge} />)
+    await act(async () => openAccountConnect('codex'))
+
+    // The owner revokes on another device while signing in.
+    bridge.readAccountConsent.mockResolvedValue(revoked as never)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Continue' })))
+    await vi.waitFor(() => expect($accountConnectProgress.get()?.phase).toBe('done'))
+
+    expect(bridge.setAccountConsent).not.toHaveBeenCalled()
   })
 
   it('still asks for a plan the owner paused on its own (Continue turns it back on)', () => {
