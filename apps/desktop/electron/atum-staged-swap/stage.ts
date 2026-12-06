@@ -43,14 +43,10 @@ const STAGE_COMMAND_TIMEOUT_MS = 15 * 60_000
 const STAGE_COMMAND_MAX_BUFFER = 32 * 1024 ** 2
 const MAX_DIAGNOSTIC_STDERR = 8 * 1024
 const MAX_ARCHIVE_LINE_BYTES = 65_536
-const MAX_INFO_PLIST_BYTES = 1024 * 1024
-const HASH_CHUNK_BYTES = 1024 * 1024
-
-const CRITICAL_BUNDLE_PATHS = new Set([
-  'Contents/Info.plist',
-  'Contents/_CodeSignature/CodeResources',
-  'Contents/Resources/app.asar'
-])
+const HASH_CHUNK_BYTES = 256 * 1024
+const SNAPSHOT_HASH_CONCURRENCY = 16
+const READ_NOFOLLOW_FLAGS = rawFs.constants.O_RDONLY | (rawFs.constants.O_NOFOLLOW ?? 0)
+const BENIGN_NO_SUCH_QUARANTINE_XATTR = /: No such xattr: com\.apple\.quarantine$/u
 
 export interface RunResult {
   stdout: string
@@ -70,10 +66,14 @@ export const runAtBackgroundPriority: Run = (executable, args) =>
     maxBuffer: STAGE_COMMAND_MAX_BUFFER
   })
 
+function isBenignNoSuchQuarantineLine(line: string): boolean {
+  return BENIGN_NO_SUCH_QUARANTINE_XATTR.test(line.trim())
+}
+
 function isBenignNoSuchXattrText(text: string): boolean {
   const lines = text.split(/\r?\n/u).map(line => line.trim()).filter(Boolean)
 
-  return lines.length > 0 && lines.every(line => line.includes('No such xattr'))
+  return lines.length > 0 && lines.every(isBenignNoSuchQuarantineLine)
 }
 
 /** Stream `unzip -Z -1` line-by-line in O(1) memory so large app archives never hit an execFile maxBuffer limit. */
@@ -174,7 +174,7 @@ export function stripQuarantineStream(
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const command = options.command ?? '/usr/bin/xattr'
-    const args = options.args ?? ['-r', '-d', 'com.apple.quarantine', bundle]
+    const args = options.args ?? ['-s', '-r', '-d', 'com.apple.quarantine', bundle]
     const timeoutMs = options.timeoutMs ?? STAGE_COMMAND_TIMEOUT_MS
     const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'] })
     let settled = false
@@ -199,7 +199,7 @@ export function stripQuarantineStream(
       const trimmed = line.trim()
 
       if (!trimmed) {return}
-      if (trimmed.includes('No such xattr')) {sawBenignXattr = true} else {sawNonBenignStderr = true}
+      if (isBenignNoSuchQuarantineLine(trimmed)) {sawBenignXattr = true} else {sawNonBenignStderr = true}
     }
 
     child.stderr.setEncoding('utf8')
@@ -226,7 +226,7 @@ export function stripQuarantineStream(
     child.once('close', (code, signal) => {
       if (settled) {return}
       if (stderrRemainder) {inspectStderrLine(stderrRemainder)}
-      if (code === 0 || (sawBenignXattr && !sawNonBenignStderr)) {
+      if (signal === null && code !== null && (code === 0 || (sawBenignXattr && !sawNonBenignStderr))) {
         finish()
 
         return
@@ -300,7 +300,7 @@ const realTools = (run: Run, useMockedRun: boolean): StageTools => ({
   stripQuarantine: useMockedRun
     ? async bundle => {
       try {
-        await run('/usr/bin/xattr', ['-r', '-d', 'com.apple.quarantine', bundle])
+        await run('/usr/bin/xattr', ['-s', '-r', '-d', 'com.apple.quarantine', bundle])
       } catch (error) {
         const stderr = typeof (error as { stderr?: unknown } | null)?.stderr === 'string'
           ? (error as { stderr: string }).stderr
@@ -313,51 +313,27 @@ const realTools = (run: Run, useMockedRun: boolean): StageTools => ({
   removeDirectory: removeStagedDirectory
 })
 
-function parseBundleExecutablePath(bundle: string): string | null {
-  const plistPath = path.join(bundle, 'Contents', 'Info.plist')
+async function hashFileWithBuffer(file: string, buffer: Buffer): Promise<string> {
+  const hash = createHash('sha256')
+  const handle = await rawFsPromises.open(file, READ_NOFOLLOW_FLAGS)
 
   try {
-    const stat = rawFs.lstatSync(plistPath)
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null)
 
-    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_INFO_PLIST_BYTES) {return null}
-
-    const xml = rawFs.readFileSync(plistPath, 'utf8')
-    const match = /<key>\s*CFBundleExecutable\s*<\/key>\s*<string>([^<]+)<\/string>/u.exec(xml)
-    const executable = match?.[1]?.trim()
-
-    if (!executable || executable.includes('/') || !safeArchivePath(executable)) {return null}
-
-    return `Contents/MacOS/${executable}`
-  } catch {
-    return null
+      if (bytesRead <= 0) {break}
+      hash.update(buffer.subarray(0, bytesRead))
+    }
+  } finally {
+    await handle.close()
   }
+
+  return hash.digest('hex')
 }
 
-function isCriticalBundleFile(relative: string, executablePath: string | null): boolean {
-  const normalized = relative.split(path.sep).join('/')
-
-  if (CRITICAL_BUNDLE_PATHS.has(normalized)) {return true}
-
-  if (executablePath && normalized === executablePath) {return true}
-
-  return normalized.startsWith('Contents/MacOS/') && !normalized.slice('Contents/MacOS/'.length).includes('/')
-}
-
-function hashFile(file: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = createHash('sha256')
-    const stream = rawFs.createReadStream(file, { highWaterMark: HASH_CHUNK_BYTES })
-
-    stream.on('error', reject)
-    stream.on('data', chunk => hash.update(chunk))
-    stream.on('end', () => resolve(hash.digest('hex')))
-  })
-}
-
-function hashFileSync(file: string): string {
+function hashFileSync(file: string, buffer: Buffer): string {
   const hash = createHash('sha256')
-  const fd = rawFs.openSync(file, 'r')
-  const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES)
+  const fd = rawFs.openSync(file, READ_NOFOLLOW_FLAGS)
 
   try {
     while (true) {
@@ -376,7 +352,7 @@ function hashFileSync(file: string): string {
 /** One seal entry per path. lstat never follows links. A regular file with a second hard link is refused:
  * the other name could be written from outside the bundle after the swap.
  * Omits `ctimeNs` because macOS spctl/syspolicyd/mds legitimately mutate ctime when attaching xattrs;
- * critical bundle files additionally carry a SHA-256 content digest to catch backdated-mtime tampers. */
+ * every regular file carries a SHA-256 content digest to catch backdated-mtime tampers anywhere in the tree. */
 function sealEntry(stat: BigIntStats, link: string, digest = ''): string {
   const fields: Array<bigint | string> = [stat.dev, stat.ino, stat.mtimeNs, stat.size, stat.mode, stat.uid, stat.gid]
 
@@ -390,27 +366,34 @@ function sealEntry(stat: BigIntStats, link: string, digest = ''): string {
 
 const insideBundle = (destination: string, root: string) => destination === root || destination.startsWith(`${root}${path.sep}`)
 
-/** Stat + critical-file SHA-256 seal of a whole bundle via unpatched `original-fs` (never recurses into `.asar`). */
+/** Full-tree stat + SHA-256 seal of a whole bundle via unpatched `original-fs` (never recurses into `.asar`). */
 export async function snapshot(bundle: string): Promise<Snapshot> {
   const entries: Snapshot = Object.create(null)
   const root = await rawFsPromises.realpath(bundle)
-  const executablePath = parseBundleExecutablePath(bundle)
+  const files: Array<{ relative: string; file: string; stat: BigIntStats }> = []
 
   async function visit(relative: string): Promise<void> {
     const file = path.join(bundle, relative)
     const stat = await rawFsPromises.lstat(file, { bigint: true })
-    let link = ''
-    let digest = ''
 
     if (stat.isSymbolicLink()) {
-      link = await rawFsPromises.readlink(file)
+      const link = await rawFsPromises.readlink(file)
 
       if (!insideBundle(await rawFsPromises.realpath(file), root)) {throw new Error('Staged symlink escapes bundle')}
-    } else if (stat.isFile() && isCriticalBundleFile(relative, executablePath)) {
-      digest = await hashFile(file)
+      entries[relative] = sealEntry(stat, link)
+
+      return
     }
 
-    entries[relative] = sealEntry(stat, link, digest)
+    if (stat.isFile()) {
+      if (stat.nlink > 1n) {throw new Error('Staged hard link')}
+      entries[relative] = ''
+      files.push({ relative, file, stat })
+
+      return
+    }
+
+    entries[relative] = sealEntry(stat, '')
 
     if (stat.isDirectory()) {
       for (const name of (await rawFsPromises.readdir(file)).sort()) {await visit(path.join(relative, name))}
@@ -419,14 +402,30 @@ export async function snapshot(bundle: string): Promise<Snapshot> {
 
   await visit('')
 
+  let nextIndex = 0
+  const workerCount = Math.min(SNAPSHOT_HASH_CONCURRENCY, files.length)
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES)
+
+      while (nextIndex < files.length) {
+        const item = files[nextIndex++]
+        const digest = await hashFileWithBuffer(item.file, buffer)
+
+        entries[item.relative] = sealEntry(item.stat, '', digest)
+      }
+    })
+  )
+
   return entries
 }
 
-/** The same seal, synchronously: the post-swap check must not yield to the event loop. */
+/** The same full-tree seal, synchronously: the post-swap check must not yield to the event loop. */
 export function snapshotSync(bundle: string): Snapshot {
   const entries: Snapshot = Object.create(null)
   const root = rawFs.realpathSync(bundle)
-  const executablePath = parseBundleExecutablePath(bundle)
+  const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES)
 
   function visit(relative: string): void {
     const file = path.join(bundle, relative)
@@ -438,8 +437,9 @@ export function snapshotSync(bundle: string): Snapshot {
       link = rawFs.readlinkSync(file)
 
       if (!insideBundle(rawFs.realpathSync(file), root)) {throw new Error('Staged symlink escapes bundle')}
-    } else if (stat.isFile() && isCriticalBundleFile(relative, executablePath)) {
-      digest = hashFileSync(file)
+    } else if (stat.isFile()) {
+      if (stat.nlink > 1n) {throw new Error('Staged hard link')}
+      digest = hashFileSync(file, buffer)
     }
 
     entries[relative] = sealEntry(stat, link, digest)

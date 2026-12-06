@@ -88,6 +88,8 @@ export function registerDesktopObservabilityLogSink(sink: ObservabilityLogSink):
   return () => {logSinks.delete(sink)}
 }
 
+const SENSITIVE_FIELD_KEY = /token|secret|password|passwd|auth|cookie|credential|api[_-]?key|private[_-]?key|session/iu
+
 function sanitizeLogValue(value: unknown): string {
   let raw: string
 
@@ -98,7 +100,13 @@ function sanitizeLogValue(value: unknown): string {
   } else if (value instanceof Error) {
     raw = value.message
   } else {
-    try {raw = JSON.stringify(value) ?? String(value)} catch {raw = String(value)}
+    try {
+      raw = JSON.stringify(value, (nestedKey, nestedValue) =>
+        nestedKey && SENSITIVE_FIELD_KEY.test(nestedKey) ? '[redacted]' : nestedValue
+      ) ?? String(value)
+    } catch {
+      raw = String(value)
+    }
   }
 
   return raw
@@ -106,7 +114,7 @@ function sanitizeLogValue(value: unknown): string {
     .replace(/\b(?:https?|file):\/\/[^\s"'<>]+/giu, '[redacted URL]')
     .replace(/\b(?:Bearer|Basic)\s+[^\s,;]+/giu, '[redacted credential]')
     .replace(
-      /\b[\w-]*(?:token|password|secret|credential|api[_-]?key)[\w-]*\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu,
+      /\b[\w-]*(?:token|password|passwd|secret|credential|api[_-]?key|private[_-]?key)[\w-]*["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu,
       '[redacted credential]'
     )
     .slice(0, 512)
@@ -121,7 +129,7 @@ export function formatObservabilityLine(
   const pairs = fields
     ? Object.entries(fields)
       .filter(([, value]) => value !== undefined && value !== null)
-      .map(([key, value]) => `${key}=${sanitizeLogValue(value)}`)
+      .map(([key, value]) => `${key}=${SENSITIVE_FIELD_KEY.test(key) ? '[redacted]' : sanitizeLogValue(value)}`)
     : []
   const suffix = pairs.length ? ` ${pairs.join(' ')}` : ''
   const prefix = level === 'info' ? `[${component}]` : `[${component}] [${level}]`

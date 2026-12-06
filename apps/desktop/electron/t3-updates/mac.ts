@@ -23,8 +23,6 @@ const CORRUPT_ARCHIVE_FAILURE =
 
 interface DownloadHelperLike {
   readonly cacheDir?: string
-  readonly cacheDirForPendingUpdate?: string
-  clear?: () => Promise<void>
 }
 
 /** True when a staging failure came from a corrupt or unreadable ZIP rather than disk, permissions, or trust checks. */
@@ -45,7 +43,7 @@ export function isCorruptArchiveError(error: unknown): boolean {
 async function resolveDownloadHelper(updater: MacUpdater): Promise<DownloadHelperLike | null> {
   const existing = Reflect.get(updater, 'downloadedUpdateHelper') as DownloadHelperLike | null | undefined
 
-  if (existing?.cacheDir || existing?.cacheDirForPendingUpdate) {return existing}
+  if (existing?.cacheDir) {return existing}
 
   const getOrCreate = Reflect.get(updater, 'getOrCreateDownloadHelper')
 
@@ -53,7 +51,7 @@ async function resolveDownloadHelper(updater: MacUpdater): Promise<DownloadHelpe
     try {
       const helper = await (getOrCreate as () => Promise<DownloadHelperLike | null>).call(updater)
 
-      if (helper?.cacheDir || helper?.cacheDirForPendingUpdate) {return helper}
+      if (helper?.cacheDir) {return helper}
     } catch {
       // Dev/test environments without app-update.yml may not resolve a helper yet.
     }
@@ -62,12 +60,45 @@ async function resolveDownloadHelper(updater: MacUpdater): Promise<DownloadHelpe
   return null
 }
 
-/** Reclaim the stale `update.zip` left behind by earlier differential-download runs. */
-async function removeStaleDifferentialCache(
+async function resolveRealDirectory(directory: string): Promise<string | null> {
+  try {
+    const stat = await rawFsPromises.lstat(directory)
+
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {return null}
+
+    return await rawFsPromises.realpath(directory)
+  } catch {
+    return null
+  }
+}
+
+async function unlinkContainedRegularFile(
+  filePath: string,
+  expectedDirReal: string
+): Promise<{ removed: boolean; size: number }> {
+  try {
+    const stat = await rawFsPromises.lstat(filePath)
+
+    if (stat.isSymbolicLink() || !stat.isFile()) {return { removed: false, size: 0 }}
+
+    const fileReal = await rawFsPromises.realpath(filePath)
+
+    if (path.dirname(fileReal) !== expectedDirReal || path.basename(fileReal) !== path.basename(filePath)) {
+      return { removed: false, size: 0 }
+    }
+
+    await rawFsPromises.unlink(fileReal)
+
+    return { removed: true, size: stat.size }
+  } catch {
+    return { removed: false, size: 0 }
+  }
+}
+
+async function resolveValidatedCacheDir(
   updater: MacUpdater,
-  downloadedFile?: string,
-  log?: (line: string) => void
-): Promise<void> {
+  downloadedFile?: string
+): Promise<{ cacheDir: string; cacheDirReal: string } | null> {
   const helper = await resolveDownloadHelper(updater)
   const cacheDir = helper?.cacheDir ?? (
     downloadedFile && path.basename(path.dirname(downloadedFile)) === 'pending'
@@ -75,19 +106,30 @@ async function removeStaleDifferentialCache(
       : undefined
   )
 
-  if (!cacheDir) {return}
+  if (!cacheDir) {return null}
 
-  const staleZip = path.join(cacheDir, 'update.zip')
+  const cacheDirReal = await resolveRealDirectory(cacheDir)
 
-  try {
-    const stat = await rawFsPromises.lstat(staleZip)
+  if (!cacheDirReal) {return null}
 
-    if (stat.isFile()) {
-      await rawFsPromises.rm(staleZip, { force: true })
-      log?.(`[updates] reclaimed stale differential cache ${staleZip} (${stat.size} bytes)`)
-    }
-  } catch {
-    // Missing or already removed.
+  return { cacheDir, cacheDirReal }
+}
+
+/** Reclaim the stale `update.zip` left behind by earlier differential-download runs. */
+async function removeStaleDifferentialCache(
+  updater: MacUpdater,
+  downloadedFile?: string,
+  log?: (line: string) => void
+): Promise<void> {
+  const resolved = await resolveValidatedCacheDir(updater, downloadedFile)
+
+  if (!resolved) {return}
+
+  const staleZip = path.join(resolved.cacheDir, 'update.zip')
+  const outcome = await unlinkContainedRegularFile(staleZip, resolved.cacheDirReal)
+
+  if (outcome.removed) {
+    log?.(`[updates] reclaimed stale differential cache ${staleZip} (${outcome.size} bytes)`)
   }
 }
 
@@ -96,26 +138,33 @@ async function purgePendingUpdateCache(
   downloadedFile: string,
   log?: (line: string) => void
 ): Promise<void> {
-  const helper = await resolveDownloadHelper(updater)
+  const resolved = await resolveValidatedCacheDir(updater, downloadedFile)
 
-  if (typeof helper?.clear === 'function') {
-    await helper.clear().catch(() => undefined)
+  if (!resolved) {return}
+
+  const pendingDir = path.join(resolved.cacheDir, 'pending')
+  const pendingReal = await resolveRealDirectory(pendingDir)
+
+  if (!pendingReal || pendingReal !== path.join(resolved.cacheDirReal, 'pending')) {return}
+
+  const downloadedParent = path.resolve(path.dirname(downloadedFile))
+
+  if (downloadedParent !== path.resolve(pendingDir) && downloadedParent !== pendingReal) {return}
+
+  const removed: string[] = []
+  const archiveCandidate = path.join(pendingDir, path.basename(downloadedFile))
+  const archiveOutcome = await unlinkContainedRegularFile(archiveCandidate, pendingReal)
+
+  if (archiveOutcome.removed) {removed.push(path.basename(archiveCandidate))}
+
+  const infoFile = path.join(pendingDir, 'update-info.json')
+  const infoOutcome = await unlinkContainedRegularFile(infoFile, pendingReal)
+
+  if (infoOutcome.removed) {removed.push('update-info.json')}
+
+  if (removed.length > 0) {
+    log?.(`[updates] purged corrupt pending update cache ${pendingReal} (${removed.join(', ')})`)
   }
-
-  const pendingDir = helper?.cacheDirForPendingUpdate ?? (
-    path.basename(path.dirname(downloadedFile)) === 'pending'
-      ? path.dirname(downloadedFile)
-      : undefined
-  )
-
-  if (!pendingDir) {return}
-
-  const entries = await rawFsPromises.readdir(pendingDir).catch(() => [] as string[])
-
-  await Promise.all(
-    entries.map(name => rawFsPromises.rm(path.join(pendingDir, name), { recursive: true, force: true }).catch(() => undefined))
-  )
-  log?.(`[updates] purged corrupt pending update cache ${pendingDir}`)
 }
 
 /** Stock Mac transfer and cache handling, with the Squirrel proxy seam replaced. */

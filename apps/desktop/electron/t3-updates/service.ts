@@ -110,67 +110,74 @@ export function createAtumUpdates(options: Options) {
         if (deferred) {return false}
         state = createInitialDesktopUpdateState(options.version, runtimeInfo, wireChannel(channel))
         const releaseLogSink = registerDesktopObservabilityLogSink(options.log)
-        const mac = createMacUpdatePort({
-          ...options.native,
-          log: options.log,
-          checkedOffer: version => {offer = version ? { version, channel: state.channel } : null}
-        })
-        const settings = DesktopAppSettings.DesktopAppSettings
-        const environment = DesktopEnvironment.DesktopEnvironment
-        const layer = Layer.mergeAll(
-          DesktopState.layer,
-          NodeFileSystem.layer,
-          Layer.succeed(ElectronUpdater, mac),
-          Layer.succeed(DesktopConfig.DesktopConfig, {
-            appImagePath: Option.none(), disableAutoUpdate: false, mockUpdates: false, mockUpdateServerPort: 0
-          }),
-          Layer.succeed(environment, {
-            platform: options.platform ?? process.platform, runtimeInfo, appVersion: options.version, resourcesPath: options.resources,
-            appUpdateYmlPath: path.join(options.resources, 'app-update.yml'),
-            baseDir: path.join(options.userData, 'desktop-update'), path,
-            defaultDesktopSettings: { updateChannel: wireChannel(channel) },
-            isPackaged: options.packaged, isDevelopment: !options.packaged,
-            releaseChannelOf: version => version === options.version
-              ? wireChannel(options.currentChannel ?? channel)
-              : offer?.version === version ? offer.channel : state.channel
-          }),
-          Layer.succeed(settings, {
-            get: Effect.promise(async () => ({ updateChannel: wireChannel(await options.settings.getChannel()) })),
-            setUpdateChannel: next => Effect.tryPromise({
-              try: () => options.settings.setChannel(savedChannel(next)),
-              catch: () => new DesktopAppSettings.DesktopSettingsWriteError('Could not save the update channel.')
-            })
-          }),
-          Layer.succeed(DesktopBackendPool.DesktopBackendPool, {
-            list: Effect.succeed([]),
-            admit: version => Effect.tryPromise({
-              try: () => options.admit(version),
-              catch: () => 'Restart preparation failed. Try again.'
-            }).pipe(Effect.catch(Effect.succeed))
-          }),
-          Layer.succeed(ElectronWindow.ElectronWindow, { sendAll: (_, status) => Effect.sync(() => publish(status)) }),
-          Layer.succeed(DesktopSshEnvironment.DesktopSshEnvironment, { closeAllTunnels: Effect.void }),
-          Policy.layerTest({ mode: 'auto', message: null, allowNightly: true, feedUrl: options.feedUrl ?? undefined })
-        )
-        const host = ManagedRuntime.make(Updates.layer.pipe(Layer.provide(layer)))
-        const scope = Scope.makeUnsafe()
-        runtime = {
-          run: effect => host.runPromise(effect),
-          stop: async () => {
-            try {
-              await Effect.runPromise(Scope.close(scope, Exit.void))
-              await host.dispose()
-            } finally {
-              releaseLogSink()
+
+        try {
+          const mac = createMacUpdatePort({
+            ...options.native,
+            log: options.log,
+            checkedOffer: version => {offer = version ? { version, channel: state.channel } : null}
+          })
+          const settings = DesktopAppSettings.DesktopAppSettings
+          const environment = DesktopEnvironment.DesktopEnvironment
+          const layer = Layer.mergeAll(
+            DesktopState.layer,
+            NodeFileSystem.layer,
+            Layer.succeed(ElectronUpdater, mac),
+            Layer.succeed(DesktopConfig.DesktopConfig, {
+              appImagePath: Option.none(), disableAutoUpdate: false, mockUpdates: false, mockUpdateServerPort: 0
+            }),
+            Layer.succeed(environment, {
+              platform: options.platform ?? process.platform, runtimeInfo, appVersion: options.version, resourcesPath: options.resources,
+              appUpdateYmlPath: path.join(options.resources, 'app-update.yml'),
+              baseDir: path.join(options.userData, 'desktop-update'), path,
+              defaultDesktopSettings: { updateChannel: wireChannel(channel) },
+              isPackaged: options.packaged, isDevelopment: !options.packaged,
+              releaseChannelOf: version => version === options.version
+                ? wireChannel(options.currentChannel ?? channel)
+                : offer?.version === version ? offer.channel : state.channel
+            }),
+            Layer.succeed(settings, {
+              get: Effect.promise(async () => ({ updateChannel: wireChannel(await options.settings.getChannel()) })),
+              setUpdateChannel: next => Effect.tryPromise({
+                try: () => options.settings.setChannel(savedChannel(next)),
+                catch: () => new DesktopAppSettings.DesktopSettingsWriteError('Could not save the update channel.')
+              })
+            }),
+            Layer.succeed(DesktopBackendPool.DesktopBackendPool, {
+              list: Effect.succeed([]),
+              admit: version => Effect.tryPromise({
+                try: () => options.admit(version),
+                catch: () => 'Restart preparation failed. Try again.'
+              }).pipe(Effect.catch(Effect.succeed))
+            }),
+            Layer.succeed(ElectronWindow.ElectronWindow, { sendAll: (_, status) => Effect.sync(() => publish(status)) }),
+            Layer.succeed(DesktopSshEnvironment.DesktopSshEnvironment, { closeAllTunnels: Effect.void }),
+            Policy.layerTest({ mode: 'auto', message: null, allowNightly: true, feedUrl: options.feedUrl ?? undefined })
+          )
+          const host = ManagedRuntime.make(Updates.layer.pipe(Layer.provide(layer)))
+          const scope = Scope.makeUnsafe()
+          runtime = {
+            run: effect => host.runPromise(effect),
+            stop: async () => {
+              try {
+                await Effect.runPromise(Scope.close(scope, Exit.void))
+                await host.dispose()
+              } finally {
+                releaseLogSink()
+              }
             }
           }
-        }
-        try {
           await host.runPromise(Effect.flatMap(Updates.DesktopUpdates, service => service.configure).pipe(
             Effect.provideService(Scope.Scope, scope)
           ))
         } catch (error) {
           releaseLogSink()
+          if (runtime) {
+            const failedRuntime = runtime
+
+            runtime = undefined
+            await failedRuntime.stop().catch(() => undefined)
+          }
           throw error
         }
         return state.enabled

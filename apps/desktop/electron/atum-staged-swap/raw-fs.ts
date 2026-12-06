@@ -1,5 +1,5 @@
 import * as nodeFs from 'node:fs'
-import { createRequire } from 'node:module'
+import { createRequire as createRawFsRequire } from 'node:module'
 
 export type RawFs = typeof nodeFs
 
@@ -12,7 +12,7 @@ const ORIGINAL_FS_SPECIFIER = ['original', 'fs'].join('-')
  */
 export function resolveRawFs(
   electronVersion: string | undefined = process.versions?.electron,
-  load: (id: string) => unknown = id => createRequire(import.meta.url)(id)
+  load: (id: string) => unknown = id => createRawFsRequire(import.meta.url)(id)
 ): RawFs {
   if (electronVersion) {
     try {

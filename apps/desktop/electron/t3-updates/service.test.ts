@@ -1,19 +1,21 @@
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
+import * as Effect from 'effect/Effect'
 import { expect, it, vi } from 'vitest'
 
 import { isCorruptArchiveError } from './mac'
 import { createAtumUpdates } from './service'
-import { formatObservabilityLine } from './services'
+import { DesktopObservability, formatObservabilityLine } from './services'
 import { workDesktopUpdateHandler } from './work-handoff'
 
 interface MockDownloadBehavior {
   emitHttpProgress?: number | null
   downloadedFile?: string
   cacheDir?: string
+  throwOnConstruct?: Error
 }
 
 const mockControl = vi.hoisted(() => ({
@@ -44,6 +46,9 @@ vi.mock('electron-updater', () => ({
     } | null = null
     constructor() {
       super()
+      if (mockControl.behavior.throwOnConstruct) {
+        throw mockControl.behavior.throwOnConstruct
+      }
       if (mockControl.behavior.cacheDir) {
         const cacheDir = mockControl.behavior.cacheDir
         const pendingDir = path.join(cacheDir, 'pending')
@@ -83,6 +88,7 @@ async function fixture(
     emitHttpProgress: 99,
     downloadedFile: '/tmp/update.zip',
     cacheDir: undefined,
+    throwOnConstruct: undefined,
     ...behavior
   }
   const install = vi.fn(async () => {})
@@ -277,9 +283,11 @@ it('purges pending cache on corrupt archive failures, preserves it on disk/ident
   const corruptCache = await mkdtemp(path.join(tmpdir(), 'atum-corrupt-'))
   const corruptPending = path.join(corruptCache, 'pending')
   const corruptZip = path.join(corruptPending, 'Atum-1.1.0.zip')
+  const unrelatedFile = path.join(corruptPending, 'unrelated.txt')
   await mkdir(corruptPending, { recursive: true })
   await writeFile(corruptZip, 'corrupt-bytes')
   await writeFile(path.join(corruptPending, 'update-info.json'), '{"fileName":"Atum-1.1.0.zip"}')
+  await writeFile(unrelatedFile, 'keep-me')
 
   const corrupt = await fixture(
     async () => {throw new Error('unzip failed (exit 9): End-of-central-directory signature not found')},
@@ -291,7 +299,10 @@ it('purges pending cache on corrupt archive failures, preserves it on disk/ident
     expect(await corrupt.service.start()).toBe(true)
     await corrupt.service.checkNow()
     await vi.waitFor(() => expect(corrupt.service.state().errorContext).toBe('download'))
-    expect(await readdir(corruptPending).catch(() => [])).toEqual([])
+    // Only the corrupt ZIP and update-info.json are removed; unrelated files stay intact and helper.clear() is never called.
+    expect(await readdir(corruptPending)).toEqual(['unrelated.txt'])
+    expect(await readFile(unrelatedFile, 'utf8')).toBe('keep-me')
+    expect(mockControl.lastUpdater?.downloadedUpdateHelper?.clear).not.toHaveBeenCalled()
     expect(corrupt.logs.some(line => line.includes('purged corrupt pending update cache'))).toBe(true)
     expect(corrupt.logs.some(line =>
       line.includes('[desktop-updater] [error]') &&
@@ -329,9 +340,79 @@ it('purges pending cache on corrupt archive failures, preserves it on disk/ident
   }
 })
 
-it('sanitizes structured observability fields and keeps workDesktopUpdateHandler deadline above 4 minutes', async () => {
+it('refuses to follow symlinks during corrupt-cache cleanup and stale differential cache reclamation', async () => {
+  // Case 1: pending/ itself is a symlink pointing outside cacheDir.
+  const outside1 = await mkdtemp(path.join(tmpdir(), 'atum-outside-dir-'))
+  const cache1 = await mkdtemp(path.join(tmpdir(), 'atum-symlink-pending-'))
+  const outsideZip = path.join(outside1, 'Atum-1.1.0.zip')
+  const outsideInfo = path.join(outside1, 'update-info.json')
+  const outsideVictim = path.join(outside1, 'victim.txt')
+  await writeFile(outsideZip, 'outside-zip')
+  await writeFile(outsideInfo, '{}')
+  await writeFile(outsideVictim, 'do-not-delete')
+  await symlink(outside1, path.join(cache1, 'pending'))
+
+  const run1 = await fixture(
+    async () => {throw new Error('unzip failed (exit 9): End-of-central-directory signature not found')},
+    undefined,
+    { cacheDir: cache1, downloadedFile: path.join(cache1, 'pending', 'Atum-1.1.0.zip'), emitHttpProgress: null }
+  )
+
+  try {
+    expect(await run1.service.start()).toBe(true)
+    await run1.service.checkNow()
+    await vi.waitFor(() => expect(run1.service.state().errorContext).toBe('download'))
+    expect(await readFile(outsideZip, 'utf8')).toBe('outside-zip')
+    expect(await readFile(outsideInfo, 'utf8')).toBe('{}')
+    expect(await readFile(outsideVictim, 'utf8')).toBe('do-not-delete')
+    expect(mockControl.lastUpdater?.downloadedUpdateHelper?.clear).not.toHaveBeenCalled()
+  } finally {
+    await run1.dispose()
+    await rm(cache1, { recursive: true, force: true })
+    await rm(outside1, { recursive: true, force: true })
+  }
+
+  // Case 2: downloadedFile, update-info.json, and stale update.zip are symlinks pointing outside cacheDir.
+  const outside2 = await mkdtemp(path.join(tmpdir(), 'atum-outside-files-'))
+  const cache2 = await mkdtemp(path.join(tmpdir(), 'atum-symlink-files-'))
+  const pending2 = path.join(cache2, 'pending')
+  const outsideArchiveTarget = path.join(outside2, 'real.zip')
+  const outsideInfoTarget = path.join(outside2, 'real-info.json')
+  const outsideStaleTarget = path.join(outside2, 'real-stale.zip')
+  await mkdir(pending2, { recursive: true })
+  await writeFile(outsideArchiveTarget, 'outside-archive')
+  await writeFile(outsideInfoTarget, 'outside-info')
+  await writeFile(outsideStaleTarget, 'outside-stale')
+  await symlink(outsideArchiveTarget, path.join(pending2, 'Atum-1.1.0.zip'))
+  await symlink(outsideInfoTarget, path.join(pending2, 'update-info.json'))
+  await symlink(outsideStaleTarget, path.join(cache2, 'update.zip'))
+
+  const run2 = await fixture(
+    async () => {throw new Error('unzip failed (exit 9): End-of-central-directory signature not found')},
+    undefined,
+    { cacheDir: cache2, downloadedFile: path.join(pending2, 'Atum-1.1.0.zip'), emitHttpProgress: null }
+  )
+
+  try {
+    expect(await run2.service.start()).toBe(true)
+    await run2.service.checkNow()
+    await vi.waitFor(() => expect(run2.service.state().errorContext).toBe('download'))
+    expect(await readFile(outsideArchiveTarget, 'utf8')).toBe('outside-archive')
+    expect(await readFile(outsideInfoTarget, 'utf8')).toBe('outside-info')
+    expect(await readFile(outsideStaleTarget, 'utf8')).toBe('outside-stale')
+  } finally {
+    await run2.dispose()
+    await rm(cache2, { recursive: true, force: true })
+    await rm(outside2, { recursive: true, force: true })
+  }
+})
+
+it('sanitizes structured observability fields, redacts sensitive field keys, unregisters sink on setup failure, and keeps workDesktopUpdateHandler deadline above 4 minutes', async () => {
   const formatted = formatObservabilityLine('desktop-updater', 'error', 'download failed\nnext line', {
     cause: 'GET https://secret.example/token?a=1 Bearer abc123',
+    token: 'super-secret-token-value',
+    api_key: 'live-api-key-123',
+    nested: { session: 'sess-999', safe: 'ok' },
     errorTag: 'ElectronUpdaterDownloadUpdateError',
     channel: 'latest'
   })
@@ -339,9 +420,28 @@ it('sanitizes structured observability fields and keeps workDesktopUpdateHandler
   expect(formatted).toContain('[desktop-updater] [error] download failed next line')
   expect(formatted).toContain('[redacted URL]')
   expect(formatted).toContain('[redacted credential]')
+  expect(formatted).toContain('token=[redacted]')
+  expect(formatted).toContain('api_key=[redacted]')
+  expect(formatted).toContain('"session":"[redacted]"')
+  expect(formatted).toContain('"safe":"ok"')
   expect(formatted).toContain('errorTag=ElectronUpdaterDownloadUpdateError')
   expect(formatted).not.toContain('secret.example')
   expect(formatted).not.toContain('abc123')
+  expect(formatted).not.toContain('super-secret-token-value')
+  expect(formatted).not.toContain('live-api-key-123')
+  expect(formatted).not.toContain('sess-999')
+
+  // If startup throws before the service is created, the observability log sink must be unregistered.
+  const failed = await fixture(async () => {}, undefined, { throwOnConstruct: new Error('updater boom') })
+  try {
+    expect(await failed.service.start()).toBe(false)
+    const countAfterFailure = failed.logs.length
+    const logger = DesktopObservability.makeComponentLogger('desktop-updater')
+    Effect.runSync(logger.logInfo('post-failure probe'))
+    expect(failed.logs.length).toBe(countAfterFailure)
+  } finally {
+    await failed.dispose()
+  }
 
   const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
   try {
