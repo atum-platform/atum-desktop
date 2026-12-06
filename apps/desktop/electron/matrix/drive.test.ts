@@ -3514,7 +3514,7 @@ it('native drop: a nested folder swapped for a link mid-drop is refused, never w
   expect(readFileSync(path.join(root, 'Trip', 'Day 1 moved', 'a.jpg'), 'utf8')).toBe('a')
 })
 
-it('native drop: a parent swapped for a link mid-drop keeps writing into the pinned real folder inside Drive', async () => {
+it('native drop: a parent folder swapped for a link mid-drop is refused, never written through', async () => {
   const { root, outside } = dropRoots()
 
   const reply = await nativeDrop(root, [], [
@@ -3527,9 +3527,50 @@ it('native drop: a parent swapped for a link mid-drop keeps writing into the pin
     }
   })
 
-  expect(reply).toMatchObject({ state: 'completed', added: 2 })
+  expect(reply).toMatchObject({ state: 'refused', added: 1 })
   expect(readdirSync(outside)).toEqual([])
-  expect(readFileSync(path.join(root, 'Trip moved', 'Day 1', 'b.jpg'), 'utf8')).toBe('b')
+  expect(existsSync(path.join(root, 'Trip moved', 'Day 1', 'b.jpg'))).toBe(false)
+})
+
+it('native drop: moving the destination folder outside Drive mid-drop stops before the next write', async () => {
+  const { root, outside } = dropRoots()
+  mkdirSync(path.join(root, 'Docs'))
+
+  const reply = await nativeDrop(root, ['Docs'], [
+    { pathSegments: ['a.txt'], text: 'a' },
+    { pathSegments: ['b.txt'], text: 'b' }
+  ], index => {
+    if (index === 1) {
+      renameSync(path.join(root, 'Docs'), path.join(outside, 'Docs'))
+    }
+  })
+
+  expect(reply).toMatchObject({ state: 'changed', added: 1 })
+  expect(readFileSync(path.join(outside, 'Docs', 'a.txt'), 'utf8')).toBe('a')
+  expect(existsSync(path.join(outside, 'Docs', 'b.txt'))).toBe(false)
+})
+
+it('root-level drop token rotates when Drive disconnects and reconnects at root', async () => {
+  const f = fixture()
+  const before = await f.enrolled()
+  expect(before.folderId).toMatch(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u)
+
+  const disconnecting = f.drive.disconnect()
+  await new Promise(resolve => setImmediate(resolve))
+  f.send({ kind: 'state', state: 'disconnected' })
+  f.child.emit('close', 0)
+  const disconnected = await disconnecting
+  expect(disconnected.folderId).toBeUndefined()
+
+  const after = await f.enrolled()
+  expect(after.state).toBe('ready')
+  expect(after.folderId).toMatch(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u)
+  expect(after.folderId).not.toBe(before.folderId)
+
+  await expect(
+    f.drive.uploadItems([{ pathSegments: ['stale-root.txt'], bytes: new Uint8Array([1]) }], { openFolderId: before.folderId! })
+  ).rejects.toThrow('matrix_drive_folder_changed')
+  expect(existsSync(path.join(f.root, 'stale-root.txt'))).toBe(false)
 })
 
 it('native drop: a file name taken by a link mid-drop is skipped for the next free name, never written through', async () => {

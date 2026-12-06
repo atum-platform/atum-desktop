@@ -630,29 +630,55 @@ def drop_place(cfg, drive, reply):
         data = sys.stdin.buffer.read(item['size'])
         if len(data) != item['size']: raise Refused('unavailable')
         payload.append(data)
-    folder = os.dup(drive)
+    def open_drop_folder(base):
+        cur = os.dup(base)
+        try:
+            for part in spec['folder']:
+                if not drop_name(part): raise Refused('unavailable')
+                try: child = os.open(part, DIR, dir_fd=cur)
+                except FileNotFoundError: raise Changed()
+                os.close(cur)
+                cur = child
+            if work_identity(cur) != spec['folderIdentity']: raise Changed()
+            return cur
+        except:
+            os.close(cur)
+            raise
+
+    initial = open_drop_folder(drive)
+    os.close(initial)
     tops = {}
-    try:
-        for part in spec['folder']:
-            if not drop_name(part): raise Refused('unavailable')
-            child = os.open(part, DIR, dir_fd=folder)
-            os.close(folder)
-            folder = child
-        if work_identity(folder) != spec['folderIdentity']: raise Changed()
-        for item, data in zip(items, payload):
-            check()
-            # Main rechecks the account and root before every write, as an import's placement does.
-            print(json.dumps({'checkTarget':True}), flush=True)
-            if json.loads(sys.stdin.buffer.readline()).get('place') is not True: raise Cancelled()
-            check()
+    for item, data in zip(items, payload):
+        check()
+        # Main rechecks the account and root before every write, as an import's placement does.
+        print(json.dumps({'checkTarget':True}), flush=True)
+        if json.loads(sys.stdin.buffer.readline()).get('place') is not True: raise Cancelled()
+        check()
+        # Revalidate the Drive root, every folder segment, and the destination identity before each write
+        # so moving the destination outside Drive mid-drop cannot write through a retained descriptor.
+        root = bound_target(cfg)
+        try: folder = open_drop_folder(root)
+        finally: os.close(root)
+        try:
             parts = item['pathSegments']
             if len(parts) == 1: parent = os.dup(folder)
             else:
                 if parts[0] not in tops:
                     # Each dropped folder is one fresh folder: a name taken since is skipped, never reused.
-                    top = drop_free(lambda name: os.mkdir(name, 0o777, dir_fd=folder), parts[0], '')
-                    tops[parts[0]] = os.open(top, DIR, dir_fd=folder)
-                parent = os.dup(tops[parts[0]])
+                    top_name = drop_free(lambda name: os.mkdir(name, 0o777, dir_fd=folder), parts[0], '')
+                    top_fd = os.open(top_name, DIR, dir_fd=folder)
+                    try: tops[parts[0]] = (top_name, work_identity(top_fd))
+                    except:
+                        os.close(top_fd)
+                        raise
+                    parent = top_fd
+                else:
+                    top_name, top_identity = tops[parts[0]]
+                    try: parent = os.open(top_name, DIR, dir_fd=folder)
+                    except FileNotFoundError: raise Changed()
+                    if work_identity(parent) != top_identity:
+                        os.close(parent)
+                        raise Changed()
                 try:
                     for part in parts[1:-1]:
                         try: os.mkdir(part, 0o777, dir_fd=parent)
@@ -666,10 +692,8 @@ def drop_place(cfg, drive, reply):
             try: drop_write(parent, parts[-1], data)
             finally: os.close(parent)
             reply['added'] += 1
-        reply['state'] = 'completed'
-    finally:
-        for fd in tops.values(): os.close(fd)
-        os.close(folder)
+        finally: os.close(folder)
+    reply['state'] = 'completed'
 
 reply = {'state':'unavailable','added':0}
 drive = None

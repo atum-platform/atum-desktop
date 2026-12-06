@@ -1461,7 +1461,7 @@ export class MatrixDrive {
       rootLabel: this.binding ? path.basename(this.binding.root) : undefined,
       rootLocation: this.binding ? matrixDriveFolderLocation(this.binding.root) : undefined,
       folderLabel: this.folder ? path.basename(this.folder) : undefined,
-      folderId: this.folderToken,
+      folderId: localRoot ? this.folderToken : undefined,
       canGoBack: Boolean(this.folder),
       // The engine state is presentation-only here. A verified enrolled root remains a usable
       // local cache while its sync process reconnects, asks to sign in, or reports an error.
@@ -1600,8 +1600,9 @@ export class MatrixDrive {
         this.invalidateLocalRoot()
       } else {
         // Nothing was ever listed from this root, but a folder the person had stepped into must
-        // not outlive the root that held it: no stale label or Back button in the next view.
-        this.folder = ''
+        // not outlive the root that held it: no stale label, token, or Back button in the next view.
+        this.openFolder = ''
+        this.folderToken = randomUUID()
       }
 
       return undefined
@@ -1612,7 +1613,8 @@ export class MatrixDrive {
   private clearLocalBrowseState(): void {
     this.cancelSearch()
     this.listing++
-    this.folder = ''
+    this.openFolder = ''
+    this.folderToken = randomUUID()
     this.rows.clear()
     this.closePreviews()
     this.view = {
@@ -1622,6 +1624,7 @@ export class MatrixDrive {
       truncated: false,
       canGoBack: false
     }
+    delete this.view.folderId
     delete this.view.folderLabel
     delete this.view.listingStatus
     delete this.view.listedAt
