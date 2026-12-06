@@ -2246,11 +2246,13 @@ export type MatrixSdkCommand =
   | { kind: 'storeRunsWrite'; assistantId: string; ledger: MatrixStoreRunLedger }
 
 /**
- * The ways into an account the sign-in window offers: Google (straight to Google's account
- * picker), email (the sign-in server's own password page) or a new account by email (its
- * registration page). Never a credential: every way runs in the browser.
+ * The ways into an account the sign-in window offers: Apple or Google (straight to the
+ * provider), email (the sign-in server's own email page) or a new account by email (its
+ * registration page). Main sends the choice as MAS's `atum_entry` hint on `/authorize`
+ * (atum-platform docs/contracts/auth-entry-hint.md). Never a credential: every way runs in
+ * the browser.
  */
-export type MatrixSignInMethod = 'google' | 'email' | 'create'
+export type MatrixSignInMethod = 'apple' | 'google' | 'email' | 'create'
 
 /** Whether the sign-in server takes email sign-in (electron/matrix/sign-in-entry.ts). */
 export type MatrixEmailSignIn = 'available' | 'unavailable' | 'unknown'

@@ -164,18 +164,38 @@ describe('native callback lifetime', () => {
     expect((await response).headers.get('location')).toBe('https://id.example/authorize?client_id=domain')
     expect(await flow.completed).toBe('prepared')
   })
-  it('asks for the registration page only when a new account was chosen', async () => {
+  it('sends no way-in hint for a plain authorization (re-auth, the domain grant)', async () => {
     const plain = await authorizeNative(options())
     flows.push(plain)
-    expect(new URL(plain.authorizationUrl).searchParams.has('prompt')).toBe(false)
+    const url = new URL(plain.authorizationUrl)
+    expect(url.searchParams.has('atum_entry')).toBe(false)
+    expect(url.searchParams.has('prompt')).toBe(false)
     plain.cancel()
-    const create = await authorizeNative({ ...options(), prompt: 'create' })
-    flows.push(create)
-    const url = new URL(create.authorizationUrl)
-    expect(url.searchParams.get('prompt')).toBe('create')
-    // Everything that guards the result is unchanged.
-    expect(url.searchParams.get('code_challenge_method')).toBe('S256')
-    expect(url.searchParams.get('state')).toBe('state')
+  })
+  it.each(['apple', 'google', 'email', 'create'] as const)(
+    "sends the chosen way in as MAS's atum_entry=%s hint, with every guard unchanged",
+    async entry => {
+      const flow = await authorizeNative({ ...options(), entry })
+      flows.push(flow)
+      const url = new URL(flow.authorizationUrl)
+      expect(url.searchParams.getAll('atum_entry')).toEqual([entry])
+      // A new account uses the hint on the ordinary request, never prompt=create, which routes
+      // to MAS's registration chooser first (docs/contracts/auth-entry-hint.md).
+      expect(url.searchParams.has('prompt')).toBe(false)
+      expect(url.searchParams.get('code_challenge_method')).toBe('S256')
+      expect(url.searchParams.get('code_challenge')).toBeTruthy()
+      expect(url.searchParams.get('state')).toBe('state')
+      expect(url.searchParams.get('response_type')).toBe('code')
+      expect(url.searchParams.get('redirect_uri')).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/)
+      flow.cancel()
+    }
+  )
+  it('refuses a way-in hint outside the contract from any caller, before listening', async () => {
+    for (const entry of ['Apple', 'password', 'google&prompt=none', '']) {
+      await expect(authorizeNative({ ...options(), entry: entry as never })).rejects.toThrow(
+        'matrix_sign_in_entry_invalid'
+      )
+    }
   })
   it('checks state before library redemption and consumes the callback once', async () => {
     vi.mocked(oidc.authorizationCodeGrant).mockResolvedValue(token() as never)

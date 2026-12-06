@@ -10377,21 +10377,24 @@ describe('isolated Matrix composition', () => {
     const { bridge, emit } = fixture()
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with email' }))
     expect(bridge.signIn).toHaveBeenCalledExactlyOnceWith('email')
-    emit({ ...signedOut, error: 'matrix_password_unavailable' })
+    // Main learns the server's answer with the refusal (main.ts emailSignIn.learn).
+    emit({ ...signedOut, error: 'matrix_password_unavailable', signInMethods: { email: 'unavailable' } })
     expect((await screen.findByRole('status')).textContent).toBe(
-      'Email sign-in isn’t supported yet. Continue with Google for now.'
+      'Email sign-in isn’t supported yet. Continue with Apple or Google for now.'
     )
     expect(screen.queryByRole('button', { name: 'Create an account' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Apple' }))
+    expect(bridge.signIn).toHaveBeenLastCalledWith('apple')
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' }))
     expect(bridge.signIn).toHaveBeenLastCalledWith('google')
   })
-  it('offers only Google once main has learned the server takes no email sign-in', async () => {
+  it('offers only Apple and Google once main has learned the server takes no email sign-in', async () => {
     const { bridge, emit } = fixture()
     await screen.findByRole('button', { name: 'Continue with email' })
     emit({ ...signedOut, signInMethods: { email: 'unavailable' } })
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Continue with email' })).toBeNull())
     expect(screen.queryByRole('button', { name: 'Create an account' })).toBeNull()
-    expect(screen.getByText('New to Atum? Continue with Google to create your account.')).toBeTruthy()
+    expect(screen.getByText('New to Atum? Continue with Apple or Google to create your account.')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' }))
     expect(bridge.signIn).toHaveBeenCalledExactlyOnceWith('google')
   })
@@ -10649,7 +10652,8 @@ describe("the first launch's story", () => {
     await waitFor(() => expect(story()).not.toBeNull())
     const dialog = screen.getByRole('dialog', { name: 'Speak, and it becomes.' })
     expect(dialog.getAttribute('aria-modal')).toBe('true')
-    const signIn = window.document.querySelector<HTMLButtonElement>('[data-matrix-sign-in]')!
+    // The first way in, Continue with Apple, takes focus when the story ends.
+    const signIn = window.document.querySelector<HTMLButtonElement>('[data-matrix-sign-in-apple]')!
     expect(signIn.closest('[inert]')).toBeTruthy()
     // Skip is offered once the story has begun, never as an invisible control.
     expect(screen.queryByRole('button', { name: 'Skip' })).toBeNull()
@@ -10668,7 +10672,8 @@ describe("the first launch's story", () => {
     window.localStorage.removeItem('io.atum.welcome.played')
     fixture()
     await waitFor(() => expect(story()).not.toBeNull())
-    const signIn = window.document.querySelector<HTMLButtonElement>('[data-matrix-sign-in]')!
+    // The first way in, Continue with Apple, takes focus when the story ends.
+    const signIn = window.document.querySelector<HTMLButtonElement>('[data-matrix-sign-in-apple]')!
 
     const composing = new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, cancelable: true })
     window.dispatchEvent(composing)
@@ -10891,7 +10896,7 @@ describe('the sign-in screen asks one thing', () => {
       within(ways)
         .getAllByRole('button')
         .map(button => button.textContent)
-    ).toEqual(['Continue with Google', 'Continue with email'])
+    ).toEqual(['Continue with Apple', 'Continue with Google', 'Continue with email'])
     expect(within(auth).queryByRole('button', { name: 'Reconnect' })).toBeNull()
     expect(within(auth).queryByRole('button', { name: 'Sign out' })).toBeNull()
 

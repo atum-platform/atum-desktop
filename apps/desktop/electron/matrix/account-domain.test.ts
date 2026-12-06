@@ -2787,8 +2787,8 @@ describe('one-trip sign-in', () => {
   /**
    * `domain` lists how each domain authorization goes, in order: `ok` lands, `other` is
    * another person's browser session, `unprepared` cannot even start (discovery or port).
-   * `mas` answers the entry probe of `/authorize` (sign-in-entry.ts); by default it is not
-   * MAS, so the browser opens the plain authorization URL.
+   * `mas` answers any request to the sign-in server itself (the sign-in never asks it first:
+   * the way in rides on the authorization URL as `atum_entry`).
    */
   function signInFixture(
     domain: Array<'ok' | 'other' | 'unprepared'> = ['ok'],
@@ -2913,7 +2913,7 @@ describe('one-trip sign-in', () => {
       void completed.catch(() => {})
 
       return {
-        authorizationUrl: `https://id.test/authorize?client=matrix${options.prompt ? `&prompt=${options.prompt}` : ''}`,
+        authorizationUrl: `https://id.test/authorize?client=matrix${options.entry ? `&atum_entry=${options.entry}` : ''}`,
         completed,
         cancel: flows.matrixCancel
       }
@@ -3022,26 +3022,19 @@ describe('one-trip sign-in', () => {
       vi.useRealTimers()
     }
   })
-  it("opens the chosen way in: Google's picker, MAS's sign-in page, or its registration page", async () => {
-    const grantId = '01K6ZQ3W4X5Y6Z7A8B9C0D1E2F'
-    const page = (url: string) => (new URL(url).searchParams.get('prompt') === 'create' ? '/register' : '/login')
-
-    const mas = (url: string) =>
-      new URL(url).pathname === '/authorize'
-        ? new Response(null, {
-            status: 303,
-            headers: { location: `${page(url)}?kind=continue_authorization_grant&id=${grantId}` }
-          })
-        : new Response('<a href="/upstream/authorize/01J00000000000000000000005?x">Google</a>', { status: 200 })
-
-    for (const [method, expected] of [
-      ['google', `https://id.test/upstream/authorize/01J00000000000000000000005?kind=continue_authorization_grant&id=${grantId}`],
-      ['email', `https://id.test/login?kind=continue_authorization_grant&id=${grantId}`],
-      ['create', `https://id.test/register?kind=continue_authorization_grant&id=${grantId}`]
-    ] as const) {
-      const { account, open } = signInFixture(['ok'], mas)
+  it('opens the authorization URL directly with the chosen way in as its atum_entry hint', async () => {
+    for (const method of ['apple', 'google', 'email', 'create'] as const) {
+      const { account, open } = signInFixture()
       await account.signIn(method)
-      expect(open.mock.calls[0]![0]).toBe(expected)
+      const matrix = vi.mocked(authorizeNative).mock.calls.find(([o]) => o.scope !== 'openid')![0]
+      expect(matrix.entry).toBe(method)
+      // Nothing probes MAS first: the browser opens the library-built URL itself.
+      expect(open.mock.calls[0]![0]).toBe(`https://id.test/authorize?client=matrix&atum_entry=${method}`)
+      // The chained domain authorization carries no hint.
+      expect(vi.mocked(authorizeNative).mock.calls.filter(([o]) => o.scope === 'openid').every(([o]) => !o.entry)).toBe(
+        true
+      )
+      expect(fetch).not.toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/id\.test\//), expect.anything())
       await account.signOut()
       vi.mocked(authorizeNative).mockClear()
     }
@@ -3066,40 +3059,6 @@ describe('one-trip sign-in', () => {
     expect(events[saveFailed]).toEqual({ event: 'credential_save_failed', client: 'matrix', code: 'auth_storage_write_failed' })
     expect(revoked).toBeGreaterThan(saveFailed)
     expect(oidc.tokenRevocation).toHaveBeenCalledWith(expect.anything(), 'matrix-refresh', expect.anything())
-  })
-  it('opens the password registration form for a new account when the server takes new accounts by email', async () => {
-    const grantId = '01K6ZQ3W4X5Y6Z7A8B9C0D1E2F'
-    vi.mocked(oidc.discovery).mockImplementation(
-      async (_url, clientId) =>
-        ({ clientId, serverMetadata: () => ({ prompt_values_supported: ['login', 'create'] }) }) as never
-    )
-
-    const mas = (url: string) =>
-      new URL(url).pathname === '/authorize'
-        ? new Response(null, { status: 303, headers: { location: `/register?kind=continue_authorization_grant&id=${grantId}` } })
-        : new Response('MAS chooser', { status: 200 })
-
-    const { account, open } = signInFixture(['ok'], mas)
-    await account.signIn('create')
-    expect(open.mock.calls[0]![0]).toBe(
-      `https://id.test/register/password?kind=continue_authorization_grant&id=${grantId}`
-    )
-  })
-  it('opens no browser when email was chosen but the server has no passwords', async () => {
-    const mas = (url: string) =>
-      new URL(url).pathname === '/authorize'
-        ? new Response(null, {
-            status: 303,
-            headers: { location: '/login?kind=continue_authorization_grant&id=01K6ZQ3W4X5Y6Z7A8B9C0D1E2F' }
-          })
-        : new Response(null, { status: 303, headers: { location: '/upstream/authorize/01J00000000000000000000005' } })
-
-    const { account, open, flows } = signInFixture(['ok'], mas)
-    await expect(account.signIn('email')).rejects.toThrow('matrix_password_unavailable')
-    expect(open).not.toHaveBeenCalled()
-    // Both loopback listeners close: no callback can complete a sign-in nobody started.
-    expect(flows.matrixCancel).toHaveBeenCalled()
-    expect(flows.domainCancel).toHaveBeenCalled()
   })
 })
 
@@ -3231,6 +3190,25 @@ describe('signing in again over an ended session ', () => {
     return { device: () => deviceId }
   }
 
+  it.each(['apple', 'google', 'email', 'create'] as const)(
+    'sends no atum_entry over an ended session, even when %s was chosen',
+    async method => {
+      const { account } = await ended()
+      browserAs('alice', '@alice:test')
+      vi.mocked(oidc.refreshTokenGrant).mockResolvedValueOnce({
+        access_token: 'domain-proved',
+        refresh_token: 'domain-proved-refresh',
+        expires_in: 300
+      } as never)
+
+      await expect(account.signIn(method)).resolves.toMatchObject({ replaced: { userId: '@alice:test' } })
+      const calls = vi.mocked(authorizeNative).mock.calls
+
+      expect(calls.length).toBeGreaterThan(0)
+      expect(calls.every(([options]) => !('entry' in options))).toBe(true)
+    }
+  )
+
   it('resumes the same person on the same record: a new device and keys, everything else kept', async () => {
     const { account, read, before, open, log } = await ended()
     const browser = browserAs('alice', '@alice:test')
@@ -3242,6 +3220,12 @@ describe('signing in again over an ended session ', () => {
     } as never)
 
     await expect(account.signIn()).resolves.toEqual({ domain: true, replaced: { userId: '@alice:test', deviceId: 'A' } })
+
+    // Signing in again over an ended session picks no way in for the person: MAS's chooser does.
+    for (const [options] of vi.mocked(authorizeNative).mock.calls) {
+      expect(options).not.toHaveProperty('entry')
+    }
+
     const after = read()
     expect(after.sessionEnded).toBeUndefined()
     expect(after).toMatchObject({

@@ -8169,6 +8169,42 @@ body:has(.atum-shell) [data-slot='dialog-content'] textarea.atum-input.atum-feed
   color: var(--atum-ink);
 }
 
+/* Continue with Apple, first of the ways in (Sign in with Apple guidelines): the black button
+   on the light ground, the white button on the dark ground, the logo in the text colour, the
+   same size and shape as the buttons under it. Literal colours: Apple's brand, not Atum's. */
+.atum-shell [data-slot='button'][data-variant].atum-apple-button {
+  background: #000000;
+  color: #ffffff;
+  box-shadow: none;
+  font-weight: 500;
+}
+
+.atum-shell [data-slot='button'][data-variant].atum-apple-button:hover {
+  background: #1d1d1f;
+  color: #ffffff;
+}
+
+.atum-shell [data-slot='button'][data-variant].atum-apple-button:active {
+  background: #2c2c2e;
+}
+
+.atum-shell.dark [data-slot='button'][data-variant].atum-apple-button,
+.dark .atum-shell [data-slot='button'][data-variant].atum-apple-button {
+  background: #ffffff;
+  color: #000000;
+}
+
+.atum-shell.dark [data-slot='button'][data-variant].atum-apple-button:hover,
+.dark .atum-shell [data-slot='button'][data-variant].atum-apple-button:hover {
+  background: #f5f5f7;
+  color: #000000;
+}
+
+.atum-shell.dark [data-slot='button'][data-variant].atum-apple-button:active,
+.dark .atum-shell [data-slot='button'][data-variant].atum-apple-button:active {
+  background: #e8e8ed;
+}
+
 /* Sign in with Google: Google's own white button with its four-colour mark, in light and
    dark alike, as Google's brand terms ask. Literal colours, like the mark: this is Google's
    brand, not a part of Atum's themeable palette. */
