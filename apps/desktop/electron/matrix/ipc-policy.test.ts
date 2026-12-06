@@ -26,11 +26,11 @@ describe('Matrix boundary', () => {
   it('takes only the three ways into an account, Google when a window does not say', () => {
     expect(parseMatrixSignInMethod(undefined)).toBe('google')
 
-    for (const method of ['google', 'email', 'create'] as const) {
+    for (const method of ['apple', 'google', 'email', 'create'] as const) {
       expect(parseMatrixSignInMethod(method)).toBe(method)
     }
 
-    for (const value of ['password', 'https://evil.example/authorize', null, 1, { method: 'email' }]) {
+    for (const value of ['password', 'Apple', 'https://evil.example/authorize', null, 1, { method: 'email' }]) {
       expect(() => parseMatrixSignInMethod(value)).toThrow('matrix_command_invalid')
     }
   })

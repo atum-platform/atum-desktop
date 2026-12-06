@@ -1,5 +1,9 @@
 # Desktop MAS provider choice (2026-11-15)
 
+> **Superseded 2026-12-06** by [the unified welcome sign-in](../auth-unified-welcome-desktop-1206.md):
+> the probe and HTML scrape described here are deleted. Desktop sends MAS's `atum_entry` hint and
+> has its own Continue with Apple button.
+
 This desktop change must ship **before Apple goes live on MAS**. It implements the
 provider-choice compatibility slice of the 2026-11-15 Sign in with Apple plan.
 The coordinator approved keeping the existing desktop UI for this slice.

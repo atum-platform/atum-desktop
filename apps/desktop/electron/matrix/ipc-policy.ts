@@ -255,7 +255,7 @@ export function parseMatrixSignInMethod(value: unknown): MatrixSignInMethod {
     return 'google'
   }
 
-  if (value === 'google' || value === 'email' || value === 'create') {
+  if (value === 'apple' || value === 'google' || value === 'email' || value === 'create') {
     return value
   }
 

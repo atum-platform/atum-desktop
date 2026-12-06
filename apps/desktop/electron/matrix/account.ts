@@ -181,7 +181,7 @@ import {
   requestMatrixPetChatHistory
 } from './pet-chat-client'
 import { readMatrixPetRoaming } from './pet-roaming'
-import { matrixEmailSignIn, matrixSignInEntry } from './sign-in-entry'
+import { matrixEmailSignIn } from './sign-in-entry'
 import { requestMatrixStore, type StoreResource } from './store'
 import { currentIanaTimeZone, OwnerTimeZoneReports } from './time-zone'
 import { readMatrixWallet } from './wallet'
@@ -551,18 +551,6 @@ async function succeedsWithin(promise: Promise<unknown>, ms: number): Promise<bo
     ])
   } finally {
     clearTimeout(timer)
-  }
-}
-
-/** Whether the sign-in server takes new accounts by email: its discovery lists `prompt=create`
- * only while password registration is on (MAS discovery.rs:142-148). */
-function takesRegistration(config: oidc.Configuration): boolean {
-  try {
-    const prompts = config.serverMetadata().prompt_values_supported
-
-    return Array.isArray(prompts) && prompts.includes('create')
-  } catch {
-    return false
   }
 }
 
@@ -1212,34 +1200,16 @@ export class MatrixAccount {
     }
   }
 
-  /**
-   * Whether the sign-in server takes email sign-in (sign-in-entry.ts), for the sign-in
-   * window's ways in. A throwaway authorization of this app's own, never opened in a browser
-   * and never answered: nothing listens on its callback, and MAS lets the grant expire.
-   */
-  async emailSignIn(): Promise<MatrixEmailSignIn> {
-    try {
-      const config = await this.oidc()
-
-      const authorizationUrl = oidc.buildAuthorizationUrl(config, {
-        redirect_uri: `http://127.0.0.1:${this.config.callbackPort}/callback`,
-        response_type: 'code',
-        scope: 'openid',
-        state: oidc.randomState(),
-        code_challenge: await oidc.calculatePKCECodeChallenge(oidc.randomPKCECodeVerifier()),
-        code_challenge_method: 'S256'
-      }).href
-
-      return await matrixEmailSignIn({ authorizationUrl })
-    } catch {
-      return 'unknown'
-    }
+  /** Whether the sign-in server takes email sign-in (sign-in-entry.ts: MAS's public home
+   * marker), for the sign-in window's ways in. */
+  emailSignIn(): Promise<MatrixEmailSignIn> {
+    return matrixEmailSignIn({ issuer: this.config.issuer })
   }
 
   /**
    * Sign in through the browser, one trip for both grants, like the old app. `method` picks
-   * the way in (sign-in-entry.ts): Google's account picker, MAS's sign-in page, or its
-   * registration form.
+   * the way in, sent as MAS's `atum_entry` hint (authorization.ts): Apple, Google, MAS's email
+   * page, or its registration form.
    *
    * The moment the browser comes back (the Matrix callback, before its code is redeemed), the
    * app is brought to the front (`hooks.returned`): "Atum OAuth, then right back to Atum". The
@@ -1286,7 +1256,7 @@ export class MatrixAccount {
     if (this.ownerRepair || this.login) {
       throw new Error('matrix_operation_pending')
     }
-    if (method !== 'google' && method !== 'email') {
+    if (method === 'create') {
       throw new Error('matrix_owner_repair_method_invalid')
     }
     this.currentRecord(expected)
@@ -1411,7 +1381,9 @@ export class MatrixAccount {
         issuer: this.config.issuer,
         port: this.config.callbackPort,
         scope: `openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:${deviceId}`,
-        ...(method === 'create' ? { prompt: 'create' as const } : {}),
+        // A repair re-proves whoever owns this Mac, whichever way they first came in: MAS's own
+        // chooser (or its live browser session), never a provider picked for them.
+        ...(repairOwner ? {} : { entry: method }),
         prepare: async (grant, browserLanguage) => {
           const signupLanguage = chosenLanguage ?? browserLanguage
           const response = await fetch(`${this.config.server}/_matrix/client/v3/account/whoami`, {
@@ -1542,17 +1514,7 @@ export class MatrixAccount {
 
     try {
       try {
-        const entry = await matrixSignInEntry({
-          authorizationUrl: login.authorizationUrl,
-          method,
-          registration: takesRegistration(config)
-        })
-
-        if (cancelled()) {
-          throw new Error('matrix_login_cancelled')
-        }
-
-        await this.openBrowser(entry)
+        await this.openBrowser(login.authorizationUrl)
         await login.completed
 
         if (cancelled()) {

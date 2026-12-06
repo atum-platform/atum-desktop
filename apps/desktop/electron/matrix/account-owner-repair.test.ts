@@ -14,9 +14,6 @@ import type * as EnrollmentModule from './enrollment'
 import { requestEnrollment } from './enrollment'
 
 vi.mock('./authorization', () => ({ authorizeNative: vi.fn() }))
-vi.mock('./sign-in-entry', () => ({
-  matrixSignInEntry: vi.fn(async ({ authorizationUrl }) => authorizationUrl)
-}))
 vi.mock('./enrollment', async original => ({
   ...(await original<typeof EnrollmentModule>()),
   requestEnrollment: vi.fn()
@@ -229,6 +226,8 @@ describe('explicit repair replaces only the human session', () => {
       )
     )
     expect(authorizeNative).toHaveBeenCalledTimes(1)
+    // A repair re-proves whoever owns this Mac: MAS's own chooser, never a provider picked for them.
+    expect(vi.mocked(authorizeNative).mock.calls[0]![0]).not.toHaveProperty('entry')
     expect(request).toHaveBeenCalledTimes(1)
     expectNoParticipantChanges(f)
   })

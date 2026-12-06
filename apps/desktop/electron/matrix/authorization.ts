@@ -3,6 +3,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import * as oidc from 'openid-client'
 
 import { type DesktopLocale, desktopLocaleFor } from '../../shared/desktop-locale'
+import type { MatrixSignInMethod } from '../../shared/matrix'
 
 import { MATRIX_CALLBACK_PAGE_HEADERS, type MatrixCallbackPage, matrixCallbackPage } from './callback-page'
 
@@ -47,7 +48,7 @@ export async function authorizeNative<T>({
   discard,
   continueTo,
   onCallback,
-  prompt,
+  entry,
   // Browser registration, email verification and upstream MFA need more time
   // than an already-registered password login. Expiry is not user cancellation.
   timeoutMs = 15 * 60_000
@@ -65,8 +66,11 @@ export async function authorizeNative<T>({
   /** The browser is back with this authorization's answer: called once, after the state check
    * and before the code is redeemed, so the app can come to the front while the rest plays. */
   onCallback?: () => void
-  /** `create` asks the server for its registration page (OpenID "prompt=create"). */
-  prompt?: 'create'
+  /** The way in chosen on the welcome screen, sent as MAS's `atum_entry` hint so the browser
+   * opens straight at Apple, Google, the email page or registration (atum-platform
+   * docs/contracts/auth-entry-hint.md). Presentation only: MAS still owns the grant, PKCE and
+   * state, and shows its ordinary chooser for a hint it can't honour. Absent for re-auth. */
+  entry?: MatrixSignInMethod
   timeoutMs?: number
 }) {
   const verifier = oidc.randomPKCECodeVerifier()
@@ -227,7 +231,7 @@ export async function authorizeNative<T>({
     nonce,
     code_challenge: challenge,
     code_challenge_method: 'S256',
-    ...(prompt ? { prompt } : {})
+    ...(entry ? { atum_entry: entry } : {})
   }).href
 
   return { authorizationUrl, completed, cancel }

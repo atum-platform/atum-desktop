@@ -1,7 +1,8 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, type ReactNode, useEffect, useState } from 'react'
 
 import { AuthFrame } from '@/app/atum/auth-frame'
 import { BrandMark } from '@/components/brand-mark'
+import { AppleMark } from '@/components/brand/apple-mark'
 import { GoogleMark } from '@/components/brand/google-mark'
 import { Button } from '@/components/ui/button'
 import { NoticeBand } from '@/components/ui/error-state'
@@ -36,7 +37,7 @@ export interface MatrixSignInProps {
   /** The browser has opened for the sign-in (`snapshot.signInBrowser`; absent means it has). */
   browser?: boolean
   onCancel(): void
-  /** Google, email, or a new account by email; every way runs in the browser. */
+  /** Apple, Google, email, or a new account by email; every way runs in the browser. */
   onSignIn(method: MatrixSignInMethod): void
 }
 
@@ -89,13 +90,15 @@ function SignInFooter() {
  * what Atum is (`dm.brandLine`: an AI assistant), the ways in, and a quiet footer: the
  * assistant's cloud sentence with the privacy policy, the terms, usage sharing (one small
  * switch, on unless the person turns it off; the same install-wide setting as Settings ›
- * Help) and the language. **Continue with Google**
- * opens Google's account picker in the browser; **Continue with email** opens the sign-in
- * server's own Atum-styled sign-in page, and **Create an account** its registration page
- * (main picks the page: sign-in-entry.ts). Both come back here by themselves; nothing else
- * is asked first. The window only ever offers ways in that work: when main has learned the
- * server takes no email sign-in (`email: 'unavailable'`), Google is the only button and the
- * line under it says Google also creates an account. A sign-in that did not finish says
+ * Help) and the language. The ways in, in Apple's order (Sign in with Apple guidelines: Apple
+ * first, no less prominent than the others): **Continue with Apple** opens Apple's sign-in and
+ * **Continue with Google** Google's account picker in the browser; **Continue with email**
+ * opens the sign-in server's own Atum-styled email page, and **Create an account** its
+ * registration page (main sends the choice as MAS's `atum_entry` hint: authorization.ts).
+ * Every way comes back here by itself; nothing else is asked first. The window only ever
+ * offers ways in that work: when main has learned the server takes no email sign-in
+ * (`email: 'unavailable'`), Apple and Google are the only buttons and the line under them
+ * says they also create an account. A sign-in that did not finish says
  * which way failed (trying it again is the same button). An account already saved on this
  * Mac never lands here: when it can't be opened or reached, MatrixAccountUnavailable or the
  * launch says so. Escape cancels a sign-in in progress and does nothing else.
@@ -136,14 +139,20 @@ export function MatrixSignIn({
   }, [mismatch])
   const unavailable = pending || state === 'connecting'
   const emailWays = email !== 'unavailable'
-  const waitingOn = pending ? (chosen === 'google' || !emailWays ? 'google' : 'email') : null
+  // A new account's wait shows on the email button, the way it continues in the browser.
+  const waitingOn = pending ? (chosen === 'create' ? 'email' : chosen) : null
 
   const start = (method: MatrixSignInMethod) => {
     setChosen(method)
     onSignIn(method)
   }
 
-  const failure = { google: words.failedGoogle, email: words.failedEmail, create: words.failedCreate }
+  const failure = {
+    apple: words.failedApple,
+    google: words.failedGoogle,
+    email: words.failedEmail,
+    create: words.failedCreate
+  }
 
   const notice =
     error === 'matrix_login_timed_out'
@@ -180,6 +189,47 @@ export function MatrixSignIn({
 
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [onCancel, pending])
+
+  // Apple first, then Google, then email: the same size, shape and weight, so Apple is never
+  // less prominent than the others (Sign in with Apple guidelines).
+  const ways: Array<{
+    method: Exclude<MatrixSignInMethod, 'create'>
+    className: string
+    variant: 'secondary' | 'ghost'
+    mark: ReactNode
+    label: string
+    /** The button's own data hook, kept for the window's tests and the playground. */
+    hook: string
+  }> = [
+    {
+      method: 'apple',
+      className: 'atum-apple-button',
+      variant: 'secondary',
+      mark: <AppleMark className="size-[18px] shrink-0" />,
+      label: words.continueWithApple,
+      hook: 'data-matrix-sign-in-apple'
+    },
+    {
+      method: 'google',
+      className: 'atum-google-button',
+      variant: 'secondary',
+      mark: <GoogleMark className="size-[18px] shrink-0" />,
+      label: t.dm.continueWithGoogle,
+      hook: 'data-matrix-sign-in'
+    },
+    ...(emailWays
+      ? [
+          {
+            method: 'email' as const,
+            className: 'atum-email-button',
+            variant: 'ghost' as const,
+            mark: <Mail aria-hidden className="size-[18px] shrink-0" />,
+            label: words.continueWithEmail,
+            hook: 'data-matrix-sign-in-email'
+          }
+        ]
+      : [])
+  ]
 
   // The button the browser is open for keeps its full ink and says what it waits for, with
   // the Kit's spinner ring (the atom only means the assistant is at work): it is a status,
@@ -238,62 +288,63 @@ export function MatrixSignIn({
             </div>
           )}
           <div className="mt-7 flex w-full flex-col gap-2.5" data-matrix-ways-in>
-            <Button
-              aria-busy={waitingOn === 'google' || undefined}
-              aria-disabled={waitingOn === 'google' || undefined}
-              className="atum-google-button h-10 w-full rounded-full text-[0.875rem]"
-              data-matrix-sign-in
-              data-waiting={waitingOn === 'google' || undefined}
-              disabled={unavailable && waitingOn !== 'google'}
-              onClick={() => !unavailable && start('google')}
-              type="button"
-              variant="secondary"
-            >
-              {waitingOn === 'google' ? (
-                waiting
-              ) : (
-                <>
-                  <GoogleMark className="size-[18px] shrink-0" />
-                  {t.dm.continueWithGoogle}
-                </>
-              )}
-            </Button>
-            {emailWays && (
+            {ways.map(way => (
               <Button
-                aria-busy={waitingOn === 'email' || undefined}
-                aria-disabled={waitingOn === 'email' || undefined}
-                className="atum-email-button h-10 w-full rounded-full text-[0.875rem]"
-                data-matrix-sign-in-email
-                data-waiting={waitingOn === 'email' || undefined}
-                disabled={unavailable && waitingOn !== 'email'}
-                onClick={() => !unavailable && start('email')}
+                aria-busy={waitingOn === way.method || undefined}
+                aria-disabled={waitingOn === way.method || undefined}
+                className={`${way.className} h-10 w-full rounded-full text-[0.875rem]`}
+                data-matrix-way={way.method}
+                data-waiting={waitingOn === way.method || undefined}
+                disabled={unavailable && waitingOn !== way.method}
+                key={way.method}
+                onClick={() => !unavailable && start(way.method)}
                 type="button"
-                variant="ghost"
+                variant={way.variant}
+                {...{ [way.hook]: true }}
               >
-                {waitingOn === 'email' ? (
+                {waitingOn === way.method ? (
                   waiting
                 ) : (
                   <>
-                    <Mail aria-hidden className="size-[18px] shrink-0" />
-                    {words.continueWithEmail}
+                    {way.mark}
+                    {way.label}
                   </>
                 )}
               </Button>
-            )}
+            ))}
           </div>
           {pending ? (
             <Button className="mt-3 w-full" onClick={onCancel} type="button" variant="text">
               {t.dm.cancelSignIn}
             </Button>
-          ) : !emailWays ? (
-            // No email on this server: Google is how a new account starts too.
+          ) : emailWays ? (
+            // A new account by email: MAS's registration page, straight from here.
             <p
               className="mt-4 text-center text-(length:--atum-t-body) leading-(--atum-lh-body) text-(--atum-ink-muted)"
-              data-matrix-new-with-google
+              data-matrix-new-here
             >
-              {words.newHereGoogle}
+              {words.newHere}{' '}
+              <Button
+                className="text-(length:--atum-t-body) font-medium text-(--atum-ink) underline decoration-current/35 underline-offset-2"
+                data-matrix-create-account
+                disabled={unavailable}
+                onClick={() => !unavailable && start('create')}
+                size="inline"
+                type="button"
+                variant="text"
+              >
+                {words.createAccount}
+              </Button>
             </p>
-          ) : null}
+          ) : (
+            // No email on this server: Apple or Google is how a new account starts too.
+            <p
+              className="mt-4 text-center text-(length:--atum-t-body) leading-(--atum-lh-body) text-(--atum-ink-muted)"
+              data-matrix-new-with-provider
+            >
+              {words.newHereProvider}
+            </p>
+          )}
         </>
       )}
     </AuthFrame>
