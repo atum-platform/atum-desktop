@@ -5,6 +5,7 @@ import { parseLookRoomAccountData } from '../../shared/look-pack'
 import {
   MATRIX_CHAT_TITLE_MAX,
   MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX,
+  MATRIX_COMPOSER_ATTACH_TXN,
   MATRIX_GROUP_TOPIC_MAX,
   MATRIX_MAX_FILE_BYTES,
   MATRIX_NOTIFICATION_BODY_MAX,
@@ -1065,6 +1066,12 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         throw new Error('matrix_command_invalid')
       }
 
+      // A staged file's own transaction (MATRIX_COMPOSER_ATTACH_TXN), never one of main's.
+      if (row.matrixTransactionId !== undefined &&
+        (typeof row.matrixTransactionId !== 'string' || !MATRIX_COMPOSER_ATTACH_TXN.test(row.matrixTransactionId))) {
+        throw new Error('matrix_command_invalid')
+      }
+
       return {
         kind: 'attach',
         roomId: roomId(),
@@ -1078,6 +1085,7 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         ...(media ? { media } : {}),
         ...(voiceNote ? { voiceNote } : {}),
         ...(transcriptionProvider ? { transcriptionProvider } : {}),
+        ...(row.matrixTransactionId === undefined ? {} : { matrixTransactionId: row.matrixTransactionId as string }),
         ...(row.threadRootId === undefined ? {} : { threadRootId: text('threadRootId', 1024, '$') }),
         ...(row.replyTo === undefined ? {} : { replyTo: text('replyTo', 1024, '$') })
       }

@@ -47,6 +47,7 @@ import { APP_UUID } from '../../shared/app-shortcuts'
 import { DEFAULT_DESKTOP_LOCALE, desktopLocaleFor } from '../../shared/desktop-locale'
 import { LOOK_ROOM_ACCOUNT_DATA_TYPE } from '../../shared/look-pack'
 import {
+  MATRIX_COMPOSER_ATTACH_TXN,
   MATRIX_MAX_FILE_BYTES,
   MATRIX_PLAIN_SENDER_DEVICE,
   matrixAttachmentMsgtype,
@@ -4937,8 +4938,27 @@ export async function startMatrixSdk(
       case 'companyFileContext':
         return companyFileContext(joinedRoom(command.roomId), command.threadRootId, command.replyTo)
 
-      case 'companyFileSend':
-        return sendCompanyFile(client, joinedRoom(command.roomId), command)
+      case 'companyFileSend': {
+        const companyRoom = joinedRoom(command.roomId)
+
+        try {
+          return await sendCompanyFile(client, companyRoom, command)
+        } catch (error) {
+          // A v2 company file is already uploaded and published before this Matrix send.
+          // If the SDK kept the failed message in the room's pending list, that message
+          // and its Try now own retry from here so the composer never uploads a second copy.
+          // Legacy v1 still runs platform publish after companyFileSend and keeps main-side recovery.
+          const failed = companyRoom.getEventForTxnId(command.matrixTransactionId)
+
+          if (detachedPendingEvents && command.file.v === 2 && failed &&
+            failed.status === EventStatus.NOT_SENT && companyRoom.getPendingEvent(failed.getId() ?? '')) {
+            snapshot()
+            throw new MatrixSdkSendError('matrix_send_failed_pending', { cause: error })
+          }
+
+          throw error
+        }
+      }
 
       case 'companyFileReference':
         return companyFileReference(client, joinedRoom(command.roomId), command.eventId)
@@ -6357,9 +6377,28 @@ export async function startMatrixSdk(
           return sendEncryptedFile()
         }
 
-        return command.matrixTransactionId
-          ? sendWithTransaction(client, command.roomId, command.matrixTransactionId, sendFile)
-          : (await sendFile()).event_id
+        const attachTransactionId = command.matrixTransactionId
+
+        if (!attachTransactionId) {
+          return (await sendFile()).event_id
+        }
+
+        try {
+          return await sendWithTransaction(client, command.roomId, attachTransactionId, sendFile)
+        } catch (error) {
+          // A staged file whose message the SDK kept, failed, in the room's pending list: that message
+          // and its Try now own the file from here (as a failed text send's do), so the box never sends
+          // it a second way. Main's own transactions keep their errors (main is their retry owner).
+          const failed = attachRoom.getEventForTxnId(attachTransactionId)
+
+          if (detachedPendingEvents && MATRIX_COMPOSER_ATTACH_TXN.test(attachTransactionId) && failed &&
+            failed.status === EventStatus.NOT_SENT && attachRoom.getPendingEvent(failed.getId() ?? '')) {
+            snapshot()
+            throw new MatrixSdkSendError('matrix_send_failed_pending', { cause: error })
+          }
+
+          throw error
+        }
       }
 
       case 'download': {

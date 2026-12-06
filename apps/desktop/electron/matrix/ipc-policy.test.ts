@@ -1083,6 +1083,16 @@ describe('Matrix boundary', () => {
       media: imageMedia
     })
 
+    // A staged file's own transaction passes; main's fixed ones (and anything else) never do.
+    const staged = { kind: 'attach', roomId: '!r:test', name: 'notes.txt', bytes: new Uint8Array([1]) }
+    expect(parseMatrixCommand({ ...staged, matrixTransactionId: 'atum-a-0b6f1c2e-6d0a-4f43-9d1e-2a4c8f0e7b11' }))
+      .toMatchObject({ matrixTransactionId: 'atum-a-0b6f1c2e-6d0a-4f43-9d1e-2a4c8f0e7b11' })
+    expect(parseMatrixCommand(staged)).not.toHaveProperty('matrixTransactionId')
+
+    for (const matrixTransactionId of ['atum-f-command-1', 'atum-cf-request-1', 'atum-a-short', 'atum-a-has space here', 7, '']) {
+      expect(() => parseMatrixCommand({ ...staged, matrixTransactionId })).toThrow('matrix_command_invalid')
+    }
+
     const videoMedia = {
       kind: 'video' as const,
       mimeType: 'video/mp4',
