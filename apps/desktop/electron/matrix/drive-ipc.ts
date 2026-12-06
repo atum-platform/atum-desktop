@@ -2,7 +2,7 @@ import type { IpcMain, IpcMainInvokeEvent } from 'electron'
 
 import { MATRIX_DRIVE_IPC, type MatrixDriveBridge } from '../../shared/matrix-drive'
 
-import { type MatrixDrive, validDriveEntryName } from './drive'
+import { type MatrixDrive, parseDriveUploadItems, validDriveEntryName } from './drive'
 import type { MatrixDriveImport } from './drive-import'
 import { validDriveSearchQuery } from './drive-search'
 import { parseDriveTaskInput } from './drive-task'
@@ -80,6 +80,24 @@ export function registerMatrixDriveIpc(
       (request.entry === 'files' || request.entry === 'folder')
     ) {
       return drive.upload(request.entry)
+    }
+
+    // A drop or paste: bytes named by plain segments, into the open folder or one listed folder row by
+    // its opaque id. Checked whole here and again in main's Drive before anything is written.
+    if (request.kind === 'uploadItems') {
+      const keys = Object.keys(request).sort().join(',')
+
+      if (
+        (keys !== 'items,kind' && keys !== 'items,kind,targetFolderId') ||
+        (keys.endsWith('targetFolderId') &&
+          (typeof request.targetFolderId !== 'string' || !/^[a-f0-9-]{36}$/u.test(request.targetFolderId)))
+      ) {
+        throw new Error('matrix_drive_request_invalid')
+      }
+
+      const items = parseDriveUploadItems(request.items)
+
+      return drive.uploadItems(items, request.targetFolderId as string | undefined)
     }
 
     if (

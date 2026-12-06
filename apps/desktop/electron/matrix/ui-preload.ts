@@ -109,6 +109,12 @@ const bridge: MatrixUiBridge = {
     share: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'share' }),
     create: (entry, name) => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'create', entry, name }),
     upload: entry => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'upload', entry }),
+    uploadItems: (items, targetFolderId) => {
+      // Only the two named fields cross: main refuses anything else on an item.
+      const request = { kind: 'uploadItems', items: items.map(({ pathSegments, bytes }) => ({ pathSegments, bytes })) }
+
+      return ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, targetFolderId === undefined ? request : { ...request, targetFolderId })
+    },
     taskStatus: roomId => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'taskStatus', roomId }),
     sendTask: input => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'sendTask', input }),
     importPlan: () => ipcRenderer.invoke(MATRIX_DRIVE_IPC.request, { kind: 'importPlan' }),

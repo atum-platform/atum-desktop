@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -3333,4 +3334,85 @@ it.skipIf(!process.env.ATUM_BENCH_DRIVE_LIST)('measures a warm 500-file local di
   }
 
   process.stdout.write(`Directory read median ms ${samples.slice(3).toSorted((a, b) => a - b)[7]}\n`)
+})
+
+it('drop and paste write bytes under the open folder or a listed folder row, never over what is there', async () => {
+  const f = fixture()
+  await f.enrolled()
+  const bytes = (text: string) => new TextEncoder().encode(text)
+  mkdirSync(path.join(f.root, 'Trip'))
+  mkdirSync(path.join(f.root, 'Docs'))
+  writeFileSync(path.join(f.root, 'Docs', 'plan.txt'), 'kept')
+
+  // Top-level files: the next free name; a dropped folder: one fresh folder for all its children.
+  writeFileSync(path.join(f.root, 'notes.txt'), 'kept')
+
+  const view = await f.drive.uploadItems([
+    { pathSegments: ['notes.txt'], bytes: bytes('new') },
+    { pathSegments: ['Trip', 'Day 1', 'a.jpg'], bytes: bytes('a') },
+    { pathSegments: ['Trip', 'Day 1', 'a.jpg'], bytes: bytes('a again') },
+    { pathSegments: ['Trip', 'b.jpg'], bytes: bytes('b') }
+  ])
+
+  expect(readFileSync(path.join(f.root, 'notes.txt'), 'utf8')).toBe('kept')
+  expect(readFileSync(path.join(f.root, 'notes 2.txt'), 'utf8')).toBe('new')
+  expect(readdirSync(path.join(f.root, 'Trip'))).toEqual([])
+  expect(readFileSync(path.join(f.root, 'Trip 2', 'Day 1', 'a.jpg'), 'utf8')).toBe('a')
+  expect(readFileSync(path.join(f.root, 'Trip 2', 'Day 1', 'a 2.jpg'), 'utf8')).toBe('a again')
+  expect(readFileSync(path.join(f.root, 'Trip 2', 'b.jpg'), 'utf8')).toBe('b')
+  expect(view.rows.map(row => row.name)).toEqual(expect.arrayContaining(['notes 2.txt', 'Trip 2']))
+  expect(JSON.stringify(view)).not.toContain(f.root)
+
+  // Onto a folder row by its opaque id, while the open folder stays the root.
+  const docs = view.rows.find(row => row.name === 'Docs')!
+  const after = await f.drive.uploadItems([{ pathSegments: ['plan.txt'], bytes: bytes('dropped') }], docs.id)
+  expect(readFileSync(path.join(f.root, 'Docs', 'plan.txt'), 'utf8')).toBe('kept')
+  expect(readFileSync(path.join(f.root, 'Docs', 'plan 2.txt'), 'utf8')).toBe('dropped')
+  expect(after.canGoBack).toBe(false)
+
+  // Inside an entered folder, the open folder is the default target.
+  const entered = await f.drive.enter(after.rows.find(row => row.name === 'Docs')!.id)
+  const inside = await f.drive.uploadItems([{ pathSegments: ['Pasted image.png'], bytes: bytes('png') }])
+  expect(entered.folderLabel).toBe('Docs')
+  expect(inside.rows.map(row => row.name)).toContain('Pasted image.png')
+  expect(existsSync(path.join(f.root, 'Docs', 'Pasted image.png'))).toBe(true)
+
+  // A file row, an unknown id or a bad shape is refused before anything is written.
+  const file = inside.rows.find(row => row.name === 'plan.txt')!
+  await expect(f.drive.uploadItems([{ pathSegments: ['x.txt'], bytes: bytes('x') }], file.id)).rejects.toThrow('unavailable')
+  await expect(f.drive.uploadItems([{ pathSegments: ['x.txt'], bytes: bytes('x') }], '00000000-0000-4000-8000-0000000000aa')).rejects.toThrow('unavailable')
+  await expect(f.drive.uploadItems([{ pathSegments: ['..', 'x.txt'], bytes: bytes('x') }])).rejects.toThrow('request_invalid')
+  await expect(f.drive.uploadItems([{ pathSegments: ['big.bin'], bytes: new Uint8Array(50 * 1024 * 1024 + 1) }])).rejects.toThrow('upload_too_large')
+  expect(existsSync(path.join(f.root, 'Docs', 'x.txt'))).toBe(false)
+  expect(existsSync(path.join(f.root, 'x.txt'))).toBe(false)
+})
+
+it('drop never follows a link out of Drive: a linked folder row or a linked existing file is not written through', async () => {
+  const f = fixture()
+  await f.enrolled()
+  const outside = path.join(f.home, 'outside')
+  mkdirSync(outside)
+  writeFileSync(path.join(outside, 'secret.txt'), 'outside')
+  symlinkSync(outside, path.join(f.root, 'Linked'))
+  symlinkSync(path.join(outside, 'secret.txt'), path.join(f.root, 'secret.txt'))
+  mkdirSync(path.join(f.root, 'Real'))
+  const view = await f.drive.read()
+  const real = view.rows.find(row => row.name === 'Real')!
+
+  // A linked folder is never a listed folder row; a linked file's name is simply taken.
+  expect(view.rows.find(row => row.name === 'Linked')?.kind).not.toBe('folder')
+  await f.drive.uploadItems([{ pathSegments: ['secret.txt'], bytes: new TextEncoder().encode('dropped') }])
+  expect(readFileSync(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside')
+  expect(readFileSync(path.join(f.root, 'secret 2.txt'), 'utf8')).toBe('dropped')
+
+  // A listed folder swapped for a link after listing is refused.
+  rmSync(path.join(f.root, 'Real'), { recursive: true })
+  symlinkSync(outside, path.join(f.root, 'Real'))
+  await expect(f.drive.uploadItems([{ pathSegments: ['x.txt'], bytes: new Uint8Array([1]) }], real.id)).rejects.toThrow('unavailable')
+  expect(readdirSync(outside)).toEqual(['secret.txt'])
+
+  // Withdrawn custody: no write at all.
+  f.changeOwner()
+  await expect(f.drive.uploadItems([{ pathSegments: ['y.txt'], bytes: new Uint8Array([1]) }])).rejects.toThrow()
+  expect(existsSync(path.join(f.root, 'y.txt'))).toBe(false)
 })

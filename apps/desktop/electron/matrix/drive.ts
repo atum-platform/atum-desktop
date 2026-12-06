@@ -17,6 +17,11 @@ import { cp, lstat, mkdir, readdir, realpath, writeFile } from 'node:fs/promises
 import { homedir } from 'node:os'
 import path from 'node:path'
 
+import {
+  MATRIX_DRIVE_UPLOAD_LIMITS,
+  type MatrixDriveUploadItem,
+  validDriveUploadSegment
+} from '../../shared/matrix-drive'
 import type {
   MatrixDriveIssue,
   MatrixDrivePreview,
@@ -3820,6 +3825,94 @@ export class MatrixDrive {
     return this.read()
   }
 
+  /** Dropped or pasted bytes, into the open folder or into one listed folder row (by its opaque id, as
+   * `enter`). The window names items only by plain segments; main allocates every top name with
+   * `freeName`, creates each dropped folder fresh, and writes with `wx`: nothing there is overwritten
+   * and no write leaves the checked folder. Drive's sync takes it from there. */
+  async uploadItems(value: unknown, targetFolderId?: string): Promise<MatrixDriveView> {
+    this.activate()
+    const items = parseDriveUploadItems(value)
+    const folder = targetFolderId === undefined ? await this.openFolderPath() : await this.folderRowPath(targetFolderId)
+    // A dropped folder's own name, once per drop: its children all land under the one fresh folder.
+    const tops = new Map<string, string>()
+
+    for (const { pathSegments, bytes } of items) {
+      let directory = folder
+
+      if (pathSegments.length > 1) {
+        const dropped = pathSegments[0]!
+        let top = tops.get(dropped)
+
+        if (top === undefined) {
+          top = await this.freeName(folder, dropped)
+          // Not recursive: a name taken since `freeName` looked fails here instead of being reused.
+          await mkdir(path.join(folder, top))
+          tops.set(dropped, top)
+        }
+
+        directory = path.join(folder, top)
+
+        for (const segment of pathSegments.slice(1, -1)) {
+          directory = path.join(directory, segment)
+
+          try {
+            await mkdir(directory)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+              throw error
+            }
+          }
+        }
+
+        // Every segment is a plain name under the real folder, so its real path is itself: a link
+        // anywhere on the way makes it differ.
+        const stat = await lstat(directory)
+
+        if (!stat.isDirectory() || (await realpath(directory)) !== directory) {
+          throw new Error('matrix_drive_file_unavailable')
+        }
+      }
+
+      await this.writeNewFile(directory, pathSegments.at(-1)!, bytes)
+    }
+
+    return this.read()
+  }
+
+  /** `name` in `directory`, else the next free `name 2.ext`: `wx` never follows or replaces what is there. */
+  private async writeNewFile(directory: string, name: string, bytes: Uint8Array): Promise<void> {
+    try {
+      await writeFile(path.join(directory, name), bytes, { flag: 'wx' })
+
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error
+      }
+    }
+
+    const parsed = path.parse(name)
+    await writeFile(path.join(directory, await this.freeName(directory, parsed.name, parsed.ext)), bytes, { flag: 'wx' })
+  }
+
+  /** A listed folder row, by its opaque id, as `enter` resolves it: real, visible and inside Drive's root. */
+  private async folderRowPath(id: string): Promise<string> {
+    const row = this.resolve(id)
+    const root = this.requiredLocalBrowseRoot()
+
+    if (row.kind !== 'folder' || !isDrivePathVisible(path.relative(root, row.path), true)) {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    const [realRoot, realFolder] = await Promise.all([realpath(root), realpath(row.path)])
+
+    if (!realFolder.startsWith(realRoot + path.sep)) {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    return realFolder
+  }
+
   /** Share from Drive's folder panel: the open folder, resolved here, handed to the system share menu. */
   async share(): Promise<void> {
     this.activate()
@@ -3852,4 +3945,68 @@ export function validDriveEntryName(value: unknown): value is string {
     !value.startsWith('.') &&
     ![...value].some(char => char === '/' || char === '\\' || char === ':' || char.charCodeAt(0) < 0x20)
   )
+}
+
+/**
+ * One drop or paste from the window, checked whole before anything is written: a bounded list of
+ * `{ pathSegments, bytes }` with plain NFC names, bounded depth, count and bytes, and no path inside a
+ * dropped folder that is both a file and a folder. Shape problems are `request_invalid`; too much is `upload_too_large`.
+ */
+export function parseDriveUploadItems(value: unknown): MatrixDriveUploadItem[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error('matrix_drive_request_invalid')
+  }
+
+  if (value.length > MATRIX_DRIVE_UPLOAD_LIMITS.items) {
+    throw new Error('matrix_drive_upload_too_large')
+  }
+
+  const files = new Set<string>()
+  const folders = new Set<string>()
+  let total = 0
+
+  const items = value.map((item: unknown): MatrixDriveUploadItem => {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join(',') !== 'bytes,pathSegments') {
+      throw new Error('matrix_drive_request_invalid')
+    }
+
+    const { pathSegments, bytes } = item as Record<string, unknown>
+
+    if (
+      !Array.isArray(pathSegments) ||
+      pathSegments.length === 0 ||
+      pathSegments.length > MATRIX_DRIVE_UPLOAD_LIMITS.depth ||
+      !pathSegments.every(validDriveUploadSegment) ||
+      !(bytes instanceof Uint8Array)
+    ) {
+      throw new Error('matrix_drive_request_invalid')
+    }
+
+    if (bytes.byteLength > MATRIX_DRIVE_UPLOAD_LIMITS.fileBytes) {
+      throw new Error('matrix_drive_upload_too_large')
+    }
+
+    total += bytes.byteLength
+
+    if (total > MATRIX_DRIVE_UPLOAD_LIMITS.totalBytes) {
+      throw new Error('matrix_drive_upload_too_large')
+    }
+
+    // A top-level file and a dropped folder never meet: each top name is allocated fresh.
+    if (pathSegments.length > 1) {
+      files.add(pathSegments.join('/'))
+    }
+
+    for (let end = 1; end < pathSegments.length; end++) {
+      folders.add(pathSegments.slice(0, end).join('/'))
+    }
+
+    return { pathSegments: [...pathSegments], bytes }
+  })
+
+  if ([...files].some(file => folders.has(file))) {
+    throw new Error('matrix_drive_request_invalid')
+  }
+
+  return items
 }

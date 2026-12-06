@@ -57,6 +57,7 @@ import { MatrixDriveBrowser, type MatrixDriveItemAction } from './drive-browser'
 import { MatrixDriveColumns } from './drive-column-view'
 import { type DriveColumn, driveColumns, type DriveColumnTarget, driveWalk } from './drive-columns'
 import { matrixDriveCopy } from './drive-copy'
+import { useDriveDropZone } from './drive-drop-zone'
 import { MatrixDriveFacts, MatrixDriveSkippedNote } from './drive-facts'
 import {
   $matrixDriveGroupBy,
@@ -981,10 +982,29 @@ export function MatrixDrive({
     return sortDriveRows(matching, sort, locale)
   }, [locale, nameQuery, showsFiles, sort, sourceRows])
 
+  // Drop or paste into the open folder (or a folder row): only while main can write into the local root.
+  const dropContainer = useRef<HTMLDivElement>(null)
+
+  const drop = useDriveDropZone({
+    enabled: showsFiles && browseLocally,
+    uploadItems: bridge?.uploadItems,
+    locale,
+    rows: shownRows,
+    folderLabel: view.canGoBack ? view.folderLabel : undefined,
+    container: dropContainer,
+    onView: accept,
+    onFailed: () => {
+      void bridge
+        ?.read()
+        .then(accept)
+        .catch(() => {})
+    }
+  })
+
   // A build without Drive has nothing to show: one calm sentence, no controls, no sections.
   if (unavailable) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col" data-matrix-drive data-matrix-drive-state="unavailable">
+      <div className="flex min-h-0 flex-1 flex-col" data-matrix-drive data-matrix-drive-state="unavailable" {...drop.handlers}>
         <h1 className="sr-only">{copy.title}</h1>
         <EmptyState className="m-auto p-8" description={copy.comingSoonHelp} title={copy.comingSoon} />
       </div>
@@ -1002,6 +1022,7 @@ export function MatrixDrive({
         data-matrix-drive
         data-matrix-drive-phase={firstRead ? 'loading' : phase}
         data-matrix-drive-state={view.state}
+        {...drop.handlers}
       >
         <h1 className="sr-only">{copy.title}</h1>
         {!spec ? (
@@ -1216,7 +1237,8 @@ export function MatrixDrive({
     onSelect: selectItem,
     rows: shownRows,
     selectedId,
-    view
+    view,
+    dropTargetId: drop.dropTargetId
   }
 
   const creating = Boolean(taskReady && selectedRow && createInFolder === selectedRow.id)
@@ -1342,7 +1364,8 @@ export function MatrixDrive({
   )
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden" data-matrix-drive-row>
+    <div className="relative flex min-h-0 flex-1 overflow-hidden" data-matrix-drive-row ref={dropContainer} {...drop.handlers}>
+    {drop.overlay}
     <div
       className="flex min-h-0 flex-1 flex-col overflow-auto"
       data-matrix-drive
@@ -1428,6 +1451,7 @@ export function MatrixDrive({
           />
         )}
         {failure && <div className="mt-4">{failure}</div>}
+        {drop.status && <div className="mb-(--ak-s3)">{drop.status}</div>}
         {/* Choosing files for a chat only means something once there are files to choose. */}
         {taskReady && selected.length > 0 && (
           <section className="mb-(--ak-s3) border-b border-(--ak-line) pb-(--ak-s3)" data-matrix-drive-task-selection>
