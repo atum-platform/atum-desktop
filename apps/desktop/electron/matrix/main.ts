@@ -801,6 +801,13 @@ import { RemoteMacSourcesService } from './mac-sources/remote'
 import { matrixMainAgentContentTarget } from './main-agent-content'
 import { handleMatrixAliasPending, handleMatrixAliasRequest } from './main-aliases'
 import {
+  handleMatrixAgentAttributionRequest,
+  handleMatrixGuestIntroRequest,
+  handleMatrixGuestListRequest,
+  handleMatrixGuestSetRequest,
+  handleMatrixPeerBotRequest
+} from './main-bot-comms'
+import {
   handleMatrixCompanyCommand,
   handleMatrixCompanyNativeCommand,
   handleMatrixCompanyPending
@@ -21770,6 +21777,7 @@ async function start() {
         companyScheduled?: unknown
         companyDesktop?: unknown
         aliasRequest?: unknown
+        mxids?: unknown
         result?: unknown
         show?: unknown
         draftRevision?: unknown
@@ -21799,6 +21807,75 @@ async function start() {
           available: () => Boolean(config.domain && state.identity && account.appScope()),
           request: input => account.alias(input, AbortSignal.timeout(15_000)),
           log: line => console.warn(line)
+        })
+      }
+
+      if (request?.kind === 'agent-attribution') {
+        return handleMatrixAgentAttributionRequest(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          lookup: (mxids, expectedIdentity) =>
+            account.agentAttribution(mxids, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'guest-list') {
+        return handleMatrixGuestListRequest(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          list: (assistantId, expectedIdentity) =>
+            account.guestList(assistantId, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'guest-intro') {
+        return handleMatrixGuestIntroRequest(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          send: (input, expectedIdentity) =>
+            account.guestIntro(input, AbortSignal.timeout(25_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'guest-set') {
+        return handleMatrixGuestSetRequest(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          set: (input, expectedIdentity) =>
+            account.guestSet(input, AbortSignal.timeout(15_000), expectedIdentity)
+        })
+      }
+
+      if (request?.kind === 'peer-bots') {
+        return handleMatrixPeerBotRequest(request, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          closing,
+          available: () => Boolean(config.domain && state.identity && account.appScope()),
+          currentIdentity: () => state.identity,
+          request: (input, expectedIdentity) =>
+            account.peerBots(
+              input,
+              AbortSignal.timeout(input.action === 'list' ? 15_000 : 25_000),
+              expectedIdentity
+            )
         })
       }
 

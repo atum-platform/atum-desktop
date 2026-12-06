@@ -21,9 +21,11 @@ import {
   isAssistantNameLocked
 } from '../../../shared/matrix-assistant-name'
 import { type ParsedPersona, parsePersona, renderPersona } from '../../../shared/matrix-assistant-persona'
+import { isValidGuestAssistantId } from '../../../shared/matrix-guest-intro'
 import { MatrixAgentHomeRow, MatrixAgentPlaceRow } from '../agent-home-control'
 import { AgentPlaceFor } from '../agent-place-icon'
 import { agentStatus, RetireAgent } from '../agent-roster'
+import { useBotCommsCopy } from '../bot-comms-copy'
 import { changeMatrixCheckIns } from '../check-in-card'
 import { matrixCheckInTime } from '../check-ins-copy'
 import { MainAgentBadge } from '../main-agent-badge'
@@ -40,8 +42,10 @@ import type { AssistantCardControlSlots } from './agent-controls'
 import { BackgroundSweepRow } from './background-sweep-row'
 import { CardHandle, CardMenu, type CardPhotoActions, useAgentHandle } from './card-menu'
 import { type AssistantCardCopy, useAssistantCardCopy } from './copy'
+import { GuestIntroRow } from './guest-intro-dialog'
 import { ModelDestinationsRow } from './model-destinations-row'
 import { InlineNameField } from './name-field'
+import { PeerBotsRow } from './peer-bots-panel'
 import type { PreparedPhoto } from './photo'
 import { PhotoCropDialog } from './photo-crop'
 import { RoutinesRow } from './routines-panel'
@@ -839,6 +843,7 @@ function CardSections({
 }) {
   const store = Boolean(snapshot.apps)
   const homeBridge = window.atumMatrix.agentHome
+  const botComms = useBotCommsCopy()
 
   // The routines panel's "Chuyển lên đám mây" opens the card's one placement surface (D1 home).
   const openAnswerWhere = () => {
@@ -954,6 +959,21 @@ function CardSections({
     )
   }
 
+  // MSG-SLICE-4/5: who else this assistant talks to — friends introduced to it, and friends'
+  // assistants. Only for an assistant with a platform record, signed in, with each bridge present.
+  const others: ReactNode[] = []
+  const assistantId = isValidGuestAssistantId(agent.assistantId) ? agent.assistantId : undefined
+
+  if (assistantId && snapshot.identity) {
+    if (window.atumMatrix?.guestIntro) {
+      others.push(<GuestIntroRow agent={agent} key="guests" name={name} snapshot={snapshot} />)
+    }
+
+    if (window.atumMatrix?.peerBots) {
+      others.push(<PeerBotsRow agent={agent} key="peer-bots" name={name} snapshot={snapshot} />)
+    }
+  }
+
   const privacy = (
     <span data-assistant-card-privacy id="assistant-card-privacy">
       {copy.privacy(name)}
@@ -983,6 +1003,11 @@ function CardSections({
       {canUse.length > 0 && (
         <SettingsSection className="atum-card-section" data-assistant-card-section="can-use" title={copy.sectionCanUse}>
           {canUse}
+        </SettingsSection>
+      )}
+      {others.length > 0 && (
+        <SettingsSection className="atum-card-section" data-assistant-card-section="others" title={botComms.sectionOthers}>
+          {others}
         </SettingsSection>
       )}
     </>

@@ -31,6 +31,7 @@ import type {
 import type { DesktopLocale } from './desktop-locale'
 import type { MatrixExecutionPolicyBridge, MatrixExecutionPolicyView } from './execution-policy'
 import type { LookPackPublished, LookRoomAccountData } from './look-pack'
+import type { MatrixAgentAttributionBridge } from './matrix-agent-attribution'
 import type { MatrixAgentDeskBridge } from './matrix-agent-desk'
 import type { MatrixAgentScreenBridge } from './matrix-agent-screen'
 import type { MatrixAgentSourcesBridge } from './matrix-agent-sources'
@@ -75,6 +76,7 @@ import type {
 } from './matrix-founder'
 import type { MatrixGoogleConnectionBridge } from './matrix-google-connections'
 import type { MatrixGoogleAssistantAccess } from './matrix-google-tools'
+import type { MatrixGuestIntroBridge } from './matrix-guest-intro'
 import type { MatrixHermesActivitySnapshot } from './matrix-hermes-activity'
 import type { MatrixInviteLinkBridge } from './matrix-invite-link'
 import type { MatrixInvitePrivacy, MatrixInvitePrivacyMode } from './matrix-invite-privacy'
@@ -105,6 +107,7 @@ import type {
 import type { MatrixOrientationBridge } from './matrix-orientation'
 import type { MatrixOwnerLocationBridge } from './matrix-owner-location'
 import type { MatrixPagesBridge } from './matrix-pages'
+import type { MatrixPeerBotBridge } from './matrix-peer-bots'
 import type { MatrixPeopleSearchBridge, MatrixPeopleSearchSdkCommand } from './matrix-people-search'
 import type { MatrixPermissionsBridge } from './matrix-permissions'
 import type { MatrixPetBridge } from './matrix-pet'
@@ -2301,6 +2304,12 @@ export interface MatrixUiBridge {
   companyDesktop?: unknown
   googleConnections?: MatrixGoogleConnectionBridge
   aliases?: MatrixAliasBridge
+  /** MSG-SLICE-4 / MSG-SLICE-5: verified assistant owner attribution lookup. */
+  agentAttribution?: MatrixAgentAttributionBridge
+  /** MSG-SLICE-4: Friend's Bot warm outbound intro and guest contact management. */
+  guestIntro?: MatrixGuestIntroBridge
+  /** MSG-SLICE-5: Cross-owner Bot-to-Bot bilateral consent and room management. */
+  peerBots?: MatrixPeerBotBridge
   /** Native Synapse people directory plus the one exact-email MAS seam. */
   people?: MatrixPeopleSearchBridge
   /** Contact us: opens the Founder chat, or (the person's own request) starts it. */
