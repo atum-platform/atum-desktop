@@ -30,6 +30,13 @@ export type ModelBootstrapFetchResult =
   | { status: 'fallback' }
   | { status: 'error'; errorCode: string }
 
+export type SharedModelBootstrapResult =
+  | { status: 'ok'; bootstrap: AgentModelBootstrap; etag?: string }
+  | { status: 'stale_cached'; bootstrap: AgentModelBootstrap; etag?: string; errorCode: string }
+  | { status: 'fallback' }
+  | { status: 'error'; errorCode: string }
+  | { status: 'inactive' }
+
 export async function requestMatrixAgentModelBootstrap(
   resource: string,
   accessToken: string,
@@ -59,7 +66,8 @@ export async function requestMatrixAgentModelBootstrap(
     throw new Error('matrix_s1_authentication')
   }
 
-  if (response.status === 404 || response.status === 405) {
+  // Older Shells before Slice 1 may reject the new path or query params with 400, 404, or 405.
+  if (response.status === 400 || response.status === 404 || response.status === 405) {
     await response.body?.cancel().catch(() => undefined)
 
     return { status: 'fallback' }
@@ -113,7 +121,16 @@ function sameScope(a: ModelBootstrapScope | null, b: ModelBootstrapScope | null)
 export interface MatrixModelBootstrapOptions {
   scope(): ModelBootstrapScope | null
   call(signal: AbortSignal, etag?: string): Promise<ModelBootstrapFetchResult>
-  onBootstrap(bootstrap: AgentModelBootstrap, meta: { bearer: string; resource: string; etag?: string }): Promise<void> | void
+  onBootstrap(
+    bootstrap: AgentModelBootstrap,
+    meta: {
+      bearer: string
+      resource: string
+      etag?: string
+      scope: ModelBootstrapScope
+      isCurrent(): boolean
+    }
+  ): Promise<void> | void
   onFallback(): void
   onError?(errorCode: string): void
   enabled?(): boolean
@@ -123,10 +140,12 @@ export interface MatrixModelBootstrapOptions {
 export class MatrixModelBootstrapCoordinator {
   private owner: ModelBootstrapScope | null = null
   private generation = 0
+  private invalidationEpoch = 0
   private etag?: string
   private lastSuccessAt = 0
   private unsupported = false
-  private inflight?: Promise<void>
+  private inflight?: { epoch: number; promise: Promise<void> }
+  private snapshot?: { owner: ModelBootstrapScope; bootstrap: AgentModelBootstrap; etag?: string }
   private lastError?: string
 
   constructor(private readonly options: MatrixModelBootstrapOptions) {}
@@ -138,14 +157,18 @@ export class MatrixModelBootstrapCoordinator {
 
     this.owner = owner
     this.generation += 1
+    this.invalidationEpoch += 1
     this.etag = undefined
     this.lastSuccessAt = 0
     this.inflight = undefined
+    this.snapshot = undefined
     this.lastError = undefined
   }
 
   invalidate(): void {
+    this.invalidationEpoch += 1
     this.lastSuccessAt = 0
+    this.inflight = undefined
   }
 
   status(): { unsupported: boolean; lastError?: string; etag?: string } {
@@ -154,6 +177,75 @@ export class MatrixModelBootstrapCoordinator {
       ...(this.lastError ? { lastError: this.lastError } : {}),
       ...(this.etag ? { etag: this.etag } : {})
     }
+  }
+
+  /**
+   * Shared read entry-point for WorkRelay so Main and Work deduplicate into a single in-flight
+   * HTTP GET and share one account-scoped cached snapshot + invalidation epoch.
+   */
+  async readForRelay(force = false): Promise<SharedModelBootstrapResult> {
+    const enabled = this.options.enabled ? this.options.enabled() : isWorkBootstrapV2Enabled()
+
+    if (!enabled || this.unsupported) {
+      return { status: 'fallback' }
+    }
+
+    const scope = this.options.scope()
+
+    if (!scope || !sameScope(scope, this.owner)) {
+      return { status: 'inactive' }
+    }
+
+    const initiatingGeneration = this.generation
+    const now = this.options.now?.() ?? Date.now()
+
+    if (
+      !force &&
+      this.snapshot &&
+      sameScope(this.snapshot.owner, scope) &&
+      this.lastSuccessAt > 0 &&
+      now - this.lastSuccessAt < MODEL_BOOTSTRAP_TTL_MS &&
+      !this.lastError
+    ) {
+      return {
+        status: 'ok',
+        bootstrap: this.snapshot.bootstrap,
+        ...(this.snapshot.etag ? { etag: this.snapshot.etag } : {})
+      }
+    }
+
+    await this.refresh(force)
+
+    if (initiatingGeneration !== this.generation || !sameScope(scope, this.owner) || !sameScope(scope, this.options.scope())) {
+      return { status: 'inactive' }
+    }
+
+    if (this.unsupported) {
+      return { status: 'fallback' }
+    }
+
+    if (this.lastError) {
+      if (this.snapshot && sameScope(this.snapshot.owner, scope)) {
+        return {
+          status: 'stale_cached',
+          bootstrap: this.snapshot.bootstrap,
+          ...(this.snapshot.etag ? { etag: this.snapshot.etag } : {}),
+          errorCode: this.lastError
+        }
+      }
+
+      return { status: 'error', errorCode: this.lastError }
+    }
+
+    if (this.snapshot && sameScope(this.snapshot.owner, scope)) {
+      return {
+        status: 'ok',
+        bootstrap: this.snapshot.bootstrap,
+        ...(this.snapshot.etag ? { etag: this.snapshot.etag } : {})
+      }
+    }
+
+    return { status: 'inactive' }
   }
 
   refresh(force = false): Promise<void> {
@@ -173,22 +265,29 @@ export class MatrixModelBootstrapCoordinator {
 
     const now = this.options.now?.() ?? Date.now()
 
-    if (!force && this.lastSuccessAt > 0 && now - this.lastSuccessAt < MODEL_BOOTSTRAP_TTL_MS) {
+    if (!force && this.lastSuccessAt > 0 && now - this.lastSuccessAt < MODEL_BOOTSTRAP_TTL_MS && !this.lastError) {
       return Promise.resolve()
     }
 
-    if (this.inflight) {
-      return this.inflight
+    if (this.inflight && this.inflight.epoch === this.invalidationEpoch) {
+      return this.inflight.promise
     }
 
     const generation = this.generation
-    const current = () => generation === this.generation && sameScope(this.owner, this.options.scope())
+    const epoch = this.invalidationEpoch
+    const current = () => generation === this.generation && sameScope(scope, this.owner) && sameScope(scope, this.options.scope())
 
     const run = (async () => {
       try {
         const result = await this.options.call(AbortSignal.timeout(MODEL_BOOTSTRAP_TIMEOUT_MS), this.etag)
 
         if (!current()) {
+          return
+        }
+
+        // If an invalidation happened while this GET was in flight, do not let pre-write data
+        // stamp fresh TTL or overwrite newer state.
+        if (epoch !== this.invalidationEpoch) {
           return
         }
 
@@ -201,6 +300,9 @@ export class MatrixModelBootstrapCoordinator {
 
         if (result.status === 304) {
           this.etag = result.etag ?? this.etag
+          if (this.snapshot && sameScope(this.snapshot.owner, scope)) {
+            this.snapshot = { ...this.snapshot, etag: this.etag }
+          }
           this.lastSuccessAt = this.options.now?.() ?? Date.now()
           this.lastError = undefined
 
@@ -215,15 +317,18 @@ export class MatrixModelBootstrapCoordinator {
         }
 
         this.etag = result.etag
+        this.snapshot = { owner: scope, bootstrap: result.bootstrap, etag: result.etag }
         this.lastSuccessAt = this.options.now?.() ?? Date.now()
         this.lastError = undefined
         await this.options.onBootstrap(result.bootstrap, {
           bearer: result.bearer,
           resource: result.resource,
-          etag: result.etag
+          etag: result.etag,
+          scope,
+          isCurrent: current
         })
       } catch (error) {
-        if (!current()) {
+        if (!current() || epoch !== this.invalidationEpoch) {
           return
         }
 
@@ -232,12 +337,12 @@ export class MatrixModelBootstrapCoordinator {
         this.options.onError?.(code)
       }
     })().finally(() => {
-      if (this.inflight === run) {
+      if (this.inflight?.promise === run) {
         this.inflight = undefined
       }
     })
 
-    this.inflight = run
+    this.inflight = { epoch, promise: run }
 
     return run
   }

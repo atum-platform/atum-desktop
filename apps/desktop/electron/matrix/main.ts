@@ -19173,14 +19173,37 @@ async function start() {
             signal
           ),
         onBootstrap: async (bootstrap, meta) => {
-          work?.seedBootstrap(`${meta.resource}/device-services`, meta.bearer, bootstrap, meta.etag)
-
-          for (const entry of bootstrap.agents) {
-            cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer)
-            await modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations)
+          if (!meta.isCurrent()) {
+            return
           }
 
-          if (ui && !ui.isDestroyed()) {
+          work?.seedBootstrap(
+            `${meta.resource}/device-services`,
+            meta.bearer,
+            bootstrap,
+            meta.etag,
+            `${meta.scope.accountKey}:${meta.scope.generation}`
+          )
+
+          for (const entry of bootstrap.agents) {
+            if (!meta.isCurrent()) {
+              return
+            }
+
+            cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer)
+
+            if (!meta.isCurrent()) {
+              return
+            }
+
+            await modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations)
+
+            if (!meta.isCurrent()) {
+              return
+            }
+          }
+
+          if (meta.isCurrent() && ui && !ui.isDestroyed()) {
             ui.webContents.send(MATRIX_WORK_IPC.bootstrapUpdated, {
               revision: bootstrap.snapshotRevision,
               principals: bootstrap.agents.map(entry => entry.agentPrincipal),
@@ -21269,10 +21292,23 @@ async function start() {
           publish(state)
         }
       },
-      onBootstrap: bootstrap => {
+      sharedBootstrap: () => (modelBootstrap ? modelBootstrap.readForRelay() : undefined),
+      invalidateBootstrap: () => modelBootstrap?.invalidate(),
+      onBootstrap: async (bootstrap, meta) => {
+        const isCurrent = meta?.isCurrent ?? (() => true)
+
         for (const entry of bootstrap.agents) {
+          if (!isCurrent()) {
+            return
+          }
+
           cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer)
-          void modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations)
+
+          if (!isCurrent()) {
+            return
+          }
+
+          await modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations)
         }
       },
       closing: () => closing,

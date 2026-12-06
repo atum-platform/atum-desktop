@@ -141,6 +141,7 @@ function accountMapFromBootstrap(bootstrap: AgentModelBootstrap): Map<WorkRelayP
 
 interface AccountCacheEntry {
   revision: number
+  cacheEpoch: number
   fetchedAt: number
   etag?: string
   snapshotRevision?: number
@@ -150,11 +151,24 @@ interface AccountCacheEntry {
   errorCode?: string
 }
 
+export type WorkRelaySharedBootstrapResult =
+  | { status: 'ok'; bootstrap: AgentModelBootstrap; etag?: string }
+  | { status: 'stale_cached'; bootstrap: AgentModelBootstrap; etag?: string; errorCode: string }
+  | { status: 'fallback' }
+  | { status: 'error'; errorCode: string }
+  | { status: 'inactive' }
+
 export interface CreateOwnerRelayOptions {
   /** Override `ATUM_WORK_BOOTSTRAP_V2` check (tests or explicit config). */
   bootstrapV2?: () => boolean
-  /** Callback invoked whenever a fresh `model-bootstrap` payload arrives. */
-  onBootstrap?: (bootstrap: AgentModelBootstrap) => void
+  /** Current signed-in account epoch/generation string; changes abort in-flight bootstrap writes/callbacks. */
+  accountEpoch?: () => string | undefined
+  /** Shared account-scoped bootstrap coordinator (deduplicates Main + Work into 1 HTTP GET). */
+  sharedBootstrap?: () => Promise<WorkRelaySharedBootstrapResult>
+  /** Notifies the shared bootstrap coordinator on local writes/invalidations. */
+  onInvalidate?: () => void
+  /** Callback invoked whenever a standalone `WorkRelay` fetches a fresh `model-bootstrap` payload. */
+  onBootstrap?: (bootstrap: AgentModelBootstrap, meta?: { isCurrent: () => boolean }) => void
 }
 
 /** The native plan catalog and the existing owner-scoped selection protocol. */
@@ -216,22 +230,31 @@ export function createOwnerRelay(
   // Account-scoped in-memory cache keyed by [endpoint, bearer].
   const cache = new Map<string, AccountCacheEntry>()
   const bootstrapUnsupportedEndpoints = new Set<string>()
-  const pendingBootstrap = new Map<string, Promise<{ entry?: AccountCacheEntry; fallback?: true; errorCode?: string }>>()
+  let cacheEpoch = 0
+  type BootstrapFetchOutcome = { entry?: AccountCacheEntry; fallback?: true; errorCode?: string; aborted?: true }
+  const pendingBootstrap = new Map<string, Promise<BootstrapFetchOutcome>>()
   const pendingLegacyAccount = new Map<string, ReturnType<typeof readLegacyAccountPlans>>()
 
   function ownerKey(endpoint: string, bearer: string): string {
     return JSON.stringify([endpoint, bearer])
   }
 
-  function invalidate(): void {
-    for (const entry of cache.values()) {
-      entry.fetchedAt = 0
+  function isEpochCurrent(initiatingEpoch: string | undefined): boolean {
+    if (!relayOptions?.accountEpoch) {
+      return true
     }
+
+    const current = relayOptions.accountEpoch()
+
+    return current !== undefined && current === initiatingEpoch
   }
 
-  function seedBootstrap(endpoint: string, bearer: string, bootstrap: AgentModelBootstrap, etag?: string): void {
-    const key = ownerKey(endpoint, bearer)
-    const existing = cache.get(key)
+  function entryFromBootstrap(
+    bootstrap: AgentModelBootstrap,
+    etag: string | undefined,
+    existing: AccountCacheEntry | undefined,
+    revision: number
+  ): AccountCacheEntry {
     const selections = new Map(existing?.selections ?? [])
 
     for (const agent of bootstrap.agents) {
@@ -242,49 +265,125 @@ export function createOwnerRelay(
       })
     }
 
-    cache.set(key, {
-      revision: existing?.revision ?? 0,
+    return {
+      revision,
+      cacheEpoch,
       fetchedAt: now(),
       etag: etag ?? existing?.etag,
       snapshotRevision: bootstrap.snapshotRevision,
       bootstrap,
       account: bootstrap.accountSnapshot ? accountMapFromBootstrap(bootstrap) : (existing?.account ?? new Map()),
       selections
-    })
+    }
+  }
+
+  function invalidate(): void {
+    cacheEpoch += 1
+    pendingBootstrap.clear()
+    for (const entry of cache.values()) {
+      entry.fetchedAt = 0
+    }
+    relayOptions?.onInvalidate?.()
+  }
+
+  function seedBootstrap(
+    endpoint: string,
+    bearer: string,
+    bootstrap: AgentModelBootstrap,
+    etag?: string,
+    expectedEpoch?: string
+  ): void {
+    if (expectedEpoch !== undefined && !isEpochCurrent(expectedEpoch)) {
+      return
+    }
+
+    const key = ownerKey(endpoint, bearer)
+    const existing = cache.get(key)
+    cache.set(key, entryFromBootstrap(bootstrap, etag, existing, existing?.revision ?? 0))
   }
 
   async function fetchBootstrap(
     owner: Awaited<ReturnType<typeof ownerOptions>>,
-    revision: number
-  ): Promise<{ entry?: AccountCacheEntry; fallback?: true; errorCode?: string }> {
+    revision: number,
+    initiatingEpoch: string | undefined
+  ): Promise<BootstrapFetchOutcome> {
+    if (!isEpochCurrent(initiatingEpoch)) {
+      return { aborted: true }
+    }
+
     const endpoint = owner.options.endpoint
+    const key = ownerKey(endpoint, owner.bearer)
+    const existing = cache.get(key)
+
+    // When Main supplies a shared coordinator, both Main and Work share ONE in-flight GET and
+    // ONE cached snapshot independent of per-surface `surfaceRevision`.
+    if (relayOptions?.sharedBootstrap) {
+      const shared = await relayOptions.sharedBootstrap()
+
+      if (!isEpochCurrent(initiatingEpoch)) {
+        return { aborted: true }
+      }
+
+      if (shared.status === 'inactive') {
+        return { aborted: true }
+      }
+
+      if (shared.status === 'fallback') {
+        return { fallback: true }
+      }
+
+      if (shared.status === 'error') {
+        return {
+          ...(existing ? { entry: existing } : {}),
+          errorCode: shared.errorCode
+        }
+      }
+
+      if (!shared.bootstrap.accountSnapshot) {
+        return {
+          ...(existing ? { entry: existing } : {}),
+          errorCode: 'bootstrap_bad_reply'
+        }
+      }
+
+      const updated = entryFromBootstrap(shared.bootstrap, shared.etag, existing, revision)
+      cache.set(key, updated)
+
+      if (shared.status === 'stale_cached') {
+        return { entry: updated, errorCode: shared.errorCode }
+      }
+
+      return { entry: updated }
+    }
+
     const url = bootstrapEndpointFor(endpoint)
 
     if (!url || bootstrapUnsupportedEndpoints.has(endpoint)) {
       return { fallback: true }
     }
 
-    const key = ownerKey(endpoint, owner.bearer)
-    const existing = cache.get(key)
     const at = now()
 
+    // Key V2 bootstrap freshness by invalidation epoch (never per-surface `surfaceRevision`), so
+    // seeded snapshots and concurrent reads across revisions coalesce into a single GET.
     if (
       existing?.bootstrap &&
-      existing.revision === revision &&
+      existing.cacheEpoch === cacheEpoch &&
       at - existing.fetchedAt < WORK_RELAY_CACHE_TTL_MS &&
       !existing.errorCode
     ) {
       return { entry: existing }
     }
 
-    const inflightKey = JSON.stringify([endpoint, owner.bearer, revision])
+    const runEpoch = cacheEpoch
+    const inflightKey = JSON.stringify([endpoint, owner.bearer, runEpoch])
     const pending = pendingBootstrap.get(inflightKey)
 
     if (pending) {
       return pending
     }
 
-    const run = (async (): Promise<{ entry?: AccountCacheEntry; fallback?: true; errorCode?: string }> => {
+    const run = (async (): Promise<BootstrapFetchOutcome> => {
       const doFetch = owner.options.fetch ?? fetch
 
       try {
@@ -299,7 +398,14 @@ export function createOwnerRelay(
           signal: AbortSignal.timeout(BOOTSTRAP_TIMEOUT_MS)
         })
 
-        if (response.status === 404 || response.status === 405) {
+        if (!isEpochCurrent(initiatingEpoch)) {
+          await response.body?.cancel().catch(() => undefined)
+
+          return { aborted: true }
+        }
+
+        // Older Shells before Slice 1 may reject model-bootstrap with 400, 404, or 405.
+        if (response.status === 400 || response.status === 404 || response.status === 405) {
           await response.body?.cancel().catch(() => undefined)
           bootstrapUnsupportedEndpoints.add(endpoint)
 
@@ -311,11 +417,15 @@ export function createOwnerRelay(
           const updated: AccountCacheEntry = {
             ...existing,
             revision,
+            cacheEpoch: runEpoch,
             fetchedAt: now(),
             etag: nextEtag,
             errorCode: undefined
           }
-          cache.set(key, updated)
+
+          if (runEpoch === cacheEpoch && isEpochCurrent(initiatingEpoch)) {
+            cache.set(key, updated)
+          }
 
           return { entry: updated }
         }
@@ -330,6 +440,11 @@ export function createOwnerRelay(
         }
 
         const raw: unknown = await response.json()
+
+        if (!isEpochCurrent(initiatingEpoch)) {
+          return { aborted: true }
+        }
+
         const parsed = AgentModelBootstrapSchema.safeParse(raw)
 
         if (!parsed.success || !parsed.data.accountSnapshot) {
@@ -352,6 +467,7 @@ export function createOwnerRelay(
 
         const updated: AccountCacheEntry = {
           revision,
+          cacheEpoch: runEpoch,
           fetchedAt: now(),
           etag,
           snapshotRevision: parsed.data.snapshotRevision,
@@ -359,18 +475,32 @@ export function createOwnerRelay(
           account: accountMapFromBootstrap(parsed.data),
           selections
         }
-        cache.set(key, updated)
-        relayOptions?.onBootstrap?.(parsed.data)
+
+        if (!isEpochCurrent(initiatingEpoch)) {
+          return { aborted: true }
+        }
+
+        if (runEpoch === cacheEpoch) {
+          cache.set(key, updated)
+        }
+
+        relayOptions?.onBootstrap?.(parsed.data, { isCurrent: () => isEpochCurrent(initiatingEpoch) })
 
         return { entry: updated }
       } catch (error) {
+        if (!isEpochCurrent(initiatingEpoch)) {
+          return { aborted: true }
+        }
+
         return {
           ...(existing ? { entry: existing } : {}),
           errorCode: errorCodeFrom(error)
         }
       }
     })().finally(() => {
-      pendingBootstrap.delete(inflightKey)
+      if (pendingBootstrap.get(inflightKey) === run) {
+        pendingBootstrap.delete(inflightKey)
+      }
     })
 
     pendingBootstrap.set(inflightKey, run)
@@ -407,6 +537,7 @@ export function createOwnerRelay(
         const prev = cache.get(key)
         cache.set(key, {
           revision,
+          cacheEpoch,
           fetchedAt: now(),
           etag: prev?.etag,
           snapshotRevision: prev?.snapshotRevision,
@@ -460,15 +591,23 @@ export function createOwnerRelay(
     invalidate,
     seedBootstrap,
     async readPlans(principal: string, revision = 0): Promise<WorkAgentPlans | null> {
+      const initiatingEpoch = relayOptions?.accountEpoch?.()
       const catalog = await readCatalog()
 
-      if (!catalog) {return null}
+      if (!catalog || !isEpochCurrent(initiatingEpoch)) {return null}
 
       const owner = await ownerOptions()
+
+      if (!isEpochCurrent(initiatingEpoch)) {return null}
+
       const key = ownerKey(owner.options.endpoint, owner.bearer)
 
       if (bootstrapV2()) {
-        const result = await fetchBootstrap(owner, revision)
+        const result = await fetchBootstrap(owner, revision, initiatingEpoch)
+
+        if (result.aborted || !isEpochCurrent(initiatingEpoch)) {
+          return null
+        }
 
         if (!result.fallback) {
           if (result.errorCode) {
@@ -498,6 +637,11 @@ export function createOwnerRelay(
               // Newly created agent beyond bootstrap's 64-agent page: read its selection while reusing accountSnapshot.
               try {
                 selectionRow = await readSelection(deviceServiceCall(owner.options), principal)
+
+                if (!isEpochCurrent(initiatingEpoch)) {
+                  return null
+                }
+
                 result.entry.selections.set(principal, selectionRow)
               } catch (error) {
                 return {

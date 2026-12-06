@@ -23,7 +23,7 @@ import { verifyPinDigest, type WorkUpdateSelection } from '../work/session/updat
 import { createWorkCompileCache } from '../work/sidecar/compile-cache'
 import type { WorkDesktopUpdateHandler } from '../work/sidecar/desktop-control'
 import { type WorkAccess, WorkHost } from '../work/sidecar/host'
-import { workHasAttachedTerminal } from '../work/sidecar/process'
+import { workHasAttachedTerminal, type WorkIncarnation } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
 import { T3McpWithdrawalError, WorkT3McpPublication } from '../work/sidecar/t3-mcp'
 import {
@@ -40,8 +40,14 @@ import type { AgentModelBootstrap, WorkLivenessState } from '../work/surface/pla
 import { type PlanCapabilities, WorkPlanFacts } from '../work/surface/plan-facts'
 import { projectPlanUsage } from '../work/surface/plan-usage'
 import { createWorkConsentClient, deviceServiceCall, isWorkBootstrapV2Enabled } from '../work/surface/platform'
-import { createWorkLoopbackFetch, type OwnerFetch, readCurrentWorkProviders, readWorkProviders } from '../work/surface/provider-config'
-import { createOwnerRelay } from '../work/surface/relay'
+import {
+  createWorkLoopbackFetch,
+  type OwnerFetch,
+  probeWorkLoopbackBootstrap,
+  readCurrentWorkProviders,
+  readWorkProviders
+} from '../work/surface/provider-config'
+import { createOwnerRelay, type WorkRelaySharedBootstrapResult } from '../work/surface/relay'
 
 import type { WorkDeliverables } from './work-deliverable'
 import { WorkDeliverableHost } from './work-deliverable-host'
@@ -125,8 +131,12 @@ export interface MatrixWorkDeps {
   plannedUpdate?: { work: StagedWorkUpdate | null; selection?: WorkUpdateSelection }
   /** Override `ATUM_WORK_BOOTSTRAP_V2` check (tests or explicit config). */
   bootstrapV2?(): boolean
-  /** Callback when a consolidated `model-bootstrap` payload lands via Work relay. */
-  onBootstrap?(bootstrap: AgentModelBootstrap): void
+  /** Shared account-scoped bootstrap reader from Main (deduplicates Main + Work into 1 GET). */
+  sharedBootstrap?(): Promise<WorkRelaySharedBootstrapResult> | undefined
+  /** Invalidates Main's shared bootstrap cache on Work relay writes/changes. */
+  invalidateBootstrap?(): void
+  /** Callback when a consolidated `model-bootstrap` payload lands via standalone Work relay. */
+  onBootstrap?(bootstrap: AgentModelBootstrap, meta?: { isCurrent: () => boolean }): Promise<void> | void
   /** Main's `closing`: nothing starts while the app quits. */
   closing(): boolean
   log(line: string): void
@@ -154,7 +164,7 @@ export interface MatrixWork {
   /** Network transitioned online: reset tunnel backoff, re-probe & emit online heartbeat if awake. */
   networkOnline(): void
   /** Seed Work's relay cache with a freshly fetched `model-bootstrap` snapshot from Main. */
-  seedBootstrap(endpoint: string, bearer: string, bootstrap: AgentModelBootstrap, etag?: string): void
+  seedBootstrap(endpoint: string, bearer: string, bootstrap: AgentModelBootstrap, etag?: string, expectedEpoch?: string): void
   /** Invalidate Work's relay cache (e.g. after an external model write). */
   invalidateRelay(): void
   /** App quit: not a revocation. */
@@ -468,8 +478,59 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     t3Mcp.stop()
   }
 
+  const bootstrapAuthState = new WeakMap<WorkIncarnation, 'supported' | 'unsupported'>()
+  const bootstrapProbes = new WeakMap<WorkIncarnation, Promise<'supported' | 'unsupported' | 'unavailable'>>()
+  let heartbeatSeq = 0
+  let heartbeatChain: Promise<void> = Promise.resolve()
+
+  const ensureBootstrapProbe = (running: WorkIncarnation): Promise<'supported' | 'unsupported' | 'unavailable'> => {
+    const token = running.desktopBootstrapToken?.()
+
+    if (!token) {
+      bootstrapAuthState.set(running, 'unsupported')
+
+      return Promise.resolve('unsupported')
+    }
+
+    const cached = bootstrapAuthState.get(running)
+
+    if (cached) {
+      return Promise.resolve(cached)
+    }
+
+    const existing = bootstrapProbes.get(running)
+
+    if (existing) {
+      return existing
+    }
+
+    const scope = new AbortController()
+    void running.exited.then(() => scope.abort())
+
+    const probe = probeWorkLoopbackBootstrap(running.origin, token, scope.signal)
+      .then(result => {
+        if (result.status === 'supported' || result.status === 'unsupported') {
+          bootstrapAuthState.set(running, result.status)
+        }
+
+        return result.status
+      })
+      .finally(() => {
+        if (bootstrapProbes.get(running) === probe) {
+          bootstrapProbes.delete(running)
+        }
+      })
+
+    bootstrapProbes.set(running, probe)
+
+    return probe
+  }
+
+  const hasVerifiedBootstrapAuth = (running: WorkIncarnation): boolean =>
+    Boolean(running.desktopBootstrapToken?.()) && bootstrapAuthState.get(running) === 'supported'
+
   const canAuthIncarnation = (running: NonNullable<ReturnType<WorkHost['current']>>): boolean =>
-    Boolean(running.desktopBootstrapToken?.()) || nativeOwner === running
+    hasVerifiedBootstrapAuth(running) || nativeOwner === running
 
   const ownerFetchFor = (
     accountKey: string,
@@ -482,39 +543,63 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
     return {
       fetch: boundFetch,
-      ...(running.desktopBootstrapToken ? { bootstrapToken: () => running.desktopBootstrapToken?.() } : {})
+      ...(hasVerifiedBootstrapAuth(running) ? { bootstrapToken: () => running.desktopBootstrapToken?.() } : {})
     }
   }
 
-  const sendWorkHeartbeat = async (
+  const sendWorkHeartbeat = (
     stateOverride?: WorkLivenessState,
     explicitBound?: WorkAccount,
     explicitDeviceId?: string
   ): Promise<void> => {
-    const active = explicitBound ?? account()
-    const deviceServiceId = explicitDeviceId ?? deps.deviceServiceId()
-    const endpoint = deps.deviceServicesEndpoint()
+    const seq = ++heartbeatSeq
 
-    if (!active || !deviceServiceId || !endpoint || revokedDevices.has(deviceServiceId)) {return}
+    const run = async (): Promise<void> => {
+      // A newer heartbeat transition (e.g. `sleeping` or `offline`) supersedes any earlier queued write.
+      if (seq !== heartbeatSeq) {return}
 
-    const running = host.current()
-    const store = mcpStore(active)
+      const active = explicitBound ?? account()
+      const deviceServiceId = explicitDeviceId ?? deps.deviceServiceId()
+      const endpoint = deps.deviceServicesEndpoint()
 
-    if (!stateOverride) {
-      if (sleeping || workStopping || deps.closing() || !host.enabled() || !running) {return}
-      if (!t3Mcp.isPublished(store, deviceServiceId)) {return}
+      if (!active || !deviceServiceId || !endpoint || revokedDevices.has(deviceServiceId)) {return}
+
+      let tunnelState: WorkLivenessState
+      let avgRttMs: number | undefined
+
+      if (stateOverride === 'sleeping' || stateOverride === 'offline') {
+        tunnelState = stateOverride
+      } else {
+        const running = host.current()
+        const store = mcpStore(active)
+
+        if (sleeping || workStopping || deps.closing() || !host.enabled() || !running) {return}
+        if (!t3Mcp.isPublished(store, deviceServiceId)) {return}
+
+        // Never advertise `online` without a fresh passing tunnel probe for the active publication.
+        const probe = t3Mcp.lastTunnelProbe(deviceServiceId)
+
+        if (!probe) {return}
+        if (stateOverride === 'online' && !probe.ok) {return}
+
+        tunnelState = stateOverride ?? (probe.ok ? 'online' : 'degraded')
+        avgRttMs = tunnelState === 'online' ? probe.rttMs : undefined
+      }
+
+      try {
+        const { reporter, target } = planFactTarget(active, deviceServiceId, () => !revokedDevices.has(deviceServiceId))
+
+        if (seq !== heartbeatSeq) {return}
+
+        await reporter.heartbeat(target, tunnelState, avgRttMs)
+      } catch {
+        // Best-effort heartbeat; errors are logged inside WorkPlanFacts.heartbeat.
+      }
     }
 
-    const probe = t3Mcp.lastTunnelProbe(deviceServiceId)
-    const tunnelState: WorkLivenessState = stateOverride ?? (probe?.ok === false ? 'degraded' : 'online')
-    const avgRttMs = tunnelState === 'online' ? probe?.rttMs : undefined
+    heartbeatChain = heartbeatChain.catch(() => undefined).then(run)
 
-    try {
-      const { reporter, target } = planFactTarget(active, deviceServiceId, () => !revokedDevices.has(deviceServiceId))
-      await reporter.heartbeat(target, tunnelState, avgRttMs)
-    } catch {
-      // Best-effort heartbeat; errors are logged inside WorkPlanFacts.heartbeat.
-    }
+    return heartbeatChain
   }
 
   const deviceOptions = (endpoint: string, scope: NonNullable<ReturnType<MatrixWorkDeps['scope']>>, current?: () => boolean) =>
@@ -623,7 +708,15 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     const loopbackFetch = createWorkLoopbackFetch(
       running.origin,
       ownerFetch,
-      running.desktopBootstrapToken
+      hasVerifiedBootstrapAuth(running) ? running.desktopBootstrapToken : undefined,
+      undefined,
+      async () => {
+        // Fresh unlinked Work 0.1.31 home: bootstrap link-state is read-only (`linked: false,
+        // linkableHere: false`), so pair the owner session once to complete initial cloud linking.
+        if (host.current() === running && nativeOwner !== running && !deps.closing() && !workStopping) {
+          await surface.open()
+        }
+      }
     )
 
     const store = mcpStore(active)
@@ -633,7 +726,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       deviceServiceId, workOrigin: running.origin, current,
       call: deviceCall(endpoint, scope, current),
       ownerFetch: loopbackFetch,
-      useLoopbackSessions: Boolean(running.desktopBootstrapToken),
+      useLoopbackSessions: hasVerifiedBootstrapAuth(running),
       assertion: () => deps.connectAssertion?.() ?? Promise.reject(new Error('work_connect_unavailable'))
     }).finally(() => {
       const nowPublished = t3Mcp.isPublished(store, deviceServiceId)
@@ -654,7 +747,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     running: NonNullable<ReturnType<WorkHost['current']>>,
     requireCookie = false
   ) => {
-    const authMode: 'bootstrap' | 'cookie' = !requireCookie && running.desktopBootstrapToken?.() ? 'bootstrap' : 'cookie'
+    const authMode: 'bootstrap' | 'cookie' = !requireCookie && hasVerifiedBootstrapAuth(running) ? 'bootstrap' : 'cookie'
 
     if (authMode === 'cookie' && nativeOwner !== running) {return undefined}
 
@@ -679,21 +772,48 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     return modelDefaultWatch
   }
 
+  const ensureWorkTimers = () => {
+    if (workStopping || deps.closing()) {return}
+    mcpTimer ??= setInterval(refreshWorkPublication, 60_000).unref()
+    heartbeatTimer ??= setInterval(() => {
+      void sendWorkHeartbeat()
+    }, WORK_HEARTBEAT_INTERVAL_MS).unref()
+  }
+
   const compileCache = createWorkCompileCache(deps.resources, deps.userData)
   const host = new WorkHost({
     canStart: () => !updatePrepared,
     desktopUpdate: deps.desktopUpdate,
     ready: () => {
       if (workStopping || deps.closing()) {return}
-      mcpTimer ??= setInterval(refreshWorkPublication, 60_000).unref()
-      heartbeatTimer ??= setInterval(() => {
-        void sendWorkHeartbeat()
-      }, WORK_HEARTBEAT_INTERVAL_MS).unref()
+      ensureWorkTimers()
       const running = host.current()
-      const watch = running && running.desktopBootstrapToken?.()
-        ? ensureModelWatch(running.accountKey, running, false)
-        : undefined
-      refreshWorkPublication(watch?.refresh)
+
+      if (!running) {return}
+
+      if (hasVerifiedBootstrapAuth(running)) {
+        const watch = ensureModelWatch(running.accountKey, running, false)
+        refreshWorkPublication(watch?.refresh)
+
+        return
+      }
+
+      if (running.desktopBootstrapToken?.() && !bootstrapAuthState.has(running)) {
+        void ensureBootstrapProbe(running).then(status => {
+          if (workStopping || deps.closing() || host.current() !== running || !host.enabled()) {return}
+
+          if (status === 'supported') {
+            const watch = ensureModelWatch(running.accountKey, running, false)
+            refreshWorkPublication(watch?.refresh)
+          } else if (nativeOwner !== running) {
+            void surface.open()
+          }
+        })
+
+        return
+      }
+
+      refreshWorkPublication()
     },
     connectAssertion: () => deps.connectAssertion ? deps.connectAssertion() : Promise.reject(new Error('work_unavailable')),
     log: (phase, ms) => deps.log(`[atum-work] startup phase=${phase} ms=${ms} at=${Date.now()}`),
@@ -959,6 +1079,18 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       await refreshPlanFacts(plan).catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
     }, () => deps.deviceServiceId(), {
       bootstrapV2: deps.bootstrapV2 ?? (() => isWorkBootstrapV2Enabled()),
+      accountEpoch: () => {
+        const s = deps.scope()
+
+        return s ? `${s.accountKey}:${s.generation}` : undefined
+      },
+      ...(deps.sharedBootstrap
+        ? {
+            sharedBootstrap: () =>
+              deps.sharedBootstrap?.() ?? Promise.resolve({ status: 'fallback' as const })
+          }
+        : {}),
+      onInvalidate: deps.invalidateBootstrap,
       onBootstrap: deps.onBootstrap
     })
     activeRelay = relay
@@ -972,14 +1104,24 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         const running = host.current() ?? await (prepared ?? session.start())
 
         if (running.accountKey !== bound.key || running.generation !== bound.generation) {return}
-        if (running.desktopBootstrapToken?.()) {
-          const watch = ensureModelWatch(bound.key, running, false)
-          refreshWorkPublication(watch?.refresh)
 
-          return
+        if (running.desktopBootstrapToken?.()) {
+          const probe = await ensureBootstrapProbe(running)
+
+          if (workStopping || deps.closing() || host.current() !== running || !host.enabled()) {return}
+          if (running.accountKey !== bound.key || running.generation !== bound.generation) {return}
+
+          if (probe === 'supported') {
+            ensureWorkTimers()
+            const watch = ensureModelWatch(bound.key, running, false)
+            refreshWorkPublication(watch?.refresh)
+
+            return
+          }
         }
 
-        // Backward compatibility: older Work 0.1.30 lacks loopback desktopBootstrapToken auth and requires owner pairing.
+        // Backward compatibility: older Work 0.1.30 rejects or lacks loopback desktopBootstrapToken auth
+        // and requires the paired owner view.
         await surface.open()
       },
       session: {
@@ -1202,6 +1344,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     },
     suspend: () => {
       sleeping = true
+      const active = account()
+      t3Mcp.resetBackoff(active?.key)
       void sendWorkHeartbeat('sleeping')
     },
     wake: () => {
@@ -1209,8 +1353,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       const active = account()
       t3Mcp.resetBackoff(active?.key)
       activeRelay?.invalidate()
+      // Re-probe tunnel first; `refreshT3Mcp` emits `online` only after a fresh probe succeeds.
       refreshWorkPublication()
-      void sendWorkHeartbeat('online')
       surface.planStatusChanged('wake')
     },
     networkOnline: () => {
@@ -1218,11 +1362,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       const active = account()
       t3Mcp.resetBackoff(active?.key)
       activeRelay?.invalidate()
+      // Re-probe tunnel first; `refreshT3Mcp` emits `online` only after a fresh probe succeeds.
       refreshWorkPublication()
-      void sendWorkHeartbeat('online')
     },
-    seedBootstrap: (endpoint, bearer, bootstrap, etag) => {
-      activeRelay?.seedBootstrap(endpoint, bearer, bootstrap, etag)
+    seedBootstrap: (endpoint, bearer, bootstrap, etag, expectedEpoch) => {
+      activeRelay?.seedBootstrap(endpoint, bearer, bootstrap, etag, expectedEpoch)
     },
     invalidateRelay: () => {
       activeRelay?.invalidate()

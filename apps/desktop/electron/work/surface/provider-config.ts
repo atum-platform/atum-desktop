@@ -84,17 +84,81 @@ export async function workOwnerSocketTarget(
   return url ? { url, authMode: 'cookie' } : undefined
 }
 
+export interface LoopbackBootstrapProbeResult {
+  status: 'supported' | 'unsupported' | 'unavailable'
+  linkState?: { linked?: boolean; linkableHere?: boolean; linkRevoked?: boolean }
+}
+
+/**
+ * Probe whether the running local `t3` server actually honors `desktopBootstrapToken` on loopback
+ * (Work 0.1.31+) instead of assuming token presence means support (older Work 0.1.30 rejects it
+ * with 401/403 and must fall back to the paired owner view).
+ */
+export async function probeWorkLoopbackBootstrap(
+  origin: string,
+  token: string | undefined,
+  signal?: AbortSignal,
+  directFetch: typeof fetch = fetch
+): Promise<LoopbackBootstrapProbeResult> {
+  if (!isLoopbackWorkOrigin(origin) || !token) {
+    return { status: 'unsupported' }
+  }
+
+  try {
+    const response = await directFetch(`${origin}/api/connect/link-state`, {
+      method: 'GET',
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { authorization: `Bearer ${token}` },
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5_000)]) : AbortSignal.timeout(5_000)
+    })
+
+    if (response.status === 401 || response.status === 403 || response.status === 404) {
+      await response.body?.cancel().catch(() => undefined)
+
+      return { status: 'unsupported' }
+    }
+
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+
+      return { status: 'unavailable' }
+    }
+
+    const body = await response.json().catch(() => undefined) as
+      | { linked?: unknown; linkableHere?: unknown; linkRevoked?: unknown }
+      | undefined
+
+    return {
+      status: 'supported',
+      ...(body && typeof body === 'object'
+        ? {
+            linkState: {
+              ...(typeof body.linked === 'boolean' ? { linked: body.linked } : {}),
+              ...(typeof body.linkableHere === 'boolean' ? { linkableHere: body.linkableHere } : {}),
+              ...(typeof body.linkRevoked === 'boolean' ? { linkRevoked: body.linkRevoked } : {})
+            }
+          }
+        : {})
+    }
+  } catch {
+    return { status: 'unavailable' }
+  }
+}
+
 /**
  * Loopback HTTP fetch that uses `Authorization: Bearer <desktopBootstrapToken>` on the two
  * Work 0.1.31+ allowlisted GET routes (`/api/connect/link-state` and `/api/auth/sessions`),
- * transparently falling back to cookie-authenticated `ownerFetch` on 401 (Work 0.1.30) or for
- * non-allowlisted mutations.
+ * transparently falling back to cookie-authenticated `ownerFetch` on 401/403 (Work 0.1.30),
+ * when a fresh unlinked Work 0.1.31 home needs owner pairing to establish its link
+ * (`{ linked: false, linkableHere: false }`), or for non-allowlisted mutations.
  */
 export function createWorkLoopbackFetch(
   origin: string,
   ownerFetch: typeof fetch,
   bootstrapToken?: () => string | undefined,
-  directFetch: typeof fetch = fetch
+  directFetch: typeof fetch = fetch,
+  onNeedsOwnerPairing?: () => Promise<void> | void
 ): typeof fetch {
   return async (input, init) => {
     const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -118,6 +182,22 @@ export function createWorkLoopbackFetch(
           })
 
           if (response.status !== 401 && response.status !== 403 && response.status !== 404) {
+            if (parsed.pathname === '/api/connect/link-state' && response.ok) {
+              // Work 0.1.31 read-only bootstrap auth returns `{ linked: false, linkableHere: false }`
+              // on fresh unlinked Work homes. Fall through to the paired owner session so initial
+              // cloud linking can complete while keeping bootstrap auth read-only once linked.
+              const body = await response.clone().json().catch(() => undefined) as
+                | { linked?: unknown; linkRevoked?: unknown }
+                | undefined
+
+              if (body?.linked === false && body?.linkRevoked !== true) {
+                await response.body?.cancel().catch(() => undefined)
+                await onNeedsOwnerPairing?.()
+
+                return ownerFetch(input, init)
+              }
+            }
+
             return response
           }
 

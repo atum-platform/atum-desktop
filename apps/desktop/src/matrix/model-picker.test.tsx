@@ -3658,4 +3658,63 @@ describe('Slice 2 Desktop 0 ms SWR first paint, fresh-cache deduplication, push 
     fireEvent.click(within(alert as HTMLElement).getByRole('button'))
     await screen.findByRole('button', { name: 'Model: GPT-6.2 Astra' })
   })
+
+  it('P1-6: exits pulsing skeleton at 4 s on a stalled cold read, renders visible Retry, and recovers on Retry click', async () => {
+    vi.useFakeTimers()
+    try {
+      bindModelNamesAccount('@cold-owner:atum.test')
+      $work.set({ view: 'starting', plansReady: false, protons: 'ok' })
+      let attempt = 0
+      const pendingFirst = deferred<WorkAgentPlans>()
+      const pendingSecond = deferred<WorkAgentPlans>()
+      const readAgentPlans = vi.fn(() => (++attempt === 1 ? pendingFirst.promise : pendingSecond.promise))
+
+      picker(ROOM, {
+        cloud: true,
+        here: 'cloud',
+        agentPrincipal: '00000000-0000-4000-8000-00000000a299',
+        preferenceScope: 'account:@cold-owner:atum.test',
+        cloudChoice: { offered: ['default'], current: 'default', revision: 1 },
+        bridge: { work: { readAgentPlans, selectRelay: vi.fn() } as unknown as NonNullable<MatrixUiBridge['work']> }
+      })
+
+      // Before 4 s: pulsing skeleton is visible and Retry is not yet shown.
+      const chip = screen.getByRole('button', { name: 'Model' })
+      expect(chip.querySelector('[data-matrix-model-loading]')).toBeTruthy()
+      expect(window.document.querySelector('[data-matrix-plans-retry]')).toBeNull()
+
+      await act(async () => {
+        vi.advanceTimersByTime(3_999)
+      })
+      expect(chip.querySelector('[data-matrix-model-loading]')).toBeTruthy()
+      expect(window.document.querySelector('[data-matrix-plans-retry]')).toBeNull()
+
+      // At 4 s: pulsing skeleton exits and explicit Retry button renders visibly!
+      await act(async () => {
+        vi.advanceTimersByTime(1)
+      })
+      expect(chip.querySelector('[data-matrix-model-loading]')).toBeNull()
+      const retryButton = window.document.querySelector<HTMLButtonElement>('[data-matrix-plans-retry]')
+      expect(retryButton).toBeTruthy()
+      expect(retryButton?.textContent).toBe('Try again')
+
+      // Clicking Retry initiates a fresh read and resolves cleanly to the live model.
+      fireEvent.click(retryButton!)
+      expect(readAgentPlans).toHaveBeenCalledTimes(2)
+      await act(async () => {
+        pendingSecond.resolve({
+          published: true,
+          plans: { codex: { state: 'connected', models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra' }] } },
+          selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-astra', revision: 8 },
+          status: 'ok'
+        })
+      })
+      act(() => { $work.set({ view: 'ready', plansReady: true, planStatusRevision: 1, protons: 'ok' }) })
+
+      expect(screen.getByRole('button', { name: 'Model: GPT-6.2 Astra' })).toBeTruthy()
+      expect(window.document.querySelector('[data-matrix-plans-retry]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

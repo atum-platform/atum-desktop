@@ -464,7 +464,7 @@ describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liv
           cloudOffer: {},
           destinations: {},
           workSelection: { revision: 3, selection: codex, efforts: ['low', 'medium', 'high'] },
-          planEligibility: {},
+          planEligibility: { plans: [] },
           homePlacementSummary: null
         },
         {
@@ -472,7 +472,7 @@ describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liv
           cloudOffer: {},
           destinations: {},
           workSelection: { revision: 4, selection: claude, efforts: ['low', 'medium', 'high'] },
-          planEligibility: {},
+          planEligibility: { plans: [] },
           homePlacementSummary: null
         }
       ],
@@ -664,5 +664,116 @@ describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liv
     expect(stale?.errorCode).toBe('bootstrap_503')
     expect(stale?.selection).toEqual({ ...codex, revision: 3 })
     expect(stale?.machines?.codex?.[0]?.id).toBe(laptop)
+  })
+
+  it('P1-5: falls back cleanly to legacy endpoints on HTTP 400 from older Shells', async () => {
+    const methods: string[] = []
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input))
+      methods.push(`${init?.method ?? 'GET'} ${url.pathname}`)
+
+      if (url.pathname.endsWith('/agents/model-bootstrap')) {
+        return new Response(null, { status: 400 })
+      }
+
+      const body = JSON.parse(String(init?.body)) as { operation: string; provider?: string }
+
+      if (body.operation === 'work_selection_read') {
+        return Response.json({ revision: 7, selection: claude })
+      }
+
+      if (body.operation === 'work_subscription_read') {
+        return Response.json({
+          issuedAt: NOW,
+          consent: { provider: body.provider ?? 'codex', state: 'on', agents: 'all', devices: [laptop], alsoWhenScheduled: false, revision: 1 },
+          facts: []
+        })
+      }
+
+      return new Response(null, { status: 404 })
+    })
+
+    const relay = createOwnerRelay(
+      async () => catalog,
+      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher }),
+      () => NOW,
+      undefined,
+      () => laptop,
+      { bootstrapV2: () => true }
+    )
+
+    const first = await relay.readPlans(principal, 1)
+    expect(first?.selection).toEqual({ ...claude, revision: 7 })
+    expect(methods[0]).toBe('GET /api/matrix/v1/agents/model-bootstrap')
+
+    await relay.readPlans(principal, 2)
+    expect(methods.filter(line => line.startsWith('GET'))).toHaveLength(1)
+  })
+
+  it('P1-1: drops in-flight bootstrap response and skips onBootstrap/cache write on cross-account switch', async () => {
+    let epoch = 'acct-A:1'
+    let resolveFetch!: (response: Response) => void
+    const onBootstrap = vi.fn()
+    const fetcher = vi.fn<typeof fetch>(
+      () => new Promise<Response>(resolve => { resolveFetch = resolve })
+    )
+
+    const relay = createOwnerRelay(
+      async () => catalog,
+      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'tok-shared', fetch: fetcher }),
+      () => NOW,
+      undefined,
+      () => laptop,
+      {
+        bootstrapV2: () => true,
+        accountEpoch: () => epoch,
+        onBootstrap
+      }
+    )
+
+    const inflight = relay.readPlans(principal, 0)
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
+
+    // Account switches mid-flight before GET resolves.
+    epoch = 'acct-B:2'
+    resolveFetch(new Response(JSON.stringify(bootstrapPayload({ revision: 99 })), {
+      status: 200,
+      headers: { 'content-type': 'application/json', etag: '"mb1-99-a"' }
+    }))
+
+    expect(await inflight).toBeNull()
+    expect(onBootstrap).not.toHaveBeenCalled()
+  })
+
+  it('P1-7: reuses seeded bootstrap and deduplicates concurrent reads across surface revisions into 1 GET', async () => {
+    let resolveFetch!: (response: Response) => void
+    const fetcher = vi.fn<typeof fetch>(
+      () => new Promise<Response>(resolve => { resolveFetch = resolve })
+    )
+
+    const relay = createOwnerRelay(
+      async () => catalog,
+      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher }),
+      () => NOW,
+      undefined,
+      () => laptop,
+      { bootstrapV2: () => true }
+    )
+
+    const r0 = relay.readPlans(principal, 0)
+    const r1 = relay.readPlans(principal, 1)
+    const r2 = relay.readPlans(other, 2)
+
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
+    resolveFetch(new Response(JSON.stringify(bootstrapPayload({ revision: 15 })), {
+      status: 200,
+      headers: { 'content-type': 'application/json', etag: '"mb1-15-ok"' }
+    }))
+
+    const [p0, p1, p2] = await Promise.all([r0, r1, r2])
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(p0?.selection).toEqual({ ...codex, revision: 3 })
+    expect(p1?.selection).toEqual({ ...codex, revision: 3 })
+    expect(p2?.selection).toEqual({ ...claude, revision: 4 })
   })
 })

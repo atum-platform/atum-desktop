@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { readWorkProviders, workOwnerSocketUrl } from './provider-config'
+import { ensureConnectMcpUrl } from './connect-endpoint'
+import { createWorkLoopbackFetch, probeWorkLoopbackBootstrap, readWorkProviders, workOwnerSocketUrl } from './provider-config'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -49,4 +50,115 @@ it('asks Work to re-probe its native providers on the periodic refresh', async (
   expect(send).toHaveBeenCalledExactlyOnceWith({
     _tag: 'Request', id: '1', tag: 'server.refreshProviders', payload: { workspaceSnapshotsOnDemand: true }, headers: []
   })
+})
+
+it('P1-3: falls through from read-only bootstrap link-state {linked:false,linkableHere:false} to paired owner session to complete linking', async () => {
+  const origin = 'http://127.0.0.1:8137'
+  const connectHost = 'fresh-mac.example.test'
+  let linked = false
+  let ownerPaired = false
+
+  // Direct loopback bootstrap auth on Work 0.1.31 is strictly read-only:
+  // reports `{ linked: false, linkableHere: false }` on a fresh unlinked Work home.
+  const directFetch = vi.fn<typeof fetch>(async (input, init) => {
+    const url = new URL(String(input))
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer loopback-hmac-token')
+
+    if (url.pathname === '/api/connect/link-state') {
+      return Response.json(
+        linked
+          ? { linked: true, linkableHere: false, tunnelHostname: connectHost }
+          : { linked: false, linkableHere: false }
+      )
+    }
+
+    return new Response(null, { status: 403 })
+  })
+
+  // Cookie-authenticated owner session (paired via onNeedsOwnerPairing) sees `linkableHere: true`
+  // and handles link-proof + relay-config mutations.
+  const ownerFetch = vi.fn<typeof fetch>(async (input, init) => {
+    const url = new URL(String(input))
+    if (url.pathname === '/api/connect/link-state') {
+      expect(ownerPaired).toBe(true)
+
+      return Response.json(
+        linked
+          ? { linked: true, linkableHere: true, tunnelHostname: connectHost }
+          : { linked: false, linkableHere: true }
+      )
+    }
+    if (url.pathname === '/.well-known/t3/environment') {
+      return Response.json({ environmentId: 'env-fresh' })
+    }
+    if (url.pathname === '/api/connect/link-proof') {
+      expect(init?.method).toBe('POST')
+
+      return Response.json('signed-proof')
+    }
+    if (url.pathname === '/api/connect/relay-config') {
+      expect(init?.method).toBe('POST')
+      linked = true
+
+      return Response.json({ ok: true })
+    }
+
+    return new Response(null, { status: 404 })
+  })
+
+  const relayFetch = vi.fn<typeof fetch>(async input => {
+    const url = new URL(String(input))
+    if (url.pathname === '/v1/client/environment-link-challenges') {
+      return Response.json({ challenge: 'challenge-1' })
+    }
+    if (url.pathname === '/v1/client/environment-links') {
+      return Response.json({
+        ok: true,
+        environmentId: 'env-fresh',
+        cloudUserId: 'owner-1',
+        relayIssuer: 'https://relay.atumplatform.com',
+        endpoint: { providerKind: 'cloudflare_tunnel' },
+        endpointRuntime: { providerKind: 'cloudflare_tunnel', connectorToken: 'connector-tok' },
+        environmentCredential: 'env-cred',
+        cloudMintPublicKey: 'mint-pub'
+      })
+    }
+
+    return new Response(null, { status: 404 })
+  })
+
+  const onNeedsOwnerPairing = vi.fn(async () => {
+    ownerPaired = true
+  })
+  const loopbackFetch = createWorkLoopbackFetch(
+    origin,
+    ownerFetch,
+    () => 'loopback-hmac-token',
+    directFetch,
+    onNeedsOwnerPairing
+  )
+
+  const mcpUrl = await ensureConnectMcpUrl({
+    origin,
+    ownerFetch: loopbackFetch,
+    relayFetch,
+    assertion: async () => 'relay-assertion',
+    current: () => true,
+    signal: new AbortController().signal,
+    disconnect: vi.fn(async () => undefined),
+    canLink: () => true,
+    rememberLink: vi.fn()
+  })
+
+  expect(onNeedsOwnerPairing).toHaveBeenCalledOnce()
+  expect(linked).toBe(true)
+  expect(mcpUrl).toBe(`https://${connectHost}/mcp`)
+
+  // Once linked, direct loopback bootstrap handles read-only observation with zero owner fallback.
+  ownerFetch.mockClear()
+  const probe = await probeWorkLoopbackBootstrap(origin, 'loopback-hmac-token', undefined, directFetch)
+  expect(probe).toEqual({ status: 'supported', linkState: { linked: true, linkableHere: false } })
+  const stateResp = await loopbackFetch(`${origin}/api/connect/link-state`)
+  expect(await stateResp.json()).toEqual({ linked: true, linkableHere: false, tunnelHostname: connectHost })
+  expect(ownerFetch).not.toHaveBeenCalled()
 })

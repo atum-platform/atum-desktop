@@ -17,7 +17,13 @@ import { workRelayServedByName } from '@/app/work/relay-chrome'
 import { WORK_RELAY_PLAN_NAMES, workRelayChipText, workRelayCopy } from '@/app/work/relay-copy'
 import { workRelayFallbackReason, workRelayPickerView } from '@/app/work/relay-view'
 import type { WorkRelayFix, WorkRelayPickerView } from '@/app/work/relay-view'
-import { $work, $workBootstrapRevision, setWorkActive, useWorkPlansSettled } from '@/app/work/store'
+import {
+  $work,
+  $workBootstrapRevision,
+  setWorkActive,
+  useWorkPlansSettled,
+  WORK_PLANS_GRACE_MS
+} from '@/app/work/store'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
@@ -462,9 +468,40 @@ export function MatrixModelPicker({
   // A pick in flight in either picker is named at once, and stays named through the picker closing.
   const shownPlanSelection = agentPlansShownSelection(agentPlansEntry)
 
+  // Durable account-scoped SWR face for 0 ms first paint on cold restart: renders immediately
+  // without a skeleton hold while live bootstrap reconciles in the background.
+  const cachedFace = cloud ? lastAgentModelFace(agentPrincipal) : undefined
+  const hasDurableFace = Boolean(cachedFace)
+
+  // Bound true first-ever cold loading (no durable cached face and no plans yet) to 4 s:
+  // if the read stalls past WORK_PLANS_GRACE_MS, exit the pulsing skeleton into an explicit
+  // retryable error state while preserving any cached face on subsequent refresh failures.
+  const [coldPlansTimedOut, setColdPlansTimedOut] = useState(false)
+  const [coldRetryNonce, setColdRetryNonce] = useState(0)
+
+  useEffect(() => {
+    if (!readAgentPlans || !plansKey || agentPlans !== undefined || hasDurableFace) {
+      setColdPlansTimedOut(false)
+
+      return
+    }
+
+    setColdPlansTimedOut(false)
+    const timer = setTimeout(() => {
+      setColdPlansTimedOut(true)
+    }, WORK_PLANS_GRACE_MS)
+
+    return () => clearTimeout(timer)
+  }, [agentPlans, coldRetryNonce, hasDurableFace, plansKey, readAgentPlans])
+
   const refreshPlans = (force = false) => {
     if (!readAgentPlans || !agentPrincipal || !plansKey) {return}
     if (!force && isAgentPlansFresh(plansKey)) {return}
+
+    if (force) {
+      setColdPlansTimedOut(false)
+      setColdRetryNonce(previous => previous + 1)
+    }
 
     const read = beginAgentPlansRead(plansKey)
     void readAgentPlans(agentPrincipal).then(
@@ -2859,11 +2896,6 @@ export function MatrixModelPicker({
   }
 
 
-  // Durable account-scoped SWR face for 0 ms first paint on cold restart: renders immediately
-  // without a skeleton hold while live bootstrap reconciles in the background.
-  const cachedFace = cloud ? lastAgentModelFace(agentPrincipal) : undefined
-  const hasDurableFace = Boolean(cachedFace)
-
   // Only hold on `!workPlansReady` when this agent's selection actually depends on this Mac
   // (or on true first-ever cold launch with no durable cached face, bounded to WORK_PLANS_GRACE_MS = 4 s).
   const needsThisMacWork =
@@ -2876,6 +2908,13 @@ export function MatrixModelPicker({
                 machine => machine.id === agentPlans.selection?.deviceServiceId && machine.thisMac
               ))
         )
+
+  const coldPlansFailed = Boolean(
+    readAgentPlans &&
+      !hasDurableFace &&
+      agentPlans === undefined &&
+      (coldPlansTimedOut || agentPlansEntry?.status === 'error')
+  )
 
   const swrReconciling = Boolean(
     hasDurableFace &&
@@ -2892,13 +2931,15 @@ export function MatrixModelPicker({
     !pendingModel &&
     !pendingHome &&
     !hasDurableFace &&
+    !coldPlansFailed &&
     ((!workPlansReady && needsThisMacWork) || agentPlans === undefined)
 
   const plansReadProblem = Boolean(
     readAgentPlans &&
-      agentPlansEntry &&
-      (agentPlansEntry.status === 'error' ||
-        (agentPlansEntry.status === 'stale_cached' && Boolean(agentPlansEntry.errorCode)))
+      (coldPlansFailed ||
+        (agentPlansEntry &&
+          (agentPlansEntry.status === 'error' ||
+            (agentPlansEntry.status === 'stale_cached' && Boolean(agentPlansEntry.errorCode)))))
   )
 
   // The saved plan cannot answer now: the chip carries one danger glyph and says why. The account
@@ -2946,7 +2987,7 @@ export function MatrixModelPicker({
         })
       : undefined
 
-  const chipWarning = chipUnknown ? undefined : relayChip ??
+  const chipWarning = chipUnknown ? undefined : coldPlansFailed ? words.modelsUnavailable : relayChip ??
     (chipDown && savedCloudPlan
       ? words.planUnavailable[chipDown](
           savedCloudPlan.source === 'openrouter_free' ? 'Atum Free'
@@ -2992,13 +3033,15 @@ export function MatrixModelPicker({
 
   const chipLabel = swrReconciling && cachedFace
     ? cachedFace.displayName
-    : choiceLoading
-      ? (lastAgentModelLabel(agentPrincipal) ?? words.modelLoading)
-      : choiceUnconfirmed
-        ? (lastAgentModelLabel(agentPrincipal) ?? MATRIX_MODEL_NAME_PENDING)
-        : knownChipLabel
+    : coldPlansFailed
+      ? words.modelsUnavailable
+      : choiceLoading
+        ? (lastAgentModelLabel(agentPrincipal) ?? words.modelLoading)
+        : choiceUnconfirmed
+          ? (lastAgentModelLabel(agentPrincipal) ?? MATRIX_MODEL_NAME_PENDING)
+          : knownChipLabel
 
-  const chipPlaceholder = !swrReconciling && (choiceLoading || choiceUnconfirmed)
+  const chipPlaceholder = !swrReconciling && (coldPlansFailed || choiceLoading || choiceUnconfirmed)
   const chipNameKnown =
     !chipPlaceholder &&
     !chipLabel.startsWith(words.modelLoading) &&
@@ -3023,7 +3066,7 @@ export function MatrixModelPicker({
   // Kept after this render commits (the effect sits above the early return, hooks keep their order).
   // Only a live confirmed name/face is kept: never a loading word, neutral word, or SWR placeholder.
   const liveConfirmed = Boolean(
-    cloud && chipNameKnown && !switching && !chipUnknown && !swrReconciling && !agentPlansEntry?.hydratedFromCache
+    cloud && chipNameKnown && !switching && !chipUnknown && !swrReconciling && !coldPlansFailed && !agentPlansEntry?.hydratedFromCache
   )
   shownChipLabel.current = liveConfirmed ? chipLabel : undefined
 
@@ -3078,6 +3121,7 @@ export function MatrixModelPicker({
   }
 
   return (
+    <>
     <Popover onOpenChange={changeOpen} open={open}>
       {trigger ? (
         <PopoverTrigger asChild>{typeof trigger === 'function'
@@ -3238,7 +3282,7 @@ export function MatrixModelPicker({
               {plansReadProblem && (
                 <p
                   className="shrink-0 border-t border-(--atum-line) px-2 py-1.5 text-xs leading-snug text-(--atum-danger)"
-                  data-matrix-plans-error={agentPlansEntry?.status}
+                  data-matrix-plans-error={agentPlansEntry?.status ?? 'timeout'}
                   role="alert"
                 >
                   {words.modelsUnavailable}{' '}
@@ -3405,5 +3449,16 @@ export function MatrixModelPicker({
         />
       )}
     </Popover>
+    {coldPlansFailed && (
+      <button
+        className="ms-1 text-xs text-(--atum-danger) underline underline-offset-2"
+        data-matrix-plans-retry
+        onClick={() => refreshPlans(true)}
+        type="button"
+      >
+        {words.modelsRetry}
+      </button>
+    )}
+    </>
   )
 }

@@ -8,6 +8,7 @@ const safe = z.number().int().nonnegative()
 const positive = safe.positive()
 const routeEpoch = z.number().int().min(1).max(999_999_999)
 const rttMs = z.number().int().min(0).max(600_000)
+const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/u)
 
 export const WORK_LIVENESS_STATES = ['online', 'degraded', 'sleeping', 'offline'] as const
 export type WorkLivenessState = (typeof WORK_LIVENESS_STATES)[number]
@@ -155,13 +156,60 @@ function withoutSecrets<T extends z.ZodType>(schema: T) {
   }).pipe(schema)
 }
 
+const WorkRankedMachineSchema = z
+  .object({
+    id: uuid,
+    name: z.string().max(128).optional(),
+    displayName: z.string().max(128).optional(),
+    kind: z.enum(['laptop', 'mac-mini', 'mac']).optional(),
+    online: z.boolean().optional(),
+    liveness: WorkLivenessStateSchema.optional(),
+    livenessSource: WorkLivenessSourceSchema.optional(),
+    lastHeartbeatAt: safe.optional(),
+    avgRttMs: rttMs.optional(),
+    models: z.array(modelId).max(16).optional(),
+    thisMac: z.literal(true).optional()
+  })
+  .passthrough()
+
 const WorkSnapshotPlanEntrySchema = z
   .object({
     consent: WorkConsentRecordSchema,
     facts: z.array(WorkSubscriptionFactSchema).max(64),
-    rankedMachines: z.array(z.unknown()).max(64)
+    rankedMachines: z.array(WorkRankedMachineSchema).max(64)
   })
   .strict()
+
+const WorkPlanEligibilityRowSchema = z
+  .object({
+    plan: z.enum(WORK_RELAY_PLANS),
+    status: z.enum(['selectable', 'connect', 'unavailable']),
+    models: z.array(WorkSubscriptionPlanModelSchema).max(16),
+    machines: z.array(WorkRankedMachineSchema).max(64)
+  })
+  .strict()
+
+const WorkPlanEligibilitySummarySchema = z
+  .object({
+    plans: z.array(WorkPlanEligibilityRowSchema).max(WORK_RELAY_PLANS.length)
+  })
+  .strict()
+
+const WorkAccountConnectionsSummarySchema = z
+  .object({
+    profile: z.string().min(1).max(64).optional(),
+    issuedAt: safe.optional(),
+    accountId: uuid.optional(),
+    providers: z.array(z.record(z.string(), z.unknown())).max(16).optional()
+  })
+  .passthrough()
+
+const WorkSubscriptionsSummarySchema = z
+  .object({
+    chatGptRelay: z.record(z.string(), z.unknown()).optional(),
+    openCodeGo: z.record(z.string(), z.unknown()).optional()
+  })
+  .passthrough()
 
 export const WorkAccountSnapshotSchema = withoutSecrets(
   z
@@ -178,8 +226,8 @@ export const WorkAccountSnapshotSchema = withoutSecrets(
           'opencode-go': WorkSnapshotPlanEntrySchema
         })
         .strict(),
-      accountConnections: z.unknown(),
-      subscriptions: z.unknown()
+      accountConnections: WorkAccountConnectionsSummarySchema,
+      subscriptions: WorkSubscriptionsSummarySchema
     })
     .strict()
 )
@@ -188,8 +236,8 @@ export type WorkAccountSnapshot = z.infer<typeof WorkAccountSnapshotSchema>
 export const AgentModelBootstrapEntrySchema = z
   .object({
     agentPrincipal: uuid,
-    cloudOffer: z.unknown(),
-    destinations: z.unknown(),
+    cloudOffer: z.record(z.string(), z.unknown()),
+    destinations: z.record(z.string(), z.unknown()),
     workSelection: z
       .object({
         revision: safe,
@@ -197,7 +245,7 @@ export const AgentModelBootstrapEntrySchema = z
         efforts: z.array(z.enum(WORK_RELAY_EFFORTS)).min(1).max(WORK_RELAY_EFFORTS.length)
       })
       .strict(),
-    planEligibility: z.unknown(),
+    planEligibility: WorkPlanEligibilitySummarySchema,
     homePlacementSummary: z
       .object({
         locationKind: z.enum(['cloud', 'mac']),

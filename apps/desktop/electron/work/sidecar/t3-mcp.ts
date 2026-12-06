@@ -115,10 +115,14 @@ export class WorkT3McpPublication {
     if (this.linkRetry?.accountKey === accountKey) {this.linkRetry = undefined}
   }
 
-  /** Immediately clear transient link retry cooldown (e.g. on system wake or network reconnect). */
+  /** Immediately clear transient link retry cooldown and cached probe health (e.g. on sleep/wake/network change). */
   resetBackoff(accountKey?: string): void {
     if (!accountKey || this.linkRetry?.accountKey === accountKey) {
       this.linkRetry = undefined
+    }
+    this.lastProbe = undefined
+    if (!accountKey || this.checked?.accountKey === accountKey) {
+      this.checked = undefined
     }
   }
 
@@ -284,7 +288,13 @@ export class WorkT3McpPublication {
       this.checked = { accountKey, workOrigin }
     }
 
-    if (!connectUrl || !current()) {return}
+    if (!connectUrl || !current()) {
+      if (!connectUrl && this.lastProbe?.deviceServiceId === deviceServiceId) {
+        this.lastProbe = undefined
+      }
+
+      return
+    }
 
     const reusable = (record: Published) => record.deviceServiceId === deviceServiceId &&
       record.connectUrl === connectUrl && record.expiresAt - this.now() >= RENEW_BEFORE_MS
@@ -387,6 +397,7 @@ export class WorkT3McpPublication {
   stop(): void {
     this.queued.clear()
     this.running?.abort.abort()
+    this.lastProbe = undefined
   }
 
   private async withdraw(target: Custody, options: ClearOptions = {}): Promise<void> {
