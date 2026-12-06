@@ -13,6 +13,7 @@ import {
 import {
   $matrixAgentAttribution,
   AGENT_ATTRIBUTION_DEBOUNCE_MS,
+  AGENT_ATTRIBUTION_VERIFIED_TTL_MS,
   bindMatrixAgentAttributionOwner,
   getMatrixAgentAttributionEntry,
   requestMatrixAgentAttributionLookup,
@@ -208,5 +209,38 @@ describe('agent-attribution-store (MSG-SLICE-4 / MSG-SLICE-5)', () => {
     bindMatrixHandleOwnerFromSnapshot({ identity: null, state: 'signed_out' })
     expect($matrixAgentAttribution.get().owner).toBe('')
     expect($matrixAgentAttribution.get().entries).toEqual({})
+  })
+
+  it('expires verified attribution fail-closed on read once the 5-minute TTL elapses', async () => {
+    const lookup = vi.fn<MatrixAgentAttributionBridge['lookup']>(async () => ({
+      ok: true,
+      agents: {
+        [AGENT_1]: {
+          ownerMxid: '@bob:atum.test',
+          ownerDisplayName: 'Bob',
+          assistantDisplayName: 'Atum',
+          kind: 'assistant' as const
+        }
+      }
+    }))
+
+    bindMatrixAgentAttributionOwner(OWNER)
+    requestMatrixAgentAttributionLookup([AGENT_1], { bridge: { lookup } })
+    await vi.advanceTimersByTimeAsync(AGENT_ATTRIBUTION_DEBOUNCE_MS)
+
+    const fresh = getMatrixAgentAttributionEntry(AGENT_1)
+    expect(fresh).toMatchObject({
+      status: 'verified',
+      fetchedAt: now,
+      expiresAt: now + AGENT_ATTRIBUTION_VERIFIED_TTL_MS
+    })
+
+    // 1 ms before expiry: still valid
+    now += AGENT_ATTRIBUTION_VERIFIED_TTL_MS - 1
+    expect(getMatrixAgentAttributionEntry(AGENT_1)?.status).toBe('verified')
+
+    // At exact 5-minute TTL boundary: fail-closed (never returns stale verified entry)
+    now += 1
+    expect(getMatrixAgentAttributionEntry(AGENT_1)).toBeUndefined()
   })
 })

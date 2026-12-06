@@ -35,8 +35,8 @@ const DEFAULT_RATE_LIMIT_WAIT_MS = 10 * 1000
 
 export type MatrixAgentAttributionEntry =
   | { status: 'loading' }
-  | { status: 'verified'; data: MatrixVerifiedAgentAttribution; fetchedAt: number }
-  | { status: 'unverified'; fetchedAt: number }
+  | { status: 'verified'; data: MatrixVerifiedAgentAttribution; fetchedAt: number; expiresAt: number }
+  | { status: 'unverified'; fetchedAt: number; expiresAt: number }
   | {
       status: 'error'
       code: MatrixAgentAttributionErrorCode
@@ -51,6 +51,11 @@ export interface MatrixAgentAttributionStoreState {
   entries: Readonly<Record<string, MatrixAgentAttributionEntry>>
 }
 
+interface AttributionSubscription {
+  readonly mxids: readonly string[]
+  readonly bridge: MatrixAgentAttributionBridge | undefined
+}
+
 interface AttributionRuntime {
   owner: string
   deviceId: string
@@ -60,6 +65,9 @@ interface AttributionRuntime {
   inFlight: Set<string>
   blockedUntil: number
   timer: ReturnType<typeof setTimeout> | undefined
+  expiryTimer: ReturnType<typeof setTimeout> | undefined
+  expiryTimerAt: number | undefined
+  subscriptions: Set<AttributionSubscription>
 }
 
 let generationCounter = 0
@@ -96,7 +104,10 @@ function createRuntime(
     queued: [],
     inFlight: new Set(),
     blockedUntil: 0,
-    timer: undefined
+    timer: undefined,
+    expiryTimer: undefined,
+    expiryTimerAt: undefined,
+    subscriptions: new Set()
   }
 }
 
@@ -113,8 +124,19 @@ let runtime: AttributionRuntime = createRuntime(
   initialHandleAccount.generation
 )
 
+function clearExpiryTimer(target: AttributionRuntime): void {
+  if (target.expiryTimer !== undefined) {
+    clearTimeout(target.expiryTimer)
+    target.expiryTimer = undefined
+  }
+
+  target.expiryTimerAt = undefined
+}
+
 function resetRuntime(owner: string, deviceId: string, handleGeneration: number): AttributionRuntime {
   clearTimeout(runtime.timer)
+  clearExpiryTimer(runtime)
+  runtime.subscriptions.clear()
   generationCounter += 1
   runtime = createRuntime(owner, deviceId, generationCounter, handleGeneration)
   $matrixAgentAttribution.set(emptyStoreState(owner, deviceId, runtime.generation))
@@ -160,6 +182,21 @@ export function bindMatrixAgentAttributionOwner(identity: MatrixIdentity | null 
   return current.generation
 }
 
+function isExpiredVerifiedEntry(entry: MatrixAgentAttributionEntry | undefined, now: number): boolean {
+  return entry?.status === 'verified' && now >= entry.expiresAt
+}
+
+function readActiveEntry(
+  entry: MatrixAgentAttributionEntry | undefined,
+  now: number
+): MatrixAgentAttributionEntry | undefined {
+  if (!entry || isExpiredVerifiedEntry(entry, now)) {
+    return undefined
+  }
+
+  return entry
+}
+
 function isFreshEntry(entry: MatrixAgentAttributionEntry | undefined, now: number): boolean {
   if (!entry) {
     return false
@@ -169,15 +206,171 @@ function isFreshEntry(entry: MatrixAgentAttributionEntry | undefined, now: numbe
     return true
   }
 
-  if (entry.status === 'verified') {
-    return now - entry.fetchedAt < AGENT_ATTRIBUTION_VERIFIED_TTL_MS
-  }
-
-  if (entry.status === 'unverified') {
-    return now - entry.fetchedAt < AGENT_ATTRIBUTION_UNVERIFIED_TTL_MS
+  if (entry.status === 'verified' || entry.status === 'unverified') {
+    return now < entry.expiresAt
   }
 
   return false
+}
+
+function scheduleExpirySweep(target: AttributionRuntime): void {
+  if (runtime !== target || !target.owner || !$matrixHandleDirectoryEnabled.get() || target.subscriptions.size === 0) {
+    clearExpiryTimer(target)
+
+    return
+  }
+
+  const current = $matrixAgentAttribution.get()
+
+  if (current.generation !== target.generation) {
+    clearExpiryTimer(target)
+
+    return
+  }
+
+  let earliestExpiresAt: number | undefined
+
+  for (const subscription of target.subscriptions) {
+    for (const mxid of subscription.mxids) {
+      const entry = Object.hasOwn(current.entries, mxid) ? current.entries[mxid] : undefined
+
+      if (entry?.status !== 'verified') {
+        continue
+      }
+
+      if (earliestExpiresAt === undefined || entry.expiresAt < earliestExpiresAt) {
+        earliestExpiresAt = entry.expiresAt
+      }
+    }
+  }
+
+  if (earliestExpiresAt === undefined) {
+    clearExpiryTimer(target)
+
+    return
+  }
+
+  if (target.expiryTimer !== undefined && target.expiryTimerAt === earliestExpiresAt) {
+    return
+  }
+
+  clearExpiryTimer(target)
+  const delayMs = Math.max(0, earliestExpiresAt - nowProvider())
+  target.expiryTimerAt = earliestExpiresAt
+  target.expiryTimer = setTimeout(() => {
+    target.expiryTimer = undefined
+    target.expiryTimerAt = undefined
+    handleExpirySweep(target)
+  }, delayMs)
+}
+
+function handleExpirySweep(target: AttributionRuntime): void {
+  if (runtime !== target) {
+    return
+  }
+
+  const now = nowProvider()
+  const current = $matrixAgentAttribution.get()
+
+  if (current.generation !== target.generation) {
+    return
+  }
+
+  const expiredMxids = new Set<string>()
+
+  for (const [mxid, entry] of Object.entries(current.entries)) {
+    if (isExpiredVerifiedEntry(entry, now)) {
+      expiredMxids.add(mxid)
+    }
+  }
+
+  if (expiredMxids.size > 0) {
+    const nextEntries: Record<string, MatrixAgentAttributionEntry> = { ...current.entries }
+
+    for (const mxid of expiredMxids) {
+      delete nextEntries[mxid]
+    }
+
+    $matrixAgentAttribution.set({
+      ...current,
+      entries: nextEntries
+    })
+
+    if (target.owner && $matrixHandleDirectoryEnabled.get()) {
+      const byBridge = new Map<MatrixAgentAttributionBridge, Set<string>>()
+
+      for (const subscription of target.subscriptions) {
+        const bridge = subscription.bridge ?? defaultBridge()
+
+        if (!bridge) {
+          continue
+        }
+
+        for (const mxid of subscription.mxids) {
+          if (!expiredMxids.has(mxid)) {
+            continue
+          }
+
+          let bucket = byBridge.get(bridge)
+
+          if (!bucket) {
+            bucket = new Set()
+            byBridge.set(bridge, bucket)
+          }
+
+          bucket.add(mxid)
+        }
+      }
+
+      for (const [bridge, mxids] of byBridge) {
+        requestMatrixAgentAttributionLookup([...mxids], {
+          bridge,
+          force: true,
+          bypassDebounce: true
+        })
+      }
+    }
+  }
+
+  scheduleExpirySweep(target)
+}
+
+function subscribeMatrixAgentAttribution(
+  target: AttributionRuntime,
+  mxids: readonly string[],
+  bridge: MatrixAgentAttributionBridge | undefined
+): () => void {
+  const homeserver = matrixAgentServerName(target.owner)
+
+  if (!homeserver) {
+    return () => {}
+  }
+
+  const uniqueEligible: string[] = []
+  const seen = new Set<string>()
+
+  for (const mxid of mxids) {
+    if (mxid && !seen.has(mxid) && isQueryEligibleAgentMxid(mxid, homeserver)) {
+      seen.add(mxid)
+      uniqueEligible.push(mxid)
+    }
+  }
+
+  if (uniqueEligible.length === 0) {
+    return () => {}
+  }
+
+  const subscription: AttributionSubscription = { mxids: uniqueEligible, bridge }
+  target.subscriptions.add(subscription)
+  scheduleExpirySweep(target)
+
+  return () => {
+    target.subscriptions.delete(subscription)
+
+    if (runtime === target) {
+      scheduleExpirySweep(target)
+    }
+  }
 }
 
 function setEntriesForGeneration(
@@ -198,6 +391,8 @@ function setEntriesForGeneration(
     ...current,
     entries: { ...current.entries, ...updates }
   })
+
+  scheduleExpirySweep(runtime)
 }
 
 async function fetchChunk(
@@ -224,8 +419,17 @@ async function fetchChunk(
         const verified = Object.hasOwn(result.agents, mxid) ? result.agents[mxid] : undefined
 
         updates[mxid] = verified
-          ? { status: 'verified', data: verified, fetchedAt: now }
-          : { status: 'unverified', fetchedAt: now }
+          ? {
+              status: 'verified',
+              data: verified,
+              fetchedAt: now,
+              expiresAt: now + AGENT_ATTRIBUTION_VERIFIED_TTL_MS
+            }
+          : {
+              status: 'unverified',
+              fetchedAt: now,
+              expiresAt: now + AGENT_ATTRIBUTION_UNVERIFIED_TTL_MS
+            }
       }
 
       setEntriesForGeneration(generation, updates)
@@ -325,6 +529,7 @@ export function requestMatrixAgentAttributionLookup(
     bridge?: MatrixAgentAttributionBridge
     force?: boolean
     immediate?: boolean
+    bypassDebounce?: boolean
   }
 ): void {
   const target = syncWithHandleAccount()
@@ -389,6 +594,14 @@ export function requestMatrixAgentAttributionLookup(
     return
   }
 
+  if (options?.bypassDebounce) {
+    clearTimeout(target.timer)
+    target.timer = undefined
+    flushQueue(target, bridge)
+
+    return
+  }
+
   if (target.timer === undefined) {
     const waitMs = Math.max(AGENT_ATTRIBUTION_DEBOUNCE_MS, target.blockedUntil - now)
     target.timer = setTimeout(() => {
@@ -406,7 +619,7 @@ export function retryMatrixAgentAttribution(
   requestMatrixAgentAttributionLookup([mxid], { bridge, force: true, immediate: true })
 }
 
-/** Reads the current generation's attribution entry for one MXID. */
+/** Reads the current generation's attribution entry for one MXID, enforcing verified TTL fail-closed. */
 export function getMatrixAgentAttributionEntry(
   mxid: string | undefined
 ): MatrixAgentAttributionEntry | undefined {
@@ -415,8 +628,9 @@ export function getMatrixAgentAttributionEntry(
   }
 
   const state = $matrixAgentAttribution.get()
+  const entry = Object.hasOwn(state.entries, mxid) ? state.entries[mxid] : undefined
 
-  return Object.hasOwn(state.entries, mxid) ? state.entries[mxid] : undefined
+  return readActiveEntry(entry, nowProvider())
 }
 
 export interface UseMatrixAgentAttributionResult {
@@ -428,7 +642,8 @@ export interface UseMatrixAgentAttributionResult {
 /**
  * React hook for Requests inbox rows, Safe Invite Preview, and direct room headers.
  * Binds the store to `snapshot.identity`, schedules debounced batch lookups for unseen
- * same-homeserver `@agent-<20hex>:<host>` MXIDs, and exposes `{ get, retry, entries }`.
+ * same-homeserver `@agent-<20hex>:<host>` MXIDs, enforces the 5-minute verified TTL
+ * fail-closed with a single coalesced expiry timer while mounted, and exposes `{ get, retry, entries }`.
  */
 export function useMatrixAgentAttribution(
   snapshot: Pick<MatrixSnapshot, 'identity' | 'state'> & Partial<Pick<MatrixSnapshot, 'domainEnabled'>>,
@@ -442,31 +657,78 @@ export function useMatrixAgentAttribution(
   const mxidsKey = useMemo(() => mxids.filter(Boolean).join('\u0000'), [mxids])
 
   useEffect(() => {
-    if (snapshot.identity) {
-      bindMatrixAgentAttributionOwner(snapshot.identity)
+    if (ownerUserId) {
+      bindMatrixAgentAttributionOwner({ userId: ownerUserId, deviceId: ownerDeviceId })
     } else if (snapshot.state === 'signed_out') {
       bindMatrixAgentAttributionOwner(null)
     }
-  }, [ownerDeviceId, ownerUserId, snapshot.identity, snapshot.state])
+  }, [ownerDeviceId, ownerUserId, snapshot.state])
 
   useEffect(() => {
-    if (!ownerUserId || !domainEnabled) {
+    if (
+      !ownerUserId ||
+      !domainEnabled ||
+      storeState.owner !== ownerUserId ||
+      storeState.deviceId !== ownerDeviceId
+    ) {
       return
     }
 
     const list = mxidsKey ? mxidsKey.split('\u0000') : []
 
-    if (list.length > 0) {
-      requestMatrixAgentAttributionLookup(list, { bridge })
+    if (list.length === 0) {
+      return
     }
-  }, [bridge, domainEnabled, mxidsKey, ownerDeviceId, ownerUserId])
+
+    const target = syncWithHandleAccount()
+
+    if (target.generation !== storeState.generation) {
+      return
+    }
+
+    requestMatrixAgentAttributionLookup(list, { bridge })
+
+    return subscribeMatrixAgentAttribution(target, list, bridge)
+  }, [
+    bridge,
+    domainEnabled,
+    mxidsKey,
+    ownerDeviceId,
+    ownerUserId,
+    storeState.deviceId,
+    storeState.generation,
+    storeState.owner
+  ])
 
   const entries = useMemo<Readonly<Record<string, MatrixAgentAttributionEntry>>>(() => {
     if (!ownerUserId || storeState.owner !== ownerUserId || storeState.deviceId !== ownerDeviceId) {
       return {}
     }
 
-    return storeState.entries
+    const now = nowProvider()
+    let hasExpired = false
+
+    for (const entry of Object.values(storeState.entries)) {
+      if (isExpiredVerifiedEntry(entry, now)) {
+        hasExpired = true
+
+        break
+      }
+    }
+
+    if (!hasExpired) {
+      return storeState.entries
+    }
+
+    const active: Record<string, MatrixAgentAttributionEntry> = {}
+
+    for (const [mxid, entry] of Object.entries(storeState.entries)) {
+      if (!isExpiredVerifiedEntry(entry, now)) {
+        active[mxid] = entry
+      }
+    }
+
+    return active
   }, [ownerDeviceId, ownerUserId, storeState.deviceId, storeState.entries, storeState.owner])
 
   const get = useCallback(
@@ -475,7 +737,9 @@ export function useMatrixAgentAttribution(
         return undefined
       }
 
-      return Object.hasOwn(entries, mxid) ? entries[mxid] : undefined
+      const entry = Object.hasOwn(entries, mxid) ? entries[mxid] : undefined
+
+      return readActiveEntry(entry, nowProvider())
     },
     [entries]
   )

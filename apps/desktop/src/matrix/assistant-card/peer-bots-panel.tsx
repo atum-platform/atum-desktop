@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useCallback, useEffect, useId, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import { AtumSegmented } from '@/components/ui/atum-segmented'
 import { Button } from '@/components/ui/button'
@@ -28,6 +28,7 @@ import { type BotCommsCopy, useBotCommsCopy } from '../bot-comms-copy'
 import {
   $matrixPeerBots,
   bindMatrixPeerBotsOwner,
+  findPendingPeerBotInvite,
   loadMatrixPeerBots,
   useMatrixPeerBots,
   type UseMatrixPeerBotsResult,
@@ -80,9 +81,14 @@ export function PeerBotsRow({
   const copy = useBotCommsCopy()
   const peer = useMatrixPeerBots(snapshot, agent.assistantId)
   const [open, setOpen] = useState(false)
+  const wasOpenedRef = useRef(false)
   const status = peer.list.status
   const live = peer.rooms.filter(room => room.state !== 'revoked').length
   const incoming = peer.grouped.pendingIncoming.length
+
+  useEffect(() => {
+    wasOpenedRef.current = false
+  }, [agent.assistantId])
 
   const value =
     status === 'disabled'
@@ -101,7 +107,21 @@ export function PeerBotsRow({
         aria-expanded={open}
         className="atum-settings-row atum-settings-link"
         data-assistant-card-peer-bots
-        onClick={() => setOpen(current => !current)}
+        onClick={() => {
+          setOpen(current => {
+            const next = !current
+
+            if (next && wasOpenedRef.current) {
+              void peer.reload({ background: true })
+            }
+
+            if (next) {
+              wasOpenedRef.current = true
+            }
+
+            return next
+          })
+        }}
         type="button"
       >
         <RowGlyph icon={Messages} />
@@ -750,13 +770,26 @@ export function PeerBotRevokeDialog({
 }
 
 /**
- * The Safe Invite Preview asks each of the owner's cloud assistants' bot-to-bot lists once, so an
- * invitation from a friend's assistant can say "this is a bot-to-bot request" right where it is
- * answered. Only for an assistant inviter on this server; a list already read is not read again.
+ * Bounded follow-up delays (~400ms and ~1200ms total) for Safe Invite Preview when a Matrix
+ * invitation arrives slightly before the platform commits the matching peer-bot proposal row.
  */
-export function usePeerBotInviteDiscovery(snapshot: MatrixSnapshot, inviterId: string | undefined): void {
+export const PEER_BOT_INVITE_RETRY_DELAYS_MS = [400, 800] as const
+
+/**
+ * The Safe Invite Preview revalidates each of the owner's cloud assistants' bot-to-bot lists
+ * whenever a new eligible invite room opens (or the owner's agents/account change), so an
+ * invitation from a friend's assistant surfaces bot-to-bot consent controls even after an earlier
+ * empty list load. When the first lookup misses due to invite-before-commit ordering, it schedules
+ * bounded cancellable follow-up revalidations (~400ms and ~1200ms).
+ */
+export function usePeerBotInviteDiscovery(
+  snapshot: MatrixSnapshot,
+  inviterId: string | undefined,
+  roomId?: string
+): void {
   const store = useStore($matrixPeerBots)
-  const owner = snapshot.identity?.userId ?? ''
+  const ownerUserId = snapshot.identity?.userId ?? ''
+  const ownerDeviceId = snapshot.identity?.deviceId ?? ''
   const eligible = attributionEligible(snapshot, inviterId)
   const domainEnabled = snapshot.domainEnabled !== false
 
@@ -767,22 +800,97 @@ export function usePeerBotInviteDiscovery(snapshot: MatrixSnapshot, inviterId: s
   const idsKey = assistantIds.join(',')
 
   useEffect(() => {
-    if (!eligible || !owner || !domainEnabled || !idsKey || !window.atumMatrix?.peerBots) {
+    if (ownerUserId) {
+      bindMatrixPeerBotsOwner({ userId: ownerUserId, deviceId: ownerDeviceId })
+    } else if (snapshot.state === 'signed_out') {
+      bindMatrixPeerBotsOwner(null)
+    }
+  }, [ownerDeviceId, ownerUserId, snapshot.state])
+
+  useEffect(() => {
+    if (
+      !eligible ||
+      !ownerUserId ||
+      !domainEnabled ||
+      !idsKey ||
+      !window.atumMatrix?.peerBots ||
+      store.owner !== ownerUserId ||
+      store.deviceId !== ownerDeviceId
+    ) {
       return
     }
 
-    bindMatrixPeerBotsOwner(snapshot.identity)
-    const state = $matrixPeerBots.get()
+    const generation = store.generation
+    const ids = idsKey.split(',')
+    let cancelled = false
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
 
-    for (const id of idsKey.split(',')) {
-      const status = state.byAssistant[id]?.list.status ?? 'idle'
-
-      if (status === 'idle') {
-        void loadMatrixPeerBots(id)
+    const clearRetryTimer = () => {
+      if (retryTimer !== undefined) {
+        clearTimeout(retryTimer)
+        retryTimer = undefined
       }
     }
-    // `store` re-runs this after an account switch wipes the lists.
-  }, [domainEnabled, eligible, idsKey, owner, snapshot.identity, store.generation])
+
+    const isStillCurrent = (): boolean => !cancelled && $matrixPeerBots.get().generation === generation
+
+    const unsubscribe = $matrixPeerBots.listen(nextState => {
+      if (nextState.generation !== generation) {
+        cancelled = true
+        clearRetryTimer()
+      } else if (roomId && findPendingPeerBotInvite(roomId)) {
+        clearRetryTimer()
+      }
+    })
+
+    const runWave = async (attempt: number): Promise<void> => {
+      if (!isStillCurrent()) {
+        return
+      }
+
+      if (attempt > 0 && roomId && findPendingPeerBotInvite(roomId)) {
+        return
+      }
+
+      const settled = await Promise.allSettled(ids.map(id => loadMatrixPeerBots(id, undefined, { background: true })))
+
+      if (!isStillCurrent()) {
+        return
+      }
+
+      if (!roomId || findPendingPeerBotInvite(roomId)) {
+        return
+      }
+
+      const results = settled.map(entry => (entry.status === 'fulfilled' ? entry.value : undefined))
+      const allDisabled = results.length > 0 && results.every(result => result && !result.ok && result.code === 'disabled')
+      const anyRateLimited = results.some(result => result && !result.ok && result.code === 'rate_limited')
+
+      if (allDisabled || anyRateLimited) {
+        return
+      }
+
+      const nextDelayMs = PEER_BOT_INVITE_RETRY_DELAYS_MS[attempt]
+
+      if (nextDelayMs === undefined) {
+        return
+      }
+
+      clearRetryTimer()
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined
+        void runWave(attempt + 1)
+      }, nextDelayMs)
+    }
+
+    void runWave(0)
+
+    return () => {
+      cancelled = true
+      clearRetryTimer()
+      unsubscribe()
+    }
+  }, [domainEnabled, eligible, idsKey, ownerDeviceId, ownerUserId, roomId, store.deviceId, store.generation, store.owner])
 }
 
 /**
@@ -792,7 +900,7 @@ export function usePeerBotInviteDiscovery(snapshot: MatrixSnapshot, inviterId: s
  */
 export function PendingPeerBotInviteBanner({ room, snapshot }: { room: MatrixRoom; snapshot: MatrixSnapshot }) {
   const copy = useBotCommsCopy()
-  usePeerBotInviteDiscovery(snapshot, room.inviterId)
+  usePeerBotInviteDiscovery(snapshot, room.inviterId, room.id)
   const match = usePendingPeerBotInvite(snapshot, room.id)
 
   if (!match) {
@@ -813,7 +921,7 @@ function PendingPeerBotInviteCard({
   peerRoom: MatrixPeerBotRoom
   snapshot: MatrixSnapshot
 }) {
-  const peer = useMatrixPeerBots(snapshot, assistantId)
+  const peer = useMatrixPeerBots(snapshot, assistantId, undefined, { revalidateOnMount: false })
   const [dialog, setDialog] = useState<'accept' | 'decline'>()
   const agent = (snapshot.agents ?? []).find(each => each.assistantId === assistantId)
   const assistantName = agent?.name?.trim() || copy.yourAssistant

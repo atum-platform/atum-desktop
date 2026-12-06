@@ -263,4 +263,49 @@ describe('peer-bots-store (MSG-SLICE-5)', () => {
     expect($matrixPeerBots.get().owner).toBe(OTHER_OWNER.userId)
     expect($matrixPeerBots.get().byAssistant).toEqual({})
   })
+
+  it('keeps cached ready rooms visible during background revalidation and dedupes concurrent requests per agent', async () => {
+    let resolveRefresh!: (response: MatrixPeerBotResponse) => void
+
+    const request = vi
+      .fn<MatrixPeerBotBridge['request']>()
+      .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [outgoingPendingRoom] } })
+      .mockImplementationOnce(
+        () =>
+          new Promise<MatrixPeerBotResponse>(resolve => {
+            resolveRefresh = resolve
+          })
+      )
+
+    const bridge: MatrixPeerBotBridge = { request }
+    bindMatrixPeerBotsOwner(OWNER)
+
+    await loadMatrixPeerBots(ASSISTANT_ID, bridge)
+    expect($matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list).toMatchObject({
+      status: 'ready',
+      rooms: [outgoingPendingRoom]
+    })
+
+    // Background revalidation keeps existing ready rooms visible and dedupes concurrent calls
+    const first = loadMatrixPeerBots(ASSISTANT_ID, bridge, { background: true })
+    const second = loadMatrixPeerBots(ASSISTANT_ID, bridge, { background: true })
+
+    expect(request).toHaveBeenCalledTimes(2)
+    expect($matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list).toMatchObject({
+      status: 'ready',
+      rooms: [outgoingPendingRoom]
+    })
+
+    resolveRefresh({ ok: true, value: { kind: 'list', rooms: [incomingPendingRoom, outgoingPendingRoom] } })
+    await Promise.all([first, second])
+
+    expect($matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list).toMatchObject({
+      status: 'ready',
+      rooms: [incomingPendingRoom, outgoingPendingRoom]
+    })
+    expect(findPendingPeerBotInvite('!incoming:atum.test')).toEqual({
+      assistantId: ASSISTANT_ID,
+      room: incomingPendingRoom
+    })
+  })
 })

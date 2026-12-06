@@ -250,7 +250,7 @@ function applyRevokedRoom(
 export async function loadMatrixPeerBots(
   assistantId: string,
   bridge?: MatrixPeerBotBridge,
-  options?: { preserveReadyOnError?: boolean }
+  options?: { preserveReadyOnError?: boolean; background?: boolean }
 ): Promise<MatrixPeerBotResponse> {
   const state = syncWithHandleAccount()
   const resolvedBridge = bridge ?? defaultBridge()
@@ -276,7 +276,11 @@ export async function loadMatrixPeerBots(
   const prevRooms = existingRoomsOf(prevList)
   const prevGrouped = prevRooms ? groupPeerBotRooms(prevRooms) : undefined
 
-  if (!options?.preserveReadyOnError) {
+  const keepExistingWhileLoading =
+    (options?.background || options?.preserveReadyOnError) &&
+    (prevList.status === 'ready' || prevList.status === 'disabled')
+
+  if (!keepExistingWhileLoading) {
     updateSlice(generation, assistantId, slice => ({
       ...slice,
       list: {
@@ -895,7 +899,7 @@ export interface UseMatrixPeerBotsResult {
   isEmpty: boolean
   proposeState: PeerBotMutationState
   roomActions: Readonly<Record<string, PeerBotMutationState>>
-  reload(): Promise<MatrixPeerBotResponse>
+  reload(options?: { background?: boolean }): Promise<MatrixPeerBotResponse>
   propose(
     input: Omit<Extract<MatrixPeerBotRequest, { action: 'propose' }>, 'action' | 'assistantId'>
   ): Promise<MatrixPeerBotResponse>
@@ -911,25 +915,28 @@ export interface UseMatrixPeerBotsResult {
 
 /**
  * React hook for `AssistantCard` Bot-to-bot chats row & panel.
- * Binds owner generation, auto-loads when idle, and exposes grouped rooms + locked mutations.
+ * Binds owner generation, revalidates on mount/agent/generation change (preserving cached rows
+ * without flashing blank), and exposes grouped rooms + locked mutations.
  */
 export function useMatrixPeerBots(
   snapshot: Pick<MatrixSnapshot, 'identity' | 'state'> & Partial<Pick<MatrixSnapshot, 'domainEnabled'>>,
   assistantId: string | undefined,
-  bridge?: MatrixPeerBotBridge
+  bridge?: MatrixPeerBotBridge,
+  options?: { revalidateOnMount?: boolean }
 ): UseMatrixPeerBotsResult {
   const storeState = useStore($matrixPeerBots)
   const ownerUserId = snapshot.identity?.userId ?? ''
   const ownerDeviceId = snapshot.identity?.deviceId ?? ''
   const domainEnabled = snapshot.domainEnabled !== false
+  const revalidateOnMount = options?.revalidateOnMount !== false
 
   useEffect(() => {
-    if (snapshot.identity) {
-      bindMatrixPeerBotsOwner(snapshot.identity)
+    if (ownerUserId) {
+      bindMatrixPeerBotsOwner({ userId: ownerUserId, deviceId: ownerDeviceId })
     } else if (snapshot.state === 'signed_out') {
       bindMatrixPeerBotsOwner(null)
     }
-  }, [ownerDeviceId, ownerUserId, snapshot.identity, snapshot.state])
+  }, [ownerDeviceId, ownerUserId, snapshot.state])
 
   const slice = useMemo<AssistantPeerBotsSlice>(() => {
     if (
@@ -945,14 +952,32 @@ export function useMatrixPeerBots(
   }, [assistantId, ownerDeviceId, ownerUserId, storeState])
 
   useEffect(() => {
-    if (!assistantId || !ownerUserId || !domainEnabled) {
+    if (
+      !assistantId ||
+      !ownerUserId ||
+      !domainEnabled ||
+      storeState.owner !== ownerUserId ||
+      storeState.deviceId !== ownerDeviceId
+    ) {
       return
     }
 
-    if (slice.list.status === 'idle') {
+    if (revalidateOnMount) {
+      void loadMatrixPeerBots(assistantId, bridge, { background: true })
+    } else if (sliceFor($matrixPeerBots.get(), assistantId).list.status === 'idle') {
       void loadMatrixPeerBots(assistantId, bridge)
     }
-  }, [assistantId, bridge, domainEnabled, ownerDeviceId, ownerUserId, slice.list.status])
+  }, [
+    assistantId,
+    bridge,
+    domainEnabled,
+    ownerDeviceId,
+    ownerUserId,
+    revalidateOnMount,
+    storeState.deviceId,
+    storeState.generation,
+    storeState.owner
+  ])
 
   const rooms = useMemo<readonly MatrixPeerBotRoom[]>(() => {
     return existingRoomsOf(slice.list) ?? []
@@ -972,13 +997,16 @@ export function useMatrixPeerBots(
 
   const isEmpty = slice.list.status === 'ready' && slice.list.rooms.length === 0
 
-  const reload = useCallback((): Promise<MatrixPeerBotResponse> => {
-    if (!assistantId) {
-      return Promise.resolve({ ok: false, code: 'invalid' })
-    }
+  const reload = useCallback(
+    (reloadOptions?: { background?: boolean }): Promise<MatrixPeerBotResponse> => {
+      if (!assistantId) {
+        return Promise.resolve({ ok: false, code: 'invalid' })
+      }
 
-    return loadMatrixPeerBots(assistantId, bridge)
-  }, [assistantId, bridge])
+      return loadMatrixPeerBots(assistantId, bridge, reloadOptions)
+    },
+    [assistantId, bridge]
+  )
 
   const propose = useCallback(
     (

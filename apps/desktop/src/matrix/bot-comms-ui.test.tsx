@@ -1,17 +1,30 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 
 import type { MatrixAgentView, MatrixRoom, MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
-import type { MatrixAgentAttributionBridge, MatrixVerifiedAgentAttribution } from '../../shared/matrix-agent-attribution'
+import type {
+  MatrixAgentAttributionBridge,
+  MatrixAgentAttributionResult,
+  MatrixVerifiedAgentAttribution
+} from '../../shared/matrix-agent-attribution'
 import type { MatrixGuestContact, MatrixGuestIntroBridge } from '../../shared/matrix-guest-intro'
-import type { MatrixPeerBotBridge, MatrixPeerBotRequest, MatrixPeerBotRoom } from '../../shared/matrix-peer-bots'
+import type {
+  MatrixPeerBotBridge,
+  MatrixPeerBotRequest,
+  MatrixPeerBotResponse,
+  MatrixPeerBotRoom
+} from '../../shared/matrix-peer-bots'
 
-import { resetMatrixAgentAttributionStoreForTest } from './agent-attribution-store'
+import {
+  AGENT_ATTRIBUTION_DEBOUNCE_MS,
+  AGENT_ATTRIBUTION_VERIFIED_TTL_MS,
+  resetMatrixAgentAttributionStoreForTest
+} from './agent-attribution-store'
 import { GuestIntroRow } from './assistant-card/guest-intro-dialog'
-import { PeerBotsRow } from './assistant-card/peer-bots-panel'
+import { PEER_BOT_INVITE_RETRY_DELAYS_MS, PeerBotsRow } from './assistant-card/peer-bots-panel'
 import { botCommsCopies } from './bot-comms-copy'
 import { ConversationMembership } from './conversation-controls'
 import { resetMatrixGuestIntroStoreForTest } from './guest-intro-store'
@@ -364,9 +377,171 @@ describe('Safe Invite Preview', () => {
     // The Matrix invitation's own answers are untouched.
     expect(screen.getByRole('button', { name: 'Accept invitation' })).toBeTruthy()
   })
+
+  it('revalidates after an earlier empty list load and surfaces a newly arriving peer-bot proposal', async () => {
+    const request = vi
+      .fn<MatrixPeerBotBridge['request']>()
+      .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [] } })
+      .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [pendingIncoming] } })
+
+    bridges({ peerBots: { request } })
+    const snapshot = baseSnapshot()
+    const earlierInvite: MatrixRoom = { ...invite, id: '!earlier:atum.test' }
+    const view = show(<ConversationMembership room={earlierInvite} snapshot={snapshot} />)
+
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+    expect(view.container.querySelector('[data-peer-bot-invite]')).toBeNull()
+
+    // A later incoming peer-bot invite opens in Safe Invite Preview after the empty cache was loaded.
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ConversationMembership room={invite} snapshot={snapshot} />
+      </I18nProvider>
+    )
+
+    const banner = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-peer-bot-invite="!peer:atum.test"]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(within(banner).getByRole('button', { name: 'Review & accept' })).toBeTruthy()
+    expect(within(banner).getByRole('button', { name: 'Decline' })).toBeTruthy()
+  })
+
+  it('recovers from the invite-before-commit race via bounded follow-up revalidation and cancels timers on unmount or room change', async () => {
+    vi.useFakeTimers()
+
+    try {
+      // 1) First lookup misses (invite arrived before DB commit); 400ms follow-up finds the proposal.
+      const raceRequest = vi
+        .fn<MatrixPeerBotBridge['request']>()
+        .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [] } })
+        .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [pendingIncoming] } })
+
+      bridges({ peerBots: { request: raceRequest } })
+      const snapshot = baseSnapshot()
+      const view = show(<ConversationMembership room={invite} snapshot={snapshot} />)
+
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(raceRequest).toHaveBeenCalledTimes(1)
+      expect(view.container.querySelector('[data-peer-bot-invite="!peer:atum.test"]')).toBeNull()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PEER_BOT_INVITE_RETRY_DELAYS_MS[0])
+      })
+
+      expect(raceRequest).toHaveBeenCalledTimes(2)
+      const banner = view.container.querySelector<HTMLElement>('[data-peer-bot-invite="!peer:atum.test"]')
+      expect(banner).toBeTruthy()
+      expect(within(banner!).getByRole('button', { name: 'Review & accept' })).toBeTruthy()
+      expect(within(banner!).getByRole('button', { name: 'Decline' })).toBeTruthy()
+
+      // Once matched, no further follow-up polling fires.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000)
+      })
+      expect(raceRequest).toHaveBeenCalledTimes(2)
+      view.unmount()
+
+      // 2) Unmounting while a follow-up timer is armed cancels the timer cleanly.
+      resetMatrixPeerBotsStoreForTest()
+
+      const unmountRequest = vi.fn<MatrixPeerBotBridge['request']>(async () => ({
+        ok: true,
+        value: { kind: 'list', rooms: [] }
+      }))
+
+      bridges({ peerBots: { request: unmountRequest } })
+
+      const unmountView = show(
+        <ConversationMembership room={{ ...invite, id: '!unmount-race:atum.test' }} snapshot={snapshot} />
+      )
+
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      expect(unmountRequest).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(1)
+
+      unmountView.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000)
+      })
+      expect(unmountRequest).toHaveBeenCalledTimes(1)
+
+      // 3) Switching rooms cancels prior room retries, and non-peer-bot invites stop after bounded retries.
+      resetMatrixPeerBotsStoreForTest()
+
+      const switchRequest = vi
+        .fn<MatrixPeerBotBridge['request']>()
+        .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [] } })
+        .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [] } })
+        .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [] } })
+        .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [] } })
+
+      bridges({ peerBots: { request: switchRequest } })
+
+      const switchView = show(
+        <ConversationMembership room={{ ...invite, id: '!first-empty:atum.test' }} snapshot={snapshot} />
+      )
+
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(switchRequest).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(1)
+
+      // Switch to a different invite room before the 400ms timer fires.
+      switchView.rerender(
+        <I18nProvider configClient={null} initialLocale="en">
+          <ConversationMembership room={{ ...invite, id: '!second-empty:atum.test' }} snapshot={snapshot} />
+        </I18nProvider>
+      )
+
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(switchRequest).toHaveBeenCalledTimes(2)
+
+      // Second room runs at most its 2 bounded retries (400ms + 800ms) and then stops cleanly.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(PEER_BOT_INVITE_RETRY_DELAYS_MS[0] + PEER_BOT_INVITE_RETRY_DELAYS_MS[1] + 5_000)
+      })
+      expect(switchRequest).toHaveBeenCalledTimes(4)
+      expect(vi.getTimerCount()).toBe(0)
+      switchView.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('a direct chat with a friend’s assistant', () => {
+  const directRoom: MatrixRoom = {
+    id: '!pip:atum.test',
+    name: 'Pip',
+    membership: 'join',
+    encrypted: false,
+    direct: true,
+    participants: [
+      { userId: OWNER, membership: 'join' },
+      { userId: FRIEND_AGENT, membership: 'join' }
+    ]
+  }
+
   it('says whose it is in the header only once verified', async () => {
     const lookup = vi.fn<MatrixAgentAttributionBridge['lookup']>(async () => ({
       ok: true,
@@ -375,21 +550,160 @@ describe('a direct chat with a friend’s assistant', () => {
 
     bridges({ agentAttribution: { lookup } })
 
-    const room: MatrixRoom = {
-      id: '!pip:atum.test',
-      name: 'Pip',
-      membership: 'join',
-      encrypted: false,
-      direct: true,
-      participants: [
-        { userId: OWNER, membership: 'join' },
-        { userId: FRIEND_AGENT, membership: 'join' }
-      ]
-    }
-
-    const view = show(<MatrixDirectAssistantAttribution room={room} snapshot={baseSnapshot()} />)
+    const view = show(<MatrixDirectAssistantAttribution room={directRoom} snapshot={baseSnapshot()} />)
 
     await waitFor(() => expect(view.container.querySelector('[data-matrix-header-verified-assistant]')?.textContent).toBe('Bob’s assistant'))
+  })
+
+  it('automatically expires a verified owner badge at the 5-minute TTL, revalidates without user interaction, and stays hidden on revocation', async () => {
+    vi.useFakeTimers()
+
+    try {
+      let resolveRevalidation!: (result: MatrixAgentAttributionResult) => void
+
+      const lookup = vi
+        .fn<MatrixAgentAttributionBridge['lookup']>()
+        .mockResolvedValueOnce({ ok: true, agents: { [FRIEND_AGENT]: bobsAssistant } })
+        .mockImplementationOnce(
+          () =>
+            new Promise<MatrixAgentAttributionResult>(resolve => {
+              resolveRevalidation = resolve
+            })
+        )
+
+      bridges({ agentAttribution: { lookup } })
+      const view = show(<MatrixDirectAssistantAttribution room={directRoom} snapshot={baseSnapshot()} />)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ATTRIBUTION_DEBOUNCE_MS)
+      })
+
+      expect(view.container.querySelector('[data-matrix-header-verified-assistant]')?.textContent).toBe('Bob’s assistant')
+      expect(lookup).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(1)
+
+      // 1 ms before the 5-minute trust window ends, badge is still valid and no revalidation has fired.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ATTRIBUTION_VERIFIED_TTL_MS - 1)
+      })
+      expect(view.container.querySelector('[data-matrix-header-verified-assistant]')?.textContent).toBe('Bob’s assistant')
+      expect(lookup).toHaveBeenCalledTimes(1)
+
+      // Crossing the 5-minute boundary immediately drops the badge fail-closed and triggers revalidation.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      expect(view.container.querySelector('[data-matrix-header-verified-assistant]')).toBeNull()
+      expect(lookup).toHaveBeenCalledTimes(2)
+
+      // Revalidation reports the relationship was revoked (unverified): badge does not return.
+      await act(async () => {
+        resolveRevalidation({ ok: true, agents: {} })
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(view.container.querySelector('[data-matrix-header-verified-assistant]')).toBeNull()
+      expect(vi.getTimerCount()).toBe(0)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ATTRIBUTION_VERIFIED_TTL_MS)
+      })
+      expect(lookup).toHaveBeenCalledTimes(2)
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the verified badge cleared when TTL revalidation fails', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const invite: MatrixRoom = {
+        id: '!peer:atum.test',
+        name: 'Plans',
+        membership: 'invite',
+        encrypted: false,
+        inviterId: FRIEND_AGENT,
+        inviterName: 'Pip'
+      }
+
+      const lookup = vi
+        .fn<MatrixAgentAttributionBridge['lookup']>()
+        .mockResolvedValueOnce({ ok: true, agents: { [FRIEND_AGENT]: bobsAssistant } })
+        .mockResolvedValueOnce({ ok: false, code: 'unavailable' })
+
+      bridges({ agentAttribution: { lookup } })
+      const view = show(<ConversationMembership room={invite} snapshot={baseSnapshot()} />)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ATTRIBUTION_DEBOUNCE_MS)
+      })
+      expect(view.container.querySelector('[data-invite-attribution="verified"]')).toBeTruthy()
+      expect(lookup).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ATTRIBUTION_VERIFIED_TTL_MS)
+      })
+      expect(lookup).toHaveBeenCalledTimes(2)
+      expect(view.container.querySelector('[data-verified-assistant="true"]')).toBeNull()
+      expect(view.container.querySelector('[data-invite-attribution-error]')).toBeTruthy()
+      expect(vi.getTimerCount()).toBe(0)
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('coalesces expiry timers across mounted consumers and cleans up all timers on unmount', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const lookup = vi.fn<MatrixAgentAttributionBridge['lookup']>(async () => ({
+        ok: true,
+        agents: {
+          [FRIEND_AGENT]: bobsAssistant,
+          [SPOOF_AGENT]: { ...bobsAssistant, ownerDisplayName: 'Carol', ownerMxid: '@carol:atum.test' }
+        }
+      }))
+
+      bridges({ agentAttribution: { lookup } })
+      const snapshot = baseSnapshot()
+
+      const secondRoom: MatrixRoom = {
+        ...directRoom,
+        id: '!carol-bot:atum.test',
+        participants: [
+          { userId: OWNER, membership: 'join' },
+          { userId: SPOOF_AGENT, membership: 'join' }
+        ]
+      }
+
+      const first = show(<MatrixDirectAssistantAttribution room={directRoom} snapshot={snapshot} />)
+      const second = show(<MatrixDirectAssistantAttribution room={secondRoom} snapshot={snapshot} />)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ATTRIBUTION_DEBOUNCE_MS)
+      })
+
+      expect(first.container.querySelector('[data-matrix-header-verified-assistant]')).toBeTruthy()
+      expect(second.container.querySelector('[data-matrix-header-verified-assistant]')).toBeTruthy()
+      // One single coalesced timer covers both mounted consumers.
+      expect(vi.getTimerCount()).toBe(1)
+
+      first.unmount()
+      expect(vi.getTimerCount()).toBe(1)
+
+      second.unmount()
+      expect(vi.getTimerCount()).toBe(0)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(AGENT_ATTRIBUTION_VERIFIED_TTL_MS * 2)
+      })
+      expect(lookup).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -644,6 +958,54 @@ describe('Bot-to-bot chats', () => {
         expect.anything()
       )
     )
+  })
+
+  it('revalidates when reopened instead of serving a frozen empty cache, and keeps cached rooms visible while refreshing', async () => {
+    let resolveThird!: (response: MatrixPeerBotResponse) => void
+
+    const request = vi
+      .fn<MatrixPeerBotBridge['request']>()
+      .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [] } })
+      .mockResolvedValueOnce({ ok: true, value: { kind: 'list', rooms: [pendingIncoming] } })
+      .mockImplementationOnce(
+        () =>
+          new Promise<MatrixPeerBotResponse>(resolve => {
+            resolveThird = resolve
+          })
+      )
+
+    bridges({ peerBots: { request } })
+    const snapshot = baseSnapshot()
+
+    // First Assistant Card open caches an empty list.
+    const firstOpen = show(<PeerBotsRow agent={lan} name="Lan" snapshot={snapshot} />)
+    await waitFor(() => expect(firstOpen.container.querySelector('[data-peer-bots-value="ready"]')?.textContent).toBe('None yet'))
+    expect(request).toHaveBeenCalledTimes(1)
+    firstOpen.unmount()
+
+    // Reopening Assistant Card revalidates and surfaces the newly arrived proposal.
+    const reopened = show(<PeerBotsRow agent={lan} name="Lan" snapshot={snapshot} />)
+    await waitFor(() => expect(reopened.container.querySelector('[data-peer-bots-value="ready"]')?.textContent).toBe('1 chat'))
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(reopened.container.querySelector('[data-peer-bots-attention]')).toBeTruthy()
+
+    openRow()
+    expect(reopened.container.querySelector('[data-peer-bot-room="!peer:atum.test"]')).toBeTruthy()
+
+    // Collapsing and re-expanding revalidates in the background while keeping cached rooms visible.
+    openRow()
+    openRow()
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+    expect(reopened.container.querySelector('[data-peer-bot-room="!peer:atum.test"]')).toBeTruthy()
+    expect(reopened.container.querySelector('[data-peer-bots-loading]')).toBeNull()
+
+    await act(async () => {
+      resolveThird({ ok: true, value: { kind: 'list', rooms: [pendingIncoming, active] } })
+      await Promise.resolve()
+    })
+
+    await waitFor(() => expect(reopened.container.querySelector('[data-peer-bot-room="!active:atum.test"]')).toBeTruthy())
+    expect(reopened.container.querySelector('[data-peer-bots-value="ready"]')?.textContent).toBe('2 chats')
   })
 })
 
