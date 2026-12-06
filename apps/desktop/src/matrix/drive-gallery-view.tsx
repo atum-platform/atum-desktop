@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import type { MatrixDriveBridge } from '../../shared/matrix-drive'
 
 import {
+  DRIVE_DROP_TARGET_CLASS,
   driveCommandKey,
   DriveItemMenu,
   DriveSyncBadge,
@@ -45,7 +46,8 @@ export function MatrixDriveGallery({
   onQuickLook,
   onNavigate,
   itemActions,
-  bridge
+  bridge,
+  dropTargetId
 }: MatrixDriveGalleryProps) {
   const copy = matrixDriveCopy[locale]
   const strip = useRef<HTMLDivElement>(null)
@@ -224,8 +226,10 @@ export function MatrixDriveGallery({
                 aria-selected={isSelected}
                 className={cn(
                   'ak-focusable relative grid size-[4.5rem] shrink-0 cursor-default place-items-center rounded-(--ak-r-md) select-none',
-                  isSelected && 'bg-(--ak-fill-selected)'
+                  isSelected && 'bg-(--ak-fill-selected)',
+                  row.kind === 'folder' && row.id === dropTargetId && DRIVE_DROP_TARGET_CLASS
                 )}
+                data-matrix-drive-drop-target={row.kind === 'folder' && row.id === dropTargetId ? '' : undefined}
                 data-matrix-drive-item={row.id}
                 data-matrix-drive-kind={row.kind}
                 onClick={() => onSelect(row.id)}

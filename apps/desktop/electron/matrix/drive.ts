@@ -17,6 +17,11 @@ import { cp, lstat, mkdir, readdir, realpath, writeFile } from 'node:fs/promises
 import { homedir } from 'node:os'
 import path from 'node:path'
 
+import {
+  MATRIX_DRIVE_UPLOAD_LIMITS,
+  type MatrixDriveUploadItem,
+  validDriveUploadSegment
+} from '../../shared/matrix-drive'
 import type {
   MatrixDriveIssue,
   MatrixDrivePreview,
@@ -52,6 +57,7 @@ import {
   matrixDriveRootEnrolled,
   openMatrixDriveMarker
 } from './drive-folder'
+import { executeNativeDriveImport } from './drive-import-native'
 import { searchDriveNames } from './drive-search'
 import { isDrivePathVisible } from './drive-visibility'
 
@@ -327,7 +333,21 @@ export class MatrixDrive {
   private offlineTimer?: ReturnType<typeof setTimeout>
   private problem?: MatrixDriveProblem
   private binding?: Binding
-  private folder = ''
+  private openFolder = ''
+  /** Opaque name for the open folder as the window sees it (`view.folderId`): a new one whenever the
+   * open folder changes, so a drop or paste read while the person moved on is refused, not misplaced. */
+  private folderToken = randomUUID()
+
+  private get folder(): string {
+    return this.openFolder
+  }
+
+  private set folder(folder: string) {
+    if (folder !== this.openFolder) {
+      this.openFolder = folder
+      this.folderToken = randomUUID()
+    }
+  }
   private rows = new Map<string, Row>()
   private searchRows = new Map<string, Row>()
   private searchRequest?: { id: string; controller: AbortController }
@@ -426,6 +446,9 @@ export class MatrixDrive {
       openPath(file: string): Promise<string>
       /** The folder panel's Share: the system share menu over a folder main resolved (never a window path). */
       shareFolder?(folder: string): void
+      /** The owned stdlib Python that runs the native fd-relative helper (drops and pastes); absent
+       * refuses them. */
+      python?(): string | undefined
       /** Native PDF views are main-owned and must end with their Drive lease. */
       closeNativePreview?(token: string): void
       changed(view: MatrixDriveView): void
@@ -1438,6 +1461,7 @@ export class MatrixDrive {
       rootLabel: this.binding ? path.basename(this.binding.root) : undefined,
       rootLocation: this.binding ? matrixDriveFolderLocation(this.binding.root) : undefined,
       folderLabel: this.folder ? path.basename(this.folder) : undefined,
+      folderId: localRoot ? this.folderToken : undefined,
       canGoBack: Boolean(this.folder),
       // The engine state is presentation-only here. A verified enrolled root remains a usable
       // local cache while its sync process reconnects, asks to sign in, or reports an error.
@@ -1576,8 +1600,9 @@ export class MatrixDrive {
         this.invalidateLocalRoot()
       } else {
         // Nothing was ever listed from this root, but a folder the person had stepped into must
-        // not outlive the root that held it: no stale label or Back button in the next view.
-        this.folder = ''
+        // not outlive the root that held it: no stale label, token, or Back button in the next view.
+        this.openFolder = ''
+        this.folderToken = randomUUID()
       }
 
       return undefined
@@ -1588,7 +1613,8 @@ export class MatrixDrive {
   private clearLocalBrowseState(): void {
     this.cancelSearch()
     this.listing++
-    this.folder = ''
+    this.openFolder = ''
+    this.folderToken = randomUUID()
     this.rows.clear()
     this.closePreviews()
     this.view = {
@@ -1598,6 +1624,7 @@ export class MatrixDrive {
       truncated: false,
       canGoBack: false
     }
+    delete this.view.folderId
     delete this.view.folderLabel
     delete this.view.listingStatus
     delete this.view.listedAt
@@ -1966,6 +1993,7 @@ export class MatrixDrive {
         rows: listingRows,
         truncated: visible.length > 500,
         folderLabel: this.folder ? path.basename(this.folder) : undefined,
+        folderId: this.folderToken,
         canGoBack: Boolean(this.folder)
       }
       this.options.changed(this.view)
@@ -3820,6 +3848,103 @@ export class MatrixDrive {
     return this.read()
   }
 
+  /** Dropped or pasted bytes, into the open folder (by the opaque `folderId` the window was showing when
+   * the drop or paste happened) or into one listed folder row (by its opaque id, as `enter`). The window
+   * names items only by plain segments. Main pins the destination by identity here, and the native
+   * helper writes every byte through a directory descriptor walked from the bound root without
+   * following a link: each dropped folder is created fresh, an existing nested folder counts only as
+   * a real folder, and every file is created exclusively under the next free name. Nothing is
+   * overwritten and no write leaves the pinned folder. Drive's sync takes it from there. */
+  async uploadItems(
+    value: unknown,
+    destination: { openFolderId: string } | { targetFolderId: string }
+  ): Promise<MatrixDriveView> {
+    this.activate()
+    const items = parseDriveUploadItems(value)
+    const python = this.options.python?.()
+    const target = this.importTarget()
+
+    if (!python || !target) {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    const folder =
+      'openFolderId' in destination
+        ? await this.openFolderPin(destination.openFolderId, target.root)
+        : this.folderRowPin(destination.targetFolderId, target.root)
+
+    const reply = await executeNativeDriveImport(
+      python,
+      {
+        mode: 'drop-place',
+        home: this.options.userData,
+        target,
+        drop: {
+          folder: folder.parts,
+          folderIdentity: folder.identity,
+          items: items.map(({ pathSegments, bytes }) => ({ pathSegments, size: bytes.byteLength }))
+        }
+      },
+      undefined,
+      () => {
+        const current = this.importTarget()
+
+        return Boolean(
+          current &&
+            current.root === target.root &&
+            current.dev === target.dev &&
+            current.ino === target.ino &&
+            current.ownerKey === target.ownerKey
+        )
+      },
+      undefined,
+      items.map(item => item.bytes)
+    )
+
+    if (reply.state === 'completed') {
+      return this.read()
+    }
+
+    // Some of the drop may already be written: list again, then say why the rest wasn't.
+    await this.read().catch(() => {})
+
+    throw new Error(reply.state === 'changed' ? 'matrix_drive_folder_changed' : 'matrix_drive_file_unavailable')
+  }
+
+  /** The open folder, only while it is still the one the window showed at the drop or paste: a person
+   * who moved to another folder meanwhile never has the files land there instead. */
+  private async openFolderPin(token: string, root: string): Promise<{ parts: string[]; identity: [number, number] }> {
+    if (token !== this.folderToken) {
+      throw new Error('matrix_drive_folder_changed')
+    }
+
+    const folder = this.folder
+
+    if (folder && !isDrivePathVisible(folder, true)) {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    const stat = await lstat(path.join(root, folder))
+
+    if (!stat.isDirectory() || token !== this.folderToken) {
+      throw new Error(token !== this.folderToken ? 'matrix_drive_folder_changed' : 'matrix_drive_file_unavailable')
+    }
+
+    return { parts: folder ? folder.split(path.sep) : [], identity: [stat.dev, stat.ino] }
+  }
+
+  /** A listed folder row, by its opaque id, as `enter` resolves it: real, visible and inside Drive's root. */
+  private folderRowPin(id: string, root: string): { parts: string[]; identity: [number, number] } {
+    const row = this.resolve(id)
+    const relative = path.relative(root, row.path)
+
+    if (row.kind !== 'folder' || !relative || !isDrivePathVisible(relative, true)) {
+      throw new Error('matrix_drive_file_unavailable')
+    }
+
+    return { parts: relative.split(path.sep), identity: [row.dev, row.ino] }
+  }
+
   /** Share from Drive's folder panel: the open folder, resolved here, handed to the system share menu. */
   async share(): Promise<void> {
     this.activate()
@@ -3852,4 +3977,87 @@ export function validDriveEntryName(value: unknown): value is string {
     !value.startsWith('.') &&
     ![...value].some(char => char === '/' || char === '\\' || char === ':' || char.charCodeAt(0) < 0x20)
   )
+}
+
+/**
+ * One drop or paste from the window, checked whole before anything is written: a bounded list of
+ * `{ pathSegments, bytes }` with plain NFC names, bounded depth, count and bytes, and no path inside a
+ * dropped folder that is both a file and a folder. Shape problems are `request_invalid`; too much is `upload_too_large`.
+ */
+export function parseDriveUploadItems(value: unknown): MatrixDriveUploadItem[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error('matrix_drive_request_invalid')
+  }
+
+  if (value.length > MATRIX_DRIVE_UPLOAD_LIMITS.items) {
+    throw new Error('matrix_drive_upload_too_large')
+  }
+
+  const files = new Set<string>()
+  const folders = new Set<string>()
+  const items: MatrixDriveUploadItem[] = []
+  let total = 0
+
+  // Indexed loops, never map/every: a hole in a sparse array is refused instead of skipped.
+  for (let index = 0; index < value.length; index++) {
+    if (!(index in value)) {
+      throw new Error('matrix_drive_request_invalid')
+    }
+
+    const item: unknown = value[index]
+
+    if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).sort().join(',') !== 'bytes,pathSegments') {
+      throw new Error('matrix_drive_request_invalid')
+    }
+
+    const { pathSegments, bytes } = item as Record<string, unknown>
+
+    if (
+      !Array.isArray(pathSegments) ||
+      pathSegments.length === 0 ||
+      pathSegments.length > MATRIX_DRIVE_UPLOAD_LIMITS.depth ||
+      !(bytes instanceof Uint8Array)
+    ) {
+      throw new Error('matrix_drive_request_invalid')
+    }
+
+    const segments: string[] = []
+
+    for (let part = 0; part < pathSegments.length; part++) {
+      const segment: unknown = pathSegments[part]
+
+      if (!(part in pathSegments) || !validDriveUploadSegment(segment)) {
+        throw new Error('matrix_drive_request_invalid')
+      }
+
+      segments.push(segment)
+    }
+
+    if (bytes.byteLength > MATRIX_DRIVE_UPLOAD_LIMITS.fileBytes) {
+      throw new Error('matrix_drive_upload_too_large')
+    }
+
+    total += bytes.byteLength
+
+    if (total > MATRIX_DRIVE_UPLOAD_LIMITS.totalBytes) {
+      throw new Error('matrix_drive_upload_too_large')
+    }
+
+    // A top-level file and a dropped folder never meet: each top name is allocated fresh.
+    if (segments.length > 1) {
+      files.add(segments.join('/'))
+    }
+
+    for (let end = 1; end < segments.length; end++) {
+      folders.add(segments.slice(0, end).join('/'))
+    }
+
+    items.push({ pathSegments: segments, bytes })
+  }
+
+  if ([...files].some(file => folders.has(file))) {
+    throw new Error('matrix_drive_request_invalid')
+  }
+
+  return items
 }

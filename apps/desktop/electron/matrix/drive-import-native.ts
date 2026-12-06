@@ -31,7 +31,7 @@ export interface NativeWorkPlacement {
 }
 
 export interface NativeDriveImportInput {
-  mode: 'plan' | 'run' | 'cleanup' | 'work-place' | 'work-probe'
+  mode: 'plan' | 'run' | 'cleanup' | 'work-place' | 'work-probe' | 'drop-place'
   home: string
   target?: NativeDriveImportTarget
   sources?: readonly string[]
@@ -55,6 +55,13 @@ export interface NativeDriveImportInput {
     design?: 'html' | 'svg'
   }
   workRecovery?: boolean
+  /** A drop or paste: the destination folder as plain names under the bound root plus the identity
+   * main checked, and each item's names and byte count. The bytes follow the JSON line on stdin. */
+  drop?: {
+    folder: string[]
+    folderIdentity: [number, number]
+    items: { pathSegments: string[]; size: number }[]
+  }
 }
 
 export interface NativeDriveImportReply {
@@ -86,7 +93,9 @@ export function executeNativeDriveImport(
   input: NativeDriveImportInput,
   signal?: AbortSignal,
   targetStillCurrent?: () => boolean,
-  renderDesign?: WorkDesignRenderer
+  renderDesign?: WorkDesignRenderer,
+  /** Raw bytes written to stdin after the JSON line, in order (`drop-place` only). */
+  payload?: readonly Uint8Array[]
 ): Promise<NativeDriveImportReply> {
   if (signal?.aborted) {
     return Promise.resolve({ state: 'cancelled', added: 0 })
@@ -110,7 +119,7 @@ export function executeNativeDriveImport(
     }
 
     // Planning can spend 10s on the selection and another 10s on local Drive usage.
-    const timeout = setTimeout(stop, input.mode === 'run' ? 300_000 : 30_000).unref()
+    const timeout = setTimeout(stop, input.mode === 'run' ? 300_000 : input.mode === 'drop-place' ? 120_000 : 30_000).unref()
 
     const finish = (reply: NativeDriveImportReply) => {
       if (settled) {
@@ -187,6 +196,10 @@ export function executeNativeDriveImport(
       }
     })
     child.stdin.write(JSON.stringify(input) + '\n')
+
+    for (const bytes of payload ?? []) {
+      child.stdin.write(bytes)
+    }
   })
 }
 
@@ -560,17 +573,143 @@ def run(cfg, drive, data, reply):
 
 ${nativeWorkPlacement}
 
+# A drop or paste. Every write is relative to a directory descriptor pinned from the bound root:
+# the destination is walked name by name without following a link and must still be the folder main
+# checked; a nested folder that already exists counts only when it opens as a real folder without a
+# link; every file is created with O_EXCL|O_NOFOLLOW, taking the next free name instead of anything there.
+DROP_ITEMS, DROP_DEPTH, DROP_FILE_BYTES, DROP_TOTAL_BYTES = 100, 10, 50*1024*1024, 100*1024*1024
+def drop_name(part):
+    return (type(part) is str and part != '' and not part.startswith('.') and len(os.fsencode(part)) <= 255 and
+        not any(ord(c) < 32 or ord(c) == 127 or c in '/\\:' for c in part))
+
+def drop_free(make, base, ext):
+    for index in range(1, 1000):
+        check()
+        name = base + ('' if index == 1 else ' ' + str(index)) + ext
+        try:
+            make(name)
+            return name
+        except FileExistsError: continue
+    raise Refused('unavailable')
+
+def drop_write(parent, name, data):
+    opened = []
+    base, ext = os.path.splitext(name)
+    leaf = drop_free(lambda leaf: opened.append(os.open(leaf, os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW, 0o666, dir_fd=parent)), base, ext)
+    out = opened[0]
+    created = os.fstat(out)
+    try:
+        view = memoryview(data)
+        while view:
+            check()
+            written = os.write(out, view[:1024*1024])
+            if written <= 0: raise OSError(errno.EIO, 'write failed')
+            view = view[written:]
+    except:
+        # Only the file this drop just created, still at its name, is taken away again.
+        try:
+            now = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+            if [now.st_dev, now.st_ino] == [created.st_dev, created.st_ino]: os.unlink(leaf, dir_fd=parent)
+        except OSError: pass
+        raise
+    finally: os.close(out)
+
+def drop_place(cfg, drive, reply):
+    spec = cfg['drop']
+    items = spec['items']
+    if type(items) is not list or not 0 < len(items) <= DROP_ITEMS: raise Refused('unavailable')
+    total = 0
+    for item in items:
+        parts, size = item['pathSegments'], item['size']
+        if (type(parts) is not list or not 0 < len(parts) <= DROP_DEPTH or not all(drop_name(p) for p in parts) or
+                type(size) is not int or not 0 <= size <= DROP_FILE_BYTES): raise Refused('unavailable')
+        total += size
+    if total > DROP_TOTAL_BYTES: raise Refused('unavailable')
+    payload = []
+    for item in items:
+        data = sys.stdin.buffer.read(item['size'])
+        if len(data) != item['size']: raise Refused('unavailable')
+        payload.append(data)
+    def open_drop_folder(base):
+        cur = os.dup(base)
+        try:
+            for part in spec['folder']:
+                if not drop_name(part): raise Refused('unavailable')
+                try: child = os.open(part, DIR, dir_fd=cur)
+                except FileNotFoundError: raise Changed()
+                os.close(cur)
+                cur = child
+            if work_identity(cur) != spec['folderIdentity']: raise Changed()
+            return cur
+        except:
+            os.close(cur)
+            raise
+
+    initial = open_drop_folder(drive)
+    os.close(initial)
+    tops = {}
+    for item, data in zip(items, payload):
+        check()
+        # Main rechecks the account and root before every write, as an import's placement does.
+        print(json.dumps({'checkTarget':True}), flush=True)
+        if json.loads(sys.stdin.buffer.readline()).get('place') is not True: raise Cancelled()
+        check()
+        # Revalidate the Drive root, every folder segment, and the destination identity before each write
+        # so moving the destination outside Drive mid-drop cannot write through a retained descriptor.
+        root = bound_target(cfg)
+        try: folder = open_drop_folder(root)
+        finally: os.close(root)
+        try:
+            parts = item['pathSegments']
+            if len(parts) == 1: parent = os.dup(folder)
+            else:
+                if parts[0] not in tops:
+                    # Each dropped folder is one fresh folder: a name taken since is skipped, never reused.
+                    top_name = drop_free(lambda name: os.mkdir(name, 0o777, dir_fd=folder), parts[0], '')
+                    top_fd = os.open(top_name, DIR, dir_fd=folder)
+                    try: tops[parts[0]] = (top_name, work_identity(top_fd))
+                    except:
+                        os.close(top_fd)
+                        raise
+                    parent = top_fd
+                else:
+                    top_name, top_identity = tops[parts[0]]
+                    try: parent = os.open(top_name, DIR, dir_fd=folder)
+                    except FileNotFoundError: raise Changed()
+                    if work_identity(parent) != top_identity:
+                        os.close(parent)
+                        raise Changed()
+                try:
+                    for part in parts[1:-1]:
+                        try: os.mkdir(part, 0o777, dir_fd=parent)
+                        except FileExistsError: pass
+                        child = os.open(part, DIR, dir_fd=parent)
+                        os.close(parent)
+                        parent = child
+                except:
+                    os.close(parent)
+                    raise
+            try: drop_write(parent, parts[-1], data)
+            finally: os.close(parent)
+            reply['added'] += 1
+        finally: os.close(folder)
+    reply['state'] = 'completed'
+
 reply = {'state':'unavailable','added':0}
 drive = None
 cfg = {}
 try:
-    cfg = json.loads(sys.stdin.readline())
+    # Binary: a drop's raw bytes follow this line on the same stream.
+    cfg = json.loads(sys.stdin.buffer.readline())
     if cfg['mode'] == 'cleanup':
         cleanup(cfg)
         reply['state'] = 'completed'
     elif cfg['mode'] in ('work-place', 'work-probe'):
         drive = bound_target(cfg)
         work_placement(cfg, drive, reply)
+    elif cfg['mode'] == 'drop-place':
+        drive = bound_target(cfg)
+        drop_place(cfg, drive, reply)
     else:
         drive = bound_target(cfg)
         data = inventory(cfg)
@@ -584,7 +723,7 @@ except Changed: reply['state'] = 'changed'
 except Refused as error: reply.update({'state':'refused','reason':error.reason})
 except OSError as error:
     if error.errno in (errno.ENOSPC,errno.EDQUOT): reply['state'] = 'no_room'
-    elif cfg.get('mode') in ('work-place', 'work-probe') and error.errno in (errno.ELOOP,errno.ENOTDIR):
+    elif cfg.get('mode') in ('work-place', 'work-probe', 'drop-place') and error.errno in (errno.ELOOP,errno.ENOTDIR):
         reply['state'] = 'refused'
     else: reply['state'] = 'unavailable'
 except: reply['state'] = 'unavailable'

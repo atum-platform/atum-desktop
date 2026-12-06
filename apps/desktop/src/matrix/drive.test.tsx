@@ -1143,3 +1143,238 @@ it('folder panel: no Share without main’s share, and no Ask without Atum’s c
     setMatrixRightPanel('drive', false)
   }
 })
+
+function dropBridge(view: MatrixDriveView, uploadItems = vi.fn(async (..._args: Parameters<NonNullable<MatrixDriveBridge['uploadItems']>>) => view)) {
+  const read = vi.fn(async () => view)
+  const listeners = new Set<(next: MatrixDriveView) => void>()
+
+  const subscribe = (listener: (next: MatrixDriveView) => void) => {
+    listeners.add(listener)
+
+    return () => listeners.delete(listener)
+  }
+
+  return {
+    bridge: { read, subscribe, reveal: vi.fn(async () => {}), uploadItems } as unknown as MatrixDriveBridge,
+    read,
+    uploadItems,
+    /** Main publishing a new view, as after the person opens another folder. */
+    publish: (next: MatrixDriveView) => act(() => listeners.forEach(listener => listener(next)))
+  }
+}
+
+const filesTransfer = (...files: File[]) => ({
+  types: ['Files'],
+  files,
+  items: files.map(file => ({ kind: 'file', getAsFile: () => file })),
+  dropEffect: 'none'
+})
+
+const droppable = (overrides: Partial<MatrixDriveView> = {}) =>
+  base({
+    state: 'ready',
+    canBrowseLocally: true,
+    listingStatus: 'current',
+    folderId: 'root-folder',
+    rows: [
+      { id: 'docs-id', name: 'Docs', kind: 'folder', size: 0, modifiedAt: 0 },
+      { id: 'notes-id', name: 'notes.txt', kind: 'file', size: 1, modifiedAt: 0 }
+    ],
+    ...overrides
+  })
+
+it('drop: files dropped anywhere on Drive go to the open folder, with an overlay that clears', async () => {
+  const added = droppable({ revision: 6, rows: [...droppable().rows, { id: 'new-id', name: 'photo.jpg', kind: 'file', size: 3, modifiedAt: 0 }] })
+  const drive = dropBridge(droppable(), vi.fn(async () => added))
+  show(drive.bridge, 'en')
+  const notes = await screen.findByRole('option', { name: 'notes.txt' })
+  const transfer = filesTransfer(new File(['jpg'], 'photo.jpg'))
+
+  fireEvent.dragEnter(notes, { dataTransfer: transfer })
+  fireEvent.dragOver(notes, { dataTransfer: transfer })
+  expect(window.document.querySelector('[data-matrix-drive-drop-overlay="here"]')?.textContent).toBe('Drop files or folders to add to Drive')
+  // A child row entered and left does not flicker the overlay away.
+  fireEvent.dragEnter(item('Docs'), { dataTransfer: transfer })
+  fireEvent.dragLeave(notes, { dataTransfer: transfer })
+  expect(window.document.querySelector('[data-matrix-drive-drop-overlay]')).toBeTruthy()
+
+  fireEvent.drop(notes, { dataTransfer: transfer })
+  expect(window.document.querySelector('[data-matrix-drive-drop-overlay]')).toBeNull()
+  await waitFor(() => expect(drive.uploadItems).toHaveBeenCalledOnce())
+  const [items, target] = drive.uploadItems.mock.calls[0]!
+  expect(target).toEqual({ openFolderId: 'root-folder' })
+  expect(items.map(entry => entry.pathSegments)).toEqual([['photo.jpg']])
+  expect(new TextDecoder().decode(items[0]!.bytes)).toBe('jpg')
+  expect(await screen.findByRole('option', { name: 'photo.jpg' })).toBeTruthy()
+})
+
+it('drop: a folder row under the pointer is highlighted and receives the files by its opaque id', async () => {
+  const drive = dropBridge(droppable())
+  show(drive.bridge, 'en')
+  const docs = await screen.findByRole('option', { name: 'Docs' })
+  const transfer = filesTransfer(new File(['a'], 'a.txt'))
+
+  fireEvent.dragEnter(docs, { dataTransfer: transfer })
+  fireEvent.dragOver(docs, { dataTransfer: transfer })
+  expect(docs.hasAttribute('data-matrix-drive-drop-target')).toBe(true)
+  expect(item('notes.txt').hasAttribute('data-matrix-drive-drop-target')).toBe(false)
+  expect(window.document.querySelector('[data-matrix-drive-drop-overlay="folder"]')?.textContent).toBe('Drop to add to “Docs”')
+  // A file row is never a target: back to the open folder.
+  fireEvent.dragOver(item('notes.txt'), { dataTransfer: transfer })
+  expect(docs.hasAttribute('data-matrix-drive-drop-target')).toBe(false)
+  fireEvent.dragOver(docs, { dataTransfer: transfer })
+
+  fireEvent.drop(docs, { dataTransfer: transfer })
+  await waitFor(() => expect(drive.uploadItems).toHaveBeenCalledOnce())
+  expect(drive.uploadItems.mock.calls[0]![1]).toEqual({ targetFolderId: 'docs-id' })
+  expect(docs.hasAttribute('data-matrix-drive-drop-target')).toBe(false)
+})
+
+it('drop: says plainly when a drop is too much or fails, and lists again after a failure', async () => {
+  const failing = vi.fn(async () => {
+    throw new Error("Error invoking remote method 'matrix:drive:request': Error: matrix_drive_file_unavailable")
+  })
+
+  const drive = dropBridge(droppable(), failing)
+  show(drive.bridge, 'en')
+  const notes = await screen.findByRole('option', { name: 'notes.txt' })
+  const huge = new File([''], 'huge.bin')
+  Object.defineProperty(huge, 'size', { value: 60 * 1024 * 1024 })
+
+  fireEvent.drop(notes, { dataTransfer: filesTransfer(huge) })
+  expect((await screen.findByRole('alert')).textContent).toContain('That’s too much to add at once')
+  expect(failing).not.toHaveBeenCalled()
+
+  const readsBefore = drive.read.mock.calls.length
+  fireEvent.drop(notes, { dataTransfer: filesTransfer(new File(['x'], 'x.txt')) })
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Couldn’t add those files to Drive. Try again.'))
+  expect(failing).toHaveBeenCalledOnce()
+  await waitFor(() => expect(drive.read.mock.calls.length).toBeGreaterThan(readsBefore))
+})
+
+it('drop: without local custody Drive keeps the browser from opening the file but shows no drop target', async () => {
+  const drive = dropBridge(droppable({ canBrowseLocally: undefined, state: 'ready' }))
+  show(drive.bridge, 'en')
+  const notes = await screen.findByRole('option', { name: 'notes.txt' })
+  const transfer = filesTransfer(new File(['x'], 'x.txt'))
+
+  expect(fireEvent.dragOver(notes, { dataTransfer: transfer })).toBe(false)
+  expect(fireEvent.drop(notes, { dataTransfer: transfer })).toBe(false)
+  expect(window.document.querySelector('[data-matrix-drive-drop-overlay]')).toBeNull()
+  expect(drive.uploadItems).not.toHaveBeenCalled()
+  // A drag of text is not a file drop at all.
+  expect(fireEvent.dragOver(notes, { dataTransfer: { types: ['text/plain'], files: [], items: [] } })).toBe(true)
+})
+
+it('paste: a screenshot pasted while browsing Drive is saved into the open folder; a paste into search stays text', async () => {
+  const drive = dropBridge(droppable())
+  render(<Finder bridge={drive.bridge} />)
+  const notes = await screen.findByRole('option', { name: 'notes.txt' })
+  const screenshot = new File(['png'], 'image.png', { type: 'image/png' })
+  const clipboardData = { files: [screenshot], items: [{ kind: 'file', getAsFile: () => screenshot }] }
+
+  const search = screen.getByRole('textbox', { name: 'Search Drive' })
+  expect(fireEvent.paste(search, { clipboardData })).toBe(true)
+  expect(drive.uploadItems).not.toHaveBeenCalled()
+
+  // Text on the clipboard is left to the page.
+  expect(fireEvent.paste(notes, { clipboardData: { files: [], items: [{ kind: 'string', getAsFile: () => null }] } })).toBe(true)
+  expect(drive.uploadItems).not.toHaveBeenCalled()
+
+  expect(fireEvent.paste(notes, { clipboardData })).toBe(false)
+  await waitFor(() => expect(drive.uploadItems).toHaveBeenCalledOnce())
+  expect(drive.uploadItems.mock.calls[0]![0].map(entry => entry.pathSegments)).toEqual([['Pasted image.png']])
+  expect(drive.uploadItems.mock.calls[0]![1]).toEqual({ openFolderId: 'root-folder' })
+})
+
+/** A file whose bytes arrive only when the test says so, as a large file read from disk does. */
+function slowFile(name: string, text: string) {
+  const file = new File([text], name)
+  let release!: () => void
+  const ready = new Promise<void>(resolve => (release = resolve))
+  Object.defineProperty(file, 'arrayBuffer', { value: () => ready.then(() => new TextEncoder().encode(text).buffer) })
+
+  return { file, release }
+}
+
+it('drop: a person who opens another folder while a drop is still being read never has it land there', async () => {
+  const drive = dropBridge(droppable())
+  show(drive.bridge, 'en')
+  const notes = await screen.findByRole('option', { name: 'notes.txt' })
+  const slow = slowFile('photo.jpg', 'jpg')
+
+  fireEvent.drop(notes, { dataTransfer: filesTransfer(slow.file) })
+  // Docs opens before the bytes are read.
+  drive.publish(droppable({ revision: 7, folderId: 'docs-folder', canGoBack: true, folderLabel: 'Docs', rows: [] }))
+  await act(async () => slow.release())
+
+  await waitFor(() =>
+    expect(screen.getByRole('alert').textContent).toBe(
+      'You opened another folder before those files were ready, so nothing was added. Drop them again here.'
+    )
+  )
+  expect(drive.uploadItems).not.toHaveBeenCalled()
+})
+
+it('paste: the same holds for a paste still being read when another folder opens', async () => {
+  const drive = dropBridge(droppable())
+  render(<Finder bridge={drive.bridge} />)
+  const notes = await screen.findByRole('option', { name: 'notes.txt' })
+  const slow = slowFile('image.png', 'png')
+  Object.defineProperty(slow.file, 'type', { value: 'image/png' })
+
+  fireEvent.paste(notes, { clipboardData: { files: [slow.file], items: [{ kind: 'file', getAsFile: () => slow.file }] } })
+  drive.publish(droppable({ revision: 7, folderId: 'docs-folder', canGoBack: true, folderLabel: 'Docs', rows: [] }))
+  await act(async () => slow.release())
+
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('You opened another folder'))
+  expect(drive.uploadItems).not.toHaveBeenCalled()
+})
+
+it('drop: when main finds the open folder changed it says so plainly and lists again', async () => {
+  const drive = dropBridge(
+    droppable(),
+    vi.fn(async () => {
+      throw new Error("Error invoking remote method 'matrix:drive:request': Error: matrix_drive_folder_changed")
+    })
+  )
+
+  show(drive.bridge, 'en')
+  const notes = await screen.findByRole('option', { name: 'notes.txt' })
+  const readsBefore = drive.read.mock.calls.length
+
+  fireEvent.drop(notes, { dataTransfer: filesTransfer(new File(['x'], 'x.txt')) })
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('You opened another folder'))
+  expect(drive.uploadItems.mock.calls[0]![1]).toEqual({ openFolderId: 'root-folder' })
+  await waitFor(() => expect(drive.read.mock.calls.length).toBeGreaterThan(readsBefore))
+})
+
+it('drop: Esc keeps the overlay gone for the rest of the drag, even when the pointer enters another row', async () => {
+  const drive = dropBridge(droppable())
+  show(drive.bridge, 'en')
+  const notes = await screen.findByRole('option', { name: 'notes.txt' })
+  const transfer = filesTransfer(new File(['x'], 'x.txt'))
+
+  fireEvent.dragEnter(notes, { dataTransfer: transfer })
+  fireEvent.dragOver(notes, { dataTransfer: transfer })
+  expect(window.document.querySelector('[data-matrix-drive-drop-overlay]')).toBeTruthy()
+
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(window.document.querySelector('[data-matrix-drive-drop-overlay]')).toBeNull()
+
+  // Still the same drag: a nested row entered and hovered does not bring the overlay back.
+  fireEvent.dragEnter(item('Docs'), { dataTransfer: transfer })
+  fireEvent.dragOver(item('Docs'), { dataTransfer: transfer })
+  fireEvent.dragLeave(notes, { dataTransfer: transfer })
+  expect(window.document.querySelector('[data-matrix-drive-drop-overlay]')).toBeNull()
+  expect(item('Docs').hasAttribute('data-matrix-drive-drop-target')).toBe(false)
+
+  fireEvent.drop(item('Docs'), { dataTransfer: transfer })
+  await act(async () => {})
+  expect(drive.uploadItems).not.toHaveBeenCalled()
+
+  // The next drag is a new gesture and shows the overlay again.
+  fireEvent.dragEnter(notes, { dataTransfer: transfer })
+  fireEvent.dragOver(notes, { dataTransfer: transfer })
+  expect(window.document.querySelector('[data-matrix-drive-drop-overlay]')).toBeTruthy()
+})
