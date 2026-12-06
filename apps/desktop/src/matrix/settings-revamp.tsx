@@ -51,6 +51,7 @@ import { FounderContactUs } from './founder/contact-us'
 import { accountUsesAtumFree, MatrixGoogleConnectionSettings } from './google-connection-settings'
 import { HermesSetup } from './hermes-setup'
 import { IgnoredPeople } from './ignored-people'
+import { InvitePrivacySetting } from './invite-privacy-settings'
 import { MatrixKeepAwakeSettings } from './keep-awake-settings'
 import { MatrixKnowledgeSourcesSettings } from './knowledge-sources-settings'
 import { MatrixLanguageSettings } from './language'
@@ -749,6 +750,12 @@ function PrivacyPane({ snapshot }: { snapshot: MatrixSnapshot }) {
   const everyone = [
     <SettingsControl id="people-discovery" key="people-discovery">
       <PeopleDiscoverySetting />
+    </SettingsControl>,
+    <SettingsControl id="invite-privacy" key="invite-privacy">
+      <InvitePrivacySetting
+        key={`invite-privacy:${snapshot.identity?.userId ?? 'signed-out'}:${snapshot.identity?.deviceId ?? ''}`}
+        snapshot={snapshot}
+      />
     </SettingsControl>,
     <SettingsControl id="chats-stored" key="chats">
       <SettingsSection foot={copy.encryptionDetail} title={copy.chats}>

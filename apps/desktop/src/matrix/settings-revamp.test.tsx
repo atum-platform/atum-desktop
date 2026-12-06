@@ -523,6 +523,123 @@ describe('the fixed Settings information architecture', () => {
   })
 })
 
+describe('Settings › Privacy › Who can invite you', () => {
+  const invite = (invitePrivacy: MatrixSnapshot['invitePrivacy']): MatrixSnapshot => ({
+    ...baseSnapshot,
+    state: 'ready',
+    invitePrivacy
+  })
+
+  const commandMock = () => (window.atumMatrix as MatrixUiBridge).command as unknown as ReturnType<typeof vi.fn>
+  const picker = () => screen.getByRole('combobox', { name: 'Who can invite you' }) as HTMLButtonElement
+
+  function rerendered(rerender: (node: React.ReactNode) => void, snapshot: MatrixSnapshot) {
+    rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <Harness initial="privacy" snapshot={snapshot} />
+      </I18nProvider>
+    )
+  }
+
+  it('sits directly below people discovery and is found under Privacy', () => {
+    view(<Harness initial="privacy" snapshot={invite({ mode: 'everyone', writable: true })} />)
+    const pane = window.document.querySelector('[data-matrix-settings-destination="privacy"]')!
+    const controls = Array.from(pane.querySelectorAll('[data-settings-control]')).map(each => each.getAttribute('data-settings-control'))
+
+    expect(controls.indexOf('invite-privacy')).toBe(controls.indexOf('people-discovery') + 1)
+  })
+
+  it.each([
+    ['everyone', 'Everyone', 'Anyone on Atum can invite you to a chat.'],
+    ['contacts_only', 'People I already chat with', 'Only people you already share a chat with can invite you.'],
+    ['friend_bots_off', 'People only (no friends’ assistants)', 'People can invite you, but their assistants can’t.']
+  ] as const)('shows %s as the chosen mode with its own line of help', (mode, label, help) => {
+    view(<Harness initial="privacy" snapshot={invite({ mode, writable: true })} />)
+
+    expect(picker().textContent).toContain(label)
+    expect(picker().disabled).toBe(false)
+    expect(screen.getByText(help)).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('offers the three modes in plain words and saves a choice through the SDK, waiting for sync before settling', async () => {
+    let resolve!: () => void
+    commandMock().mockImplementationOnce(() => new Promise<null>(done => { resolve = () => done(null) }))
+    const { rerender } = view(<Harness initial="privacy" snapshot={invite({ mode: 'everyone', writable: true })} />)
+
+    fireEvent.click(picker())
+    const options = (await screen.findAllByRole('option')).map(each => each.textContent)
+
+    expect(options).toEqual(['Everyone', 'People I already chat with', 'People only (no friends’ assistants)'])
+    fireEvent.click(screen.getByRole('option', { name: 'People I already chat with' }))
+
+    await waitFor(() => expect(commandMock()).toHaveBeenCalledWith({ kind: 'setInvitePrivacy', mode: 'contacts_only' }))
+    // In flight: the pending choice shows, the picker is locked and says it is saving.
+    expect(picker().textContent).toContain('People I already chat with')
+    expect(picker().disabled).toBe(true)
+    expect(picker().getAttribute('aria-busy')).toBe('true')
+    expect(screen.getByText('Saving…')).toBeTruthy()
+
+    resolve()
+    await waitFor(() => expect(screen.queryByText('Saving…')).toBeNull())
+    // Acknowledged but not yet echoed by sync: still the pending choice, still locked.
+    expect(picker().textContent).toContain('People I already chat with')
+    expect(picker().disabled).toBe(true)
+
+    rerendered(rerender, invite({ mode: 'contacts_only', writable: true }))
+    await waitFor(() => expect(picker().disabled).toBe(false))
+    expect(picker().textContent).toContain('People I already chat with')
+    expect(screen.getByText('Only people you already share a chat with can invite you.')).toBeTruthy()
+  })
+
+  it('puts the saved mode back and says so when the save fails', async () => {
+    commandMock().mockRejectedValueOnce(new Error('matrix_invite_privacy_unconfirmed'))
+    view(<Harness initial="privacy" snapshot={invite({ mode: 'contacts_only', writable: true })} />)
+
+    fireEvent.click(picker())
+    fireEvent.click(await screen.findByRole('option', { name: 'People only (no friends’ assistants)' }))
+
+    expect((await screen.findByRole('alert')).textContent).toBe('Couldn’t update who can invite you. Try again.')
+    expect(picker().textContent).toContain('People I already chat with')
+    expect(picker().disabled).toBe(false)
+  })
+
+  it('never shows a malformed server value as Everyone, and repairs it with any choice, Everyone included', async () => {
+    const { rerender } = view(<Harness initial="privacy" snapshot={invite({ mode: 'everyone', writable: true, invalid: true })} />)
+
+    expect(picker().textContent).not.toContain('Everyone')
+    expect(picker().textContent).toContain('Choose who can invite you')
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Your invite setting couldn’t be read, so nobody can invite you right now. Choose who can invite you to fix it.'
+    )
+    expect(window.document.querySelector('[data-matrix-invite-privacy]')?.getAttribute('data-matrix-invite-privacy')).toBe('invalid')
+
+    fireEvent.click(picker())
+    fireEvent.click(await screen.findByRole('option', { name: 'Everyone' }))
+    await waitFor(() => expect(commandMock()).toHaveBeenCalledWith({ kind: 'setInvitePrivacy', mode: 'everyone' }))
+
+    rerendered(rerender, invite({ mode: 'everyone', writable: true }))
+    await waitFor(() => expect(picker().disabled).toBe(false))
+    expect(picker().textContent).toContain('Everyone')
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps the picker locked and claiming nothing until the account setting loads, and while it cannot be written', () => {
+    const { rerender } = view(<Harness initial="privacy" snapshot={invite(undefined)} />)
+
+    expect(picker().disabled).toBe(true)
+    expect(picker().getAttribute('aria-busy')).toBe('true')
+    expect(picker().textContent).toContain('Choose who can invite you')
+
+    rerendered(rerender, invite({ mode: 'friend_bots_off', writable: false }))
+    expect(picker().disabled).toBe(true)
+    expect(picker().textContent).toContain('People only (no friends’ assistants)')
+    fireEvent.click(picker())
+    expect(screen.queryByRole('option')).toBeNull()
+    expect(commandMock()).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'setInvitePrivacy' }))
+  })
+})
+
 describe('honest unavailable states', () => {
   it('shows memory as not available yet: no switch, no destructive action, the disclosure kept', () => {
     view(<Harness initial="privacy" />)
