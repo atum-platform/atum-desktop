@@ -190,6 +190,8 @@ export class MatrixGoogleFenceNotices {
     try {
       return await this.brain.call(owner, method, params)
     } catch (error) {
+      if (!sameOwner(owner, this.owner())) { return }
+
       throw rpcFailure(stage, error)
     }
   }

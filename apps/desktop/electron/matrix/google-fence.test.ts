@@ -301,6 +301,7 @@ it('holds a valid notice until an explicit reconcile finds the provider ready', 
 
   await f.notices.observe({ state: 'current', since: 50 })
   expect(f.calls).toEqual([])
+  expect(f.notices.seen(ACCOUNT_A)).toBe(true)
 
   f.setReady(true)
   f.reply(() => inactive())
@@ -309,6 +310,20 @@ it('holds a valid notice until an explicit reconcile finds the provider ready', 
   await f.notices.reconcile()
 
   expect(f.calls.map(call => call.method)).toEqual(['brain.info', 'brain.fence', 'brain.info'])
+})
+
+it('settles a pending fence cleanly when sign-out stops its provider', async () => {
+  const f = fixture()
+  const info = deferred<unknown>()
+  f.reply(() => info.promise)
+  const pending = f.notices.observe({ state: 'current', since: 50 })
+  f.setOwner(null)
+  f.setReady(false)
+  info.reject(new Error('matrix_local_brain_stopped'))
+
+  await expect(pending).resolves.toBeUndefined()
+  await expect(f.notices.reconcile()).resolves.toBeUndefined()
+  expect(f.calls.map(call => call.method)).toEqual(['brain.info'])
 })
 
 it('coalesces an earlier notice arriving while provider info awaits', async () => {
