@@ -2,6 +2,8 @@ import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import { isCompanyPrivateCosClaim } from '../../shared/matrix-company-private-cos-claim'
 import { matrixEffectiveDoNotDisturb } from '../../shared/matrix-notification-policy'
 
+import { parseMatrixNotificationHint } from './ipc-policy'
+
 interface Notification {
   once(event: 'click' | 'close' | 'failed', listener: () => void): unknown
   show(): void
@@ -17,18 +19,19 @@ const bodies = {
 }
 
 /** One thin native adapter. The current trusted human host supplies SDK push
- * hints; no content, bearer credential, notification action or agent authority crosses.
- * A banner leaves once its conversation is read, here or on another device. */
+ * hints with bounded display metadata; no bearer credential, notification action or
+ * agent authority crosses. A banner leaves once its conversation is read, here or on another device. */
 export function createMatrixNotifications<Host extends { identity: MatrixIdentity }>(dependencies: {
   current(): { host?: Host; snapshot: MatrixSnapshot; focused: boolean; closing: boolean }
-  create(options: { title: string; body: string; silent: boolean }): Notification | undefined
+  create(options: { title: string; subtitle?: string; body: string; silent: boolean }): Notification | undefined
   open(host: Host, roomId: string): void
   /** Authenticated native private-CoS view authority, independent of renderer annotations. */
   privateCosBoundRoom?(roomId: string): boolean
 }) {
   // `armed`: its room has been seen with unread notifications since the banner went up, so a
   // later zero means it was read, never that the count simply had not arrived yet.
-  const shown = new Map<Notification, { roomId: string; armed: boolean }>()
+  // `rich`: the banner displayed a message preview body and must be dismissed if previews turn off.
+  const shown = new Map<Notification, { roomId: string; armed: boolean; rich: boolean }>()
   const seen = new Set<string>()
   let owner: Host | undefined
   let generation = 0
@@ -85,12 +88,16 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
         return
       }
 
+      const previewsEnabled = current.snapshot.displayPreferences?.notificationPreviews?.value === true
+
       // The SDK's count drops to zero once the conversation is acknowledged (a private
       // receipt from any of this account's devices): its banners are then stale.
+      // Turning message previews off immediately dismisses retained rich banners so
+      // previously shown message text does not linger on screen.
       for (const [notification, banner] of [...shown]) {
         const count = unread(current.snapshot, banner.roomId)
 
-        if (count === undefined || (banner.armed && count === 0)) {
+        if ((banner.rich && !previewsEnabled) || count === undefined || (banner.armed && count === 0)) {
           dismiss(notification)
         } else if (count > 0) {
           banner.armed = true
@@ -98,26 +105,17 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
       }
     },
     offer(role: string, host: Host, input: unknown) {
-      if (role !== 'human' || !live(host) || !input || typeof input !== 'object' || Array.isArray(input)) {
+      if (role !== 'human' || !live(host)) {
         return
       }
 
-      const { roomId, eventId, sound } = input as Record<string, unknown>
+      const hint = parseMatrixNotificationHint(input)
 
-      if (
-        typeof roomId !== 'string' ||
-        !roomId.startsWith('!') ||
-        roomId.length > 1024 ||
-        roomId.length < 2 ||
-        typeof eventId !== 'string' ||
-        !eventId.startsWith('$') ||
-        eventId.length > 1024 ||
-        eventId.length < 2 ||
-        typeof sound !== 'boolean'
-      ) {
+      if (!hint) {
         return
       }
 
+      const { roomId, eventId, sound, title: safeTitle, subtitle: safeSubtitle, body: safeBody } = hint
       const { snapshot, focused } = dependencies.current()
       const target = snapshot.rooms.find(room => room.id === roomId && room.membership === 'join')
 
@@ -126,7 +124,7 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
         !target ||
         dependencies.privateCosBoundRoom?.(roomId) ||
         isCompanyPrivateCosClaim(target) ||
-        (matrixEffectiveDoNotDisturb(snapshot) && Boolean(target.companyChannel || target.companyConversation)) ||
+        matrixEffectiveDoNotDisturb(snapshot) ||
         (focused && snapshot.roomId === roomId)
       ) {
         return
@@ -150,13 +148,15 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
       }
 
       const locale = snapshot.displayPreferences.language?.value ?? 'vi'
+      const previewsEnabled = snapshot.displayPreferences.notificationPreviews?.value === true
       const issued = generation
       let notification: Notification | undefined
 
       try {
         notification = dependencies.create({
-          title: 'Atum',
-          body: bodies[locale] ?? bodies.vi,
+          title: safeTitle ?? 'Atum',
+          ...(safeSubtitle ? { subtitle: safeSubtitle } : {}),
+          body: previewsEnabled && safeBody ? safeBody : (bodies[locale] ?? bodies.vi),
           silent: !(sound && snapshot.displayPreferences.sound?.value === true)
         })
 
@@ -186,7 +186,11 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
 
           forget()
         })
-        shown.set(notification, { roomId, armed: (unread(snapshot, roomId) ?? 0) > 0 })
+        shown.set(notification, {
+          roomId,
+          armed: (unread(snapshot, roomId) ?? 0) > 0,
+          rich: Boolean(previewsEnabled && safeBody)
+        })
 
         // Bound retained native handles, not Matrix history or push rules.
         if (shown.size > 8) {

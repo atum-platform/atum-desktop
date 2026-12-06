@@ -15,6 +15,7 @@ import {
   matrixSaveDialogFilename,
   parseMatrixCommand,
   parseMatrixNewSignInDismiss,
+  parseMatrixNotificationHint,
   parseMatrixSignInMethod,
   parseMatrixTurnReply,
   parseMatrixUseAtumModel,
@@ -1378,6 +1379,108 @@ describe('reading what a chat has shared, for its info panel', () => {
       { kind: 'roomSharedThumbnail', roomId: '!r:test', eventId: '$e', thumbnailOnly: false }
     ]) {
       expect(() => parseMatrixCommand(invalid)).toThrow('matrix_command_invalid')
+    }
+  })
+})
+
+describe('invite privacy command and notification hint boundary', () => {
+  it('validates setInvitePrivacy strictly against the closed 3-value union and initiating identity, stripping extra fields', () => {
+    const identity = { userId: '@alice:test', deviceId: 'ONE' }
+
+    for (const mode of ['everyone', 'contacts_only', 'friend_bots_off'] as const) {
+      expect(parseMatrixCommand({ kind: 'setInvitePrivacy', identity, mode, extra: 'drop' })).toEqual({
+        kind: 'setInvitePrivacy',
+        identity,
+        mode
+      })
+    }
+
+    for (const invalid of [
+      { kind: 'setInvitePrivacy', mode: 'everyone' },
+      { kind: 'setInvitePrivacy', identity: null, mode: 'everyone' },
+      { kind: 'setInvitePrivacy', identity: { userId: 'alice', deviceId: 'ONE' }, mode: 'everyone' },
+      { kind: 'setInvitePrivacy', identity: { userId: '@alice:test', deviceId: '' }, mode: 'everyone' },
+      { kind: 'setInvitePrivacy', identity: { userId: '@alice:test', deviceId: 'X'.repeat(300) }, mode: 'everyone' },
+      { kind: 'setInvitePrivacy', identity },
+      { kind: 'setInvitePrivacy', identity, mode: 'nobody' },
+      { kind: 'setInvitePrivacy', identity, mode: 'EVERYONE' },
+      { kind: 'setInvitePrivacy', identity, mode: '' },
+      { kind: 'setInvitePrivacy', identity, mode: null },
+      { kind: 'setInvitePrivacy', identity, mode: 1 }
+    ]) {
+      expect(() => parseMatrixCommand(invalid)).toThrow('matrix_command_invalid')
+    }
+  })
+
+  it('validates, redacts URLs, and sanitizes MatrixNotificationHint title, subtitle and body at the IPC boundary', () => {
+    expect(parseMatrixNotificationHint({ roomId: '!r:test', eventId: '$e', sound: true })).toEqual({
+      roomId: '!r:test',
+      eventId: '$e',
+      sound: true
+    })
+
+    expect(
+      parseMatrixNotificationHint({
+        roomId: '!r:test',
+        eventId: '$e',
+        sound: false,
+        title: '  Alice\x00\x07\nBob \u202e https://example.org/wiki/Foo_(bar)?token=secret#frag  ',
+        subtitle: '\tDesign\r\nTeam\x1b (see https://example.org/wiki/A_(b_(c))?tok\x00en=secret123).',
+        body: 'Hello\n\tworld\x00! mxc://srv/secret https://example.org/wiki/Clean_(page) https://user:pass@127.0.0.1/auth?k=1',
+        action: 'execute',
+        hasReply: true,
+        actions: [{ type: 'button', text: 'Reply' }]
+      })
+    ).toEqual({
+      roomId: '!r:test',
+      eventId: '$e',
+      sound: false,
+      title: 'Alice Bob https://example.org',
+      subtitle: 'Design Team (see https://example.org).',
+      body: 'Hello world! https://example.org/wiki/Clean_(page) https://127.0.0.1'
+    })
+
+    const bounded = parseMatrixNotificationHint({
+      roomId: '!r:test',
+      eventId: '$e',
+      sound: true,
+      title: 'T'.repeat(200),
+      subtitle: 'S'.repeat(200),
+      body: 'B'.repeat(400)
+    })
+
+    expect(bounded).not.toBeNull()
+    expect([...bounded!.title!].length).toBeLessThanOrEqual(120)
+    expect([...bounded!.subtitle!].length).toBeLessThanOrEqual(120)
+    expect([...bounded!.body!].length).toBeLessThanOrEqual(240)
+
+    expect(
+      parseMatrixNotificationHint({
+        roomId: '!r:test',
+        eventId: '$e',
+        sound: true,
+        title: '\x00\x07\n\t  mxc://srv/only',
+        subtitle: '\r\n',
+        body: '\x1f'
+      })
+    ).toEqual({
+      roomId: '!r:test',
+      eventId: '$e',
+      sound: true
+    })
+
+    for (const invalid of [
+      null,
+      [],
+      {},
+      { roomId: 'bad', eventId: '$e', sound: true },
+      { roomId: '!r:test', eventId: '~local', sound: true },
+      { roomId: '!r:test', eventId: '$e', sound: 'yes' },
+      { roomId: '!r:test', eventId: '$e', sound: true, title: 123 },
+      { roomId: '!r:test', eventId: '$e', sound: true, subtitle: {} },
+      { roomId: '!r:test', eventId: '$e', sound: true, body: ['secret'] }
+    ]) {
+      expect(parseMatrixNotificationHint(invalid)).toBeNull()
     }
   })
 })

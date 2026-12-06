@@ -22,6 +22,7 @@ import {
   SETTINGS_INVENTORY,
   SETTINGS_LEGACY_ROUTES,
   SETTINGS_SCREEN_SECTIONS,
+  SETTINGS_SEARCH_ALIASES,
   SETTINGS_WORK_LINKS,
   settingsGroupOf,
   type SettingsSectionId
@@ -213,6 +214,34 @@ describe('the index contract', () => {
     for (const control of ['plans', 'tools', 'google', 'apps', 'knowledge-sources']) {
       expect(settingsGroupOf(SETTINGS_INVENTORY.find(row => row.control === control)!.section)).toBe('app')
     }
+  })
+})
+
+describe('search finds invite privacy and message previews', () => {
+  it('opens Privacy for "Invite privacy" and "Who can invite me", where the control is drawn', () => {
+    const privacy = SETTINGS_SEARCH_ALIASES.privacy!
+
+    expect(privacy.keywords).toEqual(expect.arrayContaining(['Invite privacy', 'Who can invite me']))
+    expect(resolveSettingsSection(privacy.pane)).toBe('privacy')
+    expect(SETTINGS_INVENTORY.find(row => row.control === 'invite-privacy')?.section).toBe('privacy')
+
+    const { container } = view(<Harness initial={privacy.pane} />)
+
+    expect(selected()).toBe('privacy')
+    expect(container.querySelector('[data-settings-control="invite-privacy"]')).toBeTruthy()
+  })
+
+  it('opens Notifications for "Message previews"', () => {
+    const notifications = SETTINGS_SEARCH_ALIASES.notifications!
+
+    expect(notifications.keywords).toContain('Message previews')
+    expect(resolveSettingsSection(notifications.pane)).toBe('notifications')
+  })
+
+  it('names each keyword under one section only', () => {
+    const all = Object.values(SETTINGS_SEARCH_ALIASES).flatMap(alias => alias.keywords.map(each => each.toLowerCase()))
+
+    expect(all.filter((each, index) => all.indexOf(each) !== index)).toEqual([])
   })
 })
 

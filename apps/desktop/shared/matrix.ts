@@ -77,6 +77,7 @@ import type { MatrixGoogleConnectionBridge } from './matrix-google-connections'
 import type { MatrixGoogleAssistantAccess } from './matrix-google-tools'
 import type { MatrixHermesActivitySnapshot } from './matrix-hermes-activity'
 import type { MatrixInviteLinkBridge } from './matrix-invite-link'
+import type { MatrixInvitePrivacy, MatrixInvitePrivacyMode } from './matrix-invite-privacy'
 import type { MatrixLinkPreviewBridge } from './matrix-link-preview'
 import type { MatrixMacSourcesBridge } from './matrix-mac-sources'
 import type { MatrixAgentMcpBridge } from './matrix-mcp-settings'
@@ -707,6 +708,8 @@ export interface MatrixSnapshot {
   presence?: MatrixPresenceSnapshot
   /** Human account data from ordinary SDK sync, not local/profile configuration. */
   displayPreferences?: MatrixDisplayPreferences
+  /** Global account data (`io.atum.privacy.invites`) controlling who may invite this account. */
+  invitePrivacy?: MatrixInvitePrivacy
   /** Private account-wide Team space notification policy, shared with phone clients. */
   notificationPolicy?: MatrixNotificationPolicy
   /** Native per-install policy; a write retires every SDK host before its replacement starts. */
@@ -1665,6 +1668,7 @@ export type MatrixCommand =
   /** Human-readable Matrix status_msg with a client-side expiry; display/attention only. */
   | { kind: 'setStatus'; status: MatrixStatusInput | null }
   | ({ kind: 'displayPreference'; identity: MatrixIdentity } & MatrixDisplayPreferenceChange)
+  | { kind: 'setInvitePrivacy'; identity: MatrixIdentity; mode: MatrixInvitePrivacyMode }
   | ({ kind: 'notificationPolicy'; identity: MatrixIdentity } & MatrixNotificationPolicyChange)
   /** The owner's check-in settings: on or off, the morning brief's time, the first-run line seen. */
   | { kind: 'checkInsChange'; identity: MatrixIdentity; change: MatrixCheckInChange }
@@ -2668,11 +2672,21 @@ export const MATRIX_CHAT_TITLE_MAX = 80
 export const MATRIX_GROUP_TOPIC_MAX = 500
 /** The longest reaction key accepted (`react`): an emoji, or a short word from another app. */
 export const MATRIX_REACTION_KEY_MAX = 64
-/** SDK push-rule result; no decrypted preview or caller-selected native action. */
+export const MATRIX_NOTIFICATION_TITLE_MAX = 120
+export const MATRIX_NOTIFICATION_SUBTITLE_MAX = 120
+export const MATRIX_NOTIFICATION_BODY_MAX = 240
+
+/** SDK push-rule result with strictly bounded display metadata; no caller-selected native action. */
 export interface MatrixNotificationHint {
   roomId: string
   eventId: string
   sound: boolean
+  /** Sanitized sender or room display name (<= 120 chars). */
+  title?: string
+  /** Group/channel name on macOS when distinct from sender (<= 120 chars). */
+  subtitle?: string
+  /** Sanitized preview snippet (<= 240 chars); omitted when previews off, decryption failed, or sensitive. */
+  body?: string
 }
 
 export const MATRIX_CHANNELS = {

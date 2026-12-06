@@ -2,9 +2,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { StrictMode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { I18nProvider } from '@/i18n'
+import { I18nProvider, type Locale } from '@/i18n'
 
 import type { MatrixSnapshot, MatrixUiBridge } from '../../shared/matrix'
+import { matrixNotificationCopy } from '../../shared/matrix-notification-copy'
 
 import { MatrixNotificationSettings } from './display-settings'
 import { MatrixNotificationPolicySettings } from './notification-policy-settings'
@@ -15,7 +16,8 @@ function snapshot(
   notifications = true,
   sound = true,
   current = identity,
-  state: MatrixSnapshot['state'] = 'ready'
+  state: MatrixSnapshot['state'] = 'ready',
+  notificationPreviews = true
 ): MatrixSnapshot {
   return {
     state,
@@ -28,7 +30,8 @@ function snapshot(
       appearance: { value: 'system', writable: true },
       textSize: { value: 100, writable: true },
       notifications: { value: notifications, writable: true },
-      sound: { value: sound, writable: true }
+      sound: { value: sound, writable: true },
+      notificationPreviews: { value: notificationPreviews, writable: true }
     },
     notificationPolicy: {
       version: 1,
@@ -128,4 +131,92 @@ it('saves portable quiet hours with their IANA time zone and reveals the daily w
   expect(screen.getByLabelText('Until')).toHaveProperty('value', '07:00')
   expect(screen.getByRole('combobox', { name: 'Time zone' }).textContent).toContain('Asia/Ho_Chi_Minh')
   expect(screen.getByRole('combobox', { name: 'Team space thread messages' }).textContent).toContain('Mentions & replies')
+})
+
+it('shows message previews right below Sounds, saves an opt-out after sync, and rests disabled while notifications are off', async () => {
+  const f = fixture()
+  const switches = screen.getAllByRole('switch').map(each => each.getAttribute('aria-label'))
+
+  expect(switches.slice(0, 3)).toEqual(['Notifications', 'Sounds', 'Show message previews'])
+  expect(screen.getByText('Show message text in banners. When off, banners only say who sent it.')).toBeTruthy()
+  const previews = screen.getByRole('switch', { name: 'Show message previews' }) as HTMLButtonElement
+
+  expect(previews.getAttribute('aria-checked')).toBe('true')
+  expect(previews.disabled).toBe(false)
+  fireEvent.click(previews)
+  await waitFor(() => expect(f.command).toHaveBeenLastCalledWith({
+    kind: 'displayPreference',
+    identity,
+    field: 'notificationPreviews',
+    value: false
+  }))
+  // Never optimistic: the switch waits for the synced value.
+  expect(previews.getAttribute('aria-checked')).toBe('true')
+  f.update(snapshot(true, true, identity, 'ready', false))
+  await waitFor(() => expect(previews.disabled).toBe(false))
+  expect(previews.getAttribute('aria-checked')).toBe('false')
+
+  // Previews only matter while banners are on.
+  f.update(snapshot(false, true, identity, 'ready', true))
+  await waitFor(() => expect(previews.disabled).toBe(true))
+  fireEvent.click(previews)
+  expect(f.command).toHaveBeenCalledTimes(1)
+  expect((screen.getByRole('switch', { name: 'Sounds' }) as HTMLButtonElement).disabled).toBe(false)
+})
+
+it('defaults message previews on for an account that never chose', () => {
+  const s = snapshot()
+  delete s.displayPreferences!.notificationPreviews
+  window.atumMatrix = { command: vi.fn(async () => null) } as unknown as MatrixUiBridge
+  render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <MatrixNotificationSettings snapshot={s} />
+    </I18nProvider>
+  )
+  const previews = screen.getByRole('switch', { name: 'Show message previews' }) as HTMLButtonElement
+
+  expect(previews.getAttribute('aria-checked')).toBe('true')
+  // The row is drawn but cannot write a preference the account does not carry yet.
+  expect(previews.disabled).toBe(true)
+})
+
+it('says quiet hours silence banners and sounds from every chat, not only Team space', () => {
+  fixture()
+
+  expect(screen.getByText('Silence banners and sounds from all chats during this daily window.')).toBeTruthy()
+
+  for (const locale of ['en', 'vi', 'ja', 'zh', 'zh-hant'] as const) {
+    const help = matrixNotificationCopy(locale).quietHoursHelp
+
+    expect(help).not.toMatch(/Team space|Không gian nhóm|チームスペース|团队空间|團隊空間/u)
+  }
+})
+
+it.each([
+  ['vi', 'Hiện nội dung xem trước tin nhắn', 'Tắt biểu ngữ và âm thanh của mọi cuộc trò chuyện trong khung giờ này mỗi ngày.'],
+  ['ja', 'メッセージのプレビューを表示', '毎日この時間帯は、すべてのチャットのバナーと音を停止します。'],
+  ['zh', '显示消息预览', '每天在此时段关闭所有聊天的横幅和声音。'],
+  ['zh-hant', '顯示訊息預覽', '每天在此時段關閉所有聊天的橫幅和聲音。']
+] as const)('speaks %s throughout the notification settings, with no English left behind', (locale, previews, quiet) => {
+  window.atumMatrix = { command: vi.fn(async () => null) } as unknown as MatrixUiBridge
+
+  const { container } = render(
+    <I18nProvider configClient={null} initialLocale={locale as Locale}>
+      <MatrixNotificationSettings snapshot={snapshot()} />
+      <MatrixNotificationPolicySettings snapshot={snapshot()} />
+    </I18nProvider>
+  )
+
+  expect(screen.getByRole('switch', { name: previews })).toBeTruthy()
+  expect(screen.getByText(quiet)).toBeTruthy()
+  const text = container.textContent ?? ''
+
+  for (const english of ['Notifications', 'Sounds', 'Show message previews', 'banners', 'Quiet hours', 'Team space', 'Mentions']) {
+    expect(text).not.toContain(english)
+  }
+
+  if (locale !== 'vi') {
+    // Japanese and Chinese screens carry no Latin words at all, save the product's name.
+    expect(text.replaceAll('Atum', '')).not.toMatch(/[A-Za-z]{3,}/u)
+  }
 })

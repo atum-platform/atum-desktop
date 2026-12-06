@@ -8,7 +8,7 @@ import { parseMatrixCommand } from './ipc-policy'
 
 const identity = { userId: '@alice:test', deviceId: 'ONE' }
 
-it.each(['notifications', 'sound'])(
+it.each(['notifications', 'sound', 'notificationPreviews'])(
   'admits only a literal %s boolean through the existing identity-bound command parser',
   field => {
     for (const value of [true, false]) {
