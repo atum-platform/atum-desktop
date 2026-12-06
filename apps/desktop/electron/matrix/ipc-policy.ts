@@ -810,6 +810,14 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
 
       return { kind: 'cacheRoster', rows }
     }
+    case 'rosterPreviewViewport': {
+      if (!Array.isArray(row.roomIds) || row.roomIds.length > 64 ||
+          row.roomIds.some(id => typeof id !== 'string' || !/^![^:\s]+(?::[^\s]+)?$/u.test(id) || id.length > 1024)) {
+        throw new Error('matrix_command_invalid')
+      }
+
+      return { kind: row.kind, roomIds: row.roomIds }
+    }
     case 'create': {
       if (
         !Array.isArray(row.invite) ||

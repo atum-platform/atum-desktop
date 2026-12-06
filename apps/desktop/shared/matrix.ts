@@ -1706,6 +1706,7 @@ export type MatrixCommand =
   | { kind: 'declineAndBlock'; roomId: string; userId: string }
   /** Main-only: the live roster's display rows for the encrypted cold-launch cache. Answers `MatrixCacheRosterResult`. */
   | { kind: 'cacheRoster'; rows: MatrixCachedRosterRow[] }
+  | { kind: 'rosterPreviewViewport'; roomIds: string[] }
   | { kind: 'invite' | 'removeMember' | 'ban' | 'unban'; roomId: string; userId: string }
   | { kind: 'ignore'; userId: string; ignored: boolean }
   /** `replyTo`: a standard rich reply (`m.in_reply_to`) to that event of the same room.

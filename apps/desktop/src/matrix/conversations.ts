@@ -258,6 +258,11 @@ function directPeerAvatarMxc(
   return peer ? matrixProfileMxc(peer.getMxcAvatarUrl()) : undefined
 }
 
+type FindRoomPreview = (
+  redacted?: ReadonlySet<string>,
+  accept?: (match: MatrixRoomPreviewMatch) => boolean
+) => MatrixRoomPreviewMatch | undefined
+
 export function conversationRoom(
   client: MatrixClient,
   room: Room,
@@ -267,7 +272,8 @@ export function conversationRoom(
     plainConfirmed?: boolean
     encryptionPending?: boolean
     projectEvent?: (event: MatrixEvent) => MatrixEvent
-    resolvePreview?: (match: MatrixRoomPreviewMatch | undefined) => MatrixRoomPreview | undefined
+    resolvePreview?: (find: FindRoomPreview) => MatrixRoomPreview | undefined
+    pendingPreviewEvents?: MatrixEvent[]
   }
 ): MatrixRoom {
   const notificationMode = readRoomNotificationMode(client, room)
@@ -382,7 +388,7 @@ export function conversationRoom(
     favourite: Object.hasOwn(room.tags, 'm.favourite'),
     favouriteOrder: typeof order === 'number' && Number.isFinite(order) && order >= 0 && order <= 1 ? order : undefined,
     ...(Object.hasOwn(room.tags, 'm.lowpriority') ? { lowPriority: true } : {}),
-    lastActiveAt: room.getLastActiveTimestamp(),
+    lastActiveAt: joined ? creation?.getTs() : room.getLastActiveTimestamp(),
     direct,
     ...(direct ? { peerAvatarMxc: directPeerAvatarMxc(room, own, direct, appGroup) } : {}),
     canInvite:
@@ -432,14 +438,14 @@ export function conversationRoom(
       )?.agentUserId
     : undefined
 
-  const match = own
-    ? matrixRoomPreviewMatch(room, own, ignored, timelineEvents, companyAgent, roster?.projectEvent)
+  const previewEvents = roster?.pendingPreviewEvents?.length
+    ? [...timelineEvents, ...roster.pendingPreviewEvents]
+    : timelineEvents
+  const find: FindRoomPreview = (redacted, accept) => own
+    ? matrixRoomPreviewMatch(room, own, ignored, previewEvents, companyAgent, roster?.projectEvent, redacted, accept)
     : undefined
+  const preview = roster?.resolvePreview ? roster.resolvePreview(find) : find()?.preview
 
-  const preview = roster?.resolvePreview ? roster.resolvePreview(match) : match?.preview
-
-  // A chat is as recent as its latest message, as Element orders it: a reaction, an edit or
-  // someone joining does not move it up the list.
   return { ...view, ...(dialogue ? { dialogue } : {}), ...(preview ? { preview, lastActiveAt: preview.at } : {}) }
 }
 

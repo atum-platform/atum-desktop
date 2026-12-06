@@ -289,6 +289,36 @@ describe('MatrixRosterConversations', () => {
     expect(secret?.preview?.sender).toBeUndefined()
   })
 
+  it('keeps the message clock and preview together when the SDK takes over from the cold roster', () => {
+    const at = 1_760_000_000_000
+    const preview = { kind: 'text' as const, own: false, at, text: 'Saved answer' }
+    const live = readySnapshot()
+    live.rooms.push({
+      id: '!handoff:test', name: 'Handoff chat', membership: 'join', encrypted: false,
+      lastActiveAt: at + 60_000, preview
+    })
+    const cold: MatrixSnapshot = {
+      ...live, state: 'connecting', rooms: [],
+      cachedRoster: [
+        { roomId: '!handoff:test', slot: 'chat', name: 'Handoff chat', preview },
+        {
+          roomId: '!awaiting-key:test', slot: 'chat', name: 'Private chat', encrypted: true,
+          preview: { kind: 'text', own: false, at }
+        }
+      ]
+    }
+    const roster = setup(cold)
+    const clock = () => roomRow('!handoff:test').querySelector('time')?.dateTime
+    expect(within(roomRow('!handoff:test')).getByText('Saved answer')).toBeTruthy()
+    expect(clock()).toBe(new Date(at).toISOString())
+    expect(roomRow('!awaiting-key:test').querySelector('[data-roster-preview]')?.textContent).toBeTruthy()
+    expect(roomRow('!awaiting-key:test').querySelector('time')?.dateTime).toBe(clock())
+
+    roster.search('', live)
+    expect(within(roomRow('!handoff:test')).getByText('Saved answer')).toBeTruthy()
+    expect(clock()).toBe(new Date(at).toISOString())
+  })
+
   it('retries persisting the same roster payload after a transient cacheRoster rejection', async () => {
     const snapshot = readySnapshot()
     const persisted: unknown[] = []
