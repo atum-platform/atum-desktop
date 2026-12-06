@@ -17,7 +17,15 @@ import { createInitialDesktopUpdateState } from '../../vendor/t3-updates/apps/de
 import type { DesktopRuntimeInfo, DesktopUpdateChannel, DesktopUpdateState } from '../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
 
 import { createMacUpdatePort } from './mac'
-import { DesktopAppSettings, DesktopBackendPool, DesktopConfig, DesktopEnvironment, DesktopSshEnvironment, ElectronWindow } from './services'
+import {
+  DesktopAppSettings,
+  DesktopBackendPool,
+  DesktopConfig,
+  DesktopEnvironment,
+  DesktopSshEnvironment,
+  ElectronWindow,
+  registerDesktopObservabilityLogSink
+} from './services'
 import type { DesktopUpdateSettings } from './settings-contract'
 
 const wireChannel = (channel: unknown): DesktopUpdateChannel => channel === 'beta' ? 'nightly' : 'latest'
@@ -64,7 +72,11 @@ export function createAtumUpdates(options: Options) {
       lastAutoOffer = key
       // The normal service reservation waits for the in-flight check to finish.
       queueMicrotask(() => {
-        void run(updates => updates.download)?.catch(() => options.log('[updates] automatic download failed'))
+        void run(updates => updates.download)?.catch(error => {
+          const detail = error instanceof Error ? error.message : String(error)
+
+          options.log(`[updates] automatic download failed: ${detail}`)
+        })
       })
     }
   }
@@ -72,9 +84,17 @@ export function createAtumUpdates(options: Options) {
   return {
     state: () => state,
     status(): AtumUpdateStatus {
+      const mappedState = state.status === 'disabled'
+        ? 'unavailable'
+        : state.status === 'up-to-date' || state.status === 'available'
+          ? 'idle'
+          : state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
+            ? 'preparing'
+            : state.status
+
       return {
         armed: state.enabled, packaged: options.packaged, channel: savedChannel(state.channel),
-        state: state.status === 'disabled' ? 'unavailable' : state.status === 'up-to-date' || state.status === 'available' ? 'idle' : state.status,
+        state: mappedState,
         version: state.downloadedVersion ?? state.availableVersion,
         checkedAt: state.checkedAt ? Date.parse(state.checkedAt) : null,
         progress: state.downloadPercent,
@@ -89,62 +109,82 @@ export function createAtumUpdates(options: Options) {
         const { channel, deferred } = await options.settings.migrate(options.version)
         if (deferred) {return false}
         state = createInitialDesktopUpdateState(options.version, runtimeInfo, wireChannel(channel))
-        const mac = createMacUpdatePort({
-          ...options.native,
-          checkedOffer: version => {offer = version ? { version, channel: state.channel } : null}
-        })
-        const settings = DesktopAppSettings.DesktopAppSettings
-        const environment = DesktopEnvironment.DesktopEnvironment
-        const layer = Layer.mergeAll(
-          DesktopState.layer,
-          NodeFileSystem.layer,
-          Layer.succeed(ElectronUpdater, mac),
-          Layer.succeed(DesktopConfig.DesktopConfig, {
-            appImagePath: Option.none(), disableAutoUpdate: false, mockUpdates: false, mockUpdateServerPort: 0
-          }),
-          Layer.succeed(environment, {
-            platform: options.platform ?? process.platform, runtimeInfo, appVersion: options.version, resourcesPath: options.resources,
-            appUpdateYmlPath: path.join(options.resources, 'app-update.yml'),
-            baseDir: path.join(options.userData, 'desktop-update'), path,
-            defaultDesktopSettings: { updateChannel: wireChannel(channel) },
-            isPackaged: options.packaged, isDevelopment: !options.packaged,
-            releaseChannelOf: version => version === options.version
-              ? wireChannel(options.currentChannel ?? channel)
-              : offer?.version === version ? offer.channel : state.channel
-          }),
-          Layer.succeed(settings, {
-            get: Effect.promise(async () => ({ updateChannel: wireChannel(await options.settings.getChannel()) })),
-            setUpdateChannel: next => Effect.tryPromise({
-              try: () => options.settings.setChannel(savedChannel(next)),
-              catch: () => new DesktopAppSettings.DesktopSettingsWriteError('Could not save the update channel.')
-            })
-          }),
-          Layer.succeed(DesktopBackendPool.DesktopBackendPool, {
-            list: Effect.succeed([]),
-            admit: version => Effect.tryPromise({
-              try: () => options.admit(version),
-              catch: () => 'Restart preparation failed. Try again.'
-            }).pipe(Effect.catch(Effect.succeed))
-          }),
-          Layer.succeed(ElectronWindow.ElectronWindow, { sendAll: (_, status) => Effect.sync(() => publish(status)) }),
-          Layer.succeed(DesktopSshEnvironment.DesktopSshEnvironment, { closeAllTunnels: Effect.void }),
-          Policy.layerTest({ mode: 'auto', message: null, allowNightly: true, feedUrl: options.feedUrl ?? undefined })
-        )
-        const host = ManagedRuntime.make(Updates.layer.pipe(Layer.provide(layer)))
-        const scope = Scope.makeUnsafe()
-        runtime = {
-          run: effect => host.runPromise(effect),
-          stop: async () => {
-            await Effect.runPromise(Scope.close(scope, Exit.void))
-            await host.dispose()
+        const releaseLogSink = registerDesktopObservabilityLogSink(options.log)
+
+        try {
+          const mac = createMacUpdatePort({
+            ...options.native,
+            log: options.log,
+            checkedOffer: version => {offer = version ? { version, channel: state.channel } : null}
+          })
+          const settings = DesktopAppSettings.DesktopAppSettings
+          const environment = DesktopEnvironment.DesktopEnvironment
+          const layer = Layer.mergeAll(
+            DesktopState.layer,
+            NodeFileSystem.layer,
+            Layer.succeed(ElectronUpdater, mac),
+            Layer.succeed(DesktopConfig.DesktopConfig, {
+              appImagePath: Option.none(), disableAutoUpdate: false, mockUpdates: false, mockUpdateServerPort: 0
+            }),
+            Layer.succeed(environment, {
+              platform: options.platform ?? process.platform, runtimeInfo, appVersion: options.version, resourcesPath: options.resources,
+              appUpdateYmlPath: path.join(options.resources, 'app-update.yml'),
+              baseDir: path.join(options.userData, 'desktop-update'), path,
+              defaultDesktopSettings: { updateChannel: wireChannel(channel) },
+              isPackaged: options.packaged, isDevelopment: !options.packaged,
+              releaseChannelOf: version => version === options.version
+                ? wireChannel(options.currentChannel ?? channel)
+                : offer?.version === version ? offer.channel : state.channel
+            }),
+            Layer.succeed(settings, {
+              get: Effect.promise(async () => ({ updateChannel: wireChannel(await options.settings.getChannel()) })),
+              setUpdateChannel: next => Effect.tryPromise({
+                try: () => options.settings.setChannel(savedChannel(next)),
+                catch: () => new DesktopAppSettings.DesktopSettingsWriteError('Could not save the update channel.')
+              })
+            }),
+            Layer.succeed(DesktopBackendPool.DesktopBackendPool, {
+              list: Effect.succeed([]),
+              admit: version => Effect.tryPromise({
+                try: () => options.admit(version),
+                catch: () => 'Restart preparation failed. Try again.'
+              }).pipe(Effect.catch(Effect.succeed))
+            }),
+            Layer.succeed(ElectronWindow.ElectronWindow, { sendAll: (_, status) => Effect.sync(() => publish(status)) }),
+            Layer.succeed(DesktopSshEnvironment.DesktopSshEnvironment, { closeAllTunnels: Effect.void }),
+            Policy.layerTest({ mode: 'auto', message: null, allowNightly: true, feedUrl: options.feedUrl ?? undefined })
+          )
+          const host = ManagedRuntime.make(Updates.layer.pipe(Layer.provide(layer)))
+          const scope = Scope.makeUnsafe()
+          runtime = {
+            run: effect => host.runPromise(effect),
+            stop: async () => {
+              try {
+                await Effect.runPromise(Scope.close(scope, Exit.void))
+                await host.dispose()
+              } finally {
+                releaseLogSink()
+              }
+            }
           }
+          await host.runPromise(Effect.flatMap(Updates.DesktopUpdates, service => service.configure).pipe(
+            Effect.provideService(Scope.Scope, scope)
+          ))
+        } catch (error) {
+          releaseLogSink()
+          if (runtime) {
+            const failedRuntime = runtime
+
+            runtime = undefined
+            await failedRuntime.stop().catch(() => undefined)
+          }
+          throw error
         }
-        await host.runPromise(Effect.flatMap(Updates.DesktopUpdates, service => service.configure).pipe(
-          Effect.provideService(Scope.Scope, scope)
-        ))
         return state.enabled
-      })().catch(() => {
-        options.log('[updates] initialization failed')
+      })().catch(error => {
+        const detail = error instanceof Error ? error.message : String(error)
+
+        options.log(`[updates] initialization failed: ${detail}`)
         return false
       })
       return started

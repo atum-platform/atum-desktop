@@ -1,5 +1,6 @@
-import { renameSync } from 'node:fs'
 import path from 'node:path'
+
+import { rawFs } from './raw-fs'
 
 /** Pinned identity. The updater never trusts the identity of a bundle it finds on disk. */
 export const ATUM_TEAM_ID = '7D5FC62RXD'
@@ -64,13 +65,51 @@ export function isNotarizedAssessment(output: string): boolean {
 
 export type Snapshot = Record<string, string>
 
-/** Compare two seals. `ignore` names entries that the rename itself changes (the bundle root's ctime). */
+export interface SnapshotDiff {
+  total: number
+  sample: string[]
+}
+
+/** Compare two seals. `ignore` names entries that the rename itself changes (the bundle root). */
 export function snapshotMatches(before: Snapshot, after: Snapshot, ignore: readonly string[] = []): boolean {
   const names = Object.keys(before)
 
   if (names.length !== Object.keys(after).length) {return false}
 
   return names.every(name => ignore.includes(name) ? name in after : before[name] === after[name])
+}
+
+/** Summarize missing, added, or changed relative paths between two seals for diagnostics. */
+export function describeSnapshotDiff(
+  before: Snapshot,
+  after: Snapshot,
+  ignore: readonly string[] = [],
+  limit = 5
+): SnapshotDiff {
+  let total = 0
+  const sample: string[] = []
+  const record = (entry: string) => {
+    total++
+    if (sample.length < limit) {sample.push(entry)}
+  }
+
+  for (const name of Object.keys(before)) {
+    const label = name || '.'
+
+    if (!(name in after)) {
+      record(`missing:${label}`)
+    } else if (!ignore.includes(name) && before[name] !== after[name]) {
+      record(`changed:${label}`)
+    }
+  }
+
+  for (const name of Object.keys(after)) {
+    if (!(name in before)) {
+      record(`added:${name || '.'}`)
+    }
+  }
+
+  return { total, sample }
 }
 
 export type StageState = 'download' | 'verify' | 'stage' | 'ready' | 'swap' | 'relaunch' | 'fallback'
@@ -92,7 +131,7 @@ type Rename = (from: string, to: string) => void
 /** Two same-volume renames, done back to back and synchronously so nothing runs between them.
  * A failed second rename puts the old bundle back; if that also fails the AggregateError says
  * "the backup is the only complete app" and the waiter restores it. */
-export function swapSync(target: string, staged: string, backup: string, rename: Rename = renameSync): void {
+export function swapSync(target: string, staged: string, backup: string, rename: Rename = rawFs.renameSync): void {
   rename(target, backup)
 
   try {rename(staged, target)} catch (error) {
@@ -106,7 +145,7 @@ export function swapSync(target: string, staged: string, backup: string, rename:
 
 /** Reverse a finished swap whose result failed the post-swap check. The tampered bundle goes back to
  * the staging directory (it is deleted with the next sweep), the original returns to the target. */
-export function undoSwapSync(target: string, staged: string, backup: string, rename: Rename = renameSync): void {
+export function undoSwapSync(target: string, staged: string, backup: string, rename: Rename = rawFs.renameSync): void {
   try {
     rename(target, staged)
     rename(backup, target)
@@ -115,12 +154,16 @@ export function undoSwapSync(target: string, staged: string, backup: string, ren
   }
 }
 
+/** Validate a single central-directory path entry before ditto sees untrusted archive paths. */
+export function safeArchivePath(name: string): boolean {
+  return name.length > 0 && !/[\\\p{Cc}]/u.test(name) && !name.startsWith('/') && !name.split('/').includes('..')
+}
+
 /** Validate central-directory names before ditto sees untrusted archive paths. */
 export function safeArchivePaths(listing: string): boolean {
   const names = listing.trimEnd().split('\n')
 
-  return names.length > 0 && names.every(name => name.length > 0 && !/[\\\p{Cc}]/u.test(name) &&
-    !name.startsWith('/') && !name.split('/').includes('..'))
+  return names.length > 0 && names.every(safeArchivePath)
 }
 
 export const STAGED_PARENTS = (home: string) => ['/Applications', path.join(home, 'Applications')]

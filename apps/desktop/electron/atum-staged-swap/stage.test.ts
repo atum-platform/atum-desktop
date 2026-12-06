@@ -5,7 +5,16 @@ import { promisify } from 'node:util'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { snapshot, StagedSwap, type StageTools } from './stage'
+import {
+  runStageCommand,
+  snapshot,
+  snapshotSync,
+  StagedSwap,
+  type StageTools,
+  stripQuarantineStream,
+  verifyArchivePathsStream
+} from './stage'
+import { describeSnapshotDiff, snapshotMatches } from './state'
 import { markStockOnly, readJournal, stageRoot } from './store'
 import { fakeSystem, type FakeSystem, temporaryRoots, writeBundle, writeZip } from './test-fixtures'
 import type { WaiterOptions } from './waiter'
@@ -141,6 +150,157 @@ describe.skipIf(process.platform !== 'darwin')('prepare', () => {
     })
 
     await expect(outside.prepare(await writeZip(w.home, '1.0.1'), '1.0.1')).rejects.toThrow('Unsupported')
+  })
+
+  it('streams archive listings larger than 5 MiB without hitting maxBuffer, and rejects unsafe entries mid-stream', async () => {
+    // 55,000 entries × 107 bytes = ~5.61 MiB, genuinely exceeding the old 4 MiB execFile maxBuffer ceiling.
+    const entryCount = 55_000
+    const sampleLine = 'Atum.app/Contents/Resources/work-runtime/modules/segment-00/subdir-000/entry-000000-padding-0123456789.txt\n'
+    expect(sampleLine.length * entryCount).toBeGreaterThan(5 * 1024 * 1024)
+
+    const safeScript = `for (let i = 0; i < ${entryCount}; i++) process.stdout.write(\`Atum.app/Contents/Resources/work-runtime/modules/segment-\${String(i % 100).padStart(2, "0")}/subdir-\${String(i % 1000).padStart(3, "0")}/entry-\${String(i).padStart(6, "0")}-padding-0123456789.txt\\n\`);`
+
+    await expect(verifyArchivePathsStream('ignored.zip', {
+      command: process.execPath,
+      args: ['-e', safeScript]
+    })).resolves.toBeUndefined()
+
+    const unsafeScript = 'for (let i = 0; i < 50000; i++) process.stdout.write(`Atum.app/Contents/Resources/f-${i}.txt\\n`); process.stdout.write("../escape\\n");'
+
+    await expect(verifyArchivePathsStream('ignored.zip', {
+      command: process.execPath,
+      args: ['-e', unsafeScript]
+    })).rejects.toThrow('Unsafe archive paths')
+  })
+
+  it('strips quarantine with symlink-safe -s args, ignores benign quarantine stderr, and rejects signal or other errors', async () => {
+    const xattrCalls: string[][] = []
+    const baseSystem = fakeSystem()
+    const w = await world({
+      tools: {
+        run: async (executable, args) => {
+          if (path.basename(executable) === 'xattr') {xattrCalls.push(args)}
+
+          return baseSystem.run(executable, args)
+        }
+      }
+    })
+
+    await w.swap.prepare(await writeZip(w.home, '1.0.1'), '1.0.1')
+    expect(xattrCalls).toHaveLength(1)
+    expect(xattrCalls[0].slice(0, 4)).toEqual(['-s', '-r', '-d', 'com.apple.quarantine'])
+
+    // Verify real macOS quarantine attribute removal via stripQuarantineStream without following symlinks outside bundle.
+    const bundle = await roots.make()
+    const outside = await roots.make()
+    const file = path.join(bundle, 'file.txt')
+    const outsideTarget = path.join(outside, 'outside.txt')
+    await fs.writeFile(file, 'hello')
+    await fs.writeFile(outsideTarget, 'outside')
+    await fs.symlink(outsideTarget, path.join(bundle, 'escape-link'))
+    await promisify(execFile)('/usr/bin/xattr', ['-w', 'com.apple.quarantine', '0081;00000000;Test;', file])
+    await promisify(execFile)('/usr/bin/xattr', ['-w', 'com.apple.quarantine', '0081;00000000;Outside;', outsideTarget])
+    await stripQuarantineStream(bundle)
+    const remaining = await promisify(execFile)('/usr/bin/xattr', [file])
+    expect(remaining.stdout).not.toContain('com.apple.quarantine')
+    const outsideRemaining = await promisify(execFile)('/usr/bin/xattr', [outsideTarget])
+    expect(outsideRemaining.stdout).toContain('com.apple.quarantine')
+
+    // Large benign stderr (>10 KiB of exact "No such xattr: com.apple.quarantine" lines) still succeeds without truncation false-failure.
+    const benignScript = 'for (let i = 0; i < 400; i++) process.stderr.write(`xattr: /tmp/app/file-${i}: No such xattr: com.apple.quarantine\\n`); process.exit(1);'
+    await expect(stripQuarantineStream(bundle, {
+      command: process.execPath,
+      args: ['-e', benignScript]
+    })).resolves.toBeUndefined()
+
+    // Non-quarantine "No such xattr" stderr must NOT be treated as benign.
+    const otherXattrScript = 'process.stderr.write("xattr: /tmp/app/file: No such xattr: com.apple.other\\n"); process.exit(1);'
+    await expect(stripQuarantineStream(bundle, {
+      command: process.execPath,
+      args: ['-e', otherXattrScript]
+    })).rejects.toThrow('com.apple.other')
+
+    // Termination by signal must always reject, even if benign stderr lines were emitted first.
+    const signaledScript = 'process.stderr.write("xattr: /tmp/app/file: No such xattr: com.apple.quarantine\\n"); process.kill(process.pid, "SIGTERM");'
+    await expect(stripQuarantineStream(bundle, {
+      command: process.execPath,
+      args: ['-e', signaledScript]
+    })).rejects.toThrow('SIGTERM')
+
+    // Non-benign xattr errors still reject cleanly.
+    const realErrorScript = 'process.stderr.write("xattr: Permission denied\\n"); process.exit(1);'
+    await expect(stripQuarantineStream(bundle, {
+      command: process.execPath,
+      args: ['-e', realErrorScript]
+    })).rejects.toThrow('Permission denied')
+  })
+
+  it('detects same-size backdated-mtime edits to bundled runtime files in both snapshot() and snapshotSync()', async () => {
+    const bundle = await roots.make()
+    const runtimeServer = path.join(bundle, 'Contents', 'Resources', 'work-runtime', 'server.mjs')
+    await fs.mkdir(path.dirname(runtimeServer), { recursive: true })
+    await fs.writeFile(runtimeServer, 'export const mode = "good";\n')
+
+    const before = await snapshot(bundle)
+    expect(snapshotMatches(before, snapshotSync(bundle))).toBe(true)
+
+    // Same-size in-place tamper with mtime restored to the original timestamp.
+    const origStat = await fs.stat(runtimeServer)
+    await fs.writeFile(runtimeServer, 'export const mode = "evil";\n')
+    await fs.utimes(runtimeServer, origStat.atime, origStat.mtime)
+
+    const afterAsync = await snapshot(bundle)
+    const afterSync = snapshotSync(bundle)
+
+    expect(snapshotMatches(before, afterAsync)).toBe(false)
+    expect(snapshotMatches(before, afterSync)).toBe(false)
+    expect(snapshotMatches(afterAsync, afterSync)).toBe(true)
+    expect(describeSnapshotDiff(before, afterAsync)).toEqual({
+      total: 1,
+      sample: ['changed:Contents/Resources/work-runtime/server.mjs']
+    })
+  })
+
+  it('succeeds when verification writes xattrs (mutating ctimeNs) and logs mismatch paths on real tamper', async () => {
+    const xattrWorld = await world({
+      system: fakeSystem({
+        async onVerify(bundle) {
+          await promisify(execFile)('/usr/bin/xattr', ['-w', 'com.atum.test.spctl', 'ok', path.join(bundle, 'Contents', 'Info.plist')])
+        }
+      })
+    })
+
+    await expect(xattrWorld.swap.prepare(await writeZip(xattrWorld.home, '1.0.1'), '1.0.1')).resolves.toBeUndefined()
+    expect(xattrWorld.swap.ready).toBe(true)
+
+    const tamperWorld = await world({
+      system: fakeSystem({
+        async onVerify(bundle) {
+          await fs.writeFile(path.join(bundle, 'Contents', 'Resources', 'runtime.py'), 'print("tampered")\n')
+        }
+      })
+    })
+
+    await expect(tamperWorld.swap.prepare(await writeZip(tamperWorld.home, '1.0.1'), '1.0.1')).rejects.toThrow('changed during verification')
+    expect(tamperWorld.log.some(line => line.includes('stage snapshot mismatch phase=verify count=1 paths=changed:Contents/Resources/runtime.py'))).toBe(true)
+    expect(tamperWorld.log.some(line => line.includes('stage failure phase=verify-snapshot'))).toBe(true)
+  })
+
+  it('never lets cleanup failure mask the real staging error, and runs active commands without taskpolicy -b', async () => {
+    const w = await world({
+      system: fakeSystem({ notarized: false }),
+      tools: {
+        removeDirectory: async () => {throw new Error('ENOTDIR: simulated ASAR rm failure')}
+      }
+    })
+
+    await expect(w.swap.prepare(await writeZip(w.home, '1.0.1'), '1.0.1')).rejects.toThrow('not notarized')
+    expect(w.log.some(line => line.includes('stage failure phase=verify') && line.includes('not notarized'))).toBe(true)
+    expect(w.log.some(line => line.includes('stage cleanup failed') && line.includes('ENOTDIR'))).toBe(true)
+
+    // Active staging commands execute directly (no taskpolicy -b wrapper).
+    const direct = await runStageCommand(process.execPath, ['-e', 'process.stdout.write(process.argv[0])'])
+    expect(direct.stdout).toBe(process.execPath)
   })
 })
 
