@@ -2,6 +2,8 @@ import type { MatrixIdentity, MatrixSnapshot } from '../../shared/matrix'
 import { isCompanyPrivateCosClaim } from '../../shared/matrix-company-private-cos-claim'
 import { matrixEffectiveDoNotDisturb } from '../../shared/matrix-notification-policy'
 
+import { parseMatrixNotificationHint } from './ipc-policy'
+
 interface Notification {
   once(event: 'click' | 'close' | 'failed', listener: () => void): unknown
   show(): void
@@ -17,11 +19,11 @@ const bodies = {
 }
 
 /** One thin native adapter. The current trusted human host supplies SDK push
- * hints; no content, bearer credential, notification action or agent authority crosses.
- * A banner leaves once its conversation is read, here or on another device. */
+ * hints with bounded display metadata; no bearer credential, notification action or
+ * agent authority crosses. A banner leaves once its conversation is read, here or on another device. */
 export function createMatrixNotifications<Host extends { identity: MatrixIdentity }>(dependencies: {
   current(): { host?: Host; snapshot: MatrixSnapshot; focused: boolean; closing: boolean }
-  create(options: { title: string; body: string; silent: boolean }): Notification | undefined
+  create(options: { title: string; subtitle?: string; body: string; silent: boolean }): Notification | undefined
   open(host: Host, roomId: string): void
   /** Authenticated native private-CoS view authority, independent of renderer annotations. */
   privateCosBoundRoom?(roomId: string): boolean
@@ -98,26 +100,17 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
       }
     },
     offer(role: string, host: Host, input: unknown) {
-      if (role !== 'human' || !live(host) || !input || typeof input !== 'object' || Array.isArray(input)) {
+      if (role !== 'human' || !live(host)) {
         return
       }
 
-      const { roomId, eventId, sound } = input as Record<string, unknown>
+      const hint = parseMatrixNotificationHint(input)
 
-      if (
-        typeof roomId !== 'string' ||
-        !roomId.startsWith('!') ||
-        roomId.length > 1024 ||
-        roomId.length < 2 ||
-        typeof eventId !== 'string' ||
-        !eventId.startsWith('$') ||
-        eventId.length > 1024 ||
-        eventId.length < 2 ||
-        typeof sound !== 'boolean'
-      ) {
+      if (!hint) {
         return
       }
 
+      const { roomId, eventId, sound, title: safeTitle, subtitle: safeSubtitle, body: safeBody } = hint
       const { snapshot, focused } = dependencies.current()
       const target = snapshot.rooms.find(room => room.id === roomId && room.membership === 'join')
 
@@ -126,7 +119,7 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
         !target ||
         dependencies.privateCosBoundRoom?.(roomId) ||
         isCompanyPrivateCosClaim(target) ||
-        (matrixEffectiveDoNotDisturb(snapshot) && Boolean(target.companyChannel || target.companyConversation)) ||
+        matrixEffectiveDoNotDisturb(snapshot) ||
         (focused && snapshot.roomId === roomId)
       ) {
         return
@@ -150,13 +143,15 @@ export function createMatrixNotifications<Host extends { identity: MatrixIdentit
       }
 
       const locale = snapshot.displayPreferences.language?.value ?? 'vi'
+      const previewsEnabled = snapshot.displayPreferences.notificationPreviews?.value === true
       const issued = generation
       let notification: Notification | undefined
 
       try {
         notification = dependencies.create({
-          title: 'Atum',
-          body: bodies[locale] ?? bodies.vi,
+          title: safeTitle ?? 'Atum',
+          ...(safeSubtitle ? { subtitle: safeSubtitle } : {}),
+          body: previewsEnabled && safeBody ? safeBody : (bodies[locale] ?? bodies.vi),
           silent: !(sound && snapshot.displayPreferences.sound?.value === true)
         })
 

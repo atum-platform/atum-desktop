@@ -114,6 +114,7 @@
     "shared/matrix-company-private-cos.ts",
     "shared/matrix-company-private-cos-room.ts",
     "shared/matrix-aliases.ts",
+    "shared/matrix-invite-privacy.ts",
     "shared/matrix-people-search.ts",
     "shared/matrix-handle-diagnostic.ts",
     "shared/matrix-founder.ts",

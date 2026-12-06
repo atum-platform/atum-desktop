@@ -204,6 +204,7 @@ import { readGroupRecent } from './group-recent'
 import { readGroupSettled } from './group-settled'
 import { watchMatrixGroupTurns } from './group-turns'
 import { changeIgnoredUser, ignoredInvitation, matrixInvitationSender } from './ignore'
+import { matrixInvitePrivacy } from './invite-privacy'
 import { scanMatrixInvocations, watchMatrixInvocations } from './invocation-listener'
 import { discoveryReport } from './joined-room-discovery'
 import { matrixLinkPreviews } from './link-preview-media'
@@ -961,6 +962,7 @@ export async function startMatrixSdk(
   // An account that never chose a language is shown in the system's, where Atum speaks it.
   const systemLanguage = desktopLocaleFor(globalThis.navigator?.languages) ?? DEFAULT_DESKTOP_LOCALE
   const displayPreferences = matrixDisplayPreferences(client, configuration, () => !stopped, systemLanguage)
+  const invitePrivacy = matrixInvitePrivacy(client, () => !stopped && state === 'ready', changed)
   const notificationPolicy = matrixNotificationPolicy(client, configuration, () => !stopped && state === 'ready')
   const changingNotificationModes = new Set<string>()
   let privateCosNotificationRoomIds = initialPrivateCosNotificationRoomIds
@@ -1073,7 +1075,11 @@ export async function startMatrixSdk(
       })
     },
     () => notificationPolicy.snapshot(state === 'ready'),
-    id => privateCosNotificationRoomIds.has(id)
+    id => privateCosNotificationRoomIds.has(id),
+    {
+      displayPreferences: () => displayPreferences.snapshot(state === 'ready'),
+      directRooms: () => directRoomIds(client)
+    }
   )
 
   /**
@@ -1406,6 +1412,7 @@ export async function startMatrixSdk(
       state,
       ...(degraded && state === 'ready' ? { degraded: true as const } : {}),
       displayPreferences: displayPreferences.snapshot(state === 'ready'),
+      invitePrivacy: invitePrivacy.snapshot(state === 'ready'),
       notificationPolicy: notificationPolicy.snapshot(state === 'ready'),
       checkIns: checkIns.snapshot(state === 'ready'),
       savedMessages: savedMessages.snapshot(state === 'ready'),
@@ -2085,8 +2092,11 @@ export async function startMatrixSdk(
   client.on(RoomStateEvent.Members, changed)
   client.on(RoomStateEvent.Events, changed)
   client.on(RoomMemberEvent.PowerLevel, changed)
-  client.on(ClientEvent.AccountData, changed)
-  client.on(ClientEvent.AccountData, event => shortcuts.observed(event.getType(), event.getContent()))
+  client.on(ClientEvent.AccountData, event => {
+    invitePrivacy.observed(event.getType())
+    shortcuts.observed(event.getType(), event.getContent())
+    changed()
+  })
   client.on(MatrixEventEvent.Decrypted, activityContentChanged)
 
   if (appBotMode) {
@@ -3290,6 +3300,15 @@ export async function startMatrixSdk(
         }
 
         await displayPreferences.change(command)
+
+        return null
+
+      case 'setInvitePrivacy':
+        if (state !== 'ready') {
+          throw new Error('matrix_invite_privacy_unavailable')
+        }
+
+        await invitePrivacy.set(command.mode)
 
         return null
 

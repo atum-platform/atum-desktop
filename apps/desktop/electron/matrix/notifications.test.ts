@@ -26,14 +26,15 @@ function fixture() {
         textSize: { value: 100, writable: true },
         language: { value: 'en', writable: true },
         notifications: { value: true, writable: true },
-        sound: { value: true, writable: true }
+        sound: { value: true, writable: true },
+        notificationPreviews: { value: true, writable: true }
       }
     }
   }
 
   const instances: Array<EventEmitter & { show: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = []
 
-  const create = vi.fn(() => {
+  const create = vi.fn((_options: { title: string; subtitle?: string; body: string; silent: boolean }) => {
     const instance = Object.assign(new EventEmitter(), { show: vi.fn(), close: vi.fn() })
     instances.push(instance)
 
@@ -55,17 +56,53 @@ function fixture() {
   return { current, host, create, open, instances, notifications, hint, offer, privateCos, scope }
 }
 
-it('creates a generic native alert once, respects portable sound, and selects only through its current host on click', () => {
+it('creates a bounded native alert once, strips unknown fields, respects portable sound/previews, and selects only through its current host on click', () => {
   const f = fixture()
-  f.offer({ ...f.hint, body: 'secret', title: 'spoof', action: 'execute' })
+  f.offer({
+    ...f.hint,
+    title: 'Bob\x00\n',
+    subtitle: 'Design\tTeam',
+    body: 'See you at 3\r\n\x07',
+    action: 'execute',
+    hasReply: true
+  })
   f.offer()
-  expect(f.create).toHaveBeenCalledExactlyOnceWith({ title: 'Atum', body: 'You have a new message.', silent: false })
+  expect(f.create).toHaveBeenCalledExactlyOnceWith({
+    title: 'Bob',
+    subtitle: 'Design Team',
+    body: 'See you at 3',
+    silent: false
+  })
+  expect(f.create.mock.calls[0]?.[0]).not.toHaveProperty('hasReply')
+  expect(f.create.mock.calls[0]?.[0]).not.toHaveProperty('actions')
   expect(f.instances[0]!.show).toHaveBeenCalledOnce()
   f.instances[0]!.emit('click')
   expect(f.open).toHaveBeenCalledExactlyOnceWith(f.host, '!room:test')
+
   f.current.snapshot.displayPreferences!.sound!.value = false
   f.offer({ ...f.hint, eventId: '$silent' })
   expect(f.create).toHaveBeenLastCalledWith({ title: 'Atum', body: 'You have a new message.', silent: true })
+})
+
+it('falls back to the generic localized body whenever notificationPreviews is off or absent', () => {
+  const f = fixture()
+  f.current.snapshot.displayPreferences!.notificationPreviews = { value: false, writable: true }
+  f.offer({ ...f.hint, title: 'Bob', subtitle: 'Design Team', body: 'Confidential text' })
+  expect(f.create).toHaveBeenCalledExactlyOnceWith({
+    title: 'Bob',
+    subtitle: 'Design Team',
+    body: 'You have a new message.',
+    silent: false
+  })
+
+  f.current.snapshot.displayPreferences!.notificationPreviews = undefined
+  f.current.snapshot.displayPreferences!.language = { value: 'vi', writable: true }
+  f.offer({ ...f.hint, eventId: '$absent-pref', title: 'Bob', body: 'Still hidden' })
+  expect(f.create).toHaveBeenLastCalledWith({
+    title: 'Bob',
+    body: 'Bạn có tin nhắn mới.',
+    silent: false
+  })
 })
 
 it.each(['agent', 'app:moon'])('refuses %s SDKs even with human-like payloads', role => {
@@ -283,38 +320,60 @@ it('does not mistake a count that has not arrived yet for a read conversation', 
   expect(banner.close).toHaveBeenCalledOnce()
 })
 
-it('DND suppresses Team space banners locally without suppressing ordinary chat or delivery state', () => {
+it('DND suppresses banners across personal DMs, groups, assistants, and Team space without suppressing unread counts', () => {
   const f = fixture()
   const owner = f.current.snapshot.identity!.userId
   f.current.snapshot.presence = {
     users: [{ userId: owner, state: 'online', status: { dnd: true, expiresAt: Date.now() + 60_000 } }]
   }
+
+  // Team space channel
   f.current.snapshot.rooms[0]!.companyChannel = { companyId: 'company', channelId: 'channel' }
-  f.offer()
+  f.current.snapshot.rooms[0]!.unreadNotifications = 2
+  f.offer({ ...f.hint, eventId: '$company-channel' })
   expect(f.create).not.toHaveBeenCalled()
-  expect(f.current.snapshot.rooms[0]!.unreadNotifications).toBeUndefined()
+  expect(f.current.snapshot.rooms[0]!.unreadNotifications).toBe(2)
 
+  // Personal DM
   delete f.current.snapshot.rooms[0]!.companyChannel
-  f.offer({ ...f.hint, eventId: '$personal' })
-  expect(f.create).toHaveBeenCalledOnce()
+  f.current.snapshot.rooms[0]!.direct = true
+  f.offer({ ...f.hint, eventId: '$personal-dm' })
+  expect(f.create).not.toHaveBeenCalled()
 
+  // People group
+  f.current.snapshot.rooms[0]!.direct = false
+  f.offer({ ...f.hint, eventId: '$people-group' })
+  expect(f.create).not.toHaveBeenCalled()
+
+  // Assistant room
+  f.current.snapshot.rooms[0]!.assistant = true
+  f.offer({ ...f.hint, eventId: '$assistant' })
+  expect(f.create).not.toHaveBeenCalled()
+
+  // Team space conversation
+  f.current.snapshot.rooms[0]!.assistant = false
   f.current.snapshot.rooms[0]!.companyConversation = { companyId: 'company', conversationId: 'dm' }
   f.offer({ ...f.hint, eventId: '$company-dm' })
-  expect(f.create).toHaveBeenCalledOnce()
+  expect(f.create).not.toHaveBeenCalled()
 })
 
-it('expired DND does not suppress Team space banners and needs no clearing write', () => {
+it('expired DND does not suppress personal DM or Team space banners and needs no clearing write', () => {
   const f = fixture()
   const owner = f.current.snapshot.identity!.userId
   f.current.snapshot.presence = {
     users: [{ userId: owner, state: 'away', status: { dnd: true, expiresAt: Date.now() - 1 } }]
   }
-  f.current.snapshot.rooms[0]!.companyChannel = { companyId: 'company', channelId: 'channel' }
-  f.offer()
+  f.current.snapshot.rooms[0]!.direct = true
+  f.offer({ ...f.hint, eventId: '$personal-expired' })
   expect(f.create).toHaveBeenCalledOnce()
+
+  f.current.snapshot.rooms[0]!.direct = false
+  f.current.snapshot.rooms[0]!.companyChannel = { companyId: 'company', channelId: 'channel' }
+  f.offer({ ...f.hint, eventId: '$channel-expired' })
+  expect(f.create).toHaveBeenCalledTimes(2)
 })
 
-it('quiet hours feed the same effective DND gate while badges and delivery remain untouched', () => {
+it('quiet hours suppress personal DM, people group, and Team space banners and resume on expiry while preserving unread counts and reconcile', () => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-10-30T15:30:00Z')) // 22:30 in Vietnam
 
@@ -333,18 +392,41 @@ it('quiet hours feed the same effective DND gate while badges and delivery remai
       threadOverrides: {},
       writable: true
     }
-    f.current.snapshot.rooms[0]!.companyChannel = { companyId: 'company', channelId: 'channel' }
+
+    // Personal DM during quiet hours
+    f.current.snapshot.rooms[0]!.direct = true
     f.current.snapshot.rooms[0]!.unreadNotifications = 4
     f.current.snapshot.rooms[0]!.highlights = 1
-    f.offer()
-
+    f.offer({ ...f.hint, eventId: '$personal-quiet', title: 'Bob', body: 'Late ping' })
     expect(f.create).not.toHaveBeenCalled()
     expect(f.current.snapshot.rooms[0]).toMatchObject({ unreadNotifications: 4, highlights: 1 })
+
+    // People group during quiet hours
+    f.current.snapshot.rooms[0]!.direct = false
+    f.offer({ ...f.hint, eventId: '$group-quiet', title: 'Bob', subtitle: 'Family', body: 'Night chat' })
+    expect(f.create).not.toHaveBeenCalled()
+
+    // Team space channel during quiet hours
+    f.current.snapshot.rooms[0]!.companyChannel = { companyId: 'company', channelId: 'channel' }
+    f.offer({ ...f.hint, eventId: '$team-quiet', title: 'Bob', subtitle: '#general', body: 'Deploy' })
+    expect(f.create).not.toHaveBeenCalled()
     expect(f.current.snapshot.messages).toEqual([])
 
-    f.current.snapshot.notificationPolicy.quietHours.enabled = false
-    f.offer({ ...f.hint, eventId: '$after-hours' })
-    expect(f.create).toHaveBeenCalledOnce()
+    // Quiet hours end at 07:05 Vietnam (00:05 UTC next day) -> personal DM and group alerts resume
+    vi.setSystemTime(new Date('2026-10-31T00:05:00Z'))
+    delete f.current.snapshot.rooms[0]!.companyChannel
+    f.current.snapshot.rooms[0]!.direct = true
+    f.offer({ ...f.hint, eventId: '$personal-morning', title: 'Bob', body: 'Good morning' })
+    expect(f.create).toHaveBeenCalledExactlyOnceWith({
+      title: 'Bob',
+      body: 'Good morning',
+      silent: false
+    })
+
+    // Reconcile still dismisses the banner once the room is read
+    f.current.snapshot.rooms[0]!.unreadNotifications = 0
+    f.notifications.reconcile()
+    expect(f.instances[0]!.close).toHaveBeenCalledOnce()
   } finally {
     vi.useRealTimers()
   }

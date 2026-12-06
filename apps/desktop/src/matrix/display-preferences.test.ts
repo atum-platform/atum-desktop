@@ -7,7 +7,7 @@ import { matrixDisplayPreferences } from './display-preferences'
 
 afterEach(() => vi.restoreAllMocks())
 
-it.each(['notifications', 'sound', 'shareActivity'] as const)(
+it.each(['notifications', 'sound', 'notificationPreviews', 'shareActivity'] as const)(
   'syncs the %s boolean across actual SDK devices, separate from other fields and global push rules',
   async field => {
     const s = server(),
@@ -31,7 +31,7 @@ it.each(['notifications', 'sound', 'shareActivity'] as const)(
   }
 )
 
-it.each(['notifications', 'sound', 'shareActivity'] as const)(
+it.each(['notifications', 'sound', 'notificationPreviews', 'shareActivity'] as const)(
   'retains a false %s under future schema and refuses stale/invalid writes before HTTP',
   async field => {
     const s = server(),
@@ -190,6 +190,7 @@ it('uses real SDK HTTP to save separate fields from two devices, without fabrica
       language: { value: 'vi', writable: true },
       notifications: { value: true, writable: true },
       sound: { value: true, writable: true },
+      notificationPreviews: { value: true, writable: true },
       shareActivity: { value: true, writable: true }
     })
   }
@@ -236,6 +237,7 @@ it('retains the last valid choice offline or under a future/malformed record, wi
       language: { value: 'vi', writable: true },
       notifications: { value: true, writable: true },
       sound: { value: true, writable: true },
+      notificationPreviews: { value: true, writable: true },
       shareActivity: { value: true, writable: true }
     })
   }

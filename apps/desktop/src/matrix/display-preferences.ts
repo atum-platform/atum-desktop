@@ -18,6 +18,7 @@ declare module 'matrix-js-sdk' {
     'io.atum.desktop.language': { version: 1; value: DesktopLocale; [key: string]: unknown }
     'io.atum.desktop.notifications': { version: 1; value: boolean; [key: string]: unknown }
     'io.atum.desktop.sound': { version: 1; value: boolean; [key: string]: unknown }
+    'io.atum.desktop.notification_previews': { version: 1; value: boolean; [key: string]: unknown }
     'io.atum.desktop.share_activity': { version: 1; value: boolean; [key: string]: unknown }
   }
 }
@@ -54,6 +55,7 @@ export function matrixDisplayPreferences(
     language: DesktopLocale
     notifications: boolean
     sound: boolean
+    notificationPreviews: boolean
     shareActivity: boolean
   } = {
     appearance: 'system',
@@ -61,6 +63,7 @@ export function matrixDisplayPreferences(
     language,
     notifications: true,
     sound: true,
+    notificationPreviews: true,
     // Read receipts and typing are visible to other people unless the person opts out
     // Preserve user-visible identity, state and recovery behavior across connection changes.
     shareActivity: true
@@ -108,6 +111,7 @@ export function matrixDisplayPreferences(
         language: read('language', ready),
         notifications: read('notifications', ready),
         sound: read('sound', ready),
+        notificationPreviews: read('notificationPreviews', ready),
         shareActivity: read('shareActivity', ready)
       } as MatrixDisplayPreferences
     },
