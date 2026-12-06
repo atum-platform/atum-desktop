@@ -14,18 +14,24 @@ const maxPreviewBytes = 8 * 1024 * 1024
 /** Explicit native skill result. All paths are relative to the host-owned run output directory. */
 export interface WorkDeliverableResult {
   path: string
-  format: 'docx' | 'html' | 'svg'
+  format: 'docx' | 'pptx' | 'xlsx' | 'html' | 'svg'
   preview: null
+}
+
+const workDeliverableFormats = new Set<WorkDeliverableResult['format']>(['docx', 'pptx', 'xlsx', 'html', 'svg'])
+
+function isDesignDeliverableFormat(format: WorkDeliverableResult['format']): format is 'html' | 'svg' {
+  return format === 'html' || format === 'svg'
 }
 
 export function parseWorkDeliverableResult(value: unknown): WorkDeliverableResult | undefined {
   if (!value || typeof value !== 'object') {return undefined}
   const { path: relativePath, format, preview } = value as Partial<WorkDeliverableResult>
 
-  if ((format === 'docx' || format === 'html' || format === 'svg') && preview === null &&
+  if (typeof format === 'string' && workDeliverableFormats.has(format as WorkDeliverableResult['format']) && preview === null &&
       typeof relativePath === 'string' && validMacDeliverablePath(relativePath) &&
       relativePath.toLowerCase().endsWith('.' + format)) {
-    return { path: relativePath, format, preview }
+    return { path: relativePath, format: format as WorkDeliverableResult['format'], preview }
   }
 }
 
@@ -178,12 +184,18 @@ export class WorkDeliverables {
       return { status: { state: 'changed' } }
     }
 
+    const formatPayload = isDesignDeliverableFormat(result.format)
+      ? { design: result.format }
+      : result.format === 'docx'
+        ? {}
+        : { format: result.format }
+
     const input: NativeDriveImportInput = {
       mode, home: this.home, target, workRecovery, remaining: this.drive.remaining(),
       work: {
         id: scope.artifactId, bindingKey: target.bindingKey, folder: scope.folder, folderIdentity: scope.folderIdentity,
         outputRoot: scope.outputRoot, outputIdentity: scope.outputIdentity, path: result.path.split('/'),
-        ...(result.format === 'docx' ? {} : { design: result.format })
+        ...formatPayload
       }
     }
 
@@ -201,7 +213,8 @@ export class WorkDeliverables {
     if (native.state !== 'completed' || !placed) {return { status: { state: 'retry' } }}
 
     const companion = native.previewPlacement
-    if (result.format !== 'docx' && !companion) {return { status: { state: 'retry' } }}
+
+    if (isDesignDeliverableFormat(result.format) && !companion) {return { status: { state: 'retry' } }}
     const placements = companion ? [placed, companion] : [placed]
     const relative = (name: string) => [...scope.folder, name].join('/')
     const manifest = await this.drive.manifestFor(placements.map(file => relative(file.name))).catch(() => null)

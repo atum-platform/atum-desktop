@@ -3,10 +3,14 @@ import { nativeWorkDesign } from './work-design-native'
 // Runs inside drive-import-native's isolated helper, sharing its fd-relative primitives.
 export const nativeWorkPlacement = String.raw`
 from contextlib import ExitStack
-import fcntl, zipfile
+import fcntl, zipfile, zlib
 from xml.etree import ElementTree
 
 WORK_MAX_BYTES = 8 * 1024 * 1024
+WORK_OFFICE_MAX_BYTES = 32 * 1024 * 1024
+WORK_OFFICE_MAX_ZIP_ENTRIES = 512
+WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+WORK_OFFICE_MAX_XML_PART_BYTES = 8 * 1024 * 1024
 WORK_PARTS = re.compile(
     r'(?:\[Content_Types\]\.xml|_rels/\.rels|docProps/(?:app|core)\.xml|docProps/thumbnail\.jpeg|'
     r'customXml/(?:_rels/item1\.xml\.rels|item1\.xml|itemProps1\.xml)|'
@@ -14,10 +18,25 @@ WORK_PARTS = re.compile(
     r'settings\.xml|webSettings\.xml|fontTable\.xml|numbering\.xml|theme/theme1\.xml))'
 )
 WORD = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
+PPTX = '{http://schemas.openxmlformats.org/presentationml/2006/main}'
+XLSX = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 TYPES = '{http://schemas.openxmlformats.org/package/2006/content-types}'
 RELS = '{http://schemas.openxmlformats.org/package/2006/relationships}'
 OFFICE_DOCUMENT = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument'
 MAIN_PART = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'
+PPTX_MAIN_PART = 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml'
+XLSX_MAIN_PART = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
+PPTX_MEDIA_EXTS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.emf', '.wmf'}
+XLSX_MEDIA_EXTS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'}
+OFFICE_FORBIDDEN_SEGMENTS = {'embeddings', 'activex', 'externallinks', 'macrosheets', 'dialogsheets', 'vba'}
+OFFICE_FORBIDDEN_CONTENT_TYPES = (
+    'macroenabled', 'vbaproject', 'vbadata', 'activex', 'oleobject', 'externallink', 'macrosheet', 'dialogsheet'
+)
+OFFICE_FORBIDDEN_REL_TYPES = (
+    'oleobject', '/control', 'externallink', 'vbaproject', 'attachedtemplate', '/frame', 'afchunk'
+)
+OFFICE_FORBIDDEN_ELEMENTS = {'oleObj', 'oleObject', 'control', 'externalReference', 'externalLink', 'altChunk'}
+OFFICE_XML_DTD_RE = re.compile(r'<!(?:doctype|entity)\b', re.IGNORECASE)
 
 def work_parts(parts):
     if not parts or any(
@@ -31,15 +50,23 @@ def work_identity(fd):
     s = os.fstat(fd)
     return [s.st_dev, s.st_ino]
 
-def work_hash(fd, parent, name):
+def work_hash(fd, parent, name, limit=WORK_MAX_BYTES):
     s = os.fstat(fd)
-    if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or not 0 < s.st_size <= WORK_MAX_BYTES: raise Changed()
+    if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or not 0 < s.st_size <= limit: raise Changed()
     os.lseek(fd, 0, os.SEEK_SET)
+    hasher = hashlib.sha256()
+    total = 0
     with os.fdopen(os.dup(fd), 'rb') as stream:
-        digest = hashlib.sha256(stream.read(WORK_MAX_BYTES + 1)).hexdigest()
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk: break
+            total += len(chunk)
+            if total > limit: raise Changed()
+            hasher.update(chunk)
+    if total != s.st_size: raise Changed()
     if identity(s) != identity(os.fstat(fd)) or identity(s) != identity(os.stat(name, dir_fd=parent, follow_symlinks=False)):
         raise Changed()
-    return {'sha256':digest, 'size':s.st_size, 'dev':s.st_dev, 'ino':s.st_ino}
+    return {'sha256':hasher.hexdigest(), 'size':s.st_size, 'dev':s.st_dev, 'ino':s.st_ino}
 
 def validate_work_docx(fd):
     try:
@@ -79,6 +106,196 @@ def validate_work_docx(fd):
     except (ValueError, ElementTree.ParseError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
         raise Refused('unavailable')
 
+def safe_office_entry_name(name):
+    if not name or '\0' in name or '\\' in name or name.startswith('/') or name.endswith('/'):
+        return False
+    segments = name.split('/')
+    return not any(
+        seg in ('', '.', '..') or any(ord(c) < 32 or ord(c) == 127 for c in seg)
+        for seg in segments
+    )
+
+def office_part_kind(name, root_dir, media_exts):
+    if not safe_office_entry_name(name):
+        return None
+    segments = name.split('/')
+    lower_name = name.lower()
+    lower_segments = [seg.lower() for seg in segments]
+    if (lower_name.endswith('.bin') or 'vbaproject' in lower_name or 'vbadata' in lower_name or
+        any(seg in OFFICE_FORBIDDEN_SEGMENTS for seg in lower_segments)):
+        return None
+    if name == '[Content_Types].xml':
+        return 'content_types'
+    if name == '_rels/.rels':
+        return 'rels'
+    if segments[0] == 'docProps':
+        if len(segments) == 2 and lower_name.endswith('.xml'):
+            return 'xml'
+        if len(segments) == 3 and segments[1] == '_rels' and lower_name.endswith('.rels'):
+            return 'rels'
+        if len(segments) == 2 and lower_name in ('docprops/thumbnail.jpeg', 'docprops/thumbnail.jpg', 'docprops/thumbnail.png'):
+            return 'binary'
+        return None
+    if segments[0] == 'customXml':
+        if lower_name.endswith('.xml'):
+            return 'xml'
+        if len(segments) >= 3 and segments[-2] == '_rels' and lower_name.endswith('.rels'):
+            return 'rels'
+        return None
+    if segments[0] == root_dir:
+        if len(segments) == 3 and segments[1] == 'media':
+            _, ext = os.path.splitext(lower_name)
+            if ext == '.svg':
+                return 'svg'
+            if ext in media_exts:
+                return 'binary'
+            return None
+        if len(segments) >= 3 and segments[-2] == '_rels' and lower_name.endswith('.rels'):
+            return 'rels'
+        if len(segments) >= 2 and lower_name.endswith('.xml'):
+            return 'xml'
+    return None
+
+def resolve_office_rel_target(rels_name, target, names):
+    if (not target or '\0' in target or
+        any(ord(c) < 32 or ord(c) == 127 or c in ':\\%?#' for c in target)):
+        raise ValueError()
+    if target.startswith('/'):
+        segments = target[1:].split('/')
+        if any(seg in ('', '.', '..') for seg in segments):
+            raise ValueError()
+        resolved = '/'.join(segments)
+    else:
+        if rels_name == '_rels/.rels':
+            base = []
+        else:
+            rels_segments = rels_name.split('/')
+            if len(rels_segments) < 3 or rels_segments[-2] != '_rels':
+                raise ValueError()
+            base = rels_segments[:-2]
+        min_depth = 1 if base else 0
+        resolved_segments = list(base)
+        seen_normal = False
+        for seg in target.split('/'):
+            if seg in ('', '.'):
+                raise ValueError()
+            if seg == '..':
+                if seen_normal or len(resolved_segments) <= min_depth:
+                    raise ValueError()
+                resolved_segments.pop()
+            else:
+                seen_normal = True
+                resolved_segments.append(seg)
+        resolved = '/'.join(resolved_segments)
+    if resolved not in names:
+        raise ValueError()
+    return resolved
+
+def verify_zip_binary_part_bounded(archive, part, max_bytes):
+    if part.flag_bits & 0x1 or part.file_size < 0 or part.file_size > max_bytes:
+        raise ValueError()
+    total = 0
+    with archive.open(part, 'r') as entry:
+        while True:
+            chunk = entry.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError()
+    if total != part.file_size:
+        raise ValueError()
+    return total
+
+def read_zip_part_bounded(archive, part, max_bytes):
+    if part.flag_bits & 0x1 or part.file_size < 0 or part.file_size > max_bytes:
+        raise ValueError()
+    with archive.open(part, 'r') as entry:
+        data = entry.read(max_bytes + 1)
+    if len(data) > max_bytes or len(data) != part.file_size:
+        raise ValueError()
+    return data
+
+def validate_work_office(fd, root_dir, main_part, main_content_type, main_root_tag, media_exts):
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        with os.fdopen(os.dup(fd), 'rb') as stream, zipfile.ZipFile(stream) as archive:
+            parts = archive.infolist()
+            names = {part.filename for part in parts}
+            if (not parts or len(names) != len(parts) or len(parts) > WORK_OFFICE_MAX_ZIP_ENTRIES or
+                sum(part.file_size for part in parts) > WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES or
+                not {'[Content_Types].xml', '_rels/.rels', main_part} <= names):
+                raise ValueError()
+            total_read = 0
+            for part in parts:
+                name = part.filename
+                kind = office_part_kind(name, root_dir, media_exts)
+                if kind is None:
+                    raise ValueError()
+                remaining_budget = WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES - total_read
+                if kind == 'binary':
+                    total_read += verify_zip_binary_part_bounded(archive, part, remaining_budget)
+                    continue
+                part_limit = min(remaining_budget, WORK_OFFICE_MAX_XML_PART_BYTES)
+                data = read_zip_part_bounded(archive, part, part_limit)
+                total_read += len(data)
+                xml = data.decode('utf-8-sig')
+                if '\0' in xml or OFFICE_XML_DTD_RE.search(xml):
+                    raise ValueError()
+                tree = ElementTree.fromstring(xml)
+                if kind == 'content_types':
+                    if tree.tag != TYPES + 'Types':
+                        raise ValueError()
+                    has_main = False
+                    for node in tree:
+                        if node.tag not in (TYPES + 'Default', TYPES + 'Override'):
+                            raise ValueError()
+                        ctype = (node.get('ContentType') or '').strip()
+                        ctype_lower = ctype.lower()
+                        if not ctype or any(bad in ctype_lower for bad in OFFICE_FORBIDDEN_CONTENT_TYPES):
+                            raise ValueError()
+                        if node.tag == TYPES + 'Default' and (node.get('Extension') or '').strip().lower() == 'bin':
+                            raise ValueError()
+                        if node.tag == TYPES + 'Override' and node.get('PartName') == '/' + main_part and ctype == main_content_type:
+                            has_main = True
+                    if not has_main:
+                        raise ValueError()
+                elif kind == 'rels':
+                    if tree.tag != RELS + 'Relationships':
+                        raise ValueError()
+                    office_targets = []
+                    for node in tree:
+                        if node.tag != RELS + 'Relationship' or node.get('TargetMode', 'Internal') != 'Internal':
+                            raise ValueError()
+                        rel_type = (node.get('Type') or '').strip()
+                        if not rel_type or any(bad in rel_type.lower() for bad in OFFICE_FORBIDDEN_REL_TYPES):
+                            raise ValueError()
+                        resolved = resolve_office_rel_target(name, node.get('Target', ''), names)
+                        if name == '_rels/.rels' and rel_type == OFFICE_DOCUMENT:
+                            office_targets.append(resolved)
+                    if name == '_rels/.rels' and office_targets != [main_part]:
+                        raise ValueError()
+                elif kind == 'svg':
+                    for node in tree.iter():
+                        local = node.tag.rsplit('}', 1)[-1].lower()
+                        if local in ('script', 'foreignobject'):
+                            raise ValueError()
+                        if any(attr.rsplit('}', 1)[-1].lower().startswith('on') for attr in node.attrib):
+                            raise ValueError()
+                else:
+                    if name == main_part and tree.tag != main_root_tag:
+                        raise ValueError()
+                    if any(node.tag.rsplit('}', 1)[-1] in OFFICE_FORBIDDEN_ELEMENTS for node in tree.iter()):
+                        raise ValueError()
+    except (ValueError, ElementTree.ParseError, zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError):
+        raise Refused('unavailable')
+
+def validate_work_pptx(fd):
+    validate_work_office(fd, 'ppt', 'ppt/presentation.xml', PPTX_MAIN_PART, PPTX + 'presentation', PPTX_MEDIA_EXTS)
+
+def validate_work_xlsx(fd):
+    validate_work_office(fd, 'xl', 'xl/workbook.xml', XLSX_MAIN_PART, XLSX + 'workbook', XLSX_MEDIA_EXTS)
+
 ${nativeWorkDesign}
 
 def write_work_intent(stage, intent, record):
@@ -95,11 +312,25 @@ def work_placement(cfg, drive, reply):
     work = cfg['work']
     probe = cfg['mode'] == 'work-probe'
     folder, parts = work_parts(work['folder']), work_parts(work['path'])
-    format = work.get('design', 'docx')
+    if 'design' in work and 'format' in work:
+        raise Refused('unavailable')
+    if 'design' in work:
+        format = work['design']
+        if format not in ('html', 'svg'):
+            raise Refused('unavailable')
+    else:
+        format = work.get('format', 'docx')
+        if format not in ('docx', 'pptx', 'xlsx'):
+            raise Refused('unavailable')
     if (len(folder) != 3 or folder[0] != 'Agents' or folder[2] != 'deliverables' or
-        format not in ('docx', 'html', 'svg') or not parts[-1].lower().endswith('.' + format) or len(parts) > 8 or
+        not parts[-1].lower().endswith('.' + format) or len(parts) > 8 or
         not re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', work['id'])):
         raise Refused('unavailable')
+    is_design = format in ('html', 'svg')
+    source_limit = (
+        WORK_OFFICE_MAX_BYTES if format in ('pptx', 'xlsx')
+        else (WORK_MAX_BYTES if format == 'docx' else DESIGN_MAX_BYTES)
+    )
 
     def hold(stack, fd):
         stack.callback(os.close, fd)
@@ -133,7 +364,7 @@ def work_placement(cfg, drive, reply):
         fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
         scope = {'root':{key:cfg['target'][key] for key in ('root', 'dev', 'ino')}, 'work':work}
 
-        def place(name, prefix, prepare, remaining):
+        def place(name, prefix, prepare, remaining, limit):
             intent = prefix + 'intent'
             payload_name = prefix + 'payload'
             try: record_fd = os.open(intent, READ, dir_fd=stage)
@@ -151,18 +382,18 @@ def work_placement(cfg, drive, reply):
                     check_target(target)
                     try: placed = hold(stack, os.open(placement['name'], READ, dir_fd=target))
                     except FileNotFoundError: raise Changed()
-                    if work_hash(placed, target, placement['name']) != record['facts']: raise Changed()
+                    if work_hash(placed, target, placement['name'], limit) != record['facts']: raise Changed()
                     os.fsync(target)
                     os.fsync(stage)
                     return placement
-                if work_hash(hold(stack, payload), stage, payload_name) != record['facts']: raise Changed()
+                if work_hash(hold(stack, payload), stage, payload_name, limit) != record['facts']: raise Changed()
                 facts = record['facts']
                 if probe: return
             else:
                 if probe or (cfg.get('workRecovery') and not prefix): return
                 if prepare: prepare()
                 payload = hold(stack, os.open(payload_name, READ, dir_fd=stage))
-                facts = work_hash(payload, stage, payload_name)
+                facts = work_hash(payload, stage, payload_name, limit)
                 suffix = 1
 
             stem, extension = os.path.splitext(name)
@@ -189,8 +420,7 @@ def work_placement(cfg, drive, reply):
             source_parent = hold(stack, stage_directory(output, parts[:-1]))
             source = hold(stack, os.open(parts[-1], READ, dir_fd=source_parent))
             info = os.fstat(source)
-            limit = WORK_MAX_BYTES if format == 'docx' else DESIGN_MAX_BYTES
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= limit:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= source_limit:
                 raise Refused('unavailable')
             # With no committed intent, a payload can only be an interrupted copy.
             try: os.unlink('payload', dir_fd=stage)
@@ -198,15 +428,19 @@ def work_placement(cfg, drive, reply):
             copy_file(source, stage, 'payload', identity(info))
             payload = hold(stack, os.open('payload', READ, dir_fd=stage))
             if format == 'docx': validate_work_docx(payload)
+            elif format == 'pptx': validate_work_pptx(payload)
+            elif format == 'xlsx': validate_work_xlsx(payload)
             else: prepare_work_preview(stage, payload, format)
 
-        remaining = cfg.get('remaining', WORK_MAX_BYTES * 2)
-        placed = place(parts[-1], '', prepare_source, remaining)
+        remaining = cfg.get('remaining')
+        if remaining is None:
+            remaining = max(WORK_MAX_BYTES * 2, source_limit * 2)
+        placed = place(parts[-1], '', prepare_source, remaining, source_limit)
         if placed is None: return
-        if format != 'docx':
+        if is_design:
             if reply['added']: remaining -= placed['size']
             # Tie the preview name to the actual editable sibling selected on collision.
-            preview = place(placed['name'] + '.png', 'preview-', None, remaining)
+            preview = place(placed['name'] + '.png', 'preview-', None, remaining, WORK_MAX_BYTES)
             if preview is None: return
             reply['previewPlacement'] = preview
         reply.update(state='completed', placement=placed)

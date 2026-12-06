@@ -51,6 +51,7 @@ export interface NativeDriveImportInput {
     outputRoot: string
     outputIdentity: number[]
     path: string[]
+    format?: 'docx' | 'pptx' | 'xlsx'
     design?: 'html' | 'svg'
   }
   workRecovery?: boolean
