@@ -5,7 +5,18 @@ import { bindFirstRunAccount } from '@/app/connections/first-run-store'
 
 import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
 
-import { $work, $workActive, connectWorkBridge, resetWorkStoreForTests, setWorkActive, useWorkPlansSettled, WORK_PLANS_GRACE_MS, workOnRail, workPlansSettled } from './store'
+import {
+  $work,
+  $workActive,
+  $workBootstrapRevision,
+  connectWorkBridge,
+  resetWorkStoreForTests,
+  setWorkActive,
+  useWorkPlansSettled,
+  WORK_PLANS_GRACE_MS,
+  workOnRail,
+  workPlansSettled
+} from './store'
 
 const READY: MatrixWorkProjection = { view: 'ready', protons: 'ok' }
 
@@ -114,5 +125,29 @@ describe('the Work store', () => {
 
     act(() => bindFirstRunAccount('@third:test'))
     expect(result.current).toBe(false)
+  })
+
+  it('caps first-ever cold grace at 4 s and subscribes to main->renderer bootstrap-updated push invalidation', () => {
+    expect(WORK_PLANS_GRACE_MS).toBe(4_000)
+
+    let onBootstrap: ((event: { revision: number; reason: 'bootstrap' }) => void) | undefined
+    const unsubscribeBootstrap = vi.fn()
+    const base = bridge(async () => READY)
+    const workBridge = {
+      ...base.value,
+      onBootstrapUpdated: vi.fn((listener: (event: { revision: number; reason: 'bootstrap' }) => void) => {
+        onBootstrap = listener
+
+        return unsubscribeBootstrap
+      })
+    } as unknown as MatrixWorkBridge
+
+    const disconnect = connectWorkBridge(workBridge)
+    expect($workBootstrapRevision.get()).toBe(0)
+    onBootstrap?.({ revision: 3, reason: 'bootstrap' })
+    expect($workBootstrapRevision.get()).toBe(1)
+
+    disconnect()
+    expect(unsubscribeBootstrap).toHaveBeenCalledOnce()
   })
 })

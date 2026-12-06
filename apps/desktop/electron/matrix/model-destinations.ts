@@ -932,6 +932,36 @@ export class MatrixModelDestinations {
     return this.entries.get(agentPrincipal)?.snapshot
   }
 
+  /** Adopt one snapshot delivered by the consolidated `GET /agents/model-bootstrap` response. */
+  async adoptBootstrapSnapshot(agentPrincipal: string, raw: unknown): Promise<boolean> {
+    const current = this.scopeCurrent()
+    const writesAtStart = this.writes.get(agentPrincipal) ?? 0
+    const superseded = () => !current() || (this.writes.get(agentPrincipal) ?? 0) !== writesAtStart
+
+    if (superseded()) {
+      return false
+    }
+
+    const snapshot = parseMatrixModelDestinationSnapshot(raw, agentPrincipal)
+
+    if (!snapshot) {
+      return false
+    }
+
+    const view = await this.display(snapshot, agentPrincipal, current)
+    const held = this.entries.get(agentPrincipal)?.snapshot
+
+    if (!view || superseded() || (held && snapshot.revision < held.revision)) {
+      return false
+    }
+
+    const now = this.options.now?.() ?? Date.now()
+    this.entries.set(agentPrincipal, { snapshot, view, refreshedAt: now, refreshing: false })
+    this.options.changed()
+
+    return true
+  }
+
   /** Read the snapshot now if it is stale; never throws and never blocks a publish. */
   refresh(agentPrincipal: string): void {
     if (!this.options.scope()) {

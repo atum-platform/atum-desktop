@@ -6,6 +6,44 @@ import { ACCOUNT_PLAN_PROVIDERS, type AccountPlanProvider } from '../plan-provid
 const uuid = z.uuid()
 const safe = z.number().int().nonnegative()
 const positive = safe.positive()
+const routeEpoch = z.number().int().min(1).max(999_999_999)
+const rttMs = z.number().int().min(0).max(600_000)
+
+export const WORK_LIVENESS_STATES = ['online', 'degraded', 'sleeping', 'offline'] as const
+export type WorkLivenessState = (typeof WORK_LIVENESS_STATES)[number]
+export const WorkLivenessStateSchema = z.enum(WORK_LIVENESS_STATES)
+
+export const WORK_LIVENESS_SOURCES = ['heartbeat', 'legacy_fact'] as const
+export type WorkLivenessSource = (typeof WORK_LIVENESS_SOURCES)[number]
+export const WorkLivenessSourceSchema = z.enum(WORK_LIVENESS_SOURCES)
+
+export const WORK_ACCOUNT_SNAPSHOT_PROFILE = 'atum.work-account-snapshot/1' as const
+export const AGENT_MODEL_BOOTSTRAP_PROFILE = 'atum.agent-model-bootstrap/1' as const
+
+export const WorkHeartbeatRequestSchema = z
+  .object({
+    deviceServiceId: uuid,
+    accountId: uuid,
+    routeEpoch,
+    tunnelState: WorkLivenessStateSchema,
+    avgRttMs: rttMs.optional()
+  })
+  .strict()
+export type WorkHeartbeatRequest = z.infer<typeof WorkHeartbeatRequestSchema>
+
+export const WorkHeartbeatReplySchema = z
+  .object({
+    deviceServiceId: uuid,
+    routeEpoch,
+    tunnelState: WorkLivenessStateSchema,
+    liveness: WorkLivenessStateSchema,
+    livenessSource: z.literal('heartbeat'),
+    lastHeartbeatAt: safe,
+    recordedAt: safe,
+    avgRttMs: rttMs.optional()
+  })
+  .strict()
+export type WorkHeartbeatReply = z.infer<typeof WorkHeartbeatReplySchema>
 
 export const WorkRelaySelectionSchema = z.object({
   provider: z.literal('atum-work'), plan: z.enum(WORK_RELAY_PLANS),
@@ -63,34 +101,129 @@ export const WorkAccountConsentRecordSchema = z
 export type WorkAccountConsentContractRecord = z.infer<typeof WorkAccountConsentRecordSchema>
 
 /** `work.subscription.state` (`work_subscription_read`): the consent record and each Mac's plan fact. */
+const WorkSubscriptionPlanModelSchema = z.object({
+  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/u),
+  displayName: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,119}$/u),
+  efforts: z.array(z.enum(WORK_RELAY_EFFORTS)).min(1).max(WORK_RELAY_EFFORTS.length)
+    .refine(levels => new Set(levels).size === levels.length).optional(),
+  defaultEffort: z.enum(WORK_RELAY_EFFORTS).optional()
+}).strict().refine(model => !model.defaultEffort || model.efforts?.includes(model.defaultEffort))
+
+const WorkSubscriptionFactSchema = z
+  .object({
+    deviceServiceId: uuid,
+    provider: z.enum(WORK_RELAY_PLANS),
+    status: z.enum(['connected', 'disconnected', 'stale']),
+    observedAt: safe.optional(),
+    // The owner's own label for the Mac (the device registry's display name): shown beside its checkbox, nothing else.
+    displayName: z.string().min(1).max(64).optional(),
+    liveness: WorkLivenessStateSchema.optional(),
+    livenessSource: WorkLivenessSourceSchema.optional(),
+    lastHeartbeatAt: safe.optional(),
+    avgRttMs: rttMs.optional(),
+    models: z.array(WorkSubscriptionPlanModelSchema).max(16).optional()
+  })
+  .strict()
+
 export const WorkSubscriptionStateSchema = z
   .object({
     issuedAt: safe,
     consent: WorkConsentRecordSchema,
-    facts: z
-      .array(
-        z
-          .object({
-            deviceServiceId: uuid,
-            provider: z.enum(WORK_RELAY_PLANS),
-            status: z.enum(['connected', 'disconnected', 'stale']),
-            observedAt: safe.optional(),
-            // The owner's own label for the Mac (the device registry's display name): shown beside its checkbox, nothing else.
-            displayName: z.string().min(1).max(64).optional(),
-            models: z.array(z.object({
-              id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/u),
-              displayName: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,119}$/u),
-              efforts: z.array(z.enum(WORK_RELAY_EFFORTS)).min(1).max(WORK_RELAY_EFFORTS.length)
-                .refine(levels => new Set(levels).size === levels.length).optional(),
-              defaultEffort: z.enum(WORK_RELAY_EFFORTS).optional()
-            }).strict().refine(model => !model.defaultEffort || model.efforts?.includes(model.defaultEffort))).max(16).optional()
-          })
-          .strict()
-      )
-      .max(64)
+    facts: z.array(WorkSubscriptionFactSchema).max(64)
   })
   .strict()
 export type WorkSubscriptionState = z.infer<typeof WorkSubscriptionStateSchema>
+
+const forbiddenBootstrapKey = /secret|token|api_key|authorization|password|credential/iu
+const forbiddenBootstrapExact = new Set(['baseUrl', 'endpoint', 'url'])
+
+function withoutSecrets<T extends z.ZodType>(schema: T) {
+  return z.unknown().superRefine((input, ctx) => {
+    const walk = (value: unknown, path: (string | number)[]): void => {
+      if (Array.isArray(value)) {
+        value.forEach((child, index) => walk(child, [...path, index]))
+      } else if (value !== null && typeof value === 'object') {
+        for (const [key, child] of Object.entries(value)) {
+          if (forbiddenBootstrapKey.test(key) || forbiddenBootstrapExact.has(key)) {
+            ctx.addIssue({ code: 'custom', message: 'forbidden_field', path: [...path, key] })
+          }
+          walk(child, [...path, key])
+        }
+      }
+    }
+    walk(input, [])
+  }).pipe(schema)
+}
+
+const WorkSnapshotPlanEntrySchema = z
+  .object({
+    consent: WorkConsentRecordSchema,
+    facts: z.array(WorkSubscriptionFactSchema).max(64),
+    rankedMachines: z.array(z.unknown()).max(64)
+  })
+  .strict()
+
+export const WorkAccountSnapshotSchema = withoutSecrets(
+  z
+    .object({
+      profile: z.literal(WORK_ACCOUNT_SNAPSHOT_PROFILE),
+      issuedAt: safe,
+      snapshotRevision: safe,
+      accountConsent: WorkAccountConsentRecordSchema,
+      plans: z
+        .object({
+          codex: WorkSnapshotPlanEntrySchema,
+          claude: WorkSnapshotPlanEntrySchema,
+          antigravity: WorkSnapshotPlanEntrySchema,
+          'opencode-go': WorkSnapshotPlanEntrySchema
+        })
+        .strict(),
+      accountConnections: z.unknown(),
+      subscriptions: z.unknown()
+    })
+    .strict()
+)
+export type WorkAccountSnapshot = z.infer<typeof WorkAccountSnapshotSchema>
+
+export const AgentModelBootstrapEntrySchema = z
+  .object({
+    agentPrincipal: uuid,
+    cloudOffer: z.unknown(),
+    destinations: z.unknown(),
+    workSelection: z
+      .object({
+        revision: safe,
+        selection: WorkRelaySelectionSchema.omit({ revision: true }).nullable(),
+        efforts: z.array(z.enum(WORK_RELAY_EFFORTS)).min(1).max(WORK_RELAY_EFFORTS.length)
+      })
+      .strict(),
+    planEligibility: z.unknown(),
+    homePlacementSummary: z
+      .object({
+        locationKind: z.enum(['cloud', 'mac']),
+        deviceServiceId: uuid.nullable(),
+        homeEpoch: positive,
+        placementRevision: positive,
+        moveInProgress: z.boolean()
+      })
+      .strict()
+      .nullable()
+  })
+  .strict()
+export type AgentModelBootstrapEntry = z.infer<typeof AgentModelBootstrapEntrySchema>
+
+export const AgentModelBootstrapSchema = withoutSecrets(
+  z
+    .object({
+      profile: z.literal(AGENT_MODEL_BOOTSTRAP_PROFILE),
+      issuedAt: safe,
+      snapshotRevision: safe,
+      agents: z.array(AgentModelBootstrapEntrySchema).max(64),
+      accountSnapshot: WorkAccountSnapshotSchema.optional()
+    })
+    .strict()
+)
+export type AgentModelBootstrap = z.infer<typeof AgentModelBootstrapSchema>
 
 /** G9, `work_subscription_report`: native plan availability and its safe model catalog. */
 export interface WorkSubscriptionReport {

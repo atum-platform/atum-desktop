@@ -3,11 +3,15 @@ import { atom } from 'nanostores'
 import { useEffect } from 'react'
 
 import { $firstRunAccountVersion } from '@/app/connections/first-run-controller'
+import { invalidateAgentPlansFreshness } from '@/matrix/agent-plans-store'
 
 import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
 
 /** Main's projection of Work on this Mac. `undefined`: not read yet; `null`: no Work for this account here. */
 export const $work = atom<MatrixWorkProjection | null | undefined>(undefined)
+
+/** Increments whenever main pushes `matrix:work:bootstrap-updated` invalidation. */
+export const $workBootstrapRevision = atom(0)
 
 /** The Work page is the rail's current place. */
 export const $workActive = atom(false)
@@ -33,6 +37,13 @@ export function connectWorkBridge(bridge: MatrixWorkBridge | undefined): () => v
     }
   })
 
+  const unsubscribeBootstrap = bridge.onBootstrapUpdated?.(event => {
+    if (live) {
+      invalidateAgentPlansFreshness(event.principals)
+      $workBootstrapRevision.set($workBootstrapRevision.get() + 1)
+    }
+  })
+
   bridge.read().then(
     projection => {
       if (live && !receivedUpdate) {
@@ -49,6 +60,7 @@ export function connectWorkBridge(bridge: MatrixWorkBridge | undefined): () => v
   return () => {
     live = false
     unsubscribe()
+    unsubscribeBootstrap?.()
   }
 }
 
@@ -63,10 +75,10 @@ export function workOnRail(projection: MatrixWorkProjection | null | undefined):
 }
 
 /**
- * The longest the window waits for Work's providers before it names plan models anyway. Work may
- * start late on a busy Mac (its prewarm waits for the load to drop), and a chip must not stay blank.
+ * The longest the window holds a true first-ever cold chip (when no durable SWR face exists)
+ * waiting for Work's providers before surfacing the model/retry state (Slice 2: capped at 4 s).
  */
-export const WORK_PLANS_GRACE_MS = 60_000
+export const WORK_PLANS_GRACE_MS = 4_000
 
 /**
  * Work's plan facts can be shown: there is no Work here, it is off or could not start, or its
@@ -116,5 +128,6 @@ export function useWorkPlansSettled(): boolean {
 export function resetWorkStoreForTests(): void {
   $work.set(undefined)
   $workActive.set(false)
+  $workBootstrapRevision.set(0)
   resetWorkPlansGrace()
 }

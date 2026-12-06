@@ -88,7 +88,7 @@ const INCARNATION = { id: 'i1', accountKey: 'acct', origin: 'http://127.0.0.1:1'
 function harness(
   overrides: Partial<WorkSurfaceParts> = {},
   open?: () => Promise<OpenOwnerView>,
-  prewarm?: Pick<WorkSurfaceOptions, 'canPrewarm' | 'isHostBusy'>,
+  prewarm?: Pick<WorkSurfaceOptions, 'canPrewarm' | 'bootstrapV2'>,
   viewOverrides?: Partial<OwnerViewPort>,
   surfaceOptions: Partial<WorkSurfaceOptions> = {}
 ) {
@@ -167,81 +167,53 @@ describe('WorkSurface', () => {
     expect(await surface.read()).toBeNull()
   })
 
-  it('preloads one hidden view on the next tick of an idle host and reuses it on open', async () => {
+  it('starts the headless Work daemon immediately on attach without creating a hidden view until open()', async () => {
     vi.useFakeTimers()
 
     try {
-      const { surface, parts, session } = harness({}, undefined, { isHostBusy: () => false })
+      const startHeadless = vi.fn(async () => undefined)
+      const { surface, parts, session } = harness({ startHeadless })
       surface.attach(parts)
+      expect(startHeadless).not.toHaveBeenCalled()
       expect(session.openOwnerView).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(0)
+      expect(startHeadless).toHaveBeenCalledTimes(1)
+      // Heavy Electron WebContentsView stays lazy until the user opens the Work tab.
+      expect(session.openOwnerView).not.toHaveBeenCalled()
+
+      await surface.open()
+      await surface.open()
       expect(session.openOwnerView).toHaveBeenCalledTimes(1)
       expect(surface.projection()?.guest?.src).toBe('about:blank#1')
-      await surface.open()
-      await surface.open()
-      expect(session.openOwnerView).toHaveBeenCalledTimes(1)
       surface.attach(undefined)
     } finally {vi.useRealTimers()}
   })
 
-  it('preloads a hidden view at the 30-second deadline under sustained host load', async () => {
+  it('reverts cleanly to legacy hidden owner-view prewarm when bootstrapV2 is disabled', async () => {
     vi.useFakeTimers()
 
     try {
-      const { surface, parts, session } = harness({}, undefined, { isHostBusy: () => true })
+      const startHeadless = vi.fn(async () => undefined)
+      const { surface, parts, session } = harness({ startHeadless }, undefined, { bootstrapV2: () => false })
       surface.attach(parts)
-      await vi.advanceTimersByTimeAsync(29_999)
-      expect(session.openOwnerView).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(session.openOwnerView).toHaveBeenCalledOnce()
-      expect(surface.projection()?.view).toBe('ready')
-      surface.attach(undefined)
-    } finally {vi.useRealTimers()}
-  })
-
-  it('preloads at the next check when host load subsides before the deadline', async () => {
-    vi.useFakeTimers()
-
-    try {
-      const isHostBusy = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
-      const { surface, parts, session } = harness({}, undefined, { isHostBusy })
-      surface.attach(parts)
-      await vi.advanceTimersByTimeAsync(1_999)
-      expect(session.openOwnerView).not.toHaveBeenCalled()
-      await vi.advanceTimersByTimeAsync(1)
-      expect(session.openOwnerView).toHaveBeenCalledOnce()
-      surface.attach(undefined)
-    } finally {vi.useRealTimers()}
-  })
-
-  it('yields warm-up on a busy host but opens immediately on demand', async () => {
-    vi.useFakeTimers()
-
-    try {
-      const rig = harness({}, undefined, { isHostBusy: () => true })
-      rig.surface.attach(rig.parts)
-      await vi.advanceTimersByTimeAsync(4000)
-      expect(rig.session.openOwnerView).not.toHaveBeenCalled()
-      await rig.surface.open()
-      expect(rig.session.openOwnerView).toHaveBeenCalledTimes(1)
-      rig.surface.attach(undefined)
-    } finally {vi.useRealTimers()}
-  })
-
-  it('starts one owner view when a first welcome needs Work on a busy host', async () => {
-    vi.useFakeTimers()
-
-    try {
-      const { surface, parts, session } = harness({}, undefined, { isHostBusy: () => true })
-      surface.attach(parts)
-      await vi.advanceTimersByTimeAsync(4_000)
-      expect(session.openOwnerView).not.toHaveBeenCalled()
-
-      surface.startForFirstRun()
-      surface.startForFirstRun()
       await vi.advanceTimersByTimeAsync(0)
-      expect(session.openOwnerView).toHaveBeenCalledOnce()
-      expect(surface.projection()?.view).toBe('ready')
+      expect(startHeadless).not.toHaveBeenCalled()
+      expect(session.openOwnerView).toHaveBeenCalledTimes(1)
+      expect(surface.projection()?.guest?.src).toBe('about:blank#1')
+      surface.attach(undefined)
+    } finally {vi.useRealTimers()}
+  })
+
+  it('starts headless Work immediately on first welcome without waiting for a load timer', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const startHeadless = vi.fn(async () => undefined)
+      const { surface, parts, session } = harness({ startHeadless })
+      surface.attach(parts)
+      surface.startForFirstRun()
+      expect(startHeadless).toHaveBeenCalledTimes(1)
+      expect(session.openOwnerView).not.toHaveBeenCalled()
       surface.attach(undefined)
     } finally {vi.useRealTimers()}
   })
@@ -258,35 +230,42 @@ describe('WorkSurface', () => {
     }
   })
 
-  it('cancels pending warm-up on sign-out and Work off while waiting for host load', async () => {
+  it('cancels pending warm-up on sign-out and Work off while waiting on canPrewarm', async () => {
     vi.useFakeTimers()
 
     try {
-      const { surface, parts, session } = harness({}, undefined, { isHostBusy: () => true })
+      let allow = false
+      const startHeadless = vi.fn(async () => undefined)
+      const { surface, parts, session } = harness({ startHeadless }, undefined, { canPrewarm: () => allow })
       surface.attach(parts)
-      await vi.advanceTimersByTimeAsync(4_000)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(startHeadless).not.toHaveBeenCalled()
       expect(session.openOwnerView).not.toHaveBeenCalled()
       surface.attach(undefined)
-      await vi.advanceTimersByTimeAsync(30_000)
-      expect(session.openOwnerView).not.toHaveBeenCalled()
+      allow = true
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(startHeadless).not.toHaveBeenCalled()
+      allow = false
       surface.attach(parts)
-      await vi.advanceTimersByTimeAsync(4_000)
+      await vi.advanceTimersByTimeAsync(2_000)
       await surface.setWork(false)
-      await vi.advanceTimersByTimeAsync(30_000)
-      expect(session.openOwnerView).not.toHaveBeenCalled()
+      allow = true
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(startHeadless).not.toHaveBeenCalled()
     } finally {vi.useRealTimers()}
   })
 
-  it('honors the planned-update gate after the host load deadline expires', async () => {
+  it('honors the planned-update gate until open() is explicitly invoked', async () => {
     vi.useFakeTimers()
 
     try {
-      const { surface, parts, session } = harness({}, undefined, {
-        canPrewarm: () => false,
-        isHostBusy: () => true
+      const startHeadless = vi.fn(async () => undefined)
+      const { surface, parts, session } = harness({ startHeadless }, undefined, {
+        canPrewarm: () => false
       })
       surface.attach(parts)
       await vi.advanceTimersByTimeAsync(60_000)
+      expect(startHeadless).not.toHaveBeenCalled()
       expect(session.openOwnerView).not.toHaveBeenCalled()
       await surface.open()
       expect(session.openOwnerView).toHaveBeenCalledOnce()

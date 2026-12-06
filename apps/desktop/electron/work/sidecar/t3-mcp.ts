@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { ensureConnectMcpUrl } from '../surface/connect-endpoint'
+import { listLoopbackWorkSessionIds } from '../surface/provider-config'
 
 import { issueT3McpSession, type SecretStore, type SessionIdSource } from './t3-mcp-session'
 
@@ -46,6 +47,8 @@ interface PublicationTarget extends Custody {
   deviceServiceId: string
   workOrigin: string
   ownerFetch: typeof fetch
+  /** Use direct loopback `GET /api/auth/sessions` (Work 0.1.31+) before falling back to `t3` CLI. */
+  useLoopbackSessions?: boolean
   assertion(): Promise<string>
   current(): boolean
   call: DeviceCall
@@ -68,6 +71,7 @@ export class WorkT3McpPublication {
   private clearing?: Promise<void>
   private checked?: { accountKey: string; workOrigin: string }
   private linkRetry?: { accountKey: string; delay: number; at: number }
+  private lastProbe?: { deviceServiceId: string; ok: boolean; rttMs?: number; at: number }
 
   constructor(private readonly request: typeof fetch = fetch, private readonly now: () => number = Date.now) {}
 
@@ -111,6 +115,18 @@ export class WorkT3McpPublication {
     if (this.linkRetry?.accountKey === accountKey) {this.linkRetry = undefined}
   }
 
+  /** Immediately clear transient link retry cooldown (e.g. on system wake or network reconnect). */
+  resetBackoff(accountKey?: string): void {
+    if (!accountKey || this.linkRetry?.accountKey === accountKey) {
+      this.linkRetry = undefined
+    }
+  }
+
+  /** Latest tunnel probe outcome for this device, used by 30 s `work_heartbeat`. */
+  lastTunnelProbe(deviceServiceId: string): { ok: boolean; rttMs?: number; at: number } | undefined {
+    return this.lastProbe?.deviceServiceId === deviceServiceId ? this.lastProbe : undefined
+  }
+
   /** Only an acknowledged, unexpired publication counts. No online check is needed. */
   isPublished(store: SecretStore, deviceServiceId: string): boolean {
     try {
@@ -140,9 +156,10 @@ export class WorkT3McpPublication {
     }
   }
 
-  private async probe(connectUrl: string, credential: string, signal: AbortSignal): Promise<'accepted' | 'rejected' | 'unavailable'> {
+  private async probe(connectUrl: string, credential: string, signal: AbortSignal, deviceServiceId?: string): Promise<'accepted' | 'rejected' | 'unavailable'> {
     // Native stateless discovery authenticates the bearer without opening a session or calling a tool.
     const version = '2026-07-28'
+    const startedAt = this.now()
     const response = await this.request(connectUrl, {
       method: 'POST', credentials: 'omit', redirect: 'error',
       signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
@@ -164,6 +181,7 @@ export class WorkT3McpPublication {
 
     if (response?.status === 401 && response.headers.get('www-authenticate')?.includes('error="invalid_token"')) {
       await response.body?.cancel().catch(() => undefined)
+      if (deviceServiceId) {this.lastProbe = { deviceServiceId, ok: false, at: this.now() }}
 
       return 'rejected'
     }
@@ -173,8 +191,13 @@ export class WorkT3McpPublication {
 
     if (!response?.ok) {await response?.body?.cancel().catch(() => undefined)}
 
-    return Array.isArray(reply?.result?.supportedVersions) && reply.result.supportedVersions.includes(version)
-      ? 'accepted' : 'unavailable'
+    const accepted = Array.isArray(reply?.result?.supportedVersions) && reply.result.supportedVersions.includes(version)
+    if (deviceServiceId) {
+      const rttMs = Math.max(0, Math.min(600_000, Math.round(this.now() - startedAt)))
+      this.lastProbe = { deviceServiceId, ok: accepted, ...(accepted ? { rttMs } : {}), at: this.now() }
+    }
+
+    return accepted ? 'accepted' : 'unavailable'
   }
 
   private async publish(target: PublicationTarget, signal: AbortSignal): Promise<void> {
@@ -241,7 +264,10 @@ export class WorkT3McpPublication {
     if (!current()) {return}
 
     if (!checked()) {
-      const sessions = await auth.sessionIds(SESSION_LABEL)
+      const loopbackSessions = target.useLoopbackSessions
+        ? await listLoopbackWorkSessionIds(workOrigin, target.ownerFetch, SESSION_LABEL, signal)
+        : undefined
+      const sessions = loopbackSessions ?? await auth.sessionIds(SESSION_LABEL)
       const known = [state.published?.sessionId, state.pending?.sessionId]
       await Promise.all(sessions.filter(id => !known.includes(id)).map(id => this.revoke(auth, id)))
 
@@ -270,7 +296,7 @@ export class WorkT3McpPublication {
       store.set(STORE_KEY, JSON.stringify(state))
     }
     if (!state.pending && published?.credential && reusable(published) &&
-        await this.probe(connectUrl, published.credential, signal) !== 'rejected') {return}
+        await this.probe(connectUrl, published.credential, signal, deviceServiceId) !== 'rejected') {return}
     if (!current()) {return}
 
     if (!state.pending) {
@@ -324,12 +350,12 @@ export class WorkT3McpPublication {
 
     // Keep the candidate in encrypted storage until C1 acknowledges it, so an ambiguous response retries the same token.
     const { credential, sessionId, expiresAt } = state.pending
-    let acceptance = await this.probe(connectUrl, credential, signal)
+    let acceptance = await this.probe(connectUrl, credential, signal, deviceServiceId)
     for (const wait of published ? [] : TUNNEL_RETRY_DELAYS_MS) {
       if (acceptance !== 'unavailable' || !current()) {break}
       await delay(wait, undefined, { signal })
       if (!current()) {return}
-      acceptance = await this.probe(connectUrl, credential, signal)
+      acceptance = await this.probe(connectUrl, credential, signal, deviceServiceId)
     }
 
     if (!current()) {return}

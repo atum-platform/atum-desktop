@@ -836,6 +836,7 @@ import { createMatrixWork, MATRIX_WORK_MODEL_ROLE, type MatrixWork, readShippedP
 import { matrixManagedAgentPrincipal, MatrixManagedModel } from './managed-model'
 import { dispatchMatrixCommand } from './message-dispatch'
 import { MatrixMessageLinkBroker } from './message-link-broker'
+import { MatrixModelBootstrapCoordinator, requestMatrixAgentModelBootstrap } from './model-bootstrap'
 import {
   forgetMatrixModelCheck,
   type MatrixModelCheckContext,
@@ -2281,6 +2282,7 @@ let chatGptCarry: ChatGptCarry | undefined
 let chatGptTraining: MatrixChatGptTrainingConfirmation | undefined
 let videoConsent: MatrixVideoGenerationConsent | undefined
 let modelDestinations: MatrixModelDestinations | undefined
+let modelBootstrap: MatrixModelBootstrapCoordinator | undefined
 let cloudHomeReader: MatrixCloudHomeReader | undefined
 /** The agents the roster says answer in the cloud, by principal (atum.cloud-answering/1). */
 const cloudAgents = new Set<string>()
@@ -7121,18 +7123,25 @@ function publish(next: MatrixSnapshot) {
 
   if (!closing && next.state === 'ready' && next.identity) {void chatGptCarry?.sync()}
   modelDestinations?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
+  modelBootstrap?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
 
-  for (const each of allAgents()) {
-    const principal = cloudPrincipal(each)
-
-    // The offer is read only for agents that answer in the cloud: a Mac turn never uses it.
-    if (!each.closed && principal && isCloudAgent(each)) {
-      cloudModelChoices?.refresh(principal)
+  if (modelBootstrap) {
+    if (!closing && next.identity) {
+      void modelBootstrap.refresh()
     }
+  } else {
+    for (const each of allAgents()) {
+      const principal = cloudPrincipal(each)
 
-    // Every agent's card shows a destination row; the route decides whether it exists.
-    if (!each.closed && principal) {
-      modelDestinations?.refresh(principal)
+      // The offer is read only for agents that answer in the cloud: a Mac turn never uses it.
+      if (!each.closed && principal && isCloudAgent(each)) {
+        cloudModelChoices?.refresh(principal)
+      }
+
+      // Every agent's card shows a destination row; the route decides whether it exists.
+      if (!each.closed && principal) {
+        modelDestinations?.refresh(principal)
+      }
     }
   }
 
@@ -18417,6 +18426,7 @@ async function start() {
   powerMonitor.on('suspend', () => {
     void ownPresence.away()
     desktopServices?.inactive()
+    work?.suspend()
     // Stop admitting work before the device connection's epoch is fenced. An active v2 term
     // becomes yielding and keeps its exact signal until that turn settles or its original deadline.
     void drainMatrixRuntimes(allAgents(), { holdOperations: false, reason: 'unavailable' })
@@ -18426,6 +18436,9 @@ async function start() {
   powerMonitor.on('resume', () => {
     desktopServices?.resumed()
     deviceIdentity?.resume()
+    work?.wake()
+    modelBootstrap?.invalidate()
+    void modelBootstrap?.refresh(true)
     void reconcileDeviceControl(true)
     drive?.recoverConnectivity(true)
     void ownPresence.refresh()
@@ -18440,6 +18453,9 @@ async function start() {
   powerMonitor.on('unlock-screen', () => {
     desktopServices?.resumed()
     deviceIdentity?.resume()
+    work?.wake()
+    modelBootstrap?.invalidate()
+    void modelBootstrap?.refresh(true)
     void reconcileDeviceControl(true)
     drive?.recoverConnectivity(true)
     void ownPresence.refresh()
@@ -19147,6 +19163,48 @@ async function start() {
       })
     : undefined
 
+  modelBootstrap = config.domain
+    ? new MatrixModelBootstrapCoordinator({
+        scope: () => account.appScope(),
+        call: (signal, etag) =>
+          account.s1Request(
+            (accessToken, resource) =>
+              requestMatrixAgentModelBootstrap(resource, accessToken, signal, { etag, includeAccount: true }),
+            signal
+          ),
+        onBootstrap: async (bootstrap, meta) => {
+          work?.seedBootstrap(`${meta.resource}/device-services`, meta.bearer, bootstrap, meta.etag)
+
+          for (const entry of bootstrap.agents) {
+            cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer)
+            await modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations)
+          }
+
+          if (ui && !ui.isDestroyed()) {
+            ui.webContents.send(MATRIX_WORK_IPC.bootstrapUpdated, {
+              revision: bootstrap.snapshotRevision,
+              principals: bootstrap.agents.map(entry => entry.agentPrincipal),
+              reason: 'bootstrap'
+            })
+          }
+        },
+        onFallback: () => {
+          for (const each of allAgents()) {
+            const principal = cloudPrincipal(each)
+
+            if (!each.closed && principal && isCloudAgent(each)) {
+              cloudModelChoices?.refresh(principal)
+            }
+
+            if (!each.closed && principal) {
+              modelDestinations?.refresh(principal)
+            }
+          }
+        },
+        onError: code => console.warn(`[Matrix] model_bootstrap_failed code=${code}`)
+      })
+    : undefined
+
   cloudHomeReader = config.domain
     ? new MatrixCloudHomeReader({
         // Beside the device state, outside every agent's home: a local file the cloud's copy is about to
@@ -19759,6 +19817,9 @@ async function start() {
         online = !online
 
         if (online) {
+          work?.networkOnline()
+          modelBootstrap?.invalidate()
+          void modelBootstrap?.refresh(true)
           void reconcileDeviceControl(true)
           drive?.recoverConnectivity(true)
         }
@@ -21206,6 +21267,12 @@ async function start() {
         if (channel === MATRIX_WORK_IPC.changed && projection && state.firstRunWorkPending &&
             !firstRunWorkStillPending(state.identity, state.deviceControlRequired)) {
           publish(state)
+        }
+      },
+      onBootstrap: bootstrap => {
+        for (const entry of bootstrap.agents) {
+          cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer)
+          void modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations)
         }
       },
       closing: () => closing,
@@ -25102,7 +25169,11 @@ async function start() {
           closing,
           signedIn: Boolean(account.identity()),
           open: principal => allAgents().some(agent => !agent.closed && cloudPrincipal(agent) === principal),
-          cloudChoiceSaved: principal => void cloudModelChoices?.reload(principal)
+          cloudChoiceSaved: principal => {
+            modelBootstrap?.invalidate()
+            work?.invalidateRelay()
+            void cloudModelChoices?.reload(principal)
+          }
         })
       }
 

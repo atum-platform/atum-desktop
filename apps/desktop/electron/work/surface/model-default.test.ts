@@ -186,19 +186,91 @@ it('releases the view while the owner ticket is still pending', async () => {
   }
 })
 
-it('stops initial attempts after exhausting the startup backoff', async () => {
+it('settles monitor.refresh after startup budget while continuing bounded self-healing backoff until closed', async () => {
   vi.useFakeTimers()
-  const work = connect({ refuseTickets: 6 })
+  const providers = [provider('codex', 'chatgpt', 'ChatGPT Plus', codex.model)]
+  const work = connect({ refuseTickets: 6, providers })
 
   try {
     await work.ready
+    // Initial 4 startup retries: 250 + 750 + 1500 + 3000 = 5500 ms -> 5 attempts, refresh settles.
     await vi.advanceTimersByTimeAsync(5_500)
     expect(await work.refresh).toBeUndefined()
     expect(work.ticket).toHaveBeenCalledTimes(5)
-    expect(work.messages).toHaveLength(0)
+
+    // Watch loop does NOT permanently die: retries at +5000 ms (6th attempt fails), then +10000 ms (7th recovers!).
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(work.ticket).toHaveBeenCalledTimes(5)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(work.ticket).toHaveBeenCalledTimes(6)
+
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(work.ticket).toHaveBeenCalledTimes(6)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(work.ticket).toHaveBeenCalledTimes(7)
+
+    await work.chunk({ type: 'snapshot', config: { settings: { defaultModelSelection: atum }, providers } })
+    expect(work.statuses).toHaveBeenCalledWith(providers)
+
+    work.close()
+    await vi.advanceTimersByTimeAsync(60_000)
     expect(vi.getTimerCount()).toBe(0)
   } finally {
     work.close()
+    vi.useRealTimers()
+  }
+})
+
+it('uses direct loopback desktopBootstrapToken WS auth and falls back cleanly to cookie ticket auth on rejection', async () => {
+  const providers = [provider('codex', 'chatgpt', 'ChatGPT Plus', codex.model)]
+  const opened: { url: string; auth?: string }[] = []
+
+  class AuthSocket extends EventTarget {
+    constructor(url: URL, init?: { headers?: Record<string, string> }) {
+      super()
+      const auth = init?.headers?.authorization
+      opened.push({ url: url.href, auth })
+      if (auth) {
+        // Simulate older Work 0.1.30 rejecting loopback bearer WS upgrade immediately.
+        queueMicrotask(() => this.dispatchEvent(new Event('close')))
+      } else {
+        queueMicrotask(() => this.dispatchEvent(new Event('open')))
+      }
+    }
+
+    send(raw: string) {
+      const { id, tag } = JSON.parse(raw)
+      if (tag === 'server.refreshProviders') {
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({ _tag: 'Exit', requestId: id, exit: { _tag: 'Success', value: { providers } } })
+        })))
+      }
+    }
+
+    close() {
+      this.dispatchEvent(new Event('close'))
+    }
+  }
+
+  vi.stubGlobal('WebSocket', AuthSocket)
+  const controller = new AbortController()
+  const owner = {
+    fetch: vi.fn(async () => Response.json({ ticket: 'cookie-ticket' })),
+    bootstrapToken: () => 'loopback-hmac-token'
+  }
+  vi.useFakeTimers()
+
+  try {
+    const monitor = watchWorkModelDefault('http://127.0.0.1:8137', owner, controller.signal, () => true)
+    await vi.advanceTimersByTimeAsync(250)
+    expect(await monitor.refresh).toEqual(providers)
+    expect(opened).toEqual([
+      { url: 'ws://127.0.0.1:8137/ws?orchestrationProtocol=2', auth: 'Bearer loopback-hmac-token' },
+      { url: 'ws://127.0.0.1:8137/ws?orchestrationProtocol=2&wsTicket=cookie-ticket', auth: undefined }
+    ])
+    expect(owner.fetch).toHaveBeenCalledOnce()
+  } finally {
+    controller.abort()
     vi.useRealTimers()
   }
 })

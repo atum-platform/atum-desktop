@@ -66,6 +66,9 @@ export interface WorkPlanModel {
  */
 export type WorkRelayMachineKind = 'laptop' | 'mac-mini' | 'mac-studio' | 'desktop'
 
+export type WorkRelayLivenessState = 'online' | 'degraded' | 'sleeping' | 'offline'
+export type WorkRelayLivenessSource = 'heartbeat' | 'legacy_fact'
+
 /**
  * One of the owner's Macs that reports a plan (`work_subscription_read` facts): the plan answers
  * through any of them that is online. Only non-secret identity and state cross to the window.
@@ -78,6 +81,12 @@ export interface WorkRelayMachine {
   kind: WorkRelayMachineKind
   /** The plan is signed in there and the Mac reported recently. */
   online: boolean
+  /** Server-derived liveness classification (`0606_work_liveness_and_bootstrap`), when reported. */
+  liveness?: WorkRelayLivenessState
+  /** Whether liveness came from a 30 s heartbeat or a legacy 90 m plan fact. */
+  livenessSource?: WorkRelayLivenessSource
+  /** Server-stamped epoch ms of the last heartbeat, when `livenessSource === 'heartbeat'`. */
+  lastHeartbeatAt?: number
   /** The plan models that Mac lists, when it reported them; absent means every model of the plan. */
   models?: readonly string[]
   /** This is the Mac the window runs on (main compares the fact's id with its own device service id). */

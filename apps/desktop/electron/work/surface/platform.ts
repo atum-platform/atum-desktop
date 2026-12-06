@@ -5,11 +5,22 @@ import {
   WorkAccountConsentRecordSchema,
   type WorkConsentRecord,
   WorkConsentRecordSchema,
+  type WorkHeartbeatReply,
+  WorkHeartbeatReplySchema,
+  type WorkHeartbeatRequest,
+  WorkHeartbeatRequestSchema,
   type WorkSubscriptionReport,
   WorkSubscriptionReportReplySchema,
   type WorkSubscriptionState,
   WorkSubscriptionStateSchema
 } from './plan-contract'
+
+/** Reversible rollback switch: set `ATUM_WORK_BOOTSTRAP_V2=0` or `false` to revert to legacy read paths. */
+export function isWorkBootstrapV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.ATUM_WORK_BOOTSTRAP_V2?.trim().toLowerCase()
+
+  return raw !== '0' && raw !== 'false'
+}
 
 // The owner-scoped device services client: operations of the existing device-services endpoint
 // (`POST /api/matrix/v1/device-services`, body `{operation, ...}`, the owner's bearer). No new owner URL. Each operation validates its reply against its contract.
@@ -25,7 +36,8 @@ export interface DeviceServicePlatformOptions {
 const nativePlanOperations = new Set([
   'work_subscription_report', 'work_subscription_read', 'work_consent_set', 'work_consent_revoke',
   'work_account_consent_read', 'work_account_consent_set', 'work_account_consent_revoke',
-  'work_selection_read', 'work_selection_set', 'work_plan_eligibility_read', 'work_sync_pull'
+  'work_selection_read', 'work_selection_set', 'work_plan_eligibility_read', 'work_sync_pull',
+  'work_heartbeat', 'work_account_snapshot'
 ])
 
 export function deviceServiceCall(options: DeviceServicePlatformOptions) {
@@ -110,6 +122,29 @@ export async function reportSubscription(call: ReturnType<typeof deviceServiceCa
   ) {
     throw Object.assign(new Error('device_services_bad_reply'), { status: 502 })
   }
+}
+
+/**
+ * `work_heartbeat` (`0606_work_liveness_and_bootstrap.sql`): lightweight 30 s Mac relay liveness signal.
+ * Server stamps `lastHeartbeatAt` and `recordedAt` exclusively via Postgres `clock_timestamp()`.
+ */
+export async function reportWorkHeartbeat(
+  call: ReturnType<typeof deviceServiceCall>,
+  input: WorkHeartbeatRequest
+): Promise<WorkHeartbeatReply> {
+  const payload = WorkHeartbeatRequestSchema.parse(input)
+  const value = await call('work_heartbeat', payload)
+  const reply = WorkHeartbeatReplySchema.safeParse(value)
+
+  if (
+    !reply.success ||
+    reply.data.deviceServiceId !== payload.deviceServiceId ||
+    reply.data.routeEpoch !== payload.routeEpoch
+  ) {
+    throw Object.assign(new Error('device_services_bad_reply'), { status: 502 })
+  }
+
+  return reply.data
 }
 
 /** The owner's consent for background use of a plan (gate 4b-2) and account-level Work consent. Only the owner's own app writes it. */

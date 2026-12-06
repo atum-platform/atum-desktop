@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { forgetMatrixModelNames, matrixModelName } from '../../shared/matrix-models'
 
 import {
+  AGENT_MODEL_BOOTSTRAP_CACHE_KEY,
   agentModelName,
   bindModelNamesAccount,
+  keepAgentModelFace,
   keepAgentModelLabel,
+  lastAgentModelFace,
   lastAgentModelLabel,
   learnAgentModelNames,
   learnSnapshotModelNames,
@@ -177,5 +180,49 @@ describe('the window’s memory of real model names', () => {
 
     expect(lastAgentModelLabel('agent-a')).toBeUndefined()
     expect(() => keepAgentModelLabel('agent-a', 'GPT-6 Luna')).not.toThrow()
+  })
+
+  it('persists versioned account-scoped AgentModelBootstrapCache across cold restarts and wipes it cleanly on sign-out / account switch', () => {
+    keepAgentModelFace('agent-1', {
+      displayName: 'Claude Opus 5.5 · High',
+      provider: 'claude-plan',
+      providerLabel: 'Claude',
+      plan: 'claude',
+      model: 'claude-opus-5-5',
+      effort: 'High',
+      machineSummary: { onlineCount: 2, totalCount: 2, primaryName: 'MacBook Pro', thisMac: true },
+      selectionRevision: 7
+    })
+
+    // Cold restart for the SAME account restores the full face immediately at 0 ms.
+    restart()
+    expect(lastAgentModelFace('agent-1')).toBeUndefined()
+    bindModelNamesAccount(A)
+    expect(lastAgentModelFace('agent-1')).toMatchObject({
+      displayName: 'Claude Opus 5.5 · High',
+      provider: 'claude-plan',
+      plan: 'claude',
+      model: 'claude-opus-5-5',
+      effort: 'High',
+      machineSummary: { onlineCount: 2, totalCount: 2, primaryName: 'MacBook Pro', thisMac: true },
+      selectionRevision: 7
+    })
+
+    // Switching to Account B wipes Account A's durable SWR bootstrap cache completely.
+    bindModelNamesAccount(B)
+    expect(lastAgentModelFace('agent-1')).toBeUndefined()
+    expect(window.localStorage.getItem(AGENT_MODEL_BOOTSTRAP_CACHE_KEY)).toBeNull()
+
+    // Account B saves its own face; signing out (null) wipes it from localStorage too.
+    keepAgentModelFace('agent-b', {
+      displayName: 'GPT-6.2 Astra',
+      provider: 'openai-codex',
+      plan: 'codex',
+      model: 'gpt-6.2-astra'
+    })
+    expect(window.localStorage.getItem(AGENT_MODEL_BOOTSTRAP_CACHE_KEY)).not.toBeNull()
+    bindModelNamesAccount(null)
+    expect(lastAgentModelFace('agent-b')).toBeUndefined()
+    expect(window.localStorage.getItem(AGENT_MODEL_BOOTSTRAP_CACHE_KEY)).toBeNull()
   })
 })

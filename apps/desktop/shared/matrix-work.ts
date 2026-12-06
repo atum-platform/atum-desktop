@@ -13,10 +13,18 @@ import type { WorkPlanModel, WorkRelayApprovalTarget, WorkRelayEffort, WorkRelay
 export const MATRIX_WORK_IPC = {
   request: 'matrix:work:request',
   changed: 'matrix:work:changed',
+  bootstrapUpdated: 'matrix:work:bootstrap-updated',
   surfaceModeChanged: 'matrix:work:surface-mode-changed',
   sidebarChanged: 'matrix:work:sidebar-changed',
   attentionChanged: 'matrix:work:attention-changed'
 } as const
+
+/** Push invalidation from main whenever model bootstrap, plan status, or consent revisions change. */
+export interface WorkBootstrapUpdatedEvent {
+  revision: number
+  principals?: readonly string[]
+  reason: 'bootstrap' | 'selection' | 'consent' | 'plan_status' | 'heartbeat' | 'wake'
+}
 
 /** The launch and welcome share the same upper bound for a starting Work catalog. */
 export const WORK_STARTUP_PLAN_WAIT_MS = 15_000
@@ -108,6 +116,15 @@ export interface WorkAgentPlans {
    * selection carries a level: the picker then offers no thinking column for plan models.
    */
   efforts?: readonly WorkRelayEffort[]
+  /**
+   * Explicit freshness/error status (`ok` = live verified, `stale_cached` = preserved last verified
+   * snapshot after refresh failure, `error` = failed with no cached snapshot).
+   */
+  status?: 'ok' | 'stale_cached' | 'error'
+  /** Stable non-secret error code when `status` is `stale_cached` or `error`. */
+  errorCode?: string
+  /** Epoch ms when the cached snapshot became stale due to a failed refresh. */
+  staleAt?: number
 }
 
 export interface MatrixWorkProjection {
@@ -314,6 +331,8 @@ export interface MatrixWorkBridge {
   /** Turn Work on or off on this Mac. Off stops what runs and refuses to start it; on lets it start again. */
   setWork(on: boolean): Promise<void>
   subscribe(listener: (projection: MatrixWorkProjection | null) => void): () => void
+  /** Push notification when main updates model bootstrap, plan status, or consent revisions. */
+  onBootstrapUpdated?(listener: (event: WorkBootstrapUpdatedEvent) => void): () => void
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u

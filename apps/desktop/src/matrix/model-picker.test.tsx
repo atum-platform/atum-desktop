@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $accountConnect, $accountConnections, resetAccountConnections, resetWorkAccountConsent } from '@/app/connections/store'
-import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
+import { $work, $workActive, $workBootstrapRevision, resetWorkStoreForTests } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 
 import ownerSnapshotFixture from '../../contracts/atum-agent-home-v2.5/fixtures/owner.placement.snapshot.json'
@@ -33,13 +33,16 @@ import type { MatrixChatGptTrainingStatus } from '../../shared/matrix-subscripti
 import type { WorkAgentPlans } from '../../shared/matrix-work'
 import type { WorkRelaySelection as WorkRelaySelectionForTest } from '../../shared/matrix-work-relay'
 
-import { bindModelNamesAccount, learnAgentModelNames } from './model-names'
+import { invalidateAgentPlansFreshness, resetAgentPlansForTests } from './agent-plans-store'
+import { bindModelNamesAccount, keepAgentModelFace, learnAgentModelNames, resetModelNamesForTests } from './model-names'
 import { MatrixModelPicker, type MatrixModelPickerRelay } from './model-picker'
 import { readMatrixModelPickerPreferences, writeMatrixModelPickerPreferences } from './model-picker-preferences'
 
 beforeEach(() => {
   resetAccountConnections()
   resetWorkStoreForTests()
+  resetAgentPlansForTests()
+  resetModelNamesForTests()
   window.localStorage.clear()
   vi.stubGlobal(
     'ResizeObserver',
@@ -1879,6 +1882,10 @@ describe('account subscriptions in the model picker', () => {
     let selection = { provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-astra' }
 
     const deviceServices = vi.fn<typeof fetch>(async (_url, init) => {
+      if ((init?.method ?? 'GET').toUpperCase() === 'GET') {
+        return new Response(null, { status: 404 })
+      }
+
       const request = JSON.parse(String(init?.body))
 
       if (request.operation === 'work_selection_read' && request.agentPrincipal === nativePlanAgent) {
@@ -1919,6 +1926,8 @@ describe('account subscriptions in the model picker', () => {
     await expect(macA.select(nativePlanAgent, 'gpt-6.2-sol')).resolves.toMatchObject({ model: 'gpt-6.2-sol', revision: 6 })
     expect(screen.getByRole('button', { name: 'Model: GPT-6.2 Astra' })).toBeTruthy()
 
+    // While cache is fresh, focus does not spam redundant re-fetches; once invalidated/stale, focus catches the remote save.
+    invalidateAgentPlansFreshness()
     fireEvent.focus(window)
 
     expect(await screen.findByRole('button', { name: 'Model: GPT-6.2 Sol' })).toBeTruthy()
@@ -2122,8 +2131,9 @@ describe('account subscriptions in the model picker', () => {
     fireEvent.click(row(card, NGUYET_THUC_ROUTE))
     await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'setModel', model: 'nguyet-thuc' })))
 
-    // Close while the save is pending: the re-read it triggers still answers Opus.
+    // Close while the save is pending after invalidation: the re-read it triggers still answers Opus.
     const readsBefore = readAgentPlans.mock.calls.length
+    invalidateAgentPlansFreshness()
     fireEvent.keyDown(card, { key: 'Escape' })
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull())
     await waitFor(() => expect(readAgentPlans.mock.calls.length).toBeGreaterThan(readsBefore))
@@ -2282,7 +2292,8 @@ describe('account subscriptions in the model picker', () => {
       await waitFor(() => expect(selectRelay).toHaveBeenCalledWith(nativePlanAgent, 'claude-opus-5-5', 'claude'))
       expect(chipText()).toMatch(/Claude Opus 5\.5/)
 
-      // Click out: the close re-reads; that read answers with the state from before the write.
+      // Click out after invalidation: the close re-reads; that read answers with the state from before the write.
+      invalidateAgentPlansFreshness()
       fireEvent.keyDown(card, { key: 'Escape' })
       await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull())
       expect(chipText()).toMatch(/Claude Opus 5\.5/)
@@ -3510,5 +3521,141 @@ describe('the agent picker as Work’s: Macs on plan rows and the plan’s think
     const card = await openOn(cardRow)
     expect(icons(card, SOL)).toEqual([{ kind: 'laptop', online: 'true' }, { kind: 'mac-mini', online: 'false' }])
     expect(card.querySelector('[data-effort-level="High"]')?.getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+describe('Slice 2 Desktop 0 ms SWR first paint, fresh-cache deduplication, push invalidation, and explicit error/retry', () => {
+  const swrAgent = '00000000-0000-4000-8000-00000000a201'
+
+  it('paints the durable SWR model face at 0 ms with zero skeleton hold even while Work is starting and readAgentPlans is pending', async () => {
+    bindModelNamesAccount('@swr-owner:atum.test')
+    keepAgentModelFace(swrAgent, {
+      displayName: 'Claude Opus 5.5 · High',
+      provider: 'claude-plan',
+      providerLabel: 'Claude',
+      plan: 'claude',
+      model: 'claude-opus-5-5',
+      effort: 'High',
+      selectionRevision: 4
+    })
+
+    // Cold launch: Work sidecar is still starting and readAgentPlans has not resolved yet.
+    $work.set({ view: 'starting', plansReady: false, protons: 'ok' })
+    const pendingRead = deferred<WorkAgentPlans>()
+    const readAgentPlans = vi.fn(() => pendingRead.promise)
+
+    picker(ROOM, {
+      cloud: true,
+      here: 'cloud',
+      agentPrincipal: swrAgent,
+      preferenceScope: 'account:@swr-owner:atum.test',
+      cloudChoice: { offered: ['default'], current: 'default', revision: 1 },
+      bridge: { work: { readAgentPlans, selectRelay: vi.fn() } as unknown as NonNullable<MatrixUiBridge['work']> }
+    })
+
+    // Frame 0 (0 ms): durable SWR face paints immediately with zero pulsing skeleton!
+    const chip = screen.getByRole('button', { name: 'Model: Claude Opus 5.5 · High' })
+    expect(chip.querySelector('[data-matrix-model-loading]')).toBeNull()
+    expect(chip.textContent).toBe('Claude Opus 5.5 · High')
+
+    // Background live bootstrap resolves and seamlessly reconciles.
+    await act(async () => {
+      pendingRead.resolve({
+        published: true,
+        plans: {
+          claude: {
+            state: 'connected',
+            models: [{ id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'] }]
+          }
+        },
+        efforts: ['low', 'medium', 'high'],
+        selection: { provider: 'atum-work', plan: 'claude', model: 'claude-opus-5-5', effort: 'high', revision: 4 }
+      })
+    })
+    act(() => { $work.set({ view: 'ready', plansReady: true, planStatusRevision: 1, protons: 'ok' }) })
+
+    expect(await screen.findByRole('button', { name: 'Model: Claude Opus 5.5 · High' })).toBeTruthy()
+  })
+
+  it('skips redundant re-fetches on open/focus while cache is fresh, and refreshes immediately on bootstrap-updated push', async () => {
+    bindModelNamesAccount('@swr-owner:atum.test')
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+    let currentModel = 'claude-opus-5-5'
+    const readAgentPlans = vi.fn(async (): Promise<WorkAgentPlans> => ({
+      published: true,
+      plans: {
+        claude: { state: 'connected', models: [{ id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' }] },
+        codex: { state: 'connected', models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra' }] }
+      },
+      selection: currentModel === 'claude-opus-5-5'
+        ? { provider: 'atum-work', plan: 'claude', model: 'claude-opus-5-5', revision: 2 }
+        : { provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-astra', revision: 3 }
+    }))
+
+    picker(ROOM, {
+      cloud: true,
+      here: 'cloud',
+      agentPrincipal: swrAgent,
+      preferenceScope: 'account:@swr-owner:atum.test',
+      cloudChoice: { offered: ['default'], current: 'default', revision: 1 },
+      bridge: { work: { readAgentPlans, selectRelay: vi.fn() } as unknown as NonNullable<MatrixUiBridge['work']> }
+    })
+
+    await screen.findByRole('button', { name: 'Model: Claude Opus 5.5' })
+    expect(readAgentPlans).toHaveBeenCalledTimes(1)
+
+    // Opening popover and focusing window while fresh within 30 s triggers ZERO redundant fetches.
+    const card = await open('Model: Claude Opus 5.5')
+    fireEvent.focus(window)
+    fireEvent.keyDown(card, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model' })).toBeNull())
+    expect(readAgentPlans).toHaveBeenCalledTimes(1)
+
+    // Main pushes `matrix:work:bootstrap-updated` -> immediate refresh reconciles new model.
+    currentModel = 'gpt-6.2-astra'
+    act(() => {
+      invalidateAgentPlansFreshness([swrAgent])
+      $workBootstrapRevision.set($workBootstrapRevision.get() + 1)
+    })
+
+    await screen.findByRole('button', { name: 'Model: GPT-6.2 Astra' })
+    expect(readAgentPlans).toHaveBeenCalledTimes(2)
+  })
+
+  it('surfaces an explicit error/retry banner without swallowing refresh failures into empty state', async () => {
+    bindModelNamesAccount('@swr-owner:atum.test')
+    $accountConnections.set(ACCOUNT_CONNECTIONS_FIXTURE)
+    let failNext = true
+    const readAgentPlans = vi.fn(async (): Promise<WorkAgentPlans> => {
+      if (failNext) {
+        return { published: false, plans: {}, selection: null, status: 'error', errorCode: 'bootstrap_503' }
+      }
+
+      return {
+        published: true,
+        plans: { codex: { state: 'connected', models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra' }] } },
+        selection: { provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-astra', revision: 5 },
+        status: 'ok'
+      }
+    })
+
+    picker(ROOM, {
+      cloud: true,
+      here: 'cloud',
+      agentPrincipal: swrAgent,
+      preferenceScope: 'account:@swr-owner:atum.test',
+      cloudChoice: { offered: ['default'], current: 'default', revision: 1 },
+      bridge: { work: { readAgentPlans, selectRelay: vi.fn() } as unknown as NonNullable<MatrixUiBridge['work']> }
+    })
+
+    const chip = await screen.findByRole('button', { name: /Model:/ })
+    fireEvent.click(chip)
+    const card = await screen.findByRole('dialog', { name: 'Model' })
+    const alert = card.querySelector('[data-matrix-plans-error="error"]')
+    expect(alert).toBeTruthy()
+
+    failNext = false
+    fireEvent.click(within(alert as HTMLElement).getByRole('button'))
+    await screen.findByRole('button', { name: 'Model: GPT-6.2 Astra' })
   })
 })

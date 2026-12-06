@@ -8,8 +8,8 @@ import { z } from 'zod'
 import { ACCOUNT_PLAN_PROVIDERS, type AccountPlanProvider } from '../plan-providers'
 import { readJson, writeFileDurably } from '../session/files'
 
-import type { WorkSubscriptionReport } from './plan-contract'
-import { deviceServiceCall, type DeviceServicePlatformOptions, reportSubscription } from './platform'
+import type { WorkLivenessState, WorkSubscriptionReport } from './plan-contract'
+import { deviceServiceCall, type DeviceServicePlatformOptions, reportSubscription, reportWorkHeartbeat } from './platform'
 
 type Capability = Pick<WorkSubscriptionReport, 'state' | 'models'>
 export type PlanCapabilities = Partial<Record<AccountPlanProvider, Capability>>
@@ -60,6 +60,7 @@ export class WorkPlanFacts {
   private repair?: Promise<void>
   private route?: { epoch: number }
   private observedAt = 0
+  private heartbeatUnsupported = false
   private readonly path: string
   private readonly state: { enabled: boolean; epoch: number }
 
@@ -72,6 +73,60 @@ export class WorkPlanFacts {
   }
 
   enabled(): boolean {return this.state.enabled}
+
+  routeEpoch(): number {return this.route?.epoch ?? this.state.epoch}
+
+  /**
+   * Emit a lightweight `work_heartbeat` (`0606_work_liveness_and_bootstrap.sql`) bound to this Mac's
+   * active enrollment and route epoch. Repairs route epoch once on 404/409, and gracefully backs off
+   * on pre-Slice-1 Shells that reject unknown `work_heartbeat` with HTTP 400.
+   */
+  async heartbeat(target: PlanFactTarget, tunnelState: WorkLivenessState, avgRttMs?: number): Promise<boolean> {
+    if (this.heartbeatUnsupported) {return false}
+    if (!this.enabled() && tunnelState === 'online') {return false}
+
+    const { account: { accountId }, deviceServiceId, platform } = target
+    const call = deviceServiceCall(platform)
+    const route = this.route
+    const send = () => reportWorkHeartbeat(call, {
+      deviceServiceId,
+      accountId,
+      routeEpoch: this.route?.epoch ?? this.state.epoch,
+      tunnelState,
+      ...(avgRttMs !== undefined && Number.isFinite(avgRttMs)
+        ? { avgRttMs: Math.max(0, Math.min(600_000, Math.round(avgRttMs))) }
+        : {})
+    })
+
+    try {
+      await send().catch(async error => {
+        const status = (error as { status?: number } | null)?.status
+
+        if (status === 400) {
+          this.heartbeatUnsupported = true
+
+          return
+        }
+
+        if (status !== 404 && status !== 409) {throw error}
+
+        if (this.route === route) {
+          this.repair ??= this.enroll(target, call).finally(() => {this.repair = undefined})
+          await this.repair
+        }
+
+        await send()
+      })
+
+      return !this.heartbeatUnsupported
+    } catch (error) {
+      const status = (error as { status?: number } | null)?.status
+      const reason = typeof status === 'number' ? `registry_${status}` : 'registry_request_failed'
+      this.log?.(`[atum-work] heartbeat state=${tunnelState} report=${reason}`)
+
+      return false
+    }
+  }
 
   refresh(target: PlanFactTarget, read: () => Promise<PlanCapabilities>, provider?: AccountPlanProvider): Promise<void> {
     let capabilities: Promise<PlanCapabilities> | undefined
