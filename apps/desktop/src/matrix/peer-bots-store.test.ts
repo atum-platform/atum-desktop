@@ -24,6 +24,7 @@ import { resetMatrixHandlesForTest } from './person-handles'
 const OWNER = { userId: '@alice:atum.test', deviceId: 'DEV_A' }
 const OTHER_OWNER = { userId: '@bob:atum.test', deviceId: 'DEV_B' }
 const ASSISTANT_ID = '00000000-0000-4000-8000-aaaaaaaa1111'
+const SECOND_ASSISTANT_ID = '00000000-0000-4000-8000-bbbbbbbb2222'
 
 const incomingPendingRoom: MatrixPeerBotRoom = {
   room: '!incoming:atum.test',
@@ -410,4 +411,172 @@ describe('peer-bots-store (MSG-SLICE-5)', () => {
       expect(afterFresh.grouped.revoked).toEqual([revokedRev2])
     }
   })
+
+  it.each(['approve', 'decline'] as const)(
+    'prunes unassigned proposal from sibling assistant and discards sibling late rev-1 list after %s',
+    async mode => {
+      const acceptedRev2: MatrixPeerBotRoom = {
+        ...incomingPendingRoom,
+        state: 'active',
+        myState: 'active',
+        revision: 2,
+        activatedAt: '2026-12-05T06:00:00Z'
+      }
+
+      const revokedRev2: MatrixPeerBotRoom = {
+        ...incomingPendingRoom,
+        state: 'revoked',
+        myState: 'revoked',
+        revision: 2,
+        revokedAt: '2026-12-05T06:00:00Z'
+      }
+
+      let resolveStaleA!: (response: MatrixPeerBotResponse) => void
+      let resolveStaleB!: (response: MatrixPeerBotResponse) => void
+      let resolveFreshA!: (response: MatrixPeerBotResponse) => void
+      let resolveFreshB!: (response: MatrixPeerBotResponse) => void
+
+      const listCallCount: Record<string, number> = { [ASSISTANT_ID]: 0, [SECOND_ASSISTANT_ID]: 0 }
+
+      const request = vi.fn<MatrixPeerBotBridge['request']>(async input => {
+        if (input.action === 'list') {
+          listCallCount[input.assistantId] = (listCallCount[input.assistantId] ?? 0) + 1
+          const callNum = listCallCount[input.assistantId]
+
+          // Call 1 seeds both assistants with unassigned proposal P (rev 1)
+          if (callNum === 1) {
+            return { ok: true, value: { kind: 'list', rooms: [incomingPendingRoom] } }
+          }
+
+          // Call 2 is an in-flight pre-mutation rev-1 refresh for both assistants
+          if (callNum === 2) {
+            return new Promise<MatrixPeerBotResponse>(resolve => {
+              if (input.assistantId === ASSISTANT_ID) {
+                resolveStaleA = resolve
+              } else {
+                resolveStaleB = resolve
+              }
+            })
+          }
+
+          // Call 3 is the fresh post-mutation rev-2 refresh
+          return new Promise<MatrixPeerBotResponse>(resolve => {
+            if (input.assistantId === ASSISTANT_ID) {
+              resolveFreshA = resolve
+            } else {
+              resolveFreshB = resolve
+            }
+          })
+        }
+
+        if (input.action === 'accept') {
+          return { ok: true, value: { kind: 'accept', room: acceptedRev2 } }
+        }
+
+        if (input.action === 'revoke') {
+          return {
+            ok: true,
+            value: {
+              kind: 'revoke',
+              revoked: {
+                room: incomingPendingRoom.room,
+                state: 'revoked',
+                revision: 2,
+                myState: 'revoked',
+                peerState: 'active'
+              }
+            }
+          }
+        }
+
+        return { ok: false, code: 'invalid' }
+      })
+
+      const bridge: MatrixPeerBotBridge = { request }
+      bindMatrixPeerBotsOwner(OWNER)
+
+      // Both assistants initially load unassigned proposal P (rev 1)
+      await Promise.all([
+        loadMatrixPeerBots(ASSISTANT_ID, bridge),
+        loadMatrixPeerBots(SECOND_ASSISTANT_ID, bridge)
+      ])
+      expect(findPendingPeerBotInvite(incomingPendingRoom.room)).toBeTruthy()
+
+      // Both assistants start background list refreshes before Assistant A mutates P
+      const staleRefreshA = loadMatrixPeerBots(ASSISTANT_ID, bridge, { background: true })
+      const staleRefreshB = loadMatrixPeerBots(SECOND_ASSISTANT_ID, bridge, { background: true })
+      expect(listCallCount[ASSISTANT_ID]).toBe(2)
+      expect(listCallCount[SECOND_ASSISTANT_ID]).toBe(2)
+
+      // Assistant A approves or declines P (rev 2)
+      const mutationResult =
+        mode === 'approve'
+          ? await acceptMatrixPeerBotRoom(
+              { action: 'accept', assistantId: ASSISTANT_ID, roomId: incomingPendingRoom.room, dailyTurns: 20 },
+              bridge
+            )
+          : await revokeMatrixPeerBotRoom(
+              { action: 'revoke', assistantId: ASSISTANT_ID, roomId: incomingPendingRoom.room, leaveRoom: true },
+              bridge
+            )
+
+      expect(mutationResult.ok).toBe(true)
+
+      // Immediately after mutation: sibling B's cached list has P pruned, invite lookup is empty,
+      // and both A and B started fresh post-mutation list requests (call #3).
+      expect(findPendingPeerBotInvite(incomingPendingRoom.room)).toBeUndefined()
+      expect(listCallCount[ASSISTANT_ID]).toBe(3)
+      expect(listCallCount[SECOND_ASSISTANT_ID]).toBe(3)
+
+      const siblingAfterMutation = $matrixPeerBots.get().byAssistant[SECOND_ASSISTANT_ID]?.list
+      expect(siblingAfterMutation?.status).toBe('ready')
+
+      if (siblingAfterMutation?.status === 'ready') {
+        expect(siblingAfterMutation.grouped.pendingIncoming).toEqual([])
+      }
+
+      // Delayed pre-mutation rev-1 responses from BOTH B and A resolve late -> MUST be discarded!
+      resolveStaleB({ ok: true, value: { kind: 'list', rooms: [incomingPendingRoom] } })
+      resolveStaleA({ ok: true, value: { kind: 'list', rooms: [incomingPendingRoom] } })
+      await Promise.all([staleRefreshA, staleRefreshB])
+
+      expect(findPendingPeerBotInvite(incomingPendingRoom.room)).toBeUndefined()
+
+      const siblingAfterStale = $matrixPeerBots.get().byAssistant[SECOND_ASSISTANT_ID]?.list
+      expect(siblingAfterStale?.status).toBe('ready')
+
+      if (siblingAfterStale?.status === 'ready') {
+        expect(siblingAfterStale.grouped.pendingIncoming).toEqual([])
+      }
+
+      // Fresh post-mutation rev-2 responses resolve cleanly without resurfacing P as pending
+      resolveFreshA({
+        ok: true,
+        value: { kind: 'list', rooms: [mode === 'approve' ? acceptedRev2 : revokedRev2] }
+      })
+      resolveFreshB({ ok: true, value: { kind: 'list', rooms: [] } })
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(findPendingPeerBotInvite(incomingPendingRoom.room)).toBeUndefined()
+      const finalA = $matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list
+      const finalB = $matrixPeerBots.get().byAssistant[SECOND_ASSISTANT_ID]?.list
+      expect(finalA?.status).toBe('ready')
+      expect(finalB?.status).toBe('ready')
+
+      if (finalA?.status === 'ready') {
+        expect(finalA.grouped.pendingIncoming).toEqual([])
+
+        if (mode === 'approve') {
+          expect(finalA.grouped.active).toEqual([acceptedRev2])
+        } else {
+          expect(finalA.grouped.revoked).toEqual([revokedRev2])
+        }
+      }
+
+      if (finalB?.status === 'ready') {
+        expect(finalB.rooms).toEqual([])
+      }
+    }
+  )
 })

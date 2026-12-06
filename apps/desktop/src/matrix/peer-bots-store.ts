@@ -95,20 +95,15 @@ let bridgeOverride: MatrixPeerBotBridge | undefined
 let uuidGenerator: () => string = () => globalThis.crypto.randomUUID()
 
 const inFlightLists = new Map<string, Promise<MatrixPeerBotResponse>>()
-const mutationEpochs = new Map<string, number>()
+let mutationEpoch = 0
 const inFlightProposes = new Set<string>()
 const inFlightRoomActions = new Set<string>()
 
-function mutationEpochFor(assistantId: string): number {
-  return mutationEpochs.get(assistantId) ?? 0
-}
+function bumpMutationEpoch(): number {
+  mutationEpoch += 1
+  inFlightLists.clear()
 
-function bumpMutationEpoch(generation: number, assistantId: string): number {
-  const next = mutationEpochFor(assistantId) + 1
-  mutationEpochs.set(assistantId, next)
-  inFlightLists.delete(`${generation}:${assistantId}`)
-
-  return next
+  return mutationEpoch
 }
 
 function defaultBridge(): MatrixPeerBotBridge | undefined {
@@ -134,7 +129,7 @@ function resetStore(owner: string, deviceId: string, handleGeneration: number): 
   generationCounter += 1
   handleGenerationSeen = handleGeneration
   inFlightLists.clear()
-  mutationEpochs.clear()
+  mutationEpoch = 0
   inFlightProposes.clear()
   inFlightRoomActions.clear()
   $matrixPeerBots.set({
@@ -260,6 +255,95 @@ function applyRevokedRoom(
   )
 }
 
+function pruneRoomFromList(list: PeerBotListState, roomId: string): { list: PeerBotListState; pruned: boolean } {
+  const rooms = existingRoomsOf(list)
+
+  if (!rooms || !rooms.some(item => item.room === roomId)) {
+    return { list, pruned: false }
+  }
+
+  const nextRooms = rooms.filter(item => item.room !== roomId)
+  const nextGrouped = groupPeerBotRooms(nextRooms)
+
+  if (list.status === 'ready') {
+    return { list: { status: 'ready', rooms: nextRooms, grouped: nextGrouped }, pruned: true }
+  }
+
+  if (list.status === 'loading') {
+    return { list: { status: 'loading', rooms: nextRooms, grouped: nextGrouped }, pruned: true }
+  }
+
+  if (list.status === 'error') {
+    return { list: { ...list, rooms: nextRooms, grouped: nextGrouped }, pruned: true }
+  }
+
+  return { list, pruned: false }
+}
+
+function updateSliceAndPruneSiblings(
+  generation: number,
+  assistantId: string,
+  roomId: string,
+  updater: (slice: AssistantPeerBotsSlice) => AssistantPeerBotsSlice
+): string[] {
+  const current = $matrixPeerBots.get()
+
+  if (current.generation !== generation) {
+    return []
+  }
+
+  const nextByAssistant: Record<string, AssistantPeerBotsSlice> = {
+    ...current.byAssistant,
+    [assistantId]: updater(sliceFor(current, assistantId))
+  }
+
+  const siblingsToRefresh: string[] = []
+
+  for (const [siblingId, siblingSlice] of Object.entries(current.byAssistant)) {
+    if (siblingId === assistantId) {
+      continue
+    }
+
+    const { list: nextList, pruned } = pruneRoomFromList(siblingSlice.list, roomId)
+
+    if (pruned) {
+      nextByAssistant[siblingId] = {
+        ...siblingSlice,
+        list: nextList
+      }
+    }
+
+    if (pruned || siblingSlice.list.status === 'loading') {
+      siblingsToRefresh.push(siblingId)
+    }
+  }
+
+  $matrixPeerBots.set({
+    ...current,
+    byAssistant: nextByAssistant
+  })
+
+  return siblingsToRefresh
+}
+
+function loadingSiblingIds(generation: number, excludeAssistantId: string): string[] {
+  const current = $matrixPeerBots.get()
+
+  if (current.generation !== generation) {
+    return []
+  }
+
+  const ids: string[] = []
+
+  for (const [siblingId, slice] of Object.entries(current.byAssistant)) {
+    if (siblingId !== excludeAssistantId && slice.list.status === 'loading') {
+      ids.push(siblingId)
+    }
+  }
+
+  return ids
+}
+
 /** Loads `GET /api/matrix/v1/agents/[assistantId]/peer-bots` with explicit loading/ready/disabled/error states. */
 export async function loadMatrixPeerBots(
   assistantId: string,
@@ -285,7 +369,7 @@ export async function loadMatrixPeerBots(
   }
 
   const generation = state.generation
-  const capturedMutationEpoch = mutationEpochFor(assistantId)
+  const capturedMutationEpoch = mutationEpoch
   const identity = identityForState(state)
   const prevList = sliceFor(state, assistantId).list
   const prevRooms = existingRoomsOf(prevList)
@@ -308,10 +392,7 @@ export async function loadMatrixPeerBots(
   const pending = resolvedBridge
     .request({ action: 'list', assistantId }, identity)
     .then(result => {
-      if (
-        $matrixPeerBots.get().generation !== generation ||
-        mutationEpochFor(assistantId) !== capturedMutationEpoch
-      ) {
+      if ($matrixPeerBots.get().generation !== generation || mutationEpoch !== capturedMutationEpoch) {
         return result
       }
 
@@ -364,7 +445,7 @@ export async function loadMatrixPeerBots(
 
       if (
         $matrixPeerBots.get().generation === generation &&
-        mutationEpochFor(assistantId) === capturedMutationEpoch &&
+        mutationEpoch === capturedMutationEpoch &&
         !(options?.preserveReadyOnError && prevList.status === 'ready')
       ) {
         updateSlice(generation, assistantId, slice => ({
@@ -451,7 +532,7 @@ export async function proposeMatrixPeerBotRoom(
 
     if (result.ok && result.value.kind === 'propose') {
       const created = result.value.room
-      bumpMutationEpoch(generation, input.assistantId)
+      bumpMutationEpoch()
       updateSlice(generation, input.assistantId, slice => {
         const nextRooms = upsertPeerBotRoom(existingRoomsOf(slice.list), created)
 
@@ -468,12 +549,16 @@ export async function proposeMatrixPeerBotRoom(
 
       void loadMatrixPeerBots(input.assistantId, resolvedBridge, { preserveReadyOnError: true })
 
+      for (const siblingId of loadingSiblingIds(generation, input.assistantId)) {
+        void loadMatrixPeerBots(siblingId, resolvedBridge, { preserveReadyOnError: true, background: true })
+      }
+
       return result
     }
 
     if (!result.ok) {
       if (result.code === 'disabled') {
-        bumpMutationEpoch(generation, input.assistantId)
+        bumpMutationEpoch()
       }
 
       updateSlice(generation, input.assistantId, slice => ({
@@ -560,8 +645,9 @@ export async function acceptMatrixPeerBotRoom(
 
     if (result.ok && result.value.kind === 'accept') {
       const accepted = result.value.room
-      bumpMutationEpoch(generation, input.assistantId)
-      updateSlice(generation, input.assistantId, slice => {
+      bumpMutationEpoch()
+
+      const siblingsToRefresh = updateSliceAndPruneSiblings(generation, input.assistantId, input.roomId, slice => {
         const nextRooms = upsertPeerBotRoom(existingRoomsOf(slice.list), accepted)
 
         return {
@@ -580,12 +666,16 @@ export async function acceptMatrixPeerBotRoom(
 
       void loadMatrixPeerBots(input.assistantId, resolvedBridge, { preserveReadyOnError: true })
 
+      for (const siblingId of siblingsToRefresh) {
+        void loadMatrixPeerBots(siblingId, resolvedBridge, { preserveReadyOnError: true, background: true })
+      }
+
       return result
     }
 
     if (!result.ok) {
       if (result.code === 'disabled') {
-        bumpMutationEpoch(generation, input.assistantId)
+        bumpMutationEpoch()
       }
 
       updateSlice(generation, input.assistantId, slice => ({
@@ -681,8 +771,9 @@ export async function revokeMatrixPeerBotRoom(
 
     if (result.ok && result.value.kind === 'revoke') {
       const revoked = result.value.revoked
-      bumpMutationEpoch(generation, input.assistantId)
-      updateSlice(generation, input.assistantId, slice => {
+      bumpMutationEpoch()
+
+      const siblingsToRefresh = updateSliceAndPruneSiblings(generation, input.assistantId, input.roomId, slice => {
         const updatedRooms = applyRevokedRoom(existingRoomsOf(slice.list), revoked)
 
         return {
@@ -705,12 +796,16 @@ export async function revokeMatrixPeerBotRoom(
 
       void loadMatrixPeerBots(input.assistantId, resolvedBridge, { preserveReadyOnError: true })
 
+      for (const siblingId of siblingsToRefresh) {
+        void loadMatrixPeerBots(siblingId, resolvedBridge, { preserveReadyOnError: true, background: true })
+      }
+
       return result
     }
 
     if (!result.ok) {
       if (result.code === 'disabled') {
-        bumpMutationEpoch(generation, input.assistantId)
+        bumpMutationEpoch()
       }
 
       updateSlice(generation, input.assistantId, slice => ({
