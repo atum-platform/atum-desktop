@@ -41,4 +41,38 @@ li { margin: 20px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 li small { display: block; color: var(--atum-ink-muted); }
 footer { border-top: 1px solid var(--atum-line); margin-top: 44px; padding-top: 18px; }
 [hidden] { display: none !important; }
-@media (max-width: 500px) { main { padding: 20px; } header { margin-bottom: 28px; } }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* Native m.typing: one incoming three-dot bubble (desktop .atum-typing-* in apps/desktop/src/styles.css). */
+.typing-indicator { display: flex; align-items: center; gap: 10px; margin: 4px 0 12px; color: var(--atum-ink-muted); font-size: 12.5px; }
+.typing-dots { display: inline-flex; align-items: center; gap: 4px; min-height: 30px; padding: 0 12px; border-radius: 15px; background: var(--atum-sunk); }
+.typing-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .34; animation: typing-dot 1.2s ease-in-out infinite; }
+.typing-dot:nth-child(2) { animation-delay: 160ms; }
+.typing-dot:nth-child(3) { animation-delay: 320ms; }
+.typing-names { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@keyframes typing-dot { 0%, 60%, 100% { opacity: .34; transform: translateY(0) scale(.92); } 30% { opacity: .95; transform: translateY(-2px) scale(1); } }
+
+/* The agent's Screen (cloud-execution/2.3). The stage keeps the remote browser's shape at any width. */
+.agent-screen { margin-top: 28px; padding: 18px; border: 1px solid var(--atum-line-strong); border-radius: 16px; background: var(--atum-glass-strong); }
+.screen-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.agent-screen h3 { font-size: 16px; font-weight: 600; margin: 0; }
+.screen-chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 999px; background: var(--atum-sunk); color: var(--atum-ink-soft); font-size: 12.5px; }
+.screen-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--atum-ink-muted); }
+.screen-chip[data-control] { background: var(--atum-ink); color: var(--atum-on-accent); }
+.screen-chip[data-control] .screen-dot { background: #3FB950; box-shadow: 0 0 0 3px rgba(63,185,80,.25); }
+#agent-screen-notice { color: var(--atum-danger); font-size: 13px; }
+.screen-stage { position: relative; width: 100%; aspect-ratio: 16 / 10; margin: 14px 0 6px; overflow: hidden; border-radius: 12px; background: #15171C; outline: 1px solid var(--atum-line-strong); }
+.screen-stage[data-control] { outline: 2px solid var(--atum-ink); outline-offset: 2px; }
+.screen-canvas { position: absolute; inset: 0; }
+.screen-canvas:focus-within { outline: none; }
+.screen-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 16px; text-align: center; color: #F4F5F7; background: rgba(21,23,28,.55); font-size: 13px; }
+.screen-overlay[data-kind=error] { background: rgba(21,23,28,.9); }
+.screen-overlay[data-kind=error] .screen-spinner { display: none; }
+.screen-spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(244,245,247,.3); border-top-color: #F4F5F7; animation: screen-spin .9s linear infinite; }
+@keyframes screen-spin { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .typing-dot { animation: none; opacity: .68; transform: none; }
+  .screen-spinner { animation: none; }
+}
+@media (max-width: 500px) { main { padding: 20px; } header { margin-bottom: 28px; } .agent-screen { padding: 14px; } .screen-stage { aspect-ratio: 4 / 3; } }

@@ -34,6 +34,13 @@ export function startBrowserRuntime(device: BoundDevice, snapshot: (value: Matri
   return {
     ready, stop,
     selectRoom: (roomId: string) => command({ kind: 'select', roomId }),
+    /** The owner's private room with this agent (canonical assistant-room selection), for the Screen. */
+    findAssistantRoom: (ownerId: string, agentId: string) =>
+      command({ kind: 'findAssistantRoom', ownerId, agentId }) as Promise<string | null>,
+    /** The one visible message after a confirmed Screen handback, with the controller's journaled
+     * transaction ID so a retry reuses the same Matrix transaction (cloud-execution/2.3). */
+    sendAgentScreenContinuation: (roomId: string, body: string, transactionId: string) =>
+      command({ kind: 'sendAgentScreenContinuation', roomId, body, transactionId }),
     createRecoveryKey: () => command({ kind: 'recoveryCreateKey' }) as Promise<MatrixRecoveryKey>,
     setUpRecovery: async (id: string) => {
       ownerKey=await command({kind:'ownerRecovery',command:{kind:'recoverySetUp',id}}) as string
@@ -67,4 +74,20 @@ export function readableMessages(snapshot: MatrixSnapshot) {
   const room = snapshot.rooms.find(r => r.id === snapshot.roomId)
   if (!room?.encrypted || room.membership !== 'join') return []
   return snapshot.messages.filter(message => message.encrypted && !message.decryptionFailed)
+}
+
+/**
+ * The bound private assistant room's readable messages, for the Screen's ask and for showing that
+ * chat. Only the exact room the Screen resolved (canonical `findAssistantRoom`, owner and agent
+ * only), only while joined and open. New assistant rooms are plain by default: a plain room counts
+ * only when the SDK projects it as an agent room (`plainAgent`) and its encryption answer has
+ * settled. An encrypted room keeps `readableMessages`' guarantee (decrypted encrypted events only).
+ */
+export function assistantRoomMessages(snapshot: MatrixSnapshot | undefined, roomId: string | undefined) {
+  if (!snapshot || !roomId || snapshot.roomId !== roomId) return []
+  const room = snapshot.rooms.find(r => r.id === roomId)
+  if (!room || room.membership !== 'join') return []
+  if (room.encrypted) return readableMessages(snapshot)
+  if (!room.plainAgent || room.encryptionPending) return []
+  return snapshot.messages.filter(message => !message.encrypted && !message.decryptionFailed)
 }

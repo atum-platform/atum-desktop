@@ -1,13 +1,16 @@
+import type { MatrixSnapshot } from '../../../apps/desktop/shared/matrix'
 import { BrowserFailure } from './record'
 import { runtimeConfiguration } from './configuration'
+import { agentRosterEntry, agentScreenAskEvent, agentScreenElements, openAgentScreen, type AgentScreenSession } from './agent-screen'
 import { openAccount, signOutAccount } from './account'
 import { CloudIntents } from './cloud-intents'
 import { DomainHttpFailure } from './domain-oauth'
 import { DomainGrant } from './domain-session'
 import { IndexedDomainStore } from './domain-storage'
-import { readableMessages, startBrowserRuntime } from './runtime'
+import { assistantRoomMessages, readableMessages, startBrowserRuntime } from './runtime'
 import { BoundDevice } from './session'
 import { acquireWriter, IndexedDeviceStore } from './storage'
+import { renderTypingIndicator } from './typing-indicator'
 
 // Authorization codes are protocol input only; scrub before any async work or network.
 // Access/refresh/ID tokens are never accepted as URL input. No callback URL is logged.
@@ -19,6 +22,8 @@ const button = (id: string) => element<HTMLButtonElement>(id)
 const notice = element('notice')
 const rooms = element<HTMLSelectElement>('rooms')
 const restoreKey = element<HTMLInputElement>('restore-key')
+const typingIndicator = element('typing-indicator')
+const screenElements = agentScreenElements()
 let device: BoundDevice | undefined
 let runtime: ReturnType<typeof startBrowserRuntime> | undefined
 let release: (() => void) | undefined
@@ -33,6 +38,11 @@ let keyTimer: ReturnType<typeof setTimeout> | undefined
 let cloud: CloudStatus | undefined
 let cloudDisclosureVersion: number | undefined
 const cloudIntents = new CloudIntents()
+let displayUrl: string | undefined
+let lastSnapshot: MatrixSnapshot | undefined
+let screen: AgentScreenSession | undefined
+/** The open Screen's bound private assistant room, once resolved; it is offered even when plain. */
+let screenRoomId: string | undefined
 
 interface CloudTerms { durationMs: number; cardRequired: boolean; autoRenew: boolean; disclosureVersion: number; modelAliases: string[]; includedMicroProtons: number; includedComputeSeconds: number; includedStorageBytes: number; concurrentTasks: number }
 interface CloudTrial { offerVersion: number; status: 'eligible' | 'declined' | 'preparing' | 'active' | 'expired'; startableNow: boolean; terms: CloudTerms; endsAt?: number }
@@ -109,6 +119,40 @@ function controls() {
   const enrollment = cloud?.agents.find(agent => agent.agentPrincipal === selected)?.enrollment
   button('cloud-handoff').disabled = busy || !usable || !domainReady || enrollment?.state !== 'awaiting_trust'
   element<HTMLSelectElement>('cloud-agent').disabled = busy || !usable || !domainReady || !cloud?.agents.length
+  syncAgentScreen()
+}
+
+/** One Screen for the selected cloud agent while the account and Matrix device are active. */
+function syncAgentScreen() {
+  const agentPrincipal = element<HTMLSelectElement>('cloud-agent').value
+  const listed = cloud?.agents.some(agent => agent.agentPrincipal === agentPrincipal)
+  const key = displayUrl && usable && domainReady && runtime && device && domain && listed ? agentPrincipal : undefined
+  if (screen && screen.agentPrincipal === key) return
+  screen?.dispose()
+  screen = undefined
+  if (screenRoomId) { screenRoomId = undefined; if (lastSnapshot) renderRooms(lastSnapshot) }
+  screenElements.section.hidden = true
+  if (!key || !displayUrl) return
+  const owned = { runtime: runtime!, device: device!, domain: domain! }
+  const session = screen = openAgentScreen({
+    elements: screenElements, displayUrl, agentPrincipal: key,
+    owner: () => {
+      try {
+        const { userId, deviceId, accessToken } = owned.device.configuration()
+        return { ownerPrincipal: owned.domain.principal(), userId, deviceId, accessToken }
+      } catch { return undefined }
+    },
+    resolve: async () => {
+      const entry = agentRosterEntry(await owned.domain.request('agents'), key)
+      if (!entry) return undefined
+      const roomId = await owned.runtime.findAssistantRoom(owned.device.identity().userId, entry.userId)
+      if (roomId && screen === session) { screenRoomId = roomId; if (lastSnapshot) renderRooms(lastSnapshot) }
+      return roomId ? { roomId, agentUserId: entry.userId, ...(entry.name ? { name: entry.name } : {}) } : undefined
+    },
+    // The ask lives in the bound assistant room, plain (the default) or encrypted, never elsewhere.
+    askEventId: (roomId, agentUserId) => agentScreenAskEvent(assistantRoomMessages(lastSnapshot, roomId), agentUserId),
+    sendContinuation: async (roomId, body, transactionId) => { await owned.runtime.sendAgentScreenContinuation(roomId, body, transactionId) }
+  })
 }
 
 function clearKey() {
@@ -129,6 +173,11 @@ function fail(error: unknown) {
 async function endRuntime() {
   usable = false
   domainReady = false
+  screen?.dispose()
+  screen = undefined
+  screenRoomId = undefined
+  lastSnapshot = undefined
+  renderTypingIndicator(typingIndicator, [])
   cloud = undefined
   cloudDisclosureVersion = undefined
   element('domain-result').textContent = ''
@@ -137,6 +186,7 @@ async function endRuntime() {
   restoreKey.value = ''
   element('messages').replaceChildren()
   rooms.replaceChildren(new Option('Choose an encrypted room', ''))
+  delete rooms.dataset.signature
   await runtime?.stop()
   runtime = undefined
   release?.()
@@ -151,25 +201,43 @@ async function action(work: () => Promise<void>) {
   finally { busy = false; controls() }
 }
 
+/** The room picker and open room's messages: encrypted rooms, plus the Screen's bound assistant room. */
+function renderRooms(snapshot: MatrixSnapshot) {
+  const options = snapshot.rooms.filter(room => room.membership === 'join' &&
+    (room.encrypted || (room.id === screenRoomId && room.plainAgent && !room.encryptionPending)))
+  const signature = JSON.stringify(options.map(room => [room.id, room.name]))
+  if (rooms.dataset.signature !== signature) {
+    rooms.replaceChildren(new Option('Choose an encrypted room', ''), ...options.map(room => new Option(room.name, room.id)))
+    rooms.dataset.signature = signature
+  }
+  rooms.value = snapshot.roomId ?? ''
+  // A quiet typing cue on each room option; the value and signature stay the room's.
+  for (const option of rooms.options) {
+    const room = options.find(item => item.id === option.value)
+    if (room) {
+      const label = room.typing?.length ? `${room.name} · typing…` : room.name
+      if (option.text !== label) option.text = label
+    }
+  }
+  const shown = snapshot.roomId && snapshot.roomId === screenRoomId ? assistantRoomMessages(snapshot, screenRoomId) : readableMessages(snapshot)
+  element('messages').replaceChildren(...shown.map(item => {
+    const li = document.createElement('li')
+    const sender = document.createElement('small')
+    sender.textContent = item.sender
+    li.append(sender, document.createTextNode(item.body))
+    return li
+  }))
+}
+
 async function start() {
   runtime = startBrowserRuntime(device!, snapshot => {
     if (!usable) return
+    lastSnapshot = snapshot
     element('identity').textContent = snapshot.identity ? `${snapshot.identity.userId} · ${snapshot.identity.deviceId}` : 'Signed out'
     element('security').textContent = `Recovery operation in this tab: ${snapshot.security?.recovery ?? 'idle'}`
-    const options = snapshot.rooms.filter(room => room.encrypted && room.membership === 'join')
-    const signature = JSON.stringify(options.map(room => [room.id, room.name]))
-    if (rooms.dataset.signature !== signature) {
-      rooms.replaceChildren(new Option('Choose an encrypted room', ''), ...options.map(room => new Option(room.name, room.id)))
-      rooms.dataset.signature = signature
-    }
-    rooms.value = snapshot.roomId ?? ''
-    element('messages').replaceChildren(...readableMessages(snapshot).map(item => {
-      const li = document.createElement('li')
-      const sender = document.createElement('small')
-      sender.textContent = item.sender
-      li.append(sender, document.createTextNode(item.body))
-      return li
-    }))
+    renderRooms(snapshot)
+    renderTypingIndicator(typingIndicator, snapshot.roomId ? snapshot.typing ?? [] : [], snapshot.members)
+    screen?.update()
     message(snapshot.state === 'ready' ? 'Connected to your saved device.' : snapshot.state === 'error' ? 'The Matrix connection needs attention. Reload to retry this saved device.' : 'Connecting your device…', snapshot.state === 'error')
     if (snapshot.messages.some(item => item.decryptionFailed)) message('Some encrypted messages need your saved recovery key.', true)
   })
@@ -349,6 +417,7 @@ void action(async () => {
     const response = await fetch('/runtime-config.json', { cache: 'no-store', credentials: 'omit', redirect: 'error' })
     if (!response.ok) throw new BrowserFailure('configuration_required')
     const config = runtimeConfiguration(await response.json(), location.origin)
+    displayUrl = config.displayUrl
     const store = await IndexedDeviceStore.open()
     device = new BoundDevice(config.matrix, store, undefined, undefined, () => {
       usable = false
