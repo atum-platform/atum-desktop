@@ -20,6 +20,7 @@ import { accountVerificationTier } from '../../shared/verification'
 
 import { MatrixAddMembers } from './add-members'
 import { useAppCopy } from './app-copy'
+import { PendingPeerBotInviteBanner } from './assistant-card/peer-bots-panel'
 import { $matrixAppFaceUsers, matrixAvatarFace } from './avatar-face'
 import { useChatCopy } from './chat-copy'
 import { matrixChatTitle } from './chat-title'
@@ -34,6 +35,7 @@ import { matrixMemberLabel } from './person-name'
 import { MatrixReportDialog } from './report-dialog'
 import { personalGroupDetails, reportablePerson } from './roster-model'
 import { runMatrixCommand } from './text-document-actions'
+import { InviteAttributionCard } from './verified-assistant'
 
 // These controls are keyed by account/room. No completion from an old scope
 // can erase the new scope's input or publish its error into another conversation.
@@ -204,6 +206,10 @@ export function ConversationMembership({
 
   return (
     <section aria-label={copy.invited} className="flex flex-col gap-2 px-4 py-2" data-matrix-membership>
+      {/* MSG-SLICE-4/5 Safe Invite Preview: who sent it (verified when the platform vouches) and any
+          pending bot-to-bot request. Neither ever holds back Accept / Decline / Decline & block. */}
+      <InviteAttributionCard room={room} snapshot={snapshot} />
+      <PendingPeerBotInviteBanner room={room} snapshot={snapshot} />
       <Button disabled={!ready} onClick={() => action.run({ kind: 'join', roomId: room.id })}>
         {copy.accept}
       </Button>

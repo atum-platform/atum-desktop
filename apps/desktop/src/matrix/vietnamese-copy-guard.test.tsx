@@ -13,6 +13,7 @@ import type { MatrixAliasBridge } from '../../shared/matrix-aliases'
 
 import { NewAssistantButton, NewAssistantDialog } from './agent-roster'
 import { matrixAppCopy } from './app-copy'
+import { botCommsCopy } from './bot-comms-copy'
 import { mobileChatCopy, mobilePhoneCopy, mobileScreensCopy } from './mobile-copy'
 import { petCopy } from './pet-copy'
 import { scenarioSnapshot } from './playground/fixtures'
@@ -157,7 +158,8 @@ describe('the Vietnamese words', () => {
       phone: mobilePhoneCopy.vi,
       phoneChat: mobileChatCopy.vi,
       phoneScreens: mobileScreensCopy.vi,
-      richContent: richContentCopy('vi')
+      richContent: richContentCopy('vi'),
+      botComms: botCommsCopy('vi')
     }
 
     const found = Object.entries(sources).flatMap(([source, copy]) =>
@@ -165,6 +167,14 @@ describe('the Vietnamese words', () => {
     )
 
     expect(found).toEqual([])
+  })
+
+  it('says introductions and bot-to-bot chats in Vietnamese, with no English left in (MSG-SLICE-4/5)', () => {
+    const english = /\b(?:assistant|guest|introduction|bot-to-bot|owner|verified|retry)\b/i
+    const leaks = strings(botCommsCopy('vi'), 'botComms').filter(([, text]) => english.test(text))
+
+    expect(leaks).toEqual([])
+    expect(botCommsCopy('vi').ownersAssistant('Lan')).toBe('Trợ lý của Lan')
   })
 
   it('shows Settings in Vietnamese, with the apps section as "Ứng dụng" and no repeated nav label', () => {

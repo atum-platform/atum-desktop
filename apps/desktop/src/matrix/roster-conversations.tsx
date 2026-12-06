@@ -26,14 +26,15 @@ import { matrixActionCopy } from '../../shared/matrix-action-copy'
 import { matrixAgentAccessPausedLabel } from '../../shared/matrix-agent-access-band-copy'
 import { matrixAgentNeedsLocalSetup } from '../../shared/matrix-agent-actions'
 import { appChatCopy } from '../../shared/matrix-app-chat-copy'
-import { matrixAssistantInviter } from '../../shared/matrix-invitation'
 import { accountVerificationTier, appVerificationTier } from '../../shared/verification'
 
 import { matrixAgentAttention, useMatrixAttentionNow } from './agent-attention'
+import { useMatrixAgentAttribution } from './agent-attribution-store'
 import { AgentPlaceIcon, useAgentPlace } from './agent-place-icon'
 import { agentStatus } from './agent-roster'
 import { useAppCopy } from './app-copy'
 import { $matrixAppFaceUsers, matrixRoomAvatarFace } from './avatar-face'
+import { useBotCommsCopy } from './bot-comms-copy'
 import { matrixCachedRosterProjection, matrixCachedRosterRows, type MatrixRosterChatEntry } from './cached-roster'
 import { useChatCopy } from './chat-copy'
 import { matrixChatTitle } from './chat-title'
@@ -81,6 +82,7 @@ import { matrixAgentWorkingRow, matrixWorkingRooms, roomTypingUsers } from './ro
 import { openMatrixTopUp } from './store/top-up'
 import { runMatrixCommand } from './text-document-actions'
 import { formatMatrixTypingLabel, formatMatrixTypingNames, RosterTypingIndicator } from './typing-indicator'
+import { type RequestAttribution, requestAttributionFor, UnverifiedAssistantPill, VerifiedAssistantPill } from './verified-assistant'
 import { useWorkingCopy } from './working-copy'
 
 interface MatrixRosterConversationsProps {
@@ -394,7 +396,8 @@ function MatrixRoomRow({
   onOpen(): void
   /** View profile, first in the row's menu. */
   profile?: { label: string; open(): void }
-  requestAttribution?: string
+  /** Who sent an invitation in Requests: a verified owner's assistant, an assistant, or nothing. */
+  requestAttribution?: RequestAttribution
   room: MatrixRoom
   /** Finding someone: the handle shows even once the chat has messages. */
   searching?: boolean
@@ -437,15 +440,29 @@ function MatrixRoomRow({
     mark || requestAttribution ? (
       <>
         {mark}
-        {requestAttribution && (
-          <span
-            className="shrink-0 rounded-full bg-(--atum-warn)/12 px-1.5 text-(length:--atum-t-label) leading-(--atum-lh-label) font-medium text-(--atum-warn)"
-            data-request-attribution
-            id={attributionId}
-          >
-            {requestAttribution}
-          </span>
-        )}
+        {requestAttribution &&
+          (requestAttribution.kind === 'assistant' ? (
+            <span
+              className="shrink-0 rounded-full bg-(--atum-warn)/12 px-1.5 text-(length:--atum-t-label) leading-(--atum-lh-label) font-medium text-(--atum-warn)"
+              data-request-attribution
+              id={attributionId}
+            >
+              {requestAttribution.label}
+            </span>
+          ) : (
+            <span
+              className="flex min-w-0 shrink items-center"
+              data-request-attribution
+              data-request-attribution-verified={requestAttribution.kind === 'verified' ? 'true' : 'false'}
+              id={attributionId}
+            >
+              {requestAttribution.kind === 'verified' ? (
+                <VerifiedAssistantPill label={requestAttribution.label} />
+              ) : (
+                <UnverifiedAssistantPill label={requestAttribution.label} />
+              )}
+            </span>
+          ))}
       </>
     ) : undefined
 
@@ -1109,6 +1126,12 @@ export function MatrixRosterConversations({
   const workingCopy = useWorkingCopy()
   const workingRooms = matrixWorkingRooms(snapshot)
   const [requestsOpen, setRequestsOpen] = useState(true)
+  // MSG-SLICE-4: whose assistant sent each invitation, only as the platform vouches for it.
+  const botComms = useBotCommsCopy()
+  const requestAttributions = useMatrixAgentAttribution(
+    snapshot,
+    projectionAll.requests.map(room => room.inviterId)
+  )
   const requestsExpanded = requestsOpen || searching || projection.requests.some(room => room.id === snapshot.roomId)
   const lastAcceptedKeyRef = useRef('')
   const inFlightCacheRef = useRef(false)
@@ -1393,7 +1416,14 @@ export function MatrixRosterConversations({
               {roster.requests(projection.requests.length)}
             </summary>
             {projection.requests.map(room => {
-              const assistant = matrixAssistantInviter(snapshot, room.inviterId)
+              const attribution = requestAttributionFor(
+                snapshot,
+                room.inviterId,
+                requestAttributions.get(room.inviterId),
+                botComms,
+                roster.assistantRequest
+              )
+              const assistant = Boolean(attribution)
               const title = matrixChatTitle(
                 room,
                 { locale, untitled: t.atum.roster.untitledChat, chatOn: chat.chatOn },
@@ -1410,7 +1440,7 @@ export function MatrixRosterConversations({
                   key={room.id}
                   now={now}
                   onOpen={() => selectRoom(room.id)}
-                  requestAttribution={assistant ? roster.assistantRequest : undefined}
+                  requestAttribution={attribution}
                   room={room}
                   selected={room.id === snapshot.roomId}
                   snapshot={snapshot}

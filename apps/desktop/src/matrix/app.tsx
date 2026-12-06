@@ -630,6 +630,7 @@ import { MatrixUndecryptableMessage } from './undecryptable-message'
 import { useMatrixCloudStop } from './use-cloud-stop'
 import { useRosterSearch } from './use-roster-search'
 import { useShellShortcuts } from './use-shell-shortcuts'
+import { MatrixDirectAssistantAttribution } from './verified-assistant'
 import { useVideoConsentAsk } from './video-consent-ask'
 import { VideoConsentCard } from './video-consent-card'
 import { MatrixVoiceDictation, useMatrixReadAloud } from './voice'
@@ -10414,6 +10415,9 @@ function MatrixAccountView({
                           )}
                           {conversationShellVisible && room && !driveActive && !appDestination && (
                             <MatrixGroupHeaderTopic room={room} snapshot={snapshot} />
+                          )}
+                          {conversationShellVisible && room && !driveActive && !appDestination && (
+                            <MatrixDirectAssistantAttribution room={room} snapshot={snapshot} />
                           )}
                         </>
                       )
