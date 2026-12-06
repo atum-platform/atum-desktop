@@ -29,6 +29,24 @@
           <p>When you turn on cloud, Atum hosts a device for your agent. That device can decrypt its conversations and files while it works. Verify the device before it can answer. You can revoke cloud access at any time.</p>
           <label for="cloud-agent">Agent</label><select id="cloud-agent" disabled><option value="">Choose an agent</option></select><p id="cloud-enrollment" class="muted"></p>
           <div class="actions"><button id="cloud-enroll" disabled>Turn on cloud for this agent</button><button id="cloud-handoff" class="secondary" disabled>Open verification window</button></div><p id="cloud-scheduling" class="muted"></p><p id="cloud-result"></p>
+          <section id="agent-screen" class="agent-screen" aria-labelledby="agent-screen-title" hidden>
+            <div class="screen-head"><h3 id="agent-screen-title">Screen</h3><span id="agent-screen-chip" class="screen-chip" role="status" aria-live="polite" hidden><span class="screen-dot" aria-hidden="true"></span><span id="agent-screen-chip-text"></span></span></div>
+            <p id="agent-screen-message" class="muted" role="status" aria-live="polite"></p>
+            <p id="agent-screen-notice" role="alert" hidden></p>
+            <div id="agent-screen-stage" class="screen-stage" hidden>
+              <div id="agent-screen-canvas" class="screen-canvas" role="application" aria-roledescription="remote screen"></div>
+              <div id="agent-screen-overlay" class="screen-overlay" role="status" hidden><span class="screen-spinner" aria-hidden="true"></span><span id="agent-screen-overlay-text"></span></div>
+            </div>
+            <p id="agent-screen-line" class="muted" hidden></p>
+            <div class="actions">
+              <button id="agent-screen-watch" type="button" hidden>Watch</button>
+              <button id="agent-screen-take" type="button" hidden>Take over</button>
+              <button id="agent-screen-hand-back" type="button" hidden>Hand back</button>
+              <button id="agent-screen-force" class="secondary" type="button" hidden>Hand back (force)</button>
+              <button id="agent-screen-reconnect" class="secondary" type="button" hidden>Reconnect</button>
+              <button id="agent-screen-close" class="secondary" type="button" hidden>Close</button>
+            </div>
+          </section>
         </section>
       </section>
       <section aria-label="Recovery">
@@ -43,7 +61,7 @@
           <button id="restore" class="secondary" disabled>Restore recovery</button>
         </form>
       </section>
-      <section aria-label="Encrypted room reader"><h2>Encrypted rooms</h2><label for="rooms">Room</label><select id="rooms" disabled><option value="">Choose an encrypted room</option></select><ol id="messages"></ol></section>
+      <section aria-label="Encrypted room reader"><h2>Encrypted rooms</h2><label for="rooms">Room</label><select id="rooms" disabled><option value="">Choose an encrypted room</option></select><ol id="messages"></ol><div id="typing-indicator" class="typing-indicator" role="status" aria-live="polite" hidden></div></section>
       <footer>Requires a secure context (HTTPS or localhost), IndexedDB and Web Locks. One active tab owns this persistent device. Keep this origin and browser profile to resume it. Cloud work starts only after you accept a server offer and complete Matrix verification.</footer>
     </main>
   </body>
