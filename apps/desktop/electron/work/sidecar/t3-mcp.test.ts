@@ -745,3 +745,42 @@ it('R2 P1-4: wake/resetBackoff never joins or accepts a pre-suspend probe resolv
   expect(mcpProbeCalls).toBe(2)
   expect(publication.lastTunnelProbe(target.deviceServiceId)?.ok).toBe(true)
 })
+
+it('R3 P1-4: stop() during an in-flight publication write keeps clear() serialized and never restores isPublished() === true', async () => {
+  const { target, sessions, newPublication } = fixture()
+  const publication = newPublication()
+
+  let finishSet!: () => void
+  let notifySetStarted!: () => void
+  const setStarted = new Promise<void>(resolve => { notifySetStarted = resolve })
+  const setDone = new Promise<void>(resolve => { finishSet = resolve })
+
+  target.call.mockImplementation(async operation => {
+    if (operation === 'work_t3_mcp_set') {
+      notifySetStarted()
+      await setDone
+    }
+  })
+
+  const refresh = publication.refresh(target)
+  await setStarted
+
+  // Stop runs while `work_t3_mcp_set` is in flight, immediately followed by `clear()` (matching retire/setWork(false)).
+  publication.stop()
+  const clearing = publication.clear(target, {
+    shell: { deviceServiceId: target.deviceServiceId, call: target.call }
+  })
+
+  // `clear()` MUST wait for the in-flight `work_t3_mcp_set` before sending `work_t3_mcp_clear`!
+  await Promise.resolve()
+  expect(target.call.mock.calls.map(([operation]) => operation)).toEqual(['work_t3_mcp_set'])
+  expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
+
+  // Now the late `work_t3_mcp_set` settles: it must NOT promote `isPublished()` to true, and `clear()` runs right after!
+  finishSet()
+  await Promise.all([refresh, clearing])
+
+  expect(target.call.mock.calls.map(([operation]) => operation)).toEqual(['work_t3_mcp_set', 'work_t3_mcp_clear'])
+  expect(publication.isPublished(target.store, target.deviceServiceId)).toBe(false)
+  expect(sessions.size).toBe(0)
+})

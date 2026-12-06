@@ -165,6 +165,8 @@ export function createWorkLoopbackFetch(
     const method = (init?.method ?? 'GET').toUpperCase()
     const token = bootstrapToken?.()
 
+    let needsOwnerPairingRetry = false
+
     if (token && method === 'GET' && isLoopbackWorkOrigin(origin)) {
       try {
         const parsed = new URL(rawUrl)
@@ -192,38 +194,37 @@ export function createWorkLoopbackFetch(
 
               if (body?.linked === false && body?.linkRevoked !== true) {
                 await response.body?.cancel().catch(() => undefined)
-                await onNeedsOwnerPairing?.()
-
-                const priorSignal = init?.signal
-
-                if (
-                  priorSignal?.aborted &&
-                  (priorSignal.reason as { name?: string } | undefined)?.name !== 'TimeoutError'
-                ) {
-                  throw priorSignal.reason
-                }
-
-                // Owner pairing can take up to 20 s, outliving the pre-pairing 5 s read deadline.
-                // Start the cookie-backed retry with a fresh 5 s deadline (while preserving an
-                // active caller signal if it has not already timed out).
-                const retryTimeout = AbortSignal.timeout(5_000)
-                const freshSignal =
-                  priorSignal && !priorSignal.aborted
-                    ? AbortSignal.any([priorSignal, retryTimeout])
-                    : retryTimeout
-
-                return ownerFetch(input, { ...init, signal: freshSignal })
+                needsOwnerPairingRetry = true
               }
             }
 
-            return response
+            if (!needsOwnerPairingRetry) {
+              return response
+            }
+          } else {
+            await response.body?.cancel().catch(() => undefined)
           }
-
-          await response.body?.cancel().catch(() => undefined)
         }
       } catch {
         // Fall through to cookie-backed ownerFetch on loopback bootstrap transport error.
       }
+    }
+
+    if (needsOwnerPairingRetry) {
+      await onNeedsOwnerPairing?.()
+
+      const priorSignal = init?.signal
+
+      if (
+        priorSignal?.aborted &&
+        (priorSignal.reason as { name?: string } | undefined)?.name !== 'TimeoutError'
+      ) {
+        throw priorSignal.reason
+      }
+
+      // Owner pairing can take up to 20 s, consuming most or all of the pre-pairing 5 s deadline.
+      // Always give the post-pairing cookie-backed retry a brand-new 5 s timeout signal.
+      return ownerFetch(input, { ...init, signal: AbortSignal.timeout(5_000) })
     }
 
     return ownerFetch(input, init)

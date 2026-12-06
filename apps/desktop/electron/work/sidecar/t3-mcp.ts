@@ -65,8 +65,16 @@ export class T3McpWithdrawalError extends Error {
   }
 }
 
+interface ActivePublication {
+  target: PublicationTarget
+  abort: AbortController
+  done: Promise<void>
+  epoch: number
+}
+
 export class WorkT3McpPublication {
-  private running?: { target: PublicationTarget; abort: AbortController; done: Promise<void>; epoch: number }
+  private running?: ActivePublication
+  private readonly active = new Set<ActivePublication>()
   private readonly queued = new Map<string, { target: PublicationTarget; done: Promise<void> }>()
   private clearing?: Promise<void>
   private checked?: { accountKey: string; workOrigin: string }
@@ -113,10 +121,19 @@ export class WorkT3McpPublication {
   private start(target: PublicationTarget): Promise<void> {
     const abort = new AbortController()
     const epoch = this.probeEpoch
+    const entry: ActivePublication = {
+      target,
+      abort,
+      epoch,
+      done: Promise.resolve()
+    }
     const done = Promise.resolve().then(() => this.publish(target, abort.signal, epoch)).finally(() => {
-      if (this.running?.done === done) {this.running = undefined}
+      this.active.delete(entry)
+      if (this.running === entry) {this.running = undefined}
     })
-    this.running = { target, abort, done, epoch }
+    entry.done = done
+    this.active.add(entry)
+    this.running = entry
 
     return done
   }
@@ -427,6 +444,11 @@ export class WorkT3McpPublication {
       if (!transient || !current()) {throw error}
       await set()
     }
+    // If stop()/resetBackoff()/clear() superseded this run while `work_t3_mcp_set` was in flight,
+    // never promote `state.pending` into `published` (so `isPublished()` stays false while `clear()`
+    // revokes `state.pending` and sends `work_t3_mcp_clear`).
+    if (!current()) {return}
+
     store.set(STORE_KEY, JSON.stringify({ published: state.pending }))
     this.checked = undefined
 
@@ -437,7 +459,9 @@ export class WorkT3McpPublication {
   stop(): void {
     this.probeEpoch += 1
     this.queued.clear()
-    this.running?.abort.abort()
+    for (const entry of this.active) {
+      entry.abort.abort()
+    }
     this.running = undefined
     this.lastProbe = undefined
   }
@@ -486,21 +510,24 @@ export class WorkT3McpPublication {
   }
 
   async clear(target: Custody, options: ClearOptions = {}): Promise<void> {
-    // A device-revoke callback and retirement can overlap. Serialize both with publication and each other.
+    // A device-revoke callback and retirement can overlap. Serialize both with publication (including
+    // any in-flight run already aborted by stop()/resetBackoff()) and each other.
     const previous = this.clearing
-    const running = this.running?.target.accountKey === target.accountKey ? this.running : undefined
+    const matchingActive = [...this.active].filter(entry => entry.target.accountKey === target.accountKey)
     const queuedDevice = options.revokedDeviceServiceId ?? options.shell?.deviceServiceId
     for (const [key, queued] of this.queued) {
       if (queued.target.accountKey === target.accountKey && (!queuedDevice || queued.target.deviceServiceId === queuedDevice)) {
         this.queued.delete(key)
       }
     }
-    if (running && (!options.revokedDeviceServiceId || running.target.deviceServiceId === options.revokedDeviceServiceId)) {
-      running.abort.abort()
+    for (const entry of matchingActive) {
+      if (!options.revokedDeviceServiceId || entry.target.deviceServiceId === options.revokedDeviceServiceId) {
+        entry.abort.abort()
+      }
     }
     const done = (async () => {
       await previous?.catch(() => undefined)
-      await running?.done.catch(() => undefined)
+      await Promise.allSettled(matchingActive.map(entry => entry.done))
       await this.withdraw(target, options)
     })()
     this.clearing = done

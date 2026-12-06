@@ -271,3 +271,119 @@ it('R2 P1-3: gives cookie-backed retry a fresh 5 s deadline after a 5.1 s owner 
     vi.useRealTimers()
   }
 })
+
+it('R3 P1-3: 4.75 s owner pairing followed by a 650 ms cookie-backed request succeeds with a fresh 5 s timeout', async () => {
+  vi.useFakeTimers()
+  try {
+    const origin = 'http://127.0.0.1:8139'
+    const connectHost = 'mid-pair-mac.example.test'
+    let linked = false
+
+    const directFetch = vi.fn<typeof fetch>(async input => {
+      const url = new URL(String(input))
+      if (url.pathname === '/api/connect/link-state') {
+        return Response.json(
+          linked
+            ? { linked: true, linkableHere: false, tunnelHostname: connectHost }
+            : { linked: false, linkableHere: false }
+        )
+      }
+
+      return new Response(null, { status: 403 })
+    })
+
+    // Cookie-backed link-state takes 650 ms (crossing the 5.0 s mark of the original pre-pairing deadline!).
+    const ownerFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input))
+
+      if (url.pathname === '/api/connect/link-state') {
+        await new Promise<void>((resolve, reject) => {
+          if (init?.signal?.aborted) {return reject(init.signal.reason)}
+          const onAbort = () => {
+            clearTimeout(timer)
+            reject(init?.signal?.reason)
+          }
+          const timer = setTimeout(() => {
+            init?.signal?.removeEventListener('abort', onAbort)
+            resolve()
+          }, 650)
+          init?.signal?.addEventListener('abort', onAbort, { once: true })
+        })
+
+        return Response.json(
+          linked
+            ? { linked: true, linkableHere: true, tunnelHostname: connectHost }
+            : { linked: false, linkableHere: true }
+        )
+      }
+      if (url.pathname === '/.well-known/t3/environment') {
+        return Response.json({ environmentId: 'env-mid-pair' })
+      }
+      if (url.pathname === '/api/connect/link-proof') {
+        return Response.json('signed-proof-mid')
+      }
+      if (url.pathname === '/api/connect/relay-config') {
+        linked = true
+
+        return Response.json({ ok: true })
+      }
+
+      return new Response(null, { status: 404 })
+    })
+
+    const relayFetch = vi.fn<typeof fetch>(async input => {
+      const url = new URL(String(input))
+      if (url.pathname === '/v1/client/environment-link-challenges') {
+        return Response.json({ challenge: 'challenge-mid' })
+      }
+      if (url.pathname === '/v1/client/environment-links') {
+        return Response.json({
+          ok: true,
+          environmentId: 'env-mid-pair',
+          cloudUserId: 'owner-mid',
+          relayIssuer: 'https://relay.atumplatform.com',
+          endpoint: { providerKind: 'cloudflare_tunnel' },
+          endpointRuntime: { providerKind: 'cloudflare_tunnel', connectorToken: 'connector-tok' },
+          environmentCredential: 'env-cred',
+          cloudMintPublicKey: 'mint-pub'
+        })
+      }
+
+      return new Response(null, { status: 404 })
+    })
+
+    // 4.75 s pairing leaves only 250 ms on the original pre-pairing deadline — must NOT abort the 650 ms retry!
+    const onNeedsOwnerPairing = vi.fn(
+      () => new Promise<void>(resolve => { setTimeout(resolve, 4_750) })
+    )
+    const loopbackFetch = createWorkLoopbackFetch(
+      origin,
+      ownerFetch,
+      () => 'loopback-hmac-token',
+      directFetch,
+      onNeedsOwnerPairing
+    )
+
+    const linking = ensureConnectMcpUrl({
+      origin,
+      ownerFetch: loopbackFetch,
+      relayFetch,
+      assertion: async () => 'relay-assertion',
+      current: () => true,
+      signal: new AbortController().signal,
+      disconnect: vi.fn(async () => undefined),
+      canLink: () => true,
+      rememberLink: vi.fn()
+    })
+
+    await vi.advanceTimersByTimeAsync(4_750)
+    await vi.advanceTimersByTimeAsync(650)
+    const mcpUrl = await linking
+
+    expect(onNeedsOwnerPairing).toHaveBeenCalledOnce()
+    expect(linked).toBe(true)
+    expect(mcpUrl).toBe(`https://${connectHost}/mcp`)
+  } finally {
+    vi.useRealTimers()
+  }
+})
