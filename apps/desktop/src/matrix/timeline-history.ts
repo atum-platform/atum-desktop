@@ -41,6 +41,20 @@ export function timelineReachesStart(
   return events.length <= limit && (events[0]?.getType() === 'm.room.create' || backwardToken === null)
 }
 
+/** A missing cursor can precede initialization. Only creation or a server response proves the start. */
+export function previewHistoryReachesStart(
+  events: readonly { getType(): string }[],
+  backwardToken: string | null,
+  serverExhausted: boolean
+): boolean {
+  return events.some(event => event.getType() === 'm.room.create') || (backwardToken === null && serverExhausted)
+}
+
+export function previewRetryDelay(failures: number, retryAfter = 0): number {
+  const delay = failures === 0 ? 250 : Math.min(30_000, 500 * 2 ** Math.min(failures - 1, 6))
+  return Math.max(delay, retryAfter) + Math.floor(Math.random() * 150)
+}
+
 function timelinePage(value: unknown): MatrixTimelinePage {
   const page = value as Partial<MatrixTimelinePage> | null
 

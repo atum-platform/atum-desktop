@@ -26,6 +26,8 @@ declare module '@novnc/novnc' {
     qualityLevel: number
 
     addEventListener(type: 'connect', listener: () => void): void
+    /** Fires once noVNC is fully disconnected, including after it fails the RFB handshake itself. */
+    addEventListener(type: 'disconnect', listener: (event: CustomEvent<{ clean: boolean }>) => void): void
     disconnect(): void
     focus(): void
     clipboardPasteFrom(text: string): void

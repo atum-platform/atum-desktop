@@ -85,11 +85,16 @@ function cachedRoom(row: MatrixCachedRosterRow, self: string | undefined, order:
     ...Object.fromEntries(
       (
         [
-          'inviterId', 'inviterName', 'peerAvatarMxc', 'direct', 'favourite', 'lowPriority', 'muted', 'preview',
+          'inviterId', 'inviterName', 'peerAvatarMxc', 'direct', 'favourite', 'lowPriority', 'muted',
           'unreadNotifications', 'highlights', 'unread', 'markedUnread'
         ] as const
       ).flatMap(key => (row[key] === undefined ? [] : [[key, row[key]]]))
-    )
+    ),
+    ...(row.preview ? {
+      preview: row.encrypted && row.preview.kind === 'text'
+        ? { kind: 'unreadable' as const, own: row.preview.own, at: row.preview.at }
+        : row.preview
+    } : {})
   }
 }
 

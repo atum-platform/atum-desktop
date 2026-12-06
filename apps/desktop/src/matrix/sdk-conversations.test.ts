@@ -1,3 +1,4 @@
+import { IDBFactory } from 'fake-indexeddb'
 import {
   ClientEvent,
   ConditionKind,
@@ -8,6 +9,7 @@ import {
   type IContent,
   type IPushRules,
   type MatrixClient,
+  MatrixError,
   MatrixEvent,
   MatrixEventEvent,
   Method,
@@ -56,9 +58,10 @@ import type { GroupRecentTarget } from '../../shared/room-participation/recent'
 import { APP_BOT_DM_MARKER } from './app-bot-dm'
 import { conversationRoom } from './conversations'
 import { boundedMatrixFetch } from './media'
+import { openPreviewSummaries } from './preview-summary-store'
 import { READ_SETTLE_MS } from './read-receipts'
 import { publicReaderLookup } from './read-state'
-import { roomSelection } from './room-navigation'
+import { roomSelection, sortConversations } from './room-navigation'
 import {
   MATRIX_ASSISTANT_INVITE_WAIT_MS,
   MATRIX_ASSISTANT_POST_CREATE_SETTLE_MS,
@@ -602,19 +605,21 @@ async function fixture(
   userId = alice,
   deviceId = 'DEVICE',
   selectInitial = true,
-  notify: (hint: MatrixNotificationHint) => void = () => {}
+  notify: (hint: MatrixNotificationHint) => void = () => {},
+  options?: { storage: IDBFactory; prepare?(client: MatrixClient): Promise<void>; baseUrl?: string }
 ) {
   const actual = await vi.importActual<typeof MatrixSdk>('matrix-js-sdk')
 
+  const baseUrl = options?.baseUrl ?? 'https://matrix.test'
   const client = actual.createClient({
-    baseUrl: 'https://matrix.test',
+    baseUrl,
     userId,
     deviceId,
     ...(fetcher ? { fetchFn: boundedMatrixFetch(fetcher) } : {})
   })
 
   vi.mocked(createClient).mockReturnValue(client)
-  vi.stubGlobal('indexedDB', {})
+  vi.stubGlobal('indexedDB', options?.storage ?? {})
   vi.spyOn(client, 'initRustCrypto').mockResolvedValue(undefined)
   vi.spyOn(client, 'getCrypto').mockReturnValue({ globalBlacklistUnverifiedDevices: false } as unknown as ReturnType<
     MatrixClient['getCrypto']
@@ -625,11 +630,12 @@ async function fixture(
   vi.spyOn(client, 'setAccountDataRaw').mockResolvedValue({})
   room(client, '!first:test')
   room(client, '!other:test')
+  await options?.prepare?.(client)
   const snapshots: MatrixSnapshot[] = []
 
   const sdk = await startMatrixSdk(
     {
-      baseUrl: 'https://matrix.test',
+      baseUrl,
       userId,
       deviceId,
       accessToken: 'fixture',
@@ -734,11 +740,12 @@ it('refuses declineAndBlock on assistant-typed room invitations', async () => {
 async function decryptReportFixture(
   event: MatrixEvent,
   type: string = EventType.RoomMessage,
-  body = 'private fixture body'
+  body = 'private fixture body',
+  extra?: IContent
 ) {
   await event.attemptDecryption({
     decryptEvent: async () => ({
-      clearEvent: { type, content: { msgtype: 'm.text', body } },
+      clearEvent: { type, content: { msgtype: 'm.text', body, ...extra } },
       senderCurve25519Key: 'fixture',
       claimedEd25519Key: 'fixture'
     })
@@ -3067,6 +3074,11 @@ it('preserves a room preview and timestamp across a limited timeline reset and r
   const f = await fixture()
   Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
   const chat = f.client.getRoom('!other:test')!
+  const newer = f.client.getRoom('!first:test')!
+  await newer.addLiveEvents([
+    new MatrixEvent(previewEvent(newer.roomId, '$other-conversation', 1600, 'A newer conversation'))
+  ], { addToState: true })
+  const rankedRooms = () => sortConversations(f.latest().rooms).map(room => room.id)
 
   await chat.addLiveEvents([
     new MatrixEvent({
@@ -3111,6 +3123,7 @@ it('preserves a room preview and timestamp across a limited timeline reset and r
   const preserved = f.latest().rooms.find(item => item.id === chat.roomId)
   expect(preserved?.preview).toMatchObject({ kind: 'text', text: 'See you tomorrow', at: 1000 })
   expect(preserved?.lastActiveAt).toBe(1000)
+  expect(rankedRooms()).toEqual([newer.roomId, chat.roomId])
 
   await vi.waitFor(() =>
     expect(messages).toHaveBeenCalledWith(chat.roomId, 'before-gap', expect.any(Number), Direction.Backward, undefined)
@@ -3135,6 +3148,7 @@ it('preserves a room preview and timestamp across a limited timeline reset and r
     const recovered = f.latest().rooms.find(item => item.id === chat.roomId)
     expect(recovered?.preview).toMatchObject({ kind: 'text', text: 'Dinner at 7?', at: 1900 })
     expect(recovered?.lastActiveAt).toBe(1900)
+    expect(rankedRooms()).toEqual([chat.roomId, newer.roomId])
   })
 })
 
@@ -3381,7 +3395,7 @@ it('invalidates remembered previews on redaction or ignore and preserves E2EE ro
 
   expect(sdkRedaction).not.toHaveBeenCalled()
   await vi.waitFor(() => {
-    expect(f.latest().rooms.find(item => item.id === encrypted.roomId)?.preview).toBeUndefined()
+    expect(f.latest().rooms.find(item => item.id === encrypted.roomId)?.preview).toEqual({ own: false, kind: 'deleted', at: 1200 })
   })
 })
 
@@ -3680,8 +3694,8 @@ it('evicts remembered previews via real SDK redactions for both edit events and 
   expect(origRedactionEmitted).not.toHaveBeenCalled()
 
   await vi.waitFor(() => {
-    expect(f.latest().rooms.find(item => item.id === editedChat.roomId)?.preview).toBeUndefined()
-    expect(f.latest().rooms.find(item => item.id === originalChat.roomId)?.preview).toBeUndefined()
+    expect(f.latest().rooms.find(item => item.id === editedChat.roomId)?.preview).toMatchObject({ text: 'Original words', at: 1000 })
+    expect(f.latest().rooms.find(item => item.id === originalChat.roomId)?.preview).toEqual({ own: false, kind: 'deleted', at: 1100 })
   })
 
   // Also cover edit redaction when the limited sync discarded the old timeline (raw Timeline path only).
@@ -3735,7 +3749,7 @@ it('evicts remembered previews via real SDK redactions for both edit events and 
 
   expect(discardedEditRedactionEmitted).not.toHaveBeenCalled()
   await vi.waitFor(() => {
-    expect(f.latest().rooms.find(item => item.id === discardedEditChat.roomId)?.preview).toBeUndefined()
+    expect(f.latest().rooms.find(item => item.id === discardedEditChat.roomId)?.preview).toMatchObject({ text: 'Original words 2', at: 1150 })
   })
 
   editBackfill.resolve({
@@ -3757,8 +3771,7 @@ it('evicts remembered previews via real SDK redactions for both edit events and 
 
   await vi.waitFor(() => {
     const recovered = f.latest().rooms.find(item => item.id === editedChat.roomId)?.preview
-    expect(recovered).toMatchObject({ kind: 'deleted' })
-    expect(recovered?.text).toBeUndefined()
+    expect(recovered).toMatchObject({ text: 'Original words', at: 1000 })
   })
 })
 
@@ -4176,7 +4189,7 @@ it('preserves the replacement live timeline cursor when an in-flight empty respo
   oldRequest.resolve({ chunk: [], start: 'ts-old-token', end: undefined })
   await newCalled.promise
 
-  expect(oldTimeline.getPaginationToken(Direction.Backward)).toBeNull()
+  expect(oldTimeline.getPaginationToken(Direction.Backward)).toBe('ts-old-token')
   expect(replacementTimeline.getPaginationToken(Direction.Backward)).toBe('ts-new-token')
 
   newRequest.resolve({
@@ -4398,10 +4411,10 @@ it('evicts remembered previews via ClientEvent.Event when threadSupport drops re
   }
 
   await vi.waitFor(() => {
-    expect(f.latest().rooms.find(item => item.id === origV10.roomId)?.preview).toBeUndefined()
-    expect(f.latest().rooms.find(item => item.id === origV11.roomId)?.preview).toBeUndefined()
-    expect(f.latest().rooms.find(item => item.id === editV10.roomId)?.preview).toBeUndefined()
-    expect(f.latest().rooms.find(item => item.id === editV11.roomId)?.preview).toBeUndefined()
+    expect(f.latest().rooms.find(item => item.id === origV10.roomId)?.preview?.kind).toBe('deleted')
+    expect(f.latest().rooms.find(item => item.id === origV11.roomId)?.preview?.kind).toBe('deleted')
+    expect(f.latest().rooms.find(item => item.id === editV10.roomId)?.preview?.kind).toBe('text')
+    expect(f.latest().rooms.find(item => item.id === editV11.roomId)?.preview?.kind).toBe('text')
   })
 
   holdBackfill.resolve({ chunk: [], start: 'gap', end: undefined })
@@ -5336,3 +5349,360 @@ it.skipIf(!process.env.ATUM_BENCH_ROSTER)('measures roster snapshot publication 
     process.stdout.write(`Direct rooms ${size}, median ms ${samples.slice(3).toSorted((a, b) => a - b)[4]}\n`)
   }
 }, 60_000)
+
+const previewAssistant = (client: MatrixClient, id: string) => holdAssistantRoom(client, id, {
+  creator: client.getSafeUserId(), ownerId: client.getSafeUserId(), agentId: bob,
+  ownerMembership: 'join', agentMembership: 'join'
+})
+
+function previewEvent(roomId: string, id: string, time: number, body: string, sender = bob) {
+  return {
+    room_id: roomId, event_id: id, sender, origin_server_ts: time,
+    type: EventType.RoomMessage, content: { msgtype: 'm.text', body }
+  }
+}
+
+function incidentNoise(roomId: string) {
+  const workingPairs = Array.from({ length: 30 }, (_, i) => {
+    const root = previewEvent(roomId, `$working-${i}`, 2000 + i * 2, '')
+    const redaction = {
+      ...previewEvent(roomId, `$working-clear-${i}`, root.origin_server_ts + 1, ''),
+      type: EventType.RoomRedaction, redacts: root.event_id,
+      content: { reason: MATRIX_TRANSIENT_REDACTION_REASON }, unsigned: {}
+    }
+    return [
+      { ...root, content: {}, unsigned: { redacted_because: redaction } },
+      redaction
+    ]
+  }).flat()
+
+  const edits = Array.from({ length: 36 }, (_, i) => ({
+    ...previewEvent(roomId, `$progress-edit-${i}`, 2100 + i, '* Working'),
+    content: {
+      msgtype: 'm.notice', body: '* Working', 'm.new_content': { msgtype: 'm.notice', body: 'Working' },
+      'm.relates_to': { rel_type: 'm.replace', event_id: `$working-${i % 30}` }
+    }
+  }))
+
+  return [...workingPairs, ...edits, ...Array.from({ length: 105 }, (_, i) => ({
+    ...previewEvent(roomId, `$receipt-noise-${i}`, 2200 + i, ''),
+    type: EventType.RoomTopic, state_key: '', content: { topic: 'Fixture' }
+  }))]
+}
+
+it('resumes beyond three pages of working pairs and progress edits even with a visible selected transcript', async () => {
+  const f = await fixture()
+  const chat = previewAssistant(f.client, '!preview-deep:test')
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  await chat.addLiveEvents([new MatrixEvent({
+    ...previewEvent(chat.roomId, '$current-progress', 3000, 'Working…'),
+    content: {
+      msgtype: 'm.notice', body: 'Working…',
+      'io.atum.progress': { profile: 'atum.agent-turns/1.3', scope: 'owner_private', phase: 'working', kind: 'interim', revision: 0 }
+    }
+  })], { addToState: true })
+  // The room can show transcript content and still lack a roster candidate.
+  const events = [previewEvent(chat.roomId, '$deep-answer', 1234, 'The earlier answer'), ...incidentNoise(chat.roomId)]
+  const noise = events.slice(1)
+  await chat.addLiveEvents(noise.slice(-50).map(event => new MatrixEvent(event)), { addToState: true })
+  chat.getLiveTimeline().setPaginationToken('p0', Direction.Backward)
+  const pages = events.slice(0, -50).reverse()
+
+  const requests = vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (id, from) => {
+    if (id !== chat.roomId) {
+      return { start: '', chunk: [] }
+    }
+    const index = Number(from?.slice(1))
+    return { start: from!, end: `p${index + 1}`, chunk: pages.slice(index * 50, (index + 1) * 50) }
+  })
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await f.sdk.command({ kind: 'select', roomId: chat.roomId })
+  expect(f.latest().messages.some(message => message.id === '$current-progress')).toBe(true)
+  await vi.waitFor(() => expect(f.latest().rooms.find(item => item.id === chat.roomId)?.preview)
+    .toMatchObject({ kind: 'text', text: 'The earlier answer', at: 1234 }), { timeout: 5000 })
+  expect(requests.mock.calls.filter(([id]) => id === chat.roomId).map(([, from]) => from)).toEqual(['p0', 'p1', 'p2', 'p3'])
+  expect(chat.findEventById('$deep-answer')?.getTs()).toBe(1234)
+})
+
+it('restores four assistant summaries from IndexedDB before first live sync and keeps the pair across repeated restarts', async () => {
+  const storage = new IDBFactory()
+  const names = ['Raymond', 'Alfred', 'Axe', 'Wendy']
+  const ids = names.map((_, i) => `!assistant-preview-${i}:test`)
+  const prepare = (restoring: boolean) => async (client: MatrixClient) => {
+    Object.assign(client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+    vi.spyOn(client, 'createMessagesRequest').mockResolvedValue({ start: '', chunk: [] })
+    for (const [i, id] of ids.entries()) {
+      const chat = previewAssistant(client, id)
+      const raw = restoring ? incidentNoise(id).slice(-50) : [previewEvent(id, `$answer-${i}`, 1000 + i, `${names[i]} answer`)]
+      await chat.addLiveEvents(raw.map(event => new MatrixEvent(event)), { addToState: true })
+    }
+  }
+  const assertPreviews = (snapshot: MatrixSnapshot) => {
+    for (const [i, id] of ids.entries()) {
+      expect(snapshot.rooms.find(item => item.id === id)?.preview)
+        .toMatchObject({ kind: 'text', text: `${names[i]} answer`, at: 1000 + i })
+    }
+  }
+
+  const original = await fixture(undefined, alice, 'DURABLE', false, undefined, { storage, prepare: prepare(false) })
+  original.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await vi.waitFor(async () => {
+    assertPreviews(original.latest())
+    const saved = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'DURABLE' })
+    try {
+      expect(ids.every(id => saved?.records.get(id)?.encrypted === false)).toBe(true)
+    } finally {
+      await saved?.close()
+    }
+  })
+  await original.sdk.stop()
+
+  for (let restart = 0; restart < 2; restart++) {
+    const restored = await fixture(undefined, alice, 'DURABLE', false, undefined, { storage, prepare: prepare(true) })
+    assertPreviews(restored.latest())
+    restored.client.emit(ClientEvent.Sync, SyncState.Prepared, null, { fromCache: true })
+    restored.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+    for (const snapshot of restored.snapshots) {
+      assertPreviews(snapshot)
+    }
+    await restored.sdk.stop()
+  }
+
+  const disk = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'DURABLE' })
+  expect(disk?.records.get(ids[0]!)?.summary).toMatchObject({ rootId: '$answer-0', preview: { at: 1000, text: 'Raymond answer' } })
+  await disk?.close()
+
+  for (const [user, device, baseUrl] of [
+    ['@carol:test', 'DURABLE', 'https://matrix.test'],
+    [alice, 'ANOTHER-DEVICE', 'https://matrix.test'],
+    [alice, 'DURABLE', 'https://other-matrix.test']
+  ] as const) {
+    const other = await fixture(undefined, user, device, false, undefined, { storage, prepare: prepare(true), baseUrl })
+    expect(other.latest().rooms.find(item => item.id === ids[0])?.preview).toBeUndefined()
+    await other.sdk.stop()
+  }
+})
+
+it('acquires history without a cursor on an uninitialized joined timeline, and stops at creation', async () => {
+  const f = await fixture()
+  const waiting = previewAssistant(f.client, '!without-cursor:test')
+  const empty = previewAssistant(f.client, '!proven-empty:test')
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  await empty.addLiveEvents([empty.currentState.getStateEvents(EventType.RoomCreate, '')!], { addToState: false })
+  const messages = vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (id, from) => ({
+    start: from ?? 'head',
+    chunk: id === waiting.roomId ? [previewEvent(id, '$from-head', 500, 'From the head')] : []
+  }))
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+
+  await vi.waitFor(() => expect(f.latest().rooms.find(item => item.id === waiting.roomId)?.preview)
+    .toMatchObject({ text: 'From the head', at: 500 }))
+  expect(messages.mock.calls.map(([id, from]) => [id, from])).toEqual([[waiting.roomId, null]])
+})
+
+it.each(['selected', 'unselected'])('pauses preview recovery behind an unreadable newest event in a %s room', async mode => {
+  vi.useFakeTimers()
+  try {
+    const f = await fixture()
+    const id = mode === 'selected' ? '!first:test' : '!other:test'
+    const chat = f.client.getRoom(id)!
+    const event = new MatrixEvent({
+      ...previewEvent(id, '$without-key', 2000, ''),
+      type: EventType.RoomMessageEncrypted,
+      content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'fixture' }
+    })
+    vi.spyOn(event, 'isDecryptionFailure').mockReturnValue(true)
+    await chat.addLiveEvents([event], { addToState: true })
+    chat.getLiveTimeline().setPaginationToken('older', Direction.Backward)
+    const page = vi.spyOn(f.client, 'createMessagesRequest')
+      .mockImplementation(async (_id, from) => ({ start: from!, end: `${from}-next`, chunk: [] }))
+
+    f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(f.latest().rooms.find(room => room.id === id)?.preview).toMatchObject({ kind: 'unreadable', at: 2000 })
+    expect(page).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('treats a repeated server history token as exhausted', async () => {
+  vi.useFakeTimers()
+  try {
+    const f = await fixture()
+    const chat = f.client.getRoom('!other:test')!
+    chat.getLiveTimeline().setPaginationToken('stationary', Direction.Backward)
+    const page = vi.spyOn(f.client, 'createMessagesRequest')
+      .mockResolvedValue({ start: 'stationary', end: 'stationary', chunk: [] })
+
+    f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(page).toHaveBeenCalledExactlyOnceWith(chat.roomId, 'stationary', expect.any(Number), Direction.Backward, undefined)
+    expect(chat.getLiveTimeline().getPaginationToken(Direction.Backward)).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps encrypted preview words out of IndexedDB and re-arms after ciphertext decrypts to an edit', async () => {
+  const storage = new IDBFactory()
+  const id = '!other:test'
+  const cipher = (eventId: string, at: number) => ({
+    ...previewEvent(id, eventId, at, ''),
+    type: EventType.RoomMessageEncrypted, content: { algorithm: 'm.megolm.v1.aes-sha2', ciphertext: 'fixture' }
+  })
+  const prepare = (restoring: boolean) => async (client: MatrixClient) => {
+    const room = client.getRoom(id)!
+    const event = new MatrixEvent(restoring ? cipher('$pending-edit', 2200) : cipher('$private-root', 1000))
+    if (!restoring) {
+      await decryptReportFixture(event, EventType.RoomMessage, 'Decrypted preview body')
+    }
+    await room.addLiveEvents([event], { addToState: true })
+  }
+  const original = await fixture(undefined, alice, 'PRIVATE', false, undefined, { storage, prepare: prepare(false) })
+  expect(original.latest().rooms.find(room => room.id === id)?.preview)
+    .toMatchObject({ text: 'Decrypted preview body', at: 1000 })
+  await original.sdk.stop()
+
+  const disk = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'PRIVATE' })
+  expect(disk?.records.get(id)).toMatchObject({
+    encrypted: true, summary: { rootId: '$private-root', preview: { kind: 'text', own: false, at: 1000 } }
+  })
+  expect(JSON.stringify(disk?.records.get(id))).not.toContain('Decrypted preview body')
+  expect(disk?.records.get(id)?.summary?.preview.sender).toBeUndefined()
+  await disk?.close()
+
+  const restored = await fixture(undefined, alice, 'PRIVATE', false, undefined, { storage, prepare: prepare(true) })
+  const chat = restored.client.getRoom(id)!
+  const edit = chat.findEventById('$pending-edit')!
+  const decode = deferred<void>()
+  vi.spyOn(restored.client, 'decryptEventIfNeeded').mockImplementation(async event => {
+    if (event === edit) {
+      await decode.promise
+      await decryptReportFixture(event, EventType.RoomMessage, '* Working', {
+        'm.relates_to': { rel_type: 'm.replace', event_id: '$unrelated-progress' },
+        'm.new_content': { msgtype: 'm.notice', body: 'Working' }
+      })
+      restored.client.emit(MatrixEventEvent.Decrypted, edit)
+    } else {
+      await decryptReportFixture(event, EventType.RoomMessage, 'Decrypted preview body')
+    }
+  })
+  const requests = vi.spyOn(restored.client, 'createMessagesRequest').mockImplementation(async (roomId, from) => ({
+    start: from ?? 'head',
+    ...(from === null ? { end: 'older' } : {}),
+    chunk: from === 'older' && roomId === id ? [cipher('$private-root', 1000)] : []
+  }))
+
+  restored.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  expect(restored.latest().rooms.find(room => room.id === id)?.preview)
+    .toEqual({ kind: 'unreadable', own: false, at: 1000 })
+  decode.resolve()
+  await vi.waitFor(() => expect(restored.latest().rooms.find(room => room.id === id)?.preview)
+    .toMatchObject({ text: 'Decrypted preview body', at: 1000 }))
+  expect(requests.mock.calls.map(([, from]) => from)).toEqual([null, 'older'])
+  expect(restored.snapshots.every(snapshot => snapshot.rooms.find(room => room.id === id)?.preview?.at === 1000)).toBe(true)
+})
+
+it('honors rate limiting and retries offline history without publishing an older fallback over a known preview', async () => {
+  const f = await fixture()
+  const chat = f.client.getRoom('!other:test')!
+  await chat.addLiveEvents([new MatrixEvent(previewEvent(chat.roomId, '$newest', 1500, 'Current preview'))], { addToState: true })
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  chat.resetLiveTimeline('limited', null)
+  // No usable newer reply until after a 429, a transport failure, and an older page.
+  const times: number[] = []
+  const page = vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (_id, from) => {
+    times.push(Date.now())
+    if (times.length === 1) {
+      throw new MatrixError({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 800 }, 429)
+    }
+    if (times.length === 2) {
+      throw new Error('offline')
+    }
+    if (from === 'limited') {
+      return { start: 'limited', end: 'older', chunk: [previewEvent(chat.roomId, '$stale', 1000, 'Older page')] }
+    }
+    return { start: 'older', chunk: [] }
+  })
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+  await vi.waitFor(() => expect(page).toHaveBeenCalledTimes(4), { timeout: 5000 })
+  expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(800)
+  expect(times[2]! - times[1]!).toBeGreaterThanOrEqual(1000)
+  expect(f.snapshots.filter(snapshot => snapshot.state === 'ready').every(snapshot => {
+    const preview = snapshot.rooms.find(room => room.id === chat.roomId)?.preview
+    return preview?.text === 'Current preview' && preview.at === 1500
+  })).toBe(true)
+})
+
+it('fences old pagination at ignore and membership loss, then reacquires after unignore and rejoin', async () => {
+  const storage = new IDBFactory()
+  const f = await fixture(undefined, alice, 'FENCED', false, undefined, { storage })
+  const chat = f.client.getRoom('!other:test')!
+  const getPreview = () => f.latest().rooms.find(room => room.id === chat.roomId)?.preview
+  await chat.addLiveEvents([new MatrixEvent(previewEvent(chat.roomId, '$before-ignore', 100, 'Before ignore'))], { addToState: true })
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  expect(getPreview()?.text).toBe('Before ignore')
+
+  const ignoredPage = deferred<Awaited<ReturnType<MatrixClient['createMessagesRequest']>>>()
+  const leftPage = deferred<Awaited<ReturnType<MatrixClient['createMessagesRequest']>>>()
+  const requests = vi.spyOn(f.client, 'createMessagesRequest').mockReturnValueOnce(ignoredPage.promise)
+    .mockResolvedValueOnce({ start: 'before-ignore', chunk: [previewEvent(chat.roomId, '$new-authoritative', 300, 'Recovered after unignore')] })
+    .mockReturnValueOnce(leftPage.promise)
+    .mockResolvedValue({ start: 'rejoined', chunk: [] })
+
+  chat.resetLiveTimeline('before-ignore', null)
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+  await vi.waitFor(() => expect(requests).toHaveBeenCalledTimes(1))
+
+  ignoreEcho(f.client, [bob])
+  await vi.waitFor(() => expect(getPreview()).toBeUndefined())
+  ignoreEcho(f.client, [])
+  ignoredPage.resolve({ start: 'before-ignore', chunk: [previewEvent(chat.roomId, '$stale-ignored', 200, 'Stale ignored page')] })
+  await vi.waitFor(() => expect(getPreview()).toMatchObject({ text: 'Recovered after unignore', at: 300 }))
+  expect(chat.findEventById('$stale-ignored')).toBeUndefined()
+
+  chat.resetLiveTimeline('before-leave', null)
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+  await vi.waitFor(() => expect(requests).toHaveBeenCalledTimes(3))
+  f.client.reEmitter.reEmit(chat, [RoomEvent.MyMembership])
+  chat.updateMyMembership('leave')
+  chat.resetLiveTimeline('rejoined', null)
+  chat.updateMyMembership('join')
+  leftPage.resolve({ start: 'before-leave', chunk: [previewEvent(chat.roomId, '$stale-left', 400, 'Stale before rejoin')] })
+  await vi.waitFor(() => {
+    expect(requests).toHaveBeenCalledTimes(4)
+    expect(getPreview()).toBeUndefined()
+  })
+  expect(chat.findEventById('$stale-left')).toBeUndefined()
+  await f.sdk.stop()
+
+  const disk = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'FENCED' })
+  expect(disk?.records.has(chat.roomId)).toBe(false)
+  await disk?.close()
+})
+
+it('runs two preview workers and starts the selected and visible rooms before more recent offscreen rooms', async () => {
+  const f = await fixture()
+  const selected = f.client.getRoom('!first:test')!
+  const visible = f.client.getRoom('!other:test')!
+  const unshown = room(f.client, '!offscreen:test')
+  for (const [index, target] of [selected, visible, unshown].entries()) {
+    await target.addLiveEvents([new MatrixEvent({
+      ...previewEvent(target.roomId, `$topic-${index}`, index + 10, ''),
+      type: EventType.RoomTopic, state_key: '', content: { topic: 'Fixture' }
+    })], { addToState: true })
+    target.getLiveTimeline().setPaginationToken('gap', Direction.Backward)
+  }
+  const pending = deferred<Awaited<ReturnType<MatrixClient['createMessagesRequest']>>>()
+  const requests = vi.spyOn(f.client, 'createMessagesRequest').mockReturnValue(pending.promise)
+  await f.sdk.command({ kind: 'rosterPreviewViewport', roomIds: [visible.roomId] })
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await vi.waitFor(() => expect(requests).toHaveBeenCalledTimes(2))
+  expect(requests.mock.calls.map(([id]) => id)).toEqual([selected.roomId, visible.roomId])
+  pending.resolve({ start: 'gap', chunk: [] })
+  await vi.waitFor(() => expect(requests.mock.calls.map(([id]) => id)).toEqual([selected.roomId, visible.roomId, unshown.roomId]))
+})

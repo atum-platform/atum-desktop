@@ -18,6 +18,8 @@ export class DomainGrant {
     return !this.closing && (this.empty || this.record?.kind === 'domain-session' && this.record.phase === 'blocked')
   }
   isActive(): boolean { try { this.admitted(); return true } catch { return false } }
+  /** The active account owner principal (non-secret); throws `signed_out` when not admitted. */
+  principal(): string { return this.admitted().principal }
 
   async load(): Promise<'empty' | 'pending' | 'active'> {
     const raw = await this.store.read()
