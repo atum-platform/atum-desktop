@@ -218,6 +218,17 @@ describe('owner plan selection', () => {
         selection: { provider: 'atum-work', plan: 'opencode-go', model: 'deepseek-v4.1-flash' }
       }
     ])
+
+    // Live Shell returns `{ error: "matrix_403", details: { reason: "work_consent_required" } }` on HTTP 403.
+    const shellDenied = ownerRelay([
+      Response.json({ revision: 0, selection: null }),
+      Response.json({ error: 'matrix_403', details: { reason: 'work_consent_required' } }, { status: 403 })
+    ])
+
+    await expect(shellDenied.relay.select(principal, codex.model, 'codex')).rejects.toMatchObject({
+      status: 403,
+      code: 'work_consent_required'
+    })
   })
 })
 

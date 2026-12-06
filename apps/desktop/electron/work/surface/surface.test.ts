@@ -15,6 +15,7 @@ import type { WorkIncarnation } from '../sidecar/process'
 import { registerMatrixWorkIpc } from './ipc'
 import type { WorkConsentRecord, WorkSubscriptionState } from './plan-contract'
 import { projectWorkConsent } from './projection'
+import { createOwnerRelay } from './relay'
 import { WorkSurface, type WorkSurfaceOptions, type WorkSurfaceParts } from './surface'
 
 describe('Work consent projection', () => {
@@ -1258,6 +1259,54 @@ describe('WorkSurface: account-level Work consent', () => {
       })
     }
   )
+
+  it('parses Shell HTTP 403 { error: "matrix_403", details: { reason: "work_consent_required" } } end-to-end even when account recheck still returns state: "on" (R4-2)', async () => {
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const body = JSON.parse(init?.body as string) as { operation: string }
+
+      if (body.operation === 'work_selection_read') {
+        return Response.json({ revision: 1, selection: null })
+      }
+
+      if (body.operation === 'work_selection_set') {
+        return Response.json(
+          { error: 'matrix_403', details: { reason: 'work_consent_required' } },
+          { status: 403 }
+        )
+      }
+
+      return new Response(null, { status: 404 })
+    })
+    const relay = createOwnerRelay(
+      async () => ({ published: true, plans: { codex: { state: 'connected' } } }),
+      () => ({ endpoint: 'https://example.test/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher })
+    )
+    const readAccountConsent = vi.fn(async () => granted)
+    const { parts, surface } = harness({
+      relay,
+      consent: {
+        read: vi.fn(),
+        set: vi.fn(),
+        revoke: vi.fn(),
+        readAccountConsent,
+        setAccountConsent: vi.fn(),
+        revokeAccountConsent: vi.fn()
+      }
+    })
+    surface.attach(parts)
+
+    await expect(surface.selectRelay(principal, 'gpt-6-sol', 'codex', 'high')).resolves.toEqual({
+      provider: 'atum-work',
+      plan: 'codex',
+      model: 'gpt-6-sol',
+      effort: 'high',
+      revision: 0,
+      needsConsent: true,
+      consentProblem: 'revoked',
+      pendingSelection: { principal, plan: 'codex', model: 'gpt-6-sol', effort: 'high' }
+    })
+    expect(readAccountConsent).toHaveBeenCalledTimes(2)
+  })
 
   it('reads, sets, revokes account consent with account fencing and confirmation checks', async () => {
     const { surface, consent } = accountHarness(neverGranted)

@@ -557,4 +557,36 @@ describe('$workAccountConsent state matrix & once-and-done grantAccountPlanUse',
     expect(selectAfterRevoke).not.toHaveBeenCalled()
     expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
   })
+
+  it('never adopts a post-tap revoke revision as acceptedRevision when Continue starts with empty cache (R4-1)', async () => {
+    const delayedBaselineRead = deferred<WorkAccountConsentRecord>()
+    const delayedConnections = deferred<AccountConnectionsView>()
+    const readAccountConsent = vi
+      .fn<() => Promise<WorkAccountConsentRecord>>()
+      .mockReturnValueOnce(delayedBaselineRead.promise)
+      .mockResolvedValueOnce(REVOKED)
+    const setAccountConsent = vi.fn(async () => ON)
+    const port = { ...bridge([ACCOUNT_CONNECTIONS_FIXTURE]), readAccountConsent, setAccountConsent }
+    port.readConnections.mockReturnValueOnce(delayedConnections.promise)
+
+    // 1. Empty consent cache -> user clicks Continue (no acceptedConsentRevision yet; starts baseline read).
+    expect($workAccountConsent.get().record).toBeNull()
+    const connecting = continueAccountConnect({ plan: 'codex', mode: 'connect' }, port)
+    await vi.waitFor(() => expect(readAccountConsent).toHaveBeenCalledTimes(1))
+
+    // 2. While the baseline read is in flight, a concurrent revoke lands in the store (rev 2).
+    await revokeWorkAccountConsent({ revokeAccountConsent: async () => REVOKED })
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
+
+    // 3. Delayed baseline read resolves stale (rev 0), then sign-in completes and final read returns rev 2 revoked.
+    delayedBaselineRead.resolve(OFF)
+    delayedConnections.resolve(ACCOUNT_CONNECTIONS_FIXTURE)
+    await connecting
+    await vi.advanceTimersByTimeAsync(0)
+
+    // MUST NOT adopt rev 2 as acceptedRevision and MUST NOT call setAccountConsent!
+    expect(setAccountConsent).not.toHaveBeenCalled()
+    expect($workAccountConsent.get()).toEqual({ status: 'ready', record: REVOKED, error: null })
+    expect($accountConnectProgress.get()).toEqual({ plan: 'codex', phase: 'done' })
+  })
 })

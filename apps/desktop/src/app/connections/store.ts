@@ -305,13 +305,18 @@ export async function continueAccountConnect(
       ? beginWorkAccountConsentRead()
       : undefined
 
-  const baselineConsentRead =
+  type BaselineConsentResult =
+    | { status: 'accepted'; revision: number }
+    | { status: 'stale' }
+    | { status: 'unavailable' }
+
+  const baselineConsentRead: Promise<BaselineConsentResult> | undefined =
     baselineRead && bridge.readAccountConsent
       ? bridge.readAccountConsent().then(
           raw => {
             const parsed = parseWorkAccountConsentRecord(raw)
 
-            if (!parsed) {return null}
+            if (!parsed) {return { status: 'unavailable' }}
 
             const accepted = syncWorkAccountConsentRecord(parsed, {
               epoch: baselineRead.epoch,
@@ -319,9 +324,14 @@ export async function continueAccountConnect(
               readSeq: baselineRead.readSeq
             })
 
-            return accepted ?? (baselineRead.epoch === captureWorkAccountConsentEpoch() ? $workAccountConsent.get().record : null)
+            // Never adopt a newer store record (e.g., a post-tap revoke) as the tap-time baseline revision.
+            if (!accepted) {
+              return { status: 'stale' }
+            }
+
+            return { status: 'accepted', revision: accepted.revision }
           },
-          () => null
+          () => ({ status: 'unavailable' })
         )
       : undefined
 
@@ -337,7 +347,34 @@ export async function continueAccountConnect(
     if (bridge.readAccountConsent && bridge.setAccountConsent) {
       try {
         const baseline = baselineConsentRead ? await baselineConsentRead : null
-        const acceptedRevision = initialAcceptedRevision ?? baseline?.revision ?? null
+
+        if (stale()) {return}
+
+        // If the tap-time baseline read was rejected as stale or a consent write/revoke landed after
+        // the tap, treat it as a post-tap state change rather than adopting the new revision.
+        const postTapChange =
+          baseline?.status === 'stale' ||
+          (baselineRead !== undefined && hasWorkAccountConsentWriteSince(baselineRead.epoch, baselineRead.readSeq))
+
+        if (postTapChange) {
+          const latest = epoch === captureWorkAccountConsentEpoch() ? $workAccountConsent.get().record : null
+
+          if (
+            latest &&
+            ((latest.state === 'off' && latest.revokedAt !== undefined) ||
+              (latest.state === 'on' && !latest.pausedPlans.includes(request.plan)))
+          ) {
+            finish(request.plan, 'done')
+
+            return
+          }
+
+          finish(request.plan, 'failed')
+
+          return
+        }
+
+        const acceptedRevision = initialAcceptedRevision ?? (baseline?.status === 'accepted' ? baseline.revision : null)
         const freshRead = beginWorkAccountConsentRead()
         const rawFresh = await bridge.readAccountConsent()
 

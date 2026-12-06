@@ -52,9 +52,19 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
 
       if (response.status === 403) {
         try {
-          const payload = (await response.json()) as { error?: unknown }
+          const payload = (await response.json()) as {
+            error?: unknown
+            details?: { reason?: unknown } | null
+          }
 
-          if (payload && typeof payload === 'object' && payload.error === 'work_consent_required') {
+          if (
+            payload &&
+            typeof payload === 'object' &&
+            (payload.error === 'work_consent_required' ||
+              (payload.details &&
+                typeof payload.details === 'object' &&
+                payload.details.reason === 'work_consent_required'))
+          ) {
             code = 'work_consent_required'
           }
         } catch {
