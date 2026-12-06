@@ -5,7 +5,7 @@ import { $work, resetWorkStoreForTests } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 
 import { AccountConnectProgress, AccountConnectSheet } from './connect-sheet'
-import { $accountConnectProgress, openAccountConnect, resetAccountConnections } from './store'
+import { $accountConnectProgress, openAccountConnect, resetAccountConnections, syncWorkAccountConsentRecord } from './store'
 
 const port = () => ({
   readConnections: vi.fn(async () => null),
@@ -40,7 +40,10 @@ describe('AccountConnectSheet: Ask', () => {
 
     const dialog = screen.getByRole('dialog', { name: 'Connect Claude' })
     expect(dialog.textContent).toContain('Sign in with Anthropic. Atum never sees your login.')
-    expect(dialog.textContent).toContain('Your assistants can use this plan through this Mac.')
+    expect(dialog.textContent).toContain(
+      'Once connected, your assistants can use your AI plans on all your Macs, including scheduled routines.'
+    )
+    expect(dialog.textContent).not.toMatch(/through this Mac|provider|consent/iu)
     expect(dialog.querySelector('[role="checkbox"], input[type="checkbox"]')).toBeNull()
     expect(dialog.textContent).not.toMatch(/Protons|price|\$/u)
   })
@@ -86,5 +89,55 @@ describe('AccountConnectProgress: Finish and Done in the Work title band', () =>
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect($accountConnectProgress.get()).toBeNull()
     expect(screen.getByRole('dialog', { name: 'Connect Claude' })).toBeTruthy()
+  })
+})
+
+describe('AccountConnectSheet: once and done (REQ-WORK-CONSENT-UX-01)', () => {
+  const allowed = { state: 'on' as const, alsoWhenScheduled: true, revision: 3, grantedAt: 10, pausedPlans: [] }
+
+  it('skips the sheet for a 2nd plan once the account’s AI plans are allowed: straight to the plan’s sign-in', async () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    syncWorkAccountConsentRecord(allowed)
+    const bridge = port()
+    const leave = vi.fn()
+    show(<AccountConnectSheet bridge={bridge} onLeave={leave} />)
+
+    await act(async () => openAccountConnect('claude'))
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(leave).toHaveBeenCalledOnce()
+    expect(bridge.openPlanConnect).toHaveBeenCalledWith('claude')
+    expect($accountConnectProgress.get()).toEqual({ plan: 'claude', phase: 'signing_in' })
+  })
+
+  it('still asks for a plan the owner paused on its own (Continue turns it back on)', () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    syncWorkAccountConsentRecord({ ...allowed, pausedPlans: ['claude'] })
+    const bridge = port()
+    show(<AccountConnectSheet bridge={bridge} />)
+    act(() => openAccountConnect('claude'))
+
+    expect(screen.getByRole('dialog', { name: 'Connect Claude' })).toBeTruthy()
+    expect(bridge.openPlanConnect).not.toHaveBeenCalled()
+  })
+
+  it('asks as before while the consent is unread or its read failed: never guesses “allowed”', async () => {
+    $work.set({ view: 'ready', protons: 'ok' })
+    const bridge = { ...port(), readAccountConsent: vi.fn(async () => Promise.reject(new Error('offline'))) }
+    show(<AccountConnectSheet bridge={bridge} />)
+    await act(async () => openAccountConnect('antigravity'))
+
+    expect(bridge.readAccountConsent).toHaveBeenCalled()
+    expect(screen.getByRole('dialog', { name: 'Connect Antigravity' })).toBeTruthy()
+    expect(bridge.openPlanConnect).not.toHaveBeenCalled()
+  })
+
+  it('on a device without Work still says where to connect, even when allowed', () => {
+    $work.set(null)
+    syncWorkAccountConsentRecord(allowed)
+    show(<AccountConnectSheet bridge={port()} />)
+    act(() => openAccountConnect('codex'))
+
+    expect(screen.getByRole('dialog', { name: 'Connect ChatGPT' }).textContent).toContain('Open Atum on your Mac to connect.')
   })
 })

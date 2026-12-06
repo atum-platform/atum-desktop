@@ -82,7 +82,8 @@ import {
   type WorkPlanModel,
   type WorkRelayEffort,
   type WorkRelayMachine,
-  workRelayNoticePlan
+  workRelayNoticePlan,
+  type WorkRelayPlan
 } from '../../shared/matrix-work-relay'
 
 import {
@@ -123,6 +124,7 @@ import { MODEL_PICKER_VARS, PICKER_NOTE, PICKER_ROW, PICKER_TRIGGER } from './mo
 import { SharedAgentModelEffort, SharedAgentModelPicker } from './shared-agent-model-picker'
 import { MATRIX_FALLBACK_WHY } from './subscription-fallback-line'
 import { SubscriptionConnectFlow } from './subscriptions'
+import { type WorkConsentPickerProblem, WorkConsentPickerPrompt } from './work-consent-picker-prompt'
 
 type ConnectedCatalog =
   | { status: 'idle' | 'loading' | 'failed' | 'unavailable' }
@@ -293,9 +295,14 @@ export interface MatrixModelPickerRelay {
   view: WorkRelayPickerView
   /**
    * Writes the selection (`work_selection_set`), with a thinking level once the platform keeps one.
-   * Anything but `saved` keeps the pick retryable.
+   * Anything but `saved` keeps the pick retryable. A saved pick that still needs the account's AI plans allowed says so
+   * (`needsConsent`), and the picker asks for it in one click instead of dropping it.
    */
-  select(model: string, effort?: WorkRelayEffort): Promise<{ status: string } | undefined>
+  select(model: string, effort?: WorkRelayEffort): Promise<{
+    status: string
+    needsConsent?: true
+    consentProblem?: WorkConsentPickerProblem
+  } | undefined>
   /** The owner's Macs that report this plan (`work_subscription_read`), each on or off. */
   machines?: readonly WorkRelayMachine[]
   deviceServiceId?: string
@@ -493,7 +500,9 @@ export function MatrixModelPicker({
             // Every picker for this agent sees the acknowledged selection; reads begun before it retire.
             if (write) {acknowledgeAgentPlanSelection(write, saved)}
 
-            return { status: 'saved' }
+            return saved?.needsConsent
+              ? { status: 'saved', needsConsent: true, consentProblem: saved.consentProblem ?? 'unavailable' }
+              : { status: 'saved' }
           },
           fix: () => plan === 'opencode-go' ? window.atumMatrix.work?.openPlanConnect(plan) : openAccountConnect(plan, 'connect')
         }))
@@ -587,6 +596,13 @@ export function MatrixModelPicker({
 
   const [pendingHome, setPendingHome] = useState<PendingHomePick | null>(null)
   const [retryPick, setRetryPick] = useState<PickerRoute | null>(null)
+  // A plan pick saved while the account's AI plans still need allowing: asked here, in one click, never dropped.
+  const [consentAsk, setConsentAsk] = useState<{
+    roomId: string
+    plan: WorkRelayPlan
+    model: string
+    problem: WorkConsentPickerProblem
+  } | null>(null)
   const [catalog, setCatalog] = useState<ConnectedCatalog>({ status: 'idle' })
   const [subscriptions, setSubscriptions] = useState<SubscriptionCatalog>({ status: 'idle' })
   const [accountSubscriptions, setAccountSubscriptions] = useState<MatrixSubscriptionsStatus | null>(null)
@@ -2088,6 +2104,7 @@ export function MatrixModelPicker({
     setProblem(undefined)
     setEffortNotice(undefined)
     setRetryPick(null)
+    setConsentAsk(null)
     setPendingCloudSubscription({ route: picked.route, saved: false })
 
     setPendingPlanEffort(null)
@@ -2106,6 +2123,15 @@ export function MatrixModelPicker({
 
         setPendingCloudSubscription({ route: picked.route, saved: true })
         rememberRecent(picked.route.id)
+
+        if (result.needsConsent && picked.relayPlan) {
+          setConsentAsk({
+            roomId: room.id,
+            plan: picked.relayPlan,
+            model: picked.route.name,
+            problem: result.consentProblem ?? 'unavailable'
+          })
+        }
       },
       () => {
         if (!context.current()) {
@@ -3009,6 +3035,15 @@ export function MatrixModelPicker({
                 >
                   {words.switchProblem[problem]}
                 </p>
+              )}
+              {consentAsk && consentAsk.roomId === room.id && (
+                <WorkConsentPickerPrompt
+                  key={`${consentAsk.plan}:${consentAsk.model}`}
+                  model={consentAsk.model}
+                  onDone={() => setConsentAsk(null)}
+                  plan={consentAsk.plan}
+                  problem={consentAsk.problem}
+                />
               )}
               {retryPick && (
                 <p

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $accountConnect, $accountConnections, resetAccountConnections } from '@/app/connections/store'
+import { $accountConnect, $accountConnections, resetAccountConnections, resetWorkAccountConsent } from '@/app/connections/store'
 import { $work, $workActive, resetWorkStoreForTests } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 
@@ -3103,14 +3103,19 @@ describe('relay R1: plan rows from the relay view-model (lane U1)', () => {
     disconnectOpenCode: vi.fn(async () => undefined)
   })
 
-  const relayPicker = (view: MatrixModelPickerRelay['view'], presence: 'online' | 'offline' = 'offline') => {
-    const select = vi.fn(async (_model: string) => ({ status: 'saved' }))
+  const relayPicker = (
+    view: MatrixModelPickerRelay['view'],
+    presence: 'online' | 'offline' = 'offline',
+    options: { select?: MatrixModelPickerRelay['select']; work?: Partial<MatrixUiBridge['work']> } = {}
+  ) => {
+    const select = vi.fn(options.select ?? (async (_model: string) => ({ status: 'saved' })))
     const fix = vi.fn()
     const writeSubscription = vi.fn(async () => ({ status: 'saved' as const }))
 
     picker(ROOM, {
       agentPrincipal: AGENT,
       bridge: {
+        ...(options.work ? { work: options.work } : {}),
         subscriptions: account(presence),
         modelDestinations: {
           read: vi.fn(async () => undefined),
@@ -3179,6 +3184,39 @@ describe('relay R1: plan rows from the relay view-model (lane U1)', () => {
     expect(chip.querySelector('[data-matrix-model-warning]')?.getAttribute('style')).toContain('var(--ak-danger)')
     expect(chip.dataset.matrixModelUnavailable).toBe('relay_limit')
     expect(chip.textContent).not.toMatch(/Proton|\$/u)
+  })
+
+  it('asks to allow the account’s AI plans in one click when a saved pick still needs it, never dropping it', async () => {
+    const allowed = { state: 'on' as const, alsoWhenScheduled: true, revision: 5, grantedAt: 1, pausedPlans: [] }
+    const setAccountConsent = vi.fn(async () => allowed)
+    const { select } = relayPicker({ plan: 'codex', rows: 'selectable' }, 'offline', {
+      select: async () => ({ status: 'saved', needsConsent: true, consentProblem: 'revoked' }),
+      work: { setAccountConsent }
+    })
+    const card = await open('Model: GPT-6 Luna')
+    await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
+    fireEvent.click(rail(card, 'openai-codex'))
+    fireEvent.click(row(card, SOL_ROUTE))
+    await waitFor(() => expect(select).toHaveBeenCalledWith('gpt-6-sol'))
+
+    expect(await within(card).findByText('Your AI plans are turned off for your assistants.')).toBeTruthy()
+    expect(card.querySelector('[data-matrix-model-retry]')).toBeNull()
+
+    await act(async () => fireEvent.click(within(card).getByRole('button', { name: 'Allow & use GPT-6 Sol' })))
+    expect(setAccountConsent).toHaveBeenCalledExactlyOnceWith({ alsoWhenScheduled: true })
+    expect(within(card).getByRole('status').textContent).toBe('Allowed. Your assistant uses GPT-6 Sol now.')
+    resetWorkAccountConsent()
+  })
+
+  it('a saved pick that needs nothing asks nothing', async () => {
+    const { select } = relayPicker({ plan: 'codex', rows: 'selectable' })
+    const card = await open('Model: GPT-6 Luna')
+    await waitFor(() => expect(rail(card, 'openai-codex')).toBeTruthy())
+    fireEvent.click(rail(card, 'openai-codex'))
+    fireEvent.click(row(card, SOL_ROUTE))
+    await waitFor(() => expect(select).toHaveBeenCalled())
+
+    expect(card.querySelector('[data-matrix-model-consent]')).toBeNull()
   })
 
   it('keeps the chip plain while the selected plan can answer', () => {

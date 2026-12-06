@@ -33,7 +33,9 @@ import {
   $accountConnections,
   $accountConnectProgress,
   type ConnectionsBridge,
-  openAccountConnect
+  openAccountConnect,
+  refreshWorkAccountConsent,
+  type WorkAccountConsentBridge
 } from './store'
 import { useAccountConnections } from './use-account-connections'
 import {
@@ -45,6 +47,7 @@ import {
   accountToolRows,
   homeHubName
 } from './view'
+import { WorkAccountConsentMaster } from './work-consent-master'
 
 /** A plan row's one line: where it runs, when it was last seen, or that it is not connected. */
 export function accountPlanLine(row: AccountPlanRow, copy: ConnectionsWords): string {
@@ -91,7 +94,8 @@ function usePlansInUse(bridge: Partial<Pick<ConnectionsBridge, 'readPlanConsent'
 }
 
 /**
- * Settings › Connections, Subscriptions: every plan the account can use, one row each (its mark, where it runs, one action), and
+ * Settings › Connections, Subscriptions: first the one switch for the account's AI plans (every plan, Mac and routine), then every
+ * plan the account can use, one row each (its mark, where it runs, one action; Stop using is a quiet secondary action), and
  * the OpenCode Go key. Connect opens the one connect sheet; Manage opens the plan's own screen in Work on the Mac that holds it.
  * No meters, no terms, no per-assistant lists: connected means every assistant and every feature can use it.
  */
@@ -101,7 +105,8 @@ export function AccountSubscriptionsSection({
   scopeKey
 }: {
   bridge?: Pick<ConnectionsBridge, 'openPlanConnect'> &
-    Partial<Pick<MatrixWorkBridge, 'readPlanConsent' | 'revokePlanConsent' | 'readPlanLabels' | 'readLocalPlans' | 'localPlanAction' | 'subscribe'>>
+    Partial<Pick<MatrixWorkBridge, 'readPlanConsent' | 'revokePlanConsent' | 'readPlanLabels' | 'readLocalPlans' | 'localPlanAction' | 'subscribe'>> &
+    WorkAccountConsentBridge
   /** Closes Settings so the owner lands on Work. */
   onLeave?: () => void
   scopeKey?: string
@@ -167,7 +172,17 @@ export function AccountSubscriptionsSection({
       .then(() => {
         refreshInUse()
         requestFirstRunRepick()
+
+        if (bridge?.readAccountConsent) {
+          void refreshWorkAccountConsent(bridge)
+        }
       })
+  }
+
+  // The one switch changed: the plan rows' in-use lines follow, and the assistants re-pick.
+  const consentChanged = () => {
+    refreshInUse()
+    requestFirstRunRepick()
   }
 
   const manage = (row: AccountPlanRow) => {
@@ -178,12 +193,13 @@ export function AccountSubscriptionsSection({
 
   return (
     <SettingsSection data-matrix-settings-section="subscriptions" title={copy.aiPlans}>
+      {bridge?.readAccountConsent && <WorkAccountConsentMaster bridge={bridge} onChanged={consentChanged} />}
       {rows.map(({ row, use }) => (
         <SettingsRow
           control={
             use === 'ready' && inUse.has(row.plan) && bridge?.revokePlanConsent ? (
               <button
-                className="ak-btn ak-btn--sm"
+                className="ak-btn ak-btn--sm ak-btn--plain"
                 data-atum-connection-action="stop-using"
                 onClick={() => stopUsing(row.plan)}
                 type="button"

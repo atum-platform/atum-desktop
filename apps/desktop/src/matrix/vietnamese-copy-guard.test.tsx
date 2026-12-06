@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi as mock } from 'vitest'
 
+import { WORK_CONSENT_COPY } from '@/app/connections/work-consent-copy'
 import { I18nProvider } from '@/i18n'
 import { vi } from '@/i18n/vi'
 
@@ -161,7 +162,8 @@ describe('the Vietnamese words', () => {
       phoneScreens: mobileScreensCopy.vi,
       richContent: richContentCopy('vi'),
       botComms: botCommsCopy('vi'),
-      invitePrivacy: invitePrivacyCopy.vi
+      invitePrivacy: invitePrivacyCopy.vi,
+      workConsent: WORK_CONSENT_COPY.vi
     }
 
     const found = Object.entries(sources).flatMap(([source, copy]) =>
@@ -177,6 +179,31 @@ describe('the Vietnamese words', () => {
 
     expect(leaks).toEqual([])
     expect(botCommsCopy('vi').ownersAssistant('Lan')).toBe('Trợ lý của Lan')
+  })
+
+  it('asks for the account’s AI plans in Vietnamese, with no English or jargon left in (REQ-WORK-CONSENT-UX-01)', () => {
+    const english = /\b(?:allow|allowed|plans?|routines?|assistants?|consent|provider|subscription|paused|resume|retry|try again|not now|continue)\b/i
+    const said = strings(WORK_CONSENT_COPY.vi, 'workConsent')
+
+    expect(said.filter(([, text]) => english.test(text))).toEqual([])
+    expect(said.flatMap(([path, text]) => denied(text).map(rule => `${path}: ${rule}`))).toEqual([])
+    expect(WORK_CONSENT_COPY.vi.card.allow).toBe('Cho phép và tiếp tục')
+    expect(WORK_CONSENT_COPY.vi.settings.title).toBe('Cho trợ lý dùng các gói AI đã kết nối')
+  })
+
+  it('writes every Work consent line in each locale, never left in English', () => {
+    const english = strings(WORK_CONSENT_COPY.en).map(([, text]) => text)
+
+    for (const locale of ['vi', 'ja', 'zh', 'zh-hant'] as const) {
+      const said = strings(WORK_CONSENT_COPY[locale])
+
+      expect(said.map(([path]) => path)).toEqual(strings(WORK_CONSENT_COPY.en).map(([path]) => path))
+
+      for (const [path, text] of said) {
+        expect(text.trim().length, `${locale}.${path}`).toBeGreaterThan(0)
+        expect(english, `${locale}.${path}`).not.toContain(text)
+      }
+    }
   })
 
   it('shows Settings in Vietnamese, with the apps section as "Ứng dụng" and no repeated nav label', () => {

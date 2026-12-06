@@ -32,7 +32,7 @@ export interface ConnectionsWords {
   sheet: {
     title(plan: AccountPlan): string
     line(plan: AccountPlan): string
-    /** Q1: the one sentence that is the consent. No checkbox. */
+    /** Q1: the one account-level sentence that is the consent (every plan, Mac and routine). No checkbox. */
     consent: string
     continue: string
     notNow: string
@@ -89,7 +89,7 @@ const en: ConnectionsWords = {
   sheet: {
     title: plan => `Connect ${ACCOUNT_PLAN_NAMES[plan]}`,
     line: plan => `Sign in with ${MAKERS[plan]}. Atum never sees your login.`,
-    consent: 'Your assistants can use this plan through this Mac.',
+    consent: 'Once connected, your assistants can use your AI plans on all your Macs, including scheduled routines.',
     continue: 'Continue',
     notNow: 'Not now',
     needsMac: 'Open Atum on your Mac to connect.',
@@ -147,7 +147,7 @@ const vi: ConnectionsWords = {
   sheet: {
     title: plan => `Kết nối ${ACCOUNT_PLAN_NAMES[plan]}`,
     line: plan => `Đăng nhập bằng ${MAKERS[plan]}. Atum không bao giờ thấy thông tin đăng nhập của bạn.`,
-    consent: 'Trợ lý của bạn có thể dùng gói này qua máy Mac này.',
+    consent: 'Sau khi kết nối, trợ lý của bạn dùng được các gói AI trên mọi máy Mac, kể cả tác vụ định kỳ.',
     continue: 'Tiếp tục',
     notNow: 'Để sau',
     needsMac: 'Mở Atum trên máy Mac để kết nối.',
@@ -205,7 +205,7 @@ const ja: ConnectionsWords = {
   sheet: {
     title: plan => `${ACCOUNT_PLAN_NAMES[plan]}を接続`,
     line: plan => `${MAKERS[plan]}でサインインします。Atum にログイン情報は見えません。`,
-    consent: 'アシスタントはこの Mac を通じてこのプランを使えます。',
+    consent: '接続すると、アシスタントはすべての Mac で AI プランを使えます。定期ルーティンも含みます。',
     continue: '続ける',
     notNow: 'あとで',
     needsMac: '接続するには Mac で Atum を開いてください。',
@@ -263,7 +263,7 @@ const zh: ConnectionsWords = {
   sheet: {
     title: plan => `连接 ${ACCOUNT_PLAN_NAMES[plan]}`,
     line: plan => `使用 ${MAKERS[plan]} 登录。Atum 不会看到你的登录凭据。`,
-    consent: '你的助理可以通过这台 Mac 使用此方案。',
+    consent: '连接后，你的助理可以在你所有的 Mac 上使用你的 AI 方案，包括定时任务。',
     continue: '继续',
     notNow: '以后再说',
     needsMac: '请在 Mac 上打开 Atum 以连接。',
@@ -321,7 +321,7 @@ const zhHant: ConnectionsWords = {
   sheet: {
     title: plan => `連線 ${ACCOUNT_PLAN_NAMES[plan]}`,
     line: plan => `使用 ${MAKERS[plan]} 登入。Atum 不會看到你的登入憑證。`,
-    consent: '你的助理可以透過這台 Mac 使用此方案。',
+    consent: '連線後，你的助理可以在你所有的 Mac 上使用你的 AI 方案，包括定時任務。',
     continue: '繼續',
     notNow: '之後再說',
     needsMac: '請在 Mac 上開啟 Atum 以連線。',

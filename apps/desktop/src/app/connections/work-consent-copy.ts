@@ -1,0 +1,389 @@
+import { type Locale, useI18n } from '@/i18n'
+
+import type { WorkConsentRequiredScope, WorkConsentRequiredTrigger } from '../../../shared/matrix-work-consent-ask'
+
+/**
+ * The words of the account's one Work consent (REQ-WORK-CONSENT-UX-01): the in-chat card, the
+ * "Allow once" beside a fallback line, the model picker's inline ask and the Settings switch.
+ * Plain language for people who never think about providers: "your AI plans", never consent,
+ * relay, provider or subscription jargon, never a price, never a model's internal alias. A plan's
+ * name is the maker's product name in every language (ChatGPT, Claude, Antigravity, OpenCode Go).
+ */
+export interface WorkConsentWords {
+  card: {
+    title: Record<WorkConsentRequiredScope, (plan: string) => string>
+    body: Record<WorkConsentRequiredScope, Record<WorkConsentRequiredTrigger, (plan: string) => string>>
+    allow: string
+    notNow: string
+    allowing: string
+    /** The calm settled line before the card leaves on its own. */
+    allowed: Record<WorkConsentRequiredScope, (plan: string) => string>
+    failed: string
+    tryAgain: string
+  }
+  /** Beside "Answered with a fallback" when the plan was not allowed yet. */
+  fallback: {
+    allowOnce: string
+    allowing: string
+    allowed: string
+    failed: string
+  }
+  /** Inside the model picker, after a plan model was picked while the account's consent was missing. */
+  picker: {
+    problem: Record<'revoked' | 'plan_paused' | 'unavailable', (plan: string) => string>
+    allowAndUse(model: string): string
+    allowing: string
+    allowed(model: string): string
+    failed: string
+  }
+  /** Settings › Connections › AI plans: the one switch for every plan, Mac and routine. */
+  settings: {
+    title: string
+    line: string
+    offLine: string
+    chatsOnlyLine: string
+    includeRoutines: string
+    checking: string
+    readFailed: string
+    writeFailed: string
+    tryAgain: string
+    saving: string
+    paused(plan: string): string
+    resume: string
+  }
+}
+
+const en: WorkConsentWords = {
+  card: {
+    title: {
+      all: () => 'Allow your AI plans?',
+      scheduled: () => 'Let routines use your AI plans too?',
+      plan_paused: plan => `Use ${plan} with your assistants again?`
+    },
+    body: {
+      all: {
+        chat: plan => `Another model answered because ${plan} isn’t allowed yet. Allow once and it just works from now on.`,
+        routine: plan => `A scheduled routine tried to use ${plan}. Allow once and your assistants and routines just work on all your Macs.`
+      },
+      scheduled: {
+        chat: plan => `Your chats already use ${plan}. Allow once so your scheduled routines can too.`,
+        routine: plan => `A scheduled routine tried to use ${plan}. Allow once so your routines can use your AI plans too.`
+      },
+      plan_paused: {
+        chat: plan => `You paused ${plan}, so another model answered. Turn it back on with one click.`,
+        routine: plan => `You paused ${plan}, so a scheduled routine couldn’t use it. Turn it back on with one click.`
+      }
+    },
+    allow: 'Allow & Continue',
+    notNow: 'Not now',
+    allowing: 'Allowing…',
+    allowed: {
+      all: () => 'Allowed. Your assistants can use your AI plans now.',
+      scheduled: () => 'Allowed. Your routines can use your AI plans now.',
+      plan_paused: plan => `${plan} is back on.`
+    },
+    failed: 'Couldn’t reach Atum — try again.',
+    tryAgain: 'Try again'
+  },
+  fallback: {
+    allowOnce: 'Allow once',
+    allowing: 'Allowing…',
+    allowed: 'Allowed',
+    failed: 'Couldn’t reach Atum — try again.'
+  },
+  picker: {
+    problem: {
+      revoked: () => 'Your AI plans are turned off for your assistants.',
+      plan_paused: plan => `${plan} is paused for your assistants.`,
+      unavailable: plan => `Couldn’t confirm ${plan} is allowed yet.`
+    },
+    allowAndUse: model => `Allow & use ${model}`,
+    allowing: 'Allowing…',
+    allowed: model => `Allowed. Your assistant uses ${model} now.`,
+    failed: 'Couldn’t reach Atum — try again.'
+  },
+  settings: {
+    title: 'Let assistants use your connected AI plans',
+    line: 'Across all your Macs and scheduled routines',
+    offLine: 'Off. Your assistants use Atum’s models instead.',
+    chatsOnlyLine: 'On for chats. Scheduled routines don’t use them yet.',
+    includeRoutines: 'Include routines',
+    checking: 'Checking…',
+    readFailed: 'Couldn’t check your AI plan settings.',
+    writeFailed: 'Couldn’t save that change. Try again.',
+    tryAgain: 'Try again',
+    saving: 'Saving…',
+    paused: plan => `${plan} is paused`,
+    resume: 'Resume'
+  }
+}
+
+const vi: WorkConsentWords = {
+  card: {
+    title: {
+      all: () => 'Cho phép dùng các gói AI của bạn?',
+      scheduled: () => 'Cho tác vụ định kỳ dùng gói AI của bạn?',
+      plan_paused: plan => `Dùng lại ${plan} cho trợ lý của bạn?`
+    },
+    body: {
+      all: {
+        chat: plan => `Một mô hình khác đã trả lời vì ${plan} chưa được cho phép. Cho phép một lần là từ nay mọi thứ tự chạy.`,
+        routine: plan => `Một tác vụ định kỳ đã thử dùng ${plan}. Cho phép một lần để trợ lý và tác vụ định kỳ tự chạy trên mọi máy Mac của bạn.`
+      },
+      scheduled: {
+        chat: plan => `Các cuộc trò chuyện của bạn đã dùng ${plan}. Cho phép một lần để tác vụ định kỳ cũng dùng được.`,
+        routine: plan => `Một tác vụ định kỳ đã thử dùng ${plan}. Cho phép một lần để tác vụ định kỳ cũng dùng được gói AI của bạn.`
+      },
+      plan_paused: {
+        chat: plan => `Bạn đã tạm dừng ${plan} nên một mô hình khác đã trả lời. Bật lại chỉ với một lần bấm.`,
+        routine: plan => `Bạn đã tạm dừng ${plan} nên tác vụ định kỳ chưa dùng được. Bật lại chỉ với một lần bấm.`
+      }
+    },
+    allow: 'Cho phép và tiếp tục',
+    notNow: 'Để sau',
+    allowing: 'Đang cho phép…',
+    allowed: {
+      all: () => 'Đã cho phép. Trợ lý của bạn giờ dùng được các gói AI.',
+      scheduled: () => 'Đã cho phép. Tác vụ định kỳ giờ dùng được các gói AI.',
+      plan_paused: plan => `Đã bật lại ${plan}.`
+    },
+    failed: 'Chưa kết nối được với Atum — hãy thử lại.',
+    tryAgain: 'Thử lại'
+  },
+  fallback: {
+    allowOnce: 'Cho phép một lần',
+    allowing: 'Đang cho phép…',
+    allowed: 'Đã cho phép',
+    failed: 'Chưa kết nối được với Atum — hãy thử lại.'
+  },
+  picker: {
+    problem: {
+      revoked: () => 'Các gói AI của bạn đang tắt với trợ lý.',
+      plan_paused: plan => `${plan} đang tạm dừng với trợ lý của bạn.`,
+      unavailable: plan => `Chưa xác nhận được ${plan} đã được cho phép.`
+    },
+    allowAndUse: model => `Cho phép và dùng ${model}`,
+    allowing: 'Đang cho phép…',
+    allowed: model => `Đã cho phép. Trợ lý của bạn giờ dùng ${model}.`,
+    failed: 'Chưa kết nối được với Atum — hãy thử lại.'
+  },
+  settings: {
+    title: 'Cho trợ lý dùng các gói AI đã kết nối',
+    line: 'Trên mọi máy Mac và tác vụ định kỳ của bạn',
+    offLine: 'Đang tắt. Trợ lý của bạn dùng mô hình của Atum.',
+    chatsOnlyLine: 'Đang bật cho trò chuyện. Tác vụ định kỳ chưa dùng.',
+    includeRoutines: 'Bật cho tác vụ định kỳ',
+    checking: 'Đang kiểm tra…',
+    readFailed: 'Chưa kiểm tra được cài đặt gói AI của bạn.',
+    writeFailed: 'Chưa lưu được thay đổi này. Hãy thử lại.',
+    tryAgain: 'Thử lại',
+    saving: 'Đang lưu…',
+    paused: plan => `${plan} đang tạm dừng`,
+    resume: 'Bật lại'
+  }
+}
+
+const ja: WorkConsentWords = {
+  card: {
+    title: {
+      all: () => 'AI プランの利用を許可しますか？',
+      scheduled: () => '定期ルーティンでも AI プランを使いますか？',
+      plan_paused: plan => `アシスタントで ${plan} をまた使いますか？`
+    },
+    body: {
+      all: {
+        chat: plan => `${plan} がまだ許可されていないため、別のモデルが回答しました。一度許可すれば、これからは自動で使えます。`,
+        routine: plan => `定期ルーティンが ${plan} を使おうとしました。一度許可すれば、すべての Mac でアシスタントとルーティンが自動で使えます。`
+      },
+      scheduled: {
+        chat: plan => `チャットではすでに ${plan} を使っています。一度許可すれば、定期ルーティンでも使えます。`,
+        routine: plan => `定期ルーティンが ${plan} を使おうとしました。一度許可すれば、ルーティンでも AI プランを使えます。`
+      },
+      plan_paused: {
+        chat: plan => `${plan} を一時停止しているため、別のモデルが回答しました。ワンクリックで再開できます。`,
+        routine: plan => `${plan} を一時停止しているため、定期ルーティンで使えませんでした。ワンクリックで再開できます。`
+      }
+    },
+    allow: '許可して続ける',
+    notNow: 'あとで',
+    allowing: '許可しています…',
+    allowed: {
+      all: () => '許可しました。アシスタントが AI プランを使えるようになりました。',
+      scheduled: () => '許可しました。ルーティンが AI プランを使えるようになりました。',
+      plan_paused: plan => `${plan} を再開しました。`
+    },
+    failed: 'Atum に接続できませんでした — もう一度お試しください。',
+    tryAgain: 'もう一度'
+  },
+  fallback: {
+    allowOnce: '一度だけ許可',
+    allowing: '許可しています…',
+    allowed: '許可しました',
+    failed: 'Atum に接続できませんでした — もう一度お試しください。'
+  },
+  picker: {
+    problem: {
+      revoked: () => 'アシスタントによる AI プランの利用はオフです。',
+      plan_paused: plan => `${plan} はアシスタント向けに一時停止中です。`,
+      unavailable: plan => `${plan} が許可されているか確認できませんでした。`
+    },
+    allowAndUse: model => `許可して ${model} を使う`,
+    allowing: '許可しています…',
+    allowed: model => `許可しました。アシスタントは ${model} を使います。`,
+    failed: 'Atum に接続できませんでした — もう一度お試しください。'
+  },
+  settings: {
+    title: 'アシスタントが接続済みの AI プランを使う',
+    line: 'すべての Mac と定期ルーティンで',
+    offLine: 'オフ。アシスタントは Atum のモデルを使います。',
+    chatsOnlyLine: 'チャットではオン。定期ルーティンではまだ使いません。',
+    includeRoutines: 'ルーティンでも使う',
+    checking: '確認しています…',
+    readFailed: 'AI プランの設定を確認できませんでした。',
+    writeFailed: '変更を保存できませんでした。もう一度お試しください。',
+    tryAgain: 'もう一度',
+    saving: '保存しています…',
+    paused: plan => `${plan} は一時停止中`,
+    resume: '再開'
+  }
+}
+
+const zh: WorkConsentWords = {
+  card: {
+    title: {
+      all: () => '允许使用你的 AI 方案吗？',
+      scheduled: () => '让定时任务也使用你的 AI 方案吗？',
+      plan_paused: plan => `让助理重新使用 ${plan} 吗？`
+    },
+    body: {
+      all: {
+        chat: plan => `由于 ${plan} 尚未获得允许，由其他模型回答了。允许一次，之后就会自动使用。`,
+        routine: plan => `一个定时任务尝试使用 ${plan}。允许一次，你所有 Mac 上的助理和定时任务都会自动使用。`
+      },
+      scheduled: {
+        chat: plan => `你的聊天已经在使用 ${plan}。允许一次，定时任务也能使用。`,
+        routine: plan => `一个定时任务尝试使用 ${plan}。允许一次，定时任务也能使用你的 AI 方案。`
+      },
+      plan_paused: {
+        chat: plan => `你已暂停 ${plan}，所以由其他模型回答了。点一下即可重新开启。`,
+        routine: plan => `你已暂停 ${plan}，所以定时任务无法使用它。点一下即可重新开启。`
+      }
+    },
+    allow: '允许并继续',
+    notNow: '以后再说',
+    allowing: '正在允许…',
+    allowed: {
+      all: () => '已允许。你的助理现在可以使用你的 AI 方案。',
+      scheduled: () => '已允许。定时任务现在可以使用你的 AI 方案。',
+      plan_paused: plan => `已重新开启 ${plan}。`
+    },
+    failed: '无法连接 Atum — 请重试。',
+    tryAgain: '重试'
+  },
+  fallback: {
+    allowOnce: '允许一次',
+    allowing: '正在允许…',
+    allowed: '已允许',
+    failed: '无法连接 Atum — 请重试。'
+  },
+  picker: {
+    problem: {
+      revoked: () => '你的 AI 方案已对助理关闭。',
+      plan_paused: plan => `${plan} 已对你的助理暂停。`,
+      unavailable: plan => `尚未确认 ${plan} 是否已获允许。`
+    },
+    allowAndUse: model => `允许并使用 ${model}`,
+    allowing: '正在允许…',
+    allowed: model => `已允许。你的助理现在使用 ${model}。`,
+    failed: '无法连接 Atum — 请重试。'
+  },
+  settings: {
+    title: '让助理使用你已连接的 AI 方案',
+    line: '适用于你所有的 Mac 和定时任务',
+    offLine: '已关闭。你的助理会改用 Atum 的模型。',
+    chatsOnlyLine: '聊天中已开启。定时任务暂未使用。',
+    includeRoutines: '包括定时任务',
+    checking: '正在检查…',
+    readFailed: '无法检查你的 AI 方案设置。',
+    writeFailed: '无法保存此更改，请重试。',
+    tryAgain: '重试',
+    saving: '正在保存…',
+    paused: plan => `${plan} 已暂停`,
+    resume: '恢复'
+  }
+}
+
+const zhHant: WorkConsentWords = {
+  card: {
+    title: {
+      all: () => '允許使用你的 AI 方案嗎？',
+      scheduled: () => '讓定時任務也使用你的 AI 方案嗎？',
+      plan_paused: plan => `讓助理重新使用 ${plan} 嗎？`
+    },
+    body: {
+      all: {
+        chat: plan => `由於 ${plan} 尚未獲得允許，由其他模型回答了。允許一次，之後就會自動使用。`,
+        routine: plan => `一個定時任務嘗試使用 ${plan}。允許一次，你所有 Mac 上的助理和定時任務都會自動使用。`
+      },
+      scheduled: {
+        chat: plan => `你的聊天已經在使用 ${plan}。允許一次，定時任務也能使用。`,
+        routine: plan => `一個定時任務嘗試使用 ${plan}。允許一次，定時任務也能使用你的 AI 方案。`
+      },
+      plan_paused: {
+        chat: plan => `你已暫停 ${plan}，所以由其他模型回答了。點一下即可重新開啟。`,
+        routine: plan => `你已暫停 ${plan}，所以定時任務無法使用它。點一下即可重新開啟。`
+      }
+    },
+    allow: '允許並繼續',
+    notNow: '之後再說',
+    allowing: '正在允許…',
+    allowed: {
+      all: () => '已允許。你的助理現在可以使用你的 AI 方案。',
+      scheduled: () => '已允許。定時任務現在可以使用你的 AI 方案。',
+      plan_paused: plan => `已重新開啟 ${plan}。`
+    },
+    failed: '無法連線 Atum — 請重試。',
+    tryAgain: '重試'
+  },
+  fallback: {
+    allowOnce: '允許一次',
+    allowing: '正在允許…',
+    allowed: '已允許',
+    failed: '無法連線 Atum — 請重試。'
+  },
+  picker: {
+    problem: {
+      revoked: () => '你的 AI 方案已對助理關閉。',
+      plan_paused: plan => `${plan} 已對你的助理暫停。`,
+      unavailable: plan => `尚未確認 ${plan} 是否已獲允許。`
+    },
+    allowAndUse: model => `允許並使用 ${model}`,
+    allowing: '正在允許…',
+    allowed: model => `已允許。你的助理現在使用 ${model}。`,
+    failed: '無法連線 Atum — 請重試。'
+  },
+  settings: {
+    title: '讓助理使用你已連線的 AI 方案',
+    line: '適用於你所有的 Mac 和定時任務',
+    offLine: '已關閉。你的助理會改用 Atum 的模型。',
+    chatsOnlyLine: '聊天中已開啟。定時任務暫未使用。',
+    includeRoutines: '包括定時任務',
+    checking: '正在檢查…',
+    readFailed: '無法檢查你的 AI 方案設定。',
+    writeFailed: '無法儲存此變更，請重試。',
+    tryAgain: '重試',
+    saving: '正在儲存…',
+    paused: plan => `${plan} 已暫停`,
+    resume: '恢復'
+  }
+}
+
+export const WORK_CONSENT_COPY: Record<Locale, WorkConsentWords> = { en, vi, ja, zh, 'zh-hant': zhHant }
+
+export function workConsentCopy(locale: Locale): WorkConsentWords {
+  return WORK_CONSENT_COPY[locale] ?? en
+}
+
+export function useWorkConsentCopy(): WorkConsentWords {
+  return workConsentCopy(useI18n().locale)
+}

@@ -69,6 +69,8 @@ export interface FirstRunConnectionsWords {
     thisMac: string
     /** The one summary line once the ask is answered. */
     connected(list: string): string
+    /** Under the ask while an AI plan is connected and the account's AI plans are not allowed yet: Sure allows them, once. */
+    aiPlans: string
   }
 }
 
@@ -111,7 +113,8 @@ const en: FirstRunConnectionsWords = {
     fullDisk: 'Allow Full Disk Access in System Settings',
     next: name => `${name} next`,
     thisMac: 'this Mac',
-    connected: list => `Connected ${list}`
+    connected: list => `Connected ${list}`,
+    aiPlans: 'Uses your AI plans on your Macs, routines included'
   }
 }
 
@@ -154,7 +157,8 @@ const vi: FirstRunConnectionsWords = {
     fullDisk: 'Cho phép Toàn quyền truy cập ổ đĩa trong Cài đặt',
     next: name => `Tiếp theo: ${name}`,
     thisMac: 'máy Mac này',
-    connected: list => `Đã kết nối ${list}`
+    connected: list => `Đã kết nối ${list}`,
+    aiPlans: 'Dùng gói AI trên các máy Mac, kể cả tác vụ định kỳ'
   }
 }
 
@@ -197,7 +201,8 @@ const ja: FirstRunConnectionsWords = {
     fullDisk: 'システム設定でフルディスクアクセスを許可',
     next: name => `次は${name}`,
     thisMac: 'この Mac',
-    connected: list => `${list}を接続しました`
+    connected: list => `${list}を接続しました`,
+    aiPlans: 'Mac で AI プランを使います（定期ルーティンも含む）'
   }
 }
 
@@ -240,7 +245,8 @@ const zh: FirstRunConnectionsWords = {
     fullDisk: '在系统设置中允许完全磁盘访问',
     next: name => `接下来：${name}`,
     thisMac: '这台 Mac',
-    connected: list => `已连接${list}`
+    connected: list => `已连接${list}`,
+    aiPlans: '在你的 Mac 上使用 AI 方案，包括定时任务'
   }
 }
 
@@ -283,7 +289,8 @@ const zhHant: FirstRunConnectionsWords = {
     fullDisk: '在系統設定中允許完整磁碟取用權限',
     next: name => `接下來：${name}`,
     thisMac: '這台 Mac',
-    connected: list => `已連線${list}`
+    connected: list => `已連線${list}`,
+    aiPlans: '在你的 Mac 上使用 AI 方案，包括定時任務'
   }
 }
 
