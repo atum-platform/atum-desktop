@@ -215,17 +215,18 @@ describe('matrixInvitePrivacy helper', () => {
     await expect(inFlight).rejects.toThrow('conflict')
     expect(privacy.snapshot(true)).toEqual({ mode: 'friend_bots_off', writable: true })
 
-    // Case 2: competing newer sync update arrives after a write settled (before its own echo).
+    // Case 2: competing newer external update arrives after a write settled (before its own echo).
     vi.restoreAllMocks()
     vi.spyOn(client, 'isInitialSyncComplete').mockReturnValue(true)
     await privacy.set({ identity: IDENTITY, mode: 'everyone' })
     expect(privacy.snapshot(true)).toEqual({ mode: 'everyone', writable: true })
 
+    server.records.set(`@alice:test:${MATRIX_INVITE_PRIVACY_ACCOUNT_DATA}`, { mode: 'contacts_only' })
     client.store.storeAccountDataEvents([
       new MatrixEvent({ type: MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, content: { mode: 'contacts_only' } })
     ])
     privacy.observed(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)
-    expect(privacy.snapshot(true)).toEqual({ mode: 'contacts_only', writable: true })
+    await vi.waitFor(() => expect(privacy.snapshot(true)).toEqual({ mode: 'contacts_only', writable: true }))
   })
 
   it('aborts a timed-out PUT on the wire so a subsequent retry cannot be overwritten by the late request', async () => {
@@ -347,6 +348,48 @@ describe('matrixInvitePrivacy helper', () => {
     get3.resolve({ mode: 'everyone' })
     await expect(save3).resolves.toBe('everyone')
     expect(privacy2.snapshot(true)).toEqual({ mode: 'everyone', writable: true })
+  })
+
+  it('keeps save #2 confirmed when save #1 delayed sync echo arrives after save #2 resolved, while accepting genuine external updates via direct GET', async () => {
+    const server = accountDataServer()
+    const client = await realClient(server.fetcher)
+    vi.spyOn(client, 'isInitialSyncComplete').mockReturnValue(true)
+
+    const changed = vi.fn()
+    const privacy = matrixInvitePrivacy(client, IDENTITY, () => true, changed)
+
+    // Save #1 (everyone) completes; its sync echo has not arrived yet.
+    await expect(privacy.set({ identity: IDENTITY, mode: 'everyone' })).resolves.toBe('everyone')
+
+    // Save #2 (contacts_only) completes and confirms on the homeserver.
+    await expect(privacy.set({ identity: IDENTITY, mode: 'contacts_only' })).resolves.toBe('contacts_only')
+    expect(server.records.get(`@alice:test:${MATRIX_INVITE_PRIVACY_ACCOUNT_DATA}`)).toEqual({ mode: 'contacts_only' })
+    expect(privacy.snapshot(true)).toEqual({ mode: 'contacts_only', writable: true })
+
+    // Delayed sync echo from Save #1 ('everyone') arrives *after* Save #2 already resolved.
+    const callsBeforeDelayedEcho = server.fetcher.mock.calls.length
+    client.store.storeAccountDataEvents([
+      new MatrixEvent({ type: MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, content: { mode: 'everyone' } })
+    ])
+    privacy.observed(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)
+
+    // Must not flicker back to 'everyone' even before reconcile GET finishes.
+    expect(privacy.snapshot(true)).toEqual({ mode: 'contacts_only', writable: true })
+
+    // Reconcile direct GET confirms the homeserver still holds 'contacts_only' -> stays 'contacts_only'.
+    await vi.waitFor(() => expect(server.fetcher).toHaveBeenCalledTimes(callsBeforeDelayedEcho + 1))
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(3))
+    expect(privacy.snapshot(true)).toEqual({ mode: 'contacts_only', writable: true })
+
+    // A genuine external update from another device writes 'friend_bots_off' to the homeserver
+    // and delivers its sync echo -> direct GET confirms 'friend_bots_off' and snapshot adopts it.
+    server.records.set(`@alice:test:${MATRIX_INVITE_PRIVACY_ACCOUNT_DATA}`, { mode: 'friend_bots_off' })
+    client.store.storeAccountDataEvents([
+      new MatrixEvent({ type: MATRIX_INVITE_PRIVACY_ACCOUNT_DATA, content: { mode: 'friend_bots_off' } })
+    ])
+    privacy.observed(MATRIX_INVITE_PRIVACY_ACCOUNT_DATA)
+
+    await vi.waitFor(() => expect(privacy.snapshot(true)).toEqual({ mode: 'friend_bots_off', writable: true }))
   })
 
   it('rejects stale account or device identity before performing any HTTP write', async () => {
