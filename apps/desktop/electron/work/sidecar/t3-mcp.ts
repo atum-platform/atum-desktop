@@ -14,6 +14,7 @@ const FIRST_LINK_RETRY_MS = 2 * 60_000
 const MAX_LINK_RETRY_MS = 30 * 60_000
 const TUNNEL_RETRY_DELAYS_MS = [500, 1_000, 2_000]
 const TUNNEL_UNAVAILABLE = new Set([502, 503, 504, 530])
+export const WORK_T3_MCP_SET_TIMEOUT_MS = 15_000
 
 interface Published {
   deviceServiceId: string
@@ -72,9 +73,17 @@ interface ActivePublication {
   epoch: number
 }
 
+interface InFlightRemoteSet {
+  accountKey: string
+  deviceServiceId: string
+  clearedAfterWithdraw: boolean
+  clearShell?: { deviceServiceId: string; call: DeviceCall }
+}
+
 export class WorkT3McpPublication {
   private running?: ActivePublication
   private readonly active = new Set<ActivePublication>()
+  private readonly inFlightRemoteSets = new Set<InFlightRemoteSet>()
   private readonly queued = new Map<string, { target: PublicationTarget; done: Promise<void> }>()
   private clearing?: Promise<void>
   private checked?: { accountKey: string; workOrigin: string }
@@ -434,15 +443,56 @@ export class WorkT3McpPublication {
     }
     if (acceptance !== 'accepted') {throw new Error('work_t3_mcp_probe_unavailable')}
 
-    const set = () => target.call('work_t3_mcp_set', { deviceServiceId, connectUrl, credential, expiresAt })
+    const runRemoteSet = async (): Promise<void> => {
+      const record: InFlightRemoteSet = {
+        accountKey,
+        deviceServiceId,
+        clearedAfterWithdraw: false
+      }
+      this.inFlightRemoteSets.add(record)
+
+      const remotePromise = Promise.resolve().then(() =>
+        target.call('work_t3_mcp_set', { deviceServiceId, connectUrl, credential, expiresAt })
+      )
+
+      // Track the underlying remote `set` independently of our timeout wrapper: if a timed-out `set`
+      // settles AFTER `clear()` already withdrew the device, issue a trailing best-effort clear so
+      // remote state cannot stay published.
+      void remotePromise.then(
+        () => {
+          this.inFlightRemoteSets.delete(record)
+          if (record.clearedAfterWithdraw && record.clearShell) {
+            void Promise.resolve()
+              .then(() => record.clearShell!.call('work_t3_mcp_clear', { deviceServiceId: record.clearShell!.deviceServiceId }))
+              .catch(() => undefined)
+          }
+        },
+        () => {
+          this.inFlightRemoteSets.delete(record)
+        }
+      )
+
+      const timerAbort = new AbortController()
+      const timeout = delay(WORK_T3_MCP_SET_TIMEOUT_MS, undefined, { signal: timerAbort.signal }).then(() => {
+        throw new DOMException('work_t3_mcp_set_timeout', 'TimeoutError')
+      })
+
+      try {
+        await Promise.race([remotePromise, timeout])
+      } finally {
+        timerAbort.abort()
+        void timeout.catch(() => undefined)
+      }
+    }
+
     try {
-      await set()
+      await runRemoteSet()
     } catch (error) {
       const transient = error instanceof Error && 'status' in error
         ? typeof error.status === 'number' && error.status >= 500 && error.status < 600
         : error instanceof TypeError || (error instanceof DOMException && error.name === 'TimeoutError')
       if (!transient || !current()) {throw error}
-      await set()
+      await runRemoteSet()
     }
     // If stop()/resetBackoff()/clear() superseded this run while `work_t3_mcp_set` was in flight,
     // never promote `state.pending` into `published` (so `isPublished()` stays false while `clear()`
@@ -528,6 +578,20 @@ export class WorkT3McpPublication {
     const done = (async () => {
       await previous?.catch(() => undefined)
       await Promise.allSettled(matchingActive.map(entry => entry.done))
+
+      // Any remote `work_t3_mcp_set` still pending after active publications settled (e.g. timed
+      // out earlier) must trigger a trailing best-effort `work_t3_mcp_clear` if it subsequently
+      // resolves and commits on the server.
+      for (const record of this.inFlightRemoteSets) {
+        if (record.accountKey === target.accountKey &&
+            (!options.revokedDeviceServiceId || record.deviceServiceId === options.revokedDeviceServiceId)) {
+          record.clearedAfterWithdraw = true
+          if (options.shell) {
+            record.clearShell = options.shell
+          }
+        }
+      }
+
       await this.withdraw(target, options)
     })()
     this.clearing = done

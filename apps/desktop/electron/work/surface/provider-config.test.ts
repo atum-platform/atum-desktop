@@ -387,3 +387,78 @@ it('R3 P1-3: 4.75 s owner pairing followed by a 650 ms cookie-backed request suc
     vi.useRealTimers()
   }
 })
+
+it('R4 P1-3: composes explicit caller abort with the fresh 5 s post-pairing timeout so aborting during cookie retry aborts immediately', async () => {
+  vi.useFakeTimers()
+  try {
+    const origin = 'http://127.0.0.1:8140'
+    let cookieRequestStarted = false
+    let cookieRetryAborted = false
+    const caller = new AbortController()
+
+    const directFetch = vi.fn<typeof fetch>(async input => {
+      const url = new URL(String(input))
+      if (url.pathname === '/api/connect/link-state') {
+        return Response.json({ linked: false, linkableHere: false })
+      }
+
+      return new Response(null, { status: 403 })
+    })
+
+    const ownerFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input))
+
+      if (url.pathname === '/api/connect/link-state') {
+        cookieRequestStarted = true
+
+        return new Promise<Response>((_resolve, reject) => {
+          if (init?.signal?.aborted) {
+            cookieRetryAborted = true
+
+            return reject(init.signal.reason)
+          }
+          init?.signal?.addEventListener('abort', () => {
+            cookieRetryAborted = true
+            reject(init.signal?.reason)
+          }, { once: true })
+        })
+      }
+
+      return new Response(null, { status: 404 })
+    })
+
+    const onNeedsOwnerPairing = vi.fn(
+      () => new Promise<void>(resolve => { setTimeout(resolve, 4_750) })
+    )
+    const loopbackFetch = createWorkLoopbackFetch(
+      origin,
+      ownerFetch,
+      () => 'loopback-hmac-token',
+      directFetch,
+      onNeedsOwnerPairing
+    )
+
+    const linking = ensureConnectMcpUrl({
+      origin,
+      ownerFetch: loopbackFetch,
+      relayFetch: vi.fn(),
+      assertion: async () => 'relay-assertion',
+      current: () => true,
+      signal: caller.signal,
+      disconnect: vi.fn(async () => undefined),
+      canLink: () => true,
+      rememberLink: vi.fn()
+    })
+
+    await vi.advanceTimersByTimeAsync(4_750)
+    await vi.waitFor(() => expect(cookieRequestStarted).toBe(true))
+
+    const abortError = new Error('caller_cancelled_during_cookie_retry')
+    caller.abort(abortError)
+
+    await expect(linking).rejects.toThrow('caller_cancelled_during_cookie_retry')
+    expect(cookieRetryAborted).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
+})

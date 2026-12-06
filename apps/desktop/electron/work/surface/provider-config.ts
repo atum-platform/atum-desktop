@@ -21,6 +21,18 @@ export const WORK_PROVIDER_REFRESH = {
 
 const LOOPBACK_ORIGIN_RE = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/u
 const LOOPBACK_BOOTSTRAP_HTTP_PATHS = new Set(['/api/connect/link-state', '/api/auth/sessions'])
+const loopbackCallerSignals = new WeakMap<AbortSignal, AbortSignal>()
+
+/**
+ * Combine a caller cancellation signal with a per-attempt timeout while remembering the caller
+ * signal separately so a post-pairing retry can issue a fresh 5 s timeout without dropping caller abort.
+ */
+export function withLoopbackTimeout(callerSignal: AbortSignal, timeoutMs: number): AbortSignal {
+  const combined = AbortSignal.any([callerSignal, AbortSignal.timeout(timeoutMs)])
+  loopbackCallerSignals.set(combined, callerSignal)
+
+  return combined
+}
 
 export function isLoopbackWorkOrigin(origin: string): boolean {
   return LOOPBACK_ORIGIN_RE.test(origin)
@@ -214,17 +226,26 @@ export function createWorkLoopbackFetch(
       await onNeedsOwnerPairing?.()
 
       const priorSignal = init?.signal
-
-      if (
+      const isTimeoutAbort = Boolean(
         priorSignal?.aborted &&
-        (priorSignal.reason as { name?: string } | undefined)?.name !== 'TimeoutError'
-      ) {
-        throw priorSignal.reason
+        (priorSignal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
+      )
+      const callerSignal = priorSignal
+        ? (loopbackCallerSignals.get(priorSignal) ?? (isTimeoutAbort ? undefined : priorSignal))
+        : undefined
+
+      if (callerSignal?.aborted) {
+        throw callerSignal.reason
       }
 
       // Owner pairing can take up to 20 s, consuming most or all of the pre-pairing 5 s deadline.
-      // Always give the post-pairing cookie-backed retry a brand-new 5 s timeout signal.
-      return ownerFetch(input, { ...init, signal: AbortSignal.timeout(5_000) })
+      // Compose any explicit caller cancellation signal with a brand-new 5 s timeout for the retry.
+      const retryTimeout = AbortSignal.timeout(5_000)
+      const freshSignal = callerSignal
+        ? AbortSignal.any([callerSignal, retryTimeout])
+        : retryTimeout
+
+      return ownerFetch(input, { ...init, signal: freshSignal })
     }
 
     return ownerFetch(input, init)
