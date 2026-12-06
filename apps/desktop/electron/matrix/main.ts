@@ -2112,7 +2112,6 @@ const googleAssistant = new MatrixGoogleAssistant({
 })
 
 let brainActive = false
-let brainOwner: string | null | undefined
 
 function googleConnectionOwner(): MatrixGoogleConnectionOwner | null {
   if (closing || !account || state.state !== 'ready') {
@@ -2164,23 +2163,17 @@ function googleFenceOwner(): MatrixGoogleFenceOwner | null {
   }
 }
 
-/** Main-owned account activation. A failed attempt waits for an explicit SDK retry. */
 function syncLocalBrain(identity: MatrixIdentity | null = state.identity, retry = false) {
   if (!localBrain || !account) {
     return
   }
 
   const owner = brainActive && !closing && identity ? account.appScope() : null
-  const key = owner ? `${owner.accountKey}:${owner.generation}` : null
-
-  if (!retry && key === brainOwner) {
-    return
-  }
-
-  brainOwner = key
   void localBrain
-    .activate(owner)
-    .then(() => googleFenceNotices?.reconcile().catch(error => googleFenceLog.failure(error)))
+    .syncAccount(owner, retry)
+    .then(activated => {
+      if (activated) { return googleFenceNotices?.reconcile().catch(error => googleFenceLog.failure(error)) }
+    })
     .catch(() => console.warn('[Matrix] local_brain_unavailable'))
 }
 
@@ -11165,7 +11158,6 @@ async function stopSdk() {
   ownerReaderTrustPoller.stop()
   signedOwnerReaders.clear()
   brainActive = false
-  brainOwner = null
   const brainStop = localBrain?.stop()
   profiles.stop()
   assistantNames.stop()
@@ -26814,7 +26806,6 @@ async function start() {
             declinedDevice = undefined
             const driveCleanup = drive?.disconnect().catch(() => console.warn('[Matrix] matrix_drive_cleanup_pending'))
             brainActive = false
-            brainOwner = null
             // Fence now; account.signOut below awaits the same shutdown through
             // stopSdk before completing the account transition.
             void localBrain?.stop().catch(() => console.warn('[Matrix] local_brain_cleanup_failed'))

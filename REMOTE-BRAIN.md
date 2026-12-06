@@ -1,11 +1,26 @@
 # Remote brain profile enrollment
 
 `python -m hermes_cli.remote_brain --home PROFILE --endpoint HTTPS_MCP_URL`
-installs the existing native MCP search/get_page tools before conversations start.
+installs the native `gbrain` MCP server with the read-only `search`, `query`,
+and `get_page` tools before conversations start.
 Use native interactive MCP login once, or supply a protected `--client-file`
 with client_id and client_secret for unattended machine authorization. The MCP
 SDK owns token acquisition and renewal. Credentials live in native protected
 storage and never in config.yaml. Repeat --home for additional profiles.
+
+Re-enrollment replaces the old Atum-managed `atum-brain` entry. An existing
+user-managed `gbrain` entry blocks enrollment. For an upgrade, sign in to
+`gbrain` through native MCP login or supply the protected `--client-file`
+again. OAuth state is scoped to the MCP server name.
+
+Desktop starts the local fallback only with `ATUM_LOCAL_BRAIN_ENABLED=1` or
+when the signed-in account's existing ledger contains a durable accepted
+ingestion record. Empty and fence-only ledgers leave the provider dormant.
+Google fence observations remain available for sign-out and can be reconciled
+if the local provider starts later.
+
+Slice 4 verification covered 368 Electron tests and 9 Hermes enrollment tests.
+The Mac mini's installed-app memory usage still needs a live measurement.
 
 Optional `--local-brain-root` installs an account-specific ingestion freeze. The
 native desktop supervisor rejects ingest, correction and new coverage writes;

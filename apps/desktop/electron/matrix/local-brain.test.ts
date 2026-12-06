@@ -11,9 +11,12 @@ import { MATRIX_LOCAL_BRAIN_METHODS, MatrixLocalBrain, type MatrixLocalBrainOwne
 
 const OWNER_A: MatrixLocalBrainOwner = { accountKey: 'a'.repeat(64), generation: 3 }
 const OWNER_B: MatrixLocalBrainOwner = { accountKey: 'b'.repeat(64), generation: 4 }
+const LOCAL_BRAIN_FORMAT_PREFIX = 'atum.local-brain.'
 const temporary: string[] = []
 
 afterEach(() => {
+  vi.unstubAllEnvs()
+
   for (const directory of temporary.splice(0)) {
     rmSync(directory, { force: true, recursive: true })
   }
@@ -72,7 +75,7 @@ function fixture(
   }))
   writeFileSync(join(resources, 'MANIFEST.json'), JSON.stringify({
     entry: 'src/cli.mjs',
-    format: 'atum.local-brain.package/1',
+    format: `${LOCAL_BRAIN_FORMAT_PREFIX}package/1`,
     gbrain: { bytes: bytes.length, sha256: digest },
     platform: platformKey()
   }))
@@ -180,6 +183,107 @@ function supervisor(input = fixture(), options: Partial<ConstructorParameters<ty
     ...options
   })
 }
+
+describe('Matrix main local brain account lifecycle', () => {
+  const genesis = { type: 'genesis', format: `${LOCAL_BRAIN_FORMAT_PREFIX}ledger/1`, contract: 'atum.awareness/1' }
+  const fence = { type: 'fence', since: 10 }
+  const accept = { type: 'accept', objectKey: 'accepted-object', evidenceId: 'accepted-evidence' }
+
+  function writeLedger(userData: string, records: object[], tail = '') {
+    const directory = join(userData, 'accounts', OWNER_A.accountKey, 'local-brain', 'ledger')
+    mkdirSync(directory, { recursive: true })
+
+    let previous = 'genesis'
+
+    const lines = records.map((record, index) => {
+      const line = JSON.stringify({ seq: index + 1, prev: previous, at: 10, ...record })
+      previous = createHash('sha256').update(line).digest('hex')
+
+      return `${line}\n`
+    })
+
+    writeFileSync(join(directory, 'ledger.jsonl'), lines.join('') + tail)
+  }
+
+  it.each([
+    { name: 'missing ledger', records: null },
+    { name: 'empty ledger', records: [] },
+    { name: 'genesis and fence', records: [genesis, fence] },
+    { name: 'policy records only', records: [genesis, fence, { type: 'withdraw' }, fence] },
+    { name: 'torn accept', records: [genesis, fence], tail: JSON.stringify(accept) },
+    { name: 'corrupt chain', records: [genesis, fence, { ...accept, prev: 'invalid' }] }
+  ])('keeps the default cloud account dormant with $name', async ({ records, tail }) => {
+    vi.stubEnv('ATUM_LOCAL_BRAIN_ENABLED', undefined)
+    const input = fixture()
+    const brain = supervisor(input)
+    const activate = vi.spyOn(brain, 'activate')
+
+    if (records) { writeLedger(input.userData, records, tail) }
+    await expect(brain.syncAccount(OWNER_A)).resolves.toBe(false)
+    expect(activate).not.toHaveBeenCalled()
+    expect(brain.ready(OWNER_A)).toBe(false)
+
+    if (!records) { expect(existsSync(input.userData)).toBe(false) }
+
+    await expect(brain.syncAccount(null)).resolves.toBe(false)
+    await expect(brain.stop()).resolves.toBeUndefined()
+    expect(brain.killNow()).toBe(0)
+  })
+
+  it.each([true, false])('activates and signs out cleanly with explicit opt-in = %s', async optedIn => {
+    vi.stubEnv('ATUM_LOCAL_BRAIN_ENABLED', optedIn ? '1' : undefined)
+    const input = fixture()
+    const brain = supervisor(input)
+    const activate = vi.spyOn(brain, 'activate')
+
+    if (!optedIn) { writeLedger(input.userData, [genesis, fence, accept]) }
+
+    try {
+      await expect(brain.syncAccount(OWNER_A)).resolves.toBe(true)
+      expect(activate).toHaveBeenCalledExactlyOnceWith(OWNER_A)
+      expect(brain.ready(OWNER_A)).toBe(true)
+      await expect(brain.syncAccount(OWNER_A)).resolves.toBe(false)
+      await expect(brain.syncAccount(null)).resolves.toBe(false)
+      expect(brain.ready(OWNER_A)).toBe(false)
+      await expect(brain.stop()).resolves.toBeUndefined()
+      expect(brain.killNow()).toBe(0)
+    } finally {
+      await brain.stop()
+    }
+  })
+
+  it('stops the outgoing provider when switching to a dormant account', async () => {
+    vi.stubEnv('ATUM_LOCAL_BRAIN_ENABLED', undefined)
+    const input = fixture()
+    const brain = supervisor(input)
+    const activate = vi.spyOn(brain, 'activate')
+    writeLedger(input.userData, [genesis, accept])
+
+    try {
+      await expect(brain.syncAccount(OWNER_A)).resolves.toBe(true)
+      await expect(brain.syncAccount(OWNER_B)).resolves.toBe(false)
+      expect(activate).toHaveBeenCalledExactlyOnceWith(OWNER_A)
+      expect(brain.ready(OWNER_A)).toBe(false)
+      expect(brain.ready(OWNER_B)).toBe(false)
+    } finally {
+      await brain.stop()
+    }
+  })
+
+  it('discards ledger admission superseded by sign-out', async () => {
+    vi.stubEnv('ATUM_LOCAL_BRAIN_ENABLED', undefined)
+    const input = fixture()
+    const brain = supervisor(input)
+    const activate = vi.spyOn(brain, 'activate')
+    writeLedger(input.userData, [genesis, accept])
+    const starting = brain.syncAccount(OWNER_A)
+    await Promise.resolve()
+    await brain.stop()
+
+    await expect(starting).resolves.toBe(false)
+    expect(activate).not.toHaveBeenCalled()
+  })
+})
 
 describe('MatrixLocalBrain', () => {
   it('freezes local ingestion after cloud enrollment but preserves reads and privacy withdrawals', async () => {
