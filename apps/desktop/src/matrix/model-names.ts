@@ -142,6 +142,25 @@ let account: string | null = null
 let agentNames = new Map<string, Map<MatrixModelId, string>>()
 /** This account's durable SWR model faces, hydrated on cold bind and wiped on sign-out / switch. */
 let agentFaces = new Map<string, AgentModelFaceSnapshot>()
+/** True once the current account's `agentFaces` map was stored in or hydrated from `localStorage`. */
+let bootstrapCachePersisted = false
+
+function syncBootstrapCacheFromStorage(): void {
+  if (!bootstrapCachePersisted) {
+    return
+  }
+
+  try {
+    const store = storage()
+
+    if (store && store.getItem(AGENT_MODEL_BOOTSTRAP_CACHE_KEY) === null) {
+      agentFaces = new Map()
+      bootstrapCachePersisted = false
+    }
+  } catch {
+    // Blocked storage: keep the in-memory session map intact.
+  }
+}
 
 function namesFrom(value: unknown): Map<MatrixModelId, string> {
   const names = new Map<MatrixModelId, string>()
@@ -248,7 +267,12 @@ function persistBootstrapCache(accountKey: string): void {
   }
 
   try {
-    storage()?.setItem(AGENT_MODEL_BOOTSTRAP_CACHE_KEY, JSON.stringify(payload))
+    const store = storage()
+
+    if (store) {
+      store.setItem(AGENT_MODEL_BOOTSTRAP_CACHE_KEY, JSON.stringify(payload))
+      bootstrapCachePersisted = true
+    }
   } catch {
     // Blocked or full storage: in-memory SWR still serves this session.
   }
@@ -283,6 +307,8 @@ function hydrateBootstrapCache(accountKey: string): void {
         agentFaces.set(agent, valid)
       }
     }
+
+    bootstrapCachePersisted = true
   } catch {
     removeKey(AGENT_MODEL_BOOTSTRAP_CACHE_KEY)
   }
@@ -308,6 +334,7 @@ export function bindModelNamesAccount(next: string | null): void {
   account = next
   agentNames = new Map()
   agentFaces = new Map()
+  bootstrapCachePersisted = false
 
   for (const key of LEGACY_KEYS) {
     removeKey(key)
@@ -387,6 +414,8 @@ export function lastAgentModelFace(agentPrincipal: string | undefined): AgentMod
     return undefined
   }
 
+  syncBootstrapCacheFromStorage()
+
   return agentFaces.get(agentPrincipal)
 }
 
@@ -398,6 +427,8 @@ export function keepAgentModelFace(
   if (!agentPrincipal || !account || !face) {
     return
   }
+
+  syncBootstrapCacheFromStorage()
 
   const candidate = parseFaceSnapshot({ ...face, confirmedAt: Date.now() })
 
@@ -429,6 +460,7 @@ export function keepAgentModelFace(
 /** Explicitly wipe the durable SWR model bootstrap cache (e.g. sign-out / account switch). */
 export function clearAgentModelBootstrapCache(): void {
   agentFaces = new Map()
+  bootstrapCachePersisted = false
   removeKey(AGENT_MODEL_BOOTSTRAP_CACHE_KEY)
 }
 
@@ -437,6 +469,8 @@ export function lastAgentModelLabel(agentPrincipal: string | undefined): string 
   if (!agentPrincipal || !account) {
     return undefined
   }
+
+  syncBootstrapCacheFromStorage()
 
   const faceLabel = agentFaces.get(agentPrincipal)?.displayName
 
@@ -472,4 +506,5 @@ export function resetModelNamesForTests(): void {
   account = null
   agentNames = new Map()
   agentFaces = new Map()
+  bootstrapCachePersisted = false
 }
