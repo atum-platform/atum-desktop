@@ -107,6 +107,9 @@ export interface MatrixDriveView {
    * the folder's name elsewhere; never an absolute path. Never sent back to main. */
   rootLocation?: string
   folderLabel?: string
+  /** Opaque name for the open folder, new whenever it changes. A drop or paste into the open folder
+   * sends back the one it saw, so main never writes into a folder the person has since left. */
+  folderId?: string
   canGoBack: boolean
   rows: MatrixDriveRow[]
   truncated: boolean
@@ -212,6 +215,13 @@ export interface MatrixDriveBridge {
   create?(entry: 'folder' | 'document', name: string): Promise<MatrixDriveView>
   /** Upload files… / Upload a folder… into the open folder, through main's own picker. */
   upload?(entry: 'files' | 'folder'): Promise<MatrixDriveView | { cancelled: true }>
+  /** Dropped or pasted bytes, named only by plain path segments under the open folder the window saw
+   * (`view.folderId`) or under one listed folder row (its opaque id). Main allocates names and never
+   * overwrites; no native path. */
+  uploadItems?(
+    items: MatrixDriveUploadItem[],
+    destination: { openFolderId: string } | { targetFolderId: string }
+  ): Promise<MatrixDriveView>
   taskStatus(roomId: string): Promise<{ state: 'ready' | 'unavailable' }>
   sendTask(input: MatrixDriveTaskInput): Promise<MatrixDriveTaskResult>
   /** Optional until the owned native import composition is present; absent hides its entry. */
@@ -219,6 +229,39 @@ export interface MatrixDriveBridge {
   importRun?(planId: string): Promise<MatrixDriveImportResult>
   importCancel?(planId: string): Promise<MatrixDriveImportResult>
   subscribe(listener: (view: MatrixDriveView) => void): () => void
+}
+
+/** One dropped or pasted file: its bytes and plain names from the drop's top (`['Photos', 'a.jpg']`). */
+export interface MatrixDriveUploadItem {
+  pathSegments: string[]
+  bytes: Uint8Array
+}
+
+/** One drop or paste, bounded the same way in the window and in main. */
+export const MATRIX_DRIVE_UPLOAD_LIMITS = {
+  items: 100,
+  depth: 10,
+  fileBytes: 50 * 1024 * 1024,
+  totalBytes: 100 * 1024 * 1024,
+  segmentLength: 200
+} as const
+
+/** One plain, NFC name a drop may write: no separators, dot names, hidden names or control characters. */
+export function validDriveUploadSegment(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= MATRIX_DRIVE_UPLOAD_LIMITS.segmentLength &&
+    new TextEncoder().encode(value).length <= 255 &&
+    value.trim() === value &&
+    value.normalize('NFC') === value &&
+    !value.startsWith('.') &&
+    ![...value].some(char => {
+      const code = char.charCodeAt(0)
+
+      return char === '/' || char === '\\' || char === ':' || code < 0x20 || code === 0x7f
+    })
+  )
 }
 
 export const MATRIX_DRIVE_IPC = {

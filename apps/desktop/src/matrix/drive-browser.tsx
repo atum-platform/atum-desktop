@@ -44,7 +44,12 @@ export interface MatrixDriveViewProps {
   onNavigate(direction: 'back' | 'forward'): void
   /** What an assistant may do with this item in the open chat, for its right-click menu. */
   itemActions?(row: MatrixDriveRow): MatrixDriveItemAction[]
+  /** The folder row files are being dragged over: dropped files go into it. */
+  dropTargetId?: string | null
 }
+
+/** A folder row under a drag of files: the selected fill with the focus ring, so where they land is plain. */
+export const DRIVE_DROP_TARGET_CLASS = 'bg-(--ak-fill-selected) shadow-[inset_0_0_0_2px_var(--ak-focus)]'
 
 export interface MatrixDriveBrowserProps extends MatrixDriveViewProps {
   layout: 'icon' | 'list'
@@ -252,7 +257,8 @@ export function MatrixDriveBrowser({
   onOpen,
   onQuickLook,
   onNavigate,
-  itemActions
+  itemActions,
+  dropTargetId
 }: MatrixDriveBrowserProps) {
   const copy = matrixDriveCopy[locale]
   const listRef = useRef<HTMLDivElement>(null)
@@ -325,6 +331,7 @@ export function MatrixDriveBrowser({
     const sync = driveItemSync(row, view)
     const badgeId = `${baseId}-${index}`
     const focusable = selectedIndex >= 0 ? selected : index === 0
+    const dropTarget = row.kind === 'folder' && row.id === dropTargetId
 
     const element =
       layout === 'icon' ? (
@@ -333,6 +340,7 @@ export function MatrixDriveBrowser({
           aria-label={row.name}
           aria-selected={selected}
           className="ak-focusable flex min-w-0 cursor-default flex-col items-center gap-(--ak-s1) rounded-(--ak-r-md) pb-(--ak-s1) select-none"
+          data-matrix-drive-drop-target={dropTarget ? '' : undefined}
           data-matrix-drive-item={row.id}
           data-matrix-drive-kind={row.kind}
           onClick={() => onSelect(row.id)}
@@ -344,7 +352,8 @@ export function MatrixDriveBrowser({
           <span
             className={cn(
               'relative grid h-[4.75rem] w-[5.5rem] place-items-center rounded-(--ak-r-md)',
-              selected && 'bg-(--ak-fill-selected)'
+              selected && 'bg-(--ak-fill-selected)',
+              dropTarget && DRIVE_DROP_TARGET_CLASS
             )}
           >
             <ConsumerFileGlyph isDirectory={row.kind === 'folder'} name={row.name} />
@@ -376,8 +385,10 @@ export function MatrixDriveBrowser({
             'ak-focusable grid h-7 cursor-default items-center gap-(--ak-s3) rounded-(--ak-r-sm) px-(--ak-s2) [font:var(--ak-t-body)] select-none',
             LIST_COLUMNS,
             // The kit's selected row: the selected fill and strong words, never a colour.
-            selected && 'bg-(--ak-fill-selected)'
+            selected && 'bg-(--ak-fill-selected)',
+            dropTarget && DRIVE_DROP_TARGET_CLASS
           )}
+          data-matrix-drive-drop-target={dropTarget ? '' : undefined}
           data-matrix-drive-item={row.id}
           data-matrix-drive-kind={row.kind}
           onClick={() => onSelect(row.id)}

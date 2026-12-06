@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import type { MatrixDriveRow } from '../../shared/matrix-drive'
 
 import {
+  DRIVE_DROP_TARGET_CLASS,
   driveCommandKey,
   DriveItemMenu,
   DriveSyncBadge,
@@ -56,7 +57,8 @@ export function MatrixDriveColumns({
   onQuickLook,
   onNavigate,
   onPick,
-  itemActions
+  itemActions,
+  dropTargetId
 }: MatrixDriveColumnsProps) {
   const copy = matrixDriveCopy[locale]
   const scroller = useRef<HTMLDivElement>(null)
@@ -156,6 +158,8 @@ export function MatrixDriveColumns({
     const sync = column.live ? driveItemSync(item, view) : null
     const badgeId = `${baseId}-${index}-${at}`
     const tabbable = tabStop[0] === index && tabStop[1] === at
+    // Only the open folder's own rows carry ids main can resolve: a drop elsewhere lands in the open folder.
+    const dropTarget = column.live && item.kind === 'folder' && item.id === dropTargetId
 
     const pick = () => {
       if (column.live && (item.kind === 'file' || !column.path)) {
@@ -172,9 +176,11 @@ export function MatrixDriveColumns({
         aria-selected={isSelected}
         className={cn(
           'ak-focusable flex h-7 shrink-0 cursor-default items-center gap-(--ak-s2) rounded-(--ak-r-sm) px-(--ak-s2) [font:var(--ak-t-body)] text-(--ak-ink) select-none',
-          active ? 'bg-(--ak-fill-selected)' : isSelected && 'bg-(--ak-fill-quiet)'
+          active ? 'bg-(--ak-fill-selected)' : isSelected && 'bg-(--ak-fill-quiet)',
+          dropTarget && DRIVE_DROP_TARGET_CLASS
         )}
         data-matrix-drive-column-active={active ? '' : undefined}
+        data-matrix-drive-drop-target={dropTarget ? '' : undefined}
         data-matrix-drive-item={column.live ? item.id : undefined}
         data-matrix-drive-kind={item.kind}
         key={`${item.kind}:${item.name}`}

@@ -252,3 +252,86 @@ it('folder panel Share: no path or id from the window; main resolves the open fo
 
   expect(drive.share).toHaveBeenCalledOnce()
 })
+
+it('drop and paste: only plain name segments and bytes, bounded, into the open folder or one opaque folder id', async () => {
+  let handler!: (event: IpcMainInvokeEvent, value: unknown) => Promise<unknown>
+  const ipc = { handle: vi.fn((_channel, callback) => (handler = callback)) }
+  const drive = { uploadItems: vi.fn() }
+  const requireUi = vi.fn()
+  registerMatrixDriveIpc(ipc, drive as unknown as MatrixDrive, requireUi)
+  const event = {} as IpcMainInvokeEvent
+  const targetFolderId = '00000000-0000-4000-8000-11e594f48195'
+  const openFolderId = '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b'
+  const bytes = new Uint8Array([1, 2, 3])
+  const file = { pathSegments: ['Pasted image.png'], bytes }
+  const nested = { pathSegments: ['Trip', 'Day 1', 'Ảnh.jpg'], bytes }
+
+  await handler(event, { kind: 'uploadItems', items: [file, nested], openFolderId })
+  await handler(event, { kind: 'uploadItems', items: [file], targetFolderId })
+  // Main's own Buffer is a Uint8Array too.
+  await handler(event, { kind: 'uploadItems', items: [{ pathSegments: ['a.txt'], bytes: Buffer.from('a') }], openFolderId })
+  expect(drive.uploadItems.mock.calls).toEqual([
+    [[file, nested], { openFolderId }],
+    [[file], { targetFolderId }],
+    [[{ pathSegments: ['a.txt'], bytes: Buffer.from('a') }], { openFolderId }]
+  ])
+
+  const item = (pathSegments: unknown, value: unknown = bytes) => ({ kind: 'uploadItems', items: [{ pathSegments, bytes: value }], openFolderId })
+  // Holes in a sparse array are refused, never skipped by an iterator.
+  const sparseItems: unknown[] = new Array(3)
+  sparseItems[0] = file
+  sparseItems[2] = nested
+  const sparseSegments: unknown[] = new Array(3)
+  sparseSegments[0] = 'Trip'
+  sparseSegments[2] = 'a.jpg'
+
+  for (const invalid of [
+    item(['..']), item(['.']), item(['Trip', '..', 'x']), item(['.ssh', 'id']), item(['.DS_Store']),
+    item(['a/b']), item(['a\\b']), item(['a:b']), item(['a\u0000b']), item(['a\u0007b']), item(['a\u007fb']),
+    item(['']), item([]), item(' padded'), item([' padded']), item(['x'.repeat(201)]), item(['é.txt']),
+    item(['/etc/passwd']), item(['ok.txt'], 'not bytes'), item(['ok.txt'], [1, 2]), item(['ok.txt'], new ArrayBuffer(3)),
+    item(Array.from({ length: 11 }, (_, index) => `d${index}`)),
+    { kind: 'uploadItems', items: [{ pathSegments: ['R', 'x'], bytes }, { pathSegments: ['R', 'x', 'y'], bytes }], openFolderId },
+    { kind: 'uploadItems', items: [], openFolderId }, { kind: 'uploadItems', items: 'x', openFolderId }, { kind: 'uploadItems', openFolderId },
+    { kind: 'uploadItems', items: [{ ...file, path: '/etc/passwd' }], openFolderId },
+    { kind: 'uploadItems', items: [file], openFolderId, path: '/tmp' },
+    { kind: 'uploadItems', items: sparseItems, openFolderId },
+    { kind: 'uploadItems', items: new Array(2), openFolderId },
+    item(sparseSegments),
+    item(new Array(1)),
+    // A destination is always named: the open folder the window saw, or one folder row; never both.
+    { kind: 'uploadItems', items: [file] },
+    { kind: 'uploadItems', items: [file], openFolderId, targetFolderId },
+    { kind: 'uploadItems', items: [file], targetFolderId: '../outside' },
+    { kind: 'uploadItems', items: [file], targetFolderId: '/synthetic/Desktop' },
+    { kind: 'uploadItems', items: [file], targetFolderId: 7 },
+    { kind: 'uploadItems', items: [file], openFolderId: 7 },
+    // Strict UUIDs: 36 characters of hex and dashes in the wrong shape, or in capitals, are not ids.
+    { kind: 'uploadItems', items: [file], targetFolderId: '------------------------------------' },
+    { kind: 'uploadItems', items: [file], targetFolderId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+    { kind: 'uploadItems', items: [file], targetFolderId: '0000000000000-4000-8000-11e594f48195' },
+    { kind: 'uploadItems', items: [file], targetFolderId: targetFolderId.toUpperCase() },
+    { kind: 'uploadItems', items: [file], openFolderId: openFolderId.replace(/-/gu, 'a') }
+  ]) {
+    await expect(handler(event, invalid)).rejects.toThrow('matrix_drive_request_invalid')
+  }
+
+  const big = new Uint8Array(50 * 1024 * 1024 + 1)
+  const half = new Uint8Array(40 * 1024 * 1024)
+
+  for (const tooMuch of [
+    { kind: 'uploadItems', items: Array.from({ length: 101 }, (_, index) => ({ pathSegments: [`f${index}.txt`], bytes })), openFolderId },
+    { kind: 'uploadItems', items: [{ pathSegments: ['big.bin'], bytes: big }], openFolderId },
+    { kind: 'uploadItems', items: [1, 2, 3].map(index => ({ pathSegments: [`h${index}.bin`], bytes: half })), openFolderId }
+  ]) {
+    await expect(handler(event, tooMuch)).rejects.toThrow('matrix_drive_upload_too_large')
+  }
+
+  expect(drive.uploadItems).toHaveBeenCalledTimes(3)
+
+  requireUi.mockImplementation(() => {
+    throw new Error('caller denied')
+  })
+  await expect(handler(event, { kind: 'uploadItems', items: [file], openFolderId })).rejects.toThrow('caller denied')
+  expect(drive.uploadItems).toHaveBeenCalledTimes(3)
+})
