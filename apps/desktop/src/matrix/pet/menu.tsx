@@ -3,12 +3,9 @@ import type { ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
 
-export interface PetAction {
-  id: string
-  label: string
-  disabled?: boolean
-  run(): void
-}
+import type { PetAction } from '../../../../../packages/atum-kit/pet/menu'
+
+export type { PetAction }
 
 interface PetMenuProps {
   actions: readonly PetAction[]

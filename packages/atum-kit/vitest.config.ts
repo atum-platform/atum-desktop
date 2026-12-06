@@ -3,6 +3,6 @@ import { defineConfig } from 'vitest/config'
 export default defineConfig({
   test: {
     environment: 'node',
-    include: ['test/**/*.test.ts', 'test/**/*.test.tsx']
+    include: ['pet/**/*.test.ts', 'pet/**/*.test.tsx', 'test/**/*.test.ts', 'test/**/*.test.tsx']
   }
 })
