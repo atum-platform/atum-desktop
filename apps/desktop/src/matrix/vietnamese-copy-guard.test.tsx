@@ -14,6 +14,7 @@ import type { MatrixAliasBridge } from '../../shared/matrix-aliases'
 import { NewAssistantButton, NewAssistantDialog } from './agent-roster'
 import { matrixAppCopy } from './app-copy'
 import { botCommsCopy } from './bot-comms-copy'
+import { invitePrivacyCopy, InvitePrivacySetting } from './invite-privacy-settings'
 import { mobileChatCopy, mobilePhoneCopy, mobileScreensCopy } from './mobile-copy'
 import { petCopy } from './pet-copy'
 import { scenarioSnapshot } from './playground/fixtures'
@@ -159,7 +160,8 @@ describe('the Vietnamese words', () => {
       phoneChat: mobileChatCopy.vi,
       phoneScreens: mobileScreensCopy.vi,
       richContent: richContentCopy('vi'),
-      botComms: botCommsCopy('vi')
+      botComms: botCommsCopy('vi'),
+      invitePrivacy: invitePrivacyCopy.vi
     }
 
     const found = Object.entries(sources).flatMap(([source, copy]) =>
@@ -205,5 +207,52 @@ describe('the Vietnamese words', () => {
     expect(within(screen.getByRole('dialog').querySelector<HTMLElement>('.atum-settings-panes')!).getByText('Ứng dụng')).toBeTruthy()
     expect(labels.filter((label, index) => labels.indexOf(label) !== index)).toEqual([])
     expect(denied(nav.textContent ?? '')).toEqual([])
+  })
+})
+
+describe('who can invite you, in every language', () => {
+  it('shows the Vietnamese picker, its help and the repair prompt with no English left behind', () => {
+    Object.defineProperty(window, 'atumMatrix', { configurable: true, value: { command: mock.fn() } })
+
+    const snapshot = {
+      ...scenarioSnapshot('chat'),
+      state: 'ready',
+      invitePrivacy: { mode: 'everyone', writable: true, invalid: true }
+    } as unknown as MatrixSnapshot
+
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale="vi">
+        <InvitePrivacySetting snapshot={snapshot} />
+      </I18nProvider>
+    )
+
+    expect(screen.getByRole('combobox', { name: 'Ai có thể mời bạn' })).toBeTruthy()
+    expect(screen.getByRole('alert').textContent).toBe(invitePrivacyCopy.vi.invalid)
+    const text = container.textContent ?? ''
+
+    expect(denied(text)).toEqual([])
+
+    for (const english of ['Who can invite', 'Choose', 'Everyone', 'invite']) {
+      expect(text).not.toContain(english)
+    }
+  })
+
+  it('writes every mode, its help and every notice in each locale, never left in English', () => {
+    const english = strings(invitePrivacyCopy.en).map(([, text]) => text)
+
+    for (const locale of ['vi', 'ja', 'zh', 'zh-hant'] as const) {
+      const said = strings(invitePrivacyCopy[locale])
+
+      expect(said.map(([path]) => path)).toEqual(strings(invitePrivacyCopy.en).map(([path]) => path))
+
+      for (const [path, text] of said) {
+        expect(text.trim().length, `${locale}.${path}`).toBeGreaterThan(0)
+        expect(english, `${locale}.${path}`).not.toContain(text)
+
+        if (locale !== 'vi') {
+          expect(text.replaceAll('Atum', ''), `${locale}.${path}`).not.toMatch(/[A-Za-z]{3,}/u)
+        }
+      }
+    }
   })
 })

@@ -222,40 +222,60 @@ function DisplaySetting({ snapshot, field }: { snapshot: MatrixSnapshot; field: 
   )
 }
 
-type SwitchField = 'notifications' | 'sound'
+type SwitchField = 'notifications' | 'sound' | 'notificationPreviews'
 
 const switchLabels: Record<Locale, Record<SwitchField, string>> = {
   en: {
     notifications: 'Notifications',
-    sound: 'Sounds'
+    sound: 'Sounds',
+    notificationPreviews: 'Show message previews'
   },
   vi: {
     notifications: 'Thông báo',
-    sound: 'Âm thanh'
+    sound: 'Âm thanh',
+    notificationPreviews: 'Hiện nội dung xem trước tin nhắn'
   },
   ja: {
     notifications: '通知',
-    sound: 'サウンド'
+    sound: 'サウンド',
+    notificationPreviews: 'メッセージのプレビューを表示'
   },
-  zh: { notifications: '通知', sound: '声音' },
-  'zh-hant': { notifications: '通知', sound: '聲音' }
+  zh: { notifications: '通知', sound: '声音', notificationPreviews: '显示消息预览' },
+  'zh-hant': { notifications: '通知', sound: '聲音', notificationPreviews: '顯示訊息預覽' }
 }
 
 const switchHelp: Record<Locale, Partial<Record<SwitchField, string>>> = {
-  en: { notifications: 'Messages, and when Atum finishes something or needs you' },
-  vi: { notifications: 'Tin nhắn, và khi Atum hoàn tất việc gì đó hoặc cần bạn' },
-  ja: { notifications: 'メッセージと、Atum が作業を終えたときやあなたを必要とするとき' },
-  zh: { notifications: '消息，以及 Atum 完成任务或需要你时' },
-  'zh-hant': { notifications: '訊息，以及 Atum 完成工作或需要你時' }
+  en: {
+    notifications: 'Messages, and when Atum finishes something or needs you',
+    notificationPreviews: 'Show message text in banners. When off, banners only say who sent it.'
+  },
+  vi: {
+    notifications: 'Tin nhắn, và khi Atum hoàn tất việc gì đó hoặc cần bạn',
+    notificationPreviews: 'Hiện nội dung tin nhắn trên biểu ngữ. Khi tắt, biểu ngữ chỉ cho biết ai đã gửi.'
+  },
+  ja: {
+    notifications: 'メッセージと、Atum が作業を終えたときやあなたを必要とするとき',
+    notificationPreviews: 'バナーにメッセージの本文を表示します。オフにすると、送信者だけが表示されます。'
+  },
+  zh: {
+    notifications: '消息，以及 Atum 完成任务或需要你时',
+    notificationPreviews: '在横幅中显示消息内容。关闭后，横幅只显示发送者。'
+  },
+  'zh-hant': {
+    notifications: '訊息，以及 Atum 完成工作或需要你時',
+    notificationPreviews: '在橫幅中顯示訊息內容。關閉後，橫幅只顯示傳送者。'
+  }
 }
 
-/** Notifications, sound and the composer's model choice start on (lineup, 2026-10-17). */
-const SWITCH_DEFAULT: Record<SwitchField, boolean> = { notifications: true, sound: true }
+/** Notifications, sound, message previews and the composer's model choice start on (lineup, 2026-10-17). */
+const SWITCH_DEFAULT: Record<SwitchField, boolean> = { notifications: true, sound: true, notificationPreviews: true }
 
-function SwitchSetting({ snapshot, field }: { snapshot: MatrixSnapshot; field: SwitchField }) {
+function SwitchSetting({ snapshot, field, blocked = false }: { snapshot: MatrixSnapshot; field: SwitchField; blocked?: boolean }) {
   const { locale } = useI18n()
   const label = switchLabels[locale][field]
-  const { change, copy, disabled, notice, readonly } = useMatrixDisplaySetting(snapshot, field)
+  const setting = useMatrixDisplaySetting(snapshot, field)
+  const { change, copy, notice, readonly } = setting
+  const disabled = setting.disabled || blocked
 
   return (
     <div className="atum-settings-item">
@@ -280,7 +300,10 @@ function SwitchSetting({ snapshot, field }: { snapshot: MatrixSnapshot; field: S
   )
 }
 
-/** Settings › General › Notifications: two switches, rows of the section's card. */
+/**
+ * Settings › Notifications: delivery, sound and message previews, rows of the section's card.
+ * Previews only matter while banners are on, so that switch rests disabled when Notifications is off.
+ */
 export function MatrixNotificationSettings({ snapshot }: { snapshot: MatrixSnapshot }) {
   if (!snapshot.identity) {
     return null
@@ -292,8 +315,9 @@ export function MatrixNotificationSettings({ snapshot }: { snapshot: MatrixSnaps
 
   return (
     <>
-      {(['notifications', 'sound'] as const).map(field => (
+      {(['notifications', 'sound', 'notificationPreviews'] as const).map(field => (
         <SwitchSetting
+          blocked={field === 'notificationPreviews' && snapshot.displayPreferences?.notifications?.value === false}
           field={field}
           key={`${snapshot.identity!.userId}:${snapshot.identity!.deviceId}:${field}`}
           snapshot={snapshot}

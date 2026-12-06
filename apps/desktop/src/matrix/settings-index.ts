@@ -167,6 +167,7 @@ export const SETTINGS_INVENTORY: readonly { control: string; section: SettingsSe
   // Privacy & security.
   { control: 'signed-in-devices', section: 'privacy' },
   { control: 'people-discovery', section: 'privacy' },
+  { control: 'invite-privacy', section: 'privacy' },
   { control: 'chats-stored', section: 'privacy' },
   { control: 'memory', section: 'privacy' },
   { control: 'activity', section: 'privacy' },
@@ -206,10 +207,10 @@ export const SETTINGS_WORK_LINKS = ['chat', 'appearance', 'keybindings', 'genera
 export const SETTINGS_SEARCH_ALIASES: Partial<Record<SettingsSectionId, { pane: MatrixSettingsPane; keywords: readonly string[] }>> = {
   general: { pane: 'versions', keywords: ['About', 'Version', 'Versions', 'Updates', 'Language'] },
   appearance: { pane: 'appearance', keywords: ['Theme', 'Dark mode', 'Light mode', 'Text size'] },
-  notifications: { pane: 'notifications', keywords: ['Quiet hours', 'Sound', 'Alerts'] },
+  notifications: { pane: 'notifications', keywords: ['Quiet hours', 'Sound', 'Alerts', 'Message previews'] },
   connections: { pane: 'aiPlans', keywords: ['Subscriptions', 'AI plans', 'Providers', 'Plans', 'Google', 'Apps'] },
   devices: { pane: 'yourMacs', keywords: ['Your Macs', 'Device', 'This Mac', 'Mac permissions', 'Keep awake'] },
-  privacy: { pane: 'privacy', keywords: ['Recovery key', 'Reporting', 'Blocked people', 'Location'] },
+  privacy: { pane: 'privacy', keywords: ['Recovery key', 'Reporting', 'Blocked people', 'Location', 'Invite privacy', 'Who can invite me', 'Invites'] },
   billing: { pane: 'billing', keywords: ['Protons', 'Wallet', 'Top up', 'Billing'] },
   chat: { pane: 'chat', keywords: ['Muted chats', 'Archived chats', 'Assistants'] },
   // Slice 3: the screen sections by what they hold, and Discover by its old name.

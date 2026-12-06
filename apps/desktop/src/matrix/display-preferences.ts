@@ -18,6 +18,7 @@ declare module 'matrix-js-sdk' {
     'io.atum.desktop.language': { version: 1; value: DesktopLocale; [key: string]: unknown }
     'io.atum.desktop.notifications': { version: 1; value: boolean; [key: string]: unknown }
     'io.atum.desktop.sound': { version: 1; value: boolean; [key: string]: unknown }
+    'io.atum.desktop.notification_previews': { version: 1; value: boolean; [key: string]: unknown }
     'io.atum.desktop.share_activity': { version: 1; value: boolean; [key: string]: unknown }
   }
 }
@@ -46,7 +47,8 @@ export function matrixDisplayPreferences(
   client: MatrixClient,
   identity: MatrixIdentity,
   active: () => boolean,
-  language: DesktopLocale = DEFAULT_DESKTOP_LOCALE
+  language: DesktopLocale = DEFAULT_DESKTOP_LOCALE,
+  liveSynced?: () => boolean
 ) {
   const confirmed: {
     appearance: MatrixAppearanceMode
@@ -54,6 +56,7 @@ export function matrixDisplayPreferences(
     language: DesktopLocale
     notifications: boolean
     sound: boolean
+    notificationPreviews: boolean
     shareActivity: boolean
   } = {
     appearance: 'system',
@@ -61,6 +64,8 @@ export function matrixDisplayPreferences(
     language,
     notifications: true,
     sound: true,
+    // Fail closed until initial sync confirms absence or a valid cached v1 record says true.
+    notificationPreviews: false,
     // Read receipts and typing are visible to other people unless the person opts out
     // Preserve user-visible identity, state and recovery behavior across connection changes.
     shareActivity: true
@@ -68,13 +73,16 @@ export function matrixDisplayPreferences(
 
   const busy = new Set<MatrixDisplayPreferenceChange['field']>()
 
-  function read(field: MatrixDisplayPreferenceChange['field'], ready: boolean) {
+  function read(field: MatrixDisplayPreferenceChange['field'], ready: boolean, serverSynced: boolean) {
     const raw = client.getAccountData(MATRIX_DISPLAY_EVENTS[field])?.getContent()
     const parsed = content(field, raw)
 
-    // Cached valid cosmetics can render before reconnect; only confirmed absence
-    // after initial sync resets defaults. Readiness still gates every write.
-    if (parsed || (ready && raw === undefined)) {
+    // Preview privacy fails closed on any present malformed or unsupported schema record;
+    // the on-by-default `true` is reserved strictly for a confirmed absent preference from
+    // a live non-cache homeserver sync (never cache-only PREPARED).
+    if (field === 'notificationPreviews' && raw !== undefined && !parsed) {
+      confirmed.notificationPreviews = false
+    } else if (parsed || (raw === undefined && (field === 'notificationPreviews' ? ready && serverSynced : ready))) {
       if (field === 'appearance') {
         confirmed.appearance = parsed
           ? (matrixDisplayPreferenceChange(field, parsed.value).value as MatrixAppearanceMode)
@@ -101,14 +109,15 @@ export function matrixDisplayPreferences(
   }
 
   return {
-    snapshot(ready: boolean): MatrixDisplayPreferences {
+    snapshot(ready: boolean, serverSynced = liveSynced ? liveSynced() : ready): MatrixDisplayPreferences {
       return {
-        appearance: read('appearance', ready),
-        textSize: read('textSize', ready),
-        language: read('language', ready),
-        notifications: read('notifications', ready),
-        sound: read('sound', ready),
-        shareActivity: read('shareActivity', ready)
+        appearance: read('appearance', ready, serverSynced),
+        textSize: read('textSize', ready, serverSynced),
+        language: read('language', ready, serverSynced),
+        notifications: read('notifications', ready, serverSynced),
+        sound: read('sound', ready, serverSynced),
+        notificationPreviews: read('notificationPreviews', ready, serverSynced),
+        shareActivity: read('shareActivity', ready, serverSynced)
       } as MatrixDisplayPreferences
     },
     async change(input: MatrixDisplayPreferenceChange & { identity: MatrixIdentity }) {

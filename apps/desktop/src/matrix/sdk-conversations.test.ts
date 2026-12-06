@@ -1157,7 +1157,13 @@ it('offers native notifications through the actual SDK session and push rules, n
   timeline(fresh)
   timeline(fresh)
   f.client.emit(MatrixEventEvent.Decrypted, fresh)
-  expect(notify).toHaveBeenCalledExactlyOnceWith({ roomId: '!other:test', eventId: '$fresh', sound: true })
+  expect(notify).toHaveBeenCalledExactlyOnceWith({
+    roomId: '!other:test',
+    eventId: '$fresh',
+    sound: true,
+    title: 'bob',
+    body: 'private text'
+  })
   const off = new MatrixEvent({ type: MATRIX_DISPLAY_EVENTS.notifications, content: { version: 1, value: false } })
   f.client.store.storeAccountDataEvents([off])
   f.client.emit(ClientEvent.AccountData, off, undefined)
@@ -1301,7 +1307,13 @@ it('round-trips room modes through SDK push rules and retires a legacy channel o
   timeline('$quiet-thread', { ...mention, 'm.relates_to': { rel_type: 'm.thread', event_id: '$thread' } })
   expect(notify).toHaveBeenCalledTimes(2)
   timeline('$all')
-  expect(notify).toHaveBeenLastCalledWith({ roomId: targetRoomId, eventId: '$all', sound: false })
+  expect(notify).toHaveBeenLastCalledWith({
+    roomId: targetRoomId,
+    eventId: '$all',
+    sound: false,
+    title: 'bob',
+    body: 'hello'
+  })
 
   // Restore Default in the other client removes the room rule. The synced tombstone
   // keeps legacy Off retired even though the aggregate account record still has it.

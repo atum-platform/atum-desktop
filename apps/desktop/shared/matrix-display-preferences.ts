@@ -9,6 +9,7 @@ export const MATRIX_DISPLAY_EVENTS = {
   language: 'io.atum.desktop.language',
   notifications: 'io.atum.desktop.notifications',
   sound: 'io.atum.desktop.sound',
+  notificationPreviews: 'io.atum.desktop.notification_previews',
   shareActivity: 'io.atum.desktop.share_activity'
 } as const
 
@@ -22,6 +23,8 @@ export interface MatrixDisplayPreferences {
   language?: { value: DesktopLocale; writable: boolean }
   notifications?: { value: boolean; writable: boolean }
   sound?: { value: boolean; writable: boolean }
+  /** Whether OS notification banners may include message text previews (default true). */
+  notificationPreviews?: { value: boolean; writable: boolean }
   /** Preserve user-visible identity, state and recovery behavior across connection changes. */
   shareActivity?: { value: boolean; writable: boolean }
 }
@@ -30,7 +33,7 @@ export type MatrixDisplayPreferenceChange =
   | { field: 'appearance'; value: MatrixAppearanceMode }
   | { field: 'textSize'; value: MatrixTextSize }
   | { field: 'language'; value: DesktopLocale }
-  | { field: 'notifications' | 'sound' | 'shareActivity'; value: boolean }
+  | { field: 'notifications' | 'sound' | 'notificationPreviews' | 'shareActivity'; value: boolean }
 
 export function matrixDisplayPreferenceChange(field: unknown, value: unknown): MatrixDisplayPreferenceChange {
   if (field === 'appearance' && (value === 'system' || value === 'light' || value === 'dark')) {
@@ -46,7 +49,7 @@ export function matrixDisplayPreferenceChange(field: unknown, value: unknown): M
   }
 
   if (
-    (field === 'notifications' || field === 'sound' || field === 'shareActivity') &&
+    (field === 'notifications' || field === 'sound' || field === 'notificationPreviews' || field === 'shareActivity') &&
     typeof value === 'boolean'
   ) {
     return { field, value }

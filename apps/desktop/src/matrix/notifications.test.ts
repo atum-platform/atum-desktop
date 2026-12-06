@@ -13,9 +13,10 @@ import { expect, it, vi } from 'vitest'
 
 import { MATRIX_COMPANY_CHANNEL_TYPE } from '../../shared/matrix-company-channel-room'
 import { MATRIX_COMPANY_PRIVATE_COS_STATE_EVENT } from '../../shared/matrix-company-private-cos-claim'
+import type { MatrixDisplayPreferences } from '../../shared/matrix-display-preferences'
 import { defaultMatrixNotificationPolicy } from '../../shared/matrix-notification-policy'
 
-import { watchMatrixNotifications } from './notifications'
+import { buildMatrixNotificationPreviewBody, watchMatrixNotifications } from './notifications'
 
 function fixture() {
   const client = createClient({ baseUrl: 'https://matrix.test', userId: '@alice:test' })
@@ -59,16 +60,16 @@ function fixture() {
   return { client, room, offer, watcher, event, timeline, ready: (value: boolean) => (ready = value) }
 }
 
-it('uses the actual SDK push processor, including mute and no-sound actions, without copying private message content', () => {
+it('uses the actual SDK push processor, including mute and no-sound actions, and fails closed without preview opt-in', () => {
   const f = fixture()
   f.timeline(f.event())
-  expect(f.offer).toHaveBeenCalledExactlyOnceWith({ roomId: '!room:test', eventId: '$fresh', sound: true })
+  expect(f.offer).toHaveBeenCalledExactlyOnceWith({ roomId: '!room:test', eventId: '$fresh', sound: true, title: 'bob' })
   f.client.pushRules!.global.override![0]!.actions = [PushRuleActionName.DontNotify]
   f.timeline(f.event('$muted'))
   expect(f.offer).toHaveBeenCalledOnce()
   f.client.pushRules!.global.override![0]!.actions = [PushRuleActionName.Notify]
   f.timeline(f.event('$silent'))
-  expect(f.offer).toHaveBeenLastCalledWith({ roomId: '!room:test', eventId: '$silent', sound: false })
+  expect(f.offer).toHaveBeenLastCalledWith({ roomId: '!room:test', eventId: '$silent', sound: false, title: 'bob' })
   f.watcher.stop()
 })
 
@@ -129,7 +130,12 @@ it('can only narrow an SDK delivery and leaves unread and highlight counts alone
   f.timeline(f.event('$mention', {}, {
     msgtype: 'm.text', body: 'Hello', 'm.mentions': { user_ids: ['@alice:test'] }
   }))
-  expect(f.offer).toHaveBeenCalledExactlyOnceWith({ roomId: f.room.roomId, eventId: '$mention', sound: false })
+  expect(f.offer).toHaveBeenCalledExactlyOnceWith({
+    roomId: f.room.roomId,
+    eventId: '$mention',
+    sound: false,
+    title: 'bob'
+  })
   expect(f.room.getUnreadNotificationCount(NotificationCountType.Total)).toBe(7)
   expect(f.room.getUnreadNotificationCount(NotificationCountType.Highlight)).toBe(2)
   watcher.stop()
@@ -193,7 +199,7 @@ it('finishes delayed live decryption once, never delayed history, and never revi
   f.client.emit(MatrixEventEvent.Decrypted, live)
   f.client.emit(MatrixEventEvent.Decrypted, live)
   f.timeline(live)
-  expect(f.offer).toHaveBeenCalledExactlyOnceWith({ roomId: '!room:test', eventId: '$live', sound: true })
+  expect(f.offer).toHaveBeenCalledExactlyOnceWith({ roomId: '!room:test', eventId: '$live', sound: true, title: 'bob' })
   const old = f.event('$old', { type: EventType.RoomMessageEncrypted })
   f.timeline(old, false)
   await decrypt(old)
@@ -204,4 +210,254 @@ it('finishes delayed live decryption once, never delayed history, and never revi
   await decrypt(stopped)
   f.client.emit(MatrixEventEvent.Decrypted, stopped)
   expect(f.offer).toHaveBeenCalledOnce()
+})
+
+it('populates rich title, subtitle, and sanitized preview body when previews are enabled, and omits subtitle for 1:1 DMs', () => {
+  const f = fixture()
+  f.watcher.stop()
+  const prefs: MatrixDisplayPreferences = {
+    appearance: { value: 'system', writable: true },
+    textSize: { value: 100, writable: true },
+    language: { value: 'en', writable: true },
+    notifications: { value: true, writable: true },
+    sound: { value: true, writable: true },
+    notificationPreviews: { value: true, writable: true }
+  }
+  f.room.currentState.setStateEvents([
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: '@alice:test',
+      sender: '@alice:test',
+      room_id: f.room.roomId,
+      content: { membership: 'join', displayname: 'Alice' }
+    }),
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: '@bob:test',
+      sender: '@bob:test',
+      room_id: f.room.roomId,
+      content: { membership: 'join', displayname: 'Bob\x00\nBuilder' }
+    }),
+    new MatrixEvent({
+      type: EventType.RoomName,
+      state_key: '',
+      sender: '@alice:test',
+      room_id: f.room.roomId,
+      content: { name: 'Design\tTeam' }
+    })
+  ])
+  f.room.name = 'Design\tTeam'
+
+  // 1:1 DM: title is sender name, no subtitle
+  const dmWatcher = watchMatrixNotifications(
+    f.client,
+    () => true,
+    f.offer,
+    undefined,
+    undefined,
+    { displayPreferences: () => prefs, directRooms: () => new Set([f.room.roomId]) }
+  )
+  f.timeline(f.event('$dm-1', {}, { msgtype: 'm.text', body: 'Hey\n\tthere\x07!' }))
+  expect(f.offer).toHaveBeenLastCalledWith({
+    roomId: '!room:test',
+    eventId: '$dm-1',
+    sound: true,
+    title: 'Bob Builder',
+    body: 'Hey there!'
+  })
+  dmWatcher.stop()
+
+  // Multi-person group: title is sender name, subtitle is distinct room name
+  f.room.currentState.setStateEvents([
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: '@carol:test',
+      sender: '@carol:test',
+      room_id: f.room.roomId,
+      content: { membership: 'join', displayname: 'Carol' }
+    })
+  ])
+  const groupWatcher = watchMatrixNotifications(
+    f.client,
+    () => true,
+    f.offer,
+    undefined,
+    undefined,
+    { displayPreferences: () => prefs, directRooms: () => new Set() }
+  )
+  f.timeline(f.event('$grp-1', {}, { msgtype: 'm.text', body: 'A'.repeat(300) }))
+  const lastCall = f.offer.mock.calls.at(-1)?.[0]
+  expect(lastCall).toMatchObject({
+    roomId: '!room:test',
+    eventId: '$grp-1',
+    sound: true,
+    title: 'Bob Builder',
+    subtitle: 'Design Team'
+  })
+  expect([...lastCall.body].length).toBeLessThanOrEqual(240)
+
+  // Localized attachment labels (English & Vietnamese)
+  f.timeline(f.event('$img-1', {}, { msgtype: 'm.image', body: 'secret-token.jpg', url: 'mxc://test/media1' }))
+  expect(f.offer).toHaveBeenLastCalledWith({
+    roomId: '!room:test',
+    eventId: '$img-1',
+    sound: true,
+    title: 'Bob Builder',
+    subtitle: 'Design Team',
+    body: 'Sent a photo'
+  })
+
+  prefs.language = { value: 'vi', writable: true }
+  f.timeline(f.event('$aud-1', {}, { msgtype: 'm.audio', body: 'voice.ogg', url: 'mxc://test/media2' }))
+  expect(f.offer).toHaveBeenLastCalledWith({
+    roomId: '!room:test',
+    eventId: '$aud-1',
+    sound: true,
+    title: 'Bob Builder',
+    subtitle: 'Design Team',
+    body: 'Đã gửi một tin nhắn thoại'
+  })
+
+  f.timeline(f.event('$file-1', {}, { msgtype: 'm.file', body: 'payroll.pdf', url: 'mxc://test/media3' }))
+  expect(f.offer).toHaveBeenLastCalledWith({
+    roomId: '!room:test',
+    eventId: '$file-1',
+    sound: true,
+    title: 'Bob Builder',
+    subtitle: 'Design Team',
+    body: 'Đã gửi một tệp'
+  })
+
+  // Preview opt-out omits body while keeping title/subtitle
+  prefs.notificationPreviews = { value: false, writable: true }
+  f.timeline(f.event('$no-preview', {}, { msgtype: 'm.text', body: 'Top secret message' }))
+  expect(f.offer).toHaveBeenLastCalledWith({
+    roomId: '!room:test',
+    eventId: '$no-preview',
+    sound: true,
+    title: 'Bob Builder',
+    subtitle: 'Design Team'
+  })
+  groupWatcher.stop()
+})
+
+it('fails closed on decryption failure, encrypted payloads, Private CoS rooms, and URLs with tokens', () => {
+  const f = fixture()
+  const prefs: MatrixDisplayPreferences = {
+    appearance: { value: 'system', writable: true },
+    textSize: { value: 100, writable: true },
+    language: { value: 'en', writable: true },
+    notifications: { value: true, writable: true },
+    sound: { value: true, writable: true },
+    notificationPreviews: { value: true, writable: true }
+  }
+
+  // Decryption failure returns undefined body
+  const failed = f.event('$utd', {}, { msgtype: 'm.text', body: 'Unable to decrypt' })
+  vi.spyOn(failed, 'isDecryptionFailure').mockReturnValue(true)
+  expect(buildMatrixNotificationPreviewBody(failed, { displayPreferences: prefs })).toBeUndefined()
+
+  // Raw m.room.encrypted event or ciphertext fields return undefined body
+  const encrypted = f.event('$enc', { type: EventType.RoomMessageEncrypted }, {
+    algorithm: 'm.megolm.v1.aes-sha2',
+    ciphertext: 'SECRET_CIPHERTEXT',
+    session_id: 'sess-1'
+  })
+  expect(buildMatrixNotificationPreviewBody(encrypted, { displayPreferences: prefs })).toBeUndefined()
+
+  const spoofedCipher = f.event('$spoof', {}, {
+    msgtype: 'm.text',
+    body: 'plain',
+    ciphertext: 'SECRET_CIPHERTEXT'
+  })
+  expect(buildMatrixNotificationPreviewBody(spoofedCipher, { displayPreferences: prefs })).toBeUndefined()
+
+  // Private CoS fails closed both in body builder and in live watcher
+  const plain = f.event('$cos', {}, { msgtype: 'm.text', body: 'Confidential executive note' })
+  expect(buildMatrixNotificationPreviewBody(plain, { displayPreferences: prefs, privateCos: true })).toBeUndefined()
+
+  f.watcher.stop()
+  const cosWatcher = watchMatrixNotifications(
+    f.client,
+    () => true,
+    f.offer,
+    undefined,
+    id => id === f.room.roomId,
+    { displayPreferences: () => prefs }
+  )
+  f.timeline(plain)
+  expect(f.offer).not.toHaveBeenCalled()
+  cosWatcher.stop()
+
+  // URLs with tokens, fragments, credentials, or mxc:// are redacted (including balanced/nested parens)
+  const withTokenUrl = f.event('$url', {}, {
+    msgtype: 'm.text',
+    body: 'Open https://app.atum.test/j#abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG or (see https://example.org/wiki/Foo_(bar_(baz))?token=secret123#frag). or mxc://srv/abc'
+  })
+  const preview = buildMatrixNotificationPreviewBody(withTokenUrl, { displayPreferences: prefs })
+  expect(preview).toBe('Open https://app.atum.test or (see https://example.org). or')
+  expect(preview).not.toContain('secret123')
+  expect(preview).not.toContain('#frag')
+  expect(preview).not.toContain('abcdefghijklmnopqrstuvwxyz')
+  expect(preview).not.toContain('mxc://')
+})
+
+it('applies URL redaction and safe-text sanitization to sender and room labels even when previews are off', () => {
+  const f = fixture()
+  f.watcher.stop()
+  const prefs: MatrixDisplayPreferences = {
+    appearance: { value: 'system', writable: true },
+    textSize: { value: 100, writable: true },
+    language: { value: 'en', writable: true },
+    notifications: { value: true, writable: true },
+    sound: { value: true, writable: true },
+    notificationPreviews: { value: false, writable: true }
+  }
+
+  f.room.currentState.setStateEvents([
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: '@alice:test',
+      sender: '@alice:test',
+      room_id: f.room.roomId,
+      content: { membership: 'join', displayname: 'Alice' }
+    }),
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: '@bob:test',
+      sender: '@bob:test',
+      room_id: f.room.roomId,
+      content: {
+        membership: 'join',
+        displayname: 'Bob https://example.org/wiki/Foo_(bar)?token=secret#frag \u202e'
+      }
+    }),
+    new MatrixEvent({
+      type: EventType.RoomMember,
+      state_key: '@carol:test',
+      sender: '@carol:test',
+      room_id: f.room.roomId,
+      content: { membership: 'join', displayname: 'Carol' }
+    })
+  ])
+  f.room.name = 'Room (https://example.org/wiki/A_(b_(c))?token=secret999) https://user:pass@127.0.0.1/join?k=1 mxc://srv/hidden'
+
+  const watcher = watchMatrixNotifications(
+    f.client,
+    () => true,
+    f.offer,
+    undefined,
+    undefined,
+    { displayPreferences: () => prefs, directRooms: () => new Set() }
+  )
+
+  f.timeline(f.event('$label-sanitize', {}, { msgtype: 'm.text', body: 'Private body omitted' }))
+  expect(f.offer).toHaveBeenCalledExactlyOnceWith({
+    roomId: '!room:test',
+    eventId: '$label-sanitize',
+    sound: true,
+    title: 'Bob https://example.org',
+    subtitle: 'Room (https://example.org) https://127.0.0.1'
+  })
+  watcher.stop()
 })

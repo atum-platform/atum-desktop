@@ -11536,7 +11536,14 @@ async function startHost(role: MatrixHostRole, options: { preserveRuntime?: bool
   if (role === 'human') {
     // The previous human's cosmetics must not cross the host transition. This
     // SDK's own cached account data supplies its choices when it publishes.
-    publish({ ...state, state: 'connecting', identity, displayPreferences: undefined, error: null })
+    publish({
+      ...state,
+      state: 'connecting',
+      identity,
+      displayPreferences: undefined,
+      invitePrivacy: undefined,
+      error: null
+    })
   }
 
   try {
@@ -26470,6 +26477,7 @@ async function start() {
 
         if (
           input.kind === 'displayPreference' ||
+          input.kind === 'setInvitePrivacy' ||
           input.kind === 'checkInsChange' ||
           input.kind === 'checkInsFeedback'
         ) {
