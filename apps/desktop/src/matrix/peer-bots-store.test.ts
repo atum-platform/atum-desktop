@@ -579,4 +579,66 @@ describe('peer-bots-store (MSG-SLICE-5)', () => {
       }
     }
   )
+
+  it.each(['propose', 'accept', 'revoke'] as const)(
+    'does not leave a loading sibling assistant stuck when %s fails with 503 disabled',
+    async action => {
+      let resolveSiblingList!: (response: MatrixPeerBotResponse) => void
+
+      const request = vi.fn<MatrixPeerBotBridge['request']>(async input => {
+        if (input.action === 'list') {
+          return new Promise<MatrixPeerBotResponse>(resolve => {
+            resolveSiblingList = resolve
+          })
+        }
+
+        return { ok: false, code: 'disabled' }
+      })
+
+      const bridge: MatrixPeerBotBridge = { request }
+      bindMatrixPeerBotsOwner(OWNER)
+
+      // Sibling assistant B starts loading its peer-bot list
+      const siblingLoad = loadMatrixPeerBots(SECOND_ASSISTANT_ID, bridge)
+      expect($matrixPeerBots.get().byAssistant[SECOND_ASSISTANT_ID]?.list).toEqual({ status: 'loading' })
+
+      // Assistant A's mutation returns 503 disabled
+      const mutationResult =
+        action === 'propose'
+          ? await proposeMatrixPeerBotRoom(
+              {
+                action: 'propose',
+                assistantId: ASSISTANT_ID,
+                requestId: 'req-503-sibling',
+                peerOwnerMxid: '@bob:atum.test',
+                peerAgentMxid: null,
+                dailyTurns: 20,
+                maxDepth: 3,
+                scope: null
+              },
+              bridge
+            )
+          : action === 'accept'
+            ? await acceptMatrixPeerBotRoom(
+                { action: 'accept', assistantId: ASSISTANT_ID, roomId: incomingPendingRoom.room, dailyTurns: 20 },
+                bridge
+              )
+            : await revokeMatrixPeerBotRoom(
+                { action: 'revoke', assistantId: ASSISTANT_ID, roomId: incomingPendingRoom.room, leaveRoom: true },
+                bridge
+              )
+
+      expect(mutationResult).toEqual({ ok: false, code: 'disabled' })
+      expect($matrixPeerBots.get().byAssistant[ASSISTANT_ID]?.list).toEqual({ status: 'disabled' })
+      // Sibling B transitions immediately to disabled instead of staying stuck in loading
+      expect($matrixPeerBots.get().byAssistant[SECOND_ASSISTANT_ID]?.list).toEqual({ status: 'disabled' })
+
+      // When sibling B's pre-503 in-flight list resolves late, it is discarded and sibling B remains disabled
+      resolveSiblingList({ ok: true, value: { kind: 'list', rooms: [incomingPendingRoom] } })
+      await siblingLoad
+
+      expect($matrixPeerBots.get().byAssistant[SECOND_ASSISTANT_ID]?.list).toEqual({ status: 'disabled' })
+      expect(findPendingPeerBotInvite(incomingPendingRoom.room)).toBeUndefined()
+    }
+  )
 })

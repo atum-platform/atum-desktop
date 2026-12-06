@@ -344,6 +344,39 @@ function loadingSiblingIds(generation: number, excludeAssistantId: string): stri
   return ids
 }
 
+function updateSliceAndDisableSiblings(
+  generation: number,
+  assistantId: string,
+  updater: (slice: AssistantPeerBotsSlice) => AssistantPeerBotsSlice
+): void {
+  const current = $matrixPeerBots.get()
+
+  if (current.generation !== generation) {
+    return
+  }
+
+  const nextByAssistant: Record<string, AssistantPeerBotsSlice> = {
+    ...current.byAssistant,
+    [assistantId]: updater(sliceFor(current, assistantId))
+  }
+
+  for (const [siblingId, siblingSlice] of Object.entries(current.byAssistant)) {
+    if (siblingId === assistantId) {
+      continue
+    }
+
+    nextByAssistant[siblingId] = {
+      ...siblingSlice,
+      list: { status: 'disabled' }
+    }
+  }
+
+  $matrixPeerBots.set({
+    ...current,
+    byAssistant: nextByAssistant
+  })
+}
+
 /** Loads `GET /api/matrix/v1/agents/[assistantId]/peer-bots` with explicit loading/ready/disabled/error states. */
 export async function loadMatrixPeerBots(
   assistantId: string,
@@ -557,11 +590,7 @@ export async function proposeMatrixPeerBotRoom(
     }
 
     if (!result.ok) {
-      if (result.code === 'disabled') {
-        bumpMutationEpoch()
-      }
-
-      updateSlice(generation, input.assistantId, slice => ({
+      const applyError = (slice: AssistantPeerBotsSlice): AssistantPeerBotsSlice => ({
         ...slice,
         ...(result.code === 'disabled' ? { list: { status: 'disabled' as const } } : {}),
         propose: {
@@ -569,7 +598,14 @@ export async function proposeMatrixPeerBotRoom(
           code: result.code,
           ...(result.retryAfterSeconds !== undefined ? { retryAfterSeconds: result.retryAfterSeconds } : {})
         }
-      }))
+      })
+
+      if (result.code === 'disabled') {
+        bumpMutationEpoch()
+        updateSliceAndDisableSiblings(generation, input.assistantId, applyError)
+      } else {
+        updateSlice(generation, input.assistantId, applyError)
+      }
 
       return result
     }
@@ -674,11 +710,7 @@ export async function acceptMatrixPeerBotRoom(
     }
 
     if (!result.ok) {
-      if (result.code === 'disabled') {
-        bumpMutationEpoch()
-      }
-
-      updateSlice(generation, input.assistantId, slice => ({
+      const applyError = (slice: AssistantPeerBotsSlice): AssistantPeerBotsSlice => ({
         ...slice,
         ...(result.code === 'disabled' ? { list: { status: 'disabled' as const } } : {}),
         roomActions: {
@@ -689,7 +721,14 @@ export async function acceptMatrixPeerBotRoom(
             ...(result.retryAfterSeconds !== undefined ? { retryAfterSeconds: result.retryAfterSeconds } : {})
           }
         }
-      }))
+      })
+
+      if (result.code === 'disabled') {
+        bumpMutationEpoch()
+        updateSliceAndDisableSiblings(generation, input.assistantId, applyError)
+      } else {
+        updateSlice(generation, input.assistantId, applyError)
+      }
 
       return result
     }
@@ -804,11 +843,7 @@ export async function revokeMatrixPeerBotRoom(
     }
 
     if (!result.ok) {
-      if (result.code === 'disabled') {
-        bumpMutationEpoch()
-      }
-
-      updateSlice(generation, input.assistantId, slice => ({
+      const applyError = (slice: AssistantPeerBotsSlice): AssistantPeerBotsSlice => ({
         ...slice,
         ...(result.code === 'disabled' ? { list: { status: 'disabled' as const } } : {}),
         roomActions: {
@@ -819,7 +854,14 @@ export async function revokeMatrixPeerBotRoom(
             ...(result.retryAfterSeconds !== undefined ? { retryAfterSeconds: result.retryAfterSeconds } : {})
           }
         }
-      }))
+      })
+
+      if (result.code === 'disabled') {
+        bumpMutationEpoch()
+        updateSliceAndDisableSiblings(generation, input.assistantId, applyError)
+      } else {
+        updateSlice(generation, input.assistantId, applyError)
+      }
 
       return result
     }
