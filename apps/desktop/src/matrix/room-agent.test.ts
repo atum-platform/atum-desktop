@@ -10,6 +10,8 @@ import {
   otherAgents,
   primaryAgent,
   roomAgentHermes,
+  roomAgentUserId,
+  roomRosterAgent,
   snapshotForRoom
 } from './room-agent'
 
@@ -214,5 +216,21 @@ describe('roomAgentHermes', () => {
     expect(roomAgentHermes({ agents, hermes: 'ready' }, {}, '@second:test')).toBe('running')
     expect(roomAgentHermes({ agents, hermes: 'ready' }, { agentPrincipal: 'gone' })).toBe('ready')
     expect(roomAgentHermes({ hermes: 'invalid' }, {}, '@second:test')).toBe('invalid')
+  })
+})
+
+describe("the user a room's agent types as", () => {
+  it("follows the room's own agent, else the singular assistant", () => {
+    const agents = [agent('default'), agent('luna', { answering: 'cloud' })]
+    const assistant = { userId: '@default:test', deviceId: 'A' }
+    expect(roomAgentUserId({ agents, assistant }, { agentPrincipal: 'luna' })).toBe('@luna:test')
+    expect(roomAgentUserId({ agents, assistant }, { agentPrincipal: 'default' })).toBe('@default:test')
+    expect(roomAgentUserId({ agents, assistant }, { agentPrincipal: 'gone' })).toBe('@default:test')
+    expect(roomAgentUserId({ agents, assistant }, {})).toBe('@default:test')
+    expect(roomAgentUserId({ assistant }, { agentPrincipal: 'luna' })).toBe('@default:test')
+    expect(roomAgentUserId({}, {})).toBeUndefined()
+    expect(roomRosterAgent({ agents }, { agentPrincipal: 'luna' })).toBe(agents[1])
+    expect(roomRosterAgent({ agents }, { agentPrincipal: 'gone' })).toBeUndefined()
+    expect(roomRosterAgent({ agents }, {})).toBeUndefined()
   })
 })

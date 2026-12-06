@@ -3370,6 +3370,69 @@ describe('isolated Matrix composition', () => {
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
   })
 
+  it('offers Stop while a cloud agent other than this Mac’s assistant types in its own chat', async () => {
+    const { emit, bridge } = fixture()
+    const cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const }))
+    bridge.cloudAgent = cloudAgent as unknown as MatrixUiBridge['cloudAgent']
+
+    const question = {
+      ...controlsState.messages[0]!,
+      id: '$luna-ask',
+      body: 'Plan the trip',
+      timestamp: Date.now()
+    }
+
+    // This Mac's singular assistant is @atum:test; the chat belongs to Luna, the cloud default agent.
+    const luna: MatrixSnapshot = {
+      ...controlsState,
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'luna' })),
+      messages: [question],
+      typing: [],
+      agents: [
+        {
+          principal: 'luna',
+          userId: '@luna:test',
+          name: 'Luna',
+          ready: false,
+          isDefault: true,
+          atumModel: true,
+          hermes: 'unavailable',
+          answering: 'cloud'
+        },
+        {
+          principal: 'atum-mac',
+          userId: '@atum:test',
+          name: 'Atum',
+          ready: true,
+          isDefault: false,
+          atumModel: true,
+          hermes: 'ready'
+        }
+      ]
+    }
+
+    emit(luna)
+    expect(await screen.findByText('Plan the trip')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+
+    // The singular assistant typing says nothing about Luna's turn.
+    emit({ ...luna, typing: ['@atum:test'] })
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+    expect(screen.getByRole('status', { name: 'Atum is typing…' })).toBeTruthy()
+    expect(screen.queryByRole('status', { name: /Luna/ })).toBeNull()
+
+    // Luna typing is Luna alone: this Mac's assistant is not added beside her.
+    emit({ ...luna, typing: ['@luna:test'] })
+    const stop = await screen.findByRole('button', { name: 'Stop' })
+    expect(screen.getByRole('status', { name: 'Luna is typing…' })).toBeTruthy()
+    expect(screen.queryByRole('status', { name: /Atum/ })).toBeNull()
+    expect(stop.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(stop)
+    await waitFor(() =>
+      expect(cloudAgent).toHaveBeenCalledWith({ action: 'stopTurn', roomId: '!assistant:test', eventId: '$luna-ask' })
+    )
+  })
+
   it('keeps the cloud Stop through a long turn after the typing signal expires, and lets it go when the answer lands', async () => {
     const { emit, bridge } = fixture()
     const cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const }))
