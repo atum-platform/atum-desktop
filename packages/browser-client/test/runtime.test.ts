@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import type { MatrixSnapshot } from '../../../apps/desktop/shared/matrix'
 import { serveMatrixSdk } from '../../../apps/desktop/src/matrix/sdk-host-serve'
-import { readableMessages, startBrowserRuntime } from '../src/runtime'
+import { assistantRoomMessages, readableMessages, startBrowserRuntime } from '../src/runtime'
 import type { BoundDevice } from '../src/session'
 
 it('runs browser room/recovery actions through the canonical serve/queue seam', async () => {
@@ -25,6 +25,11 @@ it('runs browser room/recovery actions through the canonical serve/queue seam', 
   expect(calls).toEqual([{ kind: 'select', roomId: '!encrypted:localhost' }, { kind: 'recoveryCreateKey' },
     { kind: 'ownerRecovery', command:{ kind: 'recoverySetUp', id: 'fixture-stage' } },
     { kind: 'ownerRecovery', command:{ kind: 'recoveryRestore', key: 'fixture-user-key' } }, { kind: 'recoveryDiscard' }])
+  calls.length = 0
+  await runtime.findAssistantRoom('@fixture:localhost', '@agent:localhost')
+  await runtime.sendAgentScreenContinuation('!agent:localhost', 'Done, carry on.', 'R'.repeat(43))
+  expect(calls).toEqual([{ kind: 'findAssistantRoom', ownerId: '@fixture:localhost', agentId: '@agent:localhost' },
+    { kind: 'sendAgentScreenContinuation', roomId: '!agent:localhost', body: 'Done, carry on.', transactionId: 'R'.repeat(43) }])
   expect(runtime).not.toHaveProperty('command')
   expect(runtime).not.toHaveProperty('verify')
   await runtime.stop()
@@ -41,4 +46,28 @@ it('displays only decrypted encrypted messages from a joined encrypted room', ()
   expect(readableMessages(snapshot)).toEqual([message])
   expect(readableMessages({ ...snapshot, rooms: [{ ...snapshot.rooms[0], encrypted: false }] })).toEqual([])
   expect(readableMessages({ ...snapshot, rooms: [{ ...snapshot.rooms[0], membership: 'invite' }] })).toEqual([])
+})
+
+it('reads the bound assistant room, plain (the default) or encrypted, and no other room', () => {
+  const message = { id: '$ask', sender: '@agent:localhost', body: 'Please sign in', timestamp: 1, own: false,
+    encrypted: false, decryptionFailed: false, pending: false, failed: false, attachment: false }
+  const plain: MatrixSnapshot = { identity: null, state: 'ready', error: null, roomId: '!agent:localhost',
+    rooms: [{ id: '!agent:localhost', name: 'Luna', encrypted: false, plainAgent: true, membership: 'join' }],
+    messages: [message, { ...message, id: '$failed', decryptionFailed: true }] }
+  // The encrypted-room reader alone never sees a plain assistant room's ask.
+  expect(readableMessages(plain)).toEqual([])
+  expect(assistantRoomMessages(plain, '!agent:localhost')).toEqual([message])
+  // Exact room only, and only while it is the open, joined room.
+  expect(assistantRoomMessages(plain, '!other:localhost')).toEqual([])
+  expect(assistantRoomMessages({ ...plain, roomId: '!other:localhost' }, '!agent:localhost')).toEqual([])
+  expect(assistantRoomMessages(plain, undefined)).toEqual([])
+  expect(assistantRoomMessages(undefined, '!agent:localhost')).toEqual([])
+  expect(assistantRoomMessages({ ...plain, rooms: [{ ...plain.rooms[0], membership: 'invite' }] }, '!agent:localhost')).toEqual([])
+  // A plain room that is not an agent room, or whose encryption answer is pending, yields nothing.
+  expect(assistantRoomMessages({ ...plain, rooms: [{ ...plain.rooms[0], plainAgent: false }] }, '!agent:localhost')).toEqual([])
+  expect(assistantRoomMessages({ ...plain, rooms: [{ ...plain.rooms[0], encrypted: true, encryptionPending: true }] }, '!agent:localhost')).toEqual([])
+  // An encrypted assistant room keeps the decrypted-encrypted-only rule.
+  const sealed = { ...message, id: '$sealed', encrypted: true }
+  expect(assistantRoomMessages({ ...plain, rooms: [{ ...plain.rooms[0], encrypted: true, plainAgent: false }], messages: [message, sealed] },
+    '!agent:localhost')).toEqual([sealed])
 })

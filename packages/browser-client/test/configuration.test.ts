@@ -37,3 +37,42 @@ describe('browser two-grant runtime configuration', () => {
     })
   })
 })
+
+describe('optional agent Screen route (/v1/display)', () => {
+  const origin = 'http://localhost:4317'
+  const proof = { issuer: 'https://mas.localhost/', baseUrl: 'http://localhost:8008', clientId: 'matrix-proof-client', redirectUri: `${origin}/callback`,
+    domain: { clientId: 'domain-proof-client', apiBaseUrl: 'http://localhost:3000' } }
+
+  it('stays absent unless configured', () => {
+    expect(runtimeConfiguration(launch, launchOrigin)).not.toHaveProperty('displayUrl')
+    expect(runtimeConfiguration(proof, origin)).not.toHaveProperty('displayUrl')
+  })
+
+  it('accepts a wss display URL in launch, and normalizes a device hub root like desktop', () => {
+    expect(runtimeConfiguration({ ...launch, displayUrl: 'wss://devices.atum.test/v1/display' }, launchOrigin).displayUrl).toBe('wss://devices.atum.test/v1/display')
+    expect(runtimeConfiguration({ ...launch, deviceHubUrl: 'wss://devices.atum.test/v1' }, launchOrigin).displayUrl).toBe('wss://devices.atum.test/v1/display')
+    expect(runtimeConfiguration({ ...launch, deviceHubUrl: 'wss://devices.atum.test/v1/', displayUrl: 'wss://devices.atum.test/v1/display' }, launchOrigin).displayUrl)
+      .toBe('wss://devices.atum.test/v1/display')
+  })
+
+  it('allows a loopback ws hub with a port only in proof mode', () => {
+    expect(runtimeConfiguration({ ...proof, deviceHubUrl: 'ws://127.0.0.1:8787/v1' }, origin).displayUrl).toBe('ws://127.0.0.1:8787/v1/display')
+    expect(runtimeConfiguration({ ...proof, displayUrl: 'ws://localhost:8787/v1/display' }, origin).displayUrl).toBe('ws://localhost:8787/v1/display')
+  })
+
+  it.each([
+    ['launch ws loopback', { ...launch, displayUrl: 'ws://127.0.0.1:8787/v1/display' }, launchOrigin],
+    ['proof ws remote host', { ...proof, displayUrl: 'ws://devices.atum.test/v1/display' }, origin],
+    ['proof ws loopback without port', { ...proof, displayUrl: 'ws://localhost/v1/display' }, origin],
+    ['https scheme', { ...launch, displayUrl: 'https://devices.atum.test/v1/display' }, launchOrigin],
+    ['other path', { ...launch, displayUrl: 'wss://devices.atum.test/v1/other' }, launchOrigin],
+    ['hub with display path', { ...launch, deviceHubUrl: 'wss://devices.atum.test/v1/display' }, launchOrigin],
+    ['query', { ...launch, displayUrl: 'wss://devices.atum.test/v1/display?x=1' }, launchOrigin],
+    ['credentials', { ...launch, displayUrl: 'wss://noreply@devices.atum.test/v1/display' }, launchOrigin],
+    ['not a string', { ...launch, displayUrl: 42 }, launchOrigin],
+    ['disagreeing hub and display', { ...launch, deviceHubUrl: 'wss://a.atum.test/v1', displayUrl: 'wss://b.atum.test/v1/display' }, launchOrigin],
+    ['no account grant', { ...proof, domain: undefined, displayUrl: 'wss://devices.atum.test/v1/display' }, origin],
+  ])('rejects %s', (_name, value, at) => {
+    expect(() => runtimeConfiguration(value, at)).toThrow('configuration_required')
+  })
+})
