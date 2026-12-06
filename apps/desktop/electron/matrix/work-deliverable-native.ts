@@ -3,7 +3,7 @@ import { nativeWorkDesign } from './work-design-native'
 // Runs inside drive-import-native's isolated helper, sharing its fd-relative primitives.
 export const nativeWorkPlacement = String.raw`
 from contextlib import ExitStack
-import fcntl, zipfile, zlib
+import fcntl, struct, zipfile, zlib
 from xml.etree import ElementTree
 
 WORK_MAX_BYTES = 8 * 1024 * 1024
@@ -11,6 +11,10 @@ WORK_OFFICE_MAX_BYTES = 32 * 1024 * 1024
 WORK_OFFICE_MAX_ZIP_ENTRIES = 512
 WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
 WORK_OFFICE_MAX_XML_PART_BYTES = 8 * 1024 * 1024
+WORK_OFFICE_MAX_BINARY_PART_BYTES = 32 * 1024 * 1024
+WORK_OFFICE_MAX_PRINTER_SETTINGS_BYTES = 256 * 1024
+WORK_OFFICE_CHUNK_BYTES = 64 * 1024
+WORK_OFFICE_ALLOWED_COMPRESS_TYPES = {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}
 WORK_PARTS = re.compile(
     r'(?:\[Content_Types\]\.xml|_rels/\.rels|docProps/(?:app|core)\.xml|docProps/thumbnail\.jpeg|'
     r'customXml/(?:_rels/item1\.xml\.rels|item1\.xml|itemProps1\.xml)|'
@@ -26,16 +30,34 @@ OFFICE_DOCUMENT = 'http://schemas.openxmlformats.org/officeDocument/2006/relatio
 MAIN_PART = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml'
 PPTX_MAIN_PART = 'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml'
 XLSX_MAIN_PART = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'
+PPTX_PRINTER_SETTINGS_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.printerSettings'
+XLSX_PRINTER_SETTINGS_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings'
+OFFICE_PRINTER_SETTINGS_NAME_RE = re.compile(r'printerSettings\d+\.bin')
 PPTX_MEDIA_EXTS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.emf', '.wmf'}
 XLSX_MEDIA_EXTS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'}
-OFFICE_FORBIDDEN_SEGMENTS = {'embeddings', 'activex', 'externallinks', 'macrosheets', 'dialogsheets', 'vba'}
+OFFICE_FORBIDDEN_SEGMENTS = {
+    'embeddings', 'activex', 'externallinks', 'macrosheets', 'dialogsheets', 'vba',
+    'querytables', 'webpublishitems'
+}
+OFFICE_FORBIDDEN_FILENAMES = {'connections.xml', 'connections.xml.rels'}
 OFFICE_FORBIDDEN_CONTENT_TYPES = (
-    'macroenabled', 'vbaproject', 'vbadata', 'activex', 'oleobject', 'externallink', 'macrosheet', 'dialogsheet'
+    'macroenabled', 'vbaproject', 'vbadata', 'activex', 'oleobject',
+    'externallink', 'externallinkpath', 'macrosheet', 'dialogsheet',
+    'connections', 'querytable', 'control', 'webpublish'
 )
 OFFICE_FORBIDDEN_REL_TYPES = (
-    'oleobject', '/control', 'externallink', 'vbaproject', 'attachedtemplate', '/frame', 'afchunk'
+    'oleobject', 'activex', '/control', '/ctrlprop', 'externallink', 'externallinkpath',
+    '/connections', '/querytable', 'webpublish', 'vbaproject', 'attachedtemplate', '/frame', 'afchunk'
 )
-OFFICE_FORBIDDEN_ELEMENTS = {'oleObj', 'oleObject', 'control', 'externalReference', 'externalLink', 'altChunk'}
+OFFICE_FORBIDDEN_ELEMENTS = {
+    'oleobj', 'oleobject', 'oleobjects',
+    'control', 'controls',
+    'externalreference', 'externalreferences', 'externallink',
+    'connections',
+    'querytable', 'querytables', 'querytablepart', 'querytableparts',
+    'webpublishing', 'webpublishitems', 'webpublishitem', 'webpublishobjects', 'webpublishobject',
+    'altchunk'
+}
 OFFICE_XML_DTD_RE = re.compile(r'<!(?:doctype|entity)\b', re.IGNORECASE)
 
 def work_parts(parts):
@@ -121,8 +143,14 @@ def office_part_kind(name, root_dir, media_exts):
     segments = name.split('/')
     lower_name = name.lower()
     lower_segments = [seg.lower() for seg in segments]
-    if (lower_name.endswith('.bin') or 'vbaproject' in lower_name or 'vbadata' in lower_name or
+    if ('vbaproject' in lower_name or 'vbadata' in lower_name or
+        lower_segments[-1] in OFFICE_FORBIDDEN_FILENAMES or
         any(seg in OFFICE_FORBIDDEN_SEGMENTS for seg in lower_segments)):
+        return None
+    if (segments[0] == root_dir and len(segments) == 3 and segments[1] == 'printerSettings' and
+        OFFICE_PRINTER_SETTINGS_NAME_RE.fullmatch(segments[2])):
+        return 'printer_settings'
+    if lower_name.endswith('.bin'):
         return None
     if name == '[Content_Types].xml':
         return 'content_types'
@@ -191,54 +219,160 @@ def resolve_office_rel_target(rels_name, target, names):
         raise ValueError()
     return resolved
 
-def verify_zip_binary_part_bounded(archive, part, max_bytes):
-    if part.flag_bits & 0x1 or part.file_size < 0 or part.file_size > max_bytes:
-        raise ValueError()
-    total = 0
-    with archive.open(part, 'r') as entry:
-        while True:
-            chunk = entry.read(1024 * 1024)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
+def check_zip_extra_no_nul(extra):
+    pos = 0
+    end = len(extra)
+    while pos + 4 <= end:
+        tp, ln = struct.unpack('<HH', extra[pos:pos + 4])
+        pos += 4
+        if pos + ln > end:
+            raise ValueError()
+        if tp == 0x7075:
+            if ln < 5 or b'\x00' in extra[pos + 5:pos + ln] or b'\\' in extra[pos + 5:pos + ln]:
                 raise ValueError()
-    if total != part.file_size:
-        raise ValueError()
-    return total
+        pos += ln
 
-def read_zip_part_bounded(archive, part, max_bytes):
-    if part.flag_bits & 0x1 or part.file_size < 0 or part.file_size > max_bytes:
+def inspect_raw_zip_entry_header(stream, part):
+    if (part.orig_filename != part.filename or not safe_office_entry_name(part.orig_filename) or
+        part.compress_type not in WORK_OFFICE_ALLOWED_COMPRESS_TYPES or
+        part.flag_bits & 0x61 or part.header_offset < 0 or part.file_size < 0 or part.compress_size < 0):
         raise ValueError()
-    with archive.open(part, 'r') as entry:
-        data = entry.read(max_bytes + 1)
-    if len(data) > max_bytes or len(data) != part.file_size:
+    check_zip_extra_no_nul(part.extra)
+    stream.seek(part.header_offset)
+    raw_header = stream.read(30)
+    if len(raw_header) != 30:
         raise ValueError()
-    return data
+    sig, _ver, local_flags, local_method, _time, _date, _crc, _csize, _usize, fname_len, extra_len = struct.unpack(
+        '<4sHHHHHLLLHH', raw_header
+    )
+    if sig != b'PK\x03\x04' or (local_flags & 0x61) or local_method != part.compress_type:
+        raise ValueError()
+    raw_fname = stream.read(fname_len)
+    if len(raw_fname) != fname_len or b'\x00' in raw_fname or b'\\' in raw_fname:
+        raise ValueError()
+    decoded_fname = raw_fname.decode('utf-8' if (local_flags & 0x800) else 'cp437')
+    if decoded_fname != part.orig_filename or decoded_fname != part.filename:
+        raise ValueError()
+    local_extra = stream.read(extra_len)
+    if len(local_extra) != extra_len:
+        raise ValueError()
+    check_zip_extra_no_nul(local_extra)
+    payload_offset = stream.tell()
+    end_offset = getattr(part, '_end_offset', None)
+    if end_offset is not None and payload_offset + part.compress_size > end_offset:
+        raise ValueError()
+    return payload_offset
 
-def validate_work_office(fd, root_dir, main_part, main_content_type, main_root_tag, media_exts):
+def read_office_zip_part(stream, part, max_bytes, collect):
+    payload_offset = inspect_raw_zip_entry_header(stream, part)
+    if max_bytes < 0 or part.file_size > max_bytes:
+        raise ValueError()
+    stream.seek(payload_offset)
+    actual = 0
+    running_crc = 0
+    chunks = [] if collect else None
+    if part.compress_type == zipfile.ZIP_STORED:
+        if part.compress_size != part.file_size:
+            raise ValueError()
+        remaining = part.compress_size
+        while remaining > 0:
+            chunk = stream.read(min(WORK_OFFICE_CHUNK_BYTES, remaining))
+            if not chunk:
+                raise ValueError()
+            remaining -= len(chunk)
+            actual += len(chunk)
+            if actual > max_bytes or actual > part.file_size:
+                raise ValueError()
+            running_crc = zlib.crc32(chunk, running_crc)
+            if collect:
+                chunks.append(chunk)
+    else:
+        decompressor = zlib.decompressobj(-zlib.MAX_WBITS)
+        remaining = part.compress_size
+        while remaining > 0:
+            comp_chunk = stream.read(min(WORK_OFFICE_CHUNK_BYTES, remaining))
+            if not comp_chunk:
+                raise ValueError()
+            remaining -= len(comp_chunk)
+            pending = comp_chunk
+            while pending:
+                out = decompressor.decompress(pending, WORK_OFFICE_CHUNK_BYTES)
+                if out:
+                    actual += len(out)
+                    if actual > max_bytes or actual > part.file_size:
+                        raise ValueError()
+                    running_crc = zlib.crc32(out, running_crc)
+                    if collect:
+                        chunks.append(out)
+                if decompressor.eof:
+                    if decompressor.unused_data or remaining > 0:
+                        raise ValueError()
+                    pending = b''
+                else:
+                    pending = decompressor.unconsumed_tail
+        while not decompressor.eof:
+            out = decompressor.decompress(b'', WORK_OFFICE_CHUNK_BYTES)
+            if not out:
+                break
+            actual += len(out)
+            if actual > max_bytes or actual > part.file_size:
+                raise ValueError()
+            running_crc = zlib.crc32(out, running_crc)
+            if collect:
+                chunks.append(out)
+        if not decompressor.eof or decompressor.unused_data:
+            raise ValueError()
+    if actual != part.file_size:
+        raise ValueError()
+    if (running_crc & 0xffffffff) != (part.CRC & 0xffffffff):
+        raise ValueError()
+    return (actual, b''.join(chunks)) if collect else (actual, None)
+
+def validate_work_office(fd, root_dir, main_part, main_content_type, main_root_tag, media_exts, printer_settings_content_type):
     try:
         os.lseek(fd, 0, os.SEEK_SET)
         with os.fdopen(os.dup(fd), 'rb') as stream, zipfile.ZipFile(stream) as archive:
             parts = archive.infolist()
-            names = {part.filename for part in parts}
-            if (not parts or len(names) != len(parts) or len(parts) > WORK_OFFICE_MAX_ZIP_ENTRIES or
-                sum(part.file_size for part in parts) > WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES or
+            if not parts or len(parts) > WORK_OFFICE_MAX_ZIP_ENTRIES:
+                raise ValueError()
+            names = set()
+            declared_total = 0
+            for part in parts:
+                if (part.orig_filename != part.filename or not safe_office_entry_name(part.orig_filename) or
+                    part.compress_type not in WORK_OFFICE_ALLOWED_COMPRESS_TYPES or
+                    part.file_size < 0 or part.compress_size < 0):
+                    raise ValueError()
+                names.add(part.filename)
+                declared_total += part.file_size
+                if declared_total > WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES:
+                    raise ValueError()
+            if (len(names) != len(parts) or
                 not {'[Content_Types].xml', '_rels/.rels', main_part} <= names):
                 raise ValueError()
             total_read = 0
+            default_bin_ctype = None
+            printer_settings_overrides = set()
+            printer_settings_parts = []
             for part in parts:
                 name = part.filename
                 kind = office_part_kind(name, root_dir, media_exts)
                 if kind is None:
                     raise ValueError()
                 remaining_budget = WORK_OFFICE_MAX_TOTAL_UNCOMPRESSED_BYTES - total_read
+                if kind == 'printer_settings':
+                    part_limit = min(remaining_budget, WORK_OFFICE_MAX_PRINTER_SETTINGS_BYTES)
+                    actual, _ = read_office_zip_part(stream, part, part_limit, False)
+                    total_read += actual
+                    printer_settings_parts.append(name)
+                    continue
                 if kind == 'binary':
-                    total_read += verify_zip_binary_part_bounded(archive, part, remaining_budget)
+                    part_limit = min(remaining_budget, WORK_OFFICE_MAX_BINARY_PART_BYTES)
+                    actual, _ = read_office_zip_part(stream, part, part_limit, False)
+                    total_read += actual
                     continue
                 part_limit = min(remaining_budget, WORK_OFFICE_MAX_XML_PART_BYTES)
-                data = read_zip_part_bounded(archive, part, part_limit)
-                total_read += len(data)
+                actual, data = read_office_zip_part(stream, part, part_limit, True)
+                total_read += actual
                 xml = data.decode('utf-8-sig')
                 if '\0' in xml or OFFICE_XML_DTD_RE.search(xml):
                     raise ValueError()
@@ -254,10 +388,22 @@ def validate_work_office(fd, root_dir, main_part, main_content_type, main_root_t
                         ctype_lower = ctype.lower()
                         if not ctype or any(bad in ctype_lower for bad in OFFICE_FORBIDDEN_CONTENT_TYPES):
                             raise ValueError()
-                        if node.tag == TYPES + 'Default' and (node.get('Extension') or '').strip().lower() == 'bin':
-                            raise ValueError()
-                        if node.tag == TYPES + 'Override' and node.get('PartName') == '/' + main_part and ctype == main_content_type:
-                            has_main = True
+                        if node.tag == TYPES + 'Default':
+                            ext = (node.get('Extension') or '').strip().lower()
+                            if ext == 'bin':
+                                if ctype != printer_settings_content_type:
+                                    raise ValueError()
+                                default_bin_ctype = ctype
+                        else:
+                            part_name = (node.get('PartName') or '').strip()
+                            if part_name.lower().endswith('.bin'):
+                                if (not part_name.startswith('/') or
+                                    office_part_kind(part_name[1:], root_dir, media_exts) != 'printer_settings' or
+                                    ctype != printer_settings_content_type):
+                                    raise ValueError()
+                                printer_settings_overrides.add(part_name[1:])
+                            if part_name == '/' + main_part and ctype == main_content_type:
+                                has_main = True
                     if not has_main:
                         raise ValueError()
                 elif kind == 'rels':
@@ -285,16 +431,25 @@ def validate_work_office(fd, root_dir, main_part, main_content_type, main_root_t
                 else:
                     if name == main_part and tree.tag != main_root_tag:
                         raise ValueError()
-                    if any(node.tag.rsplit('}', 1)[-1] in OFFICE_FORBIDDEN_ELEMENTS for node in tree.iter()):
+                    if any(node.tag.rsplit('}', 1)[-1].lower() in OFFICE_FORBIDDEN_ELEMENTS for node in tree.iter()):
                         raise ValueError()
-    except (ValueError, ElementTree.ParseError, zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError):
+            for ps_name in printer_settings_parts:
+                if ps_name not in printer_settings_overrides and default_bin_ctype != printer_settings_content_type:
+                    raise ValueError()
+    except (ValueError, struct.error, ElementTree.ParseError, zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError):
         raise Refused('unavailable')
 
 def validate_work_pptx(fd):
-    validate_work_office(fd, 'ppt', 'ppt/presentation.xml', PPTX_MAIN_PART, PPTX + 'presentation', PPTX_MEDIA_EXTS)
+    validate_work_office(
+        fd, 'ppt', 'ppt/presentation.xml', PPTX_MAIN_PART, PPTX + 'presentation',
+        PPTX_MEDIA_EXTS, PPTX_PRINTER_SETTINGS_TYPE
+    )
 
 def validate_work_xlsx(fd):
-    validate_work_office(fd, 'xl', 'xl/workbook.xml', XLSX_MAIN_PART, XLSX + 'workbook', XLSX_MEDIA_EXTS)
+    validate_work_office(
+        fd, 'xl', 'xl/workbook.xml', XLSX_MAIN_PART, XLSX + 'workbook',
+        XLSX_MEDIA_EXTS, XLSX_PRINTER_SETTINGS_TYPE
+    )
 
 ${nativeWorkDesign}
 

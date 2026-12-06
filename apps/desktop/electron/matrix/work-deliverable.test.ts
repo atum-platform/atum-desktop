@@ -777,6 +777,228 @@ native.each([
     true
   ],
   [
+    'pptx printerSettings exceeding 256 KiB cap',
+    'pptx' as const,
+    'HugePrinterSettings.pptx',
+    () => [
+      ...replaceZipEntry(
+        validPptxEntries(),
+        '[Content_Types].xml',
+        validPptxEntries()[0].content.replace(
+          '</Types>',
+          '<Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.presentationml.printerSettings"/></Types>'
+        )
+      ),
+      { name: 'ppt/printerSettings/printerSettings1.bin', content: '0'.repeat(1024), repeat: 257 }
+    ],
+    true
+  ],
+  [
+    'pptx printerSettings with non-printerSettings bin default content type',
+    'pptx' as const,
+    'BadBinContentType.pptx',
+    () => [
+      ...replaceZipEntry(
+        validPptxEntries(),
+        '[Content_Types].xml',
+        validPptxEntries()[0].content.replace(
+          '</Types>',
+          '<Default Extension="bin" ContentType="application/octet-stream"/></Types>'
+        )
+      ),
+      { name: 'ppt/printerSettings/printerSettings1.bin', content: 'PRN' }
+    ],
+    true
+  ],
+  [
+    'pptx printerSettings with mismatched spreadsheetml content type',
+    'pptx' as const,
+    'CrossFormatPrinterSettings.pptx',
+    () => [
+      ...replaceZipEntry(
+        validPptxEntries(),
+        '[Content_Types].xml',
+        validPptxEntries()[0].content.replace(
+          '</Types>',
+          '<Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"/></Types>'
+        )
+      ),
+      { name: 'ppt/printerSettings/printerSettings1.bin', content: 'PRN' }
+    ],
+    true
+  ],
+  [
+    'pptx non-printerSettings bin under printerSettings directory',
+    'pptx' as const,
+    'ArbitraryPrinterBin.pptx',
+    () => [
+      ...replaceZipEntry(
+        validPptxEntries(),
+        '[Content_Types].xml',
+        validPptxEntries()[0].content.replace(
+          '</Types>',
+          '<Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.presentationml.printerSettings"/></Types>'
+        )
+      ),
+      { name: 'ppt/printerSettings/other.bin', content: 'BIN' }
+    ],
+    true
+  ],
+  [
+    'pptx activeX binary entry',
+    'pptx' as const,
+    'ActiveXBin.pptx',
+    () => [...validPptxEntries(), { name: 'ppt/activeX/activeX1.bin', content: 'AX' }],
+    true
+  ],
+  [
+    'pptx oleObject binary entry',
+    'pptx' as const,
+    'OleBin.pptx',
+    () => [...validPptxEntries(), { name: 'ppt/embeddings/oleObject1.bin', content: 'OLE' }],
+    true
+  ],
+  [
+    'xlsx connections.xml part',
+    'xlsx' as const,
+    'ConnectionsPart.xlsx',
+    () => [
+      ...validXlsxEntries(),
+      { name: 'xl/connections.xml', content: '<connections xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>' }
+    ],
+    true
+  ],
+  [
+    'xlsx queryTables part',
+    'xlsx' as const,
+    'QueryTablePart.xlsx',
+    () => [
+      ...validXlsxEntries(),
+      { name: 'xl/queryTables/queryTable1.xml', content: '<queryTable xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>' }
+    ],
+    true
+  ],
+  [
+    'xlsx webPublishItems part',
+    'xlsx' as const,
+    'WebPublishPart.xlsx',
+    () => [
+      ...validXlsxEntries(),
+      { name: 'xl/webPublishItems/webPublishItems1.xml', content: '<webPublishItems xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>' }
+    ],
+    true
+  ],
+  [
+    'xlsx connections relationship type',
+    'xlsx' as const,
+    'ConnectionsRel.xlsx',
+    () => replaceZipEntry(
+      validXlsxEntries(),
+      'xl/_rels/workbook.xml.rels',
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/xl/worksheets/sheet1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/connections" Target="styles.xml"/>' +
+      '</Relationships>'
+    ),
+    true
+  ],
+  [
+    'xlsx queryTable relationship type',
+    'xlsx' as const,
+    'QueryTableRel.xlsx',
+    () => replaceZipEntry(
+      validXlsxEntries(),
+      'xl/worksheets/_rels/sheet1.xml.rels',
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/queryTable" Target="../drawings/drawing1.xml"/>' +
+      '</Relationships>'
+    ),
+    true
+  ],
+  [
+    'xlsx externalLinkPath relationship type',
+    'xlsx' as const,
+    'ExternalLinkPathRel.xlsx',
+    () => replaceZipEntry(
+      validXlsxEntries(),
+      'xl/_rels/workbook.xml.rels',
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/xl/worksheets/sheet1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/externalLinkPath" Target="styles.xml"/>' +
+      '</Relationships>'
+    ),
+    true
+  ],
+  [
+    'xlsx connections content type',
+    'xlsx' as const,
+    'ConnectionsContentType.xlsx',
+    () => replaceZipEntry(
+      validXlsxEntries(),
+      '[Content_Types].xml',
+      validXlsxEntries()[0].content.replace(
+        '</Types>',
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.connections+xml"/></Types>'
+      )
+    ),
+    true
+  ],
+  [
+    'xlsx queryTable element in worksheet XML',
+    'xlsx' as const,
+    'QueryTableElement.xlsx',
+    () => replaceZipEntry(
+      validXlsxEntries(),
+      'xl/worksheets/sheet1.xml',
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><queryTable/></worksheet>'
+    ),
+    true
+  ],
+  [
+    'xlsx connections element in workbook XML',
+    'xlsx' as const,
+    'ConnectionsElement.xlsx',
+    () => replaceZipEntry(
+      validXlsxEntries(),
+      'xl/workbook.xml',
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><connections/></workbook>'
+    ),
+    true
+  ],
+  [
+    'xlsx webPublishing element in workbook XML',
+    'xlsx' as const,
+    'WebPublishingElement.xlsx',
+    () => replaceZipEntry(
+      validXlsxEntries(),
+      'xl/workbook.xml',
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><webPublishing/></workbook>'
+    ),
+    true
+  ],
+  [
+    'xlsx exceeding 32 MiB single media part cap',
+    'xlsx' as const,
+    'HugeMedia.xlsx',
+    () => [
+      ...validXlsxEntries(),
+      { name: 'xl/media/huge.png', content: '0'.repeat(1024 * 1024), repeat: 33 }
+    ],
+    true
+  ],
+  [
+    'xlsx exceeding 64 MiB cumulative uncompressed cap across multiple media parts',
+    'xlsx' as const,
+    'MultiPartBomb.xlsx',
+    () => [
+      ...validXlsxEntries(),
+      { name: 'xl/media/part1.png', content: '0'.repeat(1024 * 1024), repeat: 24 },
+      { name: 'xl/media/part2.png', content: '0'.repeat(1024 * 1024), repeat: 24 },
+      { name: 'xl/media/part3.png', content: '0'.repeat(1024 * 1024), repeat: 24 }
+    ],
+    true
+  ],
+  [
     'extension mismatch: pptx archive submitted as xlsx',
     'xlsx' as const,
     'WrongArchive.xlsx',
@@ -798,6 +1020,188 @@ native.each([
 
   expect((await s.receiver().receive(scope, { path: filename, format, preview: null })).state).toBe('invalid')
   expect(readdirSync(s.folder)).toEqual([])
+})
+
+native('places the checked-in PowerPoint template containing standard printerSettings1.bin', async () => {
+  const s = setup(false)
+  const templatePath = fileURLToPath(new URL('../../scripts/fixtures/work-budget-template.pptx', import.meta.url))
+  const templateBytes = readFileSync(templatePath)
+  const filename = 'BudgetDeck.pptx'
+  const source = path.join(s.output, filename)
+  writeFileSync(source, templateBytes)
+
+  const scope = await s.pin()
+  const receiver = s.receiver()
+  const deckResult: WorkDeliverableResult = { path: filename, format: 'pptx', preview: null }
+
+  expect(await receiver.receive(scope, deckResult)).toEqual({
+    state: 'saved', name: filename, artifactId: scope.artifactId
+  })
+  expect(readFileSync(path.join(s.folder, filename))).toEqual(templateBytes)
+  expect(await receiver.status(scope, deckResult)).toEqual({
+    state: 'saved', name: filename, artifactId: scope.artifactId
+  })
+  await receiver.open(scope, deckResult)
+  expect(s.open).toHaveBeenCalledWith(
+    `Agents/Research/deliverables/${filename}`,
+    expect.objectContaining({ ino: expect.any(Number) })
+  )
+})
+
+native('accepts an xlsx workbook with standard xl/printerSettings/printerSettings1.bin', async () => {
+  const s = setup(false)
+  const filename = 'PrintedBudget.xlsx'
+  const source = path.join(s.output, filename)
+  writeZipFixture(source, [
+    ...replaceZipEntry(
+      validXlsxEntries(),
+      '[Content_Types].xml',
+      validXlsxEntries()[0].content.replace(
+        '</Types>',
+        '<Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"/></Types>'
+      )
+    ),
+    { name: 'xl/printerSettings/printerSettings1.bin', content: 'PRINTER-SETTINGS-DATA' }
+  ])
+
+  const scope = await s.pin()
+  const receiver = s.receiver()
+  expect(await receiver.receive(scope, { path: filename, format: 'xlsx', preview: null })).toEqual({
+    state: 'saved', name: filename, artifactId: scope.artifactId
+  })
+})
+
+native('refuses exotic ZIP compression methods in office archives', async () => {
+  const s = setup(false)
+  const source = path.join(s.output, 'BzipDeck.pptx')
+  execFileSync(python, ['-I', '-B', '-c', `
+import base64, json, sys, zipfile
+entries = json.loads(sys.stdin.read())
+with zipfile.ZipFile(sys.argv[1], 'w', compression=zipfile.ZIP_BZIP2) as archive:
+    for entry in entries:
+        raw = base64.b64decode(entry['content']) if entry.get('encoding') == 'base64' else entry['content'].encode('utf-8')
+        archive.writestr(entry['name'], raw)
+`, source], { input: JSON.stringify(validPptxEntries()) })
+
+  const scope = await s.pin()
+  expect((await s.receiver().receive(scope, { path: 'BzipDeck.pptx', format: 'pptx', preview: null })).state).toBe('invalid')
+  expect(readdirSync(s.folder)).toEqual([])
+})
+
+native('refuses spoofed ZIP file_size hiding larger DEFLATE output through EOF', async () => {
+  const s = setup(false)
+  const source = path.join(s.output, 'SpoofedSize.pptx')
+  execFileSync(python, ['-I', '-B', '-c', `
+import base64, io, json, struct, sys, zipfile, zlib
+entries = json.loads(sys.stdin.read())
+payload = b'A' * 200000
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+    for entry in entries:
+        raw = base64.b64decode(entry['content']) if entry.get('encoding') == 'base64' else entry['content'].encode('utf-8')
+        archive.writestr(entry['name'], raw)
+    archive.writestr('ppt/media/spoofed.png', payload)
+data = buf.getvalue()
+orig_crc = struct.pack('<I', zlib.crc32(payload) & 0xffffffff)
+fake_crc = struct.pack('<I', zlib.crc32(payload[:10]) & 0xffffffff)
+orig_size = struct.pack('<I', len(payload))
+fake_size = struct.pack('<I', 10)
+patched = data.replace(orig_crc, fake_crc).replace(orig_size, fake_size)
+assert patched != data
+with open(sys.argv[1], 'wb') as out:
+    out.write(patched)
+`, source], { input: JSON.stringify(validPptxEntries()) })
+
+  const scope = await s.pin()
+  expect((await s.receiver().receive(scope, { path: 'SpoofedSize.pptx', format: 'pptx', preview: null })).state).toBe('invalid')
+  expect(readdirSync(s.folder)).toEqual([])
+})
+
+native('refuses raw ZIP entry filenames containing NUL bytes before Python normalization', async () => {
+  const s = setup(false)
+  const source = path.join(s.output, 'NulFilename.pptx')
+  execFileSync(python, ['-I', '-B', '-c', `
+import base64, io, json, sys, zipfile
+entries = json.loads(sys.stdin.read())
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+    for entry in entries:
+        raw = base64.b64decode(entry['content']) if entry.get('encoding') == 'base64' else entry['content'].encode('utf-8')
+        name = 'ppt/slides/slide1.xmlXbin' if entry['name'] == 'ppt/slides/slide1.xml' else entry['name']
+        archive.writestr(name, raw)
+data = buf.getvalue()
+patched = data.replace(b'ppt/slides/slide1.xmlXbin', b'ppt/slides/slide1.xml\\x00bin')
+assert patched != data
+with open(sys.argv[1], 'wb') as out:
+    out.write(patched)
+`, source], { input: JSON.stringify(validPptxEntries()) })
+
+  const scope = await s.pin()
+  expect((await s.receiver().receive(scope, { path: 'NulFilename.pptx', format: 'pptx', preview: null })).state).toBe('invalid')
+  expect(readdirSync(s.folder)).toEqual([])
+})
+
+native.each([
+  ['pptx', 'Utf16Bom.pptx', 'ppt/slides/slide1.xml', 'utf-16', validPptxEntries],
+  ['pptx', 'Utf16NoBom.pptx', 'ppt/slides/slide1.xml', 'utf-16-le', validPptxEntries],
+  ['xlsx', 'Utf16Bom.xlsx', 'xl/worksheets/sheet1.xml', 'utf-16', validXlsxEntries],
+  ['xlsx', 'Utf16NoBom.xlsx', 'xl/worksheets/sheet1.xml', 'utf-16-le', validXlsxEntries]
+] as const)('refuses UTF-16 XML (%s %s %s)', async (format, filename, targetPart, xmlEncoding, makeEntries) => {
+  const s = setup(false)
+  const source = path.join(s.output, filename)
+
+  const entries = makeEntries().map(entry => (
+    entry.name === targetPart
+      ? {
+          name: entry.name,
+          content: Buffer.from(`<?xml version="1.0" encoding="UTF-16"?>${entry.content}`, 'utf16le').toString('base64'),
+          encoding: 'base64' as const
+        }
+      : entry
+  ))
+
+  if (xmlEncoding === 'utf-16') {
+    const idx = entries.findIndex(e => e.name === targetPart)
+    const raw = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(entries[idx].content, 'base64')])
+    entries[idx] = { name: targetPart, content: raw.toString('base64'), encoding: 'base64' }
+  }
+
+  writeZipFixture(source, entries)
+
+  const scope = await s.pin()
+  expect((await s.receiver().receive(scope, { path: filename, format, preview: null })).state).toBe('invalid')
+  expect(readdirSync(s.folder)).toEqual([])
+})
+
+native.each([
+  ['pptx', 'QuotaDeck.pptx', validPptxEntries],
+  ['xlsx', 'QuotaSheet.xlsx', validXlsxEntries]
+] as const)('handles no_room quota refusal and retry recovery for %s', async (format, filename, makeEntries) => {
+  const s = setup(false)
+  const officeResult: WorkDeliverableResult = { path: filename, format, preview: null }
+  const source = path.join(s.output, filename)
+  writeZipFixture(source, makeEntries())
+  const originalBytes = readFileSync(source)
+  const scope = await s.pin()
+
+  // Restarted receiver without durable intent must ask for retry rather than placing.
+  expect((await s.receiver().receive({ ...scope, mainInstance: randomUUID() }, officeResult)).state).toBe('retry')
+  expect(readdirSync(s.folder)).toEqual([])
+
+  // Quota refusal keeps the validated staged copy so placement succeeds once room returns.
+  s.remaining.mockReturnValueOnce(0)
+  expect((await s.receiver().receive(scope, officeResult)).state).toBe('no_room')
+  expect(readdirSync(s.folder)).toEqual([])
+  rmSync(source)
+
+  s.manifestFor.mockResolvedValueOnce({ root: s.root, files: new Map() })
+  expect((await s.receiver().receive(scope, officeResult)).state).toBe('syncing')
+  const restored = { ...scope, mainInstance: randomUUID() }
+  expect(await s.receiver().receive(restored, officeResult)).toEqual({
+    state: 'saved', name: filename, artifactId: scope.artifactId
+  })
+  expect(readFileSync(path.join(s.folder, filename))).toEqual(originalBytes)
+  expect(readdirSync(s.folder)).toEqual([filename])
 })
 
 native('refuses an office archive exceeding the 32 MiB file size cap', async () => {
