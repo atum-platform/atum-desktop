@@ -81,7 +81,7 @@ export type S1Resource =
   | { kind: 'answering'; agentPrincipal: string; mode: MatrixAnswering; expectedMode: MatrixAnswering }
   | { kind: 'agent-service-status'; agentPrincipal: string }
   | { kind: 'cloud-disclosure' }
-  | { kind: 'cloud-enrollments' }
+  | { kind: 'cloud-enrollments'; fresh?: boolean }
   | { kind: 'cloud-enroll'; requestId: string; agentPrincipal: string; ownerDevice: string; disclosureVersion: number }
   | { kind: 'cloud-enrollment-revoke'; enrollmentId: string }
   | { kind: 'cloud-handoff'; enrollmentId: string; ownerDevice: string }
@@ -639,7 +639,7 @@ export function createCoalescedS1Call(options: CoalescedS1CallOptions): Coalesce
   const call: S1Call = async (resource, signal) => {
     signal.throwIfAborted()
 
-    if (resource.kind === 'cloud-enrollments' || resource.kind === 'device-services') {
+    if ((resource.kind === 'cloud-enrollments' && !resource.fresh) || resource.kind === 'device-services') {
       const scope = options.scope()
       coalescer.syncScope(scope)
 
@@ -1852,7 +1852,9 @@ export class CloudAgentEnrollment {
     this.handoff ??= new CloudOwnerHandoff(
       {
         deviceId: ownerDevice,
-        enrollments: () => this.deps.call({ kind: 'cloud-enrollments' }, new AbortController().signal),
+        // Recovery-key handoff must reread authority fresh after opening secret storage; never
+        // join an older in-flight read that may have sampled state before another device revoked.
+        enrollments: () => this.deps.call({ kind: 'cloud-enrollments', fresh: true }, new AbortController().signal),
         roster: () => this.deps.roster(),
         receive: sender => this.deps.receive(sender),
         send: (recipient, event) => this.deps.send(recipient, event),

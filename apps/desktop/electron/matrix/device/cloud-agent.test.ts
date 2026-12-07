@@ -1886,4 +1886,86 @@ describe('createCoalescedS1Call in-flight read coalescing (Wave 1C)', () => {
     ])
     expect(workspaceCalls).toBe(2)
   })
+
+  it('bypasses coalescing for fresh recovery-key authorization checks so a pre-revocation read never authorizes a revoked enrollment', async () => {
+    const scope = { sessionKey: 'https://api.test|acct-a|DEV1', generation: 1 }
+    const staleInFlight = deferred<unknown>()
+    const freshCheck = deferred<unknown>()
+    const seenFresh: Array<boolean | undefined> = []
+
+    const rawCall = vi.fn((resource: S1Resource) => {
+      if (resource.kind === 'cloud-enrollments') {
+        seenFresh.push(resource.fresh)
+
+        return resource.fresh ? freshCheck.promise : staleInFlight.promise
+      }
+
+      throw new Error(`unexpected ${resource.kind}`)
+    })
+
+    const coalesced = createCoalescedS1Call({ call: rawCall, scope: () => scope })
+
+    // Pre-revocation coalesced read starts first.
+    const backgroundRead = coalesced.call({ kind: 'cloud-enrollments' }, signal())
+    expect(seenFresh).toEqual([undefined])
+
+    // Recovery-key authorization check runs with `fresh: true` while the older read is still open:
+    // it MUST issue a brand-new network read instead of joining the pre-revocation request.
+    const authRead = coalesced.call({ kind: 'cloud-enrollments', fresh: true }, signal())
+    expect(seenFresh).toEqual([undefined, true])
+
+    // Fresh read sees revoked enrollment; stale background read still carries pre-revocation active row.
+    freshCheck.resolve({ enrollments: [] })
+    await expect(authRead).resolves.toEqual({ enrollments: [] })
+
+    staleInFlight.resolve({
+      enrollments: [makeEnrollmentRow(AGENT_1, '00000000-0000-4000-8000-576f188244b1', true)]
+    })
+    await expect(backgroundRead).resolves.toMatchObject({
+      enrollments: [{ enrollmentId: '00000000-0000-4000-8000-576f188244b1' }]
+    })
+  })
+
+  it('invalidating cloud-enrollments around execution-policy writes prevents post-save reads from joining pre-save conversationReady=true', async () => {
+    const scope = { sessionKey: 'https://api.test|acct-a|DEV1', generation: 1 }
+    const preSave = deferred<unknown>()
+    const postSave = deferred<unknown>()
+    let reads = 0
+
+    const rawCall = vi.fn((resource: S1Resource) => {
+      if (resource.kind === 'cloud-enrollments') {
+        reads += 1
+
+        return reads === 1 ? preSave.promise : postSave.promise
+      }
+
+      throw new Error(`unexpected ${resource.kind}`)
+    })
+
+    const coalesced = createCoalescedS1Call({ call: rawCall, scope: () => scope })
+    const enrollments = makeEnrollments(coalesced.call)
+
+    const beforeSave = enrollments.current(AGENT_1, signal())
+    expect(reads).toBe(1)
+
+    // Execution-policy write invalidates cloud-enrollments before and after the write.
+    coalesced.invalidate('cloud-enrollments')
+    coalesced.invalidate('cloud-enrollments')
+
+    const afterSave = enrollments.current(AGENT_1, signal())
+    expect(reads).toBe(2)
+
+    preSave.resolve({
+      enrollments: [makeEnrollmentRow(AGENT_1, '00000000-0000-4000-8000-576f188244b2', true)]
+    })
+    await expect(beforeSave).rejects.toThrow()
+
+    postSave.resolve({
+      enrollments: [makeEnrollmentRow(AGENT_1, '00000000-0000-4000-8000-576f188244b2', false)]
+    })
+    await expect(afterSave).resolves.toMatchObject({
+      enrollmentId: '00000000-0000-4000-8000-576f188244b2',
+      conversationReady: false
+    })
+  })
 })

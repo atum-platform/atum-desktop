@@ -8833,7 +8833,7 @@ async function checkOwnerReaderTrust(): Promise<boolean> {
   }
 
   try {
-    const read = await account.ownerReaderTrustState()
+    const read = await account.ownerReaderTrustState(undefined, () => s1Reads.invalidate('cloud-enrollments'))
     pending = read.pending
     const enrollment = read.enrollment
 
@@ -8878,7 +8878,9 @@ async function checkOwnerReaderTrust(): Promise<boolean> {
       current,
       verification: async body => {
         await current()
-        const value = await account.ownerReaderVerification(enrollment.enrollmentId, body)
+        const value = await account.ownerReaderVerification(enrollment.enrollmentId, body, () =>
+          s1Reads.invalidate('cloud-enrollments')
+        )
         await current()
 
         return value
@@ -19582,12 +19584,27 @@ async function start() {
   executionPolicies = config.domain
     ? new MatrixExecutionPolicyController({
         scope: () => account.appScope(),
-        request: (agentPrincipal, action, signal, update) =>
-          account.s1Request(
-            (accessToken, resource) =>
-              requestMatrixExecutionPolicy(resource, accessToken, agentPrincipal, action, signal, update),
-            signal
-          ),
+        request: async (agentPrincipal, action, signal, update) => {
+          // Saving an all-disabled policy or turning an agent off can remove the idle cloud lease
+          // backing `conversationReady`, so invalidate any in-flight enrollment read before & after.
+          const writes = action === 'update' || action === 'off'
+
+          if (writes) {
+            s1Reads.invalidate('cloud-enrollments')
+          }
+
+          try {
+            return await account.s1Request(
+              (accessToken, resource) =>
+                requestMatrixExecutionPolicy(resource, accessToken, agentPrincipal, action, signal, update),
+              signal
+            )
+          } finally {
+            if (writes) {
+              s1Reads.invalidate('cloud-enrollments')
+            }
+          }
+        },
         deviceNames: () => executionDeviceNames.read(),
         changed: scheduleExecutionPolicyReconcile,
         log: line => console.warn(line)

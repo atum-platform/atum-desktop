@@ -263,10 +263,20 @@ describe('main-owned Matrix account', () => {
     await expect(account.ownerReaderTrustState()).resolves.toEqual({ pending: true, enrollment: null })
 
     installOwnerReaderFetch([pendingOwnerReader()])
-    await expect(account.ownerReaderTrustState()).resolves.toMatchObject({
+    const readOnlyMutation = vi.fn()
+    await expect(account.ownerReaderTrustState(undefined, readOnlyMutation)).resolves.toMatchObject({
       pending: true,
       enrollment: { executorId: ownerReaderExecutor, enrollmentId: ownerReaderEnrollment }
     })
+    expect(readOnlyMutation).not.toHaveBeenCalled()
+
+    const handoffMutation = vi.fn()
+    installOwnerReaderFetch([provisioning], { enrollment: pendingOwnerReader() })
+    await expect(account.ownerReaderTrustState(undefined, handoffMutation)).resolves.toMatchObject({
+      pending: true,
+      enrollment: { executorId: ownerReaderExecutor, enrollmentId: ownerReaderEnrollment }
+    })
+    expect(handoffMutation).toHaveBeenCalledTimes(2)
   })
 
   it('does not create, adopt, or renew an arbitrary reader enrollment', async () => {
