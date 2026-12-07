@@ -15,6 +15,12 @@ export const MATRIX_BUNDLED_PETS = ['gigi', 'cookie', 'bailey', 'mochi'] as cons
  * this scale (atum-platform 0171 `matrix_seed_default_pet`), the unsaved stand-in is
  * drawn at it, and a first pick from the picker saves it, so choosing never resizes. */
 export const MATRIX_PET_DEFAULT_SCALE = 1
+// Pet scale bounds — mirror `agent/pet/constants.py` (MIN_SCALE / MAX_SCALE) so
+// every slider and the server clamp to the same range without pulling legacy stores
+// into the Matrix renderer bundle.
+export const PET_SCALE_MIN = 0.1
+export const PET_SCALE_MAX = 3.0
+export const clampPetScale = (n: number) => Math.max(PET_SCALE_MIN, Math.min(PET_SCALE_MAX, n))
 export interface MatrixPetSnapshot {
   owner: string
   agent: string

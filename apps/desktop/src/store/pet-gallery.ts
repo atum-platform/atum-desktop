@@ -12,7 +12,13 @@ import {
 import { normalize } from '@/lib/text'
 import { type PetInfo, petInfoFor, petProfile, setPetInfo } from '@/store/pet'
 
-import { MATRIX_BUNDLED_PETS, MATRIX_PET_DEFAULT_SCALE } from '../../shared/matrix-pet'
+import {
+  clampPetScale,
+  MATRIX_BUNDLED_PETS,
+  MATRIX_PET_DEFAULT_SCALE,
+  PET_SCALE_MAX,
+  PET_SCALE_MIN
+} from '../../shared/matrix-pet'
 
 /**
  * Feature store for the petdex gallery picker (Cmd+K "Pets…" + Settings).
@@ -628,10 +634,8 @@ export async function togglePetEnabled(
 
 // Pet scale bounds — mirror `agent/pet/constants.py` (MIN_SCALE / MAX_SCALE) so
 // the slider and the server clamp to the same range.
-export const PET_SCALE_MIN = 0.1
-export const PET_SCALE_MAX = 3.0
+export { clampPetScale, PET_SCALE_MAX, PET_SCALE_MIN }
 export const PET_SCALE_DEFAULT = 0.33
-export const clampPetScale = (n: number) => Math.max(PET_SCALE_MIN, Math.min(PET_SCALE_MAX, n))
 
 // Wheel → scale. Multiplicative so one notch feels the same at any size. Tuned
 // for a discrete mouse-wheel notch (deltaY ≈ ±100); trackpad two-finger scroll

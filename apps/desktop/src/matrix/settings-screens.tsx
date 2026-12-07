@@ -6,11 +6,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { BellOff, ChevronRight } from '@/lib/icons'
-import { clampPetScale, PET_SCALE_MAX, PET_SCALE_MIN } from '@/store/pet-gallery'
 
 import type { AtumPetBinding } from '../../shared/atum-account-preferences'
 import type { MatrixSnapshot } from '../../shared/matrix'
-import { MATRIX_PET_DEFAULT_SCALE } from '../../shared/matrix-pet'
+import { clampPetScale, MATRIX_PET_DEFAULT_SCALE, PET_SCALE_MAX, PET_SCALE_MIN } from '../../shared/matrix-pet'
 import type { MatrixWorkBridge, WorkPetView, WorkSettingsPage } from '../../shared/matrix-work'
 
 import { useChatCopy } from './chat-copy'
