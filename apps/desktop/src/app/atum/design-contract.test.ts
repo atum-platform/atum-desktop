@@ -256,6 +256,22 @@ describe('Atum shell — continuous chrome and destination rail', () => {
     expect(account).not.toContain('atum-rail-account-dot')
     expect(styles).not.toContain('.atum-rail-account-dot')
   })
+
+  it('gives the rail account menu the shared menu recipe, with a top-up pill that survives it', () => {
+    // The old private glass sheet lost to the T3 overlay recipe and left a half-styled menu.
+    expect(styles).not.toContain('.atum-account-menu')
+    // The pill must out-specify the T3 row rule, or the row's radius, height and size square it off.
+    expect(styles).toContain("body:has(.atum-shell) .atum-account-topup[data-slot='dropdown-menu-item'] {")
+    expect(styles.indexOf('.atum-account-topup')).toBeGreaterThan(
+      styles.indexOf("body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item']")
+    )
+
+    // Menu rows take T3's outline-none: the highlight fill is the focus cue, so a hovered row
+    // (Radix focuses it as the tab stop) never wears the shell's 3px keyboard ring around its fill.
+    expect(styles).toMatch(
+      /body:has\(\.atum-shell\) :is\(\[data-slot='dropdown-menu-item'\][^{]*\):focus-visible \{\n {2}outline: none;/u
+    )
+  })
 })
 
 describe('Atum conversation surfaces — presentation, never wire data', () => {

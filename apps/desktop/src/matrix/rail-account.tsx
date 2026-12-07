@@ -30,8 +30,6 @@ import { MatrixStatusEditor } from './status-editor'
 import type { ProtonsWalletData } from './store/protons-pane'
 import { matrixWalletCopy } from './wallet-copy'
 
-const ITEM = 'gap-2.5 rounded-md px-2.5 py-1.5 text-[13px]'
-
 /**
  * The signed-in person as the window shows them: the name they set (kept once seen), else
  * their @handle, else the word for someone unnamed; never their Matrix ID, which is opaque
@@ -198,48 +196,54 @@ export function MatrixRailAccount({
             </button>
           </DropdownMenuTrigger>
         </Tip>
+        {/* The app's one menu recipe (styles.css › T3 overlays), as every other menu wears it:
+            only the width is the account menu's own. */}
         <DropdownMenuContent
           align="end"
-          className={`atum-account-menu ${attention ? 'w-80' : 'w-64'} rounded-xl p-1.5`}
+          className={attention ? 'w-80' : 'w-64'}
           data-matrix-account-menu
           side="right"
           sideOffset={10}
         >
           {attention && <div className="pt-0.5">{attention}</div>}
-          <div className="flex items-center gap-2.5 px-2 pt-1.5 pb-2">
-            <OwnAvatar className="size-9 shrink-0 rounded-(--atum-r-button) text-sm" snapshot={snapshot} />
-            <span className="min-w-0 flex-1">
-              <span className="block truncate text-[13px] font-semibold text-(--atum-ink)">{name}</span>
+          {/* Who is signed in: the Kit's 28px circle (the rail's face, larger), the name at the
+              rows' size and the handle as a menu label, on the rows' 8px inset. */}
+          <div className="flex items-center gap-2 px-2 py-1.5" data-matrix-account-identity>
+            <OwnAvatar className="shrink-0" snapshot={snapshot} />
+            <span className="min-w-0 flex-1 leading-tight">
+              <span className="block truncate text-sm font-medium">{name}</span>
               {/* The handle only when it says something the name does not. */}
-              {handleLine && <span className="block truncate text-xs text-(--atum-ink-muted)">{handleLine}</span>}
+              {handleLine && (
+                <span className="block truncate text-xs text-(--app-theme-muted-foreground)">{handleLine}</span>
+              )}
             </span>
           </div>
           {status && (
             <div className="mx-1 mb-1 flex items-center gap-2 rounded-lg bg-(--atum-sunk) px-2 py-1.5" role="status">
               {tone && <StatusDot tone={tone} />}
-              <span className="min-w-0 flex-1 truncate text-xs text-(--atum-ink-soft)">{status}</span>
+              <span className="min-w-0 flex-1 truncate text-xs text-(--app-theme-muted-foreground)">{status}</span>
             </div>
           )}
           {(snapshot.state === 'offline' || snapshot.state === 'error') && (
-            <DropdownMenuItem className={ITEM} onSelect={() => void window.atumMatrix.retry().catch(fail)}>
+            <DropdownMenuItem onSelect={() => void window.atumMatrix.retry().catch(fail)}>
               <RefreshCw aria-hidden />
               {copy.retry}
             </DropdownMenuItem>
           )}
-          <DropdownMenuSeparator className="my-1" />
+          <DropdownMenuSeparator />
           {snapshot.identity && snapshot.state === 'ready' && (
-            <DropdownMenuItem className={ITEM} data-matrix-set-status onSelect={() => setStatusOpen(true)}>
+            <DropdownMenuItem data-matrix-set-status onSelect={() => setStatusOpen(true)}>
               <MoodSmile aria-hidden />
               {matrixPresenceCopy(locale).status}
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem className={ITEM} data-matrix-open-settings onSelect={onOpenSettings}>
+          <DropdownMenuItem data-matrix-open-settings onSelect={onOpenSettings}>
             <Settings aria-hidden />
             {shell.settings}
             <DropdownMenuShortcut>⌘,</DropdownMenuShortcut>
           </DropdownMenuItem>
           {phone && (
-            <DropdownMenuItem className={ITEM} data-matrix-open-phone onSelect={phone.onOpen}>
+            <DropdownMenuItem data-matrix-open-phone onSelect={phone.onOpen}>
               {phone.icon}
               {phone.label}
             </DropdownMenuItem>
@@ -248,7 +252,7 @@ export function MatrixRailAccount({
             // Protons opens Settings → Protons; the trailing "Top up" opens the top-up.
             <div className="flex items-center gap-1" role="none">
               <DropdownMenuItem
-                className={`${ITEM} min-w-0 flex-1`}
+                className="min-w-0 flex-1"
                 data-matrix-open-protons
                 onSelect={onOpenProtons ?? onOpenSettings}
               >
@@ -263,13 +267,13 @@ export function MatrixRailAccount({
             </div>
           )}
           {feedback && (
-            <DropdownMenuItem className={ITEM} data-matrix-open-feedback onSelect={() => $matrixFeedbackOpen.set(true)}>
+            <DropdownMenuItem data-matrix-open-feedback onSelect={() => $matrixFeedbackOpen.set(true)}>
               <MessageCircle aria-hidden />
               {feedbackCopy.feedbackOpen}
             </DropdownMenuItem>
           )}
-          <DropdownMenuSeparator className="my-1" />
-          <DropdownMenuItem className={ITEM} data-matrix-sign-out onSelect={() => $matrixSignOutOpen.set(true)}>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem data-matrix-sign-out onSelect={() => $matrixSignOutOpen.set(true)}>
             <LogOut aria-hidden />
             {copy.signOut}
           </DropdownMenuItem>
