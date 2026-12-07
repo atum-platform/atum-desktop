@@ -297,6 +297,11 @@ export function matrixSendHasPendingEvent(cause: unknown): boolean {
   return failureCode(cause) === 'matrix_send_failed_pending'
 }
 
+/** The host stopped waiting for the SDK, which may still hold and deliver the message. */
+export function matrixSendTimedOut(cause: unknown): boolean {
+  return failureCode(cause) === 'matrix_operation_timeout'
+}
+
 /** Main's refusals that mean the assistant really is in the middle of something else. */
 const BUSY_CODES = new Set([
   'matrix_agent_busy',

@@ -3,6 +3,7 @@ import { APP_VIEW_IPC } from '../../shared/app-view/ipc'
 import { ATUM_MAILBOXES } from '../../shared/atum-company'
 import { parseLookRoomAccountData } from '../../shared/look-pack'
 import {
+  isMatrixComposerSendTransactionId,
   MATRIX_CHAT_TITLE_MAX,
   MATRIX_COMPANY_THREADS_MORE_ROOMS_MAX,
   MATRIX_COMPOSER_ATTACH_TXN,
@@ -858,6 +859,17 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         throw new Error('matrix_command_invalid')
       }
 
+      // An ordinary message's own transaction (MATRIX_COMPOSER_SEND_TXN), never one of main's.
+      let transactionId: string | undefined
+
+      if (row.transactionId !== undefined) {
+        if (!isMatrixComposerSendTransactionId(row.transactionId)) {
+          throw new Error('matrix_command_invalid')
+        }
+
+        transactionId = row.transactionId
+      }
+
       return {
         kind: 'send',
         roomId: roomId(),
@@ -866,7 +878,8 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         ...(row.threadRootId === undefined ? {} : { threadRootId: text('threadRootId', 1024, '$') }),
         ...(Array.isArray(mentions) && mentions.length ? { mentions: [...new Set(mentions as string[])] } : {}),
         // `@channel`/`@all`: a request only; the SDK grants it in a company channel whose power allows it.
-        ...(row.roomMention === true ? { roomMention: true } : {})
+        ...(row.roomMention === true ? { roomMention: true } : {}),
+        ...(transactionId === undefined ? {} : { transactionId })
       }
     }
 

@@ -1493,4 +1493,63 @@ describe('invite privacy command and notification hint boundary', () => {
       expect(parseMatrixNotificationHint(invalid)).toBeNull()
     }
   })
+
+  it('validates optional send.transactionId strictly to the bounded composer-owned prefix', () => {
+    const valid = 'atum-m-01234567-89ab-4cde-8f01-23456789abcd'
+    const minValid = `atum-m-${'a'.repeat(8)}`
+    const maxValid = `atum-m-${'Z'.repeat(57)}`
+
+    expect(parseMatrixCommand({ kind: 'send', roomId: '!r:test', body: 'Hi', transactionId: valid })).toEqual({
+      kind: 'send',
+      roomId: '!r:test',
+      body: 'Hi',
+      transactionId: valid
+    })
+    expect(
+      parseMatrixCommand({
+        kind: 'send',
+        roomId: '!r:test',
+        body: 'In thread',
+        threadRootId: '$root',
+        replyTo: '$reply',
+        transactionId: minValid
+      })
+    ).toEqual({
+      kind: 'send',
+      roomId: '!r:test',
+      body: 'In thread',
+      threadRootId: '$root',
+      replyTo: '$reply',
+      transactionId: minValid
+    })
+    expect(parseMatrixCommand({ kind: 'send', roomId: '!r:test', body: 'Max', transactionId: maxValid })).toEqual({
+      kind: 'send',
+      roomId: '!r:test',
+      body: 'Max',
+      transactionId: maxValid
+    })
+
+    for (const transactionId of [
+      '',
+      null,
+      123,
+      {},
+      ['atum-m-01234567'],
+      'atum-m-1234567',
+      `atum-m-${'a'.repeat(58)}`,
+      'atum-m-01234567_89ab',
+      'atum-m-01234567/89ab',
+      'atum-m-01234567 89ab',
+      'atum-m-01234567\n89ab',
+      'atum-a-01234567-89ab-4cde-8f01-23456789abcd',
+      'atum-q-01234567-89ab-4cde-8f01-23456789abcd',
+      'atum-cf-01234567-89ab-4cde-8f01-23456789abcd',
+      'atum-f-01234567-89ab-4cde-8f01-23456789abcd',
+      'm1700000000000.0'
+    ]) {
+      expect(() => parseMatrixCommand({ kind: 'send', roomId: '!r:test', body: 'Hi', transactionId })).toThrow(
+        'matrix_command_invalid'
+      )
+    }
+  })
 })

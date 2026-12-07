@@ -2,40 +2,39 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { MatrixMessage } from '../../shared/matrix'
 
-import type { MatrixTranscriptEntry } from './local-turns'
 import {
   $outgoingEchoes,
   addOutgoingEcho,
   dropOutgoingEchoes,
-  failOutgoingEcho,
-  mergeOutgoingEchoes,
-  retryOutgoingEcho,
+  type MatrixEchoPlace,
+  type MatrixOutgoingEcho,
+  pendingOutgoingEchoes,
   settleOutgoingEcho
 } from './outgoing-echo'
 
 const roomId = '!room:test'
 const me = '@owner:test'
+const place: MatrixEchoPlace = { accountUserId: me, roomId }
 
-const entry = (
-  id: string,
-  body: string,
-  timestamp: number,
-  patch: Partial<MatrixMessage> = {}
-): MatrixTranscriptEntry => ({
-  message: {
-    id,
-    sender: me,
-    body,
-    timestamp,
-    own: true,
-    encrypted: true,
-    decryptionFailed: false,
-    pending: false,
-    failed: false,
-    attachment: false,
-    ...patch
-  }
+const own = (id: string, body: string, timestamp: number, patch: Partial<MatrixMessage> = {}): MatrixMessage => ({
+  id,
+  sender: me,
+  body,
+  timestamp,
+  own: true,
+  encrypted: true,
+  decryptionFailed: false,
+  pending: false,
+  failed: false,
+  attachment: false,
+  ...patch
 })
+
+const echo = (body: string, patch: Partial<Omit<MatrixOutgoingEcho, 'id' | 'createdAt'>> = {}, now = 5_000) =>
+  addOutgoingEcho({ accountUserId: me, roomId, body, ...patch }, now)
+
+const pending = (messages: readonly MatrixMessage[] = [], at = place) =>
+  pendingOutgoingEchoes(messages, $outgoingEchoes.get(), at)
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -47,140 +46,99 @@ afterEach(() => {
 })
 
 describe('your message shows the moment you press Send', () => {
-  it('draws a pending message of yours at once, after everything already in the chat', () => {
-    addOutgoingEcho(roomId, 'Hi Luna', { now: 5_000 })
-    const { entries, matched } = mergeOutgoingEchoes(
-      [entry('$old', 'Earlier', 1_000)],
-      $outgoingEchoes.get(),
-      roomId,
-      me
-    )
+  it('draws a pending message of yours at once', () => {
+    const id = echo('Hi Luna', { transactionId: 'atum-m-aaaaaaaa' })
+    const { pending: shown, gone } = pending([own('$old', 'Earlier', 1_000)])
 
-    expect(entries.map(value => value.message.body)).toEqual(['Earlier', 'Hi Luna'])
-    expect(entries[1]?.message).toMatchObject({ own: true, pending: true, failed: false, sender: me })
-    expect(matched).toEqual([])
+    expect(shown).toEqual([
+      expect.objectContaining({ id, body: 'Hi Luna', own: true, pending: true, failed: false, sender: me, timestamp: 5_000 })
+    ])
+    expect(gone).toEqual([])
   })
 
-  it('carries the message it answers, so its quote shows at once and nothing jumps', () => {
-    addOutgoingEcho(roomId, 'Yes', { replyTo: '$asked', now: 5_000 })
-    addOutgoingEcho(roomId, 'Plain', { now: 5_001 })
-    const { entries } = mergeOutgoingEchoes([], $outgoingEchoes.get(), roomId, me)
+  it('carries the message it answers and its mentions, so nothing jumps when the real one lands', () => {
+    echo('Yes', { replyTo: '$asked', mentions: { userIds: ['@linh:test'], room: false } })
+    echo('Plain', {}, 5_001)
+    const [answer, plain] = pending().pending
 
-    expect(entries[0]?.message.replyTo).toBe('$asked')
-    expect(entries[1]?.message).not.toHaveProperty('replyTo')
+    expect(answer).toMatchObject({ replyTo: '$asked', mentions: { userIds: ['@linh:test'], room: false } })
+    expect(plain).not.toHaveProperty('replyTo')
+    expect(plain).not.toHaveProperty('mentions')
   })
 
-  it('only in the chat it was sent in', () => {
-    addOutgoingEcho('!other:test', 'Hi', { now: 5_000 })
+  it('only in the room and thread it was sent in', () => {
+    echo('Room', { roomId: '!other:test' })
+    echo('Thread', { threadRootId: '$root' })
 
-    expect(mergeOutgoingEchoes([], $outgoingEchoes.get(), roomId, me).entries).toEqual([])
+    expect(pending().pending).toEqual([])
+    expect(pending([], { ...place, threadRootId: '$root' }).pending.map(message => message.body)).toEqual(['Thread'])
+    expect(pending([], { ...place, roomId: '!other:test' }).pending.map(message => message.body)).toEqual(['Room'])
+    expect($outgoingEchoes.get()).toHaveLength(2)
   })
 
-  it('gives way to its local turn, so it never shows twice', () => {
-    const id = addOutgoingEcho(roomId, 'Hi Luna', { now: 5_000 })
-    settleOutgoingEcho(id, { turnId: 'turn-1' })
-    const turn = entry('local-q-turn-1', 'Hi Luna', 4_000, { turn: 'turn-1' })
-    const { entries, matched } = mergeOutgoingEchoes([turn], $outgoingEchoes.get(), roomId, me)
+  it("gives way to the SDK's own row with its transaction, pending, failed or synced", () => {
+    for (const patch of [{ pending: true }, { failed: true }, { sent: true as const }]) {
+      $outgoingEchoes.set([])
+      const id = echo('ok', { transactionId: 'atum-m-own-txn-1' })
+      const { pending: shown, gone } = pending([own('~sdk', 'ok', 5_010, { transactionId: 'atum-m-own-txn-1', ...patch })])
 
-    expect(entries.map(value => value.message.id)).toEqual(['local-q-turn-1'])
-    expect(matched).toEqual([id])
+      expect(shown).toEqual([])
+      expect(gone).toEqual([id])
+    }
   })
 
-  it("gives way to the room's own copy before the send even returns (same words, not older)", () => {
-    const id = addOutgoingEcho(roomId, 'ok', { now: 5_000 })
-    const older = entry('$older', 'ok', 1_000)
-    const pending = entry('~txn', 'ok', 5_010, { pending: true })
-    const { entries, matched } = mergeOutgoingEchoes([older, pending], $outgoingEchoes.get(), roomId, me)
+  it('never matches by words or time: two identical messages each wait for their own transaction', () => {
+    const first = echo('ok', { transactionId: 'atum-m-first-001' }, 5_000)
+    const second = echo('ok', { transactionId: 'atum-m-second-01' }, 5_001)
 
-    expect(entries.map(value => value.message.id)).toEqual(['$older', '~txn'])
-    expect(matched).toEqual([id])
+    // Same words, sent no earlier, but a different (or no) transaction: neither echo gives way.
+    const strangers = [
+      own('$older', 'ok', 1_000),
+      own('$later', 'ok', 5_002),
+      own('~other', 'ok', 5_003, { pending: true, transactionId: 'atum-m-someone-else' })
+    ]
+
+    expect(pending(strangers).pending.map(message => message.id)).toEqual([first, second])
+
+    const { pending: shown, gone } = pending([...strangers, own('~one', 'ok', 5_004, { transactionId: 'atum-m-first-001' })])
+    expect(shown.map(message => message.id)).toEqual([second])
+    expect(gone).toEqual([first])
   })
 
-  it('pairs two identical messages one to one', () => {
-    addOutgoingEcho(roomId, 'ok', { now: 5_000 })
-    addOutgoingEcho(roomId, 'ok', { now: 5_001 })
-    const { entries } = mergeOutgoingEchoes([entry('~one', 'ok', 5_002)], $outgoingEchoes.get(), roomId, me)
+  it("never gives way to someone else's message with the same transaction", () => {
+    echo('ok', { transactionId: 'atum-m-shared-01' })
 
-    expect(entries.map(value => value.message.id)).toEqual(['~one', expect.stringMatching(/^echo-/)])
+    expect(pending([own('$x', 'ok', 5_010, { own: false, sender: '@linh:test', transactionId: 'atum-m-shared-01' })]).pending).toHaveLength(1)
   })
 
-  it('stays, marked not sent, when the send failed and nothing else shows it', () => {
-    const id = addOutgoingEcho(roomId, 'Hi', { now: 5_000 })
-    failOutgoingEcho(id)
-    const [shown] = mergeOutgoingEchoes([], $outgoingEchoes.get(), roomId, me).entries
+  it('gives way to its local turn or event once main names it, and not before', () => {
+    const turn = echo('Hi Luna')
+    const cloud = echo('Hello cloud', {}, 5_001)
+    const rows = [own('local-q-turn-1', 'Hi Luna', 5_002, { turn: 'turn-1' }), own('$cloud', 'Hello cloud', 5_003)]
 
-    expect(shown?.message).toMatchObject({ id, pending: false, failed: true })
-    retryOutgoingEcho(id)
-    const [retrying] = mergeOutgoingEchoes([], $outgoingEchoes.get(), roomId, me).entries
-    expect(retrying?.message).toMatchObject({ id, pending: true, failed: false })
+    expect(pending(rows).gone).toEqual([])
+    settleOutgoingEcho(turn, { turnId: 'turn-1' })
+    settleOutgoingEcho(cloud, { eventId: '$cloud' })
+    expect(pending(rows)).toEqual({ pending: [], gone: [turn, cloud] })
+  })
+
+  it("lets another account's echoes go on an account switch, and none while no one is signed in", () => {
+    const mine = echo('Mine', { transactionId: 'atum-m-mine-0001' })
+    const theirs = echo('Theirs', { accountUserId: '@other:test', roomId: '!elsewhere:test' })
+
+    expect(pending([], { accountUserId: '', roomId })).toEqual({ pending: [], gone: [] })
+    expect(pending([], { accountUserId: '@other:test', roomId })).toEqual({ pending: [], gone: [mine] })
+    expect(pending()).toEqual({ pending: [expect.objectContaining({ id: mine })], gone: [theirs] })
+  })
+
+  it('keeps waiting with no timer and is never marked failed', () => {
+    const id = echo('Hi', { transactionId: 'atum-m-waiting-1' })
+
+    expect(vi.getTimerCount()).toBe(0)
+    vi.advanceTimersByTime(60 * 60_000)
+    expect(pending().pending).toEqual([expect.objectContaining({ id, pending: true, failed: false })])
+
     dropOutgoingEchoes([id])
-    expect($outgoingEchoes.get()).toEqual([])
-  })
-
-  it('never lets a failed message take an identical later send, nor lose its Retry', () => {
-    const failed = addOutgoingEcho(roomId, 'ok', { now: 5_000 })
-    failOutgoingEcho(failed)
-    const resent = addOutgoingEcho(roomId, 'ok', { now: 6_000 })
-    settleOutgoingEcho(resent, { eventId: '$m2' })
-    const { entries, matched } = mergeOutgoingEchoes([entry('$m2', 'ok', 6_001)], $outgoingEchoes.get(), roomId, me)
-
-    expect(matched).toEqual([resent])
-    expect(entries.map(value => value.message.id)).toEqual(['$m2', failed])
-    expect(entries[1]?.message).toMatchObject({ failed: true, pending: false })
-  })
-
-  it('still lets a waiting message give way by its words when its exact copy is unknown', () => {
-    const failed = addOutgoingEcho(roomId, 'ok', { now: 5_000 })
-    failOutgoingEcho(failed)
-    const waiting = addOutgoingEcho(roomId, 'ok', { now: 6_000 })
-    const { entries, matched } = mergeOutgoingEchoes([entry('$m3', 'ok', 6_001)], $outgoingEchoes.get(), roomId, me)
-
-    expect(matched).toEqual([waiting])
-    expect(entries.map(value => value.message.id)).toEqual(['$m3', failed])
-  })
-
-  it('never drops a retrying failed echo against a later identical message, and keeps Try now if retry fails', () => {
-    const failed = addOutgoingEcho(roomId, 'hello', { now: 5_000 })
-    failOutgoingEcho(failed)
-    const laterDelivered = entry('$later', 'hello', 6_000)
-
-    // User clicks Try now on the failed echo while a later separate "hello" is already delivered.
-    retryOutgoingEcho(failed)
-
-    const inFlight = mergeOutgoingEchoes([laterDelivered], $outgoingEchoes.get(), roomId, me)
-    expect(inFlight.matched).toEqual([])
-    expect(inFlight.entries.map(value => value.message.id)).toEqual(['$later', failed])
-    expect(inFlight.entries[1]?.message).toMatchObject({ id: failed, pending: true, failed: false })
-
-    // If the retry fails before creating an SDK pending event, the echo stays failed with Try now intact.
-    failOutgoingEcho(failed)
-    const failedAgain = mergeOutgoingEchoes([laterDelivered], $outgoingEchoes.get(), roomId, me)
-    expect(failedAgain.matched).toEqual([])
-    expect(failedAgain.entries.map(value => value.message.id)).toEqual(['$later', failed])
-    expect(failedAgain.entries[1]?.message).toMatchObject({ id: failed, pending: false, failed: true })
-
-    // A subsequent retry settles only against its own learned eventId, never against the unrelated '$later'.
-    retryOutgoingEcho(failed)
-    settleOutgoingEcho(failed, { eventId: '$retried' })
-    const beforeOwnArrives = mergeOutgoingEchoes([laterDelivered], $outgoingEchoes.get(), roomId, me)
-    expect(beforeOwnArrives.matched).toEqual([])
-
-    const afterOwnArrives = mergeOutgoingEchoes(
-      [laterDelivered, entry('$retried', 'hello', 7_000)],
-      $outgoingEchoes.get(),
-      roomId,
-      me
-    )
-
-    expect(afterOwnArrives.matched).toEqual([failed])
-    expect(afterOwnArrives.entries.map(value => value.message.id)).toEqual(['$later', '$retried'])
-  })
-
-  it('is let go if its real message never shows after the send returned', () => {
-    const id = addOutgoingEcho(roomId, 'Hi', { now: 5_000 })
-    settleOutgoingEcho(id, { eventId: '$never' })
-    expect($outgoingEchoes.get()).toHaveLength(1)
-    vi.advanceTimersByTime(15_000)
     expect($outgoingEchoes.get()).toEqual([])
   })
 })
