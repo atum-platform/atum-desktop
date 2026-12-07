@@ -1,8 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { type CSSProperties, type ReactElement, type PointerEvent as ReactPointerEvent, useRef } from 'react'
+import { type CSSProperties, type ReactElement, type PointerEvent as ReactPointerEvent } from 'react'
 
-import { $atumStartupHolding, atumStartupOwnsWindow } from '@/app/atum/startup-ownership'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
 import { PALETTE_AREA, type PaletteContribution } from '@/app/command-palette/contrib'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
@@ -37,9 +36,6 @@ import { sessionTitle as storedSessionTitle } from '@/lib/chat-runtime'
 import { LayoutDashboard } from '@/lib/icons'
 import { type KeybindContribution, KEYBINDS_AREA } from '@/lib/keybinds/actions'
 import { Codecs, persistentAtom } from '@/lib/persisted'
-import { $atumShellEnabled } from '@/store/atum-shell'
-import { $desktopBoot } from '@/store/boot'
-import { $gatewaySwitching } from '@/store/gateway-switch'
 import {
   $fileBrowserOpen,
   $panesFlipped,
@@ -53,10 +49,9 @@ import {
   SIDEBAR_MAX_WIDTH
 } from '@/store/layout'
 import { $reviewOpen, closeReview, REVIEW_PANE_ID } from '@/store/review'
-import { $currentCwd, $gatewayState, $selectedStoredSessionId, $sessions, sessionMatchesStoredId } from '@/store/session'
+import { $currentCwd, $selectedStoredSessionId, $sessions, sessionMatchesStoredId } from '@/store/session'
 import { openWorkspaceTextFileTab } from '@/store/workspace-text-files'
 
-import { AtumShellRoot } from '../atum/shell'
 import type { SessionDragPayload } from '../chat/composer/inline-refs'
 import { watchRouteTiles } from '../chat/route-tile'
 import { startSessionDrag } from '../chat/session-drag'
@@ -595,52 +590,17 @@ function TitlebarSlot({ area, className, style }: TitlebarSlotProps) {
 
 export function ContribController() {
   const sidebarOpen = useStore($sidebarOpen)
-  // The Atum product shell replaces the chrome ONLY — it mounts inside
-  // ContribWiring, so contributions, keybinds, overlays, dialogs, the command
-  // palette, notifications, and boot surfaces are identical either way. With
-  // the flag off the legacy Hermes chrome renders verbatim.
-  const atumShell = useStore($atumShellEnabled)
-  const boot = useStore($desktopBoot)
-  const gatewayState = useStore($gatewayState)
-  const gatewaySwitching = useStore($gatewaySwitching)
-  const startupHolding = useStore($atumStartupHolding)
-  // Once cold boot has completed once, startup can never reclaim the window —
-  // a post-boot socket drop must leave the shell up (see startup-ownership.ts).
-  const coldBootDoneRef = useRef(false)
-
-  if (!boot.running && boot.progress >= 100 && !boot.error) {
-    coldBootDoneRef.current = true
-  }
-
-  // Atum's ONE startup surface is the Atum mark/rings plate. While it owns the
-  // window, the product shell and the sign-in gate are not mounted at all, so
-  // the translucent plate has no application pixels to reveal and no
-  // pre-hydration welcome copy can flash in the wrong locale. Computed
-  // synchronously from the same facts the overlay uses, so the very first
-  // frame is already correct — an effect would paint the shell once first.
-  const startupOwnsWindow =
-    atumShell &&
-    (startupHolding ||
-      atumStartupOwnsWindow({
-        bootError: boot.error,
-        bootProgress: boot.progress,
-        bootRunning: boot.running,
-        bootVisible: boot.visible,
-        coldBootDone: coldBootDoneRef.current,
-        gatewayState,
-        gatewaySwitching
-      }))
-
-  const atumContent = startupOwnsWindow ? null : <AtumShellRoot />
 
   return (
     <SidebarProvider
-      className={atumShell ? 'h-screen min-h-0 flex-col bg-transparent' : 'h-screen min-h-0 flex-col bg-background'}
+      className="h-screen min-h-0 flex-col bg-background"
       onOpenChange={setSidebarOpen}
       open={sidebarOpen}
       style={{ '--sidebar-width': '100%' } as CSSProperties}
     >
-      <ContribWiring>{atumShell ? atumContent : <LegacyHermesChrome />}</ContribWiring>
+      <ContribWiring>
+        <LegacyHermesChrome />
+      </ContribWiring>
     </SidebarProvider>
   )
 }
