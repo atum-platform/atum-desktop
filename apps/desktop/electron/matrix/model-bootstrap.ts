@@ -28,7 +28,67 @@ function isBootstrapAuthError(errorCode: string | undefined): boolean {
   return errorCode === 'matrix_s1_authentication' || errorCode === 'bootstrap_401'
 }
 
-/** Safe structural schema failure summary (paths + Zod codes only; never logs raw payload values or secrets). */
+/** Allowlisted structural keys from `AgentModelBootstrapSchema`; unknown response-controlled keys are always redacted. */
+const ALLOWED_BOOTSTRAP_DIAGNOSTIC_KEYS = new Set([
+  'profile',
+  'issuedAt',
+  'snapshotRevision',
+  'agents',
+  'agentPrincipal',
+  'cloudOffer',
+  'destinations',
+  'workSelection',
+  'revision',
+  'selection',
+  'provider',
+  'plan',
+  'model',
+  'effort',
+  'deviceServiceId',
+  'efforts',
+  'planEligibility',
+  'plans',
+  'status',
+  'models',
+  'id',
+  'displayName',
+  'defaultEffort',
+  'machines',
+  'homePlacementSummary',
+  'locationKind',
+  'homeEpoch',
+  'placementRevision',
+  'moveInProgress',
+  'accountSnapshot',
+  'accountConsent',
+  'state',
+  'alsoWhenScheduled',
+  'grantedAt',
+  'revokedAt',
+  'pausedPlans',
+  'codex',
+  'claude',
+  'antigravity',
+  'opencode-go',
+  'consent',
+  'devices',
+  'facts',
+  'observedAt',
+  'liveness',
+  'livenessSource',
+  'lastHeartbeatAt',
+  'avgRttMs',
+  'rankedMachines',
+  'accountConnections',
+  'accountId',
+  'connections',
+  'providers',
+  'subscriptions',
+  'chatGptRelay',
+  'openCodeGo'
+])
+
+/** Safe structural schema failure summary (allowlisted paths + Zod codes only; never logs response-controlled keys/values). */
 export function summarizeBootstrapSchemaIssues(
   issues: readonly { path: readonly PropertyKey[]; code: string }[]
 ): string {
@@ -36,7 +96,17 @@ export function summarizeBootstrapSchemaIssues(
     .slice(0, 3)
     .map(issue => {
       const path = issue.path
-        .map(segment => String(segment).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64))
+        .map(segment => {
+          if (typeof segment === 'number' && Number.isInteger(segment) && segment >= 0) {
+            return String(segment)
+          }
+
+          if (typeof segment === 'string' && (/^\d+$/u.test(segment) || ALLOWED_BOOTSTRAP_DIAGNOSTIC_KEYS.has(segment))) {
+            return segment
+          }
+
+          return 'redacted'
+        })
         .join('.')
 
       return `${path || 'root'}:${issue.code}`

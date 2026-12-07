@@ -19717,7 +19717,7 @@ async function start() {
             return
           }
 
-          const needOffer = meta.force || !cloudModelChoices?.answered(principal)
+          const needOffer = meta.force || !cloudModelChoices?.view(principal)
           const needDestinations = meta.force || !modelDestinations?.snapshot(principal)
 
           if (!needOffer && !needDestinations) {

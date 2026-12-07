@@ -294,7 +294,8 @@ describe('MatrixModelBootstrapCoordinator', () => {
 
     await coordinator.refresh()
     expect(onBootstrap).not.toHaveBeenCalled()
-    expect(onError).toHaveBeenCalledWith('bootstrap_bad_schema', 'accessToken:custom')
+    expect(onError).toHaveBeenCalledWith('bootstrap_bad_schema', 'redacted:custom')
+    expect(String(onError.mock.calls[0]?.[1] ?? '')).not.toContain('accessToken')
     expect(String(onError.mock.calls[0]?.[1] ?? '')).not.toContain('nope')
   })
 
@@ -1476,5 +1477,126 @@ describe('MatrixModelBootstrapCoordinator', () => {
     expect(choices.answered(AGENT_1)).toBe(false)
     expect(destinations.view(AGENT_1)).toBeUndefined()
     expect(publish).not.toHaveBeenCalled()
+  })
+
+  it('redacts unknown or secret-bearing response keys in schema diagnostics (P1-1)', async () => {
+    const base = sampleBootstrap(1, { agents: [sampleAgentEntry(AGENT_1)], includeAccount: true })
+    const leakyPayload = {
+      ...base,
+      accountSnapshot: {
+        ...base.accountSnapshot!,
+        accountConnections: {
+          profile: 'atum.account-connections/1',
+          attacker_bearer_token_sk_live_abc: 'never-log-value',
+          nested_custom_wrapper: { api_key_secret_xyz: 'hidden' }
+        }
+      }
+    }
+
+    const fetcher = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify(leakyPayload), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+    )
+
+    const result = await requestMatrixAgentModelBootstrap('https://api.example.test/api/matrix/v1', 'tok', new AbortController().signal, {
+      fetch: fetcher
+    })
+
+    expect(result.status).toBe('error')
+
+    if (result.status === 'error') {
+      expect(result.errorCode).toBe('bootstrap_bad_schema')
+      expect(result.detail).toBe('accountSnapshot.accountConnections.redacted:custom,accountSnapshot.accountConnections.redacted.redacted:custom')
+      expect(result.detail).not.toContain('attacker_bearer_token_sk_live_abc')
+      expect(result.detail).not.toContain('nested_custom_wrapper')
+      expect(result.detail).not.toContain('api_key_secret_xyz')
+      expect(result.detail).not.toContain('never-log-value')
+    }
+  })
+
+  it('recovers cloud offer after a cold fallback 503 once cooldown expires while bootstrap remains invalid (P1-2)', async () => {
+    let clock = NOW
+    const activeScope = { accountKey: 'acct-A', generation: 1 }
+    const publish = vi.fn()
+    const entry1 = sampleAgentEntry(AGENT_1, { cloudModel: 'nhat-thuc' })
+    let offerUp = false
+
+    const choicesCall = vi.fn(async () =>
+      offerUp ? { status: 200, value: entry1.cloudOffer } : { status: 503, value: undefined }
+    )
+
+    const destinationsCall = vi.fn(async () => ({ status: 200, value: entry1.destinations }))
+
+    const choices = new MatrixCloudModelChoices({ scope: () => activeScope, call: choicesCall, changed: publish })
+    const destinations = new MatrixModelDestinations({
+      scope: () => activeScope,
+      call: destinationsCall,
+      deviceNames: async () => ({}),
+      offer: principal => choices.view(principal),
+      here: () => 'cloud',
+      thisDevice: () => DEVICE_1,
+      changed: publish
+    })
+
+    choices.activate(activeScope)
+    destinations.activate(activeScope)
+
+    const bootstrapFetch = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ profile: 'wrong-profile' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+    )
+
+    const coordinator = new MatrixModelBootstrapCoordinator({
+      scope: () => activeScope,
+      call: (signal, etag) =>
+        requestMatrixAgentModelBootstrap('https://api.example.test/api/matrix/v1', 'tok', signal, { etag, fetch: bootstrapFetch }),
+      onBootstrap: vi.fn(),
+      onFallback: async (principal, meta) => {
+        if (!meta.isCurrent()) {
+          return
+        }
+
+        const needOffer = meta.force || !choices.view(principal)
+        const needDestinations = meta.force || !destinations.snapshot(principal)
+
+        if (!needOffer && !needDestinations) {
+          return
+        }
+
+        await Promise.all([
+          needOffer ? choices.reload(principal) : undefined,
+          needDestinations ? destinations.read(principal) : undefined
+        ])
+      },
+      now: () => clock
+    })
+
+    coordinator.activate(activeScope)
+
+    // 1. Cold bootstrap_bad_schema + fallback offer 503 -> answered becomes true, view remains undefined.
+    await coordinator.refreshAgent(AGENT_1)
+    expect(choicesCall).toHaveBeenCalledTimes(1)
+    expect(destinationsCall).toHaveBeenCalledTimes(1)
+    expect(choices.answered(AGENT_1)).toBe(true)
+    expect(choices.view(AGENT_1)).toBeUndefined()
+
+    // 2. Within cooldown, non-forced refresh does NOT hammer the offer endpoint.
+    offerUp = true
+    clock += 2_000
+    await coordinator.refreshAgent(AGENT_1)
+    expect(choicesCall).toHaveBeenCalledTimes(1)
+
+    // 3. Once cooldown expires, non-forced refresh retries the missing offer and recovers without requiring force=true.
+    clock += MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS
+    await coordinator.refreshAgent(AGENT_1)
+    expect(choicesCall).toHaveBeenCalledTimes(2)
+    expect(destinationsCall).toHaveBeenCalledTimes(1)
+    expect(choices.view(AGENT_1)?.current).toBe('nhat-thuc')
   })
 })
