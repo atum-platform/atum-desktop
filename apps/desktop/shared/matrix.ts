@@ -753,6 +753,12 @@ export interface MatrixSnapshot {
    * state.
    */
   degraded?: true
+  /**
+   * With `state: 'ready'`: the SDK has only loaded its local IndexedDB cache (`PREPARED` with
+   * `fromCache: true`) and has not yet completed a live homeserver sync. Main retains any
+   * previously synced rooms missing from the partial cache until live sync finishes.
+   */
+  cacheOnly?: true
   identity: MatrixIdentity | null
   /** Main's enrolled SDK identity, never inferred from a room name or avatar. */
   assistant?: MatrixIdentity

@@ -5506,11 +5506,20 @@ let domainScopeSeenForUserId: string | undefined
 
 /**
  * Distinguish a transient encrypted-store read hiccup from genuine domain revocation or sign-out.
- * `account.appScope()` catches all errors and returns `null`, whereas `account.identity()` throws
- * when the vault cannot be read and succeeds when the vault is readable.
+ * Explicit `account.isDomainRevoked()` never touches the vault, so revocation is never mistaken
+ * for a vault hiccup (or vice versa). Fallback checks `account.identity()` when `appScope()` is
+ * null for test doubles without `isDomainRevoked()`.
  */
 function isDomainGrantRevokedForUser(userId: string): boolean {
-  if (!config.domain || !account || domainScopeSeenForUserId !== userId) {
+  if (!config.domain || !account) {
+    return false
+  }
+
+  if (typeof account.isDomainRevoked === 'function') {
+    return account.isDomainRevoked()
+  }
+
+  if (domainScopeSeenForUserId !== userId) {
     return false
   }
 
@@ -5526,9 +5535,10 @@ function isDomainGrantRevokedForUser(userId: string): boolean {
 }
 
 /**
- * Preserve the last good rooms, selected room, and transcript across non-ready snapshots from a
- * same-identity human SDK host (restarts, reconnects, start failures), clearing only on sign-out,
- * account switch, or domain revocation.
+ * Preserve the last good rooms, selected room, and transcript across non-ready or cache-only
+ * snapshots from a same-identity human SDK host (restarts, reconnects, start failures, partial
+ * IndexedDB cache hydration), while ALWAYS clearing immediately on sign-out, account switch, or
+ * domain revocation (even before `ready` or during `ownerRepairPreservesWork()`).
  */
 function mergeHumanNonReadySnapshot(
   current: MatrixSnapshot,
@@ -5538,12 +5548,83 @@ function mergeHumanNonReadySnapshot(
   domainRevoked: boolean
 ): MatrixSnapshot {
   const humanSnapshot = matrixHumanSnapshot(incoming, hostIdentity)
+  const sameIdentity = current.identity?.userId === hostIdentity.userId
+  const signOut =
+    incoming.error === 'matrix_signed_out' ||
+    incoming.error === 'matrix_sign_out_pending' ||
+    current.error === 'matrix_signed_out' ||
+    current.error === 'matrix_sign_out_pending' ||
+    (!humanReplacement && incoming.state === 'signed_out')
+
+  if (domainRevoked || signOut) {
+    const signOutPending = incoming.error === 'matrix_sign_out_pending' || current.error === 'matrix_sign_out_pending'
+
+    return {
+      ...humanSnapshot,
+      state: signOut ? (signOutPending ? 'error' : 'signed_out') : humanSnapshot.state,
+      identity: signOut && !signOutPending ? null : hostIdentity,
+      rooms: [],
+      roomId: null,
+      destination: null,
+      messages: [],
+      members: [],
+      presence: undefined,
+      agents: undefined,
+      cachedRoster: undefined
+    }
+  }
+
+  const hasGoodState = current.rooms.length > 0 || current.roomId !== null || current.messages.length > 0
 
   if (incoming.state === 'ready') {
-    return humanSnapshot
+    if (!incoming.cacheOnly || !sameIdentity || !hasGoodState) {
+      return humanSnapshot
+    }
+
+    if (humanSnapshot.rooms.length === 0) {
+      return {
+        ...current,
+        state: 'connecting',
+        identity: hostIdentity,
+        presence: undefined,
+        error: incoming.error
+      }
+    }
+
+    const incomingIds = new Set(humanSnapshot.rooms.map(room => room.id))
+    const mergedRooms = [...humanSnapshot.rooms, ...current.rooms.filter(room => !incomingIds.has(room.id))]
+    const preservedRoomId = humanSnapshot.roomId ?? current.roomId
+    const sameRoom = preservedRoomId !== null && preservedRoomId === current.roomId
+
+    return {
+      ...humanSnapshot,
+      identity: hostIdentity,
+      rooms: mergedRooms,
+      roomId: preservedRoomId,
+      destination: humanSnapshot.destination ?? current.destination,
+      messages:
+        humanSnapshot.messages.length > 0 ? humanSnapshot.messages : sameRoom ? current.messages : humanSnapshot.messages,
+      members:
+        humanSnapshot.members?.length ? humanSnapshot.members : sameRoom ? current.members : humanSnapshot.members
+    }
   }
 
   if (humanReplacement) {
+    if (!sameIdentity) {
+      return {
+        ...humanSnapshot,
+        state: incoming.state === 'signed_out' ? 'connecting' : incoming.state,
+        identity: hostIdentity,
+        rooms: [],
+        roomId: null,
+        destination: null,
+        messages: [],
+        members: [],
+        presence: undefined,
+        error: incoming.error
+      }
+    }
+
     return {
       ...current,
       state: incoming.state === 'signed_out' ? 'connecting' : incoming.state,
@@ -5553,14 +5634,7 @@ function mergeHumanNonReadySnapshot(
     }
   }
 
-  const sameIdentity = current.identity?.userId === hostIdentity.userId
-  const signOut =
-    incoming.state === 'signed_out' ||
-    incoming.error === 'matrix_signed_out' ||
-    incoming.error === 'matrix_sign_out_pending'
-  const hasGoodState = current.rooms.length > 0 || current.roomId !== null || current.messages.length > 0
-
-  if (!sameIdentity || signOut || domainRevoked || !hasGoodState) {
+  if (!sameIdentity || !hasGoodState) {
     return humanSnapshot
   }
 
@@ -5591,13 +5665,20 @@ function mergeHumanNonReadySnapshot(
 }
 
 /** Saved roster rows for a cold launch. A launch's signed-out first frames keep them; an ended
- * session, a pending sign-out or another account erases them (an explicit sign-out clears them first). */
-function cachedRosterView(snapshot: MatrixSnapshot): MatrixSnapshot['cachedRoster'] {
-  if (['matrix_session_ended', 'matrix_account_mismatch', 'matrix_sign_out_pending'].includes(snapshot.error ?? '')) {
+ * session, domain revocation, a pending sign-out or another account erases them. */
+function cachedRosterView(snapshot: MatrixSnapshot, domainRevoked = false): MatrixSnapshot['cachedRoster'] {
+  if (
+    domainRevoked ||
+    ['matrix_signed_out', 'matrix_session_ended', 'matrix_account_mismatch', 'matrix_sign_out_pending'].includes(
+      snapshot.error ?? ''
+    )
+  ) {
     rosterSnapshotCache?.clear()
+
+    return undefined
   }
 
-  return rosterSnapshotCache?.view(snapshot)
+  return rosterSnapshotCache?.view(snapshot, { revoked: domainRevoked })
 }
 let protectedFolderDeniedOwner: string | undefined
 
@@ -7335,18 +7416,42 @@ function publish(next: MatrixSnapshot) {
     next.error === 'matrix_signed_out' ||
     next.error === 'matrix_sign_out_pending'
 
-  if (signOutOrEnded || (domainScopeSeenForUserId && domainScopeSeenForUserId !== next.identity?.userId)) {
+  const explicitDomainRevoked = Boolean(
+    !signOutOrEnded &&
+      next.identity &&
+      config.domain &&
+      account &&
+      (typeof isDomainGrantRevokedForUser === 'function'
+        ? isDomainGrantRevokedForUser(next.identity.userId)
+        : typeof account.isDomainRevoked === 'function' && account.isDomainRevoked())
+  )
+
+  if (
+    signOutOrEnded ||
+    explicitDomainRevoked ||
+    (domainScopeSeenForUserId && domainScopeSeenForUserId !== next.identity?.userId)
+  ) {
     lastAuthoritativeParticipants = undefined
     domainScopeSeenForUserId = undefined
+    if (
+      explicitDomainRevoked ||
+      next.error === 'matrix_signed_out' ||
+      next.error === 'matrix_sign_out_pending' ||
+      next.error === 'matrix_session_ended' ||
+      next.error === 'matrix_account_mismatch'
+    ) {
+      rosterSnapshotCache?.clear()
+    }
   }
 
-  let appScope = !signOutOrEnded && config.domain ? (account?.appScope() ?? null) : null
+  let appScope = !signOutOrEnded && !explicitDomainRevoked && config.domain ? (account?.appScope() ?? null) : null
   let retainedParticipants: RetainedAgentParticipants | undefined
 
   if (appScope && next.identity) {
     domainScopeSeenForUserId = next.identity.userId
   } else if (
     !signOutOrEnded &&
+    !explicitDomainRevoked &&
     next.identity &&
     config.domain &&
     account &&
@@ -7376,7 +7481,7 @@ function publish(next: MatrixSnapshot) {
   }
 
   const freshParticipants = readMatrixAgentPresentation(
-    Boolean(!signOutOrEnded && config.domain && appScope),
+    Boolean(!signOutOrEnded && !explicitDomainRevoked && config.domain && appScope),
     () => ({ agents: agentViews(), primary: productAgent() })
   )
 
@@ -7436,9 +7541,14 @@ function publish(next: MatrixSnapshot) {
     }
   }
 
+  const clearedChatState = signOutOrEnded || explicitDomainRevoked
+  const effectiveRooms = clearedChatState ? [] : next.rooms
+  const effectiveRoomId = clearedChatState ? null : next.roomId
+  const effectiveMessages = clearedChatState ? [] : next.messages
+
   const projection = projectAssistantRooms(
-    next.rooms,
-    next.roomId,
+    effectiveRooms,
+    effectiveRoomId,
     primary?.identity,
     agentList,
     next.identity?.userId
@@ -7550,8 +7660,12 @@ function publish(next: MatrixSnapshot) {
   state = {
     ...next,
     roomId: projectedRoomId,
-    destination: hiddenAssistantInviteSelected ? null : next.destination,
-    ...(hiddenAssistantInviteSelected ? { members: [], messages: [], typing: [], threads: [], canSend: false } : {}),
+    messages: effectiveMessages,
+    destination: clearedChatState || hiddenAssistantInviteSelected ? null : next.destination,
+    ...(clearedChatState || hiddenAssistantInviteSelected
+      ? { members: [], messages: [], typing: [], threads: [], canSend: false }
+      : {}),
+    ...(clearedChatState ? { presence: undefined } : {}),
     // Whether the recovery key is kept here quietly, until the person writes it down.
     security: securityView(next.security, next.identity),
     deviceIsolation: isolationView(),
@@ -7658,7 +7772,7 @@ function publish(next: MatrixSnapshot) {
     officialAccounts: official?.accounts,
     founder: matrixFounderView(official, next.founderChat, next.identity?.userId)
   }
-  cachedRoster = cachedRosterView(state)
+  cachedRoster = cachedRosterView(state, explicitDomainRevoked)
 
   if (!state.identity && !closing && account) {
     emailSignIn.want()
@@ -22047,6 +22161,9 @@ async function start() {
           typeof isDomainGrantRevokedForUser === 'function'
             ? isDomainGrantRevokedForUser(host.identity.userId)
             : false
+        if (domainRevoked && typeof rosterSnapshotCache !== 'undefined') {
+          rosterSnapshotCache?.clear()
+        }
         const nextHumanSnapshot =
           typeof mergeHumanNonReadySnapshot === 'function'
             ? mergeHumanNonReadySnapshot(state, snapshot, host.identity, humanReplacement, domainRevoked)
@@ -27432,11 +27549,25 @@ async function start() {
           return
         } else if (error instanceof Error && error.message === 'matrix_login_timed_out') {
           publish({ ...state, state: 'signed_out', error: 'matrix_login_timed_out' })
+        } else if (request.kind === 'signOut') {
+          publish({
+            ...state,
+            state: 'error',
+            rooms: [],
+            roomId: null,
+            destination: null,
+            messages: [],
+            members: [],
+            presence: undefined,
+            agents: undefined,
+            cachedRoster: undefined,
+            error: 'matrix_sign_out_pending'
+          })
         } else {
           publish({
             ...state,
             state: 'error',
-            error: request.kind === 'signOut' ? 'matrix_sign_out_pending' : 'matrix_connection_failed'
+            error: 'matrix_connection_failed'
           })
         }
 

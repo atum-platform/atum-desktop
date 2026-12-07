@@ -230,6 +230,19 @@ it('never overwrites a good snapshot on denied, offline or degraded sync and ret
   expect(cache.save(ready, sampleRows)).toBe(true)
   cache.flush()
   expect(store.setItem).toHaveBeenCalledOnce()
+
+  // Cache-only PREPARED snapshot must not overwrite disk cache.
+  expect(cache.save({ ...ready, cacheOnly: true }, sampleRows)).toBe(false)
+
+  // Revocation or sign-out errors must immediately clear disk cache and return undefined.
+  expect(cache.view(connecting, { revoked: true })).toBeUndefined()
+  expect(store.removeItem).toHaveBeenCalledWith('roster-v2')
+  expect(cache.view(connecting)).toBeUndefined()
+
+  expect(cache.save(ready, sampleRows)).toBe(true)
+  cache.flush()
+  expect(cache.view({ ...connecting, error: 'matrix_sign_out_pending' })).toBeUndefined()
+  expect(cache.view(connecting)).toBeUndefined()
 })
 
 it('verifies room ownership and encryption against live room state, stripping spoofed encrypted and unknown room previews', () => {

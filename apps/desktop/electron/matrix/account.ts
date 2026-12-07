@@ -2706,6 +2706,11 @@ export class MatrixAccount {
     return identity
   }
 
+  /** Whether the sign-in server has explicitly revoked this run's Atum domain grant. */
+  isDomainRevoked(): boolean {
+    return this.domainRevoked
+  }
+
   /** Persistent partition identity excludes bearer, display name and generation. */
   appScope(): { accountKey: string; generation: number } | null {
     try {

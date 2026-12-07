@@ -88,9 +88,21 @@ export class MatrixRosterSnapshotCache {
   }
 
   /** Saved rows for a launch that has an account but no live rooms yet. */
-  view(snapshot: MatrixSnapshot): readonly MatrixCachedRosterRow[] | undefined {
+  view(snapshot: MatrixSnapshot, options?: { revoked?: boolean }): readonly MatrixCachedRosterRow[] | undefined {
     if (this.pendingClear) {
       this.clear()
+    }
+
+    if (
+      options?.revoked ||
+      snapshot.error === 'matrix_signed_out' ||
+      snapshot.error === 'matrix_sign_out_pending' ||
+      snapshot.error === 'matrix_session_ended' ||
+      snapshot.error === 'matrix_account_mismatch'
+    ) {
+      this.clear()
+
+      return undefined
     }
 
     const scope = scopeOf(snapshot)
@@ -110,7 +122,7 @@ export class MatrixRosterSnapshotCache {
     const scope = scopeOf(snapshot)
     const clean = parseMatrixCachedRoster(rows)
 
-    if (!scope || !clean || snapshot.state !== 'ready' || snapshot.degraded || snapshot.error) {
+    if (!scope || !clean || snapshot.state !== 'ready' || snapshot.degraded || snapshot.cacheOnly || snapshot.error) {
       return false
     }
 

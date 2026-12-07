@@ -48,7 +48,7 @@ function mainCode(name: string, context: Record<string, unknown>, ipc = false, h
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext }
   }).outputText
 
-  return runInNewContext(code, {
+  const sandbox: Record<string, unknown> = {
     Error,
     AbortController,
     AbortSignal,
@@ -56,9 +56,11 @@ function mainCode(name: string, context: Record<string, unknown>, ipc = false, h
     clearTimeout,
     setTimeout,
     queueMicrotask,
-    Date,
-    ...context
-  })
+    Date
+  }
+  Object.defineProperties(sandbox, Object.getOwnPropertyDescriptors(context))
+
+  return runInNewContext(code, sandbox)
 }
 
 const owner: MatrixIdentity = { userId: '@owner:test', deviceId: 'DEV1' }
@@ -134,6 +136,15 @@ describe('main.ts monotonic human snapshot retention', () => {
       stopListening: vi.fn(),
       scheduleContinuousListening: vi.fn(),
       humanEngineError: null,
+      humanPrepared: false,
+      refreshOwnerReaderTrust: vi.fn(),
+      reconcileDeviceControl: vi.fn(async () => {}),
+      ownPresence: { refresh: vi.fn(async () => {}) },
+      deviceNamed: host,
+      ownerUnlock: undefined,
+      ownerUnlockRunning: false,
+      ownerUnlockRetryAt: Infinity,
+      appLoadHost: host,
       matrixLogCode: () => null,
       matrixChatTokenRefused: () => false,
       matrixHumanSnapshot,
@@ -208,6 +219,111 @@ describe('main.ts monotonic human snapshot retention', () => {
     expect(state.rooms).toEqual([])
     expect(state.roomId).toBeNull()
     expect(state.messages).toEqual([])
+  })
+
+  it('clears state and disk roster cache on explicit domainRevoked even on ready snapshots, during device repair, or when vault also throws, and merges partial cacheOnly snapshots until live sync', () => {
+    let state = readyState()
+    let domainRevokedFlag = false
+    const clearCache = vi.fn()
+    let repairActive = false
+    const host = { identity: owner }
+
+    const context = {
+      closing: false,
+      config: { domain: { resource: 'https://domain.test' } },
+      account: {
+        isDomainRevoked: () => domainRevokedFlag,
+        appScope: () => null,
+        identity: () => {
+          throw new Error('matrix_vault_unavailable')
+        }
+      },
+      rosterSnapshotCache: { clear: clearCache },
+      domainScopeSeenForUserId: owner.userId,
+      hosts: new Map([['human', host]]),
+      ownerRepairPreservesWork: () => repairActive,
+      get state() {
+        return state
+      },
+      matrixHostLiveness,
+      matrixHostEndsTurns,
+      matrixTurnsNeedingHost: () => [],
+      requireHost: () => ['human', host],
+      agentOfRole: () => undefined,
+      allAgents: () => [],
+      stopListening: vi.fn(),
+      scheduleContinuousListening: vi.fn(),
+      humanEngineError: null,
+      humanPrepared: false,
+      refreshOwnerReaderTrust: vi.fn(),
+      reconcileDeviceControl: vi.fn(async () => {}),
+      ownPresence: { refresh: vi.fn(async () => {}) },
+      deviceNamed: host,
+      ownerUnlock: undefined,
+      ownerUnlockRunning: false,
+      ownerUnlockRetryAt: Infinity,
+      appLoadHost: host,
+      matrixLogCode: () => null,
+      matrixChatTokenRefused: () => false,
+      matrixHumanSnapshot,
+      deviceApproval: { observe: vi.fn() },
+      unverifiedDevices: { observe: vi.fn() },
+      enrichAppBotDisplay: async (value: MatrixSnapshot) => value,
+      matrixApps: undefined,
+      publish: vi.fn((next: MatrixSnapshot) => {
+        state = next
+      })
+    }
+
+    const receive = mainCode('sdkSnapshot', context, true, [
+      'isDomainGrantRevokedForUser',
+      'mergeHumanNonReadySnapshot'
+    ])
+
+    // Partial cacheOnly PREPARED preserves previously known rooms missing from partial cache.
+    const secondRoom: MatrixRoom = { ...assistantRoom, id: '!second:test', name: 'Second' }
+    state = { ...readyState(), rooms: [assistantRoom, secondRoom] }
+    receive({}, { state: 'ready', cacheOnly: true, identity: owner, rooms: [assistantRoom], roomId: null, messages: [], error: null })
+    expect(state.rooms.map(r => r.id)).toEqual([assistantRoom.id, secondRoom.id])
+    expect(state.roomId).toBe(assistantRoom.id)
+    expect(state.messages).toEqual([sampleMessage])
+
+    // Empty cacheOnly PREPARED stays connecting and retains prior rooms.
+    receive({}, { state: 'ready', cacheOnly: true, identity: owner, rooms: [], roomId: null, messages: [], error: null })
+    expect(state.state).toBe('connecting')
+    expect(state.rooms.map(r => r.id)).toEqual([assistantRoom.id, secondRoom.id])
+
+    // Authoritative live ready snapshot replaces room list cleanly.
+    receive({}, { state: 'ready', identity: owner, rooms: [assistantRoom], roomId: assistantRoom.id, messages: [sampleMessage], error: null })
+    expect(state.rooms.map(r => r.id)).toEqual([assistantRoom.id])
+
+    // Device repair with a different account identity must NEVER copy prior account rooms.
+    repairActive = true
+    host.identity = otherUser
+    receive({}, { state: 'connecting', identity: otherUser, rooms: [], roomId: null, messages: [], error: null })
+    expect(state.rooms).toEqual([])
+    expect(state.roomId).toBeNull()
+    expect(state.messages).toEqual([])
+
+    // Explicit domainRevoked clears even on `ready` snapshot AND during `ownerRepairPreservesWork()`
+    // AND even when vault read simultaneously throws, and clears rosterSnapshotCache!
+    state = readyState()
+    host.identity = owner
+    domainRevokedFlag = true
+    receive({}, { state: 'connecting', identity: owner, rooms: [], roomId: null, messages: [], error: null })
+    expect(state.rooms).toEqual([])
+    expect(state.roomId).toBeNull()
+    expect(state.messages).toEqual([])
+    expect(clearCache).toHaveBeenCalled()
+
+    state = readyState()
+    repairActive = false
+    clearCache.mockClear()
+    receive({}, { state: 'ready', identity: owner, rooms: [assistantRoom], roomId: assistantRoom.id, messages: [sampleMessage], error: null })
+    expect(state.rooms).toEqual([])
+    expect(state.roomId).toBeNull()
+    expect(state.messages).toEqual([])
+    expect(clearCache).toHaveBeenCalledOnce()
   })
 })
 
@@ -348,6 +464,7 @@ describe('main.ts transient appScope() participant retention', () => {
       emailSignIn: { value: () => undefined, want: vi.fn() },
       official: undefined,
       matrixFounderView: () => undefined,
+      rosterSnapshotCache: undefined,
       cachedRoster: undefined,
       cachedRosterView: () => undefined,
       launchSummary: { observe: vi.fn() },
@@ -404,8 +521,8 @@ describe('main.ts transient appScope() participant retention', () => {
       ts.transpileModule(
         `(function runParticipants(next) {
           ${participantBlock}
-          const projection = projectAssistantRooms(next.rooms, next.roomId, primary?.identity, agentList, next.identity?.userId)
-          return { agentList, primary, primaryReadiness, defaultAuthority, primaryHermes, projection }
+          const projection = projectAssistantRooms(effectiveRooms, effectiveRoomId, primary?.identity, agentList, next.identity?.userId)
+          return { agentList, primary, primaryReadiness, defaultAuthority, primaryHermes, effectiveRooms, effectiveRoomId, effectiveMessages, projection }
         })`,
         { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }
       ).outputText,
@@ -416,6 +533,9 @@ describe('main.ts transient appScope() participant retention', () => {
       primaryReadiness: unknown
       defaultAuthority: { ok: boolean }
       primaryHermes: string
+      effectiveRooms: MatrixRoom[]
+      effectiveRoomId: string | null
+      effectiveMessages: MatrixMessage[]
       projection: ReturnType<typeof projectAssistantRooms>
     }
 
@@ -488,5 +608,42 @@ describe('main.ts transient appScope() participant retention', () => {
     const signedOut = runner({ ...readyState(), state: 'signed_out', identity: null })
     expect(signedOut.agentList).toBeUndefined()
     expect(signedOut.primary).toBeUndefined()
+
+    // 6. Explicit account.isDomainRevoked() === true clears participants & disk cache even when vault throws!
+    let explicitRevoked = false
+    const clearCache = vi.fn()
+    context.account = {
+      isDomainRevoked: () => explicitRevoked,
+      appScope: () => appScopeMock(),
+      identity: () => identityMock(),
+      ownerLanguage: () => undefined
+    }
+    context.rosterSnapshotCache = { clear: clearCache }
+    appScopeMock = () => ({ accountKey: 'acct', generation: 1 })
+    identityMock = () => owner
+    expect(runner(readyState()).agentList).toEqual([raymondView])
+
+    explicitRevoked = true
+    appScopeMock = () => null
+    identityMock = () => {
+      throw new Error('matrix_vault_unavailable')
+    }
+    const explicitlyRevoked = runner(readyState())
+    expect(explicitlyRevoked.agentList).toBeUndefined()
+    expect(explicitlyRevoked.primary).toBeUndefined()
+    expect(explicitlyRevoked.effectiveRooms).toEqual([])
+    expect(explicitlyRevoked.effectiveRoomId).toBeNull()
+    expect(explicitlyRevoked.effectiveMessages).toEqual([])
+    expect(clearCache).toHaveBeenCalled()
+
+    // 7. Sign-out pending failure path clears live chat state and disk cache.
+    explicitRevoked = false
+    clearCache.mockClear()
+    const signOutPending = runner({ ...readyState(), state: 'error', error: 'matrix_sign_out_pending' })
+    expect(signOutPending.agentList).toBeUndefined()
+    expect(signOutPending.effectiveRooms).toEqual([])
+    expect(signOutPending.effectiveRoomId).toBeNull()
+    expect(signOutPending.effectiveMessages).toEqual([])
+    expect(clearCache).toHaveBeenCalled()
   })
 })

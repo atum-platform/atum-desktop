@@ -2170,8 +2170,8 @@ it('uses the SDK encrypted-message permission and retains a kicked selected room
   selected.updateMyMembership('leave')
   client.emit(RoomEvent.MyMembership, selected, 'leave', 'join')
   await vi.waitFor(() => expect(latest().canSend).toBe(false))
-  expect(latest().roomId).toBe(selected.roomId)
-  expect(latest().rooms.find(value => value.id === selected.roomId)?.membership).toBe('leave')
+  expect(latest().roomId).toBeNull()
+  expect(latest().rooms.find(value => value.id === selected.roomId)).toBeUndefined()
 })
 
 async function readFixture(fetcher?: typeof fetch) {
@@ -5052,8 +5052,8 @@ it('clears room.typing and snapshot.typing after the owner leaves the selected r
 
   await vi.waitFor(() => {
     expect(latest().typing).toEqual([])
-    const leftRoom = latest().rooms.find(value => value.id === group.roomId)
-    expect(leftRoom).not.toHaveProperty('typing')
+    expect(latest().roomId).toBeNull()
+    expect(latest().rooms.find(value => value.id === group.roomId)).toBeUndefined()
   })
 })
 
@@ -5964,4 +5964,274 @@ it('does not wipe rememberedPreviews when m.direct toggles for an assistant room
     text: 'Persistent agent preview',
     at: 1000
   })
+})
+
+it('blocks redaction edit-restore from leaking plaintext to IndexedDB while plainVerdicts is asking, scrubs on encrypted verdict, and flushes pending previews on plain verdict even after TimelineReset', async () => {
+  const storage = new IDBFactory()
+  const encryptedRoomId = '!asking-redact-enc:test'
+  const plainResetRoomId = '!asking-reset-plain:test'
+  const verdicts = new Map<string, ReturnType<typeof deferred<boolean>>>([
+    [encryptedRoomId, deferred<boolean>()],
+    [plainResetRoomId, deferred<boolean>()]
+  ])
+
+  const f = await fixture(undefined, alice, 'REDACT_GATE', false, undefined, {
+    storage,
+    prepare: async client => {
+      Object.assign(client.getCrypto()!, {
+        isEncryptionEnabledInRoom: (id: string) => verdicts.get(id)?.promise ?? Promise.resolve(false)
+      })
+
+      const encRoom = previewAssistant(client, encryptedRoomId)
+      client.reEmitter.reEmit(encRoom, [RoomEvent.Timeline, RoomEvent.TimelineReset, RoomEvent.Redaction])
+      await encRoom.addLiveEvents([
+        new MatrixEvent(previewEvent(encryptedRoomId, '$orig-secret', 1000, 'Secret original body')),
+        new MatrixEvent({
+          ...previewEvent(encryptedRoomId, '$edit-secret', 1050, '* Secret edited body'),
+          content: {
+            msgtype: 'm.text',
+            body: '* Secret edited body',
+            'm.new_content': { msgtype: 'm.text', body: 'Secret edited body' },
+            'm.relates_to': { rel_type: 'm.replace', event_id: '$orig-secret' }
+          }
+        })
+      ], { addToState: true })
+
+      const plainRoom = previewAssistant(client, plainResetRoomId)
+      await plainRoom.addLiveEvents([
+        new MatrixEvent(previewEvent(plainResetRoomId, '$plain-before-reset', 2000, 'Plain survives reset before verdict'))
+      ], { addToState: true })
+    }
+  })
+  vi.spyOn(f.client, 'createMessagesRequest').mockReturnValue(new Promise(() => {}))
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+
+  // Redact the edit in encRoom while plainVerdicts is STILL 'asking' (restores original plaintext in memory).
+  const encRoom = f.client.getRoom(encryptedRoomId)!
+  encRoom.resetLiveTimeline('enc-gap', null)
+  await encRoom.addLiveEvents([
+    new MatrixEvent({
+      type: EventType.RoomRedaction,
+      event_id: '$redact-edit-asking',
+      room_id: encryptedRoomId,
+      sender: bob,
+      origin_server_ts: 1100,
+      redacts: '$edit-secret',
+      content: {}
+    })
+  ], { addToState: true })
+
+  // Discard the live timeline of plainResetRoom BEFORE plainVerdicts settles!
+  const plainResetRoom = f.client.getRoom(plainResetRoomId)!
+  plainResetRoom.resetLiveTimeline('plain-gap', null)
+  f.client.emit(RoomEvent.TimelineReset, plainResetRoom, plainResetRoom.getUnfilteredTimelineSet(), true)
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+
+  // IndexedDB must NOT contain plaintext for either room while verdicts are still pending!
+  const midDisk = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'REDACT_GATE' })
+  try {
+    expect(midDisk?.records.get(encryptedRoomId)).toBeUndefined()
+    expect(midDisk?.records.get(plainResetRoomId)).toBeUndefined()
+  } finally {
+    await midDisk?.close()
+  }
+
+  // Resolve encryptedRoomId as encrypted (true) and plainResetRoomId as plain (false).
+  verdicts.get(encryptedRoomId)!.resolve(true)
+  verdicts.get(plainResetRoomId)!.resolve(false)
+
+  await vi.waitFor(async () => {
+    const afterDisk = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'REDACT_GATE' })
+    try {
+      // Encrypted room was scrubbed to unreadable metadata only (zero plaintext ever written).
+      expect(afterDisk?.records.get(encryptedRoomId)).toMatchObject({
+        encrypted: true,
+        summary: { rootId: '$orig-secret', preview: { kind: 'unreadable', at: 1000 } }
+      })
+      expect(afterDisk?.records.get(encryptedRoomId)?.summary?.preview.text).toBeUndefined()
+      // Plain room flushed its pending preview to IndexedDB even though TimelineReset removed the live event!
+      expect(afterDisk?.records.get(plainResetRoomId)).toMatchObject({
+        encrypted: false,
+        summary: {
+          rootId: '$plain-before-reset',
+          preview: { kind: 'text', text: 'Plain survives reset before verdict', at: 2000 }
+        }
+      })
+    } finally {
+      await afterDisk?.close()
+    }
+  })
+})
+
+it('keeps state connecting on an empty cache-only PREPARED frame before live sync so cached roster is never wiped', async () => {
+  const f = await fixture(undefined, alice, 'EMPTY_CACHE', false)
+  f.client.store.removeRoom('!first:test')
+  f.client.store.removeRoom('!other:test')
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null, { fromCache: true })
+  expect(f.latest().state).toBe('connecting')
+  expect(f.latest().rooms).toEqual([])
+
+  previewAssistant(f.client, '!live-room:test')
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared, { fromCache: false })
+  expect(f.latest().state).toBe('ready')
+  expect(f.latest().cacheOnly).toBeUndefined()
+  expect(f.latest().rooms.map(r => r.id)).toEqual(['!live-room:test'])
+})
+
+it('resets empty-timeline error cap when sync recovers after a temporary outage and drops retained messages whose edit event is redacted during reset', async () => {
+  vi.useFakeTimers()
+  try {
+    const f = await fixture()
+    Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+    const chat = previewAssistant(f.client, '!outage-and-edit-redact:test')
+    f.client.reEmitter.reEmit(chat, [RoomEvent.Timeline, RoomEvent.TimelineReset, RoomEvent.Redaction])
+    await chat.addLiveEvents([
+      new MatrixEvent(previewEvent(chat.roomId, '$root-edited', 1000, 'Original text')),
+      new MatrixEvent({
+        ...previewEvent(chat.roomId, '$edit-to-redact', 1050, '* Edited secret'),
+        content: {
+          msgtype: 'm.text',
+          body: '* Edited secret',
+          'm.new_content': { msgtype: 'm.text', body: 'Edited secret' },
+          'm.relates_to': { rel_type: 'm.replace', event_id: '$root-edited' }
+        }
+      })
+    ], { addToState: true })
+
+    f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+    await f.sdk.command({ kind: 'select', roomId: chat.roomId })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.latest().messages).toContainEqual(expect.objectContaining({ id: '$root-edited', body: 'Edited secret' }))
+
+    // Simulate a limited sync + 5 consecutive transient outage failures (hitting EMPTY_TIMELINE_MAX_RETRIES).
+    let calls = 0
+    let failRequests = true
+    vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (id, from) => {
+      if (id !== chat.roomId) {
+        return { start: from ?? '', chunk: [] }
+      }
+      calls++
+      if (failRequests) {
+        throw new Error('temporary_outage')
+      }
+      return {
+        start: from ?? 'gap',
+        end: 'older',
+        chunk: [previewEvent(chat.roomId, '$after-outage', 1000, 'Recovered after outage')]
+      }
+    })
+
+    chat.resetLiveTimeline('outage-gap', null)
+    f.client.emit(RoomEvent.TimelineReset, chat, chat.getUnfilteredTimelineSet(), true)
+    f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+
+    // Retained message is visible during reset, then a redaction of its EDIT event arrives -> MUST drop redacted edit!
+    expect(f.latest().messages).toContainEqual(expect.objectContaining({ id: '$root-edited', body: 'Edited secret' }))
+    f.client.emit(
+      ClientEvent.Event,
+      new MatrixEvent({
+        type: EventType.RoomRedaction,
+        event_id: '$redact-the-edit',
+        room_id: chat.roomId,
+        sender: bob,
+        origin_server_ts: 1200,
+        redacts: '$edit-to-redact',
+        content: {}
+      })
+    )
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.latest().messages.some(m => m.body === 'Edited secret')).toBe(false)
+
+    // Exhaust all 5 empty-timeline retries during the outage (~0.5s + 1s + 2s + 4s + 8s < 20s),
+    // while remaining well inside the 60s error cooldown and 30s preview backoff.
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(calls).toBeGreaterThanOrEqual(5)
+
+    // While still latched in the cooldown window, a plain non-recovery tick does not spin immediately.
+    failRequests = false
+    const callsBeforeReconnect = calls
+    await vi.advanceTimersByTimeAsync(50)
+    expect(calls).toBe(callsBeforeReconnect)
+    expect(f.latest().messages.some(m => m.id === '$after-outage')).toBe(false)
+
+    // Outage ends: sync transitions through Reconnecting -> healthy Syncing -> error cap resets
+    // immediately (well before cooldown) and recovers the transcript!
+    f.client.emit(ClientEvent.Sync, SyncState.Reconnecting, SyncState.Syncing, { error: new Error('net') })
+    f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Reconnecting)
+    await vi.advanceTimersByTimeAsync(50)
+    expect(f.latest().messages).toContainEqual(expect.objectContaining({ id: '$after-outage', body: 'Recovered after outage' }))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('clears selected room, retained messages, and saved selection on remote kick or ban', async () => {
+  const selection = roomSelection(localStorage, alice, 'KICK_TEST')
+  const f = await fixture(undefined, alice, 'KICK_TEST', false)
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  const chat = previewAssistant(f.client, '!kicked-room:test')
+  await chat.addLiveEvents([new MatrixEvent(previewEvent(chat.roomId, '$m1', 1000, 'Before kick'))], { addToState: true })
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await f.sdk.command({ kind: 'select', roomId: chat.roomId })
+  expect(selection.read()).toBe(chat.roomId)
+
+  // Remote kick/ban arrives via MyMembership.
+  chat.updateMyMembership('ban')
+  f.client.emit(RoomEvent.MyMembership, chat, 'ban', 'join')
+  await vi.waitFor(() => {
+    expect(f.latest().roomId).toBeNull()
+    expect(f.latest().messages).toEqual([])
+    expect(f.latest().rooms.find(r => r.id === chat.roomId)).toBeUndefined()
+    expect(selection.read()).toBeNull()
+  })
+})
+
+it('prevents preview backfill from overlapping an in-flight recoverEmptyTimeline on the selected room', async () => {
+  vi.useFakeTimers()
+  try {
+    const f = await fixture()
+    Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+    const selected = previewAssistant(f.client, '!selected-no-overlap:test')
+    await selected.addLiveEvents([new MatrixEvent({
+      ...previewEvent(selected.roomId, '$topic', 1000, ''),
+      type: EventType.RoomTopic, state_key: '', content: { topic: 'Empty tail' }
+    })], { addToState: true })
+    selected.getLiveTimeline().setPaginationToken('sel-gap', Direction.Backward)
+
+    const page1 = deferred<Awaited<ReturnType<MatrixClient['createMessagesRequest']>>>()
+    let selectedCalls = 0
+    vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (id, from) => {
+      if (id === selected.roomId) {
+        selectedCalls++
+        if (selectedCalls === 1) {
+          return page1.promise
+        }
+        return {
+          start: from ?? 'next',
+          chunk: [previewEvent(selected.roomId, '$found', 900, 'Recovered once')]
+        }
+      }
+      return { start: from ?? '', chunk: [] }
+    })
+
+    f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+    await f.sdk.command({ kind: 'select', roomId: selected.roomId })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(selectedCalls).toBe(1)
+
+    // Advance past PREVIEW_BACKFILL_DELAY_MS while recoverEmptyTimeline is still in flight:
+    // preview backfill must skip the selected room instead of starting a duplicate worker.
+    await vi.advanceTimersByTimeAsync(500)
+    expect(selectedCalls).toBe(1)
+
+    // Resolve first page with no messages and a second token -> recoverEmptyTimeline fetches page 2 cleanly once.
+    page1.resolve({ start: 'sel-gap', end: 'sel-page-2', chunk: [] })
+    await vi.advanceTimersByTimeAsync(50)
+    expect(selectedCalls).toBe(2)
+    expect(f.latest().messages).toContainEqual(expect.objectContaining({ id: '$found', body: 'Recovered once' }))
+  } finally {
+    vi.useRealTimers()
+  }
 })
