@@ -48,7 +48,9 @@ export function createWorkGuestHost(input: {
         webSecurity: true,
         backgroundThrottling: false,
         zoomFactor: host.getZoomFactor(),
-        disablePopups: true
+        disablePopups: true,
+        // Preserve guest transparency so Work's 8 px panel gutters show the Atum frame instead of an opaque canvas.
+        transparent: true
       })
       delete params.httpreferrer
       delete params.useragent
