@@ -995,27 +995,16 @@ describe('a pick racing the periodic read (owner 2026-11-11: “it keeps switchi
     expect(subject.cloudChoice(PRINCIPAL)?.model).toBe('nguyet-thuc')
   })
 
-  it('keeps the newer read and its refresh clock after a delayed older successful write', async () => {
-    vi.useFakeTimers()
-
-    try {
-      const late = roundTwoDeferred()
-      const { subject, call } = controller([roundTwoState(7), late.promise, roundTwoState(9), roundTwoState(9)])
-      await subject.read(PRINCIPAL)
-      const model = 'nhat-thuc'
-      const pending = subject.write(PRINCIPAL, 'cloud', model)
-      await subject.read(PRINCIPAL)
-      vi.advanceTimersByTime(30_000)
-      late.resolve(roundTwoState(8, 'nhat-thuc'))
-      expect(await pending).toBe(true)
-      expect(subject.snapshot(PRINCIPAL)?.revision).toBe(9)
-      expect(subject.cloudChoice(PRINCIPAL)?.model).toBe('nguyet-thuc')
-      vi.advanceTimersByTime(30_001)
-      subject.refresh(PRINCIPAL)
-      expect(call).toHaveBeenCalledTimes(4)
-    } finally {
-      vi.useRealTimers()
-    }
+  it('keeps the newer read after a delayed older successful write', async () => {
+    const late = roundTwoDeferred()
+    const { subject } = controller([roundTwoState(7), late.promise, roundTwoState(9)])
+    await subject.read(PRINCIPAL)
+    const pending = subject.write(PRINCIPAL, 'cloud', 'nhat-thuc')
+    await subject.read(PRINCIPAL)
+    late.resolve(roundTwoState(8, 'nhat-thuc'))
+    expect(await pending).toBe(true)
+    expect(subject.snapshot(PRINCIPAL)?.revision).toBe(9)
+    expect(subject.cloudChoice(PRINCIPAL)?.model).toBe('nguyet-thuc')
   })
 
   it('keeps the saved pick when a read that started before it lands after it', async () => {

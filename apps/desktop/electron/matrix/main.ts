@@ -7449,23 +7449,13 @@ function publish(next: MatrixSnapshot) {
   modelDestinations?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
   modelBootstrap?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
 
-  if (modelBootstrap) {
-    if (!closing && next.identity) {
-      void modelBootstrap.refresh()
-    }
-  } else {
-    for (const each of allAgents()) {
-      const principal = cloudPrincipal(each)
+  if (!closing && next.identity && modelBootstrap) {
+    void modelBootstrap.refresh()
+    const selected = next.roomId ? agentOfRoom(next.roomId, next.rooms, next.identity.userId) : undefined
+    const selectedPrincipal = selected && !selected.closed ? cloudPrincipal(selected) : undefined
 
-      // The offer is read only for agents that answer in the cloud: a Mac turn never uses it.
-      if (!each.closed && principal && isCloudAgent(each)) {
-        cloudModelChoices?.refresh(principal)
-      }
-
-      // Every agent's card shows a destination row; the route decides whether it exists.
-      if (!each.closed && principal) {
-        modelDestinations?.refresh(principal)
-      }
+    if (selectedPrincipal) {
+      void modelBootstrap.refreshAgent(selectedPrincipal)
     }
   }
 
@@ -19654,10 +19644,14 @@ async function start() {
   modelBootstrap = config.domain
     ? new MatrixModelBootstrapCoordinator({
         scope: () => account.appScope(),
-        call: (signal, etag) =>
+        call: (signal, etag, principals) =>
           account.s1Request(
             (accessToken, resource) =>
-              requestMatrixAgentModelBootstrap(resource, accessToken, signal, { etag, includeAccount: true }),
+              requestMatrixAgentModelBootstrap(resource, accessToken, signal, {
+                etag,
+                includeAccount: !principals?.length,
+                ...(principals?.length ? { principals } : {})
+              }),
             signal
           ),
         onBootstrap: async (bootstrap, meta) => {
@@ -19665,30 +19659,32 @@ async function start() {
             return
           }
 
-          work?.seedBootstrap(
-            `${meta.resource}/device-services`,
-            meta.bearer,
-            bootstrap,
-            meta.etag,
-            `${meta.scope.accountKey}:${meta.scope.generation}`
-          )
+          let changed = false
 
           for (const entry of bootstrap.agents) {
             if (!meta.isCurrent()) {
               return
             }
 
-            cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer)
+            if (cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer, { notify: false })) {
+              changed = true
+            }
 
             if (!meta.isCurrent()) {
               return
             }
 
-            await modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations)
+            if (await modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations, { notify: false })) {
+              changed = true
+            }
 
             if (!meta.isCurrent()) {
               return
             }
+          }
+
+          if (changed && meta.isCurrent()) {
+            publish(state)
           }
 
           if (meta.isCurrent() && ui && !ui.isDestroyed()) {
@@ -19697,19 +19693,6 @@ async function start() {
               principals: bootstrap.agents.map(entry => entry.agentPrincipal),
               reason: 'bootstrap'
             })
-          }
-        },
-        onFallback: () => {
-          for (const each of allAgents()) {
-            const principal = cloudPrincipal(each)
-
-            if (!each.closed && principal && isCloudAgent(each)) {
-              cloudModelChoices?.refresh(principal)
-            }
-
-            if (!each.closed && principal) {
-              modelDestinations?.refresh(principal)
-            }
           }
         },
         onError: code => console.warn(`[Matrix] model_bootstrap_failed code=${code}`)
@@ -21867,25 +21850,8 @@ async function start() {
           publish(state)
         }
       },
-      sharedBootstrap: () => (modelBootstrap ? modelBootstrap.readForRelay() : undefined),
+      sharedBootstrap: principal => (modelBootstrap ? modelBootstrap.readForRelay(false, principal) : undefined),
       invalidateBootstrap: () => modelBootstrap?.invalidate(),
-      onBootstrap: async (bootstrap, meta) => {
-        const isCurrent = meta?.isCurrent ?? (() => true)
-
-        for (const entry of bootstrap.agents) {
-          if (!isCurrent()) {
-            return
-          }
-
-          cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer)
-
-          if (!isCurrent()) {
-            return
-          }
-
-          await modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations)
-        }
-      },
       closing: () => closing,
       log: line => console.warn(line)
     })
@@ -25815,17 +25781,21 @@ async function start() {
       }
 
       if (request?.kind === 'modelDestinations') {
-        return handleMatrixModelDestinationsRequest(request, {
+        const result = await handleMatrixModelDestinationsRequest(request, {
           destinations: modelDestinations,
           closing,
           signedIn: Boolean(account.identity()),
           open: principal => allAgents().some(agent => !agent.closed && cloudPrincipal(agent) === principal),
           cloudChoiceSaved: principal => {
-            modelBootstrap?.invalidate()
-            work?.invalidateRelay()
             void cloudModelChoices?.reload(principal)
           }
         })
+
+        if (result && 'status' in result && result.status === 'saved') {
+          modelBootstrap?.invalidate()
+        }
+
+        return result
       }
 
       if (request?.kind === 'answerTurnHere') {
@@ -26729,6 +26699,10 @@ async function start() {
                   ...(selection.effort ? { effort: selection.effort } : {})
                 })
               : false
+
+            if (applied) {
+              modelBootstrap?.invalidate()
+            }
 
             return { status: applied ? ('applied' as const) : ('refused' as const) }
           }
