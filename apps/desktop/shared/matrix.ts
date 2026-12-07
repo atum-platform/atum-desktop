@@ -1690,7 +1690,7 @@ export type MatrixCommand =
   | { kind: 'starterSeen'; identity: MatrixIdentity; scope: string }
   /** Human-readable Matrix status_msg with a client-side expiry; display/attention only. */
   | { kind: 'setStatus'; status: MatrixStatusInput | null }
-  | ({ kind: 'displayPreference'; identity: MatrixIdentity } & MatrixDisplayPreferenceChange)
+  | ({ kind: 'displayPreference'; identity: MatrixIdentity; onlyIfUnset?: boolean } & MatrixDisplayPreferenceChange)
   | { kind: 'setInvitePrivacy'; identity: MatrixIdentity; mode: MatrixInvitePrivacyMode }
   | ({ kind: 'notificationPolicy'; identity: MatrixIdentity } & MatrixNotificationPolicyChange)
   /** The owner's check-in settings: on or off, the morning brief's time, the first-run line seen. */

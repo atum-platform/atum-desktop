@@ -1159,10 +1159,14 @@ function fixture(
   // MatrixApp owns its language scope. Fixtures must supply the same authority
   // as production: machine-local presentation while signed out, account-data
   // projection once signed in (never an overriding outer i18n provider).
-  if (locale) {
-    window.localStorage.setItem('io.atum.desktop.language', locale)
-  } else {
-    window.localStorage.removeItem('io.atum.desktop.language')
+  try {
+    if (locale) {
+      window.localStorage.setItem('io.atum.desktop.language', locale)
+    } else {
+      window.localStorage.removeItem('io.atum.desktop.language')
+    }
+  } catch {
+    // Tests exercising a throwing localStorage getter skip fixture seeding.
   }
 
   const projectLocale = (state: MatrixSnapshot): MatrixSnapshot =>
@@ -11072,7 +11076,7 @@ describe('a new install opens straight on sign-in', () => {
     expect(window.localStorage.getItem('io.atum.desktop.language.first')).toBe('vi')
   })
 
-  it('carries the language the footer switched the window to, as English or Tiếng Việt', async () => {
+  it('carries the exact supported locale the footer switched the window to', async () => {
     window.localStorage.removeItem('io.atum.welcome.played')
     macSpeaks(['en-US'])
     const { bridge } = fixture(undefined, 'vi')
@@ -11083,8 +11087,9 @@ describe('a new install opens straight on sign-in', () => {
     window.localStorage.removeItem('io.atum.desktop.language.first')
     const japanese = fixture(undefined, 'ja')
     await waitFor(() => expect(window.document.querySelector('[data-matrix-sign-in]')).not.toBeNull())
+    expect(window.document.documentElement.lang).toBe('ja')
     fireEvent.click(window.document.querySelector<HTMLButtonElement>('[data-matrix-sign-in]')!)
-    await waitFor(() => expect(japanese.bridge.signIn).toHaveBeenCalledExactlyOnceWith('google', 'en'))
+    await waitFor(() => expect(japanese.bridge.signIn).toHaveBeenCalledExactlyOnceWith('google', 'ja'))
   })
 
   it('signs an existing install in without a language, whatever older first-launch keys it kept', async () => {
@@ -11148,7 +11153,8 @@ describe('a new install opens straight on sign-in', () => {
         kind: 'displayPreference',
         identity: { userId: '@owner:test', deviceId: 'D' },
         field: 'language',
-        value: 'vi'
+        value: 'vi',
+        onlyIfUnset: true
       })
     )
     expect(window.document.documentElement.lang).toBe('vi')
@@ -11166,6 +11172,86 @@ describe('a new install opens straight on sign-in', () => {
     })
     await waitFor(() => expect(window.document.documentElement.lang).toBe('vi'))
     expect(vi.mocked(bridge.command).mock.calls.filter(call => (call[0] as { kind?: string }).kind === 'displayPreference')).toHaveLength(1)
+  })
+
+  it('never overwrites a saved account language after an upgraded session signs out, or carries a pending seed across accounts', async () => {
+    // 1. Upgraded profile: signed in with no story marker -> must mark install seeded so sign-out never treats it as fresh.
+    window.localStorage.removeItem('io.atum.welcome.played')
+    window.localStorage.removeItem('io.atum.desktop.language.first')
+    macSpeaks(['vi-VN'])
+    const upgraded = fixture(
+      async () => ({
+        ...signedOut,
+        state: 'ready',
+        identity: { userId: '@alice:test', deviceId: 'D1' },
+        displayPreferences: {
+          appearance: { value: 'system', writable: true },
+          textSize: { value: 100, writable: true },
+          language: { value: 'en', writable: true }
+        }
+      }),
+      null
+    )
+    await waitFor(() => expect(window.localStorage.getItem('io.atum.welcome.played')).toBe('1'))
+    upgraded.emit({ ...signedOut, state: 'signed_out', identity: null })
+    fireEvent.click(await screen.findByRole('button', { name: 'Tiếp tục với Google' }))
+    await waitFor(() => expect(upgraded.bridge.signIn).toHaveBeenCalledExactlyOnceWith('google'))
+    expect(window.localStorage.getItem('io.atum.desktop.language.first')).toBeNull()
+
+    // 2. Pending seed from account A signing out before ready must not carry into account B.
+    cleanup()
+    window.localStorage.setItem('io.atum.welcome.played', '1')
+    window.localStorage.setItem('io.atum.desktop.language.first', 'vi')
+    const carry = fixture(undefined, 'vi')
+    await screen.findByRole('button', { name: 'Tiếp tục với Google' })
+    carry.emit({
+      ...signedOut,
+      state: 'connecting',
+      identity: { userId: '@first:test', deviceId: 'D1' },
+      displayPreferences: {
+        appearance: { value: 'system', writable: false },
+        textSize: { value: 100, writable: false },
+        language: { value: 'en', writable: false }
+      }
+    })
+    carry.emit({ ...signedOut, state: 'signed_out', identity: null })
+    await waitFor(() => expect(window.localStorage.getItem('io.atum.desktop.language.first')).toBeNull())
+    carry.emit({
+      ...signedOut,
+      state: 'ready',
+      identity: { userId: '@second:test', deviceId: 'D2' },
+      displayPreferences: {
+        appearance: { value: 'system', writable: true },
+        textSize: { value: 100, writable: true },
+        language: { value: 'en', writable: true }
+      }
+    })
+    await waitFor(() => expect(window.document.documentElement.lang).toBe('en'))
+    expect(
+      vi.mocked(carry.bridge.command).mock.calls.filter(call => (call[0] as { kind?: string }).kind === 'displayPreference')
+    ).toHaveLength(0)
+  })
+
+  it('still renders sign-in and signs in cleanly when the localStorage getter throws SecurityError', async () => {
+    const original = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('blocked', 'SecurityError')
+      }
+    })
+
+    try {
+      macSpeaks(['en-US'])
+      const { bridge } = fixture(undefined, null)
+      const google = await screen.findByRole('button', { name: 'Continue with Google' })
+      fireEvent.click(google)
+      await waitFor(() => expect(bridge.signIn).toHaveBeenCalledExactlyOnceWith('google'))
+    } finally {
+      if (original) {
+        Object.defineProperty(window, 'localStorage', original)
+      }
+    }
   })
 })
 

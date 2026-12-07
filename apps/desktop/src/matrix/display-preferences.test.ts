@@ -109,6 +109,22 @@ it('keeps language extensions and a future schema, isolated from concurrent appe
   expect(s.records.get(`@alice:test:${MATRIX_DISPLAY_EVENTS.textSize}`)).toEqual({ version: 1, value: 110 })
 })
 
+it('preserves an already-saved language when onlyIfUnset is requested, and writes when absent', async () => {
+  const s = server(),
+    a = s.device(),
+    type = MATRIX_DISPLAY_EVENTS.language
+
+  // Absent on server: onlyIfUnset writes the seeded preference.
+  await a.preferences.change({ identity: a.identity, field: 'language', value: 'en', onlyIfUnset: true })
+  expect(s.records.get(`@alice:test:${type}`)).toEqual({ version: 1, value: 'en' })
+
+  // Present on server: onlyIfUnset refuses to overwrite the account's saved language.
+  await expect(
+    a.preferences.change({ identity: a.identity, field: 'language', value: 'vi', onlyIfUnset: true })
+  ).rejects.toThrow('preserved')
+  expect(s.records.get(`@alice:test:${type}`)).toEqual({ version: 1, value: 'en' })
+})
+
 function deferred<T>() {
   let resolve!: (value: T) => void
 

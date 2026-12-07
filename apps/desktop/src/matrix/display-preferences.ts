@@ -120,7 +120,7 @@ export function matrixDisplayPreferences(
         shareActivity: read('shareActivity', ready, serverSynced)
       } as MatrixDisplayPreferences
     },
-    async change(input: MatrixDisplayPreferenceChange & { identity: MatrixIdentity }) {
+    async change(input: MatrixDisplayPreferenceChange & { identity: MatrixIdentity; onlyIfUnset?: boolean }) {
       const change = matrixDisplayPreferenceChange(input.field, input.value)
 
       if (
@@ -155,6 +155,10 @@ export function matrixDisplayPreferences(
 
             throw error
           })
+
+        if (input.onlyIfUnset && raw !== undefined) {
+          throw new Error('matrix_display_preference_preserved')
+        }
 
         const previous = raw === undefined ? {} : content(change.field, raw)
 

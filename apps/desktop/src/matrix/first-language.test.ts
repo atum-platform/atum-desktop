@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { firstLanguageFor, firstSignInLanguage, pendingFirstLanguage } from './first-language'
+import {
+  firstLanguageFor,
+  firstSignInLanguage,
+  forgetFirstLanguage,
+  markInstallSeeded,
+  pendingFirstLanguage
+} from './first-language'
 
 function memory(values: Record<string, string> = {}) {
   return {
@@ -8,6 +14,9 @@ function memory(values: Record<string, string> = {}) {
     getItem: (key: string) => values[key] ?? null,
     setItem: (key: string, value: string) => {
       values[key] = value
+    },
+    removeItem: (key: string) => {
+      delete values[key]
     }
   }
 }
@@ -25,21 +34,33 @@ describe('the first sign-in language', () => {
     expect(firstLanguageFor(languages)).toBe(expected)
   })
 
-  it('seeds the account from the window on an install’s first sign-in only, including its retry', () => {
+  it('seeds the account from the window’s exact supported locale on first sign-in only, including retry', () => {
     const storage = memory()
 
-    expect(firstSignInLanguage('en', storage)).toBe('en')
-    expect(pendingFirstLanguage(storage)).toBe('en')
+    expect(firstSignInLanguage('ja', storage)).toBe('ja')
+    expect(pendingFirstLanguage(storage)).toBe('ja')
     // A cancelled first sign-in tried again after the footer switched the window.
     expect(firstSignInLanguage('vi', storage)).toBe('vi')
     // Once the account took it (language.tsx forgets it), later sign-ins carry nothing.
-    delete storage.values['io.atum.desktop.language.first']
+    forgetFirstLanguage(storage)
     expect(firstSignInLanguage('en', storage)).toBeUndefined()
     expect(pendingFirstLanguage(storage)).toBeUndefined()
   })
 
-  it('never seeds an install that already played the first-launch story, or unreadable storage', () => {
+  it('falls back to the desktop default for an unknown window locale', () => {
+    const storage = memory()
+
+    expect(firstSignInLanguage('fr', storage)).toBe('vi')
+    expect(pendingFirstLanguage(storage)).toBe('vi')
+  })
+
+  it('never seeds an install that already played the story, already had a signed-in session, or has unreadable storage', () => {
     expect(firstSignInLanguage('en', memory({ 'io.atum.welcome.played': '1' }))).toBeUndefined()
+
+    const upgraded = memory()
+    markInstallSeeded(upgraded)
+    expect(firstSignInLanguage('vi', upgraded)).toBeUndefined()
+
     expect(
       firstSignInLanguage('en', {
         getItem: () => {
@@ -48,5 +69,26 @@ describe('the first sign-in language', () => {
         setItem: () => {}
       })
     ).toBeUndefined()
+  })
+
+  it('never throws when the global localStorage getter itself throws SecurityError', () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('blocked', 'SecurityError')
+      }
+    })
+
+    try {
+      expect(pendingFirstLanguage()).toBeUndefined()
+      expect(firstSignInLanguage('en')).toBeUndefined()
+      expect(() => markInstallSeeded()).not.toThrow()
+      expect(() => forgetFirstLanguage()).not.toThrow()
+    } finally {
+      if (original) {
+        Object.defineProperty(globalThis, 'localStorage', original)
+      }
+    }
   })
 })

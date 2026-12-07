@@ -10,7 +10,15 @@ import { desktopLocaleFor } from '../../shared/desktop-locale'
 import type { MatrixSnapshot } from '../../shared/matrix'
 
 import { useMatrixDisplaySetting } from './display-settings'
-import { forgetFirstLanguage, pendingFirstLanguage } from './first-language'
+import { forgetFirstLanguage, markInstallSeeded, pendingFirstLanguage } from './first-language'
+
+function safeLocalStorage(): Storage | undefined {
+  try {
+    return globalThis.localStorage
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Signed-out presentation only. Never seed an account from this unowned global key by itself
@@ -19,20 +27,24 @@ import { forgetFirstLanguage, pendingFirstLanguage } from './first-language'
  * (Vietnamese otherwise).
  */
 export function matrixLanguageConfig(
-  storage: Pick<Storage, 'getItem' | 'setItem'>,
+  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined,
   languages: readonly string[] | undefined = globalThis.navigator?.languages
 ): I18nConfigClient {
   const key = 'io.atum.desktop.language'
 
   return {
     async getConfig() {
-      return { display: { language: storage.getItem(key) ?? desktopLocaleFor(languages) ?? null } }
+      return { display: { language: storage?.getItem(key) ?? desktopLocaleFor(languages) ?? null } }
     },
     async saveConfig(config) {
       const language = getConfigDisplayLanguage(config)
 
       if (!isSupportedLocaleValue(language)) {
         throw new Error('matrix_language_invalid')
+      }
+
+      if (!storage) {
+        throw new Error('matrix_language_unavailable')
       }
 
       storage.setItem(key, normalizeLocale(language))
@@ -51,9 +63,33 @@ const rowControl =
 
 /** One i18n scope per human/device: old optimistic config writes cannot roll back a new account. */
 export function MatrixLanguageProvider({ snapshot, children }: { snapshot: MatrixSnapshot; children: ReactNode }) {
-  const signedOutConfig = useMemo(() => matrixLanguageConfig(localStorage), [])
+  const signedOutConfig = useMemo(() => matrixLanguageConfig(safeLocalStorage()), [])
   const identityKey = snapshot.identity ? JSON.stringify(snapshot.identity) : undefined
-  const first = useMemo(() => identityKey ? pendingFirstLanguage() : undefined, [identityKey])
+  const prevIdentityKeyRef = useRef<string | undefined>(identityKey)
+  const first = useMemo(() => {
+    // Switching accounts or signing out before the prior account reached `ready` must never
+    // carry a pending first-sign-in seed into a different account.
+    if (prevIdentityKeyRef.current && prevIdentityKeyRef.current !== identityKey) {
+      forgetFirstLanguage()
+    }
+
+    return identityKey ? pendingFirstLanguage() : undefined
+  }, [identityKey])
+
+  useEffect(() => {
+    const prev = prevIdentityKeyRef.current
+    prevIdentityKeyRef.current = identityKey
+
+    if (prev && prev !== identityKey) {
+      forgetFirstLanguage()
+    }
+
+    if (identityKey && !pendingFirstLanguage()) {
+      // Any active signed-in session with no pending seed belongs to an existing install:
+      // mark it seeded so a future sign-out and sign-in never treats the install as fresh.
+      markInstallSeeded()
+    }
+  }, [identityKey])
 
   return (
     <I18nProvider
@@ -98,14 +134,17 @@ function MatrixLanguageProjection({ initialFirst, snapshot }: { initialFirst: Re
     }
 
     written.current = true
-    void window.atumMatrix.command({ kind: 'displayPreference', identity, field: 'language', value: first }).then(
-      () => forgetFirstLanguage(),
-      () => {
-        // Settings can still change it; the window stops overriding the account's value.
-        forgetFirstLanguage()
-        setFirst(undefined)
-      }
-    )
+    void window.atumMatrix
+      .command({ kind: 'displayPreference', identity, field: 'language', value: first, onlyIfUnset: true })
+      .then(
+        () => forgetFirstLanguage(),
+        () => {
+          // Account already had a saved preference (`matrix_display_preference_preserved`) or write
+          // failed: drop the pending seed so the window immediately follows the account's value.
+          forgetFirstLanguage()
+          setFirst(undefined)
+        }
+      )
   }, [first, identity, saved?.value, saved?.writable, snapshot.state])
 
   return null

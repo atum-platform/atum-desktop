@@ -10,24 +10,26 @@ sign-in footer and in Settings, so the person can switch between English and
 Tiếng Việt at any time. The choice is stored as the window's language
 (`io.atum.desktop.language`).
 
-An install's **first** sign-in carries the window's language as it stands,
-mapped to English or Tiếng Việt (`firstSignInLanguage` and `firstLanguageFor`,
-`apps/desktop/src/matrix/first-language.ts`). It is kept in
+An install's **first** sign-in carries the window's supported desktop locale as it
+stands (`firstSignInLanguage`, `apps/desktop/src/matrix/first-language.ts`),
+matching what the Sign-In screen displays (the Mac's language where Atum speaks
+it, any footer switcher selection, or Vietnamese otherwise). It is kept in
 `io.atum.desktop.language.first` until the account takes it, and
-`io.atum.welcome.played` is set so that later sign-ins on this install carry
-nothing. That marker used to mean "the story has played", so every install that
-saw the old story counts as having signed in before: an existing account never
-has its language overwritten by an upgrade. A retry after a cancelled first
-sign-in carries the language the window has at that moment.
+`io.atum.welcome.played` is set both on first sign-in and whenever an already
+signed-in session is observed so that upgraded installs and later sign-ins never
+seed an account again. A retry after a cancelled first sign-in carries the
+language the window has at that moment; signing out or switching accounts before
+`ready` clears any pending seed so it never carries across accounts.
 
 The carried language then sets all three together:
 
 - **The app:** the window speaks it from the first signed-in frame
   (`MatrixLanguageProjection`, `src/matrix/language.tsx`).
-- **The account:** once signed in, the window writes it once as the account's
-  language display preference, then follows the account again. Settings can
-  change it later. Only that one first sign-in seeds an account. The
-  signed-out window key never seeds an account by itself.
+- **The account:** once signed in, the window writes it once with `onlyIfUnset:
+  true` so an account that already has a saved `io.atum.desktop.language` record
+  on the server is never overwritten (even on a brand-new Mac). Settings can
+  change it later. Only that one first sign-in seeds an account. The signed-out
+  window key never seeds an account by itself.
 - **The assistants:** the sign-in request carries it
   (`atumMatrix.signIn(method, language)`), and main records it as the signup
   language instead of the browser's, so provisioning reports it through the
