@@ -60,13 +60,26 @@ OFFICE_FORBIDDEN_ELEMENTS = {
 }
 OFFICE_XML_DTD_RE = re.compile(r'<!(?:doctype|entity)\b', re.IGNORECASE)
 
+def work_part(part):
+    return (
+        type(part) is str and bool(part) and not part.startswith('.') and len(os.fsencode(part)) <= 200
+        and not any(ord(c) < 32 or ord(c) == 127 or c in '/\\:' for c in part)
+    )
+
 def work_parts(parts):
-    if not parts or any(
-        not part or part.startswith('.') or len(os.fsencode(part)) > 200
-        or any(ord(c) < 32 or ord(c) == 127 or c in '/\\:' for c in part)
-        for part in parts
-    ): raise Refused('unavailable')
+    if type(parts) is not list or not parts or not all(work_part(part) for part in parts):
+        raise Refused('unavailable')
     return parts
+
+def work_folder(folder):
+    if type(folder) is not list:
+        raise Refused('unavailable')
+    if len(folder) == 3 and folder[0] == 'Agents' and folder[2] == 'deliverables' and work_part(folder[1]):
+        return folder
+    if (len(folder) == 4 and folder[0] == '.atum' and folder[1] == 'agents'
+            and folder[3] == 'deliverables' and work_part(folder[2])):
+        return folder
+    raise Refused('unavailable')
 
 def work_identity(fd):
     s = os.fstat(fd)
@@ -466,7 +479,7 @@ def write_work_intent(stage, intent, record):
 def work_placement(cfg, drive, reply):
     work = cfg['work']
     probe = cfg['mode'] == 'work-probe'
-    folder, parts = work_parts(work['folder']), work_parts(work['path'])
+    folder, parts = work_folder(work['folder']), work_parts(work['path'])
     if 'design' in work and 'format' in work:
         raise Refused('unavailable')
     if 'design' in work:
@@ -477,8 +490,7 @@ def work_placement(cfg, drive, reply):
         format = work.get('format', 'docx')
         if format not in ('docx', 'pptx', 'xlsx'):
             raise Refused('unavailable')
-    if (len(folder) != 3 or folder[0] != 'Agents' or folder[2] != 'deliverables' or
-        not parts[-1].lower().endswith('.' + format) or len(parts) > 8 or
+    if (not parts[-1].lower().endswith('.' + format) or len(parts) > 8 or
         not re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', work['id'])):
         raise Refused('unavailable')
     is_design = format in ('html', 'svg')

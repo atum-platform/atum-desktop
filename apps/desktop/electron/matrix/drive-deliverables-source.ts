@@ -3,7 +3,7 @@ import { type BigIntStats, constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
 import path from 'node:path'
 
-import { excludedFromWorkspace, validWorkspacePath } from './device/workspace'
+import { excludedFromWorkspace, parseAgentWorkspaceLabel, validWorkspacePath } from './device/workspace'
 import { MAC_DELIVERABLE_LIMITS } from './drive-deliverables-contract'
 import type { MacDeliverableFile, MacPreparedDeliverable } from './drive-deliverables-contract'
 import { matrixDriveImportPatterns } from './drive-exclusions'
@@ -11,13 +11,47 @@ import { matrixDriveImportPatterns } from './drive-exclusions'
 const patterns = matrixDriveImportPatterns().map(rule => ({ ...rule, matcher: new RegExp(rule.expression, 'iu') }))
 const inside = (file: string, directory: string) => file === directory || file.startsWith(directory + path.sep)
 
+const matchesExcluded = (value: string) =>
+  patterns.some(rule => rule.matcher.test(value) || (rule.directoryOnly && rule.matcher.test(value + '/')))
+
 export function validMacDeliverablePath(value: unknown): value is string {
-  return (
-    validWorkspacePath(value) &&
-    value === value.normalize('NFC') &&
-    !excludedFromWorkspace(value) &&
-    !patterns.some(rule => rule.matcher.test(value) || (rule.directoryOnly && rule.matcher.test(value + '/')))
-  )
+  if (!validWorkspacePath(value) || value !== value.normalize('NFC')) {
+    return false
+  }
+
+  const segments = value.split('/')
+
+  if (segments[0] === '.atum') {
+    if (segments.length < 4 || segments[1] !== 'agents' || segments[3] !== 'deliverables') {
+      return false
+    }
+
+    const agentName = segments[2]!
+
+    if (!parseAgentWorkspaceLabel(`/.atum/agents/${agentName}`) || matchesExcluded(agentName)) {
+      return false
+    }
+
+    const tailSegments = segments.slice(4)
+
+    if (tailSegments.length === 0) {
+      return true
+    }
+
+    if (tailSegments.some(segment => segment.startsWith('.'))) {
+      return false
+    }
+
+    const tail = tailSegments.join('/')
+
+    return !excludedFromWorkspace(tail) && !matchesExcluded(tail)
+  }
+
+  if (segments[0]!.startsWith('.')) {
+    return false
+  }
+
+  return !excludedFromWorkspace(value) && !matchesExcluded(value)
 }
 
 /** Read only explicit files. The turn must be quiesced by its native owner before collection. */
@@ -67,10 +101,27 @@ export async function snapshotMacDeliverables(
       throw new Error('mac_deliverables_invalid')
     }
 
-    const source = path.join(normalized, ...file.path.split('/'))
+    const segments = file.path.split('/')
+    const source = path.join(normalized, ...segments)
 
     if (!inside(source, normalized) || protectedRoots.some(value => inside(source, value))) {
       throw new Error('mac_deliverables_invalid')
+    }
+
+    let ancestor = normalized
+
+    for (const segment of segments.slice(0, -1)) {
+      ancestor = path.join(ancestor, segment)
+      const ancestorFacts = await lstat(ancestor).catch(() => null)
+
+      if (
+        !ancestorFacts ||
+        ancestorFacts.isSymbolicLink() ||
+        !ancestorFacts.isDirectory() ||
+        (await realpath(ancestor)) !== ancestor
+      ) {
+        throw new Error('mac_deliverables_invalid')
+      }
     }
 
     const parent = path.dirname(source)

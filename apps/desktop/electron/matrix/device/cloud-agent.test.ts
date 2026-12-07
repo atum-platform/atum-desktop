@@ -1156,9 +1156,14 @@ it('requests a native workspace for only the named agent and validates the autho
   expect(s1Route({ kind: 'workspace', agentPrincipal })).toEqual({ method: 'POST', path: '/cloud/workspaces', body: { agentPrincipal }, bearer: true })
   const answer = { agentPrincipal, grantId: randomUUID(), label: '/Agents/T', createdAt: 1 }
   expect(workspaceLabelFor(answer, agentPrincipal)).toBe('/Agents/T')
+  expect(workspaceLabelFor({ ...answer, label: '/.atum/agents/T' }, agentPrincipal)).toBe('/.atum/agents/T')
   expect(workspaceLabelFor(answer, randomUUID())).toBeNull()
   expect(workspaceLabelFor({ ...answer, token: 'unexpected' }, agentPrincipal)).toBeNull()
   expect(workspaceLabelFor({ ...answer, label: 'relative' }, agentPrincipal)).toBeNull()
+
+  for (const invalid of ['/.atum/other/x', '/.atum/secrets', '/.atum/agents/../x', '/.atum/agents/a/b', '/.atum/agents/.', '/.ssh/foo']) {
+    expect(workspaceLabelFor({ ...answer, label: invalid }, agentPrincipal), invalid).toBeNull()
+  }
 })
 
 describe("this Mac's owner, for its device service", () => {

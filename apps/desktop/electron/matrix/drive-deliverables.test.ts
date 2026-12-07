@@ -29,7 +29,7 @@ import {
   type MacDeliverableInput,
   type MacWriterContext
 } from './drive-deliverables-contract'
-import { snapshotMacDeliverables } from './drive-deliverables-source'
+import { snapshotMacDeliverables, validMacDeliverablePath } from './drive-deliverables-source'
 import { FakeMacDriveBroker } from './drive-deliverables.fake'
 
 const roots: string[] = []
@@ -803,5 +803,50 @@ describe('snapshotMacDeliverables', () => {
     const copies = await snapshotMacDeliverables(root, [], [{ path: 'frozen.md' }])
     write(root, 'frozen.md', 'second')
     expect(copies[0]?.bytes.toString()).toBe('first')
+  })
+
+  it('permits canonical .atum/agents/<name>/deliverables paths while rejecting arbitrary hidden roots and symlinked ancestors', async () => {
+    for (const valid of [
+      'Agents/Research/deliverables',
+      'Agents/Research/deliverables/Memo.docx',
+      '.atum/agents/Research/deliverables',
+      '.atum/agents/Research/deliverables/Memo.docx',
+      '.atum/agents/Research/deliverables/sub/Memo.docx'
+    ]) {
+      expect(validMacDeliverablePath(valid), valid).toBe(true)
+    }
+
+    for (const invalid of [
+      '.atum/other/Research/deliverables',
+      '.atum/other/Research/deliverables/Memo.docx',
+      '.atum/secrets',
+      '.atum/agents/Research',
+      '.atum/agents/Research/secret.md',
+      '.atum/agents/../x/deliverables/Memo.docx',
+      '.atum/agents/a/b/deliverables/Memo.docx',
+      '.atum/agents/./deliverables/Memo.docx',
+      '.atum/agents/.hidden/deliverables/Memo.docx',
+      '.atum/agents/Research/deliverables/.env',
+      '.atum/agents/Research/deliverables/.atum/meta.json',
+      '.atum/agents/Research/deliverables/.hidden/Memo.docx',
+      '.ATUM/agents/Research/deliverables/Memo.docx',
+      '.hidden/Memo.docx',
+      '.ssh/id_rsa'
+    ]) {
+      expect(validMacDeliverablePath(invalid), invalid).toBe(false)
+    }
+
+    const root = temp()
+    write(root, '.atum/agents/Research/deliverables/Memo.docx', 'ok')
+    const ok = await snapshotMacDeliverables(root, [], [{ path: '.atum/agents/Research/deliverables/Memo.docx' }])
+    expect(ok[0]?.bytes.toString()).toBe('ok')
+
+    const linkedRoot = temp()
+    const external = temp()
+    write(external, 'agents/Research/deliverables/Memo.docx', 'escaped')
+    symlinkSync(external, path.join(linkedRoot, '.atum'))
+    await expect(
+      snapshotMacDeliverables(linkedRoot, [], [{ path: '.atum/agents/Research/deliverables/Memo.docx' }])
+    ).rejects.toThrow('mac_deliverables_invalid')
   })
 })

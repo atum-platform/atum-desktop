@@ -133,6 +133,31 @@ it('binds a clean file to its server version, and nothing else', async () => {
   expect(f.requests.every(request => request.mode === 'read')).toBe(true)
 })
 
+it('binds clean files under /.atum/agents/<name> and rejects symlinked hidden ancestors', async () => {
+  const f = fixture()
+  mkdirSync(path.join(f.root, '.atum', 'agents', 'T', 'notes'), { recursive: true })
+  writeFileSync(path.join(f.root, '.atum', 'agents', 'T', 'notes', 'a.md'), 'alpha')
+  await f.enrolled()
+  f.serve(relative => relative === '.atum/agents/T/notes/a.md' ? { resource: resource('hidden-a'), etag: '"e2"', size: 5 } : null)
+
+  const manifest = await f.drive.manifestFor(['.atum/agents/T/notes/a.md', '.atum/agents/../x'])
+  expect([...manifest!.files]).toEqual([
+    ['.atum/agents/T/notes/a.md', { resource: resource('hidden-a'), etag: '"e2"', size: 5 }],
+    ['.atum/agents/../x', null]
+  ])
+  expect(f.requests.map(request => request.relativePath)).toEqual(['.atum/agents/T/notes/a.md'])
+
+  const external = path.join(f.home, 'external-atum')
+  mkdirSync(path.join(external, 'agents', 'T', 'notes'), { recursive: true })
+  writeFileSync(path.join(external, 'agents', 'T', 'notes', 'a.md'), 'alpha')
+  rmSync(path.join(f.root, '.atum'), { recursive: true })
+  symlinkSync(external, path.join(f.root, '.atum'))
+
+  const linked = await f.drive.manifestFor(['.atum/agents/T/notes/a.md'])
+  expect([...linked!.files]).toEqual([['.atum/agents/T/notes/a.md', null]])
+  expect(f.requests).toHaveLength(1)
+})
+
 it('asks nothing of an engine that is not ready, and refuses an answer about a replaced file', async () => {
   const paused = fixture()
   writeFileSync(path.join(paused.root, 'a.md'), 'alpha')
