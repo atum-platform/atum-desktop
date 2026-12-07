@@ -31,6 +31,7 @@ import { localizedStoreText, StoreCard } from './store/store-card'
 import { matrixStoreCopy } from './store/store-copy'
 import { StoreDetail } from './store/store-detail'
 import { itemStoreOwnership } from './store/store-ownership'
+import { useTeamSpaceDetailPane } from './team-space/detail-pane'
 
 /** The company's Chief of Staff as the workspace knows it: comes with the company, listed first. */
 export interface CompanyMarketplaceChief {
@@ -78,6 +79,7 @@ export function CompanyMarketplace({ chief, companyId, scope }: CompanyMarketpla
   const wallet = useCompanyWallet(companyId, canAct)
   const [open, setOpen] = useState<MatrixStoreItem | null>(null)
   const [fund, setFund] = useState<{ prefillProtons?: number } | null>(null)
+  useTeamSpaceDetailPane('marketplace-wallet', Boolean(fund && canAct), () => setFund(null))
   const balance = canAct ? wallet.wallet?.balances.available : undefined
   const whole = (micro: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(micro / 1_000_000)
 

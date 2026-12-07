@@ -690,12 +690,14 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   // Company search lives in the right pane; `serial` restarts it when the header box asks again.
   const [searchPane, setSearchPane] = useState<{ query: string; serial: number }>()
   const searchSerialRef = useRef(0)
-  // Info (company or channel members), search, a thread, pins and a task share the one right pane.
+  // Info (company or channel members), search, wallet, project brief, a thread, pins and a task share the one right pane.
   useTeamSpaceDetailPane('info', companyMembersPanel || dialog?.kind === 'members-panel', () => {
     setCompanyMembersPanel(false)
     setDialog(current => current?.kind === 'members-panel' ? undefined : current)
   })
   useTeamSpaceDetailPane('search', Boolean(searchPane), () => setSearchPane(undefined))
+  useTeamSpaceDetailPane('wallet', Boolean(walletOpen && selectedCompanyId), () => setWalletOpen(false))
+  useTeamSpaceDetailPane('brief', Boolean(briefProjectId && selectedCompanyId), () => setBriefProjectId(undefined))
   // A channel's info pane belongs to that channel: another room on screen closes it, never leaves the old roster up.
   const channelViewsRef = useRef(channelViews)
   channelViewsRef.current = channelViews

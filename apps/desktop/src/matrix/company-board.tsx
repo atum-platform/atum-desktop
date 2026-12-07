@@ -1696,8 +1696,9 @@ export function CompanyBoard({
   const supportsV11 = page?.contractVersion === '1.1'
   const selectedCard = cards.find(card => card.cardId === preferences.selectedCardId)
 
-  // A task's details take Team Space's one right pane; opening a thread or search elsewhere closes them.
+  // A task's details and the project brief share Team Space's one right pane; opening another pane closes them.
   useTeamSpaceDetailPane('task', Boolean(selectedCard), () => patchCompanySpacePreferences(scope, { selectedCardId: null }))
+  useTeamSpaceDetailPane('board-brief', Boolean(briefOpen && preferences.projectId), () => setBriefOpen(false))
 
   const columns = useMemo(
     () =>

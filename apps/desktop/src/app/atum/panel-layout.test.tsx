@@ -205,4 +205,15 @@ describe('standard panel layout: rendered panes', () => {
     expect(TEAM_SPACE_SIDEBAR_DEFAULT_WIDTH).toBe(ATUM_ROSTER_WIDTH - ATUM_PANEL_GAP)
     expect(TEAM_SPACE_SIDEBAR_DEFAULT_WIDTH).toBe(260)
   })
+
+  it('claims the shared Team Space detail pane for wallet and project brief so the channel overview yields', () => {
+    const workspace = readFileSync(join(SRC, 'matrix/company-workspace.tsx'), 'utf8')
+    const board = readFileSync(join(SRC, 'matrix/company-board.tsx'), 'utf8')
+    const marketplace = readFileSync(join(SRC, 'matrix/company-marketplace.tsx'), 'utf8')
+
+    expect(workspace).toContain("useTeamSpaceDetailPane('wallet', Boolean(walletOpen && selectedCompanyId)")
+    expect(workspace).toContain("useTeamSpaceDetailPane('brief', Boolean(briefProjectId && selectedCompanyId)")
+    expect(board).toContain("useTeamSpaceDetailPane('board-brief', Boolean(briefOpen && preferences.projectId)")
+    expect(marketplace).toContain("useTeamSpaceDetailPane('marketplace-wallet', Boolean(fund && canAct)")
+  })
 })

@@ -30,7 +30,7 @@ describe('Team Space detail pane', () => {
   })
 
   it('keeps one pane open: opening another replaces it, closing releases it', () => {
-    render(<><Owner kind="thread" /><Owner kind="search" /><Owner kind="task" /></>)
+    render(<><Owner kind="thread" /><Owner kind="search" /><Owner kind="task" /><Owner kind="wallet" /><Owner kind="brief" /></>)
 
     act(() => setters.thread!(true))
     expect(openKinds()).toEqual(['thread'])
@@ -39,6 +39,14 @@ describe('Team Space detail pane', () => {
     act(() => setters.search!(true))
     expect(openKinds()).toEqual(['search'])
     expect($teamSpaceDetailPane.get()).toBe('search')
+
+    act(() => setters.wallet!(true))
+    expect(openKinds()).toEqual(['wallet'])
+    expect($teamSpaceDetailPane.get()).toBe('wallet')
+
+    act(() => setters.brief!(true))
+    expect(openKinds()).toEqual(['brief'])
+    expect($teamSpaceDetailPane.get()).toBe('brief')
 
     act(() => setters.task!(true))
     expect(openKinds()).toEqual(['task'])
