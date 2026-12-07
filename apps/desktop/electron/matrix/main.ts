@@ -5688,6 +5688,16 @@ function mergeHumanNonReadySnapshot(
       ...current,
       state: incoming.state === 'signed_out' ? 'connecting' : incoming.state,
       identity: hostIdentity,
+      rooms: survivingCurrentRooms,
+      roomId: explicitNonRoomDestination ? null : currentRoomSurvives ? current.roomId : null,
+      destination: explicitNonRoomDestination
+        ? humanSnapshot.destination
+        : currentRoomSurvives
+          ? current.destination
+          : null,
+      messages: explicitNonRoomDestination ? [] : survivingCurrentMessages,
+      members: explicitNonRoomDestination ? [] : currentRoomSurvives ? current.members : [],
+      ...(humanSnapshot.departedRoomIds ? { departedRoomIds: humanSnapshot.departedRoomIds } : {}),
       presence: undefined,
       error: incoming.error
     }

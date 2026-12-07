@@ -128,6 +128,10 @@ export class MatrixRosterSnapshotCache {
   /** Immediately prune departed rooms (left/banned/forgotten) from memory and disk so a
    * cold-launch or empty-room fallback can never resurrect a departed conversation. */
   evictRooms(roomIds: readonly string[], scopeSnapshot?: Pick<MatrixSnapshot, 'identity' | 'homeserver'>): void {
+    if (this.pendingClear) {
+      this.clear()
+    }
+
     if (!roomIds.length || !this.saved) {
       return
     }
@@ -141,8 +145,11 @@ export class MatrixRosterSnapshotCache {
 
     const departed = new Set(roomIds)
     const remaining = this.saved.rows.filter(row => !departed.has(row.roomId))
+    const changedInMemory = remaining.length !== this.saved.rows.length
+    const serializedTarget = JSON.stringify({ scope: this.saved.scope, rows: remaining })
+    const diskOutOfSync = this.timer !== undefined || serializedTarget !== this.persisted
 
-    if (remaining.length === this.saved.rows.length) {
+    if (!changedInMemory && !diskOutOfSync) {
       return
     }
 
@@ -155,11 +162,10 @@ export class MatrixRosterSnapshotCache {
     this.saved = { scope: this.saved.scope, rows: remaining }
     clearTimeout(this.timer)
     this.timer = undefined
-    const serialized = JSON.stringify(this.saved)
 
     try {
-      this.store.setItem(KEY, serialized)
-      this.persisted = serialized
+      this.store.setItem(KEY, serializedTarget)
+      this.persisted = serializedTarget
     } catch {
       // Keep updated in-memory rows and leave `persisted` stale so the next flush/save retries.
     }

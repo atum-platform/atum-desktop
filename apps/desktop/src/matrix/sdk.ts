@@ -941,6 +941,7 @@ export async function startMatrixSdk(
     | undefined
   let previewStore: Awaited<ReturnType<typeof openPreviewSummaries>>
   const rememberedPreviews = new Map<string, RoomPreviewRecord>()
+  const durablePreviewRooms = new Set<string>()
   const unpersistedPreviews = new Set<string>()
   const departedRoomIds = new Set<string>()
   const previewDirectRooms = new WeakMap<Room, boolean>()
@@ -1214,7 +1215,13 @@ export async function startMatrixSdk(
     return known === true
   }
 
-  function rememberPreview(roomId: string, record?: RoomPreviewRecord, persist = true, room?: Room | null) {
+  function rememberPreview(
+    roomId: string,
+    record?: RoomPreviewRecord,
+    persist = true,
+    room?: Room | null,
+    invalidateDurableOnDefer = false
+  ) {
     // Always recompute authoritative room encryption truth centrally (preferring the caller's
     // authoritative `Room` before `client.getRoom`) so no caller — including redaction/edit-restore
     // paths copying an older `encrypted: false` record — can ever write plaintext to IndexedDB
@@ -1245,10 +1252,32 @@ export async function startMatrixSdk(
 
     if (!canPersist) {
       unpersistedPreviews.add(roomId)
+      if (invalidateDurableOnDefer && durablePreviewRooms.has(roomId)) {
+        // A redaction invalidated an already-persisted preview while we cannot safely write
+        // plaintext to IndexedDB (e.g. room lookup miss or unsettled encryption verdict).
+        // Scrub the durable summary on disk immediately so redacted text can never reappear
+        // after restart, while preserving any recorded redaction IDs.
+        const durableInvalidation = effective?.redactions.length
+          ? { encrypted: Boolean(effective.encrypted), redactions: effective.redactions, summary: undefined }
+          : undefined
+        if (durableInvalidation) {
+          durablePreviewRooms.add(roomId)
+        } else {
+          durablePreviewRooms.delete(roomId)
+        }
+        void previewStore?.write(roomId, durableInvalidation).catch(() => {
+          console.warn('[Matrix] Room preview storage write failed')
+        })
+      }
       return
     }
 
     unpersistedPreviews.delete(roomId)
+    if (effective) {
+      durablePreviewRooms.add(roomId)
+    } else {
+      durablePreviewRooms.delete(roomId)
+    }
     void previewStore?.write(roomId, effective).catch(() => {
       console.warn('[Matrix] Room preview storage write failed')
     })
@@ -1492,7 +1521,8 @@ export async function startMatrixSdk(
                   summary: known
                 },
                 !encryptionPending || eventEncrypted,
-                r
+                r,
+                true
               )
               match = find(redactions)
             }
@@ -2458,7 +2488,7 @@ export async function startMatrixSdk(
         redactions: [...new Set([...saved.redactions, redacted])].slice(-32),
         summary: invalidatedPreview(summary, redacted, transient)
       }
-      rememberPreview(targetRoomId, becameEncrypted ? scrubPreviewRecord(nextRecord) : nextRecord, true, targetRoom)
+      rememberPreview(targetRoomId, becameEncrypted ? scrubPreviewRecord(nextRecord) : nextRecord, true, targetRoom, true)
     }
 
     if (
@@ -2703,6 +2733,7 @@ export async function startMatrixSdk(
   if (!appBotMode) {
     previewStore = await openPreviewSummaries(indexedDB, configuration).catch(() => undefined)
     for (const [id, record] of previewStore?.records ?? []) {
+      durablePreviewRooms.add(id)
       const summary = record.summary
       rememberedPreviews.set(id, record.encrypted && summary && summary.preview.kind !== 'deleted'
         ? { ...record, summary: { ...summary, preview: { ...previewMetadata(summary.preview), kind: 'unreadable' } } }
@@ -6969,6 +7000,7 @@ export async function startMatrixSdk(
       previewBackfillInFlight.clear()
       emptyTimelineInFlightRooms.clear()
       rememberedPreviews.clear()
+      durablePreviewRooms.clear()
       unpersistedPreviews.clear()
       departedRoomIds.clear()
       client.off(ClientEvent.Event, handleClientEvent)

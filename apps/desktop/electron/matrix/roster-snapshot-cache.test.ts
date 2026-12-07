@@ -339,3 +339,24 @@ it('evicts departed rooms immediately from memory and disk fallback and allows r
   cache.flush()
   expect(launch(0).view(connecting)?.map(row => row.roomId)).toEqual(['!plain:test'])
 })
+
+it('evicts a departed room from disk even when a debounced empty save has not flushed yet (R4 P1-B)', () => {
+  vi.useFakeTimers()
+  const { launch, store } = fixture()
+  const cache = launch(2_000)
+  const oneRoomReady: MatrixSnapshot = { ...ready, rooms: [ready.rooms[1]!] }
+
+  // 1. Persist a 1-room roster to disk.
+  expect(cache.save(oneRoomReady, [sampleRows[1]!])).toBe(true)
+  cache.flush()
+  expect(launch(2_000).view(connecting)?.map(row => row.roomId)).toEqual(['!plain:test'])
+
+  // 2. Queue a debounced empty roster save (in-memory becomes [], disk still holds '!plain:test').
+  expect(cache.save({ ...ready, rooms: [] }, [])).toBe(true)
+  expect(launch(2_000).view(connecting)?.map(row => row.roomId)).toEqual(['!plain:test'])
+
+  // 3. Before the debounce timer fires, evictRooms(['!plain:test']) MUST clear disk synchronously!
+  cache.evictRooms(['!plain:test'], oneRoomReady)
+  expect(store.removeItem).toHaveBeenCalledWith('roster-v2')
+  expect(launch(2_000).view(connecting)).toBeUndefined()
+})

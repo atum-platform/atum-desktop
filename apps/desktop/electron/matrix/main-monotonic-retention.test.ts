@@ -521,6 +521,7 @@ describe('main.ts monotonic human snapshot retention', () => {
     rosterCache.flush()
     expect(rosterCache.view({ ...state, state: 'connecting', rooms: [] })?.map(r => r.roomId)).toEqual([assistantRoom.id])
 
+    let repairActive = false
     const context = {
       closing: false,
       config: { server: homeserver, domain: { resource: 'https://domain.test' } },
@@ -532,7 +533,7 @@ describe('main.ts monotonic human snapshot retention', () => {
       rosterSnapshotCache: rosterCache,
       domainScopeSeenForUserId: owner.userId,
       hosts: new Map([['human', host]]),
-      ownerRepairPreservesWork: () => false,
+      ownerRepairPreservesWork: () => repairActive,
       get state() {
         return state
       },
@@ -640,6 +641,24 @@ describe('main.ts monotonic human snapshot retention', () => {
     expect(state.roomId).toBeNull()
     expect(state.destination).toEqual({ kind: 'app', appId: 'app-notes' })
     expect(state.messages).toEqual([])
+
+    // R4 P2: Same-identity device-repair merge must also honor explicit Discover / App destination!
+    repairActive = true
+    state = { ...readyState(), homeserver, rooms: [assistantRoom], roomId: assistantRoom.id, messages: [sampleMessage] }
+    receive({}, {
+      state: 'connecting',
+      identity: owner,
+      rooms: [],
+      roomId: null,
+      destination: { kind: 'discover' },
+      messages: [],
+      error: null
+    })
+    expect(state.roomId).toBeNull()
+    expect(state.destination).toEqual({ kind: 'discover' })
+    expect(state.messages).toEqual([])
+    expect(state.rooms.map(r => r.id)).toEqual([assistantRoom.id])
+    repairActive = false
 
     // R3 P1-4 (c): Initial cacheOnly message carry must evict messages whose EDIT event ID was redacted
     // (both via `editEventId` AND fail-closed when an edited message lacks `editEventId`).

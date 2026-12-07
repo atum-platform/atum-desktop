@@ -6500,3 +6500,78 @@ it('uses authoritative Room encryption state and fails closed on client.getRoom(
     getRoomSpy.mockRestore()
   }
 })
+
+it('invalidates a previously persisted edit preview in IndexedDB when redaction arrives during a room lookup miss (R4 P1-A)', async () => {
+  const storage = new IDBFactory()
+  const roomId = '!r4-persisted-edit-miss:test'
+
+  const f = await fixture(undefined, alice, 'R4_P1_A', false, undefined, {
+    storage,
+    prepare: async client => {
+      Object.assign(client.getCrypto()!, {
+        isEncryptionEnabledInRoom: async () => false
+      })
+
+      const target = previewAssistant(client, roomId)
+      client.reEmitter.reEmit(target, [RoomEvent.Timeline, RoomEvent.TimelineReset, RoomEvent.Redaction])
+      await target.addLiveEvents([
+        new MatrixEvent(previewEvent(roomId, '$r4-orig', 1000, 'Original before edit')),
+        new MatrixEvent({
+          ...previewEvent(roomId, '$r4-edit', 1050, '* Persisted edited secret'),
+          content: {
+            msgtype: 'm.text',
+            body: '* Persisted edited secret',
+            'm.new_content': { msgtype: 'm.text', body: 'Persisted edited secret' },
+            'm.relates_to': { rel_type: 'm.replace', event_id: '$r4-orig' }
+          }
+        })
+      ], { addToState: true })
+    }
+  })
+  vi.spyOn(f.client, 'createMessagesRequest').mockReturnValue(new Promise(() => {}))
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+
+  // Confirm the plain edit preview was persisted to IndexedDB first.
+  await vi.waitFor(async () => {
+    const seeded = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'R4_P1_A' })
+    try {
+      expect(seeded?.records.get(roomId)?.summary?.preview.text).toBe('Persisted edited secret')
+    } finally {
+      await seeded?.close()
+    }
+  })
+
+  // Simulate client.getRoom() missing the room while the redaction of $r4-edit arrives.
+  const realGetRoom = f.client.getRoom.bind(f.client)
+  const getRoomSpy = vi.spyOn(f.client, 'getRoom').mockImplementation(id => (id === roomId ? null : realGetRoom(id)))
+
+  try {
+    f.client.emit(
+      ClientEvent.Event,
+      new MatrixEvent({
+        type: EventType.RoomRedaction,
+        event_id: '$r4-redact-edit',
+        room_id: roomId,
+        sender: bob,
+        origin_server_ts: 1100,
+        redacts: '$r4-edit',
+        content: {}
+      })
+    )
+  } finally {
+    getRoomSpy.mockRestore()
+  }
+
+  // Stop the SDK (simulating restart) and verify IndexedDB no longer contains the redacted edit text.
+  await f.sdk.stop()
+  const afterRestartDisk = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'R4_P1_A' })
+  try {
+    const record = afterRestartDisk?.records.get(roomId)
+    expect(record?.summary).toBeUndefined()
+    expect(record?.redactions).toContain('$r4-edit')
+    expect(JSON.stringify(record)).not.toContain('Persisted edited secret')
+  } finally {
+    await afterRestartDisk?.close()
+  }
+})
