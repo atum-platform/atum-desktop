@@ -608,6 +608,7 @@ import {
   CloudAccessLog,
   CloudAgentEnrollment,
   type CloudTrialOffer,
+  createCoalescedS1Call,
   deviceEnrollmentCode,
   type DeviceOwnerRefusal,
   deviceRegistryTransport,
@@ -748,6 +749,7 @@ import {
 } from './hermes-setup'
 import { matrixHostEndsTurns, matrixHostLiveness, matrixHostsTakeNewClaims, matrixLeaseHostAction } from './host-health'
 import { MatrixICloudKeychain, matrixKeychainHelper } from './icloud-keychain'
+import type { InFlightReadScope } from './in-flight-read-coalescer'
 import { MatrixInviteLinkBroker } from './invite-link-broker'
 import {
   invokeMatrixApp,
@@ -1584,6 +1586,7 @@ function reconcileDeviceControl(force = false): Promise<void> {
       if (presence.state === 'enrolled') {
         void nativeMacSsh?.start()
         executionDeviceNames.invalidate()
+        s1Reads.invalidate('device-services')
         executionPolicies?.refreshAll()
         scheduleExecutionPolicyReconcile()
         scheduleContinuousListening()
@@ -2682,8 +2685,29 @@ function refuseCloudAgent(agentRuntime: MatrixAgentRuntime | undefined): void {
   }
 }
 
-/** One S1 owner route: the native grant where the route needs it (device/cloud-agent.ts). */
-function s1Call(resource: S1Resource, signal: AbortSignal): Promise<unknown> {
+function s1ReadScope(): InFlightReadScope | null {
+  if (closing || !config.domain) {
+    return null
+  }
+
+  try {
+    const scope = account?.appScope()
+    const identity = account?.identity()
+
+    if (!scope || !identity) {
+      return null
+    }
+
+    return {
+      sessionKey: JSON.stringify([config.domain.resource, scope.accountKey, identity.userId, identity.deviceId]),
+      generation: scope.generation
+    }
+  } catch {
+    return null
+  }
+}
+
+function rawS1Call(resource: S1Resource, signal: AbortSignal): Promise<unknown> {
   if (!config.domain) {
     return Promise.reject(new DeviceRegistryError(503))
   }
@@ -2692,6 +2716,16 @@ function s1Call(resource: S1Resource, signal: AbortSignal): Promise<unknown> {
     ? account.s1Request((token, base, requestSignal) => requestS1(base, resource, token, requestSignal, fetch,
       resource.kind === 'source-authority' ? account.sdkConfiguration().accessToken : undefined), signal)
     : requestS1(config.domain.resource, resource, null, signal)
+}
+
+const s1Reads = createCoalescedS1Call({
+  call: rawS1Call,
+  scope: s1ReadScope
+})
+
+/** One S1 owner route: the native grant where the route needs it (device/cloud-agent.ts). */
+function s1Call(resource: S1Resource, signal: AbortSignal): Promise<unknown> {
+  return s1Reads.call(resource, signal)
 }
 
 /**
@@ -2741,7 +2775,10 @@ function createDeviceIdentity(): MacDeviceIdentity {
 
       return result
     },
-    onRevoked: deviceServiceId => { void work?.revokeT3Mcp(deviceServiceId) },
+    onRevoked: deviceServiceId => {
+      s1Reads.invalidate('device-services')
+      void work?.revokeT3Mcp(deviceServiceId)
+    },
     owner: deviceOwner,
     // Until the device runtime (WS-4) attaches, this Mac offers nothing and says so.
     hello: () => ({
@@ -2757,6 +2794,7 @@ function createDeviceIdentity(): MacDeviceIdentity {
     displayName: () => (computer ??= macComputerName()),
     osVersion: () => process.getSystemVersion(),
     onEnrolled: () => {
+      s1Reads.invalidate('device-services')
       const enrolled = deviceIdentity?.enrollment()
       const owner = state.identity
 
@@ -3843,6 +3881,7 @@ function applyAnswering(roster: MatrixAgentDefinitionRecord[]): void {
       .then(() => {
         // Activation re-reads this Mac's enrollment, so the registry may have changed.
         executionDeviceNames.invalidate()
+        s1Reads.invalidate()
         executionPolicies?.refreshAll()
         scheduleExecutionPolicyReconcile()
         scheduleContinuousListening()
@@ -7440,8 +7479,9 @@ function publish(next: MatrixSnapshot) {
 
   // Work binds to the account once the window is ready; it is torn down by sign-out, never by a transient state.
   if (!closing && next.state === 'ready' && next.identity) {void work?.activate()}
-  // The account may just have changed: the shared Mac names are scoped to it.
+  // The account may just have changed: the shared Mac names and coalesced S1 reads are scoped to it.
   syncExecutionDeviceNamesScope()
+  s1Reads.syncScope(s1ReadScope())
   // Company-channel confirmations belong to one signed-in session: a new session (or quit) voids them.
   companyChannelConfirmations.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
   companyConversationConfirmations.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
@@ -18215,6 +18255,8 @@ function endChatSession(): Promise<void> {
     const workDevice = deviceIdentity?.enrollment()?.deviceServiceId
     deviceIdentity?.signOut('sign_out')
     executionDeviceNames.invalidate()
+    s1Reads.invalidate()
+    executionPolicies?.invalidateCapabilities()
     scheduleContinuousListening()
     cloudEnrollments?.stop()
     const deviceStop = deviceBootstrap?.signedOut()
@@ -18879,6 +18921,8 @@ async function start() {
     deviceIdentity?.resume()
     work?.wake()
     modelBootstrap?.invalidate()
+    s1Reads.invalidate()
+    executionPolicies?.invalidateCapabilities()
     void modelBootstrap?.refresh(true)
     void reconcileDeviceControl(true)
     drive?.recoverConnectivity(true)
@@ -18896,6 +18940,8 @@ async function start() {
     deviceIdentity?.resume()
     work?.wake()
     modelBootstrap?.invalidate()
+    s1Reads.invalidate()
+    executionPolicies?.invalidateCapabilities()
     void modelBootstrap?.refresh(true)
     void reconcileDeviceControl(true)
     drive?.recoverConnectivity(true)
@@ -20346,6 +20392,8 @@ async function start() {
         if (online) {
           work?.networkOnline()
           modelBootstrap?.invalidate()
+          s1Reads.invalidate()
+          executionPolicies?.invalidateCapabilities()
           void modelBootstrap?.refresh(true)
           void reconcileDeviceControl(true)
           drive?.recoverConnectivity(true)
@@ -27501,6 +27549,8 @@ async function start() {
             const workRetirement = retireWork(workDevice)
             await ownPresence.offline()
             executionDeviceNames.invalidate()
+            s1Reads.invalidate()
+            executionPolicies?.invalidateCapabilities()
             scheduleContinuousListening()
             cloudEnrollments?.stop()
             petOverlays?.clear()
@@ -27920,6 +27970,8 @@ if (stagedRecovery === 'exiting') {
         matrixDeviceStopFence?.('local_stop')
         deviceIdentity?.signOut('sign_out')
         executionDeviceNames.invalidate()
+        s1Reads.invalidate()
+        executionPolicies?.invalidateCapabilities()
         const deviceStop = timedStop('device', () => deviceBootstrap?.dispose())
         // Do not defer process withdrawal behind network-dependent lease release.
         const brainStop = localBrain?.stop()

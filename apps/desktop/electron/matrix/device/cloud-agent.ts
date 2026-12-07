@@ -36,6 +36,7 @@ import { isMatrixCloudAccessReason } from '../../../shared/matrix-cloud-access'
 import { CloudOwnerHandoff } from '../../../src/matrix/cloud-handoff-owner'
 import { EncryptedStore, type SafeStorageLike } from '../../encrypted-store'
 import { readDomainJson } from '../domain'
+import { InFlightReadCoalescer, type InFlightReadScope } from '../in-flight-read-coalescer'
 
 import type { ApprovalSigner } from './approvals'
 import {
@@ -590,6 +591,82 @@ export function parseCloudEnrollment(value: unknown): CloudEnrollmentRecord {
 }
 
 export type S1Call = (resource: S1Resource, signal: AbortSignal) => Promise<unknown>
+
+export type CoalescedS1ReadKind = 'cloud-enrollments' | 'device-services'
+
+export interface CoalescedS1CallOptions {
+  call: S1Call
+  /** Strict `(server + authenticated session, generation)` scope; null bypasses coalescing. */
+  scope(): InFlightReadScope | null
+}
+
+export interface CoalescedS1CallController {
+  call: S1Call
+  /** Bumps generation and aborts/evicts matching active in-flight reads. */
+  invalidate(kind?: CoalescedS1ReadKind): void
+  /** Aborts/evicts active in-flight reads whose scope no longer matches the active session. */
+  syncScope(scope: InFlightReadScope | null): void
+}
+
+function invalidatedReadKindForS1Mutation(resource: S1Resource): CoalescedS1ReadKind | undefined {
+  if (
+    resource.kind === 'cloud-enroll' ||
+    resource.kind === 'reader-enroll' ||
+    resource.kind === 'cloud-enrollment-revoke' ||
+    resource.kind === 'cloud-handoff' ||
+    resource.kind === 'answering'
+  ) {
+    return 'cloud-enrollments'
+  }
+
+  if (resource.kind === 'device-enroll' || resource.kind === 'device-revoke' || resource.kind === 'native-ssh') {
+    return 'device-services'
+  }
+
+  return undefined
+}
+
+/**
+ * Wraps an `S1Call` with strict-scoped, peer-abort-isolated in-flight coalescing ONLY for
+ * simultaneous `GET /cloud/enrollments` and `GET /device-services` reads (zero TTL caching).
+ *
+ * Writes affecting enrollments or device services bump generation and drop any active in-flight
+ * slot before and after the write so pre-mutation reads never satisfy post-mutation callers.
+ */
+export function createCoalescedS1Call(options: CoalescedS1CallOptions): CoalescedS1CallController {
+  const coalescer = new InFlightReadCoalescer()
+
+  const call: S1Call = async (resource, signal) => {
+    signal.throwIfAborted()
+
+    if (resource.kind === 'cloud-enrollments' || resource.kind === 'device-services') {
+      const scope = options.scope()
+      coalescer.syncScope(scope)
+
+      return coalescer.run(resource.kind, scope, signal, sharedSignal => options.call(resource, sharedSignal))
+    }
+
+    const invalidated = invalidatedReadKindForS1Mutation(resource)
+
+    if (invalidated) {
+      coalescer.invalidate(invalidated)
+
+      try {
+        return await options.call(resource, signal)
+      } finally {
+        coalescer.invalidate(invalidated)
+      }
+    }
+
+    return options.call(resource, signal)
+  }
+
+  return {
+    call,
+    invalidate: kind => coalescer.invalidate(kind),
+    syncScope: scope => coalescer.syncScope(scope)
+  }
+}
 
 /** The registry calls enrollment makes, over S1 requests. */
 export function deviceRegistryTransport(call: S1Call): DeviceEnrollmentTransport {

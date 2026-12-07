@@ -14,7 +14,9 @@ import {
   CloudAgentEnrollment,
   type CloudEnrollmentRecord,
   cloudRequestId,
+  createCoalescedS1Call,
   deviceOwnerScope,
+  deviceRegistryTransport,
   macComputerName,
   MacDeviceIdentity,
   type MacDeviceIdentityOptions,
@@ -1532,4 +1534,356 @@ it('keeps the legacy hub link while the roster is stale', async () => {
   connection?.start()
   expect(connection?.state()).toBe(before)
   expect(sockets).toHaveLength(1)
+})
+
+describe('createCoalescedS1Call in-flight read coalescing (Wave 1C)', () => {
+  const AGENT_1 = '00000000-0000-4000-8000-159badba71c1'
+  const AGENT_2 = '00000000-0000-4000-8000-159badba71c2'
+  const AGENT_3 = '00000000-0000-4000-8000-159badba71c3'
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason?: unknown) => void
+
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+
+    return { promise, resolve, reject }
+  }
+
+  function makeEnrollmentRow(agentPrincipal: string, enrollmentId: string, ready = true) {
+    return {
+      enrollmentId,
+      kind: 'cloud',
+      executorId: '00000000-0000-4000-8000-eeeeeeeeeeee',
+      deviceId: 'CLOUDDEV01',
+      state: 'active',
+      trust: 'trusted',
+      conversationReady: ready,
+      disclosureVersion: 1,
+      agentPrincipal,
+      createdAt: 100,
+      updatedAt: 200
+    }
+  }
+
+  function makeEnrollments(call: (resource: S1Resource, sig: AbortSignal) => Promise<unknown>) {
+    return new CloudAgentEnrollment({
+      call,
+      ownerDevice: () => 'MACBOOK01',
+      roster: async () => ({ agents: [] }),
+      receive: async () => [],
+      send: async () => {},
+      recoveryKey: async () => null,
+      log: () => {}
+    })
+  }
+
+  it('coalesces concurrent multi-agent facts() cloudEnrollments.current() and deviceRegistryTransport.list() into 1 request each with zero TTL caching', async () => {
+    const scope = { sessionKey: JSON.stringify(['https://api.test/api/matrix/v1', 'acct-a', '@a:test', 'DEV1']), generation: 1 }
+    const enrollBatch1 = deferred<unknown>()
+    const enrollBatch2 = deferred<unknown>()
+    const devicesBatch1 = deferred<unknown>()
+    const devicesBatch2 = deferred<unknown>()
+    let enrollCalls = 0
+    let deviceCalls = 0
+
+    const rawCall = vi.fn((resource: S1Resource) => {
+      if (resource.kind === 'cloud-enrollments') {
+        enrollCalls += 1
+
+        return enrollCalls === 1 ? enrollBatch1.promise : enrollBatch2.promise
+      }
+
+      if (resource.kind === 'device-services') {
+        deviceCalls += 1
+
+        return deviceCalls === 1 ? devicesBatch1.promise : devicesBatch2.promise
+      }
+
+      throw new Error(`unexpected ${resource.kind}`)
+    })
+
+    const coalesced = createCoalescedS1Call({ call: rawCall, scope: () => scope })
+    const enrollments = makeEnrollments(coalesced.call)
+
+    const runFacts = async (principal: string) => {
+      const abort = new AbortController()
+      const cloudRead = await enrollments.current(principal, abort.signal)
+      const devices = await deviceRegistryTransport(coalesced.call).list(abort.signal)
+
+      return { cloudReady: cloudRead?.conversationReady === true, devices: devices.length }
+    }
+
+    const wave1 = Promise.all([runFacts(AGENT_1), runFacts(AGENT_2), runFacts(AGENT_3)])
+    await vi.waitFor(() => {
+      expect(enrollCalls).toBe(1)
+    })
+
+    enrollBatch1.resolve({
+      enrollments: [
+        makeEnrollmentRow(AGENT_1, '00000000-0000-4000-8000-576f188244a1', true),
+        makeEnrollmentRow(AGENT_2, '00000000-0000-4000-8000-576f188244a2', false)
+      ]
+    })
+
+    await vi.waitFor(() => {
+      expect(deviceCalls).toBe(1)
+    })
+
+    const deviceList = fixture('device-service', 'device-services.list.response.json')
+    devicesBatch1.resolve(deviceList)
+
+    await expect(wave1).resolves.toEqual([
+      { cloudReady: true, devices: deviceList.deviceServices.length },
+      { cloudReady: false, devices: deviceList.deviceServices.length },
+      { cloudReady: false, devices: deviceList.deviceServices.length }
+    ])
+    expect(enrollCalls).toBe(1)
+    expect(deviceCalls).toBe(1)
+
+    // Subsequent sequential read after settlement MUST make fresh HTTP requests (no TTL caching).
+    const wave2 = runFacts(AGENT_1)
+    await vi.waitFor(() => {
+      expect(enrollCalls).toBe(2)
+    })
+    enrollBatch2.resolve({
+      enrollments: [makeEnrollmentRow(AGENT_1, '00000000-0000-4000-8000-576f188244a1', false)]
+    })
+    await vi.waitFor(() => {
+      expect(deviceCalls).toBe(2)
+    })
+    devicesBatch2.resolve({ deviceServices: [] })
+
+    await expect(wave2).resolves.toEqual({ cloudReady: false, devices: 0 })
+  })
+
+  it('isolates peer aborts on cloudEnrollments.current() and deviceRegistryTransport.list() and aborts underlying request only when all waiters abort', async () => {
+    const scope = { sessionKey: 'https://api.test|acct-a|DEV1', generation: 1 }
+    const enrollD1 = deferred<unknown>()
+    const enrollD2 = deferred<unknown>()
+    const deviceD1 = deferred<unknown>()
+    const deviceD2 = deferred<unknown>()
+    const signals: Record<string, AbortSignal[]> = { 'cloud-enrollments': [], 'device-services': [] }
+
+    const rawCall = vi.fn((resource: S1Resource, sig: AbortSignal) => {
+      signals[resource.kind]!.push(sig)
+
+      if (resource.kind === 'cloud-enrollments') {
+        return signals['cloud-enrollments']!.length === 1 ? enrollD1.promise : enrollD2.promise
+      }
+
+      if (resource.kind === 'device-services') {
+        return signals['device-services']!.length === 1 ? deviceD1.promise : deviceD2.promise
+      }
+
+      throw new Error(`unexpected ${resource.kind}`)
+    })
+
+    const coalesced = createCoalescedS1Call({ call: rawCall, scope: () => scope })
+    const enrollments = makeEnrollments(coalesced.call)
+
+    // 1. cloudEnrollments.current(): aborting A leaves B healthy.
+    const abortA = new AbortController()
+    const abortB = new AbortController()
+    const eA = enrollments.current(AGENT_1, abortA.signal)
+    const eB = enrollments.current(AGENT_2, abortB.signal)
+    expect(signals['cloud-enrollments']).toHaveLength(1)
+
+    abortA.abort(new DOMException('A cancelled', 'AbortError'))
+    await expect(eA).rejects.toMatchObject({ name: 'AbortError' })
+    expect(signals['cloud-enrollments']![0]!.aborted).toBe(false)
+
+    enrollD1.resolve({ enrollments: [makeEnrollmentRow(AGENT_2, '00000000-0000-4000-8000-576f188244a2', true)] })
+    await expect(eB).resolves.toMatchObject({ agentPrincipal: AGENT_2, conversationReady: true })
+
+    // Aborting ALL waiters aborts the underlying cloud-enrollments request.
+    const abortC = new AbortController()
+    const abortD = new AbortController()
+    const eC = enrollments.current(AGENT_1, abortC.signal)
+    const eD = enrollments.current(AGENT_2, abortD.signal)
+    expect(signals['cloud-enrollments']).toHaveLength(2)
+
+    abortC.abort(new DOMException('C cancelled', 'AbortError'))
+    await expect(eC).rejects.toMatchObject({ name: 'AbortError' })
+    expect(signals['cloud-enrollments']![1]!.aborted).toBe(false)
+
+    abortD.abort(new DOMException('D cancelled', 'AbortError'))
+    await expect(eD).rejects.toMatchObject({ name: 'AbortError' })
+    expect(signals['cloud-enrollments']![1]!.aborted).toBe(true)
+
+    // 2. deviceRegistryTransport.list(): aborting A leaves B healthy; aborting all aborts underlying request.
+    const dAbortA = new AbortController()
+    const dAbortB = new AbortController()
+    const dA = deviceRegistryTransport(coalesced.call).list(dAbortA.signal)
+    const dB = deviceRegistryTransport(coalesced.call).list(dAbortB.signal)
+    expect(signals['device-services']).toHaveLength(1)
+
+    dAbortA.abort(new DOMException('device A cancelled', 'AbortError'))
+    await expect(dA).rejects.toMatchObject({ name: 'AbortError' })
+    expect(signals['device-services']![0]!.aborted).toBe(false)
+
+    const deviceList = fixture('device-service', 'device-services.list.response.json')
+    deviceD1.resolve(deviceList)
+    await expect(dB).resolves.toHaveLength(deviceList.deviceServices.length)
+
+    const dAbortC = new AbortController()
+    const dAbortD = new AbortController()
+    const dC = deviceRegistryTransport(coalesced.call).list(dAbortC.signal)
+    const dD = deviceRegistryTransport(coalesced.call).list(dAbortD.signal)
+    expect(signals['device-services']).toHaveLength(2)
+
+    dAbortC.abort(new DOMException('device C cancelled', 'AbortError'))
+    await expect(dC).rejects.toMatchObject({ name: 'AbortError' })
+    expect(signals['device-services']![1]!.aborted).toBe(false)
+
+    dAbortD.abort(new DOMException('device D cancelled', 'AbortError'))
+    await expect(dD).rejects.toMatchObject({ name: 'AbortError' })
+    expect(signals['device-services']![1]!.aborted).toBe(true)
+  })
+
+  it('invalidates pre-mutation reads on enroll/revoke/scope-switch so stale responses never satisfy post-mutation callers', async () => {
+    let scope: { sessionKey: string; generation: number } | null = {
+      sessionKey: 'https://api.test|acct-a|DEV1',
+      generation: 1
+    }
+
+    const enrollReads: Array<{ d: ReturnType<typeof deferred<unknown>>; signal: AbortSignal }> = []
+    const deviceReads: Array<{ d: ReturnType<typeof deferred<unknown>>; signal: AbortSignal }> = []
+
+    const rawCall = vi.fn((resource: S1Resource, sig: AbortSignal) => {
+      if (resource.kind === 'cloud-enrollments') {
+        const d = deferred<unknown>()
+        enrollReads.push({ d, signal: sig })
+
+        return d.promise
+      }
+
+      if (resource.kind === 'device-services') {
+        const d = deferred<unknown>()
+        deviceReads.push({ d, signal: sig })
+
+        return d.promise
+      }
+
+      if (resource.kind === 'cloud-enrollment-revoke') {
+        return Promise.resolve({
+          enrollment: {
+            ...makeEnrollmentRow(AGENT_1, resource.enrollmentId, false),
+            state: 'revoked'
+          }
+        })
+      }
+
+      if (resource.kind === 'device-revoke') {
+        return Promise.resolve({
+          ...fixture('device-service', 'device-service.response.json'),
+          deviceServiceId: resource.deviceServiceId,
+          state: 'revoked',
+          revokedAt: 500
+        })
+      }
+
+      throw new Error(`unexpected ${resource.kind}`)
+    })
+
+    const coalesced = createCoalescedS1Call({ call: rawCall, scope: () => scope })
+    const enrollments = makeEnrollments(coalesced.call)
+
+    // 1. Enrollment revoke while GET /cloud/enrollments is in flight.
+    const preRevoke = enrollments.current(AGENT_1, signal())
+    expect(enrollReads).toHaveLength(1)
+
+    await enrollments.revoke('00000000-0000-4000-8000-576f188244a1', signal())
+    expect(enrollReads[0]!.signal.aborted).toBe(true)
+    await expect(preRevoke).rejects.toMatchObject({ name: 'AbortError' })
+
+    // Even if the stale read resolves late, a post-revoke caller gets a fresh network request.
+    enrollReads[0]!.d.resolve({ enrollments: [makeEnrollmentRow(AGENT_1, '00000000-0000-4000-8000-576f188244a1', true)] })
+    const postRevoke = enrollments.current(AGENT_1, signal())
+    expect(enrollReads).toHaveLength(2)
+    enrollReads[1]!.d.resolve({ enrollments: [] })
+    await expect(postRevoke).resolves.toBeNull()
+
+    // 2. Device revoke while GET /device-services is in flight.
+    const preDeviceRevoke = deviceRegistryTransport(coalesced.call).list(signal())
+    expect(deviceReads).toHaveLength(1)
+
+    await deviceRegistryTransport(coalesced.call).revoke('00000000-0000-4000-8000-b86a6ca39e23', signal())
+    expect(deviceReads[0]!.signal.aborted).toBe(true)
+    await expect(preDeviceRevoke).rejects.toMatchObject({ name: 'AbortError' })
+
+    deviceReads[0]!.d.resolve(fixture('device-service', 'device-services.list.response.json'))
+    const postDeviceRevoke = deviceRegistryTransport(coalesced.call).list(signal())
+    expect(deviceReads).toHaveLength(2)
+    deviceReads[1]!.d.resolve({ deviceServices: [] })
+    await expect(postDeviceRevoke).resolves.toEqual([])
+
+    // 3. Account/server switch while in flight aborts old scope and starts fresh for new scope.
+    const acctARead = enrollments.current(AGENT_1, signal())
+    expect(enrollReads).toHaveLength(3)
+
+    scope = { sessionKey: 'https://api-other.test|acct-b|DEV2', generation: 2 }
+    const acctBRead = enrollments.current(AGENT_1, signal())
+    expect(enrollReads[2]!.signal.aborted).toBe(true)
+    expect(enrollReads).toHaveLength(4)
+    await expect(acctARead).rejects.toMatchObject({ name: 'AbortError' })
+
+    enrollReads[2]!.d.resolve({ enrollments: [makeEnrollmentRow(AGENT_1, '00000000-0000-4000-8000-576f188244a1', true)] })
+    enrollReads[3]!.d.resolve({ enrollments: [makeEnrollmentRow(AGENT_1, '00000000-0000-4000-8000-576f188244a9', false)] })
+    await expect(acctBRead).resolves.toMatchObject({
+      enrollmentId: '00000000-0000-4000-8000-576f188244a9',
+      conversationReady: false
+    })
+  })
+
+  it('cleans up failed in-flight slots for retry and leaves non-coalesced routes (including workspace) untouched', async () => {
+    const scope = { sessionKey: 'https://api.test|acct-a|DEV1', generation: 1 }
+    const first = deferred<unknown>()
+    const second = deferred<unknown>()
+    let enrollCalls = 0
+    let workspaceCalls = 0
+
+    const rawCall = vi.fn((resource: S1Resource) => {
+      if (resource.kind === 'cloud-enrollments') {
+        enrollCalls += 1
+
+        return enrollCalls === 1 ? first.promise : second.promise
+      }
+
+      if (resource.kind === 'workspace') {
+        workspaceCalls += 1
+
+        return Promise.resolve({ grantId: '00000000-0000-4000-8000-576f188244b0', agentPrincipal: resource.agentPrincipal, label: '/work', createdAt: 1 })
+      }
+
+      throw new Error(`unexpected ${resource.kind}`)
+    })
+
+    const coalesced = createCoalescedS1Call({ call: rawCall, scope: () => scope })
+    const enrollments = makeEnrollments(coalesced.call)
+
+    const w1 = enrollments.current(AGENT_1, signal())
+    const w2 = enrollments.current(AGENT_2, signal())
+    expect(enrollCalls).toBe(1)
+
+    first.reject(new DeviceRegistryError(503))
+    await expect(w1).rejects.toMatchObject({ status: 503 })
+    await expect(w2).rejects.toMatchObject({ status: 503 })
+
+    // Next read retries cleanly.
+    const retry = enrollments.current(AGENT_1, signal())
+    expect(enrollCalls).toBe(2)
+    second.resolve({ enrollments: [] })
+    await expect(retry).resolves.toBeNull()
+
+    // POST /cloud/workspaces is never coalesced or cached.
+    await Promise.all([
+      coalesced.call({ kind: 'workspace', agentPrincipal: AGENT_1 }, signal()),
+      coalesced.call({ kind: 'workspace', agentPrincipal: AGENT_1 }, signal())
+    ])
+    expect(workspaceCalls).toBe(2)
+  })
 })

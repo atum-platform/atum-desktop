@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExecutionDeviceName, ExecutionPolicyOff, ExecutionPolicyUpdate } from '../../shared/execution-policy'
 
 import {
+  MATRIX_EXECUTION_POLICY_REFRESH_MS,
   MatrixExecutionPolicyController,
   matrixExecutionPolicyHasLocalDestination,
   matrixExecutionPolicyKeepsLocalRuntime,
@@ -858,5 +859,360 @@ describe('the per-agent off switch (0238 atum.matrix_execution_policy_off; Shell
     f.controller.reset(AGENT)
     expect(f.controller.snapshot(AGENT)).toBeUndefined()
     await expect(f.controller.refresh(AGENT, true)).resolves.toMatchObject({ stale: false, policy: { source: 'default', revision: 0 } })
+  })
+})
+
+describe('offSupported in-flight read coalescing (Wave 1C)', () => {
+  const AGENT_B = '00000000-0000-4000-8000-bd7662a5eeb5'
+  const AGENT_C = '00000000-0000-4000-8000-bd7662a5eeb6'
+  const REQUEST = '00000000-0000-4000-8000-e8d95748107a'
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason?: unknown) => void
+
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+
+    return { promise, resolve, reject }
+  }
+
+  function savedPolicyFor(principal: string, revision = 2) {
+    return {
+      ...fixture<Record<string, unknown>>('policy-saved.response.json'),
+      agentPrincipal: principal,
+      revision
+    }
+  }
+
+  function statusFor(principal: string, revision = 2) {
+    return {
+      ...fixture<Record<string, unknown>>('status-working.response.json'),
+      agentPrincipal: principal,
+      policyRevision: revision
+    }
+  }
+
+  it('keeps MATRIX_EXECUTION_POLICY_REFRESH_MS at 30_000 ms', () => {
+    expect(MATRIX_EXECUTION_POLICY_REFRESH_MS).toBe(30_000)
+  })
+
+  it('coalesces N concurrent offSupported() probes for the same scope into exactly 1 OPTIONS request', async () => {
+    const cap = deferred<{ status: number; value: unknown }>()
+    const capCalls: string[] = []
+
+    const request = vi.fn(async (principal: string, action: string) => {
+      if (action === 'policy') {
+        return { status: 200, value: savedPolicyFor(principal) }
+      }
+
+      if (action === 'status') {
+        return { status: 200, value: statusFor(principal) }
+      }
+
+      if (action === 'capabilities') {
+        capCalls.push(principal)
+
+        return cap.promise
+      }
+
+      throw new Error(`unexpected action ${action}`)
+    })
+
+    const controller = new MatrixExecutionPolicyController({
+      scope: () => ({ accountKey: 'owner-a', generation: 1 }),
+      request,
+      changed: vi.fn()
+    })
+
+    const retaining = controller.retain([AGENT, AGENT_B, AGENT_C])
+    await vi.waitFor(() => {
+      expect(capCalls).toHaveLength(1)
+    })
+
+    cap.resolve({ status: 204, value: { allow: 'GET, HEAD, OPTIONS, PUT, DELETE' } })
+    await retaining
+
+    expect(capCalls).toHaveLength(1)
+    expect(controller.snapshot(AGENT)?.off).toBe(true)
+    expect(controller.snapshot(AGENT_B)?.off).toBe(true)
+    expect(controller.snapshot(AGENT_C)?.off).toBe(true)
+  })
+
+  it('isolates peer aborts on shared OPTIONS and aborts the underlying OPTIONS only when all waiters abort', async () => {
+    const cap1 = deferred<{ status: number; value: unknown }>()
+    const cap2 = deferred<{ status: number; value: unknown }>()
+    const capSignals: AbortSignal[] = []
+    let capAttempt = 0
+
+    const request = vi.fn(async (principal: string, action: string, signal: AbortSignal) => {
+      if (action === 'policy') {
+        return { status: 200, value: savedPolicyFor(principal) }
+      }
+
+      if (action === 'status') {
+        return { status: 200, value: statusFor(principal) }
+      }
+
+      if (action === 'capabilities') {
+        capSignals.push(signal)
+        capAttempt += 1
+
+        return capAttempt === 1 ? cap1.promise : cap2.promise
+      }
+
+      throw new Error(`unexpected action ${action}`)
+    })
+
+    const controller = new MatrixExecutionPolicyController({
+      scope: () => ({ accountKey: 'owner-a', generation: 1 }),
+      request,
+      changed: vi.fn()
+    })
+
+    // Start two concurrent refreshes that share one OPTIONS probe.
+    const retaining = controller.retain([AGENT, AGENT_B])
+    await vi.waitFor(() => {
+      expect(capSignals).toHaveLength(1)
+    })
+
+    // Drop AGENT while AGENT_B is still waiting: AGENT exits promptly, shared OPTIONS stays live.
+    const dropA = controller.retain([AGENT_B])
+    expect(capSignals[0]!.aborted).toBe(false)
+
+    cap1.resolve({ status: 204, value: { allow: 'GET, DELETE' } })
+    await Promise.all([retaining, dropA])
+    expect(controller.snapshot(AGENT)).toBeUndefined()
+    expect(controller.snapshot(AGENT_B)?.off).toBe(true)
+
+    // Now force a fresh probe with two waiters and drop ALL waiters: underlying OPTIONS aborts cleanly.
+    controller.invalidateCapabilities()
+    const retainingBoth = controller.retain([AGENT, AGENT_B])
+    await vi.waitFor(() => {
+      expect(capSignals).toHaveLength(2)
+    })
+
+    const dropAll = controller.retain([])
+    expect(capSignals[1]!.aborted).toBe(true)
+    cap2.reject(new DOMException('aborted', 'AbortError'))
+    await Promise.all([retainingBoth, dropAll])
+  })
+
+  it('prevents stale in-flight OPTIONS from repopulating offCapability or satisfying callers after account switch, reset, save, or turnOff', async () => {
+    let scope = { accountKey: 'owner-a', generation: 1 }
+    let now = 1_000
+    const capPromises: Array<ReturnType<typeof deferred<{ status: number; value: unknown }>>> = []
+    const capSignals: AbortSignal[] = []
+
+    const savedPolicies = new Map<string, Record<string, unknown>>([
+      [AGENT, savedPolicyFor(AGENT, 2)],
+      [AGENT_B, savedPolicyFor(AGENT_B, 2)]
+    ])
+
+    let nextUpdateResponse: { status: number; value: Record<string, unknown> } | undefined
+
+    const request = vi.fn(async (principal: string, action: string, signal: AbortSignal) => {
+      const currentPolicy = savedPolicies.get(principal) ?? savedPolicyFor(principal, 2)
+      const revision = currentPolicy.revision as number
+
+      if (action === 'policy') {
+        return { status: 200, value: currentPolicy }
+      }
+
+      if (action === 'status') {
+        return { status: 200, value: statusFor(principal, revision) }
+      }
+
+      if (action === 'capabilities') {
+        const d = deferred<{ status: number; value: unknown }>()
+        capPromises.push(d)
+        capSignals.push(signal)
+
+        return d.promise
+      }
+
+      if (action === 'update' && nextUpdateResponse) {
+        savedPolicies.set(principal, nextUpdateResponse.value)
+
+        return nextUpdateResponse
+      }
+
+      if (action === 'off') {
+        return {
+          status: 200,
+          value: { ...fixture<Record<string, unknown>>('policy-default.response.json'), agentPrincipal: principal }
+        }
+      }
+
+      throw new Error(`unexpected action ${action}`)
+    })
+
+    const controller = new MatrixExecutionPolicyController({
+      scope: () => scope,
+      request,
+      changed: vi.fn(),
+      now: () => now
+    })
+
+    // 1. Account switch while OPTIONS is in flight.
+    const r1 = controller.retain([AGENT])
+    await vi.waitFor(() => {
+      expect(capPromises).toHaveLength(1)
+    })
+
+    scope = { accountKey: 'owner-b', generation: 2 }
+    controller.activate(scope)
+    expect(capSignals[0]!.aborted).toBe(true)
+
+    // Even if the stale OPTIONS ignores abort and resolves with DELETE allowed, it must NOT populate owner-b.
+    capPromises[0]!.resolve({ status: 204, value: { allow: 'GET, DELETE' } })
+    await r1
+
+    const r2 = controller.retain([AGENT])
+    await vi.waitFor(() => {
+      expect(capPromises).toHaveLength(2)
+    })
+    capPromises[1]!.resolve({ status: 204, value: { allow: 'GET, PUT' } })
+    await r2
+    expect(controller.snapshot(AGENT)?.off).toBeUndefined()
+
+    // 2. reset() while OPTIONS is in flight forces a fresh OPTIONS read.
+    now += 11 * 60_000
+    const r3 = controller.refresh(AGENT, true)
+    await vi.waitFor(() => {
+      expect(capPromises).toHaveLength(3)
+    })
+    controller.reset(AGENT)
+    expect(capSignals[2]!.aborted).toBe(true)
+    capPromises[2]!.resolve({ status: 204, value: { allow: 'GET, DELETE' } })
+    await r3
+
+    const r4 = controller.refresh(AGENT, true)
+    await vi.waitFor(() => {
+      expect(capPromises).toHaveLength(4)
+    })
+    capPromises[3]!.resolve({ status: 204, value: { allow: 'GET, DELETE' } })
+    await r4
+    expect(controller.snapshot(AGENT)?.off).toBe(true)
+
+    // 3. save() while another agent's OPTIONS is in flight invalidates the pre-write probe and forces a fresh OPTIONS.
+    controller.invalidateCapabilities()
+    const retainTwo = controller.retain([AGENT, AGENT_B])
+    await vi.waitFor(() => {
+      expect(capPromises).toHaveLength(5)
+    })
+    // Wait until AGENT has a cached policy? No — first prime AGENT, then expire capabilities and start AGENT_B's OPTIONS.
+    capPromises[4]!.resolve({ status: 204, value: { allow: 'GET, DELETE' } })
+    await retainTwo
+
+    controller.invalidateCapabilities()
+    const bRefresh = controller.refresh(AGENT_B, true)
+    await vi.waitFor(() => {
+      expect(capPromises).toHaveLength(6)
+    })
+
+    const update = fixture<ExecutionPolicyUpdate>('policy-update.request.json')
+    nextUpdateResponse = {
+      status: 200,
+      value: {
+        ...savedPolicyFor(AGENT, 3),
+        order: update.order,
+        disabled: update.disabled
+      }
+    }
+
+    await expect(controller.save(AGENT, update)).resolves.toMatchObject({ ok: true })
+    expect(capSignals[5]!.aborted).toBe(true)
+    // Stale pre-save OPTIONS resolves late with DELETE allowed -> must NOT repopulate offCapability.
+    capPromises[5]!.resolve({ status: 204, value: { allow: 'GET, DELETE' } })
+    await bRefresh
+
+    // Post-save read must start a fresh OPTIONS request (capPromises[6]) and observe its answer.
+    const postSave = controller.refresh(AGENT_B, true)
+    await vi.waitFor(() => {
+      expect(capPromises).toHaveLength(7)
+    })
+    capPromises[6]!.resolve({ status: 204, value: { allow: 'GET, PUT' } })
+    await expect(postSave).resolves.toMatchObject({ stale: false })
+    expect(controller.snapshot(AGENT_B)?.off).toBeUndefined()
+
+    // 4. turnOff() also invalidates any in-flight OPTIONS probe.
+    controller.invalidateCapabilities()
+    const primeForOff = controller.refresh(AGENT_B, true)
+    await vi.waitFor(() => {
+      expect(capPromises).toHaveLength(8)
+    })
+    capPromises[7]!.resolve({ status: 204, value: { allow: 'GET, DELETE' } })
+    await primeForOff
+    expect(controller.snapshot(AGENT_B)?.off).toBe(true)
+
+    controller.invalidateCapabilities()
+    const preOffRefresh = controller.refresh(AGENT, true)
+    await vi.waitFor(() => {
+      expect(capPromises).toHaveLength(9)
+    })
+    await expect(controller.turnOff(AGENT_B, { requestId: REQUEST, expectedRevision: 2 })).resolves.toMatchObject({
+      ok: true
+    })
+    expect(capSignals[8]!.aborted).toBe(true)
+    capPromises[8]!.resolve({ status: 204, value: { allow: 'GET, DELETE' } })
+    await preOffRefresh
+
+    const postOff = controller.refresh(AGENT, true)
+    await vi.waitFor(() => {
+      expect(capPromises).toHaveLength(10)
+    })
+    capPromises[9]!.resolve({ status: 204, value: { allow: 'GET, PUT' } })
+    await postOff
+    expect(controller.snapshot(AGENT)?.off).toBeUndefined()
+  })
+
+  it('cleans up the in-flight OPTIONS slot on rejection so the next read retries cleanly', async () => {
+    const cap1 = deferred<{ status: number; value: unknown }>()
+    const cap2 = deferred<{ status: number; value: unknown }>()
+    let capCalls = 0
+
+    const request = vi.fn(async (principal: string, action: string) => {
+      if (action === 'policy') {
+        return { status: 200, value: savedPolicyFor(principal) }
+      }
+
+      if (action === 'status') {
+        return { status: 200, value: statusFor(principal) }
+      }
+
+      if (action === 'capabilities') {
+        capCalls += 1
+
+        return capCalls === 1 ? cap1.promise : cap2.promise
+      }
+
+      throw new Error(`unexpected action ${action}`)
+    })
+
+    const controller = new MatrixExecutionPolicyController({
+      scope: () => ({ accountKey: 'owner-a', generation: 1 }),
+      request,
+      changed: vi.fn()
+    })
+
+    const retaining = controller.retain([AGENT, AGENT_B])
+    await vi.waitFor(() => {
+      expect(capCalls).toBe(1)
+    })
+    cap1.reject(new Error('offline'))
+    await retaining
+
+    expect(controller.snapshot(AGENT)?.off).toBeUndefined()
+    expect(controller.snapshot(AGENT_B)?.off).toBeUndefined()
+
+    const retry = controller.refresh(AGENT, true)
+    await vi.waitFor(() => {
+      expect(capCalls).toBe(2)
+    })
+    cap2.resolve({ status: 204, value: { allow: 'DELETE' } })
+    await expect(retry).resolves.toMatchObject({ off: true })
   })
 })
