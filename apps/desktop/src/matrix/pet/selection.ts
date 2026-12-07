@@ -5,7 +5,6 @@ import {
   MATRIX_PET_DEFAULT_SCALE,
   type MatrixPetBridge,
   type MatrixPetCatalog,
-  type MatrixPetCatalogItem,
   type MatrixPetRecovery,
   type MatrixPetTarget,
   type MatrixPetView
@@ -33,7 +32,7 @@ function samePetBinding(left: AtumPetBinding | null, right: AtumPetBinding): boo
 export function usePetSelection({ bridge, scope, agent, retryMs = PET_READ_RETRY_MS }: PetSelectionInput) {
   const [view, setView] = useState<MatrixPetView>()
   const [catalog, setCatalog] = useState<MatrixPetCatalog>()
-  const [error, setError] = useState<'unavailable' | 'conflict' | 'priceChanged' | 'refused' | 'uncertain'>()
+  const [error, setError] = useState<'unavailable' | 'conflict'>()
   const [pending, setPending] = useState(false)
   const [scale, setScale] = useState(MATRIX_PET_DEFAULT_SCALE)
   const [recovery, setRecovery] = useState<MatrixPetRecovery['state']>('none')
@@ -240,73 +239,6 @@ export function usePetSelection({ bridge, scope, agent, retryMs = PET_READ_RETRY
     }
   }
 
-  const acquire = async (item: MatrixPetCatalogItem) => {
-    const store = window.atumMatrix.store
-
-    if (busy.current || !item.offer || item.offer.scope !== 'account' || !store) {
-      return
-    }
-
-    busy.current = true
-    const attempt = ++sequence.current
-    setPending(true)
-    setError(undefined)
-
-    try {
-      const purchased = await store.purchase({ offerId: item.offer.id, offerVersion: item.offer.version })
-
-      if (purchased.outcome === 'offer_changed') {
-        setError('priceChanged')
-        void store.refresh().catch(() => {})
-
-        return
-      }
-
-      if (purchased.outcome === 'refused') {
-        setError('refused')
-
-        return
-      }
-
-      if (purchased.outcome === 'uncertain') {
-        setError('uncertain')
-
-        return
-      }
-
-      // Delivery is account-scoped. Re-read after the durable Store journal has
-      // confirmed it, then make the user's explicit per-agent binding.
-      const current = await bridge.read({ scope, agent })
-      const updatedCatalog = await bridge.catalog({ scope, agent })
-      const acquired = updatedCatalog.items.find(next => JSON.stringify(next.ref) === JSON.stringify(item.ref))
-
-      if (!acquired || acquired.access !== 'owned') {
-        throw new Error('matrix_pet_delivery_pending')
-      }
-
-      const selected = await bridge.write({ scope, agent }, current.selection.revision, {
-        ref: acquired.ref,
-        enabled: true,
-        scale: current.selection.pet?.scale ?? MATRIX_PET_DEFAULT_SCALE
-      })
-
-      if (mounted.current && attempt === sequence.current) {
-        setView(selected)
-        setCatalog(updatedCatalog)
-        setScale(selected.selection.pet?.scale ?? MATRIX_PET_DEFAULT_SCALE)
-      }
-    } catch (failure) {
-      if (mounted.current && attempt === sequence.current) {
-        setError(String(failure).includes('conflict') ? 'conflict' : 'unavailable')
-      }
-    } finally {
-      if (mounted.current && attempt === sequence.current) {
-        setPending(false)
-        busy.current = false
-      }
-    }
-  }
-
   const canEdit = Boolean(view && view.freshness === 'current' && !pending && !error)
 
   return {
@@ -320,7 +252,6 @@ export function usePetSelection({ bridge, scope, agent, retryMs = PET_READ_RETRY
     read,
     loadCatalog,
     write,
-    acquire,
     busy,
     mounted,
     sequence,

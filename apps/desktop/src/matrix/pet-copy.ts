@@ -13,13 +13,9 @@ export const petCopy: Record<
     lounge: string
     change: string
     hide: string
-    show: string
-    hidden: string
-    asleep: string
     settings: string
     chatInput(name: string): string
     send: string
-    sendFailed: string
     thinking(name: string): string
     busy(name: string): string
     noProtons: string
@@ -32,25 +28,12 @@ export const petCopy: Record<
     notSent: string
     /** Sends a message that did not go through again. */
     tryAgain: string
-    choose: string
-    none: string
-    visible: string
     size: string
-    loading: string
-    unavailable: string
-    offline: string
-    asset: string
-    retry: string
     conflict: string
-    save: string
-    saved: string
-    cache: string
-    visit: string
     store: string
     acquire: string
     priceChanged: string
     refused: string
-    uncertain: string
     recovering: string
     create: string
     describe: string
@@ -64,12 +47,8 @@ export const petCopy: Record<
     limit: string
     roundsLeft: (count: number) => string
     noRounds: (resetAt: string) => string
-    visiting: string
-    owned: string
-    available: string
     cancel: string
     hatchPhase: Record<MatrixPetHatchProgress['phase'], string>
-    empty: string
     protons: string
     hatchPrice: string
     hatchCredit: string
@@ -86,13 +65,9 @@ export const petCopy: Record<
     lounge: 'Lounge',
     change: 'Change companion',
     hide: 'Hide',
-    show: 'Show',
-    hidden: 'Hidden',
-    asleep: 'Asleep',
     settings: 'Settings',
     chatInput: name => `Say hi to ${name}`,
     send: 'Send',
-    sendFailed: 'Message was not sent. Try again.',
     thinking: name => `${name} is thinking…`,
     busy: name => `${name} is dozing. Try again in a moment.`,
     noProtons: 'Out of Protons.',
@@ -103,25 +78,12 @@ export const petCopy: Record<
     notSent: 'Not sent.',
     tryAgain: 'Try again',
     title: 'Companion',
-    choose: 'Choose for this agent',
-    none: 'No companion',
-    visible: 'Show companion',
     size: 'Size',
-    loading: 'Loading companion…',
-    unavailable: 'Companion settings were not saved. Refresh, then try again.',
-    offline: 'Offline · showing your last saved choice.',
-    asset: 'This companion is not available on this Mac yet. Your choice is saved.',
-    retry: 'Refresh',
     conflict: 'The saved settings changed. Refresh before choosing again.',
-    save: 'Save',
-    saved: 'Saved for this agent',
-    cache: 'Saved online, but unavailable offline on this Mac.',
-    visit: 'Gigi’s visit needs a current connection.',
     store: 'Pet Store',
     acquire: 'Adopt',
     priceChanged: 'The price changed. Review the current offer before adopting.',
     refused: 'This purchase is not available for this account.',
-    uncertain: 'Purchase is still being confirmed. Keep this window open and refresh.',
     recovering: 'Recovering your pet purchase…',
     create: 'Create a pet',
     describe: 'Describe your pet',
@@ -136,9 +98,6 @@ export const petCopy: Record<
     roundsLeft: count => (count === 1 ? '1 free design left today' : `${count} free designs left today`),
     noRounds: resetAt =>
       `Free pet designs are unavailable right now. Daily designs reset at ${resetAt}. You have not been charged.`,
-    visiting: 'Visiting',
-    owned: 'Owned',
-    available: 'Available',
     cancel: 'Cancel',
     hatchPhase: {
       designing: 'Designing your pet…',
@@ -149,7 +108,6 @@ export const petCopy: Record<
       publishing: 'Saving your pet…',
       failed: 'Could not finish your pet'
     },
-    empty: 'No pets available yet. Visit the Pet Store to adopt one.',
     protons: 'Protons',
     hatchPrice: 'Hatch price',
     hatchCredit: 'Hatch credit ready',
@@ -165,13 +123,9 @@ export const petCopy: Record<
     lounge: 'Nằm nghỉ',
     change: 'Đổi thú cưng',
     hide: 'Ẩn',
-    show: 'Hiện',
-    hidden: 'Đang ẩn',
-    asleep: 'Đang ngủ',
     settings: 'Cài đặt',
     chatInput: name => `Chào ${name} nhé`,
     send: 'Gửi',
-    sendFailed: 'Chưa gửi được tin nhắn. Thử lại.',
     thinking: name => `${name} đang nghĩ…`,
     busy: name => `${name} đang ngủ gật. Thử lại sau nhé.`,
     noProtons: 'Hết Proton rồi.',
@@ -182,25 +136,12 @@ export const petCopy: Record<
     notSent: 'Chưa gửi được.',
     tryAgain: 'Thử lại',
     title: 'Thú cưng',
-    choose: 'Chọn cho trợ lý này',
-    none: 'Không dùng thú cưng',
-    visible: 'Hiện thú cưng',
     size: 'Kích thước',
-    loading: 'Đang tải thú cưng…',
-    unavailable: 'Chưa lưu được cài đặt thú cưng. Hãy làm mới rồi thử lại.',
-    offline: 'Ngoại tuyến · hiển thị lựa chọn đã lưu gần nhất.',
-    asset: 'Thú cưng này chưa dùng được trên máy Mac này. Lựa chọn của bạn vẫn được lưu.',
-    retry: 'Làm mới',
     conflict: 'Cài đặt đã thay đổi. Hãy làm mới trước khi chọn lại.',
-    save: 'Lưu',
-    saved: 'Đã lưu cho trợ lý này',
-    cache: 'Đã lưu trực tuyến nhưng chưa dùng được ngoại tuyến trên máy Mac này.',
-    visit: 'Chuyến thăm của Gigi cần kết nối hiện tại.',
     store: 'Cửa hàng thú cưng',
     acquire: 'Nhận nuôi',
     priceChanged: 'Giá đã thay đổi. Hãy xem lại ưu đãi hiện tại trước khi nhận nuôi.',
     refused: 'Không thể mua cho tài khoản này.',
-    uncertain: 'Giao dịch vẫn đang được xác nhận. Hãy giữ cửa sổ này mở và làm mới.',
     recovering: 'Đang khôi phục giao dịch thú cưng…',
     create: 'Tạo thú cưng',
     describe: 'Mô tả thú cưng',
@@ -215,9 +156,6 @@ export const petCopy: Record<
     roundsLeft: count => `Còn ${count} lượt thiết kế miễn phí hôm nay`,
     noRounds: resetAt =>
       `Hiện chưa thể thiết kế thú cưng miễn phí. Lượt thiết kế mỗi ngày được làm mới lúc ${resetAt}. Bạn chưa bị trừ Proton nào.`,
-    visiting: 'Đang ghé thăm',
-    owned: 'Đã có',
-    available: 'Có thể nhận nuôi',
     cancel: 'Hủy',
     hatchPhase: {
       designing: 'Đang thiết kế thú cưng…',
@@ -228,7 +166,6 @@ export const petCopy: Record<
       publishing: 'Đang lưu thú cưng…',
       failed: 'Chưa hoàn thành được thú cưng'
     },
-    empty: 'Chưa có thú cưng. Hãy vào Cửa hàng thú cưng để nhận nuôi.',
     protons: 'Proton',
     hatchPrice: 'Giá ấp',
     hatchCredit: 'Đã có lượt ấp',
@@ -244,13 +181,9 @@ export const petCopy: Record<
     lounge: 'くつろぐ',
     change: 'ペットを変更',
     hide: '非表示',
-    show: '表示',
-    hidden: '非表示中',
-    asleep: '睡眠中',
     settings: '設定',
     chatInput: name => `${name}に話しかけてみて`,
     send: '送信',
-    sendFailed: '送信できませんでした。再試行してください。',
     thinking: name => `${name}が考え中…`,
     busy: name => `${name}はうとうとしています。少ししてからもう一度。`,
     noProtons: 'Proton が足りません。',
@@ -261,25 +194,12 @@ export const petCopy: Record<
     notSent: '送信できませんでした。',
     tryAgain: 'もう一度',
     title: 'ペット',
-    choose: 'このエージェントのペット',
-    none: 'ペットなし',
-    visible: 'ペットを表示',
     size: 'サイズ',
-    loading: 'ペットを読み込み中…',
-    unavailable: 'ペットの設定は保存されませんでした。更新してから、もう一度お試しください。',
-    offline: 'オフライン · 最後に保存した選択を表示しています。',
-    asset: 'このペットはこの Mac ではまだ利用できません。選択は保存されています。',
-    retry: '更新',
     conflict: '保存済みの設定が変更されました。更新してから選択してください。',
-    save: '保存',
-    saved: 'このエージェント用に保存しました',
-    cache: 'オンラインで保存しましたが、この Mac ではオフラインで利用できません。',
-    visit: 'Gigi の訪問には現在の接続が必要です。',
     store: 'ペットストア',
     acquire: '迎える',
     priceChanged: '価格が変わりました。迎える前に現在のオファーを確認してください。',
     refused: 'このアカウントでは購入できません。',
-    uncertain: '購入を確認中です。このウィンドウを開いたまま更新してください。',
     recovering: 'ペットの購入を復元中です…',
     create: 'ペットを作る',
     describe: 'ペットを説明',
@@ -294,9 +214,6 @@ export const petCopy: Record<
     roundsLeft: count => `本日の無料デザインは残り${count}回`,
     noRounds: resetAt =>
       `現在、無料のペットデザインは利用できません。1日の回数は${resetAt}にリセットされます。料金は発生していません。`,
-    visiting: '訪問中',
-    owned: 'お迎え済み',
-    available: 'お迎えできます',
     cancel: 'キャンセル',
     hatchPhase: {
       designing: 'ペットをデザイン中…',
@@ -307,7 +224,6 @@ export const petCopy: Record<
       publishing: 'ペットを保存中…',
       failed: 'ペットを完成できませんでした'
     },
-    empty: 'まだペットはいません。ペットストアで迎えてください。',
     protons: 'Proton',
     hatchPrice: '孵化価格',
     hatchCredit: '孵化クレジットを利用できます',
@@ -323,13 +239,9 @@ export const petCopy: Record<
     lounge: '休息',
     change: '更换宠物',
     hide: '隐藏',
-    show: '显示',
-    hidden: '已隐藏',
-    asleep: '睡眠中',
     settings: '设置',
     chatInput: name => `跟${name}打个招呼`,
     send: '发送',
-    sendFailed: '消息未发送，请重试。',
     thinking: name => `${name}正在想…`,
     busy: name => `${name}在打盹，稍后再试。`,
     noProtons: 'Proton 不足。',
@@ -340,25 +252,12 @@ export const petCopy: Record<
     notSent: '未发送。',
     tryAgain: '重试',
     title: '宠物',
-    choose: '为此智能体选择',
-    none: '不使用宠物',
-    visible: '显示宠物',
     size: '大小',
-    loading: '正在加载宠物…',
-    unavailable: '宠物设置未保存。请刷新后重试。',
-    offline: '离线 · 显示最近保存的选择。',
-    asset: '此宠物暂时无法在这台 Mac 上使用，您的选择已保存。',
-    retry: '刷新',
     conflict: '已保存的设置有变化，请刷新后重新选择。',
-    save: '保存',
-    saved: '已为此智能体保存',
-    cache: '已在线保存，但这台 Mac 暂时无法离线使用。',
-    visit: 'Gigi 的访问需要当前连接。',
     store: '宠物商店',
     acquire: '领养',
     priceChanged: '价格已变更。领养前请查看当前报价。',
     refused: '此账户无法购买。',
-    uncertain: '正在确认购买，请保持此窗口开启并刷新。',
     recovering: '正在恢复宠物购买…',
     create: '创建宠物',
     describe: '描述宠物',
@@ -372,9 +271,6 @@ export const petCopy: Record<
     limit: '目前没有可用孵化额度。',
     roundsLeft: count => `今天还剩 ${count} 次免费设计`,
     noRounds: resetAt => `暂时无法免费设计宠物。每日次数将在 ${resetAt} 重置。未产生任何费用。`,
-    visiting: '访问中',
-    owned: '已拥有',
-    available: '可以领养',
     cancel: '取消',
     hatchPhase: {
       designing: '正在设计宠物…',
@@ -385,7 +281,6 @@ export const petCopy: Record<
       publishing: '正在保存宠物…',
       failed: '未能完成宠物'
     },
-    empty: '还没有宠物。请前往宠物商店领养。',
     protons: 'Proton',
     hatchPrice: '孵化价格',
     hatchCredit: '孵化额度已就绪',
@@ -401,13 +296,9 @@ export const petCopy: Record<
     lounge: '休息',
     change: '更換寵物',
     hide: '隱藏',
-    show: '顯示',
-    hidden: '已隱藏',
-    asleep: '睡眠中',
     settings: '設定',
     chatInput: name => `跟${name}打個招呼`,
     send: '傳送',
-    sendFailed: '訊息未傳送，請重試。',
     thinking: name => `${name}正在想…`,
     busy: name => `${name}在打盹，稍後再試。`,
     noProtons: 'Proton 不足。',
@@ -418,25 +309,12 @@ export const petCopy: Record<
     notSent: '未傳送。',
     tryAgain: '重試',
     title: '寵物',
-    choose: '為此智慧代理選擇',
-    none: '不使用寵物',
-    visible: '顯示寵物',
     size: '大小',
-    loading: '正在載入寵物…',
-    unavailable: '寵物設定未儲存。請重新整理後再試一次。',
-    offline: '離線 · 顯示最近儲存的選擇。',
-    asset: '此寵物暫時無法在這台 Mac 上使用，您的選擇已儲存。',
-    retry: '重新整理',
     conflict: '已儲存的設定有變更，請重新整理後再選擇。',
-    save: '儲存',
-    saved: '已為此智慧代理儲存',
-    cache: '已在線上儲存，但這台 Mac 暫時無法離線使用。',
-    visit: 'Gigi 的造訪需要目前的連線。',
     store: '寵物商店',
     acquire: '領養',
     priceChanged: '價格已變更。領養前請查看目前的方案。',
     refused: '此帳戶無法購買。',
-    uncertain: '正在確認購買，請保持此視窗開啟並重新整理。',
     recovering: '正在復原寵物購買…',
     create: '建立寵物',
     describe: '描述寵物',
@@ -450,9 +328,6 @@ export const petCopy: Record<
     limit: '目前沒有可用的孵化額度。',
     roundsLeft: count => `今天還剩 ${count} 次免費設計`,
     noRounds: resetAt => `暫時無法免費設計寵物。每日次數將於 ${resetAt} 重設。未產生任何費用。`,
-    visiting: '造訪中',
-    owned: '已擁有',
-    available: '可以領養',
     cancel: '取消',
     hatchPhase: {
       designing: '正在設計寵物…',
@@ -463,7 +338,6 @@ export const petCopy: Record<
       publishing: '正在儲存寵物…',
       failed: '未能完成寵物'
     },
-    empty: '尚無寵物。請前往寵物商店領養。',
     protons: 'Proton',
     hatchPrice: '孵化價格',
     hatchCredit: '孵化額度已就緒',
