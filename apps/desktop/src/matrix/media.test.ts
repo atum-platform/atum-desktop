@@ -378,4 +378,31 @@ describe('SDK media fetch boundary', () => {
     await guarded('https://matrix.test/_matrix/client/v3/sync?timeout=30000')
     expect(fetcher).toHaveBeenCalledTimes(1)
   })
+
+  it('clamps dynamic per-URL sendTimeoutMs and fails fast with TimeoutError when remaining budget is exhausted', async () => {
+    const fetcher = vi.fn(async () => new Response('{"event_id":"$ok"}'))
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout')
+
+    try {
+      const guarded = boundedMatrixFetch(fetcher, {
+        sendTimeoutMs: requestUrl => (requestUrl.pathname.endsWith('/txn-clamped') ? 1_900 : 0)
+      })
+
+      await guarded('https://matrix.test/_matrix/client/v3/rooms/!room%3Atest/send/m.room.message/txn-clamped', {
+        method: 'PUT'
+      })
+      expect(timeoutSpy).toHaveBeenCalledWith(1_900)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+
+      await expect(
+        guarded('https://matrix.test/_matrix/client/v3/rooms/!room%3Atest/send/m.room.message/txn-expired', {
+          method: 'PUT'
+        })
+      ).rejects.toMatchObject({ name: 'TimeoutError' })
+      // Exhausted budget fails fast before invoking fetch.
+      expect(fetcher).toHaveBeenCalledTimes(1)
+    } finally {
+      timeoutSpy.mockRestore()
+    }
+  })
 })

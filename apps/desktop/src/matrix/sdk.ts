@@ -285,6 +285,8 @@ import {
   findDeliveredEventForTxn,
   isBlockedByUnsentError,
   isRetryablePendingBubbleEvent,
+  MATRIX_SEND_REQUEST_TIMEOUT_MS,
+  matrixSendAttemptTimeoutMs,
   matrixSendEventStatus,
   matrixSendRetryBackoff,
   txnIdFromLocalEventId
@@ -798,12 +800,63 @@ export async function startMatrixSdk(
   let state: MatrixSnapshot['state'] = 'connecting'
   let stopped = false
 
-  // Track scheduler retry attempts, attempt start time, & last transient failure per pending event
-  // so retry backoff enforces the total IPC deadline budget and reports privacy-safe diagnostics.
+  // Track scheduler retry attempts, wall-clock command/enqueue start time, & last transient
+  // failure per pending event so retry backoff and per-attempt HTTP timeouts share one deadline
+  // budget strictly inside the 30s IPC command timeout, even after waiting behind earlier sends.
   const sendRetryState = new WeakMap<
     MatrixEvent,
     { attempts: number; startedAt: number; lastError?: unknown; hadTransientRetry: boolean }
   >()
+  const sendTransactionStartedAt = new Map<string, number>()
+
+  const sendTransactionKey = (targetRoomId: string | undefined, txnId: string | undefined): string | undefined =>
+    targetRoomId && txnId ? `${targetRoomId}\0${txnId}` : undefined
+
+  const registerSendStartedAt = (targetRoomId: string | undefined, txnId: string | undefined, startedAt: number) => {
+    const key = sendTransactionKey(targetRoomId, txnId)
+
+    if (key) {
+      sendTransactionStartedAt.set(key, startedAt)
+    }
+  }
+
+  const clearSendStartedAt = (targetRoomId: string | undefined, txnId: string | undefined) => {
+    const key = sendTransactionKey(targetRoomId, txnId)
+
+    if (key) {
+      sendTransactionStartedAt.delete(key)
+    }
+  }
+
+  const resolveSendTimeoutMs = (url: URL): number => {
+    const match = /\/_matrix\/client\/[^/]+\/rooms\/([^/]+)\/(?:send|redact)\/[^/]+\/([^/]+)$/.exec(url.pathname)
+
+    if (!match) {
+      return MATRIX_SEND_REQUEST_TIMEOUT_MS
+    }
+
+    let targetRoomId: string
+    let txnId: string
+
+    try {
+      targetRoomId = decodeURIComponent(match[1]!)
+      txnId = decodeURIComponent(match[2]!)
+    } catch {
+      return MATRIX_SEND_REQUEST_TIMEOUT_MS
+    }
+
+    const key = sendTransactionKey(targetRoomId, txnId)
+    const startedAt = key ? sendTransactionStartedAt.get(key) : undefined
+
+    if (startedAt === undefined) {
+      return MATRIX_SEND_REQUEST_TIMEOUT_MS
+    }
+
+    return matrixSendAttemptTimeoutMs(Date.now() - startedAt)
+  }
+
+  let resolveDeliveredId: (event: MatrixEvent) => string | undefined = () => undefined
+  let onSchedulerEventSettled: (event: MatrixEvent, deliveredId?: string) => void = () => {}
 
   const canDispatchSend = () =>
     !stopped &&
@@ -861,6 +914,11 @@ export async function startMatrixSdk(
     // backoff before marking NOT_SENT, and enforce the total retry budget well inside 30s IPC.
     const scheduler = new MatrixScheduler(
       (event, attempts, err) => {
+        if (event && resolveDeliveredId(event)) {
+          // Already reconciled/delivered; never return -1 and clear queued successors.
+          return 0
+        }
+
         const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false
         const prior = event ? sendRetryState.get(event) : undefined
         const elapsedMs = prior ? Math.max(0, Date.now() - prior.startedAt) : undefined
@@ -884,25 +942,102 @@ export async function startMatrixSdk(
       }
     )
 
-    // Guard the scheduler's dispatch function so an already-scheduled retry timer
-    // never fires a network PUT after going offline or stopping, and record each
-    // event's attempt-sequence start time for the total retry deadline budget.
+    // Record each send's wall-clock start at enqueue/command time (BEFORE waiting behind earlier
+    // events in the room queue), and reconcile any detached pending event left behind by
+    // matrix-js-sdk's updatePendingEvent early return once MatrixScheduler pops it on HTTP 200.
+    const queueSchedulerEvent = scheduler.queueEvent.bind(scheduler)
+    scheduler.queueEvent = event => {
+      const eventRoomId = event.getRoomId()
+      const eventTxnId = event.getTxnId()
+      const key = sendTransactionKey(eventRoomId, eventTxnId)
+      const commandStartedAt = key ? sendTransactionStartedAt.get(key) : undefined
+      const ownedKey = Boolean(key && commandStartedAt === undefined)
+      const startedAt = commandStartedAt ?? Date.now()
+
+      sendRetryState.set(event, {
+        attempts: 0,
+        startedAt,
+        hadTransientRetry: false
+      })
+
+      if (ownedKey) {
+        registerSendStartedAt(eventRoomId, eventTxnId, startedAt)
+      }
+
+      const promise = queueSchedulerEvent(event)
+
+      if (!promise) {
+        if (ownedKey) {
+          clearSendStartedAt(eventRoomId, eventTxnId)
+        }
+
+        return null
+      }
+
+      return promise.then(
+        res => {
+          if (ownedKey) {
+            clearSendStartedAt(eventRoomId, eventTxnId)
+          }
+
+          onSchedulerEventSettled(event, res?.event_id)
+
+          return res
+        },
+        err => {
+          if (ownedKey) {
+            clearSendStartedAt(eventRoomId, eventTxnId)
+          }
+
+          throw err
+        }
+      )
+    }
+
+    // Guard the scheduler's dispatch function so:
+    // - an already-reconciled/delivered event resolves cleanly without calling originalProcFn
+    //   (preventing updatePendingEventStatus from throwing and clearing queued successors),
+    // - an already-scheduled retry timer never fires a network PUT after going offline/stopping,
+    // - a send whose wall-clock budget expired while queued fails fast before dispatching a hung PUT.
     const setSchedulerProcessFunction = scheduler.setProcessFunction.bind(scheduler)
     scheduler.setProcessFunction = fn => {
       setSchedulerProcessFunction(async eventToSend => {
+        const alreadyDeliveredId = resolveDeliveredId(eventToSend)
+
+        if (alreadyDeliveredId) {
+          return { event_id: alreadyDeliveredId }
+        }
+
         if (!canDispatchSend()) {
           throw new Error(stopped ? 'matrix_sdk_stopped' : 'matrix_offline')
         }
 
-        if (!sendRetryState.has(eventToSend)) {
+        const entry = sendRetryState.get(eventToSend)
+        const startedAt = entry?.startedAt ?? Date.now()
+
+        if (!entry) {
           sendRetryState.set(eventToSend, {
             attempts: 0,
-            startedAt: Date.now(),
+            startedAt,
             hadTransientRetry: false
           })
         }
 
-        return fn(eventToSend)
+        if (matrixSendAttemptTimeoutMs(Date.now() - startedAt) <= 0) {
+          throw new ConnectionError('fetch failed', new DOMException('matrix_send_budget_exhausted', 'TimeoutError'))
+        }
+
+        try {
+          return await fn(eventToSend)
+        } catch (err) {
+          const deliveredId = resolveDeliveredId(eventToSend)
+
+          if (deliveredId) {
+            return { event_id: deliveredId }
+          }
+
+          throw err
+        }
       })
     }
 
@@ -917,7 +1052,7 @@ export async function startMatrixSdk(
     logger: quietLogger,
     cryptoCallbacks: recoveryKeys.callbacks,
     verificationMethods: ['m.sas.v1'],
-    fetchFn: boundedMatrixFetch(undefined, { canSend: canDispatchSend }),
+    fetchFn: boundedMatrixFetch(undefined, { canSend: canDispatchSend, sendTimeoutMs: resolveSendTimeoutMs }),
     tokenRefreshFunction: configuration.refreshToken
       ? async handle => {
           const result = await refreshOnce(handle)
@@ -950,32 +1085,122 @@ export async function startMatrixSdk(
     return Boolean(queued?.some(entry => entry === event || (localId !== undefined && entry.getId() === localId)))
   }
 
-  // Active events (SENDING / ENCRYPTING / still queued in MatrixScheduler) stay strictly
-  // under MatrixScheduler ownership until they settle; splicing an active head out of the
-  // queue would cause MatrixScheduler.removeNextEvent() to pop the successor event instead.
+  // Active events (ENCRYPTING or still queued in MatrixScheduler) stay strictly under
+  // MatrixScheduler ownership until they settle; splicing an active head out of the queue
+  // would cause MatrixScheduler.removeNextEvent() to pop the successor event instead.
+  // Once MatrixScheduler pops an event (!isSchedulerTracked), a detached pending event left
+  // in SENDING by Room.updatePendingEvent's early return (room.ts:2975) is no longer active
+  // and must be reconciled so it cannot reappear as a stale Sending bubble.
   const isActivePendingEvent = (event: MatrixEvent): boolean =>
-    event.status === EventStatus.SENDING ||
-    event.status === EventStatus.ENCRYPTING ||
-    isSchedulerTracked(event)
+    event.status === EventStatus.ENCRYPTING || isSchedulerTracked(event)
 
-  const reconcileDeliveredPendingEvent = (room: Room, event: MatrixEvent, deliveredId?: string) => {
-    if (!detachedPendingEvents || isActivePendingEvent(event)) {
-      return
+  resolveDeliveredId = (event: MatrixEvent): string | undefined => {
+    const id = event.getId()
+
+    if ((event.status === null || event.status === EventStatus.SENT) && id?.startsWith('$')) {
+      return id
     }
 
-    const localId = event.getId()
+    const eventRoomId = event.getRoomId()
+    const room = eventRoomId ? client.getRoom(eventRoomId) : null
     const txnId = event.getTxnId()
     const ownUserId = client.getUserId()
-    const timelineDelivered =
-      (Boolean(deliveredId?.startsWith('$')) && Boolean(room.findEventById(deliveredId!))) ||
-      Boolean(txnId && ownUserId && findDeliveredEventForTxn(room, txnId, ownUserId))
 
-    if (timelineDelivered && localId?.startsWith('~') && room.getPendingEvent(localId)) {
+    if (room && txnId && ownUserId) {
+      const delivered = findDeliveredEventForTxn(room, txnId, ownUserId)
+
+      if (delivered?.getId()?.startsWith('$')) {
+        return delivered.getId()!
+      }
+    }
+
+    return undefined
+  }
+
+  const findTimelineDeliveredEvent = (
+    room: Room,
+    event: MatrixEvent,
+    deliveredId?: string
+  ): MatrixEvent | undefined => {
+    const ownUserId = client.getUserId()
+    const isTimelineMatch = (candidate: MatrixEvent | undefined): candidate is MatrixEvent =>
+      Boolean(
+        candidate &&
+          candidate !== event &&
+          candidate.getId()?.startsWith('$') &&
+          (candidate.status === null || candidate.status === EventStatus.SENT) &&
+          room.findEventById(candidate.getId()!) === candidate
+      )
+
+    const byDeliveredId = deliveredId?.startsWith('$') ? room.findEventById(deliveredId) : undefined
+
+    if (isTimelineMatch(byDeliveredId)) {
+      return byDeliveredId
+    }
+
+    const pendingId = event.getId()
+    const byPendingId = pendingId?.startsWith('$') ? room.findEventById(pendingId) : undefined
+
+    if (isTimelineMatch(byPendingId)) {
+      return byPendingId
+    }
+
+    const txnId = event.getTxnId()
+
+    if (txnId && ownUserId) {
+      const byTxn = findDeliveredEventForTxn(room, txnId, ownUserId)
+
+      if (isTimelineMatch(byTxn)) {
+        return byTxn
+      }
+    }
+
+    return undefined
+  }
+
+  const reconcileDeliveredPendingEvent = (room: Room, event: MatrixEvent, deliveredId?: string): boolean => {
+    if (!detachedPendingEvents || isActivePendingEvent(event)) {
+      return false
+    }
+
+    const deliveredEvent = findTimelineDeliveredEvent(room, event, deliveredId)
+
+    if (!deliveredEvent) {
+      return false
+    }
+
+    const pendingId = event.getId()
+    let removed = false
+
+    if (pendingId && room.getPendingEvent(pendingId)) {
       try {
-        room.removePendingEvent(localId)
+        removed = room.removePendingEvent(pendingId)
       } catch {
         /* Pending list already reconciled. */
       }
+    }
+
+    const resolvedId = deliveredEvent.getId()
+
+    if (removed && resolvedId?.startsWith('$')) {
+      if (pendingId?.startsWith('~')) {
+        event.replaceLocalEventId(resolvedId)
+      }
+
+      if (event.status !== null && event.status !== EventStatus.SENT) {
+        event.setStatus(EventStatus.SENT)
+      }
+    }
+
+    return removed
+  }
+
+  onSchedulerEventSettled = (event, deliveredId) => {
+    const eventRoomId = event.getRoomId()
+    const room = eventRoomId ? client.getRoom(eventRoomId) : null
+
+    if (room && reconcileDeliveredPendingEvent(room, event, deliveredId)) {
+      changed()
     }
   }
 
@@ -1000,7 +1225,10 @@ export async function startMatrixSdk(
       const localId = pendingEvent.getId()
       const txnId = pendingEvent.getTxnId()
 
-      if (localId?.startsWith('~') && txnId && ownUserId && findDeliveredEventForTxn(room, txnId, ownUserId)) {
+      if (
+        (localId?.startsWith('$') && room.findEventById(localId)) ||
+        (localId?.startsWith('~') && txnId && ownUserId && findDeliveredEventForTxn(room, txnId, ownUserId))
+      ) {
         reconcileDeliveredPendingEvent(room, pendingEvent)
       } else if (
         pendingEvent.status === EventStatus.NOT_SENT &&
@@ -2878,6 +3106,27 @@ export async function startMatrixSdk(
         activityContentChanged()
 
         return
+      }
+    }
+
+    if (
+      detachedPendingEvents &&
+      room &&
+      !removed &&
+      event.status == null &&
+      event.getSender() === client.getUserId() &&
+      event.getId()?.startsWith('$')
+    ) {
+      const txnId = event.getUnsigned()?.transaction_id
+      const pendingByTxn = typeof txnId === 'string' && txnId.length > 0 ? room.getEventForTxnId(txnId) : undefined
+      const pendingById = room.getPendingEvent(event.getId()!)
+
+      if (pendingByTxn && pendingByTxn !== event) {
+        reconcileDeliveredPendingEvent(room, pendingByTxn, event.getId()!)
+      }
+
+      if (pendingById && pendingById !== event && pendingById !== pendingByTxn) {
+        reconcileDeliveredPendingEvent(room, pendingById, event.getId()!)
       }
     }
 
@@ -5739,6 +5988,7 @@ export async function startMatrixSdk(
 
         phase = 'http'
         sendRetryState.delete(event)
+        registerSendStartedAt(command.roomId, transactionId, startedAt)
 
         try {
           const resend = client.resendEvent(event, room)
@@ -5815,6 +6065,7 @@ export async function startMatrixSdk(
 
           throw error
         } finally {
+          clearSendStartedAt(command.roomId, transactionId)
           snapshot()
         }
       }
@@ -5992,6 +6243,7 @@ export async function startMatrixSdk(
         const startedAt = Date.now()
         const companyRoom = joinedRoom(command.roomId)
         pruneDeliveredPendingEvents(companyRoom)
+        registerSendStartedAt(command.roomId, command.matrixTransactionId, startedAt)
 
         try {
           return await sendCompanyFile(client, companyRoom, command)
@@ -6061,6 +6313,8 @@ export async function startMatrixSdk(
           })
 
           throw sendFailure
+        } finally {
+          clearSendStartedAt(command.roomId, command.matrixTransactionId)
         }
       }
 
@@ -7132,6 +7386,10 @@ export async function startMatrixSdk(
           ? [client.makeTxnId()]
           : []
 
+        if (transaction[0]) {
+          registerSendStartedAt(command.roomId, transaction[0], startedAt)
+        }
+
         phase = 'http'
         const sent = command.threadRootId
           ? sendMatrixThreadReply(
@@ -7263,6 +7521,10 @@ export async function startMatrixSdk(
           })
 
           throw sendFailure
+        } finally {
+          if (transaction[0]) {
+            clearSendStartedAt(command.roomId, transaction[0])
+          }
         }
       }
 

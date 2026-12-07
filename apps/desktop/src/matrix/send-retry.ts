@@ -113,12 +113,32 @@ export function matrixSendRetryBackoff(
     const budgetMs = context.retryBudgetMs ?? MATRIX_SEND_RETRY_BUDGET_MS
     const attemptTimeoutMs = context.attemptTimeoutMs ?? MATRIX_SEND_REQUEST_TIMEOUT_MS
 
-    if (context.elapsedMs + delay + attemptTimeoutMs > budgetMs) {
+    if (context.elapsedMs >= budgetMs || context.elapsedMs + delay + attemptTimeoutMs > budgetMs) {
       return -1
     }
   }
 
   return delay
+}
+
+/**
+ * Clamp the per-attempt HTTP timeout to the remaining wall-clock retry budget so a send
+ * that waited behind an earlier slow message settles cleanly before the 30s IPC deadline.
+ * Returns `0` when the budget is already exhausted (fail fast without dispatching a hung PUT).
+ */
+export function matrixSendAttemptTimeoutMs(
+  elapsedMs: number,
+  options: { retryBudgetMs?: number; attemptTimeoutMs?: number } = {}
+): number {
+  const budgetMs = options.retryBudgetMs ?? MATRIX_SEND_RETRY_BUDGET_MS
+  const attemptTimeoutMs = options.attemptTimeoutMs ?? MATRIX_SEND_REQUEST_TIMEOUT_MS
+  const remainingMs = budgetMs - Math.max(0, elapsedMs)
+
+  if (remainingMs <= 0) {
+    return 0
+  }
+
+  return Math.min(attemptTimeoutMs, remainingMs)
 }
 
 /**

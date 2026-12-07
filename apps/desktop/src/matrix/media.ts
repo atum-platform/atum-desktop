@@ -83,8 +83,12 @@ export async function downloadMatrixAttachment(
 }
 
 export interface BoundedMatrixFetchOptions {
-  /** Per-attempt timeout for room `/send/` and `/redact/` writes. Defaults to 10_000 ms. */
-  sendTimeoutMs?: number
+  /**
+   * Per-attempt timeout (ms) for room `/send/` and `/redact/` writes, or a dynamic resolver
+   * invoked per request URL (e.g. clamped to remaining wall-clock send budget). Returning `<= 0`
+   * fails fast with a `TimeoutError` before issuing the network request. Defaults to 10_000 ms.
+   */
+  sendTimeoutMs?: number | ((url: URL) => number)
   /**
    * Optional live guard invoked before issuing a room `/send/` or `/redact/` network request.
    * Returning `false` rejects immediately before calling `fetch`, preventing already-scheduled
@@ -119,7 +123,16 @@ export function boundedMatrixFetch(
       throw new DOMException('matrix_offline', 'AbortError')
     }
 
-    const sendTimeoutMs = options.sendTimeoutMs ?? MATRIX_SEND_REQUEST_TIMEOUT_MS
+    const sendTimeoutMs = sendWrite
+      ? typeof options.sendTimeoutMs === 'function'
+        ? options.sendTimeoutMs(url)
+        : (options.sendTimeoutMs ?? MATRIX_SEND_REQUEST_TIMEOUT_MS)
+      : undefined
+
+    if (sendWrite && sendTimeoutMs !== undefined && sendTimeoutMs <= 0) {
+      throw new DOMException('matrix_send_budget_exhausted', 'TimeoutError')
+    }
+
     const timeoutMs = media ? MATRIX_MEDIA_TIMEOUT_MS : sendWrite ? sendTimeoutMs : read || moderation ? 10000 : undefined
 
     const response = await (fetcher ?? fetch)(input, {

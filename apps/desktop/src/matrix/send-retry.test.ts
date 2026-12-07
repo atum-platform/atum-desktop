@@ -28,6 +28,7 @@ import {
   MATRIX_SEND_CONNECTION_BACKOFFS_MS,
   MATRIX_SEND_REQUEST_TIMEOUT_MS,
   MATRIX_SEND_RETRY_BUDGET_MS,
+  matrixSendAttemptTimeoutMs,
   matrixSendRetryBackoff,
   txnIdFromLocalEventId
 } from './send-retry'
@@ -89,6 +90,17 @@ describe('matrixSendRetryBackoff', () => {
     const rateLimited = new MatrixError({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 8_000 }, 429)
 
     expect(matrixSendRetryBackoff(1, rateLimited, { ...ctx, elapsedMs: 5_000 })).toBe(-1)
+
+    // Already-exhausted budget refuses any retry even with zero attempt timeout.
+    expect(matrixSendRetryBackoff(1, timeoutConn, { ...ctx, elapsedMs: MATRIX_SEND_RETRY_BUDGET_MS, attemptTimeoutMs: 0 })).toBe(-1)
+  })
+
+  it('clamps per-attempt send timeouts to the remaining wall-clock budget and fails fast when exhausted', () => {
+    expect(matrixSendAttemptTimeoutMs(0)).toBe(MATRIX_SEND_REQUEST_TIMEOUT_MS)
+    expect(matrixSendAttemptTimeoutMs(12_000)).toBe(MATRIX_SEND_REQUEST_TIMEOUT_MS)
+    expect(matrixSendAttemptTimeoutMs(20_100)).toBe(MATRIX_SEND_RETRY_BUDGET_MS - 20_100)
+    expect(matrixSendAttemptTimeoutMs(MATRIX_SEND_RETRY_BUDGET_MS)).toBe(0)
+    expect(matrixSendAttemptTimeoutMs(MATRIX_SEND_RETRY_BUDGET_MS + 500)).toBe(0)
   })
 })
 
