@@ -101,7 +101,7 @@ export function summarizeBootstrapSchemaIssues(
             return String(segment)
           }
 
-          if (typeof segment === 'string' && (/^\d+$/u.test(segment) || ALLOWED_BOOTSTRAP_DIAGNOSTIC_KEYS.has(segment))) {
+          if (typeof segment === 'string' && ALLOWED_BOOTSTRAP_DIAGNOSTIC_KEYS.has(segment)) {
             return segment
           }
 

@@ -1488,7 +1488,7 @@ describe('MatrixModelBootstrapCoordinator', () => {
         accountConnections: {
           profile: 'atum.account-connections/1',
           attacker_bearer_token_sk_live_abc: 'never-log-value',
-          nested_custom_wrapper: { api_key_secret_xyz: 'hidden' }
+          '987654': { api_key_secret_xyz: 'hidden' }
         }
       }
     }
@@ -1509,9 +1509,9 @@ describe('MatrixModelBootstrapCoordinator', () => {
 
     if (result.status === 'error') {
       expect(result.errorCode).toBe('bootstrap_bad_schema')
-      expect(result.detail).toBe('accountSnapshot.accountConnections.redacted:custom,accountSnapshot.accountConnections.redacted.redacted:custom')
+      expect(result.detail).toBe('accountSnapshot.accountConnections.redacted.redacted:custom,accountSnapshot.accountConnections.redacted:custom')
       expect(result.detail).not.toContain('attacker_bearer_token_sk_live_abc')
-      expect(result.detail).not.toContain('nested_custom_wrapper')
+      expect(result.detail).not.toContain('987654')
       expect(result.detail).not.toContain('api_key_secret_xyz')
       expect(result.detail).not.toContain('never-log-value')
     }
