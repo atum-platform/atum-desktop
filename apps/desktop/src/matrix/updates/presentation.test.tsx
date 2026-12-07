@@ -196,4 +196,51 @@ describe('SoftwareUpdate', () => {
     expect(screen.getAllByRole('button', { name: 'Restart to update' })).toHaveLength(1)
     expect((screen.getByRole('button', { name: 'Restart to update' }) as HTMLButtonElement).disabled).toBe(true)
   })
+
+  it('gives immediate disabled Restarting feedback on click and recovers cleanly if restart is refused', async () => {
+    let resolveRestart!: (accepted: boolean) => void
+    const restart = vi.fn(() => new Promise<boolean>(resolve => {resolveRestart = resolve}))
+    settings({ restart, status: status('downloaded', { version: '1.1.0' }) })
+
+    const button = screen.getByRole('button', { name: 'Restart to update' }) as HTMLButtonElement
+    fireEvent.click(button)
+
+    // Synchronously disables button and shows Restarting Atum… before IPC resolves.
+    expect(button.disabled).toBe(true)
+    expect(button.textContent).toBe('Restarting Atum…')
+    expect(screen.getByRole('status').textContent).toBe('Restarting Atum…')
+
+    await waitFor(() => expect(restart).toHaveBeenCalledOnce())
+    // Refusal re-enables the button and surfaces the error.
+    resolveRestart(false)
+    await waitFor(() => expect(button.disabled).toBe(false))
+    expect(button.textContent).toBe('Restart to update')
+    expect(screen.getByText('The update could not restart Atum. Please try again.')).toBeTruthy()
+  })
+
+  it('shows immediate Checking feedback on click and an indeterminate progress indicator while preparing', async () => {
+    let resolveCheck!: (ok: boolean) => void
+    const checkNow = vi.fn(() => new Promise<boolean>(resolve => {resolveCheck = resolve}))
+    const { container, rerender } = settings({ checkNow, status: status('idle') })
+
+    const button = screen.getByRole('button', { name: 'Check for updates' }) as HTMLButtonElement
+    fireEvent.click(button)
+    expect(button.disabled).toBe(true)
+    expect(container.querySelector('[data-update-status]')?.textContent).toContain('Checking for updates…')
+
+    await waitFor(() => expect(checkNow).toHaveBeenCalledOnce())
+    resolveCheck(true)
+    await waitFor(() => expect(button.disabled).toBe(false))
+
+    rerender(
+      <SoftwareUpdate
+        busy={false} checkNow={checkNow} currentVersion="1.0.0" locale="en"
+        openDownload={vi.fn(async () => true)} restart={vi.fn(async () => true)}
+        setChannel={vi.fn(async () => true)} status={status('preparing', { progress: 100 })}
+      />
+    )
+    const progress = container.querySelector('[data-update-progress] progress')
+    expect(progress).toBeTruthy()
+    expect(progress?.getAttribute('value')).toBeNull()
+  })
 })

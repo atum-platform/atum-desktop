@@ -169,6 +169,7 @@ export function MatrixWorkbench({
   documentRequest,
   deskRequest,
   screenRequest,
+  onScreenRequestConsumed,
   screenTransport,
   browserRequest,
   terminalRequest,
@@ -197,8 +198,9 @@ export function MatrixWorkbench({
   documentRequest?: number
   /** Bumped by the chat's Watch: bring the agent's own tab to the front. */
   deskRequest?: number
-  /** Bumped by Watch and by the run's first browser step: open the agent's Screen tab. */
+  /** Bumped only by the chat's Watch (on demand): open the agent's Screen tab. */
   screenRequest?: number
+  onScreenRequestConsumed?(serial: number): void
   screenTransport?: AgentScreenTransport
   browserRequest?: { id: string; url: string; scope: string }
   terminalRequest?: { id: string; scope: string; serial: number }
@@ -578,9 +580,17 @@ export function MatrixWorkbench({
     }
   }, [deskRequest, hasDesk, updateScopedTabState])
 
-  const screenRequestRef = useRef(screenRequest)
+  // Watch may be the click that first mounts this panel, so a pending request applies on mount.
+  // The shell clears it once consumed, so a later mount never reopens the Screen by itself.
+  const screenRequestRef = useRef<number | undefined>(undefined)
 
   useEffect(() => {
+    if (!screenRequest) {
+      screenRequestRef.current = undefined
+
+      return
+    }
+
     if (screenRequest === screenRequestRef.current) {
       return
     }
@@ -590,7 +600,9 @@ export function MatrixWorkbench({
     if (screenShown) {
       updateScopedTabState(current => ({ ...current, screenOpen: true, selected: 'screen' }))
     }
-  }, [screenRequest, screenShown, updateScopedTabState])
+
+    onScreenRequestConsumed?.(screenRequest)
+  }, [onScreenRequestConsumed, screenRequest, screenShown, updateScopedTabState])
 
   useEffect(() => onTabCountChange?.(tabCount), [onTabCountChange, tabCount])
 

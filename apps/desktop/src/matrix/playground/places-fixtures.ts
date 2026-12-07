@@ -32,7 +32,9 @@ import { TEAM_PRESENCE, teamActivity, teamCompanyBridge, teamRooms } from './tea
  *   network|setting_up|not_allowed|…` adds why connecting stopped (`connecting&driveProblem=setting_up`
  *   is the automatic retry's wait).
  *   `&driveFacts=normal|nearing|critical|exceeded|progress|issues|skipped|stale` adds engine facts
- *   (`skipped`: 7 files Drive leaves on this Mac, the header's quiet note).
+ *   (`skipped`: 7 files Drive leaves on this Mac, the header's quiet note). `&driveLocal` sets
+ *   `canBrowseLocally`, so a stopped Drive (`error`, `reauthenticate`) still lists the Mac's own files
+ *   with Try again in the title bar.
  * - `?company=1|empty` — the company side of Workplace, with shared spending. `?company=team` is today's wire:
  *   channels with topics, a private one, direct messages and a group; `?company=team2` adds a second
  *   company so the name menu's switching is drawn with no rail; `team-member` shows a non-admin
@@ -53,6 +55,7 @@ export interface PlaygroundPlaces {
   driveProblem?: MatrixDriveProblem
   driveFacts?: (typeof DRIVE_FACTS)[number]
   driveEmpty: boolean
+  driveLocal: boolean
   company?: CompanyMode
   macApps: boolean
   doc?: 'text' | 'word'
@@ -71,6 +74,7 @@ export function playgroundPlaces(params: URLSearchParams): PlaygroundPlaces {
   return {
     drive: DRIVE_STATES.find(state => state === drive),
     driveEmpty: params.has('driveEmpty'),
+    driveLocal: params.has('driveLocal'),
     driveProblem: driveProblem && /^[a-z_]{1,32}$/.test(driveProblem) ? (driveProblem as MatrixDriveProblem) : undefined,
     driveFacts: DRIVE_FACTS.find(facts => facts === params.get('driveFacts')),
     company: COMPANY_MODES.includes(company as CompanyMode) ? (company as CompanyMode) :
@@ -140,10 +144,11 @@ const DRIVE_MEETING_NOTES = `# Họp sáng — thứ Sáu
 const MINUTE = 60_000
 const DRIVE_FACTS = ['normal', 'nearing', 'critical', 'exceeded', 'progress', 'issues', 'skipped', 'stale'] as const
 
-function driveBridge(place: MatrixDriveState | 'waiting' | 'signIn', problem?: MatrixDriveProblem, empty = false, facts?: PlaygroundPlaces['driveFacts']): MatrixDriveBridge {
+function driveBridge(place: MatrixDriveState | 'waiting' | 'signIn', problem?: MatrixDriveProblem, empty = false, facts?: PlaygroundPlaces['driveFacts'], local = false): MatrixDriveBridge {
   const now = Date.now()
   const state: MatrixDriveState = place === 'waiting' ? 'authorizing' : place === 'signIn' ? 'reauthenticate' : place
-  const connected = ['ready', 'syncing', 'offline', 'paused'].includes(state)
+  // `local`: the Mac's own files list whatever the sync is doing (`canBrowseLocally`).
+  const connected = local || ['ready', 'syncing', 'offline', 'paused'].includes(state)
 
   const DAY = 86_400_000
   const folder = (id: string, name: string, age: number): MatrixDriveRow => ({ id, name, kind: 'folder', size: 0, modifiedAt: now - age })
@@ -204,6 +209,7 @@ function driveBridge(place: MatrixDriveState | 'waiting' | 'signIn', problem?: M
     ...(place === 'waiting' ? { waitingForBrowser: true as const } : {}),
     ...(place === 'signIn' ? { signInNeeded: true as const } : {}),
     ...(state === 'ready' ? { lastSyncAt: now - MINUTE } : state === 'syncing' ? { lastSyncAt: now - 3 * 3_600_000 } : {}),
+    ...(local ? { canBrowseLocally: true } : {}),
     rootLabel: 'Drive',
     rootLocation: '~/Atum/Drive',
     canGoBack: false,
@@ -795,7 +801,7 @@ export function playgroundPlaceBridges(places: PlaygroundPlaces, snapshot: () =>
     apps: appsBridge(snapshot),
     agentSources: agentSourcesBridge(places.firstRunSources, places.macs),
     folderAccess: folderAccessBridge(),
-    ...(places.drive ? { drive: driveBridge(places.drive, places.driveProblem, places.driveEmpty, places.driveFacts) } : {}),
+    ...(places.drive ? { drive: driveBridge(places.drive, places.driveProblem, places.driveEmpty, places.driveFacts, places.driveLocal) } : {}),
     // The product still gates Company UI on `companyWorkspaceEnabled`; this bridge only supplies
     // the synthetic directory authority once a fixture asks for it.
     companies: companiesBridge(places.company ?? 'members'),

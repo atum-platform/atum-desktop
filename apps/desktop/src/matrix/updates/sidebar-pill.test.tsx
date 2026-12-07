@@ -125,3 +125,22 @@ it('checks for updates from the idle glyph and shows the failure as the glyph an
   const failed = screen.getByRole('button', { name: 'Could not check for updates. Please try again.' })
   expect(failed.getAttribute('data-atum-update-glyph')).toBe('error')
 })
+
+it('shows immediate Restarting feedback in the dialog and rail while restart IPC is in flight, and surfaces refusal', async () => {
+  let resolveRestart!: (accepted: boolean) => void
+  const { bridge, view } = renderPill()
+  bridge.restart.mockImplementationOnce(() => new Promise<boolean>(resolve => {resolveRestart = resolve}))
+
+  fireEvent.click(screen.getByRole('button', { name: 'Update ready — restart to install' }))
+  const dialog = screen.getByRole('dialog')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Restart' }))
+
+  // Dialog stays visible showing Restarting Atum… and rail glyph switches to restarting immediately.
+  expect(within(dialog).getByRole('status').textContent).toContain('Restarting Atum…')
+  expect(view.container.querySelector('[data-atum-update-glyph]')?.getAttribute('data-atum-update-glyph')).toBe('restarting')
+
+  // If restart is refused, the error is shown inside the dialog so the user can retry or dismiss.
+  await act(async () => {resolveRestart(false)})
+  expect(within(dialog).getByRole('status').textContent).toContain('Finish current work to restart.')
+  expect(within(dialog).getByRole('button', { name: 'Restart' })).toBeTruthy()
+})

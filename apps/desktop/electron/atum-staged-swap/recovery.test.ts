@@ -384,6 +384,29 @@ describe('recovery is single-flight (re-review F4)', () => {
     expect(await fs.readdir(w.root)).not.toContain('recovery.lock')
   })
 
+  it('persists an install-failure record on rollback so the restored version breaks any restart loop', async () => {
+    const w = await world()
+
+    expect(await w.run(w.backup)).toBe(true)
+    expect(await w.text(w.target)).toBe('old')
+    const { readInstallFailure } = await import('./store')
+    const failure = readInstallFailure(w.root)
+
+    expect(failure).toMatchObject({ fromVersion: '1.0.0', toVersion: '1.0.1', attempts: 1 })
+    expect(failure?.reason).toContain('restore-failed-update')
+
+    // Restored 1.0.0 confirming healthy MUST keep the failure record intact; replacement 1.0.1 confirming healthy clears it.
+    clearTimeout(confirmHealthyStart({
+      home: w.home, id: ID, bundle: w.target, handoffDirectory: w.handoffDirectory, version: '1.0.0', log: () => {}
+    }) ?? undefined)
+    expect(readInstallFailure(w.root)).toMatchObject({ fromVersion: '1.0.0', toVersion: '1.0.1', attempts: 1 })
+
+    clearTimeout(confirmHealthyStart({
+      home: w.home, id: ID, bundle: w.target, handoffDirectory: w.handoffDirectory, version: '1.0.1', log: () => {}
+    }) ?? undefined)
+    expect(readInstallFailure(w.root)).toBeNull()
+  })
+
   it('does not take the lock on a launch that has nothing to recover', async () => {
     const w = await world()
 

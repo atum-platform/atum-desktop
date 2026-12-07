@@ -128,6 +128,7 @@
     "shared/verification.ts",
     "shared/matrix-google-fence.ts",
     "shared/matrix-undecryptable.ts",
+    "shared/matrix-send-failure.ts",
     "shared/matrix-device-trust.ts",
     "shared/matrix-voice.ts",
     "shared/matrix-rich-content.ts",

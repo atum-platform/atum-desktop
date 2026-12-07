@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { MatrixNotificationHint, MatrixSdkConfiguration, MatrixSnapshot } from '../../shared/matrix'
 import type { MatrixGoogleFenceObservation } from '../../shared/matrix-google-fence'
+import type { MatrixSendDiagnosticObservation } from '../../shared/matrix-send-failure'
 import type { MatrixUndecryptableObservation } from '../../shared/matrix-undecryptable'
 
 import { APP_BOT_ROOM_WAIT_MS } from './app-bot-room-wait'
@@ -61,6 +62,7 @@ function engine() {
     googleFence?: (observation: MatrixGoogleFenceObservation) => void
     appBotEvent?: (hint: MatrixAppBotEvent) => void
     undecryptable?: (observation: MatrixUndecryptableObservation) => void
+    sendDiagnostic?: (observation: MatrixSendDiagnosticObservation) => void
   } = {}
 
   const sdk = {
@@ -72,12 +74,14 @@ function engine() {
     stop: vi.fn(async () => {})
   }
 
-  const start = vi.fn(async (_config: MatrixSdkConfiguration, _refresh, publish, offer, notification, googleFence, appBotEvent, undecryptable) => {
-    calls.publish = publish
-    calls.undecryptable = undecryptable
-    calls.offer = offer
-    calls.notification = notification
-    calls.googleFence = googleFence
+  const start = vi.fn(
+    async (_config: MatrixSdkConfiguration, _refresh, publish, offer, notification, googleFence, appBotEvent, undecryptable, sendDiagnostic) => {
+      calls.publish = publish
+      calls.undecryptable = undecryptable
+      calls.sendDiagnostic = sendDiagnostic
+      calls.offer = offer
+      calls.notification = notification
+      calls.googleFence = googleFence
     calls.appBotEvent = appBotEvent
 
     return sdk
@@ -158,6 +162,42 @@ describe('an SDK hosted in the same process (G8-36)', () => {
     expect(() => other.calls.undecryptable!(observation)).not.toThrow()
   })
 
+  it('forwards send-diagnostic observations to a host port, and keeps them optional', async () => {
+    const sendDiagnostic = vi.fn()
+
+    const host: MatrixSdkHostPort = {
+      configuration: async () => configuration,
+      refresh: async () => ({ ok: true, accessToken: 'new', refreshToken: 'next' }),
+      snapshot: vi.fn(),
+      invocation: vi.fn(),
+      sendDiagnostic,
+      commands: vi.fn(),
+      result: vi.fn()
+    }
+
+    const fake = engine()
+    await serveMatrixSdk(host, fake.start).started
+
+    const observation: MatrixSendDiagnosticObservation = {
+      roomId: '!room:test',
+      operation: 'send',
+      phase: 'http',
+      outcome: 'failed_pending',
+      errorKind: 'connection',
+      code: 'matrix_send_failed_pending',
+      attempts: 4,
+      elapsedMs: 1600,
+      eventStatus: 'not_sent'
+    }
+
+    fake.calls.sendDiagnostic!(observation)
+    expect(sendDiagnostic).toHaveBeenCalledExactlyOnceWith(observation)
+
+    const other = engine()
+    await serveMatrixSdk({ ...host, sendDiagnostic: undefined }, other.start).started
+    expect(() => other.calls.sendDiagnostic!(observation)).not.toThrow()
+  })
+
   it('offers an unknown Google-fence observation when startup fails', async () => {
     const googleFence = vi.fn()
 
@@ -189,6 +229,7 @@ describe('an SDK hosted in the same process (G8-36)', () => {
 
     expect(fake.start).toHaveBeenCalledWith(
       configuration,
+      expect.any(Function),
       expect.any(Function),
       expect.any(Function),
       expect.any(Function),

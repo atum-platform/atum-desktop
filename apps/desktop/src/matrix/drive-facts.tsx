@@ -202,12 +202,15 @@ export function MatrixDriveSkippedNote({ view, locale, busy, onReveal }: MatrixD
   return (
     <Popover>
       <PopoverTrigger asChild>
+        {/* A `minmax(0, max-content)` track: the note truncates first and asks the title bar for no
+            room of its own, so a recovery action beside it keeps its width (REQ-DRIVE-HEADER-OVERFLOW-01). */}
         <button
-          className="shrink-0 truncate rounded-(--ak-r-xs) [font:var(--ak-t-caption)] text-(--ak-ink-3) hover:text-(--ak-ink-2) hover:underline focus-visible:outline-2 focus-visible:outline-(--ak-focus)"
+          className="grid min-w-0 shrink-[3] grid-cols-[minmax(0,max-content)] whitespace-nowrap rounded-(--ak-r-xs) [font:var(--ak-t-caption)] text-(--ak-ink-3) hover:text-(--ak-ink-2) hover:underline focus-visible:outline-2 focus-visible:outline-(--ak-focus)"
           data-matrix-drive-skipped={count}
+          title={label}
           type="button"
         >
-          {label}
+          <span className="truncate">{label}</span>
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-72 p-3">
