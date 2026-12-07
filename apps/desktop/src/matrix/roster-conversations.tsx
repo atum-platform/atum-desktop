@@ -71,7 +71,7 @@ import {
 } from './roster-model'
 import {
   matrixAgentConversationRoom,
-  matrixAgentCounts,
+  matrixAgentRosterBadge,
   matrixRoomCounts,
   matrixRoomHasUnread,
   type MatrixRosterBadge,
@@ -1587,7 +1587,8 @@ export function MatrixRosterConversations({
           const workingId = agentActive ? `matrix-agent-working-${agent.principal}` : undefined
           // The row sums its conversation's badges and previews the chat its badge points at,
           // else its latest message (a fresh chat nobody wrote in has none).
-          const badge = matrixRosterBadge(matrixAgentCounts(conversationRooms))
+          // Its silent work draws no quiet dot (REQ-AGENT-GRAY-DOT-REMOVE-01).
+          const badge = matrixAgentRosterBadge(conversationRooms)
 
           const spoken = legacyConversation
             ? (allRooms.find(matrixRoomHasUnread) ?? allRooms.find(room => room.preview) ?? target)

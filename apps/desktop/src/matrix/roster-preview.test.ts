@@ -6,6 +6,7 @@ import { matrixRosterCopy } from './roster-copy'
 import {
   matrixAgentConversationRoom,
   matrixAgentCounts,
+  matrixAgentRosterBadge,
   matrixRoomCounts,
   matrixRoomHasUnread,
   matrixRosterBadge,
@@ -59,6 +60,29 @@ describe('the chat list badge (Element’s rules)', () => {
       kind: 'dot',
       tone: 'activity'
     })
+  })
+
+  it('drops the quiet activity dot from an assistant’s row, keeping mentions, counts and marks (REQ-AGENT-GRAY-DOT-REMOVE-01)', () => {
+    // Silent work (an unread that did not notify, a muted chat's messages) draws nothing.
+    expect(matrixAgentRosterBadge([room({ unread: true })])).toBeNull()
+    expect(matrixAgentRosterBadge([room({ unreadNotifications: 2, muted: true })])).toBeNull()
+    expect(matrixAgentRosterBadge([room({ id: '!a', unread: true }), room({ id: '!b', muted: true, unread: true })])).toBeNull()
+    expect(matrixAgentRosterBadge([])).toBeNull()
+
+    // What waits for the person still shows.
+    expect(matrixAgentRosterBadge([room({ unreadNotifications: 3, unread: true })])).toEqual({ kind: 'count', count: 3 })
+    expect(matrixAgentRosterBadge([room({ unreadNotifications: 2, highlights: 1 })])).toEqual({ kind: 'mention', count: 2 })
+    expect(matrixAgentRosterBadge([room({ muted: true, unreadNotifications: 4, highlights: 1 })])).toEqual({
+      kind: 'mention',
+      count: 1
+    })
+    expect(matrixAgentRosterBadge([room({ id: '!a', unread: true }), room({ id: '!b', markedUnread: true })])).toEqual({
+      kind: 'dot',
+      tone: 'marked'
+    })
+
+    // Team Space's sum is unchanged: it still reads quiet activity.
+    expect(matrixRosterBadge(matrixAgentCounts([room({ unread: true })]))).toEqual({ kind: 'dot', tone: 'activity' })
   })
 
   it('caps a count at 99+', () => {
