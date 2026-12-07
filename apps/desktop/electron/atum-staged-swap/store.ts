@@ -1,7 +1,7 @@
 import path from 'node:path'
 
 import { rawFs } from './raw-fs'
-import { type Journal, parseJournal } from './state'
+import { isUpdateDirectory, type Journal, parseJournal, type Snapshot, STAGED_PARENTS } from './state'
 
 const {
   appendFileSync,
@@ -23,6 +23,8 @@ export const stageRoot = (home: string, id: string) => path.join(home, 'Library'
 const JOURNAL = 'journal.json'
 const STOCK_ONLY = 'stock-only.json'
 const NOTICE = 'notice.json'
+const PREPARED = 'prepared.json'
+const INSTALL_FAILURE = 'install-failure.json'
 
 /** Write a file so a reader sees the old content or the new content, never a torn one. */
 export function writeFileAtomicSync(file: string, content: string): void {
@@ -54,6 +56,112 @@ export function readJournal(home: string, root: string): Journal | null {
 
 export function removeJournal(root: string): void {
   rmSync(path.join(root, JOURNAL), { force: true })
+}
+
+export interface PreparedStageMeta {
+  v: 1
+  version: string
+  target: string
+  bundle: string
+  zipSize: number
+  zipSha256: string
+  seal: Snapshot
+  at: number
+}
+
+export function writePreparedStage(root: string, meta: PreparedStageMeta): void {
+  try {
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    writeFileAtomicSync(path.join(root, PREPARED), JSON.stringify(meta))
+  } catch { /* Reuse cache is an optimization; staging still succeeds without it. */ }
+}
+
+export function readPreparedStage(home: string, root: string): PreparedStageMeta | null {
+  const raw = readJson(path.join(root, PREPARED))
+
+  if (!raw || typeof raw !== 'object') {return null}
+  const value = raw as Record<string, unknown>
+  const { v, version, target, bundle, zipSize, zipSha256, seal, at } = value
+
+  if (v !== 1 || typeof version !== 'string' || typeof target !== 'string' || typeof bundle !== 'string' ||
+    typeof zipSize !== 'number' || !Number.isFinite(zipSize) || zipSize < 0 ||
+    typeof zipSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(zipSha256) ||
+    typeof at !== 'number' || !Number.isFinite(at) ||
+    !seal || typeof seal !== 'object' || Array.isArray(seal)) {return null}
+
+  if (!target.endsWith('.app') || !STAGED_PARENTS(home).includes(path.dirname(target))) {return null}
+
+  if (!bundle.endsWith('.app') || path.dirname(path.dirname(bundle)) !== root || !isUpdateDirectory(path.basename(path.dirname(bundle)))) {
+    return null
+  }
+
+  const normalizedSeal: Snapshot = Object.create(null)
+
+  for (const [key, entry] of Object.entries(seal as Record<string, unknown>)) {
+    if (typeof entry !== 'string') {return null}
+    normalizedSeal[key] = entry
+  }
+
+  return { v: 1, version, target, bundle, zipSize, zipSha256, seal: normalizedSeal, at }
+}
+
+export function removePreparedStage(root: string): void {
+  rmSync(path.join(root, PREPARED), { force: true })
+}
+
+export interface InstallFailureRecord {
+  fromVersion: string
+  toVersion: string
+  reason: string
+  attempts: number
+  at: number
+}
+
+/** Persist why an update swap failed so the next launch surfaces an actionable error instead of looping. */
+export function recordInstallFailure(
+  root: string,
+  fromVersion: string,
+  toVersion: string,
+  reason: string
+): InstallFailureRecord | null {
+  try {
+    mkdirSync(root, { recursive: true, mode: 0o700 })
+    const previous = readInstallFailure(root)
+    const attempts = previous && previous.fromVersion === fromVersion && previous.toVersion === toVersion
+      ? previous.attempts + 1
+      : 1
+    const record: InstallFailureRecord = {
+      fromVersion,
+      toVersion,
+      reason: reason.replace(/[\r\n]+/gu, ' ').trim().slice(0, 512),
+      attempts,
+      at: Date.now()
+    }
+
+    writeFileAtomicSync(path.join(root, INSTALL_FAILURE), JSON.stringify(record))
+
+    return record
+  } catch {
+    return null
+  }
+}
+
+export function readInstallFailure(root: string): InstallFailureRecord | null {
+  const raw = readJson(path.join(root, INSTALL_FAILURE))
+
+  if (!raw || typeof raw !== 'object') {return null}
+  const value = raw as Record<string, unknown>
+  const { fromVersion, toVersion, reason, attempts, at } = value
+
+  if (typeof fromVersion !== 'string' || typeof toVersion !== 'string' || typeof reason !== 'string' ||
+    typeof attempts !== 'number' || !Number.isInteger(attempts) || attempts < 1 ||
+    typeof at !== 'number' || !Number.isFinite(at)) {return null}
+
+  return { fromVersion, toVersion, reason, attempts, at }
+}
+
+export function clearInstallFailure(root: string): void {
+  rmSync(path.join(root, INSTALL_FAILURE), { force: true })
 }
 
 export function appendProgress(root: string, line: string): void {

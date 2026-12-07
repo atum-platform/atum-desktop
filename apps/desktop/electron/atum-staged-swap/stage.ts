@@ -32,7 +32,17 @@ import {
   transition,
   undoSwapSync
 } from './state'
-import { appendProgress, clearMarkers, removeJournal, stageRoot, writeJournal } from './store'
+import {
+  appendProgress,
+  clearMarkers,
+  recordInstallFailure as persistInstallFailure,
+  readPreparedStage,
+  removeJournal,
+  removePreparedStage,
+  stageRoot,
+  writeJournal,
+  writePreparedStage
+} from './store'
 import { spawnWaiter, type WaiterOptions } from './waiter'
 
 export { stageRoot } from './store'
@@ -44,9 +54,20 @@ const STAGE_COMMAND_MAX_BUFFER = 32 * 1024 ** 2
 const MAX_DIAGNOSTIC_STDERR = 8 * 1024
 const MAX_ARCHIVE_LINE_BYTES = 65_536
 const HASH_CHUNK_BYTES = 256 * 1024
-const SNAPSHOT_HASH_CONCURRENCY = 16
+const SNAPSHOT_HASH_CONCURRENCY = 8
+const SNAPSHOT_DIR_CONCURRENCY = 32
 const READ_NOFOLLOW_FLAGS = rawFs.constants.O_RDONLY | (rawFs.constants.O_NOFOLLOW ?? 0)
 const BENIGN_NO_SUCH_QUARANTINE_XATTR = /: No such xattr: com\.apple\.quarantine$/u
+
+/** Critical bundle sealing files hashed with SHA-256 on every seal pass (~150 ms total on a 1.9 GB bundle).
+ * All other bundle files are cryptographically verified by `codesign --verify --deep --strict` during prepare
+ * and guarded across seal passes by full-tree lstat (dev, ino, mtimeNs, size, mode, uid, gid, nlink=1). */
+const CRITICAL_SEALED_FILE =
+  /^(?:Contents\/(?:Info\.plist|CodeResources|_CodeSignature\/CodeResources|Resources\/app\.asar|MacOS\/[^/]+))$/u
+
+export function isCriticalSealedFile(relative: string): boolean {
+  return CRITICAL_SEALED_FILE.test(relative)
+}
 
 export interface RunResult {
   stdout: string
@@ -352,7 +373,8 @@ function hashFileSync(file: string, buffer: Buffer): string {
 /** One seal entry per path. lstat never follows links. A regular file with a second hard link is refused:
  * the other name could be written from outside the bundle after the swap.
  * Omits `ctimeNs` because macOS spctl/syspolicyd/mds legitimately mutate ctime when attaching xattrs;
- * every regular file carries a SHA-256 content digest to catch backdated-mtime tampers anywhere in the tree. */
+ * critical bundle sealing files carry a SHA-256 content digest to catch backdated-mtime tampers without
+ * re-hashing 1.9 GB of already-codesign-verified runtime trees on every pass. */
 function sealEntry(stat: BigIntStats, link: string, digest = ''): string {
   const fields: Array<bigint | string> = [stat.dev, stat.ino, stat.mtimeNs, stat.size, stat.mode, stat.uid, stat.gid]
 
@@ -366,69 +388,132 @@ function sealEntry(stat: BigIntStats, link: string, digest = ''): string {
 
 const insideBundle = (destination: string, root: string) => destination === root || destination.startsWith(`${root}${path.sep}`)
 
-/** Full-tree stat + SHA-256 seal of a whole bundle via unpatched `original-fs` (never recurses into `.asar`). */
+/** Fast two-tier bundle seal via unpatched `original-fs` (never recurses into `.asar`):
+ * full-tree lstat walk + SHA-256 on critical bundle sealing files. */
 export async function snapshot(bundle: string): Promise<Snapshot> {
   const entries: Snapshot = Object.create(null)
   const root = await rawFsPromises.realpath(bundle)
-  const files: Array<{ relative: string; file: string; stat: BigIntStats }> = []
+  const criticalFiles: Array<{ relative: string; file: string; stat: BigIntStats }> = []
+  const rootStat = await rawFsPromises.lstat(bundle, { bigint: true })
 
-  async function visit(relative: string): Promise<void> {
-    const file = path.join(bundle, relative)
-    const stat = await rawFsPromises.lstat(file, { bigint: true })
+  if (rootStat.isSymbolicLink()) {
+    const link = await rawFsPromises.readlink(bundle)
 
-    if (stat.isSymbolicLink()) {
-      const link = await rawFsPromises.readlink(file)
+    if (!insideBundle(await rawFsPromises.realpath(bundle), root)) {throw new Error('Staged symlink escapes bundle')}
+    entries[''] = sealEntry(rootStat, link)
 
-      if (!insideBundle(await rawFsPromises.realpath(file), root)) {throw new Error('Staged symlink escapes bundle')}
-      entries[relative] = sealEntry(stat, link)
-
-      return
-    }
-
-    if (stat.isFile()) {
-      if (stat.nlink > 1n) {throw new Error('Staged hard link')}
-      entries[relative] = ''
-      files.push({ relative, file, stat })
-
-      return
-    }
-
-    entries[relative] = sealEntry(stat, '')
-
-    if (stat.isDirectory()) {
-      for (const name of (await rawFsPromises.readdir(file)).sort()) {await visit(path.join(relative, name))}
-    }
+    return entries
   }
 
-  await visit('')
+  if (rootStat.isFile()) {
+    if (rootStat.nlink > 1n) {throw new Error('Staged hard link')}
+    entries[''] = sealEntry(rootStat, '')
 
-  let nextIndex = 0
-  const workerCount = Math.min(SNAPSHOT_HASH_CONCURRENCY, files.length)
+    return entries
+  }
 
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES)
+  entries[''] = sealEntry(rootStat, '')
 
-      while (nextIndex < files.length) {
-        const item = files[nextIndex++]
-        const digest = await hashFileWithBuffer(item.file, buffer)
+  if (rootStat.isDirectory()) {
+    const queue: string[] = ['']
+    let active = 0
+    let failed: unknown = null
 
-        entries[item.relative] = sealEntry(item.stat, '', digest)
+    await new Promise<void>((resolve, reject) => {
+      const pump = () => {
+        if (failed) {return}
+        while (active < SNAPSHOT_DIR_CONCURRENCY && queue.length > 0) {
+          const dirRelative = queue.pop()!
+          const dirPath = dirRelative ? path.join(bundle, dirRelative) : bundle
+
+          active++
+          void (async () => {
+            try {
+              const names = await rawFsPromises.readdir(dirPath)
+
+              await Promise.all(names.map(async name => {
+                const relative = dirRelative ? path.join(dirRelative, name) : name
+                const file = path.join(dirPath, name)
+                const stat = await rawFsPromises.lstat(file, { bigint: true })
+
+                if (stat.isSymbolicLink()) {
+                  const link = await rawFsPromises.readlink(file)
+
+                  if (!insideBundle(await rawFsPromises.realpath(file), root)) {throw new Error('Staged symlink escapes bundle')}
+                  entries[relative] = sealEntry(stat, link)
+
+                  return
+                }
+
+                if (stat.isFile()) {
+                  if (stat.nlink > 1n) {throw new Error('Staged hard link')}
+                  if (isCriticalSealedFile(relative)) {
+                    entries[relative] = ''
+                    criticalFiles.push({ relative, file, stat })
+                  } else {
+                    entries[relative] = sealEntry(stat, '')
+                  }
+
+                  return
+                }
+
+                entries[relative] = sealEntry(stat, '')
+                if (stat.isDirectory()) {queue.push(relative)}
+              }))
+            } catch (error) {
+              if (!failed) {
+                failed = error
+                reject(error)
+              }
+
+              return
+            } finally {
+              active--
+            }
+
+            if (failed) {return}
+            if (queue.length > 0) {
+              pump()
+            } else if (active === 0) {
+              resolve()
+            }
+          })()
+        }
       }
+
+      pump()
     })
-  )
+  }
+
+  if (criticalFiles.length > 0) {
+    let nextIndex = 0
+    const workerCount = Math.min(SNAPSHOT_HASH_CONCURRENCY, criticalFiles.length)
+
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES)
+
+        while (nextIndex < criticalFiles.length) {
+          const item = criticalFiles[nextIndex++]
+          const digest = await hashFileWithBuffer(item.file, buffer)
+
+          entries[item.relative] = sealEntry(item.stat, '', digest)
+        }
+      })
+    )
+  }
 
   return entries
 }
 
-/** The same full-tree seal, synchronously: the post-swap check must not yield to the event loop. */
+/** Synchronous twin of `snapshot` for the post-swap check: completes in ~350 ms without yielding to the event loop. */
 export function snapshotSync(bundle: string): Snapshot {
   const entries: Snapshot = Object.create(null)
   const root = rawFs.realpathSync(bundle)
   const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES)
 
   function visit(relative: string): void {
-    const file = path.join(bundle, relative)
+    const file = relative ? path.join(bundle, relative) : bundle
     const stat = rawFs.lstatSync(file, { bigint: true })
     let link = ''
     let digest = ''
@@ -439,13 +524,15 @@ export function snapshotSync(bundle: string): Snapshot {
       if (!insideBundle(rawFs.realpathSync(file), root)) {throw new Error('Staged symlink escapes bundle')}
     } else if (stat.isFile()) {
       if (stat.nlink > 1n) {throw new Error('Staged hard link')}
-      digest = hashFileSync(file, buffer)
+      if (isCriticalSealedFile(relative)) {
+        digest = hashFileSync(file, buffer)
+      }
     }
 
     entries[relative] = sealEntry(stat, link, digest)
 
     if (stat.isDirectory()) {
-      for (const name of rawFs.readdirSync(file).sort()) {visit(path.join(relative, name))}
+      for (const name of rawFs.readdirSync(file)) {visit(relative ? path.join(relative, name) : name)}
     }
   }
 
@@ -558,6 +645,69 @@ export class StagedSwap {
     return { uid: old.uid, gid: old.gid }
   }
 
+  private async verifyCachedIdentity(bundle: string, version: string): Promise<boolean> {
+    try {
+      const [currentSignature, newSignature, current, next] = await Promise.all([
+        this.tools.run('/usr/bin/codesign', ['-dv', '--verbose=4', this.options.target]),
+        this.tools.run('/usr/bin/codesign', ['-dv', '--verbose=4', bundle]),
+        this.metadata(this.options.target),
+        this.metadata(bundle)
+      ])
+      const identified = next.CFBundleIdentifier === ATUM_BUNDLE_ID && next.CFBundleIdentifier === current.CFBundleIdentifier &&
+        next.CFBundleIdentifier === this.options.id
+      const integrity = next.ElectronAsarIntegrity
+
+      return Boolean(
+        identified &&
+        next.CFBundleShortVersionString === version &&
+        isPinnedTeam(newSignature.stderr) &&
+        sameSigningTeam(currentSignature.stderr, newSignature.stderr) &&
+        integrity && typeof integrity === 'object' && Object.keys(integrity).length > 0 &&
+        /flags=.*\bruntime\b/u.test(newSignature.stderr)
+      )
+    } catch {
+      return false
+    }
+  }
+
+  private async tryReusePreparedStage(zip: string, version: string, zipSize: number, zipSha256: string): Promise<boolean> {
+    const cached = readPreparedStage(this.options.home, this.root)
+
+    if (!cached || cached.version !== version || cached.target !== this.options.target ||
+      cached.zipSize !== zipSize || cached.zipSha256 !== zipSha256) {
+      return false
+    }
+
+    try {
+      const stat = await rawFsPromises.lstat(cached.bundle)
+
+      if (stat.isSymbolicLink() || !stat.isDirectory() || await rawFsPromises.realpath(cached.bundle) !== cached.bundle) {
+        return false
+      }
+
+      const currentSeal = await this.timed('reuse-seal', () => snapshot(cached.bundle))
+
+      if (!snapshotMatches(cached.seal, currentSeal)) {
+        return false
+      }
+
+      if (!await this.verifyCachedIdentity(cached.bundle, version)) {
+        return false
+      }
+
+      this.move('stage')
+      this.move('verify')
+      this.seal = cached.seal
+      this.bundle = cached.bundle
+      this.move('ready')
+      this.options.log(`[updates] stage reused verified bundle version=${version} dir=${path.basename(path.dirname(cached.bundle))}`)
+
+      return true
+    } catch {
+      return false
+    }
+  }
+
   async prepare(zip: string, version: string): Promise<void> {
     this.state = 'download'
     this.bundle = null
@@ -566,8 +716,13 @@ export class StagedSwap {
     this.stagedVersion = version
     await rawFsPromises.mkdir(this.root, { recursive: true, mode: 0o700 })
 
-    // First, unconditionally: the 1.5 GB copy is what a low-disk Mac cannot afford to keep.
-    await cleanStaleStages({ home: this.options.home, id: this.options.id }).catch(() => [])
+    const cached = readPreparedStage(this.options.home, this.root)
+    const keepDirectory = cached && cached.version === version && cached.target === this.options.target
+      ? path.dirname(cached.bundle)
+      : null
+
+    // Sweep stale 1.9 GB copies immediately, preserving only a candidate prepared stage for this exact version.
+    await cleanStaleStages({ home: this.options.home, id: this.options.id, keepDirectory }).catch(() => [])
 
     // A rollback copy that proved itself is retired now; a failed delete is retried and never blocks for good.
     await retireBackup({
@@ -579,7 +734,30 @@ export class StagedSwap {
       throw new Error('Rollback copy still retained')
     }
 
-    const owner = await this.assertEligible(zip, version)
+    let owner: { uid: number; gid: number }
+
+    try {
+      owner = await this.assertEligible(zip, version)
+    } catch (error) {
+      if (keepDirectory) {
+        removePreparedStage(this.root)
+        await cleanStaleStages({ home: this.options.home, id: this.options.id }).catch(() => [])
+      }
+      throw error
+    }
+
+    const zipStat = await rawFsPromises.stat(zip)
+    const zipSha256 = await this.timed('zip-digest', () => hashFileWithBuffer(zip, Buffer.allocUnsafe(HASH_CHUNK_BYTES)))
+
+    if (keepDirectory && await this.tryReusePreparedStage(zip, version, zipStat.size, zipSha256)) {
+      return
+    }
+
+    if (keepDirectory) {
+      removePreparedStage(this.root)
+      await cleanStaleStages({ home: this.options.home, id: this.options.id }).catch(() => [])
+    }
+
     // Unique extraction directory, never merge an archive into an earlier app tree.
     const directory = await rawFsPromises.mkdtemp(path.join(this.root, 'update-'))
     let phase = 'unpack'
@@ -604,7 +782,7 @@ export class StagedSwap {
       await this.timed('verify', () => this.verify(bundle, version))
 
       phase = 'verify-snapshot'
-      const verified = await snapshot(bundle)
+      const verified = await this.timed('verify-snapshot', () => snapshot(bundle))
 
       if (!snapshotMatches(sealed, verified)) {
         const diff = describeSnapshotDiff(sealed, verified)
@@ -614,6 +792,16 @@ export class StagedSwap {
       }
       this.seal = sealed
       this.bundle = bundle
+      writePreparedStage(this.root, {
+        v: 1,
+        version,
+        target: this.options.target,
+        bundle,
+        zipSize: zipStat.size,
+        zipSha256,
+        seal: sealed,
+        at: Date.now()
+      })
       this.move('ready')
     } catch (error) {
       const failureLine = `[updates] stage failure phase=${phase} error=${formatStageError(error)}`
@@ -621,6 +809,7 @@ export class StagedSwap {
       this.options.log(failureLine)
       appendProgress(this.root, failureLine)
       this.move('failure')
+      removePreparedStage(this.root)
       await this.cleanupDirectory(directory)
       throw error
     }
@@ -692,6 +881,7 @@ export class StagedSwap {
 
   /** Remove the prepared copy (a tamper or a switch-off). Never touches a rollback copy. */
   async abandon(): Promise<void> {
+    removePreparedStage(this.root)
     if (!this.bundle) {return}
     const directory = path.dirname(this.bundle)
 
@@ -699,6 +889,18 @@ export class StagedSwap {
     this.seal = null
 
     if (path.dirname(directory) === this.root) {await this.cleanupDirectory(directory)}
+  }
+
+  /** Record a durable install failure before exiting so the next launch breaks any restart loop. */
+  recordInstallFailure(error: unknown): void {
+    const detail = formatStageError(error)
+    const line = `[updates] stage install failure from=${this.options.version} to=${this.stagedVersion || 'unknown'} error=${detail}`
+
+    this.options.log(line)
+    appendProgress(this.root, line)
+    if (this.stagedVersion) {
+      persistInstallFailure(this.root, this.options.version, this.stagedVersion, detail)
+    }
   }
 
   async assertPrepared(expectedVersion: string): Promise<void> {
@@ -749,7 +951,11 @@ export class StagedSwap {
 
       if (!live.length) {return}
 
-      if (Date.now() - started > limit) {throw new Error(`Old bundle processes still running: ${live.map(row => row.command).join(', ')}`)}
+      if (Date.now() - started > limit) {
+        throw new Error(
+          `Old bundle processes still running: ${live.map(row => `${row.command} (pid=${row.pid} ppid=${row.ppid})`).join(', ')}`
+        )
+      }
       await new Promise(resolve => setTimeout(resolve, 100))
     }
   }
@@ -826,6 +1032,7 @@ export class StagedSwap {
       throw new Error('Staged tamper snapshot changed after swap')
     }
 
+    removePreparedStage(this.root)
     this.move('relaunch')
   }
 

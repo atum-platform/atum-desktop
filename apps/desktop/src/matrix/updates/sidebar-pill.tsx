@@ -60,13 +60,16 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
   const [failure, setFailure] = useState<string | null>(null)
 
   const restart = async (expectedVersion: string) => {
+    setFailure(null)
     setPending(true)
 
     try {
-      if (!await bridge.restart(expectedVersion)) {setFailure(copy.restartBusy)}
+      if (!await bridge.restart(expectedVersion)) {
+        setFailure(copy.restartBusy)
+        setPending(false)
+      }
     } catch {
       setFailure(copy.restartFailed)
-    } finally {
       setPending(false)
     }
   }
@@ -77,12 +80,19 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
 
     const timeout = setTimeout(() => {
       setDeadline(null)
-      setConfirming(false)
+      setFailure(null)
       setPending(true)
       void bridge.restart(confirmedVersion)
-        .then(accepted => {if (!accepted) {setFailure(copy.restartBusy)}})
-        .catch(() => setFailure(copy.restartFailed))
-        .finally(() => setPending(false))
+        .then(accepted => {
+          if (!accepted) {
+            setFailure(copy.restartBusy)
+            setPending(false)
+          }
+        })
+        .catch(() => {
+          setFailure(copy.restartFailed)
+          setPending(false)
+        })
     }, Math.max(0, deadline - Date.now()))
 
     return () => {
@@ -92,6 +102,7 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
   }, [bridge, confirmedVersion, copy.restartBusy, copy.restartFailed, deadline, state.downloadedVersion])
 
   const activeCountdown = deadline !== null && confirmedVersion === state.downloadedVersion
+  const restarting = pending && action === 'install'
 
   const disabled = !state.enabled || state.status === 'checking' || state.status === 'downloading' ||
     pending || activeCountdown || (busy && action === 'install')
@@ -100,20 +111,23 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
   const failed = failure !== null || state.errorContext !== null
   const preparing = state.status === 'downloading' && state.downloadPercent !== null && state.downloadPercent >= 100
 
-  const label = activeCountdown
-    ? restartCountdown[locale](seconds)
-    : !state.enabled ? copy.unavailable
-      : state.status === 'checking' ? copy.checking
-        : preparing ? copy.preparing
-          : state.status === 'downloading' ? copy.downloading(state.downloadPercent)
-            : failure ?? (action === 'install' ? (state.errorContext === 'install' ? copy.installFailed : copy.readyLabel)
-              : state.errorContext ? copy.retry
-                : action === 'download' ? copy.available : state.status === 'up-to-date' ? copy.upToDate : copy.check)
+  const label = restarting
+    ? copy.restarting
+    : activeCountdown
+      ? restartCountdown[locale](seconds)
+      : !state.enabled ? copy.unavailable
+        : state.status === 'checking' || (pending && action === 'none') ? copy.checking
+          : preparing ? copy.preparing
+            : state.status === 'downloading' ? copy.downloading(state.downloadPercent)
+              : pending && action === 'download' ? copy.download
+                : failure ?? (action === 'install' ? (state.errorContext === 'install' ? copy.installFailed : copy.readyLabel)
+                  : state.errorContext ? copy.retry
+                    : action === 'download' ? copy.available : state.status === 'up-to-date' ? copy.upToDate : copy.check)
 
-  const glyph: RailUpdateGlyph = activeCountdown || (pending && action === 'install')
+  const glyph: RailUpdateGlyph = activeCountdown || restarting
     ? 'restarting'
     : state.status === 'checking' || (pending && action === 'none') ? 'checking'
-      : state.status === 'downloading' ? 'downloading'
+      : state.status === 'downloading' || (pending && action === 'download') ? 'downloading'
         : failed ? 'error'
           : action === 'install' ? 'ready' : action === 'download' ? 'available' : 'idle'
 
@@ -141,11 +155,9 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
     }
   }
 
-  const ready = Boolean(confirmedVersion) && confirmedVersion === state.downloadedVersion && !busy
+  const ready = Boolean(confirmedVersion) && confirmedVersion === state.downloadedVersion && !busy && !restarting
 
   const restartNow = () => {
-    setConfirming(false)
-
     if (ready) {void restart(confirmedVersion!)}
   }
 
@@ -158,6 +170,7 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
 
   // Closing the dialog during the countdown is "Later": nothing restarts behind a closed dialog.
   const close = () => {
+    if (restarting) {return}
     setDeadline(null)
     setConfirming(false)
   }
@@ -199,16 +212,24 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
               <Button onClick={openReleaseHistory} size="sm" variant="ghost">{copy.downloadAtum}</Button>
             </div>
           )}
-          {activeCountdown ? (
+          {restarting ? (
+            <div className="flex items-center justify-end gap-2 text-sm text-(--atum-ink-muted)" role="status">
+              <Spinner aria-hidden className="animate-spin motion-reduce:animate-none" size={16} />
+              <span>{copy.restarting}</span>
+            </div>
+          ) : activeCountdown ? (
             <div className="flex items-center justify-end gap-3">
               <span className="text-sm text-(--atum-ink-muted)" role="status">{label}</span>
               <Button autoFocus onClick={() => setDeadline(null)} variant="ghost">{copy.later}</Button>
             </div>
           ) : (
-            <div className="flex flex-wrap justify-end gap-2">
-              <Button onClick={close} variant="ghost">{copy.later}</Button>
-              <Button disabled={!ready} onClick={restartAfterCountdown} variant="secondary">{everythingLabel[locale]}</Button>
-              <Button autoFocus disabled={!ready} onClick={restartNow}>{copy.restart}</Button>
+            <div className="space-y-2">
+              {failure && <p className="text-xs text-(--atum-danger)" role="status">{failure}</p>}
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button onClick={close} variant="ghost">{copy.later}</Button>
+                <Button disabled={!ready} onClick={restartAfterCountdown} variant="secondary">{everythingLabel[locale]}</Button>
+                <Button autoFocus disabled={!ready} onClick={restartNow}>{copy.restart}</Button>
+              </div>
             </div>
           )}
         </DialogContent>

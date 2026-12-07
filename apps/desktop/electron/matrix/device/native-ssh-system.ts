@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { access, chmod, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -51,8 +51,10 @@ export interface NativeSshSystemOptions {
   home?: string
   run?: typeof exec
   port22?: () => Promise<boolean>
-  /** Packaged helper path, overridden only in tests. */
+  /** Packaged helper path override (used directly without staging), overridden only in tests. */
   helper?: () => Promise<string>
+  /** Source bundled cloudflared path to stage outside the `.app` bundle, overridden only in tests. */
+  bundledHelper?: string
 }
 
 export function createNativeSshSystem(options: NativeSshSystemOptions = {}): NativeSshSystem {
@@ -196,17 +198,77 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
       )
     },
     async start(id) {
-      const binary = options.helper
-        ? await options.helper()
-        : path.join(process.resourcesPath, 'app.asar.unpacked', 'cloudflared')
-
-      if (!options.helper) {
-        await access(binary)
-      }
-
       await noSymlink(root)
       await mkdir(root, { recursive: true, mode: 0o700 })
       await chmod(root, 0o700)
+
+      let binary: string
+      let pruneBinDir: { dir: string; keep: string } | null = null
+
+      if (options.helper) {
+        binary = await options.helper()
+      } else {
+        const sourceBinary = options.bundledHelper ?? path.join(process.resourcesPath, 'app.asar.unpacked', 'cloudflared')
+
+        await access(sourceBinary)
+        const sourceBytes = await readFile(sourceBinary)
+        const digest = createHash('sha256').update(sourceBytes).digest('hex')
+        const binDir = path.join(root, 'bin')
+        const stagedName = `cloudflared-${digest.slice(0, 12)}`
+        const stagedBinary = path.join(binDir, stagedName)
+
+        await noSymlink(binDir)
+        await mkdir(binDir, { recursive: true, mode: 0o700 })
+        await chmod(binDir, 0o700)
+        await noSymlink(stagedBinary)
+
+        let stagedMatches = false
+
+        try {
+          const existingStat = await lstat(stagedBinary)
+
+          if (existingStat.isFile() && existingStat.size === sourceBytes.length) {
+            const existingDigest = createHash('sha256').update(await readFile(stagedBinary)).digest('hex')
+
+            stagedMatches = existingDigest === digest
+            if (stagedMatches && (existingStat.mode & 0o777) !== 0o755) {
+              await chmod(stagedBinary, 0o755)
+            }
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            throw error
+          }
+        }
+
+        if (!stagedMatches) {
+          const temp = `${stagedBinary}.${randomUUID()}.tmp`
+
+          try {
+            await copyFile(sourceBinary, temp)
+            await chmod(temp, 0o755)
+            await rename(temp, stagedBinary)
+          } finally {
+            await rm(temp, { force: true })
+          }
+        }
+
+        binary = stagedBinary
+        pruneBinDir = { dir: binDir, keep: stagedName }
+      }
+
+      const pruneOldBinaries = async () => {
+        if (!pruneBinDir) {
+          return
+        }
+
+        for (const entry of await readdir(pruneBinDir.dir).catch(() => [] as string[])) {
+          if (entry.startsWith('cloudflared-') && entry !== pruneBinDir.keep) {
+            await rm(path.join(pruneBinDir.dir, entry), { force: true }).catch(() => undefined)
+          }
+        }
+      }
+
       await noSymlink(path.dirname(plist))
       await mkdir(path.dirname(plist), { recursive: true, mode: 0o700 })
       const content = `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>${LABEL}</string><key>ProgramArguments</key><array>${[binary, 'tunnel', '--no-autoupdate', 'run', '--token-file', tokenFile(id), '--url', 'ssh://localhost:22'].map(arg => `<string>${xml(arg)}</string>`).join('')}</array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>15</integer><key>StandardOutPath</key><string>/dev/null</string><key>StandardErrorPath</key><string>/dev/null</string></dict></plist>`
@@ -214,10 +276,12 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
       if ((await readFile(plist, 'utf8').catch(absent)) === content) {
         try {
           await command('/bin/launchctl', ['print', `${domain}/${LABEL}`])
+          await pruneOldBinaries()
 
           return
         } catch {
           await command('/bin/launchctl', ['bootstrap', domain, plist])
+          await pruneOldBinaries()
 
           return
         }
@@ -227,6 +291,7 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
       await stopTunnel()
       await atomic(plist, content, 0o600)
       await command('/bin/launchctl', ['bootstrap', domain, plist])
+      await pruneOldBinaries()
     },
     async stop() {
       const results = await Promise.allSettled([clearMarkers(), stopTunnel()])

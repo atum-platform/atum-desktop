@@ -15,7 +15,7 @@ import {
   verifyArchivePathsStream
 } from './stage'
 import { describeSnapshotDiff, snapshotMatches } from './state'
-import { markStockOnly, readJournal, stageRoot } from './store'
+import { markStockOnly, readInstallFailure, readJournal, stageRoot } from './store'
 import { fakeSystem, type FakeSystem, temporaryRoots, writeBundle, writeZip } from './test-fixtures'
 import type { WaiterOptions } from './waiter'
 
@@ -235,30 +235,76 @@ describe.skipIf(process.platform !== 'darwin')('prepare', () => {
     })).rejects.toThrow('Permission denied')
   })
 
-  it('detects same-size backdated-mtime edits to bundled runtime files in both snapshot() and snapshotSync()', async () => {
+  it('uses fast two-tier sealing: SHA-256 on critical bundle files (catching backdated-mtime edits) and stat sealing on runtime files', async () => {
     const bundle = await roots.make()
+    const infoPlist = path.join(bundle, 'Contents', 'Info.plist')
+    const appAsar = path.join(bundle, 'Contents', 'Resources', 'app.asar')
     const runtimeServer = path.join(bundle, 'Contents', 'Resources', 'work-runtime', 'server.mjs')
+    await fs.mkdir(path.dirname(appAsar), { recursive: true })
     await fs.mkdir(path.dirname(runtimeServer), { recursive: true })
+    await fs.writeFile(infoPlist, '<plist><dict><key>v</key><string>1</string></dict></plist>')
+    await fs.writeFile(appAsar, 'original-asar-bytes')
     await fs.writeFile(runtimeServer, 'export const mode = "good";\n')
 
     const before = await snapshot(bundle)
     expect(snapshotMatches(before, snapshotSync(bundle))).toBe(true)
 
-    // Same-size in-place tamper with mtime restored to the original timestamp.
-    const origStat = await fs.stat(runtimeServer)
-    await fs.writeFile(runtimeServer, 'export const mode = "evil";\n')
-    await fs.utimes(runtimeServer, origStat.atime, origStat.mtime)
+    // Same-size in-place tamper on a critical file (app.asar) with mtime backdated to the exact prior value.
+    const origAsarStat = await fs.stat(appAsar)
+    await fs.writeFile(appAsar, 'tampered-asar-bytes')
+    await fs.utimes(appAsar, origAsarStat.atime, origAsarStat.mtime)
 
-    const afterAsync = await snapshot(bundle)
-    const afterSync = snapshotSync(bundle)
-
-    expect(snapshotMatches(before, afterAsync)).toBe(false)
-    expect(snapshotMatches(before, afterSync)).toBe(false)
-    expect(snapshotMatches(afterAsync, afterSync)).toBe(true)
-    expect(describeSnapshotDiff(before, afterAsync)).toEqual({
+    const afterAsarTamper = await snapshot(bundle)
+    expect(snapshotMatches(before, afterAsarTamper)).toBe(false)
+    expect(snapshotMatches(before, snapshotSync(bundle))).toBe(false)
+    expect(snapshotMatches(afterAsarTamper, snapshotSync(bundle))).toBe(true)
+    expect(describeSnapshotDiff(before, afterAsarTamper)).toEqual({
       total: 1,
-      sample: ['changed:Contents/Resources/work-runtime/server.mjs']
+      sample: ['changed:Contents/Resources/app.asar']
     })
+
+    // Ordinary modification of a bundled runtime file is caught by fast lstat metadata without full-tree SHA-256.
+    await fs.writeFile(runtimeServer, 'export const mode = "changed-longer";\n')
+    expect(snapshotMatches(afterAsarTamper, await snapshot(bundle))).toBe(false)
+    expect(snapshotMatches(afterAsarTamper, snapshotSync(bundle))).toBe(false)
+  })
+
+  it('reuses an already-verified staged bundle for the same version and ZIP without re-unpacking or re-verifying', async () => {
+    const w = await world()
+    const zip = await writeZip(w.home, '1.0.1')
+
+    await w.swap.prepare(zip, '1.0.1')
+    expect(w.swap.ready).toBe(true)
+    const firstDittoCalls = w.system.calls.filter(call => call.startsWith('ditto ')).length
+    const firstVerifyCalls = w.system.calls.filter(call => call === 'codesign --verify').length
+    expect(firstDittoCalls).toBe(1)
+    expect(firstVerifyCalls).toBe(1)
+
+    // Simulate a fresh StagedSwap instance after ordinary Quit or deferred restart.
+    const secondCalls: string[] = []
+    const secondSystem = fakeSystem()
+    const second = new StagedSwap({
+      home: w.home, id: ID, target: w.target, version: '1.0.0', handoffDirectory: w.handoffDirectory,
+      enabled: () => true, log: line => w.log.push(line), processWaitMs: 300,
+      tools: {
+        run: async (exe, args) => {
+          secondCalls.push(`${path.basename(exe)} ${args[0]}`)
+
+          return secondSystem.run(exe, args)
+        },
+        processes: async () => [],
+        spawnWaiter: w.spawnWaiter,
+        gktoolPresent: async () => true,
+        macMajor: () => 26
+      }
+    })
+
+    await second.prepare(zip, '1.0.1')
+    expect(second.ready).toBe(true)
+    expect(secondCalls.some(call => call.startsWith('ditto '))).toBe(false)
+    expect(secondCalls.some(call => call === 'codesign --verify')).toBe(false)
+    expect(secondCalls.some(call => call === 'gktool scan')).toBe(false)
+    expect(w.log.some(line => line.includes('stage reused verified bundle version=1.0.1'))).toBe(true)
   })
 
   it('succeeds when verification writes xattrs (mutating ctimeNs) and logs mismatch paths on real tamper', async () => {
@@ -341,7 +387,7 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
     expect(w.waiters[0].relaunch).toBe(false)
   })
 
-  it("does not wait for Electron's own utility and GPU helpers", async () => {
+  it("does not wait for Electron's own direct-child helpers (including Renderer) or detached native-ssh cloudflared", async () => {
     let target = ''
     const frameworks = () => `${target}/Contents/Frameworks`
 
@@ -349,7 +395,9 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
       tools: {
         processes: async () => [
           { pid: process.pid + 1, ppid: process.pid, command: `${frameworks()}/Atum Helper.app/Contents/MacOS/Atum Helper` },
-          { pid: process.pid + 2, ppid: process.pid, command: `${frameworks()}/Atum Helper (GPU).app/Contents/MacOS/Atum Helper (GPU)` }
+          { pid: process.pid + 2, ppid: process.pid, command: `${frameworks()}/Atum Helper (GPU).app/Contents/MacOS/Atum Helper (GPU)` },
+          { pid: process.pid + 3, ppid: process.pid, command: `${frameworks()}/Atum Helper (Renderer).app/Contents/MacOS/Atum Helper (Renderer)` },
+          { pid: process.pid + 4, ppid: 1, command: `${target}/Contents/Resources/app.asar.unpacked/cloudflared` }
         ]
       }
     })
@@ -357,6 +405,36 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
     target = w.target
     await w.swap.install({ relaunch: true })
     expect(await version(w.target)).toContain('1.0.1')
+  })
+
+  it('persists durable install failure records with attempt count and exact reason', async () => {
+    const w = await prepared({
+      processWaitMs: 100,
+      tools: {
+        processes: async () => [{ pid: 4242, ppid: 1, command: `${w.target}/Contents/Resources/drive-engine/AtumDriveEngine` }]
+      }
+    })
+
+    let caught: unknown
+
+    try {
+      await w.swap.install({ relaunch: true })
+    } catch (error) {
+      caught = error
+      w.swap.recordInstallFailure(error)
+    }
+
+    expect(caught).toBeInstanceOf(Error)
+    expect((caught as Error).message).toContain('pid=4242 ppid=1')
+    const first = readInstallFailure(w.root)
+
+    expect(first).toMatchObject({ fromVersion: '1.0.0', toVersion: '1.0.1', attempts: 1 })
+    expect(first?.reason).toContain('AtumDriveEngine')
+    expect(w.log.some(line => line.includes('stage install failure') && line.includes('AtumDriveEngine'))).toBe(true)
+
+    // Recording a second failure for the same target increments attempts.
+    w.swap.recordInstallFailure(caught)
+    expect(readInstallFailure(w.root)?.attempts).toBe(2)
   })
 
   it('stops before changing anything when an old runtime child will not exit', async () => {

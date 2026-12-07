@@ -3,7 +3,7 @@ import path from 'node:path'
 
 import { rawFsPromises } from './raw-fs'
 import { isUpdateDirectory, type Journal } from './state'
-import { markerExists, markShown, readJournal, removeJournal, stageRoot } from './store'
+import { markerExists, markShown, readJournal, readPreparedStage, removeJournal, removePreparedStage, stageRoot } from './store'
 
 export type Remove = (...paths: string[]) => Promise<boolean>
 
@@ -27,22 +27,32 @@ export async function cleanStaleStages(options: {
   home: string
   id: string
   remove?: Remove
+  keepDirectory?: string | null
 }): Promise<string[]> {
   const root = stageRoot(options.home, options.id)
   const remove = options.remove ?? removeAtBackgroundPriority
   const journal = readJournal(options.home, root)
   const backup = path.join(root, 'previous.app')
   const backupExists = await exists(backup)
-  const keep = journal && backupExists ? path.dirname(journal.next) : null
+  const keep = new Set<string>()
+
+  if (journal && backupExists) {keep.add(path.dirname(journal.next))}
+  if (options.keepDirectory) {keep.add(options.keepDirectory)}
+
+  const prepared = readPreparedStage(options.home, root)
   const doomed: string[] = []
 
   for (const name of await rawFsPromises.readdir(root).catch(() => [] as string[])) {
     const directory = path.join(root, name)
 
-    if (isUpdateDirectory(name) && directory !== keep) {doomed.push(directory)}
+    if (isUpdateDirectory(name) && !keep.has(directory)) {doomed.push(directory)}
   }
 
   if (backupExists && !journal) {doomed.push(backup)}
+
+  if (prepared && !keep.has(path.dirname(prepared.bundle))) {
+    removePreparedStage(root)
+  }
 
   if (doomed.length) {await remove(...doomed)}
 

@@ -6,6 +6,8 @@ import path from 'node:path'
 import * as Effect from 'effect/Effect'
 import { expect, it, vi } from 'vitest'
 
+import { readInstallFailure, recordInstallFailure } from '../atum-staged-swap/store'
+
 import { isCorruptArchiveError } from './mac'
 import { createAtumUpdates } from './service'
 import { DesktopObservability, formatObservabilityLine } from './services'
@@ -16,6 +18,9 @@ interface MockDownloadBehavior {
   downloadedFile?: string
   cacheDir?: string
   throwOnConstruct?: Error
+  offeredVersion?: string
+  currentVersion?: string
+  stageRoot?: string
 }
 
 const mockControl = vi.hoisted(() => ({
@@ -66,14 +71,16 @@ vi.mock('electron-updater', () => ({
     setFeedURL() {}
     async checkForUpdates() {
       mockControl.checks++
-      this.emit('update-available', { version: '1.1.0', releaseNotes: 'Update notes' })
+      const version = mockControl.behavior.offeredVersion ?? '1.1.0'
+      this.emit('update-available', { version, releaseNotes: 'Update notes' })
     }
     async downloadUpdate() {
       if (mockControl.behavior.emitHttpProgress !== null && mockControl.behavior.emitHttpProgress !== undefined) {
         this.emit('download-progress', { percent: mockControl.behavior.emitHttpProgress })
       }
+      const version = mockControl.behavior.offeredVersion ?? '1.1.0'
       const prepare = Reflect.get(this, 'updateDownloaded') as (zip: object, event: object) => Promise<void>
-      await prepare({}, { version: '1.1.0', downloadedFile: mockControl.behavior.downloadedFile ?? '/tmp/update.zip' })
+      await prepare({}, { version, downloadedFile: mockControl.behavior.downloadedFile ?? '/tmp/update.zip' })
     }
   }
 }))
@@ -95,8 +102,9 @@ async function fixture(
   const logs: string[] = []
   let channel: 'latest' | 'beta' = 'latest'
   const service = createAtumUpdates({
-    version: '1.0.0', packaged: true, supported: true, feedUrl: 'https://updates.example/',
+    version: behavior.currentVersion ?? '1.0.0', packaged: true, supported: true, feedUrl: 'https://updates.example/',
     resources: directory, userData: directory, currentChannel: 'latest',
+    stageRoot: behavior.stageRoot,
     settings: {
       migrate: async () => ({ applied: null, channel }),
       getChannel: async () => channel,
@@ -469,5 +477,85 @@ it('sanitizes structured observability fields, redacts sensitive field keys, unr
     expect(reports.length).toBeGreaterThanOrEqual(1)
   } finally {
     timeoutSpy.mockRestore()
+  }
+})
+
+it('breaks restart loops after a failed install, surfaces actionable error state, allows explicit manual retry, and auto-recovers for newer versions', async () => {
+  const stageDir = await mkdtemp(path.join(tmpdir(), 'atum-breaker-'))
+  recordInstallFailure(stageDir, '1.0.0', '1.1.0', 'Old bundle processes still running: AtumDriveEngine (pid=42 ppid=1)')
+
+  const prepare = vi.fn(async () => {})
+  const first = await fixture(prepare, undefined, { stageRoot: stageDir, offeredVersion: '1.1.0' })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+  try {
+    expect(await first.service.start()).toBe(true)
+    // Immediately surfaces install failure state on startup.
+    expect(first.service.status()).toMatchObject({
+      state: 'error',
+      version: '1.1.0',
+      error: { stage: 'install', code: 'failed' }
+    })
+    expect(first.service.state()).toMatchObject({
+      status: 'error',
+      errorContext: 'install',
+      canRetry: true
+    })
+
+    // Background startup check offers 1.1.0, which MUST NOT auto-download or auto-prepare.
+    await vi.advanceTimersByTimeAsync(15_000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(prepare).not.toHaveBeenCalled()
+    expect(first.logs.some(line => line.includes('auto-download paused for 1.1.0'))).toBe(true)
+
+    // Explicit manual retry (clicking "Try again") clears the auto-download block and prepares 1.1.0.
+    vi.useRealTimers()
+    expect(await first.service.checkNow()).toBe(true)
+    await vi.waitFor(() => {
+      expect(prepare).toHaveBeenCalledOnce()
+      expect(first.service.state().status).toBe('downloaded')
+    })
+  } finally {
+    vi.useRealTimers()
+    await first.dispose()
+  }
+
+  // Repeated failure (>=2 attempts) escalates Settings recovery to manual_download.
+  recordInstallFailure(stageDir, '1.0.0', '1.1.0', 'Second install failure')
+  const second = await fixture(vi.fn(async () => {}), undefined, { stageRoot: stageDir, offeredVersion: '1.1.0' })
+  try {
+    expect(await second.service.start()).toBe(true)
+    expect(second.service.status().error?.recovery).toBe('manual_download')
+  } finally {
+    await second.dispose()
+  }
+
+  // A newer release (1.2.0) is NOT blocked by 1.1.0's circuit breaker.
+  const prepareNewer = vi.fn(async () => {})
+  const newer = await fixture(prepareNewer, undefined, { stageRoot: stageDir, offeredVersion: '1.2.0' })
+  try {
+    expect(await newer.service.start()).toBe(true)
+    expect(await newer.service.checkNow()).toBe(true)
+    await vi.waitFor(() => {
+      expect(prepareNewer).toHaveBeenCalledOnce()
+      expect(newer.service.state().downloadedVersion).toBe('1.2.0')
+    })
+  } finally {
+    await newer.dispose()
+  }
+
+  // Once running on the updated version (1.1.0), the stale install-failure record is cleared automatically.
+  const updated = await fixture(vi.fn(async () => {}), undefined, {
+    stageRoot: stageDir,
+    currentVersion: '1.1.0',
+    offeredVersion: '1.2.0'
+  })
+  try {
+    expect(await updated.service.start()).toBe(true)
+    expect(readInstallFailure(stageDir)).toBeNull()
+  } finally {
+    await updated.dispose()
+    await rm(stageDir, { recursive: true, force: true })
   }
 })

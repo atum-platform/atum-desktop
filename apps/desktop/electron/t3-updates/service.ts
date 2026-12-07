@@ -15,6 +15,7 @@ import * as Policy from '../../vendor/t3-updates/apps/desktop/src/updates/Deskto
 import * as Updates from '../../vendor/t3-updates/apps/desktop/src/updates/DesktopUpdates'
 import { createInitialDesktopUpdateState } from '../../vendor/t3-updates/apps/desktop/src/updates/updateMachine'
 import type { DesktopRuntimeInfo, DesktopUpdateChannel, DesktopUpdateState } from '../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
+import { clearInstallFailure, type InstallFailureRecord, readInstallFailure } from '../atum-staged-swap/store'
 
 import { createMacUpdatePort } from './mac'
 import {
@@ -46,20 +47,58 @@ interface Options {
   log: (line: string) => void
   /** The OS the updater targets; Atum ships its updater on macOS. Defaults to this process's. */
   platform?: NodeJS.Platform
+  /** Override staged-swap root for install-failure circuit-breaker persistence (defaults to `native.stage.root`). */
+  stageRoot?: string
 }
 
 export function createAtumUpdates(options: Options) {
   const arch: DesktopRuntimeInfo['appArch'] = process.arch === 'arm64' || process.arch === 'x64' ? process.arch : 'other'
   const runtimeInfo = { appArch: arch, hostArch: arch, runningUnderArm64Translation: false }
   const disabled = !options.supported || !options.packaged || !options.feedUrl
+  const failureRoot = options.stageRoot ?? options.native.stage.root
   let state = createInitialDesktopUpdateState(options.version, runtimeInfo, wireChannel(options.currentChannel))
   let offer: { version: string; channel: DesktopUpdateChannel } | null = null
   let lastAutoOffer: string | null = null
+  let installFailure: InstallFailureRecord | null = null
+  let manualRetryVersion: string | null = null
+  let loggedBreakerKey: string | null = null
   let started: Promise<boolean> | undefined
   let runtime: { stop: () => Promise<void>; run: <A, E>(effect: Effect.Effect<A,E,Updates.DesktopUpdates>) => Promise<A> } | undefined
 
   const run = <A, E>(operation: (updates: Updates.DesktopUpdates['Service']) => Effect.Effect<A,E>) =>
     runtime?.run(Effect.flatMap(Updates.DesktopUpdates, operation))
+
+  const activeInstallFailure = (current: DesktopUpdateState): { version: string; reason: string; attempts: number } | null => {
+    const candidate = installFailure && installFailure.fromVersion === options.version
+      ? { version: installFailure.toVersion, reason: installFailure.reason, attempts: installFailure.attempts }
+      : current.notAppliedVersion && current.notAppliedVersion !== options.version
+        ? { version: current.notAppliedVersion, reason: '', attempts: 1 }
+        : null
+
+    if (!candidate) {return null}
+    if (manualRetryVersion === candidate.version) {return null}
+    if (current.status === 'checking' || current.status === 'downloading' || current.status === 'downloaded') {return null}
+    if (current.availableVersion && current.availableVersion !== candidate.version) {return null}
+
+    return candidate
+  }
+
+  const effectiveState = (): DesktopUpdateState => {
+    const breaker = activeInstallFailure(state)
+
+    if (!breaker) {return state}
+
+    return {
+      ...state,
+      status: 'error',
+      errorContext: 'install',
+      message: breaker.reason
+        ? `Update to ${breaker.version} did not finish: ${breaker.reason}`
+        : `Update to ${breaker.version} did not finish. Please try again.`,
+      canRetry: true,
+      notAppliedVersion: state.notAppliedVersion ?? breaker.version
+    }
+  }
 
   const publish = (next: DesktopUpdateState) => {
     const stageLost = state.downloadedVersion !== null && next.downloadedVersion === null
@@ -69,6 +108,20 @@ export function createAtumUpdates(options: Options) {
     const key = next.availableVersion && `${next.channel}:${next.availableVersion}`
     if (next.availableVersion === null || stageLost) {lastAutoOffer = null}
     if (next.status === 'available' && next.errorContext === null && key && key !== lastAutoOffer) {
+      const breaker = activeInstallFailure(next)
+
+      if (breaker && breaker.version === next.availableVersion) {
+        lastAutoOffer = key
+        if (loggedBreakerKey !== key) {
+          loggedBreakerKey = key
+          options.log(
+            `[updates] auto-download paused for ${breaker.version}: previous install attempt (${breaker.attempts}) did not apply${breaker.reason ? ` (${breaker.reason})` : ''}`
+          )
+        }
+
+        return
+      }
+
       lastAutoOffer = key
       // The normal service reservation waits for the in-flight check to finish.
       queueMicrotask(() => {
@@ -82,8 +135,28 @@ export function createAtumUpdates(options: Options) {
   }
 
   return {
-    state: () => state,
+    state: () => effectiveState(),
     status(): AtumUpdateStatus {
+      const breaker = activeInstallFailure(state)
+
+      if (breaker) {
+        return {
+          armed: state.enabled, packaged: options.packaged, channel: savedChannel(state.channel),
+          state: 'error',
+          version: breaker.version,
+          checkedAt: state.checkedAt ? Date.parse(state.checkedAt) : null,
+          progress: null,
+          notes: state.releaseNotes[0]?.items ?? [],
+          error: {
+            stage: 'install',
+            code: 'failed',
+            message: breaker.reason || 'The update didn’t finish. Please try again.',
+            ...(breaker.attempts >= 2 ? { recovery: 'manual_download' as const } : {})
+          },
+          requiredBelow: null
+        }
+      }
+
       const mappedState = state.status === 'disabled'
         ? 'unavailable'
         : state.status === 'up-to-date' || state.status === 'available'
@@ -106,6 +179,16 @@ export function createAtumUpdates(options: Options) {
     start() {
       if (disabled) {return Promise.resolve(false)}
       started ??= (async () => {
+        if (failureRoot) {
+          const persisted = readInstallFailure(failureRoot)
+
+          if (persisted && persisted.fromVersion !== options.version) {
+            clearInstallFailure(failureRoot)
+            installFailure = null
+          } else {
+            installFailure = persisted
+          }
+        }
         const { channel, deferred } = await options.settings.migrate(options.version)
         if (deferred) {return false}
         state = createInitialDesktopUpdateState(options.version, runtimeInfo, wireChannel(channel))
@@ -192,14 +275,51 @@ export function createAtumUpdates(options: Options) {
     stop: () => runtime?.stop(),
     async setChannel(channel: unknown) {
       if (channel !== 'latest' && channel !== 'beta') {return false}
+      manualRetryVersion = null
       // The selected feed supplies release classification. Never authorize a downgrade.
       return Boolean(await run(updates => updates.setChannel(wireChannel(channel), { minimumVersion: options.version }))
         ?.catch(() => undefined))
     },
     async checkNow() {
-      return (await run(updates => updates.check('manual')))?.checked ?? false
+      const breaker = activeInstallFailure(state)
+
+      if (breaker) {
+        manualRetryVersion = breaker.version
+        lastAutoOffer = null
+        loggedBreakerKey = null
+        options.changed()
+      }
+
+      const checked = (await run(updates => updates.check('manual')))?.checked ?? false
+
+      // If the feed already had this version available, re-trigger download explicitly on manual retry.
+      if (checked && manualRetryVersion && state.status === 'available' && state.availableVersion === manualRetryVersion) {
+        const key = `${state.channel}:${state.availableVersion}`
+
+        if (lastAutoOffer !== key) {
+          lastAutoOffer = key
+          queueMicrotask(() => {
+            void run(updates => updates.download)?.catch(error => {
+              const detail = error instanceof Error ? error.message : String(error)
+
+              options.log(`[updates] manual retry download failed: ${detail}`)
+            })
+          })
+        }
+      }
+
+      return checked
     },
     async download() {
+      const breaker = activeInstallFailure(state)
+
+      if (breaker) {
+        manualRetryVersion = breaker.version
+        lastAutoOffer = null
+        loggedBreakerKey = null
+        options.changed()
+      }
+
       return (await run(updates => updates.download))?.accepted ?? false
     },
     async restart(expectedVersion = state.downloadedVersion) {
