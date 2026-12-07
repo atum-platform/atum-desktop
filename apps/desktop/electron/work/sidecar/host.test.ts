@@ -231,7 +231,10 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     // Valid owner calls succeed.
     await expect(readPet(event)).resolves.toMatchObject({ enabled: true, status: 'ready', revision: 3 })
     await expect(putPet(event, { enabled: false, expectedRevision: 3 })).resolves.toEqual({ enabled: false, status: 'hidden', revision: 4 })
-    expect(writePet).toHaveBeenCalledExactlyOnceWith({ enabled: false, expectedRevision: 3 })
+    expect(writePet).toHaveBeenCalledExactlyOnceWith(
+      { enabled: false, expectedRevision: 3 },
+      { key: 'owner', generation: 1 }
+    )
     await store(event)
     await overlay(event)
     expect(openPetStore).toHaveBeenCalledOnce()
@@ -252,6 +255,25 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     changeGeneration()
     finish({ enabled: true, status: 'ready', revision: 9 })
     await expect(pending).resolves.toEqual({ enabled: false, status: 'unavailable' })
+  })
+
+  it('P1-4: notifies an already-mounted Work guest via visibilitychange on external pet writes and ignores stale accounts', async () => {
+    const { host, changeGeneration } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const executeJavaScript = vi.fn(async () => true)
+    const contents = Object.assign(sender(), { executeJavaScript })
+    host.bindOwnerView(incarnation, contents)
+
+    await expect(host.notifyPetChanged()).resolves.toBe(true)
+    expect(executeJavaScript).toHaveBeenCalledWith(expect.stringContaining("new Event('visibilitychange')"))
+
+    // Account switch fences out any subsequent pet-changed refresh on the old view.
+    executeJavaScript.mockClear()
+    changeGeneration()
+    await expect(host.notifyPetChanged()).resolves.toBe(false)
+    expect(executeJavaScript).not.toHaveBeenCalled()
+
+    await host.stop()
   })
 
   it('forwards optional working count in reportAttention and defaults it to 0 for older Work runtimes', async () => {

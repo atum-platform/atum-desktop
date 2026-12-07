@@ -1377,7 +1377,8 @@ describe('registerMatrixWorkIpc', () => {
         hatch: { offer: null, creditEntitlementId: null, roundsLeft: 0 }
       })),
       beginPetVisit: vi.fn(async () => {}),
-      openPetOverlay: vi.fn(async () => {})
+      openPetOverlay: vi.fn(async () => {}),
+      notifyPetChanged: vi.fn(async () => true)
     }
 
     const requireUi = vi.fn()

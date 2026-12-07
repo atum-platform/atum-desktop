@@ -84,6 +84,10 @@ export function WorkScreen({
   useEffect(() => {
     if (active && view === 'starting') {
       void bridge.open().catch(() => {})
+    } else if (active && view === 'ready') {
+      // Returning to an already-mounted Work view (hidden via CSS while on another tab) does not
+      // fire `visibilitychange` inside the guest; prompt W1 to reread the Work pet cleanly.
+      void bridge.notifyPetChanged?.().catch(() => {})
     }
   }, [active, bridge, view])
 

@@ -12,7 +12,7 @@ import { $atumAccountScopeId } from '@/store/atum-messaging'
 import { $atumStoreCatalog } from '@/store/atum-store-catalog'
 import { recoverStorePurchase, runStorePurchase, type StorePurchaseOutcome } from '@/store/atum-store-purchase'
 import { $petInfoByAgent, petInfoFor, petProfile } from '@/store/pet'
-import { adoptPetFor, type StorePetRow } from '@/store/pet-gallery'
+import { adoptPetFor, adoptWorkPet, type StorePetRow } from '@/store/pet-gallery'
 
 import { $atumAgents } from './agents'
 import { AtumAssistantAvatar } from './assistant-avatar'
@@ -323,6 +323,203 @@ export function AdoptPetDialog({
         </DialogFooter>
           </>
         )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** Whether acquiring this pet requires Store entitlement confirmation before binding it to Work. */
+export function needsPetAcquisition(pet: StorePetRow): boolean {
+  return !pet.owned && Boolean(pet.storeItemId)
+}
+
+/**
+ * Owner-level Work pet acquisition dialog (no assistant chooser). Confirms the authoritative Store
+ * offer, mints the entitlement via `runStorePurchase`, and binds the pet to Work via `adoptWorkPet`
+ * only after ownership is confirmed.
+ */
+export function WorkPetAcquireDialog({
+  onAdopted,
+  onOpenChange,
+  pet
+}: {
+  onAdopted?: (pet: StorePetRow) => void
+  onOpenChange: (open: boolean) => void
+  pet: StorePetRow | null
+}) {
+  const { locale, t } = useI18n()
+  const copy = t.atum.discover
+  const { requestGateway } = useGatewayRequest()
+  const accountId = useStore($atumAccountScopeId)
+  const storeView = useStore($atumStoreCatalog)
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [overrideOffer, setOverrideOffer] = useState<AtumStoreOffer | null>(null)
+  const [purchased, setPurchased] = useState(false)
+  const [purchaseBusy, setPurchaseBusy] = useState(false)
+  const [notice, setNotice] = useState<PurchaseNotice | null>(null)
+
+  useEffect(() => {
+    if (pet) {
+      setBusy(false)
+      setFailed(false)
+      setOverrideOffer(null)
+      setPurchased(false)
+      setPurchaseBusy(false)
+      setNotice(null)
+    }
+  }, [pet?.slug, pet])
+
+  const offer = overrideOffer ?? pet?.storeOffer ?? null
+  const entitled = Boolean(pet?.owned || purchased)
+  const availableProtons = storeView.catalog?.available_protons ?? null
+  const catalogItem = pet?.storeItemId ? storeView.catalog?.items.find(item => item.id === pet.storeItemId) : undefined
+  const offerDescription = catalogItem ? storeCopy(catalogItem.summary, locale) : null
+
+  const bindToWork = async () => {
+    if (!pet) {
+      return
+    }
+
+    setBusy(true)
+    setFailed(false)
+    const ok = await adoptWorkPet(requestGateway, pet.slug, copy.adoptFailed)
+    setBusy(false)
+
+    if (ok) {
+      onAdopted?.(pet)
+      onOpenChange(false)
+    } else {
+      setFailed(true)
+    }
+  }
+
+  const settle = (outcome: StorePurchaseOutcome) => {
+    switch (outcome.kind) {
+      case 'completed':
+
+      case 'already_owned':
+        setPurchased(true)
+        void bindToWork()
+
+        break
+
+      case 'offer_changed':
+        setOverrideOffer(outcome.offer)
+        setNotice('changed')
+
+        break
+
+      case 'insufficient_protons':
+        setNotice('insufficient')
+
+        break
+
+      case 'unavailable':
+        setNotice('unavailable')
+
+        break
+
+      case 'uncertain':
+        setNotice('uncertain')
+
+        break
+
+      case 'failed':
+        setNotice('failed')
+
+        break
+    }
+  }
+
+  const buy = async (targetOffer: AtumStoreOffer) => {
+    if (!pet?.storeItemId || !accountId || purchaseBusy || busy) {
+      return
+    }
+
+    setPurchaseBusy(true)
+    setNotice(null)
+
+    const outcome = await runStorePurchase({ accountId, itemId: pet.storeItemId, kind: 'pet', offer: targetOffer })
+
+    setPurchaseBusy(false)
+    settle(outcome)
+  }
+
+  const recover = async () => {
+    if (!pet?.storeItemId || !accountId || purchaseBusy || busy) {
+      return
+    }
+
+    setPurchaseBusy(true)
+    setNotice(null)
+
+    const outcome = await recoverStorePurchase({ accountId, itemId: pet.storeItemId, kind: 'pet' })
+
+    setPurchaseBusy(false)
+    settle(outcome)
+  }
+
+  const purchaseNotice = notice && (
+    <NoticeBand className={notice === 'insufficient' ? 'mb-3' : 'mt-2'} role={notice === 'changed' ? 'status' : 'alert'}>
+      <span>
+        {notice === 'changed' ? copy.offerChanged
+          : notice === 'insufficient' ? copy.insufficientProtons
+          : notice === 'unavailable' ? copy.purchaseUnavailable
+          : notice === 'uncertain' ? copy.purchaseUncertain
+          : copy.purchaseFailed}
+      </span>
+      {notice === 'uncertain' && (
+        <button className="ml-2 underline underline-offset-2" data-atum-store-recover onClick={() => void recover()} type="button">
+          {copy.checkPurchase}
+        </button>
+      )}
+    </NoticeBand>
+  )
+
+  return (
+    <Dialog onOpenChange={onOpenChange} open={pet !== null}>
+      <DialogContent className="max-w-[27.5rem] border-(--atum-line) bg-(--atum-card) text-(--atum-ink)" data-atum-work-pet-acquire>
+        <DialogHeader>
+          <DialogTitle className="text-(--atum-ink)">{pet?.displayName ?? ''}</DialogTitle>
+          <DialogDescription className="text-(--atum-ink-muted)">{offerDescription ?? copy.petsIntro}</DialogDescription>
+        </DialogHeader>
+
+        {!entitled && offer ? (
+          <StoreOfferCard
+            availableProtons={availableProtons}
+            busy={purchaseBusy || busy}
+            description={offerDescription}
+            disabled={!accountId}
+            offer={offer}
+            onBuy={() => void buy(offer)}
+            title={pet?.displayName ?? ''}
+          >
+            {purchaseNotice}
+          </StoreOfferCard>
+        ) : null}
+
+        {failed && entitled && (
+          <NoticeBand role="alert">
+            <span>{copy.adoptFailed} </span>
+            <button className="underline underline-offset-2" data-atum-owned-retry onClick={() => void bindToWork()} type="button">
+              {copy.ownedRetryInstall}
+            </button>
+          </NoticeBand>
+        )}
+        {failed && !entitled && <NoticeBand role="alert">{copy.adoptFailed}</NoticeBand>}
+        {entitled && purchaseNotice}
+
+        <DialogFooter>
+          <button
+            className="rounded-(--control-radius) px-4 py-2 text-(length:--atum-t-control) font-medium text-(--atum-ink-muted) hover:bg-(--atum-hover)"
+            disabled={purchaseBusy || busy}
+            onClick={() => onOpenChange(false)}
+            type="button"
+          >
+            {t.common.cancel}
+          </button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

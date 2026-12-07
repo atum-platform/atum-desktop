@@ -23,6 +23,8 @@ const loadPetGallery = vi.fn()
 const loadPetThumb = vi.fn()
 const loadPetSheet = vi.fn()
 const openPetGenerate = vi.fn()
+const runStorePurchase = vi.fn()
+const recoverStorePurchase = vi.fn()
 
 vi.mock('@/store/pet-gallery', async importOriginal => ({
   ...(await importOriginal<typeof PetGallery>()),
@@ -30,6 +32,16 @@ vi.mock('@/store/pet-gallery', async importOriginal => ({
   loadPetGallery,
   loadPetThumb
 }))
+
+const accountScopeId = atom<string | null>(null)
+
+vi.mock('@/store/atum-messaging', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return { ...actual, $atumAccountScopeId: accountScopeId }
+})
+
+vi.mock('@/store/atum-store-purchase', () => ({ recoverStorePurchase, runStorePurchase }))
 
 vi.mock('@/store/pet-generate', () => ({ openPetGenerate }))
 
@@ -126,6 +138,8 @@ beforeEach(() => {
   clearAtumStoreCatalog()
   resetPetSheets()
   adoptWorkPet.mockReset().mockResolvedValue(true)
+  runStorePurchase.mockReset().mockResolvedValue({ kind: 'completed' })
+  recoverStorePurchase.mockReset().mockResolvedValue({ kind: 'failed' })
   loadPetGallery.mockReset().mockResolvedValue(undefined)
   loadPetThumb.mockReset().mockResolvedValue(null)
   loadPetSheet.mockReset().mockResolvedValue(null)
@@ -341,5 +355,55 @@ describe('the Pet Store', () => {
 
     expect(screen.getByText('Nothing owned yet — what you buy lands here.')).toBeTruthy()
     expect(container.querySelector('[data-pet-card]')).toBeNull()
+  })
+
+  it('P1-6: requires purchase confirmation for a priced unowned pet before binding to Work (no assistant picker), and binds owned pets in 1 click', async () => {
+    accountScopeId.set('account-a')
+    $atumStoreCatalog.set({
+      accountId: 'account-a',
+      catalog: catalogWithPet(
+        [catalogPet('mochi', 'mochi', 2500), catalogPet('gigi', 'gigi', 1500)],
+        [{ assistant_id: null, assistant_identity_id: null, granted_at: '2026-09-10T00:00:00Z', id: 'gigi', kind: 'pet', state: 'active' }]
+      ),
+      state: 'ready'
+    })
+    const { container } = renderStore()
+
+    // Priced unowned pet (mochi): clicking opens purchase confirmation without calling adoptWorkPet yet.
+    fireEvent.click(container.querySelector('[data-pet-card="mochi"] [data-atum-adopt]')!)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.getAttribute('data-atum-work-pet-acquire')).toBe('true')
+    expect(dialog.querySelectorAll('[role="radio"]')).toHaveLength(0)
+    expect(adoptWorkPet).not.toHaveBeenCalled()
+
+    // Confirming Buy runs Store purchase first, then binds directly to Work.
+    await act(async () => {
+      fireEvent.click(dialog.querySelector('[data-atum-store-buy]')!)
+    })
+    await waitFor(() =>
+      expect(runStorePurchase).toHaveBeenCalledWith({
+        accountId: 'account-a',
+        itemId: 'mochi',
+        kind: 'pet',
+        offer: { id: '00000000-0000-4000-8000-a28c50c0e7e8', priceProtons: 2500, version: 1 }
+      })
+    )
+    await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'mochi', expect.any(String)))
+
+    // Dismiss celebration, then click an already-owned pet (gigi): binds in 1 click without purchase dialog.
+    const celebration = container.ownerDocument.querySelector('[data-atum-adopt-celebration]')
+    if (celebration) {
+      fireEvent.click(celebration)
+    }
+    adoptWorkPet.mockClear()
+    runStorePurchase.mockClear()
+
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-pet-card="gigi"] [data-atum-adopt]')!)
+    })
+    await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'gigi', expect.any(String)))
+    expect(runStorePurchase).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    accountScopeId.set(null)
   })
 })

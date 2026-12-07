@@ -39,6 +39,7 @@ export function registerMatrixWorkIpc(
     | 'readPetCatalog'
     | 'beginPetVisit'
     | 'openPetOverlay'
+    | 'notifyPetChanged'
   >,
   requireUi: (event: IpcMainInvokeEvent) => void
 ): void {
@@ -133,6 +134,9 @@ export function registerMatrixWorkIpc(
 
       case 'openPetOverlay':
         return surface.openPetOverlay()
+
+      case 'notifyPetChanged':
+        return surface.notifyPetChanged()
     }
   })
 }

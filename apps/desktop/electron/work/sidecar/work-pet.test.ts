@@ -172,6 +172,12 @@ describe('Work pet shared contracts', () => {
       canEdit: false
     })
 
+    // Offline warm-cache fallback MUST report unavailable to W1, never cached ready/hidden/none.
+    expect(workPetViewToHostState({ ...ready, freshness: 'offline' })).toEqual({
+      enabled: false,
+      status: 'unavailable'
+    })
+
     expect(workPetErrorHostState(new MatrixWorkPetError('conflict'))).toEqual({
       enabled: false,
       status: 'unavailable',
@@ -334,7 +340,7 @@ describe('WorkPets coordinator', () => {
     expect(hidden).toMatchObject({ enabled: false, status: 'hidden', revision: 1 })
     expect(h.onChanged).toHaveBeenCalledOnce()
 
-    // 409 conflict surfaces cleanly without retrying the PUT.
+    // Server-side 409 conflict (e.g. concurrent write between GET rev 2 and PUT rev 2) surfaces cleanly without replay.
     h.request
       .mockResolvedValueOnce({
         owner: OWNER,
@@ -347,8 +353,111 @@ describe('WorkPets coordinator', () => {
       })
       .mockRejectedValueOnce(new MatrixWorkPetError('conflict'))
 
-    const conflict = await h.workPets.writeEnabled({ enabled: false, expectedRevision: 1 })
+    const conflict = await h.workPets.writeEnabled({ enabled: false, expectedRevision: 2 })
     expect(conflict).toEqual({ enabled: false, status: 'unavailable', conflict: true })
     expect(h.request).toHaveBeenCalledTimes(4)
+  })
+
+  it('P1-1: aborts writeEnabled without issuing a PUT under account B if accounts switch between GET and PUT', async () => {
+    const h = createHarness()
+    let releaseGet!: (value: unknown) => void
+    let markGetStarted!: () => void
+    const getStarted = new Promise<void>(resolve => {
+      markGetStarted = resolve
+    })
+    h.request.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseGet = resolve
+          markGetStarted()
+        })
+    )
+
+    const pending = h.workPets.writeEnabled({ enabled: false, expectedRevision: 2 }, { key: 'account-a', generation: 1 })
+    await getStarted
+
+    // Account switches to B (same revision 2!) before the GET resolves and before PUT would run.
+    h.setScope({ key: 'account-b', generation: 2, owner: '00000000-0000-4000-8000-a00000000002' })
+    releaseGet({
+      owner: OWNER,
+      revision: 2,
+      pet: { ref: { kind: 'bundled', slug: 'cookie' }, enabled: true, scale: 1 },
+      provenance: 'explicit',
+      access: 'owned',
+      visitEndsAt: null,
+      serverTime: SERVER_TIME
+    })
+
+    await expect(pending).resolves.toEqual({ enabled: false, status: 'unavailable' })
+    // Only the initial GET ran; ZERO PUT was sent under account-b.
+    expect(h.request).toHaveBeenCalledTimes(1)
+    expect(h.request.mock.calls[0]![1]).toBeUndefined()
+    expect(h.onChanged).not.toHaveBeenCalled()
+
+    // Also fenced if expectedAccount does not match the current active account before GET even starts.
+    await expect(
+      h.workPets.writeEnabled({ enabled: false, expectedRevision: 2 }, { key: 'account-a', generation: 1 })
+    ).resolves.toEqual({ enabled: false, status: 'unavailable' })
+    expect(h.request).toHaveBeenCalledTimes(1)
+  })
+
+  it('P1-2: reports unavailable (never cached ready/hidden/none) on HTTP 503 / network error with a warm cache', async () => {
+    const h = createHarness()
+    h.request.mockResolvedValueOnce({
+      owner: OWNER,
+      revision: 6,
+      pet: { ref: { kind: 'bundled', slug: 'cookie' }, enabled: true, scale: 1 },
+      provenance: 'explicit',
+      access: 'owned',
+      visitEndsAt: null,
+      serverTime: SERVER_TIME
+    })
+
+    // Warm the cache first.
+    await expect(h.workPets.readHostState()).resolves.toMatchObject({ enabled: true, status: 'ready', revision: 6 })
+
+    // Next read fails with HTTP 503 / network outage (unavailable).
+    h.request.mockRejectedValueOnce(new MatrixWorkPetError('unavailable'))
+    await expect(h.workPets.readHostState()).resolves.toEqual({ enabled: false, status: 'unavailable' })
+
+    // Same when the warm cache held a hidden pet.
+    h.request.mockResolvedValueOnce({
+      owner: OWNER,
+      revision: 7,
+      pet: { ref: { kind: 'bundled', slug: 'cookie' }, enabled: false, scale: 1 },
+      provenance: 'explicit',
+      access: 'owned',
+      visitEndsAt: null,
+      serverTime: SERVER_TIME
+    })
+    await expect(h.workPets.readHostState()).resolves.toMatchObject({ enabled: false, status: 'hidden', revision: 7 })
+    h.request.mockRejectedValueOnce(new MatrixWorkPetError('unavailable'))
+    await expect(h.workPets.readHostState()).resolves.toEqual({ enabled: false, status: 'unavailable' })
+  })
+
+  it('P1-3: surfaces conflict: true when expectedRevision is stale against a fresh revision with no pet binding', async () => {
+    const h = createHarness()
+    h.catalog.mockResolvedValueOnce(
+      makeCatalog({
+        items: [
+          { ref: { kind: 'bundled', slug: 'gigi' }, slug: 'gigi', name: 'Gigi', access: 'available', offer: null }
+        ]
+      })
+    )
+    h.request.mockResolvedValueOnce({
+      owner: OWNER,
+      revision: 4,
+      pet: null,
+      provenance: null,
+      access: null,
+      visitEndsAt: null,
+      serverTime: SERVER_TIME
+    })
+
+    const result = await h.workPets.writeEnabled({ enabled: false, expectedRevision: 3 })
+    expect(result).toEqual({ enabled: false, status: 'unavailable', conflict: true })
+    // Must not collapse into status: 'none' and must not issue a PUT.
+    expect(h.request).toHaveBeenCalledTimes(1)
+    expect(h.request.mock.calls[0]![1]).toBeUndefined()
   })
 })

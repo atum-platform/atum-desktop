@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
+import { needsPetAcquisition, WorkPetAcquireDialog } from '@/app/atum/adopt-pet-dialog'
 import { PriceTag } from '@/app/atum/price-tag'
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -56,6 +57,7 @@ export function PetStoreView() {
   const [query, setQuery] = useState('')
   const [ownedOnly, setOwnedOnly] = useState(false)
   const [meeting, setMeeting] = useState<StorePetRow | null>(null)
+  const [acquiring, setAcquiring] = useState<StorePetRow | null>(null)
   const [activeWorkSlug, setActiveWorkSlug] = useState<string | null>(null)
   const [celebrating, setCelebrating] = useState<null | { pet: StorePetRow; sheet: null | PetInfo }>(null)
 
@@ -119,6 +121,13 @@ export function PetStoreView() {
 
   const adoptDirectly = useCallback(
     async (pet: StorePetRow) => {
+      if (needsPetAcquisition(pet)) {
+        setMeeting(null)
+        setAcquiring(pet)
+
+        return
+      }
+
       const ok = await adoptWorkPet(requestGateway, pet.slug, t.atum.discover.adoptFailed)
 
       if (ok) {
@@ -260,6 +269,14 @@ export function PetStoreView() {
         onOpenChange={open => { if (!open) {setMeeting(null)} }}
         owners={meeting ? owners(meeting.slug) : []}
         pet={meeting}
+      />
+      <WorkPetAcquireDialog
+        onAdopted={pet => {
+          setActiveWorkSlug(pet.slug)
+          setCelebrating({ pet, sheet: $petSheets.get()[pet.slug] ?? null })
+        }}
+        onOpenChange={open => { if (!open) {setAcquiring(null)} }}
+        pet={acquiring}
       />
       {celebrating && (
         <AdoptCelebration

@@ -79,7 +79,7 @@ interface WorkHostOptions {
   connectAssertion?(): Promise<string>
   openProtons(): Promise<void>
   getPet?(): Promise<WorkPetHostState | null>
-  writePet?(patch: WorkPetWritePatch): Promise<WorkPetHostState | null>
+  writePet?(patch: WorkPetWritePatch, account?: { key: string; generation: number }): Promise<WorkPetHostState | null>
   openPetStore?(): Promise<void>
   openPetOverlay?(): Promise<void>
   submitLearning?(account: Account, input: unknown, current: () => boolean): Promise<unknown>
@@ -422,6 +422,37 @@ export class WorkHost {
       : undefined
   }
 
+  /**
+   * Notify an already-mounted Work guest that the owner's Work pet changed externally (Settings,
+   * Store Adopt/Try, Pop-out, or Hatch) or that Work became visible again. Dispatches a main-world
+   * `visibilitychange` event when `!document.hidden` so `W1` `WorkPet.tsx` triggers its existing
+   * reread cleanly under `contextIsolation: true` (no-op on older `Work 0.1.31` guests).
+   */
+  async notifyPetChanged(): Promise<boolean> {
+    const view = this.ownedView()
+    const binding = this.binding
+
+    if (!view || !binding) {
+      return false
+    }
+
+    const mainFrameUrl = (view.contents as { mainFrame?: { url?: string } }).mainFrame?.url
+
+    if (typeof mainFrameUrl === 'string' && mainFrameUrl.length > 0 && !mainFrameUrl.startsWith(view.incarnation.origin)) {
+      return false
+    }
+
+    try {
+      const dispatched: unknown = await view.contents.executeJavaScript(
+        "(() => { if (typeof document !== 'undefined' && !document.hidden) { document.dispatchEvent(new Event('visibilitychange')); return true } return false })()"
+      )
+
+      return dispatched === true && this.view === view && sameAccount(binding.account, this.options.account())
+    } catch {
+      return false
+    }
+  }
+
   /** Settings › Work: route the live view to one of T3's own Settings pages in place (see `workSettingsRouteScript`). */
   async routeSettings(page: WorkSettingsPage): Promise<WorkSettingsRouting | null> {
     const view = this.ownedView()
@@ -591,7 +622,7 @@ export class WorkHost {
       }
 
       try {
-        const result = await this.options.writePet(patch)
+        const result = await this.options.writePet(patch, { key: account.key, generation: account.generation })
 
         if (this.ownerCaller(event) !== view || !sameAccount(account, this.options.account())) {
           return { enabled: false, status: 'unavailable' }

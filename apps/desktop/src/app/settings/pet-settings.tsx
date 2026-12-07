@@ -4,6 +4,7 @@ import { useLocation } from 'react-router-dom'
 
 import { useOpenStorefront } from '@/app/atum/use-open-storefront'
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
+import { $work } from '@/app/work/store'
 import { PetThumb } from '@/components/pet/pet-thumb'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -149,7 +150,9 @@ function WorkPetSettings() {
   const [scaleDraft, setScaleDraft] = useState<number>(MATRIX_PET_DEFAULT_SCALE)
   const readSeq = useRef(0)
 
+  const workProjection = useStore($work)
   const workBridge = window.atumMatrix?.work
+  const workEnabled = workProjection?.view !== 'off'
 
   const load = useCallback(async () => {
     if (!workBridge?.readPet) {
@@ -378,7 +381,7 @@ function WorkPetSettings() {
                   {error ? <span className="text-(--ui-red)">{error}</span> : copy.count(choices.length)}
                 </p>
                 <div className="flex items-center gap-2">
-                  {enabled && workBridge?.openPetOverlay && (
+                  {enabled && workEnabled && workBridge?.openPetOverlay && (
                     <Button
                       data-work-pet-pop-out
                       onClick={() => void workBridge.openPetOverlay?.().catch(() => {})}

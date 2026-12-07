@@ -17,6 +17,8 @@ import type * as Agents from './agents'
 const adoptWorkPet = vi.fn()
 const loadPetGallery = vi.fn()
 const loadPetThumb = vi.fn()
+const runStorePurchase = vi.fn()
+const recoverStorePurchase = vi.fn()
 
 vi.mock('@/store/pet-gallery', async importOriginal => ({
   ...(await importOriginal<typeof PetGallery>()),
@@ -24,6 +26,16 @@ vi.mock('@/store/pet-gallery', async importOriginal => ({
   loadPetGallery,
   loadPetThumb
 }))
+
+const accountScopeId = atom<string | null>(null)
+
+vi.mock('@/store/atum-messaging', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return { ...actual, $atumAccountScopeId: accountScopeId }
+})
+
+vi.mock('@/store/atum-store-purchase', () => ({ recoverStorePurchase, runStorePurchase }))
 
 const agents = [
   { avatar: '', avatarUrl: null, description: '', id: 'default', identityId: '', isDefault: true, isManaged: true, lifecycleRevision: 0, pinned: false, title: '' },
@@ -100,6 +112,8 @@ beforeEach(() => {
   $petGallery.set(structuredClone(GALLERY))
   clearAtumStoreCatalog()
   adoptWorkPet.mockReset().mockResolvedValue(true)
+  runStorePurchase.mockReset().mockResolvedValue({ kind: 'completed' })
+  recoverStorePurchase.mockReset().mockResolvedValue({ kind: 'failed' })
   loadPetGallery.mockReset().mockResolvedValue(undefined)
   loadPetThumb.mockReset().mockResolvedValue(null)
 })
@@ -203,5 +217,35 @@ describe('pets in Discover', () => {
     // Bundled pets ship with the app: installed, not owned — no badge, ever.
     expect(container.querySelector('[data-featured-pet="gigi"] [data-atum-owned-badge]')).toBeNull()
     expect(container.querySelector('[data-featured-pet="boba"] [data-atum-owned-badge]')).toBeNull()
+  })
+
+  it('P1-6: runs purchase confirmation before binding a priced unowned pet to Work in Discover', async () => {
+    accountScopeId.set('account-a')
+    $atumStoreCatalog.set({
+      accountId: 'account-a',
+      catalog: catalogWithPet([catalogPet('nova', 'nova', 4000)]),
+      state: 'ready'
+    })
+    const { container } = renderSection()
+
+    fireEvent.click(container.querySelector('[data-featured-pet="nova"] [data-atum-adopt]')!)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.getAttribute('data-atum-work-pet-acquire')).toBe('true')
+    expect(dialog.querySelectorAll('[role="radio"]')).toHaveLength(0)
+    expect(adoptWorkPet).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.click(dialog.querySelector('[data-atum-store-buy]')!)
+    })
+    await waitFor(() =>
+      expect(runStorePurchase).toHaveBeenCalledWith({
+        accountId: 'account-a',
+        itemId: 'nova',
+        kind: 'pet',
+        offer: { id: '00000000-0000-4000-8000-a28c50c0e7e8', priceProtons: 4000, version: 1 }
+      })
+    )
+    await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'nova', expect.any(String)))
+    accountScopeId.set(null)
   })
 })

@@ -314,12 +314,12 @@ export class WorkPets {
     return this.run()
   }
 
-  async write(revision: number, pet: AtumPetBinding): Promise<WorkPetView> {
+  async write(revision: number, pet: AtumPetBinding, pinnedScope?: WorkPetScope): Promise<WorkPetView> {
     if (!Number.isSafeInteger(revision) || revision < 0) {
       throw new Error('matrix_pet_invalid')
     }
 
-    const view = await this.run({ revision, pet: parsePetBinding(pet) })
+    const view = await this.run({ revision, pet: parsePetBinding(pet) }, pinnedScope)
     this.deps.onChanged?.(view)
 
     return view
@@ -341,14 +341,33 @@ export class WorkPets {
 
   /**
    * Revision-fenced visibility toggle for `window.atumWork.writePet({ enabled, expectedRevision })`.
-   * Never replays on conflict (409) or transport failure; returns `conflict: true` so `W1` re-reads.
+   * Captures the initiating account scope + generation across both GET and PUT so an account switch
+   * mid-flight can never issue a PUT under another account, checks expectedRevision before returning
+   * `none`, and never replays on conflict (409) or transport failure.
    */
-  async writeEnabled(patch: WorkPetWritePatch): Promise<WorkPetHostState> {
+  async writeEnabled(
+    patch: WorkPetWritePatch,
+    expectedAccount?: { key: string; generation: number }
+  ): Promise<WorkPetHostState> {
     try {
-      const current = await this.read()
+      const initiatingScope = await this.deps.scope()
+
+      if (
+        !initiatingScope ||
+        (expectedAccount &&
+          (initiatingScope.key !== expectedAccount.key || initiatingScope.generation !== expectedAccount.generation))
+      ) {
+        return { enabled: false, status: 'unavailable' }
+      }
+
+      const current = await this.run(undefined, initiatingScope)
 
       if (current.freshness !== 'current') {
         return { enabled: false, status: 'unavailable' }
+      }
+
+      if (patch.expectedRevision !== undefined && patch.expectedRevision !== current.selection.revision) {
+        return { enabled: false, status: 'unavailable', conflict: true }
       }
 
       const binding: AtumPetBinding | undefined =
@@ -367,8 +386,12 @@ export class WorkPets {
         }
       }
 
+      if (!sameScope(await this.deps.scope(), initiatingScope)) {
+        return { enabled: false, status: 'unavailable' }
+      }
+
       const expectedRevision = patch.expectedRevision ?? current.selection.revision
-      const updated = await this.write(expectedRevision, { ...binding, enabled: patch.enabled })
+      const updated = await this.write(expectedRevision, { ...binding, enabled: patch.enabled }, initiatingScope)
 
       return workPetViewToHostState(updated)
     } catch (error) {
@@ -431,10 +454,13 @@ export class WorkPets {
     }
   }
 
-  private async run(write?: { revision: number; pet: AtumPetBinding }): Promise<WorkPetView> {
-    const scope = await this.deps.scope()
+  private async run(
+    write?: { revision: number; pet: AtumPetBinding },
+    pinnedScope?: WorkPetScope
+  ): Promise<WorkPetView> {
+    const scope = pinnedScope ?? (await this.deps.scope())
 
-    if (!scope) {
+    if (!scope || (pinnedScope && !sameScope(await this.deps.scope(), pinnedScope))) {
       throw new Error('matrix_pet_cancelled')
     }
 

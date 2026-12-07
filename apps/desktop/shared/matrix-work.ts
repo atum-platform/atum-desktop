@@ -310,6 +310,7 @@ export type MatrixWorkRequest =
   | { kind: 'readPetCatalog' }
   | { kind: 'beginPetVisit' }
   | { kind: 'openPetOverlay' }
+  | { kind: 'notifyPetChanged' }
 
 export interface MatrixWorkBridge {
   getSurfaceMode(): Promise<WorkSurfaceModeSnapshot | null>
@@ -363,6 +364,7 @@ export interface MatrixWorkBridge {
   readPetCatalog?(): Promise<WorkPetCatalog>
   beginPetVisit?(): Promise<void>
   openPetOverlay?(): Promise<void>
+  notifyPetChanged?(): Promise<boolean>
   subscribe(listener: (projection: MatrixWorkProjection | null) => void): () => void
   /** Push notification when main updates model bootstrap, plan status, or consent revisions. */
   onBootstrapUpdated?(listener: (event: WorkBootstrapUpdatedEvent) => void): () => void
@@ -593,6 +595,7 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
     case 'readPetCatalog':
     case 'beginPetVisit':
     case 'openPetOverlay':
+    case 'notifyPetChanged':
       return keys.length === 1 ? { kind: row.kind } : null
 
     case 'writePet': {

@@ -261,7 +261,7 @@ import { MATRIX_VOICE_IPC } from '../../shared/matrix-voice'
 import { matrixVoiceSettingsConfirmationCopy } from '../../shared/matrix-voice-settings-copy'
 import { MATRIX_WINDOW_CHANNELS } from '../../shared/matrix-window'
 import { formatMatrixWindowFailureDiagnostic } from '../../shared/matrix-window-failure'
-import { MATRIX_WORK_IPC } from '../../shared/matrix-work'
+import { MATRIX_WORK_IPC, type WorkPetView } from '../../shared/matrix-work'
 import type { MatrixWebPreviewTarget } from '../../shared/matrix-workbench-preview'
 import { DEFAULT_CONTEXT_LIMITS, effectiveMode } from '../../shared/room-participation'
 import type { GroupRecentTarget } from '../../shared/room-participation/recent'
@@ -4808,11 +4808,22 @@ async function completeMatrixPetHatch(
   // This is intentionally the revision observed at the person's confirmation,
   // not a fresh read after upload. A second device's later explicit choice must
   // win; publication remains in their private library for an explicit adopt.
+  // Bind hatched personal pets directly to the owner-level Work pet (`/api/matrix/v1/work/pet`).
   let revision = intent.expectedRevision
   let scale = intent.desiredScale
 
+  const toPetView = ({ catalog, ...rest }: WorkPetView): MatrixPetView => ({
+    ...rest,
+    selection: {
+      ...rest.selection,
+      agent: target.agent,
+      provenance: rest.selection.provenance === 'inherited' ? 'default' : rest.selection.provenance
+    },
+    ...(catalog ? { catalog: { ...catalog, agent: target.agent } } : {})
+  })
+
   if (explicitAdopt) {
-    const current = await pets.read(target)
+    const current = workPets ? await workPets.read() : await pets.read(target)
 
     if (current.freshness !== 'current') {
       throw new Error('matrix_pet_unavailable')
@@ -4825,14 +4836,24 @@ async function completeMatrixPetHatch(
   let result: MatrixPetView
 
   try {
-    result = await pets.write(target, revision, {
-      ref: { kind: 'personal', pet_id: created.pet_id },
-      enabled: true,
-      scale
-    })
+    result = workPets
+      ? toPetView(
+          await workPets.write(revision, {
+            ref: { kind: 'personal', pet_id: created.pet_id },
+            enabled: true,
+            scale
+          })
+        )
+      : await pets.write(target, revision, {
+          ref: { kind: 'personal', pet_id: created.pet_id },
+          enabled: true,
+          scale
+        })
   } catch (error) {
     if (String(error).includes('conflict')) {
-      const current = await pets.read(target).catch(() => undefined)
+      const current = workPets
+        ? await workPets.read().then(toPetView).catch(() => undefined)
+        : await pets.read(target).catch(() => undefined)
 
       if (current?.selection.pet?.ref?.kind === 'personal' && current.selection.pet.ref.pet_id === created.pet_id) {
         clearMatrixPetHatchIntent(intent.accountKey)
@@ -18701,23 +18722,39 @@ async function start() {
     cache: outcomeStore,
     roaming: (scope, signal) => account.petRoaming(scope.owner, AbortSignal.any([signal, AbortSignal.timeout(10_000)])),
     request: (scope, write) =>
-      account.s1Request(
-        (accessToken, resource, signal) => requestMatrixWorkPet(resource, accessToken, scope.owner, signal, write),
-        AbortSignal.timeout(15_000)
-      ),
+      account.s1Request((accessToken, resource, signal) => {
+        const live = account.appScope()
+
+        if (closing || !live || live.accountKey !== scope.key || live.generation !== scope.generation) {
+          throw new Error('matrix_pet_cancelled')
+        }
+
+        return requestMatrixWorkPet(resource, accessToken, scope.owner, signal, write)
+      }, AbortSignal.timeout(15_000)),
     catalog: scope =>
-      account.s1Request(
-        (accessToken, resource, signal) => requestMatrixWorkPetCatalog(resource, accessToken, scope.owner, signal),
-        AbortSignal.timeout(15_000)
-      ),
-    visit: () =>
-      account.s1Request(
-        (accessToken, resource, signal) => requestMatrixWorkPetVisit(resource, accessToken, signal),
-        AbortSignal.timeout(15_000)
-      ),
+      account.s1Request((accessToken, resource, signal) => {
+        const live = account.appScope()
+
+        if (closing || !live || live.accountKey !== scope.key || live.generation !== scope.generation) {
+          throw new Error('matrix_pet_cancelled')
+        }
+
+        return requestMatrixWorkPetCatalog(resource, accessToken, scope.owner, signal)
+      }, AbortSignal.timeout(15_000)),
+    visit: scope =>
+      account.s1Request((accessToken, resource, signal) => {
+        const live = account.appScope()
+
+        if (closing || !live || live.accountKey !== scope.key || live.generation !== scope.generation) {
+          throw new Error('matrix_pet_cancelled')
+        }
+
+        return requestMatrixWorkPetVisit(resource, accessToken, signal)
+      }, AbortSignal.timeout(15_000)),
     sprite: resolvePetSprite,
     onChanged: () => {
       petOverlays?.sync()
+      void work?.notifyPetChanged()
     }
   })
 
@@ -18736,6 +18773,7 @@ async function start() {
           state.identity &&
           scope &&
           token &&
+          Boolean(work?.enabled()) &&
           !account.sessionEnded() &&
           !account.signOutPending()
           ? {
@@ -21358,8 +21396,10 @@ async function start() {
       workPet: {
         getHostState: () =>
           workPets ? workPets.readHostState() : Promise.resolve({ enabled: false, status: 'unavailable' as const }),
-        writeEnabled: patch =>
-          workPets ? workPets.writeEnabled(patch) : Promise.resolve({ enabled: false, status: 'unavailable' as const }),
+        writeEnabled: (patch, expectedAccount) =>
+          workPets
+            ? workPets.writeEnabled(patch, expectedAccount)
+            : Promise.resolve({ enabled: false, status: 'unavailable' as const }),
         read: () => (workPets ? workPets.read() : Promise.reject(new Error('matrix_pet_unavailable'))),
         write: (revision, pet) =>
           workPets ? workPets.write(revision, pet) : Promise.reject(new Error('matrix_pet_unavailable')),
@@ -21374,7 +21414,7 @@ async function start() {
           ui.webContents.send(MATRIX_PET_DISPLAY_ACTION, { action: 'store' })
         },
         openOverlay: async () => {
-          if (!petOverlays || closing || !state.identity) {
+          if (!petOverlays || closing || !state.identity || !work?.enabled()) {
             throw new Error('matrix_pet_overlay_unavailable')
           }
 
@@ -21383,6 +21423,13 @@ async function start() {
       },
       onAttentionChanged: () => {
         petOverlays?.observe()
+      },
+      onWorkEnabledChanged: enabled => {
+        if (!enabled) {
+          petOverlays?.clear()
+        } else {
+          petOverlays?.observe()
+        }
       },
       publish: (channel, projection) => {
         ui?.webContents.send(channel, projection)
@@ -22730,10 +22777,12 @@ async function start() {
           return runMatrixPetHatch(recovering)
         }
 
-        // Capture the explicit binding version at the user's confirmation,
+        // Capture the explicit Work pet binding version at the user's confirmation,
         // before render/upload can take time. It is persisted with the artifact
         // before charge and deliberately fences any later device choice.
-        const catalog = await pets!.catalog(input.target)
+        const catalog = workPets
+          ? { ...(await workPets.catalog()), agent: input.target.agent }
+          : await pets!.catalog(input.target)
 
         // A quoted offer is a financial confirmation, not display-only data.
         // Reject an absent, stale, or differently-priced quote before render,
@@ -22742,7 +22791,7 @@ async function start() {
           throw new Error('matrix_pet_price_changed')
         }
 
-        const confirmedSelection = await pets!.read(input.target)
+        const confirmedSelection = workPets ? await workPets.read() : await pets!.read(input.target)
 
         if (confirmedSelection.freshness !== 'current') {
           throw new Error('matrix_pet_unavailable')

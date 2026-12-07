@@ -8,6 +8,7 @@ import { setWorkActive } from '@/app/work/store'
 import type { MatrixSnapshot } from '../../../shared/matrix'
 import { MATRIX_BUNDLED_PETS, MATRIX_PET_DEFAULT_SCALE } from '../../../shared/matrix-pet'
 import type { MatrixStoreItem } from '../../../shared/matrix-store'
+import { $matrixPetHatchRequest } from '../pet/hatch-request'
 import { projectMatrixRoster } from '../roster-model'
 import { runMatrixCommand } from '../text-document-actions'
 
@@ -114,14 +115,34 @@ export function matrixStoreTryAction(
 }
 
 /**
- * Assistant chats no longer mount a pet stage (`REQ-PETS-TO-WORK-01` D2), so the Hatch card
- * falls back to its Store credit purchase flow until Work-hosted hatching arrives.
+ * Opens the owner-level Work pet hatch dialog directly from the Store's Hatch card
+ * (`REQ-PETS-TO-WORK-01` D2): no assistant chat navigation, no assistant picker. Redeems held
+ * hatch credits or confirms the live quote and binds the newly hatched pet directly to Work.
  */
 export function matrixStoreHatchAction(
-  _snapshot: MatrixSnapshot,
-  _mode: 'describe' | 'photo' = 'describe'
+  snapshot: MatrixSnapshot,
+  mode: 'describe' | 'photo' = 'describe'
 ): (() => void) | null {
-  return null
+  const scope = snapshot.petScope
+
+  if (!scope || typeof window === 'undefined' || !window.atumMatrix?.pets) {
+    return null
+  }
+
+  const agent =
+    snapshot.agents?.find(entry => entry.isDefault)?.principal ?? snapshot.agents?.[0]?.principal
+
+  if (!agent) {
+    return null
+  }
+
+  return () => {
+    $matrixPetHatchRequest.set({
+      scope,
+      agent,
+      ...(mode === 'photo' ? { choosePhoto: true } : {})
+    })
+  }
 }
 
 /** Mounted inside a chat's composer: puts the draft left for that chat in the box and focuses it. */

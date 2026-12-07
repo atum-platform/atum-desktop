@@ -163,6 +163,7 @@ const bridge: MatrixUiBridge = {
     readPetCatalog: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readPetCatalog' }),
     beginPetVisit: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'beginPetVisit' }),
     openPetOverlay: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'openPetOverlay' }),
+    notifyPetChanged: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'notifyPetChanged' }),
     setWork: on => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setWork', on }),
     openPlanConnect: plan => ipcRenderer.invoke(MATRIX_WORK_IPC.request, plan ? { kind: 'openPlanConnect', plan } : { kind: 'openPlanConnect' }),
     openSettings: page => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'openSettings', page }),

@@ -353,4 +353,83 @@ describe('owner-level Work pop-out overlay and pet-scoped chat', () => {
     expect(vi.getTimerCount()).toBe(0)
     await expect(current.service.open()).rejects.toThrow('unavailable')
   })
+
+  it('P1-5(a): refuses to open and closes an existing pop-out when Work is turned off', async () => {
+    await current.open()
+    expect(current.windows).toHaveLength(1)
+    expect(current.windows[0]!.destroyed).toBe(false)
+
+    // Work turned off makes overlay context unavailable.
+    current.stop()
+    current.service.observe()
+    expect(current.windows[0]!.destroyed).toBe(true)
+    await expect(current.service.open()).rejects.toThrow('matrix_pet_overlay_unavailable')
+    expect(current.windows).toHaveLength(1)
+  })
+
+  it('P1-5(b): isolates chat bindings across pet switches so Gigi’s delayed reply never appears on Mochi', async () => {
+    const mochiView: WorkPetView = {
+      ...view,
+      sprite: { enabled: true, slug: 'mochi', spritesheetBase64: 'mochi-sprite', scale: 1 },
+      selection: {
+        ...view.selection,
+        revision: 2,
+        pet: { ref: { kind: 'bundled', slug: 'mochi' }, enabled: true, scale: 1 }
+      }
+    }
+
+    await current.open()
+    await current.receive(IPC.click)
+
+    let resolveGigiReply!: (value: Awaited<ReturnType<MatrixPetOverlayPorts['chat']>>) => void
+    current.ports.chat.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveGigiReply = resolve
+        })
+    )
+
+    // Start sending a message to Gigi.
+    const gigiSubmit = current.receive(IPC.submit, 'Hi Gigi')
+
+    // Before Gigi answers, the owner switches their Work pet to Mochi.
+    current.ports.read.mockResolvedValueOnce(mochiView)
+    current.ports.history.mockResolvedValueOnce({
+      ok: true as const,
+      history: {
+        v: 1 as const,
+        pet_key: 'bundled:mochi',
+        display_name: 'Mochi',
+        personality: 'Cozy.',
+        memory_summary: '',
+        recent: [{ role: 'pet' as const, text: 'Mochi remembers.', at: '2026-10-27T01:30:00.000Z' }],
+        messages_today: 0,
+        daily_cap: 200 as const
+      }
+    })
+    current.service.sync()
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Gigi's delayed reply arrives AFTER the switch to Mochi: it must be rejected and discarded.
+    resolveGigiReply({
+      ok: true as const,
+      reply: {
+        v: 1 as const,
+        reply: 'Gigi late answer',
+        action: null,
+        recent: [{ role: 'pet' as const, text: 'Gigi late answer', at: '2026-10-27T02:00:01.000Z' }],
+        messages_today: 1,
+        daily_cap: 200 as const
+      }
+    })
+    await expect(gigiSubmit).rejects.toThrow('matrix_pet_overlay_unavailable')
+
+    // Latest snapshot on Mochi's overlay must contain ONLY Mochi's history, NEVER Gigi's reply.
+    const activeWindow = current.windows.at(-1)!
+    const latestPayload = activeWindow.webContents.send.mock.calls.at(-1)![1]
+    expect(JSON.stringify(latestPayload)).not.toContain('Gigi late answer')
+    expect(JSON.stringify(latestPayload)).toContain('Mochi remembers.')
+  })
 })

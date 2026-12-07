@@ -139,7 +139,7 @@ export interface MatrixWorkDeps {
   /** Owner-level Work pet bridge & host navigation (REQ-PETS-TO-WORK-01 D2). */
   workPet?: {
     getHostState(): Promise<WorkPetHostState>
-    writeEnabled(patch: WorkPetWritePatch): Promise<WorkPetHostState>
+    writeEnabled(patch: WorkPetWritePatch, expectedAccount?: { key: string; generation: number }): Promise<WorkPetHostState>
     read(): Promise<WorkPetView>
     write(revision: number, pet: AtumPetBinding): Promise<WorkPetView>
     catalog(): Promise<WorkPetCatalog>
@@ -149,6 +149,8 @@ export interface MatrixWorkDeps {
   }
   /** Notified whenever the live Work view reports or clears its attention snapshot. */
   onAttentionChanged?(snapshot: WorkAttentionSnapshot | null): void
+  /** Notified whenever Work is turned on or off (or retired) on this Mac. */
+  onWorkEnabledChanged?(enabled: boolean): void
   publish(channel: string, payload: MatrixWorkProjection | WorkSurfaceModeSnapshot | WorkSidebarSnapshot | WorkAttentionSnapshot | WorkBootstrapUpdatedEvent | null): void
   desktopUpdate?(): WorkDesktopUpdateHandler | undefined
   plannedUpdate?: { work: StagedWorkUpdate | null; selection?: WorkUpdateSelection }
@@ -169,8 +171,12 @@ export interface MatrixWork {
   allowGuestAttach: ReturnType<typeof createWorkGuestHost>['allowAttach']
   hasRuntime(): boolean
   attached(): boolean
+  /** Whether Work is currently enabled on this Mac for the signed-in account. */
+  enabled(): boolean
   /** The live Work view's last reported attention counts, or null while Work is not running. */
   attention(): WorkAttentionSnapshot | null
+  /** Notify an already-mounted Work guest to reread the owner-level Work pet. */
+  notifyPetChanged(): Promise<boolean>
   warmCompileCache(): void
   prepareUpdate(resources: string): Promise<StagedWorkUpdate | null>
   cancelPreparedUpdate(): void
@@ -882,7 +888,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     readAccess: () => readWorkAccess(deps.model, deps.wallet),
     openProtons: deps.openProtons,
     getPet: deps.workPet ? () => deps.workPet!.getHostState() : undefined,
-    writePet: deps.workPet ? patch => deps.workPet!.writeEnabled(patch) : undefined,
+    writePet: deps.workPet ? (patch, expectedAccount) => deps.workPet!.writeEnabled(patch, expectedAccount) : undefined,
     openPetStore: deps.workPet ? () => deps.workPet!.openStore() : undefined,
     openPetOverlay: deps.workPet ? () => deps.workPet!.openOverlay() : undefined,
     deliverableMessage: (owner, message, current, signal) =>
@@ -1028,6 +1034,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     readPetCatalog: deps.workPet ? () => deps.workPet!.catalog() : undefined,
     beginPetVisit: deps.workPet ? () => deps.workPet!.beginVisit() : undefined,
     openPetOverlay: deps.workPet ? () => deps.workPet!.openOverlay() : undefined,
+    notifyPetChanged: () => host.notifyPetChanged(),
     runCommand: command => host.runCommand(command),
     openRelayApproval: target => host.openRelayApproval(target),
     setSurfaceMode: (projectId, mode) => host.setSurfaceMode(projectId, mode),
@@ -1055,7 +1062,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
 
         if (bound && !host.enabled()) {t3Mcp.allowConnectLink(bound.key, mcpStore(bound))}
         await host.setEnabled(true)
+        deps.onWorkEnabledChanged?.(true)
       } else {
+        deps.onWorkEnabledChanged?.(false)
         const bound = account()
         const deviceServiceId = deps.deviceServiceId()
         const hadLiveTunnel = Boolean(
@@ -1318,7 +1327,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   return {
     allowGuestAttach: guestHost.allowAttach,
     hasRuntime: () => process.platform === 'darwin' && process.arch === 'arm64' && runtimeStaged(),
+    enabled: () => host.enabled(),
     attention: () => host.attention(),
+    notifyPetChanged: () => host.notifyPetChanged(),
     attached: () => {
       const bound = lifecycle.boundAccount()
       const owner = deps.scope()
@@ -1342,6 +1353,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       if (deps.firstRunNeedsWork?.()) {surface.startForFirstRun()}
     },
     retire: async (deviceServiceId = deps.deviceServiceId()) => {
+      deps.onWorkEnabledChanged?.(false)
       stopT3Mcp()
       modelKeys.forget()
       closeConnector()

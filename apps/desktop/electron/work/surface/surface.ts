@@ -93,6 +93,7 @@ export interface WorkSurfaceOptions {
   readPetCatalog?(): Promise<WorkPetCatalog>
   beginPetVisit?(): Promise<void>
   openPetOverlay?(): Promise<void>
+  notifyPetChanged?(): Promise<boolean>
 }
 
 /** A run must last this long before a crash resets the reconnect backoff (matches the sidecar). */
@@ -420,6 +421,10 @@ export class WorkSurface {
     if (!this.options.openPetOverlay) {throw new Error('matrix_pet_overlay_unavailable')}
 
     return this.options.openPetOverlay()
+  }
+
+  async notifyPetChanged(): Promise<boolean> {
+    return (await this.options.notifyPetChanged?.()) ?? false
   }
 
   async runCommand(command: WorkBandCommand): Promise<boolean> {

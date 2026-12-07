@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $work } from '@/app/work/store'
 import { I18nProvider } from '@/i18n'
 import { $petRoam, setPetRoam } from '@/store/pet'
 
@@ -126,5 +127,14 @@ describe('PetSettings (owner-level Work pet)', () => {
     readPet.mockResolvedValueOnce(initialView)
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     await waitFor(() => expect(screen.getByText('Gigi')).toBeTruthy())
+  })
+
+  it('P1-5(a): hides the Pop out action when Work is turned off', async () => {
+    $work.set({ view: 'off', protons: 'ok' })
+    const { container } = renderSettings()
+
+    await waitFor(() => expect(container.querySelector('[data-work-pet-choice="bundled:gigi"]')).toBeTruthy())
+    expect(container.querySelector('[data-work-pet-pop-out]')).toBeNull()
+    $work.set(null)
   })
 })

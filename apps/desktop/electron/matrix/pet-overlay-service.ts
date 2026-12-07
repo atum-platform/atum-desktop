@@ -322,16 +322,26 @@ export class MatrixPetOverlayService {
         return
       }
 
-      binding.view = view
-
       if (!sameChatRef(binding.ref, nextRef)) {
-        binding.ref = nextRef
-        binding.recent = []
-        binding.session = []
-        binding.reply = undefined
-        void this.loadHistory(key, binding)
+        // Replace the binding object rather than mutating in place so any in-flight `submit()` or
+        // `loadHistory()` for the previous pet fails its `current.binding !== binding` check and
+        // never leaks into the newly active pet's chat history or reply bubble.
+        const replaced: Binding = {
+          scope: binding.scope,
+          view,
+          ref: nextRef,
+          recent: [],
+          session: []
+        }
+
+        this.bindings.set(key, replaced)
+        void this.loadHistory(key, replaced)
+        this.windows.update({ ...this.data(replaced), agentKey: key })
+
+        return
       }
 
+      binding.view = view
       this.windows.update({ ...this.data(binding), agentKey: key })
     } catch {
       if (this.bindings.get(key) === binding) {

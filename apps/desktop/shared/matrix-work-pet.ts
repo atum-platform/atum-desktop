@@ -162,9 +162,14 @@ export function workPetChatRef(view: WorkPetView | undefined): AtumPetChatRef | 
  * and `unavailable` honestly and never reports an error/asset outage as `none`.
  */
 export function workPetViewToHostState(view: WorkPetView): WorkPetHostState {
+  // Never surface a warm-cache offline fallback as a live ready/hidden/none display decision to W1.
+  if (view.freshness !== 'current') {
+    return { enabled: false, status: 'unavailable' }
+  }
+
   const revision = view.selection.revision
   const roaming = view.roaming ?? true
-  const canEdit = view.freshness === 'current'
+  const canEdit = true
 
   if (view.visitUnavailable || view.assetUnavailable) {
     return { enabled: false, status: 'unavailable', revision, roaming, canEdit: false }

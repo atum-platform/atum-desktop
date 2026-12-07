@@ -24,6 +24,7 @@ import {
 } from '@/store/pet-gallery'
 import { $gatewayState } from '@/store/session'
 
+import { needsPetAcquisition, WorkPetAcquireDialog } from './adopt-pet-dialog'
 import { PriceTag } from './price-tag'
 import { useOpenStorefront } from './use-open-storefront'
 
@@ -51,6 +52,7 @@ export function DiscoverPetsSection({ onOpenStore }: DiscoverPetsSectionProps) {
   const petInfo = useStore($petInfo)
   const accountId = useStore($atumAccountScopeId)
   const [activeWorkSlug, setActiveWorkSlug] = useState<string | null>(null)
+  const [acquiring, setAcquiring] = useState<StorePetRow | null>(null)
 
   useEffect(() => {
     if (gatewayState === 'open') {
@@ -125,6 +127,13 @@ export function DiscoverPetsSection({ onOpenStore }: DiscoverPetsSectionProps) {
         disabled={!offerable || busy}
         onClick={event => {
           event.stopPropagation()
+
+          if (needsPetAcquisition(pet)) {
+            setAcquiring(pet)
+
+            return
+          }
+
           void adoptWorkPet(requestGateway, pet.slug, copy.adoptFailed).then(ok => {
             if (ok) {
               setActiveWorkSlug(pet.slug)
@@ -181,6 +190,12 @@ export function DiscoverPetsSection({ onOpenStore }: DiscoverPetsSectionProps) {
       >
         {t.atum.pets.openStore}
       </button>
+
+      <WorkPetAcquireDialog
+        onAdopted={pet => setActiveWorkSlug(pet.slug)}
+        onOpenChange={open => { if (!open) {setAcquiring(null)} }}
+        pet={acquiring}
+      />
     </div>
   )
 }

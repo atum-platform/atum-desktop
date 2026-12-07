@@ -7,7 +7,7 @@ import { $gateway } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { type PetInfo } from '@/store/pet'
-import { applyAdoptedPet, type GatewayRequest } from '@/store/pet-gallery'
+import { adoptWorkPet, applyAdoptedPet, type GatewayRequest } from '@/store/pet-gallery'
 /**
  * Feature store for the "generate a pet" flow (Cmd-K → Pets → Generate).
  *
@@ -724,6 +724,21 @@ export async function adoptHatched(request: GatewayRequest, name?: string): Prom
       if (renamed?.slug) {
         adoptSlug = renamed.slug
       }
+    }
+
+    const workBridge = typeof window !== 'undefined' ? window.atumMatrix?.work : undefined
+
+    if (workBridge?.readPet && workBridge?.writePet) {
+      const bound = await adoptWorkPet(request, adoptSlug, 'Could not adopt the pet.')
+
+      if (!bound) {
+        throw new Error('adopt failed')
+      }
+
+      const displayName = finalName || preview.displayName || adoptSlug
+      resetPetGen()
+
+      return { ok: true, slug: adoptSlug, displayName }
     }
 
     const result = await request<{ ok: boolean; slug: string; displayName: string }>('pet.select', {

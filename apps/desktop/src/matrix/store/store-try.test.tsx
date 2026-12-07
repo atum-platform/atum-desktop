@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MatrixRoom, MatrixSnapshot } from '../../../shared/matrix'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../../shared/matrix-assistant-room'
 import type { MatrixStoreItem } from '../../../shared/matrix-store'
+import { $matrixPetHatchRequest } from '../pet/hatch-request'
 
 import {
   $matrixStoreDraft,
@@ -22,6 +23,7 @@ import {
 afterEach(() => {
   cleanup()
   $matrixStoreDraft.set(null)
+  $matrixPetHatchRequest.set(null)
   Reflect.deleteProperty(window, 'atumMatrix')
 })
 
@@ -171,7 +173,24 @@ describe('Try it now', () => {
       })
     )
     expect(command).not.toHaveBeenCalled()
-    expect(matrixStoreHatchAction(snapshot, 'describe')).toBeNull()
+  })
+
+  it('P1-7: opens standalone Work pet hatch request without navigating to any assistant chat room', () => {
+    const command = vi.fn(async () => null)
+    window.atumMatrix = { command, pets: {} } as unknown as typeof window.atumMatrix
+
+    // Works even with rooms: [] (no assistant chat rooms at all).
+    const withScope = { ...snapshot, rooms: [], petScope: 'account:1' }
+    const describeAction = matrixStoreHatchAction(withScope, 'describe')
+    expect(describeAction).not.toBeNull()
+    describeAction!()
+    expect($matrixPetHatchRequest.get()).toEqual({ scope: 'account:1', agent: 'agent-atum' })
+    expect(command).not.toHaveBeenCalled()
+
+    const photoAction = matrixStoreHatchAction(withScope, 'photo')
+    photoAction!()
+    expect($matrixPetHatchRequest.get()).toEqual({ scope: 'account:1', agent: 'agent-atum', choosePhoto: true })
+    expect(command).not.toHaveBeenCalled()
   })
 })
 
