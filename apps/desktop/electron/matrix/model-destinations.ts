@@ -805,14 +805,24 @@ export async function writeMatrixCloudAtumChoice(
       write(agentPrincipal: string, model: MatrixModelId | MatrixShelfModelId, effort?: MatrixManagedEffort): Promise<boolean>
       reload(agentPrincipal: string): Promise<void>
     }
+    /** Consolidated post-write refresh (invalidate + bootstrap), replacing legacy per-agent reload. */
+    refresh?(agentPrincipal: string): Promise<void>
     /** Selected level validated against the offer, or the shelf default. */
     effort?: MatrixManagedEffort
   }
 ): Promise<boolean> {
-  const { destinations, legacy, effort } = options
+  const { destinations, legacy, refresh, effort } = options
 
   if (!destinations) {
-    return legacy ? (effort ? legacy.write(agentPrincipal, model, effort) : legacy.write(agentPrincipal, model)) : false
+    const applied = legacy
+      ? await (effort ? legacy.write(agentPrincipal, model, effort) : legacy.write(agentPrincipal, model))
+      : false
+
+    if (applied && refresh) {
+      await refresh(agentPrincipal).catch(() => undefined)
+    }
+
+    return applied
   }
 
   // The first read (when nothing is cached yet) happens inside write(), under the same
@@ -823,7 +833,7 @@ export async function writeMatrixCloudAtumChoice(
   ).catch(() => false)
 
   if (applied) {
-    await legacy?.reload(agentPrincipal).catch(() => undefined)
+    await (refresh ? refresh(agentPrincipal) : legacy?.reload(agentPrincipal))?.catch(() => undefined)
   }
 
   return applied
@@ -978,10 +988,6 @@ export class MatrixModelDestinations {
         AbortSignal.timeout(MATRIX_MODEL_DESTINATIONS_TIMEOUT_MS)
       )
     } catch {
-      if (!superseded()) {
-        this.fallback(agentPrincipal)
-      }
-
       return this.view(agentPrincipal)
     }
 
@@ -993,8 +999,6 @@ export class MatrixModelDestinations {
       response.status === 200 ? parseMatrixModelDestinationSnapshot(response.value, agentPrincipal) : undefined
 
     if (!snapshot) {
-      this.fallback(agentPrincipal)
-
       return this.view(agentPrincipal)
     }
 
@@ -1082,11 +1086,7 @@ export class MatrixModelDestinations {
           body
         )
       } catch {
-        // A transport failure changed nothing; the next read settles what the server holds.
-        if (current()) {
-          this.fallback(agentPrincipal)
-        }
-
+        // A transport failure changed nothing; keep the last known view until the next bootstrap read.
         return false
       }
 
@@ -1193,20 +1193,5 @@ export class MatrixModelDestinations {
       here: this.options.here(agentPrincipal),
       ...(this.options.thisDevice() ? { thisDevice: this.options.thisDevice() } : {})
     })
-  }
-
-  /** No snapshot this minute (the flag is off, the route is absent, a read failed). */
-  private fallback(agentPrincipal: string): void {
-    if (!sameScope(this.owner, this.options.scope())) {
-      return
-    }
-
-    const previous = this.entries.get(agentPrincipal)
-
-    this.entries.set(agentPrincipal, {})
-
-    if (previous?.view) {
-      this.options.changed()
-    }
   }
 }

@@ -838,6 +838,42 @@ describe('a cloud agent’s Atum pick (owner 2026-11-08: “can’t even go back
     expect(legacy.write).toHaveBeenCalledWith('agent', 'nhat-thuc')
     await expect(writeMatrixCloudAtumChoice('agent', 'nhat-thuc', {})).resolves.toBe(false)
   })
+
+  it('Sol R1 P1-2: uses consolidated post-write bootstrap refresh instead of legacy per-agent reload when wired', async () => {
+    const destinations = { view: vi.fn(() => view), read: vi.fn(), write: vi.fn(async () => true) }
+    const legacy = { write: vi.fn(async () => false), reload: vi.fn(async () => undefined) }
+    const refresh = vi.fn(async () => undefined)
+
+    await expect(
+      writeMatrixCloudAtumChoice('agent', 'nhat-thuc', { destinations, legacy, refresh })
+    ).resolves.toBe(true)
+    expect(refresh).toHaveBeenCalledWith('agent')
+    expect(legacy.reload).not.toHaveBeenCalled()
+    expect(destinations.read).not.toHaveBeenCalled()
+  })
+
+  it('Sol R1 P1-2: preserves an existing valid bootstrap view when a direct read returns 503', async () => {
+    const scope = { accountKey: 'account', generation: 1 }
+    const value = fixture('destination.snapshot.json')
+    const call = vi.fn(async () => ({ status: 503, value: null }))
+    const subject = new MatrixModelDestinations({
+      scope: () => scope,
+      call,
+      deviceNames: async () => NAMES,
+      offer: () => undefined,
+      here: () => 'cloud',
+      thisDevice: () => 'book-a',
+      changed: vi.fn()
+    })
+    subject.activate(scope)
+
+    expect(await subject.adoptBootstrapSnapshot(PRINCIPAL, value)).toBe(true)
+    expect(subject.view(PRINCIPAL)?.here).toBe('nguyet-thuc')
+
+    const after503 = await subject.read(PRINCIPAL)
+    expect(after503?.here).toBe('nguyet-thuc')
+    expect(subject.view(PRINCIPAL)?.here).toBe('nguyet-thuc')
+  })
 })
 
 describe('a pick racing the periodic read (owner 2026-11-11: “it keeps switching back to the previous model”)', () => {

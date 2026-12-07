@@ -611,10 +611,14 @@ export class MatrixCloudModelChoices {
 
     const previous = this.entries.get(agentPrincipal)
 
+    if (previous?.view) {
+      return
+    }
+
     this.entries.set(agentPrincipal, { answered: true })
 
     // A first answer also ends the window's loading state, even with nothing to show.
-    if (previous?.view || !previous?.answered) {
+    if (!previous?.answered) {
       this.options.changed()
     }
   }

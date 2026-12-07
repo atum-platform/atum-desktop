@@ -172,7 +172,15 @@ export class MatrixModelBootstrapCoordinator {
   private etag?: string
   private lastSuccessAt = 0
   private inflight?: { epoch: number; promise: Promise<void> }
-  private snapshot?: { owner: ModelBootstrapScope; epoch: number; bootstrap: AgentModelBootstrap; etag?: string }
+  private snapshot?: {
+    owner: ModelBootstrapScope
+    epoch: number
+    bootstrap: AgentModelBootstrap
+    etag?: string
+    bearer: string
+    resource: string
+    adopted: boolean
+  }
   private lastError?: string
   private readonly targeted = new Map<
     string,
@@ -231,23 +239,20 @@ export class MatrixModelBootstrapCoordinator {
       return
     }
 
-    if (!force) {
-      if (this.inflight) {
-        await this.inflight.promise
-      }
+    await this.refresh(force)
 
-      if (!sameScope(scope, this.owner) || !sameScope(scope, this.options.scope())) {
-        return
-      }
+    if (!sameScope(scope, this.owner) || !sameScope(scope, this.options.scope())) {
+      return
+    }
 
-      if (
-        !this.snapshot ||
-        !sameScope(this.snapshot.owner, scope) ||
-        this.snapshot.epoch !== this.invalidationEpoch ||
-        this.snapshot.bootstrap.agents.some(entry => entry.agentPrincipal === principal)
-      ) {
-        return
-      }
+    if (
+      this.lastError ||
+      !this.snapshot?.adopted ||
+      !sameScope(this.snapshot.owner, scope) ||
+      this.snapshot.epoch !== this.invalidationEpoch ||
+      this.snapshot.bootstrap.agents.some(entry => entry.agentPrincipal === principal)
+    ) {
+      return
     }
 
     await this.fetchTargeted(principal, scope, force)
@@ -295,7 +300,6 @@ export class MatrixModelBootstrapCoordinator {
 
         if (result.status === 200) {
           const entry = result.bootstrap.agents.find(each => each.agentPrincipal === principal)
-          this.targeted.set(principal, { owner: scope, epoch, fetchedAt: this.options.now?.() ?? Date.now(), entry })
 
           if (result.bootstrap.agents.length > 0) {
             await this.options.onBootstrap(result.bootstrap, {
@@ -310,6 +314,8 @@ export class MatrixModelBootstrapCoordinator {
               return { status: 'inactive' }
             }
           }
+
+          this.targeted.set(principal, { owner: scope, epoch, fetchedAt: this.options.now?.() ?? Date.now(), entry })
 
           return { status: 'ok', entry }
         }
@@ -367,7 +373,7 @@ export class MatrixModelBootstrapCoordinator {
       const shouldForce = force || attempt > 0
       const freshSnapshot =
         !shouldForce &&
-        this.snapshot &&
+        this.snapshot?.adopted &&
         sameScope(this.snapshot.owner, scope) &&
         this.snapshot.epoch === targetEpoch &&
         this.lastSuccessAt > 0 &&
@@ -411,7 +417,7 @@ export class MatrixModelBootstrapCoordinator {
         }
       }
 
-      if (!this.snapshot || !sameScope(this.snapshot.owner, scope) || this.snapshot.epoch !== this.invalidationEpoch) {
+      if (!this.snapshot?.adopted || !sameScope(this.snapshot.owner, scope) || this.snapshot.epoch !== this.invalidationEpoch) {
         return { status: 'inactive' }
       }
 
@@ -478,7 +484,8 @@ export class MatrixModelBootstrapCoordinator {
 
     if (
       !force &&
-      this.snapshot?.epoch === this.invalidationEpoch &&
+      this.snapshot?.adopted &&
+      this.snapshot.epoch === this.invalidationEpoch &&
       this.lastSuccessAt > 0 &&
       now - this.lastSuccessAt < MODEL_BOOTSTRAP_TTL_MS &&
       !this.lastError
@@ -507,10 +514,31 @@ export class MatrixModelBootstrapCoordinator {
         }
 
         if (result.status === 304) {
-          this.etag = result.etag ?? this.etag
-          if (this.snapshot && sameScope(this.snapshot.owner, scope)) {
-            this.snapshot = { ...this.snapshot, epoch, etag: this.etag }
+          const nextEtag = result.etag ?? this.etag
+
+          if (!this.snapshot || !sameScope(this.snapshot.owner, scope)) {
+            this.lastError = 'bootstrap_304_empty'
+            this.options.onError?.('bootstrap_304_empty')
+
+            return
           }
+
+          if (!this.snapshot.adopted) {
+            await this.options.onBootstrap(this.snapshot.bootstrap, {
+              bearer: this.snapshot.bearer,
+              resource: this.snapshot.resource,
+              etag: nextEtag,
+              scope,
+              isCurrent: current
+            })
+
+            if (!current()) {
+              return
+            }
+          }
+
+          this.etag = nextEtag
+          this.snapshot = { ...this.snapshot, epoch, etag: nextEtag, adopted: true }
           this.lastSuccessAt = this.options.now?.() ?? Date.now()
           this.lastError = undefined
 
@@ -525,9 +553,15 @@ export class MatrixModelBootstrapCoordinator {
         }
 
         this.etag = result.etag
-        this.snapshot = { owner: scope, epoch, bootstrap: result.bootstrap, etag: result.etag }
-        this.lastSuccessAt = this.options.now?.() ?? Date.now()
-        this.lastError = undefined
+        this.snapshot = {
+          owner: scope,
+          epoch,
+          bootstrap: result.bootstrap,
+          etag: result.etag,
+          bearer: result.bearer,
+          resource: result.resource,
+          adopted: false
+        }
         await this.options.onBootstrap(result.bootstrap, {
           bearer: result.bearer,
           resource: result.resource,
@@ -535,6 +569,14 @@ export class MatrixModelBootstrapCoordinator {
           scope,
           isCurrent: current
         })
+
+        if (!current()) {
+          return
+        }
+
+        this.snapshot = { ...this.snapshot, adopted: true }
+        this.lastSuccessAt = this.options.now?.() ?? Date.now()
+        this.lastError = undefined
       } catch (error) {
         if (!current()) {
           return

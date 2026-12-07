@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { createOwnerRelay } from '../work/surface/relay'
 
+import { MatrixAssistantCards, registerMatrixAssistantCardsIpc } from './assistant-card'
 import { MatrixCloudModelChoices } from './cloud-model-choice'
 import {
   MatrixModelBootstrapCoordinator,
@@ -717,5 +718,256 @@ describe('MatrixModelBootstrapCoordinator', () => {
     }
     expect(adoptedRevisions).not.toContain(11)
     expect(finalizedRevisions).toEqual([12])
+  })
+
+  it('Sol R1 P1-1: interrupted 2-agent adoption batch followed by invalidate + 304 completes adoption for both agents and fires publish', async () => {
+    let clock = NOW
+    const scope = { accountKey: 'acct-1', generation: 1 }
+    const publish = vi.fn()
+    let releaseFirstAdopt!: () => void
+    const firstAdoptGate = new Promise<void>(resolve => { releaseFirstAdopt = resolve })
+    let deviceNameReads = 0
+
+    const choices = new MatrixCloudModelChoices({
+      scope: () => scope,
+      call: vi.fn(),
+      changed: publish
+    })
+    const destinations = new MatrixModelDestinations({
+      scope: () => scope,
+      call: vi.fn(),
+      deviceNames: async () => {
+        deviceNameReads += 1
+
+        if (deviceNameReads === 1) {
+          await firstAdoptGate
+        }
+
+        return {}
+      },
+      offer: principal => choices.view(principal),
+      here: () => 'cloud',
+      thisDevice: () => DEVICE_1,
+      changed: publish
+    })
+    choices.activate(scope)
+    destinations.activate(scope)
+
+    const seenEtags: (string | null)[] = []
+    let fetchCount = 0
+    const payload = sampleBootstrap(15, {
+      agents: [
+        sampleAgentEntry(AGENT_1, { cloudModel: 'nhat-thuc' }),
+        sampleAgentEntry(AGENT_2, { cloudModel: 'nguyet-thuc' })
+      ]
+    })
+    const fetcher = vi.fn<typeof fetch>(async (_input, init) => {
+      fetchCount += 1
+      seenEtags.push(new Headers(init?.headers).get('if-none-match'))
+
+      if (fetchCount === 1) {
+        return new Response(JSON.stringify(payload), {
+          status: 200,
+          headers: { 'content-type': 'application/json', etag: '"mb1-15-p11"' }
+        })
+      }
+
+      return new Response(null, { status: 304, headers: { etag: '"mb1-15-p11"' } })
+    })
+
+    const onBootstrap = vi.fn(async (bootstrap: ReturnType<typeof sampleBootstrap>, meta: { isCurrent(): boolean }) => {
+      if (!meta.isCurrent()) {return}
+      let dirty = false
+
+      for (const entry of bootstrap.agents) {
+        if (!meta.isCurrent()) {return}
+        if (choices.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer, { notify: false })) {dirty = true}
+        if (!meta.isCurrent()) {return}
+        if (await destinations.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations, { notify: false })) {dirty = true}
+        if (!meta.isCurrent()) {return}
+      }
+
+      if (dirty && meta.isCurrent()) {publish()}
+    })
+
+    const coordinator = new MatrixModelBootstrapCoordinator({
+      scope: () => scope,
+      call: (signal, etag) =>
+        requestMatrixAgentModelBootstrap('https://api.example.test/api/matrix/v1', 'tok-1', signal, { etag, fetch: fetcher }),
+      onBootstrap: (bootstrap, meta) => onBootstrap(bootstrap as ReturnType<typeof sampleBootstrap>, meta),
+      now: () => clock
+    })
+    coordinator.activate(scope)
+
+    // 1. Start initial 2-agent bootstrap; pause while adopting AGENT_1 destinations.
+    const first = coordinator.refresh()
+    await vi.waitFor(() => expect(deviceNameReads).toBe(1))
+
+    // Invalidate mid-adoption (e.g. wake or concurrent write), then let AGENT_1's await settle.
+    coordinator.invalidate()
+    releaseFirstAdopt()
+    await first
+
+    // AGENT_1 was partially adopted, AGENT_2 is still unadopted, and publish never fired.
+    expect(choices.view(AGENT_1)?.current).toBe('nhat-thuc')
+    expect(choices.view(AGENT_2)).toBeUndefined()
+    expect(destinations.view(AGENT_2)).toBeUndefined()
+    expect(publish).toHaveBeenCalledTimes(0)
+
+    // 2. Next refresh receives 304 Not Modified for the same ETag: MUST finish adopting AGENT_2 and publish!
+    await coordinator.refresh()
+    expect(fetchCount).toBe(2)
+    expect(seenEtags).toEqual([null, '"mb1-15-p11"'])
+    expect(choices.view(AGENT_1)?.current).toBe('nhat-thuc')
+    expect(destinations.view(AGENT_1)?.here).toBe('nhat-thuc')
+    expect(choices.view(AGENT_2)?.current).toBe('nguyet-thuc')
+    expect(destinations.view(AGENT_2)?.here).toBe('nguyet-thuc')
+    expect(publish).toHaveBeenCalledTimes(1)
+
+    // Coordinator now reports ok and a subsequent 304 after TTL does not redundantly re-adopt.
+    const relay = await coordinator.readForRelay()
+    expect(relay.status).toBe('ok')
+    clock += MODEL_BOOTSTRAP_TTL_MS + 1
+    await coordinator.refresh()
+    expect(fetchCount).toBe(3)
+    expect(onBootstrap).toHaveBeenCalledTimes(2)
+    expect(publish).toHaveBeenCalledTimes(1)
+  })
+
+  it('Sol R1 P1-3: opening a 65th (out-of-page) agent card via matrix:assistants:read while an in-page room stays selected hydrates offer, destinations, and publishes', async () => {
+    const scope = { accountKey: 'acct-1', generation: 1 }
+    const publish = vi.fn()
+    const choicesCall = vi.fn()
+    const destinationsCall = vi.fn()
+    const urls: string[] = []
+
+    const choices = new MatrixCloudModelChoices({ scope: () => scope, call: choicesCall, changed: publish })
+    const destinations = new MatrixModelDestinations({
+      scope: () => scope,
+      call: destinationsCall,
+      deviceNames: async () => ({}),
+      offer: principal => choices.view(principal),
+      here: () => 'cloud',
+      thisDevice: () => DEVICE_1,
+      changed: publish
+    })
+    choices.activate(scope)
+    destinations.activate(scope)
+
+    const fetcher = vi.fn<typeof fetch>(async input => {
+      const url = String(input)
+      urls.push(url)
+      const principals = new URL(url).searchParams.get('principals')
+
+      if (!principals) {
+        return new Response(JSON.stringify(sampleBootstrap(40, { agents: [sampleAgentEntry(AGENT_1)] })), {
+          status: 200,
+          headers: { 'content-type': 'application/json', etag: '"mb1-40"' }
+        })
+      }
+
+      if (principals === AGENT_65) {
+        return new Response(JSON.stringify(sampleBootstrap(40, {
+          includeAccount: false,
+          agents: [sampleAgentEntry(AGENT_65, { cloudModel: 'nguyet-thuc' })]
+        })), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+
+      return new Response(null, { status: 404 })
+    })
+
+    const coordinator = new MatrixModelBootstrapCoordinator({
+      scope: () => scope,
+      call: (signal, etag, principals) =>
+        requestMatrixAgentModelBootstrap('https://api.example.test/api/matrix/v1', 'tok-1', signal, {
+          etag,
+          includeAccount: !principals?.length,
+          ...(principals?.length ? { principals } : {}),
+          fetch: fetcher
+        }),
+      onBootstrap: async (bootstrap, meta) => {
+        if (!meta.isCurrent()) {return}
+        let dirty = false
+
+        for (const entry of bootstrap.agents) {
+          if (!meta.isCurrent()) {return}
+          if (choices.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer, { notify: false })) {dirty = true}
+          if (!meta.isCurrent()) {return}
+          if (await destinations.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations, { notify: false })) {dirty = true}
+          if (!meta.isCurrent()) {return}
+        }
+
+        if (dirty && meta.isCurrent()) {publish()}
+      },
+      now: () => NOW
+    })
+    coordinator.activate(scope)
+
+    // Initial unfiltered bootstrap hydrates in-page AGENT_1 (which stays the selected chat).
+    await coordinator.refresh()
+    expect(publish).toHaveBeenCalledTimes(1)
+    expect(destinations.view(AGENT_65)).toBeUndefined()
+    expect(choices.view(AGENT_65)).toBeUndefined()
+
+    // Wire real MatrixAssistantCards + IPC registration with main.ts's `opened` hook.
+    const handlers = new Map<string, (event: unknown, arg: unknown) => Promise<unknown>>()
+    const cards = new MatrixAssistantCards({
+      agents: () => [
+        { principal: AGENT_1, assistantId: 'asst_1', isDefault: true, name: 'Atum' },
+        { principal: AGENT_65, assistantId: 'asst_65', isDefault: false, name: 'Agent 65' }
+      ],
+      opened: principal => {
+        void coordinator.refreshAgent(principal)
+      },
+      read: async assistantId => ({
+        assistant: {
+          id: assistantId,
+          principal: assistantId === 'asst_65' ? AGENT_65 : AGENT_1,
+          identityId: assistantId,
+          displayName: assistantId === 'asst_65' ? 'Agent 65' : 'Atum',
+          avatar: null,
+          avatarUrl: null,
+          isDefault: assistantId !== 'asst_65',
+          lifecycleRevision: 1,
+          status: 'active',
+          identityRevision: 1,
+          definitionRevision: 1
+        },
+        definition: { schemaVersion: 1, soul: '# Agent 65', modelAlias: 'nguyet-thuc', reasoning: null, skills: [] },
+        definitionRevision: 1,
+        identityRevision: 1
+      }),
+      write: vi.fn(),
+      avatar: vi.fn()
+    })
+    registerMatrixAssistantCardsIpc(
+      { handle: (channel, fn) => { handlers.set(channel, fn as (event: unknown, arg: unknown) => Promise<unknown>) } },
+      cards,
+      () => {}
+    )
+
+    // Opening in-page AGENT_1's card issues 0 extra HTTP GETs.
+    const card1 = await handlers.get('matrix:assistants:read')!({}, AGENT_1)
+    expect(card1).toMatchObject({ ok: true })
+    expect(urls).toHaveLength(1)
+
+    // Opening out-of-page AGENT_65's card directly from roster while AGENT_1 remains selected
+    // triggers one targeted ?includeAccount=0&principals=<AGENT_65> GET, hydrates both offer & destinations, and publishes!
+    const card65 = await handlers.get('matrix:assistants:read')!({}, AGENT_65)
+    expect(card65).toMatchObject({ ok: true })
+    await vi.waitFor(() => {
+      expect(destinations.view(AGENT_65)?.here).toBe('nguyet-thuc')
+      expect(choices.view(AGENT_65)?.current).toBe('nguyet-thuc')
+    })
+    expect(publish).toHaveBeenCalledTimes(2)
+    expect(urls).toEqual([
+      'https://api.example.test/api/matrix/v1/agents/model-bootstrap?includeAccount=1',
+      `https://api.example.test/api/matrix/v1/agents/model-bootstrap?includeAccount=0&principals=${AGENT_65}`
+    ])
+    expect(choicesCall).not.toHaveBeenCalled()
+    expect(destinationsCall).not.toHaveBeenCalled()
   })
 })
