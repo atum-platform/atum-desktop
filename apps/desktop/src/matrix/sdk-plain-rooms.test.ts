@@ -1465,6 +1465,259 @@ describe('retrying a failed send', () => {
   })
 })
 
+describe('ordinary send transactionId identity (L2a)', () => {
+  it('passes caller transactionId to sendEvent, surfaces it across pending/failed/resend/delivered snapshots, and supports discard', async () => {
+    const roomId = '!txnid-lifecycle:test'
+    const txnId = 'atum-m-11111111-2222-4333-8444-aaaa5555bbbb'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    await f.sdk.command({ kind: 'select', roomId })
+
+    let releaseFirst!: () => void
+    const firstBlocked = new Promise<void>(resolve => { releaseFirst = resolve })
+    let failSend = true
+    const sendPaths: string[] = []
+
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      sendPaths.push(path)
+
+      if (failSend) {
+        await firstBlocked
+        throw new MatrixError({ errcode: 'M_FORBIDDEN', error: 'blocked' }, 403)
+      }
+
+      return { event_id: '$txnid-delivered' }
+    })
+
+    const sending = f.sdk.command({ kind: 'send', roomId, body: 'Hello txn', transactionId: txnId })
+
+    // While in flight (SENDING), the snapshot pending row already carries the caller transactionId.
+    await vi.waitFor(() => {
+      expect(f.latest().messages).toContainEqual(
+        expect.objectContaining({
+          body: 'Hello txn',
+          pending: true,
+          failed: false,
+          transactionId: txnId
+        })
+      )
+    })
+
+    releaseFirst()
+    await expect(sending).rejects.toThrow('matrix_send_failed_pending')
+    expect(sendPaths[0]).toContain(`/send/m.room.message/${encodeURIComponent(txnId)}`)
+
+    // Once failed (NOT_SENT), the bubble retains the same transactionId.
+    const failedRow = f.latest().messages.find(message => message.transactionId === txnId)
+    expect(failedRow).toMatchObject({
+      body: 'Hello txn',
+      pending: false,
+      failed: true,
+      transactionId: txnId
+    })
+
+    // Resending that pending event reuses the exact transactionId and surfaces it when delivered.
+    failSend = false
+    await expect(f.sdk.command({ kind: 'resend', roomId, eventId: failedRow!.id })).resolves.toBe('$txnid-delivered')
+    expect(sendPaths[1]).toBe(sendPaths[0])
+
+    await room.addLiveEvents(
+      [
+        new MatrixEvent({
+          type: EventType.RoomMessage,
+          room_id: roomId,
+          event_id: '$txnid-delivered',
+          sender: owner,
+          origin_server_ts: Date.now(),
+          content: { msgtype: 'm.text', body: 'Hello txn' },
+          unsigned: { transaction_id: txnId }
+        })
+      ],
+      { addToState: false }
+    )
+    await vi.waitFor(() => {
+      expect(f.latest().messages).toEqual([
+        expect.objectContaining({
+          id: '$txnid-delivered',
+          body: 'Hello txn',
+          sent: true,
+          pending: false,
+          failed: false,
+          transactionId: txnId
+        })
+      ])
+    })
+
+    // Discard on a second failed send cancels that exact pending event cleanly.
+    const discardTxnId = 'atum-m-66666666-7777-4888-8999-aaaaaaaaaaaa'
+    failSend = true
+    await expect(
+      f.sdk.command({ kind: 'send', roomId, body: 'Discard me', transactionId: discardTxnId })
+    ).rejects.toThrow('matrix_send_failed_pending')
+    const toDiscard = f.latest().messages.find(message => message.transactionId === discardTxnId)
+    expect(toDiscard).toMatchObject({ failed: true, transactionId: discardTxnId })
+
+    await expect(f.sdk.command({ kind: 'discard', roomId, eventId: toDiscard!.id })).resolves.toBeNull()
+    expect(f.latest().messages.find(message => message.transactionId === discardTxnId)).toBeUndefined()
+  })
+
+  it('keeps slow-send, NOT_SENT retry, and already-delivered send bound to one event per transactionId without duplicates', async () => {
+    const roomId = '!txnid-idempotent:test'
+    const inFlightTxnId = 'atum-m-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    await f.sdk.command({ kind: 'select', roomId })
+
+    let resolveInFlight!: (value: { event_id: string }) => void
+    let inFlightStarted!: () => void
+    const started = new Promise<void>(resolve => { inFlightStarted = resolve })
+    let puts = 0
+    let failNext = false
+
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      puts += 1
+
+      if (path.includes(inFlightTxnId)) {
+        inFlightStarted()
+
+        return new Promise(resolve => {
+          resolveInFlight = resolve
+        })
+      }
+
+      if (failNext) {
+        throw new MatrixError({ errcode: 'M_FORBIDDEN', error: 'blocked' }, 403)
+      }
+
+      return { event_id: '$retried-once' }
+    })
+
+    // 1. Overlapping send with the same transactionId joins the in-flight event (1 PUT total).
+    const first = f.sdk.command({ kind: 'send', roomId, body: 'Slow message', transactionId: inFlightTxnId })
+    await started
+    const second = f.sdk.command({ kind: 'send', roomId, body: 'Slow message', transactionId: inFlightTxnId })
+
+    resolveInFlight({ event_id: '$slow-delivered' })
+    await expect(first).resolves.toBe('$slow-delivered')
+    await expect(second).resolves.toBe('$slow-delivered')
+    expect(puts).toBe(1)
+
+    // 2. Synced event without unsigned.transaction_id still preserves transactionId via reconciliation.
+    await room.addLiveEvents(
+      [
+        new MatrixEvent({
+          type: EventType.RoomMessage,
+          room_id: roomId,
+          event_id: '$slow-delivered',
+          sender: owner,
+          origin_server_ts: Date.now(),
+          content: { msgtype: 'm.text', body: 'Slow message' }
+        })
+      ],
+      { addToState: false }
+    )
+    // A subsequent send with the same transactionId returns the delivered ID with 0 extra PUTs.
+    await expect(
+      f.sdk.command({ kind: 'send', roomId, body: 'Slow message', transactionId: inFlightTxnId })
+    ).resolves.toBe('$slow-delivered')
+    expect(puts).toBe(1)
+
+    // 3. Re-sending with the same transactionId while NOT_SENT reuses that pending event (no duplicate pending event).
+    const retryTxnId = 'atum-m-bbbbbbbb-cccc-4ddd-8eee-ffffffffffff'
+    failNext = true
+    await expect(
+      f.sdk.command({ kind: 'send', roomId, body: 'Retry once', transactionId: retryTxnId })
+    ).rejects.toThrow('matrix_send_failed_pending')
+    expect(room.getPendingEvents().filter(event => event.getTxnId() === retryTxnId)).toHaveLength(1)
+    const putsAfterFail = puts
+
+    failNext = false
+    await expect(
+      f.sdk.command({ kind: 'send', roomId, body: 'Retry once', transactionId: retryTxnId })
+    ).resolves.toBe('$retried-once')
+    expect(puts).toBe(putsAfterFail + 1)
+    expect(room.getPendingEvents().filter(event => event.getTxnId() === retryTxnId)).toHaveLength(1)
+    expect(room.getPendingEvents().find(event => event.getTxnId() === retryTxnId)).toMatchObject({
+      status: EventStatus.SENT
+    })
+    expect(f.latest().messages).toContainEqual(
+      expect.objectContaining({ id: '$retried-once', body: 'Retry once', failed: false, pending: false, transactionId: retryTxnId })
+    )
+
+    // Remote echo reconciles and clears the pending entry while keeping transactionId on the delivered row.
+    await room.addLiveEvents(
+      [
+        new MatrixEvent({
+          type: EventType.RoomMessage,
+          room_id: roomId,
+          event_id: '$retried-once',
+          sender: owner,
+          origin_server_ts: Date.now(),
+          content: { msgtype: 'm.text', body: 'Retry once' },
+          unsigned: { transaction_id: retryTxnId }
+        })
+      ],
+      { addToState: false }
+    )
+    await vi.waitFor(() => {
+      expect(room.getPendingEvents().filter(event => event.getTxnId() === retryTxnId)).toHaveLength(0)
+      expect(f.latest().messages).toContainEqual(
+        expect.objectContaining({ id: '$retried-once', sent: true, failed: false, transactionId: retryTxnId })
+      )
+    })
+  })
+
+  it('forwards transactionId on thread replies and rejects invalid transactionId on direct SDK send', async () => {
+    const roomId = '!txnid-thread:test'
+    const txnId = 'atum-m-12345678-90ab-4cde-8f01-23456789abcd'
+    const f = await sdkFor(owner, undefined, undefined, true)
+    const options = vi.mocked(f.client.startClient).mock.calls[0]?.[0]
+    const room = holdRoom(f.client, roomId, {
+      pendingEventOrdering: options?.pendingEventOrdering
+    })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    const root = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: roomId,
+      event_id: '$thread-root',
+      sender: owner,
+      origin_server_ts: 1,
+      content: { msgtype: 'm.text', body: 'Root' }
+    })
+    await room.addLiveEvents([root], { addToState: false })
+    await f.sdk.command({ kind: 'select', roomId })
+
+    // Invalid transactionId is rejected before any network request.
+    const requestSpy = vi.spyOn(f.client.http, 'authedRequest').mockResolvedValue({ event_id: '$thread-reply' })
+    await expect(
+      f.sdk.command({ kind: 'send', roomId, body: 'Bad', transactionId: 'atum-q-0123456789' })
+    ).rejects.toThrow('matrix_command_invalid')
+    expect(requestSpy).not.toHaveBeenCalled()
+
+    await expect(
+      f.sdk.command({ kind: 'send', roomId, body: 'Thread reply', threadRootId: '$thread-root', transactionId: txnId })
+    ).resolves.toBe('$thread-reply')
+    expect(requestSpy.mock.calls.find(([, path]) => path.includes('/send/'))?.[1]).toContain(
+      `/send/m.room.message/${encodeURIComponent(txnId)}`
+    )
+    await vi.waitFor(() => {
+      expect(f.latest().threads?.find(thread => thread.root.id === '$thread-root')?.replies).toContainEqual(
+        expect.objectContaining({ id: '$thread-reply', body: 'Thread reply', transactionId: txnId })
+      )
+    })
+  })
+})
+
 describe('joining', () => {
   it('accepts a person’s invitation to a plain chat, and still refuses an ignored inviter', async () => {
     const f = await sdkFor(owner, client => {

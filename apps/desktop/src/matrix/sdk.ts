@@ -47,6 +47,7 @@ import { APP_UUID } from '../../shared/app-shortcuts'
 import { DEFAULT_DESKTOP_LOCALE, desktopLocaleFor } from '../../shared/desktop-locale'
 import { LOOK_ROOM_ACCOUNT_DATA_TYPE } from '../../shared/look-pack'
 import {
+  isMatrixComposerSendTransactionId,
   MATRIX_COMPOSER_ATTACH_TXN,
   MATRIX_MAX_FILE_BYTES,
   MATRIX_PLAIN_SENDER_DEVICE,
@@ -1181,6 +1182,16 @@ export async function startMatrixSdk(
     }
 
     const resolvedId = deliveredEvent.getId()
+    const pendingTxnId = event.getTxnId()
+
+    if (
+      pendingTxnId &&
+      deliveredEvent.getSender() === client.getUserId() &&
+      !deliveredEvent.getTxnId() &&
+      !deliveredEvent.getUnsigned()?.transaction_id
+    ) {
+      deliveredEvent.setTxnId(pendingTxnId)
+    }
 
     if (removed && resolvedId?.startsWith('$')) {
       if (pendingId?.startsWith('~')) {
@@ -1907,7 +1918,7 @@ export async function startMatrixSdk(
             event.getSender() === ownUserId &&
             Boolean(event.getId()?.startsWith('$'))
         )
-        .map(event => event.getUnsigned()?.transaction_id)
+        .map(event => event.getUnsigned()?.transaction_id ?? event.getTxnId())
         .filter((value): value is string => typeof value === 'string' && value.length > 0)
     )
 
@@ -7341,6 +7352,10 @@ export async function startMatrixSdk(
       }
 
       case 'send': {
+        if (command.transactionId !== undefined && !isMatrixComposerSendTransactionId(command.transactionId)) {
+          throw new Error('matrix_command_invalid')
+        }
+
         const startedAt = Date.now()
         let phase: MatrixSendDiagnosticPhase = 'trust'
 
@@ -7371,6 +7386,89 @@ export async function startMatrixSdk(
         const room = joinedRoom(command.roomId)
         pruneDeliveredPendingEvents(room)
 
+        let existingNotSent: MatrixEvent | undefined
+
+        if (command.transactionId) {
+          const ownUserId = client.getSafeUserId()
+          const deliveredEvent = findDeliveredEventForTxn(room, command.transactionId, ownUserId)
+          const existingCandidate = room.getEventForTxnId(command.transactionId)
+          const existingPending =
+            existingCandidate && existingCandidate.getSender() === ownUserId ? existingCandidate : undefined
+
+          if (deliveredEvent) {
+            const deliveredId = deliveredEvent.getId()!
+
+            if (existingPending) {
+              reconcileDeliveredPendingEvent(room, existingPending, deliveredId)
+            }
+
+            emitSendDiagnostic({
+              roomId: command.roomId,
+              operation: 'send',
+              phase: 'precheck',
+              outcome: 'recovered_already_delivered',
+              event: deliveredEvent,
+              attempts: 0,
+              startedAt
+            })
+            snapshot()
+
+            return deliveredId
+          }
+
+          if (existingPending) {
+            // Recover an orphaned QUEUED event that is no longer actually in MatrixScheduler's queue.
+            if (existingPending.status === EventStatus.QUEUED && client.scheduler && !isSchedulerTracked(existingPending)) {
+              room.updatePendingEvent(existingPending, EventStatus.NOT_SENT)
+            }
+
+            if (
+              existingPending.status === EventStatus.SENDING ||
+              existingPending.status === EventStatus.ENCRYPTING ||
+              existingPending.status === EventStatus.QUEUED
+            ) {
+              snapshot()
+              const inFlight = await awaitInFlightPendingEvent(room, existingPending, command.transactionId)
+
+              if (inFlight.kind === 'delivered') {
+                reconcileDeliveredPendingEvent(room, existingPending, inFlight.eventId)
+                snapshot()
+
+                return inFlight.eventId
+              }
+
+              const isPendingFailure = inFlight.kind === 'not_sent' || inFlight.kind === 'timeout'
+              const cause = inFlight.kind === 'not_sent' ? existingPending.error : undefined
+              const code = isPendingFailure ? 'matrix_send_failed_pending' : 'matrix_unsent_message_changed'
+
+              emitSendDiagnostic({
+                roomId: command.roomId,
+                operation: 'send',
+                phase: inFlight.kind === 'not_sent' ? 'http' : 'scheduler',
+                outcome: isPendingFailure ? 'failed_pending' : 'failed_terminal',
+                ...(cause !== undefined ? { error: cause } : {}),
+                event: existingPending,
+                code,
+                startedAt
+              })
+              snapshot()
+
+              throw isPendingFailure
+                ? new MatrixSdkSendError('matrix_send_failed_pending', cause !== undefined ? { cause } : undefined)
+                : new Error('matrix_unsent_message_changed')
+            }
+
+            const existingId = existingPending.getId() ?? ''
+
+            if (
+              existingPending.status === EventStatus.NOT_SENT &&
+              (room.getPendingEvent(existingId) || room.findEventById(existingId) === existingPending)
+            ) {
+              existingNotSent = existingPending
+            }
+          }
+        }
+
         const roomMention = Boolean(
           command.roomMention &&
             room.getType() === MATRIX_COMPANY_CHANNEL_TYPE &&
@@ -7382,36 +7480,46 @@ export async function startMatrixSdk(
 
         // A reply is a standard rich reply to a message of the same room. Who it names (an
         // assistant in a group) goes as standard intentional mentions.
-        const transaction: [transactionId?: string] = detachedPendingEvents && matrixPendingEvents(room)
-          ? [client.makeTxnId()]
-          : []
+        const transaction: [transactionId?: string] = command.transactionId
+          ? [command.transactionId]
+          : detachedPendingEvents && matrixPendingEvents(room)
+            ? [client.makeTxnId()]
+            : []
 
         if (transaction[0]) {
           registerSendStartedAt(command.roomId, transaction[0], startedAt)
         }
 
         phase = 'http'
-        const sent = command.threadRootId
-          ? sendMatrixThreadReply(
-              client,
-              room,
-              command.body,
-              command.threadRootId,
-              command.replyTo,
-              mentions,
-              roomMention,
-              ...transaction
-            )
-          : command.replyTo
-            ? sendMatrixReply(client, room, command.body, command.replyTo, mentions, roomMention, ...transaction)
-            : mentions.length || roomMention
-              ? sendMatrixText(client, room, command.body, mentions, roomMention, ...transaction)
-              : client.sendTextMessage(command.roomId, command.body, ...transaction).then(result => result.event_id)
+        let sent: Promise<string>
+
+        if (existingNotSent) {
+          sendRetryState.delete(existingNotSent)
+          sent = client.resendEvent(existingNotSent, room).then(result => result.event_id)
+          snapshot()
+        } else {
+          sent = command.threadRootId
+            ? sendMatrixThreadReply(
+                client,
+                room,
+                command.body,
+                command.threadRootId,
+                command.replyTo,
+                mentions,
+                roomMention,
+                ...transaction
+              )
+            : command.replyTo
+              ? sendMatrixReply(client, room, command.body, command.replyTo, mentions, roomMention, ...transaction)
+              : mentions.length || roomMention
+                ? sendMatrixText(client, room, command.body, mentions, roomMention, ...transaction)
+                : client.sendTextMessage(command.roomId, command.body, ...transaction).then(result => result.event_id)
+        }
 
         try {
           const deliveredId = await sent
           const [transactionId] = transaction
-          const event = transactionId ? room.getEventForTxnId(transactionId) : undefined
+          const event = existingNotSent ?? (transactionId ? room.getEventForTxnId(transactionId) : undefined)
 
           if (event) {
             reconcileDeliveredPendingEvent(room, event, deliveredId)
@@ -7429,6 +7537,8 @@ export async function startMatrixSdk(
                 startedAt
               })
               snapshot()
+            } else if (existingNotSent) {
+              snapshot()
             }
           }
 
@@ -7436,12 +7546,13 @@ export async function startMatrixSdk(
         } catch (error) {
           let sendFailure: unknown = error
           const [transactionId] = transaction
-          const event = transactionId ? room.getEventForTxnId(transactionId) : undefined
+          const event = existingNotSent ?? (transactionId ? room.getEventForTxnId(transactionId) : undefined)
 
           // Room.addPendingEvent synchronously marks a new event NOT_SENT whenever any older
           // message in this room is still NOT_SENT. Dispatch our brand-new message directly via
           // resendEvent so one failed bubble never wedges later messages in the same chat.
           if (
+            !existingNotSent &&
             isBlockedByUnsentError(sendFailure) &&
             event &&
             event.status === EventStatus.NOT_SENT &&

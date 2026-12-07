@@ -251,7 +251,8 @@ import {
   MatrixSendFailure,
   matrixSendFailure,
   matrixSendFailureRetryable,
-  matrixSendHasPendingEvent
+  matrixSendHasPendingEvent,
+  matrixSendTimedOut
 } from './chat-error'
 import { MatrixChatSearch } from './chat-search'
 import { useChatSearchCopy } from './chat-search-copy'
@@ -458,10 +459,7 @@ import {
   $outgoingEchoes,
   addOutgoingEcho,
   dropOutgoingEchoes,
-  failOutgoingEcho,
-  isOutgoingEcho,
-  mergeOutgoingEchoes,
-  retryOutgoingEcho,
+  pendingOutgoingEchoes,
   settleOutgoingEcho
 } from './outgoing-echo'
 import { MatrixPanelSearch, MatrixPanelSearchRow } from './panel-search'
@@ -1149,31 +1147,13 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
       })
       .catch(action.fail)
 
+  // A failed message is always the SDK's own pending event (NOT_SENT): Try now resends that event.
   const retryFailed = async () => {
     if (!action) {
       throw new Error('matrix_unsent_message_changed')
     }
 
-    if (!isOutgoingEcho(message.id)) {
-      await runMatrixCommand({ kind: 'resend', roomId: action.room.id, eventId: message.id })
-
-      return
-    }
-
-    if (!action.composer?.ready) {
-      throw new Error(action.offline ? 'matrix_offline' : MATRIX_ASSISTANT_NOT_READY)
-    }
-
-    retryOutgoingEcho(message.id)
-
-    if (!(await action.composer.send(message.body, { echoId: message.id, reply }))) {
-      // If composer.send dropped this echo because the SDK kept a failed pending event
-      // (`matrix_send_failed_pending`), retry ownership already moved to that SDK bubble.
-      if ($outgoingEchoes.get().some(echo => echo.id === message.id)) {
-        failOutgoingEcho(message.id)
-        throw new Error('matrix_send_failed')
-      }
-    }
+    await runMatrixCommand({ kind: 'resend', roomId: action.room.id, eventId: message.id })
   }
 
   const react = (key: string, reacted: boolean) =>
@@ -1250,15 +1230,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   const retryOwnDisabled = runInPlace ? pending || action?.hermes !== 'ready' || action.listening : !ready
 
   const deleteFailed = message.failed && action && !local
-    ? async () => {
-        if (isOutgoingEcho(message.id)) {
-          dropOutgoingEchoes([message.id])
-
-          return
-        }
-
-        await window.atumMatrix.command({ kind: 'discard', roomId: action.room.id, eventId: message.id })
-      }
+    ? () => window.atumMatrix.command({ kind: 'discard', roomId: action.room.id, eventId: message.id }).then(() => undefined)
     : undefined
 
   // Lines under someone else's message start where the bubble starts, past its avatar.
@@ -2268,7 +2240,6 @@ interface MatrixComposerActions {
   /** Replies go out on this chat's send path: a chat with people, or your assistant's chat on
    * this Mac (its reply reaches the assistant with the quoted message as context). */
   replies: boolean
-  send(body: string, retry?: { echoId: string; reply?: MatrixMessage }): Promise<boolean>
   resend(body: string): void
   edit(body: string): void
   reply(message: MatrixMessage): void
@@ -3424,6 +3395,37 @@ function MatrixComposer({
   const canAttach = !disabled && attachEligible && mode?.kind !== 'edit'
   const canAttachRef = useRef(canAttach)
   canAttachRef.current = canAttach
+  const snapshotRef = useRef(snapshot)
+  snapshotRef.current = snapshot
+  const timedOutSendTxnRef = useRef<{
+    accountUserId: string
+    roomId: string
+    threadRootId?: string
+    body: string
+    replyTo?: string
+    transactionId: string
+  } | null>(null)
+
+  const snapshotHasOwnTransaction = (
+    current: MatrixSnapshot,
+    targetRoomId: string,
+    targetThreadRootId: string | undefined,
+    txnId: string
+  ): boolean => {
+    if (current.roomId !== targetRoomId) {
+      return false
+    }
+
+    if (targetThreadRootId) {
+      const thread = current.threads?.find(entry => entry.root.id === targetThreadRootId)
+
+      if (thread?.replies.some(message => message.own && message.transactionId === txnId)) {
+        return true
+      }
+    }
+
+    return current.messages.some(message => message.own && message.transactionId === txnId)
+  }
 
   // A send that did not go out says what happened, in this chat's terms (chat-error.ts
   // `matrixSendFailure`): an assistant that can't start on this Mac or can't be reached is named,
@@ -3459,7 +3461,7 @@ function MatrixComposer({
   const sendMessage = async (
     body: string,
     staging: readonly StagedAttachment[],
-    { task = true, reply, echoId }: { task?: boolean; reply?: MatrixMessage; echoId?: string } = {}
+    { task = true, reply }: { task?: boolean; reply?: MatrixMessage } = {}
   ): Promise<boolean> => {
     // Files go only where the box takes them now: never to an app recipient, nor the whole room on its way
     // to one. They stay staged for when the conversation takes files again.
@@ -3631,20 +3633,43 @@ function MatrixComposer({
       ...new Set([...humanMentionIds, ...companyAIMentionUserIds(body, companyAI)])
     ]
 
-    const echo = echoId ?? (
-      !threadRootId && attachments.length === 0 && body.trim() && !(task && hasTaskFiles) && (localPath || plainSend)
-        ? addOutgoingEcho(room.id, body, {
-            replyTo: echoReplyTo,
-            ...(echoMentions.length || roomMention
-              ? { mentions: { userIds: echoMentions, room: roomMention } }
-              : {})
-          })
-        : null)
+    // The room's own `send` (a message or a thread reply): one transaction names it from this echo
+    // through the SDK's pending event to the synced row, and the SDK's Try now reuses it.
+    // A Retry after an unresolved host timeout keeps the original transaction ID so the SDK deduplicates.
+    const ordinarySend = plainSend && !localPath && !(room.assistant && !listening)
+    const accountUserId = snapshot.identity?.userId ?? ''
+    const priorTimedOut = timedOutSendTxnRef.current
+    const reuseTimedOutTxn =
+      ordinarySend &&
+      priorTimedOut !== null &&
+      priorTimedOut.accountUserId === accountUserId &&
+      priorTimedOut.roomId === room.id &&
+      priorTimedOut.threadRootId === threadRootId &&
+      priorTimedOut.body === body &&
+      priorTimedOut.replyTo === reply?.id
+    const transactionId = reuseTimedOutTxn ? priorTimedOut.transactionId : `atum-m-${crypto.randomUUID()}`
+    timedOutSendTxnRef.current = null
 
-    // The words went back in the box: the echo goes, so they never show twice.
+    const echo =
+      attachments.length === 0 && body.trim() && !(task && hasTaskFiles) &&
+      (ordinarySend || (!threadRootId && (localPath || plainSend)))
+        ? addOutgoingEcho({
+            accountUserId: snapshot.identity?.userId ?? '',
+            roomId: room.id,
+            ...(threadRootId ? { threadRootId } : {}),
+            ...(ordinarySend ? { transactionId } : {}),
+            body,
+            ...(echoReplyTo ? { replyTo: echoReplyTo } : {}),
+            ...(echoMentions.length || roomMention ? { mentions: { userIds: echoMentions, room: roomMention } } : {})
+          })
+        : null
+
+    // The words went back in the box (before any typed since, never over them): the echo goes, so they never show twice.
     const restore = () => {
-      composer.current?.setText(body)
-      updateDraftText(body)
+      const typed = composer.current?.getState().text ?? ''
+      const words = [body, typed].filter(part => part.trim()).join('\n')
+      composer.current?.setText(words)
+      updateDraftText(words)
 
       if (echo) {
         dropOutgoingEchoes([echo])
@@ -3853,26 +3878,34 @@ function MatrixComposer({
           throw new Error(MATRIX_TOO_MANY_MENTIONS)
         }
 
-        const sent = await runMatrixCommand({
+        await runMatrixCommand({
           kind: 'send',
           roomId: room.id,
           body,
           ...(reply ? { replyTo: reply.id } : {}),
           ...(threadRootId ? { threadRootId } : {}),
           ...(mentions.length ? { mentions } : {}),
-          ...(roomMention ? { roomMention: true } : {})
+          ...(roomMention ? { roomMention: true } : {}),
+          transactionId
         })
-
-        if (echo) {
-          settleOutgoingEcho(echo, typeof sent === 'string' ? { eventId: sent } : {})
-        }
       }
 
+      timedOutSendTxnRef.current = null
       onSent?.()
 
       return true
     } catch (error) {
-      if (matrixSendHasPendingEvent(error)) {
+      // The SDK holds the message: failed, with its own Try now, or still sending after the host stopped
+      // waiting (its echo already gave way to the SDK's pending event, or the snapshot already carries its txn).
+      const sdkOwnsSend =
+        matrixSendHasPendingEvent(error) ||
+        (ordinarySend &&
+          wordsStarted &&
+          matrixSendTimedOut(error) &&
+          ((echo !== null && !$outgoingEchoes.get().some(({ id }) => id === echo)) ||
+            snapshotHasOwnTransaction(snapshotRef.current, room.id, threadRootId, transactionId)))
+
+      if (sdkOwnsSend) {
         if (echo) {
           dropOutgoingEchoes([echo])
         }
@@ -3885,6 +3918,18 @@ function MatrixComposer({
         reportMatrixWindowFailure('chat.send', error, snapshot.state !== 'offline', true)
 
         return false
+      }
+
+      if (ordinarySend && wordsStarted && matrixSendTimedOut(error)) {
+        // Delivery is still unresolved: remember this transaction ID so Retry reuses it instead of sending twice.
+        timedOutSendTxnRef.current = {
+          accountUserId,
+          roomId: room.id,
+          threadRootId,
+          body,
+          replyTo: reply?.id,
+          transactionId
+        }
       }
 
       if (task && hasTaskFiles && taskSendStarted) {
@@ -3902,16 +3947,13 @@ function MatrixComposer({
         return false
       }
 
-      // Preserve user-visible identity, state and recovery behavior across connection changes.
-      // in the box, exactly as it was, and its echo goes; a staged file stays staged (it is
-      // cleared only once it went). A retry from the chat never overwrites another draft: then
-      // its echo stays instead, marked not sent, with its own Retry.
-      if (echoId) {
-        failOutgoingEcho(echoId)
-      } else if (!composer.current?.getState().text.trim()) {
+      // Nothing went out (no SDK pending event holds it): its echo goes and the words go back in the
+      // box; a staged file stays staged (it is cleared only once it went). A retry from the chat,
+      // whose words are still there, never touches another draft.
+      if (task || !composer.current?.getState().text.trim()) {
         restore()
       } else if (echo) {
-        failOutgoingEcho(echo)
+        dropOutgoingEchoes([echo])
       }
 
       // A Founder chat refusal (founder/sdk-founder-chat.ts) and strict device policy refusing
@@ -4208,7 +4250,6 @@ function MatrixComposer({
     bind?.({
       ready,
       replies,
-      send: (body, retry) => sendRef.current(body, [], { task: false, ...retry }),
       resend: body => void sendRef.current(body, [], { task: false }).catch(() => {}),
       edit: body => {
         composer.current?.setText(body)
@@ -5361,26 +5402,33 @@ function MatrixThreadDetail({
   )
 
   const companyNow = useCompanyLineClock(admitted, companyTurns)
+  const outgoing = useStore($outgoingEchoes)
+  const accountUserId = snapshot.identity?.userId ?? ''
 
-  const { messages, workingLine } = useMemo(() => {
+  const { messages, workingLine, goneEchoes } = useMemo(() => {
     if (!root) {
-      return { messages: [], workingLine: undefined }
+      return { messages: [], workingLine: undefined, goneEchoes: [] }
     }
 
     const lineAgents = new Set(companyPresentation ? [companyPresentation.agentUserId] : [])
 
     const visible = matrixHideEndedTransientLines(admitted, lineAgents, { memory: companyTurns, now: companyNow })
+    // Your reply shows the moment you press Send, until the row with its own transaction takes over.
+    const echoes = pendingOutgoingEchoes(replies, outgoing, { accountUserId, roomId: room.id, threadRootId: rootId })
 
     return {
-      messages: threadTranscriptMessages(
-        root,
-        visible.filter(message => !isMatrixTransientLine(message, lineAgents))
-      ),
+      messages: threadTranscriptMessages(root, [
+        ...visible.filter(message => !isMatrixTransientLine(message, lineAgents)),
+        ...echoes.pending
+      ]),
       workingLine: companyPresentation
         ? matrixLiveWorkingLine(visible, lineAgents, companyPresentation.agentUserId)
-        : undefined
+        : undefined,
+      goneEchoes: echoes.gone
     }
-  }, [admitted, companyNow, companyPresentation, companyTurns, root])
+  }, [accountUserId, admitted, companyNow, companyPresentation, companyTurns, outgoing, replies, room.id, root, rootId])
+
+  useEffect(() => dropOutgoingEchoes(goneEchoes), [goneEchoes])
 
   const threadTypingUserIds: string[] = []
 
@@ -6359,16 +6407,18 @@ function Conversation({
       lineAgents
     )
 
-    // Your message shows the moment you press Send, until its local turn or event takes over.
-    const { entries, matched } = mergeOutgoingEchoes(
-      mergeLocalTurns(transcriptMessages, snapshot.localTurns, {
-        human: snapshot.identity?.userId,
-        assistant: snapshot.assistant?.userId
-      }),
-      outgoing,
-      snapshot.roomId ?? '',
-      snapshot.identity?.userId ?? ''
-    )
+    // Your message shows the moment you press Send, until its own transaction, local turn or event takes over.
+    const merged = mergeLocalTurns(transcriptMessages, snapshot.localTurns, {
+      human: snapshot.identity?.userId,
+      assistant: snapshot.assistant?.userId
+    })
+
+    const echoes = pendingOutgoingEchoes(merged.map(({ message }) => message), outgoing, {
+      accountUserId: snapshot.identity?.userId ?? '',
+      roomId: snapshot.roomId ?? ''
+    })
+
+    const entries: MatrixTranscriptEntry[] = [...merged, ...echoes.pending.map(message => ({ message }))]
 
     // A question has its answer in view when a reply names it or carries its turn. A notice
     // (the assistant saying it held a reply) answers nothing: that message can still run.
@@ -6458,7 +6508,7 @@ function Conversation({
       messages: combined,
       latestAnswerId: latest,
       latestOwnId: latestOwn,
-      matchedEchoes: matched,
+      matchedEchoes: echoes.gone,
       workingLine: line,
       // Before the fold: the Work consent card reads the agent's `work_consent_required` notices.
       unfoldedMessages: visible,

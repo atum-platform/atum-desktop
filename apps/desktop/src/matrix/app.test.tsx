@@ -86,6 +86,8 @@ import { runMatrixCommand } from './text-document-actions'
 /** A chat's composer is named for who you write to ("Message Atum"); a thread's keeps the plain prompt. */
 const COMPOSER = /^Message /
 const THREAD_COMPOSER = 'Reply'
+/** An ordinary message's own composer transaction (`MATRIX_COMPOSER_SEND_TXN`). */
+const TXN = expect.stringMatching(/^atum-m-[A-Za-z0-9-]{8,57}$/)
 
 /** The roster's "+" is a menu of what Chat can make (layout r2 §4, owner 2026-11-24); this picks one item. */
 async function chooseFromNewMenu(item: RegExp | string) {
@@ -807,7 +809,8 @@ describe('Team Space threads', () => {
         kind: 'send',
         roomId: '!launch:test',
         body: 'Ship the brief.',
-        threadRootId: '$root'
+        threadRootId: '$root',
+        transactionId: TXN
       })
     )
     await waitFor(() =>
@@ -1868,7 +1871,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.change(composer, { target: { value: 'Hello everyone' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
-      expect(f.bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: room.id, body: 'Hello everyone' })
+      expect(f.bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: room.id, body: 'Hello everyone', transactionId: TXN })
     )
     expect(send).not.toHaveBeenCalled()
 
@@ -1965,7 +1968,8 @@ describe('isolated Matrix composition', () => {
         kind: 'send',
         roomId: room.id,
         body: '@Moon this stays a normal room message',
-        mentions: [bot.user_id]
+        mentions: [bot.user_id],
+        transactionId: TXN
       })
     )
     expect(send).toHaveBeenCalledTimes(appSendCount)
@@ -2003,7 +2007,8 @@ describe('isolated Matrix composition', () => {
         kind: 'send',
         roomId: room.id,
         body: '@Moon and @Andy compare notes',
-        mentions: [bot.user_id, andy.bot!.user_id]
+        mentions: [bot.user_id, andy.bot!.user_id],
+        transactionId: TXN
       })
     )
     expect(send).toHaveBeenCalledTimes(appSendCount)
@@ -2027,7 +2032,8 @@ describe('isolated Matrix composition', () => {
         kind: 'send',
         roomId: room.id,
         body: '@Moon read the attached notes',
-        mentions: [bot.user_id]
+        mentions: [bot.user_id],
+        transactionId: TXN
       })
     )
     expect(send).toHaveBeenCalledTimes(appSendCount)
@@ -2061,7 +2067,8 @@ describe('isolated Matrix composition', () => {
         kind: 'send',
         roomId: room.id,
         body: '@Bea help plan',
-        mentions: [bea.userId]
+        mentions: [bea.userId],
+        transactionId: TXN
       })
     )
     expect(send).toHaveBeenCalledTimes(appSendCount)
@@ -2256,7 +2263,7 @@ describe('isolated Matrix composition', () => {
     const send = screen.getByRole('button', { name: 'Send' })
     await waitFor(() => expect(send.hasAttribute('disabled')).toBe(false))
     fireEvent.click(send)
-    await waitFor(() => expect(f.bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: room.id, body: 'Hello Acme' }))
+    await waitFor(() => expect(f.bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: room.id, body: 'Hello Acme', transactionId: TXN }))
 
     // The catalog, room, and ready flag stay the same when a second provider account replaces the first.
     readyLink = 'second-link'
@@ -2422,7 +2429,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.change(composer, { target: { value: 'Hello Moon' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
-      expect(f.bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: room.id, body: 'Hello Moon' })
+      expect(f.bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: room.id, body: 'Hello Moon', transactionId: TXN })
     )
     expect(legacySend).not.toHaveBeenCalled()
 
@@ -8201,7 +8208,7 @@ describe('isolated Matrix composition', () => {
       fireEvent.change(composer, { target: { value: 'Ambient hello' } })
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       await waitFor(() =>
-        expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!app:test', body: 'Ambient hello' })
+        expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!app:test', body: 'Ambient hello', transactionId: TXN })
       )
       expect(send).not.toHaveBeenCalled()
       fireEvent.click(within(screen.getByRole('group', { name: 'Send to' })).getByRole('button', { name: 'River' }))
@@ -8237,7 +8244,7 @@ describe('isolated Matrix composition', () => {
       })
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       await waitFor(() =>
-        expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!other:test', body: 'New room ambient' })
+        expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!other:test', body: 'New room ambient', transactionId: TXN })
       )
       expect(send).toHaveBeenCalledOnce()
     }
@@ -8388,7 +8395,7 @@ describe('isolated Matrix composition', () => {
 
       fireEvent.change(composer, { target: { value: 'Hello all' } })
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-      await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'send', roomId, body: 'Hello all' }))
+      await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'send', roomId, body: 'Hello all', transactionId: TXN }))
       fireEvent.change(composer, { target: { value: '@Mochi and @Bailey please check' } })
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       await waitFor(() =>
@@ -8396,7 +8403,8 @@ describe('isolated Matrix composition', () => {
           kind: 'send',
           roomId,
           body: '@Mochi and @Bailey please check',
-          mentions: ['@mochi:test', '@bailey:test']
+          mentions: ['@mochi:test', '@bailey:test'],
+          transactionId: TXN
         })
       )
     }
@@ -8443,7 +8451,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.change(composer, { target: { value: 'Hello all' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
-      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!trip:test', body: 'Hello all' })
+      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!trip:test', body: 'Hello all', transactionId: TXN })
     )
     expect(screen.queryByRole('group', { name: 'Send to' })).toBeNull()
     fireEvent.change(composer, { target: { value: '@Bea Plan day two' } })
@@ -8453,7 +8461,8 @@ describe('isolated Matrix composition', () => {
         kind: 'send',
         roomId: '!trip:test',
         body: '@Bea Plan day two',
-        mentions: ['@bea:test']
+        mentions: ['@bea:test'],
+        transactionId: TXN
       })
     )
     expect(bridge.sendAssistant).not.toHaveBeenCalled()
@@ -8608,7 +8617,7 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
-      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!human:test', body: 'Chào Linh' })
+      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!human:test', body: 'Chào Linh', transactionId: TXN })
     )
   })
 
@@ -8645,7 +8654,8 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(bridge.command).toHaveBeenCalledWith({
       kind: 'send',
       roomId: '!notes:test',
-      body: 'Remember the launch checklist'
+      body: 'Remember the launch checklist',
+      transactionId: TXN
     }))
     expect(bridge.sendAssistant).not.toHaveBeenCalled()
     expect(bridge.sendTurn).not.toHaveBeenCalled()
@@ -8675,7 +8685,7 @@ describe('isolated Matrix composition', () => {
       fireEvent.change(composer, { target: { value: 'Keep these words' } })
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       await waitFor(() =>
-        expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!human:test', body: 'Keep these words' })
+        expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!human:test', body: 'Keep these words', transactionId: TXN })
       )
       await waitFor(() => expect((composer as HTMLTextAreaElement).value).toBe('Keep these words'))
       expect(vi.mocked(bridge.command).mock.calls.filter(([command]) => command.kind === 'send')).toHaveLength(1)
@@ -8716,7 +8726,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.change(composer, { target: { value: 'Hi Morgan' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
-      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: human.id, body: 'Hi Morgan' })
+      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: human.id, body: 'Hi Morgan', transactionId: TXN })
     )
     expect(bridge.sendAssistant).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Connect your assistant here' })).toBeNull()
@@ -8735,7 +8745,7 @@ describe('isolated Matrix composition', () => {
     fireEvent.change(composer, { target: { value: 'Listen to this' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
-      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: assistant.id, body: 'Listen to this' })
+      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: assistant.id, body: 'Listen to this', transactionId: TXN })
     )
     expect(bridge.sendAssistant).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: /^Members/ })).toBeNull()
@@ -12178,7 +12188,7 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     fireEvent.change(composer, { target: { value: 'Hello' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
-      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!assistant:test', body: 'Hello' })
+      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: '!assistant:test', body: 'Hello', transactionId: TXN })
     )
     expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
@@ -12684,7 +12694,7 @@ describe("the person's other agents (per-agent runtime plan §2.8)", () => {
     fireEvent.change(composer, { target: { value: 'Hi Morgan' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
-      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: human.id, body: 'Hi Morgan' })
+      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: human.id, body: 'Hi Morgan', transactionId: TXN })
     )
     expect(bridge.sendTurn).not.toHaveBeenCalled()
     expect(bridge.sendAssistant).not.toHaveBeenCalled()
@@ -12762,7 +12772,7 @@ describe("the person's other agents (per-agent runtime plan §2.8)", () => {
     fireEvent.change(composer, { target: { value: 'Hi Morgan' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() =>
-      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: human.id, body: 'Hi Morgan' })
+      expect(bridge.command).toHaveBeenCalledWith({ kind: 'send', roomId: human.id, body: 'Hi Morgan', transactionId: TXN })
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Atum Drive' }))
@@ -13539,7 +13549,7 @@ describe("Home's chat (launch night, second wave)", () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(command).toHaveBeenCalledTimes(2))
     expect(command.mock.calls[0]![0]).toMatchObject({ kind: 'attach', roomId: group.id, name: 'notes.txt' })
-    expect(command.mock.calls[1]![0]).toEqual({ kind: 'send', roomId: group.id, body: 'Here are the notes' })
+    expect(command.mock.calls[1]![0]).toEqual({ kind: 'send', roomId: group.id, body: 'Here are the notes', transactionId: TXN })
     await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
     expect(bridge.sendTurn).not.toHaveBeenCalled()
   })
@@ -13817,7 +13827,7 @@ describe("Home's chat (launch night, second wave)", () => {
     expect(command.mock.calls[1]![0]).toMatchObject({ kind: 'attach', name: 'report.pdf', contentType: 'application/pdf' })
     expect(command.mock.calls[1]![0]).not.toHaveProperty('media')
     expect(command.mock.calls[2]![0]).toMatchObject({ kind: 'attach', name: 'deck.pptx' })
-    expect(command.mock.calls[3]![0]).toEqual({ kind: 'send', roomId: group.id, body: 'From the trip' })
+    expect(command.mock.calls[3]![0]).toEqual({ kind: 'send', roomId: group.id, body: 'From the trip', transactionId: TXN })
     await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
   })
 
@@ -13913,7 +13923,7 @@ describe("Home's chat (launch night, second wave)", () => {
     await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'resend', roomId: group.id, eventId: pendingId }))
 
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'send', roomId: group.id, body: 'Two notes' }))
+    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'send', roomId: group.id, body: 'Two notes', transactionId: TXN }))
     const attaches = command.mock.calls.map(([request]) => request).filter(request => request.kind === 'attach')
     expect(attaches.map(request => (request as { name: string }).name)).toEqual(['one.txt', 'two.txt'])
     expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull()
@@ -14092,7 +14102,7 @@ describe("Home's chat (launch night, second wave)", () => {
 
     fireEvent.click(within(failure()!).getByRole('button', { name: 'Retry' }))
     await waitFor(() =>
-      expect(command).toHaveBeenLastCalledWith({ kind: 'send', roomId: group.id, body: 'Here are the notes' })
+      expect(command).toHaveBeenLastCalledWith({ kind: 'send', roomId: group.id, body: 'Here are the notes', transactionId: TXN })
     )
     expect(command).toHaveBeenCalledWith(expect.objectContaining({ kind: 'attach', name: 'notes.txt' }))
     await waitFor(() => expect(window.document.querySelector('[data-matrix-staged-file]')).toBeNull())
@@ -15775,7 +15785,7 @@ describe("Home's chat (launch night, second wave)", () => {
       fireEvent.change(box(), { target: { value: 'Love it' } })
       fireEvent.click(screen.getByRole('button', { name: 'Send' }))
       await waitFor(() =>
-        expect(command).toHaveBeenCalledWith({ kind: 'send', roomId: group.id, body: 'Love it', replyTo: '$g1' })
+        expect(command).toHaveBeenCalledWith({ kind: 'send', roomId: group.id, body: 'Love it', replyTo: '$g1', transactionId: TXN })
       )
       await waitFor(() => expect(bar()).toBeNull())
 
@@ -15991,37 +16001,316 @@ describe("Home's chat (launch night, second wave)", () => {
       expect(root('$g1').hasAttribute('data-matrix-highlight')).toBe(true)
     })
 
-    it('shows your message to people the moment you press Send, then the Matrix copy in its place', async () => {
+    /** The transcript's rows holding these words (never the message box). */
+    const rows = (words: string) =>
+      [...window.document.querySelectorAll<HTMLElement>('[data-matrix-message-id]')].filter(found =>
+        found.textContent?.includes(words)
+      )
+
+    const ids = (words: string) => rows(words).map(found => found.dataset.matrixMessageId)
+
+    const sends = (command: ReturnType<typeof vi.fn<MatrixUiBridge['command']>>) =>
+      command.mock.calls.map(([input]) => input).filter(input => input.kind === 'send') as Extract<
+        Parameters<MatrixUiBridge['command']>[0],
+        { kind: 'send' }
+      >[]
+
+    const hi = message('$g1', { own: false, sender: linh.userId, body: 'Hi' })
+
+    const typeAndSend = (words: string, name: string | RegExp = COMPOSER, scope: HTMLElement = window.document.body) => {
+      fireEvent.change(within(scope).getByRole('textbox', { name }), { target: { value: words } })
+      fireEvent.click(within(scope).getByRole('button', { name: 'Send' }))
+    }
+
+    it('shows your message to people the moment you press Send, then the Matrix copy with its transaction in its place', async () => {
       let sent!: (eventId: string) => void
 
       const command = vi.fn<MatrixUiBridge['command']>(async input =>
         input.kind === 'send' ? new Promise(resolve => (sent = resolve)) : null
       )
 
-      const { emit } = await openChat(
-        groupChat([message('$g1', { own: false, sender: linh.userId, body: 'Hi' })]),
-        command
-      )
+      const { emit } = await openChat(groupChat([hi]), command)
 
-      const bubbles = () =>
-        [...window.document.querySelectorAll<HTMLElement>('[data-matrix-message-id]')].filter(found =>
-          found.textContent?.includes('See you at 8')
-        )
+      typeAndSend('See you at 8')
+      await waitFor(() => expect(rows('See you at 8')).toHaveLength(1))
+      expect(rows('See you at 8')[0]!.dataset.matrixMessageId).toMatch(/^echo-/)
+      expect(within(rows('See you at 8')[0]!).getByRole('status', { name: 'Sending' })).toBeTruthy()
+      const [request] = sends(command)
+      expect(request).toEqual({
+        kind: 'send', roomId: group.id, body: 'See you at 8', transactionId: expect.stringMatching(/^atum-m-[A-Za-z0-9-]{8,57}$/)
+      })
 
-      fireEvent.change(screen.getByRole('textbox', { name: COMPOSER }), { target: { value: 'See you at 8' } })
-      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-      await waitFor(() => expect(bubbles()).toHaveLength(1))
-      expect(bubbles()[0]!.dataset.matrixMessageId).toMatch(/^echo-/)
-      expect(within(bubbles()[0]!).getByRole('status', { name: 'Sending' })).toBeTruthy()
-
-      emit(
-        groupChat([
-          message('$g1', { own: false, sender: linh.userId, body: 'Hi' }),
-          message('$mine', { body: 'See you at 8', timestamp: Date.now(), sent: true })
-        ])
-      )
+      emit(groupChat([hi, message('$mine', { body: 'See you at 8', timestamp: Date.now(), sent: true, transactionId: request!.transactionId })]))
+      await waitFor(() => expect(ids('See you at 8')).toEqual(['$mine']))
       await act(async () => sent('$mine'))
-      await waitFor(() => expect(bubbles().map(found => found.dataset.matrixMessageId)).toEqual(['$mine']))
+      expect(ids('See you at 8')).toEqual(['$mine'])
+    })
+
+    it('never pairs two identical messages by their words: each waits for its own transaction, with no ghost', async () => {
+      let count = 0
+      const command = vi.fn<MatrixUiBridge['command']>(async input => (input.kind === 'send' ? `$sent-${++count}` : null))
+      const { emit } = await openChat(groupChat([hi]), command)
+
+      typeAndSend('ok')
+      await waitFor(() => expect(sends(command)).toHaveLength(1))
+      await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: COMPOSER }).value).toBe(''))
+      typeAndSend('ok')
+      await waitFor(() => expect(sends(command)).toHaveLength(2))
+      const [first, second] = sends(command).map(input => input.transactionId!)
+      expect(first).not.toBe(second)
+      await waitFor(() => expect(ids('ok')).toEqual([expect.stringMatching(/^echo-/), expect.stringMatching(/^echo-/)]))
+
+      // An older "ok" and the first send's own row: only the first echo gives way.
+      const older = message('$older', { body: 'ok', timestamp: 1, sent: true })
+      emit(groupChat([hi, older, message('~one', { body: 'ok', timestamp: Date.now() + 20, pending: true, transactionId: first })]))
+      // (Rows sort by time: the older "ok", the waiting second echo, then the first send's row.)
+      await waitFor(() => expect(ids('ok')).toEqual(['$older', expect.stringMatching(/^echo-/), '~one']))
+
+      emit(groupChat([
+        hi, older,
+        message('$one', { body: 'ok', timestamp: Date.now() + 20, sent: true, transactionId: first }),
+        message('$two', { body: 'ok', timestamp: Date.now() + 30, sent: true, transactionId: second })
+      ]))
+      await waitFor(() => expect(ids('ok')).toEqual(['$older', '$one', '$two']))
+    })
+
+    it('lets a slow send the host stopped waiting for follow the SDK pending event: no second copy, one Try now that resends it', async () => {
+      const pendingId = '~!group:test:slow'
+      let emit!: (snapshot: MatrixSnapshot) => void
+      let transactionId = ''
+
+      const command = vi.fn<MatrixUiBridge['command']>(async input => {
+        if (input.kind === 'send') {
+          transactionId = input.transactionId!
+          // The SDK made its pending event and is still sending it when the host gives up waiting.
+          emit(groupChat([hi, message(pendingId, { body: 'Slow one', timestamp: Date.now(), pending: true, transactionId })]))
+          await new Promise(resolve => setTimeout(resolve, 0))
+          throw new Error("Error invoking remote method 'matrix:ui': Error: matrix_operation_timeout")
+        }
+
+        if (input.kind === 'resend') {
+          emit(groupChat([hi, message('$slow', { body: 'Slow one', sent: true, transactionId })]))
+
+          return '$slow'
+        }
+
+        return null
+      })
+
+      const chat = await openChat(groupChat([hi]), command)
+      emit = chat.emit
+      const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: COMPOSER })
+
+      typeAndSend('Slow one')
+      await waitFor(() => expect(sends(command)).toHaveLength(1))
+      await waitFor(() => expect(ids('Slow one')).toEqual([pendingId]))
+      // Not a failure verdict: the words stay out of the box, and no failed copy of ours appears.
+      expect(box.value).toBe('')
+      expect(window.document.querySelector('[data-matrix-failure]')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Try now' })).toBeNull()
+
+      // The SDK later gives up on it: its own NOT_SENT row is the one failed message, with the one Try now.
+      emit(groupChat([hi, message(pendingId, { body: 'Slow one', timestamp: Date.now(), failed: true, transactionId })]))
+      fireEvent.click(await screen.findByRole('button', { name: 'Try now' }))
+      await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'resend', roomId: group.id, eventId: pendingId }))
+      await waitFor(() => expect(ids('Slow one')).toEqual(['$slow']))
+      expect(sends(command)).toHaveLength(1)
+      expect(box.value).toBe('')
+    })
+
+    it.each(['matrix_operation_failed', 'matrix_operation_timeout'])(
+      'drops the echo and gives the words back when %s comes before any SDK pending event',
+      async code => {
+        const command = vi.fn<MatrixUiBridge['command']>(async input => {
+          if (input.kind === 'send') {
+            throw new Error(`Error invoking remote method 'matrix:ui': Error: ${code}`)
+          }
+
+          return null
+        })
+
+        await openChat(groupChat([hi]), command)
+        const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: COMPOSER })
+
+        typeAndSend('Keep my words')
+        await waitFor(() => expect(window.document.querySelector('[data-matrix-failure]')).not.toBeNull())
+        await waitFor(() => expect(box.value).toBe('Keep my words'))
+        expect(rows('Keep my words')).toHaveLength(0)
+        expect(screen.queryByRole('button', { name: 'Try now' })).toBeNull()
+      }
+    )
+
+    it('reuses the original transactionId when retrying a timed-out send whose snapshot arrived late', async () => {
+      const command = vi.fn<MatrixUiBridge['command']>()
+      let emit!: (snapshot: MatrixSnapshot) => void
+      let rejectFirst!: (error: Error) => void
+      const words = 'Late but delivered'
+      const delivered: MatrixSnapshot['messages'] = [hi]
+
+      command.mockImplementation(async input => {
+        if (input.kind !== 'send') {
+          return null
+        }
+
+        if (sends(command).length === 1) {
+          await new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject
+          })
+        }
+
+        // Deduplicate by transactionId the way Matrix SDK does on retry.
+        const existing = delivered.find(item => item.own && item.transactionId === input.transactionId)
+
+        if (existing) {
+          return existing.id
+        }
+
+        const id = `$late-${sends(command).length}`
+        delivered.push(message(id, { body: words, sent: true, transactionId: input.transactionId }))
+        emit(groupChat([...delivered]))
+
+        return id
+      })
+
+      const chat = await openChat(groupChat([hi]), command)
+      emit = chat.emit
+      const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: COMPOSER })
+
+      typeAndSend(words)
+      await waitFor(() => expect(sends(command)).toHaveLength(1))
+      const first = sends(command)[0]!
+
+      // Host timeout rejects before any SDK snapshot arrives: draft restores with Retry, keeping first.transactionId.
+      await act(async () => rejectFirst(new Error("Error invoking remote method 'matrix:ui': Error: matrix_operation_timeout")))
+      await waitFor(() => expect(box.value).toBe(words))
+
+      // The original send delivers after the host timeout.
+      delivered.push(message('$late-1', { body: words, sent: true, transactionId: first.transactionId }))
+      emit(groupChat([...delivered]))
+      await waitFor(() => expect(ids(words)).toEqual(['$late-1']))
+
+      // Clicking Retry must reuse first.transactionId so the SDK deduplicates instead of sending a second copy.
+      const failure = window.document.querySelector<HTMLElement>('[data-matrix-failure]')!
+      fireEvent.click(within(failure).getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(sends(command)).toHaveLength(2))
+      expect(sends(command)[1]!.transactionId).toBe(first.transactionId)
+      expect(ids(words)).toEqual(['$late-1'])
+    })
+
+    it('keeps a staged-file send in SDK hands on host timeout when the snapshot already holds its transaction, and reuses the transactionId if late', async () => {
+      const command = vi.fn<MatrixUiBridge['command']>()
+      let emit!: (snapshot: MatrixSnapshot) => void
+      let rejectSend!: (error: Error) => void
+      const words = 'Notes with attachment'
+
+      command.mockImplementation(async input => {
+        if (input.kind === 'attach') {
+          return '$file'
+        }
+
+        if (input.kind !== 'send') {
+          return null
+        }
+
+        if (sends(command).length === 1) {
+          await new Promise<void>((_resolve, reject) => {
+            rejectSend = reject
+          })
+        }
+
+        return '$sent-after-file'
+      })
+
+      const chat = await openChat(groupChat([hi]), command)
+      emit = chat.emit
+      const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: COMPOSER })
+
+      const attach = () => {
+        const file = new File(['notes'], 'notes.txt')
+        Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode('notes').buffer })
+        fireEvent.change(screen.getByLabelText('Attach file (up to 20 MB)'), { target: { files: [file] } })
+      }
+
+      // Case 1: SDK pending row is already in snapshot when host timeout fires -> no draft restore, no Retry banner.
+      attach()
+      typeAndSend(words)
+      await waitFor(() => expect(sends(command)).toHaveLength(1))
+      const first = sends(command)[0]!
+      emit(groupChat([hi, message('~sdk-owned', { body: words, pending: true, transactionId: first.transactionId })]))
+      await waitFor(() => expect(ids(words)).toEqual(['~sdk-owned']))
+
+      await act(async () => rejectSend(new Error("Error invoking remote method 'matrix:ui': Error: matrix_operation_timeout")))
+      expect(box.value).toBe('')
+      expect(window.document.querySelector('[data-matrix-failure]')).toBeNull()
+
+      // Case 2: staged-file send times out before snapshot arrives -> Retry reuses the exact transactionId.
+      command.mockClear()
+      let rejectLate!: (error: Error) => void
+      command.mockImplementation(async input => {
+        if (input.kind === 'attach') {
+          return '$file-2'
+        }
+
+        if (input.kind !== 'send') {
+          return null
+        }
+
+        if (sends(command).length === 1) {
+          await new Promise<void>((_resolve, reject) => {
+            rejectLate = reject
+          })
+        }
+
+        return '$sent-late-2'
+      })
+
+      attach()
+      typeAndSend('Second file caption')
+      await waitFor(() => expect(sends(command)).toHaveLength(1))
+      const second = sends(command)[0]!
+      await act(async () => rejectLate(new Error("Error invoking remote method 'matrix:ui': Error: matrix_operation_timeout")))
+      await waitFor(() => expect(box.value).toBe('Second file caption'))
+
+      const failure = window.document.querySelector<HTMLElement>('[data-matrix-failure]')!
+      fireEvent.click(within(failure).getByRole('button', { name: 'Retry' }))
+      await waitFor(() => expect(sends(command)).toHaveLength(2))
+      expect(sends(command)[1]!.transactionId).toBe(second.transactionId)
+    })
+
+    it('shows a thread reply at once and lets its own transaction row take its place', async () => {
+      const decision = message('$decision', { body: 'Keep the launch plan' })
+
+      const reply = message('$response', {
+        own: false, sender: linh.userId, body: 'One change to the plan', thread: true, threadRootId: '$decision'
+      })
+
+      const thread = (replies: MatrixSnapshot['messages']) => [{
+        root: decision, replies, participantIds: [decision.sender, linh.userId], replyCount: replies.length,
+        lastActivityAt: Date.now(), unread: false, highlights: 0, followed: false
+      }]
+
+      const command = vi.fn<MatrixUiBridge['command']>(async input => (input.kind === 'send' ? new Promise(() => {}) : null))
+      const { emit } = await openChat(groupChat([decision], { threads: thread([reply]) }), command)
+
+      fireEvent.click(within(root('$decision')).getByRole('button', { name: /^1 reply, Last reply / }))
+      const panel = await screen.findByRole('complementary', { name: 'Threads' })
+      typeAndSend('Agreed', THREAD_COMPOSER, panel)
+
+      await waitFor(() => expect(sends(command)).toHaveLength(1))
+      const [request] = sends(command)
+      expect(request).toMatchObject({ roomId: group.id, body: 'Agreed', threadRootId: '$decision' })
+      const transcript = () => panel.querySelector<HTMLElement>('[data-matrix-thread-transcript]')!
+      await waitFor(() => expect(within(transcript()).getByText('Agreed').closest<HTMLElement>('[data-matrix-message-id]')!
+        .dataset.matrixMessageId).toMatch(/^echo-/))
+      // Never in the channel's own transcript.
+      expect(rows('Agreed').filter(found => !found.closest('[data-matrix-thread-transcript]'))).toHaveLength(0)
+
+      const mine = message('~reply', {
+        body: 'Agreed', thread: true, threadRootId: '$decision', pending: true, timestamp: Date.now(), transactionId: request!.transactionId
+      })
+
+      emit(groupChat([decision], { threads: thread([reply, mine]) }))
+      await waitFor(() => expect(ids('Agreed')).toEqual(['~reply']))
     })
 
     it("says who is typing in a chat with people and tells them while you type, never in your assistant's chat", async () => {
@@ -17006,7 +17295,8 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(command).toHaveBeenCalledWith({
-      kind: 'send', roomId: '!launch:test', body: 'Ask @Chief of Staff ', mentions: [COS]
+      kind: 'send', roomId: '!launch:test', body: 'Ask @Chief of Staff ', mentions: [COS],
+      transactionId: TXN
     }))
     await waitFor(() => expect(
       [...view.container.querySelectorAll<HTMLElement>('[data-matrix-mention-pill]')]
@@ -17745,7 +18035,8 @@ describe('Company AI honesty and Turn into task in a company channel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
 
     await waitFor(() => expect(command).toHaveBeenCalledWith({
-      kind: 'send', roomId: PRIVATE_ROOM, body: 'Please help with the launch plan'
+      kind: 'send', roomId: PRIVATE_ROOM, body: 'Please help with the launch plan',
+      transactionId: TXN
     }))
     expect(bridge.sendAssistant).not.toHaveBeenCalled()
     // The ordinary send names the Chief of Staff: the SDK's own recipient rule on this very room.

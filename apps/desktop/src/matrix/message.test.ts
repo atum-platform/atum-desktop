@@ -1359,3 +1359,102 @@ it('filters leaked Work learning protocol events while keeping ask_my_agent ques
   expect(answer).toMatchObject({ body: 'Our Q3 target is 10k.' })
   expect(answer?.askedFromWork).toBeUndefined()
 })
+
+it('surfaces bounded transactionId for own pending, delivered, synced, and redacted events only', () => {
+  const txnId = 'atum-m-01234567-89ab-4cde-8f01-23456789abcd'
+
+  // Absent when neither getTxnId() nor unsigned.transaction_id is present.
+  expect(matrixMessage(event({ msgtype: 'm.text', body: 'Plain' }), '@owner:test', new Set())).not.toHaveProperty(
+    'transactionId'
+  )
+
+  // Own pending + SENT events surface event.getTxnId().
+  for (const status of [
+    EventStatus.ENCRYPTING,
+    EventStatus.QUEUED,
+    EventStatus.SENDING,
+    EventStatus.NOT_SENT,
+    EventStatus.SENT
+  ]) {
+    const local = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: '!room:test',
+      event_id: status === EventStatus.SENT ? '$sent-1' : `~!room:test:${txnId}`,
+      sender: '@owner:test',
+      origin_server_ts: 1,
+      content: { msgtype: 'm.text', body: 'Pending' }
+    })
+    local.setTxnId(txnId)
+    local.setStatus(status)
+
+    expect(matrixMessage(local, '@owner:test', new Set())).toMatchObject({ transactionId: txnId })
+  }
+
+  // Own synced event surfaces unsigned.transaction_id.
+  const synced = new MatrixEvent({
+    type: EventType.RoomMessage,
+    room_id: '!room:test',
+    event_id: '$synced-1',
+    sender: '@owner:test',
+    origin_server_ts: 2,
+    content: { msgtype: 'm.text', body: 'Delivered' },
+    unsigned: { transaction_id: txnId }
+  })
+  expect(matrixMessage(synced, '@owner:test', new Set())).toMatchObject({
+    id: '$synced-1',
+    sent: true,
+    transactionId: txnId
+  })
+
+  // Own redacted event preserves transactionId so a placeholder still clears.
+  const redacted = new MatrixEvent({
+    type: EventType.RoomMessage,
+    room_id: '!room:test',
+    event_id: '$redacted-1',
+    sender: '@owner:test',
+    origin_server_ts: 3,
+    content: {},
+    unsigned: {
+      transaction_id: txnId,
+      redacted_because: {
+        event_id: '$r',
+        sender: '@owner:test',
+        type: EventType.RoomRedaction,
+        content: {},
+        origin_server_ts: 4,
+        unsigned: {}
+      }
+    }
+  })
+  expect(matrixMessage(redacted, '@owner:test', new Set())).toMatchObject({
+    id: '$redacted-1',
+    redacted: true,
+    transactionId: txnId
+  })
+
+  // Foreign sender never surfaces transactionId, even when unsigned.transaction_id is populated.
+  const foreign = new MatrixEvent({
+    type: EventType.RoomMessage,
+    room_id: '!room:test',
+    event_id: '$foreign-1',
+    sender: '@someone-else:test',
+    origin_server_ts: 4,
+    content: { msgtype: 'm.text', body: 'Spoof' },
+    unsigned: { transaction_id: txnId }
+  })
+  expect(matrixMessage(foreign, '@owner:test', new Set())).not.toHaveProperty('transactionId')
+
+  // Malformed or oversized transaction_id strings are dropped rather than leaked.
+  for (const bad of ['', 'has space', 'line\nbreak', 'x'.repeat(193), 'bad/slash']) {
+    const malformed = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: '!room:test',
+      event_id: '$malformed',
+      sender: '@owner:test',
+      origin_server_ts: 5,
+      content: { msgtype: 'm.text', body: 'Bad txn' },
+      unsigned: { transaction_id: bad }
+    })
+    expect(matrixMessage(malformed, '@owner:test', new Set())).not.toHaveProperty('transactionId')
+  }
+})

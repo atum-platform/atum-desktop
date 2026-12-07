@@ -464,6 +464,10 @@ export interface MatrixMessage {
   /** Your own message the server has (its event ID, nothing still sending): the one tick
    * "Sent". Display only; never a delivery or read claim. */
   sent?: true
+  /** Bounded Matrix transaction ID for your own message (`event.getTxnId()` or
+   * `unsigned.transaction_id`, sanitized by `MATRIX_EVENT_TXN_ID`). Present for own pending and
+   * delivered/synced events when available; never populated for other senders. */
+  transactionId?: string
   attachment: boolean
   rich?: MatrixRichMessage
   /** Strict company-Drive reference; display/routing hint only, native re-reads the event. */
@@ -1735,6 +1739,9 @@ export type MatrixCommand =
       threadRootId?: string
       mentions?: string[]
       roomMention?: boolean
+      /** Caller-generated composer transaction ID (`MATRIX_COMPOSER_SEND_TXN`) for end-to-end
+       * echo identity across pending, resend, and synced snapshots. */
+      transactionId?: string
     }
   /** Re-send the source event's visible content into one target room, with no source relation. */
   | { kind: 'forward'; roomId: string; eventId: string; toRoomId: string; dialogNonce: string }
@@ -2693,6 +2700,21 @@ export const MATRIX_MAX_TURN_INPUTS = 10
  * a random ID. Every attempt to send it reuses it, so the SDK and Synapse see one message. The prefix
  * is the renderer's own: main's fixed transactions (`atum-f-`, `atum-cf-`) can never be named. */
 export const MATRIX_COMPOSER_ATTACH_TXN = /^atum-a-[A-Za-z0-9-]{8,57}$/
+/** The transaction ID an ordinary chat message keeps from Send until the server echoes it: `atum-m-`
+ * and a random ID (e.g. `atum-m-${crypto.randomUUID()}`). The prefix is the renderer's own: main's
+ * fixed transactions (`atum-q-`, `atum-f-`, `atum-cf-`, etc.) can never be named over IPC. */
+export const MATRIX_COMPOSER_SEND_TXN = /^atum-m-[A-Za-z0-9-]{8,57}$/
+/** Safe bounded shape for any Matrix event transaction ID surfaced on `MatrixMessage.transactionId`
+ * (covers composer `atum-m-`/`atum-a-`, SDK `m<ts>.<n>`, and main's deterministic IDs). */
+export const MATRIX_EVENT_TXN_ID = /^[A-Za-z0-9._:-]{1,192}$/
+
+export function isMatrixComposerSendTransactionId(value: unknown): value is string {
+  return typeof value === 'string' && MATRIX_COMPOSER_SEND_TXN.test(value)
+}
+
+export function sanitizeMatrixEventTransactionId(value: unknown): string | undefined {
+  return typeof value === 'string' && MATRIX_EVENT_TXN_ID.test(value) ? value : undefined
+}
 /** How long one media download may take: room for a file of MATRIX_MAX_FILE_BYTES on a slow link. */
 export const MATRIX_MEDIA_TIMEOUT_MS = 60_000
 /** The longest name a person can give a chat of theirs (`chatTitle`). */
