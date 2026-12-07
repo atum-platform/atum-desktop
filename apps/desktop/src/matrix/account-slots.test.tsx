@@ -81,6 +81,39 @@ describe('the account menu', () => {
     expect(onOpenProtons).not.toHaveBeenCalled()
   })
 
+  it('wears the app menu recipe, not its own glass, type or row padding (REQ-RAIL-AVATAR-POPOVER-POLISH-01)', () => {
+    wrap(
+      <MatrixRailAccount
+        balance={wallet}
+        fail={() => {}}
+        onOpenChange={() => {}}
+        onOpenSettings={() => {}}
+        onTopUp={() => {}}
+        open
+        snapshot={scenarioSnapshot('chat')}
+      />
+    )
+
+    const menu = screen.getByRole('menu')
+
+    // Only the width is its own; radius, padding and material come from the shared recipe.
+    for (const name of ['atum-account-menu', 'rounded-xl', 'p-1.5']) {
+      expect(menu.classList.contains(name)).toBe(false)
+    }
+
+    expect(menu.classList.contains('w-64')).toBe(true)
+
+    // Rows are the stock item, as in every other menu: no bespoke size or inset.
+    for (const item of within(menu).getAllByRole('menuitem')) {
+      expect(item.className).not.toMatch(/text-\[13px\]|px-2\.5|py-1\.5|gap-2\.5/u)
+    }
+
+    // The signed-in face is the Kit's own 28px circle: no size or radius of its own.
+    const face = menu.querySelector('[data-matrix-account-identity]')!.firstElementChild!
+    expect(face.classList.contains('ak-avatar')).toBe(true)
+    expect(face.className).not.toMatch(/size-|rounded-/u)
+  })
+
   it('has neither while their providers are missing', () => {
     wrap(
       <MatrixRailAccount

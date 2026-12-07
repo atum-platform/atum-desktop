@@ -256,6 +256,26 @@ describe('Atum shell — continuous chrome and destination rail', () => {
     expect(account).not.toContain('atum-rail-account-dot')
     expect(styles).not.toContain('.atum-rail-account-dot')
   })
+
+  it('gives the rail account menu the shared menu recipe, with a top-up pill that survives it', () => {
+    // The old private glass sheet lost to the T3 overlay recipe and left a half-styled menu.
+    expect(styles).not.toContain('.atum-account-menu')
+    // The pill must out-specify the T3 row rule, or the row's radius, height and size square it off.
+    expect(styles).toContain("body:has(.atum-shell) .atum-account-topup[data-slot='dropdown-menu-item'] {")
+    expect(styles.indexOf('.atum-account-topup')).toBeGreaterThan(
+      styles.indexOf("body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item']")
+    )
+
+    // Menu rows omit the 3px ring in standard themes (highlight fill + subtle inset edge carry the cue
+    // without a thick ring on hover), and restore the Kit focus outline under forced-colors and
+    // prefers-contrast: more so keyboard focus stays unmistakable everywhere.
+    expect(styles).toMatch(
+      /body:has\(\.atum-shell\) :is\(\[data-slot='dropdown-menu-item'\][^{]*\):focus-visible \{\n {2}outline: none;/u
+    )
+    expect(styles).toMatch(
+      /@media \(forced-colors: active\), \(prefers-contrast: more\) \{\n {2}body:has\(\.atum-shell\) :is\(\[data-slot='dropdown-menu-item'[^{]*\):is\(:focus-visible, \[data-highlighted\]\) \{\n {4}outline: 2px solid var\(--ak-focus\);/u
+    )
+  })
 })
 
 describe('Atum conversation surfaces — presentation, never wire data', () => {

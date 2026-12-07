@@ -5248,16 +5248,6 @@ body:has(.atum-shell) .notice-band:focus-visible {
   );
 }
 
-/* Menus off the rail are sheets of glass, not the chat's compact popovers. */
-.atum-account-menu {
-  border-color: transparent;
-  border-radius: 0.875rem;
-  background: var(--atum-glass-strong);
-  box-shadow: var(--atum-glass-edge), var(--atum-sheet-shadow);
-  -webkit-backdrop-filter: var(--atum-sheet-blur);
-  backdrop-filter: var(--atum-sheet-blur);
-}
-
 /* ── The launch (Matrix shell): the approved welcome motion on every start ──────────
    "Atum welcome motion" design artifact. Nun, the eclipse, one electron per launch
    check, and under it the stream of what the app is doing. Always night. The hero is
@@ -7565,22 +7555,6 @@ body:has(.atum-shell) [data-slot='dialog-content'] .atum-store-action[data-slot=
   color: var(--atum-ink);
 }
 
-/* The account menu's Protons row: a trailing top-up pill beside the balance. */
-.atum-account-topup[data-slot='dropdown-menu-item'] {
-  flex-shrink: 0;
-  padding: 0.25rem 0.625rem;
-  border-radius: 999px;
-  background: var(--atum-sunk);
-  color: var(--atum-ink);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.atum-account-topup[data-slot='dropdown-menu-item']:is(:focus, [data-highlighted]) {
-  background: var(--atum-ink);
-  color: var(--atum-on-accent);
-}
-
 /* Settings: System Settings' shape in the window's glass — a sidebar of panes, grouped
    rows. The layer stays mounted while closed; [hidden] removes it from layout. */
 .atum-settings-layer {
@@ -9372,6 +9346,19 @@ body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-
   background: var(--app-theme-accent-surface);
   color: var(--app-theme-accent-surface-foreground);
 }
+/* Pointer-hovered rows show the quiet highlight fill with no outer halo; keyboard-focused rows
+   (:focus-visible) add a >= 4:1 inset indicator in light/dark themes and restore the Kit focus
+   outline under forced-colors and prefers-contrast: more so keyboard focus is always unmistakable. */
+body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item'], [data-slot='dropdown-menu-sub-trigger'], [data-slot='context-menu-sub-trigger'], [data-slot='dropdown-menu-checkbox-item'], [data-slot='dropdown-menu-radio-item']):focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--app-theme-text) 55%, transparent);
+}
+@media (forced-colors: active), (prefers-contrast: more) {
+  body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item'], [data-slot='dropdown-menu-sub-trigger'], [data-slot='context-menu-sub-trigger'], [data-slot='dropdown-menu-checkbox-item'], [data-slot='dropdown-menu-radio-item']):is(:focus-visible, [data-highlighted]) {
+    outline: 2px solid var(--ak-focus);
+    outline-offset: -2px;
+  }
+}
 body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item'])[data-variant='destructive'] {
   color: var(--app-theme-error-foreground);
 }
@@ -9386,6 +9373,26 @@ body:has(.atum-shell) :is([data-slot='dropdown-menu-label'], [data-slot='context
 }
 body:has(.atum-shell) :is([data-slot='dropdown-menu-separator'], [data-slot='context-menu-separator']) {
   background: var(--app-theme-border);
+}
+
+/* The account menu's Protons row ends in a top-up pill: a small secondary control on the
+   T3 tokens, inked when highlighted. It is a menu item, so it is named after the row recipe
+   above, at a higher specificity, or that recipe would square and enlarge it. */
+body:has(.atum-shell) .atum-account-topup[data-slot='dropdown-menu-item'] {
+  flex-shrink: 0;
+  min-height: 0;
+  margin-inline-end: 0.25rem;
+  padding: 0.1875rem 0.625rem;
+  border-radius: 999px;
+  background: var(--app-theme-secondary);
+  color: var(--app-theme-secondary-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+body:has(.atum-shell) .atum-account-topup[data-slot='dropdown-menu-item']:is(:focus, [data-highlighted]) {
+  background: var(--app-theme-accent);
+  color: var(--app-theme-accent-foreground);
 }
 
 /* DialogPopup: dialog-glass (the canvas at the glass opacity), rounded-2xl (16px), 1px edge; p-6 (24px). */
