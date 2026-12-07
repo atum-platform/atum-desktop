@@ -169,8 +169,8 @@ export function SidebarUpdatePill({ state, locale, busy, bridge, openReleaseHist
   }
 
   // Closing the dialog during the countdown is "Later": nothing restarts behind a closed dialog.
+  // Once a restart is already in flight, dismissing the dialog still leaves the rail pill spinning.
   const close = () => {
-    if (restarting) {return}
     setDeadline(null)
     setConfirming(false)
   }
