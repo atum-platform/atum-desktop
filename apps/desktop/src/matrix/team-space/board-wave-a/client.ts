@@ -51,18 +51,43 @@ export function waveAClient(companyId: string): WaveAClient {
 }
 
 /**
- * What a grouped read last said about the route, per company: `on` serves Wave A, `off` keeps the old board.
- * Remembered for the session so switching tabs never flashes the wrong board; every mount re-probes quietly.
+ * What a grouped read last said about the route, per account and company (the workspace's company scope):
+ * `on` serves Wave A, `off` keeps the old board. Remembered for the session so switching tabs never flashes
+ * the wrong board; every mount re-probes quietly. Another account on the same company never inherits it.
  */
 export type WaveAAvailability = 'on' | 'off'
 export const $waveAAvailability = atom<Readonly<Record<string, WaveAAvailability>>>({})
 
-export function rememberWaveAAvailability(companyId: string, value: WaveAAvailability): void {
+export function rememberWaveAAvailability(scope: string, value: WaveAAvailability): void {
   const current = $waveAAvailability.get()
 
-  if (current[companyId] !== value) {
-    $waveAAvailability.set({ ...current, [companyId]: value })
+  if (current[scope] !== value) {
+    $waveAAvailability.set({ ...current, [scope]: value })
   }
+}
+
+/**
+ * Card answers carry no read time, and approval decisions leave `card.revision` unchanged, so revision alone
+ * cannot tell a fresher answer from a stale one. Every card read is stamped with the order it was issued in;
+ * of two answers at the same revision, the later-issued one wins.
+ */
+let fetchSequence = 0
+const cardTokens = new WeakMap<object, number>()
+
+export function nextWaveAFetchToken(): number {
+  fetchSequence += 1
+
+  return fetchSequence
+}
+
+export function stampWaveACards<T extends object>(cards: readonly T[], token: number): void {
+  for (const card of cards) {
+    cardTokens.set(card, token)
+  }
+}
+
+export function waveACardToken(card: object): number {
+  return cardTokens.get(card) ?? 0
 }
 
 export function newRequestId(): string {

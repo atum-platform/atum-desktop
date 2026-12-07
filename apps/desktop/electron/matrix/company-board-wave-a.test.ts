@@ -89,6 +89,41 @@ describe('Teamspace Wave A transport', () => {
     const down = await requestTeamSpaceBoardWaveA(native, companyId, { operation: 'list' }).catch(error => error)
     expect(teamSpaceBoardWaveAFailure(down)).toEqual({ ok: false, error: 'unavailable' })
   })
+
+  it('keeps a 404 with an oversized HTML body as missing, so the old board still takes over', async () => {
+    const html = `<!doctype html><html><body>${'Not found. '.repeat(500)}</body></html>`
+    expect(html.length).toBeGreaterThan(5_000)
+
+    // With a declared length (the bounded reader refuses it up front) and without one (it refuses mid-stream).
+    for (const headers of [{ 'content-type': 'text/html', 'content-length': String(html.length) }, { 'content-type': 'text/html' }]) {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(html, { status: 404, headers })))
+      const off = await requestTeamSpaceBoardWaveA(native, companyId, { operation: 'list' }).catch(error => error)
+      expect(teamSpaceBoardWaveAFailure(off)).toEqual({ ok: false, error: 'missing' })
+    }
+  })
+
+  it('reads a conforming page above 2 MiB (five cards with large approval payloads)', async () => {
+    const approvals = Array.from({ length: 30 }, (_, index) => ({
+      id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+      kind: 'workspace_tools', summary: 'Run the tools', payloadDigest: 'a'.repeat(64),
+      payload: { agentId: cardId, category: 'research', note: 'x'.repeat(15_000) },
+      state: 'pending', requiredTier: 'owner_admin', expiresAt: '2026-12-07T02:00:00Z', decidedAt: null, canDecide: true
+    }))
+
+    const cards = Array.from({ length: 5 }, (_, index) => card({
+      cardId: `00000000-0000-4000-8000-0000000001${String(index).padStart(2, '0')}`, shortKey: `TSK-${index + 1}`, approvals
+    }))
+
+    const body = JSON.stringify({ boardId, revision: 9, keyPrefix: 'TSK', groups: [{ group: 'backlog', count: 5, cards, nextCursor: null }] })
+    expect(body.length).toBeGreaterThan(2_300_000)
+    expect(body.length).toBeGreaterThan(2 * 1024 * 1024)
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } })))
+
+    const raw = await requestTeamSpaceBoardWaveA(native, companyId, { operation: 'list' })
+    const result = await handleTeamSpaceBoardWaveA({ companyId, command: { operation: 'list' } }, context(() => raw))
+
+    expect(result).toMatchObject({ ok: true, value: { groups: [{ group: 'backlog', count: 5 }] } })
+  })
 })
 
 describe('Teamspace Wave A IPC', () => {

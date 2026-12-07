@@ -204,6 +204,8 @@ export interface WaveACard {
   labels: string[]
   owners: string[]
   primaryOwner: string | null
+  /** Read so an owner edit (on the native board command) can send participants back unchanged. */
+  participants: string[]
   due: WaveADue | null
   projectId: string | null
   channelId: string | null
@@ -430,6 +432,7 @@ export function parseWaveACard(value: unknown): WaveACard {
     labels: strings(value.labels, WAVE_A_LIMITS.labelCharacters),
     owners: strings(value.owners, 128),
     primaryOwner: optStr(value.primaryOwner, 128),
+    participants: strings(value.participants, 128),
     due: parseDue(value.due),
     projectId: optId(value.projectId),
     channelId: scope?.kind === 'channel' ? optId(scope.channelId) : null,

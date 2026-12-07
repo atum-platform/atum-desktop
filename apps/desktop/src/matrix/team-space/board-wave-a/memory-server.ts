@@ -34,6 +34,7 @@ export function waveCard(n: number, over: Partial<WaveACard> = {}): WaveACard {
     labels: [],
     owners: [],
     primaryOwner: null,
+    participants: [],
     due: null,
     projectId: null,
     channelId: null,
@@ -138,7 +139,7 @@ export function waveAMemoryServer(seed: {
           if (command.filters?.label && !card.labels.includes(command.filters.label)) {return false}
 
           switch (lens) {
-            case 'triage': return card.status === 'suggested' && !card.snoozedUntil
+            case 'triage': return card.status === 'suggested' && (!card.snoozedUntil || Date.parse(card.snoozedUntil) <= Date.now())
 
             case 'running': return card.ball?.reason === 'bot_running'
 
@@ -343,4 +344,3 @@ export function waveAMemoryServer(seed: {
     }
   }
 }
-

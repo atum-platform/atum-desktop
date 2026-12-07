@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $companySpacePreferences } from '../../company-space-store'
 import { $teamSpaceDetailPane } from '../detail-pane'
 
 import { $waveAAvailability } from './client'
@@ -11,6 +12,7 @@ import { approval, BOT, id, renderBoard, waveAServer, waveCard } from './wave-a-
 beforeEach(() => {
   $waveABoardPrefs.set({})
   $waveAAvailability.set({})
+  $companySpacePreferences.set({})
   $teamSpaceDetailPane.set(null)
 })
 

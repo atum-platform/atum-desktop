@@ -1,12 +1,20 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { ATUM_RIGHT_CARD } from '@/app/atum/panel-layout'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { NoticeBand } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Loader } from '@/components/ui/loader'
 import { Clock, FileText, Plus, X } from '@/lib/icons'
 
+import { companyBoardOwnerChoice, toggleCompanyBoardOwner } from '../../../../shared/matrix-company-board-ownership'
 import {
   WAVE_A_DOC_KINDS,
   WAVE_A_DOC_ROOTS,
@@ -22,11 +30,18 @@ import {
   type WaveAExecutionOptions,
   type WaveAPatch
 } from '../../../../shared/matrix-team-space-board-wave-a'
-import { companyDesktopAdapter } from '../../company-desktop-adapter'
+import { type CompanyBoardCommand, companyDesktopAdapter } from '../../company-desktop-adapter'
 import { TEAM_SPACE_DETAIL_PANE_CLASS, useTeamSpaceDetailPane } from '../detail-pane'
 
 import { ApprovalItem } from './approvals'
-import { newRequestId, type WaveAClient, type WaveACommandOf } from './client'
+import {
+  newRequestId,
+  nextWaveAFetchToken,
+  stampWaveACards,
+  waveACardToken,
+  type WaveAClient,
+  type WaveACommandOf
+} from './client'
 import type { WaveABoardCopy } from './copy'
 import {
   agentName,
@@ -41,6 +56,9 @@ import {
 } from './parts'
 
 type Notice = { tone: 'failure' | 'notice'; text: string }
+
+/** The existing board command's patch: status moves, the whole ownership set, or the due date. */
+type NativePatch = Extract<CompanyBoardCommand, { operation: 'patch' }>['patch']
 
 const SHORT_KEY = /^[A-Z0-9]{2,6}-[1-9][0-9]{0,18}$/u
 
@@ -169,9 +187,13 @@ export interface WaveAInspectorProps {
   members: WaveAMember[]
   agents: WaveAAgent[]
   viewerMemberRef?: string
+  /** The viewer owns or administers the company (undefined while unknown: the platform decides). */
+  viewerManages?: boolean
   /** Cards already on screen, to name relations without another read. */
   lookup(cardId: string): WaveACard | undefined
   onCard(card: WaveACard): void
+  /** A fresh read said the card no longer exists for this person. */
+  onGone?(cardId: string): void
   onClose(): void
   onOpenCard(cardId: string): void
 }
@@ -193,11 +215,19 @@ export function WaveAInspector({
   members,
   onCard,
   onClose,
+  onGone,
   onOpenCard,
   seed,
+  viewerManages,
   viewerMemberRef
 }: WaveAInspectorProps) {
-  const [card, setCard] = useState<WaveACard | undefined>(seed?.cardId === cardId ? seed : undefined)
+  const [card, setCardState] = useState<WaveACard | undefined>(seed?.cardId === cardId ? seed : undefined)
+  // Which read the card on screen came from (see `nextWaveAFetchToken`), so a same-revision answer that was
+  // issued later (an approval decided, a Refresh) replaces it and an older one never does.
+  const cardRef = useRef(card)
+  const tokenRef = useRef(seed?.cardId === cardId ? waveACardToken(seed) : 0)
+  const latestRead = useRef(0)
+  const [gone, setGone] = useState(false)
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState(false)
@@ -217,24 +247,58 @@ export function WaveAInspector({
   const onCardRef = useRef(onCard)
   onCardRef.current = onCard
 
-  const adopt = useCallback((next: WaveACard) => {
-    setCard(next)
-    onCardRef.current(next)
+  const onGoneRef = useRef(onGone)
+  onGoneRef.current = onGone
+
+  const setCard = useCallback((next: WaveACard | undefined | ((current: WaveACard | undefined) => WaveACard | undefined)) => {
+    const value = typeof next === 'function' ? next(cardRef.current) : next
+    cardRef.current = value
+    setCardState(value)
   }, [])
 
+  /** Adopts a Shell answer issued at `token` unless the card on screen is already newer. */
+  const adopt = useCallback((next: WaveACard, token: number): boolean => {
+    const current = cardRef.current
+
+    if (current && (next.revision < current.revision || (next.revision === current.revision && token < tokenRef.current))) {
+      return false
+    }
+
+    stampWaveACards([next], token)
+    tokenRef.current = token
+    setCard(next)
+    onCardRef.current(next)
+
+    return true
+  }, [setCard])
+
   const reload = useCallback(async () => {
+    const token = nextWaveAFetchToken()
+    latestRead.current = token
     const result = await client.call({ operation: 'card', cardId })
 
+    // A later read is already on its way: this answer may be older than what it will bring.
+    if (latestRead.current !== token) {
+      return
+    }
+
     if (result.ok) {
-      adopt(result.value)
+      adopt(result.value, token)
+      setGone(false)
       setConflict(false)
       setFailed(false)
     } else if (result.error === 'missing') {
-      setNotice({ tone: 'failure', text: copy.missing })
+      // Deleted, or no longer shared with this person: nothing of the old card stays on screen.
+      setCard(undefined)
+      setGone(true)
+      setConflict(false)
+      setFailed(false)
+      setNotice(undefined)
+      onGoneRef.current?.(cardId)
     } else {
       setFailed(true)
     }
-  }, [adopt, cardId, client, copy.missing])
+  }, [adopt, cardId, client, setCard])
 
   // Always read the card fresh on open: the list row may be a page old, and the inspector writes against it.
   useEffect(() => {
@@ -248,12 +312,21 @@ export function WaveAInspector({
     heading.current?.focus({ preventScroll: true })
   }, [cardId])
 
-  // Seed newer board answers (another write elsewhere) into the open card.
+  // Seed fresher board answers (another write elsewhere, a Refresh) into the open card: a higher revision, or
+  // the same revision read later (approval decisions leave the revision unchanged).
   useEffect(() => {
-    if (seed && seed.cardId === cardId) {
-      setCard(current => (!current || seed.revision > current.revision ? seed : current))
+    if (gone || !seed || seed.cardId !== cardId || seed === cardRef.current) {
+      return
     }
-  }, [cardId, seed])
+
+    const current = cardRef.current
+    const token = waveACardToken(seed)
+
+    if (!current || seed.revision > current.revision || (seed.revision === current.revision && token > tokenRef.current)) {
+      tokenRef.current = Math.max(tokenRef.current, token)
+      setCard(seed)
+    }
+  }, [cardId, gone, seed, setCard])
 
   const relationIds = useMemo(() => card
     ? [...new Set([...card.blocks, ...card.blockedBy, ...card.children,
@@ -313,11 +386,12 @@ export function WaveAInspector({
   ): Promise<boolean> {
     setBusy(true)
     setNotice(undefined)
+    const token = nextWaveAFetchToken()
     const result = await client.call(command as WaveACommand)
     setBusy(false)
 
     if (result.ok) {
-      adopt(result.value as WaveACard)
+      adopt(result.value as WaveACard, token)
 
       return true
     }
@@ -345,9 +419,26 @@ export function WaveAInspector({
    * Wave A keeps with its own provenance; this seam owns only cancel and restore. The card is re-read after.
    */
   async function move(status: 'to_do' | 'in_progress' | 'blocked' | 'done') {
+    if (!card || status === card.status) {
+      return
+    }
+
+    await native(card.status === 'suggested'
+      ? { operation: 'accept', status: status === 'done' ? 'to_do' : status }
+      : { operation: 'patch', patch: { status } })
+  }
+
+  /**
+   * Owners and the due date are not Wave A patch fields (0614 keeps them on the existing board command), so they
+   * travel exactly as the existing board sends them: the whole ownership set, or a dated due, at this revision.
+   */
+  async function native(
+    command: { operation: 'accept'; status: 'to_do' | 'in_progress' | 'blocked' } |
+      { operation: 'patch'; patch: NativePatch }
+  ) {
     const adapter = companyDesktopAdapter()
 
-    if (!card || !adapter || status === card.status) {
+    if (!card || !adapter) {
       return
     }
 
@@ -362,9 +453,7 @@ export function WaveAInspector({
     setNotice(undefined)
 
     try {
-      const response = await adapter.commandBoard(companyId, card.status === 'suggested'
-        ? { ...base, operation: 'accept', status: status === 'done' ? 'to_do' : status }
-        : { ...base, operation: 'patch', patch: { status } }, '1.1')
+      const response = await adapter.commandBoard(companyId, { ...base, ...command }, '1.1')
 
       if ('state' in response && response.state === 'conflict') {
         setConflict(true)
@@ -490,6 +579,19 @@ export function WaveAInspector({
 
   const editable = Boolean(card?.canEdit)
   const triage = card?.status === 'suggested'
+  const canChooseOwner = card ? companyBoardOwnerChoice(card, { memberRef: viewerMemberRef, manages: viewerManages }) : () => false
+  const ownerChoices = card ? members.filter(member => card.owners.includes(member.memberRef) || canChooseOwner(member.memberRef)) : []
+  const ownerEditable = editable && ownerChoices.some(member => canChooseOwner(member.memberRef))
+  const dueValue = card?.due ? (card.due.kind === 'date' ? card.due.date : card.due.at.slice(0, 10)) : ''
+
+  const chooseDue = (value: string) => void native({
+    operation: 'patch',
+    patch: {
+      due: value
+        ? { kind: 'date', date: value, timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', originalText: value }
+        : null
+    }
+  })
 
   return (
     <aside
@@ -514,8 +616,13 @@ export function WaveAInspector({
         </Button>
       </header>
       <div className="@container grid min-h-0 flex-1 content-start gap-4 overflow-y-auto px-5 py-5">
-        {!card && !failed && <Loader className="m-auto size-6" label={copy.loading} />}
-        {!card && failed && (
+        {!card && !failed && !gone && <Loader className="m-auto size-6" label={copy.loading} />}
+        {gone && (
+          <div className="grid justify-items-start gap-2" data-wave-a-gone>
+            <p className="text-sm text-(--ak-ink-3)" role="status">{copy.taskGone}</p>
+          </div>
+        )}
+        {!card && failed && !gone && (
           <div className="grid justify-items-start gap-2">
             <p className="text-sm text-(--ak-ink-3)">{copy.unavailable}</p>
             <Button onClick={() => void reload()} size="sm" variant="secondary">{copy.retry}</Button>
@@ -638,9 +745,60 @@ export function WaveAInspector({
                 )}
               </Row>
               <Row label={copy.owners}>
-                <OwnerFaces card={card} copy={copy} members={members} />
+                {ownerEditable ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        aria-label={`${copy.chooseOwners}: ${card.owners.map(owner => members.find(member => member.memberRef === owner)?.displayName)
+                          .filter(Boolean).join(', ') || copy.unassigned}`}
+                        className="h-7 min-w-32 justify-start px-2 font-normal"
+                        data-wave-a-owners={card.owners.length}
+                        disabled={busy}
+                        size="sm"
+                        variant="outline"
+                      >
+                        <OwnerFaces card={card} copy={copy} members={members} />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="min-w-52">
+                      {ownerChoices.map(member => (
+                        <DropdownMenuCheckboxItem
+                          checked={card.owners.includes(member.memberRef)}
+                          disabled={busy || !canChooseOwner(member.memberRef)}
+                          key={member.memberRef}
+                          onCheckedChange={() => {
+                            if (!busy && canChooseOwner(member.memberRef)) {
+                              void native({ operation: 'patch', patch: toggleCompanyBoardOwner(card, member.memberRef) })
+                            }
+                          }}
+                          onSelect={event => event.preventDefault()}
+                        >
+                          <AtumAssistantAvatar className="size-5 text-[0.5rem] leading-none" id={member.memberRef} name={member.displayName} />
+                          <span className="truncate text-sm text-(--atum-ink)">{member.displayName}</span>
+                        </DropdownMenuCheckboxItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
+                  <OwnerFaces card={card} copy={copy} members={members} />
+                )}
               </Row>
-              {card.due && (
+              {editable ? (
+                <Row label={copy.due}>
+                  <input
+                    aria-label={copy.due}
+                    className="atum-input h-7 min-w-32 text-xs"
+                    data-wave-a-due-input
+                    disabled={busy}
+                    onChange={event => chooseDue(event.target.value)}
+                    type="date"
+                    value={dueValue}
+                  />
+                  {card.due && (
+                    <Button disabled={busy} onClick={() => chooseDue('')} size="micro" variant="text">{copy.clearDue}</Button>
+                  )}
+                </Row>
+              ) : card.due && (
                 <Row label={copy.due}>
                   <DueChip card={card} locale={locale} />
                 </Row>

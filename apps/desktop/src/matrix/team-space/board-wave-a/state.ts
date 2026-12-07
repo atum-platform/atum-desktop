@@ -15,7 +15,13 @@ import {
   type WaveAViewDefinition
 } from '../../../../shared/matrix-team-space-board-wave-a'
 
-import { $waveAAvailability, rememberWaveAAvailability, type WaveAClient } from './client'
+import {
+  $waveAAvailability,
+  nextWaveAFetchToken,
+  rememberWaveAAvailability,
+  stampWaveACards,
+  type WaveAClient
+} from './client'
 
 /** How the person is looking at the board right now, per company scope (kept for the session). */
 export interface WaveABoardPrefs {
@@ -27,7 +33,6 @@ export interface WaveABoardPrefs {
   display: WaveADisplayProperty[]
   /** The saved view last applied, so Update and Delete act on it. */
   viewId: string | null
-  selectedCardId: string | null
   collapsed: string[]
 }
 
@@ -42,7 +47,6 @@ export function defaultWaveABoardPrefs(): WaveABoardPrefs {
     filters: {},
     display: [...WAVE_A_DEFAULT_DISPLAY],
     viewId: null,
-    selectedCardId: null,
     collapsed: ['cancelled']
   }
 }
@@ -90,7 +94,92 @@ export function cardGroup(card: WaveACard, groupBy: WaveAGroupBy): string {
   return card.stateGroup
 }
 
-export type WaveABoardStatus = 'probing' | 'off' | 'ready' | 'failed'
+const WAITING_REASONS = new Set(['approval_needed', 'waiting_funding', 'blocked_dependency'])
+const NEEDS_ME_REASONS = new Set(['needs_action', 'review_needed', 'blocked_dependency'])
+
+/**
+ * Whether a card the Shell just returned still belongs in the grouped read on screen, mirroring the read's
+ * lens and filter predicates (0614 `company_board_wave_a_read`). `undefined` means this side cannot tell
+ * (a lens that depends on who the viewer is, without a viewer ref): the caller re-reads the list instead.
+ */
+export function cardInView(
+  card: WaveACard,
+  query: { lens: WaveALens; filters: WaveAFilters },
+  viewerMemberRef?: string,
+  now = Date.now()
+): boolean | undefined {
+  const { filters } = query
+
+  if ((filters.priority && card.priority !== filters.priority) ||
+    (filters.label && !card.labels.includes(filters.label)) ||
+    (filters.executorBot && card.executorBot !== filters.executorBot) ||
+    (filters.channelId && card.channelId !== filters.channelId) ||
+    (filters.projectId && card.projectId !== filters.projectId)) {
+    return false
+  }
+
+  const reason = card.ball?.reason
+  const actor = card.ball?.actor ?? null
+
+  switch (query.lens) {
+    case 'board':
+      return true
+
+    case 'triage':
+      return card.status === 'suggested' && (!card.snoozedUntil || Date.parse(card.snoozedUntil) <= now)
+
+    case 'running':
+      return reason === 'bot_running'
+
+    case 'waiting':
+      if (reason !== undefined && WAITING_REASONS.has(reason)) {
+        return true
+      }
+
+      if (reason !== 'needs_action' && reason !== 'review_needed') {
+        return false
+      }
+
+      return viewerMemberRef ? actor !== viewerMemberRef : undefined
+    case 'needs_me': {
+      const approvalForMe = !['suggested', 'done', 'cancelled'].includes(card.status) &&
+        card.approvals.some(approval => approval.state === 'pending' && approval.canDecide)
+
+      if (approvalForMe) {
+        return true
+      }
+
+      if (reason === undefined || !NEEDS_ME_REASONS.has(reason)) {
+        return false
+      }
+
+      return viewerMemberRef ? actor === viewerMemberRef : undefined
+    }
+
+    default:
+      return undefined
+  }
+}
+
+/** The page with `cardId` gone from whichever group held it, that group's count one lower. */
+function withoutCard(page: WaveAListPage, cardId: string): WaveAListPage {
+  const holder = page.groups.find(group => group.cards.some(item => item.cardId === cardId))
+
+  return holder
+    ? {
+        ...page,
+        groups: page.groups.map(group => group === holder
+          ? { ...group, count: Math.max(0, group.count - 1), cards: group.cards.filter(item => item.cardId !== cardId) }
+          : group)
+      }
+    : page
+}
+
+/**
+ * `denied` means the Shell refused this person the board while it was open: nothing it showed may stay.
+ * `failed` keeps whatever was already on screen and offers a retry.
+ */
+export type WaveABoardStatus = 'probing' | 'off' | 'ready' | 'failed' | 'denied'
 
 export interface WaveABoardState {
   status: WaveABoardStatus
@@ -100,27 +189,41 @@ export interface WaveABoardState {
   loadMoreError: WaveAError | undefined
   refresh(): void
   loadMore(group: string): Promise<void>
+  /** Puts a fresher card in its group, or takes it off the page when it no longer matches the lens/filters. */
   replaceCard(card: WaveACard): void
+  /** Takes a card the Shell no longer shows (deleted, or no longer visible) off the page. */
+  removeCard(cardId: string): void
+}
+
+export interface WaveABoardSource {
+  client: WaveAClient
+  /** The workspace's account+company scope: what the remembered availability is keyed by. */
+  scope: string
+  /** False when the preload has no Wave A bridge: the old board shows from the first frame, with no probe. */
+  bridged: boolean
+  viewerMemberRef?: string
 }
 
 /**
  * One grouped read per lens/grouping/sort/filter, then per-group pages on demand. A `missing` answer to the
  * grouped read means the Wave A route is off for this company (or never was): the caller shows the existing
- * board. Any other failure keeps whatever was already on screen and offers a retry.
+ * board. A `denied` answer clears the page. Any other failure keeps what is on screen and offers a retry.
  */
 export function useWaveABoard(
-  client: WaveAClient,
-  companyId: string,
+  source: WaveABoardSource,
   prefs: Pick<WaveABoardPrefs, 'lens' | 'groupBy' | 'sort' | 'filters'>
 ): WaveABoardState {
-  const known = useStore($waveAAvailability)[companyId]
+  const { bridged, client, scope, viewerMemberRef } = source
+  const known = useStore($waveAAvailability)[scope]
   const [page, setPage] = useState<WaveAListPage>()
-  const [status, setStatus] = useState<WaveABoardStatus>(known === 'off' ? 'off' : 'probing')
+  const [status, setStatus] = useState<WaveABoardStatus>(!bridged || known === 'off' ? 'off' : 'probing')
   const [loadingMore, setLoadingMore] = useState<ReadonlySet<string>>(new Set())
   const [loadMoreError, setLoadMoreError] = useState<WaveAError>()
   const [refreshing, setRefreshing] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const generation = useRef(0)
+  const pageRef = useRef(page)
+  pageRef.current = page
   const filterKey = JSON.stringify(prefs.filters)
 
   const query = useMemo(
@@ -129,7 +232,12 @@ export function useWaveABoard(
   )
 
   useEffect(() => {
+    if (!bridged) {
+      return
+    }
+
     const request = ++generation.current
+    const token = nextWaveAFetchToken()
     setRefreshing(true)
     setLoadMoreError(undefined)
 
@@ -141,7 +249,8 @@ export function useWaveABoard(
       setRefreshing(false)
 
       if (result.ok) {
-        rememberWaveAAvailability(companyId, 'on')
+        stampWaveACards(result.value.groups.flatMap(group => group.cards), token)
+        rememberWaveAAvailability(scope, 'on')
         setPage(result.value)
         setStatus('ready')
 
@@ -149,9 +258,16 @@ export function useWaveABoard(
       }
 
       if (result.error === 'missing') {
-        rememberWaveAAvailability(companyId, 'off')
+        rememberWaveAAvailability(scope, 'off')
         setPage(undefined)
         setStatus('off')
+
+        return
+      }
+
+      if (result.error === 'denied') {
+        setPage(undefined)
+        setStatus('denied')
 
         return
       }
@@ -162,7 +278,7 @@ export function useWaveABoard(
     return () => {
       generation.current += 1
     }
-  }, [attempt, client, companyId, query])
+  }, [attempt, bridged, client, query, scope])
 
   const loadMore = useCallback(async (group: string) => {
     const cursor = page?.groups.find(item => item.group === group)?.nextCursor
@@ -172,6 +288,7 @@ export function useWaveABoard(
     }
 
     const request = generation.current
+    const token = nextWaveAFetchToken()
     setLoadingMore(current => new Set(current).add(group))
     setLoadMoreError(undefined)
 
@@ -205,6 +322,8 @@ export function useWaveABoard(
       return
     }
 
+    stampWaveACards(fresh.cards, token)
+
     setPage(current => current && {
       ...current,
       groups: current.groups.map(item => {
@@ -225,17 +344,25 @@ export function useWaveABoard(
   }, [client, loadingMore, page, query])
 
   const replaceCard = useCallback((card: WaveACard) => {
+    const member = cardInView(card, query, viewerMemberRef)
+    const present = Boolean(pageRef.current?.groups.some(group => group.cards.some(item => item.cardId === card.cardId)))
+
     setPage(current => {
       if (!current) {
         return current
       }
 
-      const target = cardGroup(card, prefs.groupBy)
       const before = current.groups.find(group => group.cards.some(item => item.cardId === card.cardId))
 
       if (!before) {
         return current
       }
+
+      if (member === false) {
+        return withoutCard(current, card.cardId)
+      }
+
+      const target = cardGroup(card, query.groupBy)
 
       if (before.group === target) {
         return {
@@ -261,7 +388,16 @@ export function useWaveABoard(
         })
       }
     })
-  }, [prefs.groupBy])
+
+    // A lens this side cannot decide (it depends on the viewer): the Shell's own read settles membership.
+    if (member === undefined && present) {
+      setAttempt(value => value + 1)
+    }
+  }, [query, viewerMemberRef])
+
+  const removeCard = useCallback((cardId: string) => {
+    setPage(current => current && withoutCard(current, cardId))
+  }, [])
 
   return {
     status: status === 'probing' && known === 'off' ? 'off' : status,
@@ -271,6 +407,7 @@ export function useWaveABoard(
     loadMoreError,
     refresh: () => setAttempt(value => value + 1),
     loadMore,
-    replaceCard
+    replaceCard,
+    removeCard
   }
 }

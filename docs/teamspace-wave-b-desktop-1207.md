@@ -12,7 +12,9 @@ The platform side is documented in atum-platform `docs/session-logs/2026-12-07-t
 
 | Shell answer | Desktop error | UI |
 | --- | --- | --- |
-| 404 to the grouped `list` (flag off, or an older Shell) | `missing` | The existing board (`company-board.tsx`) renders exactly as before, with no Wave A chrome. The result is remembered per company for the session. |
+| 404 to the grouped `list` (flag off, or an older Shell), whatever its body | `missing` | The existing board (`company-board.tsx`) renders exactly as before, with no Wave A chrome. The result is remembered per account and company for the session. |
+| 403 to the grouped `list` | `denied` | Tasks, groups and the open task are cleared; "You don't have access to this board." with Retry. |
+| 404 to the open task's fresh read | `missing` | The seeded card is dropped and taken off the board; "This task was deleted or is no longer shared with you." |
 | 404 to any other command | `missing` | "That task or document isn't available." |
 | 409 with body `state: "expired"` | `expired` | "This approval expired or the task changed…" The card is re-read. |
 | any other 409 | `conflict` | "This task changed since you opened it." with **Reload task**. Optimistic edits roll back. |
@@ -27,7 +29,7 @@ The Wave A path reuses the existing native seams and adds no parallel plumbing. 
 - **`electron/matrix/account.ts`** adds `teamSpaceBoardWaveA()`, which runs on `companyNative('board', …)`. That puts it on the same domain grant as the board's other calls, with one renewal on 401 and the account/company fence.
 - **`electron/matrix/main.ts` and `ui-preload.ts`** add one IPC kind, `company-board-wave-a`. It surfaces in the preload as `atumMatrix.companies.boardWaveA.call({ companyId, command })`. Model wiring is not touched.
 - **`src/matrix/team-space/board-wave-a/`** contains the renderer:
-  - `client.ts`: the typed client, plus the per-company on/off memory.
+  - `client.ts`: the typed client, the per-account-and-company on/off memory, and the card fetch-order tokens.
   - `state.ts`: view preferences per scope, `useWaveABoard` (probe, lens and filter reads, per-group cursors, local card replacement) and view definition mapping.
   - `board.tsx`: `TeamSpaceBoard`, which is the gate, plus the board view: list and board layouts, J/K/Enter keyboard navigation, jump-to-key, saved views and Add task.
   - `toolbar.tsx`: the lens tabs (`role=tablist`, arrow keys), the layout toggle, the Display menu (group by, sort, display properties), Filters, the Views menu and the inline save-view form.
@@ -96,9 +98,26 @@ The suites cover:
 - the main-process closed-command refusals and error mapping;
 - the 5-locale copy.
 
+## Round 2 fixes (Codex Sol R1 P1s)
+
+| Finding | Fix |
+| --- | --- |
+| P1-1 · an HTML 404 read as `unavailable`; a missing preload bridge flashed the loader | `shared/matrix-company-ai.ts`: a non-200 error body that is oversized or unreadable is dropped, so the status alone decides (404 stays `missing`, for every native caller). `board.tsx`: the bridge is checked synchronously and `useWaveABoard` starts `off` without probing, so the existing board is frame 1. |
+| P1-2 · a conforming page above 2 MiB bricked the board | `matrixCompanyNativeFetch` takes an opt-in `maxBodyBytes`, bounded by `MATRIX_COMPANY_MAX_BODY_CEILING` (32 MiB). Only the Wave A route opts in (`WAVE_A_MAX_BODY_BYTES`); every other route keeps 2 MiB. |
+| P1-3 · a refused Refresh kept old tasks; a fresh 404 kept the seeded card | `state.ts`: `denied` clears the page and becomes its own status; `board.tsx` closes the open task and shows the refusal. `inspector.tsx`: a 404 on the fresh read clears the card, shows a gone state and calls `onGone`, which takes the card off the board. |
+| P1-4 · a same-revision approval decision stayed Pending after Refresh | `client.ts` stamps every card answer with the order it was issued in (`nextWaveAFetchToken`). The inspector accepts a higher revision, or the same revision issued later, and refuses an older answer that arrives out of order. |
+| P1-5 · edits left cards in the wrong lens or filter | `state.ts` `cardInView` mirrors 0614's lens and filter predicates. `replaceCard` drops a card that no longer matches and adjusts counts. Where membership depends on the viewer and no viewer ref is known, it re-reads the list. |
+| P1-6 · task links did not open; owner and due editing was gone | The Wave A selection is now the workspace's own `selectedCardId` (`company-space-store`), so board links open the inspector. Owner and due edits are restored in the inspector. 0614's Wave A `patch` has no owner or due fields, so these go through the existing native board command, the way status moves do: the full ownership set (participants included, now parsed from the card document) or a dated due, at the card revision. |
+
+P2 cleanups: remembered availability is keyed by the workspace scope (account + company); an unnamed fleet bot reads "Company bot" (localized) instead of an id fragment; the trailing blank line in `memory-server.ts` is gone.
+
+New strings in all 5 locales: `boardDenied`, `taskGone`, `chooseOwners`, `clearDue`, `unnamedBot`.
+
+Regression tests: `board-wave-a/regressions.test.tsx` (13) and two transport cases in `electron/matrix/company-board-wave-a.test.ts` (a >5 KB HTML 404, with and without Content-Length, maps to `missing`; a 2.31 MB five-card page parses).
+
 ## Known gaps / follow-ups
 
-- **Bot names.** Today `agents` is filled only from the shared Chief of Staff. Fleet bots (`company_bots`) show "Bot xxxx" until a roster read exists on the desktop. The follow-up is to pass the Team Space bot fleet roster into `TeamSpaceBoard.agents`.
+- **Bot names.** Today `agents` is filled only from the shared Chief of Staff. Fleet bots (`company_bots`) show "Company bot" until a roster read exists on the desktop. The follow-up is to pass the Team Space bot fleet roster into `TeamSpaceBoard.agents`.
 - **Not exposed yet:** the delegation-contract fields `executorBot`, `acceptanceCriteria`, `spendCeilingMicroUsd`, `executionCategory` and `requiresApproval` are owner/admin writes. They are accepted by the schema but have no UI in this slice. Drag-to-rank (`sortRank`) is also not exposed.
 - **No live refresh on the Wave A board.** It has no revision poller yet, so the Refresh button and lens changes re-read. The legacy board keeps its own live refresh.
 - **Not checked against prod.** No end-to-end run against `atum-prod` has been done, because the flag is off. Before activation, verify the board against staging with the flags on: `ATUM_TEAM_SPACE_BOT_FLEET_ENABLED`, `ATUM_MATRIX_COMPANY_WORKSPACE_ENABLED`, `ATUM_MATRIX_COMPANY_BOARD_ENABLED`, and `…_EXECUTION_ENABLED` for delegation.

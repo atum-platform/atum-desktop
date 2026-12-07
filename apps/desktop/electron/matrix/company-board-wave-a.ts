@@ -1,4 +1,5 @@
 import {
+  MATRIX_COMPANY_MAX_BODY_CEILING,
   type MatrixCompanyNativeContext,
   MatrixCompanyNativeError,
   matrixCompanyNativeFetch,
@@ -21,6 +22,12 @@ import { requireMatrixCaller } from './ipc-policy'
  */
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u
 
+/**
+ * A conforming answer carries up to 30 approvals per card with payloads up to 16 KiB each, so even a five-card
+ * page can pass the general 2 MiB cap. Wave A alone reads up to the shared 32 MiB ceiling; other routes keep 2 MiB.
+ */
+export const WAVE_A_MAX_BODY_BYTES = MATRIX_COMPANY_MAX_BODY_CEILING
+
 export async function requestTeamSpaceBoardWaveA(
   context: MatrixCompanyNativeContext,
   companyId: string,
@@ -29,7 +36,8 @@ export async function requestTeamSpaceBoardWaveA(
   const result = await matrixCompanyNativeFetch(context, {
     method: 'POST',
     path: `/companies/${companyId}/board/wave-a`,
-    body: command
+    body: command,
+    maxBodyBytes: WAVE_A_MAX_BODY_BYTES
   })
 
   if (result.status === 409) {

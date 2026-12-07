@@ -20,8 +20,9 @@ import type {
 } from '../../../../shared/matrix-team-space-board-wave-a'
 import { $companyBoardNewTask, CompanyBoard, type CompanyBoardProps } from '../../company-board'
 import { companyDesktopAdapter } from '../../company-desktop-adapter'
+import { $companySpacePreferences, patchCompanySpacePreferences } from '../../company-space-store'
 
-import { waveAClient, type WaveAClient } from './client'
+import { boardWaveABridge, waveAClient, type WaveAClient } from './client'
 import { type WaveABoardCopy, waveABoardCopy } from './copy'
 import { normalizeShortKey, WaveAInspector } from './inspector'
 import {
@@ -55,27 +56,42 @@ export interface TeamSpaceBoardProps extends CompanyBoardProps {
 /**
  * The company board. When the Shell serves Teamspace Wave A the board opens in its grouped, lens-based form;
  * when the route answers 404 (flag off), or an older preload has no bridge, it is the existing board exactly
- * as before. The decision is made by the first grouped read and remembered for the session.
+ * as before. A missing bridge is known synchronously, so that board shows from the first frame; otherwise the
+ * first grouped read decides, remembered for the session per account and company.
  */
 export function TeamSpaceBoard({ agents = [], client: injected, ...props }: TeamSpaceBoardProps) {
   const { locale } = useI18n()
   const copy = waveABoardCopy(locale)
   const client = useMemo(() => injected ?? waveAClient(props.companyId), [injected, props.companyId])
+  const bridged = useMemo(() => injected !== undefined || boardWaveABridge() !== undefined, [injected])
   const [prefs, patch] = useWaveABoardPrefs(`wave-a:${props.scope}`)
-  const board = useWaveABoard(client, props.companyId, prefs)
+
+  const board = useWaveABoard(
+    { client, scope: props.scope, bridged, viewerMemberRef: props.viewerMemberRef },
+    prefs
+  )
+
+  const denied = board.status === 'denied'
+
+  // Refused the board: an open task closes with everything else it showed.
+  useEffect(() => {
+    if (denied) {
+      patchCompanySpacePreferences(props.scope, { selectedCardId: null })
+    }
+  }, [denied, props.scope])
 
   if (board.status === 'off') {
     return <CompanyBoard {...props} />
   }
 
-  if (board.status === 'probing' || (board.status === 'failed' && !board.page)) {
+  if (board.status === 'probing' || denied || (board.status === 'failed' && !board.page)) {
     return (
       <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-wave-a-board-state={board.status}>
         {board.status === 'probing'
           ? <Loader className="m-auto size-8" label={copy.loading} />
           : (
-            <div className="m-auto grid justify-items-center gap-2">
-              <p className="text-sm text-(--atum-ink-muted)">{copy.unavailable}</p>
+            <div className="m-auto grid justify-items-center gap-2" role={denied ? 'alert' : undefined}>
+              <p className="text-sm text-(--atum-ink-muted)">{denied ? copy.boardDenied : copy.unavailable}</p>
               <Button onClick={board.refresh} size="sm" variant="secondary">{copy.retry}</Button>
             </div>
           )}
@@ -133,10 +149,13 @@ function WaveABoardView({
   patch,
   prefs,
   projects,
+  scope,
   viewerManages,
   viewerMemberRef
 }: ViewProps) {
   const page = board.page!
+  // The open task is the workspace's own selection, so task links and the existing board open the same card.
+  const selected = useStore($companySpacePreferences)[scope]?.selectedCardId ?? null
   const [views, setViews] = useState<WaveASavedView[]>()
   const [viewsBusy, setViewsBusy] = useState(false)
   const [notice, setNotice] = useState<string>()
@@ -209,7 +228,7 @@ function WaveABoardView({
       lastFocused.current = cardId
     }
 
-    patch({ selectedCardId: cardId })
+    patchCompanySpacePreferences(scope, { selectedCardId: cardId })
 
     if (!cardId && lastFocused.current) {
       const id = lastFocused.current
@@ -293,8 +312,6 @@ function WaveABoardView({
       setCreateBusy(false)
     }
   }
-
-  const selected = prefs.selectedCardId
 
   return (
     <section
@@ -560,8 +577,13 @@ function WaveABoardView({
             setJumped(current => (current[card.cardId] ? { ...current, [card.cardId]: card } : current))
           }}
           onClose={() => select(null)}
+          onGone={cardId => {
+            board.removeCard(cardId)
+            setJumped(current => Object.fromEntries(Object.entries(current).filter(([id]) => id !== cardId)))
+          }}
           onOpenCard={cardId => select(cardId)}
           seed={lookup(selected)}
+          viewerManages={viewerManages}
           viewerMemberRef={viewerMemberRef}
         />
       )}

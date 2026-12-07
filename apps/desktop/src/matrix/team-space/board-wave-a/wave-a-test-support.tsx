@@ -19,6 +19,8 @@ export function waveAServer(seed: Parameters<typeof waveAMemoryServer>[0]) {
   return { ...server, call, client: { call } as unknown as WaveAClient }
 }
 
+/** The workspace scope the board renders under (account + company); selection and availability key on it. */
+export const SCOPE = `scope-${COMPANY}`
 
 export const members = [
   { memberRef: 'member-lan', displayName: 'Lan' },
@@ -32,7 +34,7 @@ export function renderBoard({ locale = 'en', ...props }: Partial<TeamSpaceBoardP
         companyId={COMPANY}
         members={members}
         projects={[]}
-        scope={`scope-${COMPANY}`}
+        scope={SCOPE}
         viewerManages
         viewerMemberRef="member-lan"
         {...props}

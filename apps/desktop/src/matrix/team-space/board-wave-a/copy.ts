@@ -142,6 +142,14 @@ export interface WaveABoardCopy {
   invalid: string
   limit: string
   missing: string
+  /** The Shell refused this person the board (403): nothing it showed stays on screen. */
+  boardDenied: string
+  /** The open task was deleted or is no longer visible to this person. */
+  taskGone: string
+  chooseOwners: string
+  clearDue: string
+  /** A company bot the roster has no name for. */
+  unnamedBot: string
   addLabel: string
   removeLabel: (label: string) => string
   openTask: (key: string) => string
@@ -291,6 +299,11 @@ const en: WaveABoardCopy = {
   invalid: 'That change wasn’t accepted.',
   limit: 'Too many changes at once. Try again shortly.',
   missing: 'That task or document isn’t available.',
+  boardDenied: 'You don’t have access to this board.',
+  taskGone: 'This task was deleted or is no longer shared with you.',
+  chooseOwners: 'Choose owners',
+  clearDue: 'Clear due date',
+  unnamedBot: 'Company bot',
   addLabel: 'Add label',
   removeLabel: label => `Remove label ${label}`,
   openTask: key => `Open ${key}`,
@@ -436,6 +449,11 @@ const vi: WaveABoardCopy = {
   invalid: 'Thay đổi không được chấp nhận.',
   limit: 'Quá nhiều thay đổi cùng lúc. Thử lại sau.',
   missing: 'Công việc hoặc tài liệu không khả dụng.',
+  boardDenied: 'Bạn không có quyền xem bảng này.',
+  taskGone: 'Công việc này đã bị xóa hoặc không còn được chia sẻ với bạn.',
+  chooseOwners: 'Chọn người phụ trách',
+  clearDue: 'Xóa hạn',
+  unnamedBot: 'Bot của công ty',
   addLabel: 'Thêm nhãn',
   removeLabel: label => `Gỡ nhãn ${label}`,
   openTask: key => `Mở ${key}`,
@@ -583,6 +601,11 @@ const ja: WaveABoardCopy = {
   invalid: 'この変更は受け付けられませんでした。',
   limit: '変更が多すぎます。少し待って再試行してください。',
   missing: 'タスクまたはドキュメントを利用できません。',
+  boardDenied: 'このボードを表示する権限がありません。',
+  taskGone: 'このタスクは削除されたか、共有されなくなりました。',
+  chooseOwners: '担当者を選択',
+  clearDue: '期限をクリア',
+  unnamedBot: '会社のボット',
   addLabel: 'ラベルを追加',
   removeLabel: label => `ラベル ${label} を削除`,
   openTask: key => `${key} を開く`,
@@ -730,6 +753,11 @@ const zh: WaveABoardCopy = {
   invalid: '此更改未被接受。',
   limit: '更改过于频繁，请稍后重试。',
   missing: '该任务或文档不可用。',
+  boardDenied: '你无权查看此看板。',
+  taskGone: '此任务已被删除或不再与你共享。',
+  chooseOwners: '选择负责人',
+  clearDue: '清除截止日期',
+  unnamedBot: '公司机器人',
   addLabel: '添加标签',
   removeLabel: label => `移除标签 ${label}`,
   openTask: key => `打开 ${key}`,
@@ -868,6 +896,11 @@ const zhHant: WaveABoardCopy = {
   invalid: '此變更未被接受。',
   limit: '變更過於頻繁，請稍後重試。',
   missing: '該任務或文件無法使用。',
+  boardDenied: '你無權查看此看板。',
+  taskGone: '此任務已被刪除或不再與你共用。',
+  chooseOwners: '選擇負責人',
+  clearDue: '清除截止日期',
+  unnamedBot: '公司機器人',
   addLabel: '新增標籤',
   removeLabel: label => `移除標籤 ${label}`,
   openTask: key => `開啟 ${key}`,

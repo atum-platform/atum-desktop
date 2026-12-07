@@ -97,7 +97,8 @@ export function agentName(agents: WaveAAgent[], agentId: string | null, copy: Wa
     return copy.bot
   }
 
-  return agents.find(agent => agent.agentId === agentId)?.name ?? `${copy.bot} ${agentId.slice(0, 4)}`
+  // A bot the roster does not name yet reads as a plain company bot, never a fragment of its id.
+  return agents.find(agent => agent.agentId === agentId)?.name ?? copy.unnamedBot
 }
 
 export function LabelChips({ labels, max = 3 }: { labels: string[]; max?: number }) {

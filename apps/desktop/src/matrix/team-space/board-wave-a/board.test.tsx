@@ -1,16 +1,18 @@
 import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { $companySpacePreferences } from '../../company-space-store'
 import { $teamSpaceDetailPane } from '../detail-pane'
 
 import { $waveAAvailability, waveAClient } from './client'
 import { WAVE_A_BOARD_LOCALES, waveABoardCopy } from './copy'
 import { $waveABoardPrefs } from './state'
-import { COMPANY, id, renderBoard, waveAServer, waveCard } from './wave-a-test-support'
+import { COMPANY, id, renderBoard, SCOPE, waveAServer, waveCard } from './wave-a-test-support'
 
 beforeEach(() => {
   $waveABoardPrefs.set({})
   $waveAAvailability.set({})
+  $companySpacePreferences.set({})
   $teamSpaceDetailPane.set(null)
 })
 
@@ -35,11 +37,11 @@ describe('Teamspace board: Wave A flag', () => {
     await waitFor(() => expect(container.querySelector('[data-company-board]')).not.toBeNull())
     expect(container.querySelector('[data-wave-a-board]')).toBeNull()
     expect(screen.queryByRole('tablist', { name: 'Board lenses' })).toBeNull()
-    expect($waveAAvailability.get()[COMPANY]).toBe('off')
+    expect($waveAAvailability.get()[SCOPE]).toBe('off')
   })
 
   it('remembers the flag is off so the next open shows the existing board at once', async () => {
-    $waveAAvailability.set({ [COMPANY]: 'off' })
+    $waveAAvailability.set({ [SCOPE]: 'off' })
     const server = waveAServer({ cards: [] })
     server.off()
 
@@ -69,7 +71,7 @@ describe('Teamspace board: Wave A flag', () => {
     renderBoard()
 
     expect(await screen.findByText('Bridge task')).toBeTruthy()
-    expect($waveAAvailability.get()[COMPANY]).toBe('on')
+    expect($waveAAvailability.get()[SCOPE]).toBe('on')
   })
 
   it('offers a retry, not a broken board, when the first read is unavailable', async () => {
