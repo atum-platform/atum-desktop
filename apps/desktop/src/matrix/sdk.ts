@@ -1452,7 +1452,7 @@ export async function startMatrixSdk(
 
     const projectedRooms = client
       .getRooms()
-      .filter(r => !replaced.has(r.roomId) && ['join', 'invite'].includes(r.getMyMembership()))
+      .filter(r => ['join', 'invite'].includes(r.getMyMembership()) && (r.roomId === roomId || !replaced.has(r.roomId)))
       .filter(r => !ignoredInvitation(client, r, ignored))
       .map(r => {
         const appBot = appBots.get(r.roomId)
