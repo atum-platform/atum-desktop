@@ -189,6 +189,11 @@ export interface WaveAInspectorProps {
   viewerMemberRef?: string
   /** The viewer owns or administers the company (undefined while unknown: the platform decides). */
   viewerManages?: boolean
+  /**
+   * The board's Refresh/Retry count: each change re-reads the open card, which may sit off the grouped list
+   * (a task link) and so would otherwise keep a stale approval state after Refresh.
+   */
+  refreshTick?: number
   /** Cards already on screen, to name relations without another read. */
   lookup(cardId: string): WaveACard | undefined
   onCard(card: WaveACard): void
@@ -217,6 +222,7 @@ export function WaveAInspector({
   onClose,
   onGone,
   onOpenCard,
+  refreshTick = 0,
   seed,
   viewerManages,
   viewerMemberRef
@@ -307,6 +313,19 @@ export function WaveAInspector({
     setBacklinks(undefined)
     void reload()
   }, [reload])
+
+  // Refresh on the board re-reads the open card as well. The read is stamped later than anything on screen, so a
+  // decision made elsewhere at the same revision (Pending -> Approved) replaces the old answer.
+  const readAtTick = useRef(refreshTick)
+
+  useEffect(() => {
+    if (readAtTick.current === refreshTick) {
+      return
+    }
+
+    readAtTick.current = refreshTick
+    void reload()
+  }, [refreshTick, reload])
 
   useEffect(() => {
     heading.current?.focus({ preventScroll: true })
@@ -768,6 +787,7 @@ export function WaveAInspector({
                           key={member.memberRef}
                           onCheckedChange={() => {
                             if (!busy && canChooseOwner(member.memberRef)) {
+                              // Same command as the existing board (company-board.tsx:900); 0324 decides participants.
                               void native({ operation: 'patch', patch: toggleCompanyBoardOwner(card, member.memberRef) })
                             }
                           }}

@@ -176,6 +176,16 @@ function withoutCard(page: WaveAListPage, cardId: string): WaveAListPage {
 }
 
 /**
+ * Cards per group a grouped read asks for, largest first. A page whose answer passes the 32 MiB read cap
+ * (`too_large`: several groups of cards with long approval histories) is asked again at the next size down.
+ */
+export const WAVE_A_PAGE_STEPS = [WAVE_A_LIMITS.defaultPageCards, 10, 5, 2, 1] as const
+
+function smallerPage(limit: number): number | undefined {
+  return WAVE_A_PAGE_STEPS.find(step => step < limit)
+}
+
+/**
  * `denied` means the Shell refused this person the board while it was open: nothing it showed may stay.
  * `failed` keeps whatever was already on screen and offers a retry.
  */
@@ -187,6 +197,8 @@ export interface WaveABoardState {
   loadingMore: ReadonlySet<string>
   refreshing: boolean
   loadMoreError: WaveAError | undefined
+  /** Counts the person's Refresh/Retry presses, so an open task re-reads itself too (it may be off the list). */
+  refreshTick: number
   refresh(): void
   loadMore(group: string): Promise<void>
   /** Puts a fresher card in its group, or takes it off the page when it no longer matches the lens/filters. */
@@ -221,15 +233,77 @@ export function useWaveABoard(
   const [loadMoreError, setLoadMoreError] = useState<WaveAError>()
   const [refreshing, setRefreshing] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [refreshTick, setRefreshTick] = useState(0)
   const generation = useRef(0)
   const pageRef = useRef(page)
   pageRef.current = page
   const filterKey = JSON.stringify(prefs.filters)
 
+  // Every grouped read (first page or a later one) takes the next number. A card taken off the page (gone, or
+  // edited out of the lens) records the newest number issued so far: an answer to a read issued at or before
+  // it predates the removal, so that card may not come back from it (a delayed Refresh after the inspector's 404).
+  const listSeq = useRef(0)
+  const removedAt = useRef(new Map<string, number>())
+  // The subset an edit took out of the lens or filter: if a later answer brings one back, the list re-reads.
+  const leftView = useRef(new Set<string>())
+
   const query = useMemo(
     () => ({ lens: prefs.lens, groupBy: prefs.groupBy, sort: prefs.sort, filters: JSON.parse(filterKey) as WaveAFilters }),
     [filterKey, prefs.groupBy, prefs.lens, prefs.sort]
   )
+
+  // The page size that last fitted, kept for Refresh, Retry and Load more on this view; a new view starts over.
+  const viewKey = `${scope}\u0000${JSON.stringify(query)}`
+  const pageSize = useRef({ viewKey, limit: WAVE_A_LIMITS.defaultPageCards as number })
+
+  if (pageSize.current.viewKey !== viewKey) {
+    pageSize.current = { viewKey, limit: WAVE_A_LIMITS.defaultPageCards }
+    removedAt.current.clear()
+    leftView.current.clear()
+  }
+
+  /** One grouped read that steps the page size down while the answer is too large to read. */
+  const readList = useCallback(async (cursors?: Readonly<Record<string, string>>) => {
+    const size = pageSize.current
+
+    while (true) {
+      const seq = ++listSeq.current
+      const token = nextWaveAFetchToken()
+
+      const result = await client.call({ operation: 'list', ...query, limit: size.limit, ...(cursors ? { cursors } : {}) })
+
+      if (!result.ok && result.error === 'too_large') {
+        const next = smallerPage(size.limit)
+
+        if (next !== undefined && pageSize.current === size) {
+          size.limit = next
+
+          continue
+        }
+
+        return { seq, token, result: { ok: false as const, error: 'unavailable' as const } }
+      }
+
+      return { seq, token, result }
+    }
+  }, [client, query])
+
+  /** Leaves out cards removed after this read was issued (with their counts), and forgets older removals. */
+  const settle = useCallback((value: WaveAListPage, seq: number, whole: boolean): WaveAListPage => {
+    let settled = value
+
+    for (const [cardId, at] of removedAt.current) {
+      if (seq <= at) {
+        settled = withoutCard(settled, cardId)
+      } else if (whole) {
+        // A read issued after the removal is the Shell's truth for this card from here on.
+        removedAt.current.delete(cardId)
+        leftView.current.delete(cardId)
+      }
+    }
+
+    return settled
+  }, [])
 
   useEffect(() => {
     if (!bridged) {
@@ -237,11 +311,10 @@ export function useWaveABoard(
     }
 
     const request = ++generation.current
-    const token = nextWaveAFetchToken()
     setRefreshing(true)
     setLoadMoreError(undefined)
 
-    void client.call({ operation: 'list', ...query, limit: WAVE_A_LIMITS.defaultPageCards }).then(result => {
+    void readList().then(({ result, seq, token }) => {
       if (generation.current !== request) {
         return
       }
@@ -251,7 +324,7 @@ export function useWaveABoard(
       if (result.ok) {
         stampWaveACards(result.value.groups.flatMap(group => group.cards), token)
         rememberWaveAAvailability(scope, 'on')
-        setPage(result.value)
+        setPage(settle(result.value, seq, true))
         setStatus('ready')
 
         return
@@ -278,7 +351,7 @@ export function useWaveABoard(
     return () => {
       generation.current += 1
     }
-  }, [attempt, bridged, client, query, scope])
+  }, [attempt, bridged, readList, scope, settle])
 
   const loadMore = useCallback(async (group: string) => {
     const cursor = page?.groups.find(item => item.group === group)?.nextCursor
@@ -288,16 +361,10 @@ export function useWaveABoard(
     }
 
     const request = generation.current
-    const token = nextWaveAFetchToken()
     setLoadingMore(current => new Set(current).add(group))
     setLoadMoreError(undefined)
 
-    const result = await client.call({
-      operation: 'list',
-      ...query,
-      limit: WAVE_A_LIMITS.defaultPageCards,
-      cursors: { [group]: cursor }
-    })
+    const { result, seq, token } = await readList({ [group]: cursor })
 
     setLoadingMore(current => {
       const next = new Set(current)
@@ -316,7 +383,7 @@ export function useWaveABoard(
       return
     }
 
-    const fresh = result.value.groups.find(item => item.group === group)
+    const fresh = settle(result.value, seq, false).groups.find(item => item.group === group)
 
     if (!fresh) {
       return
@@ -341,41 +408,63 @@ export function useWaveABoard(
         }
       })
     })
-  }, [client, loadingMore, page, query])
+  }, [loadingMore, page, readList, settle])
 
   const replaceCard = useCallback((card: WaveACard) => {
     const member = cardInView(card, query, viewerMemberRef)
-    const present = Boolean(pageRef.current?.groups.some(group => group.cards.some(item => item.cardId === card.cardId)))
+    const current = pageRef.current
+    const present = Boolean(current?.groups.some(group => group.cards.some(item => item.cardId === card.cardId)))
 
-    setPage(current => {
-      if (!current) {
-        return current
+    if (!present) {
+      // Not on the page. It belongs if an edit had taken it out of view and this answer brings it back
+      // (unsnoozed from the open inspector), or its group is fully loaded yet lacks it: only the Shell's own
+      // read knows where it sorts and what the counts are now. A group with more pages may simply hold it later.
+      const target = current?.groups.find(group => group.group === cardGroup(card, query.groupBy))
+      const returning = leftView.current.has(card.cardId)
+
+      if (member !== false && current && (returning || (target !== undefined && target.nextCursor === null))) {
+        removedAt.current.delete(card.cardId)
+        leftView.current.delete(card.cardId)
+        setAttempt(value => value + 1)
       }
 
-      const before = current.groups.find(group => group.cards.some(item => item.cardId === card.cardId))
+      return
+    }
+
+    if (member === false) {
+      removedAt.current.set(card.cardId, listSeq.current)
+      leftView.current.add(card.cardId)
+    }
+
+    setPage(page => {
+      if (!page) {
+        return page
+      }
+
+      const before = page.groups.find(group => group.cards.some(item => item.cardId === card.cardId))
 
       if (!before) {
-        return current
+        return page
       }
 
       if (member === false) {
-        return withoutCard(current, card.cardId)
+        return withoutCard(page, card.cardId)
       }
 
       const target = cardGroup(card, query.groupBy)
 
       if (before.group === target) {
         return {
-          ...current,
-          groups: current.groups.map(group => group === before
+          ...page,
+          groups: page.groups.map(group => group === before
             ? { ...group, cards: group.cards.map(item => (item.cardId === card.cardId ? card : item)) }
             : group)
         }
       }
 
       return {
-        ...current,
-        groups: current.groups.map(group => {
+        ...page,
+        groups: page.groups.map(group => {
           if (group === before) {
             return { ...group, count: Math.max(0, group.count - 1), cards: group.cards.filter(item => item.cardId !== card.cardId) }
           }
@@ -390,13 +479,20 @@ export function useWaveABoard(
     })
 
     // A lens this side cannot decide (it depends on the viewer): the Shell's own read settles membership.
-    if (member === undefined && present) {
+    if (member === undefined) {
       setAttempt(value => value + 1)
     }
   }, [query, viewerMemberRef])
 
   const removeCard = useCallback((cardId: string) => {
+    removedAt.current.set(cardId, listSeq.current)
+    leftView.current.delete(cardId)
     setPage(current => current && withoutCard(current, cardId))
+  }, [])
+
+  const refresh = useCallback(() => {
+    setAttempt(value => value + 1)
+    setRefreshTick(value => value + 1)
   }, [])
 
   return {
@@ -405,7 +501,8 @@ export function useWaveABoard(
     loadingMore,
     refreshing,
     loadMoreError,
-    refresh: () => setAttempt(value => value + 1),
+    refreshTick,
+    refresh,
     loadMore,
     replaceCard,
     removeCard

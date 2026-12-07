@@ -471,6 +471,12 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024
 /** The largest answer any caller may opt into with `maxBodyBytes` (Teamspace Wave A board pages). */
 export const MATRIX_COMPANY_MAX_BODY_CEILING = 32 * 1024 * 1024
 
+/**
+ * `errorCode` on an `unavailable` error whose body passed the size cap: the answer exists but is too big to
+ * read, so a paged caller can ask again for fewer items instead of failing the same way forever.
+ */
+export const MATRIX_COMPANY_TOO_LARGE = 'too_large'
+
 export interface MatrixCompanyNativeHttpResult {
   status: number
   body: unknown
@@ -566,7 +572,7 @@ async function readBoundedText(response: Response, maximum: number): Promise<str
 
   if (Number.isFinite(size) && size > maximum) {
     await response.body?.cancel()
-    throw new MatrixCompanyNativeError('unavailable')
+    throw new MatrixCompanyNativeError('unavailable', undefined, MATRIX_COMPANY_TOO_LARGE)
   }
 
   const reader = response.body?.getReader()
@@ -589,7 +595,7 @@ async function readBoundedText(response: Response, maximum: number): Promise<str
       length += value.byteLength
 
       if (length > maximum) {
-        throw new MatrixCompanyNativeError('unavailable')
+        throw new MatrixCompanyNativeError('unavailable', undefined, MATRIX_COMPANY_TOO_LARGE)
       }
 
       chunks.push(value)

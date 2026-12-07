@@ -305,10 +305,12 @@ export interface WaveAAnswers {
 /**
  * Why a call did not apply. `missing` on a grouped read means the route is off (feature flag) or the board is
  * not this person's: either way the existing board takes over. `expired` is a 409 for an approval past its
- * 15 minutes or pinned to an older card revision; `conflict` is any other stale revision.
+ * 15 minutes or pinned to an older card revision; `conflict` is any other stale revision. `too_large` is an
+ * answer above the 32 MiB read cap: a grouped read asks again with fewer cards per group (otherwise unavailable).
  */
 export const WAVE_A_ERRORS = [
-  'missing', 'conflict', 'expired', 'denied', 'invalid', 'limit', 'unavailable', 'authentication', 'cancelled'
+  'missing', 'conflict', 'expired', 'denied', 'invalid', 'limit', 'unavailable', 'authentication', 'cancelled',
+  'too_large'
 ] as const
 export type WaveAError = (typeof WAVE_A_ERRORS)[number]
 

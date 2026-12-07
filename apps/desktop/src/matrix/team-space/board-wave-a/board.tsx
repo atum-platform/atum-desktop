@@ -582,6 +582,7 @@ function WaveABoardView({
             setJumped(current => Object.fromEntries(Object.entries(current).filter(([id]) => id !== cardId)))
           }}
           onOpenCard={cardId => select(cardId)}
+          refreshTick={board.refreshTick}
           seed={lookup(selected)}
           viewerManages={viewerManages}
           viewerMemberRef={viewerMemberRef}

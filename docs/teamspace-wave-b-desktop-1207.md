@@ -115,6 +115,18 @@ New strings in all 5 locales: `boardDenied`, `taskGone`, `chooseOwners`, `clearD
 
 Regression tests: `board-wave-a/regressions.test.tsx` (13) and two transport cases in `electron/matrix/company-board-wave-a.test.ts` (a >5 KB HTML 404, with and without Content-Length, maps to `missing`; a 2.31 MB five-card page parses).
 
+## Round 3 fixes (Codex Sol R2 P1s)
+
+| Finding | Fix |
+| --- | --- |
+| P1-2 · a valid grouped read past 32 MiB failed as `unavailable`, and Retry asked for the same size forever | `shared/matrix-company-ai.ts`: a 200 body past the cap (declared or streamed) throws `unavailable` with `errorCode: 'too_large'` (`MATRIX_COMPANY_TOO_LARGE`), which other routes ignore. The Wave A route maps it to a new `WaveAError` `too_large`. `state.ts` `readList` steps the per-group `limit` down `[25, 10, 5, 2, 1]` and asks again; the size that fitted is kept for Refresh, Retry and Load more on that view, and a new lens, grouping, sort, filter or company starts at 25 again. Past one card per group it shows `unavailable` with Retry. A single-card read is at most about 0.5 MiB, well inside the cap. |
+| P1-3 · a delayed list answer brought back a card the inspector's 404 had removed | Every grouped read takes a sequence number. `removeCard` (and an edit that takes a card out of the lens) records the newest number issued. An answer to a read issued at or before that number leaves the card out and lowers its group's count. The first answer to a read issued later is the Shell's truth again. |
+| P1-4 · Refresh left a linked task that is off the list showing Pending | `useWaveABoard` exposes `refreshTick`, which counts Refresh and Retry presses. `board.tsx` passes it to the inspector, which re-reads its open card whenever it changes. The re-read is stamped later than anything on screen, so a same-revision decision replaces Pending, and Assign is enabled. |
+| P1-5 · unsnoozing from the open inspector left Triage short a row and a count | `replaceCard` for a card not on the page re-reads the grouped list when the card is back in view after an edit had taken it out, or when its group is fully loaded but lacks it. The Shell's read then sets the sort position and counts. A move between groups of the active lens still moves the card and both counts locally. |
+| P1-6 · owner edit and inactive-channel participants | Kept as is. The inspector uses the same `toggleCompanyBoardOwner` command as the existing board (`company-board.tsx:900`), and 0324 decides participant admission on the server. Changing this needs a backend change. |
+
+Regression tests: six new cases in `board-wave-a/regressions.test.tsx`, five of which fail on the R2 code: step-down 25→10→5 with the size kept for Refresh and Load more and reset on a lens switch; stop at 1 with Retry; a delayed Refresh after a 404; a linked task's same-revision approval on Refresh; snooze then unsnooze in Triage. The sixth covers a move between groups. Two new transport cases in `company-board-wave-a.test.ts`: `too_large` for a declared 33 MiB page and for a streamed one, both through the IPC handler. A plain `unavailable` stays `unavailable`.
+
 ## Known gaps / follow-ups
 
 - **Bot names.** Today `agents` is filled only from the shared Chief of Staff. Fleet bots (`company_bots`) show "Company bot" until a roster read exists on the desktop. The follow-up is to pass the Team Space bot fleet roster into `TeamSpaceBoard.agents`.

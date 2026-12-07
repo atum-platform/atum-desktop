@@ -126,6 +126,52 @@ describe('Teamspace Wave A transport', () => {
   })
 })
 
+describe('Teamspace Wave A transport: answers above the 32 MiB read cap', () => {
+  const MiB = 1024 * 1024
+
+  function streamOf(chunks: number): ReadableStream<Uint8Array> {
+    const chunk = new TextEncoder().encode(' '.repeat(MiB))
+    let sent = 0
+
+    return new ReadableStream({
+      pull(controller) {
+        if (sent++ < chunks) {
+          controller.enqueue(chunk)
+        } else {
+          controller.close()
+        }
+      }
+    })
+  }
+
+  it('says too_large (not plain unavailable) for a page past the cap, declared or streamed', async () => {
+    const json = { 'content-type': 'application/json' }
+
+    // Declared up front: refused before the body is read.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(streamOf(1), { status: 200, headers: { ...json, 'content-length': String(33 * MiB) } })))
+    const declared = await requestTeamSpaceBoardWaveA(native, companyId, { operation: 'list', limit: 25 }).catch(error => error)
+    expect(declared).toBeInstanceOf(MatrixCompanyNativeError)
+    expect(teamSpaceBoardWaveAFailure(declared)).toEqual({ ok: false, error: 'too_large' })
+
+    // No length: refused once the stream passes 32 MiB.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(streamOf(33), { status: 200, headers: json })))
+    const streamed = await requestTeamSpaceBoardWaveA(native, companyId, { operation: 'list', limit: 25 }).catch(error => error)
+    expect(teamSpaceBoardWaveAFailure(streamed)).toEqual({ ok: false, error: 'too_large' })
+
+    // Through the IPC handler, the renderer sees the typed code.
+    const result = await handleTeamSpaceBoardWaveA(
+      { companyId, command: { operation: 'list', limit: 25 } },
+      context(() => { throw streamed })
+    )
+
+    expect(result).toEqual({ ok: false, error: 'too_large' })
+  })
+
+  it('keeps an ordinary 503 and an unreadable 200 as unavailable', () => {
+    expect(teamSpaceBoardWaveAFailure(new MatrixCompanyNativeError('unavailable'))).toEqual({ ok: false, error: 'unavailable' })
+  })
+})
+
 describe('Teamspace Wave A IPC', () => {
   it('refuses an open-ended or foreign command before it reaches the Shell', async () => {
     const ctx = context(() => ({ card: card() }))
