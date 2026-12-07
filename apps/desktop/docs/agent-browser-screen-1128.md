@@ -1,6 +1,6 @@
 # The agent's Screen
 
-The owner can watch the agent's cloud browser from its private chat and take over for a sign-in, code or CAPTCHA. Screen and Watch appear after the authenticated controller returns a valid status for that owner and agent. The same Screen follows the agent in cloud and relay mode. At compact widths the panel opens only from Watch.
+The owner can watch the agent's cloud browser from its private chat and take over for a sign-in, code or CAPTCHA. Screen and Watch appear after the authenticated controller returns a valid status for that owner and agent. The same Screen follows the agent in cloud and relay mode. The Screen opens only on demand, from Watch, at every width (owner 2026-12-07, REQ-BOT-SCREEN-ON-DEMAND-01).
 
 ## Desktop and controller
 
@@ -20,13 +20,15 @@ The bridge follows the owner-screen wire contract in cloud-execution/2.3. Its fi
 
 A control response supplies a fresh ticket. Input turns on after noVNC connects to that control stream and the server confirms the session owns the lease. Revision zero is valid. A dropped link reconnects with the same session. If the controller retires the session, desktop confirms owner access again and starts in watch mode. Close code 4000 returns to watch. A rapid eviction loop stops at Reconnect. Close code 4401 is a refused redemption. The control operations preserve the wire refusals `forbidden`, `stale_revision`, `invalid_request` and `unavailable`.
 
-## Handback and cloud auto-open
+## Handback and on-demand opening
 
 The desktop uses the current exchange's visible agent message or waiting line as the ask. If it has no qualifying event, it offers Hand back. If the server refuses a stale ask event, the owner can still choose Hand back. App close, tab close, ordinary release and force release produce no continuation.
 
 A confirmed handback returns `released: true` and a continuation bound to the same ask and private room. Main rechecks the room and sends the visible continuation through the owner's Matrix SDK on the same device, using the returned transaction ID. If a response is lost or the Matrix send fails, retrying the button reuses the original session, revision and ask. The controller returns its journaled receipt and the SDK reuses the Matrix transaction.
 
-The window probes `status` when an eligible chat opens and polls every three seconds while that chat's agent works, until it observes `running: true`. It uses the existing typing, in-flight turn and live progress-line signals to tell when to poll. A positive status opens the panel once per observed run when space allows. Native Hermes tool names still serve as a trigger when present. The cloud status is display-level, so an already-running screen can also open during a later busy turn. No tool names are added to cloud progress notices.
+The window probes `status` when an eligible chat opens and polls (at least 12 seconds apart) while that chat's agent works, until it observes `running: true`. It uses the existing typing, in-flight turn and live progress-line signals to tell when to poll. A positive status, or a native Hermes `browser_*`/`computer_use` step (`agent-screen/native-running.ts`), puts Watch on the chat's working line. Nothing opens the panel by itself: there is no auto-open on a run start or a browser step, and a Screen the owner closes stays closed on later turns until they press Watch again. No tool names are added to cloud progress notices.
+
+Watch bumps a `screenRequest` serial in the shell. The side panel mounts lazily on its first open, so the workbench applies a pending request on mount and reports it consumed (`onScreenRequestConsumed`); the shell then clears it, so a later remount never reopens the Screen.
 
 ## Licences
 
@@ -37,7 +39,7 @@ The window probes `status` when an eligible chat opens and polls every three sec
 ## Local verification
 
 - Controller and transport tests cover exact fixture frames, native credential selection, controller refusal mapping, same-device single-use redemption, typed RFB stream routing, confirmed handback and Matrix transaction reuse.
-- Screen tests cover connected-control input, loss and eviction, ordinary and force release, handback retry, feature availability and cloud auto-open without native tool names.
+- Screen tests cover connected-control input, loss and eviction, ordinary and force release, handback retry, feature availability, Watch opening the Screen when it is the click that first mounts the panel, and (app level) no auto-open while the agent works, with a closed Screen staying closed on the next turn.
 - Desktop typecheck, lint with zero errors, brand tests and the public-repository guard are the local gates. An opted-in live controller and browser remain the rollout verification.
 # 29 November review follow-up
 

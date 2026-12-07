@@ -70,7 +70,7 @@ afterEach(() => {
   Reflect.deleteProperty(window, 'atumMatrix')
 })
 
-function panel(screenRequest?: number, screenTransport?: AgentScreenTransport) {
+function panel(screenRequest?: number, screenTransport?: AgentScreenTransport, onScreenRequestConsumed?: (serial: number) => void) {
   return (
     <I18nProvider configClient={null} initialLocale="en">
       <MatrixWorkbench
@@ -82,6 +82,7 @@ function panel(screenRequest?: number, screenTransport?: AgentScreenTransport) {
         onClose={() => {}}
         onExpand={() => {}}
         onPercentChange={() => {}}
+        onScreenRequestConsumed={onScreenRequestConsumed}
         percent={50}
         screenRequest={screenRequest}
         screenTransport={screenTransport}
@@ -115,6 +116,20 @@ describe('the Screen tab', () => {
     expect(tabs[0]?.textContent).toContain('Luna')
     expect(tabs[1]).toBe(screenTab())
 
+  })
+
+  it('opens when Watch is the click that first mounts the panel, and reports the request consumed', async () => {
+    const transport = mockAgentScreenTransport()
+    const consumed = vi.fn()
+
+    const view = render(panel(1, transport, consumed))
+    await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
+    expect(consumed).toHaveBeenCalledWith(1)
+
+    // Once consumed, a fresh mount with no pending request never opens the Screen by itself.
+    view.unmount()
+    render(panel(undefined, transport, consumed))
+    expect(screenTab()).toBeUndefined()
   })
 
   it('closing the tab (which hands back on the stream) never writes a message', async () => {

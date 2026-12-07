@@ -345,7 +345,7 @@ function problemOf(error: unknown): AgentScreenProblem {
   return 'stream_lost'
 }
 
-/** Extra web copy (desktop opens the pane automatically and has no Watch/Close/checking step). */
+/** Extra web copy (desktop's pane opens from the chat's Watch and has no Close/checking step of its own). */
 export const webCopy = {
   title: 'Screen',
   checking: "Checking your agent's screen…",

@@ -182,7 +182,7 @@ import { useMatrixAgentHandleBackfill } from './agent-handle-backfill'
 import { agentTitleHomeControlShown, MatrixAgentTitlePlace } from './agent-home-control'
 import { bindAgentPlansAccount } from './agent-plans-store'
 import { NewAssistantButton } from './agent-roster'
-import { agentScreenAutoOpen, agentScreenNativeRunning } from './agent-screen/auto-open'
+import { agentScreenNativeRunning } from './agent-screen/native-running'
 import { agentScreenTransport } from './agent-screen/transport'
 import { useAgentScreenStatus } from './agent-screen/use-status'
 import { authorizedBotApi, botApiAppForMessage, isBotApiRoom } from './app-bots/bot-api'
@@ -8394,7 +8394,7 @@ function MatrixAccountView({
   const [workspaceTabs, setWorkspaceTabs] = useState({ scope: '', count: 0 })
   const [documentRequest, setDocumentRequest] = useState(0)
   const [deskRequest, setDeskRequest] = useState(0)
-  const [screenRequest, setScreenRequest] = useState(0)
+  const [screenRequest, setScreenRequest] = useState<number | undefined>()
   const [browserRequest, setBrowserRequest] = useState<{ id: string; url: string; scope: string }>()
   // First run: pick the best plan this Mac already has while the launch screen shows (owner 2026-11-27).
   useFirstRunAutoPick(snapshot)
@@ -9305,29 +9305,12 @@ function MatrixAccountView({
   const screenStatus = useAgentScreenStatus(screenTransport, screenScope, room?.id, screenAgent?.principal, screenRun)
   const screenShown = screenStatus.available
   const screenRunning = screenStatus.running || agentScreenNativeRunning(screenActivity)
-  const screenOpened = useRef(new Map<string, string>())
 
+  // The agent's Screen opens only on demand, from Watch (owner 12-07: no auto-open on a run or browser step).
   const watchDesk = () => {
-    if (screenScope && screenRun) {screenOpened.current.set(screenScope, screenRun)}
     openWorkspace('workbench')
-    setScreenRequest(value => value + 1)
+    setScreenRequest(value => (value ?? 0) + 1)
   }
-
-  useEffect(() => {
-    if (!screenScope) {return}
-    const lastOpened = screenOpened.current.get(screenScope)
-
-    if (!screenRun) {
-      if (lastOpened === 'busy') {screenOpened.current.delete(screenScope)}
-
-      return
-    }
-
-    if (agentScreenAutoOpen({ run: screenRun, lastOpened, available: screenShown, compact, running: screenRunning })) {
-      watchDesk()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- watchDesk uses the current workbench state.
-  }, [compact, screenRun, screenScope, screenShown, screenRunning])
 
   const openThreads = (rootId?: string) => {
     if (!room || !threadRoom) {
@@ -10185,7 +10168,7 @@ function MatrixAccountView({
           setPinnedRoomId(null)
           setThreadView(next)
         }}
-        onWatchDesk={screenShown && screenRunning && deskEligible && !(workspaceOpen && workspaceKind === 'workbench') ? watchDesk : undefined}
+        onWatchDesk={screenShown && screenRunning && deskEligible ? watchDesk : undefined}
         pinsOpen={pinsOpen}
         settled={settled}
         snapshot={roomView}
@@ -11097,6 +11080,7 @@ function MatrixAccountView({
                 setDriveActive(true)
               }}
               onPercentChange={setWorkspacePercent}
+              onScreenRequestConsumed={serial => setScreenRequest(current => (current === serial ? undefined : current))}
               onTabCountChange={reportWorkspaceTabs}
               percent={workspacePercent}
               screenRequest={screenRequest}
