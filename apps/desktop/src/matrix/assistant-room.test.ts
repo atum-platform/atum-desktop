@@ -595,6 +595,24 @@ describe('isAssistantRoom', () => {
         OWNER,
         AGENT
       )
+    ).toBe(true)
+    expect(
+      isAssistantRoom(
+        {
+          id: ROOM_ID,
+          name: 'Assistant',
+          membership: 'join',
+          encrypted: true,
+          roomType: MATRIX_ASSISTANT_ROOM_TYPE,
+          participants: [
+            { userId: OWNER, membership: 'join' },
+            { userId: AGENT, membership: 'join' },
+            { userId: OTHER, membership: 'join' }
+          ]
+        },
+        OWNER,
+        AGENT
+      )
     ).toBe(false)
   })
 })

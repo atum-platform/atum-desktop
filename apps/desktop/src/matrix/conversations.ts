@@ -401,7 +401,13 @@ export function conversationRoom(
     ...(canName ? { canName: true as const } : {}),
     ...(canTopic ? { canTopic: true as const } : {}),
     participants: room.getMembers()
-      .filter(member => member.userId !== companyRoomManagerUserId)
+      .filter(
+        member =>
+          member.userId !== companyRoomManagerUserId &&
+          (room.getType() !== MATRIX_ASSISTANT_ROOM_TYPE ||
+            member.membership === 'join' ||
+            member.membership === 'invite')
+      )
       .map(member => ({ userId: member.userId, membership: member.membership ?? '' })),
     modelChoice: choice,
     modelChoiceInvalid: rawChoice !== undefined && !choice ? true : undefined,
