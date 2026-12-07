@@ -41,6 +41,26 @@ describe('Shell host Stop', () => {
   it('refuses an unconfirmed receipt', async () => {
     await expect(requestHostStop('https://shell.test/api/matrix/v1', 'synthetic-token', agent, turn, requestId, signal, async () => Response.json({ ok: true }))).rejects.toThrow('matrix_host_stop_unconfirmed')
   })
+
+  it('maps a manual turn finished receipt to finished without throwing unconfirmed', async () => {
+    const fetcher = vi.fn(async (_url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      return Response.json({ ok: true, requestId: body.requestId, cancelled: false, interrupted: false, state: 'finished' })
+    })
+    await expect(requestHostStop('https://shell.test/api/matrix/v1', 'synthetic-token', agent, turn, requestId, signal, fetcher))
+      .resolves.toEqual({ state: 'finished' })
+  })
+
+  it.each([
+    [{ requestId: 'another-stop', cancelled: false, interrupted: false, state: 'finished' }, 200],
+    [{ requestId, cancelled: false, interrupted: false, state: 'finished' }, 202],
+    [{ requestId, cancelled: false, interrupted: false }, 200],
+    [{ requestId, cancelled: false, interrupted: true, state: 'finished' }, 200]
+  ] as const)('rejects malformed or mismatched manual finished receipts (%o, %i)', async (patch, status) => {
+    const fetcher: typeof fetch = async () => Response.json({ ok: true, ...patch }, { status })
+    await expect(requestHostStop('https://shell.test/api/matrix/v1', 'synthetic-token', agent, turn, requestId, signal, fetcher))
+      .rejects.toThrow('matrix_host_stop_unconfirmed')
+  })
   it.each([
     ['interrupted', true, 'stopped'],
     ['finished', false, 'finished'],

@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
+import { matrixWorkingLine } from '../../shared/matrix-transient-lines'
 
 import { cloudRoomAgent } from './cloud-status'
 import {
@@ -31,6 +32,8 @@ export interface MatrixCloudStop {
   stopped: boolean
   /** The route refused or could not be reached: the chat says so once. */
   refused: boolean
+  /** Owner question events already released by Stop in this room, so stale banners stay quiet. */
+  dismissedEvents: readonly string[]
   stop(): void
 }
 
@@ -38,6 +41,9 @@ interface StopAttempt {
   key: string
   roomId: string
   scheduled: boolean
+  eventId?: string
+  knownOwnEvents: ReadonlySet<string>
+  knownTurnIds: ReadonlySet<string>
 }
 
 interface StopStatus extends StopAttempt {
@@ -59,6 +65,7 @@ export function useMatrixCloudStop({
   working: boolean
 }): MatrixCloudStop {
   const [status, setStatus] = useState<StopStatus | null>(null)
+  const [dismissed, setDismissed] = useState<readonly string[]>([])
   const inFlight = useRef<StopAttempt | null>(null)
   const cloudAssistant = Boolean(room && cloudRoomAgent(snapshot, room))
   const roomAgent = room ? snapshot.agents?.find(agent => agent.principal === room.agentPrincipal) : undefined
@@ -66,14 +73,39 @@ export function useMatrixCloudStop({
   useEffect(() => {
     inFlight.current = null
     setStatus(null)
+    setDismissed([])
   }, [room?.id, roomAgent?.principal, snapshot.identity?.userId])
 
+  const scheduled = roomAgent?.runtime === 'hermes' ? matrixCloudStopScheduled(messages, roomAgent.userId) : undefined
+  const activeWorking = working || Boolean(scheduled)
+  const workingLine = roomAgent?.userId
+    ? matrixWorkingLine(messages, new Set([roomAgent.userId]), roomAgent.userId)
+    : undefined
+  const hasOnlyLocalCloudHandoff =
+    Boolean(room) &&
+    !scheduled &&
+    !(roomAgent?.userId && snapshot.typing?.includes(roomAgent.userId)) &&
+    !(room?.assistant && snapshot.assistant?.userId && snapshot.typing?.includes(snapshot.assistant.userId)) &&
+    !(snapshot.hermesActivity?.roomId === room?.id && snapshot.hermesActivity?.state === 'running') &&
+    !workingLine &&
+    Boolean(
+      snapshot.localTurns?.some(
+        turn =>
+          turn.roomId === room?.id &&
+          turn.route === 'cloud' &&
+          turn.state === 'handed_off' &&
+          !turn.answer &&
+          turn.notice !== 'home_quiet'
+      )
+    )
+  const liveWorking = activeWorking && !hasOnlyLocalCloudHandoff
+
   // The settle timer reads whether the turn is still working when it fires, not when it was set.
-  const workingNow = useRef(working)
+  const workingNow = useRef(liveWorking)
 
   useEffect(() => {
-    workingNow.current = working
-  }, [working])
+    workingNow.current = liveWorking
+  }, [liveWorking])
 
   useEffect(() => {
     if (status?.result !== 'stopping') {
@@ -92,6 +124,66 @@ export function useMatrixCloudStop({
     return () => window.clearTimeout(settle)
   }, [status])
 
+  const hasNewerOwnMessage = Boolean(
+    status &&
+      status.roomId === room?.id &&
+      (messages.some(
+        message =>
+          message.own &&
+          !message.pending &&
+          !message.failed &&
+          !message.redacted &&
+          !message.notice &&
+          !status.knownOwnEvents.has(message.id)
+      ) ||
+        snapshot.localTurns?.some(turn => turn.roomId === room?.id && !status.knownTurnIds.has(turn.turnId)))
+  )
+  const statusTerminal = Boolean(
+    status && (status.result === 'stopped' || status.result === 'settled' || status.result === 'refused')
+  )
+  const statusReleased = Boolean(
+    status &&
+      status.roomId === room?.id &&
+      (status.result === 'settled' || ((status.result === 'stopped' || status.result === 'refused') && !liveWorking))
+  )
+
+  useEffect(() => {
+    if (!status || !hasNewerOwnMessage || !statusTerminal) {
+      return
+    }
+
+    if ((statusReleased || status.result === 'stopped') && !status.scheduled && status.eventId) {
+      const eventId = status.eventId
+      setDismissed(current => (current.includes(eventId) ? current : [...current, eventId]))
+    }
+
+    setStatus(current => (current === status ? null : current))
+  }, [hasNewerOwnMessage, status, statusReleased, statusTerminal])
+
+  const activeStatus = status && !(hasNewerOwnMessage && statusTerminal) ? status : null
+  const activeStatusReleased = Boolean(
+    activeStatus &&
+      activeStatus.roomId === room?.id &&
+      (activeStatus.result === 'settled' ||
+        ((activeStatus.result === 'stopped' || activeStatus.result === 'refused') && !liveWorking))
+  )
+
+  const dismissedEvents = useMemo(() => {
+    const releasedId =
+      statusReleased && !status?.scheduled && status?.eventId ? status.eventId : undefined
+
+    if (!releasedId) {
+      return dismissed
+    }
+
+    return dismissed.includes(releasedId) ? dismissed : [...dismissed, releasedId]
+  }, [dismissed, status?.eventId, status?.scheduled, statusReleased])
+
+  const ignoredEvents = useMemo(
+    () => (dismissedEvents.length ? new Set(dismissedEvents) : undefined),
+    [dismissedEvents]
+  )
+
   const unanswered = cloudAssistant
     ? matrixUnansweredOwnerMessage(
         messages,
@@ -99,7 +191,8 @@ export function useMatrixCloudStop({
           [snapshot.assistant?.userId, ...(snapshot.agents ?? []).map(agent => agent.userId)].filter(
             (userId): userId is string => Boolean(userId)
           )
-        )
+        ),
+        ignoredEvents
       )
     : null
 
@@ -108,9 +201,14 @@ export function useMatrixCloudStop({
   const live =
     available && room
       ? matrixCloudStopTarget({
-          messages, turns: snapshot.localTurns, roomId: room.id, unanswered, working,
+          messages,
+          turns: snapshot.localTurns,
+          roomId: room.id,
+          unanswered,
+          working,
           agentId: roomAgent?.runtime === 'hermes' ? roomAgent.userId : undefined,
-          roomTimeline: messages === snapshot.messages
+          roomTimeline: messages === snapshot.messages,
+          ignoredEvents
         })
       : undefined
 
@@ -119,34 +217,49 @@ export function useMatrixCloudStop({
   // question clears or the room changes, so the button does not vanish mid-turn.
   const latch = useRef<{ roomId: string; eventId: string } | null>(null)
 
-  if (live) {
+  if (live && !ignoredEvents?.has(live)) {
     latch.current = live === unanswered?.id ? { roomId: room!.id, eventId: live } : null
   } else if (
     latch.current &&
-    (!available || latch.current.roomId !== room?.id || latch.current.eventId !== unanswered?.id)
+    (!available ||
+      latch.current.roomId !== room?.id ||
+      latch.current.eventId !== unanswered?.id ||
+      ignoredEvents?.has(latch.current.eventId))
   ) {
     latch.current = null
   }
 
-  const scheduled = roomAgent?.runtime === 'hermes' ? matrixCloudStopScheduled(messages, roomAgent.userId) : undefined
   const target = scheduled ? undefined : live ?? latch.current?.eventId
-  const route = matrixStopRoute({ runtime: roomAgent?.runtime, eventId: target, working: working || Boolean(scheduled), scheduled })
+  const route = matrixStopRoute({ runtime: roomAgent?.runtime, eventId: target, working: activeWorking, scheduled })
   const key = route.kind === 'schedule'
     ? JSON.stringify([room?.id, roomAgent?.principal, route.schedule.job, route.schedule.execution])
     : target && JSON.stringify([room?.id, target])
-  const shown = matrixShowCloudStop({
-    eventId: target,
-    cloud: cloudAssistant,
-    runtime: roomAgent?.runtime,
-    working: working || Boolean(scheduled)
-  })
 
-  const current = status?.key === key ? status : null
+  const current = activeStatus?.key === key ? activeStatus : null
+  const released = Boolean(activeStatusReleased && (current === activeStatus || !key))
+  const shown =
+    !released &&
+    matrixShowCloudStop({
+      eventId: target,
+      cloud: cloudAssistant,
+      runtime: roomAgent?.runtime,
+      working: activeWorking
+    })
+
   const requested = Boolean(current && current.result !== 'refused')
   const stopping = current?.result === 'sending' || current?.result === 'stopping'
-  const stopped = status?.scheduled === true && status.result === 'stopped' &&
-    status.roomId === room?.id && (current === status || (!key && !scheduled))
-  const ready = available && route.kind !== 'unavailable' && !requested
+  const stopped = Boolean(
+    activeStatus?.scheduled === true &&
+      activeStatus.result === 'stopped' &&
+      activeStatus.roomId === room?.id &&
+      (current === activeStatus || (!key && !scheduled))
+  )
+  const refused = Boolean(
+    activeStatus?.result === 'refused' &&
+      activeStatus.roomId === room?.id &&
+      (current === activeStatus || (!key && !liveWorking))
+  )
+  const ready = available && route.kind !== 'unavailable' && !requested && !released
 
   const stop = () => {
     const stopTurn = window.atumMatrix.cloudAgent
@@ -155,7 +268,27 @@ export function useMatrixCloudStop({
       return
     }
 
-    const attempt = { key, roomId: room.id, scheduled: route.kind === 'schedule' }
+    const eventId = route.kind === 'host' || route.kind === 'legacy' ? route.eventId : undefined
+    const knownOwnEvents = new Set(
+      messages
+        .filter(message => message.own && !message.pending && !message.failed && !message.redacted && !message.notice)
+        .map(message => message.id)
+    )
+    if (eventId) {
+      knownOwnEvents.add(eventId)
+    }
+    const knownTurnIds = new Set(
+      (snapshot.localTurns ?? []).filter(turn => turn.roomId === room.id).map(turn => turn.turnId)
+    )
+
+    const attempt: StopAttempt = {
+      key,
+      roomId: room.id,
+      scheduled: route.kind === 'schedule',
+      ...(eventId ? { eventId } : {}),
+      knownOwnEvents,
+      knownTurnIds
+    }
     inFlight.current = attempt
     setStatus({ ...attempt, result: 'sending' })
 
@@ -185,7 +318,8 @@ export function useMatrixCloudStop({
     requested,
     stopping,
     stopped,
-    refused: current?.result === 'refused',
+    refused,
+    dismissedEvents,
     stop
   }
 }

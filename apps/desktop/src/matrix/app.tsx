@@ -2465,6 +2465,7 @@ function MatrixComposer({
   onAppAction,
   onModelSettings,
   onSent,
+  onStopDismissed,
   onSubscriptions,
   notice,
   room,
@@ -2489,6 +2490,8 @@ function MatrixComposer({
   onSubscriptions?: () => void
   /** A send went through: an earlier failure notice has said its piece. */
   onSent?: () => void
+  /** Cloud question events released by Stop, so the chat suppresses stale no-reply banners for them. */
+  onStopDismissed?: (eventIds: readonly string[]) => void
   room: MatrixRoom
   snapshot: MatrixSnapshot
   threadRootId?: string
@@ -4276,6 +4279,10 @@ function MatrixComposer({
     snapshot,
     working: Boolean(agentTyping)
   })
+
+  useEffect(() => {
+    onStopDismissed?.(cloudStop.dismissedEvents)
+  }, [cloudStop.dismissedEvents, onStopDismissed])
 
   const cloudStopTarget = cloudStop.target
 
@@ -6276,6 +6283,34 @@ function Conversation({
     teamSpaceTranscript ? snapshot.unreadFromEventId : undefined
   )
 
+  const [dismissedStopEvents, setDismissedStopEvents] = useState<readonly string[]>([])
+
+  useEffect(() => {
+    setDismissedStopEvents([])
+  }, [accountKey, room?.id])
+
+  const dismissedNoReplyIds = useMemo(() => {
+    if (!dismissedStopEvents.length) {
+      return undefined
+    }
+
+    const ids = new Set(dismissedStopEvents)
+
+    for (const turn of snapshot.localTurns ?? []) {
+      if (turn.questionEventId && ids.has(turn.questionEventId)) {
+        ids.add(`local-q-${turn.turnId}`)
+      }
+    }
+
+    for (const message of snapshot.messages) {
+      if (message.turn && ids.has(message.id)) {
+        ids.add(`local-q-${message.turn}`)
+      }
+    }
+
+    return ids
+  }, [dismissedStopEvents, snapshot.localTurns, snapshot.messages])
+
   const { messages, latestAnswerId, latestOwnId, matchedEchoes, unansweredMessage, workingLine, unfoldedMessages } = useMemo(() => {
     const sources = new Map(snapshot.messages.map(message => [message.id, message]))
     const agents = new Set(agentKey.split('\n').filter(Boolean))
@@ -6409,7 +6444,8 @@ function Conversation({
       unfoldedMessages: visible,
       unansweredMessage: matrixUnansweredOwnerMessage(
         entries.filter(entry => entry.local?.view.state !== 'not_sent').map(entry => entry.message),
-        agents
+        agents,
+        dismissedNoReplyIds
       )
     }
   }, [
@@ -6429,7 +6465,8 @@ function Conversation({
     admittedMessages,
     companyNow,
     companyPresentation,
-    companyTurns
+    companyTurns,
+    dismissedNoReplyIds
   ])
 
   useEffect(() => dropOutgoingEchoes(matchedEchoes), [matchedEchoes])
@@ -6986,6 +7023,7 @@ function Conversation({
                 onBotOutcome={recordAppBotOutcome}
                 onModelSettings={onModelSettings}
                 onSent={onSent}
+                onStopDismissed={setDismissedStopEvents}
                 onSubscriptions={onSubscriptions}
                 room={room}
                 snapshot={snapshot}

@@ -228,4 +228,136 @@ describe('what the Stop control says after an owner Stop', () => {
     view.rerender({ messages: [], room: other, snapshot, working: true })
     expect(view.result.current.stopping).toBe(false)
   })
+
+  it('releases the Stop button on a dead turn when Stop is refused, keeping the refusal notice until a new message or room change', async () => {
+    state.unanswered = { id: '$dead' }
+    const view = mount('$dead')
+    // Typing expires: turn is dead (`working: false`), still held via latch / local turn.
+    state.target = undefined
+    view.rerender({ messages: [], room, snapshot, working: false })
+    expect(view.result.current).toMatchObject({ shown: true, ready: true, target: '$dead' })
+
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.fail(new Error('matrix_host_stop_refused')))
+
+    expect(view.result.current).toMatchObject({
+      shown: false,
+      ready: false,
+      stopping: false,
+      refused: true,
+      dismissedEvents: ['$dead']
+    })
+
+    // Sending a new message clears the refusal notice while keeping the dead turn dismissed.
+    view.rerender({
+      messages: [
+        {
+          id: '$next',
+          sender: '@owner:test',
+          body: 'Try again',
+          timestamp: 2,
+          own: true,
+          encrypted: true,
+          decryptionFailed: false,
+          pending: false,
+          failed: false,
+          attachment: false
+        }
+      ],
+      room,
+      snapshot,
+      working: false
+    })
+    expect(view.result.current).toMatchObject({
+      shown: false,
+      refused: false,
+      dismissedEvents: ['$dead']
+    })
+  })
+
+  it('releases the Stop button immediately when a manual turn settles as finished', async () => {
+    const view = mount('$done')
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.settle('settled'))
+
+    expect(view.result.current).toMatchObject({
+      shown: false,
+      ready: false,
+      stopping: false,
+      refused: false,
+      requested: true,
+      dismissedEvents: ['$done']
+    })
+  })
+
+  it('releases the Stop button when Stop confirms stopped and the turn is no longer working', async () => {
+    const view = mount('$dead')
+    view.rerender({ messages: [], room, snapshot, working: false })
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.settle('stopped'))
+
+    expect(view.result.current).toMatchObject({
+      shown: false,
+      ready: false,
+      stopping: false,
+      refused: false,
+      requested: true,
+      dismissedEvents: ['$dead']
+    })
+  })
+
+  it('releases the Stop button on refusal when only an optimistic handed-off cloud turn holds working=true', async () => {
+    const handoffSnapshot = {
+      ...snapshot,
+      typing: [],
+      localTurns: [
+        {
+          turnId: 'turn-1',
+          roomId: room.id,
+          text: 'Hello',
+          createdAt: 1,
+          state: 'handed_off',
+          route: 'cloud',
+          questionEventId: '$dead',
+          synced: { question: true, answer: false }
+        }
+      ]
+    } as unknown as MatrixSnapshot
+
+    state.target = '$dead'
+    const view = renderHook(props => useMatrixCloudStop(props), {
+      initialProps: { messages: [], room, snapshot: handoffSnapshot, working: true } as Parameters<typeof useMatrixCloudStop>[0]
+    })
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.fail(new Error('matrix_host_stop_refused')))
+
+    expect(view.result.current).toMatchObject({
+      shown: false,
+      ready: false,
+      refused: true,
+      dismissedEvents: ['$dead']
+    })
+  })
+
+  it('unblocks the composer when an unconfirmed Stop settles quietly after the wait', async () => {
+    vi.useFakeTimers()
+    const view = mount('$dead')
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.settle('stopping'))
+    view.rerender({ messages: [], room, snapshot, working: false })
+    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS))
+    expect(view.result.current).toMatchObject({
+      shown: false,
+      stopping: false,
+      refused: false,
+      requested: true,
+      ready: false,
+      dismissedEvents: ['$dead']
+    })
+  })
 })
