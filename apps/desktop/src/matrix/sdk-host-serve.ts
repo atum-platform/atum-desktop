@@ -50,7 +50,8 @@ export function serveMatrixSdk(
       hint => host.notification?.(hint),
       observation => host.googleFence?.(observation),
       hint => host.appBotEvent?.(hint),
-      observation => host.undecryptable?.(observation)
+      observation => host.undecryptable?.(observation),
+      observation => host.sendDiagnostic?.(observation)
     )
   )
 

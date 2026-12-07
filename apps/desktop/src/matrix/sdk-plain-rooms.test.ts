@@ -48,7 +48,7 @@ import { readCompanyAIJoinedMembers, readCompanyAIQuestion } from './company-ai-
 import { matrixMessage } from './message'
 import { PLAIN_ANSWER_MS } from './plain-room'
 import { MATRIX_ATTACHMENT_UPLOAD_TIMEOUT_MS, startMatrixSdk } from './sdk'
-import { connectMatrixSdk } from './sdk-host-queue'
+import { connectMatrixSdk, MATRIX_SDK_COMMAND_TIMEOUT_MS, MatrixSdkHost } from './sdk-host-queue'
 import { serveMatrixSdk } from './sdk-host-serve'
 
 // The 0.20 shave-down (owner decisions D1 and D2): agent, bot, people and group chats are plain
@@ -167,6 +167,7 @@ async function sdkFor(
       userId,
       deviceId: 'DEVICE',
       scheduler: options.scheduler,
+      fetchFn: options.fetchFn,
       ...(useConfiguredStore ? { store: options.store } : {})
     })
     vi.spyOn(client, 'initRustCrypto').mockResolvedValue(undefined)
@@ -188,6 +189,7 @@ async function sdkFor(
   })
 
   const offerAppBotEvent = vi.fn()
+  const offerSendDiagnostic = vi.fn()
   const snapshots: MatrixSnapshot[] = []
 
   const sdk = await startMatrixSdk(
@@ -204,13 +206,15 @@ async function sdkFor(
     undefined,
     undefined,
     undefined,
-    offerAppBotEvent
+    offerAppBotEvent,
+    undefined,
+    offerSendDiagnostic
   )
 
   stops.push(sdk.stop)
   client.emit(ClientEvent.Sync, SyncState.Prepared, null)
 
-  return { client, sdk, join, offerAppBotEvent, latest: () => snapshots.at(-1)! }
+  return { client, sdk, join, offerAppBotEvent, offerSendDiagnostic, latest: () => snapshots.at(-1)! }
 }
 
 describe('retrying a failed send', () => {
@@ -223,6 +227,7 @@ describe('retrying a failed send', () => {
     const firstRequest = new Promise<void>(resolve => { firstStarted = resolve })
     const releaseFirst = new Promise<void>(resolve => { finishFirst = resolve })
     const requestPaths: string[] = []
+    let initialPhase = true
     const unavailable = () => new ConnectionError('private transport detail')
 
     vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
@@ -232,11 +237,11 @@ describe('retrying a failed send', () => {
 
       requestPaths.push(path)
 
-      if (requestPaths.length <= 2) {
+      if (initialPhase) {
         throw unavailable()
       }
 
-      if (path === requestPaths[0]) {
+      if (path.includes(encodeURIComponent(first.roomId))) {
         firstStarted()
         await releaseFirst
         throw unavailable()
@@ -245,13 +250,15 @@ describe('retrying a failed send', () => {
       return { event_id: '$second-delivered' }
     })
 
-    for (const room of [first, second]) {
-      await expect(f.sdk.command({ kind: 'send', roomId: room.roomId, body: room.roomId }))
+    await Promise.all([first, second].map(room =>
+      expect(f.sdk.command({ kind: 'send', roomId: room.roomId, body: room.roomId }))
         .rejects.toThrow('matrix_send_failed_pending')
-    }
+    ))
 
+    initialPhase = false
     const firstEvent = first.getPendingEvents()[0]!
     const secondEvent = second.getPendingEvents()[0]!
+    const retryPathsStart = requestPaths.length
 
     const retry = (room: Room, event: MatrixEvent) => f.sdk.command({
       kind: 'resend', roomId: room.roomId, eventId: event.getId()!
@@ -266,15 +273,18 @@ describe('retrying a failed send', () => {
     try {
       // Baseline queues the second event behind the first. Per-room scheduling reaches its PUT.
       await vi.waitFor(() => expect(
-        secondEvent.status === EventStatus.QUEUED || requestPaths.length === 4
+        secondEvent.status === EventStatus.QUEUED ||
+        requestPaths.slice(retryPathsStart).some(path => path.includes(encodeURIComponent(second.roomId)))
       ).toBe(true))
     } finally {
       finishFirst()
       await Promise.all([firstResult, secondResult])
     }
 
-    expect(requestPaths).toEqual([requestPaths[0], requestPaths[1], requestPaths[0], requestPaths[1]])
-  })
+    const retryPaths = requestPaths.slice(retryPathsStart)
+    expect(retryPaths.some(path => path.includes(encodeURIComponent(first.roomId)))).toBe(true)
+    expect(retryPaths.some(path => path.includes(encodeURIComponent(second.roomId)))).toBe(true)
+  }, 15_000)
 
   it('keeps a staged file’s failed message in the pending list and retries that same message under its transaction', async () => {
     const roomId = '!attach-retry:test'
@@ -283,6 +293,7 @@ describe('retrying a failed send', () => {
     const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
     const upload = vi.spyOn(f.client, 'uploadContent').mockResolvedValue({ content_uri: 'mxc://test/once' } as never)
     const writes: string[] = []
+    let failWrites = true
 
     vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
       if (!path.includes('/send/')) {
@@ -291,7 +302,7 @@ describe('retrying a failed send', () => {
 
       writes.push(path)
 
-      if (writes.length === 1) {
+      if (failWrites) {
         throw new ConnectionError('private transport detail')
       }
 
@@ -311,10 +322,12 @@ describe('retrying a failed send', () => {
     expect(pending[0]!.status).toBe(EventStatus.NOT_SENT)
 
     // A second attempt under the same transaction resends that message: no second upload, no second message.
+    failWrites = false
+    const writesBeforeRetry = writes.length
     await expect(attach()).resolves.toBe('$file-delivered')
     expect(upload).toHaveBeenCalledOnce()
-    expect(writes).toHaveLength(2)
-    expect(writes[1]).toBe(writes[0])
+    expect(writes).toHaveLength(writesBeforeRetry + 1)
+    expect(new Set(writes).size).toBe(1)
     expect(writes[0]).toContain(encodeURIComponent(transactionId))
   })
 
@@ -388,13 +401,14 @@ describe('retrying a failed send', () => {
 
     // Transcript Try now resends the exact pending event under the same atum-cf- transaction.
     failWrites = false
+    const writesBeforeRetry = writes.length
     await expect(f.sdk.command({
       kind: 'resend',
       roomId,
       eventId: pendingV2!.getId()!
     })).resolves.toBe('$company-file-delivered')
-    expect(writes).toHaveLength(2)
-    expect(writes[1]).toBe(writes[0])
+    expect(writes).toHaveLength(writesBeforeRetry + 1)
+    expect(new Set(writes).size).toBe(1)
     expect(writes[0]).toContain(encodeURIComponent(txnV2))
 
     // Legacy v1 still performs platform publish after companyFileSend, so main retains retry ownership.
@@ -441,6 +455,7 @@ describe('retrying a failed send', () => {
       const command = (value: unknown) => queue.command(parseMatrixCommand(value))
       const writes: Array<{ path: string; content: unknown }> = []
       const delivered = new Set<string>()
+      let phase: 'initial' | 'retry-fail' | 'deliver' = 'initial'
 
       const retryError = scenario === 'service limit then recovery'
         ? {
@@ -458,7 +473,7 @@ describe('retrying a failed send', () => {
 
         writes.push({ path, content })
 
-        if (writes.length === 1) {
+        if (phase === 'initial') {
           if (!retryError) {
             delivered.add(path)
           }
@@ -466,7 +481,7 @@ describe('retrying a failed send', () => {
           throw new ConnectionError('private transport detail')
         }
 
-        if (retryError && writes.length === 2) {
+        if (phase === 'retry-fail' && retryError) {
           throw retryError.cause
         }
 
@@ -493,12 +508,13 @@ describe('retrying a failed send', () => {
         const pending = room.getPendingEvents()[0]!
         const eventId = pending.getId()!
         const resend = () => command({ kind: 'resend', roomId, eventId })
+        const initialWriteCount = writes.length
 
         if (scenario === 'missing transaction') {
           // A malformed restored record can still appear in the Room's native pending list.
           vi.spyOn(pending, 'getTxnId').mockReturnValue(undefined)
           await expect(resend()).rejects.toHaveProperty('message', 'matrix_unsent_message_changed')
-          expect(writes).toHaveLength(1)
+          expect(writes).toHaveLength(initialWriteCount)
           expect(pending.status).toBe(EventStatus.NOT_SENT)
           expect(delivered.size).toBe(1)
 
@@ -506,6 +522,7 @@ describe('retrying a failed send', () => {
         }
 
         if (retryError) {
+          phase = 'retry-fail'
           const failure = resend()
           await expect(failure).rejects.toHaveProperty('message', retryError.code)
           await expect(failure).rejects.not.toHaveProperty('cause')
@@ -513,14 +530,835 @@ describe('retrying a failed send', () => {
           expect(pending.status).toBe(EventStatus.NOT_SENT)
         }
 
+        phase = 'deliver'
         await expect(resend()).resolves.toBe('$delivered')
-        expect(writes).toEqual(Array.from({ length: retryError ? 3 : 2 }, () => writes[0]))
+        expect(writes.every(entry => entry.path === writes[0]!.path)).toBe(true)
         expect(delivered.size).toBe(1)
         expect(f.latest().messages).toEqual([expect.objectContaining({ id: '$delivered', body, failed: false })])
       } finally {
         queue.close()
       }
+    },
+    15_000
+  )
+
+  it('auto-retries a transient ConnectionError on send with the same txnId and logs a safe recovery diagnostic', async () => {
+    const roomId = '!transient-retry:test'
+    const body = 'Sensitive user text that must never appear in diagnostics'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    await f.sdk.command({ kind: 'select', roomId })
+
+    const paths: string[] = []
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      paths.push(path)
+
+      if (paths.length <= 2) {
+        throw new ConnectionError('fetch failed', new TypeError('Failed to fetch'))
+      }
+
+      return { event_id: '$recovered' }
+    })
+
+    await expect(f.sdk.command({ kind: 'send', roomId, body })).resolves.toBe('$recovered')
+    expect(paths).toHaveLength(3)
+    expect(new Set(paths).size).toBe(1)
+    expect(f.latest().messages).toEqual([expect.objectContaining({ id: '$recovered', body, failed: false })])
+    expect(f.offerSendDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roomId,
+        operation: 'send',
+        phase: 'http',
+        outcome: 'recovered_auto_retry',
+        errorKind: 'connection',
+        attempts: 3
+      })
+    )
+    expect(JSON.stringify(f.offerSendDiagnostic.mock.calls)).not.toContain(body)
+  })
+
+  it('does not let an earlier NOT_SENT message wedge sending a new message in the same room', async () => {
+    const roomId = '!unblock-second:test'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    await f.sdk.command({ kind: 'select', roomId })
+
+    let failFirst = true
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path, _query, content) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      const body = (content as { body?: string })?.body
+
+      if (body === 'First message' && failFirst) {
+        throw new MatrixError({ errcode: 'M_RESOURCE_LIMIT_EXCEEDED', error: 'limit' }, 403)
+      }
+
+      return { event_id: body === 'First message' ? '$first-delivered' : '$second-delivered' }
+    })
+
+    await expect(f.sdk.command({ kind: 'send', roomId, body: 'First message' })).rejects.toThrow('matrix_send_failed_pending')
+    const firstPending = room.getPendingEvents()[0]!
+    expect(firstPending.status).toBe(EventStatus.NOT_SENT)
+
+    // Message #2 must NOT be wedged by Message #1's NOT_SENT status.
+    await expect(f.sdk.command({ kind: 'send', roomId, body: 'Second message' })).resolves.toBe('$second-delivered')
+    expect(f.offerSendDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roomId,
+        operation: 'send',
+        phase: 'scheduler',
+        outcome: 'recovered_unblocked',
+        errorKind: 'blocked'
+      })
+    )
+
+    // Message #1 stays retryable via Try now.
+    failFirst = false
+    await expect(f.sdk.command({ kind: 'resend', roomId, eventId: firstPending.getId()! })).resolves.toBe('$first-delivered')
+  })
+
+  it('auto-cancels failed non-bubble pending events so they cannot poison the room', async () => {
+    const roomId = '!non-bubble-cleanup:test'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+
+    const pollVote = new MatrixEvent({
+      event_id: `~${roomId}:vote-1`,
+      room_id: roomId,
+      sender: owner,
+      type: 'org.matrix.msc3381.poll.response',
+      content: { 'm.relates_to': { rel_type: 'm.reference', event_id: '$poll' } }
+    })
+    pollVote.setTxnId('vote-1')
+    pollVote.setStatus(EventStatus.NOT_SENT)
+    room.addPendingEvent(pollVote, 'vote-1')
+
+    await vi.waitFor(() => expect(room.getPendingEvents()).toEqual([]))
+  })
+
+  it('clears stale pending state and returns the server event ID when Try now clicks an already-delivered message', async () => {
+    const roomId = '!already-delivered:test'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    await f.sdk.command({ kind: 'select', roomId })
+
+    let puts = 0
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      puts += 1
+      throw new MatrixError({ errcode: 'M_FORBIDDEN', error: 'blocked' }, 403)
+    })
+
+    await expect(f.sdk.command({ kind: 'send', roomId, body: 'Hello Luna' })).rejects.toThrow('matrix_send_failed_pending')
+    const pending = room.getPendingEvents()[0]!
+    const localId = pending.getId()!
+    const txnId = pending.getTxnId()!
+    const putsAfterInitial = puts
+
+    // Remote echo arrives in the live timeline (e.g. without clearing a stale pending entry).
+    await room.addLiveEvents([
+      new MatrixEvent({
+        type: EventType.RoomMessage,
+        room_id: roomId,
+        event_id: '$delivered-by-sync',
+        sender: owner,
+        content: { msgtype: 'm.text', body: 'Hello Luna' },
+        unsigned: { transaction_id: txnId }
+      })
+    ], { addToState: false })
+
+    // Clicking Try now with the stale local ~... ID succeeds cleanly with zero extra PUTs.
+    await expect(f.sdk.command({ kind: 'resend', roomId, eventId: localId })).resolves.toBe('$delivered-by-sync')
+    expect(puts).toBe(putsAfterInitial)
+    expect(f.latest().messages).toEqual([expect.objectContaining({ id: '$delivered-by-sync', failed: false })])
+    expect(f.offerSendDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roomId,
+        operation: 'resend',
+        outcome: 'recovered_already_delivered'
+      })
+    )
+  })
+
+  it('recovers an orphaned QUEUED event when Try now is clicked', async () => {
+    const roomId = '!orphaned-queued:test'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    await f.sdk.command({ kind: 'select', roomId })
+
+    let fail = true
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      if (fail) {
+        throw new MatrixError({ errcode: 'M_FORBIDDEN', error: 'blocked' }, 403)
+      }
+
+      return { event_id: '$unwedged' }
+    })
+
+    await expect(f.sdk.command({ kind: 'send', roomId, body: 'Retry me' })).rejects.toThrow('matrix_send_failed_pending')
+    const pending = room.getPendingEvents()[0]!
+    // Simulate an event stuck in QUEUED while no longer present in MatrixScheduler's queue.
+    room.updatePendingEvent(pending, EventStatus.QUEUED)
+    expect(pending.status).toBe(EventStatus.QUEUED)
+
+    fail = false
+    await expect(f.sdk.command({ kind: 'resend', roomId, eventId: pending.getId()! })).resolves.toBe('$unwedged')
+    expect(f.latest().messages).toEqual([expect.objectContaining({ id: '$unwedged', failed: false })])
+  })
+
+  it('joins an already in-flight resend instead of throwing matrix_unsent_message_changed', async () => {
+    const roomId = '!in-flight-resend:test'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    await f.sdk.command({ kind: 'select', roomId })
+
+    let fail = true
+    let resolveInFlight!: (res: { event_id: string }) => void
+    let started!: () => void
+    const inFlightStarted = new Promise<void>(resolve => { started = resolve })
+    let puts = 0
+
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      puts += 1
+
+      if (fail) {
+        throw new MatrixError({ errcode: 'M_FORBIDDEN', error: 'blocked' }, 403)
+      }
+
+      started()
+
+      return new Promise(resolve => {
+        resolveInFlight = resolve
+      })
+    })
+
+    await expect(f.sdk.command({ kind: 'send', roomId, body: 'Once' })).rejects.toThrow('matrix_send_failed_pending')
+    const pending = room.getPendingEvents()[0]!
+    const localId = pending.getId()!
+    const putsAfterInitial = puts
+
+    fail = false
+    const first = f.sdk.command({ kind: 'resend', roomId, eventId: localId })
+    await inFlightStarted
+
+    // A second overlapping Try now joins the in-flight settlement without sending a duplicate PUT.
+    const second = f.sdk.command({ kind: 'resend', roomId, eventId: localId })
+    resolveInFlight({ event_id: '$joined' })
+
+    await expect(first).resolves.toBe('$joined')
+    await expect(second).resolves.toBe('$joined')
+    expect(puts).toBe(putsAfterInitial + 1)
+  })
+
+  it('emits privacy-safe send failure diagnostics without leaking message text or raw error text', async () => {
+    const roomId = '!diag-privacy:test'
+    const secretBody = 'Top secret client memo 998877'
+    const secretErr = 'Bearer syt_super_secret_token_xyz'
+    const f = await sdkFor(owner)
+    holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      throw new MatrixError({ errcode: 'M_RESOURCE_LIMIT_EXCEEDED', error: secretErr }, 403)
+    })
+
+    await expect(f.sdk.command({ kind: 'send', roomId, body: secretBody })).rejects.toThrow('matrix_send_failed_pending')
+    expect(f.offerSendDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        roomId,
+        operation: 'send',
+        phase: 'http',
+        outcome: 'failed_pending',
+        errorKind: 'matrix_error',
+        httpStatus: 403,
+        errcode: 'M_RESOURCE_LIMIT_EXCEEDED',
+        code: 'matrix_send_failed_pending',
+        eventStatus: 'not_sent'
+      })
+    )
+    const serialized = JSON.stringify(f.offerSendDiagnostic.mock.calls)
+    expect(serialized).not.toContain(secretBody)
+    expect(serialized).not.toContain(secretErr)
+  })
+
+  it('never strands a queued successor in MatrixScheduler when message 1 echoes remotely before its HTTP response settles', async () => {
+    const roomId = '!scheduler-no-strand:test'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    await f.sdk.command({ kind: 'select', roomId })
+
+    let resolveFirst!: (res: { event_id: string }) => void
+    let firstPutStarted!: () => void
+    const firstPut = new Promise<void>(resolve => { firstPutStarted = resolve })
+    const sentBodies: string[] = []
+
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path, _query, content) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      const body = (content as { body?: string })?.body ?? ''
+      sentBodies.push(body)
+
+      if (body === 'First') {
+        firstPutStarted()
+
+        return new Promise(resolve => {
+          resolveFirst = resolve
+        })
+      }
+
+      return { event_id: `$delivered-${body.toLowerCase()}` }
+    })
+
+    // Message 1 starts SENDING; Message 2 queues behind it in the real MatrixScheduler.
+    const send1 = f.sdk.command({ kind: 'send', roomId, body: 'First' })
+    await firstPut
+    const send2 = f.sdk.command({ kind: 'send', roomId, body: 'Second' })
+
+    await vi.waitFor(() => expect(room.getPendingEvents()).toHaveLength(2))
+    const [pending1, pending2] = room.getPendingEvents()
+    expect(pending1!.status).toBe(EventStatus.SENDING)
+    expect(pending2!.status).toBe(EventStatus.QUEUED)
+
+    // Backwards pagination inserts message 1's remote echo into the live timeline BEFORE its HTTP PUT settles,
+    // without calling handleRemoteEcho (so pending1 stays in pendingEventList and active in MatrixScheduler).
+    const remoteEcho1 = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: roomId,
+      event_id: '$delivered-first',
+      sender: owner,
+      origin_server_ts: Date.now(),
+      content: { msgtype: 'm.text', body: 'First' },
+      unsigned: { transaction_id: pending1!.getTxnId() }
+    })
+    room.addEventsToTimeline([remoteEcho1], true, false, room.getLiveTimeline())
+    expect(room.getPendingEvent(pending1!.getId()!)).toBe(pending1)
+    expect(pending1!.status).toBe(EventStatus.SENDING)
+
+    // Sending message 3 runs pruneDeliveredPendingEvents while message 1 is still active in MatrixScheduler.
+    const send3 = f.sdk.command({ kind: 'send', roomId, body: 'Third' })
+
+    // Now message 1's original HTTP response settles. MatrixScheduler must pop message 1 (never message 2)
+    // and dispatch both message 2 and message 3 cleanly.
+    resolveFirst({ event_id: '$delivered-first' })
+
+    await expect(send1).resolves.toBe('$delivered-first')
+    await expect(send2).resolves.toBe('$delivered-second')
+    await expect(send3).resolves.toBe('$delivered-third')
+    expect(sentBodies).toEqual(['First', 'Second', 'Third'])
+
+    // P1-1: Once HTTP 200 settles and MatrixScheduler pops message 1, the detached pending
+    // event left in SENDING by Room.updatePendingEvent (room.ts:2975) must be reconciled and
+    // removed so a subsequent timeline reset cannot resurrect a stale Sending bubble.
+    expect(room.getPendingEvent(pending1!.getId()!)).toBeNull()
+    expect(room.getPendingEvents().some(ev => ev.getTxnId() === pending1!.getTxnId())).toBe(false)
+    room.resetLiveTimeline()
+    await f.sdk.command({ kind: 'select', roomId })
+    expect(f.latest().messages.some(message => message.body === 'First' && message.pending)).toBe(false)
+  })
+
+  it('reconciles a detached SENDING event on HTTP 200 after own paginated remote echo so timeline reset shows no stale Sending bubble', async () => {
+    const roomId = '!p1-1-paginated-sending:test'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated, RoomEvent.Timeline, RoomEvent.TimelineReset])
+    await f.sdk.command({ kind: 'select', roomId })
+
+    let resolvePut!: (res: { event_id: string }) => void
+    let putStarted!: () => void
+    const inFlight = new Promise<void>(resolve => { putStarted = resolve })
+
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      putStarted()
+
+      return new Promise(resolve => {
+        resolvePut = resolve
+      })
+    })
+
+    const sendPromise = f.sdk.command({ kind: 'send', roomId, body: 'Paginated echo race' })
+    await inFlight
+
+    const pending = room.getPendingEvents()[0]!
+    const localId = pending.getId()!
+    const txnId = pending.getTxnId()!
+    expect(pending.status).toBe(EventStatus.SENDING)
+
+    // Backwards pagination adds our own remote echo WITH its transaction_id while PUT is in flight.
+    // Room.addEventsToTimeline does not call handleRemoteEcho, and Room.updatePendingEvent returns
+    // early at room.ts:2975 when HTTP 200 arrives, leaving pending in EventStatus.SENDING.
+    const paginatedEcho = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: roomId,
+      event_id: '$paginated-echo-1',
+      sender: owner,
+      origin_server_ts: Date.now(),
+      content: { msgtype: 'm.text', body: 'Paginated echo race' },
+      unsigned: { transaction_id: txnId }
+    })
+    room.addEventsToTimeline([paginatedEcho], true, false, room.getLiveTimeline())
+
+    // Still tracked by MatrixScheduler while PUT is in flight.
+    expect(f.client.scheduler?.getQueueForEvent(pending)?.includes(pending)).toBe(true)
+
+    resolvePut({ event_id: '$paginated-echo-1' })
+    await expect(sendPromise).resolves.toBe('$paginated-echo-1')
+
+    // MatrixScheduler popped it and post-settlement reconciliation removed the detached pending event.
+    expect(f.client.scheduler?.getQueueForEvent(pending) ?? []).toHaveLength(0)
+    expect(room.getPendingEvent(localId)).toBeNull()
+    expect(room.getPendingEvents()).toHaveLength(0)
+
+    // Resetting the live timeline must NOT resurface a stale Sending bubble.
+    room.resetLiveTimeline()
+    await f.sdk.command({ kind: 'select', roomId })
+    expect(f.latest().messages).toEqual([])
+  })
+
+  it.each(['during_in_flight_put', 'during_retry_backoff'] as const)(
+    'advances queued successor B cleanly when A is delivered via /sync before its PUT fails (%s)',
+    async timing => {
+      const roomId = `!p1-2-lost-ack-${timing}:test`
+      const f = await sdkFor(owner)
+      const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+      f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+      await f.sdk.command({ kind: 'select', roomId })
+
+      const putCounts = { A: 0, B: 0 }
+      let rejectPutA!: (err: unknown) => void
+      let putAStarted!: () => void
+      const firstPutA = new Promise<void>(resolve => { putAStarted = resolve })
+
+      vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path, _query, content) => {
+        if (!path.includes('/send/')) {
+          return {}
+        }
+
+        const body = (content as { body?: string })?.body ?? ''
+
+        if (body === 'Message A') {
+          putCounts.A += 1
+
+          if (putCounts.A === 1) {
+            putAStarted()
+
+            return new Promise((_resolve, reject) => {
+              rejectPutA = reject
+            })
+          }
+
+          throw new Error('originalProcFn must not dispatch a second PUT for already-reconciled A')
+        }
+
+        if (body === 'Message B') {
+          putCounts.B += 1
+
+          return { event_id: '$delivered-b' }
+        }
+
+        return { event_id: '$other' }
+      })
+
+      const sendA = f.sdk.command({ kind: 'send', roomId, body: 'Message A' })
+      await firstPutA
+      const sendB = f.sdk.command({ kind: 'send', roomId, body: 'Message B' })
+
+      await vi.waitFor(() => expect(room.getPendingEvents()).toHaveLength(2))
+      const [pendingA, pendingB] = room.getPendingEvents()
+      expect(pendingA!.status).toBe(EventStatus.SENDING)
+      expect(pendingB!.status).toBe(EventStatus.QUEUED)
+
+      const deliverAViaSync = async () => {
+        const remoteEchoA = new MatrixEvent({
+          type: EventType.RoomMessage,
+          room_id: roomId,
+          event_id: '$synced-a',
+          sender: owner,
+          origin_server_ts: Date.now(),
+          content: { msgtype: 'm.text', body: 'Message A' },
+          unsigned: { transaction_id: pendingA!.getTxnId() }
+        })
+        await room.addLiveEvents([remoteEchoA], { addToState: false })
+        expect(pendingA!.status).toBeNull()
+        expect(pendingA!.getId()).toBe('$synced-a')
+      }
+
+      if (timing === 'during_in_flight_put') {
+        // /sync reconciles A while A's PUT is still in flight; then A's PUT fails with ConnectionError.
+        await deliverAViaSync()
+        rejectPutA(new ConnectionError('lost ack after server accepted A'))
+      } else {
+        // A's PUT fails first (MatrixScheduler schedules its 150ms retry timer), then /sync delivers A
+        // before the retry timer fires.
+        rejectPutA(new ConnectionError('lost ack before retry timer'))
+        await new Promise(resolve => setTimeout(resolve, 20))
+        await deliverAViaSync()
+      }
+
+      await expect(sendA).resolves.toBe('$synced-a')
+      await expect(sendB).resolves.toBe('$delivered-b')
+      expect(putCounts).toEqual({ A: 1, B: 1 })
+      expect(pendingB!.status).toBe(EventStatus.SENT)
+      expect(pendingB!.getId()).toBe('$delivered-b')
+      expect(room.getPendingEvents().map(ev => ev.getId())).toEqual(['$delivered-b'])
+    },
+    15_000
+  )
+
+  it('bounds queued successor B from enqueue time so hung PUT settles to NOT_SENT strictly before the 30s MatrixSdkHost IPC timeout', async () => {
+    vi.useFakeTimers()
+
+    const roomId = '!p1-3-queue-deadline:test'
+    const recordedTimeouts: Array<{ body: string; timeoutMs: number }> = []
+    const putsByBody: Record<string, string[]> = { A: [], B: [] }
+    let resolveA2: (() => void) | undefined
+    let hangB = true
+
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      const controller = new AbortController()
+      setTimeout(() => {
+        controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+      }, ms)
+
+      return controller.signal
+    })
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+
+      if (!url.includes('/send/')) {
+        return Promise.resolve(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+      }
+
+      const bodyText = typeof init?.body === 'string' ? (JSON.parse(init.body) as { body?: string }).body ?? '' : ''
+      const label = bodyText === 'Message A' ? 'A' : 'B'
+      putsByBody[label]!.push(url)
+
+      if (label === 'A') {
+        if (putsByBody.A!.length === 1) {
+          // A's first PUT hangs until its 10s per-attempt timeout aborts it.
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+          })
+        }
+
+        // A's retry succeeds at 20.1s (9.95s after retry dispatch at 10.15s).
+        return new Promise<Response>((resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+          resolveA2 = () =>
+            resolve(
+              new Response(JSON.stringify({ event_id: '$msg-a' }), {
+                status: 200,
+                headers: { 'content-type': 'application/json' }
+              })
+            )
+        })
+      }
+
+      // Message B: hangs while hangB is true; succeeds on Try now once hangB is false.
+      if (hangB) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+        })
+      }
+
+      return Promise.resolve(
+        new Response(JSON.stringify({ event_id: '$msg-b' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      )
+    })
+
+    try {
+      const f = await sdkFor(owner)
+      const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+      f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+      await f.sdk.command({ kind: 'select', roomId })
+
+      const host = new MatrixSdkHost((id, value) => {
+        void f.sdk
+          .command(value as Parameters<typeof f.sdk.command>[0])
+          .then(
+            res => host.result(id, true, res),
+            err => host.result(id, false, err)
+          )
+      }, () => {})
+
+      const t0 = Date.now()
+      const commandA = host.command({ kind: 'send', roomId, body: 'Message A' }, MATRIX_SDK_COMMAND_TIMEOUT_MS)
+      const commandB = host.command({ kind: 'send', roomId, body: 'Message B' }, MATRIX_SDK_COMMAND_TIMEOUT_MS)
+      let errorB: Error | undefined
+      let settledBAt = -1
+      const observedB = commandB.catch((err: Error) => {
+        errorB = err
+        settledBAt = Date.now() - t0
+      })
+
+      // Flush initial enqueue & A's first PUT.
+      await vi.advanceTimersByTimeAsync(1)
+      expect(putsByBody.A).toHaveLength(1)
+      expect(putsByBody.B).toHaveLength(0)
+
+      // t = 10_000ms: A's first PUT times out -> schedules retry at 10_150ms.
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(putsByBody.A).toHaveLength(1)
+
+      // t = 10_150ms: A's second PUT starts.
+      await vi.advanceTimersByTimeAsync(150)
+      expect(putsByBody.A).toHaveLength(2)
+
+      // t = 20_100ms: A's second PUT succeeds -> MatrixScheduler dispatches B's first PUT!
+      const timeoutsBeforeB = timeoutSpy.mock.calls.length
+      await vi.advanceTimersByTimeAsync(9_949)
+      resolveA2!()
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(commandA).resolves.toBe('$msg-a')
+      expect(putsByBody.B).toHaveLength(1)
+
+      // Verify boundedMatrixFetch clamped B's per-attempt timeout to its remaining enqueue budget (~1_900ms, NOT 10_000ms).
+      const bAttemptTimeout = timeoutSpy.mock.calls[timeoutsBeforeB]?.[0]
+      recordedTimeouts.push({ body: 'B', timeoutMs: bAttemptTimeout ?? -1 })
+      expect(bAttemptTimeout).toBeGreaterThan(0)
+      expect(bAttemptTimeout).toBeLessThanOrEqual(2_000)
+
+      // Advance to t = 22_050ms: B must abort and settle into NOT_SENT strictly before the 30s IPC timeout!
+      await vi.advanceTimersByTimeAsync(2_000)
+      await observedB
+      expect(settledBAt).toBeGreaterThanOrEqual(21_900)
+      expect(settledBAt).toBeLessThan(MATRIX_SDK_COMMAND_TIMEOUT_MS)
+      expect(errorB?.message).toBe('matrix_send_failed_pending')
+
+      const pendingB = room.getPendingEvents().find(ev => ev.getContent()?.body === 'Message B')!
+      expect(pendingB).toBeDefined()
+      expect(pendingB.status).toBe(EventStatus.NOT_SENT)
+      const originalTxnB = pendingB.getTxnId()!
+
+      // Advance well past the 30s IPC window: zero post-timeout retries may fire for B.
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(putsByBody.B).toHaveLength(1)
+
+      // Clicking Try now gets a fresh wall-clock budget, reuses B's original txnId, and delivers cleanly.
+      hangB = false
+      const resendB = host.command({ kind: 'resend', roomId, eventId: pendingB.getId()! }, MATRIX_SDK_COMMAND_TIMEOUT_MS)
+      await vi.advanceTimersByTimeAsync(10)
+      await expect(resendB).resolves.toBe('$msg-b')
+      expect(putsByBody.B).toHaveLength(2)
+      expect(putsByBody.B[1]).toContain(encodeURIComponent(originalTxnB))
+      host.close()
+    } finally {
+      timeoutSpy.mockRestore()
+      fetchSpy.mockRestore()
+      vi.useRealTimers()
     }
+  })
+
+  it('never lets a foreign sender transaction_id hide our own pending message bubble in snapshot()', async () => {
+    const roomId = '!foreign-txn:test'
+    const f = await sdkFor(owner)
+    const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+    f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+    await f.sdk.command({ kind: 'select', roomId })
+
+    vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+      if (!path.includes('/send/')) {
+        return {}
+      }
+
+      throw new MatrixError({ errcode: 'M_FORBIDDEN', error: 'blocked' }, 403)
+    })
+
+    await expect(f.sdk.command({ kind: 'send', roomId, body: 'Mine pending' })).rejects.toThrow('matrix_send_failed_pending')
+    const ownPending = room.getPendingEvents()[0]!
+    const txnId = ownPending.getTxnId()!
+
+    // Another user's delivered event carries an identical unsigned.transaction_id.
+    const foreignEvent = new MatrixEvent({
+      type: EventType.RoomMessage,
+      room_id: roomId,
+      event_id: '$foreign-1',
+      sender: '@someone-else:test',
+      origin_server_ts: Date.now(),
+      content: { msgtype: 'm.text', body: 'Foreign message' },
+      unsigned: { transaction_id: txnId }
+    })
+    room.addEventsToTimeline([foreignEvent], true, false, room.getLiveTimeline())
+    await f.sdk.command({ kind: 'select', roomId })
+
+    expect(room.getPendingEvent(ownPending.getId()!)).toBe(ownPending)
+    expect(f.latest().messages).toContainEqual(
+      expect.objectContaining({ id: ownPending.getId(), body: 'Mine pending', failed: true })
+    )
+  })
+
+  it('aborts a hung /send/ PUT cleanly via boundedMatrixFetch, leaves NOT_SENT with original txnId, and recovers on Try now', async () => {
+    const roomId = '!hung-send-put:test'
+    const requestedUrls: string[] = []
+    let hangSend = true
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+
+      if (!url.includes('/send/')) {
+        return Promise.resolve(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+      }
+
+      requestedUrls.push(url)
+
+      if (hangSend) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+        })
+      }
+
+      return Promise.resolve(
+        new Response(JSON.stringify({ event_id: '$recovered-after-hang' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      )
+    })
+
+    const realAbortTimeout = AbortSignal.timeout.bind(AbortSignal)
+    const timeoutCalls: number[] = []
+    const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      timeoutCalls.push(ms)
+
+      return realAbortTimeout(ms === 10_000 ? 25 : ms)
+    })
+
+    try {
+      const f = await sdkFor(owner)
+      const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+      f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+      await f.sdk.command({ kind: 'select', roomId })
+
+      await expect(f.sdk.command({ kind: 'send', roomId, body: 'Stalled message' })).rejects.toThrow(
+        'matrix_send_failed_pending'
+      )
+
+      expect(timeoutCalls).toContain(10_000)
+      const pending = room.getPendingEvents()[0]!
+      expect(pending.status).toBe(EventStatus.NOT_SENT)
+      const originalTxnId = pending.getTxnId()!
+      expect(originalTxnId).toBeTruthy()
+      expect(requestedUrls.every(url => url.endsWith(`/${encodeURIComponent(originalTxnId)}`))).toBe(true)
+      expect(f.offerSendDiagnostic).toHaveBeenCalledWith(
+        expect.objectContaining({
+          roomId,
+          operation: 'send',
+          phase: 'http',
+          outcome: 'failed_pending',
+          errorKind: 'timeout',
+          eventStatus: 'not_sent'
+        })
+      )
+
+      // Once the network responds again, Try now reuses the exact original txnId and delivers cleanly.
+      hangSend = false
+      const writesBeforeRetry = requestedUrls.length
+      await expect(f.sdk.command({ kind: 'resend', roomId, eventId: pending.getId()! })).resolves.toBe(
+        '$recovered-after-hang'
+      )
+      expect(requestedUrls).toHaveLength(writesBeforeRetry + 1)
+      expect(requestedUrls.at(-1)).toContain(encodeURIComponent(originalTxnId))
+    } finally {
+      timeoutSpy.mockRestore()
+      fetchSpy.mockRestore()
+    }
+  }, 15_000)
+
+  it.each(['offline', 'stop'] as const)(
+    'never dispatches an already-scheduled MatrixScheduler retry timer after %s',
+    async interruption => {
+      const roomId = `!retry-after-${interruption}:test`
+      const f = await sdkFor(owner)
+      const room = holdRoom(f.client, roomId, { pendingEventOrdering: PendingEventOrdering.Detached })
+      f.client.reEmitter.reEmit(room, [RoomEvent.LocalEchoUpdated])
+      await f.sdk.command({ kind: 'select', roomId })
+
+      const writes: string[] = []
+      let failAttempt = true
+
+      vi.spyOn(f.client.http, 'authedRequest').mockImplementation(async (_method, path) => {
+        if (!path.includes('/send/')) {
+          return {}
+        }
+
+        writes.push(path)
+
+        if (failAttempt) {
+          throw new ConnectionError('transient drop')
+        }
+
+        return { event_id: '$recovered-online' }
+      })
+
+      // Attempt 1 fails with ConnectionError; MatrixScheduler schedules its 150ms retry timer.
+      const sendPromise = f.sdk.command({ kind: 'send', roomId, body: 'Do not retry offline' })
+      await vi.waitFor(() => expect(writes).toHaveLength(1))
+
+      // Transition offline or stop BEFORE the 150ms retry timer fires.
+      if (interruption === 'offline') {
+        f.client.emit(ClientEvent.Sync, SyncState.Stopped, SyncState.Prepared)
+      } else {
+        await f.sdk.stop()
+      }
+
+      // Wait past the scheduled retry window: the timer settles the event WITHOUT issuing a 2nd PUT.
+      await expect(sendPromise).rejects.toThrow()
+      await new Promise(resolve => setTimeout(resolve, 250))
+      expect(writes).toHaveLength(1)
+
+      if (interruption === 'offline') {
+        const pending = room.getPendingEvents()[0]!
+        expect(pending.status).toBe(EventStatus.NOT_SENT)
+        const txnId = pending.getTxnId()!
+
+        // Once back online, Try now recovers cleanly using the original txnId.
+        failAttempt = false
+        f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Stopped)
+        await expect(f.sdk.command({ kind: 'resend', roomId, eventId: pending.getId()! })).resolves.toBe(
+          '$recovered-online'
+        )
+        expect(writes).toHaveLength(2)
+        expect(writes[1]).toBe(writes[0])
+        expect(writes[1]).toContain(encodeURIComponent(txnId))
+      }
+    },
+    15_000
   )
 
   it.each([

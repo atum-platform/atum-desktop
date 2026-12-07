@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { AudioLines } from '@/lib/icons'
 
-import { MatrixMessageContextMenu, MatrixMessageMenu, MatrixMessageToolbar } from './message-actions'
+import { MatrixFailedSend, MatrixMessageContextMenu, MatrixMessageMenu, MatrixMessageToolbar } from './message-actions'
 
 afterEach(() => {
   cleanup()
@@ -343,7 +343,66 @@ describe('reactions inside the message options', () => {
 
     const dropdown = await openDropdown()
     expect(within(dropdown).queryByRole('group', { name: 'React' })).toBeNull()
+  })
+})
 
+describe('MatrixFailedSend', () => {
+  it('shows immediate pending feedback and deduplicates rapid double-clicks on Try now', async () => {
+    let finish!: () => void
+    const onRetry = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
 
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixFailedSend failed onRetry={onRetry} />
+      </I18nProvider>
+    )
+
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Try now' })
+    fireEvent.click(button)
+    fireEvent.click(button)
+
+    expect(onRetry).toHaveBeenCalledOnce()
+    expect(button.disabled).toBe(true)
+    expect(screen.getByText('Sending')).toBeTruthy()
+
+    finish()
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixFailedSend failed={false} onRetry={onRetry} />
+      </I18nProvider>
+    )
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try now' })).toBeNull())
+  })
+
+  it('re-enables Try now and displays the failure reason if retry rejects, then clears on success', async () => {
+    const diagnostic = vi.fn()
+    window.atumMatrix = { windowFailureDiagnostic: diagnostic } as never
+    const onRetry = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('matrix_send_connection_failed'))
+      .mockResolvedValueOnce(undefined)
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <MatrixFailedSend failed onRetry={onRetry} />
+      </I18nProvider>
+    )
+
+    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Try now' })
+    fireEvent.click(button)
+
+    expect(
+      await screen.findByText('Couldn’t reach the messaging service. Check your connection and try again.')
+    ).toBeTruthy()
+    expect(button.disabled).toBe(false)
+    expect(diagnostic).toHaveBeenCalledWith({
+      source: 'chat.send',
+      code: 'matrix_send_connection_failed',
+      retryable: true
+    })
+
+    fireEvent.click(button)
+    await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByText('Not sent')).toBeTruthy())
   })
 })

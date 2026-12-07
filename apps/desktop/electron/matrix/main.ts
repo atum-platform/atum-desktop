@@ -971,6 +971,7 @@ import {
   stopSdkWithApps
 } from './sdk-host'
 import { MatrixSdkRendererRecovery } from './sdk-renderer-recovery'
+import { formatMatrixSendDiagnostic } from './send-failure-log'
 import {
   matrixChatTokenRefused,
   matrixSessionAction,
@@ -22102,6 +22103,23 @@ async function start() {
     try {
       const [role] = requireHost(event)
       undecryptableLog.observe(role, value)
+    } catch {
+      /* Not one of this Mac's SDK hosts: nothing to say. */
+    }
+  })
+  // Privacy-safe send/resend failure or auto-retry summary (send-failure-log.ts).
+  ipcMain.on(channel.sdkSendDiagnostic, (event, value: unknown) => {
+    try {
+      const [role] = requireHost(event)
+      const formatted = formatMatrixSendDiagnostic(role, value)
+
+      if (formatted) {
+        if (formatted.level === 'info') {
+          console.info(formatted.line)
+        } else {
+          console.warn(formatted.line)
+        }
+      }
     } catch {
       /* Not one of this Mac's SDK hosts: nothing to say. */
     }

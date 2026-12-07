@@ -6,6 +6,7 @@ import { matrixMediaFilenameForMime, sniffMatrixMediaMime } from '../../shared/m
 import { MATRIX_ROOM_SHARED_THUMBNAIL_MAX_BYTES } from '../../shared/matrix-room-shared'
 
 import { matrixRichMedia } from './rich-media'
+import { MATRIX_SEND_REQUEST_TIMEOUT_MS } from './send-retry'
 
 /**
  * One download/decrypt path for Save and the trusted invocation reader. An encrypted file
@@ -81,8 +82,26 @@ export async function downloadMatrixAttachment(
   return { name, bytes: resolvedBytes }
 }
 
-/** Keep SDK auth/refresh; bound media and explicit read/moderation requests, not sync. */
-export function boundedMatrixFetch(fetcher: typeof fetch = fetch): typeof fetch {
+export interface BoundedMatrixFetchOptions {
+  /**
+   * Per-attempt timeout (ms) for room `/send/` and `/redact/` writes, or a dynamic resolver
+   * invoked per request URL (e.g. clamped to remaining wall-clock send budget). Returning `<= 0`
+   * fails fast with a `TimeoutError` before issuing the network request. Defaults to 10_000 ms.
+   */
+  sendTimeoutMs?: number | ((url: URL) => number)
+  /**
+   * Optional live guard invoked before issuing a room `/send/` or `/redact/` network request.
+   * Returning `false` rejects immediately before calling `fetch`, preventing already-scheduled
+   * `MatrixScheduler` retry timers from dispatching after offline/stop.
+   */
+  canSend?: () => boolean
+}
+
+/** Keep SDK auth/refresh; bound media, room send/redact writes, and explicit read/moderation requests, not sync. */
+export function boundedMatrixFetch(
+  fetcher?: typeof fetch,
+  options: BoundedMatrixFetchOptions = {}
+): typeof fetch {
   return async (input, init) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
     // A homeserver may be mounted below a configured path prefix. Thumbnails (the info panel's
@@ -98,14 +117,32 @@ export function boundedMatrixFetch(fetcher: typeof fetch = fetch): typeof fetch 
       url.pathname.endsWith('/account_data/m.ignored_user_list') ||
       /\/rooms\/[^/]+\/(ban|unban|report\/[^/]+)$/.test(url.pathname)
 
-    const response = await fetcher(input, {
+    const sendWrite = /\/_matrix\/client\/[^/]+\/rooms\/[^/]+\/(?:send|redact)\//.test(url.pathname)
+
+    if (sendWrite && options.canSend && !options.canSend()) {
+      throw new DOMException('matrix_offline', 'AbortError')
+    }
+
+    const sendTimeoutMs = sendWrite
+      ? typeof options.sendTimeoutMs === 'function'
+        ? options.sendTimeoutMs(url)
+        : (options.sendTimeoutMs ?? MATRIX_SEND_REQUEST_TIMEOUT_MS)
+      : undefined
+
+    if (sendWrite && sendTimeoutMs !== undefined && sendTimeoutMs <= 0) {
+      throw new DOMException('matrix_send_budget_exhausted', 'TimeoutError')
+    }
+
+    const timeoutMs = media ? MATRIX_MEDIA_TIMEOUT_MS : sendWrite ? sendTimeoutMs : read || moderation ? 10000 : undefined
+
+    const response = await (fetcher ?? fetch)(input, {
       ...init,
       redirect: 'error',
-      ...(media || read || moderation
+      ...(timeoutMs !== undefined
         ? {
             signal: AbortSignal.any([
               ...(init?.signal ? [init.signal] : []),
-              AbortSignal.timeout(media ? MATRIX_MEDIA_TIMEOUT_MS : 10000)
+              AbortSignal.timeout(timeoutMs)
             ])
           }
         : {})

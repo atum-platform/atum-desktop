@@ -2733,6 +2733,7 @@ export const MATRIX_CHANNELS = {
   sdkNotification: 'matrix:sdk:notification',
   sdkGoogleFence: 'matrix:sdk:google-fence',
   sdkUndecryptable: 'matrix:sdk:undecryptable',
+  sdkSendDiagnostic: 'matrix:sdk:send-diagnostic',
   sdkCommand: 'matrix:sdk:command',
   sdkResult: 'matrix:sdk:result'
 } as const

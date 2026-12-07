@@ -6,6 +6,8 @@ import {
   type ReactElement,
   type ReactNode,
   useContext,
+  useEffect,
+  useRef,
   useState
 } from 'react'
 
@@ -743,17 +745,42 @@ export function MatrixFailedSend({ failed, offline, onRetry }: {
   const { locale } = useI18n()
   const [retrying, setRetrying] = useState(false)
   const [failure, setFailure] = useState<MatrixChatFailure>()
+  const retryingRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const retry = async () => {
+    // Synchronous guard prevents rapid double-clicks from dispatching two concurrent resends
+    // before React commits disabled={retrying}.
+    if (retryingRef.current) {
+      return
+    }
+
+    retryingRef.current = true
     setRetrying(true)
     setFailure(undefined)
 
     try {
       await onRetry()
     } catch (error) {
-      setFailure(reportMatrixWindowFailure('chat.send', error, !offline, true))
+      const next = reportMatrixWindowFailure('chat.send', error, !offline, true)
+
+      if (mountedRef.current) {
+        setFailure(next)
+      }
     } finally {
-      setRetrying(false)
+      retryingRef.current = false
+
+      if (mountedRef.current) {
+        setRetrying(false)
+      }
     }
   }
 
