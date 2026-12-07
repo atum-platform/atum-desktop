@@ -338,7 +338,7 @@ import {
 import type { MatrixDriveTaskScope } from './drive-selection'
 import { MatrixExecutionPolicyControl } from './execution-policy-control'
 import { executionPolicyOffersChoice } from './execution-policy-trigger'
-import { firstLanguageNeeded, MatrixFirstLanguage, pendingFirstLanguage } from './first-language'
+import { firstSignInLanguage } from './first-language'
 import { MatrixFirstLearningTiles } from './first-learning-tiles'
 import {
   MatrixFirstRunCard,
@@ -450,7 +450,6 @@ import {
 } from './navigation-history'
 import { MatrixNoReplyBanner, matrixUnansweredOwnerMessage } from './no-reply-banner'
 import { MatrixNotificationLevelMenu } from './notification-level-menu'
-import { MatrixOrientationGate } from './orientation-gate'
 import {
   $outgoingEchoes,
   addOutgoingEcho,
@@ -635,7 +634,6 @@ import { MatrixVoiceLedge, MatrixVoiceStart, useMatrixVoiceNote } from './voice-
 import { matrixWalletCopy } from './wallet-copy'
 import { useMatrixWalletHistory } from './wallet-ui'
 import { MatrixWebPreviewOfferCard } from './web-preview-offer'
-import { markWelcomePlayed, MatrixWelcomeStory, welcomePlayed } from './welcome-story'
 import { reportMatrixWindowFailure } from './window-failure'
 import { useMatrixWindowMode } from './window-mode'
 import { useWorkConsentAsk } from './work-consent-ask'
@@ -7446,46 +7444,17 @@ function MatrixAuthGate({
   error,
   fail,
   clearError,
-  settled,
   snapshot
 }: {
   error: boolean
   fail: () => void
   clearError: () => void
-  /** Main's first snapshot has arrived: before it, "signed out" is only the placeholder. */
-  settled: boolean
   snapshot: MatrixSnapshot
 }) {
-  const [story, setStory] = useState(false)
-  // A new install's first screen, before the story: the language (first-language.tsx).
-  const [askLanguage, setAskLanguage] = useState(false)
-  const [firstLaunch, setFirstLaunch] = useState<boolean | null>(null)
+  const { locale } = useI18n()
   // Whether a way in was chosen in this window: an error after it is that sign-in failing,
   // said by the way that was tried (sign-in.tsx).
   const [attempted, setAttempted] = useState(false)
-
-  // The first launch's story plays once per install, on a clean signed-out start.
-  useEffect(() => {
-    if (!settled || firstLaunch !== null) {
-      return
-    }
-
-    const fresh = snapshot.state === 'signed_out' && !snapshot.error && !welcomePlayed()
-    const ask = fresh && firstLanguageNeeded()
-    setFirstLaunch(fresh)
-    setAskLanguage(ask)
-    setStory(fresh && !ask)
-  }, [firstLaunch, settled, snapshot.error, snapshot.state])
-
-  const finishLanguage = useCallback(() => {
-    setAskLanguage(false)
-    setStory(true)
-  }, [])
-
-  const finishStory = useCallback(() => {
-    markWelcomePlayed()
-    setStory(false)
-  }, [])
 
   // An account saved here that can't be opened is never offered the ways in.
   if (matrixAccountUnavailable(snapshot)) {
@@ -7502,19 +7471,8 @@ function MatrixAuthGate({
     )
   }
 
-  // Before the effect above has decided, a fresh start draws the language already, not a frame
-  // of sign-in under it.
-  const firstFrame =
-    firstLaunch === null && settled && snapshot.state === 'signed_out' && !snapshot.error && !welcomePlayed()
-
-  if (askLanguage || (firstFrame && firstLanguageNeeded())) {
-    return <MatrixFirstLanguage onDone={finishLanguage} />
-  }
-
+  // A new install opens straight here, in the Mac's language (the footer switches it).
   return (
-    <>
-      {/* The story ends in dawn on this screen; until then it is not reachable. */}
-      <div className="contents" inert={story || undefined}>
         <MatrixSignIn
           attempted={attempted}
           browser={snapshot.signInBrowser}
@@ -7529,16 +7487,13 @@ function MatrixAuthGate({
           onSignIn={method => {
             clearError()
             setAttempted(true)
-            // The language chosen on the first screen goes with it, as the owner's language.
-            const language = pendingFirstLanguage()
+            // An install's first sign-in carries the window's language, as the owner's language.
+            const language = firstSignInLanguage(locale)
             void (language ? window.atumMatrix.signIn(method, language) : window.atumMatrix.signIn(method)).catch(fail)
           }}
           returned={snapshot.signInReturned}
           state={snapshot.state}
         />
-      </div>
-      {story && <MatrixWelcomeStory onDone={finishStory} />}
-    </>
   )
 }
 
@@ -8226,16 +8181,13 @@ export function MatrixApp({
   // steps finish or the person chooses to continue.
   const identityId = snapshot.identity?.userId ?? null
   const [startupDoneFor, setStartupDoneFor] = useState<string | null>(null)
-  const [orientationOpen, setOrientationOpen] = useState(false)
   useEffect(() => {
     if (!identityId) {
       setStartupDoneFor(null)
-      setOrientationOpen(false)
     }
   }, [identityId])
   const finishStartup = useCallback(() => setStartupDoneFor(identityId), [identityId])
   const startupActive = Boolean(receivedSnapshot && identityId && startupDoneFor !== identityId)
-  const shellOrientationOpen = Boolean(identityId && !startupActive && orientationOpen)
 
   // The compact window is the auth step only; a signed-in account has the product window.
   useMatrixWindowMode({ identity: identityId, settled: receivedSnapshot })
@@ -8250,21 +8202,11 @@ export function MatrixApp({
         cloudOnly={cloudOnly}
         facts={facts}
         key={JSON.stringify(snapshot.identity)}
-        orientationOpen={shellOrientationOpen}
         settled={receivedSnapshot}
         snapshot={snapshot}
         startupActive={startupActive}
       />
       {startupActive && <MatrixStartupScreen onDone={finishStartup} snapshot={snapshot} />}
-      {/* The first-run orientation, over the first chat once the launch hands over (orientation-gate.tsx). */}
-      {identityId && !startupActive && (
-        <MatrixOrientationGate
-          key={identityId}
-          onOpenChange={setOrientationOpen}
-          settled={receivedSnapshot}
-          snapshot={snapshot}
-        />
-      )}
     </MatrixLanguageProvider>
   )
 }
@@ -8282,15 +8224,12 @@ interface MatrixPageTrip {
 function MatrixAccountView({
   cloudOnly,
   facts,
-  orientationOpen = false,
   settled,
   snapshot: projectedSnapshot,
   startupActive = false
 }: {
   cloudOnly: boolean
   facts: MatrixWindowFacts
-  /** The orientation modal is over the window: the shell underneath is inert. */
-  orientationOpen?: boolean
   settled: boolean
   snapshot: MatrixSnapshot
   /** The launch screen is over the window: nothing behind it is reachable or shown natively. */
@@ -9983,7 +9922,6 @@ function MatrixAccountView({
         clearError={() => setError(null)}
         error={error !== null}
         fail={fail}
-        settled={settled}
         snapshot={snapshot}
       />
     )
@@ -10339,7 +10277,6 @@ function MatrixAccountView({
         inert={
           settingsOpen ||
           startupActive ||
-          orientationOpen ||
           profileEditorOpen ||
           assistantCardOpen ||
           paletteVisible ||

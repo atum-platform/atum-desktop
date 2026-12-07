@@ -29,10 +29,6 @@
 
 import { atom } from 'nanostores'
 
-import { persistString, storedString } from '@/lib/storage'
-
-const WELCOME_SEEN_KEY = 'hermes.desktop.atum.welcomeSeen'
-
 export interface AtumStartupInput {
   /** `$desktopBoot.error` — terminal failure for this boot cycle. */
   bootError: null | string
@@ -89,17 +85,4 @@ export function setAtumStartupHolding(holding: boolean): void {
   if ($atumStartupHolding.get() !== holding) {
     $atumStartupHolding.set(holding)
   }
-}
-
-/** The welcome belongs after boot/auth and before the product shell. */
-export function atumWelcomeShouldPlay(): boolean {
-  if (import.meta.env.ATUM_DEMO_REPLAY_WELCOME === '1') {
-    return true
-  }
-
-  return storedString(WELCOME_SEEN_KEY) !== 'true'
-}
-
-export function markAtumWelcomeSeen(): void {
-  persistString(WELCOME_SEEN_KEY, 'true')
 }

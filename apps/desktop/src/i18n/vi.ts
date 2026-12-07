@@ -913,49 +913,6 @@ export const vi = defineLocale({
         today: 'Hôm nay mình nên tập trung vào việc gì?'
       }
     },
-    welcome: {
-      promise: 'Siêu ứng dụng AI cho người Việt.',
-      castLabel: 'Các ứng dụng Atum',
-      skipHint: 'Nhấn phím bất kỳ để bỏ qua'
-    },
-    orientation: {
-      label: 'Cách dùng Atum',
-      next: 'Tiếp',
-      start: 'Bắt đầu trò chuyện',
-      skip: 'Bỏ qua',
-      writing: 'Trợ lý đang viết lời chào…',
-      ready: 'Trợ lý đã chào bạn.',
-      cards: {
-        assistants: { title: 'Trợ lý của bạn', line: 'Cứ nói chuyện như với người. Trợ lý sẽ làm giúp bạn.' },
-        work: { title: 'Work', line: 'Tài liệu và việc cần làm, cùng trợ lý ngay trên Mac.' },
-        discover: { title: 'Khám phá', line: 'Thêm ứng dụng, kỹ năng và trợ lý mới.' },
-        mac: { title: 'Để Mac luôn bật', line: 'Cắm sạc, mở nắp. Trợ lý vẫn làm việc khi bạn đi vắng.' }
-      },
-      vignette: {
-        chatBooked: 'Đã đặt: 7 giờ tối, 4 người',
-        chatThanks: 'Cảm ơn nha!',
-        chatPhotos: 'Đã gửi ảnh',
-        chatAsk: 'Đặt bàn 4 người tối nay nhé',
-        chatDone: 'Xong rồi. 7 giờ ở Bếp Mẹ Ỉn, mình đã nhắn Linh.',
-        workDoc: 'Kế hoạch Q4.docx',
-        workWorking: 'Atum đang làm',
-        workRead: 'Đọc số liệu quý trước',
-        workDrafted: 'Viết xong mục 2',
-        workCheck: 'Kiểm tra số liệu',
-        discoverApps: 'Ứng dụng',
-        discoverSkills: 'Kỹ năng',
-        discoverAssistants: 'Trợ lý',
-        moon: 'Luận giải chiêm tinh',
-        andy: 'Đồng hành cảm xúc',
-        taylor: 'Nghiên cứu đầu tư',
-        ben: 'Định hướng nghề nghiệp',
-        get: 'Thêm',
-        macClock: '3:12 sáng',
-        macPlugged: 'Đang sạc',
-        macAwake: 'Đang thức',
-        macTask: 'Đang dọn hộp thư'
-      }
-    },
     permissions: {
       later: 'Để sau',
       allow: 'Cho phép',
@@ -2805,9 +2762,6 @@ export const vi = defineLocale({
     launchDoneWorkspace: 'Không gian làm việc đã sẵn sàng',
     launchDoneAi: 'Đã kết nối AI của Atum',
     launchDoneAccount: 'Đã kiểm tra tài khoản',
-    welcomeLine: 'Cất lời, và điều ấy thành hình.',
-    welcomeSub: 'Trợ lý của bạn, sẵn sàng khi bạn cần.',
-    welcomeSkip: 'Bỏ qua',
     greetMorning: 'Chào buổi sáng.',
     greetAfternoon: 'Chào buổi chiều.',
     greetEvening: 'Chào buổi tối.',

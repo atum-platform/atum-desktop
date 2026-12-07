@@ -38,7 +38,7 @@ const errors = []
 try {
   for (const colorScheme of ['light', 'dark']) {
     for (const shot of shots) {
-      // Each shot is a first signup with fresh storage, including orientation and the automatic pick.
+      // Each shot is a first signup with fresh storage, including the automatic pick.
       const viewport = shot.narrowChat ? { width: 1180, height: 610 } : { width: 1440, height: 900 }
       const page = await browser.newPage({ viewport, deviceScaleFactor: 2, colorScheme })
       if (offline) {await page.route(/^https?:/u, route => route.abort())}
@@ -59,7 +59,6 @@ try {
         url.searchParams.set('google', shot.google)
       }
       await page.goto(url.href)
-      await page.locator('.atum-orient-skip').click()
       const greeting = page.locator('[data-matrix-first-run-greeting="generated"]')
       await greeting.waitFor({ state: 'visible' })
       const snapshot = await page.evaluate(() => window.atumMatrix.snapshot())

@@ -16,10 +16,6 @@ interface SignInCopy {
   waiting: string
   /** The same button once the browser is back and the sign-in finishes here. */
   returning: string
-  /** The server has no email sign-in yet (`matrix_password_unavailable`). */
-  passwordUnavailable: string
-  /** The same, for a new account by email. */
-  createUnavailable: string
   timedOut: string
   /** A sign-in that did not finish, by the way that was tried; trying it again is right there. */
   failedApple: string
@@ -64,8 +60,6 @@ const copies: Record<Locale, SignInCopy> = {
     opening: 'Opening your browser…',
     waiting: 'Waiting for you to finish in your browser…',
     returning: 'Signing you in…',
-    passwordUnavailable: 'Email sign-in isn’t supported yet. Continue with Apple or Google for now.',
-    createUnavailable: 'Creating an account with email isn’t supported yet. Continue with Apple or Google to create one.',
     timedOut: 'Sign-in timed out. Choose a way in to start again.',
     failedApple: 'Couldn’t sign in with Apple. Check your connection, then try again.',
     failedGoogle: 'Couldn’t sign in with Google. Check your connection, then try again.',
@@ -95,8 +89,6 @@ const copies: Record<Locale, SignInCopy> = {
     opening: 'Đang mở trình duyệt…',
     waiting: 'Đang chờ bạn hoàn tất trong trình duyệt…',
     returning: 'Đang đăng nhập…',
-    passwordUnavailable: 'Hiện chưa hỗ trợ đăng nhập bằng email. Tạm thời bạn hãy tiếp tục với Apple hoặc Google.',
-    createUnavailable: 'Hiện chưa hỗ trợ tạo tài khoản bằng email. Tạm thời bạn hãy tiếp tục với Apple hoặc Google để tạo tài khoản.',
     timedOut: 'Phiên đăng nhập đã hết thời gian. Hãy chọn một cách đăng nhập để bắt đầu lại.',
     failedApple: 'Chưa đăng nhập được bằng Apple. Kiểm tra kết nối rồi thử lại.',
     failedGoogle: 'Chưa đăng nhập được bằng Google. Kiểm tra kết nối rồi thử lại.',
@@ -126,8 +118,6 @@ const copies: Record<Locale, SignInCopy> = {
     opening: 'ブラウザを開いています…',
     waiting: 'ブラウザでの操作が終わるのを待っています…',
     returning: 'サインインしています…',
-    passwordUnavailable: 'メールでのログインはまだ利用できません。今は Apple または Google で続行してください。',
-    createUnavailable: 'メールでのアカウント作成はまだ利用できません。今は Apple または Google で続行してアカウントを作成してください。',
     timedOut: 'ログインがタイムアウトしました。続行する方法を選んで、もう一度始めてください。',
     failedApple: 'Apple でログインできませんでした。接続を確認して、もう一度お試しください。',
     failedGoogle: 'Google でログインできませんでした。接続を確認して、もう一度お試しください。',
@@ -157,8 +147,6 @@ const copies: Record<Locale, SignInCopy> = {
     opening: '正在打开浏览器…',
     waiting: '正在等待你在浏览器中完成…',
     returning: '正在登录…',
-    passwordUnavailable: '邮箱登录暂未开放。请先使用 Apple 或 Google 继续。',
-    createUnavailable: '暂不支持用邮箱创建账号。请先使用 Apple 或 Google 继续来创建账号。',
     timedOut: '登录已超时。请选择一种方式重新开始。',
     failedApple: '无法使用 Apple 登录。请检查连接后重试。',
     failedGoogle: '无法使用 Google 登录。请检查连接后重试。',
@@ -188,8 +176,6 @@ const copies: Record<Locale, SignInCopy> = {
     opening: '正在開啟瀏覽器…',
     waiting: '正在等待你在瀏覽器中完成…',
     returning: '正在登入…',
-    passwordUnavailable: '電子郵件登入尚未開放。請先使用 Apple 或 Google 繼續。',
-    createUnavailable: '暫不支援用電子郵件建立帳號。請先使用 Apple 或 Google 繼續來建立帳號。',
     timedOut: '登入已逾時。請選擇一種方式重新開始。',
     failedApple: '無法使用 Apple 登入。請檢查連線後再試一次。',
     failedGoogle: '無法使用 Google 登入。請檢查連線後再試一次。',

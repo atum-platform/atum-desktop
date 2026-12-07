@@ -13,9 +13,10 @@ import { useMatrixDisplaySetting } from './display-settings'
 import { forgetFirstLanguage, pendingFirstLanguage } from './first-language'
 
 /**
- * Signed-out presentation only. Never seed an account from this unowned global key. Until
- * someone picks a language here, the first screen speaks the system's language where Atum
- * speaks it (Vietnamese otherwise).
+ * Signed-out presentation only. Never seed an account from this unowned global key by itself
+ * (only an install's first sign-in carries the window's language: first-language.ts). Until
+ * someone picks a language here, sign-in speaks the system's language where Atum speaks it
+ * (Vietnamese otherwise).
  */
 export function matrixLanguageConfig(
   storage: Pick<Storage, 'getItem' | 'setItem'>,
@@ -68,9 +69,9 @@ export function MatrixLanguageProvider({ snapshot, children }: { snapshot: Matri
 
 function MatrixLanguageProjection({ initialFirst, snapshot }: { initialFirst: ReturnType<typeof pendingFirstLanguage>; snapshot: MatrixSnapshot }) {
   const { applyLocale } = useI18n()
-  // The first screen's choice (first-language.tsx) speaks from the first signed-in frame, and is
-  // written to the account once it can take it: the app, the account and the assistants then
-  // all use it. Only that one choice, once, seeds an account; never the signed-out window key.
+  // The language an install's first sign-in carried (first-language.ts) speaks from the first
+  // signed-in frame, and is written to the account once it can take it: the app, the account
+  // and the assistants then all use it. Only that one sign-in, once, seeds an account.
   const [first, setFirst] = useState(initialFirst)
   const saved = snapshot.displayPreferences?.language
   const language = first ?? saved?.value ?? DEFAULT_LOCALE

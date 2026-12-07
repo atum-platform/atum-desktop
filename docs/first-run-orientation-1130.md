@@ -1,5 +1,10 @@
 # First-run orientation (2026-11-30)
 
+> **Retired 2026-12-08 (REQ-NEW-USER-FLOW-LEAN-01 NF-1, owner decision B1-A).** The four cards,
+> their auto-open gate and Help › How Atum works have been deleted. A new account now lands straight
+> in its live first chat, where the assistant's welcome and the starter chips do the orienting. See
+> `docs/new-user-flow-nf1-cut-gates-1208.md`. The rest of this page is history.
+
 Owner decision 2026-11-30: build the orientation mockup as shown, with the Store rail item and card 3
 named **Discover** (vi **Khám phá**). Owner correction the same day: the Discover card shows the
 specialists' real app faces (Moon's navy and orange crescent) and what each one actually does.

@@ -29,8 +29,6 @@ export interface MatrixAppMenuActions {
   /** Check for Updates… appears only where this copy can update itself. */
   updates: boolean
   checkForUpdates: () => void
-  /** Help › How Atum works: the window plays the first-run orientation again. */
-  howAtumWorks: () => void
   website: () => void
 }
 
@@ -38,8 +36,8 @@ export interface MatrixAppMenuActions {
  * Electron's default macOS menu (same roles, so the same shortcuts and native behaviour),
  * named Atum and in the person's language — the app runs under its identity name
  * (app-identity.ts), which the default menu would print in About, Hide and Quit — with
- * Atum's own items: Check for Updates… under About, and Help › How Atum works and Atum Website
- * instead of electronjs.org.
+ * Atum's own items: Check for Updates… under About, and Help › Atum Website instead of
+ * electronjs.org.
  *
  * A shipped build has neither Reload (which drops a running turn) nor developer tools; a
  * development build keeps both. The View menu carries no `viewMenu` role, whose default
@@ -131,7 +129,6 @@ export function matrixAppMenuTemplate(copy: MatrixAppMenuCopy, actions: MatrixAp
       label: copy.help,
       role: 'help',
       submenu: [
-        { label: copy.howAtumWorks, click: () => actions.howAtumWorks() },
         { label: copy.website, click: () => actions.website() }
       ]
     }
@@ -177,7 +174,6 @@ export function createMatrixAppMenu(
               packaged: deps.packaged,
               updates: deps.updates,
               checkForUpdates: () => deps.checkForUpdates(locale),
-              howAtumWorks: deps.howAtumWorks,
               website: deps.website
             })
           )

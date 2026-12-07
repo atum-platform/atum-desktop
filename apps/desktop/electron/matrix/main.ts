@@ -205,7 +205,6 @@ import {
 import { MATRIX_NATIVE_APPS } from '../../shared/matrix-native-apps'
 import { MATRIX_NATIVE_MAC_IPC } from '../../shared/matrix-native-mac'
 import type { MatrixNoticeEdit } from '../../shared/matrix-notice-edit'
-import { MATRIX_ORIENTATION_IPC } from '../../shared/matrix-orientation'
 import { MATRIX_PAGE_IDS, matrixPagesHubAllowed } from '../../shared/matrix-pages'
 import {
   matrixPagesArchiveCopy,
@@ -6409,11 +6408,6 @@ const appMenu = createMatrixAppMenu({
   packaged: app.isPackaged,
   updates: app.isPackaged && process.platform === 'darwin' && process.arch === 'arm64',
   checkForUpdates: locale => void checkForUpdatesFromMenu(locale),
-  howAtumWorks: () => {
-    if (raiseWindow('menu')) {
-      ui!.webContents.send(MATRIX_ORIENTATION_IPC.replay)
-    }
-  },
   website: () => void shell.openExternal(MATRIX_MENU_WEBSITE)
 })
 
@@ -27673,13 +27667,6 @@ async function start() {
           // Another person's account over this Mac's ended session: nothing changed, and the
           // window says so, with signing out (confirmed) as the way to switch accounts.
           publish({ ...state, state: 'signed_out', identity: null, error: 'matrix_account_mismatch' })
-
-          return
-        } else if (error instanceof Error && error.message === 'matrix_password_unavailable') {
-          // The server has no email sign-in yet: one plain sentence in the window, no
-          // browser opened, and nothing failed.
-          emailSignIn.learn('unavailable')
-          publish({ ...state, state: 'signed_out', error: 'matrix_password_unavailable' })
 
           return
         } else if (error instanceof Error && error.message === 'matrix_login_timed_out') {

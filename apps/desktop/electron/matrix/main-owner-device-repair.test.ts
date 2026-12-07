@@ -182,7 +182,6 @@ describe('main repair IPC', () => {
     'matrix_login_timed_out',
     'matrix_login_failed',
     'matrix_account_mismatch',
-    'matrix_password_unavailable',
     'matrix_owner_repair_busy',
     'matrix_owner_repair_not_damaged',
     'matrix_owner_repair_stale',

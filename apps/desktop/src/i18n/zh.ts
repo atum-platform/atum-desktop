@@ -879,49 +879,6 @@ export const zh = defineLocale({
         today: '我今天应该专注什么？'
       }
     },
-    welcome: {
-      promise: '为越南打造的 AI 超级应用。',
-      castLabel: 'Atum 应用',
-      skipHint: '按任意键跳过'
-    },
-    orientation: {
-      label: 'Atum 使用方法',
-      next: '下一步',
-      start: '开始聊天',
-      skip: '跳过',
-      writing: '你的助手正在写问候…',
-      ready: '你的助手已向你问好。',
-      cards: {
-        assistants: { title: '你的助手', line: '像和人聊天一样和他们说话。他们替你把事办好。' },
-        work: { title: 'Work', line: '文档和任务，在你的 Mac 上和助手一起完成。' },
-        discover: { title: '发现', line: '添加应用、技能和新助手。' },
-        mac: { title: '让 Mac 保持开机', line: '接上电源，打开盖子。你不在时助手也会继续工作。' }
-      },
-      vignette: {
-        chatBooked: '已订：晚上 7 点，4 人',
-        chatThanks: '谢谢，回头见！',
-        chatPhotos: '照片已发送',
-        chatAsk: '今晚订一张 4 人桌',
-        chatDone: '好了。晚上 7 点在 Bếp Mẹ Ỉn，我已告诉 Linh。',
-        workDoc: '第四季度计划.docx',
-        workWorking: 'Atum 正在工作',
-        workRead: '已读上季度数据',
-        workDrafted: '已起草第 2 节',
-        workCheck: '核对数字',
-        discoverApps: '应用',
-        discoverSkills: '技能',
-        discoverAssistants: '助手',
-        moon: '星盘解读',
-        andy: '情绪陪伴',
-        taylor: '投资研究',
-        ben: '职业指导',
-        get: '获取',
-        macClock: '凌晨 3:12',
-        macPlugged: '已接电源',
-        macAwake: '保持唤醒',
-        macTask: '正在整理收件箱'
-      }
-    },
     permissions: {
       later: '稍后',
       allow: '允许',
@@ -4513,9 +4470,6 @@ export const zh = defineLocale({
     launchDoneWorkspace: '工作区已就绪',
     launchDoneAi: '已连接 Atum 的 AI',
     launchDoneAccount: '已检查账户',
-    welcomeLine: '言出，即成。',
-    welcomeSub: '你的助手，随时待命。',
-    welcomeSkip: '跳过',
     greetMorning: '早上好。',
     greetAfternoon: '下午好。',
     greetEvening: '晚上好。',
