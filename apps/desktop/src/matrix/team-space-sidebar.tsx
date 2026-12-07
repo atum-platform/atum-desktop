@@ -21,6 +21,7 @@ import {
 } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { ATUM_PANEL_GAP, ATUM_ROSTER_WIDTH } from '@/lib/atum-shell-geometry'
 import { ChevronDown, Plus } from '@/lib/icons'
 
 import styles from './team-space-sidebar.module.css'
@@ -35,7 +36,11 @@ export function toggleTeamSpaceSidebar(): void {
   $teamSpaceSidebarHidden.set(!$teamSpaceSidebarHidden.get())
 }
 
-export const TEAM_SPACE_SIDEBAR_DEFAULT_WIDTH = 268
+/**
+ * The left card's default width matches the Chats roster card's (the roster slot's 268 px less the gap it keeps
+ * to the main card), so the main card starts at the same x on both screens (Standard panel layout, styles.css).
+ */
+export const TEAM_SPACE_SIDEBAR_DEFAULT_WIDTH = ATUM_ROSTER_WIDTH - ATUM_PANEL_GAP
 export const TEAM_SPACE_SIDEBAR_MIN_WIDTH = 220
 export const TEAM_SPACE_SIDEBAR_MAX_WIDTH = 420
 

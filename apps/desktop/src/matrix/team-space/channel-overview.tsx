@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 
+import { ATUM_RIGHT_CARD } from '@/app/atum/panel-layout'
 import { Tip } from '@/components/ui/tooltip'
 import { type Locale, useI18n } from '@/i18n'
 import { Hash, PinFilled, UserPlus, X } from '@/lib/icons'
@@ -178,6 +179,7 @@ export function TeamSpaceChannelOverview({
       aria-label={copy.overview}
       className="atum-neutral-panel"
       data-team-space-channel-overview={channel.id}
+      {...ATUM_RIGHT_CARD}
     >
       <header className="atum-neutral-panel-head">
         <Hash aria-hidden className="size-4 shrink-0 text-(--atum-ink-muted)" />

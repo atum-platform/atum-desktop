@@ -35,11 +35,11 @@ it('persists an account-scoped width through the accessible keyboard separator',
 
   expect(separator.getAttribute('aria-valuenow')).toBe(String(TEAM_SPACE_SIDEBAR_DEFAULT_WIDTH))
   fireEvent.keyDown(separator, { key: 'ArrowRight' })
-  await waitFor(() => expect(window.localStorage.getItem('atum.team-space.sidebar-width:account-a')).toBe('284'))
+  await waitFor(() => expect(window.localStorage.getItem('atum.team-space.sidebar-width:account-a')).toBe(String(TEAM_SPACE_SIDEBAR_DEFAULT_WIDTH + 16)))
 
   first.unmount()
   mount()
-  expect(screen.getByRole('complementary', { name: 'Channels' }).getAttribute('style')).toContain('284px')
+  expect(screen.getByRole('complementary', { name: 'Channels' }).getAttribute('style')).toContain(`${TEAM_SPACE_SIDEBAR_DEFAULT_WIDTH + 16}px`)
 
   fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize sidebar' }), { key: 'End' })
   await waitFor(() => expect(window.localStorage.getItem('atum.team-space.sidebar-width:account-a'))
@@ -55,7 +55,7 @@ it('persists an account-scoped width through the accessible keyboard separator',
 it('keeps widths isolated by signed-in account scope', async () => {
   const first = mount('account-a')
   fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize sidebar' }), { key: 'ArrowRight', shiftKey: true })
-  await waitFor(() => expect(window.localStorage.getItem('atum.team-space.sidebar-width:account-a')).toBe('316'))
+  await waitFor(() => expect(window.localStorage.getItem('atum.team-space.sidebar-width:account-a')).toBe(String(TEAM_SPACE_SIDEBAR_DEFAULT_WIDTH + 48)))
   first.unmount()
 
   mount('account-b')

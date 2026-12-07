@@ -63,7 +63,7 @@ describe('Work webview', () => {
     expect(guestHost.allowAttach(owner, prefs, { ...guest, src: 'https://example.invalid' })).toBe(false)
     expect(guestHost.allowAttach(owner, prefs, { ...guest, partition: 'persist:other' })).toBe(false)
     expect(guestHost.allowAttach(owner, prefs, { ...guest })).toBe(true)
-    expect(prefs).toMatchObject({ preload: 'work-preload.js', partition: guest.partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, zoomFactor: 1.2 })
+    expect(prefs).toMatchObject({ preload: 'work-preload.js', partition: guest.partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, zoomFactor: 1.2, transparent: true })
     expect(guestHost.allowAttach(owner, prefs, { ...guest })).toBe(false)
 
     host.emit('did-attach-webview', {}, contents)

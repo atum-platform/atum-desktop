@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { ATUM_RIGHT_CARD } from '@/app/atum/panel-layout'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -28,6 +29,7 @@ import type { ChannelAbilities } from './abilities'
 import { channelPeopleCandidates } from './channel-people-picker'
 import { runChannelCommand } from './commands'
 import { useTeamSpaceCopy } from './copy'
+import { TEAM_SPACE_DETAIL_PANE_CLASS } from './detail-pane'
 import { outcomeText, type TeamSpaceMutate } from './outcome'
 import { PrivateCosMemberRow } from './private-cos-member-row'
 import { requestTeamSpace } from './request'
@@ -315,8 +317,9 @@ export function ChannelMembersDialog({ accountKey, abilities, bridge, channel, c
     return open && channel ? (
       <aside
         aria-label={team.channelMembersTitle}
-        className="absolute inset-y-0 end-0 z-30 flex w-[min(26rem,100%)] flex-col border-s border-(--atum-panel-line) bg-(--atum-main-bg) shadow-nous"
+        className={TEAM_SPACE_DETAIL_PANE_CLASS}
         data-matrix-company-channel-members-panel
+        {...ATUM_RIGHT_CARD}
       >
         <header className="flex h-(--atum-l-header) shrink-0 items-center gap-3 border-b border-(--atum-panel-line) px-5">
           <span className="min-w-0 flex-1">

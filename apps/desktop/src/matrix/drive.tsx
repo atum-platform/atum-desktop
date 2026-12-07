@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { ATUM_RIGHT_CARD } from '@/app/atum/panel-layout'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -1662,7 +1663,7 @@ function MatrixDriveFolderInfo({
   )
 
   return (
-    <aside aria-label={words.title} className="atum-neutral-panel" data-matrix-drive-folder-info>
+    <aside aria-label={words.title} className="atum-neutral-panel" data-matrix-drive-folder-info {...ATUM_RIGHT_CARD}>
       <header className="atum-neutral-panel-head">
         <Folder aria-hidden className="size-4 shrink-0 text-(--atum-ink-muted)" />
         <h2 className="min-w-0 flex-1 truncate">{name}</h2>
