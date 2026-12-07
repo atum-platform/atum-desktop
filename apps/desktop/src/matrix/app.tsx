@@ -55,8 +55,6 @@ import { Dialog, DialogContent } from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -85,9 +83,7 @@ import {
   LayoutSidebarRight,
   Messages,
   MoreHorizontal,
-  Paperclip,
   Pencil,
-  Plus,
   Settings,
   UserPlus,
   X
@@ -309,9 +305,9 @@ import {
 import { ComposerDropOverlay, useComposerFileDrop } from './composer-drop-zone'
 import { focusMatrixComposer } from './composer-focus'
 import {
+  type ComposerPlusAppAction,
   type ComposerPlusAvailability,
   type ComposerPlusKind,
-  composerPlusKinds,
   ComposerPlusMenu
 } from './composer-plus'
 import { useContactInviteAccept } from './contact-invites'
@@ -2712,16 +2708,20 @@ function MatrixComposer({
   const richAvailable = !attachClosed && !teamSpaceBox && !recipient && !botApiRoom && !threadRootId &&
     !privateCos && !room.appBot && !room.assistant && !notesSelfRoom
 
+  // The box takes files exactly where its `+` offers them: not to an app recipient, not where Team Space closes
+  // attachments, not in a thread outside Company Files, and never into an edit. Drop and paste follow the same gate.
+  // Staged files go only where the box takes files: choosing an app recipient (or Team Space closing attachments)
+  // keeps them staged but out of sight and never sent, until the conversation takes files again.
+  const attachEligible = !recipient && !attachClosed && !(threadRootId && !companyFiles)
+
   const plusAvailability: ComposerPlusAvailability = {
     poll: richAvailable,
     location: richAvailable,
-    photos: !attachClosed && !recipient,
-    files: !attachClosed && !recipient,
+    photos: attachEligible,
+    files: attachEligible,
     routines: Boolean(composerAgentPrincipal && window.atumMatrix.routines),
     skills: Boolean(composerAgentPrincipal && snapshot.apps)
   }
-
-  const plusKinds = composerPlusKinds(plusAvailability)
 
   const runComposerPlus = (kind: ComposerPlusKind) => {
     switch (kind) {
@@ -3385,11 +3385,38 @@ function MatrixComposer({
   const disabled = channelArchived || channelUnknown || closedForRoom ||
     (room.roomType === MATRIX_NOTES_SELF_ROOM_TYPE && !notesSelfRoom)
 
-  // The box takes files exactly where its `+` offers them: not to an app recipient, not where Team Space closes
-  // attachments, not in a thread outside Company Files, and never into an edit. Drop and paste follow the same gate.
-  // Staged files go only where the box takes files: choosing an app recipient (or Team Space closing attachments)
-  // keeps them staged but out of sight and never sent, until the conversation takes files again.
-  const attachEligible = !recipient && !attachClosed && !(threadRootId && !companyFiles)
+  // Where the box takes no files, the `+` keeps its Files entry greyed and says why (never a silent upload an app
+  // cannot read: an official bot's chat is text only, `appBotGroupMessageError` refuses any attachment).
+  const recipientName = recipientBot?.display_name || appLocalizedCopy(recipientApp?.name ?? null, locale, '')
+
+  const attachUnavailableReason = attachEligible
+    ? undefined
+    : attachClosed
+      ? companyConversation || privateCos
+        ? matrixTeamSpaceCopy(locale).conversationAttachments
+        : composerChannel.channel?.visibility === 'private'
+          ? matrixTeamSpaceCopy(locale).privateAttachments
+          : matrixTeamSpaceCopy(locale).channelAttachments
+      : recipient
+        ? recipientName ? copy.attachTextOnly(recipientName) : copy.attachTextOnlyApps
+        : copy.attachThreadClosed
+
+  // The app's own declared screens lead its chat's `+`. Main stays authoritative: the renderer has labels, icons
+  // and route ids only, and launches by `{app, route_id}`.
+  const plusAppActions: ComposerPlusAppAction[] = composerApp && !cloudAssistant
+    ? appActions.map(route => {
+        const Icon = appSurfaceIcon(route.icon)
+
+        return {
+          id: route.id,
+          label: appLocalizedCopy(route.label, locale, route.id),
+          icon: <Icon aria-hidden />,
+          disabled: !onAppAction,
+          onSelect: () => onAppAction?.(composerApp.app_id, route.id)
+        }
+      })
+    : []
+
   const sendableStaged = attachEligible ? staged : NO_STAGED
   const hasSendableStaged = sendableStaged.length > 0
   const canAttach = !disabled && attachEligible && mode?.kind !== 'edit'
@@ -4826,114 +4853,39 @@ function MatrixComposer({
             />
           }
           leading={withFormattingToggle(
-            threadRootId && !companyFiles ? undefined : appActions.length > 0 && composerApp && !cloudAssistant ? (
-              <>
-                {/* An official bot's chat always has an app recipient (the bot itself), so
-                    `recipient` must not disable this: the "+" is how its screens open. */}
-                <DropdownMenu>
-                  <Tip label={appCopy.actions}>
-                    <DropdownMenuTrigger asChild>
-                      <Button
-                        aria-label={appCopy.actions}
-                        className="atum-icon-btn size-7"
-                        disabled={disabled}
-                        size="icon"
-                        variant="ghost"
-                      >
-                        <Plus aria-hidden className="size-4" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                  </Tip>
-                  <DropdownMenuContent align="start" side="top">
-                    {appActions.map(route => {
-                      const Icon = appSurfaceIcon(route.icon)
-
-                      return (
-                        <DropdownMenuItem
-                          disabled={!onAppAction}
-                          key={route.id}
-                          onSelect={() => onAppAction?.(composerApp.app_id, route.id)}
-                        >
-                          <Icon aria-hidden />
-                          {appLocalizedCopy(route.label, locale, route.id)}
-                        </DropdownMenuItem>
-                      )
-                    })}
-                    {/* A message to an app carries text only: no file to attach in its chat. */}
-                    {!recipient && (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem disabled={attachClosed} onSelect={() => fileInput.current?.click()}>
-                          <Files aria-hidden />
-                          {copy.attach}
-                        </DropdownMenuItem>
-                      </>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <input
-                  aria-label={copy.attach}
-                  className="sr-only"
-                  disabled={disabled || Boolean(recipient) || attachClosed}
-                  multiple
-                  onChange={stageAttachment}
-                  ref={fileInput}
-                  tabIndex={-1}
-                  type="file"
-                />
-              </>
-            ) : plusKinds.length > 0 ? (
-              <>
-                <ComposerPlusMenu availability={plusAvailability} disabled={disabled} onAction={runComposerPlus} />
-                <input
-                  accept="image/*,video/*"
-                  aria-label={copy.attachPhotos}
-                  className="sr-only"
-                  disabled={disabled || Boolean(recipient) || attachClosed}
-                  multiple
-                  onChange={stagePhotoOrVideo}
-                  ref={photoInput}
-                  tabIndex={-1}
-                  type="file"
-                />
-                <input
-                  aria-label={copy.attach}
-                  className="sr-only"
-                  disabled={disabled || Boolean(recipient) || attachClosed}
-                  multiple
-                  onChange={stageAttachment}
-                  ref={fileInput}
-                  tabIndex={-1}
-                  type="file"
-                />
-              </>
-            ) : (
-              <Tip
-                label={
-                  attachClosed
-                    ? companyConversation || privateCos
-                      ? matrixTeamSpaceCopy(locale).conversationAttachments
-                      : composerChannel.channel?.visibility === 'private'
-                        ? matrixTeamSpaceCopy(locale).privateAttachments
-                        : matrixTeamSpaceCopy(locale).channelAttachments
-                    : copy.attach
-                }
-              >
-                <span className="inline-flex">
-                  <Button
-                    aria-label={copy.attach}
-                    className="atum-icon-btn size-7"
-                    data-attach-closed={attachClosed || undefined}
-                    disabled
-                    size="icon"
-                    type="button"
-                    variant="ghost"
-                  >
-                    <Paperclip aria-hidden className="size-4 translate-y-px" />
-                  </Button>
-                </span>
-              </Tip>
-            )
+            <>
+              {/* One "+" in every chat (REQ-COMPOSER-UNIFIED-PLUS-01): the app's screens, attach, the assistant's
+                  routines and skills, as this chat declares them. An official bot's chat always has an app recipient
+                  (the bot itself), so `recipient` greys only the Files entry, never the "+" that opens its screens. */}
+              <ComposerPlusMenu
+                appActions={plusAppActions}
+                attachUnavailable={attachUnavailableReason}
+                availability={plusAvailability}
+                disabled={disabled}
+                onAction={runComposerPlus}
+              />
+              <input
+                accept="image/*,video/*"
+                aria-label={copy.attachPhotos}
+                className="sr-only"
+                disabled={disabled || !attachEligible}
+                multiple
+                onChange={stagePhotoOrVideo}
+                ref={photoInput}
+                tabIndex={-1}
+                type="file"
+              />
+              <input
+                aria-label={copy.attach}
+                className="sr-only"
+                disabled={disabled || !attachEligible}
+                multiple
+                onChange={stageAttachment}
+                ref={fileInput}
+                tabIndex={-1}
+                type="file"
+              />
+            </>
           )}
           recipe="t3"
           stacked

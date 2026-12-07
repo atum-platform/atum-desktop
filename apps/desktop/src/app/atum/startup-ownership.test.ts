@@ -82,14 +82,6 @@ describe('$atumStartupHolding — the exit-choreography lock', () => {
 // test of ContribController would boot the entire contribution registry; these
 // assertions target exactly the two lines that can silently regress.
 describe('startup ownership is actually wired', () => {
-  it('does not mount the Atum shell (or its auth gate) while startup owns the window', () => {
-    const controller = source('../contrib/controller.tsx')
-
-    expect(controller).toContain('atumStartupOwnsWindow')
-    expect(controller).toContain('$atumStartupHolding')
-    expect(controller).toContain('startupOwnsWindow ? null : <AtumShellRoot />')
-  })
-
   it('routes provider setup through the manual-only Atum gate', () => {
     const wiring = source('../contrib/wiring.tsx')
 

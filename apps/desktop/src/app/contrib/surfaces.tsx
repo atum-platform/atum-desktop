@@ -16,7 +16,6 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $freshDraftReady, $gatewayState } from '@/store/session'
 
-import { PetsAppView } from '../atum/pets-deep-link'
 import { ChatView } from '../chat'
 import { ChatSidebar } from '../chat/sidebar'
 import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
@@ -34,7 +33,6 @@ import type { SidebarActions, WiringActions } from './types'
 // (agents/settings/…) are the controller's and stay in wiring.tsx.
 const ArtifactsView = lazy(async () => ({ default: (await import('../artifacts')).ArtifactsView }))
 const MessagingView = lazy(async () => ({ default: (await import('../messaging')).MessagingView }))
-const AtumDmView = lazy(async () => ({ default: (await import('../dm')).AtumDmView }))
 const SkillsView = lazy(async () => ({ default: (await import('../skills')).SkillsView }))
 const PetStoreView = lazy(async () => ({ default: (await import('../pets')).PetStoreView }))
 
@@ -183,13 +181,10 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
     <Routes>
       <Route element={chatView} index />
       <Route element={chatView} path=":sessionId" />
-      <Route element={page(<AtumDmView />)} path="dm/:conversationId" />
       <Route element={page(<SkillsView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="skills" />
       <Route element={page(<MessagingView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="messaging" />
       <Route element={page(<ArtifactsView setStatusbarItemGroup={setStatusbarItemGroup} />)} path="artifacts" />
-      {/* /pets is a one-shot deep link into the storefront under the Atum
-          shell; the legacy shell keeps the Pet Store page (see pets-deep-link). */}
-      <Route element={<PetsAppView legacyPage={page(<PetStoreView />)} />} path="pets" />
+      <Route element={page(<PetStoreView />)} path="pets" />
       <Route element={null} path="agents" />
       <Route element={null} path="command-center" />
       <Route element={null} path="cron" />

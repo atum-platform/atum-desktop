@@ -133,6 +133,43 @@ it('binds a clean file to its server version, and nothing else', async () => {
   expect(f.requests.every(request => request.mode === 'read')).toBe(true)
 })
 
+it('binds clean files under /Projects/Agents/<name> and rejects symlinked Projects ancestors', async () => {
+  const f = fixture()
+  mkdirSync(path.join(f.root, 'Projects', 'Agents', 'T', 'notes'), { recursive: true })
+  writeFileSync(path.join(f.root, 'Projects', 'Agents', 'T', 'notes', 'a.md'), 'alpha')
+  await f.enrolled()
+  f.serve(relative => relative === 'Projects/Agents/T/notes/a.md' ? { resource: resource('projects-a'), etag: '"e2"', size: 5 } : null)
+
+  const manifest = await f.drive.manifestFor(['Projects/Agents/T/notes/a.md', 'Projects/Agents/../x'])
+  expect([...manifest!.files]).toEqual([
+    ['Projects/Agents/T/notes/a.md', { resource: resource('projects-a'), etag: '"e2"', size: 5 }],
+    ['Projects/Agents/../x', null]
+  ])
+  expect(f.requests.map(request => request.relativePath)).toEqual(['Projects/Agents/T/notes/a.md'])
+
+  // Symlinked Projects/Agents ancestor is rejected without contacting the engine.
+  const externalAgents = path.join(f.home, 'external-agents')
+  mkdirSync(path.join(externalAgents, 'T', 'notes'), { recursive: true })
+  writeFileSync(path.join(externalAgents, 'T', 'notes', 'a.md'), 'alpha')
+  rmSync(path.join(f.root, 'Projects', 'Agents'), { recursive: true })
+  symlinkSync(externalAgents, path.join(f.root, 'Projects', 'Agents'))
+
+  const linkedAgents = await f.drive.manifestFor(['Projects/Agents/T/notes/a.md'])
+  expect([...linkedAgents!.files]).toEqual([['Projects/Agents/T/notes/a.md', null]])
+  expect(f.requests).toHaveLength(1)
+
+  // Symlinked Projects ancestor is also rejected without contacting the engine.
+  const externalProjects = path.join(f.home, 'external-projects')
+  mkdirSync(path.join(externalProjects, 'Agents', 'T', 'notes'), { recursive: true })
+  writeFileSync(path.join(externalProjects, 'Agents', 'T', 'notes', 'a.md'), 'alpha')
+  rmSync(path.join(f.root, 'Projects'), { recursive: true })
+  symlinkSync(externalProjects, path.join(f.root, 'Projects'))
+
+  const linkedProjects = await f.drive.manifestFor(['Projects/Agents/T/notes/a.md'])
+  expect([...linkedProjects!.files]).toEqual([['Projects/Agents/T/notes/a.md', null]])
+  expect(f.requests).toHaveLength(1)
+})
+
 it('asks nothing of an engine that is not ready, and refuses an answer about a replaced file', async () => {
   const paused = fixture()
   writeFileSync(path.join(paused.root, 'a.md'), 'alpha')

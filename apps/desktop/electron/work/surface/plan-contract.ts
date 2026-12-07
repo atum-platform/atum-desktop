@@ -3,12 +3,11 @@ import { z } from 'zod'
 import { WORK_RELAY_EFFORTS, WORK_RELAY_PLANS, type WorkPlanModel } from '../../../shared/matrix-work-relay'
 import { ACCOUNT_PLAN_PROVIDERS, type AccountPlanProvider } from '../plan-providers'
 
-const uuid = z.uuid()
+const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu)
 const safe = z.number().int().nonnegative()
 const positive = safe.positive()
 const routeEpoch = z.number().int().min(1).max(999_999_999)
 const rttMs = z.number().int().min(0).max(600_000)
-const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/u)
 
 export const WORK_LIVENESS_STATES = ['online', 'degraded', 'sleeping', 'offline'] as const
 export type WorkLivenessState = (typeof WORK_LIVENESS_STATES)[number]
@@ -104,7 +103,7 @@ export type WorkAccountConsentContractRecord = z.infer<typeof WorkAccountConsent
 /** `work.subscription.state` (`work_subscription_read`): the consent record and each Mac's plan fact. */
 const WorkSubscriptionPlanModelSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/u),
-  displayName: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._()/+:-]{0,119}$/u),
+  displayName: z.string().min(1).max(200).regex(/^[^@\p{Cc}]+$/u),
   efforts: z.array(z.enum(WORK_RELAY_EFFORTS)).min(1).max(WORK_RELAY_EFFORTS.length)
     .refine(levels => new Set(levels).size === levels.length).optional(),
   defaultEffort: z.enum(WORK_RELAY_EFFORTS).optional()
@@ -156,27 +155,11 @@ function withoutSecrets<T extends z.ZodType>(schema: T) {
   }).pipe(schema)
 }
 
-const WorkRankedMachineSchema = z
-  .object({
-    id: uuid,
-    name: z.string().max(128).optional(),
-    displayName: z.string().max(128).optional(),
-    kind: z.enum(['laptop', 'mac-mini', 'mac']).optional(),
-    online: z.boolean().optional(),
-    liveness: WorkLivenessStateSchema.optional(),
-    livenessSource: WorkLivenessSourceSchema.optional(),
-    lastHeartbeatAt: safe.optional(),
-    avgRttMs: rttMs.optional(),
-    models: z.array(modelId).max(16).optional(),
-    thisMac: z.literal(true).optional()
-  })
-  .passthrough()
-
 const WorkSnapshotPlanEntrySchema = z
   .object({
     consent: WorkConsentRecordSchema,
     facts: z.array(WorkSubscriptionFactSchema).max(64),
-    rankedMachines: z.array(WorkRankedMachineSchema).max(64)
+    rankedMachines: z.array(uuid).max(64)
   })
   .strict()
 
@@ -185,7 +168,7 @@ const WorkPlanEligibilityRowSchema = z
     plan: z.enum(WORK_RELAY_PLANS),
     status: z.enum(['selectable', 'connect', 'unavailable']),
     models: z.array(WorkSubscriptionPlanModelSchema).max(16),
-    machines: z.array(WorkRankedMachineSchema).max(64)
+    machines: z.array(uuid).max(64)
   })
   .strict()
 
