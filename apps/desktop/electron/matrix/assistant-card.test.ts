@@ -382,4 +382,21 @@ describe('the assistant card, natively', () => {
     })
     expect(avatars).toHaveBeenCalledTimes(2)
   })
+
+  it('notifies opened() only for an owned agent on card read', async () => {
+    const opened = vi.fn()
+    const subject = new MatrixAssistantCards({
+      agents: () => [{ principal: LAN, assistantId: LAN_ID, isDefault: false, name: 'Lan' }],
+      opened,
+      read: async () => snapshot(LAN_ID, 'Lan', '# Lan'),
+      write: vi.fn(),
+      avatar: vi.fn()
+    })
+
+    await expect(subject.read('00000000-0000-4000-8000-e8d95748107a')).resolves.toEqual({ ok: false, error: 'missing' })
+    expect(opened).not.toHaveBeenCalled()
+
+    await expect(subject.read(LAN)).resolves.toMatchObject({ ok: true })
+    expect(opened).toHaveBeenCalledWith(LAN)
+  })
 })

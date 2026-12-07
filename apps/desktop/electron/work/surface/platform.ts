@@ -15,7 +15,7 @@ import {
   WorkSubscriptionStateSchema
 } from './plan-contract'
 
-/** Reversible rollback switch: set `ATUM_WORK_BOOTSTRAP_V2=0` or `false` to revert to legacy read paths. */
+/** Scoped rollback switch for headless Work startup & first-welcome prewarm (`surface.ts`). */
 export function isWorkBootstrapV2Enabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.ATUM_WORK_BOOTSTRAP_V2?.trim().toLowerCase()
 

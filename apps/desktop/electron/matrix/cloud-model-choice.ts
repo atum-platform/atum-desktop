@@ -37,8 +37,6 @@ import { readDomainJson } from './domain'
  */
 
 export const MATRIX_CLOUD_MODEL_PROFILE = 'atum.model-choice/1.1' as const
-/** How often an open app re-reads the offer; the server is the only source of an alias flip. */
-export const MATRIX_CLOUD_MODEL_REFRESH_MS = 60_000
 /** A cloud choice is not on a person's critical path: a failure leaves the row where it was. */
 const MATRIX_CLOUD_MODEL_TIMEOUT_MS = 15_000
 const MAX_RESPONSE_BYTES = 256 * 1024
@@ -344,14 +342,11 @@ interface MatrixCloudModelChoiceOptions {
     body?: MatrixCloudModelWriteRequest
   ): Promise<MatrixCloudModelResponse>
   changed(): void
-  now?(): number
 }
 
 interface Entry {
   offer?: MatrixCloudModelOffer
   view?: MatrixCloudModelChoiceView
-  refreshedAt: number
-  refreshing: boolean
   /** A read has answered for this agent (an offer, or none): until then the window shows a loading state. */
   answered?: true
 }
@@ -360,7 +355,7 @@ interface Entry {
 function adopted(offer: MatrixCloudModelOffer): Entry {
   rememberMatrixModelNames(offer.models)
 
-  return { offer, view: matrixCloudModelView(offer), refreshedAt: Date.now(), refreshing: false, answered: true }
+  return { offer, view: matrixCloudModelView(offer), answered: true }
 }
 
 function sameScope(left: MatrixCloudModelChoiceScope | null, right: MatrixCloudModelChoiceScope | null): boolean {
@@ -442,7 +437,7 @@ export class MatrixCloudModelChoices {
   }
 
   /** Adopt one offer delivered by the consolidated `GET /agents/model-bootstrap` response. */
-  adoptBootstrapOffer(agentPrincipal: string, raw: unknown): boolean {
+  adoptBootstrapOffer(agentPrincipal: string, raw: unknown, options?: { notify?: boolean }): boolean {
     if (!sameScope(this.owner, this.options.scope())) {
       return false
     }
@@ -459,54 +454,13 @@ export class MatrixCloudModelChoices {
       return false
     }
 
-    const now = this.options.now?.() ?? Date.now()
-    rememberMatrixModelNames(offer.models)
-    this.entries.set(agentPrincipal, {
-      offer,
-      view: matrixCloudModelView(offer),
-      refreshedAt: now,
-      refreshing: false,
-      answered: true
-    })
-    this.options.changed()
+    this.entries.set(agentPrincipal, adopted(offer))
+
+    if (options?.notify !== false) {
+      this.options.changed()
+    }
 
     return true
-  }
-
-  /** Read the offer now if it is stale; never throws and never blocks a publish. */
-  refresh(agentPrincipal: string): void {
-    if (!this.options.scope()) {
-      return
-    }
-
-    const now = this.options.now?.() ?? Date.now()
-    const entry = this.entries.get(agentPrincipal)
-
-    if (entry?.refreshing || (entry && now - entry.refreshedAt < MATRIX_CLOUD_MODEL_REFRESH_MS)) {
-      return
-    }
-
-    this.entries.set(agentPrincipal, {
-      ...(entry?.offer ? { offer: entry.offer } : {}),
-      ...(entry?.view ? { view: entry.view } : {}),
-      ...(entry?.answered ? { answered: true as const } : {}),
-      refreshedAt: now,
-      refreshing: true
-    })
-
-    const currentScope = this.scopeCurrent()
-
-    void this.read(agentPrincipal).finally(() => {
-      if (!currentScope()) {
-        return
-      }
-
-      const current = this.entries.get(agentPrincipal)
-
-      if (current) {
-        this.entries.set(agentPrincipal, { ...current, refreshing: false })
-      }
-    })
   }
 
   /**
@@ -657,10 +611,14 @@ export class MatrixCloudModelChoices {
 
     const previous = this.entries.get(agentPrincipal)
 
-    this.entries.set(agentPrincipal, { refreshedAt: Date.now(), refreshing: false, answered: true })
+    if (previous?.view) {
+      return
+    }
+
+    this.entries.set(agentPrincipal, { answered: true })
 
     // A first answer also ends the window's loading state, even with nothing to show.
-    if (previous?.view || !previous?.answered) {
+    if (!previous?.answered) {
       this.options.changed()
     }
   }

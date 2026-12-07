@@ -1,8 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { createOwnerRelay, WORK_RELAY_CACHE_TTL_MS } from './relay'
+import {
+  MatrixModelBootstrapCoordinator,
+  MODEL_BOOTSTRAP_TTL_MS,
+  requestMatrixAgentModelBootstrap
+} from '../../matrix/model-bootstrap'
+
+import type { AgentModelBootstrap } from './plan-contract'
+import { createOwnerRelay } from './relay'
 
 const principal = '00000000-0000-4000-8000-00000000b001'
+const other = '00000000-0000-4000-8000-00000000b002'
 const catalog = { published: true, plans: { codex: { state: 'connected' as const } } }
 const claude = { provider: 'atum-work', plan: 'claude', model: 'claude-opus-5-5' }
 const codex = { provider: 'atum-work', plan: 'codex', model: 'gpt-6.2-astra' }
@@ -16,54 +24,112 @@ const NOW = 1_800_000_000_000
 const laptop = '00000000-0000-4000-8000-0000000000a1'
 const mini = '00000000-0000-4000-8000-0000000000a2'
 
-/** The account's plan read for one plan (`work_subscription_read`): its consent and each Mac's fact. */
-function accountRead(
-  provider: 'codex' | 'claude' | 'antigravity',
+type PlanKey = 'codex' | 'claude' | 'antigravity' | 'opencode-go'
+
+/** Build one plan's consent + facts for `accountSnapshot` (server `liveness` defaults to `online`). */
+function accountPlan(
+  provider: PlanKey,
   facts: readonly Record<string, unknown>[],
   devices: readonly string[] = []
 ) {
   return {
+    consent: { provider, state: (devices.length ? 'on' : 'off') as 'on' | 'off', agents: 'all' as const, devices: [...devices], alsoWhenScheduled: false, revision: 1 },
+    facts: facts.map(fact => ({
+      provider,
+      liveness: 'online' as const,
+      livenessSource: 'heartbeat' as const,
+      ...fact
+    })),
+    rankedMachines: []
+  }
+}
+
+function makeBootstrap(options?: {
+  revision?: number
+  selection?: { revision: number; selection: Record<string, unknown> | null; efforts?: ('low' | 'medium' | 'high')[] }
+  otherSelection?: { revision: number; selection: Record<string, unknown> | null; efforts?: ('low' | 'medium' | 'high')[] }
+  plans?: Partial<Record<PlanKey, ReturnType<typeof accountPlan>>>
+}) {
+  const rev = options?.revision ?? 10
+  const empty = (plan: PlanKey) => accountPlan(plan, [])
+  const agents = [
+    {
+      agentPrincipal: principal,
+      cloudOffer: {},
+      destinations: {},
+      workSelection: {
+        revision: options?.selection?.revision ?? 0,
+        selection: options?.selection?.selection ?? null,
+        efforts: options?.selection?.efforts ?? (['low', 'medium', 'high'] as const)
+      },
+      planEligibility: { plans: [] },
+      homePlacementSummary: null
+    },
+    ...(options?.otherSelection
+      ? [{
+          agentPrincipal: other,
+          cloudOffer: {},
+          destinations: {},
+          workSelection: {
+            revision: options.otherSelection.revision,
+            selection: options.otherSelection.selection,
+            efforts: options.otherSelection.efforts ?? (['low', 'medium', 'high'] as const)
+          },
+          planEligibility: { plans: [] },
+          homePlacementSummary: null
+        }]
+      : [])
+  ]
+
+  return {
+    profile: 'atum.agent-model-bootstrap/1' as const,
     issuedAt: NOW,
-    consent: { provider, state: devices.length ? 'on' : 'off', agents: 'all', devices: [...devices], alsoWhenScheduled: false, revision: 1 },
-    facts: facts.map(fact => ({ provider, ...fact }))
+    snapshotRevision: rev,
+    agents,
+    accountSnapshot: {
+      profile: 'atum.work-account-snapshot/1' as const,
+      issuedAt: NOW,
+      snapshotRevision: rev,
+      accountConsent: { state: 'on' as const, alsoWhenScheduled: false, revision: 1, grantedAt: NOW - 60_000, pausedPlans: [] },
+      plans: {
+        codex: options?.plans?.codex ?? empty('codex'),
+        claude: options?.plans?.claude ?? empty('claude'),
+        antigravity: options?.plans?.antigravity ?? empty('antigravity'),
+        'opencode-go': options?.plans?.['opencode-go'] ?? empty('opencode-go')
+      },
+      accountConnections: { profile: 'atum.account-connections/1', connections: [] },
+      subscriptions: { chatGptRelay: {}, openCodeGo: {} }
+    }
   }
 }
 
 /**
- * The device-services endpoint: selection reads and writes answer in order; the account's plan
- * reads answer by plan (absent is a 404, as for an account that reports no plans).
+ * Owner relay wired for write/selection tests (device-services POST) and optional sharedBootstrap.
  */
 function ownerRelay(
   replies: Response[],
-  account: Partial<Record<string, unknown>> = {},
+  account: Partial<Record<PlanKey, ReturnType<typeof accountPlan>>> = {},
   catalogValue: typeof catalog | Record<string, unknown> = catalog,
   thisDevice?: string,
-  options?: { bootstrapV2?: boolean; now?: () => number }
+  options?: {
+    selection?: { revision: number; selection: Record<string, unknown> | null; efforts?: ('low' | 'medium' | 'high')[] }
+    now?: () => number
+  }
 ) {
   const queue = [...replies]
-
-  const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
-    if ((init?.method ?? 'GET').toUpperCase() === 'GET') {
-      return new Response(null, { status: 404 })
-    }
-
-    const body = JSON.parse(init?.body as string) as { operation: string; provider?: string }
-
-    if (body.operation === 'work_subscription_read') {
-      const reply = body.provider ? account[body.provider] : undefined
-
-      return reply ? Response.json(reply) : new Response(null, { status: 404 })
-    }
-
-    return queue.shift() ?? new Response(null, { status: 500 })
-  })
-
+  const fetcher = vi.fn<typeof fetch>(async () => queue.shift() ?? new Response(null, { status: 500 }))
   const bearer = vi.fn(async () => 'synthetic-test-bearer')
-  const relay = createOwnerRelay(async () => catalogValue as typeof catalog, () => ({
-    endpoint: 'https://example.test/device-services', bearer, fetch: fetcher
-  }), options?.now ?? (() => NOW), undefined, () => thisDevice, {
-    bootstrapV2: () => options?.bootstrapV2 ?? false
-  })
+  const bootstrap = makeBootstrap({ selection: options?.selection, plans: account }) as unknown as AgentModelBootstrap
+  const hasShared = Object.keys(account).length > 0 || options?.selection !== undefined
+
+  const relay = createOwnerRelay(
+    async () => catalogValue as typeof catalog,
+    () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer, fetch: fetcher }),
+    options?.now ?? (() => NOW),
+    undefined,
+    () => thisDevice,
+    hasShared ? { sharedBootstrap: async () => ({ status: 'ok', bootstrap }) } : undefined
+  )
 
   return {
     relay,
@@ -72,105 +138,41 @@ function ownerRelay(
     requests: () => fetcher.mock.calls
       .filter(([, init]) => (init?.method ?? 'GET').toUpperCase() === 'POST')
       .map(([, init]) => JSON.parse(init?.body as string) as { operation: string })
-      .filter(body => body.operation !== 'work_subscription_read')
   }
 }
 
 describe('owner plan selection', () => {
-  it('shares one live account plan read across assistants with 30 s TTL caching and re-reads after TTL expiry', async () => {
-    const other = '00000000-0000-4000-8000-00000000b002'
-    let clock = NOW
-    const { relay, fetcher, requests } = ownerRelay([
-      Response.json({ selection: codex, revision: 1 }),
-      Response.json({ selection: claude, revision: 2 }),
-      Response.json({ selection: null, revision: 3 }),
-      Response.json({ selection: null, revision: 4 })
-    ], {}, catalog, undefined, { now: () => clock })
-
-    const [first, second] = await Promise.all([relay.readPlans(principal, 5), relay.readPlans(other, 5)])
-
-    expect(first?.selection).toEqual({ ...codex, revision: 1 })
-    expect(second?.selection).toEqual({ ...claude, revision: 2 })
-    expect(requests()).toEqual([read, { ...read, agentPrincipal: other }])
-    expect(fetcher).toHaveBeenCalledTimes(6)
-
-    // Within 30 s TTL: reuses cached account plans (only selection read runs).
-    await relay.readPlans(principal, 5)
-    expect(fetcher).toHaveBeenCalledTimes(7)
-
-    // Past 30 s TTL: refreshes account plans too.
-    clock += WORK_RELAY_CACHE_TTL_MS
-    await relay.readPlans(principal, 5)
-    expect(fetcher).toHaveBeenCalledTimes(12)
-  })
-
-  it.each(['revision', 'bearer'] as const)('starts a separate account plan read when the %s changes', async key => {
-    const { relay, fetcher, bearer } = ownerRelay([
-      Response.json({ selection: null, revision: 1 }),
-      Response.json({ selection: null, revision: 2 }),
-      Response.json({ selection: null, revision: 3 })
-    ])
-    let finish!: () => void
-    const waiting = new Promise<void>(resolve => {finish = resolve})
-    const original = fetcher.getMockImplementation()!
-    fetcher.mockImplementation(async (...args) => {
-      const body = JSON.parse(args[1]?.body as string) as { operation: string }
-      if (body.operation === 'work_subscription_read') {await waiting}
-
-      return original(...args)
-    })
-
-    const first = relay.readPlans(principal, 5)
-    try {
-      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(5))
-      if (key === 'bearer') {bearer.mockResolvedValue('rotated-test-bearer')}
-      const second = relay.readPlans(principal, key === 'revision' ? 6 : 5)
-      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(10))
-      if (key === 'bearer') {bearer.mockResolvedValue('synthetic-test-bearer')}
-      const again = relay.readPlans(principal, 5)
-      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(11))
-      finish()
-      await Promise.all([second, again])
-    } finally {
-      finish()
-      await first
-    }
-  })
-
-  it('negotiates model efforts for the legacy plans and keeps the Go catalog effort-free', async () => {
-    const { relay, fetcher } = ownerRelay([Response.json({ selection: null, revision: 0 })])
-
-    await relay.readPlans(principal)
-
-    const reads = fetcher.mock.calls
-      .map(([, init]) => ({ body: JSON.parse(init?.body as string), headers: new Headers(init?.headers) }))
-      .filter(({ body }) => body.operation === 'work_subscription_read')
-
-    expect(reads.map(({ body }) => [body.provider, body.modelEfforts])).toEqual([
-      ['codex', true], ['claude', true], ['antigravity', true], ['opencode-go', undefined]
-    ])
-    expect(reads.every(({ headers }) => headers.get('x-atum-work-opencode-go') === '1')).toBe(true)
-  })
-
   it('restores the server selection and uses its revision after startup', async () => {
     const snapshot = { selection: claude, revision: 2 }
     const saved = { ...codex, revision: 3 }
-    const { relay, requests } = ownerRelay([Response.json(snapshot), Response.json(snapshot), Response.json(saved)])
+    const { relay, requests } = ownerRelay(
+      [Response.json(snapshot), Response.json(saved)],
+      {},
+      catalog,
+      undefined,
+      { selection: { ...snapshot, efforts: ['low'] } }
+    )
 
     expect(await relay.readPlans(principal)).toEqual({ ...catalog, selection: { ...claude, revision: 2 }, selectionRevision: 2, status: 'ok' })
     expect(await relay.select(principal, codex.model)).toEqual(saved)
-    expect(requests()).toEqual([read, read, write(2)])
+    expect(requests()).toEqual([read, write(2)])
   })
 
   it.each([0, 7])('writes a first-run selection against the observed empty revision %i', async revision => {
     const saved = { ...codex, revision: revision + 1 }
-    const { relay, requests, bearer } = ownerRelay([Response.json({ selection: null, revision }), Response.json(saved)])
+    const { relay, requests, bearer } = ownerRelay(
+      [Response.json(saved)],
+      {},
+      catalog,
+      undefined,
+      { selection: { selection: null, revision } }
+    )
     const plans = await relay.readPlans(principal)
 
-    expect(bearer).toHaveBeenCalledOnce()
     expect(plans?.selectionRevision).toBe(revision)
     expect(await relay.select(principal, codex.model, 'codex', undefined, plans?.selectionRevision)).toEqual(saved)
-    expect(requests()).toEqual([read, write(revision)])
+    expect(bearer).toHaveBeenCalledOnce()
+    expect(requests()).toEqual([write(revision)])
   })
 
   it('leaves a newer selection alone when the first-run conditional write conflicts', async () => {
@@ -257,43 +259,47 @@ describe('the owner\u2019s Macs on each plan', () => {
     const second = { ...opus, efforts: ['low', 'high', 'xhigh'], defaultEffort: 'low' }
     const haiku = { id: 'claude-haiku-5-5', displayName: 'Claude Haiku 5.5', efforts: ['high', 'max'], defaultEffort: 'max' }
     const account = {
-      claude: accountRead('claude', [
+      claude: accountPlan('claude', [
         { deviceServiceId: laptop, status: 'connected', observedAt: NOW, models: [first] },
         { deviceServiceId: mini, status: 'connected', observedAt: NOW, models: [second, haiku] }
       ], [laptop, mini])
     }
-    const { relay } = ownerRelay([Response.json({ revision: 0, selection: null })], account,
-      { published: true, plans: { claude: { state: 'connected', models: [first] } } }, laptop)
+    const { relay } = ownerRelay([], account,
+      { published: true, plans: { claude: { state: 'connected', models: [first] } } }, laptop,
+      { selection: { revision: 0, selection: null } })
 
     expect((await relay.readPlans(principal))?.plans.claude?.models).toEqual([
       { ...opus, efforts: ['low', 'high'] },
       haiku
     ])
 
-    const pinned = ownerRelay([Response.json({ revision: 1, selection: { ...claude, deviceServiceId: mini } })], account)
+    const pinned = ownerRelay([], account, catalog, undefined,
+      { selection: { revision: 1, selection: { ...claude, deviceServiceId: mini } } })
     expect((await pinned.relay.readPlans(principal))?.plans.claude?.models).toEqual([second, haiku])
   })
 
-  it('lists every Mac that reports a plan, on while it reported within the hour and off once it went quiet', async () => {
-    const { relay } = ownerRelay([Response.json({ revision: 1, selection: null })], {
-      codex: accountRead('codex', [
-        { deviceServiceId: laptop, status: 'connected', observedAt: NOW - 5 * 60_000, displayName: 'MacBook Air', models: [sol] },
-        { deviceServiceId: mini, status: 'connected', observedAt: NOW - 3 * 60 * 60_000, displayName: 'Mac mini', models: [sol] }
-      ], [laptop, mini])
+  it('uses server liveness as sole authority (no 90-minute client observedAt ghost-online fallback)', async () => {
+    const { relay } = ownerRelay([], {
+      codex: accountPlan('codex', [
+        { deviceServiceId: laptop, status: 'connected', observedAt: NOW - 5 * 60_000, liveness: 'online', displayName: 'MacBook Air', models: [sol] },
+        { deviceServiceId: mini, status: 'connected', observedAt: NOW - 1_000, liveness: 'sleeping', displayName: 'Mac mini', models: [sol] },
+        { deviceServiceId: '00000000-0000-4000-8000-0000000000a3', status: 'connected', observedAt: NOW - 1_000, liveness: undefined, livenessSource: undefined, displayName: 'iMac', models: [sol] }
+      ], [laptop, mini, '00000000-0000-4000-8000-0000000000a3'])
     })
 
     const plans = await relay.readPlans(principal)
 
     expect(plans?.machines?.codex).toEqual([
-      { id: laptop, name: 'MacBook Air', kind: 'laptop', online: true, models: [sol.id] },
-      { id: mini, name: 'Mac mini', kind: 'mac-mini', online: false, models: [sol.id] }
+      { id: laptop, name: 'MacBook Air', kind: 'laptop', online: true, liveness: 'online', livenessSource: 'heartbeat', models: [sol.id] },
+      { id: mini, name: 'Mac mini', kind: 'mac-mini', online: false, liveness: 'sleeping', livenessSource: 'heartbeat', models: [sol.id] },
+      { id: '00000000-0000-4000-8000-0000000000a3', name: 'iMac', kind: 'desktop', online: false, models: [sol.id] }
     ])
     expect(plans?.machines?.claude).toBeUndefined()
   })
 
   it('marks the Mac the window runs on, so the place icon can prefer it (owner 2026-11-29)', async () => {
-    const { relay } = ownerRelay([Response.json({ revision: 1, selection: null })], {
-      codex: accountRead('codex', [
+    const { relay } = ownerRelay([], {
+      codex: accountPlan('codex', [
         { deviceServiceId: laptop, status: 'connected', observedAt: NOW, displayName: 'MacBook Air' },
         { deviceServiceId: mini, status: 'connected', observedAt: NOW, displayName: 'Mac mini' }
       ])
@@ -305,8 +311,8 @@ describe('the owner\u2019s Macs on each plan', () => {
   })
 
   it('shows only the Macs the owner allowed once a plan is allowed on some', async () => {
-    const { relay } = ownerRelay([Response.json({ revision: 1, selection: null })], {
-      codex: accountRead('codex', [
+    const { relay } = ownerRelay([], {
+      codex: accountPlan('codex', [
         { deviceServiceId: laptop, status: 'connected', observedAt: NOW, displayName: 'MacBook Air' },
         { deviceServiceId: mini, status: 'connected', observedAt: NOW, displayName: 'Mac mini' }
       ], [mini])
@@ -316,11 +322,11 @@ describe('the owner\u2019s Macs on each plan', () => {
   })
 
   it('offers a plan another Mac serves while this Mac lacks it, and keeps this Mac\u2019s own catalog first', async () => {
-    const { relay } = ownerRelay([Response.json({ revision: 1, selection: null })], {
-      claude: accountRead('claude', [
+    const { relay } = ownerRelay([], {
+      claude: accountPlan('claude', [
         { deviceServiceId: mini, status: 'connected', observedAt: NOW, displayName: 'Mac mini', models: [opus] }
       ]),
-      codex: accountRead('codex', [
+      codex: accountPlan('codex', [
         { deviceServiceId: mini, status: 'connected', observedAt: NOW, displayName: 'Mac mini', models: [{ id: 'other', displayName: 'Other' }] }
       ])
     }, { published: true, plans: { codex: { state: 'connected', models: [sol] } } })
@@ -334,8 +340,8 @@ describe('the owner\u2019s Macs on each plan', () => {
   it.each([false, true])('honors a local sign-out while its connected account fact is still fresh (remote available: %s)', async remote => {
     const connected = { deviceServiceId: laptop, status: 'connected', observedAt: NOW, models: [sol] }
     const others = remote ? [{ ...connected, deviceServiceId: mini, models: [opus] }] : []
-    const { relay } = ownerRelay([Response.json({ revision: 0, selection: null })], {
-      claude: accountRead('claude', [connected, ...others])
+    const { relay } = ownerRelay([], {
+      claude: accountPlan('claude', [connected, ...others])
     }, { published: true, plans: { claude: { state: 'disconnected' } } }, laptop)
 
     const plans = await relay.readPlans(principal)
@@ -345,8 +351,8 @@ describe('the owner\u2019s Macs on each plan', () => {
 
   it('excludes a locally signed-out Mac from another Mac’s model effort levels', async () => {
     const remoteOpus = { ...opus, efforts: ['low', 'high'], defaultEffort: 'high' }
-    const { relay } = ownerRelay([Response.json({ revision: 0, selection: null })], {
-      claude: accountRead('claude', [
+    const { relay } = ownerRelay([], {
+      claude: accountPlan('claude', [
         { deviceServiceId: laptop, status: 'connected', observedAt: NOW, models: [opus] },
         { deviceServiceId: mini, status: 'connected', observedAt: NOW, models: [remoteOpus] }
       ])
@@ -355,32 +361,28 @@ describe('the owner\u2019s Macs on each plan', () => {
     const plans = await relay.readPlans(principal)
     expect(plans?.plans.claude).toEqual({ state: 'connected', models: [remoteOpus] })
   })
-
-  it('still reads the selection when the account\u2019s plan facts cannot be read', async () => {
-    const { relay } = ownerRelay([Response.json({ revision: 2, selection: claude })])
-
-    expect(await relay.readPlans(principal)).toEqual({ ...catalog, selection: { ...claude, revision: 2 }, selectionRevision: 2, status: 'ok' })
-  })
 })
 
 describe('a thinking level with a plan selection', () => {
   it('offers levels only once the platform advertises them, and writes the chosen level with the model', async () => {
     const saved = { ...codex, effort: 'high', revision: 3 }
 
-    const { relay, requests, fetcher } = ownerRelay([
-      Response.json({ revision: 2, selection: { ...codex, effort: 'low' }, efforts: ['low', 'medium', 'high'] }),
-      Response.json({ revision: 2, selection: null }),
-      Response.json(saved)
-    ])
+    const { relay, requests, fetcher } = ownerRelay(
+      [Response.json({ revision: 2, selection: null }), Response.json(saved)],
+      {},
+      catalog,
+      undefined,
+      { selection: { revision: 2, selection: { ...codex, effort: 'low' }, efforts: ['low', 'medium', 'high'] } }
+    )
 
     const plans = await relay.readPlans(principal)
 
     expect(plans?.efforts).toEqual(['low', 'medium', 'high'])
+    expect(plans?.selection).toEqual({ ...codex, effort: 'low', revision: 2 })
+    expect(await relay.select(principal, codex.model, 'codex', 'high')).toEqual(saved)
     const headers = new Headers(fetcher.mock.calls[0]?.[1]?.headers)
     expect(headers.get('x-atum-work-selection-effort')).toBe('2')
     expect(headers.get('x-atum-work-opencode-go')).toBe('1')
-    expect(plans?.selection).toEqual({ ...codex, effort: 'low', revision: 2 })
-    expect(await relay.select(principal, codex.model, 'codex', 'high')).toEqual(saved)
     expect(requests().at(-1)).toEqual({ ...write(2), selection: { ...codex, effort: 'high' } })
   })
 
@@ -423,8 +425,49 @@ describe('a thinking level with a plan selection', () => {
   })
 })
 
-describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liveness, and zero error-as-empty', () => {
-  const other = '00000000-0000-4000-8000-00000000b002'
+describe('single shared bootstrap reader, 304 ETag, 30 s TTL, 404->200 recovery, liveness, and zero error-as-empty', () => {
+  function wiredRelay(
+    fetcher: typeof fetch,
+    options?: {
+      now?: () => number
+      device?: string
+      scope?: () => { accountKey: string; generation: number }
+    }
+  ) {
+    const getScope = options?.scope ?? (() => ({ accountKey: 'acct-1', generation: 1 }))
+    const coordinator = new MatrixModelBootstrapCoordinator({
+      scope: getScope,
+      call: (signal, etag, principals) =>
+        requestMatrixAgentModelBootstrap('https://example.test/api/matrix/v1', 'synthetic-test-bearer', signal, {
+          etag,
+          includeAccount: !principals?.length,
+          ...(principals?.length ? { principals } : {}),
+          fetch: fetcher
+        }),
+      onBootstrap: vi.fn(),
+      now: options?.now ?? (() => NOW)
+    })
+    coordinator.activate(getScope())
+
+    const relay = createOwnerRelay(
+      async () => catalog,
+      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher }),
+      options?.now ?? (() => NOW),
+      undefined,
+      () => options?.device ?? laptop,
+      {
+        accountEpoch: () => {
+          const s = getScope()
+
+          return `${s.accountKey}:${s.generation}`
+        },
+        sharedBootstrap: p => coordinator.readForRelay(false, p),
+        onInvalidate: () => coordinator.invalidate()
+      }
+    )
+
+    return { relay, coordinator }
+  }
 
   function bootstrapPayload(overrides?: {
     revision?: number
@@ -432,65 +475,27 @@ describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liv
     livenessSource?: 'heartbeat' | 'legacy_fact'
     lastHeartbeatAt?: number
   }) {
-    const rev = overrides?.revision ?? 10
     const liveness = overrides?.liveness ?? 'online'
     const livenessSource = overrides?.livenessSource ?? 'heartbeat'
     const lastHeartbeatAt = livenessSource === 'heartbeat' ? (overrides?.lastHeartbeatAt ?? NOW - 10_000) : undefined
-    const makePlan = (plan: 'codex' | 'claude' | 'antigravity' | 'opencode-go', withFact = false) => ({
-      consent: { provider: plan, state: 'on' as const, agents: 'all' as const, devices: [laptop, mini], alsoWhenScheduled: false, revision: 1 },
-      facts: withFact
-        ? [{
-            deviceServiceId: laptop,
-            provider: plan,
-            status: 'connected' as const,
-            observedAt: NOW - 120_000,
-            displayName: 'MacBook Pro',
-            liveness,
-            livenessSource,
-            ...(lastHeartbeatAt !== undefined ? { lastHeartbeatAt } : {}),
-            models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }]
-          }]
-        : [],
-      rankedMachines: []
-    })
 
-    return {
-      profile: 'atum.agent-model-bootstrap/1' as const,
-      issuedAt: NOW,
-      snapshotRevision: rev,
-      agents: [
-        {
-          agentPrincipal: principal,
-          cloudOffer: {},
-          destinations: {},
-          workSelection: { revision: 3, selection: codex, efforts: ['low', 'medium', 'high'] },
-          planEligibility: { plans: [] },
-          homePlacementSummary: null
-        },
-        {
-          agentPrincipal: other,
-          cloudOffer: {},
-          destinations: {},
-          workSelection: { revision: 4, selection: claude, efforts: ['low', 'medium', 'high'] },
-          planEligibility: { plans: [] },
-          homePlacementSummary: null
-        }
-      ],
-      accountSnapshot: {
-        profile: 'atum.work-account-snapshot/1' as const,
-        issuedAt: NOW,
-        snapshotRevision: rev,
-        accountConsent: { state: 'on' as const, alsoWhenScheduled: false, revision: 1, grantedAt: NOW - 60_000, pausedPlans: [] },
-        plans: {
-          codex: makePlan('codex', true),
-          claude: makePlan('claude', false),
-          antigravity: makePlan('antigravity', false),
-          'opencode-go': makePlan('opencode-go', false)
-        },
-        accountConnections: { profile: 'atum.account-connections/1', connections: [] },
-        subscriptions: { chatGptRelay: {}, openCodeGo: {} }
+    return makeBootstrap({
+      revision: overrides?.revision ?? 10,
+      selection: { revision: 3, selection: codex, efforts: ['low', 'medium', 'high'] },
+      otherSelection: { revision: 4, selection: claude, efforts: ['low', 'medium', 'high'] },
+      plans: {
+        codex: accountPlan('codex', [{
+          deviceServiceId: laptop,
+          status: 'connected' as const,
+          observedAt: NOW - 120_000,
+          displayName: 'MacBook Pro',
+          liveness,
+          livenessSource,
+          ...(lastHeartbeatAt !== undefined ? { lastHeartbeatAt } : {}),
+          models: [{ id: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }]
+        }], [laptop, mini])
       }
-    }
+    })
   }
 
   it('serves multiple agents from one GET /agents/model-bootstrap?includeAccount=1 call, honors 30 s TTL, and revalidates with If-None-Match -> 304', async () => {
@@ -514,14 +519,7 @@ describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liv
       return new Response(null, { status: 304, headers: { etag: '"mb1-10-abc"' } })
     })
 
-    const relay = createOwnerRelay(
-      async () => catalog,
-      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher }),
-      () => clock,
-      undefined,
-      () => laptop,
-      { bootstrapV2: () => true }
-    )
+    const { relay } = wiredRelay(fetcher, { now: () => clock, device: laptop })
 
     // Both agents resolve in ONE HTTP call.
     const [first, second] = await Promise.all([relay.readPlans(principal, 1), relay.readPlans(other, 1)])
@@ -538,7 +536,7 @@ describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liv
     })
 
     // Within 30 s TTL: 0 additional HTTP calls.
-    clock += WORK_RELAY_CACHE_TTL_MS - 1_000
+    clock += MODEL_BOOTSTRAP_TTL_MS - 1_000
     const warm = await relay.readPlans(principal, 1)
     expect(fetcher).toHaveBeenCalledTimes(1)
     expect(warm?.selection).toEqual({ ...codex, revision: 3 })
@@ -560,16 +558,9 @@ describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liv
       })
     )
 
-    const relay = createOwnerRelay(
-      async () => catalog,
-      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher }),
-      () => NOW,
-      undefined,
-      () => mini,
-      { bootstrapV2: () => true }
-    )
-
+    const { relay } = wiredRelay(fetcher, { device: mini })
     const plans = await relay.readPlans(principal)
+
     expect(plans?.machines?.codex?.[0]).toMatchObject({
       id: laptop,
       online: false,
@@ -578,49 +569,13 @@ describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liv
     })
   })
 
-  it('falls back cleanly to legacy endpoints when model-bootstrap returns 404', async () => {
-    const methods: string[] = []
-    const fetcher = vi.fn<typeof fetch>(async (url, init) => {
-      const method = (init?.method ?? 'GET').toUpperCase()
-      methods.push(`${method} ${new URL(String(url)).pathname}`)
-
-      if (method === 'GET') {
-        return new Response(null, { status: 404 })
-      }
-
-      const body = JSON.parse(String(init?.body)) as { operation: string }
-      if (body.operation === 'work_selection_read') {
-        return Response.json({ revision: 7, selection: claude })
-      }
-
-      return new Response(null, { status: 404 })
-    })
-
-    const relay = createOwnerRelay(
-      async () => catalog,
-      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher }),
-      () => NOW,
-      undefined,
-      () => laptop,
-      { bootstrapV2: () => true }
-    )
-
-    const first = await relay.readPlans(principal, 1)
-    expect(first?.selection).toEqual({ ...claude, revision: 7 })
-    expect(methods[0]).toBe('GET /api/matrix/v1/agents/model-bootstrap')
-
-    // Subsequent reads remember 404 and skip model-bootstrap.
-    await relay.readPlans(principal, 2)
-    expect(methods.filter(line => line.startsWith('GET'))).toHaveLength(1)
-  })
-
-  it('never swallows 500/network errors into empty state: preserves last verified snapshot as stale_cached or returns explicit error', async () => {
+  it('treats 404/400/503 as transient errors, preserves stale_cached when warm, and recovers on next 200 without restart', async () => {
     let clock = NOW
-    let fail = false
+    let mode: '404' | '503' | '200' = '404'
 
     const fetcher = vi.fn<typeof fetch>(async () => {
-      if (fail) {
-        return new Response(null, { status: 503 })
+      if (mode !== '200') {
+        return new Response(null, { status: Number(mode) })
       }
 
       return new Response(JSON.stringify(bootstrapPayload({ revision: 11 })), {
@@ -629,136 +584,65 @@ describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liv
       })
     })
 
-    // Cold error with nothing cached returns explicit error status (never silent undefined).
-    fail = true
-    const coldRelay = createOwnerRelay(
-      async () => catalog,
-      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher }),
-      () => clock,
-      undefined,
-      () => laptop,
-      { bootstrapV2: () => true }
-    )
-    const coldFailed = await coldRelay.readPlans(principal)
+    const { relay } = wiredRelay(fetcher, { now: () => clock, device: laptop })
+
+    // Cold 404 returns explicit error (no legacy fallback fan-out, no permanent latch).
+    const coldFailed = await relay.readPlans(principal)
     expect(coldFailed?.status).toBe('error')
-    expect(coldFailed?.errorCode).toBe('bootstrap_503')
+    expect(coldFailed?.errorCode).toBe('bootstrap_404')
 
-    // Warm refresh failure preserves last verified snapshot with status: 'stale_cached'.
-    fail = false
-    const warmRelay = createOwnerRelay(
-      async () => catalog,
-      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher }),
-      () => clock,
-      undefined,
-      () => laptop,
-      { bootstrapV2: () => true }
-    )
-    const initial = await warmRelay.readPlans(principal)
-    expect(initial?.status).toBe('ok')
-    expect(initial?.selection).toEqual({ ...codex, revision: 3 })
+    // Next trigger recovers immediately on 200.
+    mode = '200'
+    const recovered = await relay.readPlans(principal)
+    expect(recovered?.status).toBe('ok')
+    expect(recovered?.selection).toEqual({ ...codex, revision: 3 })
 
-    clock += WORK_RELAY_CACHE_TTL_MS + 1_000
-    fail = true
-    const stale = await warmRelay.readPlans(principal)
+    // Warm refresh 503 preserves last verified snapshot as stale_cached.
+    clock += MODEL_BOOTSTRAP_TTL_MS + 1_000
+    mode = '503'
+    const stale = await relay.readPlans(principal)
     expect(stale?.status).toBe('stale_cached')
     expect(stale?.errorCode).toBe('bootstrap_503')
     expect(stale?.selection).toEqual({ ...codex, revision: 3 })
     expect(stale?.machines?.codex?.[0]?.id).toBe(laptop)
+
+    // Subsequent 200 recovers back to ok.
+    mode = '200'
+    const okAgain = await relay.readPlans(principal)
+    expect(okAgain?.status).toBe('ok')
+    expect(fetcher).toHaveBeenCalledTimes(4)
   })
 
-  it('P1-5: falls back cleanly to legacy endpoints on HTTP 400 from older Shells', async () => {
-    const methods: string[] = []
-    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
-      const url = new URL(String(input))
-      methods.push(`${init?.method ?? 'GET'} ${url.pathname}`)
-
-      if (url.pathname.endsWith('/agents/model-bootstrap')) {
-        return new Response(null, { status: 400 })
-      }
-
-      const body = JSON.parse(String(init?.body)) as { operation: string; provider?: string }
-
-      if (body.operation === 'work_selection_read') {
-        return Response.json({ revision: 7, selection: claude })
-      }
-
-      if (body.operation === 'work_subscription_read') {
-        return Response.json({
-          issuedAt: NOW,
-          consent: { provider: body.provider ?? 'codex', state: 'on', agents: 'all', devices: [laptop], alsoWhenScheduled: false, revision: 1 },
-          facts: []
-        })
-      }
-
-      return new Response(null, { status: 404 })
-    })
-
-    const relay = createOwnerRelay(
-      async () => catalog,
-      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher }),
-      () => NOW,
-      undefined,
-      () => laptop,
-      { bootstrapV2: () => true }
-    )
-
-    const first = await relay.readPlans(principal, 1)
-    expect(first?.selection).toEqual({ ...claude, revision: 7 })
-    expect(methods[0]).toBe('GET /api/matrix/v1/agents/model-bootstrap')
-
-    await relay.readPlans(principal, 2)
-    expect(methods.filter(line => line.startsWith('GET'))).toHaveLength(1)
-  })
-
-  it('P1-1: drops in-flight bootstrap response and skips onBootstrap/cache write on cross-account switch', async () => {
-    let epoch = 'acct-A:1'
+  it('P1-1: drops in-flight bootstrap response on cross-account switch', async () => {
+    let scope = { accountKey: 'acct-A', generation: 1 }
     let resolveFetch!: (response: Response) => void
-    const onBootstrap = vi.fn()
     const fetcher = vi.fn<typeof fetch>(
       () => new Promise<Response>(resolve => { resolveFetch = resolve })
     )
 
-    const relay = createOwnerRelay(
-      async () => catalog,
-      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'tok-shared', fetch: fetcher }),
-      () => NOW,
-      undefined,
-      () => laptop,
-      {
-        bootstrapV2: () => true,
-        accountEpoch: () => epoch,
-        onBootstrap
-      }
-    )
+    const { relay, coordinator } = wiredRelay(fetcher, { scope: () => scope, device: laptop })
 
     const inflight = relay.readPlans(principal, 0)
     await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
 
     // Account switches mid-flight before GET resolves.
-    epoch = 'acct-B:2'
+    scope = { accountKey: 'acct-B', generation: 2 }
+    coordinator.activate(scope)
     resolveFetch(new Response(JSON.stringify(bootstrapPayload({ revision: 99 })), {
       status: 200,
       headers: { 'content-type': 'application/json', etag: '"mb1-99-a"' }
     }))
 
     expect(await inflight).toBeNull()
-    expect(onBootstrap).not.toHaveBeenCalled()
   })
 
-  it('P1-7: reuses seeded bootstrap and deduplicates concurrent reads across surface revisions into 1 GET', async () => {
+  it('P1-7: deduplicates concurrent reads across surface revisions into 1 GET', async () => {
     let resolveFetch!: (response: Response) => void
     const fetcher = vi.fn<typeof fetch>(
       () => new Promise<Response>(resolve => { resolveFetch = resolve })
     )
 
-    const relay = createOwnerRelay(
-      async () => catalog,
-      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'synthetic-test-bearer', fetch: fetcher }),
-      () => NOW,
-      undefined,
-      () => laptop,
-      { bootstrapV2: () => true }
-    )
+    const { relay } = wiredRelay(fetcher, { device: laptop })
 
     const r0 = relay.readPlans(principal, 0)
     const r1 = relay.readPlans(principal, 1)
@@ -775,74 +659,5 @@ describe('consolidated model-bootstrap v2, 304 ETag, 30 s TTL, 404 fallback, liv
     expect(p0?.selection).toEqual({ ...codex, revision: 3 })
     expect(p1?.selection).toEqual({ ...codex, revision: 3 })
     expect(p2?.selection).toEqual({ ...claude, revision: 4 })
-  })
-
-  it('R2 P1-1: drops legacy fallback selection & account cache writes on mid-await cross-account switch', async () => {
-    let epoch = 'acct-A:1'
-    let releaseSelection!: () => void
-    const selectionGate = new Promise<void>(resolve => { releaseSelection = resolve })
-    let selectionCalls = 0
-    let subscriptionCalls = 0
-
-    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
-      const url = new URL(String(input))
-
-      if (url.pathname.endsWith('/agents/model-bootstrap')) {
-        return new Response(null, { status: 400 })
-      }
-
-      const body = JSON.parse(String(init?.body)) as { operation: string; provider?: string }
-
-      if (body.operation === 'work_selection_read') {
-        selectionCalls += 1
-        if (selectionCalls === 1) {
-          await selectionGate
-
-          return Response.json({ revision: 9, selection: codex })
-        }
-
-        return Response.json({ revision: 2, selection: claude })
-      }
-
-      if (body.operation === 'work_subscription_read') {
-        subscriptionCalls += 1
-
-        return Response.json({
-          issuedAt: NOW,
-          consent: { provider: body.provider ?? 'codex', state: 'on', agents: 'all', devices: [laptop], alsoWhenScheduled: false, revision: 1 },
-          facts: []
-        })
-      }
-
-      return new Response(null, { status: 404 })
-    })
-
-    const relay = createOwnerRelay(
-      async () => catalog,
-      () => ({ endpoint: 'https://example.test/api/matrix/v1/device-services', bearer: async () => 'shared-tok', fetch: fetcher }),
-      () => NOW,
-      undefined,
-      () => laptop,
-      {
-        bootstrapV2: () => true,
-        accountEpoch: () => epoch
-      }
-    )
-
-    const inflightA = relay.readPlans(principal, 1)
-    await vi.waitFor(() => expect(selectionCalls).toBe(1))
-
-    // Account switches mid-await while legacy work_selection_read is pending.
-    epoch = 'acct-B:2'
-    releaseSelection()
-
-    // Old account's model MUST NOT be returned.
-    expect(await inflightA).toBeNull()
-
-    // New account read MUST NOT hit acct-A's account/selection cache — performs fresh legacy reads.
-    const subsBeforeB = subscriptionCalls
-    const resultB = await relay.readPlans(principal, 1)
-    expect(resultB?.selection).toEqual({ ...claude, revision: 2 })
-    expect(subscriptionCalls).toBeGreaterThan(subsBeforeB)
   })
 })
