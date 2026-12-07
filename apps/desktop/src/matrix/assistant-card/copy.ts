@@ -45,7 +45,6 @@ export interface AssistantCardCopy {
   footnote: string
   longPersona: string
   personaConflict: string
-  pet: string
   skills: string
   skillsLabel(count: number): string
   findSkills: string
@@ -142,10 +141,8 @@ export interface AssistantCardCopy {
   more: string
   menuPhoto: string
   menuChangeHandle: string
-  menuPetChoose: string
   /** The card's "…": this assistant's runtime pages in Settings › Advanced (settings revamp slice 3). */
   menuAdvanced: string
-  menuPetChange: string
   sectionAbout: string
   aboutEdit: string
   aboutEmpty: string
@@ -241,7 +238,6 @@ const en: AssistantCardCopy = {
   footnote: 'Changes apply from your next message.',
   longPersona: 'Your agent may only load part of these instructions.',
   personaConflict: 'This field changed while you were editing. Showing the latest version.',
-  pet: 'Pet',
   skills: 'Skills',
   skillsLabel: count => `Skills, ${count}`,
   findSkills: 'Find more skills',
@@ -334,9 +330,7 @@ const en: AssistantCardCopy = {
   more: 'More',
   menuPhoto: 'Change photo',
   menuChangeHandle: 'Change @handle…',
-  menuPetChoose: 'Choose a pet…',
   menuAdvanced: 'Advanced settings',
-  menuPetChange: 'Change pet…',
   sectionAbout: 'About',
   aboutEdit: 'Edit',
   aboutEmpty: 'Not set yet.',
@@ -410,7 +404,6 @@ const vi: AssistantCardCopy = {
   footnote: 'Thay đổi áp dụng từ tin nhắn tiếp theo.',
   longPersona: 'Trợ lý có thể chỉ đọc một phần hướng dẫn này.',
   personaConflict: 'Mục này đã thay đổi trong lúc bạn chỉnh sửa. Đang hiển thị bản mới nhất.',
-  pet: 'Thú cưng',
   skills: 'Kỹ năng',
   skillsLabel: count => `Kỹ năng, ${count}`,
   findSkills: 'Tìm thêm kỹ năng',
@@ -503,9 +496,7 @@ const vi: AssistantCardCopy = {
   more: 'Thêm',
   menuPhoto: 'Đổi ảnh',
   menuChangeHandle: 'Đổi @tên…',
-  menuPetChoose: 'Chọn thú cưng…',
   menuAdvanced: 'Cài đặt nâng cao',
-  menuPetChange: 'Đổi thú cưng…',
   sectionAbout: 'Giới thiệu',
   aboutEdit: 'Sửa',
   aboutEmpty: 'Chưa có.',
@@ -579,7 +570,6 @@ const ja: AssistantCardCopy = {
   footnote: '変更は次のメッセージから適用されます。',
   longPersona: 'エージェントが読み込むのは、この指示の一部だけになることがあります。',
   personaConflict: '編集中にこの項目が変更されました。最新の内容を表示しています。',
-  pet: 'ペット',
   skills: 'スキル',
   skillsLabel: count => `スキル、${count}`,
   findSkills: 'スキルをさらに探す',
@@ -672,9 +662,7 @@ const ja: AssistantCardCopy = {
   more: 'その他',
   menuPhoto: '写真を変更',
   menuChangeHandle: '@ハンドルを変更…',
-  menuPetChoose: 'ペットを選ぶ…',
   menuAdvanced: '詳細設定',
-  menuPetChange: 'ペットを変更…',
   sectionAbout: '紹介',
   aboutEdit: '編集',
   aboutEmpty: 'まだ設定されていません。',
@@ -748,7 +736,6 @@ const zh: AssistantCardCopy = {
   footnote: '更改将从下一条消息开始生效。',
   longPersona: '助手可能只会加载部分指令。',
   personaConflict: '此项在编辑时发生了更改。已显示最新版本。',
-  pet: '宠物',
   skills: '技能',
   skillsLabel: count => `技能，${count}`,
   findSkills: '查找更多技能',
@@ -841,9 +828,7 @@ const zh: AssistantCardCopy = {
   more: '更多',
   menuPhoto: '更换照片',
   menuChangeHandle: '更改 @用户名…',
-  menuPetChoose: '选择宠物…',
   menuAdvanced: '高级设置',
-  menuPetChange: '更换宠物…',
   sectionAbout: '简介',
   aboutEdit: '编辑',
   aboutEmpty: '还没有设置。',
@@ -917,7 +902,6 @@ const zhHant: AssistantCardCopy = {
   footnote: '變更將從下一則訊息開始生效。',
   longPersona: '助理可能只會載入部分指令。',
   personaConflict: '此欄在編輯時發生變更。已顯示最新版本。',
-  pet: '寵物',
   skills: '技能',
   skillsLabel: count => `技能，${count}`,
   findSkills: '尋找更多技能',
@@ -1010,9 +994,7 @@ const zhHant: AssistantCardCopy = {
   more: '更多',
   menuPhoto: '更換照片',
   menuChangeHandle: '更改 @使用者名稱…',
-  menuPetChoose: '選擇寵物…',
   menuAdvanced: '進階設定',
-  menuPetChange: '更換寵物…',
   sectionAbout: '簡介',
   aboutEdit: '編輯',
   aboutEmpty: '還沒有設定。',

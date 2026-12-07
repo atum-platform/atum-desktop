@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 
 import { PetSpriteCanvas, roamWalkRow } from '@/components/pet/pet-sprite-canvas'
 
+import type { PetAction } from '../../../../../packages/atum-kit/pet/menu'
 import type {
   MatrixPetOverlayAction,
   MatrixPetOverlayBridge,
@@ -14,7 +15,6 @@ import { petCopy } from '../pet-copy'
 
 import { PetChatBox, type PetChatPending } from './chat-box'
 import { petHitBox } from './hit-box'
-import type { PetAction } from './menu'
 import { petOverlayCopy } from './overlay-copy'
 
 declare global {

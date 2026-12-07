@@ -130,4 +130,18 @@ describe('AtumEditAgentDialog', () => {
     expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true)
     expect(editAtumAgent).not.toHaveBeenCalled()
   })
+
+  it('never renders a pet field or Choose/Change pet button on a regular or master assistant editor', () => {
+    renderDialog()
+    expect(globalThis.document.querySelector('[data-atum-agent-pet-field]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Choose a pet' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Change pet' })).toBeNull()
+
+    cleanup()
+
+    renderDialog('en', { ...marketing, id: 'default', isDefault: true, title: '' })
+    expect(globalThis.document.querySelector('[data-atum-agent-pet-field]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Choose a pet' })).toBeNull()
+    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
+  })
 })

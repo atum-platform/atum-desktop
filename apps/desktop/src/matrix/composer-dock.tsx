@@ -65,7 +65,7 @@ export function ComposerDock({ children, className, ...props }: ComponentProps<'
       <div
         {...props}
         className={cn(
-          'pointer-events-none absolute inset-x-0 bottom-0 flex flex-col [&>*:not([data-matrix-pet])]:pointer-events-auto',
+          'pointer-events-none absolute inset-x-0 bottom-0 flex flex-col [&>*]:pointer-events-auto',
           className
         )}
         data-matrix-composer-dock

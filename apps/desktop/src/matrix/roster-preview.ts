@@ -79,6 +79,21 @@ export function matrixRosterBadge(counts: MatrixRosterCounts): MatrixRosterBadge
   return counts.activity || counts.notifications > 0 ? { kind: 'dot', tone: 'activity' } : null
 }
 
+/**
+ * An assistant's roster row badge (REQ-AGENT-GRAY-DOT-REMOVE-01, owner 2026-12-07): its chats' sum
+ * as `matrixRosterBadge` reads it, without the quiet activity dot. An agent's silent work (a muted
+ * chat, a routine that did not notify) is not news for the person; a mention, a count and a chat
+ * they marked unread still show. Team Space keeps `matrixAgentCounts` as it is.
+ */
+export function matrixAgentRosterBadge(rooms: readonly MatrixRoom[]): MatrixRosterBadge {
+  return withoutQuietActivity(matrixRosterBadge(matrixAgentCounts(rooms)))
+}
+
+/** A badge with its quiet activity dot dropped: what an assistant's silent work shows (nothing). */
+export function withoutQuietActivity(badge: MatrixRosterBadge): MatrixRosterBadge {
+  return badge?.kind === 'dot' && badge.tone === 'activity' ? null : badge
+}
+
 /** A count as a badge prints it. */
 export function matrixRosterBadgeCount(count: number): string {
   return count > 99 ? '99+' : String(count)

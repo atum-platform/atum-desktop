@@ -27,6 +27,31 @@ describe('matrixChatRailBadge', () => {
     expect(matrixChatRailBadge([room({ markedUnread: true })], 0, labels)?.kind).toBe('new')
   })
 
+  it('never nudges for an assistant’s quiet activity, only its mentions, counts and marks (REQ-AGENT-GRAY-DOT-REMOVE-01)', () => {
+    const assistant = (over: Partial<MatrixRoom>) => room({ assistant: true, ...over })
+    const agent = (over: Partial<MatrixRoom>) => room({ agentPrincipal: 'moon', ...over })
+
+    expect(matrixChatRailBadge([assistant({ unread: true })], 0, labels)).toBeUndefined()
+    expect(matrixChatRailBadge([assistant({ muted: true, unread: true, unreadNotifications: 3 })], 0, labels)).toBeUndefined()
+    expect(matrixChatRailBadge([agent({ unread: true })], 0, labels)).toBeUndefined()
+
+    expect(matrixChatRailBadge([assistant({ markedUnread: true })], 0, labels)).toEqual({ kind: 'new', label: labels.new })
+    expect(matrixChatRailBadge([agent({ unreadNotifications: 2 })], 0, labels)).toEqual({
+      kind: 'waiting',
+      count: 1,
+      label: labels.waiting
+    })
+    expect(matrixChatRailBadge([assistant({ muted: true, highlights: 1, unreadNotifications: 1 })], 0, labels)?.kind).toBe(
+      'waiting'
+    )
+
+    // A person's muted chat is still news, beside an assistant's quiet one.
+    expect(matrixChatRailBadge([assistant({ unread: true }), room({ id: '!h', muted: true, unread: true })], 0, labels)).toEqual({
+      kind: 'new',
+      label: labels.new
+    })
+  })
+
   it('leaves Team Space rooms and rooms not joined to their own badges', () => {
     const company = room({ unreadNotifications: 2, companyChannel: { companyId: 'c', channelId: 'x' } })
     const invited = room({ membership: 'invite', unreadNotifications: 2 })

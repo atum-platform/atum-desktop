@@ -1787,6 +1787,33 @@ describe('MatrixRosterConversations', () => {
     expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: '!moon:test' })
   })
 
+  it('draws no quiet dot on an assistant’s row for its silent work, notifying or muted (REQ-AGENT-GRAY-DOT-REMOVE-01)', () => {
+    const snapshot = readySnapshot()
+    snapshot.rooms = snapshot.rooms.map(room =>
+      room.id === '!moon:test'
+        ? { ...room, unread: true }
+        : room.id === '!atum-new:test'
+          ? { ...room, muted: true, unread: true, unreadNotifications: 3 }
+          : room
+    )
+    setup(snapshot)
+    const moon = screen.getByRole('button', { name: 'Moon' })
+    const atum = screen.getByRole('button', { name: 'Atum' })
+
+    expect(moon.querySelector('[data-roster-unread]')).toBeNull()
+    expect(moon.getAttribute('aria-describedby') ?? '').not.toContain('matrix-agent-unread-moon')
+    expect(atum.querySelector('[data-roster-unread]')).toBeNull()
+  })
+
+  it('still counts an assistant’s notifying unread on its row beside quiet activity (REQ-AGENT-GRAY-DOT-REMOVE-01)', () => {
+    const snapshot = readySnapshot()
+    snapshot.rooms = snapshot.rooms.map(room => (room.id === '!moon:test' ? { ...room, unread: true, unreadNotifications: 2 } : room))
+    setup(snapshot)
+    const moon = screen.getByRole('button', { name: 'Moon' })
+
+    expect(moon.querySelector('[data-roster-unread]')?.getAttribute('data-roster-unread')).toBe('count')
+  })
+
   it("drops a deleted history from its assistant's list, its count and where the row opens", () => {
     const snapshot = readySnapshot()
     snapshot.rooms = snapshot.rooms.map(room =>

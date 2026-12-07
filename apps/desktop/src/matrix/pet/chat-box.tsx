@@ -6,6 +6,7 @@ import type { Locale } from '@/i18n'
 import { AlertCircle, ArrowUp, MoreHorizontal, X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
+import type { PetAction } from '../../../../../packages/atum-kit/pet/menu'
 import type { PetInfo } from '../../../shared/pet'
 import {
   ATUM_PET_CHAT_MESSAGE_MAX,
@@ -15,7 +16,6 @@ import {
 import { matrixClock, matrixDayLabel, matrixNewDay } from '../message-time'
 import { petCopy } from '../pet-copy'
 
-import type { PetAction } from './menu'
 import { PetFace } from './pet-face'
 
 /** A message on its way to the pet, or one that did not get there. */

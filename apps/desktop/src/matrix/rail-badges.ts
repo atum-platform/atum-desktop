@@ -5,7 +5,7 @@ import type { MatrixDriveBridge, MatrixDriveView } from '../../shared/matrix-dri
 import type { MatrixStoreSnapshot } from '../../shared/matrix-store'
 import type { MatrixWorkBridge, WorkAttentionSnapshot } from '../../shared/matrix-work'
 
-import { matrixRoomCounts, matrixRosterBadge } from './roster-preview'
+import { matrixRoomCounts, matrixRosterBadge, withoutQuietActivity } from './roster-preview'
 
 /**
  * A rail destination's badge (layout r2 G, owner 2026-11-24; it replaces the title bar's bell):
@@ -25,7 +25,8 @@ export interface MatrixRailBadgeLabels {
 /**
  * Chat's badge: the personal chats (not Team Space's) that wait for the person, one per conversation
  * (a mention or a notifying unread, as the roster row shows it), plus each assistant that asks for
- * them; else an ink dot for any quieter unread. The rail and the row that caused it always agree.
+ * them; else an ink dot for any quieter unread (an assistant's quiet activity is not one). The rail
+ * and the row that caused it always agree.
  */
 export function matrixChatRailBadge(
   rooms: readonly MatrixRoom[],
@@ -41,10 +42,13 @@ export function matrixChatRailBadge(
     }
 
     const badge = matrixRosterBadge(matrixRoomCounts(room))
+    // An assistant's silent work is not news: only its mentions, counts and marks reach the rail,
+    // as its roster row shows them (REQ-AGENT-GRAY-DOT-REMOVE-01).
+    const shown = room.assistant || room.agentPrincipal ? withoutQuietActivity(badge) : badge
 
-    if (badge?.kind === 'mention' || badge?.kind === 'count') {
+    if (shown?.kind === 'mention' || shown?.kind === 'count') {
       waiting += 1
-    } else if (badge) {
+    } else if (shown) {
       quiet = true
     }
   }
