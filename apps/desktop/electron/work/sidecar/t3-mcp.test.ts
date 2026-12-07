@@ -919,17 +919,20 @@ it('registers owner_schedule grant before /oauth/mcp/decision, syncs expiry, reu
   try {
     const { target, state, sessions, request, advance } = fixture()
     let now = START
-    let clientSeq = 0
+    const registeredClientIds: string[] = []
     const decisionObservedGrants: Array<{ clientId: string; active: boolean; audience?: string }> = []
     const grants = new ForwardGrantsStore({ root: dir, accountKey: target.accountKey, now: () => now })
 
+    // Mirror Work 0.1.32 McpOAuth.ts:289 deterministic client_id derivation from { client_name, redirect_uris }.
     const customRequest: typeof fetch = async (input, init) => {
       const url = new URL(String(input))
 
       if (url.pathname === '/oauth/mcp/register') {
-        clientSeq += 1
+        const body = JSON.parse(String(init?.body)) as { client_name: string; redirect_uris: string[] }
+        const clientId = `dcr-${Buffer.from(JSON.stringify([body.client_name, body.redirect_uris])).toString('base64url')}`
+        registeredClientIds.push(clientId)
 
-        return Response.json({ client_id: `connect-client-${clientSeq}` })
+        return Response.json({ client_id: clientId })
       }
 
       if (url.pathname === '/oauth/mcp/decision') {
@@ -962,13 +965,15 @@ it('registers owner_schedule grant before /oauth/mcp/decision, syncs expiry, reu
 
     // First refresh automatically rotates the legacy unconsented record to an owner_schedule-consented session.
     await makePub().refresh(withGrants)
+    expect(registeredClientIds).toHaveLength(1)
+    const firstClientId = registeredClientIds[0]!
     expect(decisionObservedGrants).toEqual([
-      { clientId: 'connect-client-1', active: true, audience: 'owner_schedule' }
+      { clientId: firstClientId, active: true, audience: 'owner_schedule' }
     ])
     expect(target.auth.revokeSession).toHaveBeenCalledExactlyOnceWith(sessionId(88))
     expect(grants.grants()).toEqual([
       {
-        clientId: 'connect-client-1',
+        clientId: firstClientId,
         binding: {
           owner: target.accountKey,
           agent: 'atum-connect',
@@ -990,10 +995,11 @@ it('registers owner_schedule grant before /oauth/mcp/decision, syncs expiry, reu
     expect(reloaded.localMacId).toBe(grants.localMacId)
     expect(reloaded.consentRevision).toBe(1)
     await makePub().refresh({ ...target, forwardGrants: reloaded })
-    expect(clientSeq).toBe(1)
+    expect(registeredClientIds).toHaveLength(1)
     expect(target.call).toHaveBeenCalledTimes(1)
 
-    // Zero-downtime rotation: while renewing after 23d, both old and new grants stay active until commit, then old is pruned.
+    // Zero-downtime rotation: deterministic DCR yields a distinct client_id via the per-mint redirect_uri nonce;
+    // both old and new grants stay active until commit, then ONLY the old grant is pruned.
     now += 23 * DAY
     advance(23 * DAY)
     const grantsDuringSet: string[][] = []
@@ -1002,8 +1008,11 @@ it('registers owner_schedule grant before /oauth/mcp/decision, syncs expiry, reu
     })
     await makePub().refresh({ ...target, forwardGrants: reloaded })
 
-    expect(grantsDuringSet).toEqual([['connect-client-1', 'connect-client-2']])
-    expect(reloaded.grants().map(g => g.clientId)).toEqual(['connect-client-2'])
+    expect(registeredClientIds).toHaveLength(2)
+    const secondClientId = registeredClientIds[1]!
+    expect(secondClientId).not.toBe(firstClientId)
+    expect(grantsDuringSet).toEqual([[firstClientId, secondClientId]])
+    expect(reloaded.grants().map(g => g.clientId)).toEqual([secondClientId])
     expect(reloaded.grants()[0]?.expiresAt).toBe(now + 30 * DAY)
     expect(reloaded.consentRevision).toBe(1)
     expect(state.linked).toBe(true)
@@ -1080,6 +1089,50 @@ it('immediately revokes forward grants and bumps consentRevision on withdraw/cle
     if (process.platform !== 'win32') {
       expect(lstatSync(grants.filePath).mode & 0o777).toBe(0o600)
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('invalidates local forward grants immediately in clear() without waiting for a hanging work_t3_mcp_set', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 't3-mcp-immediate-revoke-'))
+
+  try {
+    const { target, request } = fixture()
+    const grants = new ForwardGrantsStore({ root: dir, accountKey: target.accountKey, now: () => START })
+    const withGrants = { ...target, forwardGrants: grants }
+    const pub = new WorkT3McpPublication(request, () => START)
+
+    let releaseRemoteSet!: () => void
+    let remoteSetStarted!: () => void
+    const setStarted = new Promise<void>(resolve => { remoteSetStarted = resolve })
+
+    target.call.mockImplementationOnce(async operation => {
+      expect(operation).toBe('work_t3_mcp_set')
+      remoteSetStarted()
+      await new Promise<void>(resolve => { releaseRemoteSet = resolve })
+    })
+
+    const refreshing = pub.refresh(withGrants)
+    await setStarted
+    expect(grants.grants()).toHaveLength(1)
+
+    // Start clear() while work_t3_mcp_set is still hanging: local grants MUST be revoked synchronously
+    // before awaiting the in-flight publication, while remote clear remains serialized behind it.
+    const clearing = pub.clear(withGrants, {
+      shell: { deviceServiceId: target.deviceServiceId, call: target.call }
+    })
+
+    expect(grants.grants()).toEqual([])
+    expect(grants.consentRevision).toBe(2)
+    expect(JSON.parse(readFileSync(grants.filePath, 'utf8'))).toEqual([])
+
+    releaseRemoteSet()
+    await Promise.all([refreshing, clearing])
+
+    expect(grants.grants()).toEqual([])
+    expect(grants.consentRevision).toBe(2)
+    expect(target.call.mock.calls.map(([op]) => op)).toEqual(['work_t3_mcp_set', 'work_t3_mcp_clear'])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

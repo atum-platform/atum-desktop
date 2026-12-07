@@ -966,8 +966,11 @@ describe('createMatrixWork', () => {
     }
   })
 
-  it('provisions mode-0600 native-forward.json, ATUM_WORK_MAC_ID, and GET /native-consent before spawning WorkSidecar', async () => {
-    const { work, deps } = build({}, true)
+  it('provisions mode-0600 native-forward.json, ATUM_WORK_MAC_ID, allowedAgents, and GET /native-consent before spawning WorkSidecar', async () => {
+    const agentUuid = '00000000-0000-4000-8000-a00000000002'
+    const { work, deps } = build({
+      eligiblePlanAgents: async () => [agentUuid.toUpperCase(), 'ignored-non-uuid']
+    }, true)
     const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
     const paths = workSessionPaths({ root: accountRoot })
     let capturedEnv: Record<string, string> | undefined
@@ -1064,6 +1067,7 @@ describe('createMatrixWork', () => {
         clientId: 'connect-client-live',
         audience: 'owner_schedule',
         actor: 'a'.repeat(64),
+        allowedAgents: [agentUuid],
         enabled: true,
         binding: {
           owner: 'a'.repeat(64),

@@ -17,7 +17,7 @@ export interface SessionIdSource {
   revokeSession(id: string): Promise<void>
 }
 
-const REDIRECT = 'http://127.0.0.1:9/cb'
+const REDIRECT_BASE = 'http://127.0.0.1:9/cb'
 
 interface IssueOptions {
   origin: string
@@ -57,9 +57,13 @@ export async function issueT3McpSession(
       throw new Error(failure)
     })
   }
+  // Include a fresh 192-bit per-mint nonce in the loopback redirect URI so Work's deterministic
+  // client_id derivation (signed over name + redirect_uris) yields a unique, unguessable client_id
+  // per mint: outside clients cannot collide and rotations get distinct IDs.
+  const redirectUri = `${REDIRECT_BASE}/${randomBytes(24).toString('base64url')}`
   const { client_id } = await post(input.registrationEndpoint ?? `${origin}/oauth/mcp/register`, {
     client_name: input.name,
-    redirect_uris: [REDIRECT],
+    redirect_uris: [redirectUri],
     token_endpoint_auth_method: 'none'
   }, 't3_oauth_register_failed', preTokenSignal())
 
@@ -80,7 +84,7 @@ export async function issueT3McpSession(
   const resource = `${origin}/mcp`
   const { redirectTo } = await post(`${origin}/oauth/mcp/decision`, {
     authorization: {
-      response_type: 'code', client_id, redirect_uri: REDIRECT, state, resource,
+      response_type: 'code', client_id, redirect_uri: redirectUri, state, resource,
       code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256'
     },
     decision: { _tag: 'pairing-code', access: input.access, code }
@@ -90,7 +94,7 @@ export async function issueT3McpSession(
   const authCode = callback?.searchParams.get('code')
 
   if (!callback || !authCode || callback.searchParams.get('state') !== state ||
-      `${callback.origin}${callback.pathname}` !== REDIRECT || callback.username || callback.password) {
+      `${callback.origin}${callback.pathname}` !== redirectUri || callback.username || callback.password) {
     throw new Error('t3_oauth_decision_failed')
   }
 
@@ -98,7 +102,7 @@ export async function issueT3McpSession(
   signal?.throwIfAborted()
   // Once sent, finish the exchange so withdrawal can revoke the minted session.
   const { access_token, expires_in } = await post(`${origin}/oauth/mcp/token`, new URLSearchParams({
-    grant_type: 'authorization_code', code: authCode, redirect_uri: REDIRECT, client_id, code_verifier: verifier, resource
+    grant_type: 'authorization_code', code: authCode, redirect_uri: redirectUri, client_id, code_verifier: verifier, resource
   }), 't3_oauth_token_failed', AbortSignal.timeout(15_000))
 
   // T3 SessionStore signs base64url session claims containing sid. Read it only from the token exchanged

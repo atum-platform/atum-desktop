@@ -442,6 +442,9 @@ export class WorkT3McpPublication {
           name: SESSION_LABEL, access: 'full-access', fetch: this.request, now: this.now, signal,
           onClientRegistered: target.forwardGrants
             ? clientId => {
+                if (!current()) {
+                  throw new Error('work_t3_mcp_aborted')
+                }
                 target.forwardGrants!.registerClient(clientId, {
                   audience: FORWARD_GRANT_AUDIENCE,
                   expiresAt: this.now() + DEFAULT_FORWARD_GRANT_TTL_MS
@@ -589,7 +592,7 @@ export class WorkT3McpPublication {
     this.lastProbe = undefined
   }
 
-  private async withdraw(target: Custody, options: ClearOptions = {}): Promise<void> {
+  private async withdraw(target: Custody, options: ClearOptions = {}, grantsRevoked = false): Promise<void> {
     const { shell, revokedDeviceServiceId } = options
 
     // If the keychain is locked, the native session list can still identify the relay sessions by label.
@@ -609,10 +612,12 @@ export class WorkT3McpPublication {
 
     // Clear/disable forward grants and bump consentRevision before awaiting native/remote revoke
     // so Work's McpHttpServer returns 403 within <=1s even if native revoke is slow or fails.
-    try {
-      target.forwardGrants?.revokeAll()
-    } catch {
-      // Never block native or remote revocation if the local grant file cannot be updated.
+    if (target.forwardGrants && (!grantsRevoked || target.forwardGrants.hasGrants())) {
+      try {
+        target.forwardGrants.revokeAll()
+      } catch {
+        // Never block native or remote revocation if the local grant file cannot be updated.
+      }
     }
 
     const ids = new Set([state.published?.sessionId, state.pending?.sessionId].filter(id => id !== undefined))
@@ -656,6 +661,37 @@ export class WorkT3McpPublication {
         entry.abort.abort()
       }
     }
+
+    // Invalidate local forward grants immediately BEFORE waiting for any in-flight `work_t3_mcp_set`
+    // (which can take up to 15s to time out), so Work's McpHttpServer fails closed with 403 within <=1s.
+    let grantsRevoked = false
+
+    if (target.forwardGrants) {
+      let matchesDevice = true
+
+      if (options.revokedDeviceServiceId) {
+        try {
+          const state = this.load(target.store)
+          const recorded = state.pending ?? state.published
+
+          if (recorded && recorded.deviceServiceId !== options.revokedDeviceServiceId) {
+            matchesDevice = false
+          }
+        } catch {
+          // If the keychain cannot be read, fail closed and revoke local grants.
+        }
+      }
+
+      if (matchesDevice) {
+        try {
+          target.forwardGrants.revokeAll()
+          grantsRevoked = true
+        } catch {
+          // Never block serialized native/remote withdrawal if the local grant file cannot be updated.
+        }
+      }
+    }
+
     const done = (async () => {
       await previous?.catch(() => undefined)
       await Promise.allSettled(matchingActive.map(entry => entry.done))
@@ -673,7 +709,7 @@ export class WorkT3McpPublication {
         }
       }
 
-      await this.withdraw(target, options)
+      await this.withdraw(target, options, grantsRevoked)
     })()
     this.clearing = done
 

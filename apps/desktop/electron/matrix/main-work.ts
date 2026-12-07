@@ -798,11 +798,27 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       }
     )
 
+    const custody = mcpCustody(active)
+    // Refresh enrolled canonical agent UUIDs in parallel so a slow/offline roster read never delays
+    // Connect MCP publication; Work's consentFingerprint ignores allowedAgents so live updates never
+    // invalidate an active session.
+    if (custody.forwardGrants) {
+      const forwardGrants = custody.forwardGrants
+      void deps.eligiblePlanAgents()
+        .then(agents => {
+          if (!current()) {return}
+          forwardGrants.setAllowedAgents(agents)
+        })
+        .catch(() => {
+          // Keep the last persisted agent allowlist on transient roster-read errors.
+        })
+    }
+
     const store = mcpStore(active)
     const wasPublished = t3Mcp.isPublished(store, deviceServiceId)
     const probeEpoch = t3Mcp.currentProbeEpoch()
     void t3Mcp.refresh({
-      ...mcpCustody(active),
+      ...custody,
       deviceServiceId, workOrigin: running.origin, current,
       call: deviceCall(endpoint, scope, current),
       ownerFetch: loopbackFetch,

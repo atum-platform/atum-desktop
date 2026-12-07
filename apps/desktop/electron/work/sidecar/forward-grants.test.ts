@@ -227,4 +227,44 @@ describe('ForwardGrantsStore', () => {
     expect(nextGrant.binding.consent_revision).toBe(2)
     expect(nextGrant.binding.mac).toBe(store.localMacId)
   })
+
+  it('normalizes canonical lowercase agent UUIDs into allowedAgents live without bumping consentRevision, and rolls back map mutations on write failure', () => {
+    const root = makeRoot()
+    const store = new ForwardGrantsStore({ root, accountKey: ACCOUNT_KEY, now: () => START })
+    const agentOneId = '00000000-0000-4000-8000-a00000000002'
+    const agentTwoId = '00000000-0000-4000-8000-a00000000001'
+
+    store.registerClient('client-live')
+    store.setAllowedAgents([agentOneId.toUpperCase(), 'not-a-uuid', '../escape', agentTwoId, agentOneId])
+
+    expect(store.consentRevision).toBe(1)
+    expect(store.allowedAgents).toEqual([agentTwoId, agentOneId])
+    expect(store.grants()[0]?.allowedAgents).toEqual([agentTwoId, agentOneId])
+    expect(JSON.parse(readFileSync(store.filePath, 'utf8'))).toEqual([
+      expect.objectContaining({
+        clientId: 'client-live',
+        allowedAgents: [agentTwoId, agentOneId]
+      })
+    ])
+
+    // Reloading preserves allowedAgents and attaches them to newly registered clients without bumping consentRevision.
+    const reloaded = new ForwardGrantsStore({ root, accountKey: ACCOUNT_KEY, now: () => START })
+    expect(reloaded.consentRevision).toBe(1)
+    expect(reloaded.allowedAgents).toEqual([agentTwoId, agentOneId])
+    const second = reloaded.registerClient('client-second')
+    expect(second.allowedAgents).toEqual([agentTwoId, agentOneId])
+
+    // P2: if writing the snapshot throws, registerClient rolls back the in-memory map cleanly.
+    const workDir = join(root, 'work')
+    if (process.platform !== 'win32') {
+      chmodSync(workDir, 0o500)
+      try {
+        expect(() => reloaded.registerClient('client-unwritable')).toThrow()
+        expect(reloaded.hasActiveGrant('client-unwritable')).toBe(false)
+        expect(reloaded.grants().map(g => g.clientId)).toEqual(['client-live', 'client-second'])
+      } finally {
+        chmodSync(workDir, 0o700)
+      }
+    }
+  })
 })

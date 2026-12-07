@@ -19,13 +19,17 @@ export interface ForwardGrant {
   binding: ForwardGrantBinding
   actor: string
   audience: ForwardGrantAudience
+  /** Canonical lowercase UUIDs of the owner's enrolled assistants authorized for unattended tool attachments. */
+  allowedAgents?: readonly string[]
   expiresAt: number
   enabled: boolean
 }
 
 export interface ForwardGrantsCustody {
   readonly consentRevision: number
+  hasGrants(): boolean
   hasActiveGrant(clientId: string, now?: number, audience?: ForwardGrantAudience): boolean
+  setAllowedAgents(agentIds: Iterable<string>): void
   registerClient(clientId: string, options?: { audience?: ForwardGrantAudience; expiresAt?: number }): ForwardGrant
   updateExpiry(clientId: string, expiresAt: number): ForwardGrant | undefined
   remove(clientId: string): boolean
@@ -39,12 +43,37 @@ export const FORWARD_GRANT_AUDIENCE: ForwardGrantAudience = 'owner_schedule'
 export const DEFAULT_FORWARD_GRANT_TTL_MS = 30 * 86_400_000
 
 const MAX_GRANTS_FILE_BYTES = 1_048_576
+const MAX_ALLOWED_AGENTS = 256
+const CANONICAL_AGENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 const STATE_VERSION = 1
 
 interface PersistedState {
   version: number
   localMacId: string
   consentRevision: number
+  allowedAgents?: string[]
+}
+
+export function normalizeAllowedAgents(agentIds: Iterable<string>): string[] {
+  const unique = new Set<string>()
+
+  for (const raw of agentIds) {
+    if (typeof raw !== 'string') {
+      continue
+    }
+
+    const normalized = raw.trim().toLowerCase()
+
+    if (CANONICAL_AGENT_UUID.test(normalized)) {
+      unique.add(normalized)
+    }
+  }
+
+  return [...unique].sort().slice(0, MAX_ALLOWED_AGENTS)
+}
+
+function sameStringList(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index])
 }
 
 type PrivateReadResult =
@@ -136,7 +165,8 @@ function isNonEmptyString(value: unknown): value is string {
 function cloneGrant(grant: ForwardGrant): ForwardGrant {
   return {
     ...grant,
-    binding: { ...grant.binding }
+    binding: { ...grant.binding },
+    ...(grant.allowedAgents ? { allowedAgents: [...grant.allowedAgents] } : {})
   }
 }
 
@@ -156,10 +186,15 @@ function parsePersistedState(value: unknown): PersistedState | undefined {
     return undefined
   }
 
+  const allowedAgents = Array.isArray(candidate.allowedAgents)
+    ? normalizeAllowedAgents(candidate.allowedAgents.filter((item): item is string => typeof item === 'string'))
+    : undefined
+
   return {
     version: STATE_VERSION,
     localMacId: candidate.localMacId,
-    consentRevision: candidate.consentRevision
+    consentRevision: candidate.consentRevision,
+    ...(allowedAgents ? { allowedAgents } : {})
   }
 }
 
@@ -193,6 +228,10 @@ function parseGrant(
     return undefined
   }
 
+  const allowedAgents = Array.isArray(candidate.allowedAgents)
+    ? normalizeAllowedAgents(candidate.allowedAgents.filter((item): item is string => typeof item === 'string'))
+    : undefined
+
   return {
     clientId: candidate.clientId,
     binding: {
@@ -204,6 +243,7 @@ function parseGrant(
     },
     actor: candidate.actor,
     audience: candidate.audience,
+    ...(allowedAgents && allowedAgents.length > 0 ? { allowedAgents } : {}),
     expiresAt: candidate.expiresAt,
     enabled: true
   }
@@ -230,6 +270,7 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
   private readonly now: () => number
   private readonly localMacIdValue: string
   private consentRevisionValue: number
+  private allowedAgentsValue: string[]
   private readonly grantsByClient = new Map<string, ForwardGrant>()
 
   constructor(options: ForwardGrantsStoreOptions) {
@@ -251,9 +292,11 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
     if (parsedState) {
       this.localMacIdValue = parsedState.localMacId
       this.consentRevisionValue = parsedState.consentRevision
+      this.allowedAgentsValue = parsedState.allowedAgents ?? []
     } else {
       this.localMacIdValue = randomUUID()
       this.consentRevisionValue = 1
+      this.allowedAgentsValue = []
     }
 
     const persistedGrants = readPrivateJson(this.filePath)
@@ -284,6 +327,72 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
 
   get consentRevision(): number {
     return this.consentRevisionValue
+  }
+
+  get allowedAgents(): readonly string[] {
+    return [...this.allowedAgentsValue]
+  }
+
+  hasGrants(): boolean {
+    return this.grantsByClient.size > 0
+  }
+
+  /**
+   * Update the enrolled canonical lowercase agent UUID allowlist live on state and active grants
+   * without bumping `consentRevision` (Work's `consentFingerprint` ignores `allowedAgents`, so
+   * adding or removing an assistant never invalidates an active OAuth session).
+   */
+  setAllowedAgents(agentIds: Iterable<string>): void {
+    const normalized = normalizeAllowedAgents(agentIds)
+    const previousAgents = this.allowedAgentsValue
+    const previousGrants = new Map(this.grantsByClient)
+
+    let grantsChanged = false
+
+    for (const [clientId, grant] of this.grantsByClient.entries()) {
+      const current = grant.allowedAgents ?? []
+
+      if (!sameStringList(current, normalized)) {
+        const updated: ForwardGrant = {
+          ...grant,
+          binding: { ...grant.binding }
+        }
+
+        if (normalized.length > 0) {
+          updated.allowedAgents = [...normalized]
+        } else {
+          delete updated.allowedAgents
+        }
+
+        this.grantsByClient.set(clientId, updated)
+        grantsChanged = true
+      }
+    }
+
+    const agentsChanged = !sameStringList(previousAgents, normalized)
+
+    if (!agentsChanged && !grantsChanged) {
+      return
+    }
+
+    this.allowedAgentsValue = normalized
+
+    try {
+      if (agentsChanged) {
+        this.writeState()
+      }
+
+      if (grantsChanged) {
+        this.writeGrants()
+      }
+    } catch (error) {
+      this.allowedAgentsValue = previousAgents
+      this.grantsByClient.clear()
+      for (const [clientId, grant] of previousGrants) {
+        this.grantsByClient.set(clientId, grant)
+      }
+      throw error
+    }
   }
 
   /** Ensure both durable files exist as non-symlink mode-0600 regular files matching live state. */
@@ -366,12 +475,24 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
       },
       actor: this.accountKey,
       audience: options?.audience ?? FORWARD_GRANT_AUDIENCE,
+      ...(this.allowedAgentsValue.length > 0 ? { allowedAgents: [...this.allowedAgentsValue] } : {}),
       expiresAt,
       enabled: true
     }
 
+    const previous = this.grantsByClient.get(clientId)
     this.grantsByClient.set(clientId, grant)
-    this.writeGrants()
+
+    try {
+      this.writeGrants()
+    } catch (error) {
+      if (previous) {
+        this.grantsByClient.set(clientId, previous)
+      } else {
+        this.grantsByClient.delete(clientId)
+      }
+      throw error
+    }
 
     return cloneGrant(grant)
   }
@@ -390,27 +511,44 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
     const updated: ForwardGrant = {
       ...existing,
       binding: { ...existing.binding },
+      ...(existing.allowedAgents ? { allowedAgents: [...existing.allowedAgents] } : {}),
       expiresAt
     }
 
     this.grantsByClient.set(clientId, updated)
-    this.writeGrants()
+
+    try {
+      this.writeGrants()
+    } catch (error) {
+      this.grantsByClient.set(clientId, existing)
+      throw error
+    }
 
     return cloneGrant(updated)
   }
 
   remove(clientId: string): boolean {
-    if (!this.grantsByClient.delete(clientId)) {
+    const previous = this.grantsByClient.get(clientId)
+
+    if (!previous) {
       return false
     }
 
-    this.writeGrants()
+    this.grantsByClient.delete(clientId)
+
+    try {
+      this.writeGrants()
+    } catch (error) {
+      this.grantsByClient.set(clientId, previous)
+      throw error
+    }
 
     return true
   }
 
   keepOnly(clientIds: Iterable<string>): void {
     const keep = new Set(clientIds)
+    const previous = new Map(this.grantsByClient)
     let changed = false
 
     for (const clientId of [...this.grantsByClient.keys()]) {
@@ -421,7 +559,15 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
     }
 
     if (changed) {
-      this.writeGrants()
+      try {
+        this.writeGrants()
+      } catch (error) {
+        this.grantsByClient.clear()
+        for (const [clientId, grant] of previous) {
+          this.grantsByClient.set(clientId, grant)
+        }
+        throw error
+      }
     }
   }
 
@@ -460,7 +606,8 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
     const state: PersistedState = {
       version: STATE_VERSION,
       localMacId: this.localMacIdValue,
-      consentRevision: this.consentRevisionValue
+      consentRevision: this.consentRevisionValue,
+      ...(this.allowedAgentsValue.length > 0 ? { allowedAgents: [...this.allowedAgentsValue] } : {})
     }
 
     return JSON.stringify(state)
