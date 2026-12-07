@@ -1,16 +1,17 @@
-import { type CSSProperties, type ReactNode, useContext, useEffect, useState } from 'react'
+import { type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
 
 import { AtumMainHeaderSurface } from '@/app/atum/shell-surface'
 import { AccountConnectProgress } from '@/app/connections/connect-sheet'
 import { useI18n } from '@/i18n'
 import { MatrixGoogleWorkWriteProposals } from '@/matrix/google-write-card'
+import { requestMatrixSettings } from '@/matrix/settings-requests'
 
 import type { MatrixWorkBridge, MatrixWorkProjection, MatrixWorkViewState } from '../../../shared/matrix-work'
 
 import { workCopy, type WorkWords } from './copy'
 import { useWorkHistoryArrows, useWorkSidebar, WorkModeSwitch, WorkRightPanelToggle, WorkTitle } from './work-band'
 import { WorkPreviewContext } from './work-preview'
-import { useWorkSettingsTrip, WorkSettingsBack } from './work-settings-trip'
+import { useWorkSettingsTrip, WorkPreferencesFrame, WorkSettingsBack } from './work-settings-trip'
 
 export interface WorkScreenProps {
   bridge: MatrixWorkBridge
@@ -91,8 +92,13 @@ export function WorkScreen({
     }
   }, [active, bridge, view])
 
+  // S1: Work's own gear opens Atum's Settings on the section it names (Settings › Work), like every other screen's gear.
+  useEffect(() => bridge.onHostSettingsRequested?.(target => requestMatrixSettings(target)), [bridge])
+
   const sidebar = useWorkSidebar(bridge, active && view === 'ready')
-  const settingsTrip = useWorkSettingsTrip(bridge, projection, active)
+  const webview = useRef<HTMLElement | null>(null)
+  const focusView = useCallback(() => webview.current?.focus(), [])
+  const settingsTrip = useWorkSettingsTrip(bridge, projection, active, focusView)
   // The view fills this section from its left edge, so the list's edge in the view is its edge here. The title
   // bar's leading cluster spans the list and the thread's name starts over the thread's card, as Chats names the
   // agent over its main card (styles.css, `--atum-left-panel-edge`, shared with Team space).
@@ -157,7 +163,9 @@ export function WorkScreen({
         }
         data-atum-work-host
       >
-        {settingsTrip.shown && <WorkSettingsBack onBack={settingsTrip.back} />}
+        {settingsTrip.shown && (settingsTrip.exit === 'request'
+          ? <WorkPreferencesFrame onBack={settingsTrip.back} trip={settingsTrip.trip} />
+          : <WorkSettingsBack onBack={settingsTrip.back} />)}
         {guest && (
           // The same element throughout (keyed by its one-use mount): the trip's Back only moves its top edge, so the
           // view never remounts, signs in again or registers its listeners twice.
@@ -170,6 +178,7 @@ export function WorkScreen({
             ].join(' ').trim()}
             key={guest.src}
             partition={guest.partition}
+            ref={webview}
             src={guest.src}
           />
         )}

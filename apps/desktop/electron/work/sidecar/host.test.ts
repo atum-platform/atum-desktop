@@ -15,11 +15,14 @@ import { WORK_DELIVERABLE_OPEN_CHANNEL, WORK_DELIVERABLE_STATUS_CHANNEL } from '
 import {
   isWorkSettingsUrl,
   WORK_ASSERTION_CHANNEL,
+  WORK_OPEN_HOST_SETTINGS_CHANNEL,
   WORK_OPEN_PROTONS_CHANNEL,
   WORK_PET_GET_CHANNEL,
   WORK_PET_OPEN_OVERLAY_CHANNEL,
   WORK_PET_OPEN_STORE_CHANNEL,
   WORK_PET_WRITE_CHANNEL,
+  WORK_SETTINGS_CLOSE_SCRIPT,
+  WORK_SETTINGS_CLOSED_CHANNEL,
   workEntryReturnScript,
   WorkHost,
   workSettingsRouteScript
@@ -108,6 +111,9 @@ function lab() {
   const surfaceModeChanged = vi.fn()
   const sidebarChanged = vi.fn()
   const settingsRouteChanged = vi.fn()
+  const settingsExitChanged = vi.fn()
+  const settingsClosed = vi.fn()
+  const openHostSettings = vi.fn()
   const deliverableStatus = vi.fn(deliverablePorts.deliverableStatus)
   const openDeliverable = vi.fn(deliverablePorts.openDeliverable)
   const submitLearning = vi.fn(async () => ({ status: 'started', threadId: 'unexpected' }))
@@ -126,6 +132,9 @@ function lab() {
     sidebarChanged,
     attentionChanged,
     settingsRouteChanged,
+    settingsExitChanged,
+    settingsClosed,
+    openHostSettings,
     resources: '/bundled',
     account: () => active,
     openProtons,
@@ -142,7 +151,7 @@ function lab() {
 
   return {
     host, log, openProtons, getPet, writePet, openPetStore, openPetOverlay, attentionChanged,
-    sidebarChanged, surfaceModeChanged, settingsRouteChanged, connectAssertion, deliverableStatus, openDeliverable, submitLearning,
+    sidebarChanged, surfaceModeChanged, settingsRouteChanged, settingsExitChanged, settingsClosed, openHostSettings, connectAssertion, deliverableStatus, openDeliverable, submitLearning,
     changeGeneration: () => { active = { ...account, generation: 2 } }
   }
 }
@@ -506,6 +515,153 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     await host.stop()
   })
 
+  it('S2: a runtime with the guest command routes through it on this Mac; close requests and the exit probe reach only the owned view', async () => {
+    const { host, settingsExitChanged } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const page = workPage({ shell: true, commands: true })
+
+    const contents = Object.assign(sender(), {
+      executeJavaScript: vi.fn(async (script: string) => runInNewContext(script, { window: page.window }))
+    }) as unknown as WebContents & EventEmitter
+
+    expect(await host.requestSettingsClose()).toBeNull()
+    host.bindOwnerView(incarnation, contents)
+
+    expect(await host.routeSettings('providers', { machine: 'local', instance: 'claudeAgent' })).toEqual({ entry: 'thread-1', routed: true })
+    expect(page.opened).toEqual([['providers', { machine: 'local', instance: 'claudeAgent' }]])
+    expect(page.pushed).toEqual([])
+    // An instance only on the Providers page, and only from the closed list.
+    expect(await host.routeSettings('chat', { machine: 'local', instance: 'codex' })).toBeNull()
+    expect(await host.routeSettings('providers', { machine: 'local', instance: 'evil' as never })).toBeNull()
+    expect(page.opened).toHaveLength(1)
+
+    contents.emit('did-navigate-in-page', {}, 'http://127.0.0.1:12345/settings/providers')
+    contents.emit('did-navigate-in-page', {}, 'http://127.0.0.1:12345/settings/chat')
+    await vi.waitFor(() => expect(settingsExitChanged).toHaveBeenCalledWith('request'))
+    // Read once per view.
+    expect(settingsExitChanged).toHaveBeenCalledOnce()
+
+    page.answer = 'declined'
+    expect(await host.requestSettingsClose()).toBe('declined')
+    page.answer = 'closing'
+    expect(await host.requestSettingsClose()).toBe('closing')
+    page.answer = 'navigate-somewhere'
+    expect(await host.requestSettingsClose()).toBeNull()
+
+    contents.emit('destroyed')
+    expect(await host.requestSettingsClose()).toBeNull()
+    await host.stop()
+  })
+
+  it('Sol R1 P1-2: an early legacy read is not kept; once Work installs its commands the view moves to the hosted frame and Back respects declined', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { host, settingsExitChanged } = lab()
+      const incarnation = await host.start({ continuation: false })
+      const page = workPage({ shell: true })
+
+      const contents = Object.assign(sender(), {
+        executeJavaScript: vi.fn(async (script: string) => runInNewContext(script, { window: page.window }))
+      }) as unknown as WebContents & EventEmitter
+
+      host.bindOwnerView(incarnation, contents)
+
+      // The view lands on a Settings route before Work's root effect installed its commands.
+      contents.emit('did-navigate', {}, 'http://127.0.0.1:12345/settings/general')
+      await vi.waitFor(() => expect(settingsExitChanged).toHaveBeenLastCalledWith('legacy'))
+
+      // Work finishes starting and installs the S2 commands; the backoff re-read sees them with no navigation.
+      const installed = workPage({ shell: true, commands: true })
+      page.window.atumWorkCommands = installed.window.atumWorkCommands
+      installed.answer = 'declined'
+      await vi.advanceTimersByTimeAsync(300)
+      expect(settingsExitChanged.mock.calls).toEqual([['legacy'], ['request']])
+
+      // Back asks the guest's dialog and gets its own answer.
+      expect(await host.requestSettingsClose()).toBe('declined')
+      // `request` is kept: later navigations and timers read nothing more.
+      contents.emit('did-navigate-in-page', {}, 'http://127.0.0.1:12345/settings/chat')
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(settingsExitChanged).toHaveBeenCalledTimes(2)
+      await host.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Sol R1 P1-2: a later Settings navigation, or a close request the guest answers, upgrades a provisional legacy read', async () => {
+    const { host, settingsExitChanged } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const page = workPage({ shell: true })
+
+    const contents = Object.assign(sender(), {
+      executeJavaScript: vi.fn(async (script: string) => runInNewContext(script, { window: page.window }))
+    }) as unknown as WebContents & EventEmitter
+
+    host.bindOwnerView(incarnation, contents)
+    contents.emit('did-navigate', {}, 'http://127.0.0.1:12345/settings/general')
+    await vi.waitFor(() => expect(settingsExitChanged).toHaveBeenLastCalledWith('legacy'))
+
+    // Commands install; the person's Back reaches the guest before any re-read and the answer settles `request`.
+    const installed = workPage({ shell: true, commands: true })
+    page.window.atumWorkCommands = installed.window.atumWorkCommands
+    installed.answer = 'declined'
+    expect(await host.requestSettingsClose()).toBe('declined')
+    expect(settingsExitChanged.mock.calls).toEqual([['legacy'], ['request']])
+    await host.stop()
+  })
+
+  it('S2: Work 0.1.31 (no guest command) reads as legacy, and a provider page with an instance is loaded, not pushed', async () => {
+    const { host, settingsExitChanged } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const page = workPage({ shell: true })
+
+    const contents = Object.assign(sender(), {
+      executeJavaScript: vi.fn(async (script: string) => runInNewContext(script, { window: page.window }))
+    }) as unknown as WebContents & EventEmitter
+
+    host.bindOwnerView(incarnation, contents)
+    expect(await host.routeSettings('providers', { machine: 'local', instance: 'codex' })).toEqual({ entry: 'thread-1', routed: false })
+    expect(await host.routeSettings('providers')).toEqual({ entry: 'thread-1', routed: true })
+    expect(page.pushed).toEqual(['/settings/providers'])
+    contents.emit('did-navigate-in-page', {}, 'http://127.0.0.1:12345/settings/providers')
+    await vi.waitFor(() => expect(settingsExitChanged).toHaveBeenCalledWith('legacy'))
+    expect(await host.requestSettingsClose()).toBeNull()
+    await host.stop()
+  })
+
+  it('S1/S2: Work’s gear and its close report are honored only from the owned view, with a known section', async () => {
+    const { host, openHostSettings, settingsClosed, changeGeneration } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const contents = sender()
+    host.bindOwnerView(incarnation, contents)
+    const frame = { parent: null, detached: false, url: incarnation.origin + '/settings/general' }
+    const event = { sender: contents, senderFrame: frame } as unknown as IpcMainInvokeEvent
+    const open = handlers.get(WORK_OPEN_HOST_SETTINGS_CHANNEL)!
+    const closed = handlers.get(WORK_SETTINGS_CLOSED_CHANNEL)!
+
+    expect(await open(event, 'work')).toBe(true)
+    expect(openHostSettings).toHaveBeenCalledExactlyOnceWith('work')
+    expect(await open(event, 'devices')).toBe(false)
+    expect(await open(event, '/settings')).toBe(false)
+    expect(await open({ ...event, sender: sender() }, 'work')).toBe(false)
+    expect(await closed({ ...event, sender: sender() })).toBe(false)
+    frame.url = 'https://example.test/'
+    expect(await open(event, 'work')).toBe(false)
+    expect(await closed(event)).toBe(false)
+    frame.url = incarnation.origin + '/'
+    expect(await closed(event)).toBe(true)
+    expect(settingsClosed).toHaveBeenCalledOnce()
+
+    changeGeneration()
+    expect(await open(event, 'work')).toBe(false)
+    expect(await closed(event)).toBe(false)
+    expect(openHostSettings).toHaveBeenCalledOnce()
+    expect(settingsClosed).toHaveBeenCalledOnce()
+    await host.stop()
+  })
+
   it('opens an exact relay approval only in the current owner guest', async () => {
     const { host } = lab()
     const incarnation = await host.start({ continuation: false })
@@ -602,15 +758,25 @@ describe('Work off marker', () => {
   })
 })
 
-/** A stand-in for the Work page's window: T3's history (`__TSR_index` state), the Navigation API and, for Atum's shell, its commands. */
-function workPage({ shell }: { shell: boolean }) {
+/**
+ * A stand-in for the Work page's window: T3's history (`__TSR_index` state), the Navigation API and, for Atum's shell, its
+ * commands; `commands` adds the S2 ones (`openSettings`, `requestSettingsClose`).
+ */
+function workPage({ shell, commands = false }: { shell: boolean; commands?: boolean }) {
   const pushed: string[] = []
   const traversed: string[] = []
+  const opened: unknown[][] = []
   const entries = [{ key: 'home' }, { key: 'thread-1' }]
   let current = entries[1]!
+  const state = { answer: 'closing' as unknown }
+
+  const s2 = {
+    openSettings: async (page: unknown, options: unknown) => { opened.push([page, options]); return true },
+    requestSettingsClose: async () => state.answer
+  }
 
   const window = {
-    ...(shell ? { atumWorkCommands: { run: () => true } } : {}),
+    ...(shell ? { atumWorkCommands: { run: () => true, ...(commands ? s2 : {}) } } : {}),
     history: {
       state: { __TSR_index: 3, key: 'k3', __TSR_key: 'k3' } as Record<string, unknown>,
       pushState(state: Record<string, unknown>, _title: string, path: string) {
@@ -630,29 +796,54 @@ function workPage({ shell }: { shell: boolean }) {
     }
   }
 
-  return { window, pushed, traversed }
+  return {
+    window, pushed, traversed, opened,
+    get answer() { return state.answer },
+    set answer(value: unknown) { state.answer = value }
+  }
 }
 
 describe('Settings › Work routing scripts (they run in the Work page)', () => {
-  it('routes in place through T3’s history in Atum’s Work shell, after the entry it leaves', () => {
+  it('routes in place through T3’s history in Atum’s Work shell, after the entry it leaves', async () => {
     const page = workPage({ shell: true })
 
-    expect(runInNewContext(workSettingsRouteScript('/settings/chat'), { window: page.window })).toEqual({ entry: 'thread-1', routed: true })
+    expect(await runInNewContext(workSettingsRouteScript('chat'), { window: page.window })).toEqual({ entry: 'thread-1', routed: true })
     expect(page.pushed).toEqual(['/settings/chat'])
     // The next index in T3's own history, so T3's Back reads it as one step.
     expect(page.window.history.state.__TSR_index).toBe(4)
   })
 
-  it('leaves an older or foreign page alone, so the host loads the route instead', () => {
+  it('leaves an older or foreign page alone, so the host loads the route instead', async () => {
     const page = workPage({ shell: false })
 
-    expect(runInNewContext(workSettingsRouteScript('/settings/chat'), { window: page.window })).toEqual({ entry: 'thread-1', routed: false })
+    expect(await runInNewContext(workSettingsRouteScript('chat'), { window: page.window })).toEqual({ entry: 'thread-1', routed: false })
     expect(page.pushed).toEqual([])
   })
 
-  it('returns to the entry while T3’s history still holds it, and only then', () => {
+  it('S2/S3: the guest’s own command takes the page with an explicit machine; a declined command lets the host load it', async () => {
+    const page = workPage({ shell: true, commands: true })
+
+    expect(await runInNewContext(workSettingsRouteScript('providers', { machine: 'local', instance: 'kiro' }), { window: page.window }))
+      .toEqual({ entry: 'thread-1', routed: true })
+    expect(page.opened).toEqual([['providers', { machine: 'local', instance: 'kiro' }]])
+    expect(page.pushed).toEqual([])
+
+    page.window.atumWorkCommands!.openSettings = async () => false
+    expect(await runInNewContext(workSettingsRouteScript('general'), { window: page.window })).toEqual({ entry: 'thread-1', routed: false })
+  })
+
+  it('S2: the close request answers only what the guest answers, and nothing on a runtime without it', async () => {
+    const page = workPage({ shell: true, commands: true })
+
+    page.answer = 'declined'
+    expect(await runInNewContext(WORK_SETTINGS_CLOSE_SCRIPT, { window: page.window })).toBe('declined')
+    expect(await runInNewContext(WORK_SETTINGS_CLOSE_SCRIPT, { window: workPage({ shell: true }).window })).toBeNull()
+    expect(await runInNewContext(WORK_SETTINGS_CLOSE_SCRIPT, { window: {} })).toBeNull()
+  })
+
+  it('returns to the entry while T3’s history still holds it, and only then', async () => {
     const page = workPage({ shell: true })
-    runInNewContext(workSettingsRouteScript('/settings/chat'), { window: page.window })
+    await runInNewContext(workSettingsRouteScript('chat'), { window: page.window })
 
     expect(runInNewContext(workEntryReturnScript('thread-1'), { window: page.window })).toBe(true)
     expect(page.traversed).toEqual(['thread-1'])

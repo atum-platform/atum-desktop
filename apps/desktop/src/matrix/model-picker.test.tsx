@@ -1491,7 +1491,8 @@ describe('account subscriptions in the model picker', () => {
     fireEvent.click(card.querySelector<HTMLButtonElement>('[data-matrix-model-rail] [data-matrix-model-connect]')!)
     const chooser = await screen.findByRole('dialog', { name: 'Subscriptions' })
     fireEvent.click(chooser.querySelector<HTMLButtonElement>('[data-matrix-subscription-choice="codex"]')!)
-    expect($accountConnect.get()).toEqual({ plan: 'codex', mode: 'connect' })
+    // A screen, not a Settings section: the opener's origin says Back returns to it (S3).
+    expect($accountConnect.get()).toEqual({ plan: 'codex', mode: 'connect', origin: { returnTo: { pane: null }, workBefore: false } })
     expect(subscriptions.startChatGpt).not.toHaveBeenCalled()
     expect(onSubscriptions).not.toHaveBeenCalled()
   })

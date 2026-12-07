@@ -17,7 +17,7 @@ import type {
   WorkSidebarSnapshot,
   WorkSurfaceModeSnapshot
 } from "../../shared/matrix-work"
-import { MATRIX_WORK_IPC, type MatrixWorkProjection } from '../../shared/matrix-work'
+import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkHostSettingsTarget, type WorkSettingsTripEnded } from '../../shared/matrix-work'
 import type { WorkRelayPlan } from '../../shared/matrix-work-relay'
 import type { StagedWorkUpdate } from '../atum-staged-swap/state'
 import type { SafeStorageLike } from '../encrypted-store'
@@ -153,7 +153,11 @@ export interface MatrixWorkDeps {
   onAttentionChanged?(snapshot: WorkAttentionSnapshot | null): void
   /** Notified whenever Work is turned on or off (or retired) on this Mac. */
   onWorkEnabledChanged?(enabled: boolean): void
-  publish(channel: string, payload: MatrixWorkProjection | WorkSurfaceModeSnapshot | WorkSidebarSnapshot | WorkAttentionSnapshot | WorkBootstrapUpdatedEvent | null): void
+  publish(
+    channel: string,
+    payload: MatrixWorkProjection | WorkSurfaceModeSnapshot | WorkSidebarSnapshot | WorkAttentionSnapshot | WorkBootstrapUpdatedEvent |
+      WorkSettingsTripEnded | WorkHostSettingsTarget | null
+  ): void
   desktopUpdate?(): WorkDesktopUpdateHandler | undefined
   plannedUpdate?: { work: StagedWorkUpdate | null; selection?: WorkUpdateSelection }
   /** Override `ATUM_WORK_BOOTSTRAP_V2` check (tests or explicit config). */
@@ -860,6 +864,9 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       deps.onAttentionChanged?.(snapshot)
     },
     settingsRouteChanged: onSettings => surface.settingsRouteChanged(onSettings),
+    settingsExitChanged: exit => surface.settingsExitChanged(exit),
+    settingsClosed: () => surface.settingsClosed(),
+    openHostSettings: target => deps.publish(MATRIX_WORK_IPC.hostSettingsRequested, target),
     prepare: signal => {
       void compileCache.stop()
       return prepareConnector(signal)
@@ -1041,8 +1048,16 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     runCommand: command => host.runCommand(command),
     openRelayApproval: target => host.openRelayApproval(target),
     setSurfaceMode: (projectId, mode) => host.setSurfaceMode(projectId, mode),
-    routeSettings: page => host.routeSettings(page),
+    routeSettings: (page, options) => host.routeSettings(page, options),
     returnToEntry: entry => host.returnToEntry(entry),
+    requestSettingsClose: () => host.requestSettingsClose(),
+    publishSettingsTripEnded: event => {
+      const window = deps.ui()
+
+      if (window && !window.isDestroyed()) {
+        deps.publish(MATRIX_WORK_IPC.settingsTripEnded, event)
+      }
+    },
     createView: guestHost.createView,
     publish: projection => {
       const window = deps.ui()

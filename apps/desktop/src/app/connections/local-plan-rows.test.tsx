@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider, type Locale } from '@/i18n'
+import { $workSettingsTrip } from '@/matrix/settings-requests'
 
 import type { MatrixWorkProjection } from '../../../shared/matrix-work'
 import { WORK_LOCAL_PLANS, type WorkLocalPlan } from '../../../shared/work-local-plans'
@@ -55,7 +56,9 @@ describe('local Work plans', () => {
     await act(async () => { release() })
     expect(row.dataset.atumConnectionState).toBe('ready')
     fireEvent.click(ui.getByRole('button', { name: 'Manage' }))
-    expect(localPlanAction).toHaveBeenCalledWith(plan, 'manage')
+    // S3: Manage opens T3's provider page with a trip back to Connections › AI plans.
+    expect(localPlanAction).toHaveBeenCalledWith(plan, 'manage', expect.any(Number))
+    expect($workSettingsTrip.get()?.returnTo).toEqual({ pane: 'aiPlans' })
 
     await act(async () => { fireEvent.focus(window) })
     expect(row.dataset.atumConnectionState).toBe('signed_out')

@@ -34,12 +34,17 @@ export function requestAssistantSettings(principal: string): void {
 /**
  * Settings › Advanced › MCP servers for one assistant (or the primary when none is named): Work's settings and an
  * assistant card link here. Taken once by serial, like the assistant subject; an assistant whose Hermes has no MCP
- * servers to manage from here leaves Advanced as it is.
+ * servers to manage from here leaves Advanced as it is. `from: 'work'`: opened from Settings › Work, so its Back returns
+ * there (S4), not to Advanced.
  */
-export const $settingsAssistantMcp = atom<{ principal?: string; serial: number } | null>(null)
+export const $settingsAssistantMcp = atom<{ principal?: string; from?: 'work'; serial: number } | null>(null)
 
-export function requestAssistantMcpSettings(principal?: string): void {
-  $settingsAssistantMcp.set({ ...(principal ? { principal } : {}), serial: ($settingsAssistantMcp.get()?.serial ?? 0) + 1 })
+export function requestAssistantMcpSettings(principal?: string, from?: 'work'): void {
+  $settingsAssistantMcp.set({
+    ...(principal ? { principal } : {}),
+    ...(from ? { from } : {}),
+    serial: ($settingsAssistantMcp.get()?.serial ?? 0) + 1
+  })
   requestMatrixSettings('advanced')
 }
 
@@ -68,20 +73,48 @@ export function requestTeamSpaceSettings(tab: TeamSpaceSettingsTab): void {
 }
 
 /**
- * A trip from Settings › Work into one of Work's own Settings pages (plan slice 4, mockup st-11). The window yields to the
- * one live Work view; the Work page's "Work settings" Back returns here. `workBefore` says whether Work was already the
- * screen under Settings: Back then reopens Settings over Work, otherwise over the screen the person came from (its chat,
- * with the draft as they left it). Leaving Work any other way ends the trip.
+ * Where a trip into Work's own pages returns (REQ-SETTINGS-STREAMLINE-01 S3): a section of Settings (`work`, `aiPlans`), or
+ * `null` for a screen with no sheet (the chat model picker, an assistant card). Captured at the opener, before the sheet is
+ * dismissed or Work is shown.
+ */
+export interface WorkSettingsReturn {
+  pane: MatrixSettingsPane | null
+}
+
+/** The opener's origin: where Back goes, and whether Work was already the screen under it. */
+export interface WorkSettingsOrigin {
+  returnTo: WorkSettingsReturn
+  workBefore: boolean
+}
+
+export function workSettingsOrigin(pane: MatrixSettingsPane | null, workBefore: boolean): WorkSettingsOrigin {
+  return { returnTo: { pane }, workBefore }
+}
+
+/**
+ * A trip from the window into one of Work's own pages (plan slice 4, mockup st-11; S2/S3). The window yields to the one live
+ * Work view; main tracks the trip by `serial` and reports how it ended, and only a finished close returns the person to
+ * `returnTo`. `workBefore` says whether Work was already the screen under Settings: Back then reopens Settings over Work,
+ * otherwise over the screen the person came from (its chat, with the draft as they left it). Leaving Work any other way ends
+ * the trip.
  */
 export interface WorkSettingsTrip {
   workBefore: boolean
+  returnTo: WorkSettingsReturn
   serial: number
 }
 
 export const $workSettingsTrip = atom<WorkSettingsTrip | null>(null)
 
-export function startWorkSettingsTrip(workBefore: boolean): void {
-  $workSettingsTrip.set({ workBefore, serial: ($workSettingsTrip.get()?.serial ?? 0) + 1 })
+// Serials only grow, so a trip that ended can never be mistaken for a newer one (main reports and cancels by serial).
+let lastWorkSettingsTripSerial = 0
+
+/** Start a trip; the serial goes to main with the page it opens. Call after Work is the screen on show. */
+export function startWorkSettingsTrip(workBefore: boolean, returnTo: WorkSettingsReturn = { pane: 'work' }): number {
+  const serial = ++lastWorkSettingsTripSerial
+  $workSettingsTrip.set({ workBefore, returnTo, serial })
+
+  return serial
 }
 
 export function endWorkSettingsTrip(): void {

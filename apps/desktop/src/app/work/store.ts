@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 
 import { $firstRunAccountVersion } from '@/app/connections/first-run-controller'
 import { invalidateAgentPlansFreshness } from '@/matrix/agent-plans-store'
+import { $workSettingsTrip, endWorkSettingsTrip } from '@/matrix/settings-requests'
 
 import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
 
@@ -37,6 +38,18 @@ export function connectWorkBridge(bridge: MatrixWorkBridge | undefined): () => v
     }
   })
 
+  // Leaving Work any way (the rail, another conversation, Work going away) ends a trip into Work's own pages, in main too.
+  // This lives here, not only in the Work screen: on a cold start the screen is unmounted with the rail before Work's guest
+  // exists, so it never sees itself go inactive, and main would still open the trip's page later (Sol R1 P1-1).
+  const unlistenActive = $workActive.listen(active => {
+    const trip = $workSettingsTrip.get()
+
+    if (active || !trip || !live) {return}
+
+    endWorkSettingsTrip()
+    void Promise.resolve(bridge.cancelSettingsTrip?.(trip.serial)).catch(() => false)
+  })
+
   const unsubscribeBootstrap = bridge.onBootstrapUpdated?.(event => {
     if (live) {
       invalidateAgentPlansFreshness(event.principals)
@@ -60,6 +73,7 @@ export function connectWorkBridge(bridge: MatrixWorkBridge | undefined): () => v
   return () => {
     live = false
     unsubscribe()
+    unlistenActive()
     unsubscribeBootstrap?.()
   }
 }

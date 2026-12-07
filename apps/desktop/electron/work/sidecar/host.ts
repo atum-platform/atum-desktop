@@ -6,13 +6,18 @@ import { clipboard, ipcMain, type IpcMainInvokeEvent, shell, type WebContents } 
 import {
   MATRIX_WORK_IPC,
   parseWorkAttention,
+  parseWorkHostSettingsTarget,
   parseWorkSidebar,
   WORK_BAND_COMMANDS,
+  WORK_SETTINGS_INSTANCES,
   WORK_SETTINGS_PAGES,
   type WorkAttentionSnapshot,
   type WorkBandCommand,
+  type WorkHostSettingsTarget,
   type WorkPetHostState,
   type WorkPetWritePatch,
+  type WorkSettingsCloseAnswer,
+  type WorkSettingsInstance,
   type WorkSettingsPage,
   type WorkSidebarSnapshot,
   type WorkSurfaceModeSnapshot
@@ -41,10 +46,12 @@ import {
 } from './pet-contract'
 import { type WorkIncarnation, workRuntimeEnvironment, WorkSidecar, type WorkStartOptions } from './process'
 import { WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL, WORK_PROVIDER_SIGN_IN_CHANNEL, workProviderSignInUrl } from './provider-sign-in'
+import { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL } from './settings-contract'
 
 export const WORK_ACCESS_CHANNEL = 'atum:work:read-model-access'
 export const WORK_ASSERTION_CHANNEL = 'atum:work:connect-assertion'
 export const WORK_OPEN_PROTONS_CHANNEL = 'atum:work:open-protons'
+export { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL }
 export {
   WORK_PET_GET_CHANNEL,
   WORK_PET_OPEN_OVERLAY_CHANNEL,
@@ -68,6 +75,12 @@ interface WorkHostOptions {
   attentionChanged?(snapshot: WorkAttentionSnapshot | null): void
   /** The live view moved onto (true) or off (false) one of Work's own Settings routes; null when the view went away. */
   settingsRouteChanged?(onSettings: boolean | null): void
+  /** How the live view leaves its Settings pages, read once per view on its first Settings route (S2). */
+  settingsExitChanged?(exit: 'request' | 'legacy'): void
+  /** The owned view's guest reported a finished, intentional close of its Settings dialog (S2). */
+  settingsClosed?(): void
+  /** Work's gear asked for a section of Atum's Settings (S1). */
+  openHostSettings?(target: WorkHostSettingsTarget): void
   ready?(): void
   desktopUpdate?: () => WorkDesktopUpdateHandler | undefined
   canStart?(): boolean
@@ -109,17 +122,37 @@ export function isWorkSettingsUrl(url: string, origin: string): boolean {
   }
 }
 
+/** What main sends with every Desktop-originated Work page: always this Mac (S3), and the provider instance when named. */
+export interface WorkSettingsRouteOptions {
+  instance?: WorkSettingsInstance
+  machine: 'local'
+}
+
 /**
- * Settings › Work, in place: the entry the view is on (its Navigation API key), then T3's own Settings page through
- * the History API. T3's router (TanStack's browser history) wraps `history.pushState` and routes on it, so the open
- * thread, its composer and the signed-in page stay as they are; nothing reloads. `routed` is false when the page is not
- * Atum's Work shell (an older or a foreign page has no `atumWorkCommands`): the caller then loads the route instead.
- * The path comes from a closed list, so no caller text reaches the page.
+ * Settings › Work, in place: the entry the view is on (its Navigation API key), then T3's own Settings page.
+ *
+ * - A runtime that carries the S2 command (`atumWorkCommands.openSettings`) navigates with its own router, naming the machine
+ *   explicitly (`machine: 'local'`), so the page never inherits a remote machine picked earlier.
+ * - Work 0.1.31 (no command): the History API, as before. T3's router (TanStack's browser history) wraps `history.pushState`
+ *   and routes on it, so the open thread, its composer and the signed-in page stay as they are. A provider page that names an
+ *   instance is not pushed: the caller loads it, as before.
+ *
+ * `routed` is false when the page is not Atum's Work shell (no `atumWorkCommands`) or the command declined: the caller then
+ * loads the route instead. Page and instance come from closed lists, so no caller text reaches the page.
  */
-export function workSettingsRouteScript(path: string): string {
-  return `(() => {
+export function workSettingsRouteScript(page: WorkSettingsPage, options: WorkSettingsRouteOptions = { machine: 'local' }): string {
+  const path = `/settings/${page}`
+  const command = { machine: options.machine, ...(options.instance ? { instance: options.instance } : {}) }
+
+  return `(async () => {
   const entry = window.navigation?.currentEntry?.key ?? null
-  if (!window.atumWorkCommands) return { entry, routed: false }
+  const commands = window.atumWorkCommands
+  if (!commands) return { entry, routed: false }
+  if (typeof commands.openSettings === 'function') {
+    const routed = await commands.openSettings(${JSON.stringify(page)}, ${JSON.stringify(command)})
+    return { entry, routed: routed !== false }
+  }
+  if (${options.instance ? 'true' : 'false'}) return { entry, routed: false }
   const state = window.history.state
   const index = state && typeof state.__TSR_index === 'number' ? state.__TSR_index + 1 : 1
   const key = Math.random().toString(36).slice(2, 10)
@@ -127,6 +160,16 @@ export function workSettingsRouteScript(path: string): string {
   return { entry, routed: true }
 })()`
 }
+
+/** S2: ask the guest's own Settings dialog to close by its own rules. Null when the runtime has no such request (Work 0.1.31). */
+export const WORK_SETTINGS_CLOSE_SCRIPT = `(async () => {
+  const request = window.atumWorkCommands?.requestSettingsClose
+  if (typeof request !== 'function') return null
+  return await request()
+})()`
+
+/** S2: whether the runtime answers close requests (read once per view, on its first Settings route). */
+export const WORK_SETTINGS_EXIT_SCRIPT = "typeof window.atumWorkCommands?.requestSettingsClose === 'function'"
 
 /** Back to the entry the view was on, if T3's history still holds it. True when the view is there (or on its way). */
 export function workEntryReturnScript(entry: string): string {
@@ -151,10 +194,27 @@ function parseRouting(value: unknown): WorkSettingsRouting | null {
     : null
 }
 
+/**
+ * The live owner view. `settingsExit` is what the host last read about how it leaves its Settings pages: only `request` is
+ * kept for the view's life. `legacy` stays provisional, because Work installs its commands in an effect after its own async
+ * startup, so a probe on an early Settings route can run before they exist (Sol R1 P1-2).
+ */
+interface WorkOwnerView {
+  contents: WebContents
+  incarnation: WorkIncarnation
+  settingsExit?: 'request' | 'legacy'
+  onSettings?: boolean
+  probing?: boolean
+  reprobe?: ReturnType<typeof setTimeout>
+}
+
+/** Re-reads while a Settings route still reads as `legacy` (about 16 s in all); any later navigation reads again too. */
+export const WORK_SETTINGS_EXIT_REPROBE_MS = [250, 500, 1000, 2000, 4000, 8000] as const
+
 export class WorkHost {
   private binding?: WorkBinding
   private backendToken?: string
-  private view?: { contents: WebContents; incarnation: WorkIncarnation }
+  private view?: WorkOwnerView
   private viewStartedAt = 0
   private readonly startupPhases = new Set<string>()
   private closing?: Promise<void>
@@ -302,7 +362,7 @@ export class WorkHost {
       throw new Error('work_view_unavailable')
     }
 
-    const view = { contents, incarnation }
+    const view: WorkOwnerView = { contents, incarnation }
     this.view = view
     this.viewStartedAt = Date.now()
     this.startupPhases.clear()
@@ -310,7 +370,11 @@ export class WorkHost {
     // Whether the view shows one of Work's own Settings pages, from its own navigations (in place or a load).
     const routed = (_event: unknown, url: string) => {
       if (this.view === view) {
-        this.options.settingsRouteChanged?.(isWorkSettingsUrl(url, incarnation.origin))
+        const onSettings = isWorkSettingsUrl(url, incarnation.origin)
+        view.onSettings = onSettings
+        this.options.settingsRouteChanged?.(onSettings)
+
+        if (onSettings && view.settingsExit !== 'request') {void this.probeSettingsExit(view, 0)}
       }
     }
 
@@ -320,6 +384,7 @@ export class WorkHost {
     const detach = () => {
       contents.removeListener('did-navigate', routed)
       contents.removeListener('did-navigate-in-page', routed)
+      clearTimeout(view.reprobe)
 
       if (this.view === view) {
         this.view = undefined
@@ -413,7 +478,7 @@ export class WorkHost {
   }
 
   /** The live owner view of the signed-in account, or undefined. */
-  private ownedView(): NonNullable<WorkHost['view']> | undefined {
+  private ownedView(): WorkOwnerView | undefined {
     const view = this.view
 
     return view && this.current() === view.incarnation && !view.contents.isDestroyed() &&
@@ -454,16 +519,95 @@ export class WorkHost {
   }
 
   /** Settings › Work: route the live view to one of T3's own Settings pages in place (see `workSettingsRouteScript`). */
-  async routeSettings(page: WorkSettingsPage): Promise<WorkSettingsRouting | null> {
+  async routeSettings(page: WorkSettingsPage, options: WorkSettingsRouteOptions = { machine: 'local' }): Promise<WorkSettingsRouting | null> {
     const view = this.ownedView()
 
-    if (!view || !(WORK_SETTINGS_PAGES as readonly string[]).includes(page)) {
+    if (!view || !(WORK_SETTINGS_PAGES as readonly string[]).includes(page) || options.machine !== 'local' ||
+      (options.instance !== undefined && (page !== 'providers' || !(WORK_SETTINGS_INSTANCES as readonly string[]).includes(options.instance)))) {
       return null
     }
 
-    const value: unknown = await view.contents.executeJavaScript(workSettingsRouteScript(`/settings/${page}`))
+    const value: unknown = await view.contents.executeJavaScript(workSettingsRouteScript(page, options))
 
     return this.view === view ? parseRouting(value) : null
+  }
+
+  /**
+   * S2 Back: the owned view's Settings dialog runs its own dismissal (it saves a typed field first) or declines while a layer
+   * above it is open. Null when there is no owned view or the runtime has no close request (Work 0.1.31).
+   */
+  async requestSettingsClose(): Promise<WorkSettingsCloseAnswer | null> {
+    const view = this.ownedView()
+
+    if (!view) {
+      return null
+    }
+
+    const answer: unknown = await view.contents.executeJavaScript(WORK_SETTINGS_CLOSE_SCRIPT)
+
+    if (this.view !== view || (answer !== 'closing' && answer !== 'declined' && answer !== 'absent')) {
+      return null
+    }
+
+    // The guest answered, so it carries the request whatever an earlier probe read.
+    this.settleSettingsExit(view, 'request')
+
+    return answer
+  }
+
+  /**
+   * Whether the view answers close requests. `request` is final for the view; `legacy` is reported but read again on a short
+   * backoff while the view stays on a Settings route, and on every later Settings navigation, so a runtime whose commands
+   * install after the first probe still moves to the hosted frame.
+   */
+  private async probeSettingsExit(view: WorkOwnerView, attempt: number): Promise<void> {
+    if (view.probing || view.settingsExit === 'request') {return}
+
+    clearTimeout(view.reprobe)
+    view.probing = true
+
+    let supported: unknown = false
+
+    try {
+      supported = await view.contents.executeJavaScript(WORK_SETTINGS_EXIT_SCRIPT)
+    } catch {
+      // A view that cannot answer reads as the older runtime for now.
+    }
+
+    view.probing = false
+
+    // Read afresh: a close request the guest answered may have settled `request` while this probe was out.
+    if (this.view !== view || this.exitSettled(view)) {return}
+
+    if (supported === true) {
+      this.settleSettingsExit(view, 'request')
+
+      return
+    }
+
+    this.settleSettingsExit(view, 'legacy')
+
+    const delay = WORK_SETTINGS_EXIT_REPROBE_MS[attempt]
+
+    if (view.onSettings && delay !== undefined) {
+      view.reprobe = setTimeout(() => {
+        if (this.view === view && view.onSettings) {void this.probeSettingsExit(view, attempt + 1)}
+      }, delay)
+      view.reprobe.unref?.()
+    }
+  }
+
+  private exitSettled(view: WorkOwnerView): boolean {
+    return view.settingsExit === 'request'
+  }
+
+  private settleSettingsExit(view: WorkOwnerView, exit: 'request' | 'legacy'): void {
+    if (exit === 'request') {clearTimeout(view.reprobe)}
+
+    if (view.settingsExit === exit) {return}
+
+    view.settingsExit = exit
+    this.options.settingsExitChanged?.(exit)
   }
 
   /** The Settings trip's Back: the view returns to the entry it was on (see `workEntryReturnScript`). */
@@ -660,6 +804,26 @@ export class WorkHost {
       } catch {
         // Overlay open is best-effort; never leak host errors across the guest preload boundary.
       }
+    })
+    ipcMain.handle(WORK_OPEN_HOST_SETTINGS_CHANNEL, (event, value: unknown) => {
+      const target = this.ownerCaller(event) ? parseWorkHostSettingsTarget(value) : null
+
+      if (!target || !this.options.openHostSettings) {
+        return false
+      }
+
+      this.options.openHostSettings(target)
+
+      return true
+    })
+    ipcMain.handle(WORK_SETTINGS_CLOSED_CHANNEL, event => {
+      if (!this.ownerCaller(event) || !this.options.settingsClosed) {
+        return false
+      }
+
+      this.options.settingsClosed()
+
+      return true
     })
     ipcMain.handle(WORK_PROVIDER_SIGN_IN_CHANNEL, async (event, value: unknown) => {
       const url = this.ownerCaller(event) && workProviderSignInUrl(value)

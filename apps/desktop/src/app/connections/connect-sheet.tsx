@@ -77,7 +77,7 @@ export function AccountConnectSheet({
     }
 
     onLeave?.()
-    void completeAccountSignInOnly(request.plan, bridge)
+    void completeAccountSignInOnly(request.plan, bridge, request.origin)
   }, [bridge, onLeave, request, skip])
 
   if (!request || skip) {

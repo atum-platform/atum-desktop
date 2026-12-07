@@ -1,5 +1,10 @@
 # One Settings window, slice 4 (November 29)
 
+> **Superseded in part (2026-12-07):** `REQ-SETTINGS-STREAMLINE-01` moves the trip into main, adds the `request` exit
+> (`closeSettings`, `settings-trip-ended`) beside this slice's `leaveSettings` (now the `legacy` path for Work 0.1.31), adds
+> Providers & models and renames "More Work settings" to "All Work preferences". See
+> `apps/desktop/docs/settings-streamline-2026-12-07.md`.
+
 Owner request SETTINGS-REVAMP-1127. Plan of record: `docs/plans/2026-11-27-settings-revamp.md` on the atum-app branch
 `docs/settings-revamp`. Earlier slices: `docs/settings-revamp-slice1-1129.md`, `-slice2-1129.md`, `-slice3-1129.md`.
 The owner approved the plan and mockups on November 27. On November 29 they said "go with your judgement on settings"

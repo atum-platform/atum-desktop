@@ -367,17 +367,25 @@ describe('screen sections', () => {
   })
 
   it('Work: opens T3’s own pages by name inside Work; never a URL', () => {
-    const openSettings = vi.fn(async () => {})
+    const openSettings = vi.fn(async (_page: string, _options?: { trip?: number }) => {})
     $work.set({ view: 'ready' } as never)
     window.atumMatrix = { ...window.atumMatrix, work: { openSettings } } as unknown as MatrixUiBridge
     view(<Harness initial="work" />)
 
     fireEvent.click(screen.getByRole('button', { name: english.workPages.chat }))
     fireEvent.click(screen.getByRole('button', { name: new RegExp(english.moreWork, 'u') }))
-    expect(openSettings.mock.calls).toEqual([['chat'], ['general']])
+    // S4: Providers & models, on this Mac, through the same allowlist.
+    fireEvent.click(screen.getByRole('button', { name: english.workPages.providers }))
+    expect(openSettings.mock.calls.map(([page]) => page)).toEqual(['chat', 'general', 'providers'])
+    // Each opens with its own trip serial, so main can tell the trips apart.
+    const serials = openSettings.mock.calls.map(call => (call as unknown[])[1] as { trip: number })
+    expect(new Set(serials.map(each => each.trip)).size).toBe(3)
 
+    // One list: every link Settings › Work draws is a page main accepts.
+    expect(SETTINGS_WORK_LINKS).toContain('providers')
     for (const page of SETTINGS_WORK_LINKS) {
       expect(parseMatrixWorkRequest({ kind: 'openSettings', page })).toEqual({ kind: 'openSettings', page })
+      expect(parseMatrixWorkRequest({ kind: 'openSettings', page, trip: 4 })).toEqual({ kind: 'openSettings', page, trip: 4 })
     }
 
     expect(parseMatrixWorkRequest({ kind: 'openSettings', page: 'https://example.invalid' })).toBeNull()
@@ -394,7 +402,7 @@ describe('screen sections', () => {
   })
 
   it('Work: a Work page starts a Settings trip that remembers the screen Settings was opened over', () => {
-    const openSettings = vi.fn(async () => {})
+    const openSettings = vi.fn(async (_page: string, _options?: { trip?: number }) => {})
     $work.set({ view: 'ready' } as never)
     window.atumMatrix = { ...window.atumMatrix, work: { openSettings } } as unknown as MatrixUiBridge
     endWorkSettingsTrip()
@@ -411,8 +419,21 @@ describe('screen sections', () => {
       unmount()
     }
 
-    expect(openSettings.mock.calls).toEqual([['appearance'], ['appearance']])
+    expect(openSettings.mock.calls.map(([page]) => page)).toEqual(['appearance', 'appearance'])
+    expect($workSettingsTrip.get()?.returnTo).toEqual({ pane: 'work' })
     endWorkSettingsTrip()
+  })
+
+  it('Work: on this Mac, its state is always shown and links to its one switch in Devices & Macs (S4)', () => {
+    $work.set({ view: 'ready' } as never)
+    window.atumMatrix = { ...window.atumMatrix, work: { openSettings: vi.fn(async () => {}) } } as unknown as MatrixUiBridge
+    view(<Harness initial="work" />)
+
+    const state = window.document.querySelector<HTMLElement>('[data-matrix-settings-work-state="on"]')!
+    expect(state.textContent).toContain(`${english.workOnThisMac}: ${english.workOn}`)
+    expect(screen.getByRole('button', { name: new RegExp(english.moreWork, 'u') }).textContent).toContain('All Work preferences')
+    fireEvent.click(state)
+    expect(heading()).toBe('Devices & Macs')
   })
 
   it('Work: off on this Mac points at Devices & Macs, where its switch is', () => {

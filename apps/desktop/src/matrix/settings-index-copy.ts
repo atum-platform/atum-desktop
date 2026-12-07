@@ -18,17 +18,29 @@ export interface SettingsIndexCopy {
   notificationPreferences: string
   assistants: string
   workPreferences: string
-  workPages: { chat: string; appearance: string; keybindings: string }
+  workPages: { chat: string; appearance: string; keybindings: string; providers: string }
+  /** "All Work preferences": Work's full, searchable page list. */
   moreWork: string
   moreWorkHelp: string
   workOff: string
   workOffHelp: string
+  /** Settings › Work (S4): Work's on/off state, always shown, linking to its one switch in Devices & Macs. */
+  workOnThisMac: string
+  workOn: string
+  workOnHelp: string
   /** Settings › Work (slice 4): Work's colors and text size follow App › Appearance; one link back to it. */
   workAppearance: string
   workAppearanceHelp: string
   /** The Work page's Back while a Work settings page is open from Settings (mockup st-11), and its accessible name. */
   workSettingsBack: string
   workSettingsBackAria: string
+  /**
+   * The host bar above Work's own pages (S2): "← {where Back goes}   Settings / Work / Work preferences". Back says the section it
+   * returns to, or just "Back" when it returns to a thread or a screen.
+   */
+  workFrameBack: string
+  workFrameBackAria(where: string): string
+  workFrameWhere: string
   workAbsent: string
   companySettings: string
   companySections: { people: string; workspace: string; ai: string; billing: string }
@@ -84,15 +96,21 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     notificationPreferences: 'Notification preferences',
     assistants: 'Assistants',
     workPreferences: 'Work preferences',
-    workPages: { chat: 'Threads & composer', appearance: 'Appearance details', keybindings: 'Shortcuts' },
-    moreWork: 'More Work settings',
-    moreWorkHelp: 'Open the full Work settings.',
+    workPages: { chat: 'Threads & composer', appearance: 'Appearance details', keybindings: 'Shortcuts', providers: 'Providers & models' },
+    moreWork: 'All Work preferences',
+    moreWorkHelp: 'Every Work page, with search.',
     workOff: 'Work is off on this Mac',
     workOffHelp: 'Turn it on in Devices & Macs.',
+    workOnThisMac: 'Work on this Mac',
+    workOn: 'On',
+    workOnHelp: 'Its switch is in Devices & Macs.',
     workAppearance: 'Colors and text size',
     workAppearanceHelp: 'Shared with Chat, in Appearance.',
     workSettingsBack: 'Work settings',
     workSettingsBackAria: 'Back to Work settings',
+    workFrameBack: 'Back',
+    workFrameBackAria: where => `Back to ${where}`,
+    workFrameWhere: 'You are in',
     workAbsent: 'Work isn’t on this Mac',
     companySettings: 'Company settings',
     companySections: { people: 'People', workspace: 'Workspace', ai: 'AI', billing: 'Billing' },
@@ -139,15 +157,21 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     notificationPreferences: 'Tùy chọn thông báo',
     assistants: 'Trợ lý',
     workPreferences: 'Tùy chọn Work',
-    workPages: { chat: 'Luồng & khung soạn', appearance: 'Chi tiết giao diện', keybindings: 'Phím tắt' },
-    moreWork: 'Thêm cài đặt Work',
-    moreWorkHelp: 'Mở toàn bộ cài đặt của Work.',
+    workPages: { chat: 'Luồng & khung soạn', appearance: 'Chi tiết giao diện', keybindings: 'Phím tắt', providers: 'Nhà cung cấp & mô hình' },
+    moreWork: 'Tất cả tùy chọn Work',
+    moreWorkHelp: 'Mọi trang của Work, có tìm kiếm.',
     workOff: 'Work đang tắt trên máy Mac này',
     workOffHelp: 'Bật lại trong Thiết bị & Mac.',
+    workOnThisMac: 'Work trên máy Mac này',
+    workOn: 'Bật',
+    workOnHelp: 'Công tắc nằm trong Thiết bị & Mac.',
     workAppearance: 'Màu sắc và cỡ chữ',
     workAppearanceHelp: 'Dùng chung với Chat, trong Giao diện.',
     workSettingsBack: 'Cài đặt Work',
     workSettingsBackAria: 'Quay lại Cài đặt Work',
+    workFrameBack: 'Quay lại',
+    workFrameBackAria: where => `Quay lại ${where}`,
+    workFrameWhere: 'Bạn đang ở',
     workAbsent: 'Máy Mac này chưa có Work',
     companySettings: 'Cài đặt công ty',
     companySections: { people: 'Thành viên', workspace: 'Không gian làm việc', ai: 'AI', billing: 'Thanh toán' },
@@ -193,16 +217,22 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     noMutedChats: 'ミュート中のチャットはありません',
     notificationPreferences: '通知の設定',
     assistants: 'アシスタント',
-    workPreferences: 'Work の設定',
-    workPages: { chat: 'スレッドと入力欄', appearance: '外観の詳細', keybindings: 'ショートカット' },
-    moreWork: 'Work のその他の設定',
-    moreWorkHelp: 'Work の設定をすべて開きます。',
+    workPreferences: 'Work の環境設定',
+    workPages: { chat: 'スレッドと入力欄', appearance: '外観の詳細', keybindings: 'ショートカット', providers: 'プロバイダとモデル' },
+    moreWork: 'Work の環境設定をすべて表示',
+    moreWorkHelp: 'Work のすべてのページを検索付きで開きます。',
     workOff: 'この Mac では Work がオフです',
     workOffHelp: '「デバイスと Mac」でオンにできます。',
+    workOnThisMac: 'この Mac の Work',
+    workOn: 'オン',
+    workOnHelp: 'スイッチは「デバイスと Mac」にあります。',
     workAppearance: '色と文字サイズ',
     workAppearanceHelp: 'チャットと共通です。「外観」で変更できます。',
     workSettingsBack: 'Work の設定',
     workSettingsBackAria: 'Work の設定に戻る',
+    workFrameBack: '戻る',
+    workFrameBackAria: where => `${where}に戻る`,
+    workFrameWhere: '現在の場所',
     workAbsent: 'この Mac には Work がありません',
     companySettings: '会社の設定',
     companySections: { people: 'メンバー', workspace: 'ワークスペース', ai: 'AI', billing: '支払い' },
@@ -249,15 +279,21 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     notificationPreferences: '通知偏好',
     assistants: '助手',
     workPreferences: 'Work 偏好',
-    workPages: { chat: '线程与输入框', appearance: '外观细节', keybindings: '快捷键' },
-    moreWork: '更多 Work 设置',
-    moreWorkHelp: '打开 Work 的全部设置。',
+    workPages: { chat: '线程与输入框', appearance: '外观细节', keybindings: '快捷键', providers: '提供方与模型' },
+    moreWork: '全部 Work 偏好',
+    moreWorkHelp: 'Work 的所有页面，可搜索。',
     workOff: '这台 Mac 上的 Work 已关闭',
     workOffHelp: '可在“设备与 Mac”中重新开启。',
+    workOnThisMac: '这台 Mac 上的 Work',
+    workOn: '已开启',
+    workOnHelp: '开关位于“设备与 Mac”。',
     workAppearance: '颜色和文字大小',
     workAppearanceHelp: '与聊天共用，可在“外观”中更改。',
     workSettingsBack: 'Work 设置',
     workSettingsBackAria: '返回 Work 设置',
+    workFrameBack: '返回',
+    workFrameBackAria: where => `返回${where}`,
+    workFrameWhere: '当前位置',
     workAbsent: '这台 Mac 上没有 Work',
     companySettings: '公司设置',
     companySections: { people: '成员', workspace: '工作区', ai: 'AI', billing: '账单' },
@@ -304,15 +340,21 @@ const copies: Record<Locale, SettingsIndexCopy> = {
     notificationPreferences: '通知偏好',
     assistants: '助理',
     workPreferences: 'Work 偏好',
-    workPages: { chat: '討論串與輸入框', appearance: '外觀細節', keybindings: '快速鍵' },
-    moreWork: '更多 Work 設定',
-    moreWorkHelp: '開啟 Work 的全部設定。',
+    workPages: { chat: '討論串與輸入框', appearance: '外觀細節', keybindings: '快速鍵', providers: '供應商與模型' },
+    moreWork: '全部 Work 偏好',
+    moreWorkHelp: 'Work 的所有頁面，可搜尋。',
     workOff: '這台 Mac 上的 Work 已關閉',
     workOffHelp: '可在「裝置與 Mac」中重新開啟。',
+    workOnThisMac: '這台 Mac 上的 Work',
+    workOn: '已開啟',
+    workOnHelp: '開關位於「裝置與 Mac」。',
     workAppearance: '顏色與文字大小',
     workAppearanceHelp: '與聊天共用，可在「外觀」中更改。',
     workSettingsBack: 'Work 設定',
     workSettingsBackAria: '返回 Work 設定',
+    workFrameBack: '返回',
+    workFrameBackAria: where => `返回${where}`,
+    workFrameWhere: '目前位置',
     workAbsent: '這台 Mac 上沒有 Work',
     companySettings: '公司設定',
     companySections: { people: '成員', workspace: '工作區', ai: 'AI', billing: '帳單' },

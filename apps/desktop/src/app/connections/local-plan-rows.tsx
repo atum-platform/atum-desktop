@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 
-import { setWorkActive } from '@/app/work/store'
+import { $workActive, setWorkActive } from '@/app/work/store'
 import { useI18n } from '@/i18n'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
+import { startWorkSettingsTrip } from '@/matrix/settings-requests'
 import { SettingsRow } from '@/matrix/settings-row'
 
 import type { MatrixWorkBridge } from '../../../shared/matrix-work'
@@ -107,9 +108,12 @@ export function LocalPlanRows({ bridge, manageLabel, onLeave }: LocalPlanRowsPro
                 disabled={busy !== undefined || (openRouter && state === undefined)}
                 onClick={() => {
                   if (!ready) {void runAuth(plan, 'setup'); return}
+                  // Manage opens T3's provider page for this Mac; Back returns to the AI plans rows (S3).
+                  const workBefore = $workActive.get()
                   onLeave?.()
                   setWorkActive(true)
-                  void bridge.localPlanAction?.(plan, 'manage').catch(() => undefined)
+                  const trip = startWorkSettingsTrip(workBefore, { pane: 'aiPlans' })
+                  void bridge.localPlanAction?.(plan, 'manage', trip).catch(() => undefined)
                 }}
                 type="button"
               >

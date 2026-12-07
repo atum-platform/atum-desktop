@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { ACCOUNT_PLAN_NAMES, connectionsCopy } from '@/app/connections/copy'
-import { openAccountConnect } from '@/app/connections/store'
+import { accountConnectOrigin, openAccountConnect } from '@/app/connections/store'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -155,8 +155,9 @@ export function SubscriptionConnectFlow({
             return
           }
 
+          const origin = accountConnectOrigin(null)
           onClose()
-          openAccountConnect(choice)
+          openAccountConnect(choice, 'connect', { origin })
         }}
         onOpenChange={next => {
           if (!next && !key) {
@@ -204,7 +205,7 @@ export function SubscriptionConnectDialog({
     disposed.current = false
 
     if (open && plan) {
-      openAccountConnect('codex')
+      openAccountConnect('codex', 'connect', { origin: accountConnectOrigin(null) })
       onClose()
     }
 

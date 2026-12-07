@@ -18,20 +18,30 @@ import type {
   WorkPetCatalog,
   WorkPetPublishInput,
   WorkPetView,
+  WorkSettingsCloseAnswer,
+  WorkSettingsInstance,
+  WorkSettingsOpenOptions,
   WorkSettingsPage,
+  WorkSettingsTripEnded,
   WorkSidebarSnapshot,
   WorkSurfaceModeSnapshot
 } from '../../../shared/matrix-work'
-import { parseWorkAccountConsentRecord, WORK_SETTINGS_PAGES, WORK_STARTUP_PLAN_WAIT_MS } from '../../../shared/matrix-work'
+import {
+  isWorkSettingsTripSerial,
+  parseWorkAccountConsentRecord,
+  WORK_SETTINGS_INSTANCES,
+  WORK_SETTINGS_PAGES,
+  WORK_STARTUP_PLAN_WAIT_MS
+} from '../../../shared/matrix-work'
 import type { WorkRelayApprovalTarget, WorkRelayEffort, WorkRelayPendingSelection, WorkRelayPlan, WorkRelaySelection } from '../../../shared/matrix-work-relay'
 import type { WorkLocalPlan, WorkLocalPlanAction, WorkLocalPlanAuthAction, WorkLocalPlanStates } from '../../../shared/work-local-plans'
 import type { OwnerViewPort } from '../session/pairing'
 import type { OpenOwnerView } from '../session/session'
-import type { WorkAccess, WorkSettingsRouting } from '../sidecar/host'
+import type { WorkAccess, WorkSettingsRouteOptions, WorkSettingsRouting } from '../sidecar/host'
 import type { WorkIncarnation } from '../sidecar/process'
 
 import { isWorkBootstrapV2Enabled, type WorkConsentClient } from './platform'
-import { projectWorkConsent, workPlanConnectPath } from './projection'
+import { projectWorkConsent, workPlanInstance } from './projection'
 
 /** The parts of one signed-in account's Work. Main builds them (lanes S, R, G) and hands them over. */
 export interface WorkSurfaceParts {
@@ -77,9 +87,13 @@ export interface WorkSurfaceOptions {
   openRelayApproval?(target: WorkRelayApprovalTarget): Promise<boolean>
   setSurfaceMode?(projectId: string, mode: 'work' | 'code'): Promise<void>
   /** Settings › Work in place: the entry the view was on, and whether T3's router took the page (no reload). */
-  routeSettings?(page: WorkSettingsPage): Promise<WorkSettingsRouting | null>
-  /** The Settings trip's Back: the view returns to that entry inside T3's history. */
+  routeSettings?(page: WorkSettingsPage, options: WorkSettingsRouteOptions): Promise<WorkSettingsRouting | null>
+  /** The legacy trip's Back (Work 0.1.31): the view returns to that entry inside T3's history. */
   returnToEntry?(entry: string): Promise<boolean>
+  /** S2 Back: the guest's own Settings dialog closes by its own rules, or declines. Null when the runtime has no such request. */
+  requestSettingsClose?(): Promise<WorkSettingsCloseAnswer | null>
+  /** A trip into Work's own pages ended (S2). The window restores itself only on `closed`. */
+  publishSettingsTripEnded?(event: WorkSettingsTripEnded): void
   createView(incarnation: WorkIncarnation, signal: AbortSignal, publishGuest: (guest: MatrixWorkGuest) => void): Promise<OwnerViewPort>
   publish(projection: MatrixWorkProjection | null): void
   /** Push invalidation to renderer when bootstrap, selection, plan status, or consent changes. */
@@ -114,6 +128,30 @@ const PROTONS: Record<WorkAccess, MatrixWorkProjection['protons']> = {
 
 type ViewPhase = 'idle' | 'starting' | 'ready' | 'unavailable'
 
+/** The one pending Desktop-originated Work page (Settings › Work rows, plan connect, local plan Manage), opened once the view is painted. */
+interface PendingSettings {
+  page: WorkSettingsPage
+  instance?: WorkSettingsInstance
+  trip?: number
+}
+
+/**
+ * A trip from the window into Work's own pages (S2, "Main owns the trip"). `pending` until the view first shows a Settings
+ * route after the page was dispatched; `open` while it does; `left` once the route went off with no close report yet.
+ * It ends `closed` (the guest's own finished close, in either order with the route change), `left` (the next route-on, a newer
+ * navigation, the view closing) or `cancelled` (account switch, Work off, a newer navigation while pending or open, or the
+ * window's rail leaving Work: `cancelSettingsTrip(serial)`). `entry` keeps the legacy Back (Work 0.1.31) working.
+ */
+interface SettingsTrip {
+  serial: number
+  /** The navigation request that carries this trip's page: cancelling the trip while it is pending invalidates it. */
+  request: number
+  state: 'pending' | 'open' | 'left'
+  dispatched: boolean
+  view?: OwnerViewPort
+  entry: string | null
+  closeReported: boolean
+}
 /**
  * One owner guest at a time, and its projection for the Matrix window.
  */
@@ -139,14 +177,14 @@ export class WorkSurface {
   private planAccessWrites = 0
   private consentChange: Promise<unknown> | undefined
   private navigationRequest = 0
-  /** T3’s own provider setup screen, opened once the view is painted. */
-  private pendingPath: string | undefined
-  /** Settings › Work: one of T3's own Settings pages, opened once the view is painted. */
-  private pendingSettings: WorkSettingsPage | undefined
-  /** The open Settings trip: the view it routed and the entry that view was on before its first page. */
-  private settingsTrip: { view: OwnerViewPort; entry: string | null } | undefined
+  /** One of T3's own Settings pages (provider setup included), opened once the view is painted. One record, one supersede rule. */
+  private pendingSettings: PendingSettings | undefined
+  /** The trip into Work's own pages the window started, if any (`SettingsTrip`). */
+  private settingsTrip: SettingsTrip | undefined
   /** The view shows one of Work's own Settings routes (its navigations say so). */
   private settingsRoute = false
+  /** How the live view leaves its Settings pages, once it has shown one (S2). */
+  private settingsExit: 'request' | 'legacy' | undefined
 
   constructor(private readonly options: WorkSurfaceOptions) {}
 
@@ -247,6 +285,7 @@ export class WorkSurface {
       ...(this.planStatusRevision ? { planStatusRevision: this.planStatusRevision } : {}),
       ...(parts.plansReady ? { plansReady: parts.plansReady() } : {}),
       ...(this.settingsRoute && this.view ? { settingsRoute: true as const } : {}),
+      ...(this.settingsExit && this.view ? { settingsExit: this.settingsExit } : {}),
       view: this.viewState(parts),
       protons: this.protons
     }
@@ -454,53 +493,71 @@ export class WorkSurface {
     return this.options.setSurfaceMode(projectId, mode)
   }
 
-  /** A newer provider or Settings action supersedes a still-preparing navigation. */
+  /**
+   * A newer provider or Settings action supersedes a still-preparing navigation, and ends the trip that was under way: a
+   * trip still pending or open is `cancelled`, one already off its pages is `left`.
+   */
   private beginNavigation(): number {
-    this.pendingPath = undefined
     this.pendingSettings = undefined
+    this.endSettingsTrip(this.settingsTrip?.state === 'left' ? 'left' : 'cancelled')
 
     return ++this.navigationRequest
   }
 
-  async openPlanConnect(plan: WorkRelayPlan = 'codex'): Promise<void> {
+  /** Plan connect: T3's provider screen for the plan's built-in instance, through the one pending settings record. */
+  async openPlanConnect(plan: WorkRelayPlan = 'codex', trip?: number): Promise<void> {
     const parts = this.parts
 
-    if (!parts?.enabled()) {
+    // Only ChatGPT ever had a cloud copy (S2 carry); Claude and Antigravity open their screen at once.
+    await this.navigateSettings('providers', { instance: workPlanInstance(plan), ...(trip === undefined ? {} : { trip }) },
+      plan === 'codex' && parts?.prepareChatGptConnect ? () => parts.prepareChatGptConnect!() : undefined)
+  }
+
+  /**
+   * Settings › Work: one of T3's own Settings pages, by name, in the one live view. The page and instance come from closed lists,
+   * so the renderer never names a URL. T3's router takes it in place, so the open thread stays loaded behind the page and no
+   * second view, sign-in or listener appears; a view that is not Atum's Work shell (an older runtime) loads the route instead,
+   * as before. With `trip`, the window has a way back: main tracks it (`SettingsTrip`) and reports how it ended.
+   */
+  async openSettingsPage(page: WorkSettingsPage, options: WorkSettingsOpenOptions = {}): Promise<void> {
+    await this.navigateSettings(page, options)
+  }
+
+  private async navigateSettings(page: WorkSettingsPage, options: WorkSettingsOpenOptions, prepare?: () => Promise<void>): Promise<void> {
+    const parts = this.parts
+    const { instance, trip } = options
+
+    if (!parts?.enabled() || !(WORK_SETTINGS_PAGES as readonly string[]).includes(page) ||
+      (instance !== undefined && (page !== 'providers' || !(WORK_SETTINGS_INSTANCES as readonly string[]).includes(instance))) ||
+      (trip !== undefined && !isWorkSettingsTripSerial(trip))) {
       return
     }
 
+    // A second page while a trip is under way in this view keeps that trip's first entry, so the legacy Back still returns
+    // to the thread the person left.
+    const previous = this.settingsTrip
+    const carried = previous && previous.state !== 'left' && previous.dispatched && previous.view === this.view ? previous.entry : null
     const request = this.beginNavigation()
-    // Only ChatGPT ever had a cloud copy (S2 carry); Claude and Antigravity open their screen at once.
-    if (plan === 'codex') {
-      await parts.prepareChatGptConnect?.()
+
+    if (trip !== undefined) {
+      this.settingsTrip = { serial: trip, request, state: 'pending', dispatched: false, entry: carried, closeReported: false }
+    }
+
+    if (prepare) {
+      try {
+        await prepare()
+      } catch (error) {
+        if (this.navigationRequest === request) {this.endSettingsTrip('cancelled')}
+
+        throw error
+      }
     }
 
     if (this.parts !== parts || !parts.enabled() || this.navigationRequest !== request) {
       return
     }
 
-    this.pendingPath = workPlanConnectPath(plan)
-
-    if (this.phase === 'ready') {
-      await this.followPendingPath()
-    }
-  }
-
-  /**
-   * Settings › Work: one of T3's own Settings pages, by name, in the one live view. The path is built from a closed
-   * list, so the renderer never names a URL. T3's router takes it in place, so the open thread stays loaded behind the
-   * page and no second view, sign-in or listener appears; a view that is not Atum's Work shell (an older runtime) loads
-   * the route instead, as before. The trip remembers the entry the view was on, so `leaveSettings` returns to it.
-   */
-  async openSettingsPage(page: WorkSettingsPage): Promise<void> {
-    const parts = this.parts
-
-    if (!parts?.enabled() || !(WORK_SETTINGS_PAGES as readonly string[]).includes(page)) {
-      return
-    }
-
-    this.beginNavigation()
-    this.pendingSettings = page
+    this.pendingSettings = { page, ...(instance ? { instance } : {}), ...(trip === undefined ? {} : { trip }) }
 
     if (this.phase === 'ready') {
       await this.followPendingSettings()
@@ -508,15 +565,15 @@ export class WorkSurface {
   }
 
   /**
-   * The Settings trip's Back. The view steps back to the entry it showed before the trip's first page (the thread, with
-   * its draft and scroll when T3 routed in place). False when no trip is open, the view changed, or T3's history no
-   * longer holds that entry; the trip ends either way.
+   * The legacy trip's Back (Work 0.1.31). The view steps back to the entry it showed before the trip's first page (the thread,
+   * with its draft and scroll when T3 routed in place). False when no trip is under way, the view changed, or T3's history no
+   * longer holds that entry; the trip ends either way, with no event (the window has already restored itself).
    */
   async leaveSettings(): Promise<boolean> {
     const trip = this.settingsTrip
     this.settingsTrip = undefined
 
-    if (!trip?.entry || trip.view !== this.view || this.phase !== 'ready' || !this.options.returnToEntry) {
+    if (!trip?.entry || trip.state === 'left' || !trip.dispatched || trip.view !== this.view || this.phase !== 'ready' || !this.options.returnToEntry) {
       return false
     }
 
@@ -529,18 +586,108 @@ export class WorkSurface {
     }
   }
 
-  /** The view's own navigations: on one of its Settings routes, off them, or gone (null). Off ends the trip. */
+  /**
+   * S2 Back: a request to the guest's own Settings dialog, never a navigation. It saves a typed field and closes, or declines
+   * while a layer above it is open. `absent` when no dialog is mounted, no view is owned or the runtime has no such request.
+   */
+  async closeSettings(): Promise<WorkSettingsCloseAnswer> {
+    if (this.phase !== 'ready' || !this.view || !this.options.requestSettingsClose) {
+      return 'absent'
+    }
+
+    try {
+      return (await this.options.requestSettingsClose()) ?? 'absent'
+    } catch {
+      this.options.log?.('[work-surface] settings_close_failed')
+
+      return 'absent'
+    }
+  }
+
+  /**
+   * The window's rail left Work mid-trip (the guest stays mounted behind it): the trip with this serial ends `cancelled`, so a
+   * later return to Work and Back does not reopen the old Settings section. A stale serial changes nothing. A trip still
+   * pending also takes its navigation with it: the queued page is dropped and the request is invalidated, so a ChatGPT
+   * preparation (or a route) still in flight finishes as a no-op instead of opening Providers after all.
+   */
+  cancelSettingsTrip(serial: number): boolean {
+    const trip = this.settingsTrip
+
+    if (!trip || trip.serial !== serial) {
+      return false
+    }
+
+    if (trip.state === 'pending') {
+      if (this.pendingSettings?.trip === serial) {this.pendingSettings = undefined}
+
+      if (this.navigationRequest === trip.request) {++this.navigationRequest}
+    }
+
+    this.endSettingsTrip('cancelled')
+
+    return true
+  }
+
+  /** The view's own navigations: on one of its Settings routes, off them, or gone (null). */
   settingsRouteChanged(onSettings: boolean | null): void {
     const next = onSettings === true
+    const trip = this.settingsTrip
 
-    if (!next) {
-      this.settingsTrip = undefined
+    if (trip && onSettings !== null) {
+      if (next) {
+        if (trip.state === 'pending' && trip.dispatched) {
+          trip.state = 'open'
+        } else if (trip.state === 'left') {
+          // A later visit to Work's pages cannot restore an old trip.
+          this.endSettingsTrip('left')
+        }
+      } else if (trip.state === 'open') {
+        if (trip.closeReported) {
+          this.endSettingsTrip('closed')
+        } else {
+          trip.state = 'left'
+        }
+      }
     }
 
     if (next !== this.settingsRoute) {
       this.settingsRoute = next
       this.publish()
     }
+  }
+
+  /** The guest reported a finished, intentional close of its Settings dialog (the host checked the sender). Either order with the route change. */
+  settingsClosed(): void {
+    const trip = this.settingsTrip
+
+    if (!trip || trip.view !== this.view) {
+      return
+    }
+
+    if (trip.state === 'left') {
+      this.endSettingsTrip('closed')
+    } else if (trip.state === 'open') {
+      trip.closeReported = true
+    }
+  }
+
+  /** How the live view leaves its Settings pages (the host reads it once per view). */
+  settingsExitChanged(exit: 'request' | 'legacy'): void {
+    if (this.view && exit !== this.settingsExit) {
+      this.settingsExit = exit
+      this.publish()
+    }
+  }
+
+  private endSettingsTrip(outcome: WorkSettingsTripEnded['outcome']): void {
+    const trip = this.settingsTrip
+
+    if (!trip) {
+      return
+    }
+
+    this.settingsTrip = undefined
+    this.options.publishSettingsTripEnded?.({ serial: trip.serial, outcome })
   }
 
   /** The account's connections. Null while no account's Work is attached here (nothing to read with). */
@@ -566,13 +713,11 @@ export class WorkSurface {
     return this.parts === parts ? states ?? {} : {}
   }
 
-  async localPlanAction(plan: WorkLocalPlan, action: WorkLocalPlanAction): Promise<string | void> {
+  async localPlanAction(plan: WorkLocalPlan, action: WorkLocalPlanAction, trip?: number): Promise<string | void> {
     const parts = this.parts
 
     if (action === 'manage') {
-      this.beginNavigation()
-      this.pendingPath = `/settings/providers?instanceId=${plan}`
-      if (this.phase === 'ready') {await this.followPendingPath()}
+      await this.navigateSettings('providers', { instance: plan, ...(trip === undefined ? {} : { trip }) })
 
       return
     }
@@ -812,19 +957,27 @@ export class WorkSurface {
 
   private async followPendingSettings(): Promise<void> {
     const request = this.navigationRequest
-    const page = this.pendingSettings
+    const pending = this.pendingSettings
     const port = this.view
 
-    if (!page || !port) {
+    if (!pending || !port) {
       return
     }
 
     this.pendingSettings = undefined
 
+    const trip = pending.trip !== undefined && this.settingsTrip?.serial === pending.trip ? this.settingsTrip : undefined
+
+    // Dispatched before the call: the view's own navigation can reach main before the script's answer does.
+    if (trip) {
+      trip.dispatched = true
+      trip.view = port
+    }
+
     let routing: WorkSettingsRouting | null = null
 
     try {
-      routing = (await this.options.routeSettings?.(page)) ?? null
+      routing = (await this.options.routeSettings?.(pending.page, { machine: 'local', ...(pending.instance ? { instance: pending.instance } : {}) })) ?? null
     } catch {
       this.options.log?.('[work-surface] settings_route_failed')
     }
@@ -833,37 +986,24 @@ export class WorkSurface {
       return
     }
 
-    // A second page in the same trip keeps the first entry, so Back still returns to the thread the trip left.
-    if (this.settingsTrip?.view !== port) {
-      this.settingsTrip = { view: port, entry: routing?.entry ?? null }
+    if (trip && this.settingsTrip === trip) {
+      trip.entry ??= routing?.entry ?? null
+
+      // Routed onto a page while the view already showed a Settings route (or onto the same page, with no new navigation).
+      if (routing?.routed && trip.state === 'pending' && this.settingsRoute) {trip.state = 'open'}
     }
 
     if (routing?.routed) {
       return
     }
 
+    // Work 0.1.31 with a provider instance, or a view that could not be routed: a fresh document, which has no earlier
+    // machine to inherit, so the page resolves to this Mac.
     try {
-      await port.load(`${new URL(port.currentUrl()).origin}/settings/${page}`)
+      const search = pending.instance ? `?instanceId=${pending.instance}` : ''
+      await port.load(`${new URL(port.currentUrl()).origin}/settings/${pending.page}${search}`)
     } catch {
-      this.options.log?.('[work-surface] settings_open_failed')
-    }
-  }
-
-  private async followPendingPath(): Promise<void> {
-    const path = this.pendingPath
-    const port = this.view
-
-    if (!path || !port) {
-      return
-    }
-
-    this.pendingPath = undefined
-
-    try {
-      const origin = new URL(port.currentUrl()).origin
-      await port.load(`${origin}${path}`)
-    } catch {
-      this.options.log?.('[work-surface] plan_connect_open_failed')
+      this.options.log?.(pending.page === 'providers' && pending.instance ? '[work-surface] plan_connect_open_failed' : '[work-surface] settings_open_failed')
     }
   }
 
@@ -995,7 +1135,6 @@ export class WorkSurface {
     this.options.log?.(`[atum-work] startup phase=view-ready ms=${Date.now() - startedAt} at=${Date.now()}`)
     this.publish()
     void this.refreshProtons().then(() => {if (generation === this.generation) {this.publish()}})
-    await this.followPendingPath()
     await this.followPendingSettings()
   }
 
@@ -1020,8 +1159,13 @@ export class WorkSurface {
     this.view = undefined
     this.pairedView = undefined
     this.guest = undefined
-    this.settingsTrip = undefined
+    // A trip routed into this view ends with it; one still waiting for a view keeps waiting.
+    const trip = this.settingsTrip
+
+    if (trip && (trip.state !== 'pending' || trip.dispatched)) {this.endSettingsTrip(trip.state === 'left' ? 'left' : 'cancelled')}
+
     this.settingsRoute = false
+    this.settingsExit = undefined
     this.openingGuest?.abort()
     this.openingGuest = undefined
     this.opening = undefined

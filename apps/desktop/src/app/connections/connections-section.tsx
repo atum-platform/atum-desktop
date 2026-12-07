@@ -6,6 +6,7 @@ import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { Home, Messages } from '@/lib/icons'
 import { ProviderMark } from '@/matrix/model-picker-provider-mark'
+import { startWorkSettingsTrip } from '@/matrix/settings-requests'
 import { SettingsRow, SettingsSection, SettingsStatus } from '@/matrix/settings-row'
 import {
   SubscriptionConnectDialog,
@@ -32,6 +33,7 @@ import { LocalPlanRows } from './local-plan-rows'
 import {
   $accountConnections,
   $accountConnectProgress,
+  accountConnectOrigin,
   type ConnectionsBridge,
   openAccountConnect,
   pauseWorkPlanConsent,
@@ -182,10 +184,15 @@ export function AccountSubscriptionsSection({
     requestFirstRunRepick()
   }
 
+  // Manage opens T3's provider page for this Mac; Back returns to these rows (S3). The origin is read before the sheet closes.
   const manage = (row: AccountPlanRow) => {
+    if (!bridge) {return}
+
+    const origin = accountConnectOrigin('aiPlans')
     onLeave?.()
     setWorkActive(true)
-    void bridge?.openPlanConnect(row.plan).catch(() => undefined)
+    const trip = startWorkSettingsTrip(origin.workBefore, origin.returnTo)
+    void bridge.openPlanConnect(row.plan, trip).catch(() => undefined)
   }
 
   return (
@@ -208,7 +215,7 @@ export function AccountSubscriptionsSection({
                 className="ak-btn ak-btn--sm"
                 data-atum-connection-action="connect"
                 disabled={use === 'signing_in'}
-                onClick={() => openAccountConnect(row.plan)}
+                onClick={() => openAccountConnect(row.plan, 'connect', { origin: accountConnectOrigin('aiPlans') })}
                 type="button"
               >
                 {copy.connect}
