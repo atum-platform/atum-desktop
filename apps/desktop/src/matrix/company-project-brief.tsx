@@ -20,6 +20,7 @@ import {
   type CompanyProjectBrainEvidenceItem,
   type CompanyProjectBrainV4
 } from './company-desktop-adapter'
+import { TEAM_SPACE_DETAIL_PANE_CLASS } from './team-space/detail-pane'
 
 export interface CompanyProjectBriefProps {
   companyId: string
@@ -202,7 +203,7 @@ export function CompanyProjectBrief({
   return (
     <aside
       aria-label={copy.projectBrief}
-      className="absolute inset-y-0 end-0 z-20 flex flex-col"
+      className={TEAM_SPACE_DETAIL_PANE_CLASS}
       data-company-project-brief
       {...ATUM_RIGHT_CARD}
     >

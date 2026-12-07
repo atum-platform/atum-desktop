@@ -16,6 +16,7 @@ import {
   type CompanyWalletV2
 } from './company-desktop-adapter'
 import { CompanyWalletFund } from './company-wallet-fund'
+import { TEAM_SPACE_DETAIL_PANE_CLASS } from './team-space/detail-pane'
 
 const MICRO_PROTONS = 1_000_000
 
@@ -225,7 +226,7 @@ export function CompanyWalletPanel({ companyId, initialWallet, onClose, onWallet
   return (
     <aside
       aria-label={copy.wallet}
-      className="absolute inset-y-0 end-0 z-20 flex flex-col"
+      className={TEAM_SPACE_DETAIL_PANE_CLASS}
       data-company-wallet
       {...ATUM_RIGHT_CARD}
     >
@@ -346,7 +347,7 @@ export function CompanyWalletDrawer({
   return (
     <aside
       aria-label={copy.wallet}
-      className="absolute inset-y-0 end-0 z-20 flex flex-col"
+      className={TEAM_SPACE_DETAIL_PANE_CLASS}
       data-company-wallet
       {...ATUM_RIGHT_CARD}
     >
