@@ -537,6 +537,7 @@ import {
 } from './cloud-model-choice'
 import { matrixSharedCodexHere } from './codex-accounts'
 import { openMatrixCompanyBoardAttachment } from './company-board-attachment'
+import { handleTeamSpaceBoardWaveA } from './company-board-wave-a'
 import { CompanyConversationConfirmations } from './company-conversation-confirmations'
 import { readCompanyChannelDirectory } from './company-directory'
 import { resolveCompanyFileAuthorityV2 } from './company-file-authority-v2'
@@ -22485,6 +22486,7 @@ async function start() {
         companySearch?: unknown
         companySearchOpen?: unknown
         companyScheduled?: unknown
+        companyBoardWaveA?: unknown
         companyDesktop?: unknown
         aliasRequest?: unknown
         mxids?: unknown
@@ -22782,6 +22784,18 @@ async function start() {
             await account.company({ action: 'conversations', companyId }, AbortSignal.timeout(15_000)) as CompanyConversationDirectory15Response
           ),
           call: (companyId: string, route: TeamSpaceWave2Route) => account.teamSpaceWave2(companyId, route, AbortSignal.timeout(15_000))
+        })
+      }
+
+      if (request?.kind === 'company-board-wave-a') {
+        return handleTeamSpaceBoardWaveA(request.companyBoardWaveA, {
+          event,
+          ui: ui?.webContents,
+          uiUrl: UI_URL,
+          enabled: config.companyWorkspace === true,
+          closing,
+          available: () => Boolean(state.identity && account.appScope()),
+          call: (companyId, command) => account.teamSpaceBoardWaveA(companyId, command, AbortSignal.timeout(15_000))
         })
       }
 

@@ -30,6 +30,7 @@ import {
   playgroundCommerceOptions,
   playgroundHistory
 } from './store-fixtures'
+import { PlaygroundTeamspaceBoard } from './teamspace-board-fixtures'
 import { PlaygroundWorkGoogleWrite } from './work-google-write-gallery'
 
 export const PLAYGROUND_VIEWS = [
@@ -63,7 +64,9 @@ export const PLAYGROUND_VIEWS = [
   'loaders',
   'crash',
   'crash-legacy',
-  'pet-chat'
+  'pet-chat',
+  'teamspace-board',
+  'teamspace-board-off'
 ] as const
 export type PlaygroundView = (typeof PLAYGROUND_VIEWS)[number]
 
@@ -217,6 +220,10 @@ function PlaygroundWorkSettings() {
  * scenarios stay in PLAYGROUND_SCENARIOS.
  */
 export function PlaygroundGallery({ view }: { view: PlaygroundView }) {
+  if (view === 'teamspace-board' || view === 'teamspace-board-off') {
+    return <PlaygroundTeamspaceBoard off={view === 'teamspace-board-off'} />
+  }
+
   if (view === 'pet-chat') {
     return <PlaygroundPetChat />
   }
