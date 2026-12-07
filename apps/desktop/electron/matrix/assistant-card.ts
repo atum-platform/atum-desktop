@@ -49,6 +49,8 @@ export interface MatrixAssistantCardsOptions {
     snapshot: MatrixAgentDefinitionSnapshot,
     previous: MatrixAgentDefinitionSnapshot
   ): void
+  /** Card opened for an owned assistant: trigger deferred hydration (e.g. >64 model bootstrap). */
+  opened?(principal: string): void
   timeoutMs?: number
 }
 
@@ -102,6 +104,8 @@ export class MatrixAssistantCards {
     if (!agent) {
       return { ok: false, error: 'missing' }
     }
+
+    this.options.opened?.(agent.principal)
 
     try {
       return { ok: true, card: this.card(agent, await this.options.read(agent.assistantId, this.signal(signal))) }

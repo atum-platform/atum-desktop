@@ -45,8 +45,6 @@ export type MatrixModelDestinationsProfile =
   | typeof MATRIX_MODEL_DESTINATIONS_PROFILE
   | typeof MATRIX_MODEL_DESTINATIONS_PROFILE_14
   | typeof MATRIX_MODEL_DESTINATIONS_PROFILE_15
-/** How often an open app re-reads the snapshot; another device may have changed a choice. */
-export const MATRIX_MODEL_DESTINATIONS_REFRESH_MS = 60_000
 /** A destination choice is not on a person's critical path: a failure leaves the row where it was. */
 const MATRIX_MODEL_DESTINATIONS_TIMEOUT_MS = 15_000
 const MAX_RESPONSE_BYTES = 256 * 1024
@@ -780,14 +778,11 @@ export interface MatrixModelDestinationsOptions {
   here(agentPrincipal: string): 'cloud' | 'mac'
   thisDevice(): string | undefined
   changed(): void
-  now?(): number
 }
 
 interface Entry {
   snapshot?: MatrixModelDestinationSnapshot
   view?: MatrixModelDestinationsView
-  refreshedAt: number
-  refreshing: boolean
 }
 
 function sameScope(left: MatrixModelDestinationsScope | null, right: MatrixModelDestinationsScope | null): boolean {
@@ -810,14 +805,24 @@ export async function writeMatrixCloudAtumChoice(
       write(agentPrincipal: string, model: MatrixModelId | MatrixShelfModelId, effort?: MatrixManagedEffort): Promise<boolean>
       reload(agentPrincipal: string): Promise<void>
     }
+    /** Consolidated post-write refresh (invalidate + bootstrap), replacing legacy per-agent reload. */
+    refresh?(agentPrincipal: string): Promise<void>
     /** Selected level validated against the offer, or the shelf default. */
     effort?: MatrixManagedEffort
   }
 ): Promise<boolean> {
-  const { destinations, legacy, effort } = options
+  const { destinations, legacy, refresh, effort } = options
 
   if (!destinations) {
-    return legacy ? (effort ? legacy.write(agentPrincipal, model, effort) : legacy.write(agentPrincipal, model)) : false
+    const applied = legacy
+      ? await (effort ? legacy.write(agentPrincipal, model, effort) : legacy.write(agentPrincipal, model))
+      : false
+
+    if (applied && refresh) {
+      await refresh(agentPrincipal).catch(() => undefined)
+    }
+
+    return applied
   }
 
   // The first read (when nothing is cached yet) happens inside write(), under the same
@@ -828,7 +833,7 @@ export async function writeMatrixCloudAtumChoice(
   ).catch(() => false)
 
   if (applied) {
-    await legacy?.reload(agentPrincipal).catch(() => undefined)
+    await (refresh ? refresh(agentPrincipal) : legacy?.reload(agentPrincipal))?.catch(() => undefined)
   }
 
   return applied
@@ -933,7 +938,11 @@ export class MatrixModelDestinations {
   }
 
   /** Adopt one snapshot delivered by the consolidated `GET /agents/model-bootstrap` response. */
-  async adoptBootstrapSnapshot(agentPrincipal: string, raw: unknown): Promise<boolean> {
+  async adoptBootstrapSnapshot(
+    agentPrincipal: string,
+    raw: unknown,
+    options?: { notify?: boolean }
+  ): Promise<boolean> {
     const current = this.scopeCurrent()
     const writesAtStart = this.writes.get(agentPrincipal) ?? 0
     const superseded = () => !current() || (this.writes.get(agentPrincipal) ?? 0) !== writesAtStart
@@ -955,46 +964,13 @@ export class MatrixModelDestinations {
       return false
     }
 
-    const now = this.options.now?.() ?? Date.now()
-    this.entries.set(agentPrincipal, { snapshot, view, refreshedAt: now, refreshing: false })
-    this.options.changed()
+    this.entries.set(agentPrincipal, { snapshot, view })
+
+    if (options?.notify !== false) {
+      this.options.changed()
+    }
 
     return true
-  }
-
-  /** Read the snapshot now if it is stale; never throws and never blocks a publish. */
-  refresh(agentPrincipal: string): void {
-    if (!this.options.scope()) {
-      return
-    }
-
-    const now = this.options.now?.() ?? Date.now()
-    const entry = this.entries.get(agentPrincipal)
-
-    if (entry?.refreshing || (entry && now - entry.refreshedAt < MATRIX_MODEL_DESTINATIONS_REFRESH_MS)) {
-      return
-    }
-
-    this.entries.set(agentPrincipal, {
-      ...(entry?.snapshot ? { snapshot: entry.snapshot } : {}),
-      ...(entry?.view ? { view: entry.view } : {}),
-      refreshedAt: now,
-      refreshing: true
-    })
-
-    const currentScope = this.scopeCurrent()
-
-    void this.read(agentPrincipal).finally(() => {
-      if (!currentScope()) {
-        return
-      }
-
-      const current = this.entries.get(agentPrincipal)
-
-      if (current) {
-        this.entries.set(agentPrincipal, { ...current, refreshing: false })
-      }
-    })
   }
 
   /** A forced read (the card opening, or after the composer wrote the cloud choice). */
@@ -1012,10 +988,6 @@ export class MatrixModelDestinations {
         AbortSignal.timeout(MATRIX_MODEL_DESTINATIONS_TIMEOUT_MS)
       )
     } catch {
-      if (!superseded()) {
-        this.fallback(agentPrincipal)
-      }
-
       return this.view(agentPrincipal)
     }
 
@@ -1027,8 +999,6 @@ export class MatrixModelDestinations {
       response.status === 200 ? parseMatrixModelDestinationSnapshot(response.value, agentPrincipal) : undefined
 
     if (!snapshot) {
-      this.fallback(agentPrincipal)
-
       return this.view(agentPrincipal)
     }
 
@@ -1040,7 +1010,7 @@ export class MatrixModelDestinations {
       return this.view(agentPrincipal)
     }
 
-    this.entries.set(agentPrincipal, { snapshot, view, refreshedAt: Date.now(), refreshing: false })
+    this.entries.set(agentPrincipal, { snapshot, view })
     this.options.changed()
 
     return view
@@ -1116,11 +1086,7 @@ export class MatrixModelDestinations {
           body
         )
       } catch {
-        // A transport failure changed nothing; the next read settles what the server holds.
-        if (current()) {
-          this.fallback(agentPrincipal)
-        }
-
+        // A transport failure changed nothing; keep the last known view until the next bootstrap read.
         return false
       }
 
@@ -1203,7 +1169,7 @@ export class MatrixModelDestinations {
     }
 
     this.writes.set(agentPrincipal, (this.writes.get(agentPrincipal) ?? 0) + 1)
-    this.entries.set(agentPrincipal, { snapshot: next, view, refreshedAt: Date.now(), refreshing: false })
+    this.entries.set(agentPrincipal, { snapshot: next, view })
     this.options.changed()
 
     return true
@@ -1227,20 +1193,5 @@ export class MatrixModelDestinations {
       here: this.options.here(agentPrincipal),
       ...(this.options.thisDevice() ? { thisDevice: this.options.thisDevice() } : {})
     })
-  }
-
-  /** No snapshot this minute (the flag is off, the route is absent, a read failed). */
-  private fallback(agentPrincipal: string): void {
-    if (!sameScope(this.owner, this.options.scope())) {
-      return
-    }
-
-    const previous = this.entries.get(agentPrincipal)
-
-    this.entries.set(agentPrincipal, { refreshedAt: Date.now(), refreshing: false })
-
-    if (previous?.view) {
-      this.options.changed()
-    }
   }
 }
