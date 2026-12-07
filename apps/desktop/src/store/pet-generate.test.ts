@@ -306,27 +306,50 @@ describe('the pet-generate store on the spec path', () => {
         work: { readPet, writePet, publishGeneratedPet }
       } as unknown as typeof window.atumMatrix
       store.$petGenInput.set('Spicy voxel pup')
-      store.$petGenPreview.set({ enabled: true, slug: 'pepper', displayName: 'Pepper', spritesheetBase64: 'AA==' })
-      store.$petGenStatus.set('preview')
+      store.$petGenPrompt.set('Spicy voxel pup')
+      store.$petGenToken.set('draft-token-pepper')
+      store.$petGenDrafts.set([{ index: 0, kind: 'voxel', imageBase64: 'AA==' } as never])
+      store.$petGenSelected.set(0)
+      store.$petGenStatus.set('ready')
 
-      const request = vi.fn(async (method: string) => {
+      let recordedHatchOperationId: string | null = null
+      const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+        if (method === 'pet.hatch') {
+          recordedHatchOperationId = String(params?.opId || params?.token || '').trim()
+
+          return {
+            ok: true,
+            slug: 'pepper',
+            displayName: 'Pepper',
+            pet: { enabled: true, slug: 'pepper', displayName: 'Pepper', spritesheetBase64: 'AA==' }
+          }
+        }
+
         if (method === 'pet.export_bundle') {
+          if (!recordedHatchOperationId || params?.operationId !== recordedHatchOperationId) {
+            throw new Error('pet bundle unavailable')
+          }
+
           return { ok: true, bundle: exportedBundle }
         }
 
         return { ok: true }
       })
 
+      const hatched = await store.hatchSelected(request as never, { name: 'Pepper' })
+      expect(hatched).toBe(true)
+      expect(recordedHatchOperationId).toMatch(/^[0-9a-f-]{36}$/i)
+
       const outcome = await store.adoptHatched(request as never, 'Pepper')
 
       expect(outcome).toEqual({ ok: true, slug: publishedPetId, displayName: 'Pepper' })
       expect(request).toHaveBeenCalledWith(
         'pet.export_bundle',
-        expect.objectContaining({ slug: 'pepper', operationId: expect.any(String) }),
+        { slug: 'pepper', operationId: recordedHatchOperationId },
         30_000
       )
       expect(publishGeneratedPet).toHaveBeenCalledWith({
-        operationId: expect.any(String),
+        operationId: recordedHatchOperationId,
         displayName: 'Pepper',
         description: 'Spicy voxel pup',
         bundle: exportedBundle
@@ -337,6 +360,7 @@ describe('the pet-generate store on the spec path', () => {
 
       // Failure path: if publication fails (e.g. missing hatch credit or offline), fails honestly with visible error and NEVER submits petdex or pet.select.
       publishGeneratedPet.mockRejectedValueOnce(new Error('matrix_pet_hatch_credit_required'))
+      store.$petGenOperationId.set(recordedHatchOperationId)
       store.$petGenPreview.set({ enabled: true, slug: 'pepper', displayName: 'Pepper', spritesheetBase64: 'AA==' })
       store.$petGenStatus.set('preview')
 

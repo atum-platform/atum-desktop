@@ -230,6 +230,8 @@ export function closePetGenerate(): void {
 }
 
 export const $petGenToken = atom<string | null>(null)
+/** Operation ID passed to `pet.hatch` and recorded in `spec.json` for `pet.export_bundle` + personal pet publish. */
+export const $petGenOperationId = atom<string | null>(null)
 /** Prompt that produced the current draft token; hatch uses this for consistency. */
 export const $petGenPrompt = atom<string>('')
 export const $petGenDrafts = atom<PetDraft[]>([])
@@ -266,6 +268,7 @@ export function resetPetGen(): void {
   $petGenStage.set(null)
   $petGenError.set(null)
   $petGenToken.set(null)
+  $petGenOperationId.set(null)
   $petGenPrompt.set('')
   $petGenDrafts.set([])
   $petGenSelected.set(null)
@@ -581,6 +584,7 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
   // mid-generation leaves pet.generate releasing that token, which would race
   // the arm. The draft token still locates the staged image server-side.
   const cancelToken = crypto.randomUUID()
+  const opId = crypto.randomUUID()
   const hatchRunId = hatch.begin()
   const controller = new AbortController()
   hatch.arm(() => {
@@ -635,6 +639,7 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
       'pet.hatch',
       {
         token,
+        opId,
         cancelToken,
         index,
         name,
@@ -662,6 +667,7 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
       throw new Error('hatch produced no preview')
     }
 
+    $petGenOperationId.set(opId)
     $petGenPreview.set({ ...result.pet, enabled: true })
     $petGenStatus.set('preview')
     notifyPetGenDone('Your pet hatched', 'Reopen to name and adopt it.', 'success')
@@ -753,7 +759,12 @@ export async function adoptHatched(request: GatewayRequest, name?: string): Prom
         throw new Error('Could not publish the generated pet to Work.')
       }
 
-      const operationId = crypto.randomUUID()
+      const operationId = $petGenOperationId.get() || $petGenToken.get()
+
+      if (!operationId) {
+        throw new Error('Could not export the generated pet for Work.')
+      }
+
       const exported = await request<{ ok?: boolean; bundle?: unknown }>(
         'pet.export_bundle',
         { slug: adoptSlug, operationId },
