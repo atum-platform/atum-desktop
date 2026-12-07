@@ -5574,16 +5574,41 @@ function mergeHumanNonReadySnapshot(
     }
   }
 
-  const hasGoodState = current.rooms.length > 0 || current.roomId !== null || current.messages.length > 0
+  const departed = new Set(humanSnapshot.departedRoomIds ?? [])
+  const redactedSet = new Set(humanSnapshot.redactedEventIds ?? [])
+  const survivingCurrentRooms = current.rooms.filter(room => !departed.has(room.id))
+  const currentRoomSurvives = Boolean(current.roomId && !departed.has(current.roomId))
+  const survivingCurrentMessages = currentRoomSurvives
+    ? current.messages.filter(message => !redactedSet.has(message.id))
+    : []
+  const hasGoodState =
+    survivingCurrentRooms.length > 0 || currentRoomSurvives || survivingCurrentMessages.length > 0
 
   if (incoming.state === 'ready') {
-    if (!incoming.cacheOnly || !sameIdentity || !hasGoodState) {
+    if (!incoming.cacheOnly) {
       return humanSnapshot
     }
 
+    // Empty cache-only snapshot before live sync must stay 'connecting' (even on cold launch
+    // when `!hasGoodState`) so the saved disk roster stays visible until live sync finishes.
     if (humanSnapshot.rooms.length === 0) {
+      if (sameIdentity && hasGoodState) {
+        return {
+          ...current,
+          state: 'connecting',
+          identity: hostIdentity,
+          rooms: survivingCurrentRooms,
+          roomId: currentRoomSurvives ? current.roomId : null,
+          destination: currentRoomSurvives ? current.destination : null,
+          messages: survivingCurrentMessages,
+          members: currentRoomSurvives ? current.members : [],
+          presence: undefined,
+          error: incoming.error
+        }
+      }
+
       return {
-        ...current,
+        ...humanSnapshot,
         state: 'connecting',
         identity: hostIdentity,
         presence: undefined,
@@ -5591,21 +5616,30 @@ function mergeHumanNonReadySnapshot(
       }
     }
 
+    if (!sameIdentity || !hasGoodState) {
+      return humanSnapshot
+    }
+
     const incomingIds = new Set(humanSnapshot.rooms.map(room => room.id))
-    const mergedRooms = [...humanSnapshot.rooms, ...current.rooms.filter(room => !incomingIds.has(room.id))]
-    const preservedRoomId = humanSnapshot.roomId ?? current.roomId
-    const sameRoom = preservedRoomId !== null && preservedRoomId === current.roomId
+    const mergedRooms = [...humanSnapshot.rooms, ...survivingCurrentRooms.filter(room => !incomingIds.has(room.id))]
+
+    // Only carry prior selection/messages on the initial transition into cacheOnly (when the new
+    // host hasn't restored selection yet and the room was not departed). Once the SDK is already
+    // emitting cacheOnly frames (`current.cacheOnly`) or explicitly projects a `roomId`, trust
+    // the SDK's own `roomId` and `messages` (never re-exposing redacted edits or cleared rooms).
+    const initialBootstrapCarry = !current.cacheOnly && humanSnapshot.roomId === null && currentRoomSurvives
+    const preservedRoomId = initialBootstrapCarry ? current.roomId : humanSnapshot.roomId
+    const preservedMessages = initialBootstrapCarry ? survivingCurrentMessages : humanSnapshot.messages
+    const preservedMembers = initialBootstrapCarry ? current.members : humanSnapshot.members
 
     return {
       ...humanSnapshot,
       identity: hostIdentity,
       rooms: mergedRooms,
       roomId: preservedRoomId,
-      destination: humanSnapshot.destination ?? current.destination,
-      messages:
-        humanSnapshot.messages.length > 0 ? humanSnapshot.messages : sameRoom ? current.messages : humanSnapshot.messages,
-      members:
-        humanSnapshot.members?.length ? humanSnapshot.members : sameRoom ? current.members : humanSnapshot.members
+      destination: initialBootstrapCarry ? (humanSnapshot.destination ?? current.destination) : humanSnapshot.destination,
+      messages: preservedMessages,
+      members: preservedMembers
     }
   }
 
@@ -5643,24 +5677,27 @@ function mergeHumanNonReadySnapshot(
       ...current,
       state: humanSnapshot.state,
       identity: hostIdentity,
+      rooms: survivingCurrentRooms,
+      roomId: currentRoomSurvives ? current.roomId : null,
+      destination: currentRoomSurvives ? current.destination : null,
+      messages: survivingCurrentMessages,
+      members: currentRoomSurvives ? current.members : [],
       presence: undefined,
       error: incoming.error
     }
   }
 
-  const preservedRoomId = humanSnapshot.roomId ?? current.roomId
-  const sameRoom = preservedRoomId !== null && preservedRoomId === current.roomId
+  const preservedRoomId = humanSnapshot.roomId ?? (currentRoomSurvives ? current.roomId : null)
+  const carryDisconnectedMessages = humanSnapshot.roomId === null && currentRoomSurvives
 
   return {
     ...humanSnapshot,
     identity: hostIdentity,
     presence: undefined,
     roomId: preservedRoomId,
-    destination: humanSnapshot.destination ?? current.destination,
-    messages:
-      humanSnapshot.messages.length > 0 ? humanSnapshot.messages : sameRoom ? current.messages : humanSnapshot.messages,
-    members:
-      humanSnapshot.members?.length ? humanSnapshot.members : sameRoom ? current.members : humanSnapshot.members
+    destination: carryDisconnectedMessages ? (humanSnapshot.destination ?? current.destination) : humanSnapshot.destination,
+    messages: carryDisconnectedMessages ? survivingCurrentMessages : humanSnapshot.messages,
+    members: carryDisconnectedMessages ? current.members : humanSnapshot.members
   }
 }
 

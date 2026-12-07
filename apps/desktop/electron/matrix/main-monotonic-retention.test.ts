@@ -325,6 +325,169 @@ describe('main.ts monotonic human snapshot retention', () => {
     expect(state.messages).toEqual([])
     expect(clearCache).toHaveBeenCalledOnce()
   })
+
+  it('keeps cold-launch empty cacheOnly snapshots connecting and never restores redacted edits or departed rooms in cacheOnly merges (R2 P1-3 & P1-4)', () => {
+    let state: MatrixSnapshot = {
+      state: 'connecting',
+      identity: owner,
+      rooms: [],
+      roomId: null,
+      messages: [],
+      error: null
+    }
+    const host = { identity: owner }
+    const secondRoom: MatrixRoom = { ...assistantRoom, id: '!second:test', name: 'Second' }
+    const editedMessage: MatrixMessage = {
+      ...sampleMessage,
+      id: '$orig-1',
+      body: 'Edited text that gets redacted',
+      timestamp: 2_000
+    }
+
+    const context = {
+      closing: false,
+      config: { domain: { resource: 'https://domain.test' } },
+      account: {
+        isDomainRevoked: () => false,
+        appScope: () => ({ accountKey: 'acct', generation: 1 }),
+        identity: () => owner
+      },
+      rosterSnapshotCache: { clear: vi.fn() },
+      domainScopeSeenForUserId: owner.userId,
+      hosts: new Map([['human', host]]),
+      ownerRepairPreservesWork: () => false,
+      get state() {
+        return state
+      },
+      matrixHostLiveness,
+      matrixHostEndsTurns,
+      matrixTurnsNeedingHost: () => [],
+      requireHost: () => ['human', host],
+      agentOfRole: () => undefined,
+      allAgents: () => [],
+      stopListening: vi.fn(),
+      scheduleContinuousListening: vi.fn(),
+      humanEngineError: null,
+      humanPrepared: false,
+      refreshOwnerReaderTrust: vi.fn(),
+      reconcileDeviceControl: vi.fn(async () => {}),
+      ownPresence: { refresh: vi.fn(async () => {}) },
+      deviceNamed: host,
+      ownerUnlock: undefined,
+      ownerUnlockRunning: false,
+      ownerUnlockRetryAt: Infinity,
+      appLoadHost: host,
+      matrixLogCode: () => null,
+      matrixChatTokenRefused: () => false,
+      matrixHumanSnapshot,
+      deviceApproval: { observe: vi.fn() },
+      unverifiedDevices: { observe: vi.fn() },
+      enrichAppBotDisplay: async (value: MatrixSnapshot) => value,
+      matrixApps: undefined,
+      publish: vi.fn((next: MatrixSnapshot) => {
+        state = next
+      })
+    }
+
+    const receive = mainCode('sdkSnapshot', context, true, [
+      'isDomainGrantRevokedForUser',
+      'mergeHumanNonReadySnapshot'
+    ])
+
+    // R2 P1-3: Cold launch with empty state receiving an empty cacheOnly ready snapshot
+    // MUST stay 'connecting' so saved disk roster (rosterSnapshotCache) stays visible.
+    receive({}, { state: 'ready', cacheOnly: true, identity: owner, rooms: [], roomId: null, messages: [], error: null })
+    expect(state.state).toBe('connecting')
+    expect(state.rooms).toEqual([])
+
+    // R2 P1-4 (a): In cacheOnly mode, when SDK drops a redacted edit and emits messages: [] for
+    // the selected room, main.ts must NOT restore the redacted edit text from current.messages!
+    state = {
+      ...readyState(),
+      cacheOnly: true,
+      rooms: [assistantRoom, secondRoom],
+      roomId: assistantRoom.id,
+      messages: [editedMessage]
+    }
+    receive({}, {
+      state: 'ready',
+      cacheOnly: true,
+      identity: owner,
+      rooms: [assistantRoom, secondRoom],
+      roomId: assistantRoom.id,
+      messages: [],
+      redactedEventIds: ['$edit-1'],
+      error: null
+    })
+    expect(state.roomId).toBe(assistantRoom.id)
+    expect(state.messages).toEqual([])
+
+    // Also verify initial transition into cacheOnly when SDK already projects roomId + empty messages
+    // (after dropping a redacted edit) does NOT carry stale current.messages!
+    state = {
+      ...readyState(),
+      rooms: [assistantRoom, secondRoom],
+      roomId: assistantRoom.id,
+      messages: [editedMessage]
+    }
+    receive({}, {
+      state: 'ready',
+      cacheOnly: true,
+      identity: owner,
+      rooms: [assistantRoom, secondRoom],
+      roomId: assistantRoom.id,
+      messages: [],
+      redactedEventIds: ['$edit-1'],
+      error: null
+    })
+    expect(state.roomId).toBe(assistantRoom.id)
+    expect(state.messages).toEqual([])
+
+    // R2 P1-4 (b): In cacheOnly mode, when SDK observes leave/kick and clears roomId + removes
+    // the room (publishing departedRoomIds), main.ts must NOT re-inject the departed room or its selection!
+    state = {
+      ...readyState(),
+      cacheOnly: true,
+      rooms: [assistantRoom, secondRoom],
+      roomId: assistantRoom.id,
+      messages: [sampleMessage]
+    }
+    receive({}, {
+      state: 'ready',
+      cacheOnly: true,
+      identity: owner,
+      rooms: [secondRoom],
+      roomId: null,
+      messages: [],
+      departedRoomIds: [assistantRoom.id],
+      error: null
+    })
+    expect(state.rooms.map(r => r.id)).toEqual([secondRoom.id])
+    expect(state.roomId).toBeNull()
+    expect(state.messages).toEqual([])
+
+    // Even when the departed room was the ONLY room in state, main.ts must NOT retain it or its messages!
+    state = {
+      ...readyState(),
+      cacheOnly: true,
+      rooms: [assistantRoom],
+      roomId: assistantRoom.id,
+      messages: [sampleMessage]
+    }
+    receive({}, {
+      state: 'ready',
+      cacheOnly: true,
+      identity: owner,
+      rooms: [],
+      roomId: null,
+      messages: [],
+      departedRoomIds: [assistantRoom.id],
+      error: null
+    })
+    expect(state.rooms).toEqual([])
+    expect(state.roomId).toBeNull()
+    expect(state.messages).toEqual([])
+  })
 })
 
 describe('main.ts transient appScope() participant retention', () => {

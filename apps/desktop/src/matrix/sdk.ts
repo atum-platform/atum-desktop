@@ -942,6 +942,7 @@ export async function startMatrixSdk(
   let previewStore: Awaited<ReturnType<typeof openPreviewSummaries>>
   const rememberedPreviews = new Map<string, RoomPreviewRecord>()
   const unpersistedPreviews = new Set<string>()
+  const departedRoomIds = new Set<string>()
   const previewDirectRooms = new WeakMap<Room, boolean>()
   const previewGeneration = new WeakMap<Room, number>()
   const previewExhausted = new WeakSet<EventTimeline>()
@@ -1132,12 +1133,39 @@ export async function startMatrixSdk(
   const plainVerdicts = new Map<string, boolean | 'asking'>()
   const threadRooms = new Set<Room>()
 
+  const isRoomEncryptedNow = (id: string): boolean => {
+    const target = client.getRoom(id)
+
+    return Boolean(target?.hasEncryptionStateEvent() || plainVerdicts.get(id) === false)
+  }
+
   const isRoomEncryptionPending = (id: string): boolean => {
     const target = client.getRoom(id)
 
     return Boolean(
       target && !target.hasEncryptionStateEvent() && plainVerdicts.get(id) !== true && plainVerdicts.get(id) !== false
     )
+  }
+
+  const scrubPreviewRecord = (record: RoomPreviewRecord): RoomPreviewRecord => {
+    const summary = record.summary
+    if (!summary) {
+      return { ...record, encrypted: true }
+    }
+
+    const { original: _original, preview, ...identity } = summary
+
+    return {
+      ...record,
+      encrypted: true,
+      summary: {
+        ...identity,
+        preview: {
+          ...previewMetadata(preview),
+          kind: preview.kind === 'deleted' ? ('deleted' as const) : ('unreadable' as const)
+        }
+      }
+    }
   }
 
   const plainConfirmed = (room: Room): boolean => {
@@ -1172,21 +1200,7 @@ export async function startMatrixSdk(
           } else {
             // Confirmed encrypted: scrub pending plaintext immediately and persist only metadata.
             unpersistedPreviews.delete(room.roomId)
-            const scrubbedSummary = pendingRecord.summary
-              ? (() => {
-                  const { original: _original, preview, ...identity } = pendingRecord.summary
-
-                  return {
-                    ...identity,
-                    preview: {
-                      ...previewMetadata(preview),
-                      kind: preview.kind === 'deleted' ? ('deleted' as const) : ('unreadable' as const)
-                    }
-                  }
-                })()
-              : undefined
-
-            rememberPreview(room.roomId, { ...pendingRecord, encrypted: true, summary: scrubbedSummary }, true)
+            rememberPreview(room.roomId, scrubPreviewRecord(pendingRecord), true)
           }
         }
 
@@ -1198,19 +1212,25 @@ export async function startMatrixSdk(
   }
 
   function rememberPreview(roomId: string, record?: RoomPreviewRecord, persist = true) {
-    // Centrally enforce the encryption-pending gate across EVERY call site (including redaction
-    // and edit-restore paths): never write plaintext to IndexedDB before plainVerdicts settles.
-    const pendingPlainCheck = Boolean(record && !record.encrypted && isRoomEncryptionPending(roomId))
+    // Always recompute authoritative room encryption truth centrally so no caller (including
+    // redaction/edit-restore paths copying an older `encrypted: false` record) can ever write
+    // plaintext to IndexedDB once `m.room.encryption` arrives or `plainVerdicts` resolves false.
+    let effective = record
+    if (effective && isRoomEncryptedNow(roomId)) {
+      effective = effective.encrypted ? effective : scrubPreviewRecord(effective)
+    }
+
+    const pendingPlainCheck = Boolean(effective && !effective.encrypted && isRoomEncryptionPending(roomId))
     const canPersist = persist && !pendingPlainCheck
 
     const previous = rememberedPreviews.get(roomId)
-    const unchanged = JSON.stringify(previous) === JSON.stringify(record)
+    const unchanged = JSON.stringify(previous) === JSON.stringify(effective)
     if (unchanged && (!canPersist || !unpersistedPreviews.has(roomId))) {
       return
     }
 
-    if (record) {
-      rememberedPreviews.set(roomId, record)
+    if (effective) {
+      rememberedPreviews.set(roomId, effective)
     } else {
       rememberedPreviews.delete(roomId)
     }
@@ -1221,7 +1241,7 @@ export async function startMatrixSdk(
     }
 
     unpersistedPreviews.delete(roomId)
-    void previewStore?.write(roomId, record).catch(() => {
+    void previewStore?.write(roomId, effective).catch(() => {
       console.warn('[Matrix] Room preview storage write failed')
     })
   }
@@ -1305,6 +1325,9 @@ export async function startMatrixSdk(
     )
 
     if (room && (ignoredInvitation(client, room, ignored) || selectedLeftOrBanned)) {
+      if (selectedLeftOrBanned) {
+        departedRoomIds.add(room.roomId)
+      }
       if (retainedSelectedMessages?.roomId === room.roomId) {
         retainedSelectedMessages = undefined
       }
@@ -1649,6 +1672,7 @@ export async function startMatrixSdk(
       state,
       ...(degraded && state === 'ready' ? { degraded: true as const } : {}),
       ...(state === 'ready' && preparedFromCache && !liveSynced ? { cacheOnly: true as const } : {}),
+      ...(departedRoomIds.size > 0 ? { departedRoomIds: [...departedRoomIds] } : {}),
       displayPreferences: displayPreferences.snapshot(state === 'ready', liveSynced),
       invitePrivacy: invitePrivacy.snapshot(state === 'ready'),
       notificationPolicy: notificationPolicy.snapshot(state === 'ready'),
@@ -2266,9 +2290,15 @@ export async function startMatrixSdk(
       liveSynced = true
     }
 
-    // A cache-only PREPARED frame with zero rooms before live sync must NOT transition to 'ready',
-    // or it would wipe main's retained rooms and disable the renderer's disk-cache roster fallback.
-    if (status === 'PREPARED' && fromCache && !liveSynced && client.getRooms().length === 0) {
+    // Any pre-live-sync frame (PREPARED fromCache, RECONNECTING, or SYNCING) with zero rooms
+    // must stay 'connecting' (never 'ready'), so neither main's retained rooms nor the cold-start
+    // saved disk roster is hidden before the first live sync completes.
+    if (
+      state === 'ready' &&
+      !liveSynced &&
+      client.getRooms().length === 0 &&
+      (status === 'PREPARED' || status === 'RECONNECTING' || status === 'SYNCING')
+    ) {
       degraded = false
       state = 'connecting'
     }
@@ -2413,11 +2443,14 @@ export async function startMatrixSdk(
     if (targetRoomId && saved && summary && evicted) {
       const transient = redaction.getSender() === summary.senderId &&
         redaction.getContent()?.reason === MATRIX_TRANSIENT_REDACTION_REASON
-      rememberPreview(targetRoomId, {
+      const becameEncrypted = !saved.encrypted && isRoomEncryptedNow(targetRoomId)
+      const nextRecord: RoomPreviewRecord = {
         ...saved,
+        encrypted: Boolean(saved.encrypted || becameEncrypted),
         redactions: [...new Set([...saved.redactions, redacted])].slice(-32),
         summary: invalidatedPreview(summary, redacted, transient)
-      })
+      }
+      rememberPreview(targetRoomId, becameEncrypted ? scrubPreviewRecord(nextRecord) : nextRecord)
     }
 
     if (
@@ -2498,7 +2531,10 @@ export async function startMatrixSdk(
       retireRoomPreview(room)
     }
 
-    if (membership === 'leave' || membership === 'ban') {
+    if (membership === 'join' || membership === 'invite') {
+      departedRoomIds.delete(room.roomId)
+    } else if (membership === 'leave' || membership === 'ban') {
+      departedRoomIds.add(room.roomId)
       if (retainedSelectedMessages?.roomId === room.roomId) {
         retainedSelectedMessages = undefined
       }
@@ -5010,6 +5046,11 @@ export async function startMatrixSdk(
           await client.leave(command.roomId)
         }
 
+        departedRoomIds.add(command.roomId)
+        if (retainedSelectedMessages?.roomId === command.roomId) {
+          retainedSelectedMessages = undefined
+        }
+
         if (!stopped && selectionRevision === revision && roomId === command.roomId) {
           roomId = null
           destination = null
@@ -6915,6 +6956,7 @@ export async function startMatrixSdk(
       emptyTimelineInFlightRooms.clear()
       rememberedPreviews.clear()
       unpersistedPreviews.clear()
+      departedRoomIds.clear()
       client.off(ClientEvent.Event, handleClientEvent)
       client.stopClient()
       await Promise.all([previewStore?.close(), store.save(true)])

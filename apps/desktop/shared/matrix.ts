@@ -759,6 +759,11 @@ export interface MatrixSnapshot {
    * previously synced rooms missing from the partial cache until live sync finishes.
    */
   cacheOnly?: true
+  /**
+   * Room IDs this SDK session explicitly observed as left or banned (e.g. remote kick/leave),
+   * preventing main's cache-only merge from re-injecting a departed room or selection.
+   */
+  departedRoomIds?: string[]
   identity: MatrixIdentity | null
   /** Main's enrolled SDK identity, never inferred from a room name or avatar. */
   assistant?: MatrixIdentity
