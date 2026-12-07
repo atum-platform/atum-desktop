@@ -80,6 +80,53 @@ describe('the assistant room display hint', () => {
     expect(isAssistantRoom(summary({ encrypted: true }), OWNER, AGENT)).toBe(true)
   })
 
+  it('ignores historical left or banned members while still rejecting active third members', () => {
+    expect(
+      isAssistantRoom(
+        summary({
+          plainAgent: true,
+          participants: [
+            { userId: OWNER, membership: 'join' },
+            { userId: AGENT, membership: 'join' },
+            { userId: '@former:test', membership: 'leave' },
+            { userId: '@banned:test', membership: 'ban' }
+          ]
+        }),
+        OWNER,
+        AGENT
+      )
+    ).toBe(true)
+
+    expect(
+      isAssistantRoom(
+        summary({
+          plainAgent: true,
+          participants: [
+            { userId: OWNER, membership: 'join' },
+            { userId: AGENT, membership: 'join' },
+            { userId: '@third:test', membership: 'join' }
+          ]
+        }),
+        OWNER,
+        AGENT
+      )
+    ).toBe(false)
+
+    expect(
+      isAssistantRoom(
+        summary({
+          plainAgent: true,
+          participants: [
+            { userId: OWNER, membership: 'join' },
+            { userId: AGENT, membership: 'leave' }
+          ]
+        }),
+        OWNER,
+        AGENT
+      )
+    ).toBe(false)
+  })
+
   it('never takes a plain room the SDK did not project as an agent chat, or one of another type', () => {
     expect(isAssistantRoom(summary({}), OWNER, AGENT)).toBe(false)
     expect(isAssistantRoom(summary({ plainAgent: false }), OWNER, AGENT)).toBe(false)

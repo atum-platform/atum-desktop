@@ -193,6 +193,36 @@ describe('the event a cloud Stop names', () => {
       })
     ).toBe('$older')
   })
+
+  it('skips dismissed dead turns and targets a newer live cloud turn instead', () => {
+    expect(
+      matrixCloudStopTarget({
+        messages: [
+          message({ id: '$dead', turn: TURN, timestamp: 1 }),
+          message({ id: '$next', turn: 'other', timestamp: 2 })
+        ],
+        turns: [
+          turn({ notice: 'home_quiet', createdAt: 1 }),
+          turn({ turnId: 'other', createdAt: 2, synced: { question: true, answer: false } })
+        ],
+        roomId: ROOM,
+        unanswered: message({ id: '$next', turn: 'other', timestamp: 2 }),
+        working: true,
+        ignoredEvents: new Set(['$dead'])
+      })
+    ).toBe('$next')
+
+    expect(
+      matrixCloudStopTarget({
+        messages: [message({ id: '$dead', turn: TURN })],
+        turns: [turn({ notice: 'home_quiet' })],
+        roomId: ROOM,
+        unanswered: null,
+        working: false,
+        ignoredEvents: new Set(['$dead'])
+      })
+    ).toBeUndefined()
+  })
 })
 
 // Both cloud generations share the composer, but only an explicit runtime advertisement opts in.
@@ -221,10 +251,11 @@ describe('Stop routing', () => {
     expect(matrixStopRoute({ runtime: 'hermes', working: true, scheduled: {}, eventId: '$older-owner' }).kind).toBe('unavailable')
   })
   it('calls a manual turn stopped only when the agent confirmed it', async () => {
-    const route = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })
-    await expect(executeMatrixStop(route, '!room:test', async () => ({ state: 'stopped' }))).resolves.toBe('stopped')
-    await expect(executeMatrixStop(route, '!room:test', async () => ({ state: 'completed' }))).resolves.toBe('stopped')
-    await expect(executeMatrixStop(route, '!room:test', async () => ({ state: 'stop_requested' }))).resolves.toBe('stopping')
+    const hostRoute = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })
+    const legacyRoute = matrixStopRoute({ eventId: '$owner', working: true })
+    await expect(executeMatrixStop(hostRoute, '!room:test', async () => ({ state: 'stopped' }))).resolves.toBe('stopped')
+    await expect(executeMatrixStop(legacyRoute, '!room:test', async () => ({ state: 'completed' }))).resolves.toBe('stopped')
+    await expect(executeMatrixStop(hostRoute, '!room:test', async () => ({ state: 'stop_requested' }))).resolves.toBe('stopping')
   })
   it('passes a failed Stop through as a failure', async () => {
     const route = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })

@@ -50,13 +50,20 @@ const COPY: Record<Locale, NoReplyCopy> = {
  * owner event/turn it names; unrelated status notices answer nothing. */
 export function matrixUnansweredOwnerMessage(
   messages: readonly MatrixMessage[],
-  agentUserIds: ReadonlySet<string>
+  agentUserIds: ReadonlySet<string>,
+  ignoredEventIds?: ReadonlySet<string>
 ): MatrixMessage | null {
   let unanswered: MatrixMessage[] = []
 
   for (const message of messages) {
     if (message.own) {
-      if (!message.pending && !message.failed && !message.redacted && !message.notice) {
+      if (
+        !message.pending &&
+        !message.failed &&
+        !message.redacted &&
+        !message.notice &&
+        !ignoredEventIds?.has(message.id)
+      ) {
         unanswered.push(message)
       }
     } else if (

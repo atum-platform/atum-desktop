@@ -1401,6 +1401,21 @@ it('stops looking busy once a cloud question has had its long bound: no reply ye
   expect(engine.view(ROOM, roomWith(true, turnId))).toEqual([])
 })
 
+it('settleCloudTurn marks a handed-off cloud turn done so it leaves the view once synced', async () => {
+  const { engine, control } = harness()
+  control.authority = { kind: 'cloud' }
+  const turnId = engine.accept(ROOM, 'Hi')
+  await settle()
+  await settle(MATRIX_LOCAL_TURN.pumpMs)
+  expect(engine.get(turnId)).toMatchObject({ state: 'handed_off', route: 'cloud', questionEventId: '$question' })
+  expect(engine.view(ROOM, roomWith(false, turnId))).toHaveLength(1)
+
+  expect(engine.settleCloudTurn(ROOM, '$other')).toBe(false)
+  expect(engine.settleCloudTurn(ROOM, '$question')).toBe(true)
+  expect(engine.get(turnId)?.state).toBe('done')
+  expect(engine.view(ROOM, roomWith(false, turnId))).toEqual([])
+})
+
 it('a turn whose room the check refuses as an earlier conversation is not sent at once, and nothing runs', async () => {
   const { engine, deps } = harness({
     lock: vi.fn(async () => {

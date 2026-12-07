@@ -81,7 +81,7 @@ export function withoutPersonalAgent<Room extends MatrixRoom>(room: Room): Room 
 
 /** Display hint only. Names, m.direct, or renderer flags never grant authority. */
 export function isAssistantRoom(room: MatrixRoom, ownerId?: string, agentId?: string): boolean {
-  const members = room.participants ?? []
+  const members = (room.participants ?? []).filter(m => m.membership === 'join' || m.membership === 'invite')
 
   return (
     Boolean(ownerId && agentId) &&
@@ -129,7 +129,7 @@ export function isAgentCreatedAssistantInvitation(
   ownerId?: string,
   agentId?: string
 ): boolean {
-  const members = room.participants ?? []
+  const members = (room.participants ?? []).filter(m => m.membership === 'join' || m.membership === 'invite')
 
   return (
     Boolean(ownerId && agentId) &&

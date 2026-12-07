@@ -41,6 +41,13 @@ describe('Shell host Stop', () => {
   it('refuses an unconfirmed receipt', async () => {
     await expect(requestHostStop('https://shell.test/api/matrix/v1', 'synthetic-token', agent, turn, requestId, signal, async () => Response.json({ ok: true }))).rejects.toThrow('matrix_host_stop_unconfirmed')
   })
+
+  it('rejects a manual receipt with cancelled: false as unconfirmed instead of inventing a finished state', async () => {
+    const fetcher: typeof fetch = async () =>
+      Response.json({ ok: true, requestId, cancelled: false, interrupted: false, state: 'finished' }, { status: 200 })
+    await expect(requestHostStop('https://shell.test/api/matrix/v1', 'synthetic-token', agent, turn, requestId, signal, fetcher))
+      .rejects.toThrow('matrix_host_stop_unconfirmed')
+  })
   it.each([
     ['interrupted', true, 'stopped'],
     ['finished', false, 'finished'],

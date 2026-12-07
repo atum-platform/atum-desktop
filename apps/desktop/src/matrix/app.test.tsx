@@ -3370,6 +3370,147 @@ describe('isolated Matrix composition', () => {
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
   })
 
+  it('releases the composer to Send and clears the stale no-reply banner when Stop is refused on a dead cloud turn', async () => {
+    const { emit, bridge } = fixture()
+    const principal = '00000000-0000-4000-8000-11e594f48195'
+    const sentAt = Date.now() - 10 * 60_000 - 1_000
+
+    const cloudAgent = vi.fn(async (request: { action: string }) => {
+      if (request.action === 'serviceStatus') {
+        return {
+          profile: 'atum.agent-service-status/1' as const,
+          agentPrincipal: principal,
+          state: 'server_down' as const,
+          asOf: Date.now(),
+          serverDownSince: sentAt + 60_000
+        }
+      }
+
+      throw new Error('matrix_host_stop_refused')
+    })
+
+    bridge.cloudAgent = cloudAgent as unknown as MatrixUiBridge['cloudAgent']
+
+    const question = {
+      ...controlsState.messages[0]!,
+      id: '$dead-cloud-ask',
+      body: 'Are you still there?',
+      timestamp: sentAt,
+      turn: 'dead-turn-1'
+    }
+
+    emit({
+      ...controlsState,
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: principal })),
+      messages: [question],
+      typing: [],
+      localTurns: [
+        {
+          turnId: 'dead-turn-1',
+          roomId: '!assistant:test',
+          text: 'Are you still there?',
+          createdAt: sentAt,
+          state: 'handed_off',
+          route: 'cloud',
+          questionEventId: '$dead-cloud-ask',
+          notice: 'home_quiet',
+          synced: { question: true, answer: false }
+        }
+      ],
+      agents: [
+        {
+          principal,
+          userId: '@atum:test',
+          name: 'Atum',
+          ready: false,
+          isDefault: false,
+          atumModel: true,
+          hermes: 'unavailable',
+          answering: 'cloud',
+          runtime: 'hermes'
+        }
+      ]
+    })
+
+    expect(await screen.findByText(/server has had a problem since/u)).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+
+    expect(await screen.findByText("Couldn't stop this reply. It may have already finished.")).toBeTruthy()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull())
+    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-no-reply]')).toBeNull())
+  })
+
+  it('releases the composer to Send and clears the stale no-reply banner when legacy Stop confirms a dead cloud turn completed', async () => {
+    const { emit, bridge } = fixture()
+    const principal = '00000000-0000-4000-8000-11e594f48195'
+    const sentAt = Date.now() - 10 * 60_000 - 1_000
+
+    const cloudAgent = vi.fn(async (request: { action: string }) => {
+      if (request.action === 'serviceStatus') {
+        return {
+          profile: 'atum.agent-service-status/1' as const,
+          agentPrincipal: principal,
+          state: 'server_down' as const,
+          asOf: Date.now(),
+          serverDownSince: sentAt + 60_000
+        }
+      }
+
+      return { state: 'completed' as const }
+    })
+
+    bridge.cloudAgent = cloudAgent as unknown as MatrixUiBridge['cloudAgent']
+
+    const question = {
+      ...controlsState.messages[0]!,
+      id: '$completed-cloud-ask',
+      body: 'Did you finish?',
+      timestamp: sentAt,
+      turn: 'completed-turn-1'
+    }
+
+    emit({
+      ...controlsState,
+      rooms: controlsState.rooms.map(each => ({ ...each, agentPrincipal: principal })),
+      messages: [question],
+      typing: [],
+      localTurns: [
+        {
+          turnId: 'completed-turn-1',
+          roomId: '!assistant:test',
+          text: 'Did you finish?',
+          createdAt: sentAt,
+          state: 'handed_off',
+          route: 'cloud',
+          questionEventId: '$completed-cloud-ask',
+          notice: 'home_quiet',
+          synced: { question: true, answer: false }
+        }
+      ],
+      agents: [
+        {
+          principal,
+          userId: '@atum:test',
+          name: 'Atum',
+          ready: false,
+          isDefault: false,
+          atumModel: true,
+          hermes: 'unavailable',
+          answering: 'cloud'
+        }
+      ]
+    })
+
+    expect(await screen.findByText(/server has had a problem since/u)).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull())
+    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy()
+    expect(screen.queryByText("Couldn't stop this reply. It may have already finished.")).toBeNull()
+    await waitFor(() => expect(window.document.querySelector('[data-matrix-no-reply]')).toBeNull())
+  })
+
   it('offers Stop while a cloud agent other than this Mac’s assistant types in its own chat', async () => {
     const { emit, bridge } = fixture()
     const cloudAgent = vi.fn(async () => ({ state: 'stop_requested' as const }))

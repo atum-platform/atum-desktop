@@ -4295,6 +4295,14 @@ async function cloudAgentRequest(request: {
       throw new Error('matrix_not_ready')
     }
 
+    if (
+      request.action === 'stopTurn' &&
+      typeof request.eventId === 'string' &&
+      (outcome.state === 'stopped' || outcome.state === 'completed')
+    ) {
+      agent.localTurns?.settleCloudTurn(roomId, request.eventId)
+    }
+
     return outcome
   }
 
@@ -5491,14 +5499,273 @@ let state: MatrixSnapshot = { state: 'signed_out', identity: null, rooms: [], ro
 let rosterSnapshotCache: MatrixRosterSnapshotCache | undefined
 let cachedRoster: MatrixSnapshot['cachedRoster']
 
-/** Saved roster rows for a cold launch. A launch's signed-out first frames keep them; an ended
- * session, a pending sign-out or another account erases them (an explicit sign-out clears them first). */
-function cachedRosterView(snapshot: MatrixSnapshot): MatrixSnapshot['cachedRoster'] {
-  if (['matrix_session_ended', 'matrix_account_mismatch', 'matrix_sign_out_pending'].includes(snapshot.error ?? '')) {
-    rosterSnapshotCache?.clear()
+type RetainedAgentParticipants = {
+  userId: string
+  agents: MatrixAgentView[]
+  primary: MatrixAgentRuntime | undefined
+  primaryReadiness: MatrixSnapshot['readiness']
+  primarySetup: MatrixSnapshot['assistantSetup']
+  defaultAuthority: { ok: boolean }
+  primaryHermes: NonNullable<MatrixSnapshot['hermes']>
+}
+
+let lastAuthoritativeParticipants: RetainedAgentParticipants | undefined
+let domainScopeSeenForUserId: string | undefined
+
+/**
+ * Distinguish a transient encrypted-store read hiccup from genuine domain revocation or sign-out.
+ * Explicit `account.isDomainRevoked()` never touches the vault, so revocation is never mistaken
+ * for a vault hiccup (or vice versa). Fallback checks `account.identity()` when `appScope()` is
+ * null for test doubles without `isDomainRevoked()`.
+ */
+function isDomainGrantRevokedForUser(userId: string): boolean {
+  if (!config.domain || !account) {
+    return false
   }
 
-  return rosterSnapshotCache?.view(snapshot)
+  if (typeof account.isDomainRevoked === 'function') {
+    return account.isDomainRevoked()
+  }
+
+  if (domainScopeSeenForUserId !== userId) {
+    return false
+  }
+
+  if (account.appScope()) {
+    return false
+  }
+
+  try {
+    return account.identity()?.userId === userId
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Preserve the last good rooms, selected room, and transcript across non-ready or cache-only
+ * snapshots from a same-identity human SDK host (restarts, reconnects, start failures, partial
+ * IndexedDB cache hydration), while ALWAYS clearing immediately on sign-out, account switch, or
+ * domain revocation (even before `ready` or during `ownerRepairPreservesWork()`).
+ */
+function mergeHumanNonReadySnapshot(
+  current: MatrixSnapshot,
+  incoming: MatrixSnapshot,
+  hostIdentity: MatrixIdentity,
+  humanReplacement: boolean,
+  domainRevoked: boolean
+): MatrixSnapshot {
+  const humanSnapshot = matrixHumanSnapshot(incoming, hostIdentity)
+  const sameIdentity = current.identity?.userId === hostIdentity.userId
+  const signOut =
+    incoming.error === 'matrix_signed_out' ||
+    incoming.error === 'matrix_sign_out_pending' ||
+    current.error === 'matrix_signed_out' ||
+    current.error === 'matrix_sign_out_pending' ||
+    (!humanReplacement && incoming.state === 'signed_out')
+
+  if (domainRevoked || signOut) {
+    const signOutPending = incoming.error === 'matrix_sign_out_pending' || current.error === 'matrix_sign_out_pending'
+
+    return {
+      ...humanSnapshot,
+      state: signOut ? (signOutPending ? 'error' : 'signed_out') : humanSnapshot.state,
+      identity: signOut && !signOutPending ? null : hostIdentity,
+      rooms: [],
+      roomId: null,
+      destination: null,
+      messages: [],
+      members: [],
+      presence: undefined,
+      agents: undefined,
+      cachedRoster: undefined
+    }
+  }
+
+  const departed = new Set(humanSnapshot.departedRoomIds ?? [])
+  const redactedSet = new Set(humanSnapshot.redactedEventIds ?? [])
+  const priorRedactedSet = new Set(current.redactedEventIds ?? [])
+  const hasNewRedaction = [...redactedSet].some(id => !priorRedactedSet.has(id))
+  const explicitNonRoomDestination = Boolean(humanSnapshot.destination && humanSnapshot.destination.kind !== 'room')
+  const survivingCurrentRooms = current.rooms.filter(room => !departed.has(room.id))
+  const currentRoomSurvives = Boolean(current.roomId && !departed.has(current.roomId))
+  const survivingCurrentMessages = currentRoomSurvives
+    ? current.messages.filter(message => {
+        if (redactedSet.has(message.id)) {
+          return false
+        }
+
+        if (message.editEventId && redactedSet.has(message.editEventId)) {
+          return false
+        }
+
+        // Fail closed for an edited message lacking `editEventId` whenever any new redaction arrived.
+        if (message.edited && !message.editEventId && hasNewRedaction) {
+          return false
+        }
+
+        return true
+      })
+    : []
+  const hasGoodState =
+    survivingCurrentRooms.length > 0 || currentRoomSurvives || survivingCurrentMessages.length > 0
+
+  if (incoming.state === 'ready') {
+    if (!incoming.cacheOnly) {
+      return humanSnapshot
+    }
+
+    // Empty cache-only snapshot before live sync must stay 'connecting' (even on cold launch
+    // when `!hasGoodState`) so the saved disk roster stays visible until live sync finishes.
+    if (humanSnapshot.rooms.length === 0) {
+      if (sameIdentity && hasGoodState) {
+        return {
+          ...current,
+          state: 'connecting',
+          identity: hostIdentity,
+          rooms: survivingCurrentRooms,
+          roomId: explicitNonRoomDestination ? null : currentRoomSurvives ? current.roomId : null,
+          destination: explicitNonRoomDestination
+            ? humanSnapshot.destination
+            : currentRoomSurvives
+              ? current.destination
+              : null,
+          messages: explicitNonRoomDestination ? [] : survivingCurrentMessages,
+          members: explicitNonRoomDestination ? [] : currentRoomSurvives ? current.members : [],
+          ...(humanSnapshot.departedRoomIds ? { departedRoomIds: humanSnapshot.departedRoomIds } : {}),
+          presence: undefined,
+          error: incoming.error
+        }
+      }
+
+      return {
+        ...humanSnapshot,
+        state: 'connecting',
+        identity: hostIdentity,
+        presence: undefined,
+        error: incoming.error
+      }
+    }
+
+    if (!sameIdentity || !hasGoodState) {
+      return humanSnapshot
+    }
+
+    const incomingIds = new Set(humanSnapshot.rooms.map(room => room.id))
+    const mergedRooms = [...humanSnapshot.rooms, ...survivingCurrentRooms.filter(room => !incomingIds.has(room.id))]
+
+    // Only carry prior selection/messages on the initial transition into cacheOnly (when the new
+    // host hasn't restored selection yet, the room was not departed, and the SDK did not
+    // explicitly navigate to a non-room destination such as Discover or an App). Once the SDK is
+    // already emitting cacheOnly frames (`current.cacheOnly`) or explicitly projects a `roomId`
+    // or non-room destination, trust the SDK's own `roomId` and `messages`.
+    const initialBootstrapCarry =
+      !current.cacheOnly && !explicitNonRoomDestination && humanSnapshot.roomId === null && currentRoomSurvives
+    const preservedRoomId = initialBootstrapCarry ? current.roomId : humanSnapshot.roomId
+    const preservedMessages = initialBootstrapCarry ? survivingCurrentMessages : humanSnapshot.messages
+    const preservedMembers = initialBootstrapCarry ? current.members : humanSnapshot.members
+
+    return {
+      ...humanSnapshot,
+      identity: hostIdentity,
+      rooms: mergedRooms,
+      roomId: preservedRoomId,
+      destination: initialBootstrapCarry ? (humanSnapshot.destination ?? current.destination) : humanSnapshot.destination,
+      messages: preservedMessages,
+      members: preservedMembers
+    }
+  }
+
+  if (humanReplacement) {
+    if (!sameIdentity) {
+      return {
+        ...humanSnapshot,
+        state: incoming.state === 'signed_out' ? 'connecting' : incoming.state,
+        identity: hostIdentity,
+        rooms: [],
+        roomId: null,
+        destination: null,
+        messages: [],
+        members: [],
+        presence: undefined,
+        error: incoming.error
+      }
+    }
+
+    return {
+      ...current,
+      state: incoming.state === 'signed_out' ? 'connecting' : incoming.state,
+      identity: hostIdentity,
+      rooms: survivingCurrentRooms,
+      roomId: explicitNonRoomDestination ? null : currentRoomSurvives ? current.roomId : null,
+      destination: explicitNonRoomDestination
+        ? humanSnapshot.destination
+        : currentRoomSurvives
+          ? current.destination
+          : null,
+      messages: explicitNonRoomDestination ? [] : survivingCurrentMessages,
+      members: explicitNonRoomDestination ? [] : currentRoomSurvives ? current.members : [],
+      ...(humanSnapshot.departedRoomIds ? { departedRoomIds: humanSnapshot.departedRoomIds } : {}),
+      presence: undefined,
+      error: incoming.error
+    }
+  }
+
+  if (!sameIdentity || !hasGoodState) {
+    return humanSnapshot
+  }
+
+  if (humanSnapshot.rooms.length === 0) {
+    return {
+      ...current,
+      state: humanSnapshot.state,
+      identity: hostIdentity,
+      rooms: survivingCurrentRooms,
+      roomId: explicitNonRoomDestination ? null : currentRoomSurvives ? current.roomId : null,
+      destination: explicitNonRoomDestination
+        ? humanSnapshot.destination
+        : currentRoomSurvives
+          ? current.destination
+          : null,
+      messages: explicitNonRoomDestination ? [] : survivingCurrentMessages,
+      members: explicitNonRoomDestination ? [] : currentRoomSurvives ? current.members : [],
+      ...(humanSnapshot.departedRoomIds ? { departedRoomIds: humanSnapshot.departedRoomIds } : {}),
+      presence: undefined,
+      error: incoming.error
+    }
+  }
+
+  const carryDisconnectedMessages = !explicitNonRoomDestination && humanSnapshot.roomId === null && currentRoomSurvives
+  const preservedRoomId = explicitNonRoomDestination
+    ? null
+    : (humanSnapshot.roomId ?? (currentRoomSurvives ? current.roomId : null))
+
+  return {
+    ...humanSnapshot,
+    identity: hostIdentity,
+    presence: undefined,
+    roomId: preservedRoomId,
+    destination: carryDisconnectedMessages ? (humanSnapshot.destination ?? current.destination) : humanSnapshot.destination,
+    messages: carryDisconnectedMessages ? survivingCurrentMessages : humanSnapshot.messages,
+    members: carryDisconnectedMessages ? current.members : humanSnapshot.members
+  }
+}
+
+/** Saved roster rows for a cold launch. A launch's signed-out first frames keep them; an ended
+ * session, domain revocation, a pending sign-out or another account erases them. */
+function cachedRosterView(snapshot: MatrixSnapshot, domainRevoked = false): MatrixSnapshot['cachedRoster'] {
+  if (
+    domainRevoked ||
+    ['matrix_signed_out', 'matrix_session_ended', 'matrix_account_mismatch', 'matrix_sign_out_pending'].includes(
+      snapshot.error ?? ''
+    )
+  ) {
+    rosterSnapshotCache?.clear()
+
+    return undefined
+  }
+
+  return rosterSnapshotCache?.view(snapshot, { revoked: domainRevoked })
 }
 let protectedFolderDeniedOwner: string | undefined
 
@@ -7230,44 +7497,145 @@ function publish(next: MatrixSnapshot) {
     void resumeMatrixPetHatch()
   }
 
-  const participants = readMatrixAgentPresentation(
-    Boolean(next.identity && config.domain && account?.appScope()),
+  const signOutOrEnded =
+    !next.identity ||
+    next.state === 'signed_out' ||
+    next.error === 'matrix_signed_out' ||
+    next.error === 'matrix_sign_out_pending'
+
+  const explicitDomainRevoked = Boolean(
+    !signOutOrEnded &&
+      next.identity &&
+      config.domain &&
+      account &&
+      (typeof isDomainGrantRevokedForUser === 'function'
+        ? isDomainGrantRevokedForUser(next.identity.userId)
+        : typeof account.isDomainRevoked === 'function' && account.isDomainRevoked())
+  )
+
+  if (
+    signOutOrEnded ||
+    explicitDomainRevoked ||
+    (domainScopeSeenForUserId && domainScopeSeenForUserId !== next.identity?.userId)
+  ) {
+    lastAuthoritativeParticipants = undefined
+    domainScopeSeenForUserId = undefined
+    if (
+      explicitDomainRevoked ||
+      next.error === 'matrix_signed_out' ||
+      next.error === 'matrix_sign_out_pending' ||
+      next.error === 'matrix_session_ended' ||
+      next.error === 'matrix_account_mismatch'
+    ) {
+      rosterSnapshotCache?.clear()
+    }
+  }
+
+  let appScope = !signOutOrEnded && !explicitDomainRevoked && config.domain ? (account?.appScope() ?? null) : null
+  let retainedParticipants: RetainedAgentParticipants | undefined
+
+  if (appScope && next.identity) {
+    domainScopeSeenForUserId = next.identity.userId
+  } else if (
+    !signOutOrEnded &&
+    !explicitDomainRevoked &&
+    next.identity &&
+    config.domain &&
+    account &&
+    lastAuthoritativeParticipants?.userId === next.identity.userId
+  ) {
+    let storeReadFailed = false
+
+    try {
+      const currentIdentity = account.identity()
+
+      if (currentIdentity?.userId === next.identity.userId) {
+        appScope = account.appScope() ?? null
+      }
+    } catch {
+      storeReadFailed = true
+    }
+
+    if (appScope) {
+      domainScopeSeenForUserId = next.identity.userId
+    } else if (storeReadFailed) {
+      retainedParticipants = lastAuthoritativeParticipants
+    } else {
+      lastAuthoritativeParticipants = undefined
+    }
+  } else {
+    lastAuthoritativeParticipants = undefined
+  }
+
+  const freshParticipants = readMatrixAgentPresentation(
+    Boolean(!signOutOrEnded && !explicitDomainRevoked && config.domain && appScope),
     () => ({ agents: agentViews(), primary: productAgent() })
   )
 
-  const agentList = participants?.agents
+  const agentList = freshParticipants ? freshParticipants.agents : retainedParticipants?.agents
   agentActionsLog.observe(agentList)
-  const primary = participants?.primary
+  const primary = freshParticipants ? freshParticipants.primary : retainedParticipants?.primary
   const primaryMacRole = primary ? cloudAgentMacRole(primary) : undefined
 
   const primaryAnswersInCloud = primary
     ? matrixCloudAgentAnswersInCloud({ cloudRoute: isCloudAgent(primary), role: primaryMacRole })
     : false
 
-  const primaryLocalReadiness = primary ? readinessOf(primary) : undefined
+  const primaryLocalReadiness = freshParticipants && primary ? readinessOf(primary) : undefined
 
-  const primaryReadiness = primary
-    ? matrixCloudAgentReadinessForUser({
-        cloudRoute: isCloudAgent(primary),
-        role: primaryMacRole,
-        local: primaryLocalReadiness,
-        since: primaryLocalReadiness?.since ?? Date.now()
-      })
-    : undefined
+  const primaryReadiness = freshParticipants
+    ? primary
+      ? matrixCloudAgentReadinessForUser({
+          cloudRoute: isCloudAgent(primary),
+          role: primaryMacRole,
+          local: primaryLocalReadiness,
+          since: primaryLocalReadiness?.since ?? Date.now()
+        })
+      : undefined
+    : retainedParticipants?.primaryReadiness
 
-  const primarySetup = primary
-    ? matrixCloudAgentSetupForUser({
-        cloudRoute: isCloudAgent(primary),
-        role: primaryMacRole,
-        setup: primary === defaultAgent ? assistantSetupState : primary.setupState
-      })
-    : undefined
+  const primarySetup = freshParticipants
+    ? primary
+      ? matrixCloudAgentSetupForUser({
+          cloudRoute: isCloudAgent(primary),
+          role: primaryMacRole,
+          setup: primary === defaultAgent ? assistantSetupState : primary.setupState
+        })
+      : undefined
+    : retainedParticipants?.primarySetup
 
-  const defaultAuthority = primary ? matrixEnrollmentAuthority(enrollmentOf(primary)) : { ok: false }
+  const defaultAuthority = freshParticipants
+    ? primary
+      ? matrixEnrollmentAuthority(enrollmentOf(primary))
+      : { ok: false }
+    : (retainedParticipants?.defaultAuthority ?? { ok: false })
+
+  const primaryHermes: NonNullable<MatrixSnapshot['hermes']> = freshParticipants
+    ? primary
+      ? hermesState(primary)
+      : 'unavailable'
+    : (retainedParticipants?.primaryHermes ?? 'unavailable')
+
+  if (freshParticipants && next.identity) {
+    lastAuthoritativeParticipants = {
+      userId: next.identity.userId,
+      agents: freshParticipants.agents,
+      primary: freshParticipants.primary,
+      primaryReadiness,
+      primarySetup,
+      defaultAuthority,
+      primaryHermes
+    }
+  }
+
+  const clearedChatState = signOutOrEnded || explicitDomainRevoked
+  const effectiveRooms = clearedChatState ? [] : next.rooms
+  const effectiveRoomId = clearedChatState ? null : next.roomId
+  const effectiveMessages = clearedChatState ? [] : next.messages
 
   const projection = projectAssistantRooms(
-    next.rooms,
-    next.roomId,
+    effectiveRooms,
+    effectiveRoomId,
     primary?.identity,
     agentList,
     next.identity?.userId
@@ -7379,8 +7747,12 @@ function publish(next: MatrixSnapshot) {
   state = {
     ...next,
     roomId: projectedRoomId,
-    destination: hiddenAssistantInviteSelected ? null : next.destination,
-    ...(hiddenAssistantInviteSelected ? { members: [], messages: [], typing: [], threads: [], canSend: false } : {}),
+    messages: effectiveMessages,
+    destination: clearedChatState || hiddenAssistantInviteSelected ? null : next.destination,
+    ...(clearedChatState || hiddenAssistantInviteSelected
+      ? { members: [], messages: [], typing: [], threads: [], canSend: false }
+      : {}),
+    ...(clearedChatState ? { presence: undefined } : {}),
     // Whether the recovery key is kept here quietly, until the person writes it down.
     security: securityView(next.security, next.identity),
     deviceIsolation: isolationView(),
@@ -7475,7 +7847,7 @@ function publish(next: MatrixSnapshot) {
       primary?.invocation?.prompts && primary.invocation.roomId && !primary.invocation.abort.signal.aborted
         ? { roomId: primary.invocation.roomId, prompts: primary.invocation.prompts.snapshot() }
         : undefined,
-    hermes: primary ? hermesState(primary) : 'unavailable',
+    hermes: primaryHermes,
     agents: agentList,
     agentRoster: next.identity ? agentRosterReadiness : undefined,
     agentTurns: next.identity ? agentTurns() : undefined,
@@ -7487,7 +7859,7 @@ function publish(next: MatrixSnapshot) {
     officialAccounts: official?.accounts,
     founder: matrixFounderView(official, next.founderChat, next.identity?.userId)
   }
-  cachedRoster = cachedRosterView(state)
+  cachedRoster = cachedRosterView(state, explicitDomainRevoked)
 
   if (!state.identity && !closing && account) {
     emailSignIn.want()
@@ -21869,13 +22241,34 @@ async function start() {
           }
         }
 
-        // Connecting snapshots from the replacement carry no room evidence yet. Keep the
-        // signed-in shell and its room context while the new human SDK starts.
-        const humanSnapshot = matrixHumanSnapshot(snapshot, host.identity)
-        publish(humanReplacement && snapshot.state !== 'ready'
-          ? { ...state, state: snapshot.state === 'signed_out' ? 'connecting' : snapshot.state,
-              identity: host.identity, presence: undefined, error: snapshot.error }
-          : humanSnapshot)
+        // Non-ready snapshots from a restarting or reconnecting same-identity human host carry
+        // no room evidence yet. Keep the signed-in shell and its room/transcript context until
+        // the host is ready again, clearing only on sign-out, account switch, or domain revocation.
+        const domainRevoked =
+          typeof isDomainGrantRevokedForUser === 'function'
+            ? isDomainGrantRevokedForUser(host.identity.userId)
+            : false
+        if (domainRevoked && typeof rosterSnapshotCache !== 'undefined') {
+          rosterSnapshotCache?.clear()
+        } else if (snapshot.departedRoomIds?.length && typeof rosterSnapshotCache !== 'undefined') {
+          rosterSnapshotCache?.evictRooms?.(snapshot.departedRoomIds, {
+            identity: host.identity,
+            homeserver: state.homeserver ?? config?.server
+          })
+        }
+        const nextHumanSnapshot =
+          typeof mergeHumanNonReadySnapshot === 'function'
+            ? mergeHumanNonReadySnapshot(state, snapshot, host.identity, humanReplacement, domainRevoked)
+            : humanReplacement && snapshot.state !== 'ready'
+              ? {
+                  ...state,
+                  state: snapshot.state === 'signed_out' ? 'connecting' : snapshot.state,
+                  identity: host.identity,
+                  presence: undefined,
+                  error: snapshot.error
+                }
+              : matrixHumanSnapshot(snapshot, host.identity)
+        publish(nextHumanSnapshot)
         if (snapshot.state === 'ready') {
           // Device enrollment reads the published SDK readiness and the verified device fingerprint.
           void reconcileDeviceControl()
@@ -27248,11 +27641,25 @@ async function start() {
           return
         } else if (error instanceof Error && error.message === 'matrix_login_timed_out') {
           publish({ ...state, state: 'signed_out', error: 'matrix_login_timed_out' })
+        } else if (request.kind === 'signOut') {
+          publish({
+            ...state,
+            state: 'error',
+            rooms: [],
+            roomId: null,
+            destination: null,
+            messages: [],
+            members: [],
+            presence: undefined,
+            agents: undefined,
+            cachedRoster: undefined,
+            error: 'matrix_sign_out_pending'
+          })
         } else {
           publish({
             ...state,
             state: 'error',
-            error: request.kind === 'signOut' ? 'matrix_sign_out_pending' : 'matrix_connection_failed'
+            error: 'matrix_connection_failed'
           })
         }
 

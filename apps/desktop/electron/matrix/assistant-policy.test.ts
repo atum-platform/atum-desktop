@@ -367,12 +367,20 @@ describe('native assistant boundary independent of SDK liveness', () => {
     expect(assistantBlocked({ ...idle, listening: true, fromListener: true })).toBe(false)
     expect(assistantBlocked({ ...idle, invocation: true, listening: true, fromListener: true })).toBe(true)
   })
-  it('invalidates the protected run when membership is lost or widened', () => {
+  it('invalidates the protected run when membership is lost or widened by an active member', () => {
     expect(assistantRoomInvalidated([room], room.id, '@owner:test', assistant.userId)).toBe(false)
     expect(assistantRoomInvalidated([], room.id, '@owner:test', assistant.userId)).toBe(true)
     expect(
       assistantRoomInvalidated(
         [{ ...room, participants: [...room.participants, { userId: '@other:test', membership: 'leave' }] }],
+        room.id,
+        '@owner:test',
+        assistant.userId
+      )
+    ).toBe(false)
+    expect(
+      assistantRoomInvalidated(
+        [{ ...room, participants: [...room.participants, { userId: '@other:test', membership: 'join' }] }],
         room.id,
         '@owner:test',
         assistant.userId
