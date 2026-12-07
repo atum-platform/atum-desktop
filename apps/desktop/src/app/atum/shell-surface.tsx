@@ -30,7 +30,9 @@ export function AtumMainHeaderSurface({
   return (
     <div
       className={cn(
-        'flex h-(--atum-l-header) shrink-0 items-center gap-3 ps-3 [-webkit-app-region:drag]',
+        // A size container (`atum-header`, styles.css) so the band can compact itself at the window's
+        // narrowest widths: the brand, then ← →, then a page's wide controls (REQ-DRIVE-HEADER-OVERFLOW-01).
+        'flex h-(--atum-l-header) shrink-0 items-center gap-3 ps-3 [container:atum-header/inline-size] [-webkit-app-region:drag]',
         reserveOverlay ? 'pe-[max(0.75rem,var(--titlebar-tools-right,0.75rem))]' : 'pe-3',
         className
       )}
@@ -39,18 +41,35 @@ export function AtumMainHeaderSurface({
     >
       {/* Tips in the band open sideways, never down over a native view (owner 2026-11-27). */}
       <TipSide side="right">
-        {leadsRow && <div className="flex shrink-0 items-center">{windowControls}</div>}
-        <div className="flex min-w-0 flex-1 items-center justify-start">
+        {/* Never narrower than what it holds (the lights' room, the toggle): a left panel's
+            alignment (styles.css, `--atum-left-panel-edge`) is a basis that gives way first. */}
+        {leadsRow && (
+          <div className="flex min-w-min items-center" data-atum-main-header-lead>
+            {windowControls}
+          </div>
+        )}
+        {/* The page's name and status take the squeeze, clipped to their own room so nothing in them
+            can ever paint under the controls. The clip margin keeps focus rings whole. */}
+        <div
+          className="flex min-w-0 flex-1 items-center justify-start overflow-clip [overflow-clip-margin:0.5rem]"
+          data-atum-main-header-title
+        >
           {children}
           {/* A page's status beside its name (Drive: "Up to date"). It gives way before the name
-              (shrink-[4]) and never pushes under the controls. */}
-          <div className="ms-2 flex min-w-0 shrink-[4] items-center empty:hidden" data-atum-page-status />
+              (shrink-[4]) but keeps the room its own min-content asks for: a recovery action
+              (Drive's Try again) and its mark stay whole and clickable while the words truncate. */}
+          <div
+            className="ms-2 flex min-w-min shrink-[4] items-center overflow-clip [overflow-clip-margin:0.25rem] empty:hidden"
+            data-atum-page-status
+          />
         </div>
       </TipSide>
-      {/* The controls keep their width (REQ-DRIVE-HEADER-OVERFLOW-01): a shrinkable, end-justified
-          group spilled its fixed-width buttons leftward over the page's status. */}
+      {/* The controls never get narrower than they are (REQ-DRIVE-HEADER-OVERFLOW-01): a `min-w-0`,
+          end-justified group spilled its fixed-width buttons leftward over the page's status. Only a
+          control built to give way (an open chat search, down to its own min-width) shrinks. At the
+          window's minimum width the band compacts (styles.css, `@container atum-header`) so they fit. */}
       <div
-        className="flex shrink-0 items-center justify-end gap-0.5 [-webkit-app-region:no-drag]"
+        className="flex min-w-min items-center justify-end gap-0.5 [-webkit-app-region:no-drag]"
         data-atum-main-header-end
       >
         {/* A page's own title-bar controls (the Store's balance) mount here (Atum Kit: the title

@@ -11,6 +11,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -1262,21 +1263,27 @@ export function MatrixDrive({
   const driveStatus = (
     <>
       {/* One line, always (REQ-DRIVE-HEADER-OVERFLOW-01): the words truncate with their full text on
-          hover instead of wrapping word-by-word out of the title bar. */}
+          hover instead of wrapping word-by-word out of the title bar. The words sit in a
+          `minmax(0, max-content)` track, so they ask for no room of their own at min-content: the
+          title bar's status slot (shell-surface.tsx, `min-w-min`) then reserves exactly the mark and
+          a recovery action, which stay whole and clickable however narrow the window. */}
       <p
-        className="flex min-w-0 items-center gap-(--ak-s1) whitespace-nowrap [font:var(--ak-t-callout)] text-(--ak-ink-3)"
+        className="flex min-w-min items-center gap-(--ak-s1) whitespace-nowrap [font:var(--ak-t-callout)] text-(--ak-ink-3)"
         data-matrix-drive-sync-status
         role="status"
       >
         <DriveStatusMark copy={copy} view={view} />
-        <span className="min-w-0 truncate" title={statusLine}>
-          {statusLine}
+        <span className="grid min-w-0 grid-cols-[minmax(0,max-content)]">
+          <span className="truncate" title={statusLine}>
+            {statusLine}
+          </span>
         </span>
       </p>
       <MatrixDriveSkippedNote busy={busy} locale={locale} onReveal={() => void run(() => bridge.reveal())} view={view} />
       {inlineRecovery.map(({ label, action }, index) => (
         <Button
           className="shrink-0"
+          data-matrix-drive-recovery={action}
           disabled={busy}
           key={`${action}:${index}`}
           onClick={() => perform(action)}
@@ -1307,9 +1314,49 @@ export function MatrixDrive({
   const groupable = shownLayout === 'icon' || shownLayout === 'list'
 
   // Finder's toolbar, right side: the view switch and "…". Search is in the left panel (layout r2 D).
+  const ActiveViewIcon = (views.find(({ id }) => id === layout) ?? views[0]!).icon
+
   const driveControls = (
     <div className="flex shrink-0 items-center gap-(--ak-s1)">
-      <div aria-label={copy.viewMode} className="ak-seg ak-seg--sm" role="group">
+      {/* In a narrow title bar the four view buttons and the grouping button fold into this one View
+          menu (styles.css, `@container atum-header`), so "More Drive actions" stays in the window at
+          its 400px minimum (REQ-DRIVE-HEADER-OVERFLOW-01). Hidden, it is out of the tab order. */}
+      <DropdownMenu>
+        <Tip label={copy.viewMode}>
+          <DropdownMenuTrigger asChild>
+            <button aria-label={copy.viewMode} className="ak-iconbtn" data-matrix-drive-view-menu={layout} type="button">
+              <ActiveViewIcon aria-hidden className="ak-icon" />
+            </button>
+          </DropdownMenuTrigger>
+        </Tip>
+        <DropdownMenuContent align="end" className="min-w-44">
+          <DropdownMenuLabel>{copy.viewMode}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup onValueChange={value => setMatrixDriveLayout(value as typeof layout)} value={layout}>
+            {views.map(({ id, label }) => (
+              <DropdownMenuRadioItem key={id} value={id}>
+                {label}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+          {groupable && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>{copy.groups.title}</DropdownMenuLabel>
+              <DropdownMenuRadioGroup
+                onValueChange={value => setMatrixDriveGroupBy(value as MatrixDriveGroupBy)}
+                value={groupBy}
+              >
+                {groupings.map(({ id, label }) => (
+                  <DropdownMenuRadioItem key={id} value={id}>
+                    {label}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <div aria-label={copy.viewMode} className="ak-seg ak-seg--sm" data-matrix-drive-view-switch role="group">
         {views.map(({ id, label, icon: Icon }) => (
           <Tip key={id} label={label}>
             <button

@@ -10513,7 +10513,7 @@ function MatrixAccountView({
                           : sidebarToggleLabel
                       }
                     />
-                    <span className="flex-1" />
+                    <span className="flex-1" data-atum-leading-spacer />
                     <MatrixNavArrows />
                   </div>
                 }
@@ -10931,7 +10931,7 @@ function MatrixAccountView({
                       showSidebarToggle={work.view === 'ready' && Boolean(window.atumMatrix.work.runCommand)}
                       sidebarLabel={workBand.toggleSidebar}
                     />
-                    <span className="flex-1" />
+                    <span className="flex-1" data-atum-leading-spacer />
                     <MatrixNavArrows />
                   </div>
                 }
