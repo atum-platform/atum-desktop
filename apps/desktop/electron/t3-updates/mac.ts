@@ -169,7 +169,7 @@ async function purgePendingUpdateCache(
 
 /** Stock Mac transfer and cache handling, with the Squirrel proxy seam replaced. */
 export function createMacUpdatePort(options: {
-  stage: Pick<StagedSwap, 'prepare'>
+  stage: Pick<StagedSwap, 'prepare'> & Partial<Pick<StagedSwap, 'root'>>
   install: () => Promise<void>
   developmentConfigPath?: string
   checkedOffer: (version: string | null) => void

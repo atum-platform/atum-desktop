@@ -4,6 +4,7 @@ import { promisify } from 'node:util'
 
 import { rawFs, rawFsPromises } from './raw-fs'
 import {
+  isDetachedNonBlockingHelper,
   type Journal,
   launchDecision,
   type LaunchDecision,
@@ -18,6 +19,7 @@ import {
   markStockOnly,
   readJournal,
   readStartedPid,
+  recordInstallFailure,
   removeJournal,
   stageRoot,
   writeFailureNotice
@@ -64,10 +66,14 @@ const defaultAlive = (pid: number) => {
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 /** A launch that never showed a window may still own the instance lock. Retire only executables inside the
- * exact failed bundle, never this process, before the bundle is replaced. */
+ * exact failed bundle, never this process or detached KeepAlive helpers, before the bundle is replaced. */
 export async function terminateBundleProcesses(bundle: string): Promise<void> {
   const inside = async () => parseProcesses((await execute('/bin/ps', ['-ww', '-axo', 'pid=,ppid=,comm='], { timeout: 5000 })).stdout)
-    .filter(row => row.pid !== process.pid && row.command.startsWith(`${bundle}/`))
+    .filter(row =>
+      row.pid !== process.pid &&
+      row.command.startsWith(`${bundle}/`) &&
+      !isDetachedNonBlockingHelper(row.command.slice(bundle.length))
+    )
     .map(row => row.pid)
 
   for (const pid of await inside()) {try {process.kill(pid, 'SIGTERM')} catch { /* exited */ }}
@@ -189,6 +195,7 @@ async function recoverUnderLock(
   }
 
   markStockOnly(root, journal.toVersion, decision)
+  recordInstallFailure(root, journal.fromVersion, journal.toVersion, `Rolled back after launch failure (${decision})`)
   writeFailureNotice(root, journal.fromVersion, journal.toVersion)
   removeJournal(root)
   await open(journal.target)

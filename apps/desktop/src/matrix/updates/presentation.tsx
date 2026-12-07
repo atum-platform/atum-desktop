@@ -62,18 +62,23 @@ export function SoftwareUpdate({
   const [checkFailed, setCheckFailed] = useState(false)
   const [changingChannel, setChangingChannel] = useState(false)
   const [channelFailed, setChannelFailed] = useState(false)
+  const [restarting, setRestarting] = useState(false)
   const [restartFailed, setRestartFailed] = useState(false)
   const actionRef = useRef(false)
 
   const pendingCheck = checking || ['checking', 'downloading', 'preparing'].includes(status.state)
-  const pendingRestart = status.state === 'restarting'
+  const pendingRestart = restarting || status.state === 'restarting'
   const actionPending = pendingCheck || changingChannel || pendingRestart
 
-  const stateLabel = checkFailed
-    ? text.checkFailed
-    : status.state === 'error'
-      ? updateFailureMessage(status, text)
-      : updateStateLabel(status.state, text, status.progress, status.checkedAt)
+  const stateLabel = pendingRestart
+    ? text.restarting
+    : checking
+      ? text.checking
+      : checkFailed
+        ? text.checkFailed
+        : status.state === 'error'
+          ? updateFailureMessage(status, text)
+          : updateStateLabel(status.state, text, status.progress, status.checkedAt)
 
   const runCheck = async () => {
     if (busy || pendingCheck || actionRef.current || status.state === 'unavailable') {
@@ -89,14 +94,18 @@ export function SoftwareUpdate({
   }
 
   const runRestart = async () => {
-    if (busy || actionRef.current || status.state !== 'downloaded') {
+    if (busy || pendingRestart || actionRef.current || status.state !== 'downloaded') {
       return false
     }
 
     actionRef.current = true
+    setRestarting(true)
     setRestartFailed(false)
     const restarted = await usable(restart)
-    setRestartFailed(!restarted)
+    if (!restarted) {
+      setRestarting(false)
+      setRestartFailed(true)
+    }
     actionRef.current = false
 
     return restarted
@@ -124,15 +133,15 @@ export function SoftwareUpdate({
 
   const canRestart = status.state === 'downloaded'
   const manualRecovery = status.state === 'error' && status.error?.recovery === 'manual_download'
-  const showProgress = status.state === 'downloading'
+  const showProgress = status.state === 'downloading' || status.state === 'preparing'
 
   return (
     <div data-software-update>
       <SettingsRow
         control={
           canRestart ? (
-            <Button disabled={busy} onClick={() => void runRestart()} size="sm">
-              {text.restartToUpdate}
+            <Button disabled={busy || pendingRestart} onClick={() => void runRestart()} size="sm">
+              {pendingRestart ? text.restarting : text.restartToUpdate}
             </Button>
           ) : (
             <Button
@@ -147,22 +156,33 @@ export function SoftwareUpdate({
         }
         help={
           <span data-update-status role="status">
-            {status.state === 'downloaded' && status.version
-              ? text.versionReady(status.version)
-              : currentVersion
-                ? `${text.currentVersion(currentVersion)} · ${stateLabel}`
-                : stateLabel}
+            {pendingRestart
+              ? text.restarting
+              : status.state === 'downloaded' && status.version
+                ? text.versionReady(status.version)
+                : currentVersion
+                  ? `${text.currentVersion(currentVersion)} · ${stateLabel}`
+                  : stateLabel}
           </span>
         }
         title={text.softwareUpdate}
       />
       {showProgress && (
         <div className="atum-settings-item-note" data-update-progress>
-          <progress aria-label={text.download} max={100} value={status.progress ?? 0} />
-          <span>{text.downloading(status.progress)}</span>
+          {status.state === 'preparing' ? (
+            <>
+              <progress aria-label={text.preparing} />
+              <span>{text.preparing}</span>
+            </>
+          ) : (
+            <>
+              <progress aria-label={text.download} max={100} value={status.progress ?? 0} />
+              <span>{text.downloading(status.progress)}</span>
+            </>
+          )}
         </div>
       )}
-      {(busy && canRestart) || restartFailed ? (
+      {((busy && canRestart && !pendingRestart) || restartFailed) ? (
         <p className="atum-settings-item-note" role="status">
           {restartFailed ? text.restartFailed : text.restartBusy}
         </p>

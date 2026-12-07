@@ -18536,10 +18536,17 @@ async function start() {
                 saveUpdateBounds(handoffDirectory, ui.getNormalBounds())
               }
 
+              // Close every Electron window before swap so renderer JS stops before bundle replacement.
+              for (const window of BrowserWindow.getAllWindows()) {
+                if (!window.isDestroyed()) {window.destroy()}
+              }
+
               await stage.install({ relaunch: true, work: workUpdate })
               resolve()
               app.exit(0)
             } catch (error) {
+              // Always log and persist the exact failure reason before app.exit(0) ends the event loop.
+              stage.recordInstallFailure(error)
               reject(error)
 
               // The closed owners cannot continue in this process. The waiter, when
@@ -27752,6 +27759,7 @@ async function start() {
         id: STAGED_APP_ID,
         bundle: path.resolve(process.resourcesPath, '..', '..'),
         handoffDirectory: path.join(app.getPath('userData'), 'update-handoff'),
+        version: app.getVersion(),
         log: line => console.warn(line)
       })
     }

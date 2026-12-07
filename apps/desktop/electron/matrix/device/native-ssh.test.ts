@@ -518,6 +518,43 @@ it('real temp filesystem keeps modes and user lines; mocked launchctl writes no 
   expect(run.mock.calls.some((call: any[]) => call[0] === '/usr/bin/osascript')).toBe(true)
 })
 
+it('stages bundled cloudflared outside the .app bundle, reuses it idempotently, and rotates on binary updates', async () => {
+  const home = await mkdtemp(path.join(tmpdir(), 'atum-native-ssh-stage-'))
+  homes.push(home)
+  const fakeBundleDir = path.join(home, 'Applications', 'Atum.app', 'Contents', 'Resources', 'app.asar.unpacked')
+  const bundledBinary = path.join(fakeBundleDir, 'cloudflared')
+  await mkdir(fakeBundleDir, { recursive: true })
+  await writeFile(bundledBinary, '#!/bin/sh\necho v1\n', { mode: 0o755 })
+
+  const run = vi.fn(async () => ({ stdout: '', stderr: '' })) as any
+  const system = createNativeSshSystem({ home, run, bundledHelper: bundledBinary })
+
+  await system.start(enrollment.deviceServiceId)
+  const plistPath = path.join(home, 'Library', 'LaunchAgents', 'com.atum.desktop.native-ssh.plist')
+  const firstPlist = await readFile(plistPath, 'utf8')
+  const binDir = path.join(home, 'Library', 'Application Support', 'Atum', 'native-ssh', 'bin')
+
+  expect(firstPlist).not.toContain('Atum.app')
+  expect(firstPlist).toContain(path.join(binDir, 'cloudflared-'))
+
+  // Idempotent on repeat start with unchanged binary: only launchctl print is invoked.
+  run.mockClear()
+  await system.start(enrollment.deviceServiceId)
+  expect(run.mock.calls).toHaveLength(1)
+  expect(run.mock.calls[0][1]).toEqual(['print', expect.stringContaining('com.atum.desktop.native-ssh')])
+
+  // When the app updates cloudflared, a new versioned binary is staged and old versions are pruned.
+  await writeFile(bundledBinary, '#!/bin/sh\necho v2-updated\n', { mode: 0o755 })
+  run.mockClear()
+  await system.start(enrollment.deviceServiceId)
+  const secondPlist = await readFile(plistPath, 'utf8')
+  expect(secondPlist).not.toBe(firstPlist)
+  expect(secondPlist).not.toContain('Atum.app')
+  expect(run.mock.calls.some((call: any[]) => call[1]?.[0] === 'bootstrap')).toBe(true)
+  const stagedFiles = (await import('node:fs/promises')).readdir(binDir)
+  expect(await stagedFiles).toHaveLength(1)
+})
+
 it('protects the token file and removes it on revoke without putting it in argv', async () => {
   const home = await mkdtemp(path.join(tmpdir(), 'atum-native-secret-'))
   homes.push(home)

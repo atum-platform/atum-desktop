@@ -1,10 +1,21 @@
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import * as Effect from 'effect/Effect'
 import { expect, it, vi } from 'vitest'
+
+import { confirmHealthyStart } from '../atum-staged-swap/cleanup'
+import { recoverStagedSwap } from '../atum-staged-swap/recovery'
+import {
+  clearMarkers,
+  markShown,
+  readInstallFailure,
+  recordInstallFailure,
+  stageRoot,
+  writeJournal
+} from '../atum-staged-swap/store'
 
 import { isCorruptArchiveError } from './mac'
 import { createAtumUpdates } from './service'
@@ -16,6 +27,10 @@ interface MockDownloadBehavior {
   downloadedFile?: string
   cacheDir?: string
   throwOnConstruct?: Error
+  offeredVersion?: string
+  currentVersion?: string
+  stageRoot?: string
+  handoffDirectory?: string
 }
 
 const mockControl = vi.hoisted(() => ({
@@ -66,14 +81,16 @@ vi.mock('electron-updater', () => ({
     setFeedURL() {}
     async checkForUpdates() {
       mockControl.checks++
-      this.emit('update-available', { version: '1.1.0', releaseNotes: 'Update notes' })
+      const version = mockControl.behavior.offeredVersion ?? '1.1.0'
+      this.emit('update-available', { version, releaseNotes: 'Update notes' })
     }
     async downloadUpdate() {
       if (mockControl.behavior.emitHttpProgress !== null && mockControl.behavior.emitHttpProgress !== undefined) {
         this.emit('download-progress', { percent: mockControl.behavior.emitHttpProgress })
       }
+      const version = mockControl.behavior.offeredVersion ?? '1.1.0'
       const prepare = Reflect.get(this, 'updateDownloaded') as (zip: object, event: object) => Promise<void>
-      await prepare({}, { version: '1.1.0', downloadedFile: mockControl.behavior.downloadedFile ?? '/tmp/update.zip' })
+      await prepare({}, { version, downloadedFile: mockControl.behavior.downloadedFile ?? '/tmp/update.zip' })
     }
   }
 }))
@@ -95,8 +112,10 @@ async function fixture(
   const logs: string[] = []
   let channel: 'latest' | 'beta' = 'latest'
   const service = createAtumUpdates({
-    version: '1.0.0', packaged: true, supported: true, feedUrl: 'https://updates.example/',
+    version: behavior.currentVersion ?? '1.0.0', packaged: true, supported: true, feedUrl: 'https://updates.example/',
     resources: directory, userData: directory, currentChannel: 'latest',
+    stageRoot: behavior.stageRoot,
+    handoffDirectory: behavior.handoffDirectory,
     settings: {
       migrate: async () => ({ applied: null, channel }),
       getChannel: async () => channel,
@@ -469,5 +488,245 @@ it('sanitizes structured observability fields, redacts sensitive field keys, unr
     expect(reports.length).toBeGreaterThanOrEqual(1)
   } finally {
     timeoutSpy.mockRestore()
+  }
+})
+
+it('breaks restart loops after a failed install, surfaces actionable error state, allows explicit manual retry, and auto-recovers for newer versions', async () => {
+  const stageDir = await mkdtemp(path.join(tmpdir(), 'atum-breaker-'))
+  recordInstallFailure(stageDir, '1.0.0', '1.1.0', 'Old bundle processes still running: AtumDriveEngine (pid=42 ppid=1)')
+
+  const prepare = vi.fn(async () => {})
+  const first = await fixture(prepare, undefined, { stageRoot: stageDir, offeredVersion: '1.1.0' })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+  try {
+    expect(await first.service.start()).toBe(true)
+    // Immediately surfaces install failure state on startup.
+    expect(first.service.status()).toMatchObject({
+      state: 'error',
+      version: '1.1.0',
+      error: { stage: 'install', code: 'failed' }
+    })
+    expect(first.service.state()).toMatchObject({
+      status: 'error',
+      errorContext: 'install',
+      canRetry: true
+    })
+
+    // Background startup check offers 1.1.0, which MUST NOT auto-download or auto-prepare.
+    await vi.advanceTimersByTimeAsync(15_000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(prepare).not.toHaveBeenCalled()
+    expect(first.logs.some(line => line.includes('auto-download paused for 1.1.0'))).toBe(true)
+
+    // Explicit manual retry (clicking "Try again") clears the auto-download block and prepares 1.1.0.
+    vi.useRealTimers()
+    expect(await first.service.checkNow()).toBe(true)
+    await vi.waitFor(() => {
+      expect(prepare).toHaveBeenCalledOnce()
+      expect(first.service.state().status).toBe('downloaded')
+    })
+  } finally {
+    vi.useRealTimers()
+    await first.dispose()
+  }
+
+  // Repeated failure (>=2 attempts) escalates Settings recovery to manual_download.
+  recordInstallFailure(stageDir, '1.0.0', '1.1.0', 'Second install failure')
+  const second = await fixture(vi.fn(async () => {}), undefined, { stageRoot: stageDir, offeredVersion: '1.1.0' })
+  try {
+    expect(await second.service.start()).toBe(true)
+    expect(second.service.status().error?.recovery).toBe('manual_download')
+  } finally {
+    await second.dispose()
+  }
+
+  // A newer release (1.2.0) is NOT blocked by 1.1.0's circuit breaker.
+  const prepareNewer = vi.fn(async () => {})
+  const newer = await fixture(prepareNewer, undefined, { stageRoot: stageDir, offeredVersion: '1.2.0' })
+  try {
+    expect(await newer.service.start()).toBe(true)
+    expect(await newer.service.checkNow()).toBe(true)
+    await vi.waitFor(() => {
+      expect(prepareNewer).toHaveBeenCalledOnce()
+      expect(newer.service.state().downloadedVersion).toBe('1.2.0')
+    })
+  } finally {
+    await newer.dispose()
+  }
+
+  // Running on the updated version (1.1.0) BEFORE health confirmation must NOT clear install-failure.json.
+  const unconfirmed = await fixture(vi.fn(async () => {}), undefined, {
+    stageRoot: stageDir,
+    currentVersion: '1.1.0',
+    offeredVersion: '1.2.0'
+  })
+  try {
+    expect(await unconfirmed.service.start()).toBe(true)
+    expect(readInstallFailure(stageDir)).toMatchObject({ fromVersion: '1.0.0', toVersion: '1.1.0', attempts: 2 })
+  } finally {
+    await unconfirmed.dispose()
+  }
+
+  // Once the updated version (1.1.0) has a confirmed healthy launch (`shown` marker, no pending journal),
+  // the stale install-failure record is cleared.
+  const confirmedHandoff = path.join(stageDir, 'confirmed-handoff')
+  markShown(confirmedHandoff)
+  const updated = await fixture(vi.fn(async () => {}), undefined, {
+    stageRoot: stageDir,
+    handoffDirectory: confirmedHandoff,
+    currentVersion: '1.1.0',
+    offeredVersion: '1.2.0'
+  })
+  try {
+    expect(await updated.service.start()).toBe(true)
+    expect(readInstallFailure(stageDir)).toBeNull()
+  } finally {
+    await updated.dispose()
+    await rm(stageDir, { recursive: true, force: true })
+  }
+})
+
+it('preserves install-failure attempts across unconfirmed replacement startups so two consecutive rollbacks escalate to manual_download', async () => {
+  const home = await realpath(await mkdtemp(path.join(tmpdir(), 'atum-rollback-escalation-')))
+  const id = 'com.atum.matrix-candidate'
+  const root = stageRoot(home, id)
+  const target = path.join(home, 'Applications', 'Atum.app')
+  const backup = path.join(root, 'previous.app')
+  const handoffDirectory = path.join(home, 'userdata', 'update-handoff')
+
+  const stageSwap = async (attemptDir: string) => {
+    const next = path.join(root, attemptDir, 'Atum.app')
+    await rm(target, { recursive: true, force: true })
+    await rm(backup, { recursive: true, force: true })
+    await mkdir(path.dirname(target), { recursive: true })
+    await mkdir(path.dirname(next), { recursive: true })
+    await mkdir(target, { recursive: true })
+    await mkdir(backup, { recursive: true })
+    await writeFile(path.join(target, 'version.txt'), '1.1.0')
+    await writeFile(path.join(backup, 'version.txt'), '1.0.0')
+    clearMarkers(handoffDirectory)
+    writeJournal(root, {
+      v: 2,
+      target,
+      backup,
+      next,
+      fromVersion: '1.0.0',
+      toVersion: '1.1.0',
+      relaunch: true
+    })
+  }
+
+  const runRollback = () => recoverStagedSwap({
+    home,
+    id,
+    bundle: backup,
+    handoffDirectory,
+    exit: () => {},
+    log: () => {},
+    open: async () => {},
+    verify: async () => {},
+    terminate: async () => {}
+  })
+
+  try {
+    // Attempt 1: A (1.0.0) -> B (1.1.0) swaps, B starts updater, then crashes before health confirmation -> rollback #1.
+    await stageSwap('update-aaa111')
+    const replacement1 = await fixture(vi.fn(async () => {}), undefined, {
+      stageRoot: root,
+      handoffDirectory,
+      currentVersion: '1.1.0',
+      offeredVersion: '1.1.0'
+    })
+    try {
+      expect(await replacement1.service.start()).toBe(true)
+    } finally {
+      await replacement1.dispose()
+    }
+    expect(await runRollback()).toBe(true)
+    expect(readInstallFailure(root)).toMatchObject({ fromVersion: '1.0.0', toVersion: '1.1.0', attempts: 1 })
+
+    // Restored A (1.0.0) starts and confirms healthy: MUST preserve attempts=1 and offer Try again (no manual_download yet).
+    clearTimeout(confirmHealthyStart({
+      home,
+      id,
+      bundle: target,
+      handoffDirectory,
+      version: '1.0.0',
+      log: () => {}
+    }) ?? undefined)
+    expect(readInstallFailure(root)).toMatchObject({ fromVersion: '1.0.0', toVersion: '1.1.0', attempts: 1 })
+    const restored1 = await fixture(vi.fn(async () => {}), undefined, {
+      stageRoot: root,
+      handoffDirectory,
+      currentVersion: '1.0.0',
+      offeredVersion: '1.1.0'
+    })
+    try {
+      expect(await restored1.service.start()).toBe(true)
+      expect(restored1.service.status().error).toMatchObject({ stage: 'install', code: 'failed' })
+      expect(restored1.service.status().error?.recovery).toBeUndefined()
+    } finally {
+      await restored1.dispose()
+    }
+
+    // Attempt 2: User retries A -> B (1.1.0). B runs service.start() BEFORE confirmHealthyStart() and then crashes -> rollback #2.
+    await stageSwap('update-bbb222')
+    const replacement2 = await fixture(vi.fn(async () => {}), undefined, {
+      stageRoot: root,
+      handoffDirectory,
+      currentVersion: '1.1.0',
+      offeredVersion: '1.1.0'
+    })
+    try {
+      expect(await replacement2.service.start()).toBe(true)
+      // Critical P1-2 invariant: B's updater startup MUST NOT clear install-failure.json while B is unconfirmed.
+      expect(readInstallFailure(root)).toMatchObject({ fromVersion: '1.0.0', toVersion: '1.1.0', attempts: 1 })
+      // B itself must not show A's install-failure banner while booting.
+      expect(replacement2.service.status().state).not.toBe('error')
+    } finally {
+      await replacement2.dispose()
+    }
+
+    expect(await runRollback()).toBe(true)
+    // Second rollback increments the preserved attempts=1 record to attempts=2.
+    expect(readInstallFailure(root)).toMatchObject({ fromVersion: '1.0.0', toVersion: '1.1.0', attempts: 2 })
+
+    // Restored A (1.0.0) now escalates recovery to manual_download ("Download Atum") and preserves it across healthy start.
+    clearTimeout(confirmHealthyStart({
+      home,
+      id,
+      bundle: target,
+      handoffDirectory,
+      version: '1.0.0',
+      log: () => {}
+    }) ?? undefined)
+    const restored2 = await fixture(vi.fn(async () => {}), undefined, {
+      stageRoot: root,
+      handoffDirectory,
+      currentVersion: '1.0.0',
+      offeredVersion: '1.1.0'
+    })
+    try {
+      expect(await restored2.service.start()).toBe(true)
+      expect(restored2.service.status().error?.recovery).toBe('manual_download')
+    } finally {
+      await restored2.dispose()
+    }
+
+    // Once B (1.1.0) finally completes a healthy start, confirmHealthyStart clears install-failure.json.
+    await stageSwap('update-ccc333')
+    clearTimeout(confirmHealthyStart({
+      home,
+      id,
+      bundle: target,
+      handoffDirectory,
+      version: '1.1.0',
+      log: () => {}
+    }) ?? undefined)
+    expect(readInstallFailure(root)).toBeNull()
+  } finally {
+    await rm(home, { recursive: true, force: true })
   }
 })

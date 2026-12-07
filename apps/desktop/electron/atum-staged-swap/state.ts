@@ -263,10 +263,25 @@ export function parseProcesses(psOutput: string): ProcessRow[] {
   })
 }
 
-/** Chromium's utility and GPU helpers ("<App> Helper.app", "<App> Helper (GPU).app") are direct children of
- * the main process. They live exactly as long as it does, hold the old inodes, and cannot be waited on
- * from inside the main process. Renderers and plugin hosts must be gone, so they are not tolerated. */
-const OWN_HELPER = /\/Contents\/Frameworks\/[^/]+ Helper(?: \((?!Renderer\)|Plugin\))[^)/]+\))?\.app\/Contents\/MacOS\/[^/]+$/u
+/** Direct-child Chromium helpers ("<App> Helper.app", "<App> Helper (GPU).app",
+ * "<App> Helper (Renderer).app", "<App> Helper (Plugin).app") are owned by this Electron
+ * main process and exit synchronously when main calls app.exit(0) right after swapSync().
+ * Stray helpers owned by another instance (ppid !== mainPid) still block the swap. */
+const OWN_HELPER = /\/Contents\/Frameworks\/[^/]+ Helper(?: \([^)/]+\))?\.app\/Contents\/MacOS\/[^/]+$/u
+
+/** Detached helpers that never hold mutable app data locks and are safe across an APFS
+ * atomic directory rename:
+ * - `com.atum.desktop.native-ssh` LaunchAgent (`cloudflared`, PPID=1, KeepAlive=true) on
+ *   installations whose plist still points inside `.app` before migration.
+ * - Electron's `chrome_crashpad_handler` (PPID=1), which exits when main's Mach port closes. */
+const DETACHED_NON_BLOCKING_HELPERS = [
+  /^\/Contents\/Resources\/app\.asar\.unpacked\/cloudflared$/u,
+  /^\/Contents\/Frameworks\/Electron Framework\.framework\/(?:Versions\/[^/]+\/)?Helpers\/chrome_crashpad_handler$/u
+]
+
+export function isDetachedNonBlockingHelper(relativeCommand: string): boolean {
+  return DETACHED_NON_BLOCKING_HELPERS.some(pattern => pattern.test(relativeCommand))
+}
 
 /** Processes that would still run code from the old bundle after the swap and so must exit first. */
 export function blockingProcesses(rows: ProcessRow[], bundle: string, mainPid: number): ProcessRow[] {
@@ -274,6 +289,8 @@ export function blockingProcesses(rows: ProcessRow[], bundle: string, mainPid: n
     if (row.pid === mainPid || !row.command.startsWith(`${bundle}/`)) {return false}
 
     const relative = row.command.slice(bundle.length)
+
+    if (isDetachedNonBlockingHelper(relative)) {return false}
 
     return !(row.ppid === mainPid && OWN_HELPER.test(relative))
   })

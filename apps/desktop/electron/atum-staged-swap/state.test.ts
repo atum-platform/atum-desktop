@@ -340,23 +340,32 @@ describe('process fence', () => {
     )
   })
 
-  it("tolerates Electron's own utility and GPU helpers, which live as long as the main process", () => {
+  it("tolerates Electron's own direct-child helpers (utility, GPU, renderer, plugin) and detached cloudflared/crashpad", () => {
     const live = rows(
       [100, 1, `${bundle}/Contents/MacOS/Atum Matrix Candidate`],
       [101, main, `${frameworks}/Atum Helper.app/Contents/MacOS/Atum Helper`],
-      [102, main, `${frameworks}/Atum Helper (GPU).app/Contents/MacOS/Atum Helper (GPU)`]
+      [102, main, `${frameworks}/Atum Helper (GPU).app/Contents/MacOS/Atum Helper (GPU)`],
+      [103, main, `${frameworks}/Atum Helper (Renderer).app/Contents/MacOS/Atum Helper (Renderer)`],
+      [104, main, `${frameworks}/Atum Helper (Plugin).app/Contents/MacOS/Atum Helper (Plugin)`],
+      [105, 1, `${bundle}/Contents/Resources/app.asar.unpacked/cloudflared`],
+      [106, 1, `${frameworks}/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler`]
     )
 
     expect(blockingProcesses(live, bundle, main)).toEqual([])
   })
 
-  it('waits for renderers, runtime children, and helpers that are not the main process\'s own', () => {
-    const renderer = [103, main, `${frameworks}/Atum Helper (Renderer).app/Contents/MacOS/Atum Helper (Renderer)`] as [number, number, string]
-    const python = [104, main, `${bundle}/Contents/Resources/runtime/bin/python3`] as [number, number, string]
-    const strayHelper = [105, 999, `${frameworks}/Atum Helper.app/Contents/MacOS/Atum Helper`] as [number, number, string]
-    const unrelated = [106, 1, '/Applications/Other.app/Contents/MacOS/Other'] as [number, number, string]
+  it('waits for runtime children and stray helpers owned by another instance', () => {
+    const strayRenderer = [103, 999, `${frameworks}/Atum Helper (Renderer).app/Contents/MacOS/Atum Helper (Renderer)`] as [number, number, string]
+    const python = [104, main, `${bundle}/Contents/Resources/runtime/bin/python3.14`] as [number, number, string]
+    const drive = [105, 1, `${bundle}/Contents/Resources/drive-engine/AtumDriveEngine`] as [number, number, string]
+    const gbrain = [106, main, `${bundle}/Contents/Resources/local-brain/bin/gbrain`] as [number, number, string]
+    const work = [107, main, `${bundle}/Contents/Resources/work-runtime/bin/t3`] as [number, number, string]
+    const strayHelper = [108, 999, `${frameworks}/Atum Helper.app/Contents/MacOS/Atum Helper`] as [number, number, string]
+    const unrelated = [109, 1, '/Applications/Other.app/Contents/MacOS/Other'] as [number, number, string]
 
-    expect(blockingProcesses(rows(renderer, python, strayHelper, unrelated), bundle, main).map(row => row.pid)).toEqual([103, 104, 105])
+    expect(
+      blockingProcesses(rows(strayRenderer, python, drive, gbrain, work, strayHelper, unrelated), bundle, main).map(row => row.pid)
+    ).toEqual([103, 104, 105, 106, 107, 108])
   })
 
   it('matches by path prefix, not by substring', () => {
