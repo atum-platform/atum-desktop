@@ -24,6 +24,9 @@ import {
   type MatrixUiBridge
 } from '../../shared/matrix'
 import { matrixActionCopy } from '../../shared/matrix-action-copy'
+import { matrixAgentDeskText } from '../../shared/matrix-agent-desk-copy'
+import type { MatrixAgentScreenBridge } from '../../shared/matrix-agent-screen'
+import { matrixAgentScreenText } from '../../shared/matrix-agent-screen-copy'
 import type { MatrixAssistantCardsBridge } from '../../shared/matrix-assistant-card'
 import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { defaultMatrixCheckInSettings, emptyMatrixCheckInLedger } from '../../shared/matrix-check-ins'
@@ -3329,6 +3332,53 @@ describe('isolated Matrix composition', () => {
     await waitFor(() =>
       expect(cloudAgent).toHaveBeenCalledWith({ action: 'stopTurn', roomId: '!assistant:test', eventId: '$cloud-ask' })
     )
+  })
+
+  // Owner 12-07 (REQ-BOT-SCREEN-ON-DEMAND-01): the agent's Screen never opens by itself; Watch opens it on demand.
+  it('never auto-opens the agent Screen while it works; Watch opens it, and a closed Screen stays closed next turn', async () => {
+    const { emit, bridge } = fixture()
+    const watch = matrixAgentDeskText('en').watch
+    const screenCopy = matrixAgentScreenText('en')
+
+    const request = vi.fn(async (input: Parameters<MatrixAgentScreenBridge['request']>[0]) =>
+      input.request.op === 'status'
+        ? { running: true, holder: 'agent' as const, controlRevision: 0, viewerHasControl: false }
+        : new Promise<never>(() => {})
+    )
+
+    bridge.agentScreen = { request, connect: vi.fn(), send: vi.fn(), acknowledge: vi.fn(), disconnect: vi.fn(), subscribe: vi.fn(() => () => {}) } as unknown as MatrixAgentScreenBridge
+    const screenTab = () => screen.queryAllByRole('tab').find(tab => tab.textContent?.includes(screenCopy.tab))
+
+    const agents: MatrixAgentView[] = [
+      { principal: 'cloud-t', userId: '@atum:test', ready: false, isDefault: false, atumModel: true, hermes: 'unavailable', answering: 'cloud' }
+    ]
+
+    const ask = (id: string) => ({ ...controlsState.messages[0]!, id, body: `Book it ${id}`, timestamp: Date.now() })
+    const rooms = controlsState.rooms.map(each => ({ ...each, agentPrincipal: 'cloud-t' }))
+
+    emit({ ...controlsState, rooms, agents, messages: [ask('$first')], typing: ['@atum:test'] })
+
+    // The run is using its screen and Watch is on offer, yet nothing opened by itself.
+    const first = await screen.findByRole('button', { name: watch })
+    expect(window.document.querySelector('[data-atum-workspace]')).toBeNull()
+    expect(screenTab()).toBeUndefined()
+    expect(request.mock.calls.every(([input]) => input.request.op === 'status')).toBe(true)
+
+    fireEvent.click(first)
+    await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
+
+    fireEvent.click(within(screenTab()!.parentElement!).getByRole('button', { name: /close/i }))
+    await waitFor(() => expect(screenTab()).toBeUndefined())
+
+    // The next turn uses the screen again: it stays closed, and Watch is still there to reopen it.
+    emit({ ...controlsState, rooms, agents, messages: [ask('$first')], typing: [] })
+    emit({ ...controlsState, rooms, agents, messages: [ask('$first'), ask('$second')], typing: ['@atum:test'] })
+    await waitFor(() => expect(request.mock.calls.filter(([input]) => input.request.op === 'status').length).toBeGreaterThan(1))
+    const again = await screen.findByRole('button', { name: watch })
+    expect(screenTab()).toBeUndefined()
+
+    fireEvent.click(again)
+    await waitFor(() => expect(screenTab()?.getAttribute('aria-selected')).toBe('true'))
   })
 
   it('says plainly when a cloud Stop is refused, and leaves the chat usable', async () => {

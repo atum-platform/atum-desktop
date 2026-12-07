@@ -12,7 +12,7 @@ from wave 4k's `8bc04fd3`. The record is in `wave4m/README.md` there.
 
 Desktop sources: `apps/desktop/shared/matrix-agent-screen-copy.ts` (the words),
 `src/matrix/agent-screen/pane.tsx` (the page), `connection.ts` (the state reducer), `use-status.ts`
-(discovery and polling), `auto-open.ts`, `src/matrix/workbench.tsx` (the tab), `electron/matrix/main.ts`
+(discovery and polling), `native-running.ts` (was `auto-open.ts`), `src/matrix/workbench.tsx` (the tab), `electron/matrix/main.ts`
 (the "carry on" send) and `apps/desktop/docs/agent-browser-screen-1128.md` (the controller contract).
 Fixtures: `src/matrix/playground/screen-fixtures.ts` (`?screen=1|slow`). Shots:
 `apps/desktop/scripts/agent-screen-shots.mjs`.
@@ -124,9 +124,8 @@ each one still says what desktop `59e8b581` says in all five locales.
   gives lucide `Monitor`. This wave adds no glyph. It sits beside the agent's own tab, in cloud and relay mode alike (owner
   D4). It shows only in the owner's private chat with that agent, and only once the controller returns a
   valid status for that owner and agent. Without a bridge, the tab and Watch stay hidden.
-- **Opening.** Watch opens the tab. It also opens once per run, on the run's first browser step, when
-  there is room. At compact width it opens only from Watch. The phone is compact, so open the Screen only
-  from Watch.
+- **Opening.** Watch opens the tab, and nothing else does: since 2026-12-07 (REQ-BOT-SCREEN-ON-DEMAND-01)
+  desktop no longer opens it on a run's first browser step, at any width. Open the Screen only from Watch.
 - **Polling.** Desktop probes status when an eligible chat opens, then polls while the agent works. Polls
   are at least 12 seconds apart, with exponential backoff while the controller is unavailable. Discovery
   stops on an owner refusal.
