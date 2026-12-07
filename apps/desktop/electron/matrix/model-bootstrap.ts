@@ -18,10 +18,33 @@ import { readDomainJson } from './domain'
  */
 
 export const MODEL_BOOTSTRAP_TTL_MS = 30_000
+export const MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS = 10_000
 const MODEL_BOOTSTRAP_TIMEOUT_MS = 15_000
 const MAX_RESPONSE_BYTES = 1024 * 1024
 const MAX_TARGETED_PRINCIPALS = 64
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+
+function isBootstrapAuthError(errorCode: string | undefined): boolean {
+  return errorCode === 'matrix_s1_authentication' || errorCode === 'bootstrap_401'
+}
+
+/** Safe structural schema failure summary (paths + Zod codes only; never logs raw payload values or secrets). */
+export function summarizeBootstrapSchemaIssues(
+  issues: readonly { path: readonly PropertyKey[]; code: string }[]
+): string {
+  const summary = issues
+    .slice(0, 3)
+    .map(issue => {
+      const path = issue.path
+        .map(segment => String(segment).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64))
+        .join('.')
+
+      return `${path || 'root'}:${issue.code}`
+    })
+    .join(',')
+
+  return summary || 'root:invalid_schema'
+}
 
 export interface ModelBootstrapScope {
   accountKey: string
@@ -31,7 +54,7 @@ export interface ModelBootstrapScope {
 export type ModelBootstrapFetchResult =
   | { status: 200; bootstrap: AgentModelBootstrap; etag?: string; bearer: string; resource: string }
   | { status: 304; etag?: string }
-  | { status: 'error'; errorCode: string }
+  | { status: 'error'; errorCode: string; detail?: string }
 
 export type SharedModelBootstrapResult =
   | { status: 'ok'; bootstrap: AgentModelBootstrap; etag?: string }
@@ -132,7 +155,11 @@ export async function requestMatrixAgentModelBootstrap(
   const parsed = AgentModelBootstrapSchema.safeParse(value)
 
   if (!parsed.success) {
-    return { status: 'error', errorCode: 'bootstrap_bad_schema' }
+    return {
+      status: 'error',
+      errorCode: 'bootstrap_bad_schema',
+      detail: summarizeBootstrapSchemaIssues(parsed.error.issues)
+    }
   }
 
   return {
@@ -161,7 +188,16 @@ export interface MatrixModelBootstrapOptions {
       isCurrent(): boolean
     }
   ): Promise<void> | void
-  onError?(errorCode: string): void
+  onError?(errorCode: string, detail?: string): void
+  onFallback?(
+    principal: string,
+    meta: {
+      errorCode: string
+      force: boolean
+      scope: ModelBootstrapScope
+      isCurrent(): boolean
+    }
+  ): Promise<void> | void
   now?(): number
 }
 
@@ -182,13 +218,28 @@ export class MatrixModelBootstrapCoordinator {
     adopted: boolean
   }
   private lastError?: string
+  private lastErrorAt = 0
   private readonly targeted = new Map<
     string,
     { owner: ModelBootstrapScope; epoch: number; fetchedAt: number; entry?: AgentModelBootstrapEntry }
   >()
   private readonly targetedInflight = new Map<string, { epoch: number; promise: Promise<TargetedFetchOutcome> }>()
+  private readonly targetedErrors = new Map<
+    string,
+    { owner: ModelBootstrapScope; epoch: number; at: number; errorCode: string }
+  >()
+  private readonly fallbackAt = new Map<string, { owner: ModelBootstrapScope; epoch: number; at: number }>()
+  private readonly fallbackInflight = new Map<string, { epoch: number; promise: Promise<void> }>()
 
   constructor(private readonly options: MatrixModelBootstrapOptions) {}
+
+  private emitError(errorCode: string, detail?: string): void {
+    if (detail) {
+      this.options.onError?.(errorCode, detail)
+    } else {
+      this.options.onError?.(errorCode)
+    }
+  }
 
   activate(owner: ModelBootstrapScope | null): void {
     if (sameScope(owner, this.owner)) {
@@ -203,15 +254,23 @@ export class MatrixModelBootstrapCoordinator {
     this.inflight = undefined
     this.snapshot = undefined
     this.lastError = undefined
+    this.lastErrorAt = 0
     this.targeted.clear()
     this.targetedInflight.clear()
+    this.targetedErrors.clear()
+    this.fallbackAt.clear()
+    this.fallbackInflight.clear()
   }
 
   invalidate(): void {
     this.invalidationEpoch += 1
     this.lastSuccessAt = 0
+    this.lastErrorAt = 0
     this.inflight = undefined
     this.targetedInflight.clear()
+    this.targetedErrors.clear()
+    this.fallbackAt.clear()
+    this.fallbackInflight.clear()
   }
 
   status(): { lastError?: string; etag?: string } {
@@ -221,10 +280,74 @@ export class MatrixModelBootstrapCoordinator {
     }
   }
 
+  private runFallback(
+    principal: string,
+    scope: ModelBootstrapScope,
+    errorCode: string,
+    force: boolean
+  ): Promise<void> {
+    if (!this.options.onFallback || isBootstrapAuthError(errorCode)) {
+      return Promise.resolve()
+    }
+
+    const now = this.options.now?.() ?? Date.now()
+    const recent = this.fallbackAt.get(principal)
+
+    if (
+      !force &&
+      recent &&
+      sameScope(recent.owner, scope) &&
+      recent.epoch === this.invalidationEpoch &&
+      now - recent.at < MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS
+    ) {
+      return Promise.resolve()
+    }
+
+    const pending = this.fallbackInflight.get(principal)
+
+    if (pending && pending.epoch === this.invalidationEpoch && !force) {
+      return pending.promise
+    }
+
+    const generation = this.generation
+    const epoch = this.invalidationEpoch
+
+    const current = () =>
+      generation === this.generation &&
+      epoch === this.invalidationEpoch &&
+      sameScope(scope, this.owner) &&
+      sameScope(scope, this.options.scope())
+
+    const run = (async () => {
+      if (!current()) {
+        return
+      }
+
+      try {
+        await this.options.onFallback?.(principal, { errorCode, force, scope, isCurrent: current })
+      } catch {
+        // Fallback hydration is best-effort; cooldown still bounds retries.
+      }
+
+      if (current()) {
+        this.fallbackAt.set(principal, { owner: scope, epoch, at: this.options.now?.() ?? Date.now() })
+      }
+    })().finally(() => {
+      if (this.fallbackInflight.get(principal)?.promise === run) {
+        this.fallbackInflight.delete(principal)
+      }
+    })
+
+    this.fallbackInflight.set(principal, { epoch, promise: run })
+
+    return run
+  }
+
   /**
    * Targeted bootstrap lookup for an explicit agent outside the 64-agent unfiltered page.
    * Deduplicates against any in-flight unfiltered refresh first so accounts <= 64 agents
-   * never issue a second HTTP GET.
+   * never issue a second HTTP GET. On non-auth bootstrap failure for an unhydrated (or forced)
+   * agent, falls back cleanly via `onFallback` so pickers never stay permanently unhydrated.
    */
   async refreshAgent(agentPrincipal: string, force = false): Promise<void> {
     const principal = normalizePrincipal(agentPrincipal)
@@ -245,8 +368,23 @@ export class MatrixModelBootstrapCoordinator {
       return
     }
 
+    if (this.lastError) {
+      const cachedTargeted = this.targeted.get(principal)
+
+      const hydratedInCache =
+        (this.snapshot?.adopted &&
+          sameScope(this.snapshot.owner, scope) &&
+          this.snapshot.bootstrap.agents.some(entry => entry.agentPrincipal === principal)) ||
+        Boolean(cachedTargeted?.entry && sameScope(cachedTargeted.owner, scope))
+
+      if (force || !hydratedInCache) {
+        await this.runFallback(principal, scope, this.lastError, force)
+      }
+
+      return
+    }
+
     if (
-      this.lastError ||
       !this.snapshot?.adopted ||
       !sameScope(this.snapshot.owner, scope) ||
       this.snapshot.epoch !== this.invalidationEpoch ||
@@ -255,7 +393,15 @@ export class MatrixModelBootstrapCoordinator {
       return
     }
 
-    await this.fetchTargeted(principal, scope, force)
+    const targeted = await this.fetchTargeted(principal, scope, force)
+
+    if (!sameScope(scope, this.owner) || !sameScope(scope, this.options.scope())) {
+      return
+    }
+
+    if (targeted.status === 'error') {
+      await this.runFallback(principal, scope, targeted.errorCode, force)
+    }
   }
 
   private fetchTargeted(
@@ -276,6 +422,22 @@ export class MatrixModelBootstrapCoordinator {
       return Promise.resolve({ status: 'ok', entry: cached.entry })
     }
 
+    const recentError = this.targetedErrors.get(principal)
+
+    if (
+      !force &&
+      recentError &&
+      sameScope(recentError.owner, scope) &&
+      recentError.epoch === this.invalidationEpoch &&
+      now - recentError.at < MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS
+    ) {
+      if (cached?.entry && sameScope(cached.owner, scope)) {
+        return Promise.resolve({ status: 'stale_cached', entry: cached.entry, errorCode: recentError.errorCode })
+      }
+
+      return Promise.resolve({ status: 'error', errorCode: recentError.errorCode })
+    }
+
     const pending = this.targetedInflight.get(principal)
 
     if (pending && pending.epoch === this.invalidationEpoch) {
@@ -284,6 +446,7 @@ export class MatrixModelBootstrapCoordinator {
 
     const generation = this.generation
     const epoch = this.invalidationEpoch
+
     const current = () =>
       generation === this.generation &&
       epoch === this.invalidationEpoch &&
@@ -316,12 +479,19 @@ export class MatrixModelBootstrapCoordinator {
           }
 
           this.targeted.set(principal, { owner: scope, epoch, fetchedAt: this.options.now?.() ?? Date.now(), entry })
+          this.targetedErrors.delete(principal)
 
           return { status: 'ok', entry }
         }
 
         const errorCode = result.status === 'error' ? result.errorCode : 'bootstrap_304_empty'
-        this.options.onError?.(errorCode)
+        const detail = result.status === 'error' ? result.detail : undefined
+
+        if (!isBootstrapAuthError(errorCode)) {
+          this.targetedErrors.set(principal, { owner: scope, epoch, at: this.options.now?.() ?? Date.now(), errorCode })
+        }
+
+        this.emitError(errorCode, detail)
 
         if (cached?.entry && sameScope(cached.owner, scope)) {
           return { status: 'stale_cached', entry: cached.entry, errorCode }
@@ -334,7 +504,12 @@ export class MatrixModelBootstrapCoordinator {
         }
 
         const errorCode = error instanceof Error ? error.message : 'bootstrap_failed'
-        this.options.onError?.(errorCode)
+
+        if (!isBootstrapAuthError(errorCode)) {
+          this.targetedErrors.set(principal, { owner: scope, epoch, at: this.options.now?.() ?? Date.now(), errorCode })
+        }
+
+        this.emitError(errorCode)
 
         if (cached?.entry && sameScope(cached.owner, scope)) {
           return { status: 'stale_cached', entry: cached.entry, errorCode }
@@ -493,12 +668,22 @@ export class MatrixModelBootstrapCoordinator {
       return Promise.resolve()
     }
 
+    if (
+      !force &&
+      this.lastError &&
+      this.lastErrorAt > 0 &&
+      now - this.lastErrorAt < MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS
+    ) {
+      return Promise.resolve()
+    }
+
     if (this.inflight && this.inflight.epoch === this.invalidationEpoch) {
       return this.inflight.promise
     }
 
     const generation = this.generation
     const epoch = this.invalidationEpoch
+
     const current = () =>
       generation === this.generation &&
       epoch === this.invalidationEpoch &&
@@ -518,7 +703,8 @@ export class MatrixModelBootstrapCoordinator {
 
           if (!this.snapshot || !sameScope(this.snapshot.owner, scope)) {
             this.lastError = 'bootstrap_304_empty'
-            this.options.onError?.('bootstrap_304_empty')
+            this.lastErrorAt = this.options.now?.() ?? Date.now()
+            this.emitError('bootstrap_304_empty')
 
             return
           }
@@ -541,13 +727,15 @@ export class MatrixModelBootstrapCoordinator {
           this.snapshot = { ...this.snapshot, epoch, etag: nextEtag, adopted: true }
           this.lastSuccessAt = this.options.now?.() ?? Date.now()
           this.lastError = undefined
+          this.lastErrorAt = 0
 
           return
         }
 
         if (result.status === 'error') {
           this.lastError = result.errorCode
-          this.options.onError?.(result.errorCode)
+          this.lastErrorAt = isBootstrapAuthError(result.errorCode) ? 0 : (this.options.now?.() ?? Date.now())
+          this.emitError(result.errorCode, result.detail)
 
           return
         }
@@ -577,6 +765,7 @@ export class MatrixModelBootstrapCoordinator {
         this.snapshot = { ...this.snapshot, adopted: true }
         this.lastSuccessAt = this.options.now?.() ?? Date.now()
         this.lastError = undefined
+        this.lastErrorAt = 0
       } catch (error) {
         if (!current()) {
           return
@@ -584,7 +773,8 @@ export class MatrixModelBootstrapCoordinator {
 
         const code = error instanceof Error ? error.message : 'bootstrap_failed'
         this.lastError = code
-        this.options.onError?.(code)
+        this.lastErrorAt = isBootstrapAuthError(code) ? 0 : (this.options.now?.() ?? Date.now())
+        this.emitError(code)
       }
     })().finally(() => {
       if (this.inflight?.promise === run) {

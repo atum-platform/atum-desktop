@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { AgentModelBootstrapSchema } from '../work/surface/plan-contract'
 import { createOwnerRelay } from '../work/surface/relay'
 
 import { MatrixAssistantCards, registerMatrixAssistantCardsIpc } from './assistant-card'
 import { MatrixCloudModelChoices } from './cloud-model-choice'
 import {
   MatrixModelBootstrapCoordinator,
+  MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS,
   MODEL_BOOTSTRAP_TTL_MS,
   requestMatrixAgentModelBootstrap
 } from './model-bootstrap'
@@ -242,7 +244,8 @@ describe('MatrixModelBootstrapCoordinator', () => {
       expect(onError).toHaveBeenCalledWith(`bootstrap_${transientStatus}`)
       expect(coordinator.status().lastError).toBe(`bootstrap_${transientStatus}`)
 
-      // 2. Immediate next trigger retries on the fast path and recovers cleanly on 200 without restart.
+      // 2. After error cooldown, next trigger retries and recovers cleanly on 200 without restart.
+      clock += MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS + 1
       const recovered = await coordinator.readForRelay()
       expect(recovered.status).toBe('ok')
       if (recovered.status === 'ok') {
@@ -260,7 +263,8 @@ describe('MatrixModelBootstrapCoordinator', () => {
         expect(stale.bootstrap.snapshotRevision).toBe(10)
       }
 
-      // 4. Next trigger recovers again to 200.
+      // 4. After error cooldown, next trigger recovers again to 200.
+      clock += MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS + 1
       const recoveredAgain = await coordinator.readForRelay()
       expect(recoveredAgain.status).toBe('ok')
       if (recoveredAgain.status === 'ok') {
@@ -290,7 +294,8 @@ describe('MatrixModelBootstrapCoordinator', () => {
 
     await coordinator.refresh()
     expect(onBootstrap).not.toHaveBeenCalled()
-    expect(onError).toHaveBeenCalledWith('bootstrap_bad_schema')
+    expect(onError).toHaveBeenCalledWith('bootstrap_bad_schema', 'accessToken:custom')
+    expect(String(onError.mock.calls[0]?.[1] ?? '')).not.toContain('nope')
   })
 
   it('Astra (c): collapses 2N bootstrap adoptions for N agents into 1 single publish(state) while preserving single-agent writes and account-switch fences', async () => {
@@ -969,5 +974,507 @@ describe('MatrixModelBootstrapCoordinator', () => {
     ])
     expect(choicesCall).not.toHaveBeenCalled()
     expect(destinationsCall).not.toHaveBeenCalled()
+  })
+
+  it('parses full Platform-shaped payload with UUID-string rankedMachines & planEligibility.machines, non-v4 UUIDs, heartbeat liveness, and non-ASCII model names; still rejects forbidden fields', async () => {
+    const NON_V4_AGENT = '11a1b2c3-d4e5-0f10-1a2b-3c4d5e6f7a00'
+    const MAC_1 = '11a1b2c3-d4e5-0f10-1a2b-3c4d5e6f7a01'
+    const MAC_2 = '22b2c3d4-e5f6-0a20-2b3c-4d5e6f7a8b02'
+
+    const codexModel = {
+      id: 'gpt-6.2-astra',
+      displayName: 'GPT-6.2 Astra — Tiếng Việt (Preview)',
+      efforts: ['low', 'medium', 'high'] as const,
+      defaultEffort: 'medium' as const
+    }
+
+    const claudeModel = {
+      id: 'claude-opus-5-5',
+      displayName: 'Claude Opus 5.5 • Bản chuẩn',
+      efforts: ['low', 'high', 'max'] as const,
+      defaultEffort: 'high' as const
+    }
+
+    const antigravityModel = {
+      id: 'gemini-3-pro',
+      displayName: 'Gemini 3 Pro — 日本語対応',
+      efforts: ['medium', 'high'] as const,
+      defaultEffort: 'high' as const
+    }
+
+    const opencodeModel = {
+      id: 'deepseek-v4.1-flash',
+      displayName: 'DeepSeek v4.1 Flash — Rápido',
+      efforts: ['low', 'medium'] as const,
+      defaultEffort: 'medium' as const
+    }
+
+    const realisticPayload = {
+      profile: 'atum.agent-model-bootstrap/1' as const,
+      issuedAt: NOW,
+      snapshotRevision: 42,
+      agents: [
+        {
+          ...sampleAgentEntry(NON_V4_AGENT, {
+            workSelection: {
+              revision: 7,
+              selection: { provider: 'atum-work', plan: 'codex', model: codexModel.id },
+              efforts: ['low', 'medium', 'high']
+            }
+          }),
+          planEligibility: {
+            plans: [
+              { plan: 'codex' as const, status: 'selectable' as const, models: [codexModel], machines: [MAC_1, MAC_2] },
+              { plan: 'claude' as const, status: 'selectable' as const, models: [claudeModel], machines: [MAC_1, MAC_2] },
+              { plan: 'antigravity' as const, status: 'selectable' as const, models: [antigravityModel], machines: [MAC_1] },
+              { plan: 'opencode-go' as const, status: 'connect' as const, models: [opencodeModel], machines: [MAC_2] }
+            ]
+          },
+          homePlacementSummary: {
+            locationKind: 'mac' as const,
+            deviceServiceId: MAC_1,
+            homeEpoch: 3,
+            placementRevision: 8,
+            moveInProgress: false
+          }
+        }
+      ],
+      accountSnapshot: {
+        profile: 'atum.work-account-snapshot/1' as const,
+        issuedAt: NOW,
+        snapshotRevision: 42,
+        accountConsent: { state: 'on' as const, alsoWhenScheduled: false, revision: 2, grantedAt: NOW - 30_000, pausedPlans: [] },
+        plans: {
+          codex: {
+            consent: { provider: 'codex' as const, state: 'on' as const, agents: 'all' as const, devices: [MAC_1, MAC_2], alsoWhenScheduled: false, revision: 2 },
+            facts: [
+              {
+                deviceServiceId: MAC_1,
+                provider: 'codex' as const,
+                status: 'connected' as const,
+                observedAt: NOW - 10_000,
+                displayName: 'MacBook Pro',
+                liveness: 'online' as const,
+                livenessSource: 'heartbeat' as const,
+                lastHeartbeatAt: NOW - 2_000,
+                avgRttMs: 37,
+                models: [codexModel]
+              },
+              {
+                deviceServiceId: MAC_2,
+                provider: 'codex' as const,
+                status: 'connected' as const,
+                observedAt: NOW - 12_000,
+                displayName: 'Mac mini',
+                liveness: 'online' as const,
+                livenessSource: 'heartbeat' as const,
+                lastHeartbeatAt: NOW - 3_000,
+                avgRttMs: 54,
+                models: [codexModel]
+              }
+            ],
+            rankedMachines: [MAC_1, MAC_2]
+          },
+          claude: {
+            consent: { provider: 'claude' as const, state: 'on' as const, agents: 'all' as const, devices: [MAC_1, MAC_2], alsoWhenScheduled: false, revision: 1 },
+            facts: [
+              {
+                deviceServiceId: MAC_1,
+                provider: 'claude' as const,
+                status: 'connected' as const,
+                observedAt: NOW - 10_000,
+                displayName: 'MacBook Pro',
+                liveness: 'online' as const,
+                livenessSource: 'heartbeat' as const,
+                lastHeartbeatAt: NOW - 2_000,
+                avgRttMs: 37,
+                models: [claudeModel]
+              }
+            ],
+            rankedMachines: [MAC_1, MAC_2]
+          },
+          antigravity: {
+            consent: { provider: 'antigravity' as const, state: 'on' as const, agents: 'all' as const, devices: [MAC_1], alsoWhenScheduled: false, revision: 1 },
+            facts: [
+              {
+                deviceServiceId: MAC_1,
+                provider: 'antigravity' as const,
+                status: 'connected' as const,
+                observedAt: NOW - 10_000,
+                displayName: 'MacBook Pro',
+                liveness: 'online' as const,
+                livenessSource: 'heartbeat' as const,
+                lastHeartbeatAt: NOW - 2_000,
+                avgRttMs: 37,
+                models: [antigravityModel]
+              }
+            ],
+            rankedMachines: [MAC_1]
+          },
+          'opencode-go': {
+            consent: { provider: 'opencode-go' as const, state: 'on' as const, agents: 'all' as const, devices: [MAC_2], alsoWhenScheduled: false, revision: 1 },
+            facts: [
+              {
+                deviceServiceId: MAC_2,
+                provider: 'opencode-go' as const,
+                status: 'connected' as const,
+                observedAt: NOW - 10_000,
+                displayName: 'Mac mini',
+                liveness: 'online' as const,
+                livenessSource: 'heartbeat' as const,
+                lastHeartbeatAt: NOW - 3_000,
+                avgRttMs: 54,
+                models: [opencodeModel]
+              }
+            ],
+            rankedMachines: [MAC_2]
+          }
+        },
+        accountConnections: { profile: 'atum.account-connections/1', connections: [] },
+        subscriptions: { chatGptRelay: {}, openCodeGo: {} }
+      }
+    }
+
+    // 1. Zod schema parses the full Platform contract cleanly.
+    const parsed = AgentModelBootstrapSchema.safeParse(realisticPayload)
+    expect(parsed.success).toBe(true)
+
+    // 2. End-to-end coordinator + relay projection preserves all machines, liveness, non-ASCII model names & selection.
+    const scope = { accountKey: 'acct-real', generation: 1 }
+
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify(realisticPayload), {
+        status: 200,
+        headers: { 'content-type': 'application/json', etag: '"mb1-42-real"' }
+      })
+    )
+
+    const coordinator = new MatrixModelBootstrapCoordinator({
+      scope: () => scope,
+      call: (signal, etag) =>
+        requestMatrixAgentModelBootstrap('https://api.example.test/api/matrix/v1', 'tok-real', signal, { etag, fetch: fetcher }),
+      onBootstrap: vi.fn(),
+      now: () => NOW
+    })
+
+    coordinator.activate(scope)
+
+    const relay = createOwnerRelay(
+      async () => ({ published: true, plans: { codex: { state: 'connected' } } }),
+      () => ({ endpoint: 'https://api.example.test/api/matrix/v1/device-services', bearer: async () => 'tok-real', fetch: fetcher }),
+      () => NOW,
+      undefined,
+      () => MAC_1,
+      {
+        accountEpoch: () => `${scope.accountKey}:${scope.generation}`,
+        sharedBootstrap: principal => coordinator.readForRelay(false, principal),
+        onInvalidate: () => coordinator.invalidate()
+      }
+    )
+
+    const plans = await relay.readPlans(NON_V4_AGENT)
+    expect(plans?.status).toBe('ok')
+    expect(plans?.selection).toEqual({ provider: 'atum-work', plan: 'codex', model: codexModel.id, revision: 7 })
+    expect(plans?.machines?.codex).toEqual([
+      {
+        id: MAC_1,
+        name: 'MacBook Pro',
+        kind: 'laptop',
+        online: true,
+        liveness: 'online',
+        livenessSource: 'heartbeat',
+        lastHeartbeatAt: NOW - 2_000,
+        models: [codexModel.id],
+        thisMac: true
+      },
+      {
+        id: MAC_2,
+        name: 'Mac mini',
+        kind: 'mac-mini',
+        online: true,
+        liveness: 'online',
+        livenessSource: 'heartbeat',
+        lastHeartbeatAt: NOW - 3_000,
+        models: [codexModel.id]
+      }
+    ])
+    expect(plans?.plans.codex?.models?.[0]?.displayName).toBe(codexModel.displayName)
+    expect(plans?.plans.claude?.models?.[0]?.displayName).toBe(claudeModel.displayName)
+    expect(plans?.plans.antigravity?.models?.[0]?.displayName).toBe(antigravityModel.displayName)
+    expect(plans?.plans['opencode-go']?.models?.[0]?.displayName).toBe(opencodeModel.displayName)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    // 3. withoutSecrets still rejects forbidden secret/token/url fields nested anywhere inside the payload.
+    for (const forbidden of [
+      { key: 'url', value: 'https://forbidden.example.test' },
+      { key: 'baseUrl', value: 'https://api.example.test' },
+      { key: 'api_key', value: 'synthetic-forbidden-value' },
+      { key: 'bearerToken', value: 'synthetic-forbidden-value' }
+    ]) {
+      const poisoned = {
+        ...realisticPayload,
+        accountSnapshot: {
+          ...realisticPayload.accountSnapshot,
+          subscriptions: { ...realisticPayload.accountSnapshot.subscriptions, [forbidden.key]: forbidden.value }
+        }
+      }
+
+      const bad = AgentModelBootstrapSchema.safeParse(poisoned)
+      expect(bad.success).toBe(false)
+    }
+  })
+
+  it('on bootstrap_bad_schema: logs safe structural issue paths without values, hydrates via fallback, stops 1-2s spam with cooldown, and recovers on force / cooldown / account switch', async () => {
+    let clock = NOW
+    let activeScope = { accountKey: 'acct-A', generation: 1 }
+    const publish = vi.fn()
+    const onError = vi.fn()
+    const entry1 = sampleAgentEntry(AGENT_1, { cloudModel: 'nhat-thuc' })
+
+    const choicesCall = vi.fn(async () => ({ status: 200, value: entry1.cloudOffer }))
+    const destinationsCall = vi.fn(async () => ({ status: 200, value: entry1.destinations }))
+    const choices = new MatrixCloudModelChoices({ scope: () => activeScope, call: choicesCall, changed: publish })
+
+    const destinations = new MatrixModelDestinations({
+      scope: () => activeScope,
+      call: destinationsCall,
+      deviceNames: async () => ({}),
+      offer: principal => choices.view(principal),
+      here: () => 'cloud',
+      thisDevice: () => DEVICE_1,
+      changed: publish
+    })
+
+    choices.activate(activeScope)
+    destinations.activate(activeScope)
+
+    const malformed = {
+      ...sampleBootstrap(50, { agents: [entry1] }),
+      agents: [
+        {
+          ...entry1,
+          planEligibility: {
+            plans: [
+              {
+                plan: 'codex',
+                status: 'selectable',
+                models: [],
+                machines: [{ id: DEVICE_1, leakedNote: 'SENSITIVE_VALUE_NEVER_LOG' }]
+              }
+            ]
+          }
+        }
+      ]
+    }
+
+    let serveValid = false
+
+    const bootstrapFetch = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify(serveValid ? sampleBootstrap(51, { agents: [sampleAgentEntry(AGENT_1, { cloudModel: 'nguyet-thuc' })] }) : malformed), {
+        status: 200,
+        headers: { 'content-type': 'application/json', etag: serveValid ? '"mb1-51"' : '"mb1-50-bad"' }
+      })
+    )
+
+    const coordinator = new MatrixModelBootstrapCoordinator({
+      scope: () => activeScope,
+      call: (signal, etag, principals) =>
+        requestMatrixAgentModelBootstrap('https://api.example.test/api/matrix/v1', 'tok', signal, {
+          etag,
+          includeAccount: !principals?.length,
+          ...(principals?.length ? { principals } : {}),
+          fetch: bootstrapFetch
+        }),
+      onBootstrap: async (bootstrap, meta) => {
+        if (!meta.isCurrent()) {return}
+        let dirty = false
+
+        for (const entry of bootstrap.agents) {
+          if (!meta.isCurrent()) {return}
+
+          if (choices.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer, { notify: false })) {dirty = true}
+
+          if (!meta.isCurrent()) {return}
+
+          if (await destinations.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations, { notify: false })) {dirty = true}
+
+          if (!meta.isCurrent()) {return}
+        }
+
+        if (dirty && meta.isCurrent()) {publish()}
+      },
+      onError,
+      onFallback: async (principal, meta) => {
+        if (!meta.isCurrent()) {return}
+        const needOffer = meta.force || !choices.answered(principal)
+        const needDestinations = meta.force || !destinations.snapshot(principal)
+
+        if (!needOffer && !needDestinations) {return}
+
+        await Promise.all([
+          needOffer ? choices.reload(principal) : undefined,
+          needDestinations ? destinations.read(principal) : undefined
+        ])
+      },
+      now: () => clock
+    })
+
+    coordinator.activate(activeScope)
+
+    // 1. Cold malformed payload -> logs safe structural path:code only (never payload values) and hydrates via fallback!
+    await coordinator.refreshAgent(AGENT_1)
+    expect(bootstrapFetch).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith(
+      'bootstrap_bad_schema',
+      'agents.0.planEligibility.plans.0.machines.0:invalid_type'
+    )
+    expect(String(onError.mock.calls[0]?.[1] ?? '')).not.toContain('SENSITIVE_VALUE_NEVER_LOG')
+    expect(choicesCall).toHaveBeenCalledTimes(1)
+    expect(destinationsCall).toHaveBeenCalledTimes(1)
+    expect(choices.answered(AGENT_1)).toBe(true)
+    expect(choices.view(AGENT_1)?.current).toBe('nhat-thuc')
+    expect(destinations.view(AGENT_1)?.here).toBe('nhat-thuc')
+
+    // 2. Back-to-back non-forced refresh / refreshAgent ticks every 1-2s during cooldown do NOT spam HTTP or logs!
+    for (let tick = 0; tick < 4; tick += 1) {
+      clock += 1_500
+      await coordinator.refresh()
+      await coordinator.refreshAgent(AGENT_1)
+    }
+
+    expect(bootstrapFetch).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(choicesCall).toHaveBeenCalledTimes(1)
+    expect(destinationsCall).toHaveBeenCalledTimes(1)
+
+    // 3. Explicit force=true bypasses cooldown immediately and recovers once server returns valid payload.
+    serveValid = true
+    await coordinator.refresh(true)
+    expect(bootstrapFetch).toHaveBeenCalledTimes(2)
+    expect(coordinator.status().lastError).toBeUndefined()
+    expect(choices.view(AGENT_1)?.current).toBe('nguyet-thuc')
+
+    // 4. Subsequent error after TTL still honors cooldown and recovers once cooldown elapses.
+    serveValid = false
+    clock += MODEL_BOOTSTRAP_TTL_MS + 1
+    await coordinator.refresh()
+    expect(bootstrapFetch).toHaveBeenCalledTimes(3)
+    expect(coordinator.status().lastError).toBe('bootstrap_bad_schema')
+
+    clock += 2_000
+    await coordinator.refresh()
+    expect(bootstrapFetch).toHaveBeenCalledTimes(3)
+
+    serveValid = true
+    clock += MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS + 1
+    await coordinator.refresh()
+    expect(bootstrapFetch).toHaveBeenCalledTimes(4)
+    expect(coordinator.status().lastError).toBeUndefined()
+
+    // 5. Account switch immediately clears error cooldown so the new account fetches right away.
+    serveValid = false
+    clock += MODEL_BOOTSTRAP_TTL_MS + 1
+    await coordinator.refresh()
+    expect(bootstrapFetch).toHaveBeenCalledTimes(5)
+
+    serveValid = true
+    activeScope = { accountKey: 'acct-B', generation: 2 }
+    choices.activate(activeScope)
+    destinations.activate(activeScope)
+    coordinator.activate(activeScope)
+    await coordinator.refresh()
+    expect(bootstrapFetch).toHaveBeenCalledTimes(6)
+    expect(coordinator.status().lastError).toBeUndefined()
+  })
+
+  it('does not trigger fallback on 401 auth errors and discards stale fallback results across account switches', async () => {
+    let activeScope = { accountKey: 'acct-A', generation: 1 }
+    const publish = vi.fn()
+    const entry1 = sampleAgentEntry(AGENT_1, { cloudModel: 'nhat-thuc' })
+    let releaseReload!: () => void
+    const reloadGate = new Promise<void>(resolve => { releaseReload = resolve })
+    let authFail = true
+
+    const choicesCall = vi.fn(async () => {
+      await reloadGate
+
+      return { status: 200, value: entry1.cloudOffer }
+    })
+
+    const destinationsCall = vi.fn(async () => {
+      await reloadGate
+
+      return { status: 200, value: entry1.destinations }
+    })
+
+    const choices = new MatrixCloudModelChoices({ scope: () => activeScope, call: choicesCall, changed: publish })
+
+    const destinations = new MatrixModelDestinations({
+      scope: () => activeScope,
+      call: destinationsCall,
+      deviceNames: async () => ({}),
+      offer: principal => choices.view(principal),
+      here: () => 'cloud',
+      thisDevice: () => DEVICE_1,
+      changed: publish
+    })
+
+    choices.activate(activeScope)
+    destinations.activate(activeScope)
+
+    const bootstrapFetch = vi.fn<typeof fetch>(async () => {
+      if (authFail) {
+        return new Response(null, { status: 401 })
+      }
+
+      return new Response(JSON.stringify({ profile: 'wrong-profile' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    })
+
+    const onFallback = vi.fn(async (principal: string, meta: { isCurrent(): boolean }) => {
+      if (!meta.isCurrent()) {return}
+      await Promise.all([choices.reload(principal), destinations.read(principal)])
+    })
+
+    const coordinator = new MatrixModelBootstrapCoordinator({
+      scope: () => activeScope,
+      call: (signal, etag) =>
+        requestMatrixAgentModelBootstrap('https://api.example.test/api/matrix/v1', 'tok', signal, { etag, fetch: bootstrapFetch }),
+      onBootstrap: vi.fn(),
+      onFallback,
+      now: () => NOW
+    })
+
+    coordinator.activate(activeScope)
+
+    // 1. 401 auth error must NOT trigger fallback hydration.
+    await coordinator.refreshAgent(AGENT_1)
+    expect(coordinator.status().lastError).toBe('matrix_s1_authentication')
+    expect(onFallback).not.toHaveBeenCalled()
+    expect(choicesCall).not.toHaveBeenCalled()
+    expect(destinationsCall).not.toHaveBeenCalled()
+
+    // 2. Non-auth schema error starts fallback; switching account mid-flight discards stale acct-A results cleanly.
+    authFail = false
+    const pending = coordinator.refreshAgent(AGENT_1)
+    await vi.waitFor(() => {
+      expect(choicesCall).toHaveBeenCalledTimes(1)
+      expect(destinationsCall).toHaveBeenCalledTimes(1)
+    })
+
+    activeScope = { accountKey: 'acct-B', generation: 2 }
+    choices.activate(activeScope)
+    destinations.activate(activeScope)
+    coordinator.activate(activeScope)
+    releaseReload()
+    await pending
+
+    expect(choices.view(AGENT_1)).toBeUndefined()
+    expect(choices.answered(AGENT_1)).toBe(false)
+    expect(destinations.view(AGENT_1)).toBeUndefined()
+    expect(publish).not.toHaveBeenCalled()
   })
 })
