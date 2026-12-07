@@ -279,13 +279,6 @@ describe('the cached offer', () => {
     return model
   }
 
-  // `refresh` starts a read it does not return; one task turn lets the stub land.
-  async function settled(model: MatrixCloudModelChoices) {
-    await new Promise(resolve => setTimeout(resolve, 0))
-
-    return model
-  }
-
   it('r2 P4: forgets the names account A’s offers taught when account B signs in', async () => {
     let scope = { accountKey: 'account-a', generation: 1 }
 
@@ -296,8 +289,7 @@ describe('the cached offer', () => {
     })
 
     model.activate(scope)
-    model.refresh(PRINCIPAL)
-    await settled(model)
+    await model.reload(PRINCIPAL)
     expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
 
     scope = { accountKey: 'account-b', generation: 2 }
@@ -306,8 +298,7 @@ describe('the cached offer', () => {
     expect(matrixModelName('nguyet-thuc')).toBeUndefined()
 
     // Signing out forgets them too.
-    model.refresh(PRINCIPAL)
-    await settled(model)
+    await model.reload(PRINCIPAL)
     expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
     model.activate(null)
     expect(matrixModelName('nguyet-thuc')).toBeUndefined()
@@ -315,13 +306,11 @@ describe('the cached offer', () => {
 
   it('offers only what a reachable read returns, and nothing when the route is absent', async () => {
     const reachable = choices(async () => ({ status: 200, value: snapshot({ offered: ['nguyet-thuc'] }) }))
-    reachable.refresh(PRINCIPAL)
-    await settled(reachable)
+    await reachable.reload(PRINCIPAL)
     expect(reachable.view(PRINCIPAL)).toMatchObject({ offered: ['nguyet-thuc'], current: 'nguyet-thuc' })
 
     const absent = choices(async () => ({ status: 404, value: null }))
-    absent.refresh(PRINCIPAL)
-    await settled(absent)
+    await absent.reload(PRINCIPAL)
     expect(absent.view(PRINCIPAL)).toBeUndefined()
   })
 
@@ -335,8 +324,7 @@ describe('the cached offer', () => {
       action === 'read' ? { status: 200, value: snapshot() } : write()
     )
 
-    model.refresh(PRINCIPAL)
-    await settled(model)
+    await model.reload(PRINCIPAL)
 
     expect(await model.write(PRINCIPAL, 'nhat-thuc')).toBe(true)
     expect(model.view(PRINCIPAL)).toMatchObject({ offered: ['nguyet-thuc', 'nhat-thuc'], current: 'nhat-thuc' })
@@ -351,8 +339,7 @@ describe('the cached offer', () => {
       throw new Error('offline')
     })
 
-    model.refresh(PRINCIPAL)
-    await settled(model)
+    await model.reload(PRINCIPAL)
     expect(model.view(PRINCIPAL)).toBeUndefined()
     expect(await model.write(PRINCIPAL, 'nhat-thuc')).toBe(false)
   })
@@ -368,9 +355,7 @@ describe('the cached offer', () => {
 
     model.activate({ accountKey: 'account', generation: 1 })
     expect(model.answered(PRINCIPAL)).toBe(false)
-    model.refresh(PRINCIPAL)
-    expect(model.answered(PRINCIPAL)).toBe(false)
-    await settled(model)
+    await model.reload(PRINCIPAL)
     expect(model.answered(PRINCIPAL)).toBe(true)
     expect(changed).toHaveBeenCalled()
     expect(matrixModelName('nguyet-thuc')).toBe('GPT-6 Luna')
@@ -380,8 +365,7 @@ describe('the cached offer', () => {
       throw new Error('offline')
     })
 
-    offline.refresh(PRINCIPAL)
-    await settled(offline)
+    await offline.reload(PRINCIPAL)
     expect(offline.answered(PRINCIPAL)).toBe(true)
   })
 
@@ -395,8 +379,7 @@ describe('the cached offer', () => {
     })
 
     model.activate({ accountKey: 'account', generation: 1 })
-    model.refresh(PRINCIPAL)
-    await new Promise(resolve => setTimeout(resolve, 0))
+    await model.reload(PRINCIPAL)
     expect(model.answered(PRINCIPAL)).toBe(true)
     expect(changed).toHaveBeenCalledTimes(1)
   })
@@ -492,26 +475,16 @@ describe('a pick racing the periodic offer read (owner 2026-11-11: “it keeps s
     expect(model.view(PRINCIPAL)?.current).toBe('nguyet-thuc')
   })
 
-  it('keeps the newer read and its refresh clock after a delayed older successful write', async () => {
-    vi.useFakeTimers()
-
-    try {
-      const late = roundTwoDeferred()
-      const { model, call } = choices([roundTwoState(7), late.promise, roundTwoState(9), roundTwoState(9)])
-      await model.reload(PRINCIPAL)
-      const pending = model.write(PRINCIPAL, 'nhat-thuc')
-      await model.reload(PRINCIPAL)
-      vi.advanceTimersByTime(30_000)
-      late.resolve(roundTwoState(8, 'nhat-thuc'))
-      expect(await pending).toBe(true)
-      expect(model.offer(PRINCIPAL)?.revision).toBe(9)
-      expect(model.view(PRINCIPAL)?.current).toBe('nguyet-thuc')
-      vi.advanceTimersByTime(30_001)
-      model.refresh(PRINCIPAL)
-      expect(call).toHaveBeenCalledTimes(4)
-    } finally {
-      vi.useRealTimers()
-    }
+  it('keeps the newer read after a delayed older successful write', async () => {
+    const late = roundTwoDeferred()
+    const { model } = choices([roundTwoState(7), late.promise, roundTwoState(9)])
+    await model.reload(PRINCIPAL)
+    const pending = model.write(PRINCIPAL, 'nhat-thuc')
+    await model.reload(PRINCIPAL)
+    late.resolve(roundTwoState(8, 'nhat-thuc'))
+    expect(await pending).toBe(true)
+    expect(model.offer(PRINCIPAL)?.revision).toBe(9)
+    expect(model.view(PRINCIPAL)?.current).toBe('nguyet-thuc')
   })
 
   it('keeps the saved pick when a refresh that started before it lands after it', async () => {

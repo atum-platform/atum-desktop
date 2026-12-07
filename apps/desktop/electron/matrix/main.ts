@@ -2292,6 +2292,18 @@ let chatGptTraining: MatrixChatGptTrainingConfirmation | undefined
 let videoConsent: MatrixVideoGenerationConsent | undefined
 let modelDestinations: MatrixModelDestinations | undefined
 let modelBootstrap: MatrixModelBootstrapCoordinator | undefined
+
+async function refreshModelBootstrap(principal: string, force = false): Promise<void> {
+  if (!modelBootstrap) {
+    return
+  }
+
+  if (force) {
+    modelBootstrap.invalidate()
+  }
+
+  await modelBootstrap.refreshAgent(principal, force)
+}
 let cloudHomeReader: MatrixCloudHomeReader | undefined
 /** The agents the roster says answer in the cloud, by principal (atum.cloud-answering/1). */
 const cloudAgents = new Set<string>()
@@ -7450,23 +7462,13 @@ function publish(next: MatrixSnapshot) {
   modelDestinations?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
   modelBootstrap?.activate(!closing && next.identity ? (account?.appScope() ?? null) : null)
 
-  if (modelBootstrap) {
-    if (!closing && next.identity) {
-      void modelBootstrap.refresh()
-    }
-  } else {
-    for (const each of allAgents()) {
-      const principal = cloudPrincipal(each)
+  if (!closing && next.identity && modelBootstrap) {
+    void modelBootstrap.refresh()
+    const selected = next.roomId ? agentOfRoom(next.roomId, next.rooms, next.identity.userId) : undefined
+    const selectedPrincipal = selected && !selected.closed ? cloudPrincipal(selected) : undefined
 
-      // The offer is read only for agents that answer in the cloud: a Mac turn never uses it.
-      if (!each.closed && principal && isCloudAgent(each)) {
-        cloudModelChoices?.refresh(principal)
-      }
-
-      // Every agent's card shows a destination row; the route decides whether it exists.
-      if (!each.closed && principal) {
-        modelDestinations?.refresh(principal)
-      }
+    if (selectedPrincipal) {
+      void modelBootstrap.refreshAgent(selectedPrincipal)
     }
   }
 
@@ -13837,6 +13839,9 @@ const assistantCards = new MatrixAssistantCards({
           ]
         : []
     ),
+  opened: principal => {
+    void modelBootstrap?.refreshAgent(principal)
+  },
   read: (assistantId, signal) => account.agentDefinition(assistantId, signal),
   write: (assistantId, input, signal) => account.writeAgentDefinition(assistantId, input, signal),
   avatar: async (agent, avatar, signal) => {
@@ -19655,10 +19660,14 @@ async function start() {
   modelBootstrap = config.domain
     ? new MatrixModelBootstrapCoordinator({
         scope: () => account.appScope(),
-        call: (signal, etag) =>
+        call: (signal, etag, principals) =>
           account.s1Request(
             (accessToken, resource) =>
-              requestMatrixAgentModelBootstrap(resource, accessToken, signal, { etag, includeAccount: true }),
+              requestMatrixAgentModelBootstrap(resource, accessToken, signal, {
+                etag,
+                includeAccount: !principals?.length,
+                ...(principals?.length ? { principals } : {})
+              }),
             signal
           ),
         onBootstrap: async (bootstrap, meta) => {
@@ -19666,30 +19675,32 @@ async function start() {
             return
           }
 
-          work?.seedBootstrap(
-            `${meta.resource}/device-services`,
-            meta.bearer,
-            bootstrap,
-            meta.etag,
-            `${meta.scope.accountKey}:${meta.scope.generation}`
-          )
+          let changed = false
 
           for (const entry of bootstrap.agents) {
             if (!meta.isCurrent()) {
               return
             }
 
-            cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer)
+            if (cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer, { notify: false })) {
+              changed = true
+            }
 
             if (!meta.isCurrent()) {
               return
             }
 
-            await modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations)
+            if (await modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations, { notify: false })) {
+              changed = true
+            }
 
             if (!meta.isCurrent()) {
               return
             }
+          }
+
+          if (changed && meta.isCurrent()) {
+            publish(state)
           }
 
           if (meta.isCurrent() && ui && !ui.isDestroyed()) {
@@ -19698,19 +19709,6 @@ async function start() {
               principals: bootstrap.agents.map(entry => entry.agentPrincipal),
               reason: 'bootstrap'
             })
-          }
-        },
-        onFallback: () => {
-          for (const each of allAgents()) {
-            const principal = cloudPrincipal(each)
-
-            if (!each.closed && principal && isCloudAgent(each)) {
-              cloudModelChoices?.refresh(principal)
-            }
-
-            if (!each.closed && principal) {
-              modelDestinations?.refresh(principal)
-            }
           }
         },
         onError: code => console.warn(`[Matrix] model_bootstrap_failed code=${code}`)
@@ -21868,25 +21866,8 @@ async function start() {
           publish(state)
         }
       },
-      sharedBootstrap: () => (modelBootstrap ? modelBootstrap.readForRelay() : undefined),
+      sharedBootstrap: principal => (modelBootstrap ? modelBootstrap.readForRelay(false, principal) : undefined),
       invalidateBootstrap: () => modelBootstrap?.invalidate(),
-      onBootstrap: async (bootstrap, meta) => {
-        const isCurrent = meta?.isCurrent ?? (() => true)
-
-        for (const entry of bootstrap.agents) {
-          if (!isCurrent()) {
-            return
-          }
-
-          cloudModelChoices?.adoptBootstrapOffer(entry.agentPrincipal, entry.cloudOffer)
-
-          if (!isCurrent()) {
-            return
-          }
-
-          await modelDestinations?.adoptBootstrapSnapshot(entry.agentPrincipal, entry.destinations)
-        }
-      },
       closing: () => closing,
       log: line => console.warn(line)
     })
@@ -25746,7 +25727,7 @@ async function start() {
           throw new Error('matrix_agent_home_unavailable')
         }
 
-        return handleAgentHomeOwnerRequest(request, principal, {
+        const result = await handleAgentHomeOwnerRequest(request, principal, {
           owner: agentHome.owner,
           kick: agent => agentHome?.kick(agent),
           publish: () => publish(state),
@@ -25755,13 +25736,27 @@ async function start() {
           view: agentHomeView,
           cloudOffers: cloudHomeOffers,
           loadCloudOffers: async agent => {
-            await cloudModelChoices?.reload(agent)
+            await (modelBootstrap ? modelBootstrap.refreshAgent(agent) : cloudModelChoices?.reload(agent))
           },
-          cloudChoiceRevision: async agent => (await modelDestinations?.read(agent))?.dailyCap?.revision,
+          cloudChoiceRevision: async agent => {
+            if (modelBootstrap) {
+              await modelBootstrap.refreshAgent(agent)
+
+              return modelDestinations?.view(agent)?.dailyCap?.revision
+            }
+
+            return (await modelDestinations?.read(agent))?.dailyCap?.revision
+          },
           prepare: (agent, signal) =>
             agentHome?.prepare(agent, signal) ?? Promise.resolve({ ok: false as const, reason: 'unavailable' as const }),
           retained: agentHomePreflights
         })
+
+        if (request.action === 'model' && result && 'status' in result && result.status === 'saved') {
+          await refreshModelBootstrap(principal, true)
+        }
+
+        return result
       }
 
       if (request?.kind === 'agentControl') {
@@ -25813,6 +25808,8 @@ async function start() {
           throw new Error('matrix_not_ready')
         }
 
+        void modelBootstrap?.refreshAgent(principal)
+
         const result = await account.s1Request(
           (token, base, signal) =>
             requestHostDesk(base, token, principal, read === 'files' ? { read, ...(path !== undefined ? { path } : {}) } : read === 'schedule' && summary ? { read, summary: true } : { read },
@@ -25834,11 +25831,13 @@ async function start() {
           closing,
           signedIn: Boolean(account.identity()),
           open: principal => allAgents().some(agent => !agent.closed && cloudPrincipal(agent) === principal),
-          cloudChoiceSaved: principal => {
-            modelBootstrap?.invalidate()
-            work?.invalidateRelay()
-            void cloudModelChoices?.reload(principal)
-          }
+          ...(modelBootstrap
+            ? { refresh: refreshModelBootstrap }
+            : {
+                cloudChoiceSaved: principal => {
+                  void cloudModelChoices?.reload(principal)
+                }
+              })
         })
       }
 
@@ -26740,6 +26739,7 @@ async function start() {
               ? await writeMatrixCloudAtumChoice(cloudPrincipalId, selection.model, {
                   ...(modelDestinations ? { destinations: modelDestinations } : {}),
                   ...(cloudModelChoices ? { legacy: cloudModelChoices } : {}),
+                  ...(modelBootstrap ? { refresh: principal => refreshModelBootstrap(principal, true) } : {}),
                   ...(selection.effort ? { effort: selection.effort } : {})
                 })
               : false

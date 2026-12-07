@@ -47,10 +47,10 @@ import { readAccountConnections } from '../work/surface/account-connections'
 import { projectLocalPlanStates, setupWorkLocalPlan } from '../work/surface/local-plans'
 import { watchWorkModelDefault } from '../work/surface/model-default'
 import { pickPublishedWorkSubscription, projectPlanCapabilities, projectPlanLabels } from '../work/surface/plan-capabilities'
-import type { AgentModelBootstrap, WorkLivenessState } from '../work/surface/plan-contract'
+import type { WorkLivenessState } from '../work/surface/plan-contract'
 import { type PlanCapabilities, WorkPlanFacts } from '../work/surface/plan-facts'
 import { projectPlanUsage } from '../work/surface/plan-usage'
-import { createWorkConsentClient, deviceServiceCall, isWorkBootstrapV2Enabled } from '../work/surface/platform'
+import { createWorkConsentClient, deviceServiceCall } from '../work/surface/platform'
 import {
   createWorkLoopbackFetch,
   type OwnerFetch,
@@ -160,14 +160,12 @@ export interface MatrixWorkDeps {
   ): void
   desktopUpdate?(): WorkDesktopUpdateHandler | undefined
   plannedUpdate?: { work: StagedWorkUpdate | null; selection?: WorkUpdateSelection }
-  /** Override `ATUM_WORK_BOOTSTRAP_V2` check (tests or explicit config). */
+  /** Override `ATUM_WORK_BOOTSTRAP_V2` check for headless Work startup (`surface.ts`). */
   bootstrapV2?(): boolean
   /** Shared account-scoped bootstrap reader from Main (deduplicates Main + Work into 1 GET). */
-  sharedBootstrap?(): Promise<WorkRelaySharedBootstrapResult> | undefined
+  sharedBootstrap?(principal?: string): Promise<WorkRelaySharedBootstrapResult> | undefined
   /** Invalidates Main's shared bootstrap cache on Work relay writes/changes. */
   invalidateBootstrap?(): void
-  /** Callback when a consolidated `model-bootstrap` payload lands via standalone Work relay. */
-  onBootstrap?(bootstrap: AgentModelBootstrap, meta?: { isCurrent: () => boolean }): Promise<void> | void
   /** Main's `closing`: nothing starts while the app quits. */
   closing(): boolean
   log(line: string): void
@@ -200,10 +198,6 @@ export interface MatrixWork {
   wake(): void
   /** Network transitioned online: reset tunnel backoff, re-probe & emit online heartbeat if awake. */
   networkOnline(): void
-  /** Seed Work's relay cache with a freshly fetched `model-bootstrap` snapshot from Main. */
-  seedBootstrap(endpoint: string, bearer: string, bootstrap: AgentModelBootstrap, etag?: string, expectedEpoch?: string): void
-  /** Invalidate Work's relay cache (e.g. after an external model write). */
-  invalidateRelay(): void
   /** App quit: not a revocation. */
   quit(): Promise<void>
   /** The local keys Work's gateways present to the model proxy, in `MatrixManagedModel`'s `keys()` shape. */
@@ -1145,7 +1139,6 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     }, options, undefined, async plan => {
       await refreshPlanFacts(plan).catch(() => deps.log('[atum-work] plan_fact_refresh_failed'))
     }, () => deps.deviceServiceId(), {
-      bootstrapV2: deps.bootstrapV2 ?? (() => isWorkBootstrapV2Enabled()),
       accountEpoch: () => {
         const s = deps.scope()
 
@@ -1153,12 +1146,11 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       },
       ...(deps.sharedBootstrap
         ? {
-            sharedBootstrap: () =>
-              deps.sharedBootstrap?.() ?? Promise.resolve({ status: 'fallback' as const })
+            sharedBootstrap: (principal?: string) =>
+              deps.sharedBootstrap?.(principal) ?? Promise.resolve({ status: 'inactive' as const })
           }
         : {}),
-      onInvalidate: deps.invalidateBootstrap,
-      onBootstrap: deps.onBootstrap
+      onInvalidate: deps.invalidateBootstrap
     })
     activeRelay = relay
 
@@ -1435,12 +1427,6 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
       activeRelay?.invalidate()
       // Re-probe tunnel first; `refreshT3Mcp` emits `online` only after a fresh probe succeeds.
       refreshWorkPublication()
-    },
-    seedBootstrap: (endpoint, bearer, bootstrap, etag, expectedEpoch) => {
-      activeRelay?.seedBootstrap(endpoint, bearer, bootstrap, etag, expectedEpoch)
-    },
-    invalidateRelay: () => {
-      activeRelay?.invalidate()
     },
     async setMacPlanFactsEnabled(deviceServiceId, enabled) {
       const bound = account()

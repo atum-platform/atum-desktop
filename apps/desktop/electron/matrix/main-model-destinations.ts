@@ -24,6 +24,8 @@ export interface MatrixModelDestinationsIpcContext {
   signedIn: boolean
   /** Whether this account has an open agent whose cloud principal is exactly `principal`. */
   open(principal: string): boolean
+  /** Consolidated bootstrap refresh (`force: true` after writes invalidates & re-fetches). */
+  refresh?(principal: string, force?: boolean): Promise<void>
   /** A saved cloud row is the composer's own choice: refresh its offer, if one is live. */
   cloudChoiceSaved?(principal: string): void
 }
@@ -68,6 +70,12 @@ export async function handleMatrixModelDestinationsRequest(
   })
 
   if (request.action === 'read') {
+    if (context.refresh) {
+      await context.refresh(principal, false)
+
+      return destinations.view(principal)
+    }
+
     return destinations.read(principal)
   }
 
@@ -79,10 +87,13 @@ export async function handleMatrixModelDestinationsRequest(
   ) {
     const saved = await destinations.write(principal, request.destination, request.model as MatrixModelId)
 
-    // A cloud row is the same 0226 choice the composer writes; re-read its offer so the chip
-    // and this row can never show different models.
-    if (saved && request.destination === 'cloud') {
-      context.cloudChoiceSaved?.(principal)
+    // A cloud row is the same 0226 choice the composer writes; refresh so composer and card stay aligned.
+    if (saved) {
+      if (context.refresh) {
+        await context.refresh(principal, true)
+      } else if (request.destination === 'cloud') {
+        context.cloudChoiceSaved?.(principal)
+      }
     }
 
     return { status: saved ? 'saved' : 'refused' }
@@ -99,7 +110,11 @@ export async function handleMatrixModelDestinationsRequest(
       request.effort as MatrixManagedEffort)
 
     if (saved) {
-      context.cloudChoiceSaved?.(principal)
+      if (context.refresh) {
+        await context.refresh(principal, true)
+      } else {
+        context.cloudChoiceSaved?.(principal)
+      }
     }
 
     return { status: saved ? 'saved' : 'refused' }
@@ -113,6 +128,10 @@ export async function handleMatrixModelDestinationsRequest(
     }
 
     const saved = await destinations.cap(principal, dailyProtons)
+
+    if (saved && context.refresh) {
+      await context.refresh(principal, true)
+    }
 
     return { status: saved ? 'saved' : 'refused' }
   }
