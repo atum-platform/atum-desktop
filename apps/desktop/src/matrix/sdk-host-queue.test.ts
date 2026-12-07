@@ -183,7 +183,7 @@ describe('an SDK hosted in the same process (G8-36)', () => {
       operation: 'send',
       phase: 'http',
       outcome: 'failed_pending',
-      errorKind: 'ConnectionError',
+      errorKind: 'connection',
       code: 'matrix_send_failed_pending',
       attempts: 4,
       elapsedMs: 1600,

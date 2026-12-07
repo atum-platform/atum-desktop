@@ -50,27 +50,119 @@ export const MATRIX_SEND_DIAGNOSTIC_EVENT_STATUSES = [
 
 export type MatrixSendDiagnosticEventStatus = (typeof MATRIX_SEND_DIAGNOSTIC_EVENT_STATUSES)[number]
 
+export const MATRIX_SEND_DIAGNOSTIC_ERROR_KINDS = [
+  'none',
+  'connection',
+  'matrix_error',
+  'http_error',
+  'token_refresh',
+  'token_logout',
+  'timeout',
+  'abort',
+  'crypto',
+  'storage',
+  'offline',
+  'blocked',
+  'unknown'
+] as const
+
+export type MatrixSendDiagnosticErrorKind = (typeof MATRIX_SEND_DIAGNOSTIC_ERROR_KINDS)[number]
+
+export const MATRIX_SEND_DIAGNOSTIC_CODES = [
+  'none',
+  'matrix_offline',
+  'matrix_not_ready',
+  'matrix_sdk_stopped',
+  'matrix_signed_out',
+  'matrix_refresh_unavailable',
+  'matrix_room_missing',
+  'matrix_membership_required',
+  'matrix_send_failed',
+  'matrix_send_pending',
+  'matrix_send_failed_pending',
+  'matrix_send_connection_failed',
+  'matrix_send_server_limit',
+  'matrix_unsent_message_changed',
+  'matrix_operation_failed',
+  'matrix_file_invalid',
+  'matrix_file_unavailable',
+  'matrix_encrypted_room_required',
+  'matrix_device_isolation_invalid',
+  'matrix_device_isolation_pending',
+  'matrix_device_isolation_stale',
+  'matrix_device_isolation_unavailable',
+  'matrix_founder_unready',
+  'matrix_founder_recipient_unready',
+  'matrix_notes_self_stale',
+  'matrix_notes_self_create_unconfirmed',
+  'matrix_notes_self_uncertain',
+  'matrix_notes_self_quarantined',
+  'matrix_notes_self_readonly',
+  'matrix_notes_self_offline',
+  'matrix_notes_self_company_invalid',
+  'matrix_notes_self_unavailable',
+  'matrix_company_room_required',
+  'matrix_company_room_conflict',
+  'matrix_company_ai_unavailable',
+  'matrix_private_assistant_room_required',
+  'matrix_retired_agent_room_required',
+  'matrix_group_room_required',
+  'matrix_conversation_unavailable',
+  'matrix_command_invalid',
+  'unknown'
+] as const
+
+export type MatrixSendDiagnosticCode = (typeof MATRIX_SEND_DIAGNOSTIC_CODES)[number]
+
+export const MATRIX_SEND_DIAGNOSTIC_ERRCODES = [
+  'M_FORBIDDEN',
+  'M_UNKNOWN_TOKEN',
+  'M_MISSING_TOKEN',
+  'M_USER_LOCKED',
+  'M_USER_SUSPENDED',
+  'M_BAD_JSON',
+  'M_NOT_JSON',
+  'M_NOT_FOUND',
+  'M_LIMIT_EXCEEDED',
+  'M_UNRECOGNIZED',
+  'M_UNKNOWN',
+  'M_UNAUTHORIZED',
+  'M_USER_DEACTIVATED',
+  'M_TOO_LARGE',
+  'M_CONSENT_NOT_GIVEN',
+  'M_RESOURCE_LIMIT_EXCEEDED',
+  'M_UNSUPPORTED_ROOM_VERSION',
+  'M_INCOMPATIBLE_ROOM_VERSION',
+  'M_BAD_STATE',
+  'M_GUEST_ACCESS_FORBIDDEN',
+  'M_ROOM_IN_USE',
+  'M_UNABLE_TO_AUTHORISE_JOIN',
+  'other'
+] as const
+
+export type MatrixSendDiagnosticErrcode = (typeof MATRIX_SEND_DIAGNOSTIC_ERRCODES)[number]
+
 export interface MatrixSendDiagnosticObservation {
   roomId: string
   operation: MatrixSendDiagnosticOperation
   phase: MatrixSendDiagnosticPhase
   outcome: MatrixSendDiagnosticOutcome
-  errorKind: string
-  code: string
+  errorKind: MatrixSendDiagnosticErrorKind
+  code: MatrixSendDiagnosticCode
   attempts: number
   elapsedMs: number
   eventStatus: MatrixSendDiagnosticEventStatus
   httpStatus?: number
-  errcode?: string
+  errcode?: MatrixSendDiagnosticErrcode
 }
 
 const OPERATIONS = new Set<string>(MATRIX_SEND_DIAGNOSTIC_OPERATIONS)
 const PHASES = new Set<string>(MATRIX_SEND_DIAGNOSTIC_PHASES)
 const OUTCOMES = new Set<string>(MATRIX_SEND_DIAGNOSTIC_OUTCOMES)
 const EVENT_STATUSES = new Set<string>(MATRIX_SEND_DIAGNOSTIC_EVENT_STATUSES)
-const ERROR_KIND = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
-const CODE = /^(?:none|matrix_[a-z_]{1,80})$/
-const ERRCODE = /^M_[A-Z0-9_]{1,60}$/
+const ERROR_KINDS = new Set<string>(MATRIX_SEND_DIAGNOSTIC_ERROR_KINDS)
+const CODES = new Set<string>(MATRIX_SEND_DIAGNOSTIC_CODES)
+const ERRCODES = new Set<string>(MATRIX_SEND_DIAGNOSTIC_ERRCODES)
 
 const ALLOWED_KEYS = new Set([
   'roomId',
@@ -86,12 +178,16 @@ const ALLOWED_KEYS = new Set([
   'errcode'
 ])
 
-export function sanitizeMatrixSendErrorKind(value: unknown): string {
-  return typeof value === 'string' && ERROR_KIND.test(value) ? value : 'UnknownError'
+export function sanitizeMatrixSendErrorKind(value: unknown): MatrixSendDiagnosticErrorKind {
+  return typeof value === 'string' && ERROR_KINDS.has(value) ? (value as MatrixSendDiagnosticErrorKind) : 'unknown'
 }
 
-export function sanitizeMatrixSendErrcode(value: unknown): string | undefined {
-  return typeof value === 'string' && ERRCODE.test(value) ? value : undefined
+export function sanitizeMatrixSendErrcode(value: unknown): MatrixSendDiagnosticErrcode | undefined {
+  if (typeof value !== 'string' || value.length === 0) {
+    return undefined
+  }
+
+  return ERRCODES.has(value) ? (value as MatrixSendDiagnosticErrcode) : 'other'
 }
 
 export function sanitizeMatrixSendHttpStatus(value: unknown): number | undefined {
@@ -100,8 +196,14 @@ export function sanitizeMatrixSendHttpStatus(value: unknown): number | undefined
     : undefined
 }
 
-export function sanitizeMatrixSendCode(value: unknown): string {
-  return typeof value === 'string' && CODE.test(value) ? value : 'none'
+export function sanitizeMatrixSendCode(value: unknown): MatrixSendDiagnosticCode {
+  if (value === undefined || value === null || value === '') {
+    return 'none'
+  }
+
+  return typeof value === 'string' && CODES.has(value)
+    ? (value as MatrixSendDiagnosticCode)
+    : 'matrix_operation_failed'
 }
 
 /** Validate a fresh diagnostic observation before main logs anything supplied by an SDK host. */
@@ -129,9 +231,9 @@ export function parseMatrixSendDiagnostic(value: unknown): MatrixSendDiagnosticO
     typeof row.outcome !== 'string' ||
     !OUTCOMES.has(row.outcome) ||
     typeof row.errorKind !== 'string' ||
-    !ERROR_KIND.test(row.errorKind) ||
+    !ERROR_KINDS.has(row.errorKind) ||
     typeof row.code !== 'string' ||
-    !CODE.test(row.code) ||
+    !CODES.has(row.code) ||
     typeof row.attempts !== 'number' ||
     !Number.isInteger(row.attempts) ||
     row.attempts < 0 ||
@@ -156,14 +258,14 @@ export function parseMatrixSendDiagnostic(value: unknown): MatrixSendDiagnosticO
     }
   }
 
-  let errcode: string | undefined
+  let errcode: MatrixSendDiagnosticErrcode | undefined
 
   if (row.errcode !== undefined) {
-    errcode = sanitizeMatrixSendErrcode(row.errcode)
-
-    if (errcode === undefined) {
+    if (typeof row.errcode !== 'string' || !ERRCODES.has(row.errcode)) {
       return undefined
     }
+
+    errcode = row.errcode as MatrixSendDiagnosticErrcode
   }
 
   return {
@@ -171,8 +273,8 @@ export function parseMatrixSendDiagnostic(value: unknown): MatrixSendDiagnosticO
     operation: row.operation as MatrixSendDiagnosticOperation,
     phase: row.phase as MatrixSendDiagnosticPhase,
     outcome: row.outcome as MatrixSendDiagnosticOutcome,
-    errorKind: row.errorKind,
-    code: row.code,
+    errorKind: row.errorKind as MatrixSendDiagnosticErrorKind,
+    code: row.code as MatrixSendDiagnosticCode,
     attempts: row.attempts,
     elapsedMs: row.elapsedMs,
     eventStatus: row.eventStatus as MatrixSendDiagnosticEventStatus,

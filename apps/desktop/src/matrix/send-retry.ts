@@ -15,10 +15,11 @@ import {
 
 import type { MatrixSnapshot } from '../../shared/matrix'
 import {
+  type MatrixSendDiagnosticErrcode,
+  type MatrixSendDiagnosticErrorKind,
   type MatrixSendDiagnosticEventStatus,
   type MatrixSendDiagnosticPhase,
   sanitizeMatrixSendErrcode,
-  sanitizeMatrixSendErrorKind,
   sanitizeMatrixSendHttpStatus
 } from '../../shared/matrix-send-failure'
 import { isWorkLearningProtocolEvent } from '../../shared/work-question'
@@ -34,6 +35,16 @@ import { isWorkLearningProtocolEvent } from '../../shared/work-question'
  */
 export const MATRIX_SEND_CONNECTION_BACKOFFS_MS = [150, 450, 900] as const
 
+/** Per-attempt HTTP deadline for room `/send/` and `/redact/` writes. */
+export const MATRIX_SEND_REQUEST_TIMEOUT_MS = 10_000
+
+/**
+ * Total send + retry deadline budget, kept strictly below `MATRIX_SDK_COMMAND_TIMEOUT_MS`
+ * (30s) so even back-to-back stalled `/send/` PUTs settle deterministically into
+ * `EventStatus.NOT_SENT` before the IPC command times out.
+ */
+export const MATRIX_SEND_RETRY_BUDGET_MS = 22_000
+
 /** Cap non-connection retries (5xx / 429 / token refresh) so total wait stays well
  * below `MATRIX_SDK_COMMAND_TIMEOUT_MS` (30s) and never desyncs with a timeout. */
 const MAX_SERVER_RETRIES = 3
@@ -45,13 +56,20 @@ export interface MatrixSendRetryContext {
   state: MatrixSnapshot['state']
   online?: boolean
   connectionBackoffsMs?: readonly number[]
+  /** Milliseconds elapsed since this send attempt sequence started. */
+  elapsedMs?: number
+  /** Maximum worst-case total time budget (ms) including the next attempt's timeout. */
+  retryBudgetMs?: number
+  /** Per-attempt HTTP request timeout (ms). */
+  attemptTimeoutMs?: number
 }
 
 /**
  * Per-event retry algorithm for `MatrixScheduler`.
  * - Stops immediately when stopped, offline, or browser reports `navigator.onLine === false`.
  * - Auto-retries transient `ConnectionError` with short bounded backoff before marking `NOT_SENT`.
- * - Bounds 5xx/429/transient retries so every failure settles cleanly before the 30s IPC deadline.
+ * - Bounds 5xx/429/transient retries and enforces total retry budget so every failure
+ *   settles cleanly well before the 30s IPC deadline.
  */
 export function matrixSendRetryBackoff(
   attempts: number,
@@ -62,28 +80,45 @@ export function matrixSendRetryBackoff(
     return -1
   }
 
+  let delay: number
+
   if (error instanceof ConnectionError) {
     const schedule = context.connectionBackoffsMs ?? MATRIX_SEND_CONNECTION_BACKOFFS_MS
-    const delay = schedule[attempts - 1]
+    const next = schedule[attempts - 1]
 
-    return typeof delay === 'number' && delay >= 0 ? delay : -1
+    delay = typeof next === 'number' && next >= 0 ? next : -1
+  } else {
+    if (attempts > MAX_SERVER_RETRIES) {
+      return -1
+    }
+
+    const backoff = calculateRetryBackoff(error as Error, attempts, false)
+
+    if (backoff < 0) {
+      return -1
+    }
+
+    const rateLimited =
+      (error instanceof MatrixError && (error.httpStatus === 429 || error.errcode === 'M_LIMIT_EXCEEDED')) ||
+      (error instanceof HTTPError && error.httpStatus === 429)
+
+    delay = Math.min(backoff, rateLimited ? MAX_RATELIMIT_BACKOFF_MS : MAX_SERVER_BACKOFF_MS)
   }
 
-  if (attempts > MAX_SERVER_RETRIES) {
+  if (delay < 0) {
     return -1
   }
 
-  const backoff = calculateRetryBackoff(error as Error, attempts, false)
+  if (typeof context.elapsedMs === 'number') {
+    const budgetMs = context.retryBudgetMs ?? MATRIX_SEND_RETRY_BUDGET_MS
+    const attemptTimeoutMs = context.attemptTimeoutMs ?? MATRIX_SEND_REQUEST_TIMEOUT_MS
 
-  if (backoff < 0) {
-    return -1
+    if (context.elapsedMs + delay + attemptTimeoutMs > budgetMs) {
+      return -1
+    }
   }
 
-  const rateLimited =
-    (error instanceof MatrixError && (error.httpStatus === 429 || error.errcode === 'M_LIMIT_EXCEEDED')) ||
-    (error instanceof HTTPError && error.httpStatus === 429)
-
-  return Math.min(backoff, rateLimited ? MAX_RATELIMIT_BACKOFF_MS : MAX_SERVER_BACKOFF_MS)
+  return delay
 }
 
 /**
@@ -217,12 +252,13 @@ export function classifyMatrixSendFailure(
   event?: MatrixEvent | null
 ): {
   phase: MatrixSendDiagnosticPhase
-  errorKind: string
+  errorKind: MatrixSendDiagnosticErrorKind
   httpStatus?: number
-  errcode?: string
+  errcode?: MatrixSendDiagnosticErrcode
 } {
   const raw = error as {
     name?: unknown
+    message?: unknown
     httpStatus?: unknown
     errcode?: unknown
     data?: { errcode?: unknown }
@@ -233,49 +269,76 @@ export function classifyMatrixSendFailure(
   const errcode = sanitizeMatrixSendErrcode(raw?.errcode ?? raw?.data?.errcode)
 
   if (error instanceof ConnectionError) {
+    const causeName = (error.cause as { name?: unknown } | undefined)?.name
+
     return {
       phase: 'http',
-      errorKind: 'ConnectionError'
+      errorKind: causeName === 'TimeoutError' || /\btimed? ?out\b/i.test(error.message) ? 'timeout' : 'connection'
     }
   }
 
   if (error instanceof TokenRefreshLogoutError) {
-    return { phase: 'http', errorKind: 'TokenRefreshLogoutError', httpStatus, errcode }
+    return { phase: 'http', errorKind: 'token_logout', ...(httpStatus !== undefined ? { httpStatus } : {}), ...(errcode !== undefined ? { errcode } : {}) }
   }
 
   if (error instanceof TokenRefreshError) {
-    return { phase: 'http', errorKind: 'TokenRefreshError', httpStatus, errcode }
+    return { phase: 'http', errorKind: 'token_refresh', ...(httpStatus !== undefined ? { httpStatus } : {}), ...(errcode !== undefined ? { errcode } : {}) }
   }
 
   if (error instanceof MatrixError) {
-    return { phase: 'http', errorKind: 'MatrixError', httpStatus, errcode }
+    return { phase: 'http', errorKind: 'matrix_error', ...(httpStatus !== undefined ? { httpStatus } : {}), ...(errcode !== undefined ? { errcode } : {}) }
   }
 
   if (error instanceof HTTPError) {
-    return { phase: 'http', errorKind: 'HTTPError', httpStatus, errcode }
+    return { phase: 'http', errorKind: 'http_error', ...(httpStatus !== undefined ? { httpStatus } : {}), ...(errcode !== undefined ? { errcode } : {}) }
   }
 
   if (isBlockedByUnsentError(error)) {
-    return { phase: 'scheduler', errorKind: 'BlockedByUnsentEvent' }
+    return { phase: 'scheduler', errorKind: 'blocked' }
   }
 
-  const name = error instanceof Error ? error.name : undefined
+  const message = error instanceof Error ? error.message : typeof raw?.message === 'string' ? raw.message : undefined
 
-  if (name === 'AbortError' || name === 'TimeoutError') {
-    return { phase: 'http', errorKind: sanitizeMatrixSendErrorKind(name), httpStatus, errcode }
+  if (message === 'matrix_offline' || message === 'matrix_sdk_stopped') {
+    return { phase: fallbackPhase === 'unknown' ? 'precheck' : fallbackPhase, errorKind: 'offline' }
+  }
+
+  const name = error instanceof Error ? error.name : typeof raw?.name === 'string' ? raw.name : undefined
+
+  if (name === 'TimeoutError') {
+    return {
+      phase: 'http',
+      errorKind: 'timeout',
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      ...(errcode !== undefined ? { errcode } : {})
+    }
+  }
+
+  if (name === 'AbortError') {
+    return {
+      phase: 'http',
+      errorKind: 'abort',
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      ...(errcode !== undefined ? { errcode } : {})
+    }
   }
 
   if (name === 'QuotaExceededError') {
-    return { phase: 'store', errorKind: 'QuotaExceededError' }
+    return { phase: 'store', errorKind: 'storage' }
   }
 
-  if (event?.status === EventStatus.ENCRYPTING) {
-    return { phase: 'encrypt', errorKind: sanitizeMatrixSendErrorKind(name), httpStatus, errcode }
+  if (event?.status === EventStatus.ENCRYPTING || fallbackPhase === 'encrypt') {
+    return {
+      phase: 'encrypt',
+      errorKind: 'crypto',
+      ...(httpStatus !== undefined ? { httpStatus } : {}),
+      ...(errcode !== undefined ? { errcode } : {})
+    }
   }
 
   return {
     phase: fallbackPhase,
-    errorKind: sanitizeMatrixSendErrorKind(name),
+    errorKind: 'unknown',
     ...(httpStatus !== undefined ? { httpStatus } : {}),
     ...(errcode !== undefined ? { errcode } : {})
   }

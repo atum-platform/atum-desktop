@@ -278,7 +278,7 @@ import { joinRoomSuccessor, replacedRoomIds } from './room-upgrade'
 import { matrixSavedMessages } from './saved-messages'
 import { appBotPinnedShield, type MatrixAppBotEvent } from './sdk-app-bot'
 import { loadDeviceForVerification } from './sdk-device-verification'
-import { MatrixSdkSendError } from './sdk-error-code'
+import { matrixSdkErrorCode, MatrixSdkSendError } from './sdk-error-code'
 import { matrixSecurity, recoveryKeyCache } from './security'
 import {
   classifyMatrixSendFailure,
@@ -798,12 +798,17 @@ export async function startMatrixSdk(
   let state: MatrixSnapshot['state'] = 'connecting'
   let stopped = false
 
-  // Track scheduler retry attempts & last transient failure per pending event so send/resend
-  // can report privacy-safe diagnostics on failure or transparent auto-recovery.
+  // Track scheduler retry attempts, attempt start time, & last transient failure per pending event
+  // so retry backoff enforces the total IPC deadline budget and reports privacy-safe diagnostics.
   const sendRetryState = new WeakMap<
     MatrixEvent,
-    { attempts: number; lastError?: unknown; hadTransientRetry: boolean }
+    { attempts: number; startedAt: number; lastError?: unknown; hadTransientRetry: boolean }
   >()
+
+  const canDispatchSend = () =>
+    !stopped &&
+    state !== 'offline' &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false)
 
   const emitSendDiagnostic = (input: {
     roomId: string
@@ -819,7 +824,12 @@ export async function startMatrixSdk(
     try {
       const classified = input.error !== undefined
         ? classifyMatrixSendFailure(input.error, input.phase, input.event)
-        : { phase: input.phase, errorKind: 'None' }
+        : {
+            phase: input.phase,
+            errorKind: (input.code === 'matrix_offline' || input.code === 'matrix_sdk_stopped' ? 'offline' : 'none') as
+              | 'offline'
+              | 'none'
+          }
       const retryInfo = input.event ? sendRetryState.get(input.event) : undefined
       const attempts = Math.min(50, Math.max(0, Math.trunc(input.attempts ?? (retryInfo ? retryInfo.attempts : 1))))
       const elapsedMs = Math.min(600_000, Math.max(0, Math.round(Date.now() - input.startedAt)))
@@ -842,42 +852,72 @@ export async function startMatrixSdk(
     }
   }
 
+  let sendScheduler: MatrixScheduler | undefined
+
+  if (detachedPendingEvents) {
+    // Match the upstream per-room scheduler: a terminal send failure clears its own
+    // queue, so it must not clear pending retries in unrelated chats. Auto-retry
+    // transient ConnectionErrors (stale HTTP/2 socket / edge reset) with short bounded
+    // backoff before marking NOT_SENT, and enforce the total retry budget well inside 30s IPC.
+    const scheduler = new MatrixScheduler(
+      (event, attempts, err) => {
+        const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false
+        const prior = event ? sendRetryState.get(event) : undefined
+        const elapsedMs = prior ? Math.max(0, Date.now() - prior.startedAt) : undefined
+        const delay = matrixSendRetryBackoff(attempts, err, { stopped, state, online, elapsedMs })
+
+        if (event) {
+          sendRetryState.set(event, {
+            attempts,
+            startedAt: prior?.startedAt ?? Date.now(),
+            lastError: err,
+            hadTransientRetry: Boolean(prior?.hadTransientRetry) || delay >= 0
+          })
+        }
+
+        return delay
+      },
+      event => {
+        const queue = MatrixScheduler.QUEUE_MESSAGES(event)
+
+        return queue && `${queue}:${event.getRoomId()}`
+      }
+    )
+
+    // Guard the scheduler's dispatch function so an already-scheduled retry timer
+    // never fires a network PUT after going offline or stopping, and record each
+    // event's attempt-sequence start time for the total retry deadline budget.
+    const setSchedulerProcessFunction = scheduler.setProcessFunction.bind(scheduler)
+    scheduler.setProcessFunction = fn => {
+      setSchedulerProcessFunction(async eventToSend => {
+        if (!canDispatchSend()) {
+          throw new Error(stopped ? 'matrix_sdk_stopped' : 'matrix_offline')
+        }
+
+        if (!sendRetryState.has(eventToSend)) {
+          sendRetryState.set(eventToSend, {
+            attempts: 0,
+            startedAt: Date.now(),
+            hadTransientRetry: false
+          })
+        }
+
+        return fn(eventToSend)
+      })
+    }
+
+    sendScheduler = scheduler
+  }
+
   const client = createClient({
     ...configuration,
     timelineSupport: !appBotMode,
     store,
-    // Match the upstream per-room scheduler: a terminal send failure clears its own
-    // queue, so it must not clear pending retries in unrelated chats. Auto-retry
-    // transient ConnectionErrors (stale HTTP/2 socket / edge reset) with short bounded
-    // backoff before marking NOT_SENT, and cap server retry waits well inside 30s IPC.
-    ...(detachedPendingEvents ? {
-      scheduler: new MatrixScheduler(
-        (event, attempts, err) => {
-          const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false
-          const delay = matrixSendRetryBackoff(attempts, err, { stopped, state, online })
-
-          if (event) {
-            const prior = sendRetryState.get(event)
-            sendRetryState.set(event, {
-              attempts,
-              lastError: err,
-              hadTransientRetry: Boolean(prior?.hadTransientRetry) || delay >= 0
-            })
-          }
-
-          return delay
-        },
-        event => {
-          const queue = MatrixScheduler.QUEUE_MESSAGES(event)
-
-          return queue && `${queue}:${event.getRoomId()}`
-        }
-      )
-    } : {}),
+    ...(sendScheduler ? { scheduler: sendScheduler } : {}),
     logger: quietLogger,
     cryptoCallbacks: recoveryKeys.callbacks,
     verificationMethods: ['m.sas.v1'],
-    fetchFn: boundedMatrixFetch(),
+    fetchFn: boundedMatrixFetch(undefined, { canSend: canDispatchSend }),
     tokenRefreshFunction: configuration.refreshToken
       ? async handle => {
           const result = await refreshOnce(handle)
@@ -899,8 +939,27 @@ export async function startMatrixSdk(
       : undefined
   })
 
+  const isSchedulerTracked = (event: MatrixEvent): boolean => {
+    if (!client.scheduler) {
+      return false
+    }
+
+    const localId = event.getId()
+    const queued = client.scheduler.getQueueForEvent(event)
+
+    return Boolean(queued?.some(entry => entry === event || (localId !== undefined && entry.getId() === localId)))
+  }
+
+  // Active events (SENDING / ENCRYPTING / still queued in MatrixScheduler) stay strictly
+  // under MatrixScheduler ownership until they settle; splicing an active head out of the
+  // queue would cause MatrixScheduler.removeNextEvent() to pop the successor event instead.
+  const isActivePendingEvent = (event: MatrixEvent): boolean =>
+    event.status === EventStatus.SENDING ||
+    event.status === EventStatus.ENCRYPTING ||
+    isSchedulerTracked(event)
+
   const reconcileDeliveredPendingEvent = (room: Room, event: MatrixEvent, deliveredId?: string) => {
-    if (!detachedPendingEvents) {
+    if (!detachedPendingEvents || isActivePendingEvent(event)) {
       return
     }
 
@@ -913,7 +972,6 @@ export async function startMatrixSdk(
 
     if (timelineDelivered && localId?.startsWith('~') && room.getPendingEvent(localId)) {
       try {
-        client.scheduler?.removeEventFromQueue(event)
         room.removePendingEvent(localId)
       } catch {
         /* Pending list already reconciled. */
@@ -935,6 +993,10 @@ export async function startMatrixSdk(
     const ownUserId = client.getUserId()
 
     for (const pendingEvent of [...pendingEvents]) {
+      if (isActivePendingEvent(pendingEvent)) {
+        continue
+      }
+
       const localId = pendingEvent.getId()
       const txnId = pendingEvent.getTxnId()
 
@@ -1608,9 +1670,15 @@ export async function startMatrixSdk(
     const historyEnd = rosterSearchWindowEnd(historyEvents, focus?.threadRootId ? undefined : focus?.eventId)
     const visibleHistory = history ? historyEvents.slice(Math.max(0, historyEnd - history.limit), historyEnd) : []
 
+    const ownUserId = client.getSafeUserId()
     const liveTxnIds = new Set(
       historyEvents
-        .filter(event => event.status === null && Boolean(event.getId()?.startsWith('$')))
+        .filter(
+          event =>
+            event.status === null &&
+            event.getSender() === ownUserId &&
+            Boolean(event.getId()?.startsWith('$'))
+        )
         .map(event => event.getUnsigned()?.transaction_id)
         .filter((value): value is string => typeof value === 'string' && value.length > 0)
     )
@@ -2856,10 +2924,11 @@ export async function startMatrixSdk(
     if (
       detachedPendingEvents &&
       event.status === EventStatus.NOT_SENT &&
+      !isActivePendingEvent(event) &&
       !isRetryablePendingBubbleEvent(event, client.getUserId())
     ) {
       queueMicrotask(() => {
-        if (event.status === EventStatus.NOT_SENT) {
+        if (event.status === EventStatus.NOT_SENT && !isActivePendingEvent(event)) {
           try {
             client.cancelPendingEvent(event)
           } catch {
@@ -5530,12 +5599,8 @@ export async function startMatrixSdk(
         }
 
         // Recover an orphaned QUEUED event that is no longer actually in MatrixScheduler's queue.
-        if (event.status === EventStatus.QUEUED && client.scheduler) {
-          const queued = client.scheduler.getQueueForEvent(event)
-
-          if (!queued?.some(entry => entry.getId() === event.getId())) {
-            room.updatePendingEvent(event, EventStatus.NOT_SENT)
-          }
+        if (event.status === EventStatus.QUEUED && client.scheduler && !isSchedulerTracked(event)) {
+          room.updatePendingEvent(event, EventStatus.NOT_SENT)
         }
 
         // If this event is already actively sending/encrypting/queued, join its in-flight settlement
@@ -5629,7 +5694,7 @@ export async function startMatrixSdk(
             outcome: 'failed_terminal',
             error,
             event,
-            code: error instanceof Error ? error.message : 'matrix_operation_failed',
+            code: matrixSdkErrorCode(error),
             attempts: 0,
             startedAt
           })
@@ -5674,7 +5739,6 @@ export async function startMatrixSdk(
 
         phase = 'http'
         sendRetryState.delete(event)
-        client.scheduler?.removeEventFromQueue(event)
 
         try {
           const resend = client.resendEvent(event, room)
@@ -5745,7 +5809,7 @@ export async function startMatrixSdk(
             outcome: 'failed_terminal',
             error,
             event,
-            code: error instanceof Error ? error.message : 'matrix_operation_failed',
+            code: matrixSdkErrorCode(error),
             startedAt
           })
 
@@ -5992,7 +6056,7 @@ export async function startMatrixSdk(
             outcome: 'failed_terminal',
             error: sendFailure,
             event: failed,
-            code: sendFailure instanceof Error ? sendFailure.message : 'matrix_operation_failed',
+            code: matrixSdkErrorCode(sendFailure),
             startedAt
           })
 
@@ -7042,7 +7106,7 @@ export async function startMatrixSdk(
             phase,
             outcome: 'failed_terminal',
             error,
-            code: error instanceof Error ? error.message : 'matrix_operation_failed',
+            code: matrixSdkErrorCode(error),
             attempts: 0,
             startedAt
           })
@@ -7194,7 +7258,7 @@ export async function startMatrixSdk(
             outcome: 'failed_terminal',
             error: sendFailure,
             event,
-            code: sendFailure instanceof Error ? sendFailure.message : 'matrix_operation_failed',
+            code: matrixSdkErrorCode(sendFailure),
             startedAt
           })
 
@@ -7609,7 +7673,7 @@ export async function startMatrixSdk(
             outcome: 'failed_terminal',
             error: sendFailure,
             event: failed,
-            code: sendFailure instanceof Error ? sendFailure.message : 'matrix_operation_failed',
+            code: matrixSdkErrorCode(sendFailure),
             startedAt: attachStartedAt
           })
 

@@ -320,4 +320,62 @@ describe('SDK media fetch boundary', () => {
     const response = new Response(JSON.stringify({ errcode: 'M_UNKNOWN_TOKEN' }), { status: 401 })
     expect(await boundedMatrixFetch(async () => response)(url)).toBe(response)
   })
+
+  it.each([
+    '/_matrix/client/v3/rooms/!room%3Atest/send/m.room.message/txn-1',
+    '/tenant/_matrix/client/r0/rooms/!room%3Atest/send/m.room.encrypted/txn-2',
+    '/_matrix/client/v3/rooms/!room%3Atest/redact/%24ev1/txn-3'
+  ])('bounds room write requests with a per-attempt abort timeout: %s', async path => {
+    const abort = new AbortController()
+
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.signal).not.toBe(abort.signal)
+      expect(init?.signal?.aborted).toBe(false)
+      abort.abort()
+      expect(init?.signal?.aborted).toBe(true)
+
+      return new Response('{"event_id":"$ok"}')
+    })
+
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+
+    try {
+      await boundedMatrixFetch(fetcher)(`https://matrix.test${path}`, { method: 'PUT', signal: abort.signal })
+      expect(timeout).toHaveBeenCalledWith(10_000)
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
+  it('aborts a hung /send/ request when its per-attempt timeout expires', async () => {
+    const fetcher = vi.fn(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+        })
+    )
+
+    const sendUrl = 'https://matrix.test/_matrix/client/v3/rooms/!room%3Atest/send/m.room.message/txn-hang'
+    await expect(
+      boundedMatrixFetch(fetcher, { sendTimeoutMs: 30 })(sendUrl, { method: 'PUT' })
+    ).rejects.toMatchObject({ name: 'TimeoutError' })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects /send/ and /redact/ immediately without calling fetch when canSend is false', async () => {
+    const fetcher = vi.fn(async () => new Response('{}'))
+    const guarded = boundedMatrixFetch(fetcher, { canSend: () => false })
+
+    await expect(
+      guarded('https://matrix.test/_matrix/client/v3/rooms/!room%3Atest/send/m.room.message/txn-off', { method: 'PUT' })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(
+      guarded('https://matrix.test/_matrix/client/v3/rooms/!room%3Atest/redact/%24e1/txn-off', { method: 'PUT' })
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetcher).not.toHaveBeenCalled()
+
+    // Non-send requests such as /sync are not blocked by canSend.
+    await guarded('https://matrix.test/_matrix/client/v3/sync?timeout=30000')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
 })

@@ -139,6 +139,43 @@ describe('your message shows the moment you press Send', () => {
     expect(entries.map(value => value.message.id)).toEqual(['$m3', failed])
   })
 
+  it('never drops a retrying failed echo against a later identical message, and keeps Try now if retry fails', () => {
+    const failed = addOutgoingEcho(roomId, 'hello', { now: 5_000 })
+    failOutgoingEcho(failed)
+    const laterDelivered = entry('$later', 'hello', 6_000)
+
+    // User clicks Try now on the failed echo while a later separate "hello" is already delivered.
+    retryOutgoingEcho(failed)
+
+    const inFlight = mergeOutgoingEchoes([laterDelivered], $outgoingEchoes.get(), roomId, me)
+    expect(inFlight.matched).toEqual([])
+    expect(inFlight.entries.map(value => value.message.id)).toEqual(['$later', failed])
+    expect(inFlight.entries[1]?.message).toMatchObject({ id: failed, pending: true, failed: false })
+
+    // If the retry fails before creating an SDK pending event, the echo stays failed with Try now intact.
+    failOutgoingEcho(failed)
+    const failedAgain = mergeOutgoingEchoes([laterDelivered], $outgoingEchoes.get(), roomId, me)
+    expect(failedAgain.matched).toEqual([])
+    expect(failedAgain.entries.map(value => value.message.id)).toEqual(['$later', failed])
+    expect(failedAgain.entries[1]?.message).toMatchObject({ id: failed, pending: false, failed: true })
+
+    // A subsequent retry settles only against its own learned eventId, never against the unrelated '$later'.
+    retryOutgoingEcho(failed)
+    settleOutgoingEcho(failed, { eventId: '$retried' })
+    const beforeOwnArrives = mergeOutgoingEchoes([laterDelivered], $outgoingEchoes.get(), roomId, me)
+    expect(beforeOwnArrives.matched).toEqual([])
+
+    const afterOwnArrives = mergeOutgoingEchoes(
+      [laterDelivered, entry('$retried', 'hello', 7_000)],
+      $outgoingEchoes.get(),
+      roomId,
+      me
+    )
+
+    expect(afterOwnArrives.matched).toEqual([failed])
+    expect(afterOwnArrives.entries.map(value => value.message.id)).toEqual(['$later', '$retried'])
+  })
+
   it('is let go if its real message never shows after the send returned', () => {
     const id = addOutgoingEcho(roomId, 'Hi', { now: 5_000 })
     settleOutgoingEcho(id, { eventId: '$never' })

@@ -15,6 +15,11 @@ export interface MatrixOutgoingEcho {
   body: string
   createdAt: number
   failed: boolean
+  /**
+   * True while retrying a previously failed echo so body+timestamp matching cannot confuse
+   * an unrelated send with identical text before this retry settles or hands off to the SDK.
+   */
+  retrying?: boolean
   /** The message this one answers: its quote shows at once, so nothing jumps when the real one lands. */
   replyTo?: string
   mentions?: MatrixMessage['mentions']
@@ -63,12 +68,12 @@ export function settleOutgoingEcho(id: string, found: { turnId?: string; eventId
 
 /** The send failed and nothing else shows the message: it stays, marked not sent. */
 export function failOutgoingEcho(id: string) {
-  update(id, echo => ({ ...echo, failed: true }))
+  update(id, echo => ({ ...echo, failed: true, retrying: false }))
 }
 
 /** The person pressed Try now on a failed echo: show it sending again while the retry runs. */
 export function retryOutgoingEcho(id: string) {
-  update(id, echo => ({ ...echo, failed: false }))
+  update(id, echo => ({ ...echo, failed: false, retrying: true }))
 }
 
 export function dropOutgoingEchoes(ids: readonly string[]) {
@@ -128,7 +133,7 @@ export function mergeOutgoingEchoes(
   }
 
   for (const echo of here) {
-    if (!matched.has(echo.id) && !echo.failed) {
+    if (!matched.has(echo.id) && !echo.failed && !echo.retrying) {
       claim(echo, message => message.body === echo.body && message.timestamp >= echo.createdAt - ECHO_SKEW_MS)
     }
   }

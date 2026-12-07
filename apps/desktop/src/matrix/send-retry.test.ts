@@ -13,7 +13,12 @@ import {
 } from 'matrix-js-sdk'
 import { describe, expect, it } from 'vitest'
 
-import { parseMatrixSendDiagnostic } from '../../shared/matrix-send-failure'
+import {
+  parseMatrixSendDiagnostic,
+  sanitizeMatrixSendCode,
+  sanitizeMatrixSendErrcode,
+  sanitizeMatrixSendErrorKind
+} from '../../shared/matrix-send-failure'
 import { WORK_LEARNING_MSGTYPE } from '../../shared/work-question'
 
 import {
@@ -21,6 +26,8 @@ import {
   isBlockedByUnsentError,
   isRetryablePendingBubbleEvent,
   MATRIX_SEND_CONNECTION_BACKOFFS_MS,
+  MATRIX_SEND_REQUEST_TIMEOUT_MS,
+  MATRIX_SEND_RETRY_BUDGET_MS,
   matrixSendRetryBackoff,
   txnIdFromLocalEventId
 } from './send-retry'
@@ -60,6 +67,28 @@ describe('matrixSendRetryBackoff', () => {
 
     expect(matrixSendRetryBackoff(1, forbidden, ctx)).toBe(-1)
     expect(matrixSendRetryBackoff(1, abort, ctx)).toBe(-1)
+  })
+
+  it('enforces the total retry deadline budget so stalled PUTs settle well inside the 30s IPC limit', () => {
+    const ctx = {
+      stopped: false,
+      state: 'ready' as const,
+      online: true,
+      retryBudgetMs: MATRIX_SEND_RETRY_BUDGET_MS,
+      attemptTimeoutMs: MATRIX_SEND_REQUEST_TIMEOUT_MS
+    }
+    const timeoutConn = new ConnectionError('fetch failed', new DOMException('timed out', 'TimeoutError'))
+
+    // Attempt 1 hung for 10s -> 10s + 150ms + 10s = 20.15s <= 22s -> allows one fresh retry.
+    expect(matrixSendRetryBackoff(1, timeoutConn, { ...ctx, elapsedMs: 10_000 })).toBe(150)
+
+    // Attempt 2 also hung for 10s -> 20.15s + 450ms + 10s > 22s -> gives up immediately.
+    expect(matrixSendRetryBackoff(2, timeoutConn, { ...ctx, elapsedMs: 20_150 })).toBe(-1)
+
+    // Slow 429 that would cross the budget also gives up immediately.
+    const rateLimited = new MatrixError({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 8_000 }, 429)
+
+    expect(matrixSendRetryBackoff(1, rateLimited, { ...ctx, elapsedMs: 5_000 })).toBe(-1)
   })
 })
 
@@ -116,7 +145,13 @@ describe('classifyMatrixSendFailure & parseMatrixSendDiagnostic', () => {
       new ConnectionError('secret message body https://token=abc', new TypeError('Failed to fetch'))
     )
 
-    expect(conn).toEqual({ phase: 'http', errorKind: 'ConnectionError' })
+    expect(conn).toEqual({ phase: 'http', errorKind: 'connection' })
+
+    const connTimeout = classifyMatrixSendFailure(
+      new ConnectionError('fetch failed', new DOMException('secret timeout text', 'TimeoutError'))
+    )
+
+    expect(connTimeout).toEqual({ phase: 'http', errorKind: 'timeout' })
 
     const matrix = classifyMatrixSendFailure(
       new MatrixError({ errcode: 'M_RESOURCE_LIMIT_EXCEEDED', error: 'private host detail' }, 403)
@@ -124,46 +159,78 @@ describe('classifyMatrixSendFailure & parseMatrixSendDiagnostic', () => {
 
     expect(matrix).toEqual({
       phase: 'http',
-      errorKind: 'MatrixError',
+      errorKind: 'matrix_error',
       httpStatus: 403,
       errcode: 'M_RESOURCE_LIMIT_EXCEEDED'
     })
 
-    expect(classifyMatrixSendFailure(new TokenRefreshError())).toMatchObject({
+    const customErrcode = classifyMatrixSendFailure(
+      new MatrixError({ errcode: 'M_CUSTOM_LEAK_SECRET', error: 'secret body text' }, 400)
+    )
+
+    expect(customErrcode).toEqual({
       phase: 'http',
-      errorKind: 'TokenRefreshError'
+      errorKind: 'matrix_error',
+      httpStatus: 400,
+      errcode: 'other'
     })
-    expect(classifyMatrixSendFailure(new TokenRefreshLogoutError())).toMatchObject({
+
+    expect(classifyMatrixSendFailure(new TokenRefreshError())).toEqual({
       phase: 'http',
-      errorKind: 'TokenRefreshLogoutError'
+      errorKind: 'token_refresh'
+    })
+    expect(classifyMatrixSendFailure(new TokenRefreshLogoutError())).toEqual({
+      phase: 'http',
+      errorKind: 'token_logout'
     })
 
     const blocked = new Error('Event blocked by other events not yet sent')
     expect(isBlockedByUnsentError(blocked)).toBe(true)
     expect(classifyMatrixSendFailure(blocked)).toEqual({
       phase: 'scheduler',
-      errorKind: 'BlockedByUnsentEvent'
+      errorKind: 'blocked'
+    })
+
+    expect(classifyMatrixSendFailure(new Error('matrix_offline'))).toEqual({
+      phase: 'precheck',
+      errorKind: 'offline'
     })
 
     const encrypting = new MatrixEvent({ event_id: '~!room:test:m1', type: EventType.RoomMessage, content: {} })
     encrypting.setStatus(EventStatus.ENCRYPTING)
     expect(classifyMatrixSendFailure(new Error('megolm key secret'), 'unknown', encrypting)).toEqual({
       phase: 'encrypt',
-      errorKind: 'Error'
+      errorKind: 'crypto'
+    })
+
+    const customError = new Error('secret body text')
+    customError.name = 'CustomLeakedErrorName'
+    expect(classifyMatrixSendFailure(customError, 'http')).toEqual({
+      phase: 'http',
+      errorKind: 'unknown'
     })
   })
 
-  it('extracts txnId from detached local event IDs and strictly validates diagnostic payloads', () => {
+  it('coerces arbitrary errorKind, code, and errcode inputs to closed enum values and rejects them at parseMatrixSendDiagnostic', () => {
     expect(txnIdFromLocalEventId('!room:test', '~!room:test:m1796632676970.1')).toBe('m1796632676970.1')
     expect(txnIdFromLocalEventId('!room:test', '$server')).toBeUndefined()
     expect(txnIdFromLocalEventId('!room:test', '~!other:test:m1')).toBeUndefined()
+
+    expect(sanitizeMatrixSendErrorKind('secret body text')).toBe('unknown')
+    expect(sanitizeMatrixSendErrorKind('ConnectionError_Custom')).toBe('unknown')
+    expect(sanitizeMatrixSendCode('secret body text')).toBe('matrix_operation_failed')
+    expect(sanitizeMatrixSendCode('custom_arbitrary_code')).toBe('matrix_operation_failed')
+    expect(sanitizeMatrixSendCode('matrix_custom_leak_secret')).toBe('matrix_operation_failed')
+    expect(sanitizeMatrixSendErrcode('M_CUSTOM_LEAK_SECRET')).toBe('other')
+    expect(sanitizeMatrixSendErrcode('secret body text')).toBe('other')
+    expect(sanitizeMatrixSendErrcode('M_FORBIDDEN')).toBe('M_FORBIDDEN')
 
     const valid = {
       roomId: '!room:test',
       operation: 'send',
       phase: 'http',
       outcome: 'failed_pending',
-      errorKind: 'ConnectionError_TypeError',
+      errorKind: 'connection',
       code: 'matrix_send_failed_pending',
       attempts: 4,
       elapsedMs: 1850,
@@ -171,8 +238,13 @@ describe('classifyMatrixSendFailure & parseMatrixSendDiagnostic', () => {
     } as const
 
     expect(parseMatrixSendDiagnostic(valid)).toEqual(valid)
+    expect(parseMatrixSendDiagnostic({ ...valid, errcode: 'other' })).toEqual({ ...valid, errcode: 'other' })
     expect(parseMatrixSendDiagnostic({ ...valid, extra: 'secret' })).toBeUndefined()
-    expect(parseMatrixSendDiagnostic({ ...valid, errorKind: 'Error with spaces/secret' })).toBeUndefined()
+    expect(parseMatrixSendDiagnostic({ ...valid, errorKind: 'secret body text' })).toBeUndefined()
+    expect(parseMatrixSendDiagnostic({ ...valid, errorKind: 'ConnectionError_Custom' })).toBeUndefined()
+    expect(parseMatrixSendDiagnostic({ ...valid, code: 'custom_arbitrary_code' })).toBeUndefined()
+    expect(parseMatrixSendDiagnostic({ ...valid, code: 'matrix_secret_leak' })).toBeUndefined()
+    expect(parseMatrixSendDiagnostic({ ...valid, errcode: 'M_CUSTOM_LEAK_SECRET' })).toBeUndefined()
     expect(parseMatrixSendDiagnostic({ ...valid, errcode: 'not_a_matrix_code' })).toBeUndefined()
     expect(parseMatrixSendDiagnostic({ ...valid, roomId: 'not-a-room' })).toBeUndefined()
   })
