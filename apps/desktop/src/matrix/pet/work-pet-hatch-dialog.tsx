@@ -127,7 +127,7 @@ export function WorkPetHatchDialog({
       typeof bridge.catalog === 'function' &&
       typeof bridge.onHatchProgress === 'function'
   )
-  const active = Boolean(request && !request.roomId && bridgeReady && scope && request.scope === scope && request.agent)
+  const active = Boolean(request && bridgeReady && scope && request.scope === scope && request.agent)
 
   const close = () => {
     $matrixPetHatchRequest.set(null)

@@ -181,7 +181,6 @@
     "shared/pet-engine",
     "shared/matrix-pet-overlay.ts",
     "shared/matrix-pet-display.ts",
-    "src/matrix/pet/presentation.ts",
     "src/matrix/pet/screen-world.ts",
     "src/matrix/pet/hit-box.ts",
     "shared/matrix-continuity.ts",
