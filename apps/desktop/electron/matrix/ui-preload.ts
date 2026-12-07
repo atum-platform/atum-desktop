@@ -58,7 +58,14 @@ import type {
 } from '../../shared/matrix-video-consent'
 import { MATRIX_VOICE_IPC } from '../../shared/matrix-voice'
 import { MATRIX_WINDOW_CHANNELS, type MatrixWindowFacts } from '../../shared/matrix-window'
-import { MATRIX_WORK_IPC, type MatrixWorkProjection, type WorkAttentionSnapshot, type WorkBootstrapUpdatedEvent } from '../../shared/matrix-work'
+import {
+  MATRIX_WORK_IPC,
+  type MatrixWorkProjection,
+  type WorkAttentionSnapshot,
+  type WorkBootstrapUpdatedEvent,
+  type WorkHostSettingsTarget,
+  type WorkSettingsTripEnded
+} from '../../shared/matrix-work'
 
 const invoke = (kind: string) => ipcRenderer.invoke(channel.ui, { kind })
 
@@ -166,12 +173,32 @@ const bridge: MatrixUiBridge = {
     openPetOverlay: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'openPetOverlay' }),
     notifyPetChanged: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'notifyPetChanged' }),
     setWork: on => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'setWork', on }),
-    openPlanConnect: plan => ipcRenderer.invoke(MATRIX_WORK_IPC.request, plan ? { kind: 'openPlanConnect', plan } : { kind: 'openPlanConnect' }),
-    openSettings: page => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'openSettings', page }),
+    openPlanConnect: (plan, trip) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
+      kind: 'openPlanConnect', ...(plan ? { plan } : {}), ...(trip === undefined ? {} : { trip })
+    }),
+    openSettings: (page, options) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
+      kind: 'openSettings', page, ...(options?.instance ? { instance: options.instance } : {}), ...(options?.trip === undefined ? {} : { trip: options.trip })
+    }),
     leaveSettings: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'leaveSettings' }),
+    closeSettings: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'closeSettings' }),
+    cancelSettingsTrip: serial => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'cancelSettingsTrip', serial }),
+    onSettingsTripEnded: listener => {
+      const receive = (_event: Electron.IpcRendererEvent, event: WorkSettingsTripEnded) => listener(event)
+      ipcRenderer.on(MATRIX_WORK_IPC.settingsTripEnded, receive)
+
+      return () => { ipcRenderer.removeListener(MATRIX_WORK_IPC.settingsTripEnded, receive) }
+    },
+    onHostSettingsRequested: listener => {
+      const receive = (_event: Electron.IpcRendererEvent, target: WorkHostSettingsTarget) => listener(target)
+      ipcRenderer.on(MATRIX_WORK_IPC.hostSettingsRequested, receive)
+
+      return () => { ipcRenderer.removeListener(MATRIX_WORK_IPC.hostSettingsRequested, receive) }
+    },
     readConnections: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readConnections' }),
     readLocalPlans: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readLocalPlans' }),
-    localPlanAction: (plan, action) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'localPlanAction', plan, action }),
+    localPlanAction: (plan, action, trip) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {
+      kind: 'localPlanAction', plan, action, ...(trip === undefined ? {} : { trip })
+    }),
     readPlanLabels: () => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readPlanLabels' }),
     readAgentPlans: principal => ipcRenderer.invoke(MATRIX_WORK_IPC.request, { kind: 'readAgentPlans', principal }),
     selectRelay: (principal, model, plan, effort, expectedRevision) => ipcRenderer.invoke(MATRIX_WORK_IPC.request, {

@@ -64,7 +64,7 @@ describe('the assistant’s launch, in its own chat', () => {
     Object.defineProperty(window, 'atumMatrix', { configurable: true, value: { ...native, subscriptions: { startChatGpt } } })
     draw({ phase: 'blocked', step: 'ai', code: 'plan_sign_in', since: 1 }, {}, { variant })
     fireEvent.click(screen.getByRole('button', { name: 'Connect ChatGPT' }))
-    await waitFor(() => expect($accountConnect.get()).toEqual({ plan: 'codex', mode: 'connect' }))
+    await waitFor(() => expect($accountConnect.get()).toEqual({ plan: 'codex', mode: 'connect', origin: { returnTo: { pane: null }, workBefore: false } }))
     expect(startChatGpt).not.toHaveBeenCalled()
     $accountConnect.set(null)
   })

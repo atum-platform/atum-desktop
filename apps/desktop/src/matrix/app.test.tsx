@@ -7475,7 +7475,7 @@ describe('isolated Matrix composition', () => {
       openAccountSettings()
       showSettingsPane('work')
       fireEvent.click(within(settingsSheet()).getByRole('button', { name: 'Threads & composer' }))
-      expect(work.openSettings).toHaveBeenCalledWith('chat')
+      expect(work.openSettings).toHaveBeenCalledWith('chat', { trip: expect.any(Number) })
       expect(settingsSheet().hidden).toBe(true)
       expect($workActive.get()).toBe(true)
 

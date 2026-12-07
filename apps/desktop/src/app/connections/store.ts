@@ -1,6 +1,8 @@
 import { atom } from 'nanostores'
 
-import { setWorkActive } from '@/app/work/store'
+import { $workActive, setWorkActive } from '@/app/work/store'
+import type { MatrixSettingsPane } from '@/matrix/settings-index'
+import { startWorkSettingsTrip, type WorkSettingsOrigin, workSettingsOrigin } from '@/matrix/settings-requests'
 
 import type { AccountConnectionsView, AccountPlan } from '../../../shared/account-connections'
 import { parseAccountConnectionsView } from '../../../shared/account-connections'
@@ -75,6 +77,11 @@ export interface AccountConnectRequest {
    * skipped sheet or an undisclosed onboarding plan row).
    */
   skipConsentGrant?: boolean
+  /**
+   * Where Back returns once T3's provider page closes (REQ-SETTINGS-STREAMLINE-01 S3), captured by the opener before the sheet is
+   * dismissed or Work is shown. Absent (onboarding, Work's own title bar): no trip starts and nothing is restored.
+   */
+  origin?: WorkSettingsOrigin
 }
 
 export const $accountConnect = atom<AccountConnectRequest | null>(null)
@@ -137,16 +144,22 @@ export function loadAccountConnections(bridge: Partial<Pick<MatrixWorkBridge, 'r
   return reading
 }
 
+/** An opener's origin, read now: before it dismisses its own sheet or shows Work (S3). */
+export function accountConnectOrigin(pane: MatrixSettingsPane | null): WorkSettingsOrigin {
+  return workSettingsOrigin(pane, $workActive.get())
+}
+
 /** Every Connect in Atum lands here: Settings, the picker's rail and its greyed rows, the assistant card, onboarding. */
 export function openAccountConnect(
   plan: AccountPlan,
   mode: AccountConnectRequest['mode'] = 'connect',
-  options?: { skipConsentGrant?: boolean }
+  options?: { skipConsentGrant?: boolean; origin?: WorkSettingsOrigin }
 ): void {
   $accountConnect.set({
     plan,
     mode,
-    ...(options?.skipConsentGrant ? { skipConsentGrant: true } : {})
+    ...(options?.skipConsentGrant ? { skipConsentGrant: true } : {}),
+    ...(options?.origin ? { origin: options.origin } : {})
   })
 }
 
@@ -268,9 +281,10 @@ export interface ContinueAccountConnectOptions {
  */
 export function completeAccountSignInOnly(
   plan: AccountPlan,
-  bridge: ConnectionsBridge | undefined = workBridge()
+  bridge: ConnectionsBridge | undefined = workBridge(),
+  origin?: WorkSettingsOrigin
 ): Promise<void> {
-  return continueAccountConnect({ plan, mode: 'connect' }, bridge, { skipConsentGrant: true })
+  return continueAccountConnect({ plan, mode: 'connect', ...(origin ? { origin } : {}) }, bridge, { skipConsentGrant: true })
 }
 
 /**
@@ -475,9 +489,12 @@ export async function continueAccountConnect(
 
   $accountConnectProgress.set({ plan: request.plan, phase: 'signing_in' })
   setWorkActive(true)
+  // A trip only when the opener gave its origin, so the picker, onboarding and Work's title bar never "return" to a Settings
+  // section the person did not come from.
+  const trip = request.origin ? startWorkSettingsTrip(request.origin.workBefore, request.origin.returnTo) : undefined
 
   try {
-    await bridge.openPlanConnect(request.plan)
+    await (trip === undefined ? bridge.openPlanConnect(request.plan) : bridge.openPlanConnect(request.plan, trip))
   } catch {
     if (current()) {finish(request.plan, 'failed')}
 

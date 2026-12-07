@@ -4,10 +4,15 @@ import {
   MATRIX_WORK_IPC,
   type MatrixWorkGuest,
   type MatrixWorkProjection,
+  WORK_SETTINGS_INSTANCES,
   WORK_STARTUP_PLAN_WAIT_MS,
-  type WorkAccountConsentRecord
+  type WorkAccountConsentRecord,
+  type WorkSettingsCloseAnswer,
+  type WorkSettingsTripEnded
 } from '../../../shared/matrix-work'
 import type { WorkRelayEffort, WorkRelayPlan } from '../../../shared/matrix-work-relay'
+import { WORK_LOCAL_PLANS } from '../../../shared/work-local-plans'
+import { PLAN_PROVIDER_BY_INSTANCE } from '../plan-providers'
 import type { OwnerViewPort } from '../session/pairing'
 import type { OpenOwnerView } from '../session/session'
 import type { WorkIncarnation } from '../sidecar/process'
@@ -712,13 +717,13 @@ describe('WorkSurface: native Connect and account consent', () => {
     surface.attach(parts)
     await surface.open()
     const guest = surface.projection()?.guest
-    await surface.openSettingsPage('chat')
+    await surface.openSettingsPage('chat', { trip: 1 })
     surface.settingsRouteChanged(true)
     expect(surface.projection()?.settingsRoute).toBe(true)
     // A second page in the same trip.
-    await surface.openSettingsPage('appearance')
+    await surface.openSettingsPage('appearance', { trip: 2 })
 
-    expect(routeSettings.mock.calls).toEqual([['chat'], ['appearance']])
+    expect(routeSettings.mock.calls).toEqual([['chat', { machine: 'local' }], ['appearance', { machine: 'local' }]])
     expect(loads).toEqual([])
     expect(session.openOwnerView).toHaveBeenCalledOnce()
     expect(published.every(each => !each?.guest || each.guest === guest)).toBe(true)
@@ -736,7 +741,7 @@ describe('WorkSurface: native Connect and account consent', () => {
     const { loads, parts, returnToEntry, surface } = routed([{ entry: 'thread-1', routed: false }])
 
     surface.attach(parts)
-    await surface.openSettingsPage('keybindings')
+    await surface.openSettingsPage('keybindings', { trip: 3 })
     expect(loads).toEqual([])
     await surface.open()
     expect(loads).toEqual(['http://127.0.0.1:61275/settings/keybindings'])
@@ -751,7 +756,7 @@ describe('WorkSurface: native Connect and account consent', () => {
 
     surface.attach(parts)
     await surface.open()
-    await surface.openSettingsPage('chat')
+    await surface.openSettingsPage('chat', { trip: 4 })
     expect(log).toHaveBeenCalledWith('[work-surface] settings_route_failed')
     expect(loads).toEqual(['http://127.0.0.1:61275/settings/chat'])
     expect(await surface.leaveSettings()).toBe(false)
@@ -766,12 +771,12 @@ describe('WorkSurface: native Connect and account consent', () => {
 
     surface.attach(parts)
     await surface.open()
-    await surface.openSettingsPage('chat')
+    await surface.openSettingsPage('chat', { trip: 5 })
     surface.settingsRouteChanged(true)
     surface.settingsRouteChanged(false)
     expect(await surface.leaveSettings()).toBe(false)
 
-    await surface.openSettingsPage('chat')
+    await surface.openSettingsPage('chat', { trip: 6 })
     surface.settingsRouteChanged(true)
     await surface.setWork(false)
     expect(closed).toEqual(['v1'])
@@ -1330,6 +1335,8 @@ describe('registerMatrixWorkIpc', () => {
       openPlanConnect: vi.fn(async () => {}),
       openSettingsPage: vi.fn(async () => {}),
       leaveSettings: vi.fn(async () => true),
+      closeSettings: vi.fn(async () => 'closing' as const),
+      cancelSettingsTrip: vi.fn(() => true),
       readConnections: vi.fn(async () => null),
       readLocalPlans: vi.fn(async () => ({})),
       localPlanAction: vi.fn(async () => {}),
@@ -1456,9 +1463,20 @@ describe('registerMatrixWorkIpc', () => {
     expect(surface.revokeAccountConsent).toHaveBeenCalledOnce()
     // Settings › Work names one of T3's own Settings pages; never a path or URL.
     await call({ kind: 'openSettings', page: 'keybindings' })
-    expect(surface.openSettingsPage).toHaveBeenCalledWith('keybindings')
+    expect(surface.openSettingsPage).toHaveBeenCalledWith('keybindings', {})
+    // S3/S4: a provider instance from the closed list, and the window's trip serial.
+    await call({ kind: 'openSettings', page: 'providers', instance: 'claudeAgent', trip: 7 })
+    expect(surface.openSettingsPage).toHaveBeenLastCalledWith('providers', { instance: 'claudeAgent', trip: 7 })
+    await call({ kind: 'openPlanConnect', plan: 'codex', trip: 8 })
+    expect(surface.openPlanConnect).toHaveBeenLastCalledWith('codex', 8)
+    await call({ kind: 'localPlanAction', plan: 'kiro', action: 'manage', trip: 9 })
+    expect(surface.localPlanAction).toHaveBeenLastCalledWith('kiro', 'manage', 9)
     expect(await call({ kind: 'leaveSettings' })).toBe(true)
     expect(surface.leaveSettings).toHaveBeenCalledOnce()
+    // S2: Back is a request; the rail's cancel names its trip.
+    expect(await call({ kind: 'closeSettings' })).toBe('closing')
+    expect(await call({ kind: 'cancelSettingsTrip', serial: 9 })).toBe(true)
+    expect(surface.cancelSettingsTrip).toHaveBeenCalledWith(9)
     await call({ kind: 'runCommand', command: 'chat.new' })
     expect(surface.runCommand).toHaveBeenCalledWith('chat.new')
     await call({ kind: 'openRelayApproval', threadId: 'mcp:launch:t1', runId: 'run-1' })
@@ -1475,6 +1493,19 @@ describe('registerMatrixWorkIpc', () => {
       { kind: 'openSettings', page: 'chat', path: '/settings/chat' },
       { kind: 'openSettings' },
       { kind: 'leaveSettings', entry: 'thread-1' },
+      { kind: 'openSettings', page: 'chat', instance: 'codex' },
+      { kind: 'openSettings', page: 'providers', instance: 'evil' },
+      { kind: 'openSettings', page: 'providers', machine: 'remote-mac' },
+      { kind: 'openSettings', page: 'providers', environmentId: 'env-1' },
+      { kind: 'openSettings', page: 'chat', trip: 0 },
+      { kind: 'openSettings', page: 'chat', trip: 1.5 },
+      { kind: 'openSettings', page: 'chat', trip: '3' },
+      { kind: 'openPlanConnect', plan: 'codex', trip: -1 },
+      { kind: 'localPlanAction', plan: 'kiro', action: 'setup', trip: 1 },
+      { kind: 'closeSettings', serial: 1 },
+      { kind: 'cancelSettingsTrip' },
+      { kind: 'cancelSettingsTrip', serial: 0 },
+      { kind: 'cancelSettingsTrip', serial: 1, outcome: 'closed' },
       { kind: 'openPlanConnect', plan: 'gemini' },
       { kind: 'readConnections', owner: 'someone' },
       { kind: 'setPlanConsent' },
@@ -1521,5 +1552,267 @@ describe('registerMatrixWorkIpc', () => {
     await call({ kind: 'publishGeneratedPet', input: payload })
 
     expect(surface.publishGeneratedPet).toHaveBeenCalledExactlyOnceWith(payload)
+  })
+})
+
+describe('WorkSurface: the Settings trip (REQ-SETTINGS-STREAMLINE-01 S2/S3)', () => {
+  function trips(routing: { entry: string | null; routed: boolean } | null = { entry: 'thread-1', routed: true }, extra: Partial<WorkSurfaceOptions> = {}) {
+    const ended: WorkSettingsTripEnded[] = []
+    const routeSettings = vi.fn(async () => routing)
+    const requestSettingsClose = vi.fn(async (): Promise<WorkSettingsCloseAnswer | null> => 'closing')
+    const returnToEntry = vi.fn(async () => true)
+    const loads: string[] = []
+
+    const h = harness({}, undefined, undefined, {
+      currentUrl: () => 'http://127.0.0.1:61275/thread/abc',
+      load: async (url: string) => void loads.push(url)
+    }, { routeSettings, requestSettingsClose, returnToEntry, publishSettingsTripEnded: event => void ended.push(event), ...extra })
+
+    return { ...h, ended, loads, requestSettingsClose, returnToEntry, routeSettings }
+  }
+
+  async function ready(routing?: { entry: string | null; routed: boolean } | null, extra?: Partial<WorkSurfaceOptions>) {
+    const h = trips(routing, extra)
+    h.surface.attach(h.parts)
+    await h.surface.open()
+
+    return h
+  }
+
+  it('closed: the guest’s report and the route change are accepted in either order, and end the trip once', async () => {
+    const { ended, surface } = await ready()
+
+    // Report first, then the route leaves Settings.
+    await surface.openSettingsPage('chat', { trip: 1 })
+    surface.settingsRouteChanged(true)
+    surface.settingsClosed()
+    expect(ended).toEqual([])
+    surface.settingsRouteChanged(false)
+    expect(ended).toEqual([{ serial: 1, outcome: 'closed' }])
+
+    // The route leaves first, then the report arrives.
+    await surface.openSettingsPage('appearance', { trip: 2 })
+    surface.settingsRouteChanged(true)
+    surface.settingsRouteChanged(false)
+    surface.settingsClosed()
+    surface.settingsClosed()
+    expect(ended).toEqual([{ serial: 1, outcome: 'closed' }, { serial: 2, outcome: 'closed' }])
+  })
+
+  it('left: leaving Settings without the guest’s close (an archived thread) restores nothing; the next Settings visit ends it', async () => {
+    const { ended, surface } = await ready()
+
+    await surface.openSettingsPage('general', { trip: 3 })
+    surface.settingsRouteChanged(true)
+    surface.settingsRouteChanged(false)
+    expect(ended).toEqual([])
+    // A later, unrelated visit to Work's pages cannot restore the old trip, and a late report changes nothing.
+    surface.settingsRouteChanged(true)
+    expect(ended).toEqual([{ serial: 3, outcome: 'left' }])
+    surface.settingsClosed()
+    surface.settingsRouteChanged(false)
+    expect(ended).toHaveLength(1)
+  })
+
+  it('pending stays pending until the page was dispatched: a Settings route seen before that opens nothing', async () => {
+    const { ended, parts, routeSettings, surface } = trips()
+
+    surface.attach(parts)
+    await surface.openSettingsPage('chat', { trip: 4 })
+    // The view is not ready: nothing dispatched, so this route-on and a close report belong to something else.
+    surface.settingsRouteChanged(true)
+    surface.settingsClosed()
+    surface.settingsRouteChanged(false)
+    expect(ended).toEqual([])
+    await surface.open()
+    expect(routeSettings).toHaveBeenCalledExactlyOnceWith('chat', { machine: 'local' })
+    surface.settingsRouteChanged(true)
+    surface.settingsClosed()
+    surface.settingsRouteChanged(false)
+    expect(ended).toEqual([{ serial: 4, outcome: 'closed' }])
+  })
+
+  it('opens at once when the view already shows a Settings route (the page changed in place, or is the same page)', async () => {
+    const { ended, surface } = await ready()
+
+    surface.settingsRouteChanged(true)
+    await surface.openSettingsPage('keybindings', { trip: 5 })
+    surface.settingsClosed()
+    surface.settingsRouteChanged(false)
+    expect(ended).toEqual([{ serial: 5, outcome: 'closed' }])
+  })
+
+  it('cancelSettingsTrip(serial): leaving Work through the rail cancels the matching trip whether pending, open or left; a stale serial changes nothing', async () => {
+    const { ended, parts, routeSettings, surface } = trips()
+
+    // Pending (Work still starting): the trip ends and its page is not opened later.
+    surface.attach(parts)
+    await surface.openSettingsPage('chat', { trip: 6 })
+    expect(surface.cancelSettingsTrip(5)).toBe(false)
+    expect(surface.cancelSettingsTrip(6)).toBe(true)
+    expect(ended).toEqual([{ serial: 6, outcome: 'cancelled' }])
+    await surface.open()
+    expect(routeSettings).not.toHaveBeenCalled()
+
+    // Open.
+    await surface.openSettingsPage('chat', { trip: 7 })
+    surface.settingsRouteChanged(true)
+    expect(surface.cancelSettingsTrip(6)).toBe(false)
+    expect(surface.cancelSettingsTrip(7)).toBe(true)
+    // Back later, from the re-entered Work: the guest closes and returns to its thread; nothing restores the old sheet.
+    surface.settingsClosed()
+    surface.settingsRouteChanged(false)
+
+    // Left.
+    await surface.openSettingsPage('chat', { trip: 8 })
+    surface.settingsRouteChanged(true)
+    surface.settingsRouteChanged(false)
+    expect(surface.cancelSettingsTrip(8)).toBe(true)
+    expect(surface.cancelSettingsTrip(8)).toBe(false)
+
+    expect(ended).toEqual([
+      { serial: 6, outcome: 'cancelled' },
+      { serial: 7, outcome: 'cancelled' },
+      { serial: 8, outcome: 'cancelled' }
+    ])
+  })
+
+  it('attach (account switch, sign-out) cancels a pending trip and opens nothing in the next account’s Work', async () => {
+    const { ended, parts, routeSettings, surface } = trips()
+
+    surface.attach(parts)
+    await surface.openPlanConnect('claude', 9)
+    surface.attach({ ...parts })
+    expect(ended).toEqual([{ serial: 9, outcome: 'cancelled' }])
+    await surface.open()
+    expect(routeSettings).not.toHaveBeenCalled()
+  })
+
+  it('a newer page supersedes: the earlier trip is cancelled (pending or open); one already off its pages is left', async () => {
+    const { ended, parts, returnToEntry, routeSettings, surface } = trips()
+
+    surface.attach(parts)
+    // Cold guest: a second Connect pressed while Work starts replaces the first — one page, one trip.
+    await surface.openPlanConnect('claude', 10)
+    await surface.openPlanConnect('antigravity', 11)
+    await surface.open()
+    expect(routeSettings).toHaveBeenCalledExactlyOnceWith('providers', { machine: 'local', instance: 'antigravity' })
+    expect(ended).toEqual([{ serial: 10, outcome: 'cancelled' }])
+
+    surface.settingsRouteChanged(true)
+    await surface.openSettingsPage('general', { trip: 12 })
+    expect(ended.at(-1)).toEqual({ serial: 11, outcome: 'cancelled' })
+    // The legacy Back still returns to the thread the first page left.
+    expect(await surface.leaveSettings()).toBe(true)
+    expect(returnToEntry).toHaveBeenCalledWith('thread-1')
+
+    await surface.openSettingsPage('chat', { trip: 13 })
+    surface.settingsRouteChanged(true)
+    surface.settingsRouteChanged(false)
+    await surface.openSettingsPage('chat', { trip: 14 })
+    expect(ended.at(-1)).toEqual({ serial: 13, outcome: 'left' })
+  })
+
+  it('the view closing ends a routed trip; one still waiting for a view keeps waiting', async () => {
+    const { ended, surface } = await ready()
+
+    await surface.openSettingsPage('chat', { trip: 15 })
+    surface.settingsRouteChanged(true)
+    await surface.setWork(false)
+    expect(ended).toEqual([{ serial: 15, outcome: 'cancelled' }])
+    expect(surface.projection()?.settingsRoute).toBeUndefined()
+  })
+
+  it('a close report for a trip routed into an earlier view is ignored', async () => {
+    const { ended, surface } = await ready()
+
+    await surface.openSettingsPage('chat', { trip: 16 })
+    surface.settingsRouteChanged(true)
+    await surface.retry()
+    expect(ended).toEqual([{ serial: 16, outcome: 'cancelled' }])
+    surface.settingsClosed()
+    expect(ended).toHaveLength(1)
+  })
+
+  it('S3: plan connect and local Manage use the one pending settings record, in place, on this Mac', async () => {
+    const prepareChatGptConnect = vi.fn(async () => undefined)
+    const { loads, parts, routeSettings, surface } = trips()
+
+    surface.attach({ ...parts, prepareChatGptConnect })
+    await surface.open()
+    await surface.openPlanConnect('codex', 17)
+    await surface.localPlanAction('kiro', 'manage', 18)
+    await surface.openSettingsPage('providers', { trip: 19 })
+
+    expect(prepareChatGptConnect).toHaveBeenCalledOnce()
+    expect(routeSettings.mock.calls).toEqual([
+      ['providers', { machine: 'local', instance: 'codex' }],
+      ['providers', { machine: 'local', instance: 'kiro' }],
+      ['providers', { machine: 'local' }]
+    ])
+    expect(loads).toEqual([])
+  })
+
+  it('S3: Work 0.1.31 loads a provider page that names an instance (a fresh document, so it resolves to this Mac)', async () => {
+    const { loads, surface } = await ready({ entry: 'thread-1', routed: false })
+
+    await surface.openPlanConnect('claude', 20)
+    await surface.localPlanAction('copilot', 'manage')
+    expect(loads).toEqual([
+      'http://127.0.0.1:61275/settings/providers?instanceId=claudeAgent',
+      'http://127.0.0.1:61275/settings/providers?instanceId=copilot'
+    ])
+  })
+
+  it('a ChatGPT connect whose preparation fails ends its trip as cancelled', async () => {
+    const prepareChatGptConnect = vi.fn(async () => { throw new Error('work_chatgpt_custody_pending') })
+    const { ended, parts, surface } = trips()
+
+    surface.attach({ ...parts, prepareChatGptConnect })
+    await surface.open()
+    await expect(surface.openPlanConnect('codex', 21)).rejects.toThrow('work_chatgpt_custody_pending')
+    expect(ended).toEqual([{ serial: 21, outcome: 'cancelled' }])
+  })
+
+  it('refuses names outside the closed lists', async () => {
+    const { routeSettings, surface } = await ready()
+
+    await surface.openSettingsPage('chat', { instance: 'codex' })
+    await surface.openSettingsPage('providers', { instance: 'evil' as never })
+    await surface.openSettingsPage('providers', { trip: 0 })
+    expect(routeSettings).not.toHaveBeenCalled()
+  })
+
+  it('closeSettings asks the guest and returns its answer; absent when it cannot be asked', async () => {
+    const { requestSettingsClose, surface } = await ready()
+
+    expect(await surface.closeSettings()).toBe('closing')
+    requestSettingsClose.mockResolvedValueOnce('declined')
+    expect(await surface.closeSettings()).toBe('declined')
+    requestSettingsClose.mockResolvedValueOnce(null)
+    expect(await surface.closeSettings()).toBe('absent')
+    requestSettingsClose.mockRejectedValueOnce(new Error('view_gone'))
+    expect(await surface.closeSettings()).toBe('absent')
+
+    const idle = trips()
+    idle.surface.attach(idle.parts)
+    expect(await idle.surface.closeSettings()).toBe('absent')
+    expect(idle.requestSettingsClose).not.toHaveBeenCalled()
+  })
+
+  it('projects how the live view exits its Settings pages, only while that view lives', async () => {
+    const { surface } = await ready()
+
+    expect(surface.projection()?.settingsExit).toBeUndefined()
+    surface.settingsExitChanged('request')
+    expect(surface.projection()?.settingsExit).toBe('request')
+    await surface.retry()
+    expect(surface.projection()?.settingsExit).toBeUndefined()
+  })
+})
+
+describe('Work Settings instances', () => {
+  it('names exactly T3’s built-in plan instances and the local plans', () => {
+    expect([...WORK_SETTINGS_INSTANCES].sort()).toEqual([...Object.keys(PLAN_PROVIDER_BY_INSTANCE), ...Object.keys(WORK_LOCAL_PLANS)].sort())
   })
 })

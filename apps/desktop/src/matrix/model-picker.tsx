@@ -7,6 +7,7 @@ import { noteManualModelPick } from '@/app/connections/first-run-store'
 import {
   $accountConnections,
   $workAccountConsent,
+  accountConnectOrigin,
   completePendingRelaySelection,
   grantWorkAccountConsent,
   loadAccountConnections,
@@ -607,7 +608,9 @@ export function MatrixModelPicker({
               ? { status: 'saved', needsConsent: true, consentProblem: saved.consentProblem ?? 'unavailable' }
               : { status: 'saved' }
           },
-          fix: () => plan === 'opencode-go' ? window.atumMatrix.work?.openPlanConnect(plan) : openAccountConnect(plan, 'connect')
+          fix: () => plan === 'opencode-go'
+            ? window.atumMatrix.work?.openPlanConnect(plan)
+            : openAccountConnect(plan, 'connect', { origin: accountConnectOrigin(null) })
         }))
       : undefined
   )
@@ -3409,8 +3412,10 @@ export function MatrixModelPicker({
           {connectPlan ? (
             <AccountPlanConnectState
               onConnect={() => {
+                // A screen, not a Settings section: Back returns to it (S3). Read before the picker closes.
+                const origin = accountConnectOrigin(null)
                 changeOpen(false)
-                openAccountConnect(connectPlan)
+                openAccountConnect(connectPlan, 'connect', { origin })
               }}
               plan={connectPlan}
             />

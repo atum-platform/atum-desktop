@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $workActive, resetWorkStoreForTests } from '@/app/work/store'
+import { $workSettingsTrip, endWorkSettingsTrip } from '@/matrix/settings-requests'
 
 import { ACCOUNT_CONNECTIONS_FIXTURE, type AccountConnectionsView } from '../../../shared/account-connections'
 import type { MatrixWorkPlanConsent, WorkAccountConsentRecord } from '../../../shared/matrix-work'
@@ -12,6 +13,7 @@ import {
   $workAccountConsent,
   ACCOUNT_CONNECT_POLL_MS,
   ACCOUNT_CONNECT_WAIT_MS,
+  accountConnectOrigin,
   beginWorkAccountConsentRead,
   completeAccountSignInOnly,
   completePendingRelaySelection,
@@ -102,6 +104,37 @@ beforeEach(() => {
 afterEach(() => {
   resetAccountConnections()
   vi.useRealTimers()
+})
+
+describe('S3: the opener’s origin decides whether a trip starts', () => {
+  it('starts a trip back to the opener’s section only when an origin is given, captured before Work is shown', async () => {
+    const port = bridge([NOTHING])
+
+    openAccountConnect('claude', 'connect', { origin: accountConnectOrigin('aiPlans') })
+    expect($accountConnect.get()?.origin).toEqual({ returnTo: { pane: 'aiPlans' }, workBefore: false })
+    await continueAccountConnect($accountConnect.get()!, port)
+
+    const trip = $workSettingsTrip.get()
+    expect(trip).toEqual({ workBefore: false, returnTo: { pane: 'aiPlans' }, serial: expect.any(Number) })
+    expect(port.openPlanConnect).toHaveBeenCalledExactlyOnceWith('claude', trip!.serial)
+  })
+
+  it('onboarding and Work’s own title bar give no origin: no trip, and nothing to restore', async () => {
+    endWorkSettingsTrip()
+    const port = bridge([NOTHING])
+
+    await continueAccountConnect({ plan: 'codex', mode: 'connect' }, port, { skipConsentGrant: true })
+    expect($workSettingsTrip.get()).toBeNull()
+    expect(port.openPlanConnect).toHaveBeenCalledExactlyOnceWith('codex')
+  })
+
+  it('the sign-in-only path keeps the origin the sheet was opened with', async () => {
+    const port = bridge([NOTHING])
+
+    await completeAccountSignInOnly('antigravity', port, { returnTo: { pane: null }, workBefore: true })
+    expect($workSettingsTrip.get()).toMatchObject({ workBefore: true, returnTo: { pane: null } })
+    expect(port.openPlanConnect).toHaveBeenCalledWith('antigravity', $workSettingsTrip.get()!.serial)
+  })
 })
 
 describe('the one connect flow', () => {

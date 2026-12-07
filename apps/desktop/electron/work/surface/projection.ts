@@ -4,13 +4,13 @@ import { PLAN_PROVIDER_BY_INSTANCE } from '../plan-providers'
 
 import type { WorkSubscriptionState } from './plan-contract'
 
-/** The same screen on each plan's built-in instance (`PLAN_PROVIDER_BY_INSTANCE`, reversed). */
-export function workPlanConnectPath(plan: WorkRelayPlan = 'codex'): string {
+/** Each plan's built-in T3 instance (`PLAN_PROVIDER_BY_INSTANCE`, reversed): the Providers page names it. */
+export function workPlanInstance(plan: WorkRelayPlan = 'codex'): keyof typeof PLAN_PROVIDER_BY_INSTANCE {
   const instance = (Object.keys(PLAN_PROVIDER_BY_INSTANCE) as (keyof typeof PLAN_PROVIDER_BY_INSTANCE)[]).find(
     id => PLAN_PROVIDER_BY_INSTANCE[id] === plan
   )
 
-  return `/settings/providers?instanceId=${instance ?? 'codex'}`
+  return instance ?? 'codex'
 }
 
 /**

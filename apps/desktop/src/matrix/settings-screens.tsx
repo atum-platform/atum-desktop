@@ -134,11 +134,12 @@ export function ChatSettingsSection({
 }
 
 /**
- * Work: everyday Work preferences, each opening T3's own page inside the one live Work view (Atum never re-implements
- * them), then the full native index. Colors and text size are App › Appearance's, shared with Chat, so that row links
- * back there instead of offering a second choice. Opening a Work page starts a Settings trip: the Work page's Back
- * returns to this section, and Close from there returns to the screen Settings was opened over. Work off on this Mac:
- * one row pointing at Devices & Macs, where its switch lives. No Work here: one quiet row, no dead links.
+ * Work: the whole index for Work (REQ-SETTINGS-STREAMLINE-01 S4). Work's state on this Mac (its one switch stays in Devices &
+ * Macs), then everyday Work preferences, each opening T3's own page inside the one live Work view (Atum never re-implements
+ * them), Providers & models on this Mac, the assistant's MCP servers (Back returns here), the pet, and All Work preferences
+ * (T3's full, searchable page list). Colors and text size are App › Appearance's, shared with Chat, so that row links back
+ * there instead of offering a second choice. Opening a Work page starts a Settings trip that returns to this section. Work off
+ * on this Mac: one row pointing at Devices & Macs. No Work here: one quiet row, no dead links.
  */
 export function WorkSettingsSection({
   bridge = window.atumMatrix?.work,
@@ -161,12 +162,13 @@ export function WorkSettingsSection({
       return
     }
 
+    // The origin is read before the sheet closes or Work is shown (S3).
     const workBefore = $workActive.get()
 
     onClose()
     setWorkActive(true)
-    startWorkSettingsTrip(workBefore)
-    void open(page).catch(() => undefined)
+    const trip = startWorkSettingsTrip(workBefore, { pane: 'work' })
+    void open(page, { trip }).catch(() => undefined)
   }
 
   if (!projection || !open) {
@@ -201,6 +203,15 @@ export function WorkSettingsSection({
   return (
     <div data-matrix-settings-destination="work">
       <SettingsControl id="work-native">
+        <SettingsSection>
+          <LinkRowWithHelp
+            data-matrix-settings-link="devices"
+            data-matrix-settings-work-state="on"
+            help={copy.workOnHelp}
+            onClick={() => onSelect('devices')}
+            title={`${copy.workOnThisMac}: ${copy.workOn}`}
+          />
+        </SettingsSection>
         <SettingsSection title={copy.workPreferences}>
           <LinkRowWithHelp
             data-matrix-settings-link="appearance"
@@ -208,7 +219,7 @@ export function WorkSettingsSection({
             onClick={() => onSelect('appearance')}
             title={copy.workAppearance}
           />
-          {(['chat', 'appearance', 'keybindings'] as const).map(page => (
+          {(['chat', 'appearance', 'keybindings', 'providers'] as const).map(page => (
             <SettingsLinkRow data-matrix-settings-work-page={page} key={page} onClick={() => go(page)}>
               {copy.workPages[page]}
             </SettingsLinkRow>
@@ -219,7 +230,7 @@ export function WorkSettingsSection({
             <LinkRowWithHelp
               data-matrix-settings-link="assistant-mcp"
               help={copy.workMcpHelp(mcpAssistant.name)}
-              onClick={() => requestAssistantMcpSettings(mcpAssistant.principal)}
+              onClick={() => requestAssistantMcpSettings(mcpAssistant.principal, 'work')}
               title={copy.workMcp}
             />
           </SettingsSection>

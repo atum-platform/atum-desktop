@@ -6,7 +6,7 @@ import { I18nProvider, type Locale } from '@/i18n'
 import { $matrixSettingsRequest, $workSettingsTrip, endWorkSettingsTrip, startWorkSettingsTrip } from '@/matrix/settings-requests'
 import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
 
-import type { MatrixWorkBridge, MatrixWorkProjection } from '../../../shared/matrix-work'
+import type { MatrixWorkBridge, MatrixWorkProjection, WorkHostSettingsTarget, WorkSettingsTripEnded } from '../../../shared/matrix-work'
 
 import { $workActive, resetWorkStoreForTests, setWorkActive } from './store'
 import { WorkScreen } from './work-screen'
@@ -352,5 +352,166 @@ describe('WorkScreen: a Settings trip into Work’s own pages (mockup st-11)', (
       expect(back()).toBeNull()
       cleanup()
     }
+  })
+})
+
+describe('WorkScreen: one frame and one exit for Work’s own pages (REQ-SETTINGS-STREAMLINE-01 S2)', () => {
+  const guest = { src: 'about:blank#mount', partition: 'persist:atum-work-test' }
+
+  function requestBridge() {
+    const ended: ((event: WorkSettingsTripEnded) => void)[] = []
+    const gear: ((target: WorkHostSettingsTarget) => void)[] = []
+
+    const work = {
+      ...bridge(),
+      leaveSettings: vi.fn(async () => true),
+      closeSettings: vi.fn(async () => 'closing' as const),
+      cancelSettingsTrip: vi.fn(async () => true),
+      onSettingsTripEnded: vi.fn((listener: (event: WorkSettingsTripEnded) => void) => {
+        ended.push(listener)
+
+        return () => void ended.splice(ended.indexOf(listener), 1)
+      }),
+      onHostSettingsRequested: vi.fn((listener: (target: WorkHostSettingsTarget) => void) => {
+        gear.push(listener)
+
+        return () => void gear.splice(gear.indexOf(listener), 1)
+      })
+    }
+
+    return {
+      work,
+      end: (event: WorkSettingsTripEnded) => act(() => ended.forEach(listener => listener(event))),
+      gear: (target: WorkHostSettingsTarget) => act(() => gear.forEach(listener => listener(target)))
+    }
+  }
+
+  beforeEach(() => {
+    endWorkSettingsTrip()
+    $matrixSettingsRequest.set(null)
+  })
+
+  const frame = () => document.querySelector('[data-atum-work-preferences-frame]')
+  const frameBack = () => document.querySelector<HTMLButtonElement>('[data-atum-work-frame-back]')
+
+  it('S1: Work’s own gear opens Atum’s Settings › Work', () => {
+    const { gear, work } = requestBridge()
+    show({ guest }, { work })
+
+    gear('work')
+    expect($matrixSettingsRequest.get()?.pane).toBe('work')
+  })
+
+  it('draws the frame on any of Work’s Settings routes, however the person got there, and names where they are', () => {
+    const { work } = requestBridge()
+    const { host, rerender } = show({ guest, settingsExit: 'request' }, { work })
+
+    expect(frame()).toBeNull()
+    rerender({ guest, settingsExit: 'request', settingsRoute: true })
+    expect(frame()?.textContent).toContain('Settings/Work/Work preferences')
+    // No trip (opened from inside Work): Back just says Back.
+    expect(frameBack()?.textContent).toBe('Back')
+    expect(host().querySelector('webview')?.className).toContain('top-11')
+    // The legacy Back is not drawn as well.
+    expect(screen.queryByRole('button', { name: 'Back to Work settings' })).toBeNull()
+  })
+
+  it('Back asks the guest to close and restores Settings only on main’s `closed`, on the section the trip left', async () => {
+    const { end, work } = requestBridge()
+    setWorkActive(true)
+    const serial = startWorkSettingsTrip(false, { pane: 'aiPlans' })
+    show({ guest, settingsExit: 'request', settingsRoute: true }, { work })
+
+    expect(frameBack()?.getAttribute('aria-label')).toBe('Back to Connections')
+    fireEvent.click(frameBack()!)
+    expect(work.closeSettings).toHaveBeenCalledOnce()
+    expect(work.leaveSettings).not.toHaveBeenCalled()
+    await waitFor(() => expect(work.closeSettings).toHaveReturned())
+    // The guest is closing; nothing is restored until it has closed.
+    expect($matrixSettingsRequest.get()).toBeNull()
+    expect($workActive.get()).toBe(true)
+
+    end({ serial: serial + 100, outcome: 'closed' })
+    expect($workSettingsTrip.get()?.serial).toBe(serial)
+
+    end({ serial, outcome: 'closed' })
+    expect($workSettingsTrip.get()).toBeNull()
+    expect($matrixSettingsRequest.get()?.pane).toBe('aiPlans')
+    expect($workActive.get()).toBe(false)
+  })
+
+  it('left or cancelled restores nothing (an archived thread opened from a settings page)', () => {
+    const { end, work } = requestBridge()
+    setWorkActive(true)
+
+    for (const outcome of ['left', 'cancelled'] as const) {
+      const serial = startWorkSettingsTrip(false, { pane: 'work' })
+      show({ guest, settingsExit: 'request', settingsRoute: true }, { work })
+      end({ serial, outcome })
+      expect($workSettingsTrip.get()).toBeNull()
+      expect($matrixSettingsRequest.get()).toBeNull()
+      expect($workActive.get()).toBe(true)
+      cleanup()
+    }
+  })
+
+  it('declined (an editor is open above the page): nothing closes, the Work view gets focus, and the frame stays', async () => {
+    const { work } = requestBridge()
+    work.closeSettings.mockResolvedValueOnce('declined' as never)
+    setWorkActive(true)
+    startWorkSettingsTrip(true, { pane: 'work' })
+    const { host } = show({ guest, settingsExit: 'request', settingsRoute: true }, { work })
+    const embedded = host().querySelector('webview') as HTMLElement
+    const focus = vi.spyOn(embedded, 'focus')
+
+    fireEvent.click(frameBack()!)
+    await waitFor(() => expect(focus).toHaveBeenCalled())
+    expect(frame()).not.toBeNull()
+    expect($workSettingsTrip.get()).not.toBeNull()
+    expect($matrixSettingsRequest.get()).toBeNull()
+  })
+
+  it('Escape while focus is in the frame is Back', () => {
+    const { work } = requestBridge()
+    show({ guest, settingsExit: 'request', settingsRoute: true }, { work })
+
+    frameBack()!.focus()
+    fireEvent.keyDown(frameBack()!, { key: 'Escape' })
+    expect(work.closeSettings).toHaveBeenCalledOnce()
+  })
+
+  it('leaving Work through the rail cancels the trip in main by serial; back in Work, Back returns to the thread and the old sheet stays closed', async () => {
+    const { work } = requestBridge()
+    setWorkActive(true)
+    const serial = startWorkSettingsTrip(false, { pane: 'aiPlans' })
+    const { rerender } = show({ guest, settingsExit: 'request', settingsRoute: true }, { work })
+
+    // The rail switches to Chats: the guest stays mounted behind it, still on its Settings page.
+    rerender({ guest, settingsExit: 'request', settingsRoute: true }, false, false)
+    expect(work.cancelSettingsTrip).toHaveBeenCalledExactlyOnceWith(serial)
+    expect($workSettingsTrip.get()).toBeNull()
+
+    // Back to Work, then Back: a close request with no trip; nothing reopens the Connections sheet.
+    rerender({ guest, settingsExit: 'request', settingsRoute: true }, false, true)
+    fireEvent.click(frameBack()!)
+    expect(work.closeSettings).toHaveBeenCalledOnce()
+    await waitFor(() => expect(work.closeSettings).toHaveReturned())
+    expect($matrixSettingsRequest.get()).toBeNull()
+  })
+
+  it('Work 0.1.31 (legacy exit): no frame on an in-Work trigger, and the Atum-started trip keeps today’s Back', () => {
+    const { work } = requestBridge()
+    const { rerender } = show({ guest, settingsExit: 'legacy', settingsRoute: true }, { work })
+
+    expect(frame()).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Back to Work settings' })).toBeNull()
+
+    setWorkActive(true)
+    act(() => void startWorkSettingsTrip(false))
+    rerender({ guest, settingsExit: 'legacy', settingsRoute: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Work settings' }))
+    expect(work.leaveSettings).toHaveBeenCalledOnce()
+    expect(work.closeSettings).not.toHaveBeenCalled()
+    expect($matrixSettingsRequest.get()?.pane).toBe('work')
   })
 })

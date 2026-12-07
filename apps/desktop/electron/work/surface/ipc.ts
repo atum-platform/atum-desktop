@@ -21,6 +21,8 @@ export function registerMatrixWorkIpc(
     | 'openPlanConnect'
     | 'openSettingsPage'
     | 'leaveSettings'
+    | 'closeSettings'
+    | 'cancelSettingsTrip'
     | 'read'
     | 'readConnections'
     | 'readPlanLabels'
@@ -83,13 +85,22 @@ export function registerMatrixWorkIpc(
         return surface.setWork(request.on)
 
       case 'openPlanConnect':
-        return surface.openPlanConnect(request.plan)
+        return request.trip === undefined ? surface.openPlanConnect(request.plan) : surface.openPlanConnect(request.plan, request.trip)
 
       case 'openSettings':
-        return surface.openSettingsPage(request.page)
+        return surface.openSettingsPage(request.page, {
+          ...(request.instance ? { instance: request.instance } : {}),
+          ...(request.trip === undefined ? {} : { trip: request.trip })
+        })
 
       case 'leaveSettings':
         return surface.leaveSettings()
+
+      case 'closeSettings':
+        return surface.closeSettings()
+
+      case 'cancelSettingsTrip':
+        return surface.cancelSettingsTrip(request.serial)
 
       case 'readConnections':
         return surface.readConnections()
@@ -101,7 +112,9 @@ export function registerMatrixWorkIpc(
         return surface.readLocalPlans()
 
       case 'localPlanAction':
-        return surface.localPlanAction(request.plan, request.action)
+        return request.trip === undefined
+          ? surface.localPlanAction(request.plan, request.action)
+          : surface.localPlanAction(request.plan, request.action, request.trip)
 
       case 'readPlanConsent':
         return request.plan ? surface.readPlanConsent(request.plan) : surface.readPlanConsent()

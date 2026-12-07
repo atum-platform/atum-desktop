@@ -454,5 +454,11 @@ describe('MCP servers for a cloud assistant (Work parity, P1 gap 3)', () => {
     openFromAvatar('advanced')
     await waitFor(() => expect(dialog().querySelector(`[data-matrix-assistant-mcp="${lan.principal}"]`)).toBeTruthy())
     expect(request).toHaveBeenCalledWith(lan.principal, { kind: 'snapshot' })
+
+    // S4: opened from Work, its Back says Work and returns there, not to Advanced.
+    const back = dialog().querySelector<HTMLElement>('[data-matrix-assistant-mcp-back]')!
+    expect(back.textContent).toContain('Work')
+    fireEvent.click(back)
+    expect($matrixSettingsRequest.get()?.pane).toBe('work')
   })
 })

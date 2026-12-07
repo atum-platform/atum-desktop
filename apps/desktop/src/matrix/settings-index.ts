@@ -1,4 +1,5 @@
 import type { MatrixSettingsDestination } from '../../shared/matrix-settings-revamp-copy'
+import { WORK_SETTINGS_PAGES } from '../../shared/matrix-work'
 
 /**
  * One Settings window (plan 2026-11-27, slice 1). The avatar opens the whole index on General; each screen's gear
@@ -197,8 +198,11 @@ export const SETTINGS_INVENTORY: readonly { control: string; section: SettingsSe
   { control: 'store-billing', section: 'store' }
 ]
 
-/** Work's native Settings pages the Work section links to. T3 owns every one; Atum only names the page. */
-export const SETTINGS_WORK_LINKS = ['chat', 'appearance', 'keybindings', 'general'] as const
+/**
+ * Work's native Settings pages the Work section links to. T3 owns every one; Atum only names the page. The same list main
+ * accepts (`WORK_SETTINGS_PAGES`), so a row and the name it needs ship together.
+ */
+export const SETTINGS_WORK_LINKS = WORK_SETTINGS_PAGES
 
 /**
  * The old labels people may still type (plan, "Discovery"): the command palette finds the section that holds them now. A

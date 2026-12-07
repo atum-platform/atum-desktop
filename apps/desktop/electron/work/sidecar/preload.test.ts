@@ -18,6 +18,7 @@ import {
   WORK_PET_OPEN_STORE_CHANNEL,
   WORK_PET_WRITE_CHANNEL
 } from './pet-contract'
+import { WORK_OPEN_HOST_SETTINGS_CHANNEL, WORK_SETTINGS_CLOSED_CHANNEL } from './settings-contract'
 
 function bridge(): Record<string, unknown> {
   return electron.exposeInMainWorld.mock.calls.find(
@@ -52,5 +53,22 @@ describe('Work owner preload', () => {
       [WORK_PET_OPEN_STORE_CHANNEL],
       [WORK_PET_OPEN_OVERLAY_CHANNEL]
     ])
+  })
+
+  it('S1/S2: asks for Atum’s Settings only on a click or key press, says the host draws the frame, and reports a close', async () => {
+    const work = bridge()
+    const activation = { isActive: false }
+    vi.stubGlobal('navigator', { userActivation: activation })
+
+    electron.invoke.mockClear()
+    expect(work.hostsSettingsFrame).toBe(true)
+    expect(await (work.openSettings as (target: unknown) => Promise<unknown>)('work')).toBe(false)
+    expect(electron.invoke).not.toHaveBeenCalled()
+
+    activation.isActive = true
+    await (work.openSettings as (target: unknown) => Promise<unknown>)('work')
+    await (work.reportSettingsClosed as () => Promise<unknown>)()
+    expect(electron.invoke.mock.calls).toEqual([[WORK_OPEN_HOST_SETTINGS_CHANNEL, 'work'], [WORK_SETTINGS_CLOSED_CHANNEL]])
+    vi.unstubAllGlobals()
   })
 })

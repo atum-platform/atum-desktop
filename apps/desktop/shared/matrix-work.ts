@@ -26,7 +26,11 @@ export const MATRIX_WORK_IPC = {
   bootstrapUpdated: 'matrix:work:bootstrap-updated',
   surfaceModeChanged: 'matrix:work:surface-mode-changed',
   sidebarChanged: 'matrix:work:sidebar-changed',
-  attentionChanged: 'matrix:work:attention-changed'
+  attentionChanged: 'matrix:work:attention-changed',
+  /** Main → window: a Settings trip into Work's own pages ended (`WorkSettingsTripEnded`). */
+  settingsTripEnded: 'matrix:work:settings-trip-ended',
+  /** Main → window: Work's own gear (or another guest control) asked for a section of Atum's Settings (`WorkHostSettingsTarget`). */
+  hostSettingsRequested: 'matrix:work:host-settings-requested'
 } as const
 
 /** Push invalidation from main whenever model bootstrap, plan status, or consent revisions change. */
@@ -157,6 +161,13 @@ export interface MatrixWorkProjection {
    * it holds. An older host reports nothing: the trip then keeps its Back until the person uses it or leaves Work.
    */
   settingsRoute?: true
+  /**
+   * How this runtime leaves Work's own pages (REQ-SETTINGS-STREAMLINE-01 S2). `request`: the guest answers
+   * `requestSettingsClose` and reports its own finished close, so the window's Back asks it to close (`closeSettings`) and
+   * reopens Settings only on `settingsTripEnded: closed`. `legacy` (Work 0.1.31): the trip's Back steps T3's history from
+   * the host (`leaveSettings`). Absent until the view has shown a Settings route; read absent as `legacy`.
+   */
+  settingsExit?: 'request' | 'legacy'
 }
 
 /** A one-use mount descriptor for an inert guest. WorkSession navigates it from main. */
@@ -267,9 +278,46 @@ export function parseWorkAttention(value: unknown): WorkAttentionSnapshot | null
 export const WORK_BAND_COMMANDS = ['sidebar.toggle', 'chat.new', 'chat.newWorktree', 'project.add', 'history.back', 'history.forward', 'rightPanel.toggle'] as const
 export type WorkBandCommand = (typeof WORK_BAND_COMMANDS)[number]
 
-/** Work's own Settings pages Atum's Settings may open (T3 routes `/settings/<page>`). Only these names cross; never a URL. */
-export const WORK_SETTINGS_PAGES = ['general', 'chat', 'appearance', 'keybindings'] as const
+/**
+ * Work's own Settings pages Atum's Settings may open (T3 routes `/settings/<page>`). Only these names cross; never a URL.
+ * Settings › Work links to each of them (`SETTINGS_WORK_LINKS` is this list), so there is one list, not two.
+ */
+export const WORK_SETTINGS_PAGES = ['chat', 'appearance', 'keybindings', 'providers', 'general'] as const
 export type WorkSettingsPage = (typeof WORK_SETTINGS_PAGES)[number]
+
+/**
+ * The provider instances a Desktop-originated Providers page may name: T3's built-in plan instances
+ * (`PLAN_PROVIDER_BY_INSTANCE`) and the local plans (`WORK_LOCAL_PLANS`). A test keeps the three lists in step.
+ */
+export const WORK_SETTINGS_INSTANCES = ['codex', 'claudeAgent', 'antigravity', 'opencode', 'copilot', 'kiro', 'openrouter-free'] as const
+export type WorkSettingsInstance = (typeof WORK_SETTINGS_INSTANCES)[number]
+
+/** What a Desktop-originated Work page opens with. `trip` is the window's trip serial, when the opener has a way back. */
+export interface WorkSettingsOpenOptions {
+  instance?: WorkSettingsInstance
+  trip?: number
+}
+
+/** The guest's answer to a close request: its dialog started closing, a layer above it declined, or no dialog is mounted. */
+export type WorkSettingsCloseAnswer = 'closing' | 'declined' | 'absent'
+
+/** How a trip into Work's own pages ended. Only `closed` (the guest's own finished close) restores the window. */
+export interface WorkSettingsTripEnded {
+  serial: number
+  outcome: 'closed' | 'left' | 'cancelled'
+}
+
+/** The sections of Atum's Settings a Work guest may ask for (S1). Each is an existing `MatrixSettingsPane` id. */
+export const WORK_HOST_SETTINGS_TARGETS = ['work', 'aiPlans', 'appearance', 'notifications', 'billing'] as const
+export type WorkHostSettingsTarget = (typeof WORK_HOST_SETTINGS_TARGETS)[number]
+
+export function parseWorkHostSettingsTarget(value: unknown): WorkHostSettingsTarget | null {
+  return WORK_HOST_SETTINGS_TARGETS.find(each => each === value) ?? null
+}
+
+export function isWorkSettingsTripSerial(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
 
 import { isWorkLocalPlan, isWorkLocalPlanAction, type WorkLocalPlan, type WorkLocalPlanAction, type WorkLocalPlanStates } from './work-local-plans'
 
@@ -292,12 +340,16 @@ export type MatrixWorkRequest =
   | { kind: 'read' }
   | { kind: 'open' }
   | { kind: 'retry' }
-  /** Gate 4a: open T3's own Codex connect screen inside Work. Atum never sees the login. */
-  | { kind: 'openPlanConnect'; plan?: WorkRelayPlan }
+  /** Gate 4a: open T3's own Codex connect screen inside Work. Atum never sees the login. `trip`: the opener's trip serial. */
+  | { kind: 'openPlanConnect'; plan?: WorkRelayPlan; trip?: number }
   /** Settings › Work: open one of T3's own Settings pages inside Work (the caller shows the Work page). */
-  | { kind: 'openSettings'; page: WorkSettingsPage }
-  /** The trip's Back: return the view to the entry it was on before Settings opened a page. True when it stepped. */
+  | ({ kind: 'openSettings'; page: WorkSettingsPage } & WorkSettingsOpenOptions)
+  /** Legacy trip's Back (Work 0.1.31): return the view to the entry it was on before Settings opened a page. True when it stepped. */
   | { kind: 'leaveSettings' }
+  /** S2 Back: ask the guest's own Settings dialog to close by its own rules. */
+  | { kind: 'closeSettings' }
+  /** Work left through the window's rail mid-trip: end the trip with this serial (a stale serial changes nothing). */
+  | { kind: 'cancelSettingsTrip'; serial: number }
   | { kind: 'readPlanConsent'; plan?: WorkRelayPlan }
   | { kind: 'setPlanConsent'; consent: MatrixWorkPlanConsentInput; plan?: WorkRelayPlan }
   | { kind: 'revokePlanConsent'; plan?: WorkRelayPlan }
@@ -308,7 +360,7 @@ export type MatrixWorkRequest =
   /** First run: this Mac's four connections and their plan names, as T3 reports them (local only). */
   | { kind: 'readPlanLabels' }
   | { kind: 'readLocalPlans' }
-  | { kind: 'localPlanAction'; plan: WorkLocalPlan; action: WorkLocalPlanAction }
+  | { kind: 'localPlanAction'; plan: WorkLocalPlan; action: WorkLocalPlanAction; trip?: number }
   /** Settings: Work itself on or off for this account on this Mac (§8.5). */
   | { kind: 'setWork'; on: boolean }
   /** Owner-level Work pet (REQ-PETS-TO-WORK-01 D2). */
@@ -341,15 +393,22 @@ export interface MatrixWorkBridge {
   open(): Promise<void>
   /** After `unavailable`: restart the server and sign the view in again. */
   retry(): Promise<void>
-  /** Open T3's own Codex connect screen in Work's view (the caller shows the Work page). */
-  openPlanConnect(plan?: WorkRelayPlan): Promise<void>
+  /** Open T3's own Codex connect screen in Work's view (the caller shows the Work page). `trip`: the opener's trip serial. */
+  openPlanConnect(plan?: WorkRelayPlan, trip?: number): Promise<void>
   /** Open one of T3's own Settings pages in Work's view (the caller shows the Work page). Absent on older hosts. */
-  openSettings?(page: WorkSettingsPage): Promise<void>
+  openSettings?(page: WorkSettingsPage, options?: WorkSettingsOpenOptions): Promise<void>
   /**
-   * The Settings trip's Back: the view returns to the thread it showed before `openSettings`, inside T3's own history
-   * (no reload when the view routed in place). False when there is nothing to return to. Absent on older hosts.
+   * The legacy trip's Back (`settingsExit: 'legacy'`): the view returns to the thread it showed before `openSettings`, inside
+   * T3's own history (no reload when the view routed in place). False when there is nothing to return to. Absent on older hosts.
    */
   leaveSettings?(): Promise<boolean>
+  /** S2 Back (`settingsExit: 'request'`): the guest's dialog closes by its own rules, or declines. Absent on older hosts. */
+  closeSettings?(): Promise<WorkSettingsCloseAnswer>
+  /** Work left through the rail mid-trip: main ends the matching trip as `cancelled`. False for a stale serial. */
+  cancelSettingsTrip?(serial: number): Promise<boolean>
+  onSettingsTripEnded?(listener: (event: WorkSettingsTripEnded) => void): () => void
+  /** Work's own gear asked for a section of Atum's Settings (S1). */
+  onHostSettingsRequested?(listener: (target: WorkHostSettingsTarget) => void): () => void
   readPlanConsent(plan?: WorkRelayPlan): Promise<MatrixWorkPlanConsent>
   /** The platform confirms the write. A separate read loads the detailed view. */
   setPlanConsent(consent: MatrixWorkPlanConsentInput, plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>>
@@ -357,7 +416,7 @@ export interface MatrixWorkBridge {
   /** First run: this Mac's four connections (ChatGPT, Claude, Antigravity, OpenCode) and T3's plan names. */
   readPlanLabels?(): Promise<FirstRunLabels>
   readLocalPlans?(): Promise<WorkLocalPlanStates>
-  localPlanAction?(plan: WorkLocalPlan, action: WorkLocalPlanAction): Promise<string | void>
+  localPlanAction?(plan: WorkLocalPlan, action: WorkLocalPlanAction, trip?: number): Promise<string | void>
   /** One tap, every Mac: revoke the platform's account-wide consent record. */
   revokePlanConsent(plan?: WorkRelayPlan): Promise<Pick<MatrixWorkPlanConsent, 'state'>>
   /** Account-level once-and-done Work subscription consent. Absent on older hosts. */
@@ -561,6 +620,8 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
 
     case 'leaveSettings':
 
+    case 'closeSettings':
+
     case 'readLocalPlans':
     case 'readPlanLabels':
     case 'readAccountConsent':
@@ -575,15 +636,27 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
 
     case 'openSettings': {
       const page = WORK_SETTINGS_PAGES.find(each => each === row.page)
+      const instance = WORK_SETTINGS_INSTANCES.find(each => each === row.instance)
 
-      return keys.length === 2 && page ? { kind: 'openSettings', page } : null
+      if (!page || ('instance' in row && (!instance || page !== 'providers')) || ('trip' in row && !isWorkSettingsTripSerial(row.trip))) {return null}
+
+      return keys.length === 2 + ('instance' in row ? 1 : 0) + ('trip' in row ? 1 : 0)
+        ? { kind: 'openSettings', page, ...(instance ? { instance } : {}), ...(isWorkSettingsTripSerial(row.trip) ? { trip: row.trip } : {}) }
+        : null
     }
+
+    case 'cancelSettingsTrip':
+      return keys.length === 2 && isWorkSettingsTripSerial(row.serial) ? { kind: 'cancelSettingsTrip', serial: row.serial } : null
+
+    case 'openPlanConnect':
+      if ('trip' in row && !isWorkSettingsTripSerial(row.trip)) {return null}
+
+      return keys.length === 1 + ('plan' in row ? 1 : 0) + ('trip' in row ? 1 : 0) && (row.plan === undefined || relayPlan)
+        ? { kind: 'openPlanConnect', ...(relayPlan ? { plan: relayPlan } : {}), ...(isWorkSettingsTripSerial(row.trip) ? { trip: row.trip } : {}) } : null
 
     case 'readPlanConsent':
 
     case 'revokePlanConsent':
-
-    case 'openPlanConnect':
       return keys.length === ('plan' in row ? 2 : 1) && (row.plan === undefined || relayPlan)
         ? { kind: row.kind, ...(relayPlan ? { plan: relayPlan } : {}) } : null
     case 'setPlanConsent': {
@@ -594,8 +667,11 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
     }
 
     case 'localPlanAction':
-      return keys.length === 3 && isWorkLocalPlan(row.plan) && isWorkLocalPlanAction(row.plan, row.action)
-        ? { kind: 'localPlanAction', plan: row.plan, action: row.action } : null
+      // Only Manage opens a page, so only Manage may carry a trip.
+      if ('trip' in row && (row.action !== 'manage' || !isWorkSettingsTripSerial(row.trip))) {return null}
+
+      return keys.length === 3 + ('trip' in row ? 1 : 0) && isWorkLocalPlan(row.plan) && isWorkLocalPlanAction(row.plan, row.action)
+        ? { kind: 'localPlanAction', plan: row.plan, action: row.action, ...(isWorkSettingsTripSerial(row.trip) ? { trip: row.trip } : {}) } : null
 
     case 'setWork':
       return keys.length === 2 && typeof row.on === 'boolean' ? { kind: 'setWork', on: row.on } : null

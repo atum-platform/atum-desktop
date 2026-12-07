@@ -19,6 +19,7 @@ import {
 import { $assistantCard } from './assistant-card/store'
 import { scenarioSnapshot } from './playground/fixtures'
 import { SETTINGS_APP_SECTIONS, SETTINGS_SCREEN_SECTIONS } from './settings-index'
+import { $workSettingsTrip } from './settings-requests'
 import {
   normalizeMatrixSettingsPane,
   settingsLocalRuntimeControlsShown,
@@ -802,7 +803,7 @@ describe('Settings › Connections', () => {
       read: vi.fn(async () => null),
       subscribe: vi.fn(() => () => {}),
       readConnections: vi.fn(async () => view),
-      openPlanConnect: vi.fn(async () => {}),
+      openPlanConnect: vi.fn(async (_plan?: string, _trip?: number) => {}),
       readPlanConsent: vi.fn(),
       setPlanConsent: vi.fn(),
     }
@@ -831,7 +832,8 @@ describe('Settings › Connections', () => {
     expect(plan('claude').getByText('Not connected')).toBeTruthy()
 
     fireEvent.click(plan('claude').getByRole('button', { name: 'Connect' }))
-    expect($accountConnect.get()).toEqual({ plan: 'claude', mode: 'connect' })
+    // S3: the origin is captured here, so Back from T3's provider page returns to these rows.
+    expect($accountConnect.get()).toEqual({ plan: 'claude', mode: 'connect', origin: { returnTo: { pane: 'aiPlans' }, workBefore: false } })
     // No device-code sign-in, terms text or per-assistant list is drawn here.
     expect(pane.textContent).not.toMatch(/one-time code|device code|Assistants named|Allow/u)
   })
@@ -850,8 +852,10 @@ describe('Settings › Connections', () => {
     expect(screen.getByText('Every assistant knows your chats.')).toBeTruthy()
 
     fireEvent.click(plan('codex').getByRole('button', { name: 'Manage' }))
-    await waitFor(() => expect(work.openPlanConnect).toHaveBeenCalledWith('codex'))
+    await waitFor(() => expect(work.openPlanConnect).toHaveBeenCalledWith('codex', expect.any(Number)))
     expect(closed).toHaveBeenCalledOnce()
+    // Manage starts a trip back to Connections › AI plans, with the serial main was given.
+    expect($workSettingsTrip.get()).toEqual({ workBefore: false, returnTo: { pane: 'aiPlans' }, serial: work.openPlanConnect.mock.calls.at(-1)![1] })
   })
 
   it('saves an OpenCode Go key through native main and clears the field', async () => {

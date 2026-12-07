@@ -74,7 +74,7 @@ import {
   type SettingsSectionId
 } from './settings-index'
 import { useSettingsIndexCopy } from './settings-index-copy'
-import { $settingsAssistantMcp, $settingsAssistantSubject } from './settings-requests'
+import { $settingsAssistantMcp, $settingsAssistantSubject, requestMatrixSettings } from './settings-requests'
 import { SettingsRow, SettingsSection, SettingsStatus } from './settings-row'
 import {
   ChatSettingsSection,
@@ -947,6 +947,8 @@ function AdvancedTools({
   const chosenAgent = agents.find(agent => agent.principal === principal)
   const mcpShown = Boolean(chosenAgent && mcpAgents.includes(chosenAgent))
   const [mcpOpen, setMcpOpen] = useState(false)
+  // Opened from Settings › Work (S4): its Back returns to Work, not to Advanced.
+  const [mcpFromWork, setMcpFromWork] = useState(false)
 
   // Work's settings (and any other link) can open this assistant's MCP servers straight away. Taken once per request.
   const mcpRequest = useStore($settingsAssistantMcp)
@@ -963,6 +965,7 @@ function AdvancedTools({
     if (mcpAgents.some(agent => agent.principal === target)) {
       setChosen(target)
       setMcpOpen(true)
+      setMcpFromWork(mcpRequest.from === 'work')
     }
   }, [fallback, mcpAgents, mcpRequest])
 
@@ -998,8 +1001,15 @@ function AdvancedTools({
       <div data-matrix-advanced-settings>
         <AssistantMcpSettings
           agentName={matrixRosterAgentName(chosenAgent, t.matrixShell.assistantName)}
-          backLabel={copy.destinations.advanced}
-          onBack={() => setMcpOpen(false)}
+          backLabel={mcpFromWork ? index.sections.work : copy.destinations.advanced}
+          onBack={() => {
+            setMcpOpen(false)
+
+            if (mcpFromWork) {
+              setMcpFromWork(false)
+              requestMatrixSettings('work')
+            }
+          }}
           principal={principal}
         />
       </div>
@@ -1063,7 +1073,7 @@ function AdvancedTools({
           <button
             className="atum-settings-row atum-settings-link"
             data-matrix-advanced-page="mcp"
-            onClick={() => setMcpOpen(true)}
+            onClick={() => { setMcpFromWork(false); setMcpOpen(true) }}
             type="button"
           >
             <span className="atum-settings-row-text">
