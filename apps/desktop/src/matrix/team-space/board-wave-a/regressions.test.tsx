@@ -440,6 +440,38 @@ describe('R2 P1-3: a delayed list answer never restores a card the inspector fou
     await waitFor(() => expect(container.querySelector(`[data-wave-a-card="${id(1)}"]`)).not.toBeNull())
     expect(groupCount(container, 'backlog')).toBe('2')
   })
+
+  it('keeps the decremented group count when a delayed Load more lands after a page-1 404', async () => {
+    const cards = Array.from({ length: 26 }, (_, i) => waveCard(i + 1, { title: `Backlog ${i + 1}` }))
+    const server = waveAServer({ cards })
+    const held = heldClient(server)
+    const { container } = renderBoard({ client: held.client })
+    await screen.findByText('Backlog 1')
+    expect(groupCount(container, 'backlog')).toBe('26')
+
+    // Start Load more (page 2) while card 1 is still present on the server; hold its response.
+    held.hold()
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 more' }))
+    await waitFor(() => expect(held.pending()).toBe(1))
+
+    // Card 1 is deleted on the server and the inspector's fresh 404 drops count 26 -> 25.
+    server.cards.delete(id(1))
+    fireEvent.click(screen.getByText('Backlog 1'))
+    const inspector = await screen.findByRole('complementary', { name: 'Task details' })
+    await within(inspector).findByText('This task was deleted or is no longer shared with you.')
+    await waitFor(() => expect(container.querySelector(`[data-wave-a-card="${id(1)}"]`)).toBeNull())
+    expect(groupCount(container, 'backlog')).toBe('25')
+
+    // The older Load more (page 2, total 26) resolves: page 2 appends, but count stays 25.
+    await act(async () => {
+      held.release()
+      await Promise.resolve()
+    })
+
+    await screen.findByText('Backlog 26')
+    expect(container.querySelector(`[data-wave-a-card="${id(1)}"]`)).toBeNull()
+    expect(groupCount(container, 'backlog')).toBe('25')
+  })
 })
 
 describe('R2 P1-4: Refresh re-reads an open task that is off the list', () => {
@@ -517,5 +549,30 @@ describe('R2 P1-5: an edit that brings a card back into view puts it back on the
     await waitFor(() => expect(container.querySelector(`[data-wave-a-group="started"] [data-wave-a-card="${id(1)}"]`)).not.toBeNull())
     expect(groupCount(container, 'backlog')).toBe('1')
     expect(groupCount(container, 'started')).toBe('1')
+  })
+
+  it('reloads paginated Triage when Refresh runs between Snooze and Unsnooze', async () => {
+    usePrefs({ lens: 'triage' })
+    const triage = { status: 'suggested', stateGroup: 'triage', ball: { kind: 'human', reason: 'triage', actor: null } } as const
+    const cards = Array.from({ length: 27 }, (_, i) => waveCard(i + 1, { title: `Idea ${i + 1}`, ...triage }))
+    const server = waveAServer({ cards })
+    const { container } = renderBoard({ client: server.client })
+    const inspector = await openCard('Idea 1')
+    expect(groupCount(container, 'triage')).toBe('27')
+
+    fireEvent.click(within(inspector).getByRole('button', { name: 'Until tomorrow' }))
+    await waitFor(() => expect(container.querySelector(`[data-wave-a-card="${id(1)}"]`)).toBeNull())
+    expect(groupCount(container, 'triage')).toBe('26')
+
+    // Refresh runs while the snoozed card stays open in the inspector.
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false))
+    expect(groupCount(container, 'triage')).toBe('26')
+
+    // Unsnooze from the open inspector must reload paginated Triage and restore count 26 -> 27.
+    fireEvent.click(await within(inspector).findByRole('button', { name: 'Unsnooze' }))
+    await waitFor(() => expect(groupCount(container, 'triage')).toBe('27'))
+    await waitFor(() => expect(container.querySelector(`[data-wave-a-card="${id(1)}"]`)).not.toBeNull())
+    expect(server.cards.get(id(1))!.snoozedUntil).toBeNull()
   })
 })

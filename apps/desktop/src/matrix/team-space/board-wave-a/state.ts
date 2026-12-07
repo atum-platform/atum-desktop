@@ -243,9 +243,7 @@ export function useWaveABoard(
   // edited out of the lens) records the newest number issued so far: an answer to a read issued at or before
   // it predates the removal, so that card may not come back from it (a delayed Refresh after the inspector's 404).
   const listSeq = useRef(0)
-  const removedAt = useRef(new Map<string, number>())
-  // The subset an edit took out of the lens or filter: if a later answer brings one back, the list re-reads.
-  const leftView = useRef(new Set<string>())
+  const removedAt = useRef(new Map<string, { at: number; group?: string }>())
 
   const query = useMemo(
     () => ({ lens: prefs.lens, groupBy: prefs.groupBy, sort: prefs.sort, filters: JSON.parse(filterKey) as WaveAFilters }),
@@ -259,7 +257,6 @@ export function useWaveABoard(
   if (pageSize.current.viewKey !== viewKey) {
     pageSize.current = { viewKey, limit: WAVE_A_LIMITS.defaultPageCards }
     removedAt.current.clear()
-    leftView.current.clear()
   }
 
   /** One grouped read that steps the page size down while the answer is too large to read. */
@@ -292,13 +289,24 @@ export function useWaveABoard(
   const settle = useCallback((value: WaveAListPage, seq: number, whole: boolean): WaveAListPage => {
     let settled = value
 
-    for (const [cardId, at] of removedAt.current) {
-      if (seq <= at) {
-        settled = withoutCard(settled, cardId)
+    for (const [cardId, removed] of removedAt.current) {
+      if (seq <= removed.at) {
+        const had = settled.groups.some(group => group.cards.some(item => item.cardId === cardId))
+
+        if (had) {
+          settled = withoutCard(settled, cardId)
+        } else if (!whole && removed.group) {
+          // A delayed Load more page predates a page-1 removal in the same group: keep the decremented total.
+          settled = {
+            ...settled,
+            groups: settled.groups.map(group =>
+              group.group === removed.group ? { ...group, count: Math.max(0, group.count - 1) } : group
+            )
+          }
+        }
       } else if (whole) {
         // A read issued after the removal is the Shell's truth for this card from here on.
         removedAt.current.delete(cardId)
-        leftView.current.delete(cardId)
       }
     }
 
@@ -399,11 +407,12 @@ export function useWaveABoard(
         }
 
         const seen = new Set(item.cards.map(card => card.cardId))
+        const cards = [...item.cards, ...fresh.cards.filter(card => !seen.has(card.cardId))]
 
         return {
           ...item,
-          count: fresh.count,
-          cards: [...item.cards, ...fresh.cards.filter(card => !seen.has(card.cardId))],
+          count: Math.max(cards.length, fresh.count),
+          cards,
           nextCursor: fresh.nextCursor
         }
       })
@@ -416,15 +425,10 @@ export function useWaveABoard(
     const present = Boolean(current?.groups.some(group => group.cards.some(item => item.cardId === card.cardId)))
 
     if (!present) {
-      // Not on the page. It belongs if an edit had taken it out of view and this answer brings it back
-      // (unsnoozed from the open inspector), or its group is fully loaded yet lacks it: only the Shell's own
-      // read knows where it sorts and what the counts are now. A group with more pages may simply hold it later.
-      const target = current?.groups.find(group => group.group === cardGroup(card, query.groupBy))
-      const returning = leftView.current.has(card.cardId)
-
-      if (member !== false && current && (returning || (target !== undefined && target.nextCursor === null))) {
+      // Not on the loaded page, yet belongs (or may belong) in this view: re-read from Shell so exact
+      // sort position, pagination, and group counts stay truthful (including unsnooze after a Refresh).
+      if (member !== false && current) {
         removedAt.current.delete(card.cardId)
-        leftView.current.delete(card.cardId)
         setAttempt(value => value + 1)
       }
 
@@ -432,8 +436,8 @@ export function useWaveABoard(
     }
 
     if (member === false) {
-      removedAt.current.set(card.cardId, listSeq.current)
-      leftView.current.add(card.cardId)
+      const group = current?.groups.find(item => item.cards.some(entry => entry.cardId === card.cardId))?.group
+      removedAt.current.set(card.cardId, { at: listSeq.current, group })
     }
 
     setPage(page => {
@@ -485,8 +489,8 @@ export function useWaveABoard(
   }, [query, viewerMemberRef])
 
   const removeCard = useCallback((cardId: string) => {
-    removedAt.current.set(cardId, listSeq.current)
-    leftView.current.delete(cardId)
+    const group = pageRef.current?.groups.find(item => item.cards.some(entry => entry.cardId === cardId))?.group
+    removedAt.current.set(cardId, { at: listSeq.current, group })
     setPage(current => current && withoutCard(current, cardId))
   }, [])
 
