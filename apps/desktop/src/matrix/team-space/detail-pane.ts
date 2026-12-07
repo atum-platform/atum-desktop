@@ -6,10 +6,10 @@ import { useEffect, useRef } from 'react'
  * Team Space has one right-hand detail pane. A thread, the pinned list, channel or company info, search
  * results, a task's details, the company wallet and a project brief all live there, and opening one
  * replaces whichever was open. Each owner keeps its own state (the thread view in the chat window, the
- * members/wallet/brief panels in the workspace, the card/brief in the board, the funding drawer in the
+ * members/wallet/brief panels in the workspace, the card in the board, the funding drawer in the
  * marketplace) and only announces here that it holds the pane; the others step aside.
  */
-export type TeamSpaceDetailPane = 'thread' | 'pins' | 'info' | 'search' | 'task' | 'wallet' | 'brief' | 'board-brief' | 'marketplace-wallet'
+export type TeamSpaceDetailPane = 'thread' | 'pins' | 'info' | 'search' | 'task' | 'wallet' | 'brief' | 'marketplace-wallet'
 
 export const $teamSpaceDetailPane = atom<TeamSpaceDetailPane | null>(null)
 

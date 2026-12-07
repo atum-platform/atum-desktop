@@ -213,7 +213,8 @@ describe('standard panel layout: rendered panes', () => {
 
     expect(workspace).toContain("useTeamSpaceDetailPane('wallet', Boolean(walletOpen && selectedCompanyId)")
     expect(workspace).toContain("useTeamSpaceDetailPane('brief', Boolean(briefProjectId && selectedCompanyId)")
-    expect(board).toContain("useTeamSpaceDetailPane('board-brief', Boolean(briefOpen && preferences.projectId)")
+    expect(board).not.toContain('board-brief')
+    expect(board).toContain('setEditingCard(undefined)')
     expect(marketplace).toContain("useTeamSpaceDetailPane('marketplace-wallet', Boolean(fund && canAct)")
   })
 })

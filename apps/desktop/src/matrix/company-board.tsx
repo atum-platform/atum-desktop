@@ -1696,9 +1696,13 @@ export function CompanyBoard({
   const supportsV11 = page?.contractVersion === '1.1'
   const selectedCard = cards.find(card => card.cardId === preferences.selectedCardId)
 
-  // A task's details and the project brief share Team Space's one right pane; opening another pane closes them.
-  useTeamSpaceDetailPane('task', Boolean(selectedCard), () => patchCompanySpacePreferences(scope, { selectedCardId: null }))
-  useTeamSpaceDetailPane('board-brief', Boolean(briefOpen && preferences.projectId), () => setBriefOpen(false))
+  // A task's details take Team Space's one right pane; opening a thread, wallet or search elsewhere closes them.
+  // Clear editingCard too so displacement never stalls live board refreshes. (The board's own project brief
+  // overlays the same right-card slot without displacing an open task draft.)
+  useTeamSpaceDetailPane('task', Boolean(selectedCard), () => {
+    setEditingCard(undefined)
+    patchCompanySpacePreferences(scope, { selectedCardId: null })
+  })
 
   const columns = useMemo(
     () =>
