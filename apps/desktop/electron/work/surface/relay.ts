@@ -190,6 +190,26 @@ export function createOwnerRelay(
       }
 
       if (shared.status === 'error') {
+        if (shared.errorCode === 'bootstrap_bad_schema') {
+          try {
+            const owner = await ownerOptions()
+
+            if (!isEpochCurrent(initiatingEpoch)) {return null}
+
+            const selectionRow = await readSelection(deviceServiceCall(owner.options), principal)
+
+            if (!isEpochCurrent(initiatingEpoch)) {return null}
+
+            return projectPlans(catalog, new Map(), selectionRow, {
+              status: 'stale_cached',
+              errorCode: shared.errorCode,
+              staleAt: now()
+            })
+          } catch {
+            if (!isEpochCurrent(initiatingEpoch)) {return null}
+          }
+        }
+
         return {
           ...catalog,
           selection: null,
