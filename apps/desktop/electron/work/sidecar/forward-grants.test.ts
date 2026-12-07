@@ -71,7 +71,7 @@ describe('ForwardGrantsStore', () => {
       expiresAt: START + DEFAULT_FORWARD_GRANT_TTL_MS,
       enabled: true
     })
-    expect(JSON.parse(readFileSync(first.filePath, 'utf8'))).toEqual({ grants: [grant] })
+    expect(JSON.parse(readFileSync(first.filePath, 'utf8'))).toEqual([grant])
     expect(() => lstatSync(`${first.filePath}.next`)).toThrow()
 
     now += 60_000
@@ -91,22 +91,20 @@ describe('ForwardGrantsStore', () => {
     const outsideState = join(root, 'outside-state.json')
     const outsideNext = join(root, 'outside-next.json')
 
-    const forgedPayload = JSON.stringify({
-      grants: [{
-        clientId: 'forged-client',
-        binding: {
-          owner: ACCOUNT_KEY,
-          agent: FORWARD_GRANT_AGENT,
-          generation: FORWARD_GRANT_GENERATION,
-          mac: 'forged-mac',
-          consent_revision: 99
-        },
-        actor: ACCOUNT_KEY,
-        audience: FORWARD_GRANT_AUDIENCE,
-        expiresAt: START + 30 * DAY,
-        enabled: true
-      }]
-    })
+    const forgedPayload = JSON.stringify([{
+      clientId: 'forged-client',
+      binding: {
+        owner: ACCOUNT_KEY,
+        agent: FORWARD_GRANT_AGENT,
+        generation: FORWARD_GRANT_GENERATION,
+        mac: 'forged-mac',
+        consent_revision: 99
+      },
+      actor: ACCOUNT_KEY,
+      audience: FORWARD_GRANT_AUDIENCE,
+      expiresAt: START + 30 * DAY,
+      enabled: true
+    }])
 
     const forgedState = JSON.stringify({ version: 1, localMacId: 'forged-mac', consentRevision: 99 })
 
@@ -138,22 +136,20 @@ describe('ForwardGrantsStore', () => {
       expect(lstatSync(statePath).mode & 0o777).toBe(0o600)
 
       // Loose-permission files on disk are also refused on load and replaced with 0600.
-      writeFileSync(grantsPath, JSON.stringify({
-        grants: [{
-          clientId: 'loose-client',
-          binding: {
-            owner: ACCOUNT_KEY,
-            agent: FORWARD_GRANT_AGENT,
-            generation: FORWARD_GRANT_GENERATION,
-            mac: store.localMacId,
-            consent_revision: store.consentRevision
-          },
-          actor: ACCOUNT_KEY,
-          audience: FORWARD_GRANT_AUDIENCE,
-          expiresAt: START + 30 * DAY,
-          enabled: true
-        }]
-      }))
+      writeFileSync(grantsPath, JSON.stringify([{
+        clientId: 'loose-client',
+        binding: {
+          owner: ACCOUNT_KEY,
+          agent: FORWARD_GRANT_AGENT,
+          generation: FORWARD_GRANT_GENERATION,
+          mac: store.localMacId,
+          consent_revision: store.consentRevision
+        },
+        actor: ACCOUNT_KEY,
+        audience: FORWARD_GRANT_AUDIENCE,
+        expiresAt: START + 30 * DAY,
+        enabled: true
+      }]))
       chmodSync(grantsPath, 0o644)
 
       const reloaded = new ForwardGrantsStore({ root, accountKey: ACCOUNT_KEY, now: () => START })
@@ -216,7 +212,7 @@ describe('ForwardGrantsStore', () => {
     expect(store.consentRevision).toBe(2)
     expect(store.grants()).toEqual([])
     expect(store.hasActiveGrant('client-live')).toBe(false)
-    expect(JSON.parse(readFileSync(store.filePath, 'utf8'))).toEqual({ grants: [] })
+    expect(JSON.parse(readFileSync(store.filePath, 'utf8'))).toEqual([])
 
     if (process.platform !== 'win32') {
       expect(lstatSync(store.filePath).mode & 0o777).toBe(0o600)

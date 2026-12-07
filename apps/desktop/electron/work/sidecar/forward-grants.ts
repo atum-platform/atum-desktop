@@ -258,23 +258,19 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
 
     const persistedGrants = readPrivateJson(this.filePath)
 
-    if (persistedGrants.status === 'ok' && persistedGrants.value && typeof persistedGrants.value === 'object') {
-      const list = (persistedGrants.value as { grants?: unknown }).grants
+    if (persistedGrants.status === 'ok' && Array.isArray(persistedGrants.value)) {
+      const currentNow = this.now()
 
-      if (Array.isArray(list)) {
-        const currentNow = this.now()
+      for (const item of persistedGrants.value) {
+        const parsed = parseGrant(item, {
+          accountKey: this.accountKey,
+          localMacId: this.localMacIdValue,
+          consentRevision: this.consentRevisionValue,
+          now: currentNow
+        })
 
-        for (const item of list) {
-          const parsed = parseGrant(item, {
-            accountKey: this.accountKey,
-            localMacId: this.localMacIdValue,
-            consentRevision: this.consentRevisionValue,
-            now: currentNow
-          })
-
-          if (parsed) {
-            this.grantsByClient.set(parsed.clientId, parsed)
-          }
+        if (parsed) {
+          this.grantsByClient.set(parsed.clientId, parsed)
         }
       }
     }
@@ -471,7 +467,7 @@ export class ForwardGrantsStore implements ForwardGrantsCustody {
   }
 
   private serializeGrants(): string {
-    return JSON.stringify({ grants: [...this.grantsByClient.values()] })
+    return JSON.stringify([...this.grantsByClient.values()])
   }
 
   private writeState(): void {

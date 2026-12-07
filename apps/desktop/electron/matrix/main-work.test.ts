@@ -1080,7 +1080,7 @@ describe('createMatrixWork', () => {
         headers: { authorization: `Bearer ${connectorToken}` }
       })
       expect(await afterRevoke.json()).toEqual({ grants: [] })
-      expect(JSON.parse(readFileSync(grantsFile!, 'utf8'))).toEqual({ grants: [] })
+      expect(JSON.parse(readFileSync(grantsFile!, 'utf8'))).toEqual([])
     } finally {
       vi.unstubAllGlobals()
       startSidecar.mockRestore()

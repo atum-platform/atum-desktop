@@ -1076,7 +1076,7 @@ it('immediately revokes forward grants and bumps consentRevision on withdraw/cle
 
     expect(grants.grants()).toEqual([])
     expect(grants.consentRevision).toBe(2)
-    expect(JSON.parse(readFileSync(grants.filePath, 'utf8'))).toEqual({ grants: [] })
+    expect(JSON.parse(readFileSync(grants.filePath, 'utf8'))).toEqual([])
     if (process.platform !== 'win32') {
       expect(lstatSync(grants.filePath).mode & 0o777).toBe(0o600)
     }
