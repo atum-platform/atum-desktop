@@ -1,3 +1,4 @@
+import { ATUM_RIGHT_CARD } from '@/app/atum/panel-layout'
 import { Tip } from '@/components/ui/tooltip'
 import { type Locale, useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
@@ -51,7 +52,7 @@ export function MatrixYourStorePanel({
     .sort((left, right) => left.sortOrder - right.sortOrder)[0]
 
   return (
-    <aside aria-label={copy.title} className="atum-neutral-panel" data-matrix-your-store>
+    <aside aria-label={copy.title} className="atum-neutral-panel" data-matrix-your-store {...ATUM_RIGHT_CARD}>
       <header className="atum-neutral-panel-head">
         <h2 className="min-w-0 flex-1 truncate">{copy.title}</h2>
         <Tip label={copy.close}>

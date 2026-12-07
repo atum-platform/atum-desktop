@@ -14,6 +14,7 @@ import { atom } from 'nanostores'
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
 
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
+import { ATUM_RIGHT_CARD, ATUM_RIGHT_HOST } from '@/app/atum/panel-layout'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -953,6 +954,7 @@ function CardDetail({
       aria-label={copy.taskDetails}
       className={TEAM_SPACE_DETAIL_PANE_CLASS}
       data-company-card-detail={card.cardId}
+      {...ATUM_RIGHT_CARD}
     >
       <header className="flex h-(--atum-l-header) shrink-0 items-center justify-between gap-3 border-b border-(--atum-panel-line) px-5">
         <h2 className="text-sm font-semibold text-(--atum-ink)">{copy.taskDetails}</h2>
@@ -2041,7 +2043,7 @@ export function CompanyBoard({
 
 
   return (
-    <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-company-board>
+    <section className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-company-board {...ATUM_RIGHT_HOST}>
       <header className="flex flex-wrap items-center gap-2 border-b border-(--atum-panel-line) px-5 py-3">
         <div aria-label={copy.boardViews} className="ak-seg ak-seg--sm" role="group">
           {(['board', 'list'] as const).map(view => (

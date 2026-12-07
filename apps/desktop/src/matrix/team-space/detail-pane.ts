@@ -12,9 +12,12 @@ export type TeamSpaceDetailPane = 'thread' | 'pins' | 'info' | 'search' | 'task'
 
 export const $teamSpaceDetailPane = atom<TeamSpaceDetailPane | null>(null)
 
-/** The pane's one geometry, so whichever owner holds it, the transcript beside it keeps the same width. */
-export const TEAM_SPACE_DETAIL_PANE_CLASS =
-  'absolute inset-y-0 end-0 z-30 flex w-[min(26rem,100%)] flex-col border-s border-(--atum-panel-line) bg-(--atum-main-bg) shadow-nous'
+/**
+ * The pane's one geometry, so whichever owner holds it, the transcript beside it keeps the same width. Its owner
+ * also spreads `ATUM_RIGHT_CARD` on it: the standard right card supplies the width, edge and ground (styles.css,
+ * "Standard panel layout"), the same card as the neutral panel it opens over.
+ */
+export const TEAM_SPACE_DETAIL_PANE_CLASS = 'absolute inset-y-0 end-0 z-30 flex flex-col'
 
 /** Pure rule for tests: an owner that is open must close when another kind now holds the pane. */
 export function detailPaneDisplaced(kind: TeamSpaceDetailPane, open: boolean, holder: TeamSpaceDetailPane | null): boolean {

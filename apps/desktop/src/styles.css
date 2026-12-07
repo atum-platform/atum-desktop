@@ -2628,6 +2628,10 @@ body:has(.atum-shell) [data-slot='notification-region'] {
   --atum-panel-inset: 8px;
   --atum-panel-gap: 8px;
   --atum-r-panel: 14px;
+  /* The standard right card's width (Standard panel layout, below): one width for every screen's right
+     panel, so switching between them never moves the main card's edge. */
+  --atum-right-panel-w: clamp(16rem, 30vw, 26rem);
+  --atum-right-reserve-w: calc(var(--atum-right-panel-w) + var(--atum-panel-gap));
   --atum-roster-rim: inset 0 0 0 0.5px rgba(23, 25, 31, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.75);
   --atum-main-edge: 0 0 0 0.5px rgba(15, 16, 20, 0.08), 0 1px 2px rgba(15, 16, 20, 0.05);
   /* Selection: a roster row is a faint fill on its card; the rail's current
@@ -3151,7 +3155,7 @@ html[data-atum-vibrancy] [data-atum-shell] .atum-sidebar::before {
   content: '';
   position: absolute;
   z-index: -1;
-  inset: var(--atum-l-header) var(--atum-panel-gap) var(--atum-panel-inset) 0;
+  inset: var(--atum-l-header) calc(var(--atum-panel-gap) + var(--atum-right-reserve, 0px)) var(--atum-panel-inset) 0;
   border-radius: var(--atum-r-panel);
   background: var(--atum-main-bg);
   box-shadow: var(--atum-main-edge);
@@ -3256,11 +3260,72 @@ html[data-atum-vibrancy] [data-atum-main][data-atum-team-roster] [data-matrix-co
   content: '';
   position: absolute;
   z-index: -1;
-  inset: var(--atum-l-header) var(--atum-card-inset-right) 0 0;
+  inset: var(--atum-l-header) calc(var(--atum-card-inset-right) + var(--atum-right-reserve, 0px)) 0 0;
   border-radius: var(--atum-r-panel);
   background: var(--atum-main-bg);
   box-shadow: var(--atum-main-edge);
   pointer-events: none;
+}
+
+/* ── Standard panel layout (REQ-UNIFIED-PANEL-LAYOUT-01, owner 2026-12-07) ──────
+   Chats is the reference, and every screen follows it as far as its function allows: up to three
+   separate cards on the frame, `--atum-panel-gap` apart, each `--atum-r-panel` round with its own edge.
+
+   LEFT   the roster card (`.atum-sidebar::before`, roster shade + rim). A screen whose left panel is drawn
+          inside the main column takes the same card: Team space's sidebar (`[data-atum-team-roster]`
+          above) and Work's thread list (drawn by the Work view itself, atum-work's `panels` sidebar).
+   MAIN   `[data-atum-main]::before` (main shade + edge).
+   RIGHT  Chats' side panel is the split variant: the workspace column paints its own card
+          (`[data-atum-workspace]::after`). A right panel drawn INSIDE a screen's main column — Drive's
+          folder info, Discover's purchases, Team space's channel overview, thread, pins, search, members,
+          task, wallet and brief — marks itself `data-atum-right-card` (`app/atum/panel-layout.ts`) and
+          becomes the same card: `--atum-right-panel-w` wide at the main card's right edge, and the main
+          card pulls its right edge in by that width plus the gap, so the frame shows between them.
+
+   A right card laid OVER content (absolute) must not leave content running under the gap: its host
+   either pads itself (the chat body's `pe`, `ATUM_RIGHT_CARD_RESERVE`) or is marked
+   `data-atum-right-host` and gives up the card's width while a card is its child (below). */
+[data-atum-main]:has([data-atum-right-card]:not([hidden])) {
+  --atum-right-reserve: var(--atum-right-reserve-w);
+}
+
+[data-atum-shell] [data-atum-right-card] {
+  width: var(--atum-right-panel-w);
+  max-width: 100%;
+  flex-shrink: 0;
+  /* In flow, the gap before it is frame, so the content beside it ends where the main card does. Beside the
+     workspace split the chat's card stops half a gap short of its column; so does this card. */
+  margin-inline: var(--atum-panel-gap) var(--atum-card-inset-right, 0px);
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--atum-r-panel);
+  background: var(--atum-main-bg);
+  box-shadow: var(--atum-main-edge);
+}
+
+html[data-atum-vibrancy] [data-atum-shell] [data-atum-right-card] {
+  background: var(--atum-main-tint);
+}
+
+[data-atum-shell] [data-atum-right-host]:has(> [data-atum-right-card]:not([hidden])) {
+  padding-inline-end: var(--atum-right-reserve-w);
+}
+
+/* One right panel at a time, as in Chats. While the workspace split shows (a document or preview opened from
+   Drive, Discover or Team space), the screen's neutral card steps aside so the main card is not squeezed
+   between two right panels. Its toggle state is kept, so closing the workspace brings it back. A thread, pins
+   or a detail card stays: it is what the person opened. */
+[data-atum-main]:has([data-atum-workspace][data-atum-drawer='false']:not([hidden]))
+  [data-atum-main-split]
+  > :first-child
+  .atum-neutral-panel[data-atum-right-card] {
+  display: none;
+}
+
+[data-atum-main]:has([data-atum-workspace][data-atum-drawer='false']:not([hidden])):not(
+    :has([data-atum-right-card]:not([hidden]):not(.atum-neutral-panel))
+  ) {
+  --atum-right-reserve: 0px;
 }
 
 /* Company board (Team space > Board): a board you can read at a glance, in the
@@ -9420,17 +9485,13 @@ body:has(.atum-shell) [data-slot='notification-region'] [data-slot='alert'][data
 
 /* ---------- Neutral right panel (layout r2 §2, owner 2026-11-24) ----------
    What a screen's right panel shows while nothing in particular is selected (Team Space's channel
-   overview, Store's purchases, Drive's folder info). A static column beside the main area, on the
-   card's own ground; an item's details open over it and closing them comes back here. */
+   overview, Store's purchases, Drive's folder info). An in-flow column beside the main area, drawn as the
+   standard right card (`data-atum-right-card`, Standard panel layout); an item's details open over it as
+   the same card and closing them comes back here. */
 .atum-neutral-panel {
   display: flex;
-  width: min(22rem, 40%);
   min-width: 16rem;
-  flex-shrink: 0;
   flex-direction: column;
-  overflow: hidden;
-  border-inline-start: thin solid var(--atum-panel-line);
-  background: var(--atum-main-bg);
 }
 .atum-neutral-panel-head {
   display: flex;

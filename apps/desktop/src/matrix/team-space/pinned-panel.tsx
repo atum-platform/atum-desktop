@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 
+import { ATUM_RIGHT_CARD } from '@/app/atum/panel-layout'
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
@@ -71,8 +72,9 @@ export function PinnedMessagesPanel({
   return (
     <aside
       aria-label={copy.pinnedMessages}
-      className={`${compact ? 'absolute inset-0 z-20 bg-(--atum-main-bg)' : 'absolute inset-y-0 end-0 z-10 w-[26rem] border-s border-(--atum-line) bg-(--atum-main-bg)'} flex min-h-0 flex-col`}
+      className={`${compact ? 'absolute inset-0 z-20 bg-(--atum-main-bg)' : 'absolute inset-y-0 end-0 z-10'} flex min-h-0 flex-col`}
       data-matrix-pinned-panel
+      {...(compact ? {} : ATUM_RIGHT_CARD)}
     >
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-(--atum-line) px-3">
         <PinFilled aria-hidden className="size-4 text-(--atum-ink-muted)" />

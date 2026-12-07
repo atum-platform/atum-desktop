@@ -13,7 +13,7 @@
 .atum-shell [data-atum-chat][data-atum-look='pack']::after {
   content: '';
   position: absolute;
-  inset: var(--atum-l-header) var(--atum-card-inset-right, 0px) 0 0;
+  inset: var(--atum-l-header) calc(var(--atum-card-inset-right, 0px) + var(--atum-right-reserve, 0px)) 0 0;
   z-index: 0;
   border-radius: var(--atum-r-panel);
   pointer-events: none;

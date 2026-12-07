@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import { ATUM_RIGHT_CARD, ATUM_RIGHT_HOST } from '@/app/atum/panel-layout'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
@@ -2425,6 +2426,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     if (intent.kind === 'new-message') {
       const handle = intent.handle?.toLocaleLowerCase()
       const person = handle ? roster.find(row => row.state === 'active' && !row.self && row.handle?.toLocaleLowerCase() === handle) : undefined
+
       const existing = person ? conversationViews?.find(view => view.kind === 'dm' && view.room.state === 'ready' &&
         view.participants.some(participant => participant.memberRef === person.memberRef)) : undefined
 
@@ -2455,6 +2457,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
       if (existing) {
         const pending = pendingMessageRef.current
+
         const unopened = () => {
           if (pendingMessageRef.current === pending) {pendingMessageRef.current = undefined}
           undelivered(pending)
@@ -2498,6 +2501,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
     switch (intent.kind) {
       case 'browse-channels': {
         const wanted = intent.query?.toLocaleLowerCase(locale)
+
         const named = wanted ? channelViews?.find(view => view.room.state === 'ready' && view.admission?.state !== 'invited' &&
           channelLabel(view).toLocaleLowerCase(locale) === wanted &&
           roomsById.get(view.room.roomId)?.membership === 'join') : undefined
@@ -2624,8 +2628,10 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   // pending validation: the room-scoped overlays close, and the window moves to the default channel. Pending
   // validation closes the transcript too (above) but moves nothing, so the room comes back as it was once confirmed.
   const activeBinding = activeChannelRoom?.companyChannel ?? activeChannelRoom?.companyConversation
+
   const activeRoomWithdrawn = Boolean(activeRoomId && activeBinding && activeBinding.companyId === selectedCompanyId &&
     !isCompanyPrivateCosClaim(activeChannelRoom) && directoryRoomIds && !directoryRoomIds.includes(activeRoomId))
+
   const withdrawnRoomRef = useRef<string | undefined>(undefined)
 
   useEffect(() => {
@@ -2672,6 +2678,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         // view reads again every minute. That answer counts only within the same admission window as this company's
         // own directory, and the room must still be that company's joined room. An older answer shows nothing.
         if (message.companyId === selectedCompanyId) {return Boolean(searchAdmittedRoomIds?.includes(message.room_id))}
+
         return crossCompanySavedRowAdmitted({
           companyId: message.companyId, room: roomsById.get(message.room_id), readAt, now: admissionNow
         })
@@ -3282,6 +3289,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
 
   // The two default sections, drawn alone (before channel admission) or as categories of the person's sidebar.
   type SidebarCategorized = Parameters<typeof ChannelSections>[0]['categorized']
+
   const channelSectionsFor = (categorized?: SidebarCategorized) => (
     <ChannelSections
       abilities={abilities}
@@ -3302,6 +3310,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       views={channelViews ?? []}
     />
   )
+
   const conversationSectionsFor = (categorized?: SidebarCategorized) => (
     <>
       <ConversationSections
@@ -3345,9 +3354,11 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       )}
     </>
   )
+
   // Categories (Mattermost's custom sidebar) once channel admission is on; before it, the same keyed list
   // with only the default sections, so nothing remounts (and no click is lost) when the directory arrives.
   const categoriesOn = Boolean(channelsMode && visibleSnapshot)
+
   const legacyChannels = listedCompanies?.length === 0 ? null : (
     // No company yet: the page offers to make one; an empty Channels heading would say nothing.
     <div data-matrix-company-channels>
@@ -3407,6 +3418,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       </TeamSpaceSidebarSection>
     </div>
   )
+
   const sidebarSections = categories.layout.map(section => {
     const chrome = categories.sectionChrome(section)
     const categorized = categoriesOn ? { section: chrome, row: categories.rowFor } : undefined
@@ -3444,7 +3456,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
   })
 
   return (
-    <section aria-label={copy.title} className="relative flex min-h-0 flex-1 overflow-hidden" data-matrix-company-workspace>
+    <section aria-label={copy.title} className="relative flex min-h-0 flex-1 overflow-hidden" data-matrix-company-workspace {...ATUM_RIGHT_HOST}>
       <PrivateCosAutoJoin
         accountKey={accountKey}
         activeMember={Boolean(selectedCompanyId && visibleSnapshot && selectedCompany && selfRow?.state === 'active')}
@@ -4085,7 +4097,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
       )}
 
       {searchPane && messageSearchReady && visibleSnapshot && (
-        <aside aria-label={copy.searchMessages} className={TEAM_SPACE_DETAIL_PANE_CLASS} data-matrix-company-search-pane>
+        <aside aria-label={copy.searchMessages} className={TEAM_SPACE_DETAIL_PANE_CLASS} data-matrix-company-search-pane {...ATUM_RIGHT_CARD}>
           <header className="flex h-(--atum-l-header) shrink-0 items-center gap-3 border-b border-(--atum-panel-line) px-5">
             <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-(--atum-ink)">{revampCopy.search}</h2>
             <Button onClick={() => setSearchPane(undefined)} size="sm" variant="text">{copy.close}</Button>
@@ -4121,6 +4133,7 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
           aria-label={teamCopy.channelMembersTitle}
           className={TEAM_SPACE_DETAIL_PANE_CLASS}
           data-matrix-company-members-panel
+          {...ATUM_RIGHT_CARD}
         >
           <header className="flex h-(--atum-l-header) shrink-0 items-center gap-3 border-b border-(--atum-panel-line) px-5">
             <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-(--atum-ink)">{teamCopy.channelMembersTitle}</h2>

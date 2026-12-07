@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { ATUM_RIGHT_CARD } from '@/app/atum/panel-layout'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Loader } from '@/components/ui/loader'
@@ -201,8 +202,9 @@ export function CompanyProjectBrief({
   return (
     <aside
       aria-label={copy.projectBrief}
-      className="absolute inset-y-0 end-0 z-20 flex w-[min(30rem,100%)] flex-col border-s border-(--atum-panel-line) bg-(--atum-main-bg) shadow-nous"
+      className="absolute inset-y-0 end-0 z-20 flex flex-col"
       data-company-project-brief
+      {...ATUM_RIGHT_CARD}
     >
       <header className="flex h-(--atum-l-header) shrink-0 items-center justify-between gap-3 border-b border-(--atum-panel-line) px-5">
         <h2 className="text-sm font-semibold text-(--atum-ink)">{copy.projectBrief}</h2>

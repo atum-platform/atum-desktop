@@ -31,6 +31,7 @@ import {
 import { AppCatalogAvatar } from '@/app/atum/app-catalog-presentation'
 import { AtumAssistantAvatar } from '@/app/atum/assistant-avatar'
 import { AtumChatTranscript } from '@/app/atum/chat-transcript'
+import { ATUM_RIGHT_CARD, ATUM_RIGHT_CARD_RESERVE, ATUM_RIGHT_CARD_RESERVE_END } from '@/app/atum/panel-layout'
 import { AtumShellFrame } from '@/app/atum/shell-frame'
 import {
   AtumMainHeaderSurface,
@@ -2530,6 +2531,7 @@ function MatrixComposer({
     scheduleAttemptsFor.current = scheduledPosts.schedule
     scheduleAttemptsRef.current = scheduleAttempts(scheduledPosts.schedule, undefined, scheduleAccountKey)
   }
+
   const scheduleCompanyId = room.companyChannel?.companyId ?? room.companyConversation?.companyId
   // The company's private Chief of Staff chat: an ordinary company-room send that names the Chief of Staff
   // (the SDK adds its mention), never the person's own assistant's path.
@@ -3146,11 +3148,14 @@ function MatrixComposer({
 
   const recipientApp = snapshot.apps?.apps.find(app => app.app_id === recipient)
   const recipientBot = recipientApp?.bot ?? null
+
   const directIntakeApp = !threadRootId && room.direct
     ? snapshot.apps?.apps.find(app => app.app_id === directBotId && app.intake_profile !== undefined)
     : undefined
+
   const setupScope = JSON.stringify([snapshot.identity?.userId, snapshot.identity?.deviceId, room.id,
     recipientApp?.app_version_id, recipientApp?.intake_profile])
+
   const setupReady = botSetupReady?.appId === recipient && botSetupReady.scope === setupScope && botSetupReady.ready
   const recipientBotParticipant = botRecipients.find(app => app.appId === recipient)
 
@@ -3170,6 +3175,7 @@ function MatrixComposer({
   const onBotSetupReady = useCallback(
     (ready: boolean) => setBotSetupReady({ appId: recipient, scope: setupScope, ready }), [recipient, setupScope]
   )
+
   const recipientRoom = useRef('')
   const recipientViewer = snapshot.identity?.userId ?? ''
   const recipientRoomId = room.id
@@ -3565,6 +3571,7 @@ function MatrixComposer({
         const confirmation = {
           body, broadcast: matrixBroadcastConfirmationKind(broadcast), audience: broadcastAudience.length, attachments, reply, resolve, task
         }
+
         roomMentionConfirmationRef.current = confirmation
         setRoomMentionConfirmation(confirmation)
       })
@@ -4603,6 +4610,7 @@ function MatrixComposer({
                   {teamSpaceBox && scheduledPosts && scheduleCompanyId && !mode && !hasStaged && (
                     <ScheduleSendMenu disabled={disabled || paused || sending || !draftText.trim()} onSchedule={async at => {
                       const body = draftText.trim()
+
                       // One attempt per message, kept across view changes: a retry after a lost answer resends the
                       // original request with its request ID, so the Shell replays it rather than posting twice.
                       const result = await scheduleAttemptsRef.current!.run({
@@ -5195,6 +5203,7 @@ function resolveMatrixTypingParticipants({
   const appBotsByUserId = new Map(
     (snapshot.apps?.apps ?? []).flatMap(app => (app.bot ? [[app.bot.user_id, app] as const] : []))
   )
+
   const agentsByUserId = new Map((snapshot.agents ?? []).map(agent => [agent.userId, agent] as const))
   const membersByUserId = new Map((snapshot.members ?? []).map(member => [member.userId, member] as const))
 
@@ -5359,6 +5368,7 @@ function MatrixThreadDetail({
   }, [admitted, companyNow, companyPresentation, companyTurns, root])
 
   const threadTypingUserIds: string[] = []
+
   const addThreadTypingUser = (userId: string | undefined) => {
     if (userId && !threadTypingUserIds.includes(userId)) {
       threadTypingUserIds.push(userId)
@@ -5700,8 +5710,10 @@ function MatrixThreadPanel({
   return (
     <aside
       aria-label={copy.threads}
-      className={`absolute inset-y-0 right-0 z-30 flex flex-col border-l border-(--atum-line) bg-(--atum-main-bg,var(--atum-card)) ${compact ? 'w-full shadow-xl' : 'w-[26rem]'}`}
+      className={`absolute inset-y-0 right-0 z-30 flex flex-col ${compact ? 'w-full border-l border-(--atum-line) bg-(--atum-main-bg,var(--atum-card)) shadow-xl' : ''}`}
       data-matrix-thread-panel
+      // Beside the chat it is the standard right card (styles.css, "Standard panel layout"); at phone width it is the view.
+      {...(compact ? {} : ATUM_RIGHT_CARD)}
     >
       <div className="flex min-h-0 flex-1 flex-col">
         {view.rootId ? (
@@ -6461,6 +6473,7 @@ function Conversation({
   // The first run: the assistant's generated greeting sits inside the welcome card (with Connections under it), not in the
   // transcript, until the person writes.
   const greetingReplyId = snapshot.firstRunGreetingReplyId
+
   const dialogueMessages = messages.filter(({ metadata: { custom } }) =>
     !('matrix' in custom && custom.matrix) || isFirstRunDialogueMessage(custom.matrix)
   )
@@ -6570,6 +6583,7 @@ function Conversation({
   const assistantName = conversationAgent
     ? matrixRosterAgentName(conversationAgent, t.matrixShell.assistantName)
     : t.matrixShell.assistantName
+
   const firstRunCard = (firstRunHere || firstRunSkippedHere) && (
     <MatrixFirstRunCard
       assistantName={assistantName}
@@ -6582,6 +6596,7 @@ function Conversation({
       snapshot={snapshot}
     />
   )
+
   const firstRunTrackingHere = Boolean(
     firstRunHere ||
     (defaultAssistantChat &&
@@ -6643,6 +6658,7 @@ function Conversation({
   // assistant or bound company agent turn, reusing catalog bot names and matrixTypingPersonName
   // so opaque/federated Matrix IDs never leak.
   const typingUserIds: string[] = []
+
   const addTypingUser = (userId: string | undefined) => {
     if (userId && !typingUserIds.includes(userId)) {
       typingUserIds.push(userId)
@@ -6698,14 +6714,14 @@ function Conversation({
 
   return (
     <div
-      className={`relative flex min-h-0 flex-1 flex-col ${sidePanelOpen && !compact ? 'pe-[26rem]' : ''}`}
+      className={`relative flex min-h-0 flex-1 flex-col ${sidePanelOpen && !compact ? ATUM_RIGHT_CARD_RESERVE : ''}`}
       data-pet-stage
       // Team Space's Slack layout (team-space/slack-layout.css): flat runs, edge to edge.
       data-team-space-layout={companyChannel || companyConversation || undefined}
     >
       {forwarding.dialog}
       {/* The chat column's drop frame: beside an open side panel it covers the chat only. */}
-      <ComposerDropOverlay active={chatDrop.active} className={sidePanelOpen && !compact ? 'end-[26rem]' : undefined} />
+      <ComposerDropOverlay active={chatDrop.active} className={sidePanelOpen && !compact ? ATUM_RIGHT_CARD_RESERVE_END : undefined} />
       {/* At phone width the thread is the content view. Keep the covered channel out of
           keyboard and screen-reader navigation without changing the desktop split view. The drop zone sits here
           (events bubble through `display: contents`), so a drop on the thread panel stays the thread's. */}
@@ -6923,7 +6939,7 @@ function Conversation({
         </AssistantRuntimeProvider>
         {/* Everything under the transcript floats over the column's foot: the transcript scrolls behind the
           composer's glass, and the dock reports its height so the last message clears it. */}
-        <ComposerDock className={sidePanelOpen && !compact ? 'end-[26rem]' : undefined}>
+        <ComposerDock className={sidePanelOpen && !compact ? ATUM_RIGHT_CARD_RESERVE_END : undefined}>
           {/* The assistant's questions and approvals wait here, above the box the person is
             looking at, in the transcript's column (launch night). */}
           {!companyChannel && !companyConversation && !notesSelfKnownRoom && (
@@ -7691,6 +7707,7 @@ function MatrixRoster({
       // A chat holding unread messages comes first: that is where the nudge points. Before
       // the one-conversation feature is enabled, preserve the existing fresh-chat behaviour.
       const preferred = agentRooms.find(room => room.id === preferredRoomId)?.id
+
       const signupRoom = !fresh && agent?.isDefault && !connectsHere
         ? matrixManagedFirstRunRoom(snapshot)
         : undefined
@@ -8439,12 +8456,14 @@ function MatrixAccountView({
   const inviteJoinRequest = useStore($matrixInviteJoinRequest)
   const pendingCompanyInvites = usePendingCompanyInvites(snapshot)
   const readyAccountKey = snapshot.state === 'ready' && snapshot.identity ? teamSpaceAccountKey(snapshot.identity) : undefined
+
   // An opened join link may be a person's "join Atum" invitation (contact-invites.ts): it is
   // offered there first, and opens the chat with whoever invited this person. Team Space waits.
   const contactInvite = useContactInviteAccept({
     bridge: window.atumMatrix?.aliases,
     onAccepted: (inviter, roomId) => {
       const request = $matrixInviteJoinRequest.get()
+
       if (request) {clearMatrixInviteJoinRequest(request)}
       setSettingsOpen(false)
       setDriveActive(false)
@@ -8456,6 +8475,7 @@ function MatrixAccountView({
     request: inviteJoinRequest,
     snapshot
   })
+
   const teamInviteJoinRequest = contactInvite === 'settled' ? inviteJoinRequest : null
   useEffect(() => {
     if (!messageLinkRequest && !teamInviteJoinRequest) {return}
@@ -9222,10 +9242,13 @@ function MatrixAccountView({
   const screenTransport = agentScreenTransport()
   const screenActivity = room && deskEligible ? roomAgentActivity(snapshot, room.id) : undefined
   const screenOwner = snapshot.identity
+
   const screenScope = room && screenAgent && screenOwner
     ? JSON.stringify([screenOwner.userId, screenOwner.deviceId, room.id, screenAgent.principal])
     : undefined
+
   const screenWorkingLine = screenAgent && matrixWorkingLine(snapshot.messages, new Set([screenAgent.userId]), screenAgent.userId)
+
   const screenWorking = room && screenAgent && matrixAgentTyping({
     roomId: room.id,
     agentId: screenAgent.userId,
@@ -9233,10 +9256,13 @@ function MatrixAccountView({
     turns: snapshot.localTurns,
     running: screenActivity?.state === 'running'
   })
+
   const screenBusy = Boolean(screenWorking || screenWorkingLine)
+
   const screenExchange = screenBusy
     ? snapshot.messages.findLast(message => message.own && !message.redacted && !message.pending && !message.failed)?.id
     : undefined
+
   const screenRun = screenBusy ? screenActivity?.invocationId ?? screenExchange ?? 'busy' : undefined
   const screenStatus = useAgentScreenStatus(screenTransport, screenScope, room?.id, screenAgent?.principal, screenRun)
   const screenShown = screenStatus.available
@@ -9252,8 +9278,10 @@ function MatrixAccountView({
   useEffect(() => {
     if (!screenScope) {return}
     const lastOpened = screenOpened.current.get(screenScope)
+
     if (!screenRun) {
       if (lastOpened === 'busy') {screenOpened.current.delete(screenScope)}
+
       return
     }
 
