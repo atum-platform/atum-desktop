@@ -42,11 +42,17 @@ export function AtumMainHeaderSurface({
         {leadsRow && <div className="flex shrink-0 items-center">{windowControls}</div>}
         <div className="flex min-w-0 flex-1 items-center justify-start">
           {children}
-          {/* A page's status beside its name (Drive: "Up to date"). */}
-          <div className="ms-2 flex min-w-0 items-center empty:hidden" data-atum-page-status />
+          {/* A page's status beside its name (Drive: "Up to date"). It gives way before the name
+              (shrink-[4]) and never pushes under the controls. */}
+          <div className="ms-2 flex min-w-0 shrink-[4] items-center empty:hidden" data-atum-page-status />
         </div>
       </TipSide>
-      <div className="flex min-w-0 items-center justify-end gap-0.5 [-webkit-app-region:no-drag]">
+      {/* The controls keep their width (REQ-DRIVE-HEADER-OVERFLOW-01): a shrinkable, end-justified
+          group spilled its fixed-width buttons leftward over the page's status. */}
+      <div
+        className="flex shrink-0 items-center justify-end gap-0.5 [-webkit-app-region:no-drag]"
+        data-atum-main-header-end
+      >
         {/* A page's own title-bar controls (the Store's balance) mount here (Atum Kit: the title
             bar belongs to the page). */}
         <div className="flex items-center empty:hidden" data-atum-page-actions />

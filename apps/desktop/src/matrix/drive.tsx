@@ -355,7 +355,7 @@ export function MatrixDriveTitle() {
   const header = useStore($matrixDriveHeader)
 
   return (
-    <h1 className="truncate [font:var(--ak-t-headline)] text-(--ak-ink)" data-matrix-drive-nav>
+    <h1 className="min-w-0 truncate [font:var(--ak-t-headline)] text-(--ak-ink)" data-matrix-drive-nav>
       {header?.title ?? copy.title}
     </h1>
   )
@@ -564,7 +564,7 @@ function DriveAbout({
 }
 
 function DriveStatusMark({ copy, view }: { copy: DriveCopy; view: MatrixDriveView }) {
-  const mark = 'size-5 text-(--atum-ink-soft)'
+  const mark = 'size-5 shrink-0 text-(--atum-ink-soft)'
 
   if (view.factsStale && (view.state === 'ready' || view.state === 'syncing')) {
     return <Cloud aria-hidden className={mark} strokeWidth={1.6} />
@@ -574,10 +574,10 @@ function DriveStatusMark({ copy, view }: { copy: DriveCopy; view: MatrixDriveVie
     case 'authorizing':
 
     case 'connecting':
-      return <Loader className="size-5" label={copy.status[view.state]} size="sm" />
+      return <Loader className="size-5 shrink-0" label={copy.status[view.state]} size="sm" />
 
     case 'syncing':
-      return <Loader className="size-5" label={copy.status.syncing} size="sm" />
+      return <Loader className="size-5 shrink-0" label={copy.status.syncing} size="sm" />
 
     case 'offline':
 
@@ -1261,13 +1261,22 @@ export function MatrixDrive({
 
   const driveStatus = (
     <>
-      <p className="flex items-center gap-(--ak-s1) [font:var(--ak-t-callout)] text-(--ak-ink-3)" role="status">
+      {/* One line, always (REQ-DRIVE-HEADER-OVERFLOW-01): the words truncate with their full text on
+          hover instead of wrapping word-by-word out of the title bar. */}
+      <p
+        className="flex min-w-0 items-center gap-(--ak-s1) whitespace-nowrap [font:var(--ak-t-callout)] text-(--ak-ink-3)"
+        data-matrix-drive-sync-status
+        role="status"
+      >
         <DriveStatusMark copy={copy} view={view} />
-        <span>{statusLine}</span>
+        <span className="min-w-0 truncate" title={statusLine}>
+          {statusLine}
+        </span>
       </p>
       <MatrixDriveSkippedNote busy={busy} locale={locale} onReveal={() => void run(() => bridge.reveal())} view={view} />
       {inlineRecovery.map(({ label, action }, index) => (
         <Button
+          className="shrink-0"
           disabled={busy}
           key={`${action}:${index}`}
           onClick={() => perform(action)}
@@ -1377,7 +1386,7 @@ export function MatrixDrive({
       {titleBar ? (
         <>
           {createPortal(
-            <div className="flex min-w-0 items-center gap-(--ak-s3)" data-matrix-drive-status>
+            <div className="flex min-w-0 items-center gap-(--ak-s3) whitespace-nowrap" data-matrix-drive-status>
               {driveStatus}
             </div>,
             titleBar.status
@@ -1389,7 +1398,7 @@ export function MatrixDrive({
           className="flex items-center justify-between gap-(--ak-s4) border-b border-(--ak-line) px-(--ak-s6) py-(--ak-s3)"
           data-matrix-drive-titlebar
         >
-          <div className="flex min-w-0 items-center gap-(--ak-s3)">
+          <div className="flex min-w-0 items-center gap-(--ak-s3) whitespace-nowrap" data-matrix-drive-status>
             <MatrixDriveTitle />
             {driveStatus}
           </div>

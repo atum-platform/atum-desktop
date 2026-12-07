@@ -203,8 +203,9 @@ export function MatrixDriveSkippedNote({ view, locale, busy, onReveal }: MatrixD
     <Popover>
       <PopoverTrigger asChild>
         <button
-          className="shrink-0 truncate rounded-(--ak-r-xs) [font:var(--ak-t-caption)] text-(--ak-ink-3) hover:text-(--ak-ink-2) hover:underline focus-visible:outline-2 focus-visible:outline-(--ak-focus)"
+          className="min-w-0 shrink-[3] truncate whitespace-nowrap rounded-(--ak-r-xs) [font:var(--ak-t-caption)] text-(--ak-ink-3) hover:text-(--ak-ink-2) hover:underline focus-visible:outline-2 focus-visible:outline-(--ak-focus)"
           data-matrix-drive-skipped={count}
+          title={label}
           type="button"
         >
           {label}

@@ -8954,7 +8954,10 @@ body:has(.atum-shell) :is(.atum-assistant-card, [data-assistant-card-about-edito
   /* Not a size container here (chat-search.css): a page with a status has no chat search, and
      containment would give the name no width of its own. */
   container-type: normal;
-  flex: none;
+  /* Sized to its words, yet able to truncate a very long folder name rather than overflow the row
+     under the controls (REQ-DRIVE-HEADER-OVERFLOW-01). The status beside it gives way first. */
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 /* A group's face in the roster (Atum Kit `.ak-group-avatar`, FlowChat): two round faces, the
