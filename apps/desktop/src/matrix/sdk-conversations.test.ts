@@ -6575,3 +6575,87 @@ it('invalidates a previously persisted edit preview in IndexedDB when redaction 
     await afterRestartDisk?.close()
   }
 })
+
+it('scrubs an older persisted IndexedDB preview and persists the redaction ID when a newer deferred in-memory preview is pending (R5 P1)', async () => {
+  const storage = new IDBFactory()
+  const roomId = '!r5-older-durable-redacted:test'
+  const verdict = deferred<boolean>()
+
+  // Seed Event A in IndexedDB as a persisted plain preview from a prior session.
+  const seed = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'R5_P1' })
+  await seed?.write(roomId, {
+    encrypted: false,
+    redactions: [],
+    summary: {
+      rootId: '$event-a',
+      senderId: bob,
+      preview: { kind: 'text', own: false, text: 'Older persisted Event A secret', sender: 'Bob', at: 1000 }
+    }
+  })
+  await seed?.close()
+
+  // Restart SDK with pending encryption verdict so Event B advances in-memory preview ONLY (deferred from disk).
+  const f = await fixture(undefined, alice, 'R5_P1', false, undefined, {
+    storage,
+    prepare: async client => {
+      Object.assign(client.getCrypto()!, {
+        isEncryptionEnabledInRoom: (id: string) => (id === roomId ? verdict.promise : Promise.resolve(false))
+      })
+
+      const target = previewAssistant(client, roomId)
+      client.reEmitter.reEmit(target, [RoomEvent.Timeline, RoomEvent.TimelineReset, RoomEvent.Redaction])
+      await target.addLiveEvents([
+        new MatrixEvent(previewEvent(roomId, '$event-b', 2000, 'Newer deferred Event B'))
+      ], { addToState: true })
+    }
+  })
+  vi.spyOn(f.client, 'createMessagesRequest').mockReturnValue(new Promise(() => {}))
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  expect(f.latest().rooms.find(r => r.id === roomId)?.preview).toMatchObject({
+    kind: 'text',
+    text: 'Newer deferred Event B',
+    at: 2000
+  })
+
+  // Confirm IndexedDB STILL holds Event A before the redaction arrives.
+  const midDisk = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'R5_P1' })
+  try {
+    expect(midDisk?.records.get(roomId)?.summary?.preview.text).toBe('Older persisted Event A secret')
+  } finally {
+    await midDisk?.close()
+  }
+
+  // Redact Event A during a client.getRoom() lookup miss while in-memory preview holds Event B!
+  const realGetRoom = f.client.getRoom.bind(f.client)
+  const getRoomSpy = vi.spyOn(f.client, 'getRoom').mockImplementation(id => (id === roomId ? null : realGetRoom(id)))
+
+  try {
+    f.client.emit(
+      ClientEvent.Event,
+      new MatrixEvent({
+        type: EventType.RoomRedaction,
+        event_id: '$r5-redact-a',
+        room_id: roomId,
+        sender: bob,
+        origin_server_ts: 2100,
+        redacts: '$event-a',
+        content: {}
+      })
+    )
+  } finally {
+    getRoomSpy.mockRestore()
+  }
+
+  // Stop the SDK (restart) and verify Event A text is completely gone from IndexedDB and $event-a is recorded in redactions!
+  await f.sdk.stop()
+  const afterRestartDisk = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'R5_P1' })
+  try {
+    const record = afterRestartDisk?.records.get(roomId)
+    expect(record?.summary).toBeUndefined()
+    expect(record?.redactions).toContain('$event-a')
+    expect(JSON.stringify(record)).not.toContain('Older persisted Event A secret')
+  } finally {
+    await afterRestartDisk?.close()
+  }
+})

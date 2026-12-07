@@ -941,7 +941,7 @@ export async function startMatrixSdk(
     | undefined
   let previewStore: Awaited<ReturnType<typeof openPreviewSummaries>>
   const rememberedPreviews = new Map<string, RoomPreviewRecord>()
-  const durablePreviewRooms = new Set<string>()
+  const durablePreviews = new Map<string, RoomPreviewRecord>()
   const unpersistedPreviews = new Set<string>()
   const departedRoomIds = new Set<string>()
   const previewDirectRooms = new WeakMap<Room, boolean>()
@@ -1215,6 +1215,17 @@ export async function startMatrixSdk(
     return known === true
   }
 
+  function writeDurablePreview(roomId: string, record?: RoomPreviewRecord) {
+    if (record) {
+      durablePreviews.set(roomId, record)
+    } else {
+      durablePreviews.delete(roomId)
+    }
+    void previewStore?.write(roomId, record).catch(() => {
+      console.warn('[Matrix] Room preview storage write failed')
+    })
+  }
+
   function rememberPreview(
     roomId: string,
     record?: RoomPreviewRecord,
@@ -1252,7 +1263,7 @@ export async function startMatrixSdk(
 
     if (!canPersist) {
       unpersistedPreviews.add(roomId)
-      if (invalidateDurableOnDefer && durablePreviewRooms.has(roomId)) {
+      if (invalidateDurableOnDefer && durablePreviews.has(roomId)) {
         // A redaction invalidated an already-persisted preview while we cannot safely write
         // plaintext to IndexedDB (e.g. room lookup miss or unsettled encryption verdict).
         // Scrub the durable summary on disk immediately so redacted text can never reappear
@@ -1260,27 +1271,13 @@ export async function startMatrixSdk(
         const durableInvalidation = effective?.redactions.length
           ? { encrypted: Boolean(effective.encrypted), redactions: effective.redactions, summary: undefined }
           : undefined
-        if (durableInvalidation) {
-          durablePreviewRooms.add(roomId)
-        } else {
-          durablePreviewRooms.delete(roomId)
-        }
-        void previewStore?.write(roomId, durableInvalidation).catch(() => {
-          console.warn('[Matrix] Room preview storage write failed')
-        })
+        writeDurablePreview(roomId, durableInvalidation)
       }
       return
     }
 
     unpersistedPreviews.delete(roomId)
-    if (effective) {
-      durablePreviewRooms.add(roomId)
-    } else {
-      durablePreviewRooms.delete(roomId)
-    }
-    void previewStore?.write(roomId, effective).catch(() => {
-      console.warn('[Matrix] Room preview storage write failed')
-    })
+    writeDurablePreview(roomId, effective)
   }
 
   function retireRoomPreview(room: Room) {
@@ -2489,6 +2486,51 @@ export async function startMatrixSdk(
         summary: invalidatedPreview(summary, redacted, transient)
       }
       rememberPreview(targetRoomId, becameEncrypted ? scrubPreviewRecord(nextRecord) : nextRecord, true, targetRoom, true)
+    } else if (targetRoomId && saved && !saved.redactions.includes(redacted)) {
+      rememberedPreviews.set(targetRoomId, {
+        ...saved,
+        redactions: [...saved.redactions, redacted].slice(-32)
+      })
+    }
+
+    // Even when memory moved ahead to a newer deferred preview (so `evicted` above was false),
+    // always reconcile the durable IndexedDB record for `targetRoomId` so an older persisted
+    // preview matching `redacted` (or unconfirmed under a lookup miss / pending verdict) can
+    // never survive a restart.
+    const durable = targetRoomId ? durablePreviews.get(targetRoomId) : undefined
+    if (targetRoomId && durable) {
+      const durableSummary = durable.summary
+      const durableMatchesRedacted = Boolean(
+        durableSummary && (durableSummary.rootId === redacted || durableSummary.replacementId === redacted)
+      )
+      const nextRedactions = [...new Set([...durable.redactions, redacted])].slice(-32)
+      const needsRedactionWrite = nextRedactions.length !== durable.redactions.length
+      if (durableMatchesRedacted) {
+        const durableEncrypted = Boolean(durable.encrypted || isRoomEncryptedNow(targetRoomId, targetRoom))
+        const canKeepPlain = !durableEncrypted && isRoomConfirmedPlain(targetRoomId, targetRoom)
+        const nextDurableSummary =
+          canKeepPlain && durableSummary
+            ? invalidatedPreview(
+                durableSummary,
+                redacted,
+                redaction.getSender() === durableSummary.senderId &&
+                  redaction.getContent()?.reason === MATRIX_TRANSIENT_REDACTION_REASON
+              )
+            : undefined
+        writeDurablePreview(targetRoomId, {
+          encrypted: durableEncrypted,
+          redactions: nextRedactions,
+          summary: nextDurableSummary
+        })
+      } else if (needsRedactionWrite) {
+        const durableEncrypted = Boolean(durable.encrypted || isRoomEncryptedNow(targetRoomId, targetRoom))
+        const keepSummary = durableEncrypted || isRoomConfirmedPlain(targetRoomId, targetRoom)
+        writeDurablePreview(targetRoomId, {
+          encrypted: durableEncrypted,
+          redactions: nextRedactions,
+          summary: keepSummary ? durableSummary : undefined
+        })
+      }
     }
 
     if (
@@ -2733,7 +2775,7 @@ export async function startMatrixSdk(
   if (!appBotMode) {
     previewStore = await openPreviewSummaries(indexedDB, configuration).catch(() => undefined)
     for (const [id, record] of previewStore?.records ?? []) {
-      durablePreviewRooms.add(id)
+      durablePreviews.set(id, record)
       const summary = record.summary
       rememberedPreviews.set(id, record.encrypted && summary && summary.preview.kind !== 'deleted'
         ? { ...record, summary: { ...summary, preview: { ...previewMetadata(summary.preview), kind: 'unreadable' } } }
@@ -7000,7 +7042,7 @@ export async function startMatrixSdk(
       previewBackfillInFlight.clear()
       emptyTimelineInFlightRooms.clear()
       rememberedPreviews.clear()
-      durablePreviewRooms.clear()
+      durablePreviews.clear()
       unpersistedPreviews.clear()
       departedRoomIds.clear()
       client.off(ClientEvent.Event, handleClientEvent)
