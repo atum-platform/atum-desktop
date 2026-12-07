@@ -5,7 +5,8 @@ import {
   MATRIX_REACTION_KEY_MAX,
   matrixAttachmentMsgtype,
   type MatrixMessage,
-  type MatrixReaction
+  type MatrixReaction,
+  sanitizeMatrixEventTransactionId
 } from '../../shared/matrix'
 import { isMatrixAgentStatusCode } from '../../shared/matrix-agent-status-copy'
 import { plainRoom } from '../../shared/matrix-assistant-room'
@@ -405,6 +406,17 @@ export function matrixReactions(
  * state (plain-room.ts `confirmedPlainRoom`, computed asynchronously and passed in). A plain media
  * URL shows as a file only with it; until it is known the room counts as encrypted.
  */
+function eventTransactionId(event: MatrixEvent, own: boolean): string | undefined {
+  if (!own) {
+    return undefined
+  }
+
+  return (
+    sanitizeMatrixEventTransactionId(event.getTxnId()) ??
+    sanitizeMatrixEventTransactionId(event.getUnsigned()?.transaction_id)
+  )
+}
+
 export function matrixMessage(
   event: MatrixEvent,
   ownUserId: string | null,
@@ -435,16 +447,20 @@ export function matrixMessage(
       return null
     }
 
+    const own = event.getSender() === ownUserId
+    const transactionId = eventTransactionId(event, own)
+
     return {
       id: event.getId() ?? '',
       sender: event.getSender() ?? '',
       body: '',
       timestamp: event.getTs(),
-      own: event.getSender() === ownUserId,
+      own,
       encrypted: event.isEncrypted(),
       decryptionFailed: false,
       pending: false,
       failed: false,
+      ...(transactionId ? { transactionId } : {}),
       attachment: false,
       redacted: true,
       ...(removedWorkingLine(event) ? { transientRemoved: true as const } : {})
@@ -545,6 +561,7 @@ export function matrixMessage(
   const id = event.getId() ?? ''
   const reactions = id.startsWith('$') ? matrixReactions(room, id, ownUserId, ignored) : undefined
   const own = event.getSender() === ownUserId
+  const transactionId = eventTransactionId(event, own)
   const cloud = record(content['io.atum.result'])
 
   const cloudStatus =
@@ -612,6 +629,7 @@ export function matrixMessage(
     failed: event.status === 'not_sent',
     // Sent: the server has it (its own event ID) and nothing about it is still in flight.
     ...(own && event.status === null && id.startsWith('$') ? { sent: true as const } : {}),
+    ...(transactionId ? { transactionId } : {}),
     // Keep the ordinary file projection too. The renderer prefers an authenticated bot-api
     // photo, but can fall back to this card when catalog/device authorization is unavailable.
     attachment: file,
