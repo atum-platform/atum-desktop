@@ -14,16 +14,28 @@ import type * as Agents from './agents'
  * section never has to ask: for which assistant?
  */
 
-const adoptPetFor = vi.fn()
+const adoptWorkPet = vi.fn()
 const loadPetGallery = vi.fn()
 const loadPetThumb = vi.fn()
+const runStorePurchase = vi.fn()
+const recoverStorePurchase = vi.fn()
 
 vi.mock('@/store/pet-gallery', async importOriginal => ({
   ...(await importOriginal<typeof PetGallery>()),
-  adoptPetFor,
+  adoptWorkPet,
   loadPetGallery,
   loadPetThumb
 }))
+
+const accountScopeId = atom<string | null>(null)
+
+vi.mock('@/store/atum-messaging', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return { ...actual, $atumAccountScopeId: accountScopeId }
+})
+
+vi.mock('@/store/atum-store-purchase', () => ({ recoverStorePurchase, runStorePurchase }))
 
 const agents = [
   { avatar: '', avatarUrl: null, description: '', id: 'default', identityId: '', isDefault: true, isManaged: true, lifecycleRevision: 0, pinned: false, title: '' },
@@ -99,7 +111,9 @@ beforeEach(() => {
   $petGalleryStatus.set('ready')
   $petGallery.set(structuredClone(GALLERY))
   clearAtumStoreCatalog()
-  adoptPetFor.mockReset().mockResolvedValue(true)
+  adoptWorkPet.mockReset().mockResolvedValue(true)
+  runStorePurchase.mockReset().mockResolvedValue({ kind: 'completed' })
+  recoverStorePurchase.mockReset().mockResolvedValue({ kind: 'failed' })
   loadPetGallery.mockReset().mockResolvedValue(undefined)
   loadPetThumb.mockReset().mockResolvedValue(null)
 })
@@ -124,8 +138,9 @@ describe('pets in Discover', () => {
     expect(container.querySelectorAll('[data-pet-row]')).toHaveLength(0)
   })
 
-  it('reads the price on the pill until somebody has the pet, then the verb — like a skill', () => {
-    $petInfoByAgent.set({ marketing: { displayName: 'Boba', enabled: true, slug: 'boba' } })
+  it('reads the price on the pill until it is active in Work, then the verb — like a skill', () => {
+    $petInfoByAgent.set({ default: { displayName: 'Boba', enabled: true, slug: 'boba' } })
+    syncActivePetViews()
     const { container } = renderSection()
 
     expect(container.querySelector('[data-featured-pet="nova"] [data-atum-adopt]')?.textContent).toBe('Free')
@@ -145,50 +160,29 @@ describe('pets in Discover', () => {
     expect(screen.queryByTestId('pet-store-page')).toBeNull()
   })
 
-  it('asks which assistant should have the pet, preselecting the one in front', async () => {
+  it('adopts directly for Work without opening an assistant chooser dialog', async () => {
     const { container } = renderSection()
-
-    fireEvent.click(container.querySelector('[data-featured-pet="boba"] [data-atum-adopt]')!)
-    const dialog = await screen.findByRole('dialog')
-
-    expect(dialog.textContent).toContain('Give Boba to…')
-    const radios = screen.getAllByRole('radio') as HTMLInputElement[]
-
-    expect(radios).toHaveLength(2)
-    expect(radios[0]!.checked).toBe(true)
-    expect(adoptPetFor).not.toHaveBeenCalled()
-  })
-
-  it('adopts for the chosen assistant, not the active one', async () => {
-    const { container } = renderSection()
-    fireEvent.click(container.querySelector('[data-featured-pet="boba"] [data-atum-adopt]')!)
-    await screen.findByRole('dialog')
-
-    fireEvent.click(screen.getAllByRole('radio')[1]!)
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Adopt', hidden: false }))
+      fireEvent.click(container.querySelector('[data-featured-pet="boba"] [data-atum-adopt]')!)
     })
 
-    await waitFor(() => expect(adoptPetFor).toHaveBeenCalledWith(expect.anything(), 'boba', 'marketing', expect.any(String)))
-    expect(screen.getByText('Now with Marketing.')).toBeTruthy()
-    // The confirm is gone; only Done remains.
-    expect(screen.queryByRole('button', { name: 'Adopt', hidden: false })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+    await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'boba', expect.any(String)))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(container.querySelector('[data-featured-pet="boba"] [data-atum-adopt]')?.textContent).toBe('Adopt')
   })
 
-  it('says so and stays open when adoption fails', async () => {
-    adoptPetFor.mockResolvedValue(false)
+  it('does not mark the pet active when Work adoption fails', async () => {
+    adoptWorkPet.mockResolvedValue(false)
     const { container } = renderSection()
-    fireEvent.click(container.querySelector('[data-featured-pet="gigi"] [data-atum-adopt]')!)
-    await screen.findByRole('dialog')
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Adopt', hidden: false }))
+      fireEvent.click(container.querySelector('[data-featured-pet="boba"] [data-atum-adopt]')!)
     })
 
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Could not adopt this pet.'))
-    expect(screen.getByRole('dialog')).toBeTruthy()
+    await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'boba', expect.any(String)))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(container.querySelector('[data-featured-pet="boba"] [data-atum-adopt]')?.textContent).toBe('Free')
   })
 
   it("lets the catalog's offer price its own rows while source class keeps the rest free", () => {
@@ -223,5 +217,35 @@ describe('pets in Discover', () => {
     // Bundled pets ship with the app: installed, not owned — no badge, ever.
     expect(container.querySelector('[data-featured-pet="gigi"] [data-atum-owned-badge]')).toBeNull()
     expect(container.querySelector('[data-featured-pet="boba"] [data-atum-owned-badge]')).toBeNull()
+  })
+
+  it('P1-6: runs purchase confirmation before binding a priced unowned pet to Work in Discover', async () => {
+    accountScopeId.set('account-a')
+    $atumStoreCatalog.set({
+      accountId: 'account-a',
+      catalog: catalogWithPet([catalogPet('nova', 'nova', 4000)]),
+      state: 'ready'
+    })
+    const { container } = renderSection()
+
+    fireEvent.click(container.querySelector('[data-featured-pet="nova"] [data-atum-adopt]')!)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.getAttribute('data-atum-work-pet-acquire')).toBe('true')
+    expect(dialog.querySelectorAll('[role="radio"]')).toHaveLength(0)
+    expect(adoptWorkPet).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.click(dialog.querySelector('[data-atum-store-buy]')!)
+    })
+    await waitFor(() =>
+      expect(runStorePurchase).toHaveBeenCalledWith({
+        accountId: 'account-a',
+        itemId: 'nova',
+        kind: 'pet',
+        offer: { id: '00000000-0000-4000-8000-a28c50c0e7e8', priceProtons: 4000, version: 1 }
+      })
+    )
+    await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'nova', expect.any(String)))
+    accountScopeId.set(null)
   })
 })

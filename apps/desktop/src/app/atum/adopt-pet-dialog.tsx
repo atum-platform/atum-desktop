@@ -9,10 +9,12 @@ import { useI18n } from '@/i18n'
 import { type AtumStoreOffer, storeCopy } from '@/lib/atum-store-items'
 import { Loader2 } from '@/lib/icons'
 import { $atumAccountScopeId } from '@/store/atum-messaging'
-import { $atumStoreCatalog } from '@/store/atum-store-catalog'
+import { $atumStoreCatalog, refreshAtumStoreCatalog } from '@/store/atum-store-catalog'
 import { recoverStorePurchase, runStorePurchase, type StorePurchaseOutcome } from '@/store/atum-store-purchase'
 import { $petInfoByAgent, petInfoFor, petProfile } from '@/store/pet'
-import { adoptPetFor, type StorePetRow } from '@/store/pet-gallery'
+import { adoptPetFor, adoptWorkPet, type StorePetRow } from '@/store/pet-gallery'
+
+import type { MatrixStoreResult } from '../../../shared/matrix-store'
 
 import { $atumAgents } from './agents'
 import { AtumAssistantAvatar } from './assistant-avatar'
@@ -323,6 +325,299 @@ export function AdoptPetDialog({
         </DialogFooter>
           </>
         )}
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** Whether acquiring this pet requires explicit paid offer confirmation before binding it to Work. */
+export function needsPetAcquisition(pet: StorePetRow): boolean {
+  return !pet.owned && Boolean(pet.storeItemId) && Boolean(pet.storeOffer && pet.storeOffer.priceProtons > 0)
+}
+
+/** Whether this unowned catalog pet has a zero-price offer that should acquire + bind in one click. */
+export function needsFreePetAcquisition(pet: StorePetRow): boolean {
+  return !pet.owned && Boolean(pet.storeItemId) && Boolean(pet.storeOffer && pet.storeOffer.priceProtons === 0)
+}
+
+function matrixStoreResultToOutcome(result: MatrixStoreResult | { outcome: 'uncertain' }): StorePurchaseOutcome {
+  switch (result.outcome) {
+    case 'purchased':
+      return { kind: 'completed' }
+
+    case 'already_owned':
+      return { kind: 'already_owned' }
+
+    case 'offer_changed':
+      return {
+        kind: 'offer_changed',
+        offer: {
+          id: result.offer.id,
+          version: result.offer.version,
+          priceProtons: Math.round(result.offer.priceMicroProtons / 1_000_000)
+        }
+      }
+
+    case 'refused':
+      if (result.code === 'insufficient_protons') {
+        return { kind: 'insufficient_protons' }
+      }
+
+      if (
+        result.code === 'offer_unavailable' ||
+        result.code === 'feature_unavailable' ||
+        result.code === 'unauthenticated' ||
+        result.code === 'rate_limited'
+      ) {
+        return { kind: 'unavailable' }
+      }
+
+      return { kind: 'failed' }
+
+    case 'uncertain':
+      return { kind: 'uncertain' }
+  }
+}
+
+/**
+ * Acquires a Store pet offer through whichever host Store bridge is active:
+ * - Matrix Desktop (`window.atumMatrix.store.purchase`), preferred on Matrix builds
+ * - Legacy `hermesDesktop.store` (`runStorePurchase`) fallback
+ */
+export async function acquireWorkPetOffer(
+  pet: Pick<StorePetRow, 'storeItemId'>,
+  offer: AtumStoreOffer,
+  accountId: string | null
+): Promise<StorePurchaseOutcome> {
+  const matrixStore = typeof window !== 'undefined' ? window.atumMatrix?.store : undefined
+
+  if (matrixStore?.purchase) {
+    try {
+      const result = await matrixStore.purchase({ offerId: offer.id, offerVersion: offer.version })
+      void refreshAtumStoreCatalog(true).catch(() => {
+        void matrixStore.refresh?.().catch(() => {})
+      })
+
+      return matrixStoreResultToOutcome(result)
+    } catch {
+      return { kind: 'uncertain' }
+    }
+  }
+
+  if (!pet.storeItemId || !accountId) {
+    return { kind: 'unavailable' }
+  }
+
+  return runStorePurchase({ accountId, itemId: pet.storeItemId, kind: 'pet', offer })
+}
+
+/**
+ * Owner-level Work pet acquisition dialog (no assistant chooser). Confirms the authoritative Store
+ * offer, mints the entitlement via `atumMatrix.store` (or legacy `runStorePurchase`), and binds the
+ * pet to Work via `adoptWorkPet` only after ownership is confirmed.
+ */
+export function WorkPetAcquireDialog({
+  initialOffer,
+  onAdopted,
+  onOpenChange,
+  pet
+}: {
+  initialOffer?: AtumStoreOffer | null
+  onAdopted?: (pet: StorePetRow) => void
+  onOpenChange: (open: boolean) => void
+  pet: StorePetRow | null
+}) {
+  const { locale, t } = useI18n()
+  const copy = t.atum.discover
+  const { requestGateway } = useGatewayRequest()
+  const accountId = useStore($atumAccountScopeId)
+  const storeView = useStore($atumStoreCatalog)
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [overrideOffer, setOverrideOffer] = useState<AtumStoreOffer | null>(null)
+  const [purchased, setPurchased] = useState(false)
+  const [purchaseBusy, setPurchaseBusy] = useState(false)
+  const [notice, setNotice] = useState<PurchaseNotice | null>(null)
+
+  useEffect(() => {
+    if (pet) {
+      setBusy(false)
+      setFailed(false)
+      setOverrideOffer(initialOffer ?? null)
+      setPurchased(false)
+      setPurchaseBusy(false)
+      setNotice(initialOffer ? 'changed' : null)
+    }
+  }, [initialOffer, pet?.slug, pet])
+
+  const hasMatrixStore = Boolean(typeof window !== 'undefined' && window.atumMatrix?.store?.purchase)
+  const canBuy = hasMatrixStore || Boolean(accountId)
+  const offer = overrideOffer ?? pet?.storeOffer ?? null
+  const entitled = Boolean(pet?.owned || purchased)
+  const availableProtons = storeView.catalog?.available_protons ?? null
+  const catalogItem = pet?.storeItemId ? storeView.catalog?.items.find(item => item.id === pet.storeItemId) : undefined
+  const offerDescription = catalogItem ? storeCopy(catalogItem.summary, locale) : null
+
+  const bindToWork = async () => {
+    if (!pet) {
+      return
+    }
+
+    setBusy(true)
+    setFailed(false)
+    const ok = await adoptWorkPet(requestGateway, pet.slug, copy.adoptFailed)
+    setBusy(false)
+
+    if (ok) {
+      onAdopted?.(pet)
+      onOpenChange(false)
+    } else {
+      setFailed(true)
+    }
+  }
+
+  const settle = (outcome: StorePurchaseOutcome) => {
+    switch (outcome.kind) {
+      case 'completed':
+
+      case 'already_owned':
+        setPurchased(true)
+        void bindToWork()
+
+        break
+
+      case 'offer_changed':
+        setOverrideOffer(outcome.offer)
+        setNotice('changed')
+
+        break
+
+      case 'insufficient_protons':
+        setNotice('insufficient')
+
+        break
+
+      case 'unavailable':
+        setNotice('unavailable')
+
+        break
+
+      case 'uncertain':
+        setNotice('uncertain')
+
+        break
+
+      case 'failed':
+        setNotice('failed')
+
+        break
+    }
+  }
+
+  const buy = async (targetOffer: AtumStoreOffer) => {
+    if (!pet?.storeItemId || !canBuy || purchaseBusy || busy) {
+      return
+    }
+
+    setPurchaseBusy(true)
+    setNotice(null)
+
+    const outcome = await acquireWorkPetOffer(pet, targetOffer, accountId)
+
+    setPurchaseBusy(false)
+    settle(outcome)
+  }
+
+  const recover = async () => {
+    if (!pet?.storeItemId || purchaseBusy || busy) {
+      return
+    }
+
+    const matrixStore = typeof window !== 'undefined' ? window.atumMatrix?.store : undefined
+
+    if (matrixStore?.refresh && offer) {
+      setPurchaseBusy(true)
+      setNotice(null)
+      const outcome = await acquireWorkPetOffer(pet, offer, accountId)
+      setPurchaseBusy(false)
+      settle(outcome)
+
+      return
+    }
+
+    if (!accountId) {
+      return
+    }
+
+    setPurchaseBusy(true)
+    setNotice(null)
+
+    const outcome = await recoverStorePurchase({ accountId, itemId: pet.storeItemId, kind: 'pet' })
+
+    setPurchaseBusy(false)
+    settle(outcome)
+  }
+
+  const purchaseNotice = notice && (
+    <NoticeBand className={notice === 'insufficient' ? 'mb-3' : 'mt-2'} role={notice === 'changed' ? 'status' : 'alert'}>
+      <span>
+        {notice === 'changed' ? copy.offerChanged
+          : notice === 'insufficient' ? copy.insufficientProtons
+          : notice === 'unavailable' ? copy.purchaseUnavailable
+          : notice === 'uncertain' ? copy.purchaseUncertain
+          : copy.purchaseFailed}
+      </span>
+      {notice === 'uncertain' && (
+        <button className="ml-2 underline underline-offset-2" data-atum-store-recover onClick={() => void recover()} type="button">
+          {copy.checkPurchase}
+        </button>
+      )}
+    </NoticeBand>
+  )
+
+  return (
+    <Dialog onOpenChange={onOpenChange} open={pet !== null}>
+      <DialogContent className="max-w-[27.5rem] border-(--atum-line) bg-(--atum-card) text-(--atum-ink)" data-atum-work-pet-acquire>
+        <DialogHeader>
+          <DialogTitle className="text-(--atum-ink)">{pet?.displayName ?? ''}</DialogTitle>
+          <DialogDescription className="text-(--atum-ink-muted)">{offerDescription ?? copy.petsIntro}</DialogDescription>
+        </DialogHeader>
+
+        {!entitled && offer ? (
+          <StoreOfferCard
+            availableProtons={availableProtons}
+            busy={purchaseBusy || busy}
+            description={offerDescription}
+            disabled={!canBuy}
+            offer={offer}
+            onBuy={() => void buy(offer)}
+            title={pet?.displayName ?? ''}
+          >
+            {purchaseNotice}
+          </StoreOfferCard>
+        ) : null}
+
+        {failed && entitled && (
+          <NoticeBand role="alert">
+            <span>{copy.adoptFailed} </span>
+            <button className="underline underline-offset-2" data-atum-owned-retry onClick={() => void bindToWork()} type="button">
+              {copy.ownedRetryInstall}
+            </button>
+          </NoticeBand>
+        )}
+        {failed && !entitled && <NoticeBand role="alert">{copy.adoptFailed}</NoticeBand>}
+        {entitled && purchaseNotice}
+
+        <DialogFooter>
+          <button
+            className="rounded-(--control-radius) px-4 py-2 text-(length:--atum-t-control) font-medium text-(--atum-ink-muted) hover:bg-(--atum-hover)"
+            disabled={purchaseBusy || busy}
+            onClick={() => onOpenChange(false)}
+            type="button"
+          >
+            {t.common.cancel}
+          </button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

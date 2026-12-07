@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 
 import type { AccountConnectionsView } from '../../../shared/account-connections'
+import type { AtumPetBinding } from '../../../shared/atum-account-preferences'
 import type { FirstRunLabels } from '../../../shared/first-run-labels'
 import type {
   MatrixWorkGuest,
@@ -14,6 +15,9 @@ import type {
   WorkAttentionSnapshot,
   WorkBandCommand,
   WorkBootstrapUpdatedEvent,
+  WorkPetCatalog,
+  WorkPetPublishInput,
+  WorkPetView,
   WorkSettingsPage,
   WorkSidebarSnapshot,
   WorkSurfaceModeSnapshot
@@ -84,6 +88,14 @@ export interface WorkSurfaceOptions {
   log?(line: string): void
   /** The owner's Work switch (§8.5): off runs the cutoff and stops the server, on lets it start again. */
   setWork?(on: boolean): Promise<void>
+  /** Owner-level Work pet (REQ-PETS-TO-WORK-01 D2). */
+  readPet?(): Promise<WorkPetView>
+  writePet?(revision: number, pet: AtumPetBinding): Promise<WorkPetView>
+  readPetCatalog?(): Promise<WorkPetCatalog>
+  publishGeneratedPet?(input: WorkPetPublishInput): Promise<WorkPetView>
+  beginPetVisit?(): Promise<void>
+  openPetOverlay?(): Promise<void>
+  notifyPetChanged?(): Promise<boolean>
 }
 
 /** A run must last this long before a crash resets the reconnect backoff (matches the sidecar). */
@@ -382,6 +394,46 @@ export class WorkSurface {
 
   async getSidebar() { return this.options.getSidebar?.() ?? null }
   async getAttention() { return this.options.getAttention?.() ?? null }
+
+  async readPet(): Promise<WorkPetView> {
+    if (!this.options.readPet) {throw new Error('matrix_pet_unavailable')}
+
+    return this.options.readPet()
+  }
+
+  async writePet(revision: number, pet: AtumPetBinding): Promise<WorkPetView> {
+    if (!this.options.writePet) {throw new Error('matrix_pet_unavailable')}
+
+    return this.options.writePet(revision, pet)
+  }
+
+  async readPetCatalog(): Promise<WorkPetCatalog> {
+    if (!this.options.readPetCatalog) {throw new Error('matrix_pet_unavailable')}
+
+    return this.options.readPetCatalog()
+  }
+
+  async publishGeneratedPet(input: WorkPetPublishInput): Promise<WorkPetView> {
+    if (!this.options.publishGeneratedPet) {throw new Error('matrix_pet_unavailable')}
+
+    return this.options.publishGeneratedPet(input)
+  }
+
+  async beginPetVisit(): Promise<void> {
+    if (!this.options.beginPetVisit) {throw new Error('matrix_pet_unavailable')}
+
+    return this.options.beginPetVisit()
+  }
+
+  async openPetOverlay(): Promise<void> {
+    if (!this.options.openPetOverlay) {throw new Error('matrix_pet_overlay_unavailable')}
+
+    return this.options.openPetOverlay()
+  }
+
+  async notifyPetChanged(): Promise<boolean> {
+    return (await this.options.notifyPetChanged?.()) ?? false
+  }
 
   async runCommand(command: WorkBandCommand): Promise<boolean> {
     return (await this.options.runCommand?.(command)) ?? false

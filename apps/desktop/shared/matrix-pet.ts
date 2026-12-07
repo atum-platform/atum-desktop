@@ -15,6 +15,12 @@ export const MATRIX_BUNDLED_PETS = ['gigi', 'cookie', 'bailey', 'mochi'] as cons
  * this scale (atum-platform 0171 `matrix_seed_default_pet`), the unsaved stand-in is
  * drawn at it, and a first pick from the picker saves it, so choosing never resizes. */
 export const MATRIX_PET_DEFAULT_SCALE = 1
+// Pet scale bounds — mirror `agent/pet/constants.py` (MIN_SCALE / MAX_SCALE) so
+// every slider and the server clamp to the same range without pulling legacy stores
+// into the Matrix renderer bundle.
+export const PET_SCALE_MIN = 0.1
+export const PET_SCALE_MAX = 3.0
+export const clampPetScale = (n: number) => Math.max(PET_SCALE_MIN, Math.min(PET_SCALE_MAX, n))
 export interface MatrixPetSnapshot {
   owner: string
   agent: string
@@ -227,12 +233,28 @@ function validUuid(value: unknown): value is string {
 export function parseMatrixPetCatalog(value: unknown, owner: string, agent: string): MatrixPetCatalog {
   const row = value as Record<string, unknown>
 
+  if (!row || typeof row !== 'object' || Array.isArray(row) || row.agent !== agent) {
+    throw new Error('matrix_pet_invalid')
+  }
+
+  return {
+    ...parseMatrixPetCatalogFields(row, owner),
+    agent
+  }
+}
+
+/** Shared owner-level catalog validator used by both legacy `/agents/{id}/pets` and `/work/pets`. */
+export function parseMatrixPetCatalogFields(
+  value: unknown,
+  owner: string
+): Omit<MatrixPetCatalog, 'agent'> {
+  const row = value as Record<string, unknown>
+
   if (
     !row ||
     typeof row !== 'object' ||
     Array.isArray(row) ||
     row.owner !== owner ||
-    row.agent !== agent ||
     !validTime(row.serverTime) ||
     !Array.isArray(row.items) ||
     row.items.length > 64 ||
@@ -347,7 +369,6 @@ export function parseMatrixPetCatalog(value: unknown, owner: string, agent: stri
   }
   return {
     owner,
-    agent,
     serverTime: row.serverTime,
     items,
     personal,

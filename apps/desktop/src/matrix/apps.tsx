@@ -20,6 +20,7 @@ import { openAppBotChat } from './app-bots/open'
 import { AppChat, AppGroupDialog, useAppChatActions } from './app-chat'
 import { useAppCopy } from './app-copy'
 import { appRoster } from './app-roster'
+import { WorkPetHatchDialog } from './pet/work-pet-hatch-dialog'
 import { $matrixRightPanel, setMatrixRightPanel } from './right-panel'
 import { SettingsLinkRow, SettingsRow } from './settings-row'
 import { discoverCopy } from './store/discover-copy'
@@ -465,6 +466,7 @@ export function MatrixApps({
             />
           )}
           </div>
+          <WorkPetHatchDialog bridge={window.atumMatrix?.pets} scope={snapshot.petScope} />
         </>
       )}
       {selected && (

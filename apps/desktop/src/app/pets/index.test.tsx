@@ -18,18 +18,30 @@ import type * as SheetStore from './store'
  * the moment it arrives — the request itself is `pet.sheet`'s business.
  */
 
-const adoptPetFor = vi.fn()
+const adoptWorkPet = vi.fn()
 const loadPetGallery = vi.fn()
 const loadPetThumb = vi.fn()
 const loadPetSheet = vi.fn()
 const openPetGenerate = vi.fn()
+const runStorePurchase = vi.fn()
+const recoverStorePurchase = vi.fn()
 
 vi.mock('@/store/pet-gallery', async importOriginal => ({
   ...(await importOriginal<typeof PetGallery>()),
-  adoptPetFor,
+  adoptWorkPet,
   loadPetGallery,
   loadPetThumb
 }))
+
+const accountScopeId = atom<string | null>(null)
+
+vi.mock('@/store/atum-messaging', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return { ...actual, $atumAccountScopeId: accountScopeId }
+})
+
+vi.mock('@/store/atum-store-purchase', () => ({ recoverStorePurchase, runStorePurchase }))
 
 vi.mock('@/store/pet-generate', () => ({ openPetGenerate }))
 
@@ -125,7 +137,9 @@ beforeEach(() => {
   $petGallery.set(structuredClone(GALLERY))
   clearAtumStoreCatalog()
   resetPetSheets()
-  adoptPetFor.mockReset().mockResolvedValue(true)
+  adoptWorkPet.mockReset().mockResolvedValue(true)
+  runStorePurchase.mockReset().mockResolvedValue({ kind: 'completed' })
+  recoverStorePurchase.mockReset().mockResolvedValue({ kind: 'failed' })
   loadPetGallery.mockReset().mockResolvedValue(undefined)
   loadPetThumb.mockReset().mockResolvedValue(null)
   loadPetSheet.mockReset().mockResolvedValue(null)
@@ -170,13 +184,14 @@ describe('the Pet Store', () => {
     expect(screen.getByText('No pets match ‘zzz’.')).toBeTruthy()
   })
 
-  it('reads the price on the pill until somebody has the pet, then the verb, and names who has it', () => {
-    $petInfoByAgent.set({ marketing: { displayName: 'Boba', enabled: true, slug: 'boba' } })
+  it('reads the price on the pill until it is active in Work, then the verb, and labels it Work', () => {
+    $petInfoByAgent.set({ default: { displayName: 'Boba', enabled: true, slug: 'boba' } })
+    syncActivePetViews()
     const { container } = renderStore()
 
     expect(container.querySelector('[data-pet-card="mochi"] [data-atum-adopt]')?.textContent).toBe('Free')
     expect(container.querySelector('[data-pet-card="boba"] [data-atum-adopt]')?.textContent).toBe('Adopt')
-    expect(container.querySelector('[data-pet-card="boba"]')?.textContent).toContain('Marketing')
+    expect(container.querySelector('[data-pet-card="boba"]')?.textContent).toContain('Work')
   })
 
   it('hands "Hatch your own" to the generator', () => {
@@ -222,21 +237,17 @@ describe('the Pet Store', () => {
     expect(screen.getByRole('button', { name: 'Lounge' }).getAttribute('aria-pressed')).toBe('true')
   })
 
-  it('adopts from the stage for the chosen assistant, then hatches', async () => {
+  it('adopts from the stage directly for Work without an assistant chooser, then hatches', async () => {
     const { container } = renderStore()
     fireEvent.click(screen.getByRole('button', { name: 'Boba' }))
     await screen.findByRole('dialog')
 
-    fireEvent.click(container.ownerDocument.querySelector('[data-atum-meet-adopt]')!)
-    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Give Boba to…'))
-
-    fireEvent.click(screen.getAllByRole('radio')[1]!)
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Adopt', hidden: false }))
+      fireEvent.click(container.ownerDocument.querySelector('[data-atum-meet-adopt]')!)
     })
 
-    await waitFor(() => expect(adoptPetFor).toHaveBeenCalledWith(expect.anything(), 'boba', 'marketing', expect.any(String)))
-    // The stage and the question both step aside for the hatch.
+    await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'boba', expect.any(String)))
+    // No "Give Boba to…" assistant chooser dialog; the stage steps aside for the hatch.
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const celebration = container.ownerDocument.querySelector('[data-atum-adopt-celebration]')
 
@@ -264,11 +275,9 @@ describe('the Pet Store', () => {
     expect($petSheets.get().boba).toBeTruthy()
     expect(container.ownerDocument.querySelector('[data-atum-meet-stage] canvas')).toBeTruthy()
 
-    // Adopt: the hatch keeps the picture it started with even after the stage closes and the cache moves on.
-    fireEvent.click(container.ownerDocument.querySelector('[data-atum-meet-adopt]')!)
-    await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Give Boba to…'))
+    // Adopt directly: the hatch keeps the picture it started with even after the stage closes and the cache moves on.
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Adopt', hidden: false }))
+      fireEvent.click(container.ownerDocument.querySelector('[data-atum-meet-adopt]')!)
     })
     await waitFor(() => expect(container.ownerDocument.querySelector('[data-atum-adopt-celebration]')).toBeTruthy())
 
@@ -346,5 +355,281 @@ describe('the Pet Store', () => {
 
     expect(screen.getByText('Nothing owned yet — what you buy lands here.')).toBeTruthy()
     expect(container.querySelector('[data-pet-card]')).toBeNull()
+  })
+
+  it('P1-6: requires purchase confirmation for a priced unowned pet before binding to Work (no assistant picker), and binds owned pets in 1 click', async () => {
+    accountScopeId.set('account-a')
+    $atumStoreCatalog.set({
+      accountId: 'account-a',
+      catalog: catalogWithPet(
+        [catalogPet('mochi', 'mochi', 2500), catalogPet('gigi', 'gigi', 1500)],
+        [{ assistant_id: null, assistant_identity_id: null, granted_at: '2026-09-10T00:00:00Z', id: 'gigi', kind: 'pet', state: 'active' }]
+      ),
+      state: 'ready'
+    })
+    const { container } = renderStore()
+
+    // Priced unowned pet (mochi): clicking opens purchase confirmation without calling adoptWorkPet yet.
+    fireEvent.click(container.querySelector('[data-pet-card="mochi"] [data-atum-adopt]')!)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.getAttribute('data-atum-work-pet-acquire')).toBe('true')
+    expect(dialog.querySelectorAll('[role="radio"]')).toHaveLength(0)
+    expect(adoptWorkPet).not.toHaveBeenCalled()
+
+    // Confirming Buy runs Store purchase first, then binds directly to Work.
+    await act(async () => {
+      fireEvent.click(dialog.querySelector('[data-atum-store-buy]')!)
+    })
+    await waitFor(() =>
+      expect(runStorePurchase).toHaveBeenCalledWith({
+        accountId: 'account-a',
+        itemId: 'mochi',
+        kind: 'pet',
+        offer: { id: '00000000-0000-4000-8000-a28c50c0e7e8', priceProtons: 2500, version: 1 }
+      })
+    )
+    await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'mochi', expect.any(String)))
+
+    // Dismiss celebration, then click an already-owned pet (gigi): binds in 1 click without purchase dialog.
+    const celebration = container.ownerDocument.querySelector('[data-atum-adopt-celebration]')
+    if (celebration) {
+      fireEvent.click(celebration)
+    }
+    adoptWorkPet.mockClear()
+    runStorePurchase.mockClear()
+
+    await act(async () => {
+      fireEvent.click(container.querySelector('[data-pet-card="gigi"] [data-atum-adopt]')!)
+    })
+    await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'gigi', expect.any(String)))
+    expect(runStorePurchase).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    accountScopeId.set(null)
+  })
+
+  it('P1-6: loads offers via refreshAtumStoreCatalog and completes paid adoption through window.atumMatrix.store ONLY (no hermesDesktop.store, no manual catalog seeding)', async () => {
+    const originalMatrix = window.atumMatrix
+    const originalHermes = (window as { hermesDesktop?: unknown }).hermesDesktop
+    const offerId = '00000000-0000-4000-8000-a28c50c0e7e8'
+    let purchased = false
+
+    const read = vi.fn(async () => ({
+      state: 'ready' as const,
+      identity: null,
+      rooms: [],
+      roomId: null,
+      messages: [],
+      wallet: {
+        state: 'ready' as const,
+        wallet: {
+          accountId: '00000000-0000-4000-8000-a00000000001',
+          balances: { available: (purchased ? 9_500 : 12_000) * 1_000_000, held: 0, total: (purchased ? 9_500 : 12_000) * 1_000_000 },
+          updatedAt: '2026-12-07T00:00:00Z'
+        }
+      },
+      store: {
+        state: 'ready' as const,
+        items: [
+          {
+            itemId: 'pet/mochi',
+            kind: 'pet' as const,
+            title: { en: 'Mochi', vi: 'Mochi' },
+            summary: { en: 'Mochi companion', vi: 'Mochi' },
+            description: { en: 'Mochi companion', vi: 'Mochi' },
+            tryPrompt: { en: 'Say hi', vi: 'Chào' },
+            needs: [],
+            glyph: '🐾',
+            accent: 'var(--atum-sunk)',
+            featured: true,
+            sortOrder: 1,
+            offer: {
+              id: offerId,
+              version: 1,
+              priceMicroProtons: 2500 * 1_000_000,
+              scope: 'account' as const,
+              billingInterval: 'one_time' as const,
+              delivery: 'bundled' as const
+            },
+            ownership: purchased
+              ? { state: 'owned' as const, source: 'purchase' as const, assistantIds: [], until: null }
+              : { state: 'available' as const, source: null, assistantIds: [], until: null }
+          }
+        ],
+        entitlements: purchased
+          ? [
+              {
+                id: '00000000-0000-4000-8000-a00000000031',
+                itemId: 'pet/mochi',
+                kind: 'pet' as const,
+                state: 'active' as const,
+                assistantId: null,
+                delivery: 'bundled' as const,
+                grantedAt: '2026-12-07T00:00:00Z',
+                subscription: null
+              }
+            ]
+          : [],
+        purchases: [],
+        pending: []
+      }
+    }))
+    const purchase = vi.fn(async () => {
+      purchased = true
+
+      return {
+        outcome: 'purchased' as const,
+        purchase: {
+          id: '00000000-0000-4000-8000-a00000000010',
+          state: 'completed' as const,
+          itemId: 'pet/mochi',
+          offerId,
+          offerVersion: 1,
+          idempotencyKey: '00000000-0000-4000-8000-a00000000011',
+          assistantId: null,
+          amountMicroProtons: 2500 * 1_000_000,
+          createdAt: '2026-12-07T00:00:00Z'
+        },
+        entitlement: null
+      }
+    })
+    const refresh = vi.fn(async () => {})
+
+    try {
+      // Simulate real Matrix preload: window.atumMatrix ONLY, NO hermesDesktop.store, NO legacy $atumAccountScopeId, NO manual $atumStoreCatalog.set().
+      delete (window as { hermesDesktop?: unknown }).hermesDesktop
+      accountScopeId.set(null)
+      clearAtumStoreCatalog()
+      window.atumMatrix = {
+        read,
+        store: { purchase, refresh, resume: vi.fn(), cancel: vi.fn() }
+      } as unknown as typeof window.atumMatrix
+
+      const { container } = renderStore()
+
+      // Wait for PetStoreView's effect -> refreshAtumStoreCatalog() -> window.atumMatrix.read() to load the offer price.
+      await waitFor(() =>
+        expect(container.querySelector('[data-pet-card="mochi"] [data-atum-adopt]')?.textContent).toBe('2,500 Protons')
+      )
+
+      fireEvent.click(container.querySelector('[data-pet-card="mochi"] [data-atum-adopt]')!)
+      const dialog = await screen.findByRole('dialog')
+      expect(dialog.getAttribute('data-atum-work-pet-acquire')).toBe('true')
+      expect(adoptWorkPet).not.toHaveBeenCalled()
+
+      await act(async () => {
+        fireEvent.click(dialog.querySelector('[data-atum-store-buy]')!)
+      })
+
+      await waitFor(() =>
+        expect(purchase).toHaveBeenCalledWith({
+          offerId,
+          offerVersion: 1
+        })
+      )
+      expect(runStorePurchase).not.toHaveBeenCalled()
+      await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'mochi', expect.any(String)))
+    } finally {
+      window.atumMatrix = originalMatrix
+      ;(window as { hermesDesktop?: unknown }).hermesDesktop = originalHermes
+    }
+  })
+
+  it('P1-6: loads zero-price listing via refreshAtumStoreCatalog (Matrix-only, no manual seeding) and acquires + binds in one click', async () => {
+    const originalMatrix = window.atumMatrix
+    const originalHermes = (window as { hermesDesktop?: unknown }).hermesDesktop
+    const offerId = '00000000-0000-4000-8000-a28c50c0e7e9'
+
+    const read = vi.fn(async () => ({
+      state: 'ready' as const,
+      identity: null,
+      rooms: [],
+      roomId: null,
+      messages: [],
+      wallet: {
+        state: 'ready' as const,
+        wallet: {
+          accountId: '00000000-0000-4000-8000-a00000000001',
+          balances: { available: 0, held: 0, total: 0 },
+          updatedAt: '2026-12-07T00:00:00Z'
+        }
+      },
+      store: {
+        state: 'ready' as const,
+        items: [
+          {
+            itemId: 'pet/mochi',
+            kind: 'pet' as const,
+            title: { en: 'Mochi', vi: 'Mochi' },
+            summary: { en: 'Free Mochi', vi: 'Mochi miễn phí' },
+            description: { en: 'Free Mochi', vi: 'Mochi miễn phí' },
+            tryPrompt: { en: 'Say hi', vi: 'Chào' },
+            needs: [],
+            glyph: '🐾',
+            accent: 'var(--atum-sunk)',
+            featured: true,
+            sortOrder: 1,
+            offer: {
+              id: offerId,
+              version: 1,
+              priceMicroProtons: 0,
+              scope: 'account' as const,
+              billingInterval: 'one_time' as const,
+              delivery: 'bundled' as const
+            },
+            ownership: { state: 'available' as const, source: null, assistantIds: [], until: null }
+          }
+        ],
+        entitlements: [],
+        purchases: [],
+        pending: []
+      }
+    }))
+    const purchase = vi.fn(async () => ({
+      outcome: 'purchased' as const,
+      purchase: {
+        id: '00000000-0000-4000-8000-a00000000012',
+        state: 'completed' as const,
+        itemId: 'pet/mochi',
+        offerId,
+        offerVersion: 1,
+        idempotencyKey: '00000000-0000-4000-8000-a00000000013',
+        assistantId: null,
+        amountMicroProtons: 0,
+        createdAt: '2026-12-07T00:00:00Z'
+      },
+      entitlement: null
+    }))
+    const refresh = vi.fn(async () => {})
+
+    try {
+      delete (window as { hermesDesktop?: unknown }).hermesDesktop
+      accountScopeId.set(null)
+      clearAtumStoreCatalog()
+      window.atumMatrix = {
+        read,
+        store: { purchase, refresh, resume: vi.fn(), cancel: vi.fn() }
+      } as unknown as typeof window.atumMatrix
+
+      const { container } = renderStore()
+
+      // Wait for PetStoreView's effect -> refreshAtumStoreCatalog() to populate $atumStoreCatalog from window.atumMatrix.read().
+      await waitFor(() => expect($atumStoreCatalog.get().state).toBe('ready'))
+
+      await act(async () => {
+        fireEvent.click(container.querySelector('[data-pet-card="mochi"] [data-atum-adopt]')!)
+      })
+
+      await waitFor(() =>
+        expect(purchase).toHaveBeenCalledWith({
+          offerId,
+          offerVersion: 1
+        })
+      )
+      await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'mochi', expect.any(String)))
+      expect(screen.queryByRole('dialog')).toBeNull()
+    } finally {
+      window.atumMatrix = originalMatrix
+      ;(window as { hermesDesktop?: unknown }).hermesDesktop = originalHermes
+    }
   })
 })

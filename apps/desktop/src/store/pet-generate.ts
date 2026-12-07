@@ -6,8 +6,10 @@ import { capitalize } from '@/lib/text'
 import { $gateway } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
-import { type PetInfo } from '@/store/pet'
-import { applyAdoptedPet, type GatewayRequest } from '@/store/pet-gallery'
+import { type PetInfo, setPetInfo } from '@/store/pet'
+import { adoptWorkPet, applyAdoptedPet, type GatewayRequest } from '@/store/pet-gallery'
+
+import { MATRIX_BUNDLED_PETS } from '../../shared/matrix-pet'
 /**
  * Feature store for the "generate a pet" flow (Cmd-K → Pets → Generate).
  *
@@ -228,6 +230,8 @@ export function closePetGenerate(): void {
 }
 
 export const $petGenToken = atom<string | null>(null)
+/** Operation ID passed to `pet.hatch` and recorded in `spec.json` for `pet.export_bundle` + personal pet publish. */
+export const $petGenOperationId = atom<string | null>(null)
 /** Prompt that produced the current draft token; hatch uses this for consistency. */
 export const $petGenPrompt = atom<string>('')
 export const $petGenDrafts = atom<PetDraft[]>([])
@@ -264,6 +268,7 @@ export function resetPetGen(): void {
   $petGenStage.set(null)
   $petGenError.set(null)
   $petGenToken.set(null)
+  $petGenOperationId.set(null)
   $petGenPrompt.set('')
   $petGenDrafts.set([])
   $petGenSelected.set(null)
@@ -579,6 +584,7 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
   // mid-generation leaves pet.generate releasing that token, which would race
   // the arm. The draft token still locates the staged image server-side.
   const cancelToken = crypto.randomUUID()
+  const opId = crypto.randomUUID()
   const hatchRunId = hatch.begin()
   const controller = new AbortController()
   hatch.arm(() => {
@@ -633,6 +639,7 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
       'pet.hatch',
       {
         token,
+        opId,
         cancelToken,
         index,
         name,
@@ -660,6 +667,7 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
       throw new Error('hatch produced no preview')
     }
 
+    $petGenOperationId.set(opId)
     $petGenPreview.set({ ...result.pet, enabled: true })
     $petGenStatus.set('preview')
     notifyPetGenDone('Your pet hatched', 'Reopen to name and adopt it.', 'success')
@@ -692,10 +700,13 @@ export interface AdoptOutcome {
   displayName?: string
 }
 
+const PERSONAL_PET_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
+
 /**
  * Adopt the previewed pet: optionally rename it to the user's chosen name (set
- * on the reveal screen), activate it (`pet.select`), refresh the gallery + live
- * mascot, and clear generation state. No-op unless a preview exists.
+ * on the reveal screen), publish + bind it to Work (when the Matrix Work bridge
+ * is active) or activate it via `pet.select` (legacy non-Matrix), refresh the
+ * gallery + live mascot, and clear generation state. No-op unless a preview exists.
  */
 export async function adoptHatched(request: GatewayRequest, name?: string): Promise<AdoptOutcome> {
   const preview = $petGenPreview.get()
@@ -724,6 +735,67 @@ export async function adoptHatched(request: GatewayRequest, name?: string): Prom
       if (renamed?.slug) {
         adoptSlug = renamed.slug
       }
+    }
+
+    const workBridge = typeof window !== 'undefined' ? window.atumMatrix?.work : undefined
+
+    if (workBridge?.readPet && workBridge?.writePet) {
+      const displayName = finalName || preview.displayName || adoptSlug
+      const isBundled = MATRIX_BUNDLED_PETS.includes(adoptSlug as (typeof MATRIX_BUNDLED_PETS)[number])
+
+      if (isBundled || PERSONAL_PET_UUID.test(adoptSlug)) {
+        const bound = await adoptWorkPet(request, adoptSlug, 'Could not adopt the pet.', displayName)
+
+        if (!bound) {
+          throw new Error('adopt failed')
+        }
+
+        resetPetGen()
+
+        return { ok: true, slug: adoptSlug, displayName }
+      }
+
+      if (!workBridge.publishGeneratedPet) {
+        throw new Error('Could not publish the generated pet to Work.')
+      }
+
+      const operationId = $petGenOperationId.get() || $petGenToken.get()
+
+      if (!operationId) {
+        throw new Error('Could not export the generated pet for Work.')
+      }
+
+      const exported = await request<{ ok?: boolean; bundle?: unknown }>(
+        'pet.export_bundle',
+        { slug: adoptSlug, operationId },
+        30_000
+      )
+
+      if (!exported?.ok || !exported.bundle) {
+        throw new Error('Could not export the generated pet for Work.')
+      }
+
+      const updated = await workBridge.publishGeneratedPet({
+        operationId,
+        displayName,
+        description: $petGenInput.get().trim(),
+        bundle: exported.bundle
+      })
+
+      const boundPetId =
+        updated?.selection?.pet?.ref?.kind === 'personal' ? updated.selection.pet.ref.pet_id : null
+
+      if (!boundPetId) {
+        throw new Error('Could not bind the published pet to Work.')
+      }
+
+      if (updated.sprite) {
+        setPetInfo(updated.sprite)
+      }
+
+      resetPetGen()
+
+      return { ok: true, slug: boundPetId, displayName }
     }
 
     const result = await request<{ ok: boolean; slug: string; displayName: string }>('pet.select', {

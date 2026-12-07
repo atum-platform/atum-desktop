@@ -11,10 +11,13 @@ import {
   WORK_SETTINGS_PAGES,
   type WorkAttentionSnapshot,
   type WorkBandCommand,
+  type WorkPetHostState,
+  type WorkPetWritePatch,
   type WorkSettingsPage,
   type WorkSidebarSnapshot,
   type WorkSurfaceModeSnapshot
 } from '../../../shared/matrix-work'
+import { parseWorkPetWritePatch, workPetErrorHostState } from '../../../shared/matrix-work-pet'
 import type { WorkRelayApprovalTarget } from '../../../shared/matrix-work-relay'
 import { WORK_LEARNING_CHANNEL } from '../../../shared/work-question'
 import { writeFileDurably } from '../session/files'
@@ -30,12 +33,24 @@ import {
   type WorkDeliverableStatus
 } from './deliverable-contract'
 import type { WorkDesktopUpdateHandler } from './desktop-control'
+import {
+  WORK_PET_GET_CHANNEL,
+  WORK_PET_OPEN_OVERLAY_CHANNEL,
+  WORK_PET_OPEN_STORE_CHANNEL,
+  WORK_PET_WRITE_CHANNEL
+} from './pet-contract'
 import { type WorkIncarnation, workRuntimeEnvironment, WorkSidecar, type WorkStartOptions } from './process'
 import { WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL, WORK_PROVIDER_SIGN_IN_CHANNEL, workProviderSignInUrl } from './provider-sign-in'
 
 export const WORK_ACCESS_CHANNEL = 'atum:work:read-model-access'
 export const WORK_ASSERTION_CHANNEL = 'atum:work:connect-assertion'
 export const WORK_OPEN_PROTONS_CHANNEL = 'atum:work:open-protons'
+export {
+  WORK_PET_GET_CHANNEL,
+  WORK_PET_OPEN_OVERLAY_CHANNEL,
+  WORK_PET_OPEN_STORE_CHANNEL,
+  WORK_PET_WRITE_CHANNEL
+}
 export type WorkAccess = 'allowed' | 'empty' | 'unavailable'
 
 interface Account {
@@ -63,6 +78,10 @@ interface WorkHostOptions {
   readAccess(): Promise<WorkAccess>
   connectAssertion?(): Promise<string>
   openProtons(): Promise<void>
+  getPet?(): Promise<WorkPetHostState | null>
+  writePet?(patch: WorkPetWritePatch, account?: { key: string; generation: number }): Promise<WorkPetHostState | null>
+  openPetStore?(): Promise<void>
+  openPetOverlay?(): Promise<void>
   submitLearning?(account: Account, input: unknown, current: () => boolean): Promise<unknown>
   deliverableMessage(account: Account, message: unknown, current: () => boolean, signal: AbortSignal): Promise<WorkDeliverableReply | undefined>
   deliverableStatus(account: Account, identity: unknown): Promise<WorkDeliverableStatus | null>
@@ -403,6 +422,37 @@ export class WorkHost {
       : undefined
   }
 
+  /**
+   * Notify an already-mounted Work guest that the owner's Work pet changed externally (Settings,
+   * Store Adopt/Try, Pop-out, or Hatch) or that Work became visible again. Dispatches a main-world
+   * `visibilitychange` event when `!document.hidden` so `W1` `WorkPet.tsx` triggers its existing
+   * reread cleanly under `contextIsolation: true` (no-op on older `Work 0.1.31` guests).
+   */
+  async notifyPetChanged(): Promise<boolean> {
+    const view = this.ownedView()
+    const binding = this.binding
+
+    if (!view || !binding) {
+      return false
+    }
+
+    const mainFrameUrl = (view.contents as { mainFrame?: { url?: string } }).mainFrame?.url
+
+    if (typeof mainFrameUrl === 'string' && mainFrameUrl.length > 0 && !mainFrameUrl.startsWith(view.incarnation.origin)) {
+      return false
+    }
+
+    try {
+      const dispatched: unknown = await view.contents.executeJavaScript(
+        "(() => { if (typeof document !== 'undefined' && !document.hidden) { document.dispatchEvent(new Event('visibilitychange')); return true } return false })()"
+      )
+
+      return dispatched === true && this.view === view && sameAccount(binding.account, this.options.account())
+    } catch {
+      return false
+    }
+  }
+
   /** Settings › Work: route the live view to one of T3's own Settings pages in place (see `workSettingsRouteScript`). */
   async routeSettings(page: WorkSettingsPage): Promise<WorkSettingsRouting | null> {
     const view = this.ownedView()
@@ -540,6 +590,75 @@ export class WorkHost {
         return true
       } catch {
         return false
+      }
+    })
+    ipcMain.handle(WORK_PET_GET_CHANNEL, async (event): Promise<WorkPetHostState> => {
+      const view = this.ownerCaller(event)
+      const account = this.options.account()
+
+      if (!view || !account || !this.binding || !sameAccount(this.binding.account, account) || !this.options.getPet) {
+        return { enabled: false, status: 'unavailable' }
+      }
+
+      try {
+        const result = await this.options.getPet()
+
+        if (this.ownerCaller(event) !== view || !sameAccount(account, this.options.account())) {
+          return { enabled: false, status: 'unavailable' }
+        }
+
+        return result ?? { enabled: false, status: 'unavailable' }
+      } catch (error) {
+        return workPetErrorHostState(error)
+      }
+    })
+    ipcMain.handle(WORK_PET_WRITE_CHANNEL, async (event, value: unknown): Promise<WorkPetHostState> => {
+      const view = this.ownerCaller(event)
+      const account = this.options.account()
+      const patch = parseWorkPetWritePatch(value)
+
+      if (!view || !account || !this.binding || !sameAccount(this.binding.account, account) || !patch || !this.options.writePet) {
+        return { enabled: false, status: 'unavailable' }
+      }
+
+      try {
+        const result = await this.options.writePet(patch, { key: account.key, generation: account.generation })
+
+        if (this.ownerCaller(event) !== view || !sameAccount(account, this.options.account())) {
+          return { enabled: false, status: 'unavailable' }
+        }
+
+        return result ?? { enabled: false, status: 'unavailable' }
+      } catch (error) {
+        return workPetErrorHostState(error)
+      }
+    })
+    ipcMain.handle(WORK_PET_OPEN_STORE_CHANNEL, async event => {
+      const view = this.ownerCaller(event)
+      const account = this.options.account()
+
+      if (!view || !account || !this.binding || !sameAccount(this.binding.account, account) || !this.options.openPetStore) {
+        return
+      }
+
+      try {
+        await this.options.openPetStore()
+      } catch {
+        // Navigation is best-effort; never leak host errors across the guest preload boundary.
+      }
+    })
+    ipcMain.handle(WORK_PET_OPEN_OVERLAY_CHANNEL, async event => {
+      const view = this.ownerCaller(event)
+      const account = this.options.account()
+
+      if (!view || !account || !this.binding || !sameAccount(this.binding.account, account) || !this.options.openPetOverlay) {
+        return
+      }
+
+      try {
+        await this.options.openPetOverlay()
+      } catch {
+        // Overlay open is best-effort; never leak host errors across the guest preload boundary.
       }
     })
     ipcMain.handle(WORK_PROVIDER_SIGN_IN_CHANNEL, async (event, value: unknown) => {

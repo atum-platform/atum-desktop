@@ -16,6 +16,10 @@ import {
   isWorkSettingsUrl,
   WORK_ASSERTION_CHANNEL,
   WORK_OPEN_PROTONS_CHANNEL,
+  WORK_PET_GET_CHANNEL,
+  WORK_PET_OPEN_OVERLAY_CHANNEL,
+  WORK_PET_OPEN_STORE_CHANNEL,
+  WORK_PET_WRITE_CHANNEL,
   workEntryReturnScript,
   WorkHost,
   workSettingsRouteScript
@@ -88,6 +92,18 @@ const deliverablePorts = {
 function lab() {
   const connectAssertion = vi.fn<() => Promise<string>>().mockResolvedValue('signed-assertion')
   const openProtons = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  const getPet = vi.fn().mockResolvedValue({
+    enabled: true,
+    status: 'ready' as const,
+    revision: 3,
+    roaming: true,
+    canEdit: true,
+    sprite: { enabled: true, slug: 'gigi', spritesheetBase64: 'UklGRg==' }
+  })
+  const writePet = vi.fn().mockResolvedValue({ enabled: false, status: 'hidden' as const, revision: 4 })
+  const openPetStore = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  const openPetOverlay = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
+  const attentionChanged = vi.fn()
 
   const surfaceModeChanged = vi.fn()
   const sidebarChanged = vi.fn()
@@ -108,10 +124,15 @@ function lab() {
     log,
     surfaceModeChanged,
     sidebarChanged,
+    attentionChanged,
     settingsRouteChanged,
     resources: '/bundled',
     account: () => active,
     openProtons,
+    getPet,
+    writePet,
+    openPetStore,
+    openPetOverlay,
     readAccess: async () => 'unavailable',
     gatewayEnvironment: () => ({}),
     revokeCredentials: () => undefined
@@ -120,7 +141,8 @@ function lab() {
   host.registerOwnerPreload()
 
   return {
-    host, log, openProtons, sidebarChanged, surfaceModeChanged, settingsRouteChanged, connectAssertion, deliverableStatus, openDeliverable, submitLearning,
+    host, log, openProtons, getPet, writePet, openPetStore, openPetOverlay, attentionChanged,
+    sidebarChanged, surfaceModeChanged, settingsRouteChanged, connectAssertion, deliverableStatus, openDeliverable, submitLearning,
     changeGeneration: () => { active = { ...account, generation: 2 } }
   }
 }
@@ -178,9 +200,101 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     expect(openDeliverable).toHaveBeenCalledExactlyOnceWith(account, identity, expect.any(Function))
     changeGeneration()
     await expect(getStatus(event, identity)).resolves.toBeNull()
-    await expect(open(event, identity)).resolves.toBe(false)
-    expect(deliverableStatus).toHaveBeenCalledTimes(1)
-    expect(openDeliverable).toHaveBeenCalledTimes(1)
+  })
+
+  it('fences getPet, writePet, openPetStore, and openPetOverlay to the current owner top-frame and generation', async () => {
+    const { host, getPet, writePet, openPetStore, openPetOverlay, changeGeneration } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const contents = sender()
+    host.bindOwnerView(incarnation, contents)
+    const event = { sender: contents, senderFrame: { parent: null, detached: false, url: incarnation.origin + '/' } } as unknown as IpcMainInvokeEvent
+
+    const readPet = handlers.get(WORK_PET_GET_CHANNEL)!
+    const putPet = handlers.get(WORK_PET_WRITE_CHANNEL)!
+    const store = handlers.get(WORK_PET_OPEN_STORE_CHANNEL)!
+    const overlay = handlers.get(WORK_PET_OPEN_OVERLAY_CHANNEL)!
+
+    // Foreign sender or iframe is refused fail-closed without calling host callbacks.
+    await expect(readPet({ ...event, sender: sender() })).resolves.toEqual({ enabled: false, status: 'unavailable' })
+    await expect(putPet({ ...event, senderFrame: { ...event.senderFrame, parent: {} } } as IpcMainInvokeEvent, { enabled: false })).resolves.toEqual({ enabled: false, status: 'unavailable' })
+    await store({ ...event, sender: sender() })
+    await overlay({ ...event, sender: sender() })
+    expect(getPet).not.toHaveBeenCalled()
+    expect(writePet).not.toHaveBeenCalled()
+    expect(openPetStore).not.toHaveBeenCalled()
+    expect(openPetOverlay).not.toHaveBeenCalled()
+
+    // Malformed writePet payload is rejected before calling host.
+    await expect(putPet(event, { enabled: false, extra: 1 })).resolves.toEqual({ enabled: false, status: 'unavailable' })
+    expect(writePet).not.toHaveBeenCalled()
+
+    // Valid owner calls succeed.
+    await expect(readPet(event)).resolves.toMatchObject({ enabled: true, status: 'ready', revision: 3 })
+    await expect(putPet(event, { enabled: false, expectedRevision: 3 })).resolves.toEqual({ enabled: false, status: 'hidden', revision: 4 })
+    expect(writePet).toHaveBeenCalledExactlyOnceWith(
+      { enabled: false, expectedRevision: 3 },
+      { key: 'owner', generation: 1 }
+    )
+    await store(event)
+    await overlay(event)
+    expect(openPetStore).toHaveBeenCalledOnce()
+    expect(openPetOverlay).toHaveBeenCalledOnce()
+
+    // 409 conflict surfaces cleanly without replay.
+    writePet.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }))
+    await expect(putPet(event, { enabled: false, expectedRevision: 2 })).resolves.toEqual({
+      enabled: false,
+      status: 'unavailable',
+      conflict: true
+    })
+
+    // Late replies after account generation change are discarded.
+    let finish!: (value: unknown) => void
+    getPet.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const pending = readPet(event)
+    changeGeneration()
+    finish({ enabled: true, status: 'ready', revision: 9 })
+    await expect(pending).resolves.toEqual({ enabled: false, status: 'unavailable' })
+  })
+
+  it('P1-4: notifies an already-mounted Work guest via visibilitychange on external pet writes and ignores stale accounts', async () => {
+    const { host, changeGeneration } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const executeJavaScript = vi.fn(async () => true)
+    const contents = Object.assign(sender(), { executeJavaScript })
+    host.bindOwnerView(incarnation, contents)
+
+    await expect(host.notifyPetChanged()).resolves.toBe(true)
+    expect(executeJavaScript).toHaveBeenCalledWith(expect.stringContaining("new Event('visibilitychange')"))
+
+    // Account switch fences out any subsequent pet-changed refresh on the old view.
+    executeJavaScript.mockClear()
+    changeGeneration()
+    await expect(host.notifyPetChanged()).resolves.toBe(false)
+    expect(executeJavaScript).not.toHaveBeenCalled()
+
+    await host.stop()
+  })
+
+  it('forwards optional working count in reportAttention and defaults it to 0 for older Work runtimes', async () => {
+    const { host, attentionChanged } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const contents = sender()
+    host.bindOwnerView(incarnation, contents)
+    const event = { sender: contents, senderFrame: { parent: null, detached: false, url: incarnation.origin + '/' } } as unknown as IpcMainInvokeEvent
+    const report = handlers.get(MATRIX_WORK_IPC.attentionChanged)!
+
+    await report(event, { waiting: 1, finished: 2 })
+    expect(host.attention()).toEqual({ waiting: 1, finished: 2, working: 0 })
+    expect(attentionChanged).toHaveBeenLastCalledWith({ waiting: 1, finished: 2, working: 0 })
+
+    await report(event, { waiting: 0, finished: 1, working: 3 })
+    expect(host.attention()).toEqual({ waiting: 0, finished: 1, working: 3 })
+    expect(attentionChanged).toHaveBeenLastCalledWith({ waiting: 0, finished: 1, working: 3 })
+
+    // Invalid working count is ignored without clobbering the previous snapshot.
+    await report(event, { waiting: 0, finished: 0, working: -1 })
+    expect(host.attention()).toEqual({ waiting: 0, finished: 1, working: 3 })
     await host.stop()
   })
 

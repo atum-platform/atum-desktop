@@ -185,13 +185,62 @@ function renderStore(
   const command = vi.fn(async () => null)
   const openTopUp = vi.fn(async () => {})
 
+  const pets = scene.companion
+    ? {
+        read: vi.fn(async () => ({
+          freshness: 'current' as const,
+          selection: {
+            owner: 'owner-1',
+            agent: 'agent-atum',
+            revision: 1,
+            pet: null,
+            access: null,
+            visitEndsAt: null,
+            serverTime: '2026-12-06T00:00:00Z'
+          }
+        })),
+        catalog: vi.fn(async () => ({
+          owner: 'owner-1',
+          agent: 'agent-atum',
+          serverTime: '2026-12-06T00:00:00Z',
+          items: [],
+          personal: [],
+          visit: { state: 'none' as const, startedAt: null, endsAt: null },
+          hatch: {
+            offer: entitlements.length ? null : { id: FIRST_OFFER, version: 1, priceMicroProtons: 65_000 * MICRO },
+            creditEntitlementId: entitlements[0]?.id ?? null,
+            roundsLeft: 3
+          }
+        })),
+        recovery: vi.fn(async () => ({ state: 'none' as const, canDiscard: false })),
+        choosePhoto: vi.fn(async () => null),
+        generate: vi.fn(async () => ({
+          token: 'draft-token',
+          drafts: [{ token: 'draft-token', index: 0, dataUri: 'data:image/png;base64,AA==', kind: 'voxel' as const, draftId: 'd-0' }]
+        })),
+        hatch: vi.fn(async () => ({
+          freshness: 'current' as const,
+          selection: {
+            owner: 'owner-1',
+            agent: 'agent-atum',
+            revision: 2,
+            pet: { ref: { kind: 'personal' as const, pet_id: ENTITLEMENT }, enabled: true, scale: 1 },
+            access: 'owned' as const,
+            visitEndsAt: null,
+            serverTime: '2026-12-06T00:01:00Z'
+          }
+        })),
+        cancel: vi.fn(async () => {}),
+        onHatchProgress: vi.fn(() => vi.fn())
+      }
+    : undefined
+
   window.atumMatrix = {
     apps: { onReturn: vi.fn(() => vi.fn()), refresh: vi.fn(async () => {}), connection: vi.fn(async () => {}) },
     command,
     openTopUp,
     store,
-    // Only its presence matters here: the Store never calls the pet bridge.
-    ...(scene.companion ? { pets: {} } : {})
+    ...(pets ? { pets } : {})
   } as unknown as MatrixUiBridge
 
   const view = (next: MatrixSnapshot) => (
@@ -203,7 +252,7 @@ function renderStore(
   const rendered = render(view(snapshot(items, entitlements, scene)))
   fireEvent.click(screen.getByRole('button', { name: matrixStoreCopy(locale).pets }))
 
-  return { store, command, openTopUp, rerender: (next: MatrixSnapshot) => rendered.rerender(view(next)) }
+  return { store, command, openTopUp, pets, rerender: (next: MatrixSnapshot) => rendered.rerender(view(next)) }
 }
 
 function hatchCards() {
@@ -328,122 +377,72 @@ describe('the Store Hatch card', () => {
 })
 
 describe('Hatch from the Store', () => {
-  const hatchPanelRequest = { roomId: ATUM_ROOM }
-
-  it.each(['en', 'vi', 'ja', 'zh', 'zh-hant'] as const)(
-    'says in %s that a pet can be made from a photo, and when the hatch is charged',
-    locale => {
-      const copy = matrixStoreCopy(locale)
-      renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')], locale, undefined, { companion: true })
-      fireEvent.click(hatchCards()[0])
-      const dialog = screen.getByRole('dialog')
-
-      expect(dialog.querySelector('[data-store-hatch-how]')).toBeNull()
-      expect(dialog.querySelector('[data-store-hatch-charge]')?.textContent).toBe(copy.hatchChargedOnHatch)
-      expect(within(dialog).getByRole('button', { name: copy.hatchChoosePhoto })).toBeTruthy()
-      expect(within(dialog).getByRole('button', { name: copy.hatchDescribe })).toBeTruthy()
-      expect(dialog.querySelector('[data-store-acquire]')).toBeNull()
-
-      if (locale !== 'en') {
-        for (const key of ['hatchChoosePhoto', 'hatchDescribe', 'hatchChargedOnHatch', 'hatchCreditReady'] as const) {
-          expect(copy[key]).not.toBe(matrixStoreCopy('en')[key])
-        }
-      }
-    }
-  )
-
-  it('opens the companion’s hatch panel in the default assistant’s chat and buys nothing', async () => {
+  it('P1-7: opens the standalone Work pet hatch dialog right in the Store without navigating into an assistant chat', async () => {
     const copy = matrixStoreCopy('en')
-
     const { store, command } = renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')], 'en', undefined, {
       companion: true
     })
 
     fireEvent.click(hatchCards()[0])
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: copy.hatchDescribe }))
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.querySelector('[data-store-hatch-charge]')?.textContent).toBe(copy.hatchChargedOnHatch)
+    expect(within(dialog).getByRole('button', { name: copy.hatchChoosePhoto })).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: copy.hatchDescribe })).toBeTruthy()
 
-    expect($matrixPetHatchRequest.get()).toEqual(hatchPanelRequest)
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: ATUM_ROOM }))
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    // The hatch panel quotes and charges the hatch itself, only when a draft is hatched.
+    fireEvent.click(within(dialog).getByRole('button', { name: copy.hatchDescribe }))
+
+    await waitFor(() => expect(document.querySelector('[data-work-pet-hatch-dialog]')).toBeTruthy())
+    // Never navigates into an assistant room and never purchases up front.
+    expect(command).not.toHaveBeenCalled()
     expect(store.purchase).not.toHaveBeenCalled()
+    expect($matrixPetHatchRequest.get()).toEqual({ scope: 'account:1', agent: 'agent-atum' })
   })
 
-  it('opens the native photo picker path directly instead of explaining it in prose', async () => {
+  it('P1-7: opens the photo picker directly in the Work pet hatch dialog without leaving the Store', async () => {
     const copy = matrixStoreCopy('en')
-    const { command } = renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')], 'en', undefined, {
+    const { command, pets } = renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')], 'en', undefined, {
       companion: true
     })
 
     fireEvent.click(hatchCards()[0])
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: copy.hatchChoosePhoto }))
 
-    expect($matrixPetHatchRequest.get()).toEqual({ ...hatchPanelRequest, choosePhoto: true })
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: ATUM_ROOM }))
+    await waitFor(() => expect(document.querySelector('[data-work-pet-hatch-dialog]')).toBeTruthy())
+    await waitFor(() => expect(pets!.choosePhoto).toHaveBeenCalledOnce())
+    expect(command).not.toHaveBeenCalled()
   })
 
-  it('opens the panel for a hatch credit already held, which hatching uses with no new charge', async () => {
+  it('P1-7: redeems a held hatch credit in the standalone Work hatch dialog with no second charge', async () => {
     const copy = matrixStoreCopy('en')
-
-    const { store, command } = renderStore(
+    const { store, command, pets } = renderStore(
       [
         hatch('pet/hatch-first'),
         hatch('pet/hatch', { ownership: { state: 'owned', source: 'purchase', assistantIds: [], until: null } })
       ],
       'en',
       undefined,
-      { companion: true },
+      { companion: true, wallet: wallet(10_000) },
       [credit('pet/hatch')]
     )
 
     fireEvent.click(hatchCards()[0])
     const dialog = screen.getByRole('dialog')
-    expect(dialog.querySelector('[data-owned]')).toBeTruthy()
     expect(dialog.querySelector('[data-store-hatch-charge]')?.textContent).toBe(copy.hatchCreditReady)
-
     fireEvent.click(within(dialog).getByRole('button', { name: copy.hatchDescribe }))
 
-    expect($matrixPetHatchRequest.get()).toEqual(hatchPanelRequest)
-    await waitFor(() => expect(command).toHaveBeenCalledWith({ kind: 'select', roomId: ATUM_ROOM }))
+    const hatchDialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[data-work-pet-hatch-dialog]')
+      expect(found).toBeTruthy()
+
+      return found!
+    })
+    await waitFor(() => expect(pets!.catalog).toHaveBeenCalled())
+    expect(hatchDialog.textContent).toContain('credit')
+    expect(command).not.toHaveBeenCalled()
     expect(store.purchase).not.toHaveBeenCalled()
   })
 
-  it('says a held first-hatch credit is used, even while the regular hatch row reads available', () => {
-    renderStore([hatch('pet/hatch')], 'en', undefined, { companion: true, wallet: wallet(10_000) }, [
-      credit('pet/hatch-first')
-    ])
-
-    fireEvent.click(hatchCards()[0])
-    const dialog = screen.getByRole('dialog')
-    expect(dialog.querySelector('[data-store-hatch-charge]')?.textContent).toBe(matrixStoreCopy('en').hatchCreditReady)
-    // No charge is coming, so a short balance asks for no top-up.
-    expect(dialog.querySelector('[data-store-hatch-topup]')).toBeNull()
-  })
-
-  it('does not infer Hatch coverage from the displayed balance', () => {
-    const { openTopUp } = renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')], 'en', undefined, {
-      companion: true,
-      wallet: wallet(10_000)
-    })
-
-    fireEvent.click(hatchCards()[0])
-    const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByRole('button', { name: matrixStoreCopy('en').hatchChoosePhoto })).toBeTruthy()
-    expect(dialog.querySelector('[data-store-hatch-topup]')).toBeNull()
-    expect(openTopUp).not.toHaveBeenCalled()
-  })
-
-  it('offers no top-up when the balance covers the hatch price', () => {
-    renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')], 'en', undefined, {
-      companion: true,
-      wallet: wallet(100_000)
-    })
-
-    fireEvent.click(hatchCards()[0])
-    expect(screen.getByRole('dialog').querySelector('[data-store-hatch-topup]')).toBeNull()
-  })
-
-  it('keeps selling the hatch credit when no chat can show a companion', async () => {
+  it('keeps selling the hatch credit when no pet bridge is available', async () => {
     const { store } = renderStore([hatch('pet/hatch-first'), hatch('pet/hatch')])
     fireEvent.click(hatchCards()[0])
     const dialog = screen.getByRole('dialog')

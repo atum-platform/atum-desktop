@@ -105,13 +105,6 @@ function renderDialog() {
   return { ...view, onClose }
 }
 
-/** Open the picker and choose Gigi. */
-async function pickGigi() {
-  fireEvent.click(screen.getByRole('button', { name: 'Choose a pet' }))
-  await waitFor(() => expect(screen.getByRole('button', { name: /Gigi/u })).toBeTruthy())
-  fireEvent.click(screen.getByRole('button', { name: /Gigi/u }))
-}
-
 beforeEach(() => {
   resetAtumShellState()
   clearAtumStoreCatalog()
@@ -138,56 +131,20 @@ beforeEach(() => {
 
 afterEach(cleanup)
 
-describe('the assistant editor’s pet picker', () => {
-  it('adopts nothing until the sheet is saved', async () => {
-    renderDialog()
-    await pickGigi()
-
-    expect(adoptPetFor).not.toHaveBeenCalled()
-  })
-
-  it('discards the choice when the sheet is cancelled', async () => {
-    const { onClose } = renderDialog()
-    await pickGigi()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-
-    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
-    expect(adoptPetFor).not.toHaveBeenCalled()
-  })
-
-  it('adopts for the assistant being edited, on save', async () => {
-    const { onClose } = renderDialog()
-    await pickGigi()
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    })
-
-    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
-    expect(adoptPetFor).toHaveBeenCalledWith(expect.anything(), 'gigi', 'marketing', expect.any(String))
-  })
-
-  it('shows the pet this assistant already has, not the active one’s', () => {
-    // The sheet is nearly always opened on someone other than the assistant in
-    // front of you, so reading the active `$petInfo` would show the wrong pet.
+describe('the assistant editor’s pet picker (removed in REQ-PETS-TO-WORK-01 D2)', () => {
+  it('never renders a pet field or Choose/Change pet button in AtumEditAgentDialog', () => {
     $petInfoByAgent.set({
       default: { displayName: 'Boba', enabled: true, slug: 'boba' },
       marketing: { displayName: 'Gigi', enabled: true, slug: 'gigi' }
     })
     renderDialog()
 
-    const field = globalThis.document.querySelector('[data-atum-agent-pet-field]')
-
-    expect(field?.textContent).toContain('Gigi')
-    expect(field?.textContent).not.toContain('Boba')
-    expect(screen.getByRole('button', { name: 'Change pet' })).toBeTruthy()
+    expect(globalThis.document.querySelector('[data-atum-agent-pet-field]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Choose a pet' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Change pet' })).toBeNull()
   })
 
-  it('gives the master a pet even when its name is unavailable', async () => {
-    // Signed out, the master's name comes from a hosted directory that is not
-    // there, so the Name field is empty. That must not stand between the master
-    // and a pet, which is written to its own local profile.
+  it('never renders a pet field on the default/master assistant editor either', () => {
     const onClose = vi.fn()
     render(
       <I18nProvider configClient={null} initialLocale="en">
@@ -196,23 +153,14 @@ describe('the assistant editor’s pet picker', () => {
         </MemoryRouter>
       </I18nProvider>
     )
-    expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe('')
+
+    expect(globalThis.document.querySelector('[data-atum-agent-pet-field]')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Choose a pet' })).toBeNull()
     expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
-
-    await pickGigi()
-    expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(false)
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    })
-
-    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
-    expect(adoptPetFor).toHaveBeenCalledWith(expect.anything(), 'gigi', 'default', expect.any(String))
-    expect(renameAtumMasterAssistant, 'nothing to rename the master to').not.toHaveBeenCalled()
   })
 
-  it('does not touch the pet when the person only renamed the assistant', async () => {
-    renderDialog()
+  it('never calls adoptPetFor when saving or cancelling an assistant edit', async () => {
+    const { onClose } = renderDialog()
 
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Growth' } })
 
@@ -221,103 +169,41 @@ describe('the assistant editor’s pet picker', () => {
     })
 
     await waitFor(() => expect(editAtumAgent).toHaveBeenCalled())
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     expect(adoptPetFor).not.toHaveBeenCalled()
+    expect(renameAtumMasterAssistant).not.toHaveBeenCalled()
   })
 
-  it('says so when the pet could not be set, instead of closing as if it worked', async () => {
-    adoptPetFor.mockResolvedValue(false)
-    const { onClose } = renderDialog()
-    await pickGigi()
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    })
-
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Could not set the pet.'))
-    expect(onClose).not.toHaveBeenCalled()
-  })
-
-  it('never stages a catalog-priced pet as if free — buying lives in the store', async () => {
-    // The store catalog prices Boba; the picker must label the price and
-    // refuse the choice, not hand it to pet.select on save (review B10).
+  it('standalone AtumAssistantPetField keeps its own catalog & save-disabled guards until D3 removal', async () => {
     $atumStoreCatalog.set({
       accountId: 'account-1',
       catalog: catalogWithPet([catalogPet('bundled/boba', 'boba', 4000)]),
       state: 'ready'
     })
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Choose a pet' }))
-    const boba = (await screen.findByRole('button', { name: /Boba/u })) as HTMLButtonElement
-
-    expect(boba.disabled).toBe(true)
-    expect(boba.textContent).toContain('4,000 Protons')
-
-    fireEvent.click(boba)
-    await Promise.resolve()
-
-    // A disabled row cannot be staged: the picker stays open and nothing was chosen.
-    expect(screen.getByLabelText('Search pets')).toBeTruthy()
-
-    // Gigi, unclaimed by the catalog, is still a free choice.
-    fireEvent.click(screen.getByRole('button', { name: /Gigi/u }))
-    await waitFor(() => expect(screen.queryByLabelText('Search pets')).toBeNull())
-  })
-
-  it('marks a bundled pet unavailable while the catalog has not answered — never free', async () => {
-    // An account is in scope but the catalog read is still out: a bundled
-    // pet's price is UNKNOWN, and unknown is unavailable.
-    $atumStoreCatalog.set({ accountId: 'account-1', catalog: null, state: 'loading' })
-    $petGallery.set({
-      active: '',
-      enabled: false,
-      pets: [{ bundled: true, displayName: 'Mochi', installed: false, price: FREE, slug: 'mochi' }]
-    })
-    renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Choose a pet' }))
-    const mochi = (await screen.findByRole('button', { name: /Mochi/u })) as HTMLButtonElement
-
-    expect(mochi.disabled).toBe(true)
-    expect(mochi.textContent).not.toContain('Free')
-  })
-
-  it('"Open the Pet Store" closes the sheet between the shell state and the navigation', async () => {
-    const { onClose } = renderDialog()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Choose a pet' }))
-    const browse = await waitFor(() => globalThis.document.querySelector('[data-atum-agent-pet-browse]')!)
-    fireEvent.click(browse)
-
-    // The modal sheet is gone — it must not float over the storefront (and a
-    // collapsing roster must not unmount it without its own close running).
-    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
-    expect($railDestination.get()).toBe('discover')
-    expect($discoverShelf.get()).toBe('pets')
-  })
-
-  it('cannot leave for the Pet Store while the sheet is saving', async () => {
-    // A saving sheet makes its own close a no-op, so leaving would strand the
-    // Preserve the recovery and user-visible behavior covered by this path.
+    const onClose = vi.fn()
     const field = (disabled: boolean) => (
       <I18nProvider configClient={null} initialLocale="en">
         <MemoryRouter>
-          <AtumAssistantPetField agentId="agent-1" disabled={disabled} onChange={vi.fn()} onClose={vi.fn()} value={null} />
+          <AtumAssistantPetField agentId="agent-1" disabled={disabled} onChange={vi.fn()} onClose={onClose} value={null} />
         </MemoryRouter>
       </I18nProvider>
     )
 
-    // The picker is opened first — then Save starts, which is the window the
-    // defect lived in.
     const { rerender } = render(field(false))
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose a pet' }))
+    const boba = (await screen.findByRole('button', { name: /Boba/u })) as HTMLButtonElement
+    expect(boba.disabled).toBe(true)
+    expect(boba.textContent).toContain('4,000 Protons')
+
     await waitFor(() => expect(globalThis.document.querySelector('[data-atum-agent-pet-browse]')).toBeTruthy())
-
     rerender(field(true))
+    expect((globalThis.document.querySelector('[data-atum-agent-pet-browse]') as HTMLButtonElement).disabled).toBe(true)
 
-    const browse = globalThis.document.querySelector('[data-atum-agent-pet-browse]') as HTMLButtonElement
-
-    expect(browse.disabled).toBe(true)
+    rerender(field(false))
+    fireEvent.click(globalThis.document.querySelector('[data-atum-agent-pet-browse]')!)
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect($railDestination.get()).toBe('discover')
+    expect($discoverShelf.get()).toBe('pets')
   })
 })

@@ -7,7 +7,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { ATUM_AVATAR_ACCEPT } from '@/lib/atum-avatar'
-import { AlertCircle, CalendarCheck, Check, ChevronRight, MessageCircle, MessageQuestion, PawPrint, PuzzlePiece, Sparkles } from '@/lib/icons'
+import { AlertCircle, CalendarCheck, Check, MessageCircle, MessageQuestion, PuzzlePiece, Sparkles } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
 import contextFileLimits from '../../../../../hermes_cli/data/context-file-limits.json'
@@ -152,7 +152,6 @@ export function AssistantCard({
   const [renameRequest, setRenameRequest] = useState(0)
   const [photo, setPhoto] = useState<CardPhotoActions>()
   const handle = useAgentHandle(agent, snapshot)
-  const pet = useAgentPetName(agent, snapshot)
   const store = Boolean(snapshot.apps)
   const cardRef = useRef<MatrixAssistantCard | undefined>(undefined)
   const queue = useRef<Promise<unknown>>(Promise.resolve())
@@ -407,7 +406,7 @@ export function AssistantCard({
   // Where it is working, the cloud or a Mac, as its roster row and the chat header show it.
   const place = <AgentPlaceFor accountUserId={snapshot.identity?.userId} agent={agent} />
 
-  const openShelf = (shelf: 'pets' | 'skills') => {
+  const openShelf = (shelf: 'skills') => {
     $matrixStoreShelfRequest.set(shelf)
     onClose()
     void runMatrixCommand({ kind: 'discoverApps' }).catch(() => $matrixStoreShelfRequest.set(null))
@@ -443,9 +442,7 @@ export function AssistantCard({
             onAdvanced={openAdvanced}
             onDelete={primary ? undefined : () => setRetiring(true)}
             onHandleChanged={next => handle.setHandle(next)}
-            onPet={store ? () => openShelf('pets') : undefined}
             onRename={nameLocked || !editable ? undefined : () => setRenameRequest(value => value + 1)}
-            pet={pet}
             photo={photo}
             ready={ready}
             snapshot={snapshot}
@@ -563,7 +560,6 @@ export function AssistantCard({
           locale={locale}
           name={name}
           openShelf={openShelf}
-          pet={pet}
           snapshot={snapshot}
         />
         {trail}
@@ -826,7 +822,6 @@ function CardSections({
   locale,
   name,
   openShelf,
-  pet,
   snapshot
 }: {
   agent: MatrixAgentView
@@ -836,9 +831,7 @@ function CardSections({
   focusRoutines: boolean
   locale: string
   name: string
-  openShelf(shelf: 'pets' | 'skills'): void
-  /** Its pet's name, once it has one; choosing one lives in the "…" menu. */
-  pet?: string
+  openShelf(shelf: 'skills'): void
   snapshot: MatrixSnapshot
 }) {
   const store = Boolean(snapshot.apps)
@@ -922,26 +915,6 @@ function CardSections({
     chat.push(<Fragment key="notifications">{controls.notifications}</Fragment>)
   }
 
-  // Owner 2026-11-28 (open question 2, yes): the row shows once a pet is chosen; until then
-  // "Choose a pet…" is in the "…" menu, so the card carries no upsell row.
-  if (store && pet) {
-    chat.push(
-      <button
-        aria-label={`${copy.pet}, ${pet}`}
-        className="atum-settings-row atum-settings-link"
-        data-assistant-card-pet
-        key="pet"
-        onClick={() => openShelf('pets')}
-        type="button"
-      >
-        <RowGlyph icon={PawPrint} />
-        <span className="atum-settings-row-title min-w-0 flex-1">{copy.pet}</span>
-        <span className="atum-card-row-value">{pet}</span>
-        <ChevronRight aria-hidden className="atum-settings-chevron" />
-      </button>
-    )
-  }
-
   const canUse: ReactNode[] = []
 
   if (controls?.devices) {
@@ -1012,35 +985,6 @@ function CardSections({
       )}
     </>
   )
-}
-
-/** The pet this assistant has, by name, or nothing (the row then says "Choose"). */
-function useAgentPetName(agent: MatrixAgentView, snapshot: MatrixSnapshot): string | undefined {
-  const [name, setName] = useState<string>()
-  const pets = window.atumMatrix.pets
-  const scope = snapshot.petScope
-
-  useEffect(() => {
-    if (!pets || !scope) {
-      return
-    }
-
-    let current = true
-    void pets
-      .read({ scope, agent: agent.principal })
-      .then(view => {
-        if (current) {
-          setName(view.sprite?.enabled ? view.sprite.displayName : undefined)
-        }
-      })
-      .catch(() => {})
-
-    return () => {
-      current = false
-    }
-  }, [pets, scope, agent.principal])
-
-  return name
 }
 
 /** Check-ins, the primary's only: the card's Check-ins row (check-in "Change" opens this card). */

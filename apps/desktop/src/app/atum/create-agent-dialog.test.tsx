@@ -130,24 +130,17 @@ describe('AtumCreateAgentDialog', () => {
     }
   })
 
-  it('gives the new assistant the pet that was picked for it', async () => {
-    // The pet can only be adopted once the profile exists, so the id it is
-    // addressed to comes from the creation call — not from anything on screen.
+  it('does not show a pet picker or adopt a pet for a new assistant (pets live in Work)', async () => {
     createAtumAgent.mockResolvedValueOnce({ id: 'tro-ly-marketing' })
     renderDialog()
 
+    expect(screen.queryByRole('button', { name: 'Choose a pet' })).toBeNull()
+
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Trợ lý Marketing' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Choose a pet' }))
-    await waitFor(() => expect(screen.getByRole('button', { name: /Gigi/u })).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: /Gigi/u }))
-
-    expect(adoptPetFor, 'the assistant does not exist yet — nothing to adopt for').not.toHaveBeenCalled()
-
     fireEvent.click(screen.getByRole('button', { name: 'Create' }))
 
-    await waitFor(() =>
-      expect(adoptPetFor).toHaveBeenCalledWith(expect.anything(), 'gigi', 'tro-ly-marketing', expect.any(String))
-    )
+    await waitFor(() => expect(createAtumAgent).toHaveBeenCalledOnce())
+    expect(adoptPetFor).not.toHaveBeenCalled()
   })
 
   it('creates the agent and lands the user in a chat with it', async () => {

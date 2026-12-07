@@ -34,6 +34,13 @@ export function registerMatrixWorkIpc(
     | 'setAccountConsent'
     | 'revokeAccountConsent'
     | 'setWork'
+    | 'readPet'
+    | 'writePet'
+    | 'readPetCatalog'
+    | 'publishGeneratedPet'
+    | 'beginPetVisit'
+    | 'openPetOverlay'
+    | 'notifyPetChanged'
   >,
   requireUi: (event: IpcMainInvokeEvent) => void
 ): void {
@@ -113,6 +120,27 @@ export function registerMatrixWorkIpc(
 
       case 'revokeAccountConsent':
         return surface.revokeAccountConsent()
+
+      case 'readPet':
+        return surface.readPet()
+
+      case 'writePet':
+        return surface.writePet(request.revision, request.pet)
+
+      case 'readPetCatalog':
+        return surface.readPetCatalog()
+
+      case 'publishGeneratedPet':
+        return surface.publishGeneratedPet(request.input)
+
+      case 'beginPetVisit':
+        return surface.beginPetVisit()
+
+      case 'openPetOverlay':
+        return surface.openPetOverlay()
+
+      case 'notifyPetChanged':
+        return surface.notifyPetChanged()
     }
   })
 }

@@ -1,13 +1,16 @@
 import { useStore } from '@nanostores/react'
-import type { ComponentProps, ReactNode } from 'react'
+import { type ComponentProps, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import { $work, $workActive, setWorkActive } from '@/app/work/store'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { BellOff, ChevronRight } from '@/lib/icons'
 
+import type { AtumPetBinding } from '../../shared/atum-account-preferences'
 import type { MatrixSnapshot } from '../../shared/matrix'
-import type { WorkSettingsPage } from '../../shared/matrix-work'
+import { clampPetScale, MATRIX_PET_DEFAULT_SCALE, PET_SCALE_MAX, PET_SCALE_MIN } from '../../shared/matrix-pet'
+import type { MatrixWorkBridge, WorkPetView, WorkSettingsPage } from '../../shared/matrix-work'
 
 import { useChatCopy } from './chat-copy'
 import { matrixChatTitle } from './chat-title'
@@ -143,7 +146,7 @@ export function WorkSettingsSection({
   onClose,
   onSelect
 }: {
-  bridge?: { openSettings?(page: WorkSettingsPage): Promise<void> }
+  bridge?: Pick<MatrixWorkBridge, 'openSettings' | 'readPet' | 'writePet' | 'openPetOverlay'>
   /** The assistant Work works with, when its MCP servers can be managed from Settings › Advanced. */
   mcpAssistant?: { principal: string; name: string }
   onClose(): void
@@ -221,6 +224,9 @@ export function WorkSettingsSection({
             />
           </SettingsSection>
         )}
+        {bridge?.readPet && bridge?.writePet && (
+          <WorkPetSettingsRows bridge={bridge} onClose={onClose} />
+        )}
         <SettingsSection>
           <LinkRowWithHelp
             data-matrix-settings-work-page="general"
@@ -231,6 +237,183 @@ export function WorkSettingsSection({
         </SettingsSection>
       </SettingsControl>
     </div>
+  )
+}
+
+function WorkPetSettingsRows({
+  bridge,
+  onClose
+}: {
+  bridge: Pick<MatrixWorkBridge, 'readPet' | 'writePet' | 'openPetOverlay'>
+  onClose(): void
+}) {
+  const { t } = useI18n()
+  const copy = t.settings.appearance.pet
+  const [view, setView] = useState<WorkPetView | undefined>(undefined)
+  const [scaleDraft, setScaleDraft] = useState(MATRIX_PET_DEFAULT_SCALE)
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const scaleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const seqRef = useRef(0)
+
+  const read = useCallback(async () => {
+    if (!bridge.readPet) {
+      return
+    }
+
+    const seq = ++seqRef.current
+    setFailed(false)
+
+    try {
+      const next = await bridge.readPet()
+
+      if (seq !== seqRef.current) {
+        return
+      }
+
+      setView(next)
+      setScaleDraft(next.selection.pet?.scale ?? next.sprite?.scale ?? MATRIX_PET_DEFAULT_SCALE)
+    } catch {
+      if (seq === seqRef.current) {
+        setView(undefined)
+        setFailed(true)
+      }
+    }
+  }, [bridge])
+
+  useEffect(() => {
+    void read()
+
+    return () => clearTimeout(scaleTimer.current)
+  }, [read])
+
+  const currentRef =
+    view?.selection.pet?.ref ??
+    (view?.standIn && view.sprite?.slug === 'gigi' ? ({ kind: 'bundled' as const, slug: 'gigi' }) : null)
+
+  const enabled = Boolean(
+    view && (view.selection.pet ? view.selection.pet.enabled && Boolean(view.selection.pet.ref) : view.standIn)
+  )
+
+  const canEdit = Boolean(view && view.freshness === 'current' && !busy && bridge.writePet)
+
+  const commit = async (pet: AtumPetBinding) => {
+    if (!view || view.freshness !== 'current' || !bridge.writePet) {
+      return
+    }
+
+    setBusy(true)
+    setFailed(false)
+
+    try {
+      const updated = await bridge.writePet(view.selection.revision, pet)
+      setView(updated)
+      setScaleDraft(updated.selection.pet?.scale ?? pet.scale)
+    } catch {
+      setFailed(true)
+      void read()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const toggle = (nextEnabled: boolean) => {
+    const scale = view?.selection.pet?.scale ?? view?.sprite?.scale ?? MATRIX_PET_DEFAULT_SCALE
+
+    if (!currentRef && nextEnabled) {
+      $matrixStoreShelfRequest.set('pets')
+      onClose()
+      void runMatrixCommand({ kind: 'discoverApps' }).catch(() => $matrixStoreShelfRequest.set(null))
+
+      return
+    }
+
+    void commit({ ref: currentRef, enabled: nextEnabled, scale })
+  }
+
+  const changeScale = (raw: number) => {
+    const next = clampPetScale(raw)
+    setScaleDraft(next)
+    clearTimeout(scaleTimer.current)
+
+    if (!view || view.freshness !== 'current' || !currentRef) {
+      return
+    }
+
+    const revision = view.selection.revision
+
+    scaleTimer.current = setTimeout(() => {
+      void bridge
+        .writePet?.(revision, { ref: currentRef, enabled, scale: next })
+        .then(updated => {
+          setView(updated)
+          setScaleDraft(updated.selection.pet?.scale ?? next)
+        })
+        .catch(() => void read())
+    }, 200)
+  }
+
+  return (
+    <SettingsSection title={copy.title}>
+      <SettingsRow
+        control={
+          <Switch
+            aria-label={copy.yourPetsTitle}
+            checked={enabled}
+            data-matrix-work-pet-toggle
+            disabled={!canEdit}
+            onCheckedChange={toggle}
+          />
+        }
+        help={failed ? copy.unreachable : copy.yourPetsDesc}
+        title={copy.yourPetsTitle}
+      />
+      {enabled && (
+        <SettingsRow
+          control={
+            <div className="flex items-center gap-2">
+              <input
+                aria-label={copy.scaleTitle}
+                className="h-1 w-28 cursor-pointer appearance-none rounded-full bg-(--ui-stroke-tertiary)"
+                data-matrix-work-pet-scale
+                disabled={!canEdit}
+                max={PET_SCALE_MAX}
+                min={PET_SCALE_MIN}
+                onChange={event => changeScale(Number(event.target.value))}
+                step={0.05}
+                type="range"
+                value={scaleDraft}
+              />
+              <span className="w-9 text-right text-xs tabular-nums text-(--atum-ink-muted)">
+                {`${Math.round(scaleDraft * 100)}%`}
+              </span>
+            </div>
+          }
+          help={copy.scaleDesc}
+          title={copy.scaleTitle}
+        />
+      )}
+      {enabled && bridge.openPetOverlay && (
+        <SettingsLinkRow
+          data-matrix-work-pet-pop-out
+          onClick={() => {
+            void bridge.openPetOverlay?.().catch(() => {})
+          }}
+        >
+          {t.atum.pet.popOut}
+        </SettingsLinkRow>
+      )}
+      <SettingsLinkRow
+        data-matrix-work-pet-store
+        onClick={() => {
+          $matrixStoreShelfRequest.set('pets')
+          onClose()
+          void runMatrixCommand({ kind: 'discoverApps' }).catch(() => $matrixStoreShelfRequest.set(null))
+        }}
+      >
+        {copy.browseDiscover}
+      </SettingsLinkRow>
+    </SettingsSection>
   )
 }
 

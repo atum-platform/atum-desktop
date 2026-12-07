@@ -1,6 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
 import { WORK_DELIVERABLE_OPEN_CHANNEL, WORK_DELIVERABLE_STATUS_CHANNEL } from './deliverable-contract'
+import {
+  WORK_PET_GET_CHANNEL,
+  WORK_PET_OPEN_OVERLAY_CHANNEL,
+  WORK_PET_OPEN_STORE_CHANNEL,
+  WORK_PET_WRITE_CHANNEL
+} from './pet-contract'
 import { WORK_ANTIGRAVITY_SIGN_IN_COPY_CHANNEL, WORK_PROVIDER_SIGN_IN_CHANNEL } from './provider-sign-in'
 
 contextBridge.exposeInMainWorld('atumWork', {
@@ -9,6 +15,10 @@ contextBridge.exposeInMainWorld('atumWork', {
   reportSurfaceMode: (snapshot: unknown) => ipcRenderer.invoke('matrix:work:surface-mode-changed', snapshot),
   reportSidebar: (snapshot: unknown) => ipcRenderer.invoke('matrix:work:sidebar-changed', snapshot),
   reportAttention: (snapshot: unknown) => ipcRenderer.invoke('matrix:work:attention-changed', snapshot),
+  getPet: () => ipcRenderer.invoke(WORK_PET_GET_CHANNEL),
+  writePet: (patch: unknown) => ipcRenderer.invoke(WORK_PET_WRITE_CHANNEL, patch),
+  openPetStore: () => ipcRenderer.invoke(WORK_PET_OPEN_STORE_CHANNEL),
+  openPetOverlay: () => ipcRenderer.invoke(WORK_PET_OPEN_OVERLAY_CHANNEL),
   readModelAccess: () => ipcRenderer.invoke('atum:work:read-model-access'),
   openProtons: () => ipcRenderer.invoke('atum:work:open-protons'),
   openProviderSignIn: (provider: unknown, url: unknown) => navigator.userActivation.isActive

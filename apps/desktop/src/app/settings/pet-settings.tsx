@@ -1,10 +1,10 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 
-import { $atumAgents } from '@/app/atum/agents'
 import { useOpenStorefront } from '@/app/atum/use-open-storefront'
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
+import { $work } from '@/app/work/store'
 import { PetThumb } from '@/components/pet/pet-thumb'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -18,13 +18,14 @@ import { triggerHaptic } from '@/lib/haptics'
 import { Download, Loader2, PawPrint, Pencil, Trash2 } from '@/lib/icons'
 import { selectableCardClass } from '@/lib/selectable-card'
 import { cn } from '@/lib/utils'
-import { $petInfo, $petRoam, petProfile, setPetRoam } from '@/store/pet'
+import { $petInfo, $petRoam, setPetRoam } from '@/store/pet'
 import {
   $petBusy,
   $petGallery,
   $petGalleryError,
   $petGalleryStatus,
   adoptPet,
+  clampPetScale,
   exportPet as exportPetAction,
   type GalleryPet,
   loadPetGallery,
@@ -40,6 +41,9 @@ import {
 } from '@/store/pet-gallery'
 import { $gatewayState } from '@/store/session'
 
+import type { AtumPetBinding } from '../../../shared/atum-account-preferences'
+import { MATRIX_PET_DEFAULT_SCALE, type MatrixPetReference } from '../../../shared/matrix-pet'
+import type { WorkPetCatalog, WorkPetView } from '../../../shared/matrix-work'
 import { SETTINGS_ROUTE } from '../routes'
 
 import { ListRow, SectionHeading } from './primitives'
@@ -55,31 +59,417 @@ export const PET_SETTINGS_SECTION_ID = 'atum-pet-settings'
  * Where a "Pet settings" menu item lands. Under the Atum shell pets are a
  * consumer feature and their settings live in the consumer General view
  * (`atum:general`); the legacy shell keeps them in Appearance
- * (`config:appearance`). Both lists are what `useRouteEnumParam` accepts for
- * that shell — anything else would silently coerce to the default view (the
- * bug #264 shipped: `?tab=appearance` never resolved anywhere).
+ * (`config:appearance`).
  */
 export function petSettingsHref(atumShell: boolean): string {
   return `${SETTINGS_ROUTE}?tab=${atumShell ? 'atum:general' : 'config:appearance'}#${PET_SETTINGS_SECTION_ID}`
 }
 
+interface WorkPetChoice {
+  key: string
+  ref: MatrixPetReference
+  name: string
+  subtitle: string
+  personal: boolean
+}
+
+function workPetChoices(catalog: WorkPetCatalog | undefined): WorkPetChoice[] {
+  if (!catalog) {
+    return []
+  }
+
+  const house: WorkPetChoice[] = catalog.items
+    .filter(item => item.access === 'owned' || item.access === 'visiting')
+    .map(item => ({
+      key: `bundled:${item.slug}`,
+      ref: item.ref,
+      name: item.name,
+      subtitle: item.slug,
+      personal: false
+    }))
+
+  const personal: WorkPetChoice[] = catalog.personal
+    .filter(pet => !pet.deleted_at)
+    .map(pet => ({
+      key: `personal:${pet.pet_id}`,
+      ref: { kind: 'personal', pet_id: pet.pet_id },
+      name: pet.display_name,
+      subtitle: pet.pet_id.slice(0, 8),
+      personal: true
+    }))
+
+  return [...personal, ...house]
+}
+
+function sameRef(left: AtumPetBinding['ref'] | undefined, right: MatrixPetReference): boolean {
+  if (!left) {
+    return false
+  }
+
+  return left.kind === 'bundled' && right.kind === 'bundled'
+    ? left.slug === right.slug
+    : left.kind === 'personal' && right.kind === 'personal'
+      ? left.pet_id === right.pet_id
+      : false
+}
+
+function activeWorkRef(view: WorkPetView | undefined): AtumPetBinding['ref'] | undefined {
+  if (!view) {
+    return undefined
+  }
+
+  if (view.selection.pet?.ref) {
+    return view.selection.pet.ref
+  }
+
+  if (view.standIn && view.sprite?.slug === 'gigi') {
+    return { kind: 'bundled', slug: 'gigi' }
+  }
+
+  return null
+}
+
 /**
- * The pets this assistant has, and how its pet behaves.
- *
- * This used to be the whole petdex catalog with a search box — the only place
- * to find a pet, buried in Appearance. Finding one now happens in Discover
- * (`DiscoverPetsSection`), which is where everything you can add to Atum lives;
- * choosing one for a specific assistant happens in that assistant's sheet. What
- * is left here is management: the pets installed for this assistant (rename,
- * export, remove, switch), on/off, size, and roaming.
- *
- * A thin view over the shared `pet-gallery` store — it subscribes to the atoms
- * and calls the store actions, so the gallery is fetched once + cached and
- * adopt/toggle/remove patch local state instead of re-pulling the network
- * gallery. The floating mascot polls `pet.info`, so a switch here lights up
- * within a couple of seconds.
+ * Owner-level Work pet settings bound to `/api/matrix/v1/work/pet`.
+ * Keeps Show/Hide, pet choice, size, and roaming synced across Work, Settings, and Pop-out.
  */
-export function PetSettings() {
+function WorkPetSettings() {
+  const { t } = useI18n()
+  const copy = t.settings.appearance.pet
+  const openStorefront = useOpenStorefront()
+  const roam = useStore($petRoam)
+  const { hash } = useLocation()
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const scaleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  const [view, setView] = useState<WorkPetView | undefined>(undefined)
+  const [catalog, setCatalog] = useState<WorkPetCatalog | undefined>(undefined)
+  const [loading, setLoading] = useState(true)
+  const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [scaleDraft, setScaleDraft] = useState<number>(MATRIX_PET_DEFAULT_SCALE)
+  const readSeq = useRef(0)
+
+  const workProjection = useStore($work)
+  const workBridge = window.atumMatrix?.work
+  const workEnabled = workProjection?.view !== 'off'
+
+  const load = useCallback(async () => {
+    if (!workBridge?.readPet) {
+      return
+    }
+
+    const seq = ++readSeq.current
+    setLoading(true)
+    setError(null)
+
+    try {
+      const next = await workBridge.readPet()
+
+      if (seq !== readSeq.current) {
+        return
+      }
+
+      setView(next)
+      setScaleDraft(next.selection.pet?.scale ?? next.sprite?.scale ?? MATRIX_PET_DEFAULT_SCALE)
+
+      if (typeof next.roaming === 'boolean') {
+        setPetRoam(next.roaming)
+      }
+
+      if (next.catalog) {
+        setCatalog(next.catalog)
+      } else if (!next.catalogUnavailable && workBridge.readPetCatalog) {
+        void workBridge
+          .readPetCatalog()
+          .then(nextCatalog => {
+            if (seq === readSeq.current) {
+              setCatalog(nextCatalog)
+            }
+          })
+          .catch(() => {})
+      }
+    } catch {
+      if (seq === readSeq.current) {
+        setView(undefined)
+        setError(copy.unreachable)
+      }
+    } finally {
+      if (seq === readSeq.current) {
+        setLoading(false)
+      }
+    }
+  }, [copy.unreachable, workBridge])
+
+  useEffect(() => {
+    if (hash === `#${PET_SETTINGS_SECTION_ID}`) {
+      rootRef.current?.scrollIntoView?.({ block: 'start' })
+    }
+  }, [hash])
+
+  useEffect(() => {
+    void load()
+
+    return () => {
+      clearTimeout(scaleTimerRef.current)
+    }
+  }, [load])
+
+  const choices = workPetChoices(catalog)
+  const currentRef = activeWorkRef(view)
+  const enabled = Boolean(view && (view.selection.pet ? view.selection.pet.enabled && Boolean(view.selection.pet.ref) : view.standIn))
+  const canEdit = Boolean(workBridge?.writePet && view && view.freshness === 'current' && !busyKey)
+
+  const commit = async (key: string, nextPet: AtumPetBinding, fallbackMessage: string) => {
+    if (!workBridge?.writePet || !view || view.freshness !== 'current') {
+      return
+    }
+
+    setBusyKey(key)
+    setError(null)
+
+    try {
+      const updated = await workBridge.writePet(view.selection.revision, nextPet)
+      setView(updated)
+      setScaleDraft(updated.selection.pet?.scale ?? nextPet.scale)
+      triggerHaptic('crisp')
+    } catch (failure) {
+      const isConflict = String(failure).includes('conflict')
+      setError(isConflict ? copy.restartHint : fallbackMessage)
+
+      if (isConflict) {
+        void load()
+      }
+    } finally {
+      setBusyKey(null)
+    }
+  }
+
+  const selectChoice = (choice: WorkPetChoice) => {
+    const scale = view?.selection.pet?.scale ?? MATRIX_PET_DEFAULT_SCALE
+    void commit(choice.key, { ref: choice.ref, enabled: true, scale }, copy.adoptFailed(choice.name))
+  }
+
+  const toggle = (on: boolean) => {
+    if (!view || view.freshness !== 'current') {
+      return
+    }
+
+    const scale = view.selection.pet?.scale ?? view.sprite?.scale ?? MATRIX_PET_DEFAULT_SCALE
+    const ref = currentRef ?? choices[0]?.ref ?? null
+
+    if (on && !ref) {
+      setError(copy.noneAvailable)
+
+      return
+    }
+
+    void commit('toggle', { ref, enabled: on, scale }, on ? copy.turnOnFailed : copy.turnOffFailed)
+  }
+
+  const changeScale = (raw: number) => {
+    const next = clampPetScale(raw)
+    setScaleDraft(next)
+    triggerHaptic('selection')
+    clearTimeout(scaleTimerRef.current)
+
+    if (!view || view.freshness !== 'current' || !currentRef) {
+      return
+    }
+
+    const revision = view.selection.revision
+    const binding: AtumPetBinding = { ref: currentRef, enabled, scale: next }
+
+    scaleTimerRef.current = setTimeout(() => {
+      if (!workBridge?.writePet) {
+        return
+      }
+
+      void workBridge
+        .writePet(revision, binding)
+        .then(updated => {
+          setView(updated)
+          setScaleDraft(updated.selection.pet?.scale ?? next)
+        })
+        .catch(() => {
+          void load()
+        })
+    }, 200)
+  }
+
+  const browseDiscover = () => openStorefront('pets')
+
+  return (
+    <div data-atum-pet-settings-section data-work-pet-settings id={PET_SETTINGS_SECTION_ID} ref={rootRef}>
+      <SectionHeading icon={PawPrint} title={copy.title} />
+      <p className="max-w-2xl text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
+        {copy.intro}
+      </p>
+
+      <div className="mt-2">
+        <ListRow
+          below={
+            <>
+              <div className="mt-3 max-h-72 overflow-y-auto pr-1">
+                {loading && !view ? (
+                  <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                    {Array.from({ length: 4 }, (_, i) => (
+                      <div className="flex items-center gap-2.5 px-2.5 py-2" key={i}>
+                        <Skeleton className="size-10 shrink-0 rounded-md" />
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          <Skeleton className="h-3.5 w-24 max-w-full" />
+                          <Skeleton className="h-3 w-16 max-w-full" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : !view ? (
+                  <div className="flex items-center gap-3">
+                    <p className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+                      {error ?? copy.unreachable}
+                    </p>
+                    <Button onClick={() => void load()} size="sm" variant="secondary">
+                      {t.common.refresh}
+                    </Button>
+                  </div>
+                ) : choices.length === 0 ? (
+                  <p className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+                    {view.catalogUnavailable ? copy.unreachable : t.atum.agents.petNone}
+                  </p>
+                ) : (
+                  <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                    {choices.map(choice => {
+                      const isActive = enabled && sameRef(currentRef, choice.ref)
+                      const isBusy = busyKey === choice.key
+
+                      return (
+                        <button
+                          className={cn(
+                            'flex w-full items-center gap-2.5 px-2.5 py-2 text-left disabled:opacity-50',
+                            selectableCardClass({ active: isActive, prominent: true })
+                          )}
+                          data-work-pet-choice={choice.key}
+                          disabled={!canEdit || isBusy}
+                          key={choice.key}
+                          onClick={() => selectChoice(choice)}
+                          type="button"
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1.5">
+                              <span className="truncate text-[length:var(--conversation-text-font-size)] font-medium">
+                                {choice.name}
+                              </span>
+                              {choice.personal && (
+                                <span className="shrink-0 rounded-full bg-primary/15 px-1.5 py-px text-[0.625rem] font-medium text-primary">
+                                  {copy.generatedTag}
+                                </span>
+                              )}
+                            </span>
+                            <span className="block truncate text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+                              {choice.subtitle}
+                            </span>
+                          </span>
+                          {isBusy && <Loader2 className="size-4 shrink-0 animate-spin text-(--ui-text-tertiary)" />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+              <div className="mt-2 flex items-center justify-between gap-3">
+                <p className="min-h-4 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+                  {error ? <span className="text-(--ui-red)">{error}</span> : copy.count(choices.length)}
+                </p>
+                <div className="flex items-center gap-2">
+                  {enabled && workEnabled && workBridge?.openPetOverlay && (
+                    <Button
+                      data-work-pet-pop-out
+                      onClick={() => void workBridge.openPetOverlay?.().catch(() => {})}
+                      size="sm"
+                      variant="secondary"
+                    >
+                      {t.atum.pet.popOut}
+                    </Button>
+                  )}
+                  <Button data-atum-browse-pets onClick={browseDiscover} size="sm" variant="secondary">
+                    {copy.browseDiscover}
+                  </Button>
+                </div>
+              </div>
+            </>
+          }
+          description={copy.yourPetsDesc}
+          title={
+            <div className="flex items-center justify-between gap-3">
+              <span>{copy.yourPetsTitle}</span>
+              <SegmentedControl
+                disabled={!canEdit}
+                onChange={id => toggle(id === 'on')}
+                options={[
+                  { id: 'off', label: copy.off },
+                  { id: 'on', label: copy.on }
+                ]}
+                value={enabled ? 'on' : 'off'}
+              />
+            </div>
+          }
+          wide
+        />
+
+        {enabled && (
+          <ListRow
+            action={
+              <div className="flex items-center gap-3">
+                <input
+                  aria-label={copy.scaleTitle}
+                  className="h-1 w-40 cursor-pointer appearance-none rounded-full bg-(--ui-stroke-tertiary)"
+                  disabled={!canEdit}
+                  max={PET_SCALE_MAX}
+                  min={PET_SCALE_MIN}
+                  onChange={event => changeScale(Number(event.target.value))}
+                  step={0.05}
+                  style={{ accentColor: 'var(--dt-primary)' }}
+                  type="range"
+                  value={scaleDraft}
+                />
+                <span className="w-9 text-right text-[length:var(--conversation-caption-font-size)] tabular-nums text-(--ui-text-tertiary)">
+                  {`${Math.round(scaleDraft * 100)}%`}
+                </span>
+              </div>
+            }
+            description={copy.scaleDesc}
+            title={copy.scaleTitle}
+          />
+        )}
+
+        {enabled && (
+          <ListRow
+            action={
+              <SegmentedControl
+                onChange={id => {
+                  setPetRoam(id === 'on')
+                  triggerHaptic('crisp')
+                }}
+                options={[
+                  { id: 'off', label: copy.off },
+                  { id: 'on', label: copy.on }
+                ]}
+                value={roam ? 'on' : 'off'}
+              />
+            }
+            description={copy.roamDesc}
+            title={copy.roamTitle}
+          />
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Legacy gateway-backed pet settings fallback when the Matrix Work pet bridge is absent.
+ */
+function LegacyPetSettings() {
   const { t } = useI18n()
   const copy = t.settings.appearance.pet
   const { requestGateway } = useGatewayRequest()
@@ -91,10 +481,6 @@ export function PetSettings() {
   const busySlug = useStore($petBusy)
   const petInfo = useStore($petInfo)
   const roam = useStore($petRoam)
-  const agents = useStore($atumAgents)
-  // The master's title is empty by design — its name is localized product copy
-  // the roster supplies — so fall back the same way the chat header does.
-  const activeAgentName = agents.find(agent => agent.id === petProfile())?.title || t.atum.roster.assistant
   const [confirmDelete, setConfirmDelete] = useState<GalleryPet | null>(null)
   const [renameTarget, setRenameTarget] = useState<GalleryPet | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -102,9 +488,6 @@ export function PetSettings() {
   const { hash } = useLocation()
   const rootRef = useRef<HTMLDivElement | null>(null)
 
-  // A "Pet settings" deep link names this section in the route hash; land on
-  // the section, not the top of the view. (`scrollIntoView` is undefined in
-  // jsdom — the optional call keeps the tests honest without stubbing.)
   useEffect(() => {
     if (hash === `#${PET_SETTINGS_SECTION_ID}`) {
       rootRef.current?.scrollIntoView?.({ block: 'start' })
@@ -141,8 +524,6 @@ export function PetSettings() {
       return
     }
 
-    // Optimistic: the rename paints instantly, so close now and let the RPC
-    // settle in the background (it rolls back + surfaces an error on failure).
     const { slug } = renameTarget
     setRenameTarget(null)
     triggerHaptic('crisp')
@@ -156,11 +537,7 @@ export function PetSettings() {
     }).then(ok => ok && triggerHaptic('crisp'))
   }
 
-  // Only what this assistant has. The catalog is Discover's job now.
   const shown = rankedGalleryPets(gallery, '').filter(pet => pet.installed || pet.generated)
-
-  // The opener's navigation is load-bearing here: Settings is an overlay, and
-  // leaving the overlay's route is how the card gets out of the way.
   const browseDiscover = () => openStorefront('pets')
 
   return (
@@ -168,12 +545,6 @@ export function PetSettings() {
       <SectionHeading icon={PawPrint} title={copy.title} />
       <p className="max-w-2xl text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
         {copy.intro}
-      </p>
-      {/* Every pet RPC on this page is already scoped to the active assistant's
-          profile, but nothing said so — so changing a pet here read as changing
-          "the" pet. Name whose pet it is. */}
-      <p className="mt-1 max-w-2xl text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
-        {copy.scopeNote(activeAgentName)}
       </p>
 
       {staleBackend && (
@@ -188,8 +559,6 @@ export function PetSettings() {
             <>
               <div className="mt-3 max-h-72 overflow-y-auto pr-1">
                 {status === 'loading' && pets.length === 0 ? (
-                  // First load keeps the grid's shape rather than flashing the
-                  // "unreachable" copy before the gallery has even arrived.
                   <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
                     {Array.from({ length: 6 }, (_, i) => (
                       <div className="flex items-center gap-2.5 px-2.5 py-2" key={i}>
@@ -270,8 +639,6 @@ export function PetSettings() {
                                 />
                               )}
                               {pet.installed && (
-                                // Generated pets have no remote source — deletion is
-                                // permanent, so confirm; petdex pets just uninstall.
                                 <PetAction
                                   danger
                                   icon={<Trash2 className="size-3.5" />}
@@ -287,7 +654,6 @@ export function PetSettings() {
                   </div>
                 )}
               </div>
-              {/* Always-present status line so its appearance never shifts layout. */}
               <div className="mt-2 flex items-center justify-between gap-3">
                 <p className="min-h-4 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
                   {error ? <span className="text-(--ui-red)">{error}</span> : copy.count(shown.length)}
@@ -417,6 +783,18 @@ export function PetSettings() {
       </Dialog>
     </div>
   )
+}
+
+/**
+ * Owner-level Work pet settings. Uses `/api/matrix/v1/work/pet` via the Work bridge
+ * whenever available, falling back to the legacy gateway only when absent.
+ */
+export function PetSettings() {
+  if (typeof window !== 'undefined' && window.atumMatrix?.work?.readPet && window.atumMatrix?.work?.writePet) {
+    return <WorkPetSettings />
+  }
+
+  return <LegacyPetSettings />
 }
 
 /** A single hover-revealed icon action on a pet card (rename / export / delete). */

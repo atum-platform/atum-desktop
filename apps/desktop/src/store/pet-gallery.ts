@@ -12,6 +12,14 @@ import {
 import { normalize } from '@/lib/text'
 import { type PetInfo, petInfoFor, petProfile, setPetInfo } from '@/store/pet'
 
+import {
+  clampPetScale,
+  MATRIX_BUNDLED_PETS,
+  MATRIX_PET_DEFAULT_SCALE,
+  PET_SCALE_MAX,
+  PET_SCALE_MIN
+} from '../../shared/matrix-pet'
+
 /**
  * Feature store for the petdex gallery picker (Cmd+K "Pets…" + Settings).
  *
@@ -423,6 +431,108 @@ export function adoptPet(request: GatewayRequest, slug: string, fallback: string
   return adoptPetFor(request, slug, petProfile(), fallback)
 }
 
+const PERSONAL_PET_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
+
+function normalizePetSlug(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '-')
+    .replace(/^-+|-+$/gu, '')
+}
+
+/**
+ * Adopt a pet directly as the owner-level Work pet (`/api/matrix/v1/work/pet`).
+ * Supports bundled slugs, personal pet UUIDs, and name-derived slugs that match a published
+ * personal pet in the owner's Work catalog. Never fabricates unrenderable `petdex` refs and
+ * NEVER silently falls through to legacy `pet.select` when the Matrix Work bridge is present.
+ * Falls back to legacy `adoptPet` ONLY when the Matrix Work pet bridge is absent.
+ */
+export async function adoptWorkPet(
+  request: GatewayRequest,
+  slug: string,
+  fallback: string,
+  displayName?: string
+): Promise<boolean> {
+  const work = typeof window !== 'undefined' ? window.atumMatrix?.work : undefined
+
+  if (work?.readPet && work?.writePet) {
+    $petBusy.set(slug)
+    $petGalleryError.set(null)
+
+    try {
+      const current = await work.readPet()
+
+      if (current.freshness !== 'current') {
+        throw new Error(fallback)
+      }
+
+      let ref:
+        | { kind: 'bundled'; slug: (typeof MATRIX_BUNDLED_PETS)[number] }
+        | { kind: 'personal'; pet_id: string }
+        | null = null
+
+      if (MATRIX_BUNDLED_PETS.includes(slug as (typeof MATRIX_BUNDLED_PETS)[number])) {
+        ref = { kind: 'bundled', slug: slug as (typeof MATRIX_BUNDLED_PETS)[number] }
+      } else if (PERSONAL_PET_UUID.test(slug)) {
+        ref = { kind: 'personal', pet_id: slug }
+      } else {
+        const personal =
+          current.catalog?.personal ??
+          (await work.readPetCatalog?.().catch(() => undefined))?.personal ??
+          []
+        const normalizedSlug = normalizePetSlug(slug)
+        const normalizedName = displayName ? normalizePetSlug(displayName) : ''
+
+        const match = personal
+          .filter(pet => pet.deleted_at === null)
+          .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+          .find(pet => {
+            const candidate = normalizePetSlug(pet.display_name)
+
+            return (
+              pet.pet_id === slug ||
+              (normalizedSlug.length > 0 && candidate === normalizedSlug) ||
+              (normalizedName.length > 0 && candidate === normalizedName)
+            )
+          })
+
+        if (match) {
+          ref = { kind: 'personal', pet_id: match.pet_id }
+        }
+      }
+
+      if (!ref) {
+        throw new Error(fallback)
+      }
+
+      const scale = current.selection.pet?.scale ?? MATRIX_PET_DEFAULT_SCALE
+      const updated = await work.writePet(current.selection.revision, { ref, enabled: true, scale })
+
+      patchGallery(g => ({
+        ...g,
+        enabled: true,
+        active: slug,
+        pets: g.pets.map(p => (p.slug === slug ? { ...p, installed: true } : p))
+      }))
+
+      if (updated.sprite) {
+        setPetInfo(updated.sprite)
+      }
+
+      return true
+    } catch (error) {
+      $petGalleryError.set(error instanceof Error ? error.message : fallback)
+
+      return false
+    } finally {
+      $petBusy.set(null)
+    }
+  }
+
+  return adoptPet(request, slug, fallback)
+}
+
 /**
  * Give a *named* assistant a pet — the picker in the assistant editor, where the
  * assistant being changed is usually not the one you are chatting with.
@@ -524,10 +634,8 @@ export async function togglePetEnabled(
 
 // Pet scale bounds — mirror `agent/pet/constants.py` (MIN_SCALE / MAX_SCALE) so
 // the slider and the server clamp to the same range.
-export const PET_SCALE_MIN = 0.1
-export const PET_SCALE_MAX = 3.0
+export { clampPetScale, PET_SCALE_MAX, PET_SCALE_MIN }
 export const PET_SCALE_DEFAULT = 0.33
-export const clampPetScale = (n: number) => Math.max(PET_SCALE_MIN, Math.min(PET_SCALE_MAX, n))
 
 // Wheel → scale. Multiplicative so one notch feels the same at any size. Tuned
 // for a discrete mouse-wheel notch (deltaY ≈ ±100); trackpad two-finger scroll

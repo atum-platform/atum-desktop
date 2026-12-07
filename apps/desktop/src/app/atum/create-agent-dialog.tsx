@@ -2,7 +2,6 @@ import { useStore } from '@nanostores/react'
 import { type FC, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
-import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -16,7 +15,6 @@ import { NoticeBand } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
-import { adoptPetFor } from '@/store/pet-gallery'
 import { newSessionInProfile } from '@/store/profile'
 
 import { NEW_CHAT_ROUTE } from '../routes'
@@ -31,7 +29,6 @@ import {
   uploadAtumAssistantAvatar,
   validateAtumAssistantAvatar
 } from './assistant-directory'
-import { AtumAssistantPetField } from './assistant-pet-field'
 import { AtumAssistantPhotoField } from './assistant-photo-field'
 import { AGENT_TEXT_MAX, ATUM_ASSISTANT_NAME_MAX, createAtumAgent } from './create-agent'
 import { uploadPortableAtumAgent } from './portable-agent'
@@ -58,14 +55,11 @@ export const AtumCreateAgentDialog: FC<{ onOpenChange: (open: boolean) => void; 
   const copy = t.atum.agents
   const agents = useStore($atumAgents)
   const navigate = useNavigate()
-  const { requestGateway } = useGatewayRequest()
 
   const [name, setName] = useState('')
   const [persona, setPersona] = useState('')
   const [job, setJob] = useState('')
   const [photo, setPhoto] = useState<File | null>(null)
-  // The assistant does not exist yet, so the pet is held until it does.
-  const [pet, setPet] = useState<null | string>(null)
   const [createdId, setCreatedId] = useState<string | null>(null)
   const [createdAccountId, setCreatedAccountId] = useState<null | string>(null)
   const [photoProgress, setPhotoProgress] = useState<number | null>(null)
@@ -84,7 +78,6 @@ export const AtumCreateAgentDialog: FC<{ onOpenChange: (open: boolean) => void; 
       setPersona('')
       setJob('')
       setPhoto(null)
-      setPet(null)
       setCreatedId(null)
       setCreatedAccountId(null)
       setPhotoProgress(null)
@@ -117,18 +110,6 @@ export const AtumCreateAgentDialog: FC<{ onOpenChange: (open: boolean) => void; 
 
       if (!isAtumAssistantDirectoryScopeCurrent(operationScope)) {
         throw new Error('assistant_profile_account_changed')
-      }
-
-      // The pet can only be adopted once the profile exists, so it rides the
-      // post-creation work with the photo. A failure here does not undo the
-      // assistant — the copy below says so rather than claiming nothing
-      // happened — and it is reported, because the person chose one.
-      if (pet) {
-        const adopted = await adoptPetFor(requestGateway, pet, id, copy.petFailed)
-
-        if (!adopted) {
-          throw new Error('assistant_pet_failed')
-        }
       }
 
       if (photo) {
@@ -211,7 +192,6 @@ export const AtumCreateAgentDialog: FC<{ onOpenChange: (open: boolean) => void; 
       setPersona('')
       setJob('')
       setPhoto(null)
-      setPet(null)
       setCreatedId(null)
       setCreatedAccountId(null)
       setPhotoProgress(null)
@@ -225,8 +205,7 @@ export const AtumCreateAgentDialog: FC<{ onOpenChange: (open: boolean) => void; 
         agent_name_required: copy.nameRequired,
         agent_name_too_long: copy.nameTooLong,
         assistant_avatar_too_large: copy.photoTooLarge,
-        assistant_avatar_wrong_type: copy.photoWrongType,
-        assistant_pet_failed: copy.petFailed
+        assistant_avatar_wrong_type: copy.photoWrongType
       }
 
       setFailure(
@@ -295,10 +274,6 @@ export const AtumCreateAgentDialog: FC<{ onOpenChange: (open: boolean) => void; 
               </p>
             )}
           </div>
-
-          {/* No agent id yet, so the field has no current pet to show — it is
-              purely a choice, applied once the assistant exists. */}
-          <AtumAssistantPetField agentId={createdId} disabled={busy} onChange={setPet} onClose={() => close(false)} value={pet} />
 
           {/* Owner decision, 2026-09-05: every named assistant will have a
               public/private switch that governs who may address it. Public

@@ -477,7 +477,6 @@ import { matrixPersonInfoCopy } from './person-info-copy'
 import { matrixConversationInfo } from './person-info-model'
 import { MatrixPersonInfoPanel } from './person-info-panel'
 import { matrixPersonLine, matrixTypingPersonName } from './person-name'
-import { MatrixAgentPet } from './pet'
 import { $matrixScreenNew } from './plus-menu'
 import { bindMatrixPresenceSnapshot, clearMatrixPresence, matrixPresenceOnline } from './presence-store'
 import { privateCosGreetingMarkdown } from './private-cos-greeting'
@@ -6925,16 +6924,6 @@ function Conversation({
         {/* Everything under the transcript floats over the column's foot: the transcript scrolls behind the
           composer's glass, and the dock reports its height so the last message clears it. */}
         <ComposerDock className={sidePanelOpen && !compact ? 'end-[26rem]' : undefined}>
-          {/* The companion roams over the chat column. Keep the first-run greeting unobstructed;
-          it returns with the ordinary chat as soon as the account-scoped flow settles. */}
-          {!firstRunHere && !firstRunSkippedHere && !companyChannel && !companyConversation && !notesSelfKnownRoom && (
-            <MatrixAgentPet
-              display={window.atumMatrix.petDisplay}
-              onSettings={onCheckInSettings}
-              onStore={snapshot.apps ? () => void runMatrixCommand({ kind: 'discoverApps' }).catch(fail) : undefined}
-              snapshot={snapshot}
-            />
-          )}
           {/* The assistant's questions and approvals wait here, above the box the person is
             looking at, in the transcript's column (launch night). */}
           {!companyChannel && !companyConversation && !notesSelfKnownRoom && (
@@ -9416,6 +9405,49 @@ function MatrixAccountView({
       setWorkActive(false)
     }
   }, [work])
+
+  // Native Work pet navigation requests (`window.atumWork.openPetStore` and the pop-out overlay menu).
+  useEffect(() => {
+    const display = window.atumMatrix?.petDisplay
+
+    if (!display) {
+      return
+    }
+
+    return display.onAction(request => {
+      if (request.action === 'store' || request.action === 'change') {
+        $matrixStoreShelfRequest.set('pets')
+        setWorkActive(false)
+        setSettingsTrip(undefined)
+        setWorkplacePage(undefined)
+        setDriveActive(false)
+        setWorkplaceActive(false)
+        void runMatrixCommand({ kind: 'discoverApps' }).catch(() => $matrixStoreShelfRequest.set(null))
+
+        return true
+      }
+
+      if (request.action === 'settings' || request.action === 'size') {
+        setSettingsPane('work')
+        setSettingsOpen(true)
+
+        return true
+      }
+
+      if (request.action === 'work') {
+        setSettingsTrip(undefined)
+        setWorkplacePage(undefined)
+        setDriveActive(false)
+        setWorkplaceActive(false)
+        setWorkActive(true)
+        void window.atumMatrix?.work?.open().catch(() => {})
+
+        return true
+      }
+
+      return false
+    })
+  }, [])
 
   // The window header follows the transcript: over Workplace it names the company channel only while the
   // workspace says that channel is what is on screen, and names Workplace for an overview or another company.
