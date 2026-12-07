@@ -88,9 +88,21 @@ export class MatrixRosterSnapshotCache {
   }
 
   /** Saved rows for a launch that has an account but no live rooms yet. */
-  view(snapshot: MatrixSnapshot): readonly MatrixCachedRosterRow[] | undefined {
+  view(snapshot: MatrixSnapshot, options?: { revoked?: boolean }): readonly MatrixCachedRosterRow[] | undefined {
     if (this.pendingClear) {
       this.clear()
+    }
+
+    if (
+      options?.revoked ||
+      snapshot.error === 'matrix_signed_out' ||
+      snapshot.error === 'matrix_sign_out_pending' ||
+      snapshot.error === 'matrix_session_ended' ||
+      snapshot.error === 'matrix_account_mismatch'
+    ) {
+      this.clear()
+
+      return undefined
     }
 
     const scope = scopeOf(snapshot)
@@ -99,9 +111,64 @@ export class MatrixRosterSnapshotCache {
       this.clear()
     }
 
-    const cold = snapshot.state === 'connecting' || snapshot.state === 'offline' || snapshot.state === 'error'
+    if (snapshot.departedRoomIds?.length) {
+      this.evictRooms(snapshot.departedRoomIds, snapshot)
+    }
 
-    return scope && cold && !snapshot.rooms.length && this.saved?.rows.length ? this.saved.rows : undefined
+    const cold = snapshot.state === 'connecting' || snapshot.state === 'offline' || snapshot.state === 'error'
+    const departed = snapshot.departedRoomIds?.length ? new Set(snapshot.departedRoomIds) : undefined
+    const rows =
+      departed && this.saved
+        ? this.saved.rows.filter(row => !departed.has(row.roomId))
+        : this.saved?.rows
+
+    return scope && cold && !snapshot.rooms.length && rows?.length ? rows : undefined
+  }
+
+  /** Immediately prune departed rooms (left/banned/forgotten) from memory and disk so a
+   * cold-launch or empty-room fallback can never resurrect a departed conversation. */
+  evictRooms(roomIds: readonly string[], scopeSnapshot?: Pick<MatrixSnapshot, 'identity' | 'homeserver'>): void {
+    if (this.pendingClear) {
+      this.clear()
+    }
+
+    if (!roomIds.length || !this.saved) {
+      return
+    }
+
+    if (scopeSnapshot) {
+      const scope = scopeOf(scopeSnapshot)
+      if (scope && scope !== this.saved.scope) {
+        return
+      }
+    }
+
+    const departed = new Set(roomIds)
+    const remaining = this.saved.rows.filter(row => !departed.has(row.roomId))
+    const changedInMemory = remaining.length !== this.saved.rows.length
+    const serializedTarget = JSON.stringify({ scope: this.saved.scope, rows: remaining })
+    const diskOutOfSync = this.timer !== undefined || serializedTarget !== this.persisted
+
+    if (!changedInMemory && !diskOutOfSync) {
+      return
+    }
+
+    if (remaining.length === 0) {
+      this.clear()
+
+      return
+    }
+
+    this.saved = { scope: this.saved.scope, rows: remaining }
+    clearTimeout(this.timer)
+    this.timer = undefined
+
+    try {
+      this.store.setItem(KEY, serializedTarget)
+      this.persisted = serializedTarget
+    } catch {
+      // Keep updated in-memory rows and leave `persisted` stale so the next flush/save retries.
+    }
   }
 
   /** Rows the window drew from a healthy, ready roster; the disk write is debounced.
@@ -110,7 +177,7 @@ export class MatrixRosterSnapshotCache {
     const scope = scopeOf(snapshot)
     const clean = parseMatrixCachedRoster(rows)
 
-    if (!scope || !clean || snapshot.state !== 'ready' || snapshot.degraded || snapshot.error) {
+    if (!scope || !clean || snapshot.state !== 'ready' || snapshot.degraded || snapshot.cacheOnly || snapshot.error) {
       return false
     }
 

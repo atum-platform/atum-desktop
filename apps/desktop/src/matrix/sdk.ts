@@ -843,6 +843,7 @@ export async function startMatrixSdk(
   let appIds: string[] | null = null
   const selection = roomSelection(localStorage, configuration.userId, configuration.deviceId)
   let restoredSelection = false
+  let preparedFromCache = false
   let selectionRevision = 0
   let conversationNotice: string | null = null
   let state: MatrixSnapshot['state'] = 'connecting'
@@ -918,11 +919,31 @@ export async function startMatrixSdk(
   let dirtyTimer: ReturnType<typeof setTimeout> | undefined
   let previewBackfillTimer: ReturnType<typeof setTimeout> | undefined
   let previewBackfillAt = Infinity
+  let emptyTimelineRetryTimer: ReturnType<typeof setTimeout> | undefined
+  let emptyTimelineRetryAt = Infinity
   const timelineWindows = new Map<string, { timeline: ReturnType<Room['getLiveTimeline']>; limit: number }>()
   const backwardPaginationInFlight = new WeakMap<EventTimeline, Promise<MatrixEvent[]>>()
-  const emptyTimelineAttempts = new WeakMap<ReturnType<Room['getLiveTimeline']>, number>()
+  const emptyTimelineAttempts = new WeakMap<
+    ReturnType<Room['getLiveTimeline']>,
+    { revision: number; kind: 'done' | 'error'; until?: number }
+  >()
+  const emptyTimelineInFlight = new WeakSet<EventTimeline>()
+  const emptyTimelineInFlightRooms = new Set<string>()
+  const emptyTimelineRetries = new WeakMap<EventTimeline, { at: number; failures: number; cursor: string | null }>()
+  const EMPTY_TIMELINE_MAX_RETRIES = 5
+  const EMPTY_TIMELINE_ERROR_COOLDOWN_MS = 60_000
+  let retainedSelectedMessages:
+    | {
+        roomId: string
+        timeline: EventTimeline
+        entries: Array<{ message: MatrixMessage; eventIds: string[] }>
+      }
+    | undefined
   let previewStore: Awaited<ReturnType<typeof openPreviewSummaries>>
   const rememberedPreviews = new Map<string, RoomPreviewRecord>()
+  const durablePreviews = new Map<string, RoomPreviewRecord>()
+  const unpersistedPreviews = new Set<string>()
+  const departedRoomIds = new Set<string>()
   const previewDirectRooms = new WeakMap<Room, boolean>()
   const previewGeneration = new WeakMap<Room, number>()
   const previewExhausted = new WeakSet<EventTimeline>()
@@ -1113,6 +1134,44 @@ export async function startMatrixSdk(
   const plainVerdicts = new Map<string, boolean | 'asking'>()
   const threadRooms = new Set<Room>()
 
+  const isRoomEncryptedNow = (id: string, room?: Room | null): boolean => {
+    const target = room ?? client.getRoom(id)
+
+    return Boolean(
+      target?.hasEncryptionStateEvent() ||
+        target?.currentState?.getStateEvents(EventType.RoomEncryption, '') ||
+        plainVerdicts.get(id) === false ||
+        (typeof client.isRoomEncrypted === 'function' && client.isRoomEncrypted(id))
+    )
+  }
+
+  const isRoomConfirmedPlain = (id: string, room?: Room | null): boolean => {
+    const target = room ?? client.getRoom(id)
+
+    return Boolean(target && !isRoomEncryptedNow(id, target) && plainVerdicts.get(id) === true)
+  }
+
+  const scrubPreviewRecord = (record: RoomPreviewRecord): RoomPreviewRecord => {
+    const summary = record.summary
+    if (!summary) {
+      return { ...record, encrypted: true }
+    }
+
+    const { original: _original, preview, ...identity } = summary
+
+    return {
+      ...record,
+      encrypted: true,
+      summary: {
+        ...identity,
+        preview: {
+          ...previewMetadata(preview),
+          kind: preview.kind === 'deleted' ? ('deleted' as const) : ('unreadable' as const)
+        }
+      }
+    }
+  }
+
   const plainConfirmed = (room: Room): boolean => {
     if (!plainRoom(room)) {
       return false
@@ -1123,6 +1182,10 @@ export async function startMatrixSdk(
     if (known === undefined) {
       plainVerdicts.set(room.roomId, 'asking')
       void plainRoomAnswer(client, room).then(plain => {
+        if (stopped) {
+          return
+        }
+
         if (plain === undefined) {
           plainVerdicts.delete(room.roomId)
 
@@ -1130,6 +1193,21 @@ export async function startMatrixSdk(
         }
 
         plainVerdicts.set(room.roomId, plain)
+
+        const pendingRecord = unpersistedPreviews.has(room.roomId) ? rememberedPreviews.get(room.roomId) : undefined
+
+        if (pendingRecord) {
+          if (plain && !isRoomEncryptedNow(room.roomId, room)) {
+            // Confirmed plain: flush any pending preview to IndexedDB even if a TimelineReset
+            // already discarded the live event before plainRoomAnswer settled.
+            rememberPreview(room.roomId, pendingRecord, true, room)
+          } else {
+            // Confirmed encrypted: scrub pending plaintext immediately and persist only metadata.
+            unpersistedPreviews.delete(room.roomId)
+            rememberPreview(room.roomId, scrubPreviewRecord(pendingRecord), true, room)
+          }
+        }
+
         changed()
       })
     }
@@ -1137,21 +1215,69 @@ export async function startMatrixSdk(
     return known === true
   }
 
-  function rememberPreview(roomId: string, record?: RoomPreviewRecord) {
+  function writeDurablePreview(roomId: string, record?: RoomPreviewRecord) {
+    if (record) {
+      durablePreviews.set(roomId, record)
+    } else {
+      durablePreviews.delete(roomId)
+    }
+    void previewStore?.write(roomId, record).catch(() => {
+      console.warn('[Matrix] Room preview storage write failed')
+    })
+  }
+
+  function rememberPreview(
+    roomId: string,
+    record?: RoomPreviewRecord,
+    persist = true,
+    room?: Room | null,
+    invalidateDurableOnDefer = false
+  ) {
+    // Always recompute authoritative room encryption truth centrally (preferring the caller's
+    // authoritative `Room` before `client.getRoom`) so no caller — including redaction/edit-restore
+    // paths copying an older `encrypted: false` record — can ever write plaintext to IndexedDB
+    // once `m.room.encryption` arrives or `plainVerdicts` resolves false.
+    let effective = record
+    if (effective && !effective.encrypted && isRoomEncryptedNow(roomId, room)) {
+      effective = scrubPreviewRecord(effective)
+    }
+
+    // Fail closed for IndexedDB persistence: never persist an unencrypted summary unless the
+    // authoritative room is present and affirmatively confirmed plain (`plainVerdicts === true`).
+    const hasUnconfirmedPlainSummary = Boolean(
+      effective && !effective.encrypted && effective.summary && !isRoomConfirmedPlain(roomId, room)
+    )
+    const canPersist = persist && !hasUnconfirmedPlainSummary
+
     const previous = rememberedPreviews.get(roomId)
-    if (JSON.stringify(previous) === JSON.stringify(record)) {
+    const unchanged = JSON.stringify(previous) === JSON.stringify(effective)
+    if (unchanged && (!canPersist || !unpersistedPreviews.has(roomId))) {
       return
     }
 
-    if (record) {
-      rememberedPreviews.set(roomId, record)
+    if (effective) {
+      rememberedPreviews.set(roomId, effective)
     } else {
       rememberedPreviews.delete(roomId)
     }
 
-    void previewStore?.write(roomId, record).catch(() => {
-      console.warn('[Matrix] Room preview storage write failed')
-    })
+    if (!canPersist) {
+      unpersistedPreviews.add(roomId)
+      if (invalidateDurableOnDefer && durablePreviews.has(roomId)) {
+        // A redaction invalidated an already-persisted preview while we cannot safely write
+        // plaintext to IndexedDB (e.g. room lookup miss or unsettled encryption verdict).
+        // Scrub the durable summary on disk immediately so redacted text can never reappear
+        // after restart, while preserving any recorded redaction IDs.
+        const durableInvalidation = effective?.redactions.length
+          ? { encrypted: Boolean(effective.encrypted), redactions: effective.redactions, summary: undefined }
+          : undefined
+        writeDurablePreview(roomId, durableInvalidation)
+      }
+      return
+    }
+
+    unpersistedPreviews.delete(roomId)
+    writeDurablePreview(roomId, effective)
   }
 
   function retireRoomPreview(room: Room) {
@@ -1223,12 +1349,27 @@ export async function startMatrixSdk(
     const ignored = new Set(ignoredUsers)
     let room = roomId ? client.getRoom(roomId) : null
 
-    if (room && ignoredInvitation(client, room, ignored)) {
+    const selectedExplicitMembership = room?.currentState
+      .getStateEvents(EventType.RoomMember, configuration.userId)
+      ?.getContent().membership
+    const selectedLeftOrBanned = Boolean(
+      room &&
+        (room.getMyMembership() === 'leave' || room.getMyMembership() === 'ban') &&
+        (liveSynced || selectedExplicitMembership === 'leave' || selectedExplicitMembership === 'ban')
+    )
+
+    if (room && (ignoredInvitation(client, room, ignored) || selectedLeftOrBanned)) {
+      departedRoomIds.add(room.roomId)
+      if (retainedSelectedMessages?.roomId === room.roomId) {
+        retainedSelectedMessages = undefined
+      }
       room = null
       roomId = null
       destination = null
+      searchFocus = undefined
       selection.write(null)
       selectionRevision++
+      conversationNotice = null
     }
 
     // Freeze Matrix's standard fully-read marker once per room visit, before the renderer's
@@ -1311,7 +1452,7 @@ export async function startMatrixSdk(
 
     const projectedRooms = client
       .getRooms()
-      .filter(r => r.roomId === roomId || (!replaced.has(r.roomId) && ['join', 'invite'].includes(r.getMyMembership())))
+      .filter(r => ['join', 'invite'].includes(r.getMyMembership()) && (r.roomId === roomId || !replaced.has(r.roomId)))
       .filter(r => !ignoredInvitation(client, r, ignored))
       .map(r => {
         const appBot = appBots.get(r.roomId)
@@ -1338,10 +1479,14 @@ export async function startMatrixSdk(
 
             const direct = roster.directRooms.has(r.roomId)
             const previousDirect = previewDirectRooms.get(r)
-            if (previousDirect !== undefined && previousDirect !== direct) {
+            if (
+              r.getType() !== MATRIX_ASSISTANT_ROOM_TYPE &&
+              previousDirect !== undefined &&
+              previousDirect !== direct
+            ) {
               previewGeneration.set(r, (previewGeneration.get(r) ?? 0) + 1)
               const saved = rememberedPreviews.get(r.roomId)
-              rememberPreview(r.roomId, saved?.redactions.length ? { ...saved, summary: undefined } : undefined)
+              rememberPreview(r.roomId, saved?.redactions.length ? { ...saved, summary: undefined } : undefined, true, r)
             }
             previewDirectRooms.set(r, direct)
 
@@ -1355,7 +1500,7 @@ export async function startMatrixSdk(
                 ...identity,
                 preview: { ...previewMetadata(preview), kind: preview.kind === 'deleted' ? 'deleted' : 'unreadable' }
               }
-              rememberPreview(r.roomId, { ...saved, encrypted: true, summary: known })
+              rememberPreview(r.roomId, { ...saved, encrypted: true, summary: known }, true, r)
             }
 
             let match = find(redactions)
@@ -1364,11 +1509,18 @@ export async function startMatrixSdk(
               const target = match.eventId
               redactions.add(target)
               known = invalidatedPreview(known, target, false)
-              rememberPreview(r.roomId, {
-                redactions: [...redactions].slice(-32),
-                encrypted: !plain || match.event.isEncrypted(),
-                summary: known
-              })
+              const eventEncrypted = match.event.isEncrypted()
+              rememberPreview(
+                r.roomId,
+                {
+                  redactions: [...redactions].slice(-32),
+                  encrypted: encrypted || eventEncrypted,
+                  summary: known
+                },
+                !encryptionPending || eventEncrypted,
+                r,
+                true
+              )
               match = find(redactions)
             }
             const unreadable = match?.preview.kind === 'unreadable'
@@ -1392,11 +1544,20 @@ export async function startMatrixSdk(
 
             if (result.state === 'resolved') {
               const source = slower ?? match
-              rememberPreview(r.roomId, {
-                summary: result.summary,
-                redactions: [...redactions],
-                encrypted: !plain || Boolean(source?.event.isEncrypted() || source?.replacement?.isEncrypted())
-              })
+              const eventEncrypted = Boolean(source?.event.isEncrypted() || source?.replacement?.isEncrypted())
+              // Keep the preview in memory immediately, but defer durable IndexedDB writes while
+              // `plainVerdicts` is still `'asking'` so we never scrub a plain 0.20 agent room's
+              // preview to `encrypted: true` / `unreadable` before `plainRoomAnswer` settles.
+              rememberPreview(
+                r.roomId,
+                {
+                  summary: result.summary,
+                  redactions: [...redactions],
+                  encrypted: encrypted || eventEncrypted
+                },
+                !encryptionPending || eventEncrypted,
+                r
+              )
             }
 
             // Pending local sends/edits can render optimistically. The durable value only
@@ -1416,7 +1577,7 @@ export async function startMatrixSdk(
           !historyStartProven(liveTimeline) &&
           (matrixBackwardTimeline(liveTimeline).getPaginationToken(Direction.Backward) !== null ||
             rememberedPreviews.get(r.roomId)?.summary || r.currentState.getStateEvents(EventType.RoomCreate, '')) &&
-          (plain || encrypted)
+          (plain || encrypted || plainVerdicts.get(r.roomId) === 'asking')
         ) {
           nextPreviewBackfillCandidates.push({
             room: r,
@@ -1449,8 +1610,36 @@ export async function startMatrixSdk(
       }
     }
 
+    const messageContributingEventIds = (event: MatrixEvent, targetRoom: Room): string[] => {
+      const ids = new Set<string>()
+      const rootId = event.getId()
+      if (rootId) {
+        ids.add(rootId)
+      }
+
+      const replacingId = event.replacingEvent()?.getId()
+      if (replacingId) {
+        ids.add(replacingId)
+      }
+
+      if (rootId) {
+        const edits =
+          targetRoom.relations
+            ?.getChildEventsForEvent(rootId, RelationType.Replace, EventType.RoomMessage)
+            ?.getRelations() ?? []
+        for (const edit of edits) {
+          const editId = edit.getId()
+          if (editId) {
+            ids.add(editId)
+          }
+        }
+      }
+
+      return [...ids]
+    }
+
     let readers: ReturnType<typeof publicReaderLookup> | undefined
-    const messages =
+    const rawEntries: Array<{ message: MatrixMessage; eventIds: string[] }> =
       room && history
         ? matrixRoomTimelineEvents(
             room,
@@ -1460,23 +1649,65 @@ export async function startMatrixSdk(
             roster.directRooms
           )
             .concat(focus ? [] : pending)
-            .map(event => message(event, ignored, room, threadKind === 'group'))
-            .filter((m): m is MatrixMessage => m !== null)
-            .filter(value => value.thread !== true)
-            .map(value => {
-              if (!value.own) {return { ...value, readBy: [] }}
+            .flatMap(event => {
+              const projected = message(event, ignored, room, threadKind === 'group')
+              if (!projected || projected.thread === true) {
+                return []
+              }
 
-              readers ??= publicReaderLookup(room)
-              return { ...value, readBy: readers(value.id) }
+              const withReadBy = projected.own
+                ? { ...projected, readBy: (readers ??= publicReaderLookup(room))(projected.id) }
+                : { ...projected, readBy: [] }
+
+              return [{ message: withReadBy, eventIds: messageContributingEventIds(event, room) }]
             })
         : []
+    const rawMessages: MatrixMessage[] = rawEntries.map(entry => entry.message)
 
     const activityCacheKey = `${activityProjectionRevision}\0${ignoredUsers.toSorted().join('\0')}`
-    const hasVisibleMessages = messages.some(value => !value.transientRemoved || value.own)
+    const hasVisibleMessages = rawMessages.some(
+      value => !value.transientRemoved && !value.progress && !value.subscriptionFallback
+    )
+
+    let messages: MatrixMessage[] = rawMessages
+    if (!room || !history || focus || room.getMyMembership() !== 'join') {
+      retainedSelectedMessages = undefined
+    } else if (hasVisibleMessages) {
+      retainedSelectedMessages = {
+        roomId: room.roomId,
+        timeline: history.timeline,
+        entries: rawEntries
+      }
+    } else if (historyStartProven(history.timeline)) {
+      retainedSelectedMessages = undefined
+    } else if (
+      retainedSelectedMessages &&
+      retainedSelectedMessages.roomId === room.roomId &&
+      retainedSelectedMessages.timeline !== history.timeline
+    ) {
+      const redactedSet = new Set(redactedEventIds)
+      const preserved = retainedSelectedMessages.entries
+        .filter(
+          entry =>
+            !ignored.has(entry.message.sender) &&
+            !entry.eventIds.some(eventId => redactedSet.has(eventId))
+        )
+        .map(entry => entry.message)
+      if (preserved.length > 0) {
+        const preservedIds = new Set(preserved.map(value => value.id))
+        messages = [...preserved, ...rawMessages.filter(value => !preservedIds.has(value.id))]
+      } else {
+        retainedSelectedMessages = undefined
+      }
+    } else if (retainedSelectedMessages && retainedSelectedMessages.roomId !== room.roomId) {
+      retainedSelectedMessages = undefined
+    }
 
     publish({
       state,
       ...(degraded && state === 'ready' ? { degraded: true as const } : {}),
+      ...(state === 'ready' && preparedFromCache && !liveSynced ? { cacheOnly: true as const } : {}),
+      ...(departedRoomIds.size > 0 ? { departedRoomIds: [...departedRoomIds] } : {}),
       displayPreferences: displayPreferences.snapshot(state === 'ready', liveSynced),
       invitePrivacy: invitePrivacy.snapshot(state === 'ready'),
       notificationPolicy: notificationPolicy.snapshot(state === 'ready'),
@@ -1561,12 +1792,11 @@ export async function startMatrixSdk(
     if (
       room && history && state === 'ready' && !degraded && !focus && !hasVisibleMessages && !selectedPreviewUnreadable &&
       room.getMyMembership() === 'join' &&
-      !nextPreviewBackfillCandidates.some(candidate => candidate.room === room) &&
-      !timelineReachesStart(
-        historyEvents,
-        history.limit,
-        matrixBackwardTimeline(history.timeline).getPaginationToken(Direction.Backward)
-      ) &&
+      !historyStartProven(history.timeline) &&
+      (matrixBackwardTimeline(history.timeline).getPaginationToken(Direction.Backward) !== null ||
+        Boolean(rememberedPreviews.get(room.roomId)?.summary) ||
+        Boolean(room.currentState.getStateEvents(EventType.RoomCreate, '')) ||
+        retainedSelectedMessages?.roomId === room.roomId) &&
       (room.hasEncryptionStateEvent() || plainConfirmed(room) || plainVerdicts.get(room.roomId) === false)
     ) {
       void recoverEmptyTimeline(room, history).catch(() => {})
@@ -1688,7 +1918,8 @@ export async function startMatrixSdk(
 
   async function paginateTimeline(
     id: string,
-    active = () => !stopped && state === 'ready' && roomId === id
+    active = () => !stopped && state === 'ready' && roomId === id,
+    recovery = false
   ) {
     if (!active()) {
       throw new Error('matrix_timeline_unavailable')
@@ -1706,7 +1937,10 @@ export async function startMatrixSdk(
 
     if (
       current >= MATRIX_TIMELINE_EVENT_BOUND ||
-      (!cached && matrixBackwardTimeline(timeline).getPaginationToken(Direction.Backward) === null)
+      (!cached &&
+        (recovery
+          ? historyStartProven(timeline)
+          : matrixBackwardTimeline(timeline).getPaginationToken(Direction.Backward) === null))
     ) {
       return {
         page: { loaded: 0, visible, hasMore: false, capped: current >= MATRIX_TIMELINE_EVENT_BOUND },
@@ -1719,7 +1953,7 @@ export async function startMatrixSdk(
     let threaded: MatrixEvent[] = []
 
     if (!cached) {
-      threaded = await paginateRoomTimeline(selected, timeline)
+      threaded = await paginateRoomTimeline(selected, timeline, recovery ? active : undefined)
     }
 
     if (!active()) {
@@ -1764,11 +1998,37 @@ export async function startMatrixSdk(
       visible: Math.min(nextEnd, limit),
       hasMore:
         !capped &&
-        (nextEnd > limit || matrixBackwardTimeline(nextTimeline).getPaginationToken(Direction.Backward) !== null),
+        (nextEnd > limit ||
+          (recovery
+            ? !historyStartProven(nextTimeline)
+            : matrixBackwardTimeline(nextTimeline).getPaginationToken(Direction.Backward) !== null)),
       capped
     }
 
     return { page, hasVisibleMessages }
+  }
+
+  function emptyTimelineRetry(timeline: EventTimeline) {
+    const retry = emptyTimelineRetries.get(timeline)
+    return retry?.cursor === matrixBackwardTimeline(timeline).getPaginationToken(Direction.Backward)
+      ? retry
+      : undefined
+  }
+
+  function scheduleEmptyTimelineRetry(due: number) {
+    if (stopped || due >= emptyTimelineRetryAt) {
+      return
+    }
+
+    clearTimeout(emptyTimelineRetryTimer)
+    emptyTimelineRetryAt = due
+    emptyTimelineRetryTimer = setTimeout(() => {
+      emptyTimelineRetryTimer = undefined
+      emptyTimelineRetryAt = Infinity
+      if (!stopped && state === 'ready' && !degraded) {
+        snapshot()
+      }
+    }, Math.max(0, Math.min(2 ** 31 - 1, due - Date.now())))
   }
 
   // A sync gap or limited sync can leave only auxiliary events (cleared working lines,
@@ -1779,23 +2039,98 @@ export async function startMatrixSdk(
     const revision = selectionRevision
 
     const active = () =>
-      !stopped && state === 'ready' && roomId === room.roomId && selectionRevision === revision &&
+      !stopped && state === 'ready' && !degraded && roomId === room.roomId && selectionRevision === revision &&
       room.getMyMembership() === 'join' && room.getLiveTimeline() === timeline
 
-    if (previewBackfillInFlight.has(room.roomId) || emptyTimelineAttempts.get(timeline) === revision) {
+    const attempt = emptyTimelineAttempts.get(timeline)
+    const latched =
+      attempt !== undefined &&
+      attempt.revision === revision &&
+      (attempt.kind === 'done' || Date.now() < (attempt.until ?? Infinity))
+
+    if (
+      previewBackfillInFlight.has(room.roomId) ||
+      emptyTimelineInFlight.has(timeline) ||
+      emptyTimelineInFlightRooms.has(room.roomId) ||
+      latched
+    ) {
       return
     }
 
-    emptyTimelineAttempts.set(timeline, revision)
+    const retry = emptyTimelineRetry(timeline)
+    if (retry && retry.at > Date.now()) {
+      scheduleEmptyTimelineRetry(retry.at)
+      return
+    }
 
-    while (active()) {
-      const token = matrixBackwardTimeline(timeline).getPaginationToken(Direction.Backward)
-      const visible = Math.min(matrixContiguousTimelineEvents(timeline).length, history.limit)
-      const { page, hasVisibleMessages } = await paginateTimeline(room.roomId, active)
+    emptyTimelineInFlight.add(timeline)
+    emptyTimelineInFlightRooms.add(room.roomId)
 
-      if (hasVisibleMessages || !page.hasMore ||
-          (page.visible === visible && token === matrixBackwardTimeline(timeline).getPaginationToken(Direction.Backward))) {
-        return
+    try {
+      while (active()) {
+        const token = matrixBackwardTimeline(timeline).getPaginationToken(Direction.Backward)
+        const visible = Math.min(matrixContiguousTimelineEvents(timeline).length, history.limit)
+        const { page, hasVisibleMessages } = await paginateTimeline(room.roomId, active, true)
+
+        if (!active()) {
+          return
+        }
+
+        if (hasVisibleMessages || !page.hasMore || historyStartProven(timeline)) {
+          emptyTimelineRetries.delete(timeline)
+          emptyTimelineAttempts.set(timeline, { revision, kind: 'done' })
+          return
+        }
+
+        const nextToken = matrixBackwardTimeline(timeline).getPaginationToken(Direction.Backward)
+        if (page.visible === visible && token === nextToken) {
+          const failures = (emptyTimelineRetry(timeline)?.failures ?? 0) + 1
+          if (failures >= EMPTY_TIMELINE_MAX_RETRIES) {
+            emptyTimelineRetries.delete(timeline)
+            emptyTimelineAttempts.set(timeline, {
+              revision,
+              kind: 'error',
+              until: Date.now() + EMPTY_TIMELINE_ERROR_COOLDOWN_MS
+            })
+            return
+          }
+
+          const delay = previewRetryDelay(failures)
+          const due = Date.now() + delay
+          emptyTimelineRetries.set(timeline, { at: due, failures, cursor: nextToken })
+          scheduleEmptyTimelineRetry(due)
+          return
+        }
+
+        emptyTimelineRetries.delete(timeline)
+      }
+    } catch (error) {
+      if (active()) {
+        const failures = (emptyTimelineRetry(timeline)?.failures ?? 0) + 1
+        if (failures >= EMPTY_TIMELINE_MAX_RETRIES) {
+          emptyTimelineRetries.delete(timeline)
+          emptyTimelineAttempts.set(timeline, {
+            revision,
+            kind: 'error',
+            until: Date.now() + EMPTY_TIMELINE_ERROR_COOLDOWN_MS
+          })
+          return
+        }
+
+        const delay = previewRetryDelay(failures, safeGetRetryAfterMs(error, 0))
+        const due = Date.now() + delay
+        emptyTimelineRetries.set(timeline, {
+          at: due,
+          failures,
+          cursor: matrixBackwardTimeline(timeline).getPaginationToken(Direction.Backward)
+        })
+        scheduleEmptyTimelineRetry(due)
+      }
+    } finally {
+      emptyTimelineInFlight.delete(timeline)
+      emptyTimelineInFlightRooms.delete(room.roomId)
+      if (!stopped) {
+        schedulePreviewBackfill()
       }
     }
   }
@@ -1817,13 +2152,17 @@ export async function startMatrixSdk(
   }
 
   function schedulePreviewBackfill() {
-    if (stopped || appBotMode || previewBackfillInFlight.size >= PREVIEW_BACKFILL_CONCURRENCY) {
+    if (
+      stopped ||
+      appBotMode ||
+      previewBackfillInFlight.size + emptyTimelineInFlightRooms.size >= PREVIEW_BACKFILL_CONCURRENCY
+    ) {
       return
     }
 
     let earliest = Infinity
     for (const candidate of previewBackfillCandidates) {
-      if (!previewBackfillInFlight.has(candidate.room.roomId)) {
+      if (!previewBackfillInFlight.has(candidate.room.roomId) && !emptyTimelineInFlightRooms.has(candidate.room.roomId)) {
         earliest = Math.min(earliest, previewRetry(candidate)?.at ?? 0)
       }
     }
@@ -1851,13 +2190,22 @@ export async function startMatrixSdk(
       priority(right.room.roomId) - priority(left.room.roomId) ||
       right.lastActiveAt - left.lastActiveAt || left.room.roomId.localeCompare(right.room.roomId))
     for (const candidate of candidates) {
-      if (previewBackfillInFlight.size >= PREVIEW_BACKFILL_CONCURRENCY || Date.now() < previewRateLimitedUntil) {
+      if (
+        previewBackfillInFlight.size + emptyTimelineInFlightRooms.size >= PREVIEW_BACKFILL_CONCURRENCY ||
+        Date.now() < previewRateLimitedUntil
+      ) {
         break
       }
 
       const { room, timeline } = candidate
-      if (!previewBackfillInFlight.has(room.roomId) && (previewRetry(candidate)?.at ?? 0) <= Date.now() &&
-          room.getLiveTimeline() === timeline && room.getMyMembership() === 'join' && !historyStartProven(timeline)) {
+      if (
+        !previewBackfillInFlight.has(room.roomId) &&
+        !emptyTimelineInFlightRooms.has(room.roomId) &&
+        (previewRetry(candidate)?.at ?? 0) <= Date.now() &&
+        room.getLiveTimeline() === timeline &&
+        room.getMyMembership() === 'join' &&
+        !historyStartProven(timeline)
+      ) {
         void recoverRoomPreview(candidate)
       }
     }
@@ -1961,6 +2309,7 @@ export async function startMatrixSdk(
   client.on(UserEvent.DisplayName, profile.synced)
 
   client.on(ClientEvent.Sync, (status, _previous, data) => {
+    const wasHealthy = state === 'ready' && !degraded
     // A reconnecting or briefly failing sync is degraded, not offline (matrix-sync-health.ts):
     // the engine stays 'ready' so running turns, the lease and every watch carry on, and the
     // snapshot says `degraded` so main takes no new claim until the sync is back.
@@ -1974,6 +2323,19 @@ export async function startMatrixSdk(
 
     if (!fromCache && (status === 'PREPARED' || status === 'SYNCING')) {
       liveSynced = true
+    }
+
+    // Any pre-live-sync frame (PREPARED fromCache, RECONNECTING, or SYNCING) with zero rooms
+    // must stay 'connecting' (never 'ready'), so neither main's retained rooms nor the cold-start
+    // saved disk roster is hidden before the first live sync completes.
+    if (
+      state === 'ready' &&
+      !liveSynced &&
+      client.getRooms().length === 0 &&
+      (status === 'PREPARED' || status === 'RECONNECTING' || status === 'SYNCING')
+    ) {
+      degraded = false
+      state = 'connecting'
     }
 
     // `SYNCING` can be the poll transition before restored rooms have been applied.
@@ -1998,11 +2360,36 @@ export async function startMatrixSdk(
       state = 'error'
     }
 
-    // Restore once, after sync has populated membership. Never replay the pointer
-    // over an explicit selection or on a later reconnect/background update.
-    if (state === 'ready' && !restoredSelection) {
-      restoredSelection = true
+    if (status === 'PREPARED' && fromCache) {
+      preparedFromCache = true
+    }
 
+    // When sync transitions back to healthy (or completes a live PREPARED/SYNCING after cooldown),
+    // clear any error-latched empty-timeline recovery cap so a temporary outage never permanently
+    // disables transcript recovery for the open room.
+    if (state === 'ready' && !degraded && !fromCache && (status === 'PREPARED' || status === 'SYNCING')) {
+      const selectedTimeline = roomId ? client.getRoom(roomId)?.getLiveTimeline() : undefined
+      if (selectedTimeline) {
+        const attempt = emptyTimelineAttempts.get(selectedTimeline)
+        if (!wasHealthy || status === 'PREPARED' || (attempt?.kind === 'error' && Date.now() >= (attempt.until ?? 0))) {
+          if (attempt?.kind === 'error') {
+            emptyTimelineAttempts.delete(selectedTimeline)
+          }
+          if (!wasHealthy || status === 'PREPARED') {
+            emptyTimelineRetries.delete(selectedTimeline)
+          }
+        }
+      }
+    }
+
+    // Restore once, after sync has populated membership. Never replay the pointer
+    // over an explicit selection or on a later reconnect/background update, and
+    // never wipe the saved pointer on a pre-PREPARED SYNCING transition.
+    const canRestoreSelection = status === 'PREPARED' || (liveSynced && client.getRooms().length > 0)
+    const canClearSavedSelection =
+      (status === 'PREPARED' && !fromCache) || (preparedFromCache && status === 'SYNCING' && !fromCache)
+
+    if (state === 'ready' && !restoredSelection && canRestoreSelection) {
       if (!roomId && selectionRevision === 0) {
         const saved = selection.readDestination()
         const savedId = saved?.kind === 'room' ? saved.roomId : null
@@ -2014,14 +2401,19 @@ export async function startMatrixSdk(
           !ignoredInvitation(client, savedRoom)
         ) {
           roomId = savedId
+          restoredSelection = true
         } else if (
           saved?.kind === 'discover' ||
           (saved?.kind === 'app' && (appIds === null || appIds.includes(saved.appId)))
         ) {
           destination = saved
-        } else {
+          restoredSelection = true
+        } else if (canClearSavedSelection) {
+          restoredSelection = true
           selection.write(null)
         }
+      } else {
+        restoredSelection = true
       }
     }
 
@@ -2086,11 +2478,70 @@ export async function startMatrixSdk(
     if (targetRoomId && saved && summary && evicted) {
       const transient = redaction.getSender() === summary.senderId &&
         redaction.getContent()?.reason === MATRIX_TRANSIENT_REDACTION_REASON
-      rememberPreview(targetRoomId, {
+      const becameEncrypted = !saved.encrypted && isRoomEncryptedNow(targetRoomId, targetRoom)
+      const nextRecord: RoomPreviewRecord = {
         ...saved,
+        encrypted: Boolean(saved.encrypted || becameEncrypted),
         redactions: [...new Set([...saved.redactions, redacted])].slice(-32),
         summary: invalidatedPreview(summary, redacted, transient)
+      }
+      rememberPreview(targetRoomId, becameEncrypted ? scrubPreviewRecord(nextRecord) : nextRecord, true, targetRoom, true)
+    } else if (targetRoomId && saved && !saved.redactions.includes(redacted)) {
+      rememberedPreviews.set(targetRoomId, {
+        ...saved,
+        redactions: [...saved.redactions, redacted].slice(-32)
       })
+    }
+
+    // Even when memory moved ahead to a newer deferred preview (so `evicted` above was false),
+    // always reconcile the durable IndexedDB record for `targetRoomId` so an older persisted
+    // preview matching `redacted` (or unconfirmed under a lookup miss / pending verdict) can
+    // never survive a restart.
+    const durable = targetRoomId ? durablePreviews.get(targetRoomId) : undefined
+    if (targetRoomId && durable) {
+      const durableSummary = durable.summary
+      const durableMatchesRedacted = Boolean(
+        durableSummary && (durableSummary.rootId === redacted || durableSummary.replacementId === redacted)
+      )
+      const nextRedactions = [...new Set([...durable.redactions, redacted])].slice(-32)
+      const needsRedactionWrite = nextRedactions.length !== durable.redactions.length
+      if (durableMatchesRedacted) {
+        const durableEncrypted = Boolean(durable.encrypted || isRoomEncryptedNow(targetRoomId, targetRoom))
+        const canKeepPlain = !durableEncrypted && isRoomConfirmedPlain(targetRoomId, targetRoom)
+        const nextDurableSummary =
+          canKeepPlain && durableSummary
+            ? invalidatedPreview(
+                durableSummary,
+                redacted,
+                redaction.getSender() === durableSummary.senderId &&
+                  redaction.getContent()?.reason === MATRIX_TRANSIENT_REDACTION_REASON
+              )
+            : undefined
+        writeDurablePreview(targetRoomId, {
+          encrypted: durableEncrypted,
+          redactions: nextRedactions,
+          summary: nextDurableSummary
+        })
+      } else if (needsRedactionWrite) {
+        const durableEncrypted = Boolean(durable.encrypted || isRoomEncryptedNow(targetRoomId, targetRoom))
+        const keepSummary = durableEncrypted || isRoomConfirmedPlain(targetRoomId, targetRoom)
+        writeDurablePreview(targetRoomId, {
+          encrypted: durableEncrypted,
+          redactions: nextRedactions,
+          summary: keepSummary ? durableSummary : undefined
+        })
+      }
+    }
+
+    if (
+      targetRoomId &&
+      retainedSelectedMessages?.roomId === targetRoomId &&
+      retainedSelectedMessages.entries.some(entry => entry.eventIds.includes(redacted))
+    ) {
+      const liveTimeline = targetRoom?.getLiveTimeline()
+      if (liveTimeline) {
+        emptyTimelineAttempts.delete(liveTimeline)
+      }
     }
 
     return { recorded, evicted }
@@ -2158,6 +2609,26 @@ export async function startMatrixSdk(
   client.on(RoomEvent.MyMembership, (room, membership) => {
     if (membership !== 'join') {
       retireRoomPreview(room)
+    }
+
+    if (membership === 'join' || membership === 'invite') {
+      departedRoomIds.delete(room.roomId)
+    } else if (membership === 'leave' || membership === 'ban') {
+      departedRoomIds.add(room.roomId)
+      if (retainedSelectedMessages?.roomId === room.roomId) {
+        retainedSelectedMessages = undefined
+      }
+
+      if (room.roomId === roomId) {
+        roomId = null
+        destination = null
+        searchFocus = undefined
+        selection.write(null)
+        selectionRevision++
+        conversationNotice = null
+      } else if (selection.read() === room.roomId) {
+        selection.write(null)
+      }
     }
 
     roomChanged(room)
@@ -2304,6 +2775,7 @@ export async function startMatrixSdk(
   if (!appBotMode) {
     previewStore = await openPreviewSummaries(indexedDB, configuration).catch(() => undefined)
     for (const [id, record] of previewStore?.records ?? []) {
+      durablePreviews.set(id, record)
       const summary = record.summary
       rememberedPreviews.set(id, record.encrypted && summary && summary.preview.kind !== 'deleted'
         ? { ...record, summary: { ...summary, preview: { ...previewMetadata(summary.preview), kind: 'unreadable' } } }
@@ -2368,6 +2840,10 @@ export async function startMatrixSdk(
     }
 
     // It is gone from the list, whatever was opened meanwhile.
+    departedRoomIds.add(id)
+    if (retainedSelectedMessages?.roomId === id) {
+      retainedSelectedMessages = undefined
+    }
     if (!stopped && roomId === id) {
       roomId = null
       destination = null
@@ -4542,6 +5018,7 @@ export async function startMatrixSdk(
         // `m.direct` map, whatever the invitation said about being direct.
         const inviter = room.getType() === MATRIX_COMPANY_CONVERSATION_TYPE ? null : room.getDMInviter()
         await client.joinRoom(command.roomId)
+        departedRoomIds.delete(command.roomId)
 
         if (!stopped && inviter) {
           rememberDirect(inviter, command.roomId)
@@ -4562,6 +5039,7 @@ export async function startMatrixSdk(
       case 'joinSuccessor': {
         const revision = selectionRevision
         const successorId = await joinRoomSuccessor(client, command.roomId, () => !stopped)
+        departedRoomIds.delete(successorId)
 
         // The person asked to go there, unless they have since opened another chat.
         if (!stopped && selectionRevision === revision) {
@@ -4653,6 +5131,11 @@ export async function startMatrixSdk(
           }
         } else {
           await client.leave(command.roomId)
+        }
+
+        departedRoomIds.add(command.roomId)
+        if (retainedSelectedMessages?.roomId === command.roomId) {
+          retainedSelectedMessages = undefined
         }
 
         if (!stopped && selectionRevision === revision && roomId === command.roomId) {
@@ -6550,10 +7033,18 @@ export async function startMatrixSdk(
 
       clearTimeout(dirtyTimer)
       clearTimeout(previewBackfillTimer)
+      clearTimeout(emptyTimelineRetryTimer)
       previewBackfillTimer = undefined
+      emptyTimelineRetryTimer = undefined
+      emptyTimelineRetryAt = Infinity
+      retainedSelectedMessages = undefined
       previewBackfillCandidates = []
       previewBackfillInFlight.clear()
+      emptyTimelineInFlightRooms.clear()
       rememberedPreviews.clear()
+      durablePreviews.clear()
+      unpersistedPreviews.clear()
+      departedRoomIds.clear()
       client.off(ClientEvent.Event, handleClientEvent)
       client.stopClient()
       await Promise.all([previewStore?.close(), store.save(true)])

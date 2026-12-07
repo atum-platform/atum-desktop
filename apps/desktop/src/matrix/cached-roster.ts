@@ -1,4 +1,5 @@
 import { MATRIX_ROOM_PREVIEW_MAX, type MatrixCachedRosterRow, type MatrixRoom } from '../../shared/matrix'
+import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { MATRIX_CACHED_ROSTER_LIMIT } from '../../shared/matrix-roster-cache'
 
 import { directPartner } from './people'
@@ -13,9 +14,10 @@ function cachedRow(
   slot: MatrixCachedRosterRow['slot'],
   name: string,
   self: string | undefined,
-  appId?: string
+  appId?: string,
+  partnerOverride?: string
 ): MatrixCachedRosterRow {
-  const partner = self ? directPartner(room, self) : undefined
+  const partner = partnerOverride ?? (self ? directPartner(room, self) : undefined)
   const preview = room.preview
   const fields = {
     appId,
@@ -50,7 +52,7 @@ function cachedRow(
   }
 }
 
-/** What the live roster draws for chats and requests, in its own order, for the next cold launch. */
+/** What the live roster draws for assistants, chats and requests, in its own order, for the next cold launch. */
 export function matrixCachedRosterRows(
   projection: MatrixRosterProjection,
   entries: readonly MatrixRosterChatEntry[],
@@ -58,14 +60,23 @@ export function matrixCachedRosterRows(
   self: string | undefined
 ): MatrixCachedRosterRow[] {
   const founder = projection.founder
+  const agentRows = projection.groups.flatMap(group =>
+    group.rooms.map(room => cachedRow(room, 'chat', title(room), self, undefined, group.agent.userId))
+  )
+  const agentRoomIds = new Set(agentRows.map(row => row.roomId))
 
   return [
     ...projection.requests.slice(0, 20).map(room => cachedRow(room, 'request', title(room), self)),
+    ...agentRows,
     ...(founder ? [cachedRow(founder, 'founder', title(founder), self)] : []),
     ...entries.flatMap(entry =>
       entry.kind === 'room'
-        ? entry.room.id === founder?.id ? [] : [cachedRow(entry.room, 'chat', title(entry.room), self)]
-        : entry.room ? [cachedRow(entry.room, 'app', title(entry.room), self, entry.app.app_id)] : []
+        ? entry.room.id === founder?.id || agentRoomIds.has(entry.room.id)
+          ? []
+          : [cachedRow(entry.room, 'chat', title(entry.room), self)]
+        : entry.room
+          ? [cachedRow(entry.room, 'app', title(entry.room), self, entry.app.app_id)]
+          : []
     )
   ].slice(0, MATRIX_CACHED_ROSTER_LIMIT)
 }
@@ -110,12 +121,39 @@ export function matrixCachedRosterProjection(
   const appRooms = new Map(rows.flatMap((row, index) => (row.slot === 'app' && row.appId ? [[row.appId, rooms[index]!]] : [])))
   const matchedApps = new Set((live.apps ?? []).map(entry => entry.app.app_id))
   const unmatchedApps = rooms.filter((_, index) => rows[index]!.slot === 'app' && (!rows[index]!.appId || !matchedApps.has(rows[index]!.appId!)))
+
+  const agentRoomIndexes = new Set<number>()
+  const groups = live.groups.map(group => {
+    if (group.rooms.length > 0) {
+      return group
+    }
+
+    const cachedAgentRooms: MatrixRoom[] = []
+    rows.forEach((row, index) => {
+      if (row.slot === 'chat' && row.partner === group.agent.userId) {
+        agentRoomIndexes.add(index)
+        const restored = rooms[index]!
+        cachedAgentRooms.push({
+          ...restored,
+          roomType: MATRIX_ASSISTANT_ROOM_TYPE,
+          assistant: true,
+          agentPrincipal: group.agent.principal,
+          plainAgent: !restored.encrypted
+        })
+      }
+    })
+
+    return cachedAgentRooms.length > 0 ? { ...group, rooms: cachedAgentRooms } : group
+  })
+
+  const chatRooms = rooms.filter((_, index) => rows[index]!.slot === 'chat' && !agentRoomIndexes.has(index))
   const { founderDraft, ...rest } = live
 
   return {
     ...rest,
+    groups,
     requests: slot('request'),
-    rest: [...slot('chat'), ...unmatchedApps, ...(founder ? [founder] : [])],
+    rest: [...chatRooms, ...unmatchedApps, ...(founder ? [founder] : [])],
     ...(founder ? { founder } : founderDraft ? { founderDraft } : {}),
     ...(live.apps
       ? { apps: live.apps.map(entry => (appRooms.has(entry.app.app_id) ? { ...entry, room: appRooms.get(entry.app.app_id) } : entry)) }

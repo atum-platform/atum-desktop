@@ -465,7 +465,9 @@ export function matrixMessage(
   if (!failed && eventType === EventType.RoomMessage && isWorkLearningProtocolEvent(original)) {
     return null
   }
-  const { content, edited, editedAt } = failed ? { content: original, edited: false } : shownContent(event, room)
+  const { content, edited, editedAt, replacementId } = failed
+    ? { content: original, edited: false, editedAt: undefined, replacementId: undefined }
+    : shownContent(event, room)
   const mentions = failed ? undefined : matrixMentionProjection(content['m.mentions'])
   const privateCosGreeting = failed ? undefined : privateCosGreetingLinks(event, content, room)
   // Versioned bot-api presentation metadata is read from a bot's own event only. The renderer
@@ -626,6 +628,7 @@ export function matrixMessage(
     ...(turn ? { turn } : {}),
     // A progress line is edited by design: it never reads "(đã sửa)".
     ...(edited && !progress ? { edited: true, editedAt } : {}),
+    ...(replacementId ? { editEventId: replacementId } : {}),
     ...(progress ? { progress } : {}),
     ...(presentation ? { presentation } : {}),
     ...(interim ? { interim: true as const } : {}),

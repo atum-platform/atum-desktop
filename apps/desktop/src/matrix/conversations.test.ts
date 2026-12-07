@@ -754,3 +754,30 @@ it('joins actual SDK account-data projection to native refusal without defaultin
   })
   expect(() => requireMatrixSessionChoice(projected, principal)).not.toThrow()
 })
+
+it('filters historical left or banned members out of assistant room participants while preserving active members', () => {
+  const { client, room, state } = fixture({ encrypted: false, type: MATRIX_ASSISTANT_ROOM_TYPE })
+  room.currentState.setStateEvents([
+    state(EventType.RoomMember, { membership: 'join' }, alice),
+    state(EventType.RoomMember, { membership: 'join' }, bob),
+    state(EventType.RoomMember, { membership: 'leave' }, '@former:test'),
+    state(EventType.RoomMember, { membership: 'ban' }, '@banned:test')
+  ])
+
+  const projected = conversationRoom(client, room)
+  expect(projected.participants).toEqual([
+    { userId: alice, membership: 'join' },
+    { userId: bob, membership: 'join' }
+  ])
+
+  // Ordinary group rooms still expose departed members so group-turn invalidation observes them.
+  const group = fixture({ encrypted: false })
+  group.room.currentState.setStateEvents([
+    group.state(EventType.RoomMember, { membership: 'join' }, alice),
+    group.state(EventType.RoomMember, { membership: 'leave' }, bob)
+  ])
+  expect(conversationRoom(group.client, group.room).participants).toEqual([
+    { userId: alice, membership: 'join' },
+    { userId: bob, membership: 'leave' }
+  ])
+})

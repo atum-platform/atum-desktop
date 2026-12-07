@@ -230,6 +230,19 @@ it('never overwrites a good snapshot on denied, offline or degraded sync and ret
   expect(cache.save(ready, sampleRows)).toBe(true)
   cache.flush()
   expect(store.setItem).toHaveBeenCalledOnce()
+
+  // Cache-only PREPARED snapshot must not overwrite disk cache.
+  expect(cache.save({ ...ready, cacheOnly: true }, sampleRows)).toBe(false)
+
+  // Revocation or sign-out errors must immediately clear disk cache and return undefined.
+  expect(cache.view(connecting, { revoked: true })).toBeUndefined()
+  expect(store.removeItem).toHaveBeenCalledWith('roster-v2')
+  expect(cache.view(connecting)).toBeUndefined()
+
+  expect(cache.save(ready, sampleRows)).toBe(true)
+  cache.flush()
+  expect(cache.view({ ...connecting, error: 'matrix_sign_out_pending' })).toBeUndefined()
+  expect(cache.view(connecting)).toBeUndefined()
 })
 
 it('verifies room ownership and encryption against live room state, stripping spoofed encrypted and unknown room previews', () => {
@@ -299,4 +312,51 @@ it('verifies room ownership and encryption against live room state, stripping sp
       preview: { kind: 'text', own: false, text: 'Plain preview', sender: 'Bob', at: 50 }
     }
   ])
+})
+
+it('evicts departed rooms immediately from memory and disk fallback and allows re-joining cleanly (R3 P1-4a)', () => {
+  const { launch, store } = fixture()
+  const cache = launch(0)
+  const twoRoomReady: MatrixSnapshot = { ...ready, rooms: ready.rooms.slice(0, 2) }
+  const twoRows = sampleRows.slice(0, 2)
+
+  expect(cache.save(twoRoomReady, twoRows)).toBe(true)
+  cache.flush()
+  expect(cache.view(connecting)?.map(row => row.roomId)).toEqual(['!room:test', '!plain:test'])
+
+  // Depart one room: immediately pruned in memory AND persisted on disk.
+  expect(cache.view({ ...connecting, departedRoomIds: ['!room:test'] })?.map(row => row.roomId)).toEqual(['!plain:test'])
+  expect(launch(0).view(connecting)?.map(row => row.roomId)).toEqual(['!plain:test'])
+
+  // Depart the last remaining room: fallback returns undefined and disk slot is removed so it never resurrects.
+  expect(cache.view({ ...connecting, departedRoomIds: ['!plain:test'] })).toBeUndefined()
+  expect(store.removeItem).toHaveBeenCalledWith('roster-v2')
+  expect(launch(0).view(connecting)).toBeUndefined()
+
+  // Re-joining the previously departed room saves and restores cleanly on subsequent cold launches.
+  const rejoinedReady: MatrixSnapshot = { ...ready, rooms: [ready.rooms[1]!] }
+  expect(cache.save(rejoinedReady, [sampleRows[1]!])).toBe(true)
+  cache.flush()
+  expect(launch(0).view(connecting)?.map(row => row.roomId)).toEqual(['!plain:test'])
+})
+
+it('evicts a departed room from disk even when a debounced empty save has not flushed yet (R4 P1-B)', () => {
+  vi.useFakeTimers()
+  const { launch, store } = fixture()
+  const cache = launch(2_000)
+  const oneRoomReady: MatrixSnapshot = { ...ready, rooms: [ready.rooms[1]!] }
+
+  // 1. Persist a 1-room roster to disk.
+  expect(cache.save(oneRoomReady, [sampleRows[1]!])).toBe(true)
+  cache.flush()
+  expect(launch(2_000).view(connecting)?.map(row => row.roomId)).toEqual(['!plain:test'])
+
+  // 2. Queue a debounced empty roster save (in-memory becomes [], disk still holds '!plain:test').
+  expect(cache.save({ ...ready, rooms: [] }, [])).toBe(true)
+  expect(launch(2_000).view(connecting)?.map(row => row.roomId)).toEqual(['!plain:test'])
+
+  // 3. Before the debounce timer fires, evictRooms(['!plain:test']) MUST clear disk synchronously!
+  cache.evictRooms(['!plain:test'], oneRoomReady)
+  expect(store.removeItem).toHaveBeenCalledWith('roster-v2')
+  expect(launch(2_000).view(connecting)).toBeUndefined()
 })

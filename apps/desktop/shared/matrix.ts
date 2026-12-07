@@ -492,6 +492,8 @@ export interface MatrixMessage {
   edited?: boolean
   /** The replacing event's server timestamp. Display only; absent when no valid edit applies. */
   editedAt?: number
+  /** The latest applied `m.replace` edit event ID, if any; used to evict stale carried edits on redaction. */
+  editEventId?: string
   /** Deleted (a standard redaction): it has no body any more. */
   redacted?: boolean
   /** With `redacted`: its own sender removed it with the agent-turns removal reason
@@ -753,6 +755,17 @@ export interface MatrixSnapshot {
    * state.
    */
   degraded?: true
+  /**
+   * With `state: 'ready'`: the SDK has only loaded its local IndexedDB cache (`PREPARED` with
+   * `fromCache: true`) and has not yet completed a live homeserver sync. Main retains any
+   * previously synced rooms missing from the partial cache until live sync finishes.
+   */
+  cacheOnly?: true
+  /**
+   * Room IDs this SDK session explicitly observed as left or banned (e.g. remote kick/leave),
+   * preventing main's cache-only merge from re-injecting a departed room or selection.
+   */
+  departedRoomIds?: string[]
   identity: MatrixIdentity | null
   /** Main's enrolled SDK identity, never inferred from a room name or avatar. */
   assistant?: MatrixIdentity
