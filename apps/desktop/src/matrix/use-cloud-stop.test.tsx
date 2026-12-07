@@ -1,26 +1,39 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
+import type { MatrixMessage, MatrixRoom, MatrixSnapshot } from '../../shared/matrix'
 
 import type * as CloudStop from './cloud-stop'
 import type { MatrixStopResult } from './cloud-stop'
+import type * as NoReplyBanner from './no-reply-banner'
 
 const state = vi.hoisted(() => ({
   target: undefined as string | undefined,
   scheduled: undefined as { schedule: { job: string; execution: string } } | undefined,
   unanswered: { id: '$owner' } as { id: string } | null,
+  useRealTargeting: false,
   run: undefined as undefined | (() => Promise<unknown>)
 }))
 
 vi.mock('./cloud-status', () => ({ cloudRoomAgent: () => ({}) }))
-vi.mock('./no-reply-banner', () => ({ matrixUnansweredOwnerMessage: () => state.unanswered }))
-vi.mock('./cloud-stop', async importOriginal => ({
-  ...(await importOriginal<typeof CloudStop>()),
-  matrixCloudStopTarget: () => state.target,
-  matrixCloudStopScheduled: () => state.scheduled,
-  executeMatrixStop: () => state.run?.()
-}))
+vi.mock('./no-reply-banner', async importOriginal => {
+  const actual = await importOriginal<typeof NoReplyBanner>()
+  return {
+    ...actual,
+    matrixUnansweredOwnerMessage: (...args: Parameters<typeof NoReplyBanner.matrixUnansweredOwnerMessage>) =>
+      state.useRealTargeting ? actual.matrixUnansweredOwnerMessage(...args) : state.unanswered
+  }
+})
+vi.mock('./cloud-stop', async importOriginal => {
+  const actual = await importOriginal<typeof CloudStop>()
+  return {
+    ...actual,
+    matrixCloudStopTarget: (...args: Parameters<typeof CloudStop.matrixCloudStopTarget>) =>
+      state.useRealTargeting ? actual.matrixCloudStopTarget(...args) : state.target,
+    matrixCloudStopScheduled: () => state.scheduled,
+    executeMatrixStop: () => state.run?.()
+  }
+})
 
 import { MATRIX_STOP_SETTLE_MS, useMatrixCloudStop } from './use-cloud-stop'
 
@@ -62,6 +75,7 @@ beforeEach(() => {
   state.target = undefined
   state.scheduled = undefined
   state.unanswered = { id: '$owner' }
+  state.useRealTargeting = false
   state.run = undefined
   ;(window as unknown as { atumMatrix: unknown }).atumMatrix = { cloudAgent: vi.fn() }
 })
@@ -276,22 +290,6 @@ describe('what the Stop control says after an owner Stop', () => {
     })
   })
 
-  it('releases the Stop button immediately when a manual turn settles as finished', async () => {
-    const view = mount('$done')
-    const request = deferred()
-    press(view, request)
-    await act(async () => request.settle('settled'))
-
-    expect(view.result.current).toMatchObject({
-      shown: false,
-      ready: false,
-      stopping: false,
-      refused: false,
-      requested: true,
-      dismissedEvents: ['$done']
-    })
-  })
-
   it('releases the Stop button when Stop confirms stopped and the turn is no longer working', async () => {
     const view = mount('$dead')
     view.rerender({ messages: [], room, snapshot, working: false })
@@ -358,6 +356,326 @@ describe('what the Stop control says after an owner Stop', () => {
       requested: true,
       ready: false,
       dismissedEvents: ['$dead']
+    })
+  })
+
+  it('keeps Stop shown and ready on transient refusal when a confirmed owner-private progress line is live after typing expires', async () => {
+    state.useRealTargeting = true
+    const messages: MatrixMessage[] = [
+      {
+        id: '$active',
+        sender: '@owner:test',
+        body: 'Keep working',
+        timestamp: 1,
+        own: true,
+        encrypted: true,
+        decryptionFailed: false,
+        pending: false,
+        failed: false,
+        attachment: false
+      },
+      {
+        id: '$progress',
+        sender: '@agent:test',
+        body: 'Still working · 2 minutes',
+        timestamp: 2,
+        own: false,
+        notice: true,
+        replyTo: '$active',
+        encrypted: true,
+        decryptionFailed: false,
+        pending: false,
+        failed: false,
+        attachment: false,
+        progress: {
+          profile: 'atum.agent-turns/1.3',
+          scope: 'owner_private',
+          phase: 'working',
+          kind: 'heartbeat',
+          revision: 1
+        }
+      }
+    ]
+    const view = renderHook(props => useMatrixCloudStop(props), {
+      initialProps: {
+        messages,
+        room,
+        snapshot: { ...snapshot, typing: [], messages },
+        working: false
+      } as Parameters<typeof useMatrixCloudStop>[0]
+    })
+
+    expect(view.result.current).toMatchObject({ shown: true, ready: true, target: '$active' })
+
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.fail(new Error('matrix_host_stop_refused')))
+
+    expect(view.result.current).toMatchObject({
+      shown: true,
+      ready: true,
+      stopping: false,
+      refused: true,
+      target: '$active',
+      dismissedEvents: []
+    })
+  })
+
+  it('re-arms Stop after MATRIX_STOP_SETTLE_MS when a confirmed owner-private progress line is live after typing expires', async () => {
+    vi.useFakeTimers()
+    state.useRealTargeting = true
+    const messages: MatrixMessage[] = [
+      {
+        id: '$active',
+        sender: '@owner:test',
+        body: 'Keep working',
+        timestamp: 1,
+        own: true,
+        encrypted: true,
+        decryptionFailed: false,
+        pending: false,
+        failed: false,
+        attachment: false
+      },
+      {
+        id: '$progress',
+        sender: '@agent:test',
+        body: 'Still working · 2 minutes',
+        timestamp: 2,
+        own: false,
+        notice: true,
+        replyTo: '$active',
+        encrypted: true,
+        decryptionFailed: false,
+        pending: false,
+        failed: false,
+        attachment: false,
+        progress: {
+          profile: 'atum.agent-turns/1.3',
+          scope: 'owner_private',
+          phase: 'working',
+          kind: 'heartbeat',
+          revision: 1
+        }
+      }
+    ]
+    const view = renderHook(props => useMatrixCloudStop(props), {
+      initialProps: {
+        messages,
+        room,
+        snapshot: { ...snapshot, typing: [], messages },
+        working: false
+      } as Parameters<typeof useMatrixCloudStop>[0]
+    })
+
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.settle('stopping'))
+    expect(view.result.current).toMatchObject({ shown: true, stopping: true, ready: false, target: '$active' })
+
+    act(() => vi.advanceTimersByTime(MATRIX_STOP_SETTLE_MS))
+    expect(view.result.current).toMatchObject({
+      shown: true,
+      ready: true,
+      stopping: false,
+      requested: false,
+      refused: false,
+      target: '$active',
+      dismissedEvents: []
+    })
+  })
+
+  it('dismisses two stale handed-off turns in sequence without cycling back to the first', async () => {
+    state.useRealTargeting = true
+    const messages: MatrixMessage[] = [
+      {
+        id: '$stale-a',
+        sender: '@owner:test',
+        body: 'First stale turn',
+        timestamp: 1,
+        own: true,
+        turn: 'turn-a',
+        encrypted: true,
+        decryptionFailed: false,
+        pending: false,
+        failed: false,
+        attachment: false
+      },
+      {
+        id: '$stale-b',
+        sender: '@owner:test',
+        body: 'Second stale turn',
+        timestamp: 2,
+        own: true,
+        turn: 'turn-b',
+        encrypted: true,
+        decryptionFailed: false,
+        pending: false,
+        failed: false,
+        attachment: false
+      }
+    ]
+    const staleSnapshot = {
+      ...snapshot,
+      typing: [],
+      messages,
+      localTurns: [
+        {
+          turnId: 'turn-a',
+          roomId: room.id,
+          text: 'First stale turn',
+          createdAt: 1,
+          state: 'handed_off',
+          route: 'cloud',
+          questionEventId: '$stale-a',
+          synced: { question: true, answer: false }
+        },
+        {
+          turnId: 'turn-b',
+          roomId: room.id,
+          text: 'Second stale turn',
+          createdAt: 2,
+          state: 'handed_off',
+          route: 'cloud',
+          questionEventId: '$stale-b',
+          synced: { question: true, answer: false }
+        }
+      ]
+    } as unknown as MatrixSnapshot
+
+    const view = renderHook(props => useMatrixCloudStop(props), {
+      initialProps: { messages, room, snapshot: staleSnapshot, working: true } as Parameters<typeof useMatrixCloudStop>[0]
+    })
+
+    expect(view.result.current).toMatchObject({ shown: true, ready: true, target: '$stale-a' })
+
+    const first = deferred()
+    press(view, first)
+    await act(async () => first.fail(new Error('matrix_host_stop_refused')))
+
+    expect(view.result.current).toMatchObject({
+      shown: true,
+      ready: true,
+      target: '$stale-b',
+      dismissedEvents: ['$stale-a']
+    })
+
+    const second = deferred()
+    press(view, second)
+    await act(async () => second.fail(new Error('matrix_host_stop_refused')))
+
+    expect(view.result.current).toMatchObject({
+      shown: false,
+      ready: false,
+      stopping: false,
+      refused: true,
+      dismissedEvents: ['$stale-a', '$stale-b']
+    })
+    expect(view.result.current.target).toBeUndefined()
+  })
+
+  it('never resurrects a dismissed dead turn when a follow-up arrives with active typing', async () => {
+    state.useRealTargeting = true
+    const turnA: MatrixMessage = {
+      id: '$dead-a',
+      sender: '@owner:test',
+      body: 'Old dead turn',
+      timestamp: 1,
+      own: true,
+      turn: 'turn-a',
+      encrypted: true,
+      decryptionFailed: false,
+      pending: false,
+      failed: false,
+      attachment: false
+    }
+    const deadSnapshot = {
+      ...snapshot,
+      typing: [],
+      messages: [turnA],
+      localTurns: [
+        {
+          turnId: 'turn-a',
+          roomId: room.id,
+          text: 'Old dead turn',
+          createdAt: 1,
+          state: 'handed_off',
+          route: 'cloud',
+          questionEventId: '$dead-a',
+          notice: 'home_quiet',
+          synced: { question: true, answer: false }
+        }
+      ]
+    } as unknown as MatrixSnapshot
+
+    const view = renderHook(props => useMatrixCloudStop(props), {
+      initialProps: {
+        messages: [turnA],
+        room,
+        snapshot: deadSnapshot,
+        working: false
+      } as Parameters<typeof useMatrixCloudStop>[0]
+    })
+
+    expect(view.result.current).toMatchObject({ shown: true, ready: true, target: '$dead-a' })
+
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.fail(new Error('matrix_host_stop_refused')))
+
+    expect(view.result.current).toMatchObject({
+      shown: false,
+      ready: false,
+      refused: true,
+      dismissedEvents: ['$dead-a']
+    })
+
+    const turnB: MatrixMessage = {
+      id: '$follow-up-b',
+      sender: '@owner:test',
+      body: 'New question',
+      timestamp: 2,
+      own: true,
+      turn: 'turn-b',
+      encrypted: true,
+      decryptionFailed: false,
+      pending: false,
+      failed: false,
+      attachment: false
+    }
+    const followUpMessages = [turnA, turnB]
+    const followUpSnapshot = {
+      ...deadSnapshot,
+      typing: ['@agent:test'],
+      messages: followUpMessages,
+      localTurns: [
+        ...deadSnapshot.localTurns!,
+        {
+          turnId: 'turn-b',
+          roomId: room.id,
+          text: 'New question',
+          createdAt: 2,
+          state: 'handed_off',
+          route: 'cloud',
+          questionEventId: '$follow-up-b',
+          synced: { question: true, answer: false }
+        }
+      ]
+    } as unknown as MatrixSnapshot
+
+    view.rerender({
+      messages: followUpMessages,
+      room,
+      snapshot: followUpSnapshot,
+      working: true
+    })
+
+    expect(view.result.current).toMatchObject({
+      shown: true,
+      ready: true,
+      refused: false,
+      target: '$follow-up-b',
+      dismissedEvents: ['$dead-a']
     })
   })
 })

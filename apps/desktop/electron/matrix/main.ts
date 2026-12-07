@@ -4298,7 +4298,7 @@ async function cloudAgentRequest(request: {
     if (
       request.action === 'stopTurn' &&
       typeof request.eventId === 'string' &&
-      (outcome.state === 'stopped' || outcome.state === 'completed' || outcome.state === 'finished')
+      (outcome.state === 'stopped' || outcome.state === 'completed')
     ) {
       agent.localTurns?.settleCloudTurn(roomId, request.eventId)
     }

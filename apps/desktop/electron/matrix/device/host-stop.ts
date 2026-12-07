@@ -58,12 +58,6 @@ export async function requestHostStop(
     }
     throw new Error('matrix_host_stop_unconfirmed')
   }
-  if (receipt.cancelled === false && receipt.interrupted === false && receipt.state === 'finished') {
-    if (response.status !== 200) {
-      throw new Error('matrix_host_stop_unconfirmed')
-    }
-    return { state: 'finished' }
-  }
   if (receipt.cancelled !== true || typeof receipt.interrupted !== 'boolean') {
     throw new Error('matrix_host_stop_unconfirmed')
   }

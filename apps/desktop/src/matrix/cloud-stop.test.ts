@@ -251,11 +251,11 @@ describe('Stop routing', () => {
     expect(matrixStopRoute({ runtime: 'hermes', working: true, scheduled: {}, eventId: '$older-owner' }).kind).toBe('unavailable')
   })
   it('calls a manual turn stopped only when the agent confirmed it', async () => {
-    const route = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })
-    await expect(executeMatrixStop(route, '!room:test', async () => ({ state: 'stopped' }))).resolves.toBe('stopped')
-    await expect(executeMatrixStop(route, '!room:test', async () => ({ state: 'completed' }))).resolves.toBe('stopped')
-    await expect(executeMatrixStop(route, '!room:test', async () => ({ state: 'finished' }))).resolves.toBe('settled')
-    await expect(executeMatrixStop(route, '!room:test', async () => ({ state: 'stop_requested' }))).resolves.toBe('stopping')
+    const hostRoute = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })
+    const legacyRoute = matrixStopRoute({ eventId: '$owner', working: true })
+    await expect(executeMatrixStop(hostRoute, '!room:test', async () => ({ state: 'stopped' }))).resolves.toBe('stopped')
+    await expect(executeMatrixStop(legacyRoute, '!room:test', async () => ({ state: 'completed' }))).resolves.toBe('stopped')
+    await expect(executeMatrixStop(hostRoute, '!room:test', async () => ({ state: 'stop_requested' }))).resolves.toBe('stopping')
   })
   it('passes a failed Stop through as a failure', async () => {
     const route = matrixStopRoute({ runtime: 'hermes', eventId: '$owner', working: true })

@@ -16,9 +16,8 @@ export function matrixCloudStopTarget(input: {
 }): string | undefined {
   const unanswered = input.unanswered
   const ignored = input.ignoredEvents
-  const line = input.agentId && matrixWorkingLine(input.messages, new Set([input.agentId]), input.agentId)
-  if (line && confirmedProgress(line) && line.progress?.scope === 'owner_private' && !line.progress.trigger &&
-      line.replyTo?.startsWith('$') && !ignored?.has(line.replyTo)) {
+  const line = matrixCloudStopProgressLine(input.messages, input.agentId)
+  if (line?.replyTo?.startsWith('$') && !ignored?.has(line.replyTo)) {
     return line.replyTo
   }
 
@@ -115,11 +114,25 @@ export async function executeMatrixStop(
 
   const outcome = await stop({ action: 'stopTurn', roomId, eventId: route.eventId })
 
-  if (outcome.state === 'finished') {
-    return 'settled'
+  return outcome.state === 'stopped' || outcome.state === 'completed' ? 'stopped' : 'stopping'
+}
+
+/** Read the confirmed owner-private manual progress line from the bound agent. */
+export function matrixCloudStopProgressLine(
+  messages: readonly MatrixMessage[],
+  agentId: string | undefined
+): MatrixMessage | undefined {
+  if (!agentId) {
+    return undefined
   }
 
-  return outcome.state === 'stopped' || outcome.state === 'completed' ? 'stopped' : 'stopping'
+  const line = matrixWorkingLine(messages, new Set([agentId]), agentId)
+
+  if (line && confirmedProgress(line) && line.progress?.scope === 'owner_private' && !line.progress.trigger) {
+    return line
+  }
+
+  return undefined
 }
 
 /** Read the native tuple only from the bound agent's active progress line. */

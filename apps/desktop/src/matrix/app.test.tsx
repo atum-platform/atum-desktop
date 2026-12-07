@@ -3441,7 +3441,7 @@ describe('isolated Matrix composition', () => {
     await waitFor(() => expect(window.document.querySelector('[data-matrix-no-reply]')).toBeNull())
   })
 
-  it('releases the composer to Send and clears the stale no-reply banner when Stop confirms a dead cloud turn finished', async () => {
+  it('releases the composer to Send and clears the stale no-reply banner when legacy Stop confirms a dead cloud turn completed', async () => {
     const { emit, bridge } = fixture()
     const principal = '00000000-0000-4000-8000-11e594f48195'
     const sentAt = Date.now() - 10 * 60_000 - 1_000
@@ -3457,17 +3457,17 @@ describe('isolated Matrix composition', () => {
         }
       }
 
-      return { state: 'finished' as const }
+      return { state: 'completed' as const }
     })
 
     bridge.cloudAgent = cloudAgent as unknown as MatrixUiBridge['cloudAgent']
 
     const question = {
       ...controlsState.messages[0]!,
-      id: '$finished-cloud-ask',
+      id: '$completed-cloud-ask',
       body: 'Did you finish?',
       timestamp: sentAt,
-      turn: 'finished-turn-1'
+      turn: 'completed-turn-1'
     }
 
     emit({
@@ -3477,13 +3477,13 @@ describe('isolated Matrix composition', () => {
       typing: [],
       localTurns: [
         {
-          turnId: 'finished-turn-1',
+          turnId: 'completed-turn-1',
           roomId: '!assistant:test',
           text: 'Did you finish?',
           createdAt: sentAt,
           state: 'handed_off',
           route: 'cloud',
-          questionEventId: '$finished-cloud-ask',
+          questionEventId: '$completed-cloud-ask',
           notice: 'home_quiet',
           synced: { question: true, answer: false }
         }
@@ -3497,8 +3497,7 @@ describe('isolated Matrix composition', () => {
           isDefault: false,
           atumModel: true,
           hermes: 'unavailable',
-          answering: 'cloud',
-          runtime: 'hermes'
+          answering: 'cloud'
         }
       ]
     })
