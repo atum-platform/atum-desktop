@@ -33,8 +33,9 @@ function restore(trip: WorkSettingsTrip, focusView: () => void): void {
  *   rules; it may decline while one of its editors is open, and then the Work view gets focus. Main owns the trip and reports
  *   how it ended; the window returns to the trip's `returnTo` only on `closed`. Leaving Work through the rail cancels the
  *   trip in main (`cancelSettingsTrip`), because the guest stays mounted behind the other screen.
- * - `legacy` runtimes (Work 0.1.31): unchanged. The Back shows only on a trip Atum started, while the view is on one of its
- *   Settings routes; it steps the view back inside T3's history (`leaveSettings`) and reopens Settings at once.
+ * - `legacy` runtimes (Work 0.1.31): the Back shows only on a trip Atum started, while the view is on one of its Settings
+ *   routes; it steps the view back inside T3's history (`leaveSettings`) and returns at once to the trip's origin: the
+ *   Settings section it left, or the screen with no sheet when it left none (`pane: null`).
  */
 export function useWorkSettingsTrip(
   bridge: TripBridge,
@@ -104,11 +105,16 @@ export function useWorkSettingsTrip(
       endWorkSettingsTrip()
       void Promise.resolve(bridge.leaveSettings?.()).catch(() => false)
 
-      if (!current?.workBefore) {
-        setWorkActive(false)
+      // The trip's own origin: a Settings section only when it left one; `pane: null` (the chat model picker, an assistant
+      // card) returns to that screen with no sheet (Sol R1 P1-3).
+      if (current) {
+        restore(current, () => focus.current())
+
+        return
       }
 
-      requestMatrixSettings(current?.returnTo.pane ?? 'work')
+      setWorkActive(false)
+      requestMatrixSettings('work')
     }
   }
 }

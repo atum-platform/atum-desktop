@@ -73,6 +73,23 @@ Renderer (`src/app/work/work-settings-trip.tsx`):
 Work (`requestAssistantMcpSettings(principal, 'work')`). Copy in five locales (`settings-index-copy.ts`); ja "Work
 preferences" is now 「Work の環境設定」 so it never reads as a second 設定.
 
+## Review round 1 fixes (Codex Sol R1 `HOLD fe70c0ac`, three P1s)
+
+- **P1-1 cancelled trip could still open Providers.** Each `SettingsTrip` records the navigation `request` that carries its
+  page; `cancelSettingsTrip(serial)` on a still-pending trip drops the queued page and invalidates that request, so a ChatGPT
+  preparation (or a route still in flight on an older runtime) finishes as a no-op. The rail-away cancel also moved into the
+  Work store (`connectWorkBridge` listens to `$workActive`): on a cold start the Work screen unmounts with the rail before
+  the guest exists, so its own effect never saw `active` go false. The screen's effect stays as a second, idempotent path.
+- **P1-2 an early `legacy` exit probe was cached for the view's life.** Work installs its commands in an effect after async
+  startup, so the first probe can run too early. Only `request` is now kept; `legacy` is provisional and re-read on a
+  250 ms → 8 s backoff (about 16 s) while the view stays on a Settings route, on every later Settings navigation, and
+  whenever the guest answers a close request (`requestSettingsClose` settles `request`).
+- **P1-3 legacy Back opened an unrelated sheet.** The Work 0.1.31 Back now uses the trip's own origin (`restore`): a
+  Settings section only when the trip left one; `pane: null` (chat model picker) returns to that screen with no sheet.
+
+Regression tests (each fails on `fe70c0ac`, passes now): `surface.test.ts` "Sol R1 P1-1" ×2, `host.test.ts` "Sol R1 P1-2"
+×2, `work-screen.test.tsx` "Sol R1 P1-1" (cold-start rail) and "Sol R1 P1-3" ×2.
+
 ## Deferred
 
 - S5 (Work-side labels) and the Work-side halves of S1–S3: `atum-work` PRs.
@@ -88,3 +105,7 @@ set (`electron/work`, `electron/matrix/main-work`, `src/app/work`, `src/app/conn
 `launch-notice.test.tsx` updated for the new call shapes); the remaining failures (`message-time`, `setup-methods`, the Hermes
 job runner/startup/jobs files, the flyer render) fail identically on an untouched `5d3335b6` checkout. Not run here: the
 packaged-pair manual passes and real provider sign-ins (need the Work-side PRs and a pin bump).
+
+Round 2 (after the Sol R1 fixes): `npm run typecheck` passes; ESLint on the touched files 0 errors, no new warnings; Vitest
+`electron/work`, `src/app/work`, `src/app/connections`, `src/matrix/settings-*`, `model-picker*`, `assistant-mcp-settings`,
+`app.test.tsx`: 1543 passed, 5 skipped (72 files).

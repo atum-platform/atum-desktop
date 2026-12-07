@@ -553,6 +553,65 @@ describe.skipIf(process.platform !== 'darwin' || process.arch !== 'arm64')('Work
     await host.stop()
   })
 
+  it('Sol R1 P1-2: an early legacy read is not kept; once Work installs its commands the view moves to the hosted frame and Back respects declined', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { host, settingsExitChanged } = lab()
+      const incarnation = await host.start({ continuation: false })
+      const page = workPage({ shell: true })
+
+      const contents = Object.assign(sender(), {
+        executeJavaScript: vi.fn(async (script: string) => runInNewContext(script, { window: page.window }))
+      }) as unknown as WebContents & EventEmitter
+
+      host.bindOwnerView(incarnation, contents)
+
+      // The view lands on a Settings route before Work's root effect installed its commands.
+      contents.emit('did-navigate', {}, 'http://127.0.0.1:12345/settings/general')
+      await vi.waitFor(() => expect(settingsExitChanged).toHaveBeenLastCalledWith('legacy'))
+
+      // Work finishes starting and installs the S2 commands; the backoff re-read sees them with no navigation.
+      const installed = workPage({ shell: true, commands: true })
+      page.window.atumWorkCommands = installed.window.atumWorkCommands
+      installed.answer = 'declined'
+      await vi.advanceTimersByTimeAsync(300)
+      expect(settingsExitChanged.mock.calls).toEqual([['legacy'], ['request']])
+
+      // Back asks the guest's dialog and gets its own answer.
+      expect(await host.requestSettingsClose()).toBe('declined')
+      // `request` is kept: later navigations and timers read nothing more.
+      contents.emit('did-navigate-in-page', {}, 'http://127.0.0.1:12345/settings/chat')
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(settingsExitChanged).toHaveBeenCalledTimes(2)
+      await host.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Sol R1 P1-2: a later Settings navigation, or a close request the guest answers, upgrades a provisional legacy read', async () => {
+    const { host, settingsExitChanged } = lab()
+    const incarnation = await host.start({ continuation: false })
+    const page = workPage({ shell: true })
+
+    const contents = Object.assign(sender(), {
+      executeJavaScript: vi.fn(async (script: string) => runInNewContext(script, { window: page.window }))
+    }) as unknown as WebContents & EventEmitter
+
+    host.bindOwnerView(incarnation, contents)
+    contents.emit('did-navigate', {}, 'http://127.0.0.1:12345/settings/general')
+    await vi.waitFor(() => expect(settingsExitChanged).toHaveBeenLastCalledWith('legacy'))
+
+    // Commands install; the person's Back reaches the guest before any re-read and the answer settles `request`.
+    const installed = workPage({ shell: true, commands: true })
+    page.window.atumWorkCommands = installed.window.atumWorkCommands
+    installed.answer = 'declined'
+    expect(await host.requestSettingsClose()).toBe('declined')
+    expect(settingsExitChanged.mock.calls).toEqual([['legacy'], ['request']])
+    await host.stop()
+  })
+
   it('S2: Work 0.1.31 (no guest command) reads as legacy, and a provider page with an instance is loaded, not pushed', async () => {
     const { host, settingsExitChanged } = lab()
     const incarnation = await host.start({ continuation: false })

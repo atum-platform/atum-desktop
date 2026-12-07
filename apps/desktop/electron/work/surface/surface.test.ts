@@ -1764,6 +1764,50 @@ describe('WorkSurface: the Settings trip (REQ-SETTINGS-STREAMLINE-01 S2/S3)', ()
     ])
   })
 
+  it('Sol R1 P1-1: cancelling a trip while its ChatGPT preparation is still running makes the late finish a no-op (Providers never opens)', async () => {
+    let finish!: () => void
+    const preparation = new Promise<void>(resolve => { finish = resolve })
+    const prepareChatGptConnect = vi.fn(() => preparation)
+    const { ended, loads, parts, routeSettings, surface } = trips()
+
+    surface.attach({ ...parts, prepareChatGptConnect })
+    await surface.open()
+    const connecting = surface.openPlanConnect('codex', 30)
+    await vi.waitFor(() => expect(prepareChatGptConnect).toHaveBeenCalledOnce())
+
+    // The rail leaves Work while ChatGPT is still being prepared.
+    expect(surface.cancelSettingsTrip(30)).toBe(true)
+    expect(ended).toEqual([{ serial: 30, outcome: 'cancelled' }])
+
+    finish()
+    await connecting
+    expect(routeSettings).not.toHaveBeenCalled()
+    expect(loads).toEqual([])
+    expect(ended).toHaveLength(1)
+
+    // A later route-on and close belong to nothing: no second outcome.
+    surface.settingsRouteChanged(true)
+    surface.settingsClosed()
+    surface.settingsRouteChanged(false)
+    expect(ended).toHaveLength(1)
+  })
+
+  it('Sol R1 P1-1: cancelling a pending trip while its route is in flight skips the fallback load on an older runtime', async () => {
+    let answer!: (routing: { entry: string | null; routed: boolean } | null) => void
+
+    const { ended, loads, surface } = await ready(null, {
+      routeSettings: vi.fn(() => new Promise<{ entry: string | null; routed: boolean } | null>(resolve => { answer = resolve }))
+    })
+
+    const opening = surface.openSettingsPage('providers', { instance: 'codex', trip: 31 })
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+    expect(surface.cancelSettingsTrip(31)).toBe(true)
+    answer({ entry: 'thread-1', routed: false })
+    await opening
+    expect(loads).toEqual([])
+    expect(ended).toEqual([{ serial: 31, outcome: 'cancelled' }])
+  })
+
   it('a ChatGPT connect whose preparation fails ends its trip as cancelled', async () => {
     const prepareChatGptConnect = vi.fn(async () => { throw new Error('work_chatgpt_custody_pending') })
     const { ended, parts, surface } = trips()

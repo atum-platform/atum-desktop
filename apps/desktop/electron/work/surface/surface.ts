@@ -144,6 +144,8 @@ interface PendingSettings {
  */
 interface SettingsTrip {
   serial: number
+  /** The navigation request that carries this trip's page: cancelling the trip while it is pending invalidates it. */
+  request: number
   state: 'pending' | 'open' | 'left'
   dispatched: boolean
   view?: OwnerViewPort
@@ -538,7 +540,7 @@ export class WorkSurface {
     const request = this.beginNavigation()
 
     if (trip !== undefined) {
-      this.settingsTrip = { serial: trip, state: 'pending', dispatched: false, entry: carried, closeReported: false }
+      this.settingsTrip = { serial: trip, request, state: 'pending', dispatched: false, entry: carried, closeReported: false }
     }
 
     if (prepare) {
@@ -604,7 +606,9 @@ export class WorkSurface {
 
   /**
    * The window's rail left Work mid-trip (the guest stays mounted behind it): the trip with this serial ends `cancelled`, so a
-   * later return to Work and Back does not reopen the old Settings section. A stale serial changes nothing.
+   * later return to Work and Back does not reopen the old Settings section. A stale serial changes nothing. A trip still
+   * pending also takes its navigation with it: the queued page is dropped and the request is invalidated, so a ChatGPT
+   * preparation (or a route) still in flight finishes as a no-op instead of opening Providers after all.
    */
   cancelSettingsTrip(serial: number): boolean {
     const trip = this.settingsTrip
@@ -613,8 +617,10 @@ export class WorkSurface {
       return false
     }
 
-    if (trip.state === 'pending' && this.pendingSettings?.trip === serial) {
-      this.pendingSettings = undefined
+    if (trip.state === 'pending') {
+      if (this.pendingSettings?.trip === serial) {this.pendingSettings = undefined}
+
+      if (this.navigationRequest === trip.request) {++this.navigationRequest}
     }
 
     this.endSettingsTrip('cancelled')

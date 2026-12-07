@@ -8,7 +8,7 @@ import { AppViewOverlayHold } from '@/store/use-app-view-overlay'
 
 import type { MatrixWorkBridge, MatrixWorkProjection, WorkHostSettingsTarget, WorkSettingsTripEnded } from '../../../shared/matrix-work'
 
-import { $workActive, resetWorkStoreForTests, setWorkActive } from './store'
+import { $workActive, connectWorkBridge, resetWorkStoreForTests, setWorkActive } from './store'
 import { WorkScreen } from './work-screen'
 
 beforeEach(() => {
@@ -513,5 +513,60 @@ describe('WorkScreen: one frame and one exit for Work’s own pages (REQ-SETTING
     expect(work.leaveSettings).toHaveBeenCalledOnce()
     expect(work.closeSettings).not.toHaveBeenCalled()
     expect($matrixSettingsRequest.get()?.pane).toBe('work')
+  })
+
+  it('Sol R1 P1-3: Work 0.1.31 Back on a trip with no Settings section (chat model picker) returns to Chat and opens no Settings sheet', () => {
+    const { work } = requestBridge()
+    setWorkActive(true)
+    act(() => void startWorkSettingsTrip(false, { pane: null }))
+    show({ guest, settingsExit: 'legacy', settingsRoute: true }, { work })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Work settings' }))
+    expect(work.leaveSettings).toHaveBeenCalledOnce()
+    expect($workActive.get()).toBe(false)
+    expect($matrixSettingsRequest.get()).toBeNull()
+    expect($workSettingsTrip.get()).toBeNull()
+  })
+
+  it('Sol R1 P1-3: the same Back keeps Work on screen and opens nothing when the null-section trip started over Work', () => {
+    const { work } = requestBridge()
+    setWorkActive(true)
+    act(() => void startWorkSettingsTrip(true, { pane: null }))
+    show({ guest, settingsExit: 'legacy', settingsRoute: true }, { work })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Work settings' }))
+    expect($workActive.get()).toBe(true)
+    expect($matrixSettingsRequest.get()).toBeNull()
+  })
+
+  it('Sol R1 P1-1: on a cold start the rail unmounts the Work screen before its guest exists, and the pending trip is still cancelled in main', () => {
+    const { end, work } = requestBridge()
+    const disconnect = connectWorkBridge(work)
+
+    try {
+      setWorkActive(true)
+      const serial = startWorkSettingsTrip(false, { pane: 'aiPlans' })
+      // No guest yet: the window draws the Work screen only while it is the rail's place.
+      show({ view: 'starting' }, { work })
+      cleanup()
+
+      // The rail switches away; the Work screen is gone, so only the store sees Work go inactive.
+      act(() => setWorkActive(false))
+      expect(work.cancelSettingsTrip).toHaveBeenCalledExactlyOnceWith(serial)
+      expect($workSettingsTrip.get()).toBeNull()
+
+      // Main's late word changes nothing: no Providers trip restores the Connections sheet.
+      end({ serial, outcome: 'cancelled' })
+      expect($matrixSettingsRequest.get()).toBeNull()
+
+      // Back in Work later: no trip, so no Back and nothing reopens.
+      act(() => setWorkActive(true))
+      show({ guest, settingsExit: 'request', settingsRoute: true }, { work })
+      expect(frameBack()).not.toBeNull()
+      expect($workSettingsTrip.get()).toBeNull()
+      expect(work.cancelSettingsTrip).toHaveBeenCalledOnce()
+    } finally {
+      disconnect()
+    }
   })
 })

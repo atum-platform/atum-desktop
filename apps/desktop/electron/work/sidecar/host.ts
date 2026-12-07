@@ -194,10 +194,27 @@ function parseRouting(value: unknown): WorkSettingsRouting | null {
     : null
 }
 
+/**
+ * The live owner view. `settingsExit` is what the host last read about how it leaves its Settings pages: only `request` is
+ * kept for the view's life. `legacy` stays provisional, because Work installs its commands in an effect after its own async
+ * startup, so a probe on an early Settings route can run before they exist (Sol R1 P1-2).
+ */
+interface WorkOwnerView {
+  contents: WebContents
+  incarnation: WorkIncarnation
+  settingsExit?: 'request' | 'legacy'
+  onSettings?: boolean
+  probing?: boolean
+  reprobe?: ReturnType<typeof setTimeout>
+}
+
+/** Re-reads while a Settings route still reads as `legacy` (about 16 s in all); any later navigation reads again too. */
+export const WORK_SETTINGS_EXIT_REPROBE_MS = [250, 500, 1000, 2000, 4000, 8000] as const
+
 export class WorkHost {
   private binding?: WorkBinding
   private backendToken?: string
-  private view?: { contents: WebContents; incarnation: WorkIncarnation; settingsExit?: 'request' | 'legacy' | 'probing' }
+  private view?: WorkOwnerView
   private viewStartedAt = 0
   private readonly startupPhases = new Set<string>()
   private closing?: Promise<void>
@@ -345,7 +362,7 @@ export class WorkHost {
       throw new Error('work_view_unavailable')
     }
 
-    const view: NonNullable<WorkHost['view']> = { contents, incarnation }
+    const view: WorkOwnerView = { contents, incarnation }
     this.view = view
     this.viewStartedAt = Date.now()
     this.startupPhases.clear()
@@ -354,9 +371,10 @@ export class WorkHost {
     const routed = (_event: unknown, url: string) => {
       if (this.view === view) {
         const onSettings = isWorkSettingsUrl(url, incarnation.origin)
+        view.onSettings = onSettings
         this.options.settingsRouteChanged?.(onSettings)
 
-        if (onSettings && !view.settingsExit) {void this.probeSettingsExit(view)}
+        if (onSettings && view.settingsExit !== 'request') {void this.probeSettingsExit(view, 0)}
       }
     }
 
@@ -366,6 +384,7 @@ export class WorkHost {
     const detach = () => {
       contents.removeListener('did-navigate', routed)
       contents.removeListener('did-navigate-in-page', routed)
+      clearTimeout(view.reprobe)
 
       if (this.view === view) {
         this.view = undefined
@@ -459,7 +478,7 @@ export class WorkHost {
   }
 
   /** The live owner view of the signed-in account, or undefined. */
-  private ownedView(): NonNullable<WorkHost['view']> | undefined {
+  private ownedView(): WorkOwnerView | undefined {
     const view = this.view
 
     return view && this.current() === view.incarnation && !view.contents.isDestroyed() &&
@@ -526,24 +545,69 @@ export class WorkHost {
 
     const answer: unknown = await view.contents.executeJavaScript(WORK_SETTINGS_CLOSE_SCRIPT)
 
-    return this.view === view && (answer === 'closing' || answer === 'declined' || answer === 'absent') ? answer : null
+    if (this.view !== view || (answer !== 'closing' && answer !== 'declined' && answer !== 'absent')) {
+      return null
+    }
+
+    // The guest answered, so it carries the request whatever an earlier probe read.
+    this.settleSettingsExit(view, 'request')
+
+    return answer
   }
 
-  private async probeSettingsExit(view: NonNullable<WorkHost['view']>): Promise<void> {
-    view.settingsExit = 'probing'
+  /**
+   * Whether the view answers close requests. `request` is final for the view; `legacy` is reported but read again on a short
+   * backoff while the view stays on a Settings route, and on every later Settings navigation, so a runtime whose commands
+   * install after the first probe still moves to the hosted frame.
+   */
+  private async probeSettingsExit(view: WorkOwnerView, attempt: number): Promise<void> {
+    if (view.probing || view.settingsExit === 'request') {return}
+
+    clearTimeout(view.reprobe)
+    view.probing = true
 
     let supported: unknown = false
 
     try {
       supported = await view.contents.executeJavaScript(WORK_SETTINGS_EXIT_SCRIPT)
     } catch {
-      // A view that cannot answer is treated as the older runtime.
+      // A view that cannot answer reads as the older runtime for now.
     }
 
-    if (this.view !== view) {return}
+    view.probing = false
 
-    view.settingsExit = supported === true ? 'request' : 'legacy'
-    this.options.settingsExitChanged?.(view.settingsExit)
+    // Read afresh: a close request the guest answered may have settled `request` while this probe was out.
+    if (this.view !== view || this.exitSettled(view)) {return}
+
+    if (supported === true) {
+      this.settleSettingsExit(view, 'request')
+
+      return
+    }
+
+    this.settleSettingsExit(view, 'legacy')
+
+    const delay = WORK_SETTINGS_EXIT_REPROBE_MS[attempt]
+
+    if (view.onSettings && delay !== undefined) {
+      view.reprobe = setTimeout(() => {
+        if (this.view === view && view.onSettings) {void this.probeSettingsExit(view, attempt + 1)}
+      }, delay)
+      view.reprobe.unref?.()
+    }
+  }
+
+  private exitSettled(view: WorkOwnerView): boolean {
+    return view.settingsExit === 'request'
+  }
+
+  private settleSettingsExit(view: WorkOwnerView, exit: 'request' | 'legacy'): void {
+    if (exit === 'request') {clearTimeout(view.reprobe)}
+
+    if (view.settingsExit === exit) {return}
+
+    view.settingsExit = exit
+    this.options.settingsExitChanged?.(exit)
   }
 
   /** The Settings trip's Back: the view returns to the entry it was on (see `workEntryReturnScript`). */
