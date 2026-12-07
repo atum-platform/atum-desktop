@@ -11,6 +11,7 @@ import type {
   WorkBootstrapUpdatedEvent,
   WorkPetCatalog,
   WorkPetHostState,
+  WorkPetPublishInput,
   WorkPetView,
   WorkPetWritePatch,
   WorkSidebarSnapshot,
@@ -143,6 +144,7 @@ export interface MatrixWorkDeps {
     read(): Promise<WorkPetView>
     write(revision: number, pet: AtumPetBinding): Promise<WorkPetView>
     catalog(): Promise<WorkPetCatalog>
+    publishGeneratedPet(input: WorkPetPublishInput): Promise<WorkPetView>
     beginVisit(): Promise<void>
     openStore(): Promise<void>
     openOverlay(): Promise<void>
@@ -1032,6 +1034,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
     readPet: deps.workPet ? () => deps.workPet!.read() : undefined,
     writePet: deps.workPet ? (revision, pet) => deps.workPet!.write(revision, pet) : undefined,
     readPetCatalog: deps.workPet ? () => deps.workPet!.catalog() : undefined,
+    publishGeneratedPet: deps.workPet ? input => deps.workPet!.publishGeneratedPet(input) : undefined,
     beginPetVisit: deps.workPet ? () => deps.workPet!.beginVisit() : undefined,
     openPetOverlay: deps.workPet ? () => deps.workPet!.openOverlay() : undefined,
     notifyPetChanged: () => host.notifyPetChanged(),

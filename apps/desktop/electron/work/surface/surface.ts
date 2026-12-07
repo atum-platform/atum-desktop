@@ -16,6 +16,7 @@ import type {
   WorkBandCommand,
   WorkBootstrapUpdatedEvent,
   WorkPetCatalog,
+  WorkPetPublishInput,
   WorkPetView,
   WorkSettingsPage,
   WorkSidebarSnapshot,
@@ -91,6 +92,7 @@ export interface WorkSurfaceOptions {
   readPet?(): Promise<WorkPetView>
   writePet?(revision: number, pet: AtumPetBinding): Promise<WorkPetView>
   readPetCatalog?(): Promise<WorkPetCatalog>
+  publishGeneratedPet?(input: WorkPetPublishInput): Promise<WorkPetView>
   beginPetVisit?(): Promise<void>
   openPetOverlay?(): Promise<void>
   notifyPetChanged?(): Promise<boolean>
@@ -409,6 +411,12 @@ export class WorkSurface {
     if (!this.options.readPetCatalog) {throw new Error('matrix_pet_unavailable')}
 
     return this.options.readPetCatalog()
+  }
+
+  async publishGeneratedPet(input: WorkPetPublishInput): Promise<WorkPetView> {
+    if (!this.options.publishGeneratedPet) {throw new Error('matrix_pet_unavailable')}
+
+    return this.options.publishGeneratedPet(input)
   }
 
   async beginPetVisit(): Promise<void> {

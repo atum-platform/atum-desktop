@@ -37,6 +37,7 @@ export function registerMatrixWorkIpc(
     | 'readPet'
     | 'writePet'
     | 'readPetCatalog'
+    | 'publishGeneratedPet'
     | 'beginPetVisit'
     | 'openPetOverlay'
     | 'notifyPetChanged'
@@ -128,6 +129,9 @@ export function registerMatrixWorkIpc(
 
       case 'readPetCatalog':
         return surface.readPetCatalog()
+
+      case 'publishGeneratedPet':
+        return surface.publishGeneratedPet(request.input)
 
       case 'beginPetVisit':
         return surface.beginPetVisit()

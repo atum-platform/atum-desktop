@@ -96,7 +96,7 @@ export function DiscoverPetsSection({ onOpenStore }: DiscoverPetsSectionProps) {
   }, [accountId])
 
   useEffect(() => {
-    if (accountId) {
+    if (accountId || window.atumMatrix?.store) {
       void refreshAtumStoreCatalog().catch(() => null)
     }
   }, [accountId])

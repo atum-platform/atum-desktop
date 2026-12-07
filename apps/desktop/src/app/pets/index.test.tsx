@@ -407,36 +407,110 @@ describe('the Pet Store', () => {
     accountScopeId.set(null)
   })
 
-  it('P1-6: completes paid adoption through window.atumMatrix.store ONLY (no hermesDesktop.store) and binds to Work', async () => {
+  it('P1-6: loads offers via refreshAtumStoreCatalog and completes paid adoption through window.atumMatrix.store ONLY (no hermesDesktop.store, no manual catalog seeding)', async () => {
     const originalMatrix = window.atumMatrix
-    const purchase = vi.fn(async () => ({
-      outcome: 'purchased' as const,
-      purchase: {
-        id: '00000000-0000-4000-8000-a00000000010',
-        state: 'completed' as const,
-        itemId: 'mochi',
-        offerId: '00000000-0000-4000-8000-a28c50c0e7e8',
-        offerVersion: 1,
-        idempotencyKey: '00000000-0000-4000-8000-a00000000011',
-        assistantId: null,
-        amountMicroProtons: 2500 * 1_000_000,
-        createdAt: '2026-12-07T00:00:00Z'
+    const originalHermes = (window as { hermesDesktop?: unknown }).hermesDesktop
+    const offerId = '00000000-0000-4000-8000-a28c50c0e7e8'
+    let purchased = false
+
+    const read = vi.fn(async () => ({
+      state: 'ready' as const,
+      identity: null,
+      rooms: [],
+      roomId: null,
+      messages: [],
+      wallet: {
+        state: 'ready' as const,
+        wallet: {
+          accountId: '00000000-0000-4000-8000-a00000000001',
+          balances: { available: (purchased ? 9_500 : 12_000) * 1_000_000, held: 0, total: (purchased ? 9_500 : 12_000) * 1_000_000 },
+          updatedAt: '2026-12-07T00:00:00Z'
+        }
       },
-      entitlement: null
+      store: {
+        state: 'ready' as const,
+        items: [
+          {
+            itemId: 'pet/mochi',
+            kind: 'pet' as const,
+            title: { en: 'Mochi', vi: 'Mochi' },
+            summary: { en: 'Mochi companion', vi: 'Mochi' },
+            description: { en: 'Mochi companion', vi: 'Mochi' },
+            tryPrompt: { en: 'Say hi', vi: 'Chào' },
+            needs: [],
+            glyph: '🐾',
+            accent: 'var(--atum-sunk)',
+            featured: true,
+            sortOrder: 1,
+            offer: {
+              id: offerId,
+              version: 1,
+              priceMicroProtons: 2500 * 1_000_000,
+              scope: 'account' as const,
+              billingInterval: 'one_time' as const,
+              delivery: 'bundled' as const
+            },
+            ownership: purchased
+              ? { state: 'owned' as const, source: 'purchase' as const, assistantIds: [], until: null }
+              : { state: 'available' as const, source: null, assistantIds: [], until: null }
+          }
+        ],
+        entitlements: purchased
+          ? [
+              {
+                id: '00000000-0000-4000-8000-a00000000031',
+                itemId: 'pet/mochi',
+                kind: 'pet' as const,
+                state: 'active' as const,
+                assistantId: null,
+                delivery: 'bundled' as const,
+                grantedAt: '2026-12-07T00:00:00Z',
+                subscription: null
+              }
+            ]
+          : [],
+        purchases: [],
+        pending: []
+      }
     }))
+    const purchase = vi.fn(async () => {
+      purchased = true
+
+      return {
+        outcome: 'purchased' as const,
+        purchase: {
+          id: '00000000-0000-4000-8000-a00000000010',
+          state: 'completed' as const,
+          itemId: 'pet/mochi',
+          offerId,
+          offerVersion: 1,
+          idempotencyKey: '00000000-0000-4000-8000-a00000000011',
+          assistantId: null,
+          amountMicroProtons: 2500 * 1_000_000,
+          createdAt: '2026-12-07T00:00:00Z'
+        },
+        entitlement: null
+      }
+    })
     const refresh = vi.fn(async () => {})
 
     try {
-      // Simulate real Matrix preload: atumMatrix.store ONLY, NO hermesDesktop.store, NO legacy $atumAccountScopeId.
+      // Simulate real Matrix preload: window.atumMatrix ONLY, NO hermesDesktop.store, NO legacy $atumAccountScopeId, NO manual $atumStoreCatalog.set().
+      delete (window as { hermesDesktop?: unknown }).hermesDesktop
       accountScopeId.set(null)
-      window.atumMatrix = { store: { purchase, refresh, resume: vi.fn(), cancel: vi.fn() } } as unknown as typeof window.atumMatrix
-      $atumStoreCatalog.set({
-        accountId: 'a',
-        catalog: catalogWithPet([catalogPet('mochi', 'mochi', 2500)]),
-        state: 'ready'
-      })
+      clearAtumStoreCatalog()
+      window.atumMatrix = {
+        read,
+        store: { purchase, refresh, resume: vi.fn(), cancel: vi.fn() }
+      } as unknown as typeof window.atumMatrix
 
       const { container } = renderStore()
+
+      // Wait for PetStoreView's effect -> refreshAtumStoreCatalog() -> window.atumMatrix.read() to load the offer price.
+      await waitFor(() =>
+        expect(container.querySelector('[data-pet-card="mochi"] [data-atum-adopt]')?.textContent).toBe('2,500 Protons')
+      )
+
       fireEvent.click(container.querySelector('[data-pet-card="mochi"] [data-atum-adopt]')!)
       const dialog = await screen.findByRole('dialog')
       expect(dialog.getAttribute('data-atum-work-pet-acquire')).toBe('true')
@@ -448,7 +522,7 @@ describe('the Pet Store', () => {
 
       await waitFor(() =>
         expect(purchase).toHaveBeenCalledWith({
-          offerId: '00000000-0000-4000-8000-a28c50c0e7e8',
+          offerId,
           offerVersion: 1
         })
       )
@@ -456,18 +530,67 @@ describe('the Pet Store', () => {
       await waitFor(() => expect(adoptWorkPet).toHaveBeenCalledWith(expect.anything(), 'mochi', expect.any(String)))
     } finally {
       window.atumMatrix = originalMatrix
+      ;(window as { hermesDesktop?: unknown }).hermesDesktop = originalHermes
     }
   })
 
-  it('P1-6: acquires and binds a zero-price catalog listing in one click without opening a dialog', async () => {
+  it('P1-6: loads zero-price listing via refreshAtumStoreCatalog (Matrix-only, no manual seeding) and acquires + binds in one click', async () => {
     const originalMatrix = window.atumMatrix
+    const originalHermes = (window as { hermesDesktop?: unknown }).hermesDesktop
+    const offerId = '00000000-0000-4000-8000-a28c50c0e7e9'
+
+    const read = vi.fn(async () => ({
+      state: 'ready' as const,
+      identity: null,
+      rooms: [],
+      roomId: null,
+      messages: [],
+      wallet: {
+        state: 'ready' as const,
+        wallet: {
+          accountId: '00000000-0000-4000-8000-a00000000001',
+          balances: { available: 0, held: 0, total: 0 },
+          updatedAt: '2026-12-07T00:00:00Z'
+        }
+      },
+      store: {
+        state: 'ready' as const,
+        items: [
+          {
+            itemId: 'pet/mochi',
+            kind: 'pet' as const,
+            title: { en: 'Mochi', vi: 'Mochi' },
+            summary: { en: 'Free Mochi', vi: 'Mochi miễn phí' },
+            description: { en: 'Free Mochi', vi: 'Mochi miễn phí' },
+            tryPrompt: { en: 'Say hi', vi: 'Chào' },
+            needs: [],
+            glyph: '🐾',
+            accent: 'var(--atum-sunk)',
+            featured: true,
+            sortOrder: 1,
+            offer: {
+              id: offerId,
+              version: 1,
+              priceMicroProtons: 0,
+              scope: 'account' as const,
+              billingInterval: 'one_time' as const,
+              delivery: 'bundled' as const
+            },
+            ownership: { state: 'available' as const, source: null, assistantIds: [], until: null }
+          }
+        ],
+        entitlements: [],
+        purchases: [],
+        pending: []
+      }
+    }))
     const purchase = vi.fn(async () => ({
       outcome: 'purchased' as const,
       purchase: {
         id: '00000000-0000-4000-8000-a00000000012',
         state: 'completed' as const,
-        itemId: 'mochi',
-        offerId: '00000000-0000-4000-8000-a28c50c0e7e8',
+        itemId: 'pet/mochi',
+        offerId,
         offerVersion: 1,
         idempotencyKey: '00000000-0000-4000-8000-a00000000013',
         assistantId: null,
@@ -479,22 +602,26 @@ describe('the Pet Store', () => {
     const refresh = vi.fn(async () => {})
 
     try {
+      delete (window as { hermesDesktop?: unknown }).hermesDesktop
       accountScopeId.set(null)
-      window.atumMatrix = { store: { purchase, refresh, resume: vi.fn(), cancel: vi.fn() } } as unknown as typeof window.atumMatrix
-      $atumStoreCatalog.set({
-        accountId: 'a',
-        catalog: catalogWithPet([catalogPet('mochi', 'mochi', 0)]),
-        state: 'ready'
-      })
+      clearAtumStoreCatalog()
+      window.atumMatrix = {
+        read,
+        store: { purchase, refresh, resume: vi.fn(), cancel: vi.fn() }
+      } as unknown as typeof window.atumMatrix
 
       const { container } = renderStore()
+
+      // Wait for PetStoreView's effect -> refreshAtumStoreCatalog() to populate $atumStoreCatalog from window.atumMatrix.read().
+      await waitFor(() => expect($atumStoreCatalog.get().state).toBe('ready'))
+
       await act(async () => {
         fireEvent.click(container.querySelector('[data-pet-card="mochi"] [data-atum-adopt]')!)
       })
 
       await waitFor(() =>
         expect(purchase).toHaveBeenCalledWith({
-          offerId: '00000000-0000-4000-8000-a28c50c0e7e8',
+          offerId,
           offerVersion: 1
         })
       )
@@ -502,6 +629,7 @@ describe('the Pet Store', () => {
       expect(screen.queryByRole('dialog')).toBeNull()
     } finally {
       window.atumMatrix = originalMatrix
+      ;(window as { hermesDesktop?: unknown }).hermesDesktop = originalHermes
     }
   })
 })

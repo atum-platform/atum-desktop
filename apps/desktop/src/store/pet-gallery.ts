@@ -426,7 +426,6 @@ export function adoptPet(request: GatewayRequest, slug: string, fallback: string
 }
 
 const PERSONAL_PET_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
-const VALID_PET_SLUG = /^[a-z0-9][a-z0-9._-]{0,79}$/u
 
 function normalizePetSlug(value: string): string {
   return value
@@ -438,9 +437,9 @@ function normalizePetSlug(value: string): string {
 
 /**
  * Adopt a pet directly as the owner-level Work pet (`/api/matrix/v1/work/pet`).
- * Supports bundled slugs, personal pet UUIDs, name-derived generated slugs (matching
- * personal pets from the Work catalog or passing through as a `petdex` slug), and NEVER
- * silently falls through to legacy `pet.select` when the Matrix Work bridge is present.
+ * Supports bundled slugs, personal pet UUIDs, and name-derived slugs that match a published
+ * personal pet in the owner's Work catalog. Never fabricates unrenderable `petdex` refs and
+ * NEVER silently falls through to legacy `pet.select` when the Matrix Work bridge is present.
  * Falls back to legacy `adoptPet` ONLY when the Matrix Work pet bridge is absent.
  */
 export async function adoptWorkPet(
@@ -465,7 +464,6 @@ export async function adoptWorkPet(
       let ref:
         | { kind: 'bundled'; slug: (typeof MATRIX_BUNDLED_PETS)[number] }
         | { kind: 'personal'; pet_id: string }
-        | { kind: 'petdex'; slug: string }
         | null = null
 
       if (MATRIX_BUNDLED_PETS.includes(slug as (typeof MATRIX_BUNDLED_PETS)[number])) {
@@ -495,8 +493,6 @@ export async function adoptWorkPet(
 
         if (match) {
           ref = { kind: 'personal', pet_id: match.pet_id }
-        } else if (VALID_PET_SLUG.test(slug)) {
-          ref = { kind: 'petdex', slug }
         }
       }
 

@@ -21404,6 +21404,55 @@ async function start() {
         write: (revision, pet) =>
           workPets ? workPets.write(revision, pet) : Promise.reject(new Error('matrix_pet_unavailable')),
         catalog: () => (workPets ? workPets.catalog() : Promise.reject(new Error('matrix_pet_unavailable'))),
+        publishGeneratedPet: async input => {
+          if (!workPets || closing) {
+            throw new Error('matrix_pet_unavailable')
+          }
+
+          const scope = account.appScope()
+
+          if (!scope) {
+            throw new Error('matrix_pet_unavailable')
+          }
+
+          const bundle = parsePetBundle(input.bundle)
+          const [catalog, current] = await Promise.all([workPets.catalog(), workPets.read()])
+
+          if (current.freshness !== 'current') {
+            throw new Error('matrix_pet_unavailable')
+          }
+
+          const creditEntitlementId = catalog.hatch.creditEntitlementId
+
+          if (!creditEntitlementId) {
+            throw new Error('matrix_pet_hatch_credit_required')
+          }
+
+          const created = await account.publishPersonalPet(
+            {
+              requestId: input.operationId,
+              creditEntitlementId,
+              displayName: input.displayName,
+              description: input.description,
+              bundle
+            },
+            AbortSignal.timeout(60_000)
+          )
+
+          const afterScope = account.appScope()
+
+          if (!afterScope || afterScope.accountKey !== scope.accountKey || afterScope.generation !== scope.generation) {
+            throw new Error('matrix_pet_unavailable')
+          }
+
+          const scale = matrixPetHatchScale(current.selection.pet)
+
+          return workPets.write(current.selection.revision, {
+            ref: { kind: 'personal', pet_id: created.pet_id },
+            enabled: true,
+            scale
+          })
+        },
         beginVisit: () => (workPets ? workPets.beginVisit() : Promise.reject(new Error('matrix_pet_unavailable'))),
         openStore: async () => {
           if (closing || !ui || ui.isDestroyed()) {

@@ -263,10 +263,14 @@ describe('the pet-generate store on the spec path', () => {
     }
   })
 
-  it('P1-7: adoptHatched binds a name-derived slug ("pepper", NOT a UUID) through Work bridge with zero pet.select calls', async () => {
+  it('P1-7: newly generated local pet ("pepper", NOT in catalog.personal) exports bundle, publishes to personal library, and binds via Work with zero petdex or pet.select calls', async () => {
     const owner = '00000000-0000-4000-8000-a00000000001'
-    const pepperId = '00000000-0000-4000-8000-a00000000077'
+    const publishedPetId = '00000000-0000-4000-8000-a00000000077'
     const originalMatrix = window.atumMatrix
+    const exportedBundle = {
+      format: 'atum-pet-bundle/v1',
+      files: [{ path: 'pet.json', content_base64: 'e30=', sha256: 'a'.repeat(64) }]
+    }
     const readPet = vi.fn(async () => ({
       freshness: 'current' as const,
       roaming: true,
@@ -280,33 +284,15 @@ describe('the pet-generate store on the spec path', () => {
         serverTime: '2026-12-07T00:00:00Z'
       }
     }))
-    const readPetCatalog = vi.fn(async () => ({
-      owner,
-      serverTime: '2026-12-07T00:00:00Z',
-      items: [],
-      personal: [
-        {
-          pet_id: pepperId,
-          revision: 1,
-          display_name: 'Pepper',
-          description: 'Spicy voxel pup',
-          content_sha256: 'b'.repeat(64),
-          byte_size: 1024,
-          updated_at: '2026-12-07T00:00:00Z',
-          deleted_at: null
-        }
-      ],
-      visit: { state: 'owned' as const, startedAt: null, endsAt: null },
-      hatch: { offer: null, creditEntitlementId: null, roundsLeft: 2 }
-    }))
-    const writePet = vi.fn(async () => ({
+    const writePet = vi.fn()
+    const publishGeneratedPet = vi.fn(async (input: { operationId: string; displayName: string; description: string; bundle: unknown }) => ({
       freshness: 'current' as const,
       roaming: true,
-      sprite: { enabled: true, slug: pepperId, displayName: 'Pepper', spritesheetBase64: 'AA==', scale: 1 },
+      sprite: { enabled: true, slug: publishedPetId, displayName: input.displayName, spritesheetBase64: 'AA==', scale: 1 },
       selection: {
         owner,
         revision: 7,
-        pet: { ref: { kind: 'personal' as const, pet_id: pepperId }, enabled: true, scale: 1 },
+        pet: { ref: { kind: 'personal' as const, pet_id: publishedPetId }, enabled: true, scale: 1 },
         provenance: 'explicit' as const,
         access: 'owned' as const,
         visitEndsAt: null,
@@ -317,42 +303,48 @@ describe('the pet-generate store on the spec path', () => {
     try {
       window.atumMatrix = {
         ...(originalMatrix ?? {}),
-        work: { readPet, readPetCatalog, writePet }
+        work: { readPet, writePet, publishGeneratedPet }
       } as unknown as typeof window.atumMatrix
+      store.$petGenInput.set('Spicy voxel pup')
       store.$petGenPreview.set({ enabled: true, slug: 'pepper', displayName: 'Pepper', spritesheetBase64: 'AA==' })
       store.$petGenStatus.set('preview')
 
-      const request = vi.fn(async () => ({ ok: true }))
+      const request = vi.fn(async (method: string) => {
+        if (method === 'pet.export_bundle') {
+          return { ok: true, bundle: exportedBundle }
+        }
+
+        return { ok: true }
+      })
+
       const outcome = await store.adoptHatched(request as never, 'Pepper')
 
-      expect(outcome).toEqual({ ok: true, slug: 'pepper', displayName: 'Pepper' })
-      expect(writePet).toHaveBeenCalledWith(6, {
-        ref: { kind: 'personal', pet_id: pepperId },
-        enabled: true,
-        scale: 1
+      expect(outcome).toEqual({ ok: true, slug: publishedPetId, displayName: 'Pepper' })
+      expect(request).toHaveBeenCalledWith(
+        'pet.export_bundle',
+        expect.objectContaining({ slug: 'pepper', operationId: expect.any(String) }),
+        30_000
+      )
+      expect(publishGeneratedPet).toHaveBeenCalledWith({
+        operationId: expect.any(String),
+        displayName: 'Pepper',
+        description: 'Spicy voxel pup',
+        bundle: exportedBundle
       })
+      // Never sends an unrenderable `{ kind: 'petdex', slug: 'pepper' }` ref and never falls through to legacy `pet.select`.
+      expect(writePet).not.toHaveBeenCalled()
       expect(request).not.toHaveBeenCalledWith('pet.select', expect.anything())
 
-      // Even without a personal catalog match, a name-derived slug still routes to Work (petdex ref) and NEVER calls pet.select.
-      writePet.mockClear()
-      readPetCatalog.mockResolvedValueOnce({
-        owner,
-        serverTime: '2026-12-07T00:00:00Z',
-        items: [],
-        personal: [],
-        visit: { state: 'owned' as const, startedAt: null, endsAt: null },
-        hatch: { offer: null, creditEntitlementId: null, roundsLeft: 2 }
-      })
+      // Failure path: if publication fails (e.g. missing hatch credit or offline), fails honestly with visible error and NEVER submits petdex or pet.select.
+      publishGeneratedPet.mockRejectedValueOnce(new Error('matrix_pet_hatch_credit_required'))
       store.$petGenPreview.set({ enabled: true, slug: 'pepper', displayName: 'Pepper', spritesheetBase64: 'AA==' })
       store.$petGenStatus.set('preview')
 
-      const secondOutcome = await store.adoptHatched(request as never, 'Pepper')
-      expect(secondOutcome).toEqual({ ok: true, slug: 'pepper', displayName: 'Pepper' })
-      expect(writePet).toHaveBeenCalledWith(6, {
-        ref: { kind: 'petdex', slug: 'pepper' },
-        enabled: true,
-        scale: 1
-      })
+      const failedOutcome = await store.adoptHatched(request as never, 'Pepper')
+      expect(failedOutcome).toEqual({ ok: false })
+      expect(store.$petGenStatus.get()).toBe('preview')
+      expect(store.$petGenError.get()).toBe('matrix_pet_hatch_credit_required')
+      expect(writePet).not.toHaveBeenCalled()
       expect(request).not.toHaveBeenCalledWith('pet.select', expect.anything())
     } finally {
       window.atumMatrix = originalMatrix

@@ -1376,6 +1376,24 @@ describe('registerMatrixWorkIpc', () => {
         visit: { state: 'none' as const, startedAt: null, endsAt: null },
         hatch: { offer: null, creditEntitlementId: null, roundsLeft: 0 }
       })),
+      publishGeneratedPet: vi.fn(async () => ({
+        freshness: 'current' as const,
+        selection: {
+          owner: 'owner-1',
+          revision: 3,
+          pet: {
+            ref: { kind: 'personal' as const, pet_id: '00000000-0000-4000-8000-a00000000077' },
+            enabled: true,
+            scale: 1
+          },
+          provenance: 'explicit' as const,
+          access: 'owned' as const,
+          visitEndsAt: null,
+          serverTime: '2026-12-06T00:00:02Z'
+        },
+        roaming: false,
+        sprite: null
+      })),
       beginPetVisit: vi.fn(async () => {}),
       openPetOverlay: vi.fn(async () => {}),
       notifyPetChanged: vi.fn(async () => true)
@@ -1482,9 +1500,26 @@ describe('registerMatrixWorkIpc', () => {
       { kind: 'setWork' },
       { kind: 'open', url: 'http://127.0.0.1' },
       { kind: 'show' },
-      { kind: 'hide' }
+      { kind: 'hide' },
+      { kind: 'publishGeneratedPet', input: { operationId: 'not-a-uuid', displayName: 'Pepper', description: '', bundle: {} } },
+      { kind: 'publishGeneratedPet', input: { operationId: '00000000-0000-4000-8000-a00000000077', displayName: '   ', description: '', bundle: {} } },
+      { kind: 'publishGeneratedPet', input: { operationId: '00000000-0000-4000-8000-a00000000077', displayName: 'Pepper', description: '', bundle: null } }
     ]) {
       await expect(call(value)).rejects.toThrow('matrix_work_request_invalid')
     }
+  })
+
+  it('routes valid publishGeneratedPet requests through WorkSurface', async () => {
+    const { call, surface } = registered()
+    const payload = {
+      operationId: '00000000-0000-4000-8000-a00000000078',
+      displayName: 'Pepper',
+      description: 'Spicy voxel pup',
+      bundle: { format: 'atum-pet-bundle/v1', files: [] }
+    }
+
+    await call({ kind: 'publishGeneratedPet', input: payload })
+
+    expect(surface.publishGeneratedPet).toHaveBeenCalledExactlyOnceWith(payload)
   })
 })

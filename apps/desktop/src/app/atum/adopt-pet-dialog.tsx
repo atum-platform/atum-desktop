@@ -9,7 +9,7 @@ import { useI18n } from '@/i18n'
 import { type AtumStoreOffer, storeCopy } from '@/lib/atum-store-items'
 import { Loader2 } from '@/lib/icons'
 import { $atumAccountScopeId } from '@/store/atum-messaging'
-import { $atumStoreCatalog } from '@/store/atum-store-catalog'
+import { $atumStoreCatalog, refreshAtumStoreCatalog } from '@/store/atum-store-catalog'
 import { recoverStorePurchase, runStorePurchase, type StorePurchaseOutcome } from '@/store/atum-store-purchase'
 import { $petInfoByAgent, petInfoFor, petProfile } from '@/store/pet'
 import { adoptPetFor, adoptWorkPet, type StorePetRow } from '@/store/pet-gallery'
@@ -394,7 +394,9 @@ export async function acquireWorkPetOffer(
   if (matrixStore?.purchase) {
     try {
       const result = await matrixStore.purchase({ offerId: offer.id, offerVersion: offer.version })
-      void matrixStore.refresh?.().catch(() => {})
+      void refreshAtumStoreCatalog(true).catch(() => {
+        void matrixStore.refresh?.().catch(() => {})
+      })
 
       return matrixStoreResultToOutcome(result)
     } catch {

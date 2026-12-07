@@ -273,6 +273,13 @@ export type WorkSettingsPage = (typeof WORK_SETTINGS_PAGES)[number]
 
 import { isWorkLocalPlan, isWorkLocalPlanAction, type WorkLocalPlan, type WorkLocalPlanAction, type WorkLocalPlanStates } from './work-local-plans'
 
+export interface WorkPetPublishInput {
+  operationId: string
+  displayName: string
+  description: string
+  bundle: unknown
+}
+
 export type MatrixWorkRequest =
   | { kind: 'getSurfaceMode' }
   | { kind: 'getSidebar' }
@@ -308,6 +315,7 @@ export type MatrixWorkRequest =
   | { kind: 'readPet' }
   | { kind: 'writePet'; revision: number; pet: AtumPetBinding }
   | { kind: 'readPetCatalog' }
+  | { kind: 'publishGeneratedPet'; input: WorkPetPublishInput }
   | { kind: 'beginPetVisit' }
   | { kind: 'openPetOverlay' }
   | { kind: 'notifyPetChanged' }
@@ -362,6 +370,7 @@ export interface MatrixWorkBridge {
   readPet?(): Promise<WorkPetView>
   writePet?(revision: number, pet: AtumPetBinding): Promise<WorkPetView>
   readPetCatalog?(): Promise<WorkPetCatalog>
+  publishGeneratedPet?(input: WorkPetPublishInput): Promise<WorkPetView>
   beginPetVisit?(): Promise<void>
   openPetOverlay?(): Promise<void>
   notifyPetChanged?(): Promise<boolean>
@@ -607,6 +616,40 @@ export function parseMatrixWorkRequest(value: unknown): MatrixWorkRequest | null
         return { kind: 'writePet', revision: row.revision, pet: parsePetBinding(row.pet) }
       } catch {
         return null
+      }
+    }
+
+    case 'publishGeneratedPet': {
+      if (keys.length !== 2 || !row.input || typeof row.input !== 'object' || Array.isArray(row.input)) {
+        return null
+      }
+
+      const input = row.input as Record<string, unknown>
+
+      if (
+        Object.keys(input).length !== 4 ||
+        typeof input.operationId !== 'string' ||
+        !UUID.test(input.operationId) ||
+        typeof input.displayName !== 'string' ||
+        input.displayName.trim().length < 1 ||
+        input.displayName.trim().length > 100 ||
+        typeof input.description !== 'string' ||
+        input.description.length > 2_000 ||
+        !input.bundle ||
+        typeof input.bundle !== 'object' ||
+        Array.isArray(input.bundle)
+      ) {
+        return null
+      }
+
+      return {
+        kind: 'publishGeneratedPet',
+        input: {
+          operationId: input.operationId,
+          displayName: input.displayName.trim(),
+          description: input.description.trim(),
+          bundle: input.bundle
+        }
       }
     }
 

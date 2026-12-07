@@ -237,4 +237,113 @@ describe('$atumStoreCatalog', () => {
     await vi.waitFor(() => expect($atumStoreCatalog.get().state).toBe('error'))
     expect($atumStoreCatalog.get()).toMatchObject({ accountId: 'account-a', catalog: null })
   })
+
+  it('P1-6: loads catalog offers and entitlements through window.atumMatrix.store when hermesDesktop.store is absent', async () => {
+    delete (globalThis as { hermesDesktop?: unknown }).hermesDesktop
+    const originalMatrix = (globalThis as { atumMatrix?: unknown }).atumMatrix
+
+    const matrixRefresh = vi.fn(async () => {})
+    const matrixRead = vi.fn(async () => ({
+      state: 'ready' as const,
+      identity: null,
+      rooms: [],
+      roomId: null,
+      messages: [],
+      wallet: {
+        state: 'ready' as const,
+        wallet: {
+          accountId: '00000000-0000-4000-8000-a00000000001',
+          balances: { available: 15_000 * 1_000_000, held: 0, total: 15_000 * 1_000_000 },
+          updatedAt: '2026-12-07T00:00:00Z'
+        }
+      },
+      store: {
+        state: 'ready' as const,
+        items: [
+          {
+            itemId: 'pet/mochi',
+            kind: 'pet' as const,
+            title: { en: 'Mochi', vi: 'Mochi' },
+            summary: { en: 'A soft voxel friend', vi: 'Bạn thú cưng' },
+            description: { en: 'Mochi description', vi: 'Mô tả' },
+            tryPrompt: { en: 'Say hi', vi: 'Chào' },
+            needs: [],
+            glyph: '🐾',
+            accent: 'var(--atum-sunk)',
+            featured: true,
+            sortOrder: 1,
+            offer: {
+              id: '00000000-0000-4000-8000-a28c50c0e7e8',
+              version: 2,
+              priceMicroProtons: 2500 * 1_000_000,
+              scope: 'account' as const,
+              billingInterval: 'one_time' as const,
+              delivery: 'bundled' as const
+            },
+            ownership: { state: 'available' as const, source: null, assistantIds: [], until: null }
+          }
+        ],
+        entitlements: [
+          {
+            id: '00000000-0000-4000-8000-a00000000021',
+            itemId: 'pet/gigi',
+            kind: 'pet' as const,
+            state: 'active' as const,
+            assistantId: null,
+            delivery: 'bundled' as const,
+            grantedAt: '2026-12-07T00:00:00Z',
+            subscription: null
+          }
+        ],
+        purchases: [],
+        pending: []
+      }
+    }))
+
+    try {
+      ;(globalThis as { atumMatrix?: unknown }).atumMatrix = {
+        read: matrixRead,
+        store: {
+          refresh: matrixRefresh,
+          purchase: vi.fn(),
+          resume: vi.fn(),
+          cancel: vi.fn()
+        }
+      }
+
+      // No legacy $atumAccountScopeId set, no hermesDesktop.store installed.
+      $scope.set(null)
+      const catalog = await refreshAtumStoreCatalog()
+
+      expect(catalog).not.toBeNull()
+      expect(catalog?.available_protons).toBe(15_000)
+      expect(catalog?.items).toEqual([
+        expect.objectContaining({
+          id: 'mochi',
+          kind: 'pet',
+          source: { type: 'bundled', slug: 'mochi' },
+          offer: {
+            billing_interval: 'one_time',
+            id: '00000000-0000-4000-8000-a28c50c0e7e8',
+            price_protons: 2500,
+            version: 2
+          }
+        })
+      ])
+      expect(catalog?.entitlements).toEqual([
+        expect.objectContaining({ id: 'gigi', kind: 'pet', state: 'active' })
+      ])
+      expect($atumStoreCatalog.get()).toMatchObject({ state: 'ready' })
+      expect(matrixRead).toHaveBeenCalledOnce()
+
+      await refreshAtumStoreCatalog(true)
+      expect(matrixRefresh).toHaveBeenCalledOnce()
+    } finally {
+      if (originalMatrix === undefined) {
+        delete (globalThis as { atumMatrix?: unknown }).atumMatrix
+      } else {
+        ;(globalThis as { atumMatrix?: unknown }).atumMatrix = originalMatrix
+      }
+    }
+  })
 })
