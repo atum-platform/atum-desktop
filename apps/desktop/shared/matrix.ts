@@ -492,6 +492,8 @@ export interface MatrixMessage {
   edited?: boolean
   /** The replacing event's server timestamp. Display only; absent when no valid edit applies. */
   editedAt?: number
+  /** The latest applied `m.replace` edit event ID, if any; used to evict stale carried edits on redaction. */
+  editEventId?: string
   /** Deleted (a standard redaction): it has no body any more. */
   redacted?: boolean
   /** With `redacted`: its own sender removed it with the agent-turns removal reason

@@ -6381,3 +6381,122 @@ it('publishes departedRoomIds when a room is remotely banned/left so main never 
     expect(f.latest().departedRoomIds).toContain(chat.roomId)
   })
 })
+
+it('uses authoritative Room encryption state and fails closed on client.getRoom() miss during recordRedaction (R3 P1-2)', async () => {
+  const storage = new IDBFactory()
+  const authEncRoomId = '!r3-auth-room-miss:test'
+  const unconfirmedMissRoomId = '!r3-unconfirmed-miss:test'
+  const verdicts = new Map<string, ReturnType<typeof deferred<boolean>>>([
+    [authEncRoomId, deferred<boolean>()],
+    [unconfirmedMissRoomId, deferred<boolean>()]
+  ])
+
+  const f = await fixture(undefined, alice, 'R3_P1_2', false, undefined, {
+    storage,
+    prepare: async client => {
+      Object.assign(client.getCrypto()!, {
+        isEncryptionEnabledInRoom: (id: string) => verdicts.get(id)?.promise ?? Promise.resolve(false)
+      })
+
+      for (const [id, origId, editId, origText, editText] of [
+        [authEncRoomId, '$r3-orig-1', '$r3-edit-1', 'Auth secret original', 'Auth secret edited'],
+        [unconfirmedMissRoomId, '$r3-orig-2', '$r3-edit-2', 'Miss secret original', 'Miss secret edited']
+      ] as const) {
+        const target = previewAssistant(client, id)
+        client.reEmitter.reEmit(target, [RoomEvent.Timeline, RoomEvent.TimelineReset, RoomEvent.Redaction])
+        await target.addLiveEvents([
+          new MatrixEvent(previewEvent(id, origId, 1000, origText)),
+          new MatrixEvent({
+            ...previewEvent(id, editId, 1050, `* ${editText}`),
+            content: {
+              msgtype: 'm.text',
+              body: `* ${editText}`,
+              'm.new_content': { msgtype: 'm.text', body: editText },
+              'm.relates_to': { rel_type: 'm.replace', event_id: origId }
+            }
+          })
+        ], { addToState: true })
+      }
+    }
+  })
+  vi.spyOn(f.client, 'createMessagesRequest').mockReturnValue(new Promise(() => {}))
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+
+  const authRoom = f.client.getRoom(authEncRoomId)!
+  authRoom.currentState.setStateEvents([
+    new MatrixEvent({
+      type: EventType.RoomEncryption,
+      event_id: '$r3-enc-state',
+      room_id: authEncRoomId,
+      sender: alice,
+      state_key: '',
+      origin_server_ts: 1080,
+      content: { algorithm: 'm.megolm.v1.aes-sha2' }
+    })
+  ])
+
+  // Simulate client.getRoom() missing BOTH rooms while recordRedaction runs:
+  // 1) authEncRoomId passes its authoritative encrypted Room directly via RoomEvent.Redaction.
+  // 2) unconfirmedMissRoomId arrives via ClientEvent.Event with room === undefined.
+  const realGetRoom = f.client.getRoom.bind(f.client)
+  const getRoomSpy = vi.spyOn(f.client, 'getRoom').mockImplementation(id => {
+    if (id === authEncRoomId || id === unconfirmedMissRoomId) {
+      return null
+    }
+
+    return realGetRoom(id)
+  })
+
+  try {
+    f.client.emit(
+      RoomEvent.Redaction,
+      new MatrixEvent({
+        type: EventType.RoomRedaction,
+        event_id: '$r3-redact-auth',
+        room_id: authEncRoomId,
+        sender: bob,
+        origin_server_ts: 1100,
+        redacts: '$r3-edit-1',
+        content: {}
+      }),
+      authRoom
+    )
+
+    f.client.emit(
+      ClientEvent.Event,
+      new MatrixEvent({
+        type: EventType.RoomRedaction,
+        event_id: '$r3-redact-miss',
+        room_id: unconfirmedMissRoomId,
+        sender: bob,
+        origin_server_ts: 1100,
+        redacts: '$r3-edit-2',
+        content: {}
+      })
+    )
+
+    await vi.waitFor(async () => {
+      const disk = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'R3_P1_2' })
+      try {
+        // Authoritative encrypted Room scrubbed and persisted metadata-only (zero plaintext!).
+        const authRecord = disk?.records.get(authEncRoomId)
+        expect(authRecord).toBeDefined()
+        expect(authRecord?.encrypted).toBe(true)
+        expect(authRecord?.summary?.preview.kind).toBe('unreadable')
+        expect(authRecord?.summary?.preview.text).toBeUndefined()
+        expect(authRecord?.summary?.preview.sender).toBeUndefined()
+        expect(authRecord?.summary?.original).toBeUndefined()
+        expect(JSON.stringify(authRecord)).not.toContain('Auth secret original')
+        expect(JSON.stringify(authRecord)).not.toContain('Auth secret edited')
+
+        // Room lookup miss with no confirmed plain verdict failed closed: zero plaintext written to IndexedDB!
+        expect(disk?.records.get(unconfirmedMissRoomId)).toBeUndefined()
+      } finally {
+        await disk?.close()
+      }
+    })
+  } finally {
+    getRoomSpy.mockRestore()
+  }
+})

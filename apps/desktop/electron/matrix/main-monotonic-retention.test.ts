@@ -10,6 +10,7 @@ import { MATRIX_ASSISTANT_ROOM_TYPE } from '../../shared/matrix-assistant-room'
 import { projectAssistantRooms } from './assistant-policy'
 import { matrixHostEndsTurns, matrixHostLiveness } from './host-health'
 import { matrixEnrollmentAuthority, readMatrixAgentPresentation } from './main-enrollment'
+import { MatrixRosterSnapshotCache } from './roster-snapshot-cache'
 import { matrixHumanSnapshot } from './window-launch'
 
 const source = ts.createSourceFile(
@@ -487,6 +488,200 @@ describe('main.ts monotonic human snapshot retention', () => {
     expect(state.rooms).toEqual([])
     expect(state.roomId).toBeNull()
     expect(state.messages).toEqual([])
+  })
+
+  it('evicts departed rooms from disk fallback, honors explicit Discover/App selection on initial cacheOnly merge, and evicts redacted edits from carried messages (R3 P1-4)', () => {
+    const storeData = new Map<string, string>()
+    const diskStore = {
+      getItem: (key: string) => storeData.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storeData.set(key, value)
+      },
+      removeItem: (key: string) => {
+        storeData.delete(key)
+      }
+    }
+    const rosterCache = new MatrixRosterSnapshotCache(diskStore, 0)
+    const homeserver = 'https://matrix.test'
+    let state: MatrixSnapshot = { ...readyState(), homeserver }
+    const host = { identity: owner }
+    const secondRoom: MatrixRoom = { ...assistantRoom, id: '!second:test', name: 'Second' }
+
+    // Seed disk roster cache with assistantRoom so we prove departure evicts it from disk fallback.
+    expect(
+      rosterCache.save(state, [
+        {
+          roomId: assistantRoom.id,
+          slot: 'chat',
+          name: assistantRoom.name,
+          preview: assistantRoom.preview
+        }
+      ])
+    ).toBe(true)
+    rosterCache.flush()
+    expect(rosterCache.view({ ...state, state: 'connecting', rooms: [] })?.map(r => r.roomId)).toEqual([assistantRoom.id])
+
+    const context = {
+      closing: false,
+      config: { server: homeserver, domain: { resource: 'https://domain.test' } },
+      account: {
+        isDomainRevoked: () => false,
+        appScope: () => ({ accountKey: 'acct', generation: 1 }),
+        identity: () => owner
+      },
+      rosterSnapshotCache: rosterCache,
+      domainScopeSeenForUserId: owner.userId,
+      hosts: new Map([['human', host]]),
+      ownerRepairPreservesWork: () => false,
+      get state() {
+        return state
+      },
+      matrixHostLiveness,
+      matrixHostEndsTurns,
+      matrixTurnsNeedingHost: () => [],
+      requireHost: () => ['human', host],
+      agentOfRole: () => undefined,
+      allAgents: () => [],
+      stopListening: vi.fn(),
+      scheduleContinuousListening: vi.fn(),
+      humanEngineError: null,
+      humanPrepared: false,
+      refreshOwnerReaderTrust: vi.fn(),
+      reconcileDeviceControl: vi.fn(async () => {}),
+      ownPresence: { refresh: vi.fn(async () => {}) },
+      deviceNamed: host,
+      ownerUnlock: undefined,
+      ownerUnlockRunning: false,
+      ownerUnlockRetryAt: Infinity,
+      appLoadHost: host,
+      matrixLogCode: () => null,
+      matrixChatTokenRefused: () => false,
+      matrixHumanSnapshot,
+      deviceApproval: { observe: vi.fn() },
+      unverifiedDevices: { observe: vi.fn() },
+      enrichAppBotDisplay: async (value: MatrixSnapshot) => value,
+      matrixApps: undefined,
+      publish: vi.fn((next: MatrixSnapshot) => {
+        state = { ...next, homeserver }
+      })
+    }
+
+    const receive = mainCode('sdkSnapshot', context, true, [
+      'isDomainGrantRevokedForUser',
+      'mergeHumanNonReadySnapshot'
+    ])
+
+    // R3 P1-4 (a): Departing the last live room clears live rooms AND evicts it from rosterSnapshotCache
+    // (both in-memory and on disk) so cold fallback NEVER resurrects the departed room!
+    receive({}, {
+      state: 'ready',
+      cacheOnly: true,
+      identity: owner,
+      rooms: [],
+      roomId: null,
+      messages: [],
+      departedRoomIds: [assistantRoom.id],
+      error: null
+    })
+    expect(state.rooms).toEqual([])
+    expect(state.roomId).toBeNull()
+    expect(rosterCache.view(state)).toBeUndefined()
+    expect(new MatrixRosterSnapshotCache(diskStore, 0).view(state)).toBeUndefined()
+
+    // Re-joining the previously departed room restores live state and disk fallback cleanly.
+    receive({}, {
+      state: 'ready',
+      identity: owner,
+      rooms: [assistantRoom],
+      roomId: assistantRoom.id,
+      messages: [sampleMessage],
+      error: null
+    })
+    expect(state.rooms.map(r => r.id)).toEqual([assistantRoom.id])
+    expect(
+      rosterCache.save(state, [
+        { roomId: assistantRoom.id, slot: 'chat', name: assistantRoom.name, preview: assistantRoom.preview }
+      ])
+    ).toBe(true)
+    rosterCache.flush()
+    expect(new MatrixRosterSnapshotCache(diskStore, 0).view({ ...state, state: 'connecting', rooms: [] })?.map(r => r.roomId)).toEqual([
+      assistantRoom.id
+    ])
+
+    // R3 P1-4 (b): Explicit Discover or App destination on the FIRST cacheOnly merge must NOT
+    // retain the old `roomId` or `messages`!
+    state = { ...readyState(), homeserver, rooms: [assistantRoom, secondRoom], roomId: assistantRoom.id, messages: [sampleMessage] }
+    receive({}, {
+      state: 'ready',
+      cacheOnly: true,
+      identity: owner,
+      rooms: [assistantRoom],
+      roomId: null,
+      destination: { kind: 'discover' },
+      messages: [],
+      error: null
+    })
+    expect(state.roomId).toBeNull()
+    expect(state.destination).toEqual({ kind: 'discover' })
+    expect(state.messages).toEqual([])
+    expect(state.rooms.map(r => r.id)).toEqual([assistantRoom.id, secondRoom.id])
+
+    state = { ...readyState(), homeserver, rooms: [assistantRoom], roomId: assistantRoom.id, messages: [sampleMessage] }
+    receive({}, {
+      state: 'ready',
+      cacheOnly: true,
+      identity: owner,
+      rooms: [assistantRoom],
+      roomId: null,
+      destination: { kind: 'app', appId: 'app-notes' },
+      messages: [],
+      error: null
+    })
+    expect(state.roomId).toBeNull()
+    expect(state.destination).toEqual({ kind: 'app', appId: 'app-notes' })
+    expect(state.messages).toEqual([])
+
+    // R3 P1-4 (c): Initial cacheOnly message carry must evict messages whose EDIT event ID was redacted
+    // (both via `editEventId` AND fail-closed when an edited message lacks `editEventId`).
+    const editedWithId: MatrixMessage = {
+      ...sampleMessage,
+      id: '$root-edited-id',
+      body: 'Redacted edit text via editEventId',
+      edited: true,
+      editedAt: 2_000,
+      editEventId: '$edit-ev-1'
+    }
+    const editedWithoutId: MatrixMessage = {
+      ...sampleMessage,
+      id: '$root-edited-legacy',
+      body: 'Redacted edit text without editEventId',
+      edited: true,
+      editedAt: 2_100
+    }
+    const cleanMessage: MatrixMessage = {
+      ...sampleMessage,
+      id: '$clean-msg',
+      body: 'Still intact'
+    }
+    state = {
+      ...readyState(),
+      homeserver,
+      rooms: [assistantRoom, secondRoom],
+      roomId: assistantRoom.id,
+      messages: [editedWithId, editedWithoutId, cleanMessage]
+    }
+    receive({}, {
+      state: 'ready',
+      cacheOnly: true,
+      identity: owner,
+      rooms: [assistantRoom],
+      roomId: null,
+      messages: [],
+      redactedEventIds: ['$edit-ev-1'],
+      error: null
+    })
+    expect(state.roomId).toBe(assistantRoom.id)
+    expect(state.messages.map(m => m.id)).toEqual(['$clean-msg'])
   })
 })
 

@@ -1133,18 +1133,21 @@ export async function startMatrixSdk(
   const plainVerdicts = new Map<string, boolean | 'asking'>()
   const threadRooms = new Set<Room>()
 
-  const isRoomEncryptedNow = (id: string): boolean => {
-    const target = client.getRoom(id)
-
-    return Boolean(target?.hasEncryptionStateEvent() || plainVerdicts.get(id) === false)
-  }
-
-  const isRoomEncryptionPending = (id: string): boolean => {
-    const target = client.getRoom(id)
+  const isRoomEncryptedNow = (id: string, room?: Room | null): boolean => {
+    const target = room ?? client.getRoom(id)
 
     return Boolean(
-      target && !target.hasEncryptionStateEvent() && plainVerdicts.get(id) !== true && plainVerdicts.get(id) !== false
+      target?.hasEncryptionStateEvent() ||
+        target?.currentState?.getStateEvents(EventType.RoomEncryption, '') ||
+        plainVerdicts.get(id) === false ||
+        (typeof client.isRoomEncrypted === 'function' && client.isRoomEncrypted(id))
     )
+  }
+
+  const isRoomConfirmedPlain = (id: string, room?: Room | null): boolean => {
+    const target = room ?? client.getRoom(id)
+
+    return Boolean(target && !isRoomEncryptedNow(id, target) && plainVerdicts.get(id) === true)
   }
 
   const scrubPreviewRecord = (record: RoomPreviewRecord): RoomPreviewRecord => {
@@ -1193,14 +1196,14 @@ export async function startMatrixSdk(
         const pendingRecord = unpersistedPreviews.has(room.roomId) ? rememberedPreviews.get(room.roomId) : undefined
 
         if (pendingRecord) {
-          if (plain && !room.hasEncryptionStateEvent()) {
+          if (plain && !isRoomEncryptedNow(room.roomId, room)) {
             // Confirmed plain: flush any pending preview to IndexedDB even if a TimelineReset
             // already discarded the live event before plainRoomAnswer settled.
-            rememberPreview(room.roomId, pendingRecord, true)
+            rememberPreview(room.roomId, pendingRecord, true, room)
           } else {
             // Confirmed encrypted: scrub pending plaintext immediately and persist only metadata.
             unpersistedPreviews.delete(room.roomId)
-            rememberPreview(room.roomId, scrubPreviewRecord(pendingRecord), true)
+            rememberPreview(room.roomId, scrubPreviewRecord(pendingRecord), true, room)
           }
         }
 
@@ -1211,17 +1214,22 @@ export async function startMatrixSdk(
     return known === true
   }
 
-  function rememberPreview(roomId: string, record?: RoomPreviewRecord, persist = true) {
-    // Always recompute authoritative room encryption truth centrally so no caller (including
-    // redaction/edit-restore paths copying an older `encrypted: false` record) can ever write
-    // plaintext to IndexedDB once `m.room.encryption` arrives or `plainVerdicts` resolves false.
+  function rememberPreview(roomId: string, record?: RoomPreviewRecord, persist = true, room?: Room | null) {
+    // Always recompute authoritative room encryption truth centrally (preferring the caller's
+    // authoritative `Room` before `client.getRoom`) so no caller — including redaction/edit-restore
+    // paths copying an older `encrypted: false` record — can ever write plaintext to IndexedDB
+    // once `m.room.encryption` arrives or `plainVerdicts` resolves false.
     let effective = record
-    if (effective && isRoomEncryptedNow(roomId)) {
-      effective = effective.encrypted ? effective : scrubPreviewRecord(effective)
+    if (effective && !effective.encrypted && isRoomEncryptedNow(roomId, room)) {
+      effective = scrubPreviewRecord(effective)
     }
 
-    const pendingPlainCheck = Boolean(effective && !effective.encrypted && isRoomEncryptionPending(roomId))
-    const canPersist = persist && !pendingPlainCheck
+    // Fail closed for IndexedDB persistence: never persist an unencrypted summary unless the
+    // authoritative room is present and affirmatively confirmed plain (`plainVerdicts === true`).
+    const hasUnconfirmedPlainSummary = Boolean(
+      effective && !effective.encrypted && effective.summary && !isRoomConfirmedPlain(roomId, room)
+    )
+    const canPersist = persist && !hasUnconfirmedPlainSummary
 
     const previous = rememberedPreviews.get(roomId)
     const unchanged = JSON.stringify(previous) === JSON.stringify(effective)
@@ -1325,9 +1333,7 @@ export async function startMatrixSdk(
     )
 
     if (room && (ignoredInvitation(client, room, ignored) || selectedLeftOrBanned)) {
-      if (selectedLeftOrBanned) {
-        departedRoomIds.add(room.roomId)
-      }
+      departedRoomIds.add(room.roomId)
       if (retainedSelectedMessages?.roomId === room.roomId) {
         retainedSelectedMessages = undefined
       }
@@ -1454,7 +1460,7 @@ export async function startMatrixSdk(
             ) {
               previewGeneration.set(r, (previewGeneration.get(r) ?? 0) + 1)
               const saved = rememberedPreviews.get(r.roomId)
-              rememberPreview(r.roomId, saved?.redactions.length ? { ...saved, summary: undefined } : undefined)
+              rememberPreview(r.roomId, saved?.redactions.length ? { ...saved, summary: undefined } : undefined, true, r)
             }
             previewDirectRooms.set(r, direct)
 
@@ -1468,7 +1474,7 @@ export async function startMatrixSdk(
                 ...identity,
                 preview: { ...previewMetadata(preview), kind: preview.kind === 'deleted' ? 'deleted' : 'unreadable' }
               }
-              rememberPreview(r.roomId, { ...saved, encrypted: true, summary: known })
+              rememberPreview(r.roomId, { ...saved, encrypted: true, summary: known }, true, r)
             }
 
             let match = find(redactions)
@@ -1485,7 +1491,8 @@ export async function startMatrixSdk(
                   encrypted: encrypted || eventEncrypted,
                   summary: known
                 },
-                !encryptionPending || eventEncrypted
+                !encryptionPending || eventEncrypted,
+                r
               )
               match = find(redactions)
             }
@@ -1521,7 +1528,8 @@ export async function startMatrixSdk(
                   redactions: [...redactions],
                   encrypted: encrypted || eventEncrypted
                 },
-                !encryptionPending || eventEncrypted
+                !encryptionPending || eventEncrypted,
+                r
               )
             }
 
@@ -2443,14 +2451,14 @@ export async function startMatrixSdk(
     if (targetRoomId && saved && summary && evicted) {
       const transient = redaction.getSender() === summary.senderId &&
         redaction.getContent()?.reason === MATRIX_TRANSIENT_REDACTION_REASON
-      const becameEncrypted = !saved.encrypted && isRoomEncryptedNow(targetRoomId)
+      const becameEncrypted = !saved.encrypted && isRoomEncryptedNow(targetRoomId, targetRoom)
       const nextRecord: RoomPreviewRecord = {
         ...saved,
         encrypted: Boolean(saved.encrypted || becameEncrypted),
         redactions: [...new Set([...saved.redactions, redacted])].slice(-32),
         summary: invalidatedPreview(summary, redacted, transient)
       }
-      rememberPreview(targetRoomId, becameEncrypted ? scrubPreviewRecord(nextRecord) : nextRecord)
+      rememberPreview(targetRoomId, becameEncrypted ? scrubPreviewRecord(nextRecord) : nextRecord, true, targetRoom)
     }
 
     if (
@@ -2759,6 +2767,10 @@ export async function startMatrixSdk(
     }
 
     // It is gone from the list, whatever was opened meanwhile.
+    departedRoomIds.add(id)
+    if (retainedSelectedMessages?.roomId === id) {
+      retainedSelectedMessages = undefined
+    }
     if (!stopped && roomId === id) {
       roomId = null
       destination = null
@@ -4933,6 +4945,7 @@ export async function startMatrixSdk(
         // `m.direct` map, whatever the invitation said about being direct.
         const inviter = room.getType() === MATRIX_COMPANY_CONVERSATION_TYPE ? null : room.getDMInviter()
         await client.joinRoom(command.roomId)
+        departedRoomIds.delete(command.roomId)
 
         if (!stopped && inviter) {
           rememberDirect(inviter, command.roomId)
@@ -4953,6 +4966,7 @@ export async function startMatrixSdk(
       case 'joinSuccessor': {
         const revision = selectionRevision
         const successorId = await joinRoomSuccessor(client, command.roomId, () => !stopped)
+        departedRoomIds.delete(successorId)
 
         // The person asked to go there, unless they have since opened another chat.
         if (!stopped && selectionRevision === revision) {

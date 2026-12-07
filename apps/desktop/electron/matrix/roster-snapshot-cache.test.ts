@@ -313,3 +313,29 @@ it('verifies room ownership and encryption against live room state, stripping sp
     }
   ])
 })
+
+it('evicts departed rooms immediately from memory and disk fallback and allows re-joining cleanly (R3 P1-4a)', () => {
+  const { launch, store } = fixture()
+  const cache = launch(0)
+  const twoRoomReady: MatrixSnapshot = { ...ready, rooms: ready.rooms.slice(0, 2) }
+  const twoRows = sampleRows.slice(0, 2)
+
+  expect(cache.save(twoRoomReady, twoRows)).toBe(true)
+  cache.flush()
+  expect(cache.view(connecting)?.map(row => row.roomId)).toEqual(['!room:test', '!plain:test'])
+
+  // Depart one room: immediately pruned in memory AND persisted on disk.
+  expect(cache.view({ ...connecting, departedRoomIds: ['!room:test'] })?.map(row => row.roomId)).toEqual(['!plain:test'])
+  expect(launch(0).view(connecting)?.map(row => row.roomId)).toEqual(['!plain:test'])
+
+  // Depart the last remaining room: fallback returns undefined and disk slot is removed so it never resurrects.
+  expect(cache.view({ ...connecting, departedRoomIds: ['!plain:test'] })).toBeUndefined()
+  expect(store.removeItem).toHaveBeenCalledWith('roster-v2')
+  expect(launch(0).view(connecting)).toBeUndefined()
+
+  // Re-joining the previously departed room saves and restores cleanly on subsequent cold launches.
+  const rejoinedReady: MatrixSnapshot = { ...ready, rooms: [ready.rooms[1]!] }
+  expect(cache.save(rejoinedReady, [sampleRows[1]!])).toBe(true)
+  cache.flush()
+  expect(launch(0).view(connecting)?.map(row => row.roomId)).toEqual(['!plain:test'])
+})
