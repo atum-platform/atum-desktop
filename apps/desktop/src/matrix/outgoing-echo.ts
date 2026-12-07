@@ -66,6 +66,11 @@ export function failOutgoingEcho(id: string) {
   update(id, echo => ({ ...echo, failed: true }))
 }
 
+/** The person pressed Try now on a failed echo: show it sending again while the retry runs. */
+export function retryOutgoingEcho(id: string) {
+  update(id, echo => ({ ...echo, failed: false }))
+}
+
 export function dropOutgoingEchoes(ids: readonly string[]) {
   if (!ids.length) {
     return

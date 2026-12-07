@@ -7,6 +7,7 @@ import type {
   MatrixSnapshot
 } from '../../shared/matrix'
 import type { MatrixGoogleFenceObservation } from '../../shared/matrix-google-fence'
+import type { MatrixSendDiagnosticObservation } from '../../shared/matrix-send-failure'
 import type { MatrixUndecryptableObservation } from '../../shared/matrix-undecryptable'
 
 import type { MatrixAppBotEvent } from './sdk-app-bot'
@@ -51,6 +52,9 @@ export interface MatrixSdkHostPort {
   /** Optional: a message this SDK could not decrypt, its room and the SDK's reason only, for
    * the host's diagnostics (shared/matrix-undecryptable.ts). Never content or authority. */
   undecryptable?(value: MatrixUndecryptableObservation): void
+  /** Optional: privacy-safe send/resend failure or auto-recovery summary for main.log
+   * (shared/matrix-send-failure.ts). Never message content, user IDs, tokens, or raw errors. */
+  sendDiagnostic?(value: MatrixSendDiagnosticObservation): void
   /** The one listener for the host's commands (one port serves one SDK); `stop` ends it. */
   commands(listener: (id: string, command: MatrixSdkHostCommand) => void): void
   /** The outcome of the command with this id. */

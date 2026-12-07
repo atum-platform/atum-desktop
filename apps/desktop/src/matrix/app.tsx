@@ -461,6 +461,7 @@ import {
   failOutgoingEcho,
   isOutgoingEcho,
   mergeOutgoingEchoes,
+  retryOutgoingEcho,
   settleOutgoingEcho
 } from './outgoing-echo'
 import { MatrixPanelSearch, MatrixPanelSearchRow } from './panel-search'
@@ -1163,8 +1164,15 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
       throw new Error(action.offline ? 'matrix_offline' : MATRIX_ASSISTANT_NOT_READY)
     }
 
+    retryOutgoingEcho(message.id)
+
     if (!(await action.composer.send(message.body, { echoId: message.id, reply }))) {
-      throw new Error('matrix_send_failed')
+      // If composer.send dropped this echo because the SDK kept a failed pending event
+      // (`matrix_send_failed_pending`), retry ownership already moved to that SDK bubble.
+      if ($outgoingEchoes.get().some(echo => echo.id === message.id)) {
+        failOutgoingEcho(message.id)
+        throw new Error('matrix_send_failed')
+      }
     }
   }
 
@@ -1948,7 +1956,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
         </span>
       )}
       {(message.failed || message.pending) && !local && (
-        <MatrixFailedSend failed={message.failed} offline={action?.offline} onRetry={retryFailed} />
+        <MatrixFailedSend failed={message.failed} key={message.id} offline={action?.offline} onRetry={retryFailed} />
       )}
       {local && <LocalTurnStatus local={local} />}
       {message.own && !local && settled && !message.redacted && (

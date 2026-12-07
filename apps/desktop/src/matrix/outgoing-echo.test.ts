@@ -9,6 +9,7 @@ import {
   dropOutgoingEchoes,
   failOutgoingEcho,
   mergeOutgoingEchoes,
+  retryOutgoingEcho,
   settleOutgoingEcho
 } from './outgoing-echo'
 
@@ -109,6 +110,9 @@ describe('your message shows the moment you press Send', () => {
     const [shown] = mergeOutgoingEchoes([], $outgoingEchoes.get(), roomId, me).entries
 
     expect(shown?.message).toMatchObject({ id, pending: false, failed: true })
+    retryOutgoingEcho(id)
+    const [retrying] = mergeOutgoingEchoes([], $outgoingEchoes.get(), roomId, me).entries
+    expect(retrying?.message).toMatchObject({ id, pending: true, failed: false })
     dropOutgoingEchoes([id])
     expect($outgoingEchoes.get()).toEqual([])
   })

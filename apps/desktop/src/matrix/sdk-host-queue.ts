@@ -5,6 +5,7 @@ import type {
   MatrixSdkConfiguration,
   MatrixSnapshot
 } from '../../shared/matrix'
+import type { MatrixSendDiagnosticObservation } from '../../shared/matrix-send-failure'
 
 import { APP_BOT_ROOM_WAIT_MS } from './app-bot-room-wait'
 import type { MatrixAppBotEvent } from './sdk-app-bot'
@@ -165,6 +166,7 @@ export interface MatrixSdkLocalHost {
   invocation?(value: MatrixInvocationHint): void
   appBotEvent?(value: MatrixAppBotEvent): void
   notification?(value: MatrixNotificationHint): void
+  sendDiagnostic?(value: MatrixSendDiagnosticObservation): void
 }
 
 /**
@@ -208,6 +210,7 @@ export function connectMatrixSdk(
     invocation: value => deliver(() => host.invocation?.(structuredClone(value))),
     appBotEvent: value => deliver(() => host.appBotEvent?.(structuredClone(value))),
     notification: value => deliver(() => host.notification?.(structuredClone(value))),
+    sendDiagnostic: value => deliver(() => host.sendDiagnostic?.(structuredClone(value))),
     commands: next => {
       if (listener) {
         throw new Error('matrix_sdk_already_served')
