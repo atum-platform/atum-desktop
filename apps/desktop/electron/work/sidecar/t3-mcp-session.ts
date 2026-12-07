@@ -28,10 +28,13 @@ interface IssueOptions {
   fetch?: typeof fetch
   now?: () => number
   signal?: AbortSignal
+  onClientRegistered?(clientId: string): Promise<void> | void
 }
 
 /** The native DCR, pairing approval and PKCE exchange for Connect publication. */
-export async function issueT3McpSession(input: IssueOptions): Promise<{ token: string; sessionId: string; expiresAt: number }> {
+export async function issueT3McpSession(
+  input: IssueOptions
+): Promise<{ token: string; sessionId: string; expiresAt: number; clientId: string }> {
   const { origin, fetch: request = fetch, now = Date.now, signal } = input
   const preTokenSignal = () => {
     const timeout = AbortSignal.timeout(15_000)
@@ -61,6 +64,10 @@ export async function issueT3McpSession(input: IssueOptions): Promise<{ token: s
   }, 't3_oauth_register_failed', preTokenSignal())
 
   if (typeof client_id !== 'string' || !client_id) {throw new Error('t3_oauth_register_failed')}
+
+  signal?.throwIfAborted()
+  await input.onClientRegistered?.(client_id)
+  signal?.throwIfAborted()
 
   const { credential: code, access } = await post(`${origin}/api/auth/pairing-token`, {
     label: 'oauth-owner', access: input.access
@@ -113,5 +120,10 @@ export async function issueT3McpSession(input: IssueOptions): Promise<{ token: s
     throw new Error('t3_session_unidentified')
   }
 
-  return { token: access_token, sessionId: claims.sid, expiresAt: typeof expires_in === 'number' ? requestedAt + expires_in * 1000 : 0 }
+  return {
+    token: access_token,
+    sessionId: claims.sid,
+    expiresAt: typeof expires_in === 'number' ? requestedAt + expires_in * 1000 : 0,
+    clientId: client_id
+  }
 }

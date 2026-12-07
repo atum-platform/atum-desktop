@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, WORK_STARTUP_PLAN_READY_WAIT_MS, type WorkAttentionSnapshot, type WorkBootstrapUpdatedEvent, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
 import { type OpenOwnerView, type OwnerViewPort, WorkSession, workSessionPaths } from '../work/session'
 import { WorkHost } from '../work/sidecar/host'
-import type { WorkIncarnation } from '../work/sidecar/process'
+import { type WorkIncarnation, WorkSidecar } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
 import { WorkT3McpPublication } from '../work/sidecar/t3-mcp'
 import * as modelDefault from '../work/surface/model-default'
@@ -962,6 +962,130 @@ describe('createMatrixWork', () => {
       isPublished.mockRestore()
       lastProbe.mockRestore()
       refreshMcp.mockRestore()
+      await work.quit()
+    }
+  })
+
+  it('provisions mode-0600 native-forward.json, ATUM_WORK_MAC_ID, and GET /native-consent before spawning WorkSidecar', async () => {
+    const { work, deps } = build({}, true)
+    const accountRoot = join(deps.userData, 'work-accounts', 'a'.repeat(32))
+    const paths = workSessionPaths({ root: accountRoot })
+    let capturedEnv: Record<string, string> | undefined
+    let capturedFileExistedBeforeSpawn = false
+
+    const startSidecar = vi.spyOn(WorkSidecar.prototype, 'start').mockImplementation(async function (this: unknown) {
+      const options = (this as {
+        options: {
+          prepare?(signal: AbortSignal): Promise<void>
+          gatewayEnvironment(): Record<string, string>
+        }
+      }).options
+      const controller = new AbortController()
+      await options.prepare?.(controller.signal)
+      capturedEnv = options.gatewayEnvironment()
+      capturedFileExistedBeforeSpawn = Boolean(
+        capturedEnv.ATUM_WORK_FORWARD_GRANTS_FILE && existsSync(capturedEnv.ATUM_WORK_FORWARD_GRANTS_FILE)
+      )
+
+      const incarnation: WorkIncarnation = {
+        id: 'forward-grants-incarnation',
+        accountKey: 'a'.repeat(64),
+        generation: 1,
+        origin: 'http://127.0.0.1:34298',
+        home: paths.home,
+        pid: 459,
+        exited: new Promise<void>(() => {}),
+        takePairingUrl: () => undefined,
+        desktopBootstrapToken: () => 'loopback-fg-token'
+      }
+      ;(this as { live?: WorkIncarnation }).live = incarnation
+
+      return incarnation
+    })
+
+    let capturedForwardGrants: {
+      registerClient(clientId: string): unknown
+      revokeAll(): number
+    } | undefined
+    const refreshMcp = vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async target => {
+      capturedForwardGrants = target.forwardGrants
+      target.forwardGrants?.registerClient('connect-client-live')
+    })
+    const watch = vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({
+      ready: Promise.resolve(),
+      refresh: new Promise(() => {})
+    })
+    const realFetch = globalThis.fetch
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+      if (url.startsWith('http://127.0.0.1:34298/api/connect/link-state')) {
+        return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac.example.test' })
+      }
+      if (url.startsWith('http://127.0.0.1:')) {
+        return realFetch(input, init)
+      }
+
+      return Response.json({ ok: true })
+    }))
+
+    try {
+      await work.activate()
+      await vi.waitFor(() => expect(capturedEnv).toBeDefined())
+
+      const grantsFile = capturedEnv!.ATUM_WORK_FORWARD_GRANTS_FILE
+      const macId = capturedEnv!.ATUM_WORK_MAC_ID
+      const connectorUrl = capturedEnv!.ATUM_WORK_CONNECTOR_URL
+      const connectorToken = capturedEnv!.ATUM_WORK_CONNECTOR_TOKEN
+
+      expect(capturedFileExistedBeforeSpawn).toBe(true)
+      expect(grantsFile).toBe(join(accountRoot, 'work', 'native-forward.json'))
+      expect(macId).toBeTruthy()
+      expect(connectorUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/ask$/u)
+      expect(connectorToken).toBeTruthy()
+
+      if (process.platform !== 'win32') {
+        expect(lstatSync(grantsFile!).mode & 0o777).toBe(0o600)
+      }
+
+      await vi.waitFor(() => expect(capturedForwardGrants).toBeDefined())
+
+      // Loopback GET /native-consent serves the live grant whose binding.mac === ATUM_WORK_MAC_ID.
+      const consentUrl = `${new URL(connectorUrl!).origin}/native-consent`
+      expect((await realFetch(consentUrl)).status).toBe(401)
+      const consentRes = await realFetch(consentUrl, {
+        headers: { authorization: `Bearer ${connectorToken}` }
+      })
+      expect(consentRes.status).toBe(200)
+      const payload = await consentRes.json() as {
+        grants: Array<{ clientId: string; audience: string; actor: string; enabled: boolean; binding: { mac: string; owner: string; consent_revision: number } }>
+      }
+      expect(payload.grants).toHaveLength(1)
+      expect(payload.grants[0]).toMatchObject({
+        clientId: 'connect-client-live',
+        audience: 'owner_schedule',
+        actor: 'a'.repeat(64),
+        enabled: true,
+        binding: {
+          owner: 'a'.repeat(64),
+          agent: 'atum-connect',
+          generation: 'connect-v1',
+          mac: macId,
+          consent_revision: 1
+        }
+      })
+
+      // Revoking immediately empties GET /native-consent and mode-0600 file.
+      capturedForwardGrants!.revokeAll()
+      const afterRevoke = await realFetch(consentUrl, {
+        headers: { authorization: `Bearer ${connectorToken}` }
+      })
+      expect(await afterRevoke.json()).toEqual({ grants: [] })
+      expect(JSON.parse(readFileSync(grantsFile!, 'utf8'))).toEqual({ grants: [] })
+    } finally {
+      vi.unstubAllGlobals()
+      startSidecar.mockRestore()
+      refreshMcp.mockRestore()
+      watch.mockRestore()
       await work.quit()
     }
   })

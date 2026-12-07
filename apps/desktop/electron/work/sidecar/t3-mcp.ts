@@ -3,6 +3,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { ensureConnectMcpUrl } from '../surface/connect-endpoint'
 import { listLoopbackWorkSessionIds } from '../surface/provider-config'
 
+import {
+  DEFAULT_FORWARD_GRANT_TTL_MS,
+  FORWARD_GRANT_AUDIENCE,
+  type ForwardGrantAudience,
+  type ForwardGrantsCustody
+} from './forward-grants'
 import { issueT3McpSession, type SecretStore, type SessionIdSource } from './t3-mcp-session'
 
 const RENEW_BEFORE_MS = 7 * 86_400_000
@@ -23,6 +29,9 @@ interface Published {
   expiresAt: number
   /** Legacy records retained only the receipt. */
   credential?: string
+  clientId?: string
+  consentAudience?: ForwardGrantAudience
+  consentRevision?: number
 }
 
 interface Pending extends Published {
@@ -42,6 +51,7 @@ interface Custody {
   accountKey: string
   store: SecretStore
   auth: PublicationAuth
+  forwardGrants?: ForwardGrantsCustody
 }
 
 interface PublicationTarget extends Custody {
@@ -349,6 +359,9 @@ export class WorkT3McpPublication {
       if (published !== state.published || pending !== state.pending) {
         state = { published, pending }
         store.set(STORE_KEY, JSON.stringify(state))
+        target.forwardGrants?.keepOnly(
+          [published?.clientId, pending?.clientId].filter((id): id is string => Boolean(id))
+        )
       }
 
       this.checked = { accountKey, workOrigin }
@@ -362,12 +375,27 @@ export class WorkT3McpPublication {
       return
     }
 
-    const reusable = (record: Published) => record.deviceServiceId === deviceServiceId &&
-      record.connectUrl === connectUrl && record.expiresAt - this.now() >= RENEW_BEFORE_MS
+    const reusable = (record: Published) => {
+      if (record.deviceServiceId !== deviceServiceId ||
+          record.connectUrl !== connectUrl ||
+          record.expiresAt - this.now() < RENEW_BEFORE_MS) {
+        return false
+      }
+
+      if (!target.forwardGrants) {return true}
+
+      return record.consentAudience === FORWARD_GRANT_AUDIENCE &&
+        Boolean(record.clientId) &&
+        record.consentRevision === target.forwardGrants.consentRevision &&
+        target.forwardGrants.hasActiveGrant(record.clientId!, this.now(), FORWARD_GRANT_AUDIENCE)
+    }
     const { pending, published } = state
 
     if (pending && !reusable(pending)) {
       await this.revoke(auth, pending.sessionId)
+      if (pending.clientId && pending.clientId !== published?.clientId) {
+        target.forwardGrants?.remove(pending.clientId)
+      }
       delete state.pending
       store.set(STORE_KEY, JSON.stringify(state))
     }
@@ -404,19 +432,61 @@ export class WorkT3McpPublication {
 
       // Let the local exchange finish if retirement starts during mint. Clear joins this task and can then revoke it.
       this.checked = undefined
-      const { token, sessionId, expiresAt } = await issueT3McpSession({
-        origin: workOrigin, registrationEndpoint: registration.href, ownerFetch: target.ownerFetch,
-        name: SESSION_LABEL, access: 'full-access', fetch: this.request, now: this.now, signal
-      })
+      let registeredClientId: string | undefined
+      const grantRevision = target.forwardGrants?.consentRevision
+      let issued: Awaited<ReturnType<typeof issueT3McpSession>>
+
+      try {
+        issued = await issueT3McpSession({
+          origin: workOrigin, registrationEndpoint: registration.href, ownerFetch: target.ownerFetch,
+          name: SESSION_LABEL, access: 'full-access', fetch: this.request, now: this.now, signal,
+          onClientRegistered: target.forwardGrants
+            ? clientId => {
+                target.forwardGrants!.registerClient(clientId, {
+                  audience: FORWARD_GRANT_AUDIENCE,
+                  expiresAt: this.now() + DEFAULT_FORWARD_GRANT_TTL_MS
+                })
+                registeredClientId = clientId
+              }
+            : undefined
+        })
+      } catch (error) {
+        if (registeredClientId && registeredClientId !== state.published?.clientId) {
+          try {
+            target.forwardGrants?.remove(registeredClientId)
+          } catch {
+            // Preserve the primary mint failure if cleanup cannot write disk.
+          }
+        }
+        throw error
+      }
+
+      const { token, sessionId, expiresAt, clientId } = issued
 
       try {
         if (Buffer.byteLength(token) > 8192 || !Number.isSafeInteger(expiresAt) || expiresAt <= this.now()) {
           throw new Error('work_t3_mcp_invalid_token')
         }
 
-        state.pending = { deviceServiceId, connectUrl, sessionId, expiresAt, credential: token }
+        target.forwardGrants?.updateExpiry(clientId, expiresAt)
+
+        state.pending = {
+          deviceServiceId, connectUrl, sessionId, expiresAt, credential: token,
+          clientId,
+          ...(target.forwardGrants ? {
+            consentAudience: FORWARD_GRANT_AUDIENCE,
+            consentRevision: grantRevision ?? target.forwardGrants.consentRevision
+          } : {})
+        }
         store.set(STORE_KEY, JSON.stringify(state))
       } catch (error) {
+        if (clientId && clientId !== state.published?.clientId) {
+          try {
+            target.forwardGrants?.remove(clientId)
+          } catch {
+            // Preserve the primary failure if cleanup cannot write disk.
+          }
+        }
         await this.revoke(auth, sessionId)
         throw error
       }
@@ -437,6 +507,9 @@ export class WorkT3McpPublication {
     if (!current()) {return}
     if (acceptance === 'rejected') {
       await this.revoke(auth, sessionId)
+      if (state.pending.clientId && state.pending.clientId !== published?.clientId) {
+        target.forwardGrants?.remove(state.pending.clientId)
+      }
       delete state.pending
       store.set(STORE_KEY, JSON.stringify(state))
       throw new Error('work_t3_mcp_token_rejected')
@@ -497,6 +570,9 @@ export class WorkT3McpPublication {
     if (!current()) {return}
 
     store.set(STORE_KEY, JSON.stringify({ published: state.pending }))
+    if (state.pending.clientId) {
+      target.forwardGrants?.keepOnly([state.pending.clientId])
+    }
     this.checked = undefined
 
     if (published) {await this.revoke(auth, published.sessionId)}
@@ -529,6 +605,14 @@ export class WorkT3McpPublication {
       }
     } catch {
       // A failed keychain write must never stop the native revoke.
+    }
+
+    // Clear/disable forward grants and bump consentRevision before awaiting native/remote revoke
+    // so Work's McpHttpServer returns 403 within <=1s even if native revoke is slow or fails.
+    try {
+      target.forwardGrants?.revokeAll()
+    } catch {
+      // Never block native or remote revocation if the local grant file cannot be updated.
     }
 
     const ids = new Set([state.published?.sessionId, state.pending?.sessionId].filter(id => id !== undefined))
