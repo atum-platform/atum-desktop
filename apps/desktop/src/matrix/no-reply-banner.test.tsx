@@ -129,6 +129,14 @@ describe('unanswered owner messages', () => {
     expect(matrixUnansweredOwnerMessage([first, second, interrupted], new Set([AGENT]))).toBe(second)
     expect(matrixUnansweredOwnerMessage([first, interrupted], new Set([AGENT]))).toBeNull()
   })
+
+  it('skips owner messages explicitly dismissed via Stop without hiding newer unanswered ones', () => {
+    const dead = message({ id: '$dead', timestamp: START })
+    const next = message({ id: '$next', timestamp: START + 5_000 })
+
+    expect(matrixUnansweredOwnerMessage([dead], new Set([AGENT]), new Set(['$dead']))).toBeNull()
+    expect(matrixUnansweredOwnerMessage([dead, next], new Set([AGENT]), new Set(['$dead']))).toBe(next)
+  })
 })
 
 describe('three-minute no-reply banner', () => {

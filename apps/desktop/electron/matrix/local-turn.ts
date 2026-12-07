@@ -615,6 +615,42 @@ export class MatrixLocalTurns {
     return turnId
   }
 
+  /** A cloud turn confirmed stopped or finished by its host no longer waits on this Mac. */
+  settleCloudTurn(roomId: string, questionEventId: string): boolean {
+    const scope = this.deps.scope()
+
+    if (!scope || !questionEventId.startsWith('$')) {
+      return false
+    }
+
+    this.load()
+    const owner = matrixLocalTurnOwner(scope)
+    let changed = false
+
+    for (const turnId of this.order) {
+      const turn = this.turns.get(turnId)!
+
+      if (
+        turn.owner === owner &&
+        turn.roomId === roomId &&
+        turn.route === 'cloud' &&
+        turn.state === 'handed_off' &&
+        turn.questionEventId === questionEventId
+      ) {
+        this.update(turn, { state: 'done' })
+        this.notices.delete(turnId)
+        this.deps.log(`[Matrix] turn ${turnId.slice(0, 8)} settled by cloud stop`)
+        changed = true
+      }
+    }
+
+    if (changed) {
+      this.deps.changed()
+    }
+
+    return changed
+  }
+
   /** Restart recovery (§4.2 table). Safe to call again: running turns are left alone. */
   recover(): void {
     this.loaded = false
@@ -636,7 +672,7 @@ export class MatrixLocalTurns {
       }
 
       if (
-        ((turn.state === 'done' && turn.answerEventId) || turn.state === 'handed_off') &&
+        ((turn.state === 'done' && (turn.answerEventId || turn.route === 'cloud')) || turn.state === 'handed_off') &&
         now - turn.createdAt > MATRIX_LOCAL_TURN.retainMs
       ) {
         this.forget(turnId)
@@ -760,7 +796,7 @@ export class MatrixLocalTurns {
       .filter(turn => {
         const seen = present.get(turn.turnId)
 
-        if (turn.state === 'done' && seen?.question && seen.answer) {
+        if (turn.state === 'done' && seen?.question && (seen.answer || turn.route === 'cloud')) {
           return false
         }
 

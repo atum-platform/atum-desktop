@@ -4295,6 +4295,14 @@ async function cloudAgentRequest(request: {
       throw new Error('matrix_not_ready')
     }
 
+    if (
+      request.action === 'stopTurn' &&
+      typeof request.eventId === 'string' &&
+      (outcome.state === 'stopped' || outcome.state === 'completed')
+    ) {
+      agent.localTurns?.settleCloudTurn(roomId, request.eventId)
+    }
+
     return outcome
   }
 

@@ -12,11 +12,12 @@ export function matrixCloudStopTarget(input: {
   working: boolean
   agentId?: string
   roomTimeline?: boolean
+  ignoredEvents?: ReadonlySet<string>
 }): string | undefined {
   const unanswered = input.unanswered
-  const line = input.agentId && matrixWorkingLine(input.messages, new Set([input.agentId]), input.agentId)
-  if (line && confirmedProgress(line) && line.progress?.scope === 'owner_private' && !line.progress.trigger &&
-      line.replyTo?.startsWith('$')) {
+  const ignored = input.ignoredEvents
+  const line = matrixCloudStopProgressLine(input.messages, input.agentId)
+  if (line?.replyTo?.startsWith('$') && !ignored?.has(line.replyTo)) {
     return line.replyTo
   }
 
@@ -37,7 +38,7 @@ export function matrixCloudStopTarget(input: {
     })
     .filter(
       (each): each is { turn: MatrixLocalTurnView; eventId: string } =>
-        each.eventId?.startsWith('$') === true
+        each.eventId?.startsWith('$') === true && !ignored?.has(each.eventId)
     )
 
   // The question this room is actually waiting on wins over which turn happens to sit first;
@@ -57,7 +58,7 @@ export function matrixCloudStopTarget(input: {
     return undefined
   }
 
-  return unanswered?.own && unanswered.id.startsWith('$') ? unanswered.id : undefined
+  return unanswered?.own && unanswered.id.startsWith('$') && !ignored?.has(unanswered.id) ? unanswered.id : undefined
 }
 
 export type MatrixStopRoute =
@@ -114,6 +115,24 @@ export async function executeMatrixStop(
   const outcome = await stop({ action: 'stopTurn', roomId, eventId: route.eventId })
 
   return outcome.state === 'stopped' || outcome.state === 'completed' ? 'stopped' : 'stopping'
+}
+
+/** Read the confirmed owner-private manual progress line from the bound agent. */
+export function matrixCloudStopProgressLine(
+  messages: readonly MatrixMessage[],
+  agentId: string | undefined
+): MatrixMessage | undefined {
+  if (!agentId) {
+    return undefined
+  }
+
+  const line = matrixWorkingLine(messages, new Set([agentId]), agentId)
+
+  if (line && confirmedProgress(line) && line.progress?.scope === 'owner_private' && !line.progress.trigger) {
+    return line
+  }
+
+  return undefined
 }
 
 /** Read the native tuple only from the bound agent's active progress line. */
