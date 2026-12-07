@@ -5706,3 +5706,262 @@ it('runs two preview workers and starts the selected and visible rooms before mo
   pending.resolve({ start: 'gap', chunk: [] })
   await vi.waitFor(() => expect(requests.mock.calls.map(([id]) => id)).toEqual([selected.roomId, visible.roomId, unshown.roomId]))
 })
+
+it('preserves selected room messages across a limited sync TimelineReset until backfill resolves or proves history start', async () => {
+  const f = await fixture()
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  const chat = previewAssistant(f.client, '!open-limited:test')
+  await chat.addLiveEvents([new MatrixEvent(previewEvent(chat.roomId, '$m1', 1000, 'Before gap'))], { addToState: true })
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await f.sdk.command({ kind: 'select', roomId: chat.roomId })
+  await vi.waitFor(() => expect(f.latest().messages.map(m => m.id)).toEqual(['$m1']))
+
+  const pending = deferred<Awaited<ReturnType<MatrixClient['createMessagesRequest']>>>()
+  const requests = vi.spyOn(f.client, 'createMessagesRequest').mockReturnValueOnce(pending.promise)
+
+  // Limited sync replaces the live timeline leaving only a non-transcript topic event.
+  chat.resetLiveTimeline('gap-token', null)
+  await chat.addLiveEvents([new MatrixEvent({
+    ...previewEvent(chat.roomId, '$topic-after-gap', 2000, ''),
+    type: EventType.RoomTopic, state_key: '', content: { topic: 'Gap topic' }
+  })], { addToState: true })
+  f.client.emit(RoomEvent.TimelineReset, chat, chat.getUnfilteredTimelineSet(), true)
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+
+  // Transcript must NOT flash empty while backfill is in flight.
+  expect(f.latest().messages).toContainEqual(expect.objectContaining({ id: '$m1', body: 'Before gap' }))
+  await vi.waitFor(() => expect(requests).toHaveBeenCalledWith(chat.roomId, 'gap-token', expect.any(Number), Direction.Backward, undefined))
+
+  pending.resolve({
+    start: 'gap-token',
+    end: 'older',
+    chunk: [previewEvent(chat.roomId, '$m2', 1900, 'Recovered after gap')]
+  })
+  await vi.waitFor(() => expect(f.latest().messages).toContainEqual(expect.objectContaining({ id: '$m2', body: 'Recovered after gap' })))
+
+  // A second limited sync whose backfill proves history start is empty releases the retained copy.
+  requests.mockResolvedValueOnce({ start: 'gap-2', chunk: [] })
+  chat.resetLiveTimeline('gap-2', null)
+  f.client.emit(RoomEvent.TimelineReset, chat, chat.getUnfilteredTimelineSet(), true)
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+  await vi.waitFor(() => expect(f.latest().messages).toEqual([]))
+})
+
+it('treats progress lines and subscriptionFallback notices as non-visible so empty timeline recovery still runs', async () => {
+  const f = await fixture()
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  const chat = previewAssistant(f.client, '!hidden-lines:test')
+  await chat.addLiveEvents([
+    new MatrixEvent({
+      ...previewEvent(chat.roomId, '$progress-only', 3000, 'Working…'),
+      content: {
+        msgtype: 'm.notice',
+        body: 'Working…',
+        'io.atum.progress': { profile: 'atum.agent-turns/1.3', scope: 'owner_private', phase: 'working', kind: 'interim', revision: 0 }
+      }
+    }),
+    new MatrixEvent({
+      ...previewEvent(chat.roomId, '$fallback-only', 3001, ''),
+      content: {
+        msgtype: 'm.notice',
+        body: '',
+        'm.relates_to': { 'm.in_reply_to': { event_id: '$real-answer' } },
+        'io.atum.presentation': { version: 1, code: 'subscription_fallback', args: { plan: 'chatgpt', reason: 'offline', servedBy: 'nguyet-thuc' } }
+      }
+    })
+  ], { addToState: true })
+  chat.getLiveTimeline().setPaginationToken('before-hidden', Direction.Backward)
+
+  const requests = vi.spyOn(f.client, 'createMessagesRequest').mockResolvedValueOnce({
+    start: 'before-hidden',
+    end: 'older',
+    chunk: [previewEvent(chat.roomId, '$real-answer', 2500, 'Actual transcript answer')]
+  })
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await f.sdk.command({ kind: 'select', roomId: chat.roomId })
+
+  await vi.waitFor(() =>
+    expect(f.latest().messages).toContainEqual(expect.objectContaining({ id: '$real-answer', body: 'Actual transcript answer' }))
+  )
+  expect(requests).toHaveBeenCalledWith(chat.roomId, 'before-hidden', expect.any(Number), Direction.Backward, undefined)
+})
+
+it('retries recoverEmptyTimeline after transient errors with bounded backoff, handles null pre-init cursors, and does not skip behind preview backfill', async () => {
+  const f = await fixture()
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  const chat = previewAssistant(f.client, '!retry-null-cursor:test')
+  // No backward pagination token yet (null pre-init), and room is also a preview backfill candidate.
+  await chat.addLiveEvents([new MatrixEvent({
+    ...previewEvent(chat.roomId, '$topic', 1000, ''),
+    type: EventType.RoomTopic, state_key: '', content: { topic: 'Empty tail' }
+  })], { addToState: true })
+
+  let calls = 0
+  const requests = vi.spyOn(f.client, 'createMessagesRequest').mockImplementation(async (id, from) => {
+    if (id !== chat.roomId) {
+      return { start: from ?? '', chunk: [] }
+    }
+    calls++
+    if (calls === 1) {
+      throw new Error('transient_network_failure')
+    }
+    return {
+      start: from ?? 'head',
+      end: 'older',
+      chunk: [previewEvent(chat.roomId, '$recovered-after-retry', 900, 'Recovered after transient failure')]
+    }
+  })
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+  await f.sdk.command({ kind: 'select', roomId: chat.roomId })
+
+  await vi.waitFor(
+    () =>
+      expect(f.latest().messages).toContainEqual(
+        expect.objectContaining({ id: '$recovered-after-retry', body: 'Recovered after transient failure' })
+      ),
+    { timeout: 5000 }
+  )
+  expect(requests.mock.calls.filter(([id]) => id === chat.roomId).length).toBeGreaterThanOrEqual(2)
+  expect(requests).toHaveBeenCalledWith(chat.roomId, null, expect.any(Number), Direction.Backward, undefined)
+})
+
+it('does not wipe saved selection on a pre-PREPARED SYNCING transition or cached PREPARED before rooms arrive', async () => {
+  const selection = roomSelection(localStorage, alice, 'DEVICE')
+  selection.write('!delayed-agent:test')
+  const { client, latest } = await fixture(undefined, alice, 'DEVICE', false)
+  // Start with no rooms loaded yet.
+  client.store.removeRoom('!first:test')
+  client.store.removeRoom('!other:test')
+
+  // Pre-PREPARED SYNCING sees getRoom('!delayed-agent:test') === null -> must NOT wipe selection!
+  client.emit(ClientEvent.Sync, SyncState.Syncing, null)
+  expect(latest().roomId).toBeNull()
+  expect(selection.read()).toBe('!delayed-agent:test')
+
+  // Cached PREPARED missing the room also must NOT wipe selection!
+  client.emit(ClientEvent.Sync, SyncState.Prepared, null, { fromCache: true })
+  expect(latest().roomId).toBeNull()
+  expect(selection.read()).toBe('!delayed-agent:test')
+
+  // Once the room arrives and live sync completes, selection restores cleanly!
+  previewAssistant(client, '!delayed-agent:test')
+  client.emit(ClientEvent.Sync, SyncState.Prepared, null, { fromCache: false })
+  expect(latest().roomId).toBe('!delayed-agent:test')
+  expect(selection.read()).toBe('!delayed-agent:test')
+})
+
+it('does not scrub plain 0.20 agent room previews to encrypted/unreadable or skip preview backfill while plainVerdicts is asking', async () => {
+  const storage = new IDBFactory()
+  const roomId = '!plain-asking:test'
+  const asking = deferred<boolean>()
+  const backfill = deferred<Awaited<ReturnType<MatrixClient['createMessagesRequest']>>>()
+
+  // Seed a durable plain preview in IndexedDB before restart.
+  const seed = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'ASKING' })
+  await seed?.write(roomId, {
+    encrypted: false,
+    redactions: [],
+    summary: {
+      rootId: '$saved-plain',
+      senderId: bob,
+      preview: { kind: 'text', own: false, text: 'Plain saved preview', sender: 'Bob', at: 1000 }
+    }
+  })
+  await seed?.close()
+
+  const backfillRoomId = '!plain-asking-backfill:test'
+  const f = await fixture(undefined, alice, 'ASKING', false, undefined, {
+    storage,
+    prepare: async client => {
+      Object.assign(client.getCrypto()!, { isEncryptionEnabledInRoom: () => asking.promise })
+      const savedRoom = previewAssistant(client, roomId)
+      await savedRoom.addLiveEvents([new MatrixEvent(previewEvent(roomId, '$saved-plain', 1000, 'Plain saved preview'))], { addToState: true })
+
+      const needBackfill = previewAssistant(client, backfillRoomId)
+      await needBackfill.addLiveEvents([new MatrixEvent({
+        ...previewEvent(backfillRoomId, '$topic-only', 2000, ''),
+        type: EventType.RoomTopic, state_key: '', content: { topic: 'Waiting' }
+      })], { addToState: true })
+      needBackfill.getLiveTimeline().setPaginationToken('asking-gap', Direction.Backward)
+    }
+  })
+  const requests = vi.spyOn(f.client, 'createMessagesRequest').mockReturnValueOnce(backfill.promise)
+
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+
+  // While plainVerdicts is still 'asking', IndexedDB must NOT be overwritten with encrypted: true!
+  const midDisk = await openPreviewSummaries(storage, { baseUrl: 'https://matrix.test', userId: alice, deviceId: 'ASKING' })
+  try {
+    expect(midDisk?.records.get(roomId)).toMatchObject({
+      encrypted: false,
+      summary: { rootId: '$saved-plain', preview: { kind: 'text', text: 'Plain saved preview', at: 1000 } }
+    })
+  } finally {
+    await midDisk?.close()
+  }
+
+  // Preview backfill must NOT be skipped while plainVerdicts === 'asking'!
+  await vi.waitFor(() =>
+    expect(requests).toHaveBeenCalledWith(backfillRoomId, 'asking-gap', expect.any(Number), Direction.Backward, undefined)
+  )
+
+  backfill.resolve({
+    start: 'asking-gap',
+    end: 'older',
+    chunk: [previewEvent(backfillRoomId, '$backfilled', 1800, 'Recovered while asking')]
+  })
+  asking.resolve(false)
+
+  await vi.waitFor(() => {
+    expect(f.latest().rooms.find(r => r.id === backfillRoomId)?.preview).toMatchObject({
+      kind: 'text',
+      text: 'Recovered while asking',
+      at: 1800
+    })
+  })
+})
+
+it('does not wipe rememberedPreviews when m.direct toggles for an assistant room', async () => {
+  const f = await fixture()
+  Object.assign(f.client.getCrypto()!, { isEncryptionEnabledInRoom: async () => false })
+  const assistant = previewAssistant(f.client, '!assistant-direct:test')
+  await assistant.addLiveEvents([new MatrixEvent(previewEvent(assistant.roomId, '$a1', 1000, 'Persistent agent preview'))], { addToState: true })
+  f.client.emit(ClientEvent.Sync, SyncState.Prepared, null)
+
+  await vi.waitFor(() =>
+    expect(f.latest().rooms.find(r => r.id === assistant.roomId)?.preview).toMatchObject({
+      kind: 'text',
+      text: 'Persistent agent preview',
+      at: 1000
+    })
+  )
+
+  // Reset timeline so only rememberedPreviews can supply the preview, then toggle m.direct on and off!
+  vi.spyOn(f.client, 'createMessagesRequest').mockReturnValue(new Promise(() => {}))
+  assistant.resetLiveTimeline('limited', null)
+  f.client.emit(RoomEvent.TimelineReset, assistant, assistant.getUnfilteredTimelineSet(), true)
+
+  const setDirect = (roomIds: string[]) => {
+    const directEvent = new MatrixEvent({ type: EventType.Direct, content: { [bob]: roomIds } })
+    f.client.store.storeAccountDataEvents([directEvent])
+    f.client.emit(ClientEvent.AccountData, directEvent, undefined)
+  }
+
+  setDirect([assistant.roomId])
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+  expect(f.latest().rooms.find(r => r.id === assistant.roomId)?.preview).toMatchObject({
+    kind: 'text',
+    text: 'Persistent agent preview',
+    at: 1000
+  })
+
+  setDirect([])
+  f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Prepared)
+  expect(f.latest().rooms.find(r => r.id === assistant.roomId)?.preview).toMatchObject({
+    kind: 'text',
+    text: 'Persistent agent preview',
+    at: 1000
+  })
+})
