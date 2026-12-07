@@ -21,7 +21,7 @@ afterEach(() => {
 
 const ALL: ComposerPlusAvailability = { photos: true, files: true, routines: true, skills: true }
 
-function openMenu(trigger = screen.getByRole('button', { name: 'Add' })) {
+function openMenu(trigger = screen.getByRole('button', { name: 'More actions' })) {
   // Radix's dropdown trigger opens on pointerdown, so fire the full mouse sequence.
   fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
   fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
@@ -83,7 +83,7 @@ describe('the composer plus menu', () => {
 
   it('opens from the keyboard, moves with the arrow keys, and runs the focused entry on Enter', async () => {
     const { onAction } = renderMenu()
-    const trigger = screen.getByRole('button', { name: 'Add' })
+    const trigger = screen.getByRole('button', { name: 'More actions' })
 
     trigger.focus()
     fireEvent.keyDown(trigger, { key: 'Enter' })
@@ -118,10 +118,68 @@ describe('the composer plus menu', () => {
     expect(labels).toEqual(['Photos and videos', 'Files', 'Add a skill'])
   })
 
-  it('is absent when nothing in this chat applies', () => {
-    renderMenu({ photos: false, files: false, routines: false, skills: false })
+  it('is a plus, never a paperclip, and stays drawn when the chat takes no files, greying Files with the reason', async () => {
+    const onAction = vi.fn()
+    render(
+      <ComposerPlusMenu
+        attachUnavailable="Skinexa can only read text messages for now."
+        availability={{ photos: false, files: false, routines: false, skills: false }}
+        onAction={onAction}
+      />
+    )
 
-    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+    const trigger = screen.getByRole('button', { name: 'More actions' })
+    expect(trigger.hasAttribute('data-composer-plus')).toBe(true)
+    expect(trigger.hasAttribute('data-attach-closed')).toBe(true)
+    // Phosphor's plus path, not the paperclip's.
+    expect(trigger.querySelector('svg path')?.getAttribute('d')).toMatch(/^M222,128/)
+    openMenu(trigger)
+
+    const menu = await screen.findByRole('menu')
+    const files = within(menu).getByRole('menuitem', { name: 'Files' })
+    expect(files.getAttribute('aria-disabled')).toBe('true')
+    expect(files.hasAttribute('data-composer-plus-attach-closed')).toBe(true)
+    const reason = window.document.getElementById(files.getAttribute('aria-describedby')!)
+    expect(reason?.textContent).toBe('Skinexa can only read text messages for now.')
+    expect(menu.querySelector('[data-composer-plus-hint]')).toBeNull()
+
+    fireEvent.click(files)
+    expect(onAction).not.toHaveBeenCalled()
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+
+  it('leads with the app’s declared screens, then attach and the assistant’s entries', async () => {
+    const open = vi.fn()
+    const onAction = vi.fn()
+    render(
+      <ComposerPlusMenu
+        appActions={[
+          { id: 'readings', label: 'Readings', icon: <svg aria-hidden />, onSelect: open },
+          { id: 'later', label: 'Later', icon: <svg aria-hidden />, disabled: true, onSelect: open }
+        ]}
+        availability={{ photos: true, files: true, routines: true, skills: false }}
+        onAction={onAction}
+      />
+    )
+    openMenu()
+
+    const menu = await screen.findByRole('menu')
+    expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual([
+      'Readings', 'Later', 'Photos and videos', 'Files', 'Set up a routine'
+    ])
+    expect(within(menu).getByRole('menuitem', { name: 'Later' }).getAttribute('aria-disabled')).toBe('true')
+    expect(menu.querySelector('[data-composer-plus-hint]')?.textContent).toBe('You can also drop or paste files here')
+
+    fireEvent.click(within(menu).getByRole('menuitem', { name: 'Readings' }))
+    expect(open).toHaveBeenCalledOnce()
+    expect(onAction).not.toHaveBeenCalled()
+  })
+
+  it('greys the whole plus where the box is closed', () => {
+    render(<ComposerPlusMenu availability={ALL} disabled onAction={vi.fn()} />)
+
+    expect(screen.getByRole('button', { name: 'More actions' }).hasAttribute('disabled')).toBe(true)
   })
 })
 
