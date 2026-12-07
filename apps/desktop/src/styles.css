@@ -9280,13 +9280,13 @@ body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-
 body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item'], [data-slot='dropdown-menu-sub-trigger'], [data-slot='context-menu-sub-trigger'], [data-slot='dropdown-menu-checkbox-item'], [data-slot='dropdown-menu-radio-item']):is(:focus, [data-highlighted], [data-state='open']) {
   background: var(--app-theme-accent-surface);
   color: var(--app-theme-accent-surface-foreground);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--app-theme-text) 14%, transparent);
 }
-/* T3's rows hide the 3px ring in standard themes (the highlight fill + subtle inset edge are the cue,
-   for keyboard too, so hovering a Radix-focused row never shows a thick ring), while restoring the Kit
-   focus outline under forced-colors and prefers-contrast: more so keyboard focus stays unmistakable. */
+/* Pointer-hovered rows show the quiet highlight fill with no outer halo; keyboard-focused rows
+   (:focus-visible) add a >= 4:1 inset indicator in light/dark themes and restore the Kit focus
+   outline under forced-colors and prefers-contrast: more so keyboard focus is always unmistakable. */
 body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item'], [data-slot='dropdown-menu-sub-trigger'], [data-slot='context-menu-sub-trigger'], [data-slot='dropdown-menu-checkbox-item'], [data-slot='dropdown-menu-radio-item']):focus-visible {
   outline: none;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--app-theme-text) 55%, transparent);
 }
 @media (forced-colors: active), (prefers-contrast: more) {
   body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item'], [data-slot='dropdown-menu-sub-trigger'], [data-slot='context-menu-sub-trigger'], [data-slot='dropdown-menu-checkbox-item'], [data-slot='dropdown-menu-radio-item']):is(:focus-visible, [data-highlighted]) {
