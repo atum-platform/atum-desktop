@@ -3,7 +3,7 @@ import { nativeWorkDesign } from './work-design-native'
 // Runs inside drive-import-native's isolated helper, sharing its fd-relative primitives.
 export const nativeWorkPlacement = String.raw`
 from contextlib import ExitStack
-import fcntl, struct, zipfile, zlib
+import fcntl, struct, unicodedata, zipfile, zlib
 from xml.etree import ElementTree
 
 WORK_MAX_BYTES = 8 * 1024 * 1024
@@ -62,7 +62,9 @@ OFFICE_XML_DTD_RE = re.compile(r'<!(?:doctype|entity)\b', re.IGNORECASE)
 
 def work_part(part):
     return (
-        type(part) is str and bool(part) and not part.startswith('.') and len(os.fsencode(part)) <= 200
+        type(part) is str and bool(part) and part == part.strip()
+        and unicodedata.normalize('NFC', part) == part
+        and not part.startswith('.') and len(os.fsencode(part)) <= 200
         and not any(ord(c) < 32 or ord(c) == 127 or c in '/\\:' for c in part)
     )
 
@@ -76,7 +78,7 @@ def work_folder(folder):
         raise Refused('unavailable')
     if len(folder) == 3 and folder[0] == 'Agents' and folder[2] == 'deliverables' and work_part(folder[1]):
         return folder
-    if (len(folder) == 4 and folder[0] == '.atum' and folder[1] == 'agents'
+    if (len(folder) == 4 and folder[0] == 'Projects' and folder[1] == 'Agents'
             and folder[3] == 'deliverables' and work_part(folder[2])):
         return folder
     raise Refused('unavailable')

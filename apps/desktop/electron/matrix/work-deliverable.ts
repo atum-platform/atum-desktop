@@ -81,8 +81,8 @@ function isValidDeliverablesFolder(folder: readonly string[]): boolean {
     return deliverablesFolderFor(`/Agents/${folder[1]}`) !== null
   }
 
-  if (folder.length === 4 && folder[0] === '.atum' && folder[1] === 'agents' && folder[3] === 'deliverables') {
-    return deliverablesFolderFor(`/.atum/agents/${folder[2]}`) !== null
+  if (folder.length === 4 && folder[0] === 'Projects' && folder[1] === 'Agents' && folder[3] === 'deliverables') {
+    return deliverablesFolderFor(`/Projects/Agents/${folder[2]}`) !== null
   }
 
   return false

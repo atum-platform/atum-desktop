@@ -28,8 +28,8 @@ function setup(prepare = true, workspaceLabel = '/Agents/Research') {
   const root = path.join(home, 'Drive')
   const output = path.join(home, 'output')
 
-  const folderSegments = workspaceLabel.startsWith('/.atum/agents/')
-    ? ['.atum', 'agents', workspaceLabel.slice('/.atum/agents/'.length), 'deliverables']
+  const folderSegments = workspaceLabel.startsWith('/Projects/Agents/')
+    ? ['Projects', 'Agents', workspaceLabel.slice('/Projects/Agents/'.length), 'deliverables']
     : ['Agents', workspaceLabel.slice('/Agents/'.length), 'deliverables']
 
   const folder = path.join(root, ...folderSegments)
@@ -1219,21 +1219,21 @@ native('refuses an office archive exceeding the 32 MiB file size cap', async () 
   expect(readdirSync(s.folder)).toEqual([])
 })
 
-native('places, settles, probes, and opens deliverables under the hidden /.atum/agents/<name> layout', async () => {
-  const s = setup(true, '/.atum/agents/Research')
+native('places, settles, probes, and opens deliverables under the /Projects/Agents/<name> layout', async () => {
+  const s = setup(true, '/Projects/Agents/Research')
   writeFileSync(path.join(s.folder, 'Memo.docx'), 'original')
   const scope = await s.pin()
-  expect(scope.folder).toEqual(['.atum', 'agents', 'Research', 'deliverables'])
+  expect(scope.folder).toEqual(['Projects', 'Agents', 'Research', 'deliverables'])
   const receiver = s.receiver()
 
   expect(await receiver.receive(scope, result)).toEqual({ state: 'saved', name: 'Memo (2).docx', artifactId: scope.artifactId })
   expect(readFileSync(path.join(s.folder, 'Memo.docx'), 'utf8')).toBe('original')
   expect(readFileSync(path.join(s.folder, 'Memo (2).docx'))).toEqual(readFileSync(s.source))
-  expect(s.manifestFor).toHaveBeenCalledWith(['.atum/agents/Research/deliverables/Memo (2).docx'])
+  expect(s.manifestFor).toHaveBeenCalledWith(['Projects/Agents/Research/deliverables/Memo (2).docx'])
   await receiver.open(scope, result)
-  expect(s.open).toHaveBeenCalledWith('.atum/agents/Research/deliverables/Memo (2).docx', expect.objectContaining({ ino: expect.any(Number) }))
+  expect(s.open).toHaveBeenCalledWith('Projects/Agents/Research/deliverables/Memo (2).docx', expect.objectContaining({ ino: expect.any(Number) }))
 
-  const settled = settlementFixture('/.atum/agents/Research')
+  const settled = settlementFixture('/Projects/Agents/Research')
   const host = settled.host()
   const send = (message: unknown) => host.message(settled.owner, message, () => true, settled.signal)
   expect(await send(settled.pin)).toEqual({ type: 'work-deliverable-pinned', artifactId: settled.id.artifactId, accepted: true })
@@ -1243,53 +1243,87 @@ native('places, settles, probes, and opens deliverables under the hidden /.atum/
     status: { state: 'saved', artifactId: settled.id.artifactId, name: 'Memo.docx' }
   })
   expect(await host.open(settled.owner, settled.id, () => true)).toBe(true)
-  expect(settled.open).toHaveBeenCalledWith('.atum/agents/Research/deliverables/Memo.docx', expect.objectContaining({ ino: expect.any(Number) }))
+  expect(settled.open).toHaveBeenCalledWith('Projects/Agents/Research/deliverables/Memo.docx', expect.objectContaining({ ino: expect.any(Number) }))
 })
 
-native('rejects non-canonical labels, symlinked hidden ancestors, and tampered folders in TS and native helper', async () => {
-  for (const badLabel of ['/.atum/other/Research', '/.atum/secrets', '/.atum/agents/../x', '/.atum/agents/a/b', '/.atum/agents/.', '/.ssh/foo']) {
-    const s = setup(true, '/.atum/agents/Research')
+native('rejects non-canonical labels, symlinked Projects ancestors, and tampered or non-NFC/whitespace folders in TS and native helper', async () => {
+  for (const badLabel of [
+    '/.atum/agents/Research',
+    '/.atum/other/Research',
+    '/.atum/secrets',
+    '/Projects/Other/Research',
+    '/projects/agents/Research',
+    '/Projects/Agents/../x',
+    '/Projects/Agents/a/b',
+    '/Projects/Agents/.',
+    '/.ssh/foo'
+  ]) {
+    const s = setup(true, '/Projects/Agents/Research')
     s.workspace.mockResolvedValueOnce(badLabel)
     await expect(s.pin(), badLabel).rejects.toThrow('work_deliverable_workspace_invalid')
   }
 
   expect(parseWorkDeliverableResult({ path: '.atum/agents/Research/deliverables/Memo.docx', format: 'docx', preview: null })).toBeUndefined()
 
-  // Symlinked .atum ancestor at pin time
-  const linkedAtum = setup(true, '/.atum/agents/Research')
-  const externalAtum = path.join(linkedAtum.home, 'external-atum')
-  renameSync(path.join(linkedAtum.root, '.atum'), externalAtum)
-  symlinkSync(externalAtum, path.join(linkedAtum.root, '.atum'))
-  await expect(linkedAtum.pin()).rejects.toThrow('work_deliverable_directory_invalid')
+  // Symlinked Projects ancestor at pin time
+  const linkedProjects = setup(true, '/Projects/Agents/Research')
+  const externalProjects = path.join(linkedProjects.home, 'external-projects')
+  renameSync(path.join(linkedProjects.root, 'Projects'), externalProjects)
+  symlinkSync(externalProjects, path.join(linkedProjects.root, 'Projects'))
+  await expect(linkedProjects.pin()).rejects.toThrow('work_deliverable_directory_invalid')
 
-  // Symlinked .atum/agents ancestor at pin time
-  const linkedAgents = setup(true, '/.atum/agents/Research')
+  // Symlinked Projects/Agents ancestor at pin time
+  const linkedAgents = setup(true, '/Projects/Agents/Research')
   const externalAgents = path.join(linkedAgents.home, 'external-agents')
-  renameSync(path.join(linkedAgents.root, '.atum', 'agents'), externalAgents)
-  symlinkSync(externalAgents, path.join(linkedAgents.root, '.atum', 'agents'))
+  renameSync(path.join(linkedAgents.root, 'Projects', 'Agents'), externalAgents)
+  symlinkSync(externalAgents, path.join(linkedAgents.root, 'Projects', 'Agents'))
   await expect(linkedAgents.pin()).rejects.toThrow('work_deliverable_directory_invalid')
 
-  // Symlinked .atum swapped after pin time -> refused by Python O_NOFOLLOW stage_directory
-  const swapped = setup(true, '/.atum/agents/Research')
+  // Symlinked Projects/Agents/<name> ancestor at pin time
+  const linkedAgent = setup(true, '/Projects/Agents/Research')
+  const externalAgent = path.join(linkedAgent.home, 'external-agent')
+  renameSync(path.join(linkedAgent.root, 'Projects', 'Agents', 'Research'), externalAgent)
+  symlinkSync(externalAgent, path.join(linkedAgent.root, 'Projects', 'Agents', 'Research'))
+  await expect(linkedAgent.pin()).rejects.toThrow('work_deliverable_directory_invalid')
+
+  // Symlinked deliverables leaf at pin time
+  const linkedDeliverables = setup(true, '/Projects/Agents/Research')
+  const externalDeliverables = path.join(linkedDeliverables.home, 'external-deliverables')
+  renameSync(linkedDeliverables.folder, externalDeliverables)
+  symlinkSync(externalDeliverables, linkedDeliverables.folder)
+  await expect(linkedDeliverables.pin()).rejects.toThrow('work_deliverable_directory_invalid')
+
+  // Symlinked Projects swapped after pin time -> refused by Python O_NOFOLLOW stage_directory
+  const swapped = setup(true, '/Projects/Agents/Research')
   const scope = await swapped.pin()
-  const movedAtum = path.join(swapped.home, 'moved-atum')
-  renameSync(path.join(swapped.root, '.atum'), movedAtum)
-  symlinkSync(movedAtum, path.join(swapped.root, '.atum'))
+  const movedProjects = path.join(swapped.home, 'moved-projects')
+  renameSync(path.join(swapped.root, 'Projects'), movedProjects)
+  symlinkSync(movedProjects, path.join(swapped.root, 'Projects'))
   expect((await swapped.receiver().receive(scope, result)).state).toBe('invalid')
-  expect(readdirSync(path.join(movedAtum, 'agents', 'Research', 'deliverables'))).toEqual([])
+  expect(readdirSync(path.join(movedProjects, 'Agents', 'Research', 'deliverables'))).toEqual([])
 
   // Tampered persisted scope rejected both by WorkDeliverables and directly by the native Python helper
-  const direct = setup(true, '/.atum/agents/Research')
+  const direct = setup(true, '/Projects/Agents/Research')
   const validScope = await direct.pin()
 
   const badFolders = [
+    ['.atum', 'agents', 'Research', 'deliverables'],
     ['.atum', 'other', 'Research', 'deliverables'],
-    ['.atum', 'agents', '..', 'deliverables'],
-    ['.atum', 'agents', '.', 'deliverables'],
-    ['.atum', 'agents', '.hidden', 'deliverables'],
-    ['.atum', 'agents', 'a', 'b', 'deliverables'],
+    ['Projects', 'Other', 'Research', 'deliverables'],
+    ['projects', 'agents', 'Research', 'deliverables'],
+    ['Projects', 'agents', 'Research', 'deliverables'],
+    ['Projects', 'Agents', '..', 'deliverables'],
+    ['Projects', 'Agents', '.', 'deliverables'],
+    ['Projects', 'Agents', '.hidden', 'deliverables'],
+    ['Projects', 'Agents', 'a', 'b', 'deliverables'],
     ['.ssh', 'agents', 'Research', 'deliverables'],
-    ['.atum', 'agents', 'Research', 'secrets']
+    ['Projects', 'Agents', 'Research', 'secrets'],
+    ['Projects', 'Agents', 'Cafe\u0301', 'deliverables'],
+    ['Agents', 'Cafe\u0301', 'deliverables'],
+    ['Projects', 'Agents', ' Research', 'deliverables'],
+    ['Projects', 'Agents', 'Research ', 'deliverables'],
+    ['Agents', ' Research ', 'deliverables'],
+    ['Projects', 'Agents', '   ', 'deliverables']
   ]
 
   for (const folder of badFolders) {

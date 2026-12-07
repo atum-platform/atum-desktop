@@ -805,48 +805,102 @@ describe('snapshotMacDeliverables', () => {
     expect(copies[0]?.bytes.toString()).toBe('first')
   })
 
-  it('permits canonical .atum/agents/<name>/deliverables paths while rejecting arbitrary hidden roots and symlinked ancestors', async () => {
+  it('permits canonical Agents and Projects/Agents deliverable paths while rejecting dot-prefixed, non-canonical, and symlinked ancestors', async () => {
     for (const valid of [
       'Agents/Research/deliverables',
       'Agents/Research/deliverables/Memo.docx',
-      '.atum/agents/Research/deliverables',
-      '.atum/agents/Research/deliverables/Memo.docx',
-      '.atum/agents/Research/deliverables/sub/Memo.docx'
+      'Agents/Research/deliverables/sub/Memo.docx',
+      'Projects/Agents/Research/deliverables',
+      'Projects/Agents/Research/deliverables/Memo.docx',
+      'Projects/Agents/Research/deliverables/sub/Memo.docx'
     ]) {
       expect(validMacDeliverablePath(valid), valid).toBe(true)
     }
 
     for (const invalid of [
+      '.atum/agents/Research/deliverables',
+      '.atum/agents/Research/deliverables/Memo.docx',
       '.atum/other/Research/deliverables',
-      '.atum/other/Research/deliverables/Memo.docx',
       '.atum/secrets',
-      '.atum/agents/Research',
-      '.atum/agents/Research/secret.md',
-      '.atum/agents/../x/deliverables/Memo.docx',
-      '.atum/agents/a/b/deliverables/Memo.docx',
-      '.atum/agents/./deliverables/Memo.docx',
-      '.atum/agents/.hidden/deliverables/Memo.docx',
-      '.atum/agents/Research/deliverables/.env',
-      '.atum/agents/Research/deliverables/.atum/meta.json',
-      '.atum/agents/Research/deliverables/.hidden/Memo.docx',
       '.ATUM/agents/Research/deliverables/Memo.docx',
       '.hidden/Memo.docx',
-      '.ssh/id_rsa'
+      '.ssh/id_rsa',
+      'Projects/Other/Research/deliverables',
+      'Projects/Other/Research/deliverables/Memo.docx',
+      'projects/agents/Research/deliverables/Memo.docx',
+      'Projects/agents/Research/deliverables/Memo.docx',
+      'PROJECTS/Agents/Research/deliverables/Memo.docx',
+      'Projects/Agents/Research',
+      'Projects/Agents/Research/secret.md',
+      'Projects/Agents/../x/deliverables/Memo.docx',
+      'Projects/Agents/a/b/deliverables/Memo.docx',
+      'Projects/Agents/./deliverables/Memo.docx',
+      'Projects/Agents/.hidden/deliverables/Memo.docx',
+      'Projects/Agents/ Research /deliverables/Memo.docx',
+      'Projects/Agents/Research/deliverables/.env',
+      'Projects/Agents/Research/deliverables/.atum/meta.json',
+      'Projects/Agents/Research/deliverables/.hidden/Memo.docx',
+      'agents/Research/deliverables/Memo.docx',
+      'Agents/Research',
+      'Agents/Research/secret.md',
+      'Agents/a/b/deliverables/Memo.docx',
+      'Agents/Research/deliverables/.hidden/Memo.docx'
     ]) {
       expect(validMacDeliverablePath(invalid), invalid).toBe(false)
     }
 
     const root = temp()
-    write(root, '.atum/agents/Research/deliverables/Memo.docx', 'ok')
-    const ok = await snapshotMacDeliverables(root, [], [{ path: '.atum/agents/Research/deliverables/Memo.docx' }])
-    expect(ok[0]?.bytes.toString()).toBe('ok')
+    write(root, 'Agents/Research/deliverables/Memo.docx', 'legacy-ok')
+    write(root, 'Projects/Agents/Research/deliverables/Memo.docx', 'projects-ok')
+    write(root, '.atum/agents/Research/deliverables/Memo.docx', 'excluded')
 
-    const linkedRoot = temp()
-    const external = temp()
-    write(external, 'agents/Research/deliverables/Memo.docx', 'escaped')
-    symlinkSync(external, path.join(linkedRoot, '.atum'))
+    const legacyOk = await snapshotMacDeliverables(root, [], [{ path: 'Agents/Research/deliverables/Memo.docx' }])
+    expect(legacyOk[0]?.bytes.toString()).toBe('legacy-ok')
+
+    const projectsOk = await snapshotMacDeliverables(root, [], [{ path: 'Projects/Agents/Research/deliverables/Memo.docx' }])
+    expect(projectsOk[0]?.bytes.toString()).toBe('projects-ok')
+
     await expect(
-      snapshotMacDeliverables(linkedRoot, [], [{ path: '.atum/agents/Research/deliverables/Memo.docx' }])
+      snapshotMacDeliverables(root, [], [{ path: '.atum/agents/Research/deliverables/Memo.docx' }])
+    ).rejects.toThrow('mac_deliverables_invalid')
+
+    // Symlink at Projects
+    const linkedProjects = temp()
+    const externalProjects = temp()
+    write(externalProjects, 'Agents/Research/deliverables/Memo.docx', 'escaped')
+    symlinkSync(externalProjects, path.join(linkedProjects, 'Projects'))
+    await expect(
+      snapshotMacDeliverables(linkedProjects, [], [{ path: 'Projects/Agents/Research/deliverables/Memo.docx' }])
+    ).rejects.toThrow('mac_deliverables_invalid')
+
+    // Symlink at Projects/Agents
+    const linkedAgents = temp()
+    const externalAgents = temp()
+    mkdirSync(path.join(linkedAgents, 'Projects'), { recursive: true })
+    write(externalAgents, 'Research/deliverables/Memo.docx', 'escaped')
+    symlinkSync(externalAgents, path.join(linkedAgents, 'Projects', 'Agents'))
+    await expect(
+      snapshotMacDeliverables(linkedAgents, [], [{ path: 'Projects/Agents/Research/deliverables/Memo.docx' }])
+    ).rejects.toThrow('mac_deliverables_invalid')
+
+    // Symlink at Projects/Agents/<name>
+    const linkedAgent = temp()
+    const externalAgent = temp()
+    mkdirSync(path.join(linkedAgent, 'Projects', 'Agents'), { recursive: true })
+    write(externalAgent, 'deliverables/Memo.docx', 'escaped')
+    symlinkSync(externalAgent, path.join(linkedAgent, 'Projects', 'Agents', 'Research'))
+    await expect(
+      snapshotMacDeliverables(linkedAgent, [], [{ path: 'Projects/Agents/Research/deliverables/Memo.docx' }])
+    ).rejects.toThrow('mac_deliverables_invalid')
+
+    // Symlink at Projects/Agents/<name>/deliverables
+    const linkedDeliverables = temp()
+    const externalDeliverables = temp()
+    mkdirSync(path.join(linkedDeliverables, 'Projects', 'Agents', 'Research'), { recursive: true })
+    write(externalDeliverables, 'Memo.docx', 'escaped')
+    symlinkSync(externalDeliverables, path.join(linkedDeliverables, 'Projects', 'Agents', 'Research', 'deliverables'))
+    await expect(
+      snapshotMacDeliverables(linkedDeliverables, [], [{ path: 'Projects/Agents/Research/deliverables/Memo.docx' }])
     ).rejects.toThrow('mac_deliverables_invalid')
   })
 })

@@ -390,49 +390,55 @@ it('keeps disconnected root history after restarting the app', async () => {
   expect(restarted.driveRoots()).toEqual([s.drive])
 })
 
-describe('dual-layout workspace labels and hidden-layout containment', () => {
-  it('parses only the two canonical workspace label forms and rejects traversal or arbitrary hidden roots', () => {
+describe('dual-layout workspace labels and projects-layout containment', () => {
+  it('parses only the two canonical workspace label forms and rejects dot-prefixed, traversal, or non-canonical paths', () => {
     expect(parseAgentWorkspaceLabel('/Agents/T')).toEqual({
       label: '/Agents/T', relativeFolder: 'Agents/T', segments: ['Agents', 'T'], name: 'T', layout: 'legacy'
     })
-    expect(parseAgentWorkspaceLabel('/.atum/agents/T')).toEqual({
-      label: '/.atum/agents/T', relativeFolder: '.atum/agents/T', segments: ['.atum', 'agents', 'T'], name: 'T', layout: 'hidden'
+    expect(parseAgentWorkspaceLabel('/Projects/Agents/T')).toEqual({
+      label: '/Projects/Agents/T', relativeFolder: 'Projects/Agents/T', segments: ['Projects', 'Agents', 'T'], name: 'T', layout: 'projects'
     })
-    expect(parseAgentWorkspaceLabel('/.atum/agents/Research Team')).toEqual({
-      label: '/.atum/agents/Research Team',
-      relativeFolder: '.atum/agents/Research Team',
-      segments: ['.atum', 'agents', 'Research Team'],
+    expect(parseAgentWorkspaceLabel('/Projects/Agents/Research Team')).toEqual({
+      label: '/Projects/Agents/Research Team',
+      relativeFolder: 'Projects/Agents/Research Team',
+      segments: ['Projects', 'Agents', 'Research Team'],
       name: 'Research Team',
-      layout: 'hidden'
+      layout: 'projects'
     })
 
     for (const invalid of [
+      '/.atum/agents/T',
+      '/.atum/agents/Research Team',
       '/.atum/other/x',
       '/.atum/secrets',
-      '/.atum/agents/../x',
-      '/.atum/agents/a/b',
-      '/.atum/agents/.',
-      '/.atum/agents/..',
-      '/.atum/agents/.hidden',
-      '/.atum/agents/.env',
-      '/.atum/agents/',
-      '/.atum/agents',
       '/.ssh/foo',
+      '/Projects/Other/T',
+      '/projects/agents/T',
+      '/Projects/agents/T',
+      '/PROJECTS/Agents/T',
+      '/Projects/Agents/../x',
+      '/Projects/Agents/a/b',
+      '/Projects/Agents/.',
+      '/Projects/Agents/..',
+      '/Projects/Agents/.hidden',
+      '/Projects/Agents/.env',
+      '/Projects/Agents/',
+      '/Projects/Agents',
+      '/Projects/Agents/id_rsa',
+      '/Projects/Agents/T\0x',
+      '/Projects/Agents/T\\x',
+      '/Projects/Agents/T:1',
+      '/Projects/Agents/   ',
+      '/Projects/Agents/ T',
+      '/Projects/Agents/T ',
       '/Agents/../x',
       '/Agents/a/b',
       '/Agents/.',
       '/Agents/.ssh',
       '/Agents/node_modules',
-      '/.atum/agents/id_rsa',
       '/agents/T',
-      '/.ATUM/agents/T',
-      '/.atum/Agents/T',
-      '/.atum/agents/T\0x',
-      '/.atum/agents/T\\x',
-      '/.atum/agents/T:1',
-      '/.atum/agents/   ',
-      '/.atum/agents/ T',
       'Agents/T',
+      'Projects/Agents/T',
       '.atum/agents/T',
       '',
       '/'
@@ -441,8 +447,8 @@ describe('dual-layout workspace labels and hidden-layout containment', () => {
     }
   })
 
-  it('clones /.atum/agents/<name> without excluding workspace files while still excluding inner dotfiles and handling races', async () => {
-    const s = setup({ label: '/.atum/agents/T' })
+  it('clones /Projects/Agents/<name> while excluding inner dotfiles and handling races', async () => {
+    const s = setup({ label: '/Projects/Agents/T' })
     write(path.join(s.folder, 'notes', 'a.md'), 'alpha')
     write(path.join(s.folder, 'draft.md'), 'local edit')
     write(path.join(s.folder, '.env'), 'SECRET=1')
@@ -459,15 +465,15 @@ describe('dual-layout workspace labels and hidden-layout containment', () => {
     for (const never of ['.env', '.atum', '.hermes']) {expect(existsSync(path.join(cwd, never)), never).toBe(false)}
 
     const parsed = JSON.parse(manifest) as DeviceWorkspaceManifest
-    expect(parsed).toMatchObject({ v: 1, deviceServiceId: grant.targetDeviceServiceId, taskId: grant.invocationId, folder: '/.atum/agents/T', truncated: false })
+    expect(parsed).toMatchObject({ v: 1, deviceServiceId: grant.targetDeviceServiceId, taskId: grant.invocationId, folder: '/Projects/Agents/T', truncated: false })
     expect(parsed.files.map(f => [f.path, f.server?.etag ?? null])).toEqual([['draft.md', null], ['notes/a.md', '"e-a"']])
-    expect(s.asked.at(-1)!.sort()).toEqual(['.atum/agents/T/draft.md', '.atum/agents/T/notes/a.md'])
+    expect(s.asked.at(-1)!.sort()).toEqual(['Projects/Agents/T/draft.md', 'Projects/Agents/T/notes/a.md'])
 
-    // Copy edits + direct unsynced Drive race withholding both work under /.atum/agents/T.
+    // Copy edits + direct unsynced Drive race withholding both work under /Projects/Agents/T.
     write(path.join(cwd, 'brief.md'), 'agent output')
     write(path.join(cwd, 'notes', 'a.md'), 'agent edit')
     write(path.join(s.folder, 'notes', 'a.md'), 'owner local edit')
-    s.clean.delete('.atum/agents/T/notes/a.md')
+    s.clean.delete('Projects/Agents/T/notes/a.md')
     expect(await s.copies.changes(grant.grantId)).toEqual({ changed: ['brief.md'], deleted: [], withheld: ['notes/a.md'] })
     expect(readFileSync(path.join(cwd, '.atum', 'DRIVE-CHANGED.txt'), 'utf8')).toContain('notes/a.md')
 
@@ -476,44 +482,60 @@ describe('dual-layout workspace labels and hidden-layout containment', () => {
     await s.copies.release(artifacts)
   })
 
-  it('refuses symlinked .atum, .atum/agents, or .atum/agents/<name> ancestors and non-canonical labels', async () => {
-    const linkedAtum = setup({ label: '/.atum/agents/T' })
-    const elsewhere = path.join(linkedAtum.home, 'elsewhere')
-    mkdirSync(path.join(elsewhere, 'agents', 'T'), { recursive: true })
-    rmSync(path.join(linkedAtum.drive, '.atum'), { recursive: true })
-    symlinkSync(elsewhere, path.join(linkedAtum.drive, '.atum'))
-    await expect(linkedAtum.copies.prepare(linkedAtum.grant())).rejects.toThrow('workspace_symlink')
+  it('refuses symlinked Projects, Projects/Agents, Projects/Agents/<name>, or legacy Agents ancestors and non-canonical labels', async () => {
+    const linkedProjects = setup({ label: '/Projects/Agents/T' })
+    const elsewhere = path.join(linkedProjects.home, 'elsewhere')
+    mkdirSync(path.join(elsewhere, 'Agents', 'T'), { recursive: true })
+    rmSync(path.join(linkedProjects.drive, 'Projects'), { recursive: true })
+    symlinkSync(elsewhere, path.join(linkedProjects.drive, 'Projects'))
+    await expect(linkedProjects.copies.prepare(linkedProjects.grant())).rejects.toThrow('workspace_symlink')
 
-    const brokenAtum = setup({ label: '/.atum/agents/T' })
-    rmSync(path.join(brokenAtum.drive, '.atum'), { recursive: true })
-    symlinkSync(path.join(brokenAtum.home, 'missing-target'), path.join(brokenAtum.drive, '.atum'))
-    await expect(brokenAtum.copies.prepare(brokenAtum.grant())).rejects.toThrow('workspace_symlink')
+    const brokenProjects = setup({ label: '/Projects/Agents/T' })
+    rmSync(path.join(brokenProjects.drive, 'Projects'), { recursive: true })
+    symlinkSync(path.join(brokenProjects.home, 'missing-target'), path.join(brokenProjects.drive, 'Projects'))
+    await expect(brokenProjects.copies.prepare(brokenProjects.grant())).rejects.toThrow('workspace_symlink')
 
-    const linkedAgents = setup({ label: '/.atum/agents/T' })
+    const linkedAgents = setup({ label: '/Projects/Agents/T' })
     const externalAgents = path.join(linkedAgents.home, 'external-agents')
     mkdirSync(path.join(externalAgents, 'T'), { recursive: true })
-    rmSync(path.join(linkedAgents.drive, '.atum', 'agents'), { recursive: true })
-    symlinkSync(externalAgents, path.join(linkedAgents.drive, '.atum', 'agents'))
+    rmSync(path.join(linkedAgents.drive, 'Projects', 'Agents'), { recursive: true })
+    symlinkSync(externalAgents, path.join(linkedAgents.drive, 'Projects', 'Agents'))
     await expect(linkedAgents.copies.prepare(linkedAgents.grant())).rejects.toThrow('workspace_symlink')
 
-    const linkedLeaf = setup({ label: '/.atum/agents/T' })
+    const linkedLeaf = setup({ label: '/Projects/Agents/T' })
     const externalLeaf = path.join(linkedLeaf.home, 'external-leaf')
     mkdirSync(externalLeaf)
     rmSync(linkedLeaf.folder, { recursive: true })
     symlinkSync(externalLeaf, linkedLeaf.folder)
     await expect(linkedLeaf.copies.prepare(linkedLeaf.grant())).rejects.toThrow('workspace_symlink')
 
-    for (const label of ['/.atum/other/x', '/.atum/agents/../x', '/.atum/agents/a/b', '/.atum/agents/.', '/.ssh/foo']) {
+    const linkedLegacyAgents = setup({ label: '/Agents/T' })
+    const externalLegacyAgents = path.join(linkedLegacyAgents.home, 'external-legacy-agents')
+    mkdirSync(path.join(externalLegacyAgents, 'T'), { recursive: true })
+    rmSync(path.join(linkedLegacyAgents.drive, 'Agents'), { recursive: true })
+    symlinkSync(externalLegacyAgents, path.join(linkedLegacyAgents.drive, 'Agents'))
+    await expect(linkedLegacyAgents.copies.prepare(linkedLegacyAgents.grant())).rejects.toThrow('workspace_symlink')
+
+    for (const label of [
+      '/.atum/agents/T',
+      '/Projects/Other/T',
+      '/projects/agents/T',
+      '/Projects/Agents/../x',
+      '/Projects/Agents/a/b',
+      '/Projects/Agents/.',
+      '/.ssh/foo'
+    ]) {
       const bad = setup({ label })
       await expect(bad.copies.prepare(bad.grant()), label).rejects.toThrow('workspace_unavailable')
     }
   })
 
-  it('relays conflict copies from /.atum/agents/<name> while skipping symlinked ancestors and non-canonical labels', async () => {
-    const s = setup({ label: '/.atum/agents/T' })
-    write(path.join(s.folder, 'brief_conflict-20261005-153000.md'), 'hidden layout conflict')
+  it('relays conflict copies from /Projects/Agents/<name> while skipping symlinked ancestors and non-canonical labels', async () => {
+    const s = setup({ label: '/Projects/Agents/T' })
+    write(path.join(s.folder, 'brief_conflict-20261005-153000.md'), 'projects layout conflict')
     write(path.join(s.folder, '.atum', 'inner_conflict-20261005-153000.md'), 'must stay excluded')
-    write(path.join(s.drive, '.atum', 'other', 'x', 'bad_conflict-20261005-153000.md'), 'non-canonical')
+    write(path.join(s.drive, '.atum', 'agents', 'T', 'excluded_conflict-20261005-153000.md'), 'excluded dot layout')
+    write(path.join(s.drive, 'Projects', 'Other', 'T', 'bad_conflict-20261005-153000.md'), 'non-canonical')
     write(path.join(s.drive, '.ssh', 'foo', 'ssh_conflict-20261005-153000.md'), 'ssh')
     let kept: string[] = []
     const agent = randomUUID()
@@ -521,9 +543,11 @@ describe('dual-layout workspace labels and hidden-layout containment', () => {
     const relay = new ConflictCopyRelay({
       drive: { manifestFor: async () => ({ root: s.drive, files: new Map() }) },
       folders: async () => [
+        { agentPrincipal: agent, label: '/Projects/Agents/T' },
         { agentPrincipal: agent, label: '/.atum/agents/T' },
-        { agentPrincipal: agent, label: '/.atum/other/x' },
-        { agentPrincipal: agent, label: '/.atum/agents/../x' },
+        { agentPrincipal: agent, label: '/Projects/Other/T' },
+        { agentPrincipal: agent, label: '/projects/agents/T' },
+        { agentPrincipal: agent, label: '/Projects/Agents/../x' },
         { agentPrincipal: agent, label: '/.ssh/foo' }
       ],
       store: { get: () => kept, set: keys => void (kept = keys) },
@@ -531,13 +555,13 @@ describe('dual-layout workspace labels and hidden-layout containment', () => {
     })
 
     const first = await relay.scan()
-    expect(first.offered.map(c => [c.path, c.label])).toEqual([['brief_conflict-20261005-153000.md', '/.atum/agents/T']])
+    expect(first.offered.map(c => [c.path, c.label])).toEqual([['brief_conflict-20261005-153000.md', '/Projects/Agents/T']])
     await relay.confirm(first.offered.map(c => c.key))
 
-    // Replacing .atum/agents with a symlink must skip the folder completely.
+    // Replacing Projects/Agents with a symlink must skip the folder completely.
     const moved = path.join(s.home, 'moved-agents')
-    renameSync(path.join(s.drive, '.atum', 'agents'), moved)
-    symlinkSync(moved, path.join(s.drive, '.atum', 'agents'))
+    renameSync(path.join(s.drive, 'Projects', 'Agents'), moved)
+    symlinkSync(moved, path.join(s.drive, 'Projects', 'Agents'))
     write(path.join(moved, 'T', 'after_conflict-20261005-153001.md'), 'behind symlink')
     expect(await relay.scan()).toEqual({ offered: [], tooLarge: [] })
   })

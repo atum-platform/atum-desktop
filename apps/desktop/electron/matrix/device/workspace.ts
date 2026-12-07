@@ -12,7 +12,7 @@ import { readRootIdentity, type RootIdentity, sameRoot, type StatFn } from './dr
  * `WorkspaceCopies` and the Drive half of `ProtectedRoots`).
  *
  * - `prepare(grant)`: on the agent's first device command of a turn, its Drive folder
- *   (`<Drive root>/Agents/<name>` or `<Drive root>/.atum/agents/<name>`) is cloned with APFS
+ *   (`<Drive root>/Agents/<name>` or `<Drive root>/Projects/Agents/<name>`) is cloned with APFS
  *   clonefile into `~/Atum Tasks/<name>/<task8>/`, which becomes the working directory of that
  *   agent's commands.
  *   Nothing is followed through a symlink: a symlinked folder, Drive root or copy path refuses the
@@ -76,7 +76,7 @@ export interface DeviceWorkspaceManifest {
 
 export interface WorkspaceCopiesOptions {
   drive: DriveForCopies
-  /** The agent's workspace label ("/Agents/T" or "/.atum/agents/T"): the owner's `POST /cloud/workspaces` (create-or-get). */
+  /** The agent's workspace label ("/Agents/T" or "/Projects/Agents/T"): the owner's `POST /cloud/workspaces` (create-or-get). */
   workspaceLabel(agentPrincipal: string): Promise<string | null>
   /** `~/Atum Tasks` (tests pass a temporary directory). */
   tasksRoot: string
@@ -144,20 +144,20 @@ export function validWorkspacePath(value: unknown): value is string {
 }
 
 export interface ParsedAgentWorkspaceLabel {
-  /** Exact canonical workspace label (`/Agents/<name>` or `/.atum/agents/<name>`). */
+  /** Exact canonical workspace label (`/Agents/<name>` or `/Projects/Agents/<name>`). */
   label: string
-  /** Drive-root-relative workspace folder (`Agents/<name>` or `.atum/agents/<name>`). */
+  /** Drive-root-relative workspace folder (`Agents/<name>` or `Projects/Agents/<name>`). */
   relativeFolder: string
-  /** Canonical path segments under Drive root (`['Agents', name]` or `['.atum', 'agents', name]`). */
+  /** Canonical path segments under Drive root (`['Agents', name]` or `['Projects', 'Agents', name]`). */
   segments: readonly string[]
   /** Single validated agent workspace folder name (`<name>`). */
   name: string
-  layout: 'legacy' | 'hidden'
+  layout: 'legacy' | 'projects'
 }
 
 /**
  * Parse an agent workspace label from `POST /cloud/workspaces`.
- * Only the two canonical layouts are accepted: `/Agents/<name>` and `/.atum/agents/<name>`,
+ * Only the two canonical layouts are accepted: `/Agents/<name>` and `/Projects/Agents/<name>`,
  * where `<name>` is a single safe non-hidden segment.
  */
 export function parseAgentWorkspaceLabel(value: unknown): ParsedAgentWorkspaceLabel | null {
@@ -167,14 +167,14 @@ export function parseAgentWorkspaceLabel(value: unknown): ParsedAgentWorkspaceLa
   if (!validWorkspacePath(relativeFolder)) {return null}
   const segments = relativeFolder.split('/')
   let name: string
-  let layout: 'legacy' | 'hidden'
+  let layout: 'legacy' | 'projects'
 
   if (segments.length === 2 && segments[0] === 'Agents') {
     name = segments[1]!
     layout = 'legacy'
-  } else if (segments.length === 3 && segments[0] === '.atum' && segments[1] === 'agents') {
+  } else if (segments.length === 3 && segments[0] === 'Projects' && segments[1] === 'Agents') {
     name = segments[2]!
-    layout = 'hidden'
+    layout = 'projects'
   } else {
     return null
   }

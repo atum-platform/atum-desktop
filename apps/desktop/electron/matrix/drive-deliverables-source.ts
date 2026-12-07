@@ -21,34 +21,28 @@ export function validMacDeliverablePath(value: unknown): value is string {
 
   const segments = value.split('/')
 
-  if (segments[0] === '.atum') {
-    if (segments.length < 4 || segments[1] !== 'agents' || segments[3] !== 'deliverables') {
-      return false
-    }
-
-    const agentName = segments[2]!
-
-    if (!parseAgentWorkspaceLabel(`/.atum/agents/${agentName}`) || matchesExcluded(agentName)) {
-      return false
-    }
-
-    const tailSegments = segments.slice(4)
-
-    if (tailSegments.length === 0) {
-      return true
-    }
-
-    if (tailSegments.some(segment => segment.startsWith('.'))) {
-      return false
-    }
-
-    const tail = tailSegments.join('/')
-
-    return !excludedFromWorkspace(tail) && !matchesExcluded(tail)
+  if (segments.some(segment => segment.startsWith('.'))) {
+    return false
   }
 
-  if (segments[0]!.startsWith('.')) {
-    return false
+  const rootLower = segments[0]!.toLowerCase()
+
+  if (rootLower === 'projects') {
+    if (segments.length < 4 || segments[0] !== 'Projects' || segments[1] !== 'Agents' || segments[3] !== 'deliverables') {
+      return false
+    }
+
+    if (!parseAgentWorkspaceLabel(`/Projects/Agents/${segments[2]!}`)) {
+      return false
+    }
+  } else if (rootLower === 'agents') {
+    if (segments.length < 3 || segments[0] !== 'Agents' || segments[2] !== 'deliverables') {
+      return false
+    }
+
+    if (!parseAgentWorkspaceLabel(`/Agents/${segments[1]!}`)) {
+      return false
+    }
   }
 
   return !excludedFromWorkspace(value) && !matchesExcluded(value)
