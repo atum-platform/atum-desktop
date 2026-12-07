@@ -27759,6 +27759,7 @@ async function start() {
         id: STAGED_APP_ID,
         bundle: path.resolve(process.resourcesPath, '..', '..'),
         handoffDirectory: path.join(app.getPath('userData'), 'update-handoff'),
+        version: app.getVersion(),
         log: line => console.warn(line)
       })
     }

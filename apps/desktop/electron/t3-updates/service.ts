@@ -15,7 +15,13 @@ import * as Policy from '../../vendor/t3-updates/apps/desktop/src/updates/Deskto
 import * as Updates from '../../vendor/t3-updates/apps/desktop/src/updates/DesktopUpdates'
 import { createInitialDesktopUpdateState } from '../../vendor/t3-updates/apps/desktop/src/updates/updateMachine'
 import type { DesktopRuntimeInfo, DesktopUpdateChannel, DesktopUpdateState } from '../../vendor/t3-updates/packages/contracts/src/desktopUpdates'
-import { clearInstallFailure, type InstallFailureRecord, readInstallFailure } from '../atum-staged-swap/store'
+import {
+  clearInstallFailure,
+  hasJournal,
+  type InstallFailureRecord,
+  markerExists,
+  readInstallFailure
+} from '../atum-staged-swap/store'
 
 import { createMacUpdatePort } from './mac'
 import {
@@ -49,6 +55,8 @@ interface Options {
   platform?: NodeJS.Platform
   /** Override staged-swap root for install-failure circuit-breaker persistence (defaults to `native.stage.root`). */
   stageRoot?: string
+  /** Override update-handoff directory used to check whether the running launch has already been confirmed healthy. */
+  handoffDirectory?: string
 }
 
 export function createAtumUpdates(options: Options) {
@@ -56,6 +64,7 @@ export function createAtumUpdates(options: Options) {
   const runtimeInfo = { appArch: arch, hostArch: arch, runningUnderArm64Translation: false }
   const disabled = !options.supported || !options.packaged || !options.feedUrl
   const failureRoot = options.stageRoot ?? options.native.stage.root
+  const handoffDirectory = options.handoffDirectory ?? path.join(options.userData, 'update-handoff')
   let state = createInitialDesktopUpdateState(options.version, runtimeInfo, wireChannel(options.currentChannel))
   let offer: { version: string; channel: DesktopUpdateChannel } | null = null
   let lastAutoOffer: string | null = null
@@ -182,11 +191,16 @@ export function createAtumUpdates(options: Options) {
         if (failureRoot) {
           const persisted = readInstallFailure(failureRoot)
 
-          if (persisted && persisted.fromVersion !== options.version) {
-            clearInstallFailure(failureRoot)
-            installFailure = null
-          } else {
+          if (persisted && persisted.fromVersion === options.version) {
             installFailure = persisted
+          } else {
+            installFailure = null
+            // Never clear an older version's install-failure record while a replacement launch is still unconfirmed
+            // (journal still present or `shown` marker not yet written): otherwise a crash/rollback before
+            // `confirmHealthyStart()` would reset `attempts` back to 1 indefinitely.
+            if (persisted && !hasJournal(failureRoot) && markerExists(handoffDirectory, 'shown')) {
+              clearInstallFailure(failureRoot)
+            }
           }
         }
         const { channel, deferred } = await options.settings.migrate(options.version)

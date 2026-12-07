@@ -394,6 +394,17 @@ describe('recovery is single-flight (re-review F4)', () => {
 
     expect(failure).toMatchObject({ fromVersion: '1.0.0', toVersion: '1.0.1', attempts: 1 })
     expect(failure?.reason).toContain('restore-failed-update')
+
+    // Restored 1.0.0 confirming healthy MUST keep the failure record intact; replacement 1.0.1 confirming healthy clears it.
+    clearTimeout(confirmHealthyStart({
+      home: w.home, id: ID, bundle: w.target, handoffDirectory: w.handoffDirectory, version: '1.0.0', log: () => {}
+    }) ?? undefined)
+    expect(readInstallFailure(w.root)).toMatchObject({ fromVersion: '1.0.0', toVersion: '1.0.1', attempts: 1 })
+
+    clearTimeout(confirmHealthyStart({
+      home: w.home, id: ID, bundle: w.target, handoffDirectory: w.handoffDirectory, version: '1.0.1', log: () => {}
+    }) ?? undefined)
+    expect(readInstallFailure(w.root)).toBeNull()
   })
 
   it('does not take the lock on a launch that has nothing to recover', async () => {

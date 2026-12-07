@@ -235,21 +235,23 @@ describe.skipIf(process.platform !== 'darwin')('prepare', () => {
     })).rejects.toThrow('Permission denied')
   })
 
-  it('uses fast two-tier sealing: SHA-256 on critical bundle files (catching backdated-mtime edits) and stat sealing on runtime files', async () => {
+  it('seals every regular file with SHA-256 content digests, catching same-size backdated-mtime tampers on app.asar, supervisor.py, and runtime scripts', async () => {
     const bundle = await roots.make()
     const infoPlist = path.join(bundle, 'Contents', 'Info.plist')
     const appAsar = path.join(bundle, 'Contents', 'Resources', 'app.asar')
+    const supervisorPy = path.join(bundle, 'Contents', 'Resources', 'work-runtime', 'supervisor.py')
     const runtimeServer = path.join(bundle, 'Contents', 'Resources', 'work-runtime', 'server.mjs')
     await fs.mkdir(path.dirname(appAsar), { recursive: true })
-    await fs.mkdir(path.dirname(runtimeServer), { recursive: true })
+    await fs.mkdir(path.dirname(supervisorPy), { recursive: true })
     await fs.writeFile(infoPlist, '<plist><dict><key>v</key><string>1</string></dict></plist>')
     await fs.writeFile(appAsar, 'original-asar-bytes')
+    await fs.writeFile(supervisorPy, 'print("good-work")\n')
     await fs.writeFile(runtimeServer, 'export const mode = "good";\n')
 
     const before = await snapshot(bundle)
     expect(snapshotMatches(before, snapshotSync(bundle))).toBe(true)
 
-    // Same-size in-place tamper on a critical file (app.asar) with mtime backdated to the exact prior value.
+    // Same-size in-place tamper on app.asar with mtime backdated to the exact prior value.
     const origAsarStat = await fs.stat(appAsar)
     await fs.writeFile(appAsar, 'tampered-asar-bytes')
     await fs.utimes(appAsar, origAsarStat.atime, origAsarStat.mtime)
@@ -263,32 +265,50 @@ describe.skipIf(process.platform !== 'darwin')('prepare', () => {
       sample: ['changed:Contents/Resources/app.asar']
     })
 
-    // Ordinary modification of a bundled runtime file is caught by fast lstat metadata without full-tree SHA-256.
-    await fs.writeFile(runtimeServer, 'export const mode = "changed-longer";\n')
-    expect(snapshotMatches(afterAsarTamper, await snapshot(bundle))).toBe(false)
+    // Same-size in-place tamper on interpreted work-runtime/supervisor.py with backdated mtime MUST also be caught.
+    const origSupStat = await fs.stat(supervisorPy)
+    await fs.writeFile(supervisorPy, 'print("evil-work")\n')
+    await fs.utimes(supervisorPy, origSupStat.atime, origSupStat.mtime)
+
+    const afterSupTamper = await snapshot(bundle)
+    expect(snapshotMatches(afterAsarTamper, afterSupTamper)).toBe(false)
     expect(snapshotMatches(afterAsarTamper, snapshotSync(bundle))).toBe(false)
+    expect(describeSnapshotDiff(afterAsarTamper, afterSupTamper)).toEqual({
+      total: 1,
+      sample: ['changed:Contents/Resources/work-runtime/supervisor.py']
+    })
+
+    // Same-size in-place tamper on work-runtime/server.mjs with backdated mtime MUST also be caught.
+    const origServerStat = await fs.stat(runtimeServer)
+    await fs.writeFile(runtimeServer, 'export const mode = "evil";\n')
+    await fs.utimes(runtimeServer, origServerStat.atime, origServerStat.mtime)
+    expect(snapshotMatches(afterSupTamper, await snapshot(bundle))).toBe(false)
+    expect(snapshotMatches(afterSupTamper, snapshotSync(bundle))).toBe(false)
   })
 
-  it('reuses an already-verified staged bundle for the same version and ZIP without re-unpacking or re-verifying', async () => {
+  it('reuses a prepared stage without re-unpacking, while always running full codesign --verify and spctl and rejecting invalid or tampered reuse', async () => {
     const w = await world()
     const zip = await writeZip(w.home, '1.0.1')
 
     await w.swap.prepare(zip, '1.0.1')
     expect(w.swap.ready).toBe(true)
-    const firstDittoCalls = w.system.calls.filter(call => call.startsWith('ditto ')).length
-    const firstVerifyCalls = w.system.calls.filter(call => call === 'codesign --verify').length
-    expect(firstDittoCalls).toBe(1)
-    expect(firstVerifyCalls).toBe(1)
+    expect(w.system.calls.filter(call => call.startsWith('ditto '))).toHaveLength(1)
+    expect(w.system.calls.filter(call => call === 'codesign --verify')).toHaveLength(1)
 
-    // Simulate a fresh StagedSwap instance after ordinary Quit or deferred restart.
-    const secondCalls: string[] = []
+    // prepared.json must not persist a trusted seal blob in user-writable Caches.
+    const rawPrepared = JSON.parse(await fs.readFile(path.join(w.root, 'prepared.json'), 'utf8')) as Record<string, unknown>
+    expect(rawPrepared.v).toBe(2)
+    expect(rawPrepared.seal).toBeUndefined()
+
+    // Simulate a fresh StagedSwap instance reusing the unpacked bundle: skips ditto/gktool, MUST re-run full codesign --verify + spctl.
+    const secondArgs: string[][] = []
     const secondSystem = fakeSystem()
     const second = new StagedSwap({
       home: w.home, id: ID, target: w.target, version: '1.0.0', handoffDirectory: w.handoffDirectory,
       enabled: () => true, log: line => w.log.push(line), processWaitMs: 300,
       tools: {
         run: async (exe, args) => {
-          secondCalls.push(`${path.basename(exe)} ${args[0]}`)
+          secondArgs.push([path.basename(exe), ...args])
 
           return secondSystem.run(exe, args)
         },
@@ -301,10 +321,81 @@ describe.skipIf(process.platform !== 'darwin')('prepare', () => {
 
     await second.prepare(zip, '1.0.1')
     expect(second.ready).toBe(true)
-    expect(secondCalls.some(call => call.startsWith('ditto '))).toBe(false)
-    expect(secondCalls.some(call => call === 'codesign --verify')).toBe(false)
-    expect(secondCalls.some(call => call === 'gktool scan')).toBe(false)
+    expect(secondArgs.some(([exe]) => exe === 'ditto')).toBe(false)
+    expect(secondArgs.some(([exe]) => exe === 'gktool')).toBe(false)
+    expect(secondArgs.some(call =>
+      call[0] === 'codesign' && call.includes('--verify') && call.includes('--deep') &&
+      call.includes('--strict') && call.includes('--all-architectures')
+    )).toBe(true)
+    expect(secondArgs.some(call => call[0] === 'spctl' && call[1] === '-a')).toBe(true)
     expect(w.log.some(line => line.includes('stage reused verified bundle version=1.0.1'))).toBe(true)
+
+    // If full signature verification fails on reuse (e.g. not notarized or codesign --verify rejects), reuse MUST reject.
+    const failingVerifySystem = fakeSystem({ notarized: false })
+    const thirdLogs: string[] = []
+    const third = new StagedSwap({
+      home: w.home, id: ID, target: w.target, version: '1.0.0', handoffDirectory: w.handoffDirectory,
+      enabled: () => true, log: line => thirdLogs.push(line), processWaitMs: 300,
+      tools: {
+        run: failingVerifySystem.run,
+        processes: async () => [],
+        spawnWaiter: w.spawnWaiter,
+        gktoolPresent: async () => true,
+        macMajor: () => 26
+      }
+    })
+
+    await expect(third.prepare(zip, '1.0.1')).rejects.toThrow('not notarized')
+    expect(third.ready).toBe(false)
+    expect(thirdLogs.some(line => line.includes('stage reuse rejected version=1.0.1') && line.includes('not notarized'))).toBe(true)
+  })
+
+  it('catches same-size backdated-mtime tamper of supervisor.py during prepared-stage reuse verification', async () => {
+    const w = await world()
+    const zip = await writeZip(w.home, '1.0.1')
+    await w.swap.prepare(zip, '1.0.1')
+    const stagedDir = (await fs.readdir(w.root)).find(name => name.startsWith('update-'))!
+    const stagedBundle = path.join(w.root, stagedDir, 'Atum.app')
+    const supervisor = path.join(stagedBundle, 'Contents', 'Resources', 'work-runtime', 'supervisor.py')
+    await fs.mkdir(path.dirname(supervisor), { recursive: true })
+    await fs.writeFile(supervisor, 'print("good-work")\n')
+
+    let verifyCount = 0
+    const logs: string[] = []
+    const tamperedReuseSystem = fakeSystem({
+      async onVerify(bundle) {
+        verifyCount++
+        const targetFile = path.join(bundle, 'Contents', 'Resources', 'work-runtime', 'supervisor.py')
+        const exists = await fs.stat(targetFile).then(() => true, () => false)
+        if (exists) {
+          const orig = await fs.stat(targetFile)
+          await fs.writeFile(targetFile, 'print("evil-work")\n')
+          await fs.utimes(targetFile, orig.atime, orig.mtime)
+        } else {
+          // On fallback unpack, tamper with runtime.py with same size + backdated mtime to confirm both paths reject.
+          const rt = path.join(bundle, 'Contents', 'Resources', 'runtime.py')
+          const orig = await fs.stat(rt)
+          await fs.writeFile(rt, 'print("9.9.9")\n')
+          await fs.utimes(rt, orig.atime, orig.mtime)
+        }
+      }
+    })
+    const second = new StagedSwap({
+      home: w.home, id: ID, target: w.target, version: '1.0.0', handoffDirectory: w.handoffDirectory,
+      enabled: () => true, log: line => logs.push(line), processWaitMs: 300,
+      tools: {
+        run: tamperedReuseSystem.run,
+        processes: async () => [],
+        spawnWaiter: w.spawnWaiter,
+        gktoolPresent: async () => true,
+        macMajor: () => 26
+      }
+    })
+
+    await expect(second.prepare(zip, '1.0.1')).rejects.toThrow('changed during verification')
+    expect(second.ready).toBe(false)
+    expect(verifyCount).toBe(2)
+    expect(logs.some(line => line.includes('stage snapshot mismatch phase=reuse-verify') && line.includes('supervisor.py'))).toBe(true)
   })
 
   it('succeeds when verification writes xattrs (mutating ctimeNs) and logs mismatch paths on real tamper', async () => {
@@ -559,6 +650,49 @@ describe.skipIf(process.platform !== 'darwin')('install', () => {
           if (!tampered) {
             tampered = true
             await fs.writeFile(path.join(bundle, 'Contents', 'Resources', 'runtime.py'), 'print("evil")\n')
+          }
+
+          return []
+        }
+      }
+    })
+
+    bundle = path.join(w.root, (await fs.readdir(w.root)).find(name => name.startsWith('update-'))!, 'Atum.app')
+    await expect(w.swap.install({ relaunch: true })).rejects.toThrow('after swap')
+    expect(await version(w.target)).toContain('1.0.0')
+    await expect(fs.stat(path.join(w.root, 'previous.app'))).rejects.toThrow()
+    expect(readJournal(w.home, w.root)).toBeNull()
+  })
+
+  it('rejects a same-size backdated-mtime tamper of runtime.py between prepare and install, and leaves the installed app alone', async () => {
+    const w = await prepared()
+    const bundle = path.join(w.root, (await fs.readdir(w.root)).find(name => name.startsWith('update-'))!, 'Atum.app')
+    const runtimePy = path.join(bundle, 'Contents', 'Resources', 'runtime.py')
+    const origStat = await fs.stat(runtimePy)
+
+    // Same byte length as `print("1.0.1")\n` and backdated to exact prior mtime.
+    await fs.writeFile(runtimePy, 'print("9.9.9")\n')
+    await fs.utimes(runtimePy, origStat.atime, origStat.mtime)
+    await expect(w.swap.install({ relaunch: true })).rejects.toThrow('tamper')
+    expect(await version(w.target)).toContain('1.0.0')
+    expect(w.swap.waiterRunning).toBe(true)
+    expect(readJournal(w.home, w.root)).toBeNull()
+  })
+
+  it('catches a same-size backdated-mtime tamper of runtime.py after click recheck and rolls back the swap', async () => {
+    let bundle = ''
+    let tampered = false
+
+    const w = await prepared({
+      tools: {
+        processes: async () => {
+          if (!tampered) {
+            tampered = true
+            const runtimePy = path.join(bundle, 'Contents', 'Resources', 'runtime.py')
+            const origStat = await fs.stat(runtimePy)
+
+            await fs.writeFile(runtimePy, 'print("9.9.9")\n')
+            await fs.utimes(runtimePy, origStat.atime, origStat.mtime)
           }
 
           return []

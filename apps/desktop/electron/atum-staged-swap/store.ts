@@ -1,7 +1,7 @@
 import path from 'node:path'
 
 import { rawFs } from './raw-fs'
-import { isUpdateDirectory, type Journal, parseJournal, type Snapshot, STAGED_PARENTS } from './state'
+import { isUpdateDirectory, type Journal, parseJournal, STAGED_PARENTS } from './state'
 
 const {
   appendFileSync,
@@ -54,18 +54,21 @@ export function readJournal(home: string, root: string): Journal | null {
   return parseJournal(readJson(path.join(root, JOURNAL)), home, root)
 }
 
+export function hasJournal(root: string): boolean {
+  return existsSync(path.join(root, JOURNAL))
+}
+
 export function removeJournal(root: string): void {
   rmSync(path.join(root, JOURNAL), { force: true })
 }
 
 export interface PreparedStageMeta {
-  v: 1
+  v: 2
   version: string
   target: string
   bundle: string
   zipSize: number
   zipSha256: string
-  seal: Snapshot
   at: number
 }
 
@@ -81,13 +84,12 @@ export function readPreparedStage(home: string, root: string): PreparedStageMeta
 
   if (!raw || typeof raw !== 'object') {return null}
   const value = raw as Record<string, unknown>
-  const { v, version, target, bundle, zipSize, zipSha256, seal, at } = value
+  const { v, version, target, bundle, zipSize, zipSha256, at } = value
 
-  if (v !== 1 || typeof version !== 'string' || typeof target !== 'string' || typeof bundle !== 'string' ||
+  if (v !== 2 || typeof version !== 'string' || typeof target !== 'string' || typeof bundle !== 'string' ||
     typeof zipSize !== 'number' || !Number.isFinite(zipSize) || zipSize < 0 ||
     typeof zipSha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(zipSha256) ||
-    typeof at !== 'number' || !Number.isFinite(at) ||
-    !seal || typeof seal !== 'object' || Array.isArray(seal)) {return null}
+    typeof at !== 'number' || !Number.isFinite(at)) {return null}
 
   if (!target.endsWith('.app') || !STAGED_PARENTS(home).includes(path.dirname(target))) {return null}
 
@@ -95,14 +97,7 @@ export function readPreparedStage(home: string, root: string): PreparedStageMeta
     return null
   }
 
-  const normalizedSeal: Snapshot = Object.create(null)
-
-  for (const [key, entry] of Object.entries(seal as Record<string, unknown>)) {
-    if (typeof entry !== 'string') {return null}
-    normalizedSeal[key] = entry
-  }
-
-  return { v: 1, version, target, bundle, zipSize, zipSha256, seal: normalizedSeal, at }
+  return { v: 2, version, target, bundle, zipSize, zipSha256, at }
 }
 
 export function removePreparedStage(root: string): void {
