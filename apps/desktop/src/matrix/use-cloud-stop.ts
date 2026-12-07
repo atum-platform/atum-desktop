@@ -159,7 +159,7 @@ export function useMatrixCloudStop({
       return
     }
 
-    if (status.result === 'stopped' && !isTurnLive(status.eventId)) {
+    if ((status.result === 'stopped' || status.result === 'refused') && !isTurnLive(status.eventId)) {
       if (status.eventId) {
         dismissEvent(status.eventId)
       }

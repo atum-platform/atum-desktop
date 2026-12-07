@@ -678,4 +678,97 @@ describe('what the Stop control says after an owner Stop', () => {
       dismissedEvents: ['$dead-a']
     })
   })
+
+  it('releases Stop and records dismissal once typing and progress clear after a live refusal', async () => {
+    state.useRealTargeting = true
+    const turnA: MatrixMessage = {
+      id: '$live-then-dead',
+      sender: '@owner:test',
+      body: 'Long turn that later died silently',
+      timestamp: 1,
+      own: true,
+      turn: 'turn-live',
+      encrypted: true,
+      decryptionFailed: false,
+      pending: false,
+      failed: false,
+      attachment: false
+    }
+    const liveProgress: MatrixMessage = {
+      id: '$progress-live',
+      sender: '@agent:test',
+      body: 'Working…',
+      timestamp: 2,
+      own: false,
+      encrypted: true,
+      decryptionFailed: false,
+      pending: false,
+      failed: false,
+      attachment: false,
+      replyTo: '$live-then-dead',
+      progress: { scope: 'owner_private', phase: 'thinking' }
+    } as unknown as MatrixMessage
+    const liveMessages = [turnA, liveProgress]
+    const liveSnapshot = {
+      ...snapshot,
+      typing: ['@agent:test'],
+      messages: liveMessages,
+      localTurns: [
+        {
+          turnId: 'turn-live',
+          roomId: room.id,
+          text: 'Long turn that later died silently',
+          createdAt: 1,
+          state: 'handed_off',
+          route: 'cloud',
+          questionEventId: '$live-then-dead',
+          synced: { question: true, answer: false }
+        }
+      ]
+    } as unknown as MatrixSnapshot
+
+    const view = renderHook(props => useMatrixCloudStop(props), {
+      initialProps: {
+        messages: liveMessages,
+        room,
+        snapshot: liveSnapshot,
+        working: true
+      } as Parameters<typeof useMatrixCloudStop>[0]
+    })
+
+    // Stop is refused while the turn is genuinely live (typing + confirmed progress).
+    const request = deferred()
+    press(view, request)
+    await act(async () => request.fail(new Error('matrix_host_stop_refused')))
+
+    expect(view.result.current).toMatchObject({
+      shown: true,
+      ready: true,
+      refused: true,
+      target: '$live-then-dead',
+      dismissedEvents: []
+    })
+
+    // Later, typing expires and the progress line disappears (dead handed-off turn remains).
+    const deadMessages = [turnA]
+    const deadSnapshot = {
+      ...liveSnapshot,
+      typing: [],
+      messages: deadMessages
+    } as unknown as MatrixSnapshot
+
+    view.rerender({
+      messages: deadMessages,
+      room,
+      snapshot: deadSnapshot,
+      working: false
+    })
+
+    expect(view.result.current).toMatchObject({
+      shown: false,
+      ready: false,
+      refused: true,
+      dismissedEvents: ['$live-then-dead']
+    })
+  })
 })
