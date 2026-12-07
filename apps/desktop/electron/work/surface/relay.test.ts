@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   MatrixModelBootstrapCoordinator,
+  MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS,
   MODEL_BOOTSTRAP_TTL_MS,
   requestMatrixAgentModelBootstrap
 } from '../../matrix/model-bootstrap'
@@ -591,7 +592,8 @@ describe('single shared bootstrap reader, 304 ETag, 30 s TTL, 404->200 recovery,
     expect(coldFailed?.status).toBe('error')
     expect(coldFailed?.errorCode).toBe('bootstrap_404')
 
-    // Next trigger recovers immediately on 200.
+    // Next trigger recovers after error cooldown on 200.
+    clock += MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS + 1
     mode = '200'
     const recovered = await relay.readPlans(principal)
     expect(recovered?.status).toBe('ok')
@@ -606,7 +608,8 @@ describe('single shared bootstrap reader, 304 ETag, 30 s TTL, 404->200 recovery,
     expect(stale?.selection).toEqual({ ...codex, revision: 3 })
     expect(stale?.machines?.codex?.[0]?.id).toBe(laptop)
 
-    // Subsequent 200 recovers back to ok.
+    // Subsequent 200 recovers back to ok after error cooldown.
+    clock += MODEL_BOOTSTRAP_ERROR_COOLDOWN_MS + 1
     mode = '200'
     const okAgain = await relay.readPlans(principal)
     expect(okAgain?.status).toBe('ok')
@@ -659,5 +662,131 @@ describe('single shared bootstrap reader, 304 ETag, 30 s TTL, 404->200 recovery,
     expect(p0?.selection).toEqual({ ...codex, revision: 3 })
     expect(p1?.selection).toEqual({ ...codex, revision: 3 })
     expect(p2?.selection).toEqual({ ...claude, revision: 4 })
+  })
+
+  it('projects realistic Platform bootstrap payload with non-empty UUID-string rankedMachines & planEligibility.machines, non-v4 UUIDs, and non-ASCII displayName', async () => {
+    const macA = '11a1b2c3-d4e5-0f10-1a2b-3c4d5e6f7a11'
+    const macB = '22b2c3d4-e5f6-0a20-2b3c-4d5e6f7a8b22'
+    const agentNonV4 = '33c3d4e5-f6a7-0b30-3c4d-5e6f7a8b9c33'
+
+    const model = {
+      id: 'gpt-6.2-astra',
+      displayName: 'GPT-6.2 Astra — Tiếng Việt',
+      efforts: ['low', 'medium', 'high'] as const,
+      defaultEffort: 'medium' as const
+    }
+
+    const payload = {
+      profile: 'atum.agent-model-bootstrap/1',
+      issuedAt: NOW,
+      snapshotRevision: 21,
+      agents: [
+        {
+          agentPrincipal: agentNonV4,
+          cloudOffer: {},
+          destinations: {},
+          workSelection: {
+            revision: 5,
+            selection: { provider: 'atum-work', plan: 'codex', model: model.id, deviceServiceId: macA },
+            efforts: ['low', 'medium', 'high']
+          },
+          planEligibility: {
+            plans: [
+              { plan: 'codex', status: 'selectable', models: [model], machines: [macA, macB] },
+              { plan: 'claude', status: 'unavailable', models: [], machines: [macA] },
+              { plan: 'antigravity', status: 'unavailable', models: [], machines: [] },
+              { plan: 'opencode-go', status: 'connect', models: [], machines: [macB] }
+            ]
+          },
+          homePlacementSummary: null
+        }
+      ],
+      accountSnapshot: {
+        profile: 'atum.work-account-snapshot/1',
+        issuedAt: NOW,
+        snapshotRevision: 21,
+        accountConsent: { state: 'on', alsoWhenScheduled: false, revision: 1, grantedAt: NOW - 60_000, pausedPlans: [] },
+        plans: {
+          codex: {
+            ...accountPlan('codex', [
+              { deviceServiceId: macA, status: 'connected', observedAt: NOW - 5_000, displayName: 'MacBook Pro', lastHeartbeatAt: NOW - 2_000, avgRttMs: 28, models: [model] },
+              { deviceServiceId: macB, status: 'connected', observedAt: NOW - 5_000, displayName: 'Mac mini', lastHeartbeatAt: NOW - 3_000, avgRttMs: 41, models: [model] }
+            ], [macA, macB]),
+            rankedMachines: [macA, macB]
+          },
+          claude: { ...accountPlan('claude', [], [macA]), rankedMachines: [macA] },
+          antigravity: { ...accountPlan('antigravity', []), rankedMachines: [] },
+          'opencode-go': { ...accountPlan('opencode-go', [], [macB]), rankedMachines: [macB] }
+        },
+        accountConnections: { profile: 'atum.account-connections/1', connections: [] },
+        subscriptions: { chatGptRelay: {}, openCodeGo: {} }
+      }
+    }
+
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'content-type': 'application/json', etag: '"mb1-21-real"' }
+      })
+    )
+
+    const { relay } = wiredRelay(fetcher, { device: macA })
+    const plans = await relay.readPlans(agentNonV4)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(plans?.status).toBe('ok')
+    expect(plans?.selection).toEqual({ provider: 'atum-work', plan: 'codex', model: model.id, deviceServiceId: macA, revision: 5 })
+    expect(plans?.machines?.codex).toEqual([
+      { id: macA, name: 'MacBook Pro', kind: 'laptop', online: true, liveness: 'online', livenessSource: 'heartbeat', lastHeartbeatAt: NOW - 2_000, models: [model.id], thisMac: true },
+      { id: macB, name: 'Mac mini', kind: 'mac-mini', online: true, liveness: 'online', livenessSource: 'heartbeat', lastHeartbeatAt: NOW - 3_000, models: [model.id] }
+    ])
+    expect(plans?.plans.codex?.models?.[0]?.displayName).toBe(model.displayName)
+  })
+
+  it('falls back cleanly to work_selection_read on cold bootstrap_bad_schema while preserving account-switch fences', async () => {
+    let scope = { accountKey: 'acct-1', generation: 1 }
+    let releaseSelection!: (response: Response) => void
+    let selectionCalls = 0
+
+    const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).includes('/agents/model-bootstrap')) {
+        return new Response(JSON.stringify({ profile: 'malformed-bootstrap' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+
+      selectionCalls += 1
+      expect(init?.method).toBe('POST')
+
+      if (selectionCalls === 1) {
+        return Response.json({ revision: 6, selection: claude, efforts: ['low', 'medium', 'high'] })
+      }
+
+      return new Promise<Response>(resolve => { releaseSelection = resolve })
+    })
+
+    const { relay, coordinator } = wiredRelay(fetcher, { scope: () => scope, device: laptop })
+
+    // 1. Cold bootstrap_bad_schema falls back to work_selection_read and surfaces honest stale_cached status.
+    const fallbackPlans = await relay.readPlans(principal)
+    expect(fallbackPlans).toMatchObject({
+      ...catalog,
+      selection: { ...claude, revision: 6 },
+      selectionRevision: 6,
+      efforts: ['low', 'medium', 'high'],
+      status: 'stale_cached',
+      errorCode: 'bootstrap_bad_schema'
+    })
+    expect(selectionCalls).toBe(1)
+
+    // 2. Account switch mid-fallback drops stale selection response cleanly.
+    const inflight = relay.readPlans(principal)
+    await vi.waitFor(() => expect(selectionCalls).toBe(2))
+
+    scope = { accountKey: 'acct-2', generation: 2 }
+    coordinator.activate(scope)
+    releaseSelection(Response.json({ revision: 7, selection: codex }))
+
+    expect(await inflight).toBeNull()
   })
 })
