@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useState } from 'react'
 
+import { ATUM_RIGHT_HOST } from '@/app/atum/panel-layout'
 import { ProtonAmount } from '@/components/brand/proton-mark'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
@@ -30,6 +31,7 @@ import { localizedStoreText, StoreCard } from './store/store-card'
 import { matrixStoreCopy } from './store/store-copy'
 import { StoreDetail } from './store/store-detail'
 import { itemStoreOwnership } from './store/store-ownership'
+import { useTeamSpaceDetailPane } from './team-space/detail-pane'
 
 /** The company's Chief of Staff as the workspace knows it: comes with the company, listed first. */
 export interface CompanyMarketplaceChief {
@@ -77,6 +79,7 @@ export function CompanyMarketplace({ chief, companyId, scope }: CompanyMarketpla
   const wallet = useCompanyWallet(companyId, canAct)
   const [open, setOpen] = useState<MatrixStoreItem | null>(null)
   const [fund, setFund] = useState<{ prefillProtons?: number } | null>(null)
+  useTeamSpaceDetailPane('marketplace-wallet', Boolean(fund && canAct), () => setFund(null))
   const balance = canAct ? wallet.wallet?.balances.available : undefined
   const whole = (micro: number) => new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(micro / 1_000_000)
 
@@ -96,10 +99,12 @@ export function CompanyMarketplace({ chief, companyId, scope }: CompanyMarketpla
   }
 
   const listings = companyListings(snapshot)
+
   // A hired assistant lives under Your team; the shelf offers only the ones the company can still hire.
   const assistants = listings.filter(
     item => item.kind === 'agent' && itemStoreOwnership(item, snapshot.entitlements).state !== 'owned'
   )
+
   const skills = listings.filter(item => item.kind === 'skill')
   const items = new Map(snapshot.items.map(item => [item.itemId, item]))
 
@@ -176,6 +181,7 @@ export function CompanyMarketplace({ chief, companyId, scope }: CompanyMarketpla
       className="relative flex min-h-0 min-w-0 flex-1 flex-col"
       data-company-marketplace
       data-company-marketplace-viewer={canAct ? 'manager' : 'member'}
+      {...ATUM_RIGHT_HOST}
     >
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto grid w-full max-w-[47.5rem] grid-cols-[minmax(0,1fr)] gap-8 px-8 py-8">

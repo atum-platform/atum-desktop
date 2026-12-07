@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
+import { ATUM_RIGHT_CARD } from '@/app/atum/panel-layout'
 import { ProtonAmount } from '@/components/brand/proton-mark'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
@@ -15,6 +16,7 @@ import {
   type CompanyWalletV2
 } from './company-desktop-adapter'
 import { CompanyWalletFund } from './company-wallet-fund'
+import { TEAM_SPACE_DETAIL_PANE_CLASS } from './team-space/detail-pane'
 
 const MICRO_PROTONS = 1_000_000
 
@@ -224,8 +226,9 @@ export function CompanyWalletPanel({ companyId, initialWallet, onClose, onWallet
   return (
     <aside
       aria-label={copy.wallet}
-      className="absolute inset-y-0 end-0 z-20 flex w-[min(27rem,100%)] flex-col border-s border-(--atum-panel-line) bg-(--atum-main-bg) shadow-nous"
+      className={TEAM_SPACE_DETAIL_PANE_CLASS}
       data-company-wallet
+      {...ATUM_RIGHT_CARD}
     >
       <header className="flex h-(--atum-l-header) shrink-0 items-center justify-between gap-3 border-b border-(--atum-panel-line) px-5">
         <h2 className="text-sm font-semibold text-(--atum-ink)">{copy.wallet}</h2>
@@ -344,8 +347,9 @@ export function CompanyWalletDrawer({
   return (
     <aside
       aria-label={copy.wallet}
-      className="absolute inset-y-0 end-0 z-20 flex w-[min(27rem,100%)] flex-col border-s border-(--atum-panel-line) bg-(--atum-main-bg) shadow-nous"
+      className={TEAM_SPACE_DETAIL_PANE_CLASS}
       data-company-wallet
+      {...ATUM_RIGHT_CARD}
     >
       <header className="flex h-(--atum-l-header) shrink-0 items-center justify-between gap-3 border-b border-(--atum-panel-line) px-5">
         <h2 className="text-sm font-semibold text-(--atum-ink)">{copy.wallet}</h2>
