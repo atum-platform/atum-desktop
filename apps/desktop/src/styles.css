@@ -9280,13 +9280,19 @@ body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-
 body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item'], [data-slot='dropdown-menu-sub-trigger'], [data-slot='context-menu-sub-trigger'], [data-slot='dropdown-menu-checkbox-item'], [data-slot='dropdown-menu-radio-item']):is(:focus, [data-highlighted], [data-state='open']) {
   background: var(--app-theme-accent-surface);
   color: var(--app-theme-accent-surface-foreground);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--app-theme-text) 14%, transparent);
 }
-/* T3's rows are outline-none: the highlight fill is the focus cue, for the keyboard too (Radix sets
-   data-highlighted on whichever row has focus). Radix makes the focused row the tab stop
-   (tabindex=0) and focuses it on hover, so the shell's keyboard ring above would otherwise
-   draw a 3px outline around the fill of every hovered row. */
+/* T3's rows hide the 3px ring in standard themes (the highlight fill + subtle inset edge are the cue,
+   for keyboard too, so hovering a Radix-focused row never shows a thick ring), while restoring the Kit
+   focus outline under forced-colors and prefers-contrast: more so keyboard focus stays unmistakable. */
 body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item'], [data-slot='dropdown-menu-sub-trigger'], [data-slot='context-menu-sub-trigger'], [data-slot='dropdown-menu-checkbox-item'], [data-slot='dropdown-menu-radio-item']):focus-visible {
   outline: none;
+}
+@media (forced-colors: active), (prefers-contrast: more) {
+  body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item'], [data-slot='dropdown-menu-sub-trigger'], [data-slot='context-menu-sub-trigger'], [data-slot='dropdown-menu-checkbox-item'], [data-slot='dropdown-menu-radio-item']):is(:focus-visible, [data-highlighted]) {
+    outline: 2px solid var(--ak-focus);
+    outline-offset: -2px;
+  }
 }
 body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item'])[data-variant='destructive'] {
   color: var(--app-theme-error-foreground);

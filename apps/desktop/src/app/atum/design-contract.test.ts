@@ -266,10 +266,14 @@ describe('Atum shell — continuous chrome and destination rail', () => {
       styles.indexOf("body:has(.atum-shell) :is([data-slot='dropdown-menu-item'], [data-slot='context-menu-item']")
     )
 
-    // Menu rows take T3's outline-none: the highlight fill is the focus cue, so a hovered row
-    // (Radix focuses it as the tab stop) never wears the shell's 3px keyboard ring around its fill.
+    // Menu rows omit the 3px ring in standard themes (highlight fill + subtle inset edge carry the cue
+    // without a thick ring on hover), and restore the Kit focus outline under forced-colors and
+    // prefers-contrast: more so keyboard focus stays unmistakable everywhere.
     expect(styles).toMatch(
       /body:has\(\.atum-shell\) :is\(\[data-slot='dropdown-menu-item'\][^{]*\):focus-visible \{\n {2}outline: none;/u
+    )
+    expect(styles).toMatch(
+      /@media \(forced-colors: active\), \(prefers-contrast: more\) \{\n {2}body:has\(\.atum-shell\) :is\(\[data-slot='dropdown-menu-item'[^{]*\):is\(:focus-visible, \[data-highlighted\]\) \{\n {4}outline: 2px solid var\(--ak-focus\);/u
     )
   })
 })
