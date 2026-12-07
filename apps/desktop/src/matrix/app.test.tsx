@@ -788,6 +788,8 @@ describe('Team Space threads', () => {
     fireEvent.change(restoredComposer, { target: { value: '' } })
     const file = new File(['brief'], 'brief.txt', { type: 'text/plain' })
     Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode('brief').buffer })
+    // The thread's box carries the same "+" as every other composer (REQ-COMPOSER-UNIFIED-PLUS-01).
+    expect(within(panel).getByRole('button', { name: 'More actions' }).hasAttribute('data-attach-closed')).toBe(false)
     fireEvent.change(within(panel).getByLabelText('Attach file (up to 20 MB)'), { target: { files: [file] } })
     fireEvent.click(within(panel).getByRole('button', { name: 'Send' }))
     await waitFor(() =>
@@ -1595,7 +1597,7 @@ describe('isolated Matrix composition', () => {
       expect(await screen.findByText('Earlier on Moon web')).toBeTruthy()
       expect(screen.getByText(/Moon web ·/)).toBeTruthy()
       expect(history).toHaveBeenCalledWith(app.app_id, null)
-      const plus = screen.getByRole('button', { name: 'App actions' })
+      const plus = screen.getByRole('button', { name: 'More actions' })
       // jsdom delivers events to a disabled button; a browser does not. The attribute is the truth:
       // the bot is this chat's implicit recipient, and that must not grey out the "+" that opens its screens.
       expect(plus.hasAttribute('disabled')).toBe(false)
@@ -1605,8 +1607,12 @@ describe('isolated Matrix composition', () => {
         pointerType: 'mouse'
       })
       expect(await screen.findByRole('menuitem', { name: 'Readings' })).toBeTruthy()
-      // A message to an app is text only: no Attach in its menu.
-      expect(screen.queryByRole('menuitem', { name: /attach/i })).toBeNull()
+      // A message to an app is text only: Files stays in the one "+" greyed, with the reason, and no picker runs.
+      const files = screen.getByRole('menuitem', { name: 'Files' })
+      expect(files.getAttribute('aria-disabled')).toBe('true')
+      expect(window.document.getElementById(files.getAttribute('aria-describedby')!)?.textContent)
+        .toBe('Moon can only read text messages for now.')
+      expect((screen.getByLabelText('Attach file (up to 20 MB)') as HTMLInputElement).disabled).toBe(true)
       fireEvent.click(await screen.findByRole('menuitem', { name: 'Readings' }))
       await waitFor(() => expect(appView.open).toHaveBeenCalledWith({ app: 'moon', panelNavigation: true, route_id: 'readings' }))
       expect(f.view.container.querySelector('[data-atum-app-view-route="readings"]')).toBeTruthy()
@@ -2417,7 +2423,7 @@ describe('isolated Matrix composition', () => {
     expect(screen.queryByText('continue')).toBeNull()
     expect(f.view.container.querySelector('[data-app-bot-setup]')).toBeNull()
 
-    fireEvent.pointerDown(await screen.findByRole('button', { name: 'App actions' }), {
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'More actions' }), {
       button: 0,
       ctrlKey: false,
       pointerType: 'mouse'
@@ -10607,6 +10613,207 @@ describe('isolated Matrix composition', () => {
     )
     expect((screen.getByRole('button', { name: 'Continue with Google' }) as HTMLButtonElement).disabled).toBe(false)
   })
+
+  // REQ-COMPOSER-UNIFIED-PLUS-01 (owner 2026-12-07): one "+" in every chat's box, never a paperclip, each chat
+  // composing what it holds. Files stay greyed with the reason wherever this chat takes none.
+  describe('one plus in every chat composer', () => {
+    function composerPlus() {
+      const composer = screen.getByRole('textbox', { name: COMPOSER })
+      const root = composer.closest<HTMLElement>('[data-slot="composer-root"]')!
+
+      return within(root).getByRole('button', { name: 'More actions' })
+    }
+
+    async function openPlus() {
+      const trigger = await waitFor(() => composerPlus())
+      fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+      fireEvent.click(trigger)
+
+      return screen.findByRole('menu')
+    }
+
+    // The old paperclip was a button named for attaching; the "+" draws Phosphor's plus path.
+    function expectPlusNotPaperclip() {
+      expect(screen.queryByRole('button', { name: 'Attach file (up to 20 MB)' })).toBeNull()
+      expect(composerPlus().querySelector('svg path')?.getAttribute('d')).toMatch(/^M222,128/)
+    }
+
+    const items = (menu: HTMLElement) => within(menu).getAllByRole('menuitem').map(item => item.textContent)
+
+    it('draws it in the assistant’s chat, with the attach entries and the picker behind Files', async () => {
+      const { emit } = fixture()
+      emit(controlsState)
+      await screen.findByRole('textbox', { name: COMPOSER })
+      expectPlusNotPaperclip()
+
+      const menu = await openPlus()
+      expect(items(menu)).toEqual(['Photos and videos', 'Files'])
+      const picker = screen.getByLabelText('Attach file (up to 20 MB)') as HTMLInputElement
+      const click = vi.spyOn(picker, 'click').mockImplementation(() => {})
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Files' }))
+      await waitFor(() => expect(click).toHaveBeenCalledOnce())
+      expect(picker.disabled).toBe(false)
+    })
+
+    it.each([
+      ['a person’s chat', {
+        id: '!friend:test', name: 'Lan', membership: 'join', encrypted: true, direct: true,
+        participants: [{ userId: '@owner:test', membership: 'join' }, { userId: '@lan:test', membership: 'join' }]
+      }],
+      ['a group', {
+        id: '!group:test', name: 'Weekend', membership: 'join', encrypted: true,
+        participants: [
+          { userId: '@owner:test', membership: 'join' },
+          { userId: '@lan:test', membership: 'join' },
+          { userId: '@binh:test', membership: 'join' }
+        ]
+      }]
+    ] satisfies [string, MatrixRoom][])('draws it in %s, with attach, polls and places', async (_, room) => {
+      const { emit } = fixture()
+      emit({ ...controlsState, canSend: true, roomId: room.id, rooms: [controlsState.rooms[0]!, room], messages: [] })
+      await screen.findByRole('textbox', { name: COMPOSER })
+      expectPlusNotPaperclip()
+
+      const menu = await openPlus()
+      expect(items(menu)).toEqual(['Photos and videos', 'Files', 'Create poll', 'Share a place'])
+      expect(menu.querySelector('[data-composer-plus-attach-closed]')).toBeNull()
+    })
+
+    it('draws it in a Team Space channel that takes no files yet, Files greyed with the channel’s reason', async () => {
+      const companies = companyWorkspaceWithChannel('!launch:test')
+      const { emit } = fixture(undefined, 'en', workplacePages(), undefined, undefined, companies)
+      emit({
+        ...controlsState,
+        canSend: true,
+        companyWorkspaceEnabled: true,
+        roomId: '!launch:test',
+        rooms: [controlsState.rooms[0]!, {
+          id: '!launch:test',
+          name: 'launch',
+          membership: 'join',
+          encrypted: false,
+          roomType: MATRIX_COMPANY_CHANNEL_TYPE,
+          companyChannel: { companyId: 'company-a', channelId: '00000000-0000-4000-8000-676a3a34ff0f' }
+        }],
+        messages: []
+      })
+      await screen.findByRole('textbox', { name: COMPOSER })
+      await waitFor(() => expect(composerPlus().hasAttribute('disabled')).toBe(false))
+      expect(composerPlus().hasAttribute('data-attach-closed')).toBe(true)
+      expectPlusNotPaperclip()
+
+      const menu = await openPlus()
+      const files = within(menu).getByRole('menuitem', { name: 'Files' })
+      expect(files.getAttribute('aria-disabled')).toBe('true')
+      expect(window.document.getElementById(files.getAttribute('aria-describedby')!)?.textContent)
+        .toBe('Files aren’t available in this channel yet.')
+      expect((screen.getByLabelText('Attach file (up to 20 MB)') as HTMLInputElement).disabled).toBe(true)
+      expect((screen.getByLabelText('Photos and videos') as HTMLInputElement).disabled).toBe(true)
+    })
+
+    it('draws it in an app’s Bot API chat that declares no screens (Skinexa): Files greyed, text-only reason', async () => {
+      const f = fixture()
+      await screen.findByRole('button', { name: 'Continue with Google' })
+
+      const skinexa: AppDescriptor = {
+        app: 'skinexa',
+        app_id: '00000000-0000-4000-8000-5a1e0e4a0001',
+        app_version_id: '00000000-0000-4000-8000-5a1e0e4a0002',
+        name: { en: 'Skinexa' },
+        subtitle: null,
+        description: null,
+        icon: null,
+        accent: null,
+        affiliation: 'first_party',
+        verified: true,
+        verification: 'official',
+        availability: 'available',
+        roster_default: true,
+        roster_order: 0,
+        supported_modes: [],
+        matrix_room_context: 'addressed_only',
+        has_surface: false,
+        link: { mode: 'external_account', state: 'never_linked' },
+        bot: {
+          v: 1,
+          user_id: '@app-skinexa:atumplatform.com',
+          handle: 'skinexa_bot',
+          display_name: 'Skinexa',
+          avatar: { url: 'data:image/png;base64,cG9ydHJhaXQ=', sha256: 'a'.repeat(64) },
+          device_generation: 1,
+          device: { device_id: 'SKINEXA_1', ed25519: 'a'.repeat(43), curve25519: 'b'.repeat(43) },
+          state: 'active',
+          groups: false,
+          consent: 'accepted',
+          disclosure_version: 1,
+          open_route_id: 'chat',
+          open_shared_memory: false,
+          purchase_route_id: 'chat',
+          transport_mode: 'bot_api'
+        }
+      }
+
+      const menu = vi.fn(async () => ({ app: skinexa, routes: [], actions: [] }) as MatrixAppMenu)
+      f.bridge.apps = {
+        menu,
+        send: vi.fn(),
+        onReturn: () => () => {},
+        view: {
+          open: vi.fn(async () => ({ viewId: 'native-skinexa' })),
+          close: vi.fn(async () => ({ ok: true as const })),
+          setVisibility: vi.fn(async () => ({ ok: true as const })),
+          setBounds: vi.fn(async () => ({ ok: true as const })),
+          focus: vi.fn(async () => ({ ok: true as const })),
+          reload: vi.fn(async () => ({ ok: true as const })),
+          onState: () => () => {}
+        }
+      } as unknown as MatrixUiBridge['apps']
+
+      const room: MatrixRoom = {
+        id: '!skinexa:test',
+        name: 'Skinexa',
+        membership: 'join',
+        encrypted: false,
+        direct: true,
+        participants: [
+          { userId: '@owner:test', membership: 'join' },
+          { userId: skinexa.bot!.user_id, membership: 'join' }
+        ]
+      }
+
+      f.emit({
+        ...signedOut,
+        state: 'ready',
+        identity: { userId: '@owner:test', deviceId: 'OWNER' },
+        apps: { state: 'ready', apps: [skinexa], connections: {} },
+        rooms: [room],
+        roomId: room.id,
+        members: [
+          { userId: '@owner:test', name: 'Owner', membership: 'join', canRemove: false },
+          { userId: skinexa.bot!.user_id, name: 'Skinexa', membership: 'join', canRemove: false }
+        ],
+        messages: [],
+        typing: []
+      })
+
+      await screen.findByRole('textbox', { name: COMPOSER })
+      await waitFor(() => expect(menu).toHaveBeenCalled())
+      expectPlusNotPaperclip()
+      // The bot is this chat's implicit recipient: that greys Files, never the "+".
+      expect(composerPlus().hasAttribute('disabled')).toBe(false)
+
+      const opened = await openPlus()
+      expect(items(opened)).toEqual(['Files'])
+      const files = within(opened).getByRole('menuitem', { name: 'Files' })
+      expect(files.getAttribute('aria-disabled')).toBe('true')
+      expect(window.document.getElementById(files.getAttribute('aria-describedby')!)?.textContent)
+        .toBe('Skinexa can only read text messages for now.')
+      // No upload can reach the app: both pickers are off.
+      expect((screen.getByLabelText('Attach file (up to 20 MB)') as HTMLInputElement).disabled).toBe(true)
+      expect((screen.getByLabelText('Photos and videos') as HTMLInputElement).disabled).toBe(true)
+    })
+  })
 })
 
 describe('first-launch assistant setup', () => {
@@ -11268,7 +11475,7 @@ describe('the local assistant path (plan 2026-09-26-reliable-local-first-chat)',
     await openChat()
     const composer = await screen.findByRole('textbox', { name: COMPOSER })
     const root = composer.closest<HTMLElement>('[data-slot="composer-root"]')!
-    const trigger = within(root).getByRole('button', { name: 'Add' })
+    const trigger = within(root).getByRole('button', { name: 'More actions' })
 
     // The two attach entries are both the ordinary picker: images, and everything else.
     expect((within(root).getByLabelText('Photos and videos') as HTMLInputElement).accept).toBe('image/*,video/*')

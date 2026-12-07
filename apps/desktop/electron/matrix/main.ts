@@ -19710,7 +19710,25 @@ async function start() {
             })
           }
         },
-        onError: code => console.warn(`[Matrix] model_bootstrap_failed code=${code}`)
+        onError: (code, detail) =>
+          console.warn(`[Matrix] model_bootstrap_failed code=${code}${detail ? ` issues=${detail}` : ''}`),
+        onFallback: async (principal, meta) => {
+          if (!meta.isCurrent()) {
+            return
+          }
+
+          const needOffer = meta.force || !cloudModelChoices?.view(principal)
+          const needDestinations = meta.force || !modelDestinations?.snapshot(principal)
+
+          if (!needOffer && !needDestinations) {
+            return
+          }
+
+          await Promise.all([
+            needOffer ? cloudModelChoices?.reload(principal) : undefined,
+            needDestinations ? modelDestinations?.read(principal) : undefined
+          ])
+        }
       })
     : undefined
 
