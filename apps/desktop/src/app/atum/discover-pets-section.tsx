@@ -24,7 +24,12 @@ import {
 } from '@/store/pet-gallery'
 import { $gatewayState } from '@/store/session'
 
-import { needsPetAcquisition, WorkPetAcquireDialog } from './adopt-pet-dialog'
+import {
+  acquireWorkPetOffer,
+  needsFreePetAcquisition,
+  needsPetAcquisition,
+  WorkPetAcquireDialog
+} from './adopt-pet-dialog'
 import { PriceTag } from './price-tag'
 import { useOpenStorefront } from './use-open-storefront'
 
@@ -52,7 +57,7 @@ export function DiscoverPetsSection({ onOpenStore }: DiscoverPetsSectionProps) {
   const petInfo = useStore($petInfo)
   const accountId = useStore($atumAccountScopeId)
   const [activeWorkSlug, setActiveWorkSlug] = useState<string | null>(null)
-  const [acquiring, setAcquiring] = useState<StorePetRow | null>(null)
+  const [acquiring, setAcquiring] = useState<{ pet: StorePetRow; offer?: StorePetRow['storeOffer'] } | null>(null)
 
   useEffect(() => {
     if (gatewayState === 'open') {
@@ -129,16 +134,32 @@ export function DiscoverPetsSection({ onOpenStore }: DiscoverPetsSectionProps) {
           event.stopPropagation()
 
           if (needsPetAcquisition(pet)) {
-            setAcquiring(pet)
+            setAcquiring({ pet })
 
             return
           }
 
-          void adoptWorkPet(requestGateway, pet.slug, copy.adoptFailed).then(ok => {
+          void (async () => {
+            if (needsFreePetAcquisition(pet) && pet.storeOffer) {
+              const outcome = await acquireWorkPetOffer(pet, pet.storeOffer, accountId)
+
+              if (outcome.kind === 'offer_changed') {
+                setAcquiring({ pet, offer: outcome.offer })
+
+                return
+              }
+
+              if (outcome.kind !== 'completed' && outcome.kind !== 'already_owned') {
+                return
+              }
+            }
+
+            const ok = await adoptWorkPet(requestGateway, pet.slug, copy.adoptFailed)
+
             if (ok) {
               setActiveWorkSlug(pet.slug)
             }
-          })
+          })()
         }}
         type="button"
       >
@@ -192,9 +213,10 @@ export function DiscoverPetsSection({ onOpenStore }: DiscoverPetsSectionProps) {
       </button>
 
       <WorkPetAcquireDialog
+        initialOffer={acquiring?.offer ?? null}
         onAdopted={pet => setActiveWorkSlug(pet.slug)}
         onOpenChange={open => { if (!open) {setAcquiring(null)} }}
-        pet={acquiring}
+        pet={acquiring?.pet ?? null}
       />
     </div>
   )

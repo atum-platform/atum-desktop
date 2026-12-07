@@ -263,6 +263,102 @@ describe('the pet-generate store on the spec path', () => {
     }
   })
 
+  it('P1-7: adoptHatched binds a name-derived slug ("pepper", NOT a UUID) through Work bridge with zero pet.select calls', async () => {
+    const owner = '00000000-0000-4000-8000-a00000000001'
+    const pepperId = '00000000-0000-4000-8000-a00000000077'
+    const originalMatrix = window.atumMatrix
+    const readPet = vi.fn(async () => ({
+      freshness: 'current' as const,
+      roaming: true,
+      selection: {
+        owner,
+        revision: 6,
+        pet: { ref: { kind: 'bundled' as const, slug: 'gigi' as const }, enabled: true, scale: 1 },
+        provenance: 'explicit' as const,
+        access: 'owned' as const,
+        visitEndsAt: null,
+        serverTime: '2026-12-07T00:00:00Z'
+      }
+    }))
+    const readPetCatalog = vi.fn(async () => ({
+      owner,
+      serverTime: '2026-12-07T00:00:00Z',
+      items: [],
+      personal: [
+        {
+          pet_id: pepperId,
+          revision: 1,
+          display_name: 'Pepper',
+          description: 'Spicy voxel pup',
+          content_sha256: 'b'.repeat(64),
+          byte_size: 1024,
+          updated_at: '2026-12-07T00:00:00Z',
+          deleted_at: null
+        }
+      ],
+      visit: { state: 'owned' as const, startedAt: null, endsAt: null },
+      hatch: { offer: null, creditEntitlementId: null, roundsLeft: 2 }
+    }))
+    const writePet = vi.fn(async () => ({
+      freshness: 'current' as const,
+      roaming: true,
+      sprite: { enabled: true, slug: pepperId, displayName: 'Pepper', spritesheetBase64: 'AA==', scale: 1 },
+      selection: {
+        owner,
+        revision: 7,
+        pet: { ref: { kind: 'personal' as const, pet_id: pepperId }, enabled: true, scale: 1 },
+        provenance: 'explicit' as const,
+        access: 'owned' as const,
+        visitEndsAt: null,
+        serverTime: '2026-12-07T00:00:01Z'
+      }
+    }))
+
+    try {
+      window.atumMatrix = {
+        ...(originalMatrix ?? {}),
+        work: { readPet, readPetCatalog, writePet }
+      } as unknown as typeof window.atumMatrix
+      store.$petGenPreview.set({ enabled: true, slug: 'pepper', displayName: 'Pepper', spritesheetBase64: 'AA==' })
+      store.$petGenStatus.set('preview')
+
+      const request = vi.fn(async () => ({ ok: true }))
+      const outcome = await store.adoptHatched(request as never, 'Pepper')
+
+      expect(outcome).toEqual({ ok: true, slug: 'pepper', displayName: 'Pepper' })
+      expect(writePet).toHaveBeenCalledWith(6, {
+        ref: { kind: 'personal', pet_id: pepperId },
+        enabled: true,
+        scale: 1
+      })
+      expect(request).not.toHaveBeenCalledWith('pet.select', expect.anything())
+
+      // Even without a personal catalog match, a name-derived slug still routes to Work (petdex ref) and NEVER calls pet.select.
+      writePet.mockClear()
+      readPetCatalog.mockResolvedValueOnce({
+        owner,
+        serverTime: '2026-12-07T00:00:00Z',
+        items: [],
+        personal: [],
+        visit: { state: 'owned' as const, startedAt: null, endsAt: null },
+        hatch: { offer: null, creditEntitlementId: null, roundsLeft: 2 }
+      })
+      store.$petGenPreview.set({ enabled: true, slug: 'pepper', displayName: 'Pepper', spritesheetBase64: 'AA==' })
+      store.$petGenStatus.set('preview')
+
+      const secondOutcome = await store.adoptHatched(request as never, 'Pepper')
+      expect(secondOutcome).toEqual({ ok: true, slug: 'pepper', displayName: 'Pepper' })
+      expect(writePet).toHaveBeenCalledWith(6, {
+        ref: { kind: 'petdex', slug: 'pepper' },
+        enabled: true,
+        scale: 1
+      })
+      expect(request).not.toHaveBeenCalledWith('pet.select', expect.anything())
+    } finally {
+      window.atumMatrix = originalMatrix
+    }
+  })
+
   it('P1-7: adoptHatched falls back to legacy pet.select when Matrix Work bridge is absent', async () => {
     const originalMatrix = window.atumMatrix
 

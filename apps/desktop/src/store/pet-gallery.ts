@@ -426,58 +426,105 @@ export function adoptPet(request: GatewayRequest, slug: string, fallback: string
 }
 
 const PERSONAL_PET_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
+const VALID_PET_SLUG = /^[a-z0-9][a-z0-9._-]{0,79}$/u
+
+function normalizePetSlug(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '-')
+    .replace(/^-+|-+$/gu, '')
+}
 
 /**
  * Adopt a pet directly as the owner-level Work pet (`/api/matrix/v1/work/pet`).
- * Falls back to legacy `adoptPet` when the Matrix Work pet bridge is absent.
+ * Supports bundled slugs, personal pet UUIDs, name-derived generated slugs (matching
+ * personal pets from the Work catalog or passing through as a `petdex` slug), and NEVER
+ * silently falls through to legacy `pet.select` when the Matrix Work bridge is present.
+ * Falls back to legacy `adoptPet` ONLY when the Matrix Work pet bridge is absent.
  */
 export async function adoptWorkPet(
   request: GatewayRequest,
   slug: string,
-  fallback: string
+  fallback: string,
+  displayName?: string
 ): Promise<boolean> {
   const work = typeof window !== 'undefined' ? window.atumMatrix?.work : undefined
 
   if (work?.readPet && work?.writePet) {
-    const ref = MATRIX_BUNDLED_PETS.includes(slug as (typeof MATRIX_BUNDLED_PETS)[number])
-      ? ({ kind: 'bundled' as const, slug: slug as (typeof MATRIX_BUNDLED_PETS)[number] })
-      : PERSONAL_PET_UUID.test(slug)
-        ? ({ kind: 'personal' as const, pet_id: slug })
-        : null
+    $petBusy.set(slug)
+    $petGalleryError.set(null)
 
-    if (ref) {
-      $petBusy.set(slug)
-      $petGalleryError.set(null)
+    try {
+      const current = await work.readPet()
 
-      try {
-        const current = await work.readPet()
-
-        if (current.freshness !== 'current') {
-          throw new Error(fallback)
-        }
-
-        const scale = current.selection.pet?.scale ?? MATRIX_PET_DEFAULT_SCALE
-        const updated = await work.writePet(current.selection.revision, { ref, enabled: true, scale })
-
-        patchGallery(g => ({
-          ...g,
-          enabled: true,
-          active: slug,
-          pets: g.pets.map(p => (p.slug === slug ? { ...p, installed: true } : p))
-        }))
-
-        if (updated.sprite) {
-          setPetInfo(updated.sprite)
-        }
-
-        return true
-      } catch (error) {
-        $petGalleryError.set(error instanceof Error ? error.message : fallback)
-
-        return false
-      } finally {
-        $petBusy.set(null)
+      if (current.freshness !== 'current') {
+        throw new Error(fallback)
       }
+
+      let ref:
+        | { kind: 'bundled'; slug: (typeof MATRIX_BUNDLED_PETS)[number] }
+        | { kind: 'personal'; pet_id: string }
+        | { kind: 'petdex'; slug: string }
+        | null = null
+
+      if (MATRIX_BUNDLED_PETS.includes(slug as (typeof MATRIX_BUNDLED_PETS)[number])) {
+        ref = { kind: 'bundled', slug: slug as (typeof MATRIX_BUNDLED_PETS)[number] }
+      } else if (PERSONAL_PET_UUID.test(slug)) {
+        ref = { kind: 'personal', pet_id: slug }
+      } else {
+        const personal =
+          current.catalog?.personal ??
+          (await work.readPetCatalog?.().catch(() => undefined))?.personal ??
+          []
+        const normalizedSlug = normalizePetSlug(slug)
+        const normalizedName = displayName ? normalizePetSlug(displayName) : ''
+
+        const match = personal
+          .filter(pet => pet.deleted_at === null)
+          .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+          .find(pet => {
+            const candidate = normalizePetSlug(pet.display_name)
+
+            return (
+              pet.pet_id === slug ||
+              (normalizedSlug.length > 0 && candidate === normalizedSlug) ||
+              (normalizedName.length > 0 && candidate === normalizedName)
+            )
+          })
+
+        if (match) {
+          ref = { kind: 'personal', pet_id: match.pet_id }
+        } else if (VALID_PET_SLUG.test(slug)) {
+          ref = { kind: 'petdex', slug }
+        }
+      }
+
+      if (!ref) {
+        throw new Error(fallback)
+      }
+
+      const scale = current.selection.pet?.scale ?? MATRIX_PET_DEFAULT_SCALE
+      const updated = await work.writePet(current.selection.revision, { ref, enabled: true, scale })
+
+      patchGallery(g => ({
+        ...g,
+        enabled: true,
+        active: slug,
+        pets: g.pets.map(p => (p.slug === slug ? { ...p, installed: true } : p))
+      }))
+
+      if (updated.sprite) {
+        setPetInfo(updated.sprite)
+      }
+
+      return true
+    } catch (error) {
+      $petGalleryError.set(error instanceof Error ? error.message : fallback)
+
+      return false
+    } finally {
+      $petBusy.set(null)
     }
   }
 

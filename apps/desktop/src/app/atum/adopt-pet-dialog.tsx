@@ -14,6 +14,8 @@ import { recoverStorePurchase, runStorePurchase, type StorePurchaseOutcome } fro
 import { $petInfoByAgent, petInfoFor, petProfile } from '@/store/pet'
 import { adoptPetFor, adoptWorkPet, type StorePetRow } from '@/store/pet-gallery'
 
+import type { MatrixStoreResult } from '../../../shared/matrix-store'
+
 import { $atumAgents } from './agents'
 import { AtumAssistantAvatar } from './assistant-avatar'
 import { StoreOfferCard } from './store-offer-card'
@@ -328,21 +330,97 @@ export function AdoptPetDialog({
   )
 }
 
-/** Whether acquiring this pet requires Store entitlement confirmation before binding it to Work. */
+/** Whether acquiring this pet requires explicit paid offer confirmation before binding it to Work. */
 export function needsPetAcquisition(pet: StorePetRow): boolean {
-  return !pet.owned && Boolean(pet.storeItemId)
+  return !pet.owned && Boolean(pet.storeItemId) && Boolean(pet.storeOffer && pet.storeOffer.priceProtons > 0)
+}
+
+/** Whether this unowned catalog pet has a zero-price offer that should acquire + bind in one click. */
+export function needsFreePetAcquisition(pet: StorePetRow): boolean {
+  return !pet.owned && Boolean(pet.storeItemId) && Boolean(pet.storeOffer && pet.storeOffer.priceProtons === 0)
+}
+
+function matrixStoreResultToOutcome(result: MatrixStoreResult | { outcome: 'uncertain' }): StorePurchaseOutcome {
+  switch (result.outcome) {
+    case 'purchased':
+      return { kind: 'completed' }
+
+    case 'already_owned':
+      return { kind: 'already_owned' }
+
+    case 'offer_changed':
+      return {
+        kind: 'offer_changed',
+        offer: {
+          id: result.offer.id,
+          version: result.offer.version,
+          priceProtons: Math.round(result.offer.priceMicroProtons / 1_000_000)
+        }
+      }
+
+    case 'refused':
+      if (result.code === 'insufficient_protons') {
+        return { kind: 'insufficient_protons' }
+      }
+
+      if (
+        result.code === 'offer_unavailable' ||
+        result.code === 'feature_unavailable' ||
+        result.code === 'unauthenticated' ||
+        result.code === 'rate_limited'
+      ) {
+        return { kind: 'unavailable' }
+      }
+
+      return { kind: 'failed' }
+
+    case 'uncertain':
+      return { kind: 'uncertain' }
+  }
+}
+
+/**
+ * Acquires a Store pet offer through whichever host Store bridge is active:
+ * - Matrix Desktop (`window.atumMatrix.store.purchase`), preferred on Matrix builds
+ * - Legacy `hermesDesktop.store` (`runStorePurchase`) fallback
+ */
+export async function acquireWorkPetOffer(
+  pet: Pick<StorePetRow, 'storeItemId'>,
+  offer: AtumStoreOffer,
+  accountId: string | null
+): Promise<StorePurchaseOutcome> {
+  const matrixStore = typeof window !== 'undefined' ? window.atumMatrix?.store : undefined
+
+  if (matrixStore?.purchase) {
+    try {
+      const result = await matrixStore.purchase({ offerId: offer.id, offerVersion: offer.version })
+      void matrixStore.refresh?.().catch(() => {})
+
+      return matrixStoreResultToOutcome(result)
+    } catch {
+      return { kind: 'uncertain' }
+    }
+  }
+
+  if (!pet.storeItemId || !accountId) {
+    return { kind: 'unavailable' }
+  }
+
+  return runStorePurchase({ accountId, itemId: pet.storeItemId, kind: 'pet', offer })
 }
 
 /**
  * Owner-level Work pet acquisition dialog (no assistant chooser). Confirms the authoritative Store
- * offer, mints the entitlement via `runStorePurchase`, and binds the pet to Work via `adoptWorkPet`
- * only after ownership is confirmed.
+ * offer, mints the entitlement via `atumMatrix.store` (or legacy `runStorePurchase`), and binds the
+ * pet to Work via `adoptWorkPet` only after ownership is confirmed.
  */
 export function WorkPetAcquireDialog({
+  initialOffer,
   onAdopted,
   onOpenChange,
   pet
 }: {
+  initialOffer?: AtumStoreOffer | null
   onAdopted?: (pet: StorePetRow) => void
   onOpenChange: (open: boolean) => void
   pet: StorePetRow | null
@@ -363,13 +441,15 @@ export function WorkPetAcquireDialog({
     if (pet) {
       setBusy(false)
       setFailed(false)
-      setOverrideOffer(null)
+      setOverrideOffer(initialOffer ?? null)
       setPurchased(false)
       setPurchaseBusy(false)
-      setNotice(null)
+      setNotice(initialOffer ? 'changed' : null)
     }
-  }, [pet?.slug, pet])
+  }, [initialOffer, pet?.slug, pet])
 
+  const hasMatrixStore = Boolean(typeof window !== 'undefined' && window.atumMatrix?.store?.purchase)
+  const canBuy = hasMatrixStore || Boolean(accountId)
   const offer = overrideOffer ?? pet?.storeOffer ?? null
   const entitled = Boolean(pet?.owned || purchased)
   const availableProtons = storeView.catalog?.available_protons ?? null
@@ -433,21 +513,37 @@ export function WorkPetAcquireDialog({
   }
 
   const buy = async (targetOffer: AtumStoreOffer) => {
-    if (!pet?.storeItemId || !accountId || purchaseBusy || busy) {
+    if (!pet?.storeItemId || !canBuy || purchaseBusy || busy) {
       return
     }
 
     setPurchaseBusy(true)
     setNotice(null)
 
-    const outcome = await runStorePurchase({ accountId, itemId: pet.storeItemId, kind: 'pet', offer: targetOffer })
+    const outcome = await acquireWorkPetOffer(pet, targetOffer, accountId)
 
     setPurchaseBusy(false)
     settle(outcome)
   }
 
   const recover = async () => {
-    if (!pet?.storeItemId || !accountId || purchaseBusy || busy) {
+    if (!pet?.storeItemId || purchaseBusy || busy) {
+      return
+    }
+
+    const matrixStore = typeof window !== 'undefined' ? window.atumMatrix?.store : undefined
+
+    if (matrixStore?.refresh && offer) {
+      setPurchaseBusy(true)
+      setNotice(null)
+      const outcome = await acquireWorkPetOffer(pet, offer, accountId)
+      setPurchaseBusy(false)
+      settle(outcome)
+
+      return
+    }
+
+    if (!accountId) {
       return
     }
 
@@ -490,7 +586,7 @@ export function WorkPetAcquireDialog({
             availableProtons={availableProtons}
             busy={purchaseBusy || busy}
             description={offerDescription}
-            disabled={!accountId}
+            disabled={!canBuy}
             offer={offer}
             onBuy={() => void buy(offer)}
             title={pet?.displayName ?? ''}

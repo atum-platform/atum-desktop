@@ -729,13 +729,13 @@ export async function adoptHatched(request: GatewayRequest, name?: string): Prom
     const workBridge = typeof window !== 'undefined' ? window.atumMatrix?.work : undefined
 
     if (workBridge?.readPet && workBridge?.writePet) {
-      const bound = await adoptWorkPet(request, adoptSlug, 'Could not adopt the pet.')
+      const displayName = finalName || preview.displayName || adoptSlug
+      const bound = await adoptWorkPet(request, adoptSlug, 'Could not adopt the pet.', displayName)
 
       if (!bound) {
         throw new Error('adopt failed')
       }
 
-      const displayName = finalName || preview.displayName || adoptSlug
       resetPetGen()
 
       return { ok: true, slug: adoptSlug, displayName }
