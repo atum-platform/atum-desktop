@@ -12,6 +12,8 @@ import {
 } from '../../shared/matrix-awareness-controls'
 import type { MatrixAwarenessRoom } from '../../shared/matrix-awareness-controls'
 
+import { isCaptureRoom } from './capture-room'
+
 export type { AwarenessControl, AwarenessControlReference } from '../../shared/matrix-awareness-controls'
 
 declare module 'matrix-js-sdk' {
@@ -250,7 +252,7 @@ function eligible(client:MatrixClient,roomId:string):boolean {
   const room=client.getRoom(roomId)
   const encryption=room?.currentState.getStateEvents(EventType.RoomEncryption,'')
 
-  return !!room && room.getMyMembership() === 'join' &&
+  return !!room && room.getMyMembership() === 'join' && !isCaptureRoom(client, room) &&
     eligibleState(encryption ? (encryption.getContent().algorithm ?? null) : undefined,
       room.currentState.getStateEvents(EventType.RoomHistoryVisibility,'')?.getContent().history_visibility)
 }

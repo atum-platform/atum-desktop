@@ -4,6 +4,7 @@ import { MATRIX_COMPANY_CHANNEL_TYPE, MATRIX_COMPANY_CONVERSATION_TYPE } from '.
 import { MATRIX_COMPANY_PRIVATE_COS_STATE_EVENT } from '../../shared/matrix-company-private-cos'
 import type { MatrixRosterMessageHit, MatrixRosterMessagePage, MatrixRosterSearchScope } from '../../shared/matrix-roster-search'
 
+import { isCaptureRoom } from './capture-room'
 import { textMatchesChatSearch } from './chat-search-matches'
 import { searchSnippet } from './company-message-search'
 import { historyMessageText } from './history-message-text'
@@ -24,6 +25,7 @@ export function rosterSearchRoom(client: MatrixClient, id: string, personalOnly 
   const room = client.getRoom(id)
 
   if (!room || room.getMyMembership() !== 'join' || room.getType() === 'm.space' ||
+    isCaptureRoom(client, room) ||
     room.currentState.getStateEvents(MATRIX_COMPANY_PRIVATE_COS_STATE_EVENT).length ||
     (personalOnly && [MATRIX_COMPANY_CHANNEL_TYPE, MATRIX_COMPANY_CONVERSATION_TYPE].includes(room.getType() ?? ''))) {
     return undefined

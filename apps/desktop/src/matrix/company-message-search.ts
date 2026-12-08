@@ -17,6 +17,7 @@ import {
 } from '../../shared/matrix-company-search-query'
 import { MATRIX_NOTES_SELF_ROOM_TYPE } from '../../shared/matrix-notes-self'
 
+import { isCaptureRoom } from './capture-room'
 import { foldSearchChar, foldSearchQuery, textMatchesChatSearch } from './chat-search-matches'
 import { companyFileContext } from './company-files'
 import { historyMessageText } from './history-message-text'
@@ -102,8 +103,8 @@ function boundCompanyRoom(
     return null
   }
 
-  // Personal notes may be opened from a Team Space, but never become a company search source.
-  if (room.getType() === MATRIX_NOTES_SELF_ROOM_TYPE) {
+  // Personal notes and hidden capture rooms never become a company search source.
+  if (room.getType() === MATRIX_NOTES_SELF_ROOM_TYPE || isCaptureRoom(client, room)) {
     return null
   }
 
