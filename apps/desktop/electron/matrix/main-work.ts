@@ -61,6 +61,7 @@ import {
 } from '../work/surface/provider-config'
 import { createOwnerRelay, type WorkRelaySharedBootstrapResult } from '../work/surface/relay'
 
+import { matrixWindowVibrancy } from './window'
 import type { WorkDeliverables } from './work-deliverable'
 import { WorkDeliverableHost } from './work-deliverable-host'
 import { MatrixWorkLifecycle, type WorkAccount, workAccountFor, workOwnerFor } from './work-lifecycle'
@@ -1175,6 +1176,8 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
   const guestHost = createWorkGuestHost({
     contents: () => deps.ui()?.webContents,
     preload: deps.workPreload,
+    // The Matrix window's material (window.ts): Work's shell sheet tints over the same vibrancy.
+    shellMaterial: matrixWindowVibrancy() ?? 'opaque',
     sessionFromPartition: deps.sessionFromPartition,
     log: (phase, ms) => deps.log(`[atum-work] startup phase=${phase} ms=${ms} at=${Date.now()}`),
     onBlocked: (kind, origin) => deps.log(`[atum-work] view_blocked ${kind} ${origin}`)

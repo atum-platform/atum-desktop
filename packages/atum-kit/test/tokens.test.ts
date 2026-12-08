@@ -41,8 +41,9 @@ describe('generated tokens equal the approved Atum Kit 0.1 values', async () => 
   })
 
   it('declares no --ak-* token outside the generated blocks', () => {
+    // The approved file's shell section (--ak-shell-*) ships in dist/atum-shell.css; test/shell.test.ts holds it.
     const declared = [...stripComments(css).matchAll(/(--ak-[\w-]+)\s*:/g)].length
-    const approvedDeclared = [...stripComments(approved).matchAll(/(--ak-[\w-]+)\s*:/g)].length
+    const approvedDeclared = [...stripComments(approved).matchAll(/(--ak-(?!shell-)[\w-]+)\s*:/g)].length
     expect(declared).toBe(approvedDeclared)
   })
 
