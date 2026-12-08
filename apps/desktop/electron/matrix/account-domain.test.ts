@@ -1705,14 +1705,58 @@ describe('domain credentials within the main-owned account', () => {
     response.resolve(new Response('{}', { headers: { 'Content-Type': 'application/json' } }))
     await expect(pending).rejects.toThrow('matrix_invocation_cancelled')
   })
-  it('never launches a legacy mac_domain interactive browser flow when a legacy record has no domain grant', async () => {
-    const { account, open } = fixture(false)
+  it('keeps background reads fail-closed without a domain grant and recovers via interactive Connect without disturbing the live Matrix device', async () => {
+    const { account, open, read } = fixture(false)
     await expect(account.readDomain(false)).rejects.toThrow('matrix_domain_connection_required')
-    await expect(account.readDomain(true)).rejects.toThrow('matrix_domain_connection_required')
     await expect(account.invocation({ operation: 'recover' })).rejects.toThrow('matrix_domain_connection_required')
     expect(open).not.toHaveBeenCalled()
     expect(authorizeNative).not.toHaveBeenCalled()
     expect(readDomainIdentity).not.toHaveBeenCalled()
+
+    // Another subject's browser session is rejected and revoked without touching Matrix.
+    vi.mocked(authorizeNative).mockImplementationOnce(async options => {
+      const foreign = { ...grant, subject: 'bob' }
+      const completed = Promise.resolve().then(async () => {
+        try {
+          const prepared = await options.prepare(foreign)
+          options.commit(prepared)
+
+          return prepared
+        } catch {
+          await options.discard(foreign)
+          throw new Error('matrix_login_failed')
+        }
+      })
+      void completed.catch(() => {})
+
+      return { authorizationUrl: 'https://id.test/authorize?client=domain', completed, cancel: vi.fn() }
+    })
+    await expect(account.readDomain(true)).rejects.toThrow('matrix_login_failed')
+    expect(read().domain).toBeUndefined()
+    expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-access', expect.anything())
+
+    // Same-subject Connect restores domain access while preserving the live Matrix device and token.
+    vi.mocked(authorizeNative).mockImplementationOnce(async options => {
+      const completed = options.prepare(grant).then(prepared => {
+        options.commit(prepared)
+
+        return prepared
+      })
+
+      return { authorizationUrl: 'https://id.test/authorize?client=domain', completed, cancel: vi.fn() }
+    })
+    expect(await account.readDomain(true)).toEqual(identity)
+    expect(authorizeNative).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        config: { clientId: 'domain' },
+        scope: 'openid',
+        port: 21884,
+        callbackPath: '/callback'
+      })
+    )
+    expect(read().domain.accessToken).toBe('domain-access')
+    expect(account.sdkConfiguration().accessToken).toBe('matrix-access')
+    expect(account.identity()).toEqual({ userId: '@alice:test', deviceId: 'A' })
   })
   it('restores domain access from the vault without reopening the browser', async () => {
     const { store, open } = fixture()
@@ -1952,13 +1996,48 @@ describe('domain credentials within the main-owned account', () => {
       })
     )
     await expect(account.readDomain()).rejects.toThrow('matrix_domain_signed_out')
-    // Neither background nor interactive readDomain launches a legacy mac_domain OAuth hop.
+    // Background reads fail closed without opening a browser.
     await expect(account.readDomain(false)).rejects.toThrow('matrix_domain_connection_required')
-    await expect(account.readDomain(true)).rejects.toThrow('matrix_domain_connection_required')
     expect(oidc.refreshTokenGrant).toHaveBeenCalledTimes(1)
     expect(readDomainIdentity).toHaveBeenCalledTimes(1)
     expect(authorizeNative).not.toHaveBeenCalled()
     expect(account.identity()?.userId).toBe('@alice:test')
+  })
+  it('recovers a revoked legacy domain grant on an upgraded combinedConfig install via interactive Connect, revoking the stale grant', async () => {
+    const log = vi.fn()
+    const returned = vi.fn()
+    const f = fixture()
+    const account = new MatrixAccount(combinedConfig, f.store, f.open, f.clearLocalHermes, f.clearAppDevice, log, { returned })
+    vi.mocked(readDomainIdentity).mockResolvedValueOnce(null)
+    vi.mocked(oidc.refreshTokenGrant).mockRejectedValueOnce(
+      new oidc.ResponseBodyError('invalid_grant', { cause: { error: 'invalid_grant' }, response: new Response('', { status: 400 }) })
+    )
+    await expect(account.readDomain(false)).rejects.toThrow('matrix_domain_signed_out')
+    expect(account.appScope()).toBeNull()
+    expect(account.identity()).toEqual({ userId: '@alice:test', deviceId: 'A' })
+
+    vi.mocked(authorizeNative).mockImplementationOnce(async options => {
+      const replacement = { ...grant, accessToken: 'domain-reconnected', refreshToken: 'domain-reconnected-refresh' }
+      options.onCallback?.()
+      const completed = options.prepare(replacement).then(prepared => {
+        options.commit(prepared)
+
+        return prepared
+      })
+
+      return { authorizationUrl: 'https://id.test/authorize?client=domain', completed, cancel: vi.fn() }
+    })
+
+    expect(await account.readDomain(true)).toEqual(identity)
+    expect(f.open).toHaveBeenCalledTimes(1)
+    expect(returned).toHaveBeenCalledTimes(1)
+    expect(f.read().deviceId).toBe('A')
+    expect(f.read().accessToken).toBe('matrix-access')
+    expect(f.read().domain).toMatchObject({ accessToken: 'domain-reconnected', refreshToken: 'domain-reconnected-refresh' })
+    expect(f.read().domain.sessionId).not.toBe('domain-session')
+    expect(await account.readDomain(false)).toEqual(identity)
+    expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: 'domain' }, 'domain-refresh', expect.anything())
+    expect(log).toHaveBeenCalledWith({ event: 'grant_revoked', client: 'domain', reason: 'session_replaced' })
   })
   it('after the platform refused a fresh Atum account token, waits five minutes before rotating on a refusal again', async () => {
     vi.useFakeTimers()
@@ -2982,6 +3061,127 @@ describe('single-grant combined OAuth sign-in (M-A4)', () => {
     expect(order).toContain(`revoke:${COMBINED_CLIENT_ID}:combined-refresh`)
     expect(order).toContain(`revoke:${COMBINED_CLIENT_ID}:combined-access`)
     expect(order.some(entry => entry.includes('revoke:domain:'))).toBe(false)
+  })
+
+  it('retains an in-flight combined refresh across sign-out so participant DELETE uses the rotated token and sign-out then revokes it', async () => {
+    const { account, store } = signInFixture()
+    await expect(account.signIn()).resolves.toEqual({ domain: true })
+    await account.enrollHermes(false)
+
+    const rotation = deferred<never>()
+    vi.mocked(oidc.refreshTokenGrant).mockReturnValueOnce(rotation.promise)
+    const inFlightRefresh = account.refresh(account.sdkConfiguration().refreshToken)
+    await vi.waitFor(() => expect(oidc.refreshTokenGrant).toHaveBeenCalledTimes(1))
+
+    const order: string[] = []
+    vi.mocked(requestEnrollment).mockImplementationOnce(async (_resource, grantUsed, _executorId, method) => {
+      order.push(`${method}:${grantUsed.accessToken}`)
+
+      return null
+    })
+    vi.mocked(oidc.tokenRevocation).mockImplementation(async (cfg, token) => {
+      order.push(`revoke:${(cfg as unknown as { clientId: string }).clientId}:${token}`)
+    })
+
+    const signingOut = account.signOut()
+    await vi.waitFor(() => expect(account.signOutPending()).toBe(true))
+    rotation.resolve({
+      access_token: 'combined-rotated',
+      refresh_token: 'combined-rotated-refresh',
+      expires_in: 3600
+    } as never)
+
+    await expect(inFlightRefresh).resolves.toEqual({ ok: false, reauthenticate: true, cause: 'signed_out' })
+    await signingOut
+    expect(order[0]).toBe('DELETE:combined-rotated')
+    expect(order).toContain(`revoke:${COMBINED_CLIENT_ID}:combined-rotated-refresh`)
+    expect(order).toContain(`revoke:${COMBINED_CLIENT_ID}:combined-rotated`)
+    expect(store.getItem('matrix-account')).toBeNull()
+  })
+
+  it('completes sign-out of an already-ended combined session with enrollments via durable orphan recording instead of trapping in signingOut', async () => {
+    const { account, store, read, open } = signInFixture()
+    await expect(account.signIn()).resolves.toEqual({ domain: true })
+    await account.enrollHermes(false)
+    const executorId = read().enrollment.executorId
+    store.setItem('matrix-account', JSON.stringify({ ...read(), expiresAt: 1 }))
+    vi.mocked(oidc.refreshTokenGrant).mockRejectedValueOnce(
+      new oidc.ResponseBodyError('invalid_grant', { cause: { error: 'invalid_grant' }, response: new Response('', { status: 400 }) })
+    )
+    await expect(account.readDomain(false)).rejects.toThrow('matrix_domain_signed_out')
+
+    // Simulate an app restart so in-memory domainRevoked is false and only persisted sessionEnded marks the grant dead.
+    const restarted = new MatrixAccount(combinedConfig, store, open, vi.fn(async () => {}), vi.fn(async () => {}))
+    expect(restarted.sessionEnded()).toMatchObject({ cause: 'refresh_rejected:invalid_grant' })
+    await restarted.signOut()
+
+    expect(restarted.signOutPending()).toBe(false)
+    expect(store.getItem('matrix-account')).toBeNull()
+    expect(restarted.hasOrphanedEnrollments()).toBe(true)
+    expect(JSON.parse(store.getItem('matrix-orphaned-enrollments')!)).toEqual([
+      expect.objectContaining({ executorId, reason: 'domain_authority_lost' })
+    ])
+  })
+
+  it('keeps sign-out retryable on transient participant DELETE failures for a live combined session without orphaning', async () => {
+    const { account } = signInFixture()
+    await expect(account.signIn()).resolves.toEqual({ domain: true })
+    await account.enrollHermes(false)
+
+    vi.mocked(requestEnrollment).mockRejectedValueOnce(new Error('matrix_enrollment_unavailable'))
+    await expect(account.signOut()).rejects.toThrow('matrix_enrollment_unavailable')
+    expect(account.signOutPending()).toBe(true)
+    expect(account.hasOrphanedEnrollments()).toBe(false)
+    expect(oidc.tokenRevocation).not.toHaveBeenCalled()
+
+    // Retrying once the platform recovers deletes the enrollment and revokes the combined grant cleanly.
+    vi.mocked(requestEnrollment).mockResolvedValueOnce(null)
+    await account.signOut()
+    expect(account.signOutPending()).toBe(false)
+    expect(oidc.tokenRevocation).toHaveBeenCalledWith({ clientId: COMBINED_CLIENT_ID }, 'combined-refresh', expect.anything())
+  })
+
+  it('never requests combined scope or / redirect under mac_matrix when a domain-enabled config omits combinedClientId', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'atum-legacy-cfg-'))
+    directories.push(directory)
+    const store = new EncryptedStore(path.join(directory, 'vault.json'), {
+      isEncryptionAvailable: () => true,
+      encryptString: value => Buffer.from(value),
+      decryptString: value => value.toString()
+    })
+    const open = vi.fn(async () => {})
+    const legacyAccount = new MatrixAccount(config, store, open)
+    let capturedDeviceId = ''
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ user_id: '@alice:test', device_id: capturedDeviceId }))
+    )
+    vi.mocked(authorizeNative).mockImplementationOnce(async options => {
+      capturedDeviceId = /device:(\S+)/.exec(options.scope)![1]!
+      const issued = { issuer: config.issuer, subject: 'alice', accessToken: 'legacy-access', refreshToken: 'legacy-refresh' }
+      const completed = options.prepare(issued).then(prepared => {
+        options.commit(prepared)
+
+        return prepared
+      })
+
+      return { authorizationUrl: 'https://id.test/authorize?client=matrix', completed, cancel: vi.fn() }
+    })
+
+    await expect(legacyAccount.signIn()).resolves.toEqual({ domain: false })
+    expect(authorizeNative).toHaveBeenCalledTimes(1)
+    expect(authorizeNative).toHaveBeenCalledWith(
+      expect.objectContaining({
+        config: { clientId: 'matrix' },
+        port: 21881,
+        callbackPath: '/callback',
+        scope: `openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:${capturedDeviceId}`
+      })
+    )
+    const saved = JSON.parse(store.getItem('matrix-account')!)
+    expect(saved.combinedGrant).toBeUndefined()
+    expect(saved.domain).toBeUndefined()
   })
 
   it('holds a combined rotation on disk-full without any heldDomain dance and recovers once room returns', async () => {

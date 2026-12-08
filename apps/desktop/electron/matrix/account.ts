@@ -1349,13 +1349,11 @@ export class MatrixAccount {
       await within(this.drainRevocations().catch(() => {}), REVOCATION_DRAIN_WAIT_MS)
     }
 
-    const useCombined = Boolean(
-      this.config.domain &&
-        (!repairOwner || this.config.combinedClientId || ended?.combinedGrant === true)
-    )
-    const clientId = useCombined
-      ? (this.config.combinedClientId ?? (ended?.combinedGrant ? ended.clientId : undefined) ?? this.config.nativeClientId)
-      : this.config.nativeClientId
+    const combinedClientId = this.config.domain
+      ? (this.config.combinedClientId ?? (ended?.combinedGrant ? ended.clientId : undefined))
+      : undefined
+    const useCombined = Boolean(combinedClientId)
+    const clientId = combinedClientId ?? this.config.nativeClientId
     const config = await this.oidc(clientId)
 
     if (cancelled()) {
@@ -1368,6 +1366,7 @@ export class MatrixAccount {
       : `openid urn:matrix:org.matrix.msc2967.client:api:* urn:matrix:org.matrix.msc2967.client:device:${deviceId}`
 
     let mismatch = false
+    let committedHasDomain = useCombined
     const replacedGrants: NativeGrant[] = []
     const login = await authorizeNative<AccountRecord>({
       config,
@@ -1437,6 +1436,7 @@ export class MatrixAccount {
         if (repair) {
           repair.committed = true
         }
+        committedHasDomain = useCombined || Boolean(resumed.record.domain)
         this.ended = undefined
         this.held = undefined
 
@@ -1516,7 +1516,7 @@ export class MatrixAccount {
         void this.drainRevocations(repairOwner ? replacedGrants : undefined).catch(() => {})
       }
 
-      const hasDomain = useCombined || (Boolean(repairOwner) && Boolean(saved?.domain) && !this.domainRevoked)
+      const hasDomain = committedHasDomain && !this.domainRevoked
 
       return { domain: hasDomain, ...replaced }
     } finally {
@@ -1765,9 +1765,17 @@ export class MatrixAccount {
       current = undefined
     }
 
+    const keepForCombinedSignOut = Boolean(
+      !allowSigningOut &&
+        current?.signingOut &&
+        current.storageKey === record.storageKey &&
+        this.isCombinedRecord(current) &&
+        allParticipants(current).some(Boolean)
+    )
+
     if (
       current === null ||
-      (!allowSigningOut && current?.signingOut) ||
+      (!allowSigningOut && current?.signingOut && !keepForCombinedSignOut) ||
       (current && current.storageKey !== record.storageKey)
     ) {
       // Signed out, signing out or replaced while the sign-in server rotated: nobody will hold
@@ -1782,8 +1790,9 @@ export class MatrixAccount {
         throw new Error(this.store.failureCode() ?? 'auth_storage_read_failed')
       }
 
-      // Legacy domain rotation can finish while Matrix rotates. Merge into the current account,
-      // never overwrite another credential class.
+      // Legacy domain rotation can finish while Matrix rotates; an in-flight combined rotation
+      // during sign-out persists under `signingOut: true` so participant DELETEs use the rotated
+      // token and signOutOnce revokes it afterward.
       this.write({ ...current, ...grant })
     } catch (error) {
       // Never revoked for a failed save (that ended the Mac mini's session on a full disk,
@@ -1794,11 +1803,19 @@ export class MatrixAccount {
       this.log({ event: 'credential_save_failed', client: 'matrix', code: this.heldFailure })
       this.retryHeld()
 
+      if (keepForCombinedSignOut) {
+        return { ok: false, reauthenticate: true, cause: 'signed_out' }
+      }
+
       if (allowSigningOut && current?.signingOut) {
         return this.served(grant)
       }
 
       return { ok: false, reauthenticate: false, cause: this.heldCause() }
+    }
+
+    if (keepForCombinedSignOut) {
+      return { ok: false, reauthenticate: true, cause: 'signed_out' }
     }
 
     return this.served(grant)
@@ -2525,16 +2542,123 @@ export class MatrixAccount {
     return result
   }
 
-  async readDomain(_interactive = true): Promise<MatrixDomainIdentity> {
+  /**
+   * Reconnects an upgraded legacy `<=0.20.68` `mac_matrix` session (or a custom config omitting
+   * `combinedClientId`) when its separate `mac_domain` grant is missing or revoked, preserving
+   * the live Matrix device and E2EE store while revoking any replaced stale domain grant.
+   */
+  private async connectLegacyDomain(): Promise<number> {
+    const owner = this.domainOwner(false, true)
+    this.store.assertEncryptionAvailable()
+    this.cancel()
+    const generation = this.generation
+    await within(this.drainRevocations().catch(() => {}), REVOCATION_DRAIN_WAIT_MS)
+
+    if (generation !== this.generation) {
+      throw new Error('matrix_login_cancelled')
+    }
+
+    const clientId = this.config.domain!.nativeClientId
+    const config = await this.oidc(clientId)
+
+    if (generation !== this.generation) {
+      throw new Error('matrix_login_cancelled')
+    }
+
+    let mismatch = false
+    const login = await authorizeNative<DomainGrant>({
+      config,
+      issuer: this.config.issuer,
+      port: this.config.domain!.callbackPort ?? 21884,
+      callbackPath: '/callback',
+      scope: 'openid',
+      timeoutMs: 180_000,
+      prepare: async grant => {
+        const current = this.domainOwner(false, true)
+
+        if (grant.issuer !== current.issuer || grant.subject !== current.subject) {
+          mismatch = true
+
+          throw new Error('matrix_domain_identity_mismatch')
+        }
+
+        return { ...grant, sessionId: randomUUID() }
+      },
+      commit: grant => {
+        const current = this.domainOwner(false, true)
+
+        if (generation !== this.generation || current.storageKey !== owner.storageKey || this.isCombinedRecord(current)) {
+          throw new Error('matrix_login_cancelled')
+        }
+
+        const held = this.heldDomain?.sessionId === current.domain?.sessionId ? this.heldDomain : undefined
+        this.write({ ...current, domain: grant })
+
+        if (this.domainRevoked || this.domainRefused || this.heldDomain) {
+          this.domainRevoked = false
+          this.domainRefused = undefined
+          this.heldDomain = undefined
+          this.settleHeld()
+        }
+
+        if (current.domain && current.domain.sessionId !== grant.sessionId) {
+          this.queueReplaced(current.domain, clientId)
+
+          if (held) {
+            this.queueReplaced(held, clientId)
+          }
+
+          void this.drainRevocations().catch(() => {})
+        }
+      },
+      discard: grant => this.discard(grant, mismatch ? 'account_mismatch' : 'sign_in_cancelled', clientId),
+      onCallback: () => this.hooks.returned?.()
+    })
+
+    if (generation !== this.generation) {
+      login.cancel()
+      throw new Error('matrix_login_cancelled')
+    }
+
+    this.login = login
+
+    try {
+      await this.openBrowser(login.authorizationUrl)
+      await login.completed
+
+      if (generation !== this.generation) {
+        throw new Error('matrix_login_cancelled')
+      }
+
+      return generation
+    } catch (error) {
+      login.cancel()
+      throw error
+    } finally {
+      if (this.login === login) {
+        this.login = undefined
+      }
+    }
+  }
+
+  async readDomain(interactive = true): Promise<MatrixDomainIdentity> {
     const owner = this.domainOwner(false, true)
     const initial = this.domainGrant(owner)
 
     if (!initial || this.domainRevoked) {
-      throw new Error('matrix_domain_connection_required')
+      if (!interactive || this.isCombinedRecord(owner)) {
+        throw new Error('matrix_domain_connection_required')
+      }
+
+      const connectedGeneration = await this.connectLegacyDomain()
+
+      if (connectedGeneration !== this.generation) {
+        throw new Error('matrix_login_cancelled')
+      }
     }
 
     const generation = this.generation
-    let grant = initial
+    let grant = this.requireDomainGrant()
     let refreshed = false
 
     if (grant.expiresAt !== undefined && grant.expiresAt <= Date.now() + TOKEN_FRESH_MS) {
@@ -5994,6 +6118,10 @@ export class MatrixAccount {
     const activeGrant = this.domainGrant(record)
 
     if (!activeGrant || !this.config.domain) {
+      if (this.config.domain && ((this.isCombinedRecord(record) && this.sessionOver(record)) || this.domainRevoked)) {
+        throw new Error('matrix_domain_signed_out')
+      }
+
       throw new Error('matrix_enrollment_revoke_pending')
     }
 
