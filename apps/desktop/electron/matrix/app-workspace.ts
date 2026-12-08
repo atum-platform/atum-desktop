@@ -15,6 +15,7 @@ import {
   parseAppManifestResponse,
   parseBotPanelStatus
 } from '../../shared/app-view/protocol'
+import { decodeAppStarterChips } from '../../shared/bot-api-chips'
 import type { DesktopLocale } from '../../shared/desktop-locale'
 import { decodeLookGallery, type LookPackPublished } from '../../shared/look-pack'
 import type { MatrixAppMenu, MatrixAppWorkspace } from '../../shared/matrix'
@@ -435,6 +436,11 @@ export function createMatrixApps(deps: {
 
         // The sibling has no independent version: it belongs only to this validated response.
         surface.panel = decodeAppPanel(raw.app_panel, manifest.routes, app.bot?.open_route_id, deps.log)
+        // Negotiated `atum.chat-chips/1` starter chips: optional, and never able to fail the manifest.
+        surface.starterChips = decodeAppStarterChips(
+          (raw.manifest as Record<string, unknown> | undefined)?.starter_chips,
+          manifest.routes
+        )
         const value = { app, surface }
 
         if (active() && same(owner, scope) && ticket === revision) {
@@ -999,6 +1005,7 @@ export function createMatrixApps(deps: {
       return {
         app: result.app,
         ...(result.surface.panel ?? {}),
+        ...(result.surface.starterChips ? { starterChips: structuredClone(result.surface.starterChips) } : {}),
         routes: result.surface.manifest.routes
           .filter(route => route.placements.includes('menu'))
           .map(({ id, label, icon, session }) => ({ id, label, icon, session })),

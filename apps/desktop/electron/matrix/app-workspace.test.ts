@@ -1666,3 +1666,27 @@ it.each([true, false])('projects a version-bound declaration or falls back witho
   expect(menu.defaultPage).toBe(valid ? 'open' : undefined)
   expect(log.mock.calls.some(([line]) => line === 'app_panel ignored reason=invalid')).toBe(!valid)
 })
+
+it.each([
+  ['negotiated', [
+    { id: 'start', label: { vi: 'Bắt đầu', en: 'Start' }, tone: 'accent', icon: 'sparkle', action: { kind: 'reply', text: { vi: 'Bắt đầu nhé', en: 'Get started' } } },
+    { id: 'open', label: { vi: 'Mở', en: 'Open' }, action: { kind: 'route', route_id: 'open' } },
+    { id: 'gone', label: { vi: 'Ẩn', en: 'Hidden' }, action: { kind: 'route', route_id: 'undeclared' } }
+  ], ['start', 'open']],
+  ['unnegotiated', undefined, undefined],
+  ['malformed', [{ id: 'x', label: { en: 'Only English' }, action: { kind: 'reply' } }], undefined]
+] as const)('carries %s manifest.starter_chips without ever failing the manifest', async (_name, starters, expected) => {
+  const surface = workspace(river)
+  const manifest = surface.manifest as Record<string, unknown>
+
+  if (starters !== undefined) {
+    manifest.starter_chips = starters
+  }
+
+  const f = fixture(resource => resource.action === 'manifest' ? surface : catalog())
+  await f.apps.refresh()
+  const menu = await f.apps.menu(river.app_id)
+
+  expect(menu.routes.map(route => route.id)).toEqual(['open'])
+  expect(menu.starterChips?.map(chip => chip.id)).toEqual(expected)
+})

@@ -627,6 +627,15 @@ const bridge: MatrixUiBridge = {
     botRevoke: appId => ipcRenderer.invoke(channel.ui, { kind: 'appBotRevoke', appId }),
     botOutcome: (appId, roomId, eventId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotOutcome', appId, roomId, eventId }),
     botApiMedia: input => ipcRenderer.invoke(channel.ui, { kind: 'appBotMedia', ...input }),
+    botChips: (appId, roomId) => ipcRenderer.invoke(channel.ui, { kind: 'appBotChips', appId, roomId }),
+    botChipsDismiss: (appId, input) =>
+      ipcRenderer.invoke(channel.ui, {
+        kind: 'appBotChipsDismiss',
+        appId,
+        roomId: input.roomId,
+        instanceId: input.instanceId,
+        expectedRevision: input.expectedRevision
+      }),
     botIntakeSetup: (appId, target) => ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeSetup', appId, intakeTarget: target }),
     botIntakeBegin: (appId, target, intakeLifetime) =>
       ipcRenderer.invoke(channel.ui, { kind: 'appBotIntakeBegin', appId, intakeTarget: target, intakeLifetime }),

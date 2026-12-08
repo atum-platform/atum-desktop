@@ -2314,6 +2314,27 @@ export async function startMatrixSdk(
       )
         ? { historyStart: true as const }
         : {}),
+      // Positive evidence for `atum.chat-chips/1` starter chips: live-synced, full timeline back
+      // to room start, not focused on an older jump, zero pending sends, zero own messages.
+      ...(room &&
+      history &&
+      state === 'ready' &&
+      !(preparedFromCache && !liveSynced) &&
+      !focus &&
+      room.getMyMembership() === 'join' &&
+      historyStartProven(history.timeline) &&
+      historyEvents.length <= history.limit &&
+      pending.length === 0 &&
+      !messages.some(value => value.own) &&
+      !historyEvents.some(
+        event =>
+          event.getSender() === ownUserId &&
+          (event.getType() === EventType.RoomMessage ||
+            event.getType() === EventType.RoomMessageEncrypted ||
+            event.getType() === EventType.Sticker)
+      )
+        ? { confirmedZeroOwnMessages: true as const }
+        : {}),
       error: state === 'error' ? 'matrix_signed_out' : conversationNotice
     })
 

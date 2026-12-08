@@ -623,6 +623,82 @@ describe('Matrix app resource authority', () => {
     await account.appRequest({ app: 'river', action: 'launch' })
     expect(fetcher.mock.calls[1]?.[1]?.headers).not.toHaveProperty('Atum-App-Panel-Profile')
   })
+  it('negotiates atum.chat-chips/1 only on the manifest read', async () => {
+    const { account } = fixture()
+    const fetcher = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}))
+    vi.stubGlobal('fetch', fetcher)
+    await account.appRequest({ app: 'river', action: 'manifest' })
+    expect(fetcher.mock.calls[0]?.[1]?.headers).toMatchObject({ 'Atum-App-Chips-Profile': 'atum.chat-chips/1' })
+    await account.appRequest({ app: 'river', action: 'launch' })
+    await account.appRequest({})
+    expect(fetcher.mock.calls[1]?.[1]?.headers).not.toHaveProperty('Atum-App-Chips-Profile')
+    expect(fetcher.mock.calls[2]?.[1]?.headers).not.toHaveProperty('Atum-App-Chips-Profile')
+  })
+  it('reads and dismisses chat chips on fixed routes with only the domain bearer', async () => {
+    const { account } = fixture()
+    const roomId = '!dm:atumplatform.com'
+    const instanceId = 'chip_a1b2c3d4e5f6g7h8i9j0k1'
+    const chips = {
+      profile: 'atum.chat-chips/1',
+      revision: 2,
+      cleared: false,
+      chips: [{
+        instance_id: instanceId, id: 'daily', kind: 'reply', label: 'Check in', text: 'Run check-in',
+        tone: 'accent', expires_at: 1765300000000, dismissible: true
+      }]
+    }
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json(chips, { headers: { 'Cache-Control': 'private, no-store' } }))
+      .mockResolvedValueOnce(Response.json({ profile: 'atum.chat-chips/1', revision: 3, dismissed: true }))
+      .mockResolvedValueOnce(Response.json({ profile: 'atum.chat-chips/1', revision: 4, dismissed: false }))
+      .mockResolvedValueOnce(Response.json({ error: 'revision_mismatch', revision: 5 }, { status: 409 }))
+    vi.stubGlobal('fetch', fetcher)
+
+    await expect(account.appBotChips('river', { kind: 'read', roomId })).resolves.toEqual(chips)
+    expect(fetcher).toHaveBeenNthCalledWith(1, 'https://api.test/apps/river/bot/chips?room_id=!dm%3Aatumplatform.com', expect.objectContaining({
+      method: 'GET', headers: { Authorization: 'Bearer domain-access', Accept: 'application/json' }, redirect: 'error'
+    }))
+    await expect(account.appBotChips('river', { kind: 'dismiss', roomId, instanceId, expectedRevision: 2 }))
+      .resolves.toEqual({ kind: 'dismissed', revision: 3 })
+    expect(fetcher).toHaveBeenNthCalledWith(2, 'https://api.test/apps/river/bot/chips/dismiss', expect.objectContaining({
+      method: 'POST',
+      headers: { Authorization: 'Bearer domain-access', Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room_id: roomId, instance_id: instanceId, expected_revision: 2 })
+    }))
+    await expect(account.appBotChips('river', { kind: 'dismiss', roomId, instanceId, expectedRevision: 3 }))
+      .resolves.toEqual({ kind: 'not_dismissed', revision: 4 })
+    await expect(account.appBotChips('river', { kind: 'dismiss', roomId, instanceId, expectedRevision: 2 }))
+      .resolves.toEqual({ kind: 'revision_mismatch', revision: 5 })
+  })
+  it('fails a chip read closed on an unavailable, malformed or refused answer, and sends nothing it would refuse', async () => {
+    const { account } = fixture()
+    const roomId = '!dm:atumplatform.com'
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 503 }))
+      .mockResolvedValueOnce(new Response('<html/>', { status: 502, headers: { 'content-type': 'text/html' } }))
+      .mockResolvedValueOnce(Response.json({ profile: 'atum.chat-chips/1', revision: 1, cleared: false, chips: 'no' }))
+      .mockResolvedValueOnce(Response.json({ error: 'forbidden' }, { status: 409 }))
+    vi.stubGlobal('fetch', fetcher)
+
+    await expect(account.appBotChips('river', { kind: 'read', roomId })).rejects.toThrow('matrix_app_bot_chips_unavailable')
+    await expect(account.appBotChips('river', { kind: 'read', roomId })).rejects.toThrow('matrix_app_bot_chips_unavailable')
+    await expect(account.appBotChips('river', { kind: 'read', roomId })).rejects.toThrow('matrix_app_bot_chips_unavailable')
+    await expect(account.appBotChips('river', {
+      kind: 'dismiss', roomId, instanceId: 'chip_a1b2c3d4e5f6g7h8i9j0k1', expectedRevision: 1
+    })).rejects.toThrow('matrix_app_bot_chips_unavailable')
+
+    fetcher.mockClear()
+    for (const [slug, request] of [
+      ['../river', { kind: 'read', roomId }],
+      ['river', { kind: 'read', roomId: 'room' }],
+      ['river', { kind: 'read', roomId: `!${'x'.repeat(260)}:test` }],
+      ['river', { kind: 'dismiss', roomId, instanceId: 'chip_short', expectedRevision: 1 }],
+      ['river', { kind: 'dismiss', roomId, instanceId: 'chip_a1b2c3d4e5f6g7h8i9j0k1', expectedRevision: 0 }]
+    ] as const) {
+      await expect(account.appBotChips(slug, request), JSON.stringify([slug, request])).rejects.toThrow('matrix_app_invalid')
+    }
+    expect(fetcher).not.toHaveBeenCalled()
+  })
   it('uses only the domain bearer on fixed endpoints; mutations are never replayed', async () => {
     const { account } = fixture()
     const fetcher = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ apps: [] }))

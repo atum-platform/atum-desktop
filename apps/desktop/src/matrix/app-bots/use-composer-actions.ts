@@ -87,6 +87,8 @@ export function useAppBotComposerActions(snapshot: MatrixSnapshot, room: MatrixR
     // remain main-owned and never cross this boundary.
     actions: ready && resolved?.key === key
       ? (resolved.menu.actions ?? []).filter(action => action.id !== app?.bot?.open_route_id)
-      : []
+      : [],
+    // Negotiated `atum.chat-chips/1` starter chips from the same manifest read (no extra request).
+    starterChips: ready && resolved?.key === key ? resolved.menu.starterChips : undefined
   }
 }
