@@ -90,7 +90,7 @@ import type { AtumPetBinding } from '../../shared/atum-account-preferences'
 import { ATUM_AGENT_PORTABILITY_SCHEMA_VERSION } from '../../shared/atum-agent-portability'
 import type { AtumDocumentRecoveryWriteInput } from '../../shared/atum-office/document-recovery'
 import type { MatrixBackgroundSweepSettingWrite } from '../../shared/background-sweep'
-import { isBotApiRoomForApp } from '../../shared/bot-api-room'
+import { isBotApiRoomForApp, isDirectAppBotRoom } from '../../shared/bot-api-room'
 import {
   DEFAULT_DESKTOP_LOCALE,
   type DesktopLocale,
@@ -22509,6 +22509,9 @@ async function start() {
         intakeTarget?: unknown
         intakeDraft?: unknown
         intakeLifetime?: unknown
+        /** `atum.chat-chips/1` dismiss input; account re-checks both before they leave main. */
+        instanceId?: unknown
+        expectedRevision?: unknown
         /** Standard visible reply relation for an app-bot addressed message. */
         replyTo?: unknown
         /** Explicit app-bot quote; main requires it to equal `replyTo`. */
@@ -23640,6 +23643,8 @@ async function start() {
           'appBotRevoke',
           'appBotOutcome',
           'appBotMedia',
+          'appBotChips',
+          'appBotChipsDismiss',
           'appBotIntakeBegin',
           'appBotIntakeSetup',
           'appBotIntakeStatus',
@@ -23660,6 +23665,8 @@ async function start() {
             'appBotRevoke',
             'appBotOutcome',
             'appBotMedia',
+            'appBotChips',
+            'appBotChipsDismiss',
             'appBotIntakeBegin',
             'appBotIntakeSetup',
             'appBotIntakeStatus',
@@ -23719,6 +23726,54 @@ async function start() {
               disclosure_version: request.disclosureVersion,
               locale: request.locale
             })
+          }
+
+          if (request.kind === 'appBotChips' || request.kind === 'appBotChipsDismiss') {
+            // `atum.chat-chips/1` nudge chips: only this owner's exact joined, plain (unencrypted)
+            // canonical one-to-one room with the catalog bot. Authority is the Shell's revisioned
+            // state; this never writes Matrix room state. The window receives parsed values only.
+            const chipsScope = account.appScope()
+            const chipsRoom = state.rooms.find(value => value.id === request.roomId)
+
+            if (
+              !chipsScope ||
+              state.state !== 'ready' ||
+              !chipsRoom ||
+              chipsRoom.encrypted ||
+              !isDirectAppBotRoom(descriptor, { room: chipsRoom, ownUserId: state.identity?.userId })
+            ) {
+              throw new Error('matrix_app_bot_unavailable')
+            }
+
+            // Positive canonical-room verification via the authenticated bot-status lookup:
+            // Shell returns `{ revision: 0, cleared: false, chips: [] }` for a noncanonical room,
+            // which must never be mistaken for starter-chip eligibility.
+            const botStatus = await matrixApps.botStatus(id)
+            const currentScope = account.appScope()
+            const canonicalRoomId =
+              botStatus && typeof botStatus === 'object' && typeof (botStatus as { room_id?: unknown }).room_id === 'string'
+                ? (botStatus as { room_id: string }).room_id
+                : null
+
+            if (
+              closing ||
+              state.state !== 'ready' ||
+              currentScope?.accountKey !== chipsScope.accountKey ||
+              currentScope?.generation !== chipsScope.generation ||
+              !canonicalRoomId ||
+              canonicalRoomId !== chipsRoom.id
+            ) {
+              throw new Error('matrix_app_bot_unavailable')
+            }
+
+            return request.kind === 'appBotChips'
+              ? account.appBotChips(descriptor.app, { kind: 'read', roomId: chipsRoom.id })
+              : account.appBotChips(descriptor.app, {
+                  kind: 'dismiss',
+                  roomId: chipsRoom.id,
+                  instanceId: request.instanceId as string,
+                  expectedRevision: request.expectedRevision as number
+                })
           }
 
           if (request.kind === 'appBotMedia') {

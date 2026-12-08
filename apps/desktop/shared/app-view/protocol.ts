@@ -12,6 +12,7 @@ import {
   type ParticipantDisplay,
   type ParticipantRef
 } from '../atum-participants'
+import type { AppStarterChip } from '../bot-api-chips'
 
 export const APP_MANIFEST_TTL_MS = 30_000
 export const APP_LAUNCH_PROFILE = 'atum.app-launch/1'
@@ -79,6 +80,8 @@ export interface AppManifest {
 
 export interface AppManifestResponse {
   panel?: AppPanelPages | null
+  /** Negotiated `atum.chat-chips/1` static starter chips, decoded beside the manifest. */
+  starterChips?: AppStarterChip[] | null
   manifest: AppManifest
   web_origin: string
   network_origins: AppNetworkOrigin[]

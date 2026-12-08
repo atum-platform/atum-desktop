@@ -39,6 +39,7 @@
     "../../packages/model-client/src/*.ts",
     "shared/bot-api-protocol.ts",
     "shared/bot-api-rich.ts",
+    "shared/bot-api-chips.ts",
     "../../packages/device-protocol/*.ts",
     "../../packages/device-protocol/fixtures/**/contract.json",
     "shared/room-participation",
