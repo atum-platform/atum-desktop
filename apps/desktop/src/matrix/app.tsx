@@ -3695,14 +3695,16 @@ function MatrixComposer({
       ...new Set([...humanMentionIds, ...companyAIMentionUserIds(body, companyAI)])
     ]
 
-    // The room's own `send` (a message or a thread reply): one transaction names it from this echo
-    // through the SDK's pending event to the synced row, and the SDK's Try now reuses it.
-    // A Retry after an unresolved host timeout keeps the original transaction ID so the SDK deduplicates.
+    // The room's own `send` (a message, a thread reply, or a cloud-assistant message): one
+    // transaction names it from this echo through the SDK's pending event to the synced row,
+    // and the SDK's Try now reuses it. A Retry after an unresolved host timeout keeps the
+    // original transaction ID so the SDK deduplicates.
     const ordinarySend = plainSend && !localPath && !(room.assistant && !listening)
+    const matrixTxnSend = plainSend && !localPath
     const accountUserId = snapshot.identity?.userId ?? ''
     const priorTimedOut = timedOutSendTxnRef.current
     const reuseTimedOutTxn =
-      ordinarySend &&
+      matrixTxnSend &&
       priorTimedOut !== null &&
       priorTimedOut.accountUserId === accountUserId &&
       priorTimedOut.roomId === room.id &&
@@ -3719,7 +3721,7 @@ function MatrixComposer({
             accountUserId: snapshot.identity?.userId ?? '',
             roomId: room.id,
             ...(threadRootId ? { threadRootId } : {}),
-            ...(ordinarySend ? { transactionId } : {}),
+            ...(matrixTxnSend ? { transactionId } : {}),
             body,
             ...(echoReplyTo ? { replyTo: echoReplyTo } : {}),
             ...(echoMentions.length || roomMention ? { mentions: { userIds: echoMentions, room: roomMention } } : {})
@@ -3923,7 +3925,9 @@ function MatrixComposer({
           appId: recipient
         })
       } else if (room.assistant && !listening) {
-        const sent = await window.atumMatrix.sendAssistant(room.id, body, locale)
+        const sent = matrixTxnSend
+          ? await window.atumMatrix.sendAssistant(room.id, body, locale, transactionId)
+          : await window.atumMatrix.sendAssistant(room.id, body, locale)
         setResult(sent.result)
 
         if (echo) {
@@ -3969,7 +3973,7 @@ function MatrixComposer({
       // waiting (its echo already gave way to the SDK's pending event, or the snapshot already carries its txn).
       const sdkOwnsSend =
         matrixSendHasPendingEvent(error) ||
-        (ordinarySend &&
+        (matrixTxnSend &&
           wordsStarted &&
           matrixSendTimedOut(error) &&
           ((echo !== null && !$outgoingEchoes.get().some(({ id }) => id === echo)) ||
@@ -3990,7 +3994,7 @@ function MatrixComposer({
         return false
       }
 
-      if (!botApiReply && ordinarySend && wordsStarted && matrixSendTimedOut(error)) {
+      if (!botApiReply && matrixTxnSend && wordsStarted && matrixSendTimedOut(error)) {
         // Delivery is still unresolved: remember this transaction ID so Retry reuses it instead of sending twice.
         timedOutSendTxnRef.current = {
           accountUserId,
