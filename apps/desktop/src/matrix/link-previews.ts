@@ -1,7 +1,12 @@
 import { atom } from 'nanostores'
 
-import type { MatrixMessage } from '../../shared/matrix'
-import { matrixFirstPreviewLink, type MatrixLinkPreview, type MatrixLinkPreviewBridge } from '../../shared/matrix-link-preview'
+import type { MatrixBotApiMessage, MatrixMessage } from '../../shared/matrix'
+import {
+  matrixBotLinkPreviewUrl,
+  matrixFirstPreviewLink,
+  type MatrixLinkPreview,
+  type MatrixLinkPreviewBridge
+} from '../../shared/matrix-link-preview'
 
 /**
  * Link preview cards the window has asked about, by link and day (`matrixLinkPreviewKey`): a
@@ -43,8 +48,14 @@ export function hideMatrixLinkPreview(eventId: string) {
 /**
  * The link a message may show a card for, or null: a sent text message in a room without
  * end-to-end encryption. Files, deleted or unreadable messages, and anything still sending have none.
+ * A Bot API message has none by default: only the URL its authorized rich block names
+ * (`botRich`, the caller's `authorizedBotApiRich`), never a link read from its text.
  */
-export function matrixMessagePreviewLink(message: MatrixMessage, roomEncrypted: boolean): string | null {
+export function matrixMessagePreviewLink(
+  message: MatrixMessage,
+  roomEncrypted: boolean,
+  botRich?: MatrixBotApiMessage['rich']
+): string | null {
   if (
     roomEncrypted ||
     message.encrypted ||
@@ -58,6 +69,10 @@ export function matrixMessagePreviewLink(message: MatrixMessage, roomEncrypted: 
     return null
   }
 
+  if (message.botApi || message.botApiClaimed) {
+    return message.botApi && botRich && botRich === message.botApi.rich ? matrixBotLinkPreviewUrl(botRich) : null
+  }
+
   return matrixFirstPreviewLink(message.body)
 }
 
@@ -68,19 +83,22 @@ function bridge(): MatrixLinkPreviewBridge | undefined {
     : (window as unknown as { atumMatrix?: { linkPreviews?: MatrixLinkPreviewBridge } }).atumMatrix?.linkPreviews
 }
 
-/** Ask native for one message's card once per key; the answer lands in `$matrixLinkPreviews`. */
-export function loadMatrixLinkPreview(roomId: string, eventId: string, key: string) {
+/** Ask native for one message's card once per key; the answer lands in `$matrixLinkPreviews` only
+ * when the returned URL matches the key's selected URL. */
+export function loadMatrixLinkPreview(roomId: string, eventId: string, key: string, expectedUrl?: string) {
   const read = bridge()?.read
 
   if (!read || key in $matrixLinkPreviews.get() || pending.has(key)) {
     return
   }
 
+  const expected = expectedUrl ?? key.split('\n')[0]
   pending.add(key)
 
   const settle = (preview: MatrixLinkPreview | null) => {
     pending.delete(key)
-    $matrixLinkPreviews.set({ ...$matrixLinkPreviews.get(), [key]: preview })
+    const matched = preview && preview.url === expected ? preview : null
+    $matrixLinkPreviews.set({ ...$matrixLinkPreviews.get(), [key]: matched })
   }
 
   read(roomId, eventId).then(

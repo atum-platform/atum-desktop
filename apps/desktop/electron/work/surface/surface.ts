@@ -1015,11 +1015,11 @@ export class WorkSurface {
     return this.phase === 'ready' ? 'ready' : this.phase === 'unavailable' ? 'unavailable' : 'starting'
   }
 
-  open(): Promise<void> {
+  open(options?: { retryUnavailable?: boolean }): Promise<void> {
     clearTimeout(this.prewarmTimer)
     const parts = this.parts
 
-    if (this.phase === 'ready' || (this.phase === 'unavailable' && !this.recovering)) {
+    if (this.phase === 'ready' || (this.phase === 'unavailable' && !this.recovering && !options?.retryUnavailable)) {
       return Promise.resolve()
     }
 
@@ -1027,6 +1027,12 @@ export class WorkSurface {
       this.publish()
 
       return Promise.resolve()
+    }
+
+    if (this.phase === 'unavailable' && options?.retryUnavailable && !this.opening) {
+      clearTimeout(this.recoveryTimer)
+      this.closeView()
+      this.phase = 'idle'
     }
 
     if (!this.opening) {

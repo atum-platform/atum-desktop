@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 
+import { withLoopbackTimeout } from '../surface/provider-config'
+
 export interface SecretStore {
   get(key: string): string | undefined
   set(key: string, value: string): void
@@ -36,10 +38,8 @@ export async function issueT3McpSession(
   input: IssueOptions
 ): Promise<{ token: string; sessionId: string; expiresAt: number; clientId: string }> {
   const { origin, fetch: request = fetch, now = Date.now, signal } = input
-  const preTokenSignal = () => {
-    const timeout = AbortSignal.timeout(15_000)
-    return signal ? AbortSignal.any([signal, timeout]) : timeout
-  }
+  const preTokenSignal = () =>
+    signal ? withLoopbackTimeout(signal, 15_000) : AbortSignal.timeout(15_000)
   const post = async (url: string, body: object | URLSearchParams, failure: string, requestSignal: AbortSignal, owner = false) => {
     requestSignal.throwIfAborted()
     const form = body instanceof URLSearchParams

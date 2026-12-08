@@ -18711,9 +18711,12 @@ async function start() {
     () => state,
     async target => {
       const host = hosts.get('human')
+      const catalogBotUserIds = (state.apps?.apps ?? [])
+        .map(app => app.bot?.user_id)
+        .filter((id): id is string => typeof id === 'string')
 
       return host && !closing && matrixHumanSdkReady(state.state, host)
-        ? host.queue.command({ kind: 'linkPreview', ...target }, 30_000)
+        ? host.queue.command({ kind: 'linkPreview', ...target, catalogBotUserIds }, 30_000)
         : null
     },
     event => requireMatrixCaller(event, ui?.webContents, UI_URL)
@@ -27320,6 +27323,24 @@ async function start() {
             })
 
             return null
+          })
+        }
+
+        if (input.kind === 'send' && input.botApiReply) {
+          const catalogApp = state.apps?.apps.find(entry => entry.app_id === input.botApiReply!.appId)
+          const botUserId = catalogApp?.bot?.user_id
+
+          if (!botUserId) {
+            throw new Error('matrix_app_bot_audience_changed')
+          }
+
+          return command({
+            kind: 'sendBotApiReply',
+            roomId: input.roomId,
+            body: input.body,
+            botUserId,
+            sourceEventId: input.botApiReply.sourceEventId,
+            ...(input.transactionId ? { transactionId: input.transactionId } : {})
           })
         }
 

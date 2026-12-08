@@ -2,7 +2,8 @@ import type {
   BotApiMatrixMetadata,
   BotApiMatrixPhotoMetadata,
   BotApiPhotoMimeType
-} from '../../../packages/bot-api-v1'
+} from './bot-api-protocol'
+import type { BotApiRichRenderModel } from './bot-api-rich'
 
 import type { ConversationMarker, ConversationWrite } from './agent-conversation/types'
 import type { MatrixConversationView } from './agent-conversation/view'
@@ -436,6 +437,9 @@ export interface MatrixBotApiMessage {
   fallbackText?: string
   /** The platform's safe Matrix HTML for the body, when it sent one. */
   formattedBody?: string
+  /** The additive 1.2 `io.atum.bot_api.rich` block, bound to this exact bot and message (R1–R7).
+   * When present it replaces the v1 formatted body and keyboard; it grants no authority itself. */
+  rich?: BotApiRichRenderModel
 }
 
 /** A photo's authenticated bytes, as the window's image element may show them. */
@@ -513,6 +517,8 @@ export interface MatrixMessage {
   askedFromWork?: true
   /** Standard `m.thread` root. Present only with `thread`; never a separate audience. */
   threadRootId?: string
+  /** Carries a standard `m.thread` relation even when flattened into a non-threaded DM timeline. */
+  inThread?: true
   /** An `m.notice`: automated status, such as the assistant saying it held a reply. Never an
    * answer: it marks nothing answered and carries no answer actions. */
   notice?: boolean
@@ -570,6 +576,9 @@ export interface MatrixMessage {
   /** Versioned bot-api presentation metadata (`io.atum.bot_api/1`), present only on a message
    * from an official app bot. Display only. */
   botApi?: MatrixBotApiMessage
+  /** Official-bot event carrying `io.atum.bot_api` or `io.atum.bot_api.rich` keys (even if
+   * malformed), so link preview mining fails closed consistently with the SDK. */
+  botApiClaimed?: true
 }
 
 /** One shared room pin. A missing message is an honest tombstone: the state event still names
@@ -778,6 +787,8 @@ export interface MatrixSnapshot {
   rooms: MatrixRoom[]
   roomId: string | null
   messages: MatrixMessage[]
+  /** Live timeline's latest non-own, non-redacted message ID (never derived from a historical search window). */
+  latestIncomingMessageId?: string
   /**
    * Window-only, derived (src/matrix/first-run-greeting.ts): the assistant's answer to the hidden first-run greeting intent,
    * which the first chat shows with the Connections block under it. Main never sets it.
@@ -1741,6 +1752,10 @@ export type MatrixCommand =
       /** Caller-generated composer transaction ID (`MATRIX_COMPOSER_SEND_TXN`) for end-to-end
        * echo identity across pending, resend, and synced snapshots. */
       transactionId?: string
+      /** Bot API 1.2 rich reply button constraint: main verifies `appId` in the signed catalog
+       * and translates this to `sendBotApiReply` so the SDK rechecks 1:1 bot-DM membership,
+       * source event thread relation, and latest-incoming status before posting and on retries. */
+      botApiReply?: { appId: string; sourceEventId: string }
     }
   /** Re-send the source event's visible content into one target room, with no source relation. */
   | { kind: 'forward'; roomId: string; eventId: string; toRoomId: string; dialogNonce: string }
@@ -1932,8 +1947,20 @@ export type MatrixSdkCommand =
    * member against the shown room before asking its SDK. */
   | { kind: 'memberAvatar'; roomId: string; userId: string }
   /** One message's link preview in a joined plain room (shared/matrix-link-preview.ts). Main
-   * forwards only a room the window shows as plain; the SDK reads the link from the event. */
-  | { kind: 'linkPreview'; roomId: string; eventId: string }
+   * forwards only a room the window shows as plain and passes the signed catalog bot user IDs;
+   * the SDK reads the link from the event. */
+  | { kind: 'linkPreview'; roomId: string; eventId: string; catalogBotUserIds?: readonly string[] }
+  /** Main-verified Bot API 1.2 rich reply-button send: SDK re-verifies live 1:1 membership with
+   * the catalog bot, plain room, non-thread source event, and latest-incoming status before every
+   * dispatch and retry. */
+  | {
+      kind: 'sendBotApiReply'
+      roomId: string
+      body: string
+      botUserId: string
+      sourceEventId: string
+      transactionId?: string
+    }
   /** Company identity media stays in the user's Matrix SDK: upload bytes, or read one joined channel's avatar. */
   | { kind: 'companyAvatarUpload'; photo: MatrixCompanyAvatarPhoto }
   | { kind: 'companyAvatarRead'; roomId: string }
@@ -2098,6 +2125,7 @@ export type MatrixSdkCommand =
       replyTo?: string
       formattedBody?: string
       metadata: Record<string, unknown>
+      rich?: Record<string, unknown>
       photo?: { bytes_base64: string; mime_type: BotApiPhotoMimeType; width: number; height: number }
     }
   | { kind: 'appBotTyping'; roomId: string; typing: boolean }
@@ -2727,6 +2755,8 @@ export const MATRIX_REACTION_KEY_MAX = 64
 export const MATRIX_NOTIFICATION_TITLE_MAX = 120
 export const MATRIX_NOTIFICATION_SUBTITLE_MAX = 120
 export const MATRIX_NOTIFICATION_BODY_MAX = 240
+/** A Bot API 1.2 `push_preview` (its own wire bound). */
+export const MATRIX_NOTIFICATION_PUSH_PREVIEW_MAX = 160
 
 /** SDK push-rule result with strictly bounded display metadata; no caller-selected native action. */
 export interface MatrixNotificationHint {
@@ -2739,6 +2769,15 @@ export interface MatrixNotificationHint {
   subtitle?: string
   /** Sanitized preview snippet (<= 240 chars); omitted when previews off, decryption failed, or sensitive. */
   body?: string
+  /** An unencrypted app bot message's verified Bot API 1.2 delivery wishes. Native applies them
+   * only after matching `sender` to a catalog app's official bot in a plain joined room. */
+  botApi?: {
+    sender: string
+    /** `notify: "silent"`: the banner shows without a sound. */
+    silent: boolean
+    /** `push_preview` (<= 160 chars), present only while message previews are on. */
+    pushPreview?: string
+  }
 }
 
 export const MATRIX_CHANNELS = {

@@ -181,7 +181,8 @@ import { NewAssistantButton } from './agent-roster'
 import { agentScreenNativeRunning } from './agent-screen/native-running'
 import { agentScreenTransport } from './agent-screen/transport'
 import { useAgentScreenStatus } from './agent-screen/use-status'
-import { authorizedBotApi, botApiAppForMessage, isBotApiRoom } from './app-bots/bot-api'
+import { authorizedBotApi, authorizedBotApiRich, botApiAppForMessage, isBotApiRoom } from './app-bots/bot-api'
+import { type BotApiRichContext, MatrixBotApiRich } from './app-bots/bot-api-rich'
 import { MatrixBotApiKeyboard, MatrixBotApiText } from './app-bots/bot-api-text'
 import { MatrixBotApiPhotoView } from './app-bots/bot-photo'
 import { directAppBot } from './app-bots/direct-app'
@@ -727,6 +728,10 @@ const ConversationActions = createContext<{
   composer?: MatrixComposerActions | null
   /** The newest answer keeps its action row in sight. */
   latestAnswerId?: string
+  /** The room's newest message from anyone else: a bot's reply buttons live only there. */
+  latestIncomingId?: string
+  /** Opens this chat's own app panel on a declared route, as the composer's "+" does. */
+  openAppRoute?: (appId: string, routeId: string, startParam?: string) => void
   /** The assistant's first-run greeting: the Connections block stays right under it in the chat's history. */
   firstRunGreetingReplyId?: string
   /** What that Connections list needs from the window. */
@@ -944,6 +949,23 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   // encrypted room, native pinned-device evidence says so). Everything else keeps today's UI.
   const botApp = action?.appBots ? botApiAppForMessage(action.appBots, message) : undefined
   const botApi = action && botApp ? authorizedBotApi(botApp, message, action.room.encrypted) : undefined
+  // Its 1.2 rich block (plain rooms only) replaces the v1 formatted body and keyboard outright.
+  const botApiRich = action && botApp ? authorizedBotApiRich(botApp, message, action.room.encrypted) : undefined
+
+  const botApiRichContext: BotApiRichContext | undefined =
+    botApiRich && botApp && action
+      ? {
+          app: botApp,
+          messageId: message.id,
+          room: action.room,
+          ownUserId: action.ownerUserId,
+          thread: Boolean(action.threadRootId || message.threadRootId || message.inThread),
+          latestIncomingId: action.latestIncomingId,
+          composer: action.composer,
+          openAppRoute: action.openAppRoute
+        }
+      : undefined
+
   const privateCosGreeting = privateCosGreetingMarkdown(message)
 
   const position = useAuiState(state => state.message.index + 1)
@@ -1000,10 +1022,11 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
   const ownAssistant = Boolean(!message.own && action?.assistantEligible && message.sender === action.assistantUserId)
 
   // A web link's preview card under the text (link-preview-card.tsx): plain chats only, never
-  // under a status line, a check-in card, a bot's own layout or the private-CoS greeting.
+  // under a status line, a check-in card or the private-CoS greeting. An app bot's message has a
+  // card only for the one URL its authorized rich block names (off by default).
   const previewLink =
-    action && !status && !botApi && !privateCosGreeting && !(message.checkIn && ownAssistant)
-      ? matrixMessagePreviewLink(message, action.room.encrypted)
+    action && !status && !privateCosGreeting && !(message.checkIn && ownAssistant)
+      ? matrixMessagePreviewLink(message, action.room.encrypted, botApiRich)
       : null
 
   const person = !message.own && !agent && message.sender !== action?.assistantUserId
@@ -1549,12 +1572,18 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
                 caption={botApi.photo.caption}
                 eventId={message.id}
                 fallbackText={botApi.fallbackText}
-                formattedBody={botApi.formattedBody}
+                formattedBody={
+                  botApiRich ? (botApiRich.text.kind === 'html' ? botApiRich.text.html : undefined) : botApi.formattedBody
+                }
                 locale={locale}
                 photo={botApi.photo}
                 roomId={action!.room.id}
               />
-              <MatrixBotApiKeyboard keyboard={botApi.keyboard} />
+              {botApiRich && botApiRichContext ? (
+                <MatrixBotApiRich body={message.body} context={botApiRichContext} rich={botApiRich} withText={false} />
+              ) : (
+                <MatrixBotApiKeyboard keyboard={botApi.keyboard} />
+              )}
               {bubbleMeta && <div className="flex justify-end" data-matrix-meta-after>{bubbleMeta}</div>}
             </>
           ) : message.rich && settled && action ? (
@@ -1702,6 +1731,8 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
                   onAct={ready ? text => action?.composer?.resend(text) : undefined}
                   postedAt={Number.isFinite(message.timestamp) ? message.timestamp : undefined}
                 />
+              ) : botApiRich && botApiRichContext ? (
+                <MatrixBotApiRich body={message.body} context={botApiRichContext} rich={botApiRich} />
               ) : botApi ? (
                 <>
                   <MatrixBotApiText body={message.body} formattedBody={botApi.formattedBody} />
@@ -1732,6 +1763,7 @@ function MatrixEventMessageBubble({ row }: { row: MatrixEventMetadata }) {
             </div>
             {previewLink && action && (
               <MatrixLinkPreviewCard
+                botRich={botApiRich}
                 message={message}
                 own={message.own && !flat}
                 roomEncrypted={action.room.encrypted}
@@ -2234,7 +2266,7 @@ interface MatrixComposerActions {
   /** Replies go out on this chat's send path: a chat with people, or your assistant's chat on
    * this Mac (its reply reaches the assistant with the quoted message as context). */
   replies: boolean
-  resend(body: string): void
+  resend(body: string, botApiReply?: { appId: string; sourceEventId: string }): void
   edit(body: string): void
   reply(message: MatrixMessage): void
   editMessage(message: MatrixMessage): void
@@ -2458,7 +2490,7 @@ function MatrixComposer({
   draftTarget?: MatrixDraftTarget
   fail: (cause?: unknown, source?: MatrixWindowFailureSource) => void
   onBotOutcome?: (eventId: string, appId: string, outcome: AppBotOutcome) => void
-  onAppAction?: (appId: string, routeId: string) => void
+  onAppAction?: (appId: string, routeId: string, startParam?: string) => void
   onModelSettings?: () => void
   /** Opens Settings › Advanced › Subscriptions for the account-wide connections. */
   onSubscriptions?: () => void
@@ -3486,7 +3518,11 @@ function MatrixComposer({
   const sendMessage = async (
     body: string,
     staging: readonly StagedAttachment[],
-    { task = true, reply }: { task?: boolean; reply?: MatrixMessage } = {}
+    {
+      task = true,
+      reply,
+      botApiReply
+    }: { task?: boolean; reply?: MatrixMessage; botApiReply?: { appId: string; sourceEventId: string } } = {}
   ): Promise<boolean> => {
     // Files go only where the box takes them now: never to an app recipient, nor the whole room on its way
     // to one. They stay staged for when the conversation takes files again.
@@ -3648,6 +3684,7 @@ function MatrixComposer({
     // Your words show at once, as in any messaging app, on the two paths that post them as
     // your own message: your assistant's chat (here or in the cloud), and a plain room message.
     const plainSend =
+      Boolean(botApiReply) ||
       botApiRoom ||
       (!(routedBotTarget && appBridge) && !recipient && !(room.assistant && !listening && !cloudAssistant))
 
@@ -3748,7 +3785,15 @@ function MatrixComposer({
 
       wordsStarted = true
 
-      if (task && hasTaskFiles) {
+      if (botApiReply) {
+        await runMatrixCommand({
+          kind: 'send',
+          roomId: room.id,
+          body,
+          transactionId,
+          botApiReply
+        })
+      } else if (task && hasTaskFiles) {
         const bridge = window.atumMatrix.drive
 
         if (!bridge || taskStatus !== 'ready' || driveSelection.revision === null) {
@@ -3945,7 +3990,7 @@ function MatrixComposer({
         return false
       }
 
-      if (ordinarySend && wordsStarted && matrixSendTimedOut(error)) {
+      if (!botApiReply && ordinarySend && wordsStarted && matrixSendTimedOut(error)) {
         // Delivery is still unresolved: remember this transaction ID so Retry reuses it instead of sending twice.
         timedOutSendTxnRef.current = {
           accountUserId,
@@ -3974,8 +4019,14 @@ function MatrixComposer({
 
       // Nothing went out (no SDK pending event holds it): its echo goes and the words go back in the
       // box; a staged file stays staged (it is cleared only once it went). A retry from the chat,
-      // whose words are still there, never touches another draft.
-      if (task || !composer.current?.getState().text.trim()) {
+      // whose words are still there, never touches another draft. A refused Bot API reply button
+      // drops its text without putting it into the composer so the user cannot accidentally post it
+      // into a room whose audience changed.
+      if (botApiReply) {
+        if (echo) {
+          dropOutgoingEchoes([echo])
+        }
+      } else if (task || !composer.current?.getState().text.trim()) {
         restore()
       } else if (echo) {
         dropOutgoingEchoes([echo])
@@ -4275,7 +4326,7 @@ function MatrixComposer({
     bind?.({
       ready,
       replies,
-      resend: body => void sendRef.current(body, [], { task: false }).catch(() => {}),
+      resend: (body, botApiReply) => void sendRef.current(body, [], { task: false, botApiReply }).catch(() => {}),
       edit: body => {
         composer.current?.setText(body)
         focusInput()
@@ -6004,7 +6055,7 @@ function Conversation({
   onReviewDevices?: (thisMac: boolean) => void
   /** The default assistant's card, where check-ins (and its pet) are changed. */
   onCheckInSettings?: () => void
-  onAppAction?: (appId: string, routeId: string) => void
+  onAppAction?: (appId: string, routeId: string, startParam?: string) => void
   onSent?: () => void
 }) {
   const copy = useMatrixCopy()
@@ -6489,6 +6540,17 @@ function Conversation({
     dismissedNoReplyIds
   ])
 
+  // A bot's reply buttons answer only its newest message on the live timeline: anything newer from
+  // anyone else retires them, and historical search windows never reactivate an older button.
+  const latestIncomingId = useMemo(
+    () =>
+      snapshot.historyFocused
+        ? snapshot.latestIncomingMessageId
+        : snapshot.latestIncomingMessageId ??
+          snapshot.messages.findLast(message => !message.own && !message.redacted)?.id,
+    [snapshot.historyFocused, snapshot.latestIncomingMessageId, snapshot.messages]
+  )
+
   useEffect(() => dropOutgoingEchoes(matchedEchoes), [matchedEchoes])
 
   // The agent's video step needs the owner's one-time consent: the card sits under the working
@@ -6872,6 +6934,8 @@ function Conversation({
               },
               composer,
               latestAnswerId,
+              latestIncomingId,
+              openAppRoute: onAppAction,
               firstRunGreetingReplyId: defaultAssistantChat ? snapshot.firstRunGreetingReplyId : undefined,
               firstRunConnections: defaultAssistantChat ? firstRunConnectionsFacts : undefined,
               latestOwnId,
@@ -10060,10 +10124,11 @@ function MatrixAccountView({
         compact={compact}
         fail={fail}
         key={room.id}
-        onAppAction={(appId, routeId) => {
+        onAppAction={(appId, routeId, startParam) => {
           setAppRouteRequest(current => ({
             appId,
             routeId,
+            ...(startParam ? { startParam } : {}),
             scope: currentWorkbenchScope,
             serial: (current?.serial ?? 0) + 1
           }))

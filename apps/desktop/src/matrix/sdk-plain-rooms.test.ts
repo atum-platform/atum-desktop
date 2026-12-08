@@ -2833,6 +2833,68 @@ describe('sending a file', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
+  it('publishes validated io.atum.bot_api.rich sibling content and rejects mismatched or oversize rich payloads', async () => {
+    const roomId = '!bot-api-rich:test'
+    const f = await sdkFor(moonBot, client => {
+      holdRoom(client, roomId, { members: { [appBotPerson]: 'join' } })
+      vi.spyOn(client, 'members').mockResolvedValue(memberResponse([moonBot, 'join'], [appBotPerson, 'join']))
+    }, 'app-bot')
+    const send = vi.spyOn(f.client, 'sendEvent').mockResolvedValue({ event_id: '$rich-ok' } as never)
+
+    const validRich = {
+      version: 'io.atum.bot_api.rich/1',
+      bot_id: moon,
+      public_message_id: 61,
+      notify: 'silent',
+      link_preview: { mode: 'off' }
+    }
+
+    await expect(f.sdk.command({
+      kind: 'appBotApiSend',
+      roomId,
+      directPerson: appBotPerson,
+      body: 'rich answer',
+      transactionId: 'atum-bot-rich-valid-00001',
+      metadata: { version: 'io.atum.bot_api/1', bot_id: moon, public_message_id: 61 },
+      rich: validRich
+    })).resolves.toBe('$rich-ok')
+
+    expect(send).toHaveBeenCalledWith(
+      roomId,
+      EventType.RoomMessage,
+      expect.objectContaining({
+        msgtype: 'm.text',
+        'io.atum.bot_api': { version: 'io.atum.bot_api/1', bot_id: moon, public_message_id: 61 },
+        'io.atum.bot_api.rich': validRich
+      }),
+      'atum-bot-rich-valid-00001'
+    )
+
+    // Mismatched public_message_id is rejected before send.
+    await expect(f.sdk.command({
+      kind: 'appBotApiSend',
+      roomId,
+      directPerson: appBotPerson,
+      body: 'rich mismatch',
+      transactionId: 'atum-bot-rich-mismatch-01',
+      metadata: { version: 'io.atum.bot_api/1', bot_id: moon, public_message_id: 62 },
+      rich: { ...validRich, public_message_id: 999 }
+    })).rejects.toThrow('matrix_app_bot_message_invalid')
+
+    // Oversize rich payload (> 48 KiB) is rejected before send.
+    await expect(f.sdk.command({
+      kind: 'appBotApiSend',
+      roomId,
+      directPerson: appBotPerson,
+      body: 'rich oversize',
+      transactionId: 'atum-bot-rich-oversize-01',
+      metadata: { version: 'io.atum.bot_api/1', bot_id: moon, public_message_id: 63 },
+      rich: { ...validRich, public_message_id: 63, text_html: 'x'.repeat(50 * 1024) }
+    })).rejects.toThrow('matrix_app_bot_message_invalid')
+
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
   it('aborts a bounded upload before event send and ignores its late success', async () => {
     const f = await sdkFor(owner, client => holdRoom(client, '!room:test'))
     const send = vi.spyOn(f.client, 'sendEvent').mockResolvedValue({ event_id: '$late' } as never)

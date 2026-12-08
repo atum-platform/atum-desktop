@@ -10,6 +10,7 @@ import {
   MATRIX_GROUP_TOPIC_MAX,
   MATRIX_MAX_FILE_BYTES,
   MATRIX_NOTIFICATION_BODY_MAX,
+  MATRIX_NOTIFICATION_PUSH_PREVIEW_MAX,
   MATRIX_NOTIFICATION_SUBTITLE_MAX,
   MATRIX_NOTIFICATION_TITLE_MAX,
   MATRIX_PROMPT_MAX,
@@ -347,6 +348,7 @@ export function parseMatrixNotificationHint(value: unknown): MatrixNotificationH
   const safeTitle = sanitizeMatrixNotificationText(title, MATRIX_NOTIFICATION_TITLE_MAX)
   const safeSubtitle = sanitizeMatrixNotificationText(subtitle, MATRIX_NOTIFICATION_SUBTITLE_MAX)
   const safeBody = sanitizeMatrixNotificationText(body, MATRIX_NOTIFICATION_BODY_MAX)
+  const botApi = parseMatrixNotificationBotApi(row.botApi)
 
   return {
     roomId,
@@ -354,8 +356,32 @@ export function parseMatrixNotificationHint(value: unknown): MatrixNotificationH
     sound,
     ...(safeTitle ? { title: safeTitle } : {}),
     ...(safeSubtitle ? { subtitle: safeSubtitle } : {}),
-    ...(safeBody ? { body: safeBody } : {})
+    ...(safeBody ? { body: safeBody } : {}),
+    ...(botApi ? { botApi } : {})
   }
+}
+
+/** A malformed Bot API delivery wish is dropped alone; the ordinary notification still stands. */
+function parseMatrixNotificationBotApi(value: unknown): MatrixNotificationHint['botApi'] | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined
+  }
+
+  const { sender, silent, pushPreview } = value as Record<string, unknown>
+
+  if (
+    typeof sender !== 'string' ||
+    !sender.startsWith('@') ||
+    sender.length > 255 ||
+    typeof silent !== 'boolean' ||
+    (pushPreview !== undefined && typeof pushPreview !== 'string')
+  ) {
+    return undefined
+  }
+
+  const safePreview = sanitizeMatrixNotificationText(pushPreview, MATRIX_NOTIFICATION_PUSH_PREVIEW_MAX)
+
+  return { sender, silent, ...(safePreview ? { pushPreview: safePreview } : {}) }
 }
 
 export function parseMatrixCommand(value: unknown): MatrixCommand {
@@ -871,6 +897,40 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         transactionId = row.transactionId
       }
 
+      let botApiReply: { appId: string; sourceEventId: string } | undefined
+
+      if (row.botApiReply !== undefined) {
+        if (
+          typeof row.botApiReply !== 'object' ||
+          row.botApiReply === null ||
+          Array.isArray(row.botApiReply) ||
+          row.replyTo !== undefined ||
+          row.threadRootId !== undefined ||
+          row.mentions !== undefined ||
+          row.roomMention === true
+        ) {
+          throw new Error('matrix_command_invalid')
+        }
+
+        const replyObj = row.botApiReply as Record<string, unknown>
+        const keys = Object.keys(replyObj)
+        const rawAppId = typeof replyObj.appId === 'string' ? replyObj.appId.toLowerCase() : ''
+        const rawSourceEventId = typeof replyObj.sourceEventId === 'string' ? replyObj.sourceEventId : ''
+
+        if (
+          keys.length !== 2 ||
+          !keys.includes('appId') ||
+          !keys.includes('sourceEventId') ||
+          !APP_UUID.test(rawAppId) ||
+          !rawSourceEventId.startsWith('$') ||
+          rawSourceEventId.length > 1024
+        ) {
+          throw new Error('matrix_command_invalid')
+        }
+
+        botApiReply = { appId: rawAppId, sourceEventId: rawSourceEventId }
+      }
+
       return {
         kind: 'send',
         roomId: roomId(),
@@ -880,7 +940,8 @@ export function parseMatrixCommand(value: unknown): MatrixCommand {
         ...(Array.isArray(mentions) && mentions.length ? { mentions: [...new Set(mentions as string[])] } : {}),
         // `@channel`/`@all`: a request only; the SDK grants it in a company channel whose power allows it.
         ...(row.roomMention === true ? { roomMention: true } : {}),
-        ...(transactionId === undefined ? {} : { transactionId })
+        ...(transactionId === undefined ? {} : { transactionId }),
+        ...(botApiReply === undefined ? {} : { botApiReply })
       }
     }
 
