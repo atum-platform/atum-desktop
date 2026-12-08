@@ -1110,4 +1110,459 @@ describe('createMatrixWork', () => {
       await work.quit()
     }
   })
+
+  it('retries work_heartbeat once on HTTP 401 with force-refresh and aborts if account generation changes during refresh', async () => {
+    let activeScope = { accountKey: 'a'.repeat(64), generation: 1 }
+    let abortDuringRefresh = false
+    const bearer = vi.fn(async (request?: { forceRefresh?: boolean; refused?: string }) => {
+      if (request?.forceRefresh && abortDuringRefresh) {
+        activeScope = { accountKey: 'a'.repeat(64), generation: 2 }
+
+        return 'wrong-generation-bearer'
+      }
+
+      return request?.forceRefresh ? 'fresh-bearer' : 'expired-bearer'
+    })
+    const { work, deps, logs } = build({
+      scope: () => activeScope,
+      bearer
+    }, true)
+    const incarnation: WorkIncarnation = {
+      id: 'hb-401-incarnation',
+      accountKey: 'a'.repeat(64),
+      generation: 1,
+      origin: 'http://127.0.0.1:34299',
+      home: '/unused-fixture',
+      pid: 460,
+      exited: new Promise(() => {}),
+      takePairingUrl: () => undefined,
+      desktopBootstrapToken: () => 'hb-401-loopback-token'
+    }
+
+    const seenAuthHeaders: (string | null)[] = []
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+
+      if (url.startsWith('http://127.0.0.1:34299/api/connect/link-state')) {
+        return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac.example.test' })
+      }
+
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as {
+        operation?: string
+        deviceServiceId?: string
+        routeEpoch?: number
+        tunnelState?: string
+      }
+
+      if (body.operation === 'work_heartbeat') {
+        const auth = new Headers(init?.headers).get('authorization')
+        seenAuthHeaders.push(auth)
+
+        if (auth === 'Bearer expired-bearer') {
+          return new Response(null, { status: 401 })
+        }
+
+        return Response.json({
+          deviceServiceId: body.deviceServiceId,
+          routeEpoch: body.routeEpoch,
+          tunnelState: body.tunnelState ?? 'online',
+          liveness: body.tunnelState ?? 'online',
+          livenessSource: 'heartbeat',
+          lastHeartbeatAt: Date.now(),
+          recordedAt: Date.now()
+        })
+      }
+
+      return Response.json({ ok: true })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    const current = vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+    const watch = vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({
+      ready: Promise.resolve(),
+      refresh: new Promise(() => {})
+    })
+    const isPublished = vi.spyOn(WorkT3McpPublication.prototype, 'isPublished').mockReturnValue(true)
+    const lastProbe = vi.spyOn(WorkT3McpPublication.prototype, 'lastTunnelProbe').mockReturnValue({
+      ok: true,
+      rttMs: 14,
+      at: Date.now()
+    })
+    const refreshMcp = vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockResolvedValue(undefined)
+
+    try {
+      await work.activate()
+      await vi.waitFor(() => expect(seenAuthHeaders).toEqual(['Bearer expired-bearer', 'Bearer fresh-bearer']))
+      expect(bearer).toHaveBeenCalledWith({ forceRefresh: true, refused: 'expired-bearer' })
+      expect(logs.some(line => line.includes('registry_401'))).toBe(false)
+
+      // Account generation changes during force-refresh: retry MUST abort with work_account_changed
+      // and NEVER send the new generation's bearer on the old request!
+      abortDuringRefresh = true
+      work.tunnelReady(deps.deviceServiceId()!)
+      await vi.waitFor(() => expect(seenAuthHeaders).toHaveLength(3))
+      await delay(20)
+      expect(seenAuthHeaders).toEqual(['Bearer expired-bearer', 'Bearer fresh-bearer', 'Bearer expired-bearer'])
+      expect(seenAuthHeaders).not.toContain('Bearer wrong-generation-bearer')
+    } finally {
+      vi.unstubAllGlobals()
+      current.mockRestore()
+      watch.mockRestore()
+      isPublished.mockRestore()
+      lastProbe.mockRestore()
+      refreshMcp.mockRestore()
+      await work.quit()
+    }
+  })
+
+  it('triggers fresh probe, work_heartbeat, model-bootstrap invalidation/refresh, and bootstrapUpdated on tunnel and heartbeat recovery without spamming steady-state online', async () => {
+    const invalidateBootstrap = vi.fn()
+    const refreshBootstrap = vi.fn()
+    const { work, deps, bootstrapEvents } = build({
+      invalidateBootstrap,
+      refreshBootstrap
+    }, true)
+    const incarnation: WorkIncarnation = {
+      id: 'hb-recovery-incarnation',
+      accountKey: 'a'.repeat(64),
+      generation: 1,
+      origin: 'http://127.0.0.1:34300',
+      home: '/unused-fixture',
+      pid: 461,
+      exited: new Promise(() => {}),
+      takePairingUrl: () => undefined,
+      desktopBootstrapToken: () => 'hb-recovery-loopback-token'
+    }
+
+    let failHeartbeat = true
+    let heartbeatAttempts = 0
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+
+      if (url.startsWith('http://127.0.0.1:34300/api/connect/link-state')) {
+        return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac.example.test' })
+      }
+
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as {
+        operation?: string
+        deviceServiceId?: string
+        routeEpoch?: number
+        tunnelState?: string
+      }
+
+      if (body.operation === 'work_heartbeat') {
+        heartbeatAttempts += 1
+
+        if (failHeartbeat) {
+          return new Response(null, { status: 503 })
+        }
+
+        return Response.json({
+          deviceServiceId: body.deviceServiceId,
+          routeEpoch: body.routeEpoch,
+          tunnelState: body.tunnelState ?? 'online',
+          liveness: body.tunnelState ?? 'online',
+          livenessSource: 'heartbeat',
+          lastHeartbeatAt: Date.now(),
+          recordedAt: Date.now()
+        })
+      }
+
+      return Response.json({ ok: true })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    let probeState: { ok: boolean; rttMs?: number; at: number } | undefined = { ok: true, rttMs: 21, at: Date.now() }
+    const current = vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+    const watch = vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({
+      ready: Promise.resolve(),
+      refresh: new Promise(() => {})
+    })
+    const resetBackoff = vi.spyOn(WorkT3McpPublication.prototype, 'resetBackoff').mockImplementation(() => {
+      probeState = undefined
+    })
+    const isPublished = vi.spyOn(WorkT3McpPublication.prototype, 'isPublished').mockReturnValue(true)
+    const lastProbe = vi.spyOn(WorkT3McpPublication.prototype, 'lastTunnelProbe').mockImplementation(() => probeState)
+    const refreshMcp = vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async () => {
+      probeState = { ok: true, rttMs: 17, at: Date.now() }
+    })
+
+    try {
+      await work.activate()
+      await vi.waitFor(() => expect(heartbeatAttempts).toBe(1))
+
+      // Failed initial heartbeat must NOT claim recovery or refresh bootstrap.
+      expect(refreshBootstrap).not.toHaveBeenCalled()
+      expect(bootstrapEvents.some(event => event.reason === 'heartbeat')).toBe(false)
+
+      // Mismatched deviceServiceId on tunnelReady is ignored.
+      work.tunnelReady('00000000-0000-4000-8000-ffffffffffff')
+      await delay(20)
+      expect(resetBackoff).not.toHaveBeenCalled()
+
+      // Native SSH tunnel recovery for this device resets backoff, re-probes, sends online heartbeat,
+      // and on transition to online invalidates + refreshes model-bootstrap and pushes bootstrapUpdated.
+      failHeartbeat = false
+      work.tunnelReady(deps.deviceServiceId()!)
+      await vi.waitFor(() => expect(refreshBootstrap).toHaveBeenCalledTimes(1))
+      expect(resetBackoff).toHaveBeenCalledTimes(1)
+      expect(invalidateBootstrap).toHaveBeenCalled()
+      expect(bootstrapEvents.filter(event => event.reason === 'heartbeat')).toHaveLength(1)
+
+      // Subsequent steady-state online heartbeat (without prior failure/tunnelReady) does NOT spam bootstrap refresh.
+      const beforeInvalidate = invalidateBootstrap.mock.calls.length
+      await work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
+      await vi.waitFor(() => expect(heartbeatAttempts).toBe(3))
+      await delay(20)
+      expect(refreshBootstrap).toHaveBeenCalledTimes(1)
+      expect(invalidateBootstrap).toHaveBeenCalledTimes(beforeInvalidate)
+      expect(bootstrapEvents.filter(event => event.reason === 'heartbeat')).toHaveLength(1)
+
+      // After a transient failure, the next online heartbeat transitions back to online and refreshes bootstrap again.
+      failHeartbeat = true
+      await work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
+      await vi.waitFor(() => expect(heartbeatAttempts).toBe(4))
+
+      failHeartbeat = false
+      await work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
+      await vi.waitFor(() => expect(refreshBootstrap).toHaveBeenCalledTimes(2))
+      expect(bootstrapEvents.filter(event => event.reason === 'heartbeat')).toHaveLength(2)
+    } finally {
+      vi.unstubAllGlobals()
+      current.mockRestore()
+      watch.mockRestore()
+      resetBackoff.mockRestore()
+      isPublished.mockRestore()
+      lastProbe.mockRestore()
+      refreshMcp.mockRestore()
+      await work.quit()
+    }
+  })
+
+  it('does not let a deferred in-flight online heartbeat suppress the recovery bootstrap refresh after tunnelReady()', async () => {
+    const invalidateBootstrap = vi.fn()
+    const refreshBootstrap = vi.fn()
+    const { work, deps, bootstrapEvents } = build({
+      invalidateBootstrap,
+      refreshBootstrap
+    }, true)
+    const incarnation: WorkIncarnation = {
+      id: 'hb-deferred-incarnation',
+      accountKey: 'a'.repeat(64),
+      generation: 1,
+      origin: 'http://127.0.0.1:34301',
+      home: '/unused-fixture',
+      pid: 462,
+      exited: new Promise(() => {}),
+      takePairingUrl: () => undefined,
+      desktopBootstrapToken: () => 'hb-deferred-loopback-token'
+    }
+
+    let heartbeatAttempts = 0
+    let releaseSecondHeartbeat: (() => void) | undefined
+    const secondHeartbeatInFlight = new Promise<void>(resolve => {
+      releaseSecondHeartbeat = resolve
+    })
+    let notifySecondHeartbeatArrived: (() => void) | undefined
+    const secondHeartbeatArrived = new Promise<void>(resolve => {
+      notifySecondHeartbeatArrived = resolve
+    })
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+
+      if (url.startsWith('http://127.0.0.1:34301/api/connect/link-state')) {
+        return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac.example.test' })
+      }
+
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as {
+        operation?: string
+        deviceServiceId?: string
+        routeEpoch?: number
+        tunnelState?: string
+      }
+
+      if (body.operation === 'work_heartbeat') {
+        heartbeatAttempts += 1
+
+        if (heartbeatAttempts === 2) {
+          notifySecondHeartbeatArrived?.()
+          await secondHeartbeatInFlight
+        }
+
+        return Response.json({
+          deviceServiceId: body.deviceServiceId,
+          routeEpoch: body.routeEpoch,
+          tunnelState: body.tunnelState ?? 'online',
+          liveness: body.tunnelState ?? 'online',
+          livenessSource: 'heartbeat',
+          lastHeartbeatAt: Date.now(),
+          recordedAt: Date.now()
+        })
+      }
+
+      return Response.json({ ok: true })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    let probeState: { ok: boolean; rttMs?: number; at: number } | undefined = { ok: true, rttMs: 18, at: Date.now() }
+    let probeEpoch = 1
+    let releaseFreshProbe: (() => void) | undefined
+    const freshProbeReady = new Promise<void>(resolve => {
+      releaseFreshProbe = resolve
+    })
+    let holdNextProbe = false
+    const current = vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+    const watch = vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({
+      ready: Promise.resolve(),
+      refresh: new Promise(() => {})
+    })
+    const currentProbeEpochSpy = vi.spyOn(WorkT3McpPublication.prototype, 'currentProbeEpoch').mockImplementation(() => probeEpoch)
+    const resetBackoff = vi.spyOn(WorkT3McpPublication.prototype, 'resetBackoff').mockImplementation(() => {
+      probeEpoch += 1
+      probeState = undefined
+    })
+    const isPublished = vi.spyOn(WorkT3McpPublication.prototype, 'isPublished').mockReturnValue(true)
+    const lastProbe = vi.spyOn(WorkT3McpPublication.prototype, 'lastTunnelProbe').mockImplementation(() => probeState)
+    const refreshMcp = vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockImplementation(async () => {
+      if (holdNextProbe) {
+        holdNextProbe = false
+        await freshProbeReady
+      }
+      probeState = { ok: true, rttMs: 15, at: Date.now() }
+    })
+
+    try {
+      // 1. Initial acknowledged online heartbeat completes.
+      await work.activate()
+      await vi.waitFor(() => expect(refreshBootstrap).toHaveBeenCalledTimes(1))
+      expect(heartbeatAttempts).toBe(1)
+      expect(bootstrapEvents.filter(event => event.reason === 'heartbeat')).toHaveLength(1)
+
+      // 2. Start a second periodic online heartbeat and hold its HTTP response in flight.
+      const periodic = work.setMacPlanFactsEnabled(deps.deviceServiceId()!, true)
+      await secondHeartbeatArrived
+      expect(heartbeatAttempts).toBe(2)
+
+      // 3. While the second heartbeat is in flight, tunnelReady() clears lastAcknowledgedHeartbeat
+      //    and starts a fresh probe (held briefly so the stale response lands first).
+      holdNextProbe = true
+      work.tunnelReady(deps.deviceServiceId()!)
+      await delay(10)
+
+      // 4. Resolve the stale in-flight heartbeat BEFORE the fresh recovery heartbeat runs.
+      //    Its response must NOT restore lastAcknowledgedHeartbeat to 'online'.
+      releaseSecondHeartbeat?.()
+      await periodic
+      await delay(15)
+      expect(refreshBootstrap).toHaveBeenCalledTimes(1)
+
+      // 5. Complete the fresh probe -> the recovery online heartbeat MUST still fire both
+      //    the 'heartbeat' bootstrapUpdated event and a forced refreshBootstrap().
+      releaseFreshProbe?.()
+      await vi.waitFor(() => expect(heartbeatAttempts).toBe(3))
+      await vi.waitFor(() => expect(refreshBootstrap).toHaveBeenCalledTimes(2))
+      expect(bootstrapEvents.filter(event => event.reason === 'heartbeat')).toHaveLength(2)
+    } finally {
+      releaseSecondHeartbeat?.()
+      releaseFreshProbe?.()
+      vi.unstubAllGlobals()
+      current.mockRestore()
+      watch.mockRestore()
+      currentProbeEpochSpy.mockRestore()
+      resetBackoff.mockRestore()
+      isPublished.mockRestore()
+      lastProbe.mockRestore()
+      refreshMcp.mockRestore()
+      await work.quit()
+    }
+  })
+
+  it('still emits the final offline heartbeat on quit even when Electron sets closing=true and advances generation via account.close()', async () => {
+    let isClosing = false
+    let generation = 1
+    let activeDeviceId: string | undefined = '00000000-0000-4000-8000-0000000000a1'
+    const { work } = build({
+      closing: () => isClosing,
+      scope: () => ({ accountKey: 'a'.repeat(64), generation }),
+      deviceServiceId: () => activeDeviceId
+    }, true)
+    const incarnation: WorkIncarnation = {
+      id: 'hb-quit-offline-incarnation',
+      accountKey: 'a'.repeat(64),
+      generation: 1,
+      origin: 'http://127.0.0.1:34302',
+      home: '/unused-fixture',
+      pid: 463,
+      exited: new Promise(() => {}),
+      takePairingUrl: () => undefined,
+      desktopBootstrapToken: () => 'hb-quit-offline-loopback-token'
+    }
+
+    const heartbeatStates: string[] = []
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+
+      if (url.startsWith('http://127.0.0.1:34302/api/connect/link-state')) {
+        return Response.json({ linked: true, linkableHere: false, tunnelHostname: 'mac.example.test' })
+      }
+
+      const body = (init?.body ? JSON.parse(String(init.body)) : {}) as {
+        operation?: string
+        deviceServiceId?: string
+        routeEpoch?: number
+        tunnelState?: string
+      }
+
+      if (body.operation === 'work_heartbeat' && body.tunnelState) {
+        heartbeatStates.push(body.tunnelState)
+
+        return Response.json({
+          deviceServiceId: body.deviceServiceId,
+          routeEpoch: body.routeEpoch,
+          tunnelState: body.tunnelState,
+          liveness: body.tunnelState,
+          livenessSource: 'heartbeat',
+          lastHeartbeatAt: Date.now(),
+          recordedAt: Date.now()
+        })
+      }
+
+      return Response.json({ ok: true })
+    })
+    vi.stubGlobal('fetch', fetcher)
+
+    const current = vi.spyOn(WorkHost.prototype, 'current').mockReturnValue(incarnation)
+    const watch = vi.spyOn(modelDefault, 'watchWorkModelDefault').mockReturnValue({
+      ready: Promise.resolve(),
+      refresh: new Promise(() => {})
+    })
+    const isPublished = vi.spyOn(WorkT3McpPublication.prototype, 'isPublished').mockReturnValue(true)
+    const lastProbe = vi.spyOn(WorkT3McpPublication.prototype, 'lastTunnelProbe').mockReturnValue({
+      ok: true,
+      rttMs: 14,
+      at: Date.now()
+    })
+    const refreshMcp = vi.spyOn(WorkT3McpPublication.prototype, 'refresh').mockResolvedValue(undefined)
+
+    try {
+      await work.activate()
+      await vi.waitFor(() => expect(heartbeatStates).toContain('online'))
+
+      isClosing = true
+      const quitPromise = work.quit()
+      // Simulate Electron main.ts:28027 (deviceIdentity.signOut) and main.ts:28051 (account.close)
+      // running synchronously in the same tick right after work.quit() is invoked.
+      activeDeviceId = undefined
+      generation += 1
+      await quitPromise
+      await vi.waitFor(() => expect(heartbeatStates).toContain('offline'))
+    } finally {
+      vi.unstubAllGlobals()
+      current.mockRestore()
+      watch.mockRestore()
+      isPublished.mockRestore()
+      lastProbe.mockRestore()
+      refreshMcp.mockRestore()
+    }
+  })
 })

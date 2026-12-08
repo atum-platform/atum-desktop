@@ -118,9 +118,12 @@ function fixture(settings = mockSettings(), initialToken: string | null = null, 
     return Response.json(answer)
   })
 
+  const onTunnelReady = vi.fn()
+
   const service = new NativeMacSsh({
     enrollment: () => record,
     setPlanFactsEnabled,
+    onTunnelReady,
     call: request =>
       requestS1(
         'https://example.com/api/matrix/v1',
@@ -141,6 +144,7 @@ function fixture(settings = mockSettings(), initialToken: string | null = null, 
     settings,
     log,
     setPlanFactsEnabled,
+    onTunnelReady,
     setEnrollment: (next: DeviceEnrollmentRecord) => {
       record = { ...record, ...next }
     },
@@ -854,5 +858,89 @@ describe('disconnect leaves this Mac ready to connect from scratch', () => {
     expect(f.service.status()).toMatchObject({ status: 'error', reason: 'native_ssh_cleanup_pending', code: 'native_ssh_cleanup_pending' })
     await f.service.disconnect()
     expect(f.service.status()).toMatchObject({ status: 'not_connected' })
+  })
+})
+
+describe('tunnel readiness notification and launchctl bootstrap retry', () => {
+  it('notifies onTunnelReady on initial setup and after start_tunnel recovery, without spamming steady-state refreshes', async () => {
+    const f = fixture()
+    vi.mocked(f.system.start).mockRejectedValueOnce(new Error('tunnel_bootstrap_failed'))
+
+    await f.service.refresh()
+    expect(f.service.status()).toMatchObject({ status: 'error', step: 'start_tunnel', code: 'tunnel_bootstrap_failed' })
+    expect(f.onTunnelReady).not.toHaveBeenCalled()
+
+    await f.service.refresh()
+    expect(f.service.status().status).toBe('needs_full_disk_access_hint')
+    expect(f.onTunnelReady).toHaveBeenCalledTimes(1)
+    expect(f.onTunnelReady).toHaveBeenCalledWith(enrollment.deviceServiceId)
+
+    // Repeat steady-state refresh does not re-fire onTunnelReady.
+    await f.service.refresh()
+    expect(f.onTunnelReady).toHaveBeenCalledTimes(1)
+
+    // A throwing onTunnelReady listener must never tear down a working tunnel.
+    vi.mocked(f.system.start).mockRejectedValueOnce(new Error('tunnel_bootstrap_failed'))
+    await f.service.refresh()
+    f.onTunnelReady.mockImplementationOnce(() => {
+      throw new Error('listener_boom')
+    })
+    await f.service.refresh()
+    expect(f.service.status().status).toBe('needs_full_disk_access_hint')
+    expect(f.onTunnelReady).toHaveBeenCalledTimes(2)
+  })
+
+  it('retries transient launchctl bootstrap races after bootout and maps persistent numeric exit codes to tunnel_bootstrap_failed', async () => {
+    const home = await mkdtemp(path.join(tmpdir(), 'atum-native-ssh-bootstrap-retry-'))
+    homes.push(home)
+
+    let bootstrapAttempts = 0
+    const run = vi.fn(async (_file: string, args: string[]) => {
+      if (args[0] === 'bootstrap') {
+        bootstrapAttempts += 1
+        if (bootstrapAttempts === 1) {
+          throw Object.assign(new Error('Command failed: /bin/launchctl bootstrap'), { code: 5 })
+        }
+      }
+
+      if (args[0] === 'print') {
+        throw Object.assign(new Error('Could not find service'), { code: 113 })
+      }
+
+      return { stdout: '', stderr: '' }
+    }) as any
+
+    const system = createNativeSshSystem({
+      home,
+      run,
+      helper: async () => '/test/cloudflared',
+      bootstrapRetryDelaysMs: [0, 0]
+    })
+
+    await system.start(enrollment.deviceServiceId)
+    expect(bootstrapAttempts).toBe(2)
+
+    // Persistent numeric exit code across all retries surfaces fixed allowlisted tunnel_bootstrap_failed.
+    const alwaysFailRun = vi.fn(async (_file: string, args: string[]) => {
+      if (args[0] === 'bootstrap') {
+        throw Object.assign(new Error('Command failed: /bin/launchctl bootstrap'), { code: 5 })
+      }
+
+      if (args[0] === 'print') {
+        throw Object.assign(new Error('Could not find service'), { code: 113 })
+      }
+
+      return { stdout: '', stderr: '' }
+    }) as any
+
+    const failingSystem = createNativeSshSystem({
+      home,
+      run: alwaysFailRun,
+      helper: async () => '/test/cloudflared',
+      bootstrapRetryDelaysMs: [0, 0]
+    })
+
+    await expect(failingSystem.start(enrollment.deviceServiceId)).rejects.toThrow('tunnel_bootstrap_failed')
+    expect(alwaysFailRun.mock.calls.filter((call: any[]) => call[1]?.[0] === 'bootstrap')).toHaveLength(3)
   })
 })

@@ -71,6 +71,7 @@ const SETUP_CODES = new Set([
   'native_ssh_file_failed',
   'native_ssh_route_recovery_required',
   'native_ssh_symlink',
+  'tunnel_bootstrap_failed',
   'tunnel_stop_failed'
 ])
 
@@ -174,6 +175,8 @@ export class NativeMacSsh {
       enrollment(): DeviceEnrollmentRecord | null
       call(body: NativeSshRequest): Promise<unknown>
       setPlanFactsEnabled?(deviceServiceId: string, enabled: boolean): Promise<void>
+      /** Called when the native SSH tunnel transitions to ready/enrolled (e.g. cold boot or recovery from failure). */
+      onTunnelReady?(deviceServiceId: string): void
       system: NativeSshSystem
       settings: {
         getItem(key: string): string | null
@@ -429,8 +432,10 @@ export class NativeMacSsh {
         step = 'start_tunnel'
         await this.deps.system.start(this.id)
         const epoch = `${this.id}:${record.enrollmentEpoch}:${host}:${ready.user}:${ready.hostKey}`
+        const wasReady = this.view.status === 'set_up' || this.view.status === 'connected'
+        const newlyEnrolled = this.enrolled !== epoch
 
-        if (this.enrolled !== epoch) {
+        if (newlyEnrolled) {
           step = 'enroll'
           await this.deps.call({
             operation: 'ssh_enroll',
@@ -448,6 +453,14 @@ export class NativeMacSsh {
         this.view = {
           status: 'set_up',
           settingsUrl: REMOTE_LOGIN_SETTINGS
+        }
+
+        if (!wasReady || newlyEnrolled) {
+          try {
+            this.deps.onTunnelReady?.(this.id)
+          } catch {
+            // Best-effort liveness notification; never fail tunnel setup.
+          }
         }
       } catch (error) {
         // Never propagate HTTP/process errors: they may contain credentials.
