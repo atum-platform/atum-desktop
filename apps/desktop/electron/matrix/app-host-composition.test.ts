@@ -205,7 +205,14 @@ async function fixture(slug = 'river', launchProfile = 'atum.app-launch/1', botA
     })
   })
 
-  const guests: Array<GuestContentsLike & { loaded: string[] }> = []
+  const guests: Array<
+    GuestContentsLike & {
+      loaded: string[]
+      events: EventEmitter
+      holdNextLoad?: boolean
+      windowOpen?: (details: { url: string }) => { action: 'deny' }
+    }
+  > = []
   const sessions = new Map<string, SessionLike>()
   const publications: unknown[] = []
   let apps!: ReturnType<typeof createMatrixApps>
@@ -233,13 +240,21 @@ async function fixture(slug = 'river', launchProfile = 'atum.app-launch/1', botA
       const events = new EventEmitter()
       let destroyed = false
 
-      const guest = {
+      const guest: GuestContentsLike & {
+        loaded: string[]
+        events: EventEmitter
+        holdNextLoad?: boolean
+        windowOpen?: (details: { url: string }) => { action: 'deny' }
+      } = {
         id: guests.length + 100,
         loaded: [] as string[],
+        events,
         isDestroyed: () => destroyed,
         loadURL: async (url: string) => {
           guest.loaded.push(url)
-          events.emit('did-finish-load')
+          if (!guest.holdNextLoad) {
+            events.emit('did-finish-load')
+          }
         },
         close: () => {
           destroyed = true
@@ -249,7 +264,9 @@ async function fixture(slug = 'river', launchProfile = 'atum.app-launch/1', botA
         setWebRTCIPHandlingPolicy: () => {},
         on: events.on.bind(events),
         once: events.once.bind(events),
-        setWindowOpenHandler: () => {}
+        setWindowOpenHandler: handler => {
+          guest.windowOpen = handler
+        }
       }
 
       expect(preferences).toMatchObject({
@@ -395,6 +412,91 @@ describe('generic native app host seam', () => {
       expect(f.views.states()).toContainEqual(expect.objectContaining({ viewId: opened.viewId, status: 'ready' }))
     }
   )
+
+  it('appends a Bot API start_param only as the fragment of a validated v2 launch URL', async () => {
+    const f = await fixture('unknown-orchid', 'atum.app-launch/2', true)
+    await f.apps.refresh()
+    await consent(f)
+    const plain = await f.views.open({ app: 'unknown-orchid', route_id: 'library' })
+    await vi.waitFor(() => expect(f.guests[0].loaded).toHaveLength(1))
+    const routed = await f.views.open({ app: 'unknown-orchid', route_id: 'library', start_param: 'rep_9k2m' })
+    await vi.waitFor(() => expect(f.guests[1]?.loaded).toHaveLength(1))
+
+    // A start parameter is its own view; the plain page was not reused or re-targeted.
+    expect(routed.viewId).not.toBe(plain.viewId)
+    expect(f.guests[0].loaded[0]).toBe(`https://unknown-orchid.provider.test/atum/launch?code=${'l'.repeat(43)}`)
+    expect(f.guests[1].loaded[0]).toBe(
+      `https://unknown-orchid.provider.test/atum/launch?code=${'l'.repeat(43)}#atum_start_param=rep_9k2m`
+    )
+    // The platform never sees it: the launch request carries only the route.
+    expect(JSON.stringify(f.requests)).not.toContain('rep_9k2m')
+    expect(f.views.states()).toContainEqual(expect.objectContaining({ viewId: routed.viewId, status: 'ready' }))
+
+    for (const start_param of ['', 'has space', 'a#b', 'x'.repeat(65), 7]) {
+      await expect(
+        f.views.open({ app: 'unknown-orchid', route_id: 'library', start_param: start_param as string })
+      ).rejects.toThrow('route_unknown')
+    }
+  })
+
+  it('never appends a start_param to a plain v1 page URL', async () => {
+    const f = await fixture('unknown-orchid', 'atum.app-launch/1', true)
+    await f.apps.refresh()
+    await f.views.open({ app: 'unknown-orchid', route_id: 'library', start_param: 'rep_9k2m' })
+    await vi.waitFor(() => expect(f.guests[0].loaded).toHaveLength(1))
+    expect(f.guests[0].loaded[0]).toBe('https://unknown-orchid.provider.test/library')
+  })
+
+  it('cancels cross-origin redirects during launch and strips atum_start_param from external handoffs', async () => {
+    const f = await fixture('unknown-orchid', 'atum.app-launch/2', true)
+    await f.apps.refresh()
+    await consent(f)
+
+    // Trigger a launch and hold `did-finish-load` by re-navigating via reload after flagging holdNextLoad.
+    const opened = await f.views.open({ app: 'unknown-orchid', route_id: 'library', start_param: 'secret_param_1' })
+    await vi.waitFor(() => expect(f.guests[0].loaded).toHaveLength(1))
+    const guest = f.guests[0]!
+    f.opened.length = 0
+
+    // Post-launch cross-origin navigation, redirect, and popup strip `#atum_start_param=` before external handoff.
+    const navPrevented = vi.fn()
+    guest.events.emit('will-navigate', { preventDefault: navPrevented }, 'https://external.example/landing#atum_start_param=secret_param_1')
+    expect(navPrevented).toHaveBeenCalledOnce()
+
+    const redirPrevented = vi.fn()
+    guest.events.emit(
+      'will-redirect',
+      { preventDefault: redirPrevented },
+      'https://external.example/after#keep=1&atum_start_param=secret_param_1'
+    )
+    expect(redirPrevented).toHaveBeenCalledOnce()
+
+    guest.windowOpen?.({ url: 'https://external.example/popup#atum_start_param=secret_param_1' })
+
+    expect(f.opened).toEqual([
+      'https://external.example/landing',
+      'https://external.example/after#keep=1',
+      'https://external.example/popup'
+    ])
+
+    // During a fresh launch (`reload` before `did-finish-load`), a cross-origin redirect is cancelled outright
+    // and never handed off to the external browser.
+    f.opened.length = 0
+    guest.holdNextLoad = true
+    await f.views.reload(opened.viewId)
+    const launchRedirectPrevented = vi.fn()
+    guest.events.emit(
+      'will-redirect',
+      { preventDefault: launchRedirectPrevented },
+      'https://evil.example/steal#atum_start_param=secret_param_1'
+    )
+    expect(launchRedirectPrevented).toHaveBeenCalledOnce()
+    expect(f.opened).toEqual([])
+    expect(f.views.states()).toContainEqual(expect.objectContaining({ viewId: opened.viewId, status: 'error' }))
+    expect(f.publications).toContainEqual(
+      expect.objectContaining({ viewId: opened.viewId, status: 'error', error: 'load_failed' })
+    )
+  })
 
   it.each(['river', 'moon', 'andy'])(
     'connects, confirms, launches and withdraws %s using declarations only',

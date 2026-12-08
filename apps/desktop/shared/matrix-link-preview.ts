@@ -101,6 +101,17 @@ function previewable(value: string): string | null {
   return url.href
 }
 
+/**
+ * An app bot's message never previews a link found in its text. Its card is only the one URL an
+ * authenticated Bot API 1.2 rich block names with `link_preview: { mode: "url" }`, through the same
+ * safety checks as any typed link; `mode: "off"` or no rich block means no card.
+ */
+export function matrixBotLinkPreviewUrl(
+  rich: { linkPreview: { mode: 'off' } | { mode: 'url'; url: string } } | null | undefined
+): string | null {
+  return rich?.linkPreview.mode === 'url' ? previewable(rich.linkPreview.url) : null
+}
+
 /** The first web link in a message's text worth a preview card, or null. */
 export function matrixFirstPreviewLink(body: unknown): string | null {
   if (typeof body !== 'string' || !body) {

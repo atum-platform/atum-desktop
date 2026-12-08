@@ -1,9 +1,11 @@
 import { EventStatus, EventType, M_POLL_START, type MatrixEvent, RelationType, type Room } from 'matrix-js-sdk'
 
 import { validStopEvent } from '../../../../packages/device-protocol/stop-target'
+import { BOT_API_MATRIX_RICH_KEY } from '../../shared/bot-api-rich'
 import {
   MATRIX_REACTION_KEY_MAX,
   matrixAttachmentMsgtype,
+  type MatrixBotApiMessage,
   type MatrixMessage,
   type MatrixReaction,
   sanitizeMatrixEventTransactionId
@@ -38,7 +40,7 @@ import { MATRIX_CRON_KEY, matrixTurnMarker } from '../../shared/matrix-turn'
 import { parseWorkConsentRequiredNotice } from '../../shared/matrix-work-consent-ask'
 import { isWorkLearningProtocolEvent, isWorkQuestionRequest } from '../../shared/work-question'
 
-import { parseBotApiMessage } from './app-bots/bot-api'
+import { isOfficialAppBotUser, parseBotApiMessage } from './app-bots/bot-api'
 import { MATRIX_FORWARDED_KEY } from './forward-content'
 import { matrixMentionProjection } from './matrix-mentions'
 import { matrixPollView } from './poll/model'
@@ -183,7 +185,14 @@ function privateCosGreetingLinks(
     : undefined
 }
 
-type Shown = { content: Record<string, unknown>; edited: boolean; editedAt?: number; replacementId?: string }
+type Shown = {
+  content: Record<string, unknown>
+  edited: boolean
+  editedAt?: number
+  replacementId?: string
+  /** True when the applied replacement event itself was encrypted (even if the original was plain). */
+  replacementEncrypted?: true
+}
 
 /**
  * A deletion by the event's own sender with the agent-turns removal reason: a working line its
@@ -208,15 +217,24 @@ export function removedWorkingLine(event: MatrixEvent): boolean {
   )
 }
 
-/** A replacement that may count at all: the original sender's, readable, not taken back. */
-function usableReplacement(replacement: MatrixEvent | undefined, sender: string | undefined): replacement is MatrixEvent {
-  return (
-    replacement !== undefined &&
-    replacement.getSender() === sender &&
-    !replacement.isDecryptionFailure() &&
-    !replacement.isRedacted() &&
-    replacement.status !== EventStatus.CANCELLED
-  )
+/** A replacement that may count at all: the original sender's, readable, not taken back, and
+ * genuinely targeting this event with `m.replace` (even when server-bundled). */
+function usableReplacement(replacement: MatrixEvent | undefined, event: MatrixEvent): replacement is MatrixEvent {
+  if (
+    replacement === undefined ||
+    replacement.getSender() !== event.getSender() ||
+    replacement.isDecryptionFailure() ||
+    replacement.isRedacted() ||
+    replacement.status === EventStatus.CANCELLED ||
+    replacement.getType() !== EventType.RoomMessage
+  ) {
+    return false
+  }
+
+  const eventId = event.getId()
+  const relation = relationOf(replacement)
+
+  return Boolean(eventId) && relation?.rel_type === RelationType.Replace && relation.event_id === eventId
 }
 
 const settledCompanyContent = (content: MatrixCompanyPresentationContent) =>
@@ -255,7 +273,7 @@ function companyShownContent(event: MatrixEvent, original: Record<string, unknow
 
   const accepted = [...candidates]
     .flatMap(replacement => {
-      if (!usableReplacement(replacement, sender)) {
+      if (!usableReplacement(replacement, event)) {
         return []
       }
 
@@ -271,7 +289,8 @@ function companyShownContent(event: MatrixEvent, original: Record<string, unknow
               next,
               content: content['m.new_content'] as Record<string, unknown>,
               at: replacement.getTs(),
-              id: replacement.getId() ?? ''
+              id: replacement.getId() ?? '',
+              encrypted: replacement.isEncrypted()
             }
           ]
         : []
@@ -303,7 +322,8 @@ function companyShownContent(event: MatrixEvent, original: Record<string, unknow
         content: shown.content,
         edited: true,
         editedAt: shown.at,
-        ...(shown.id ? { replacementId: shown.id } : {})
+        ...(shown.id ? { replacementId: shown.id } : {}),
+        ...(shown.encrypted ? { replacementEncrypted: true as const } : {})
       }
     : { content: original, edited: false }
 }
@@ -311,9 +331,10 @@ function companyShownContent(event: MatrixEvent, original: Record<string, unknow
 /**
  * What a message shows now: its sender's latest standard edit (`m.replace`), or what it said
  * first. The SDK applies a replacement only from the same sender, but a server's bundled
- * edit skips that check, so it is made here again; a replacement still being decrypted, or
- * without a text body, leaves the message as it was. A company line or remark (agent-turns/1.6)
- * follows its own edit rules (`companyShownContent`), which need the room's relations.
+ * edit skips that check, so sender, relation, type and encryption state are checked here again;
+ * a replacement still being decrypted, or without a text body, leaves the message as it was.
+ * A company line or remark (agent-turns/1.6) follows its own edit rules (`companyShownContent`),
+ * which need the room's relations.
  */
 export function shownContent(event: MatrixEvent, room?: Room): Shown {
   const original = event.getOriginalContent()
@@ -324,7 +345,7 @@ export function shownContent(event: MatrixEvent, room?: Room): Shown {
 
   const replacement = event.replacingEvent() ?? undefined
 
-  if (!usableReplacement(replacement, event.getSender())) {
+  if (!usableReplacement(replacement, event)) {
     return { content: original, edited: false }
   }
 
@@ -336,9 +357,53 @@ export function shownContent(event: MatrixEvent, room?: Room): Shown {
         content: next,
         edited: true,
         editedAt: replacement.getTs(),
-        ...(replacementId ? { replacementId } : {})
+        ...(replacementId ? { replacementId } : {}),
+        ...(replacement.isEncrypted() ? { replacementEncrypted: true as const } : {})
       }
     : { content: original, edited: false }
+}
+
+const BOT_API_EVENT_KEYS = ['io.atum.bot_api', BOT_API_MATRIX_RICH_KEY] as const
+
+/**
+ * Shared Bot API event validation used across transcript projection, link previews, and OS
+ * notifications: validates any replacement's sender, `m.replace` relation and encryption state via
+ * `shownContent`, validates v1 metadata including `formatted_body`, and reads `io.atum.bot_api.rich`
+ * only when neither the original event nor its replacement was encrypted.
+ */
+export function parseMatrixBotApiEvent(
+  event: MatrixEvent,
+  ownUserId: string | null | undefined,
+  room?: Room
+): {
+  original: Record<string, unknown>
+  shown: Shown
+  botApi: MatrixBotApiMessage | undefined
+  botApiClaimed: boolean
+} {
+  const original = event.getOriginalContent()
+  const shown = shownContent(event, room)
+  const sender = event.getSender()
+  const own = Boolean(ownUserId && sender === ownUserId)
+
+  const botApiClaimed =
+    !own &&
+    isOfficialAppBotUser(sender) &&
+    [original, shown.content].some(
+      value => value && typeof value === 'object' && BOT_API_EVENT_KEYS.some(key => key in value)
+    )
+
+  const botApi = !own
+    ? parseBotApiMessage({
+        sender,
+        own: false,
+        content: original,
+        formattedBody: original.format === 'org.matrix.custom.html' ? original.formatted_body : undefined,
+        richContent: event.isEncrypted() || shown.replacementEncrypted ? undefined : shown.content
+      })
+    : undefined
+
+  return { original, shown, botApi, botApiClaimed }
 }
 
 /**
@@ -481,24 +546,17 @@ export function matrixMessage(
   if (!failed && eventType === EventType.RoomMessage && isWorkLearningProtocolEvent(original)) {
     return null
   }
-  const { content, edited, editedAt, replacementId } = failed
-    ? { content: original, edited: false, editedAt: undefined, replacementId: undefined }
-    : shownContent(event, room)
+  const parsedBotApi = failed ? undefined : parseMatrixBotApiEvent(event, ownUserId, room)
+  const { content, edited, editedAt, replacementId } = parsedBotApi
+    ? parsedBotApi.shown
+    : { content: original, edited: false, editedAt: undefined, replacementId: undefined }
   const mentions = failed ? undefined : matrixMentionProjection(content['m.mentions'])
   const privateCosGreeting = failed ? undefined : privateCosGreetingLinks(event, content, room)
   // Versioned bot-api presentation metadata is read from a bot's own event only. The renderer
   // rechecks the sender against the signed catalog before it draws a photo or formatted text; a
   // human or any other member carrying the key never becomes bot UI.
-  const botApi =
-    !failed && event.getSender() !== ownUserId
-      ? parseBotApiMessage({
-          sender: event.getSender(),
-          own: false,
-          content: original,
-          formattedBody:
-            original.format === 'org.matrix.custom.html' ? original.formatted_body : undefined
-        })
-      : undefined
+  const botApi = parsedBotApi?.botApi
+  const botApiClaimed = parsedBotApi?.botApiClaimed ?? false
   // A handed-off question's marker correlates too: its sending Mac shows it once.
   const turn = failed ? undefined : matrixTurnMarker(original)
   const relation = relationOf(event)
@@ -657,11 +715,13 @@ export function matrixMessage(
     ...(!failed && original[MATRIX_FORWARDED_KEY] === true ? { forwarded: true as const } : {}),
     ...(!failed && isWorkQuestionRequest(original) ? { askedFromWork: true as const } : {}),
     ...(thread ? { thread: true, threadRootId } : {}),
+    ...(standardThread ? { inThread: true as const } : {}),
     ...(!failed && original.msgtype === 'm.notice' ? { notice: true } : {}),
     ...(reactions ? { reactions } : {}),
     ...(checkIn ? { checkIn } : {}),
     ...(cloudStatus ? { cloudStatus } : {}),
     ...(petCommands ? { petIntents: { commands: petCommands, live: petLive } } : {}),
-    ...(botApi ? { botApi } : {})
+    ...(botApi ? { botApi } : {}),
+    ...(botApiClaimed ? { botApiClaimed: true as const } : {})
   }
 }

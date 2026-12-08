@@ -26,6 +26,9 @@ export interface AppViewOpenInput {
   route_id: string
   /** Host-owned panel keyboard navigation, absent for standalone views. */
   panelNavigation?: boolean
+  /** A Bot API route button's opaque `start_param`. Main appends it only as the
+   * `#atum_start_param=` fragment of a validated `atum.app-launch/2` launch URL. */
+  start_param?: string
 }
 
 export interface AppViewOpenResult {

@@ -133,4 +133,22 @@ describe('MatrixLinkPreviewCard', () => {
     await act(async () => {})
     expect(document.querySelector('[data-matrix-link-preview]')).toBeNull()
   })
+
+  it('rejects a bridge preview whose URL does not match the selected cache key', async () => {
+    read.mockResolvedValueOnce({ ...PREVIEW, url: 'https://evil.example/different', title: 'Wrong URL' })
+    draw(message('https://example.com/post', { id: '$event-mismatch' }))
+    await waitFor(() => expect(read).toHaveBeenCalledOnce())
+    await act(async () => {})
+
+    expect(document.querySelector('[data-matrix-link-preview]')).toBeNull()
+    expect(Object.values($matrixLinkPreviews.get())).toEqual([null])
+  })
+
+  it('asks nothing when a bot message claimed Bot API metadata that failed validation', async () => {
+    draw(message('https://example.com/post', { id: '$event-malformed-bot', botApiClaimed: true }))
+    await act(async () => {})
+
+    expect(read).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-matrix-link-preview]')).toBeNull()
+  })
 })

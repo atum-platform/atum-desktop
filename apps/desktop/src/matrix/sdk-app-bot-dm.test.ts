@@ -3,7 +3,9 @@ import {
   createClient,
   EventType,
   type MatrixClient,
+  MatrixError,
   MatrixEvent,
+  PendingEventOrdering,
   Room,
   SyncState
 } from 'matrix-js-sdk'
@@ -2477,5 +2479,377 @@ describe('the first open of an app, as the platform answers create and then read
         expect(directAppBot(shown)?.app_id).toBe(app.app_id)
       }
     }
+  })
+})
+
+describe('Bot API 1.2 rich reply-button SDK audience & timeline fences', () => {
+  const botId = '33333333-3333-4333-8333-3333333333aa'
+  const richContent = (extra: Record<string, unknown> = {}) => ({
+    msgtype: 'm.text',
+    body: 'Choose an option',
+    'io.atum.bot_api': { version: 'io.atum.bot_api/1', bot_id: botId, public_message_id: 7 },
+    'io.atum.bot_api.rich': {
+      version: 'io.atum.bot_api.rich/1',
+      bot_id: botId,
+      public_message_id: 7,
+      keyboard: [[{ kind: 'reply', label: 'Yes', text: 'Yes' }]]
+    },
+    ...extra
+  })
+
+  it('dispatches directly without queuing or persisting pending events and rechecks live 1:1 membership, thread relation, and latest incoming', async () => {
+    const f = await freshSdk(client => {
+      client.setAccessToken('fixture-token')
+    })
+    const room = moonRoom(f.client, '!dm-rich:test', { [moonBot]: 'join' })
+    const richEvent = new MatrixEvent({
+      type: EventType.RoomMessage,
+      event_id: '$rich-latest',
+      room_id: room.roomId,
+      sender: moonBot,
+      origin_server_ts: 1000,
+      content: richContent()
+    })
+    await room.addLiveEvents([richEvent], { addToState: false })
+    await f.sdk.command({ kind: 'select', roomId: room.roomId })
+
+    let serverMembers = [
+      { state_key: owner, content: { membership: 'join' } },
+      { state_key: moonBot, content: { membership: 'join' } }
+    ]
+    vi.spyOn(f.client, 'members').mockImplementation(async () => ({ chunk: serverMembers }) as never)
+    const sendText = vi.spyOn(f.client, 'sendTextMessage')
+    const putCalls: Array<{ method: string; path: string; body: unknown; auth: unknown }> = []
+    const origRequest = f.client.http.request.bind(f.client.http)
+    vi.spyOn(f.client.http, 'request').mockImplementation((async (
+      method: string,
+      path: string,
+      query?: unknown,
+      body?: unknown,
+      opts?: { headers?: Record<string, string> }
+    ) => {
+      if (method === 'PUT' && path.includes('/send/m.room.message/')) {
+        putCalls.push({ method, path, body, auth: opts?.headers?.Authorization })
+        return { event_id: '$sent-1' }
+      }
+      return origRequest(method as never, path, query as never, body as never, opts as never)
+    }) as never)
+
+    // Snapshot publishes live latestIncomingMessageId.
+    expect(f.latest().latestIncomingMessageId).toBe('$rich-latest')
+
+    // 1. Plain 1:1 bot DM on latest non-thread rich message dispatches via single-attempt
+    //    `client.http.request` PUT without touching MatrixScheduler (`sendTextMessage`) or adding pending events.
+    await expect(
+      f.sdk.command({
+        kind: 'sendBotApiReply',
+        roomId: room.roomId,
+        body: 'Yes',
+        botUserId: moonBot,
+        sourceEventId: '$rich-latest',
+        transactionId: 'atum-m-0123456789abcdef'
+      })
+    ).resolves.toBe('$sent-1')
+    expect(putCalls).toHaveLength(1)
+    expect(putCalls[0]).toMatchObject({
+      method: 'PUT',
+      path: `/rooms/${encodeURIComponent(room.roomId)}/send/m.room.message/atum-m-0123456789abcdef`,
+      body: { msgtype: 'm.text', body: 'Yes' }
+    })
+    expect(typeof putCalls[0]?.auth).toBe('string')
+    expect(String(putCalls[0]?.auth).startsWith('Bearer ')).toBe(true)
+    expect(sendText).not.toHaveBeenCalled()
+    expect(room.getEventForTxnId('atum-m-0123456789abcdef')).toBeUndefined()
+
+    // 2. Direct renderer bypass via plain `send` carrying `botApiReply` is rejected by SDK.
+    await expect(
+      f.sdk.command({
+        kind: 'send',
+        roomId: room.roomId,
+        body: 'Yes',
+        botApiReply: { appId: moon, sourceEventId: '$rich-latest' }
+      })
+    ).rejects.toThrow('matrix_command_invalid')
+
+    // 3. A third member joins on the server before SDK dispatch: refused without posting.
+    serverMembers = [
+      { state_key: owner, content: { membership: 'join' } },
+      { state_key: moonBot, content: { membership: 'join' } },
+      { state_key: '@intruder:test', content: { membership: 'join' } }
+    ]
+    putCalls.length = 0
+    await expect(
+      f.sdk.command({
+        kind: 'sendBotApiReply',
+        roomId: room.roomId,
+        body: 'Yes',
+        botUserId: moonBot,
+        sourceEventId: '$rich-latest'
+      })
+    ).rejects.toThrow('matrix_app_bot_audience_changed')
+    expect(putCalls).toEqual([])
+
+    // 4. Flattened Matrix thread reply in a DM is refused by SDK even when membership is 1:1.
+    serverMembers = [
+      { state_key: owner, content: { membership: 'join' } },
+      { state_key: moonBot, content: { membership: 'join' } }
+    ]
+    const threadedRich = new MatrixEvent({
+      type: EventType.RoomMessage,
+      event_id: '$rich-thread',
+      room_id: room.roomId,
+      sender: moonBot,
+      origin_server_ts: 2000,
+      content: richContent({
+        'm.relates_to': { rel_type: 'm.thread', event_id: '$rich-latest' }
+      })
+    })
+    await room.addLiveEvents([threadedRich], { addToState: false })
+    await expect(
+      f.sdk.command({
+        kind: 'sendBotApiReply',
+        roomId: room.roomId,
+        body: 'Yes',
+        botUserId: moonBot,
+        sourceEventId: '$rich-thread'
+      })
+    ).rejects.toThrow('matrix_app_bot_audience_changed')
+    expect(putCalls).toEqual([])
+  })
+
+  it('leaves zero pending events on failure so neither scheduler retry nor restart can deliver into an expanded room', async () => {
+    const f = await freshSdk(client => {
+      client.setAccessToken('fixture-token')
+    })
+    const room = new Room('!dm-retry:test', f.client, owner, { pendingEventOrdering: PendingEventOrdering.Detached })
+    room.currentState.setStateEvents([
+      new MatrixEvent({
+        type: EventType.RoomMember,
+        state_key: owner,
+        room_id: room.roomId,
+        sender: owner,
+        content: { membership: 'join', is_direct: true }
+      }),
+      new MatrixEvent({
+        type: EventType.RoomMember,
+        state_key: moonBot,
+        room_id: room.roomId,
+        sender: owner,
+        content: { membership: 'join' }
+      }),
+      new MatrixEvent({
+        type: 'io.atum.app_bot.dm',
+        state_key: '',
+        room_id: room.roomId,
+        sender: owner,
+        content: { v: 1, app_id: moon, bot_user_id: moonBot }
+      })
+    ])
+    room.updateMyMembership('join')
+    f.client.store.storeRoom(room)
+    const richEvent = new MatrixEvent({
+      type: EventType.RoomMessage,
+      event_id: '$rich-retry',
+      room_id: room.roomId,
+      sender: moonBot,
+      origin_server_ts: 1000,
+      content: richContent()
+    })
+    await room.addLiveEvents([richEvent], { addToState: false })
+    await f.sdk.command({ kind: 'select', roomId: room.roomId })
+
+    let serverMembers = [
+      { state_key: owner, content: { membership: 'join' } },
+      { state_key: moonBot, content: { membership: 'join' } }
+    ]
+    vi.spyOn(f.client, 'members').mockImplementation(async () => ({ chunk: serverMembers }) as never)
+
+    const sendTextSpy = vi.spyOn(f.client, 'sendTextMessage')
+    const resendSpy = vi.spyOn(f.client, 'resendEvent')
+    let putAttempts = 0
+    const origRequest = f.client.http.request.bind(f.client.http)
+    vi.spyOn(f.client.http, 'request').mockImplementation((async (
+      method: string,
+      path: string,
+      query?: unknown,
+      body?: unknown,
+      opts?: unknown
+    ) => {
+      if (method === 'PUT' && path.includes('/send/m.room.message/')) {
+        putAttempts += 1
+        throw new Error('network_down')
+      }
+      return origRequest(method as never, path, query as never, body as never, opts as never)
+    }) as never)
+
+    await expect(
+      f.sdk.command({
+        kind: 'sendBotApiReply',
+        roomId: room.roomId,
+        body: 'Yes',
+        botUserId: moonBot,
+        sourceEventId: '$rich-retry',
+        transactionId: 'atum-m-0123456789abcdef'
+      })
+    ).rejects.toThrow('network_down')
+
+    // Zero pending events stored in memory or IndexedDB, zero scheduler calls.
+    expect(putAttempts).toBe(1)
+    expect(room.getPendingEvents()).toEqual([])
+    expect(sendTextSpy).not.toHaveBeenCalled()
+    expect(resendSpy).not.toHaveBeenCalled()
+
+    // If a 3rd member joins before another attempt, the retry is blocked before any HTTP PUT.
+    serverMembers = [
+      { state_key: owner, content: { membership: 'join' } },
+      { state_key: moonBot, content: { membership: 'join' } },
+      { state_key: '@intruder:test', content: { membership: 'join' } }
+    ]
+    await expect(
+      f.sdk.command({
+        kind: 'sendBotApiReply',
+        roomId: room.roomId,
+        body: 'Yes',
+        botUserId: moonBot,
+        sourceEventId: '$rich-retry',
+        transactionId: 'atum-m-0123456789abcdef'
+      })
+    ).rejects.toThrow('matrix_app_bot_audience_changed')
+    expect(putAttempts).toBe(1)
+  })
+
+  it('revalidates live audience after M_UNKNOWN_TOKEN and blocks post-refresh PUT if a 3rd member joined', async () => {
+    const f = await freshSdk(client => {
+      client.setAccessToken('expired-token')
+    })
+    const room = moonRoom(f.client, '!dm-refresh:test', { [moonBot]: 'join' })
+    const richEvent = new MatrixEvent({
+      type: EventType.RoomMessage,
+      event_id: '$rich-refresh',
+      room_id: room.roomId,
+      sender: moonBot,
+      origin_server_ts: 1000,
+      content: richContent()
+    })
+    await room.addLiveEvents([richEvent], { addToState: false })
+    await f.sdk.command({ kind: 'select', roomId: room.roomId })
+
+    let membersCall = 0
+    vi.spyOn(f.client, 'members').mockImplementation((async () => {
+      membersCall += 1
+      if (membersCall === 1) {
+        return {
+          chunk: [
+            { state_key: owner, content: { membership: 'join' } },
+            { state_key: moonBot, content: { membership: 'join' } }
+          ]
+        }
+      }
+
+      // Token refreshed during the post-401 members check, and a third participant joined meanwhile.
+      f.client.setAccessToken('refreshed-token')
+      return {
+        chunk: [
+          { state_key: owner, content: { membership: 'join' } },
+          { state_key: moonBot, content: { membership: 'join' } },
+          { state_key: '@intruder:test', content: { membership: 'join' } }
+        ]
+      }
+    }) as never)
+
+    let putAttempts = 0
+    const origRequest = f.client.http.request.bind(f.client.http)
+    vi.spyOn(f.client.http, 'request').mockImplementation((async (
+      method: string,
+      path: string,
+      query?: unknown,
+      body?: unknown,
+      opts?: unknown
+    ) => {
+      if (method === 'PUT' && path.includes('/send/m.room.message/')) {
+        putAttempts += 1
+        throw new MatrixError({ errcode: 'M_UNKNOWN_TOKEN', error: 'Access token expired' }, 401)
+      }
+      return origRequest(method as never, path, query as never, body as never, opts as never)
+    }) as never)
+
+    await expect(
+      f.sdk.command({
+        kind: 'sendBotApiReply',
+        roomId: room.roomId,
+        body: 'Yes',
+        botUserId: moonBot,
+        sourceEventId: '$rich-refresh',
+        transactionId: 'atum-m-fedcba9876543210'
+      })
+    ).rejects.toThrow('matrix_app_bot_audience_changed')
+
+    // Re-checked live membership after M_UNKNOWN_TOKEN and refused any post-refresh PUT.
+    expect(membersCall).toBe(2)
+    expect(putAttempts).toBe(1)
+  })
+
+  it('completes one post-refresh PUT with the refreshed token when 1:1 membership still holds after M_UNKNOWN_TOKEN', async () => {
+    const f = await freshSdk(client => {
+      client.setAccessToken('expired-token')
+    })
+    const room = moonRoom(f.client, '!dm-refresh-ok:test', { [moonBot]: 'join' })
+    const richEvent = new MatrixEvent({
+      type: EventType.RoomMessage,
+      event_id: '$rich-refresh-ok',
+      room_id: room.roomId,
+      sender: moonBot,
+      origin_server_ts: 1000,
+      content: richContent()
+    })
+    await room.addLiveEvents([richEvent], { addToState: false })
+    await f.sdk.command({ kind: 'select', roomId: room.roomId })
+
+    let membersCall = 0
+    vi.spyOn(f.client, 'members').mockImplementation((async () => {
+      membersCall += 1
+      if (membersCall === 2) {
+        f.client.setAccessToken('refreshed-token')
+      }
+      return {
+        chunk: [
+          { state_key: owner, content: { membership: 'join' } },
+          { state_key: moonBot, content: { membership: 'join' } }
+        ]
+      }
+    }) as never)
+
+    const seenAuthHeaders: Array<string | undefined> = []
+    const origRequest = f.client.http.request.bind(f.client.http)
+    vi.spyOn(f.client.http, 'request').mockImplementation((async (
+      method: string,
+      path: string,
+      query?: unknown,
+      body?: unknown,
+      opts?: { headers?: Record<string, string> }
+    ) => {
+      if (method === 'PUT' && path.includes('/send/m.room.message/')) {
+        seenAuthHeaders.push(opts?.headers?.Authorization)
+        if (seenAuthHeaders.length === 1) {
+          throw new MatrixError({ errcode: 'M_UNKNOWN_TOKEN', error: 'Access token expired' }, 401)
+        }
+        return { event_id: '$sent-after-refresh' }
+      }
+      return origRequest(method as never, path, query as never, body as never, opts as never)
+    }) as never)
+
+    await expect(
+      f.sdk.command({
+        kind: 'sendBotApiReply',
+        roomId: room.roomId,
+        body: 'Yes',
+        botUserId: moonBot,
+        sourceEventId: '$rich-refresh-ok',
+        transactionId: 'atum-m-1122334455667788'
+      })
+    ).resolves.toBe('$sent-after-refresh')
+
+    expect(membersCall).toBe(2)
+    expect(seenAuthHeaders).toEqual(['Bearer expired-token', 'Bearer refreshed-token'])
   })
 })

@@ -60,7 +60,7 @@ function openLink(url: string): void {
 
 /** An app's URL button is an app action (its sign-in, its checkout): the person's own browser, where their passwords and
  * passkeys are, and where the app's flow already returns from. */
-function openButtonLink(url: string): void {
+export function openBotApiButtonLink(url: string): void {
   void window.atumMatrix?.openLink(url).catch(() => {})
 }
 
@@ -68,7 +68,7 @@ function openButtonLink(url: string): void {
  * admits only bounded HTTPS URLs; this component checks again before creating an action. */
 export function MatrixBotApiKeyboard({
   keyboard,
-  onOpenLink = openButtonLink
+  onOpenLink = openBotApiButtonLink
 }: {
   keyboard: MatrixBotApiMessage['keyboard']
   onOpenLink?: (url: string) => void

@@ -4,6 +4,7 @@ import type { IRoomTimelineData } from 'matrix-js-sdk/lib/models/event-timeline-
 import type { DesktopLocale } from '../../shared/desktop-locale'
 import {
   MATRIX_NOTIFICATION_BODY_MAX,
+  MATRIX_NOTIFICATION_PUSH_PREVIEW_MAX,
   MATRIX_NOTIFICATION_SUBTITLE_MAX,
   MATRIX_NOTIFICATION_TITLE_MAX,
   type MatrixNotificationHint
@@ -22,8 +23,10 @@ import type { MatrixDisplayPreferences } from '../../shared/matrix-display-prefe
 import type { MatrixNotificationPolicyContent } from '../../shared/matrix-notification-policy'
 import { sanitizeMatrixNotificationText } from '../../shared/matrix-notification-text'
 
+import { isOfficialAppBotUser } from './app-bots/bot-api'
 import { matrixEventAttentionKind, matrixEventThreadRoot } from './attention'
 import { MATRIX_TITLE_ACCOUNT_DATA, matrixChatTitle } from './conversations'
+import { parseMatrixBotApiEvent, shownContent } from './message'
 import { isOpaqueMatrixId, matrixPersonName, matrixReadableRoomName } from './person-name'
 import { readRoomNotificationMode } from './room-notification-mode'
 
@@ -120,6 +123,7 @@ export function buildMatrixNotificationPreviewBody(
   options: {
     displayPreferences?: MatrixDisplayPreferences
     privateCos?: boolean
+    room?: Room
   }
 ): string | undefined {
   if (
@@ -132,7 +136,8 @@ export function buildMatrixNotificationPreviewBody(
     return undefined
   }
 
-  const rawContent = event.getContent()
+  // Validate any replacement (including server-bundled edits) before reading effective content.
+  const { content: rawContent } = shownContent(event, options.room)
 
   if (
     !rawContent ||
@@ -182,6 +187,46 @@ export function buildMatrixNotificationPreviewBody(
   }
 
   return undefined
+}
+
+/**
+ * An app bot's Bot API 1.2 delivery wishes (`notify`, `push_preview`), read only from a plain
+ * event in a plain room whose rich block is bound to its own valid v1 metadata. The SDK does not
+ * know the catalog: native applies these only after matching the sender to a catalog app's bot.
+ */
+export function matrixBotApiNotificationHint(
+  event: MatrixEvent,
+  room: Room | null | undefined,
+  displayPreferences: MatrixDisplayPreferences | undefined
+): MatrixNotificationHint['botApi'] | undefined {
+  const sender = event.getSender()
+
+  if (
+    !sender ||
+    !isOfficialAppBotUser(sender) ||
+    event.isEncrypted() ||
+    event.isRedacted() ||
+    event.isDecryptionFailure() ||
+    event.getType() !== EventType.RoomMessage ||
+    !room ||
+    room.hasEncryptionStateEvent()
+  ) {
+    return undefined
+  }
+
+  const { shown, botApi } = parseMatrixBotApiEvent(event, undefined, room)
+  const rich = shown.replacementEncrypted ? undefined : botApi?.rich
+
+  if (!rich) {
+    return undefined
+  }
+
+  const pushPreview =
+    displayPreferences?.notificationPreviews?.value === true
+      ? sanitizeMatrixNotificationText(rich.pushPreview, MATRIX_NOTIFICATION_PUSH_PREVIEW_MAX)
+      : undefined
+
+  return { sender, silent: rich.notify === 'silent', ...(pushPreview ? { pushPreview } : {}) }
 }
 
 /** Strictly bounded trusted-host projection; an invalid update leaves the SDK's prior set intact. */
@@ -324,10 +369,15 @@ export function watchMatrixNotifications(
     )
     const title = senderName ?? roomName
     const subtitle = isMultiPersonOrChannel && senderName && roomName && roomName !== senderName ? roomName : undefined
+    const displayPreferences = context?.displayPreferences?.()
+
     const body = buildMatrixNotificationPreviewBody(event, {
-      displayPreferences: context?.displayPreferences?.(),
-      privateCos: isPrivateCos
+      displayPreferences,
+      privateCos: isPrivateCos,
+      room: room ?? undefined
     })
+
+    const botApi = matrixBotApiNotificationHint(event, room, displayPreferences)
 
     try {
       offer({
@@ -336,7 +386,8 @@ export function watchMatrixNotifications(
         sound: Boolean(actions.tweaks.sound),
         ...(title ? { title } : {}),
         ...(subtitle ? { subtitle } : {}),
-        ...(body ? { body } : {})
+        ...(body ? { body } : {}),
+        ...(botApi ? { botApi } : {})
       })
     } catch {
       // A retired/unsupported native host must not break SDK timeline handling.

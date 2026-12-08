@@ -1,6 +1,7 @@
 import type { MatrixClient, MatrixEvent } from 'matrix-js-sdk'
 
 import {
+  matrixBotLinkPreviewUrl,
   matrixFirstPreviewLink,
   type MatrixLinkPreview,
   matrixLinkPreviewDay,
@@ -9,6 +10,7 @@ import {
   matrixLinkPreviewKey
 } from '../../shared/matrix-link-preview'
 
+import { parseMatrixBotApiEvent } from './message'
 import { confirmedPlainRoom } from './plain-room'
 import { readMatrixPlainThumbnail } from './room-shared'
 
@@ -17,6 +19,7 @@ const CACHE_LIMIT = 256
 const TEXT_MSGTYPES = new Set(['m.text', 'm.notice', 'm.emote'])
 
 type PreviewClient = Pick<MatrixClient, 'getRoom' | 'getCrypto' | 'getUrlPreview'> & {
+  getUserId?: MatrixClient['getUserId']
   http: Pick<MatrixClient['http'], 'authedRequest'>
 }
 
@@ -50,7 +53,11 @@ export function matrixLinkPreviews(client: PreviewClient, alive: () => boolean, 
     return alive() ? matrixLinkPreviewFromOpenGraph(url, og, image) : null
   }
 
-  async function read(roomId: string, eventId: string): Promise<MatrixLinkPreview | null> {
+  async function read(
+    roomId: string,
+    eventId: string,
+    catalogBotUserIds?: readonly string[]
+  ): Promise<MatrixLinkPreview | null> {
     const room = client.getRoom(roomId)
 
     if (!room || room.getMyMembership() !== 'join') {
@@ -59,17 +66,37 @@ export function matrixLinkPreviews(client: PreviewClient, alive: () => boolean, 
 
     const event: MatrixEvent | null | undefined = room.findEventById(eventId)
 
-    if (!event || event.isEncrypted() || event.isRedacted() || event.getType() !== 'm.room.message') {
+    if (
+      !event ||
+      event.isEncrypted() ||
+      event.isDecryptionFailure() ||
+      event.isRedacted() ||
+      event.getType() !== 'm.room.message'
+    ) {
       return null
     }
 
-    const content = event.getContent()
+    // Share the exact same replacement and v1/1.2 Bot API validation as transcript projection so
+    // the SDK can never fetch a different URL than the renderer selected or trust a forged bundled edit.
+    const { shown, botApi, botApiClaimed } = parseMatrixBotApiEvent(event, client.getUserId?.() ?? null, room)
 
-    if (!TEXT_MSGTYPES.has(content.msgtype as string)) {
+    if (shown.replacementEncrypted || !TEXT_MSGTYPES.has(shown.content.msgtype as string)) {
       return null
     }
 
-    const url = matrixFirstPreviewLink(content.body)
+    const sender = event.getSender()
+    const isCatalogBot = Boolean(sender && catalogBotUserIds?.includes(sender))
+
+    // A Bot API message's text is never mined for links: its one possible card is the URL its own
+    // signed-catalog-backed rich block names (`link_preview: { mode: "url" }`), default off.
+    // Malformed Bot API metadata or non-catalog bot-shaped senders fail closed to `null`.
+    const url = botApi
+      ? isCatalogBot
+        ? matrixBotLinkPreviewUrl(botApi.rich)
+        : null
+      : botApiClaimed
+        ? null
+        : matrixFirstPreviewLink(shown.content.body)
 
     // Encrypted chats keep their links: no server is asked to fetch one (E2EE is opt-in; plain is the default).
     if (!url || !(await confirmedPlainRoom(client, room))) {

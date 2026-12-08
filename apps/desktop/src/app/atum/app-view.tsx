@@ -49,6 +49,7 @@ export function AtumAppView({
   onConnect,
   linkRecovery,
   routeId,
+  startParam,
   onNavigation,
   panelPresentation: panelCopy
 }: {
@@ -60,6 +61,8 @@ export function AtumAppView({
   onConnect?: () => void
   linkRecovery?: { label: string; message: string }
   routeId: string
+  /** A Bot API route button's opaque start parameter; main decides whether it may be used. */
+  startParam?: string
   onNavigation?: (state: AppViewState) => void
   /** Inside the app side panel: host-drawn states (one glyph, one line, one action) with its copy. */
   panelPresentation?: { failed: string; offline: string }
@@ -151,7 +154,12 @@ export function AtumAppView({
     })
 
     void bridge
-      .open({ app, route_id: routeId, ...(panelPresentation ? { panelNavigation: true } : {}) })
+      .open({
+        app,
+        route_id: routeId,
+        ...(panelPresentation ? { panelNavigation: true } : {}),
+        ...(startParam ? { start_param: startParam } : {})
+      })
       .then(result => {
         if (!active) {
           if ('viewId' in result) {
@@ -195,7 +203,7 @@ export function AtumAppView({
         void bridge.close(opened)
       }
     }
-  }, [app, attempt, bridge, panelPresentation, routeId])
+  }, [app, attempt, bridge, panelPresentation, routeId, startParam])
 
   const report = useCallback(() => {
     const node = hostRef.current
