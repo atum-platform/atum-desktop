@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { ensureConnectMcpUrl } from './connect-endpoint'
-import { createWorkLoopbackFetch, probeWorkLoopbackBootstrap, readWorkProviders, workOwnerSocketUrl } from './provider-config'
+import { createWorkLoopbackFetch, probeWorkLoopbackBootstrap, readWorkProviders, withLoopbackTimeout, workOwnerSocketUrl } from './provider-config'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -461,4 +461,148 @@ it('R4 P1-3: composes explicit caller abort with the fresh 5 s post-pairing time
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('lazily pairs the owner cookie once on a cold-boot 401 from POST /api/auth/pairing-token and refreshes the retry deadline', async () => {
+  vi.useFakeTimers()
+  try {
+    const origin = 'http://127.0.0.1:8141'
+    let paired = false
+    let pairingTokenAttempts = 0
+
+    const ownerFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(String(input))
+
+      if (url.pathname === '/api/auth/pairing-token' && init?.method === 'POST') {
+        pairingTokenAttempts += 1
+
+        if (!paired) {
+          return new Response(null, { status: 401 })
+        }
+
+        // Wait 650 ms on the retried request; the initial pre-pairing 15 s timeout has already elapsed
+        // after 14.75 s pairing, so only a refreshed post-pairing deadline can succeed here.
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 650)
+          init.signal?.addEventListener('abort', () => {
+            clearTimeout(timer)
+            reject(init.signal?.reason)
+          }, { once: true })
+        })
+
+        return Response.json({ credential: 'fresh-pair-code', access: 'full-access' })
+      }
+
+      return new Response(null, { status: 404 })
+    })
+
+    const onNeedsOwnerPairing = vi.fn(
+      () => new Promise<void>(resolve => {
+        setTimeout(() => {
+          paired = true
+          resolve()
+        }, 14_750)
+      })
+    )
+
+    const loopbackFetch = createWorkLoopbackFetch(
+      origin,
+      ownerFetch,
+      () => 'loopback-hmac-token',
+      vi.fn(),
+      onNeedsOwnerPairing
+    )
+
+    const caller = new AbortController()
+    const requestPromise = loopbackFetch(`${origin}/api/auth/pairing-token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ label: 'oauth-owner', access: 'full-access' }),
+      credentials: 'include',
+      redirect: 'error',
+      signal: withLoopbackTimeout(caller.signal, 15_000)
+    })
+
+    await vi.advanceTimersByTimeAsync(14_750)
+    await vi.advanceTimersByTimeAsync(650)
+    const response = await requestPromise
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ credential: 'fresh-pair-code', access: 'full-access' })
+    expect(onNeedsOwnerPairing).toHaveBeenCalledOnce()
+    expect(pairingTokenAttempts).toBe(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('retries same-origin 401 at most once and never pairs on 403 or cross-origin 401', async () => {
+  const origin = 'http://127.0.0.1:8142'
+  const onNeedsOwnerPairing = vi.fn(async () => undefined)
+  const ownerFetch = vi.fn<typeof fetch>(async input => {
+    const url = new URL(String(input))
+
+    if (url.pathname === '/api/auth/pairing-token') {
+      return new Response(null, { status: 401 })
+    }
+    if (url.pathname === '/api/forbidden') {
+      return new Response(null, { status: 403 })
+    }
+
+    return new Response(null, { status: 401 })
+  })
+
+  const loopbackFetch = createWorkLoopbackFetch(
+    origin,
+    ownerFetch,
+    () => 'loopback-hmac-token',
+    vi.fn(),
+    onNeedsOwnerPairing
+  )
+
+  const stillUnauthorized = await loopbackFetch(`${origin}/api/auth/pairing-token`, { method: 'POST', body: '{}' })
+  expect(stillUnauthorized.status).toBe(401)
+  expect(onNeedsOwnerPairing).toHaveBeenCalledOnce()
+  expect(ownerFetch).toHaveBeenCalledTimes(2)
+
+  onNeedsOwnerPairing.mockClear()
+  ownerFetch.mockClear()
+
+  const forbidden = await loopbackFetch(`${origin}/api/forbidden`, { method: 'POST', body: '{}' })
+  expect(forbidden.status).toBe(403)
+  expect(onNeedsOwnerPairing).not.toHaveBeenCalled()
+  expect(ownerFetch).toHaveBeenCalledOnce()
+
+  const crossOrigin = await loopbackFetch('https://relay.example.test/api/auth/pairing-token', { method: 'POST', body: '{}' })
+  expect(crossOrigin.status).toBe(401)
+  expect(onNeedsOwnerPairing).not.toHaveBeenCalled()
+})
+
+it('aborts cleanly if the caller cancels while waiting on owner pairing after a loopback 401', async () => {
+  const origin = 'http://127.0.0.1:8143'
+  const caller = new AbortController()
+  let finishPairing!: () => void
+  const onNeedsOwnerPairing = vi.fn(() => new Promise<void>(resolve => { finishPairing = resolve }))
+  const ownerFetch = vi.fn<typeof fetch>(async () => new Response(null, { status: 401 }))
+
+  const loopbackFetch = createWorkLoopbackFetch(
+    origin,
+    ownerFetch,
+    () => 'loopback-hmac-token',
+    vi.fn(),
+    onNeedsOwnerPairing
+  )
+
+  const pending = loopbackFetch(`${origin}/api/auth/pairing-token`, {
+    method: 'POST',
+    body: '{}',
+    signal: withLoopbackTimeout(caller.signal, 15_000)
+  })
+
+  await vi.waitFor(() => expect(onNeedsOwnerPairing).toHaveBeenCalledOnce())
+  caller.abort(new Error('work_refresh_aborted'))
+  finishPairing()
+
+  await expect(pending).rejects.toThrow('work_refresh_aborted')
+  expect(ownerFetch).toHaveBeenCalledOnce()
 })
