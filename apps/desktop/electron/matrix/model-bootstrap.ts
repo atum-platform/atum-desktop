@@ -762,7 +762,10 @@ export class MatrixModelBootstrapCoordinator {
 
     const run = (async () => {
       try {
-        const result = await this.options.call(AbortSignal.timeout(MODEL_BOOTSTRAP_TIMEOUT_MS), this.etag)
+        const result = await this.options.call(
+          AbortSignal.timeout(MODEL_BOOTSTRAP_TIMEOUT_MS),
+          force ? undefined : this.etag
+        )
 
         if (!current()) {
           return

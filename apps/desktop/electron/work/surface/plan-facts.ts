@@ -215,9 +215,17 @@ export class WorkPlanFacts {
 
   private async enroll(target: PlanFactTarget, call: ReturnType<typeof deviceServiceCall>) {
     const { account, deviceServiceId, home, platform } = target
-    const reply = await (platform.fetch ?? fetch)(platform.endpoint, {
-      redirect: 'error', headers: { authorization: `Bearer ${await platform.bearer()}` }, signal: AbortSignal.timeout(20_000)
+    const doFetch = platform.fetch ?? fetch
+    const readDevices = (bearer: string) => doFetch(platform.endpoint, {
+      redirect: 'error', headers: { authorization: `Bearer ${bearer}` }, signal: AbortSignal.timeout(20_000)
     })
+    const initialBearer = await platform.bearer()
+    let reply = await readDevices(initialBearer)
+
+    if (reply.status === 401) {
+      await reply.body?.cancel().catch(() => undefined)
+      reply = await readDevices(await platform.bearer({ forceRefresh: true, refused: initialBearer }))
+    }
 
     if (!reply.ok) {throw new Error('work_plan_fact_device_read_failed')}
 

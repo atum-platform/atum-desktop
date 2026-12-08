@@ -25,11 +25,18 @@ export function isWorkBootstrapV2Enabled(env: NodeJS.ProcessEnv = process.env): 
 // The owner-scoped device services client: operations of the existing device-services endpoint
 // (`POST /api/matrix/v1/device-services`, body `{operation, ...}`, the owner's bearer). No new owner URL. Each operation validates its reply against its contract.
 
+export interface DeviceServiceBearerRequest {
+  /** True after an HTTP 401 so the bearer provider force-refreshes an expired token before a single retry. */
+  forceRefresh?: boolean
+  /** The bearer that was refused with HTTP 401, so concurrent rotations are not refreshed twice. */
+  refused?: string
+}
+
 export interface DeviceServicePlatformOptions {
   /** `https://<host>/api/matrix/v1/device-services` */
   endpoint: string
   /** The signed-in owner's bearer, read on every call. */
-  bearer(): Promise<string>
+  bearer(request?: DeviceServiceBearerRequest): Promise<string>
   fetch?: typeof fetch
 }
 
@@ -44,19 +51,29 @@ export function deviceServiceCall(options: DeviceServicePlatformOptions) {
   const doFetch = options.fetch ?? fetch
 
   return async (operation: string, body: Record<string, unknown>): Promise<unknown> => {
-    const response = await doFetch(options.endpoint, {
-      method: 'POST',
-      redirect: 'error',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${await options.bearer()}`,
-        ...(nativePlanOperations.has(operation) ? { 'x-atum-work-opencode-go': '1' } : {}),
-        ...(operation === 'work_selection_read' || operation === 'work_selection_set'
-          ? { 'x-atum-work-selection-effort': '2', 'x-atum-work-selection-device': '1' } : {})
-      },
-      body: JSON.stringify({ operation, ...body }),
-      signal: AbortSignal.timeout(20_000)
-    })
+    const send = (bearer: string) =>
+      doFetch(options.endpoint, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${bearer}`,
+          ...(nativePlanOperations.has(operation) ? { 'x-atum-work-opencode-go': '1' } : {}),
+          ...(operation === 'work_selection_read' || operation === 'work_selection_set'
+            ? { 'x-atum-work-selection-effort': '2', 'x-atum-work-selection-device': '1' } : {})
+        },
+        body: JSON.stringify({ operation, ...body }),
+        signal: AbortSignal.timeout(20_000)
+      })
+
+    const initialBearer = await options.bearer()
+    let response = await send(initialBearer)
+
+    if (response.status === 401) {
+      await response.body?.cancel().catch(() => undefined)
+      const refreshedBearer = await options.bearer({ forceRefresh: true, refused: initialBearer })
+      response = await send(refreshedBearer)
+    }
 
     if (!response.ok) {
       // The status and closed-set structured consent code are the only things a caller may act on: no arbitrary body text.

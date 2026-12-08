@@ -789,4 +789,42 @@ describe('single shared bootstrap reader, 304 ETag, 30 s TTL, 404->200 recovery,
 
     expect(await inflight).toBeNull()
   })
+
+  it('propagates 401 bearer force-refresh through ownerOptions for work_selection_read and work_selection_set', async () => {
+    const bearer = vi.fn(async (request?: { forceRefresh?: boolean; refused?: string }) =>
+      request?.forceRefresh ? 'refreshed-selection-bearer' : 'stale-selection-bearer'
+    )
+    const seenAuth: (string | null)[] = []
+    const fetcher = vi.fn<typeof fetch>(async (_url, init) => {
+      const auth = new Headers(init?.headers).get('authorization')
+      seenAuth.push(auth)
+
+      if (auth === 'Bearer stale-selection-bearer') {
+        return new Response(null, { status: 401 })
+      }
+
+      const body = JSON.parse(String(init?.body)) as { operation: string }
+
+      if (body.operation === 'work_selection_read') {
+        return Response.json({ revision: 1, selection: null })
+      }
+
+      return Response.json({ provider: 'atum-work', plan: 'antigravity', model: 'gemini-4-neon', revision: 2 })
+    })
+
+    const relay = createOwnerRelay(
+      async () => catalog,
+      () => ({ endpoint: 'https://api.example.test/api/matrix/v1/device-services', bearer, fetch: fetcher })
+    )
+
+    const saved = await relay.select(principal, 'gemini-4-neon', 'antigravity')
+    expect(saved).toEqual({ provider: 'atum-work', plan: 'antigravity', model: 'gemini-4-neon', revision: 2 })
+    expect(bearer).toHaveBeenCalledWith({ forceRefresh: true, refused: 'stale-selection-bearer' })
+    // Refreshed bearer is reused for the subsequent work_selection_set without another 401!
+    expect(seenAuth).toEqual([
+      'Bearer stale-selection-bearer',
+      'Bearer refreshed-selection-bearer',
+      'Bearer refreshed-selection-bearer'
+    ])
+  })
 })

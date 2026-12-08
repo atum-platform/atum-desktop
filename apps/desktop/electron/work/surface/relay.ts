@@ -115,9 +115,21 @@ export function createOwnerRelay(
   /** All operations in one read or write belong to the same signed-in owner. */
   async function ownerOptions() {
     const options = platform()
-    const bearer = await options.bearer()
+    let bearer = await options.bearer()
 
-    return { bearer, options: { ...options, bearer: async () => bearer } }
+    return {
+      bearer,
+      options: {
+        ...options,
+        bearer: async (request?: Parameters<DeviceServicePlatformOptions['bearer']>[0]) => {
+          if (request?.forceRefresh) {
+            bearer = await options.bearer(request)
+          }
+
+          return bearer
+        }
+      }
+    }
   }
 
   function isEpochCurrent(initiatingEpoch: string | undefined): boolean {

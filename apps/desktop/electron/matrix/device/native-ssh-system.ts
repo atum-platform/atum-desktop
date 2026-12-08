@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { access, chmod, copyFile, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 import { managedKeys, type NativeSshSystem } from './native-ssh'
@@ -55,6 +56,8 @@ export interface NativeSshSystemOptions {
   helper?: () => Promise<string>
   /** Source bundled cloudflared path to stage outside the `.app` bundle, overridden only in tests. */
   bundledHelper?: string
+  /** Bounded retry delays (ms) when `launchctl bootstrap` races async `bootout` teardown. */
+  bootstrapRetryDelaysMs?: readonly number[]
 }
 
 export function createNativeSshSystem(options: NativeSshSystemOptions = {}): NativeSshSystem {
@@ -111,6 +114,44 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
 
     await rm(plist, { force: true })
     await rm(path.join(root, 'run.sh'), { force: true })
+  }
+
+  const bootstrapTunnel = async () => {
+    const retryDelays = options.bootstrapRetryDelaysMs ?? [250, 750]
+    let lastError: unknown
+
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+      try {
+        await command('/bin/launchctl', ['bootstrap', domain, plist])
+
+        return
+      } catch (error) {
+        lastError = error
+
+        // If the job is already loaded (race with prior launchd startup), treat as ready.
+        try {
+          await command('/bin/launchctl', ['print', `${domain}/${LABEL}`])
+
+          return
+        } catch {
+          // Still unloading or failed; retry after a short pause if retries remain.
+        }
+
+        const waitMs = retryDelays[attempt]
+
+        if (waitMs !== undefined) {
+          await delay(waitMs)
+        }
+      }
+    }
+
+    const code = (lastError as NodeJS.ErrnoException | null)?.code
+
+    if (typeof code === 'string') {
+      throw lastError
+    }
+
+    throw new Error('tunnel_bootstrap_failed')
   }
 
   return {
@@ -280,7 +321,7 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
 
           return
         } catch {
-          await command('/bin/launchctl', ['bootstrap', domain, plist])
+          await bootstrapTunnel()
           await pruneOldBinaries()
 
           return
@@ -290,7 +331,7 @@ export function createNativeSshSystem(options: NativeSshSystemOptions = {}): Nat
       // Replacing a tunnel job is transport recovery, not an authority withdrawal.
       await stopTunnel()
       await atomic(plist, content, 0o600)
-      await command('/bin/launchctl', ['bootstrap', domain, plist])
+      await bootstrapTunnel()
       await pruneOldBinaries()
     },
     async stop() {
