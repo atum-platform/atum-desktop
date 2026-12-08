@@ -461,3 +461,154 @@ it('applies URL redaction and safe-text sanitization to sender and room labels e
   })
   watcher.stop()
 })
+
+it('carries a bound Bot API rich block’s notify and push_preview from an app bot’s plain event only', () => {
+  const f = fixture()
+  f.watcher.stop()
+  const previewsOn = {
+    appearance: { value: 'system', writable: true },
+    textSize: { value: 100, writable: true },
+    language: { value: 'en', writable: true },
+    notifications: { value: true, writable: true },
+    sound: { value: true, writable: true },
+    notificationPreviews: { value: true, writable: true }
+  } satisfies MatrixDisplayPreferences
+  let prefs: MatrixDisplayPreferences = previewsOn
+  const watcher = watchMatrixNotifications(f.client, () => true, f.offer, undefined, undefined, {
+    displayPreferences: () => prefs
+  })
+  const bot = '@app-any-catalog-app:test'
+  const botId = '33333333-3333-4333-8333-3333333333aa'
+
+  const content = (rich: Record<string, unknown>, v1: Record<string, unknown> = {}) => ({
+    msgtype: 'm.text',
+    body: 'Full message text',
+    'io.atum.bot_api': { version: 'io.atum.bot_api/1', bot_id: botId, public_message_id: 42, ...v1 },
+    'io.atum.bot_api.rich': { version: 'io.atum.bot_api.rich/1', bot_id: botId, public_message_id: 42, ...rich }
+  })
+
+  f.timeline(f.event('$rich', { sender: bot }, content({ notify: 'silent', push_preview: 'Summary ready' })))
+  expect(f.offer.mock.calls.at(-1)?.[0]).toMatchObject({
+    eventId: '$rich',
+    body: 'Full message text',
+    botApi: { sender: bot, silent: true, pushPreview: 'Summary ready' }
+  })
+
+  // Previews off: neither the body nor the push_preview leaves the SDK.
+  prefs = { ...previewsOn, notificationPreviews: { value: false, writable: true } }
+  f.timeline(f.event('$hidden', { sender: bot }, content({ notify: 'silent', push_preview: 'Summary ready' })))
+  expect(f.offer.mock.calls.at(-1)?.[0]).not.toHaveProperty('body')
+  expect(f.offer.mock.calls.at(-1)?.[0].botApi).toEqual({ sender: bot, silent: true })
+  prefs = previewsOn
+
+  // A person carrying the keys, an unbound block, or a plain v1 message carries no wishes.
+  f.timeline(f.event('$person', { sender: '@bob:test' }, content({ notify: 'silent', push_preview: 'Spoof' })))
+  expect(f.offer.mock.calls.at(-1)?.[0]).not.toHaveProperty('botApi')
+  f.timeline(f.event('$unbound', { sender: bot }, content({ notify: 'silent' }, { public_message_id: 7 })))
+  expect(f.offer.mock.calls.at(-1)?.[0]).not.toHaveProperty('botApi')
+
+  // An encrypted room never reads it, even from a plain-looking event.
+  vi.spyOn(f.room, 'hasEncryptionStateEvent').mockReturnValue(true)
+  f.timeline(f.event('$sealed', { sender: bot }, content({ notify: 'silent', push_preview: 'Sealed' })))
+  expect(f.offer.mock.calls.at(-1)?.[0]).toMatchObject({ eventId: '$sealed' })
+  expect(f.offer.mock.calls.at(-1)?.[0]).not.toHaveProperty('botApi')
+  watcher.stop()
+})
+
+it('rejects server-bundled edits from another sender, wrong target, encrypted edits, and empty formatted_body', () => {
+  const f = fixture()
+  f.watcher.stop()
+  const previewsOn: MatrixDisplayPreferences = {
+    appearance: { value: 'system', writable: true },
+    textSize: { value: 100, writable: true },
+    language: { value: 'en', writable: true },
+    notifications: { value: true, writable: true },
+    sound: { value: true, writable: true },
+    notificationPreviews: { value: true, writable: true }
+  }
+  const watcher = watchMatrixNotifications(f.client, () => true, f.offer, undefined, undefined, {
+    displayPreferences: () => previewsOn
+  })
+  const bot = '@app-any-catalog-app:test'
+  const botId = '33333333-3333-4333-8333-3333333333aa'
+  const v1 = { version: 'io.atum.bot_api/1', bot_id: botId, public_message_id: 42 }
+  const rich = {
+    version: 'io.atum.bot_api.rich/1',
+    bot_id: botId,
+    public_message_id: 42,
+    notify: 'silent',
+    push_preview: 'Forged preview'
+  }
+
+  // 1. Server-bundled edit from a different sender cannot supply push_preview, silent, or body.
+  const base1 = f.event('$bundled-other', { sender: bot }, { msgtype: 'm.text', body: 'Original bot text', 'io.atum.bot_api': v1 })
+  const forgedEdit = new MatrixEvent({
+    type: EventType.RoomMessage,
+    room_id: f.room.roomId,
+    event_id: '$edit-other',
+    sender: '@mallory:test',
+    content: {
+      msgtype: 'm.text',
+      body: '* Forged body',
+      'm.relates_to': { rel_type: 'm.replace', event_id: '$bundled-other' },
+      'm.new_content': { msgtype: 'm.text', body: 'Forged body', 'io.atum.bot_api.rich': rich }
+    }
+  })
+  base1.makeReplaced(forgedEdit)
+  f.timeline(base1)
+  expect(f.offer.mock.calls.at(-1)?.[0]).toMatchObject({ eventId: '$bundled-other', body: 'Original bot text' })
+  expect(f.offer.mock.calls.at(-1)?.[0]).not.toHaveProperty('botApi')
+
+  // 2. Server-bundled edit with wrong m.replace target event_id is ignored.
+  const base2 = f.event('$bundled-wrong-target', { sender: bot }, { msgtype: 'm.text', body: 'Original 2', 'io.atum.bot_api': v1 })
+  const wrongTarget = new MatrixEvent({
+    type: EventType.RoomMessage,
+    room_id: f.room.roomId,
+    event_id: '$edit-wrong-target',
+    sender: bot,
+    content: {
+      msgtype: 'm.text',
+      body: '* Wrong target',
+      'm.relates_to': { rel_type: 'm.replace', event_id: '$someone-else' },
+      'm.new_content': { msgtype: 'm.text', body: 'Wrong target', 'io.atum.bot_api.rich': rich }
+    }
+  })
+  base2.makeReplaced(wrongTarget)
+  f.timeline(base2)
+  expect(f.offer.mock.calls.at(-1)?.[0]).toMatchObject({ eventId: '$bundled-wrong-target', body: 'Original 2' })
+  expect(f.offer.mock.calls.at(-1)?.[0]).not.toHaveProperty('botApi')
+
+  // 3. Encrypted replacement event on a plain original cannot supply plain Bot API rich wishes.
+  const base3 = f.event('$bundled-enc-edit', { sender: bot }, { msgtype: 'm.text', body: 'Original 3', 'io.atum.bot_api': v1 })
+  const encEdit = new MatrixEvent({
+    type: EventType.RoomMessage,
+    room_id: f.room.roomId,
+    event_id: '$edit-enc',
+    sender: bot,
+    content: {
+      msgtype: 'm.text',
+      body: '* Enc',
+      'm.relates_to': { rel_type: 'm.replace', event_id: '$bundled-enc-edit' },
+      'm.new_content': { msgtype: 'm.text', body: 'Enc', 'io.atum.bot_api.rich': rich }
+    }
+  })
+  vi.spyOn(encEdit, 'isEncrypted').mockReturnValue(true)
+  base3.makeReplaced(encEdit)
+  f.timeline(base3)
+  expect(f.offer.mock.calls.at(-1)?.[0]).not.toHaveProperty('botApi')
+
+  // 4. Empty v1 formatted_body invalidates Bot API v1 metadata consistently with the renderer.
+  f.timeline(
+    f.event('$empty-html', { sender: bot }, {
+      msgtype: 'm.text',
+      body: 'Plain body',
+      format: 'org.matrix.custom.html',
+      formatted_body: '',
+      'io.atum.bot_api': v1,
+      'io.atum.bot_api.rich': rich
+    })
+  )
+  expect(f.offer.mock.calls.at(-1)?.[0]).not.toHaveProperty('botApi')
+
+  watcher.stop()
+})

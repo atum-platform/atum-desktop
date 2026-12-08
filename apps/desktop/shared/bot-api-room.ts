@@ -49,6 +49,22 @@ export function authorizedBotApi(
 }
 
 /**
+ * The 1.2 rich presentation of an authorized Bot API message: plain (unencrypted) rooms only, and
+ * only for the exact catalog bot that sent it. In every other case the frozen v1 rendering stays.
+ */
+export function authorizedBotApiRich(
+  app: AppDescriptor | undefined,
+  message: MatrixMessage,
+  roomEncrypted: boolean
+): NonNullable<MatrixBotApiMessage['rich']> | undefined {
+  if (roomEncrypted || message.encrypted) {
+    return undefined
+  }
+
+  return authorizedBotApi(app, message, false)?.rich
+}
+
+/**
  * Whether this room uses Bot API for this exact catalog app. Authenticated message metadata
  * remains sufficient in every room. Before the first reply, only the signed `bot_api` mode in
  * the app's exact direct room can select the transport; it grants no group, rendering or device

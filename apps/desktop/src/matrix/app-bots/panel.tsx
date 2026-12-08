@@ -58,6 +58,9 @@ export function AppBotPanel({
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [selected, setSelected] = useState<string | null>(null)
+  // A bot message's route button may carry a start parameter for the page it opens; it belongs to
+  // that one opening only, never to a page the person picks afterwards.
+  const [startParam, setStartParam] = useState<string>()
   // Choosing a page again reopens it, even when it is the page already open.
   const [pageRevision, setPageRevision] = useState(0)
   const [navigation, setNavigation] = useState<AppViewState | null>(null)
@@ -83,6 +86,7 @@ export function AppBotPanel({
     if (!menuAllowed) {
       setMenu(null)
       setSelected(null)
+      setStartParam(undefined)
 
       return
     }
@@ -172,11 +176,13 @@ export function AppBotPanel({
   const choose = (id: string) => {
     setPageRevision(value => value + 1)
     setNavigation(null)
+    setStartParam(undefined)
     setSelected(id)
   }
 
   const goHome = () => {
     setNavigation(null)
+    setStartParam(undefined)
     setSelected(null)
   }
 
@@ -228,6 +234,9 @@ export function AppBotPanel({
     }
 
     setNavigation(null)
+    setStartParam(request.startParam)
+    // Each request is a fresh opening, even of the page already on screen.
+    setPageRevision(value => value + 1)
     setSelected(request.routeId)
     onRequestConsumed?.(request.serial)
   }, [app.app_id, launchable, menu, menuAllowed, onRequestConsumed, ready, request])
@@ -307,6 +316,7 @@ export function AppBotPanel({
               onNavigation={onNavigation}
               panelPresentation={{ failed: words.failed, offline: words.offline }}
               routeId={currentRoute.id}
+              startParam={startParam}
             />
           </div>
         </>

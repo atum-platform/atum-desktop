@@ -1,9 +1,16 @@
-import { BOT_API_MATRIX_METADATA } from '../../../../../packages/bot-api-v1'
 import type { AppDescriptor } from '../../../shared/app-catalog'
-import { authorizedBotApi, type BotApiRoomContext, isBotApiRoomForApp } from '../../../shared/bot-api-room'
+import { BOT_API_MATRIX_METADATA } from '../../../shared/bot-api-protocol'
+import { botApiRichEventContent, parseBotApiRichRenderModel } from '../../../shared/bot-api-rich'
+import {
+  authorizedBotApi,
+  authorizedBotApiRich,
+  type BotApiRoomContext,
+  isBotApiRoomForApp,
+  isDirectAppBotRoom
+} from '../../../shared/bot-api-room'
 import type { MatrixBotApiMessage, MatrixMessage } from '../../../shared/matrix'
 
-export { authorizedBotApi }
+export { authorizedBotApi, authorizedBotApiRich, isDirectAppBotRoom }
 
 /** The official bot identity shape; a person or any other member is never one. */
 const OFFICIAL_BOT_USER = /^@app-[a-z][a-z0-9_-]{0,63}:[\w.-]+(?::\d+)?$/u
@@ -133,12 +140,18 @@ export function isOfficialAppBotUser(userId: string | undefined): boolean {
  * unknown or out of bounds makes the whole message metadata unusable: the ordinary Matrix
  * message still shows, but no bot-api photo, URL keyboard or formatting is offered. V1.1 admits
  * only bounded HTTPS URL buttons; callback and every other native button kind remain unsupported.
+ *
+ * `richContent` is the content the message shows (an edit's `m.new_content`), from an event that
+ * was never encrypted. Its additive `io.atum.bot_api.rich` block (1.2) is read only after the v1
+ * metadata above is valid, and only when bound to that exact bot and message (R1–R7); a malformed
+ * rich block is dropped alone and the v1 message stays as it is.
  */
 export function parseBotApiMessage(input: {
   sender: string | undefined
   own: boolean
   content: unknown
   formattedBody?: unknown
+  richContent?: unknown
 }): MatrixBotApiMessage | undefined {
   if (input.own || !isOfficialAppBotUser(input.sender)) {
     return undefined
@@ -193,6 +206,15 @@ export function parseBotApiMessage(input: {
     return undefined
   }
 
+  const richSource = input.richContent === undefined ? null : botApiRichEventContent(input.richContent)
+
+  const rich = richSource
+    ? parseBotApiRichRenderModel(richSource, {
+        botId: metadata.bot_id,
+        publicMessageId: metadata.public_message_id as number
+      })
+    : null
+
   return {
     version: BOT_API_MATRIX_METADATA,
     botId: metadata.bot_id,
@@ -200,8 +222,37 @@ export function parseBotApiMessage(input: {
     ...(parsedKeyboard ? { keyboard: parsedKeyboard } : {}),
     ...(parsedPhoto ? { photo: parsedPhoto } : {}),
     ...(typeof metadata.fallback_text === 'string' ? { fallbackText: metadata.fallback_text } : {}),
-    ...(formatted ? { formattedBody: formatted } : {})
+    ...(formatted ? { formattedBody: formatted } : {}),
+    ...(rich ? { rich } : {})
   }
+}
+
+/**
+ * The verified rich presentation of one incoming Bot API event, for the SDK's own readers (link
+ * previews and OS notifications) that hold the raw Matrix event rather than a window message.
+ * Fails closed: an encrypted event, a non-bot sender, invalid v1 metadata or an unbound rich block
+ * all yield `undefined`.
+ */
+export function botApiRichForEvent(input: {
+  sender: string | undefined
+  own: boolean
+  encrypted: boolean
+  originalContent: unknown
+  shownContent: unknown
+}): NonNullable<MatrixBotApiMessage['rich']> | undefined {
+  if (input.encrypted) {
+    return undefined
+  }
+
+  const original = record(input.originalContent)
+
+  return parseBotApiMessage({
+    sender: input.sender,
+    own: input.own,
+    content: input.originalContent,
+    formattedBody: original?.format === 'org.matrix.custom.html' ? original.formatted_body : undefined,
+    richContent: input.shownContent
+  })?.rich
 }
 
 /** The catalog app whose official bot sent this message, if any. */

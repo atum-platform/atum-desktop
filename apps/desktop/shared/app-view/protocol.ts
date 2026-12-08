@@ -434,6 +434,83 @@ export function parseAppLaunchIssue(
   return { launchUrl: url.toString(), expiresAt: expiresMs }
 }
 
+const START_PARAM_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+
+/**
+ * `atum.bot-api/1.2` route buttons: the bot's `start_param` rides only as a fragment on a launch
+ * URL main has already validated (`parseAppLaunchIssue`), never in its query and never on a
+ * plain or fallback page URL. The fragment never reaches the app's server. `null` when either
+ * value is unusable; the caller then launches the route without it.
+ */
+export function appendAtumStartParam(launchUrl: string, startParam: unknown): string | null {
+  if (typeof startParam !== 'string' || !START_PARAM_PATTERN.test(startParam)) {
+    return null
+  }
+
+  let url: URL
+
+  try {
+    url = new URL(launchUrl)
+  } catch {
+    return null
+  }
+
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash || launchUrl.includes('#')) {
+    return null
+  }
+
+  return `${url.toString()}#atum_start_param=${startParam}`
+}
+
+/**
+ * Removes the reserved `atum_start_param` fragment parameter before any URL leaves an app view
+ * (e.g., external browser handoff), preserving unrelated URL components and fragment parameters.
+ */
+export function stripAtumStartParam(rawUrl: string): string {
+  let url: URL
+
+  try {
+    url = new URL(rawUrl)
+  } catch {
+    return rawUrl
+  }
+
+  if (!url.hash || url.hash === '#') {
+    return rawUrl
+  }
+
+  const segments = url.hash.slice(1).split('&')
+  let removed = false
+
+  const kept = segments.filter(segment => {
+    const eq = segment.indexOf('=')
+    const rawKey = eq === -1 ? segment : segment.slice(0, eq)
+    let key = rawKey
+
+    try {
+      key = decodeURIComponent(rawKey)
+    } catch {
+      /* malformed percent-encoding keeps raw key */
+    }
+
+    if (key.toLowerCase() === 'atum_start_param') {
+      removed = true
+
+      return false
+    }
+
+    return true
+  })
+
+  if (!removed) {
+    return rawUrl
+  }
+
+  url.hash = kept.length > 0 ? `#${kept.join('&')}` : ''
+
+  return url.toString()
+}
+
 /** Frozen atum-platform c4d08470, spec/app-launch/v2. Only authenticated main reads this.
  * Subject, signed envelope and completion receipt remain server-to-server; desktop never mints them. */
 export interface BotPanelStatus {

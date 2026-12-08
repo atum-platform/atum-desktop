@@ -6,7 +6,7 @@ import { useEffect, useMemo } from 'react'
 import { Tip } from '@/components/ui/tooltip'
 import { X } from '@/lib/icons'
 
-import type { MatrixMessage } from '../../shared/matrix'
+import type { MatrixBotApiMessage, MatrixMessage } from '../../shared/matrix'
 import { type MatrixLinkPreview, matrixLinkPreviewKey } from '../../shared/matrix-link-preview'
 
 import { useChatCopy } from './chat-copy'
@@ -29,24 +29,30 @@ export function MatrixLinkPreviewCard({
   message,
   roomId,
   roomEncrypted,
-  own
+  own,
+  botRich
 }: {
   message: MatrixMessage
   roomId: string
   roomEncrypted: boolean
+  /** An app bot's authorized rich block: its only possible card is the URL it names. */
+  botRich?: MatrixBotApiMessage['rich']
   /** Your own message in a bubble chat: the card sits at the bubble's end. */
   own?: boolean
 }) {
-  const url = useMemo(() => matrixMessagePreviewLink(message, roomEncrypted), [message, roomEncrypted])
+  const url = useMemo(
+    () => matrixMessagePreviewLink(message, roomEncrypted, botRich),
+    [botRich, message, roomEncrypted]
+  )
   const key = url ? matrixLinkPreviewKey(url, Date.now()) : null
   const hidden = useStore($matrixHiddenLinkPreviews).includes(message.id)
   const preview = useStore($matrixLinkPreviews)[key ?? '']
 
   useEffect(() => {
-    if (key && !hidden) {
-      loadMatrixLinkPreview(roomId, message.id, key)
+    if (key && url && !hidden) {
+      loadMatrixLinkPreview(roomId, message.id, key, url)
     }
-  }, [hidden, key, message.id, roomId])
+  }, [hidden, key, message.id, roomId, url])
 
   if (!key || hidden || !preview) {
     return null

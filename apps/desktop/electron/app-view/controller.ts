@@ -36,10 +36,12 @@ import {
 } from '../../shared/app-view/ipc'
 import {
   APP_LAUNCH_REFUSALS,
+  appendAtumStartParam,
   type AppLaunchIssue,
   type AppManifestResponse,
   appViewTransportFailure,
-  type BotPanelStatus
+  type BotPanelStatus,
+  stripAtumStartParam
 } from '../../shared/app-view/protocol'
 import { assertSafeBrowserRequestUrl, clampBrowserBounds, scaleBrowserBounds } from '../../shared/browser/policy'
 import { ATUM_SHELL_HEADER_HEIGHT } from '../atum-window-mode'
@@ -242,6 +244,8 @@ interface ViewRecord {
   routes: { id: string; path: string }[]
   panelNavigation: boolean
   navigationRevision: number
+  /** A Bot API route button's start parameter, fragment-only on a validated v2 launch URL. */
+  startParam: string | null
 }
 
 function isRefusal(code: string): code is AppViewError {
@@ -359,8 +363,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
   const boundHosts = new WeakSet<HostWindowLike>()
   let disposed = false
 
-  const liveKey = (accountKey: string, generation: number, app: string, routeId: string): string =>
-    `${accountKey}:${generation}:${app}:${routeId}`
+  // A start parameter is its own view: an open page is never silently reused for another target.
+  const liveKey = (accountKey: string, generation: number, app: string, routeId: string, startParam: string | null): string =>
+    `${accountKey}:${generation}:${app}:${routeId}${startParam ? `#${startParam}` : ''}`
 
   const currentAccount = (): { accountKey: string; generation: number } => {
     const account = deps.account()
@@ -652,7 +657,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       })}
     })
 
-    const guardNavigation = (event: { preventDefault: () => void }, rawUrl: string) => {
+    const guardNavigation = (event: { preventDefault: () => void }, rawUrl: string, redirect: boolean) => {
       let parsed: URL
 
       try {
@@ -669,13 +674,30 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
       event.preventDefault()
 
+      // A cross-origin redirect during launch can inherit `#atum_start_param=` from the
+      // validated launch URL per Fetch/RFC redirect rules. Cancel it completely instead of
+      // handing it off to the external browser.
+      if (redirect && (record.status === 'launching' || record.expectedLanding !== null)) {
+        record.expectedLanding = null
+
+        if (isCurrent(record) && record.status === 'launching') {
+          emit(record, { status: 'error', error: 'load_failed' })
+        }
+
+        return
+      }
+
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
-        void deps.openExternal(rawUrl).catch(() => undefined)
+        void deps.openExternal(stripAtumStartParam(rawUrl)).catch(() => undefined)
       }
     }
 
-    contents.on('will-navigate', guardNavigation)
-    contents.on('will-redirect', guardNavigation)
+    contents.on('will-navigate', (event: { preventDefault: () => void }, rawUrl: string) =>
+      guardNavigation(event, rawUrl, false)
+    )
+    contents.on('will-redirect', (event: { preventDefault: () => void }, rawUrl: string) =>
+      guardNavigation(event, rawUrl, true)
+    )
     contents.setWindowOpenHandler(details => {
       const window = nextPopupWindow(popupTimestamps.get(contents.id) ?? [], now())
       popupTimestamps.set(contents.id, window.timestamps)
@@ -689,7 +711,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
               void contents.loadURL(parsed.toString()).catch(() => undefined)
             }
           } else if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-            void deps.openExternal(parsed.toString()).catch(() => undefined)
+            void deps.openExternal(stripAtumStartParam(parsed.toString())).catch(() => undefined)
           }
         } catch {
           /* refused */
@@ -860,7 +882,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
 
     record.closing = true
     records.delete(record.viewId)
-    liveKeys.delete(liveKey(record.accountKey, record.generation, record.app, record.routeId))
+    liveKeys.delete(liveKey(record.accountKey, record.generation, record.app, record.routeId, record.startParam))
     const host = deps.hostWindow()
 
     if (record.attached && host && !host.isDestroyed()) {
@@ -1030,7 +1052,9 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
         return
       }
 
-      target = issued.launchUrl
+      // The landing check matches the response URL, which never carries a fragment.
+      target = (record.launchV2 && record.startParam && appendAtumStartParam(issued.launchUrl, record.startParam))
+        || issued.launchUrl
       record.expectedLanding = issued.launchUrl
     }
 
@@ -1108,6 +1132,12 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       throw new Error('route_unknown')
     }
 
+    const startParam = input?.start_param === undefined ? null : input.start_param
+
+    if (startParam !== null && (typeof startParam !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(startParam))) {
+      throw new Error('route_unknown')
+    }
+
     ensureHostBound(host)
     const account = currentAccount()
 
@@ -1115,7 +1145,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       throw new Error('account_unavailable')
     }
 
-    const key = liveKey(account.accountKey, account.generation, app, routeId)
+    const key = liveKey(account.accountKey, account.generation, app, routeId, startParam)
     const existing = liveKeys.get(key)
 
     if (existing) {
@@ -1150,7 +1180,7 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       return inFlight
     }
 
-    const opening = createView(account, key, app, routeId, input.panelNavigation === true).finally(() => {
+    const opening = createView(account, key, app, routeId, input.panelNavigation === true, startParam).finally(() => {
       if (openings.get(key) === opening) {
         openings.delete(key)
       }
@@ -1166,7 +1196,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
     key: string,
     app: string,
     routeId: string,
-    panelNavigation: boolean
+    panelNavigation: boolean,
+    startParam: string | null = null
   ): Promise<AppViewOpenResult> => {
     const surfaces = deps.surfaces()
 
@@ -1256,7 +1287,8 @@ export function createAppViewController(deps: AppViewControllerDeps): AppViewCon
       embedNonce,
       routes: manifest.manifest.routes,
       panelNavigation,
-      navigationRevision: 0
+      navigationRevision: 0,
+      startParam
     }
 
     records.set(record.viewId, record)

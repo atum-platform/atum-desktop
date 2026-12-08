@@ -1,0 +1,194 @@
+/*
+ * An app bot's rich message (bot-api-rich.tsx, atum.bot-api/1.2): the bot's words, then its cards,
+ * then its typed keyboard. One Kit layout for every app: selectors never name an app, a slug or a
+ * pack. Cards follow the file and link-preview cards (STYLE.md §10: hairline, --ak-r-xl, surface).
+ * A card with an action is one target: its main button stretches over the card, and the card's own
+ * buttons sit above that stretch.
+ */
+.atum-bot-rich {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--ak-s2);
+  white-space: normal;
+}
+
+.atum-bot-rich__cards {
+  display: flex;
+  width: min(100%, 26rem);
+  flex-direction: column;
+  gap: var(--ak-s2);
+}
+
+/* A carousel scrolls sideways and settles on a card; the next one peeks to say there is more. */
+.atum-bot-rich__cards--carousel {
+  width: 100%;
+  max-width: 40rem;
+  flex-direction: row;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding-bottom: var(--ak-s1);
+  scroll-snap-type: x mandatory;
+  scrollbar-width: thin;
+}
+
+.atum-bot-rich__cards--carousel > .atum-bot-card {
+  flex: 0 0 min(17rem, 85%);
+  scroll-snap-align: start;
+}
+
+.atum-bot-rich__keyboard {
+  display: flex;
+  max-width: 26rem;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.atum-bot-rich__external {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  margin-inline-start: 4px;
+  color: var(--ak-ink-3);
+}
+
+.atum-bot-card {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--ak-s2);
+  padding: var(--ak-s3);
+  border: 1px solid var(--ak-line);
+  border-radius: var(--ak-r-xl);
+  background: var(--ak-surface);
+  color: var(--ak-ink);
+  transition: background-color 120ms var(--ak-ease);
+}
+
+.atum-bot-card__main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.atum-bot-card__main {
+  cursor: pointer;
+}
+
+button.atum-bot-card__main::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  content: '';
+}
+
+.atum-bot-card:has(> button.atum-bot-card__main:hover) {
+  background: var(--ak-fill-hover);
+}
+
+button.atum-bot-card__main:focus-visible {
+  outline: none;
+}
+
+button.atum-bot-card__main:focus-visible::after {
+  border-radius: var(--ak-r-xl);
+  outline: 3px solid var(--ak-focus);
+  outline-offset: 1px;
+}
+
+.atum-bot-card__top {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--ak-s2);
+}
+
+.atum-bot-card__eyebrow {
+  overflow: hidden;
+  min-width: 0;
+  color: var(--ak-ink-3);
+  font: var(--ak-t-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.atum-bot-card__badge {
+  flex: none;
+  margin-inline-start: auto;
+  padding: 0 6px;
+  border-radius: var(--ak-r-full);
+  background: var(--ak-fill-press);
+  color: var(--ak-ink-2);
+  font: 600 11px/18px var(--ak-font);
+}
+
+.atum-bot-card__badge[data-tone='positive'] {
+  background: var(--ak-ok-fill);
+  color: var(--ak-ok);
+}
+
+.atum-bot-card__badge[data-tone='warning'] {
+  background: var(--ak-warn-fill);
+  color: var(--ak-warn);
+}
+
+.atum-bot-card__badge[data-tone='critical'] {
+  background: var(--ak-danger-fill);
+  color: var(--ak-danger);
+}
+
+.atum-bot-card__title {
+  font: var(--ak-t-body-strong);
+  overflow-wrap: anywhere;
+}
+
+.atum-bot-card__subtitle {
+  color: var(--ak-ink-2);
+  font: var(--ak-t-callout);
+  overflow-wrap: anywhere;
+}
+
+.atum-bot-card__fields {
+  display: grid;
+  margin: 0;
+  gap: 2px var(--ak-s3);
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  font: var(--ak-t-callout);
+}
+
+.atum-bot-card__field {
+  display: contents;
+}
+
+.atum-bot-card__field dt {
+  color: var(--ak-ink-3);
+  overflow-wrap: anywhere;
+}
+
+.atum-bot-card__field dd {
+  margin: 0;
+  color: var(--ak-ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.atum-bot-card__footer {
+  margin: 0;
+  color: var(--ak-ink-3);
+  font: var(--ak-t-caption);
+  overflow-wrap: anywhere;
+}
+
+/* The card's own buttons stay pressable above its stretched action. */
+.atum-bot-card__buttons {
+  position: relative;
+  z-index: 1;
+}
