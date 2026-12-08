@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MATRIX_WORK_IPC, type MatrixWorkProjection, WORK_STARTUP_PLAN_READY_WAIT_MS, type WorkAttentionSnapshot, type WorkBootstrapUpdatedEvent, type WorkSidebarSnapshot, type WorkSurfaceModeSnapshot } from '../../shared/matrix-work'
 import { type OpenOwnerView, type OwnerViewPort, WorkSession, workSessionPaths } from '../work/session'
 import { WorkHost } from '../work/sidecar/host'
-import { type WorkIncarnation, WorkSidecar } from '../work/sidecar/process'
+import type { WorkIncarnation } from '../work/sidecar/process'
 import { createKeychainSecretStore } from '../work/sidecar/secret-store'
 import { WorkT3McpPublication } from '../work/sidecar/t3-mcp'
 import * as modelDefault from '../work/surface/model-default'
@@ -976,11 +976,14 @@ describe('createMatrixWork', () => {
     let capturedEnv: Record<string, string> | undefined
     let capturedFileExistedBeforeSpawn = false
 
-    const startSidecar = vi.spyOn(WorkSidecar.prototype, 'start').mockImplementation(async function (this: unknown) {
+    let liveIncarnation: WorkIncarnation | undefined
+    const current = vi.spyOn(WorkHost.prototype, 'current').mockImplementation(() => liveIncarnation)
+    const startHost = vi.spyOn(WorkHost.prototype, 'start').mockImplementation(async function (this: unknown) {
       const options = (this as {
         options: {
           prepare?(signal: AbortSignal): Promise<void>
           gatewayEnvironment(): Record<string, string>
+          ready?(): void
         }
       }).options
       const controller = new AbortController()
@@ -1001,7 +1004,8 @@ describe('createMatrixWork', () => {
         takePairingUrl: () => undefined,
         desktopBootstrapToken: () => 'loopback-fg-token'
       }
-      ;(this as { live?: WorkIncarnation }).live = incarnation
+      liveIncarnation = incarnation
+      options.ready?.()
 
       return incarnation
     })
@@ -1052,17 +1056,29 @@ describe('createMatrixWork', () => {
 
       await vi.waitFor(() => expect(capturedForwardGrants).toBeDefined())
 
-      // Loopback GET /native-consent serves the live grant whose binding.mac === ATUM_WORK_MAC_ID.
+      // Loopback GET /native-consent serves the live grant whose binding.mac === ATUM_WORK_MAC_ID
+      // and includes canonical lowercase allowedAgents once the parallel eligiblePlanAgents() resolves.
       const consentUrl = `${new URL(connectorUrl!).origin}/native-consent`
       expect((await realFetch(consentUrl)).status).toBe(401)
-      const consentRes = await realFetch(consentUrl, {
-        headers: { authorization: `Bearer ${connectorToken}` }
-      })
-      expect(consentRes.status).toBe(200)
-      const payload = await consentRes.json() as {
-        grants: Array<{ clientId: string; audience: string; actor: string; enabled: boolean; binding: { mac: string; owner: string; consent_revision: number } }>
+      let payload!: {
+        grants: Array<{
+          clientId: string
+          audience: string
+          actor: string
+          allowedAgents?: string[]
+          enabled: boolean
+          binding: { mac: string; owner: string; consent_revision: number }
+        }>
       }
-      expect(payload.grants).toHaveLength(1)
+      await vi.waitFor(async () => {
+        const consentRes = await realFetch(consentUrl, {
+          headers: { authorization: `Bearer ${connectorToken}` }
+        })
+        expect(consentRes.status).toBe(200)
+        payload = await consentRes.json()
+        expect(payload.grants).toHaveLength(1)
+        expect(payload.grants[0]?.allowedAgents).toEqual([agentUuid])
+      })
       expect(payload.grants[0]).toMatchObject({
         clientId: 'connect-client-live',
         audience: 'owner_schedule',
@@ -1087,7 +1103,8 @@ describe('createMatrixWork', () => {
       expect(JSON.parse(readFileSync(grantsFile!, 'utf8'))).toEqual([])
     } finally {
       vi.unstubAllGlobals()
-      startSidecar.mockRestore()
+      current.mockRestore()
+      startHost.mockRestore()
       refreshMcp.mockRestore()
       watch.mockRestore()
       await work.quit()
