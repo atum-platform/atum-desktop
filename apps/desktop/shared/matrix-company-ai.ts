@@ -468,6 +468,14 @@ export function matrixCompanyRetryAfter(response: Response): number | undefined 
 
 const MAX_ERROR_BYTES = 4_096
 const MAX_BODY_BYTES = 2 * 1024 * 1024
+/** The largest answer any caller may opt into with `maxBodyBytes` (Teamspace Wave A board pages). */
+export const MATRIX_COMPANY_MAX_BODY_CEILING = 32 * 1024 * 1024
+
+/**
+ * `errorCode` on an `unavailable` error whose body passed the size cap: the answer exists but is too big to
+ * read, so a paged caller can ask again for fewer items instead of failing the same way forever.
+ */
+export const MATRIX_COMPANY_TOO_LARGE = 'too_large'
 
 export interface MatrixCompanyNativeHttpResult {
   status: number
@@ -487,6 +495,8 @@ export async function matrixCompanyNativeFetch(
     path: string
     body?: unknown
     headers?: Readonly<Record<string, string>>
+    /** A larger 200 body cap for a route whose conforming answers exceed 2 MiB (bounded by the ceiling). */
+    maxBodyBytes?: number
   }
 ): Promise<MatrixCompanyNativeHttpResult> {
   context.assertCurrent()
@@ -513,8 +523,18 @@ export async function matrixCompanyNativeFetch(
   const retryAfterSeconds = matrixCompanyRetryAfter(response)
 
   if (response.status !== 200) {
-    const text = await readBoundedText(response, MAX_ERROR_BYTES)
+    // The status is the answer; the body only refines it. An oversized or unreadable error body (an HTML
+    // 404 page from a proxy) is dropped, never allowed to turn a definite status into `unavailable`.
+    let text = ''
+
+    try {
+      text = await readBoundedText(response, MAX_ERROR_BYTES)
+    } catch {
+      text = ''
+    }
+
     context.assertCurrent()
+    context.signal.throwIfAborted()
 
     let body: unknown = null
 
@@ -532,7 +552,11 @@ export async function matrixCompanyNativeFetch(
     throw new MatrixCompanyNativeError('unavailable')
   }
 
-  const text = await readBoundedText(response, MAX_BODY_BYTES)
+  const maximum = init.maxBodyBytes === undefined
+    ? MAX_BODY_BYTES
+    : Math.min(Math.max(init.maxBodyBytes, MAX_BODY_BYTES), MATRIX_COMPANY_MAX_BODY_CEILING)
+
+  const text = await readBoundedText(response, maximum)
   context.assertCurrent()
   context.signal.throwIfAborted()
 
@@ -548,7 +572,7 @@ async function readBoundedText(response: Response, maximum: number): Promise<str
 
   if (Number.isFinite(size) && size > maximum) {
     await response.body?.cancel()
-    throw new MatrixCompanyNativeError('unavailable')
+    throw new MatrixCompanyNativeError('unavailable', undefined, MATRIX_COMPANY_TOO_LARGE)
   }
 
   const reader = response.body?.getReader()
@@ -571,7 +595,7 @@ async function readBoundedText(response: Response, maximum: number): Promise<str
       length += value.byteLength
 
       if (length > maximum) {
-        throw new MatrixCompanyNativeError('unavailable')
+        throw new MatrixCompanyNativeError('unavailable', undefined, MATRIX_COMPANY_TOO_LARGE)
       }
 
       chunks.push(value)

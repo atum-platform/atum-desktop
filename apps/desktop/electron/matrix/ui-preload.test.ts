@@ -397,12 +397,18 @@ describe('Matrix UI preload consumer browser bridge', () => {
     const companies = bridge().companies!
     const photo = { type: 'image/png' as const, bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]) }
 
-    expect(Object.keys(companies).sort()).toEqual(['avatar', 'native', 'open', 'pending', 'request', 'scheduledPosts', 'search', 'uploadAvatar'])
+    expect(Object.keys(companies).sort()).toEqual([
+      'avatar', 'boardWaveA', 'native', 'open', 'pending', 'request', 'scheduledPosts', 'search', 'uploadAvatar'
+    ])
     await companies.uploadAvatar!(photo)
     await companies.avatar!('!company:matrix.test')
+    // Teamspace Wave A board: one fixed kind; main validates the closed command.
+    const waveA = { companyId: '00000000-0000-4000-8000-00000000c0de', command: { operation: 'views' as const } }
+    await companies.boardWaveA!.call(waveA)
     expect(electron.invoke.mock.calls).toEqual([
       ['matrix:ui', { kind: 'company-avatar-upload', photo }],
-      ['matrix:ui', { kind: 'company-avatar-read', roomId: '!company:matrix.test' }]
+      ['matrix:ui', { kind: 'company-avatar-read', roomId: '!company:matrix.test' }],
+      ['matrix:ui', { kind: 'company-board-wave-a', companyBoardWaveA: waveA }]
     ])
   })
   it('exposes the device-local login choice only through fixed UI preload operations', async () => {
