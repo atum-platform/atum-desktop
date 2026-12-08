@@ -794,7 +794,7 @@ export function createMatrixWork(deps: MatrixWorkDeps): MatrixWork {
         // session once when initial cloud linking (`linked: false`) or a cookie-authenticated
         // loopback mutation (e.g. `POST /api/auth/pairing-token` during MCP rotation) requires it.
         if (host.current() === running && nativeOwner !== running && !deps.closing() && !workStopping) {
-          await surface.open()
+          await surface.open({ retryUnavailable: true })
         }
       }
     )
