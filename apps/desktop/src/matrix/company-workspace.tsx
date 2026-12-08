@@ -68,7 +68,7 @@ import type { TeamSpaceSidebarSnapshot } from '../../shared/matrix-team-space-si
 
 import { CompanyAIStatus } from './company-ai-status'
 import { companyAIActivityStatusHidden } from './company-ai-thread-status'
-import { CompanyBoard, requestCompanyBoardNewTask } from './company-board'
+import { requestCompanyBoardNewTask } from './company-board'
 import { $companyChannelCompanyId, $companyChannelOrder, $companyOverviewRequest, companyRoomBadge } from './company-chrome'
 import { companyDesktopAdapter, companyPrivateCosDesktopAdapter } from './company-desktop-adapter'
 import { MatrixCompanyFundingPanel } from './company-funding'
@@ -99,6 +99,7 @@ import { activityCopy } from './team-space/activity-copy'
 import { $companyAdmin, clearCompanyAdmin, loadCompanyAdmin } from './team-space/admin-store'
 import { type SendingStanding, sendVerdict } from './team-space/authorize'
 import { $companyBoardLinkRequest, clearCompanyBoardLink } from './team-space/board-links'
+import { TeamSpaceBoard } from './team-space/board-wave-a/board'
 import { type ChannelDialog, ChannelDialogs } from './team-space/channel-dialogs'
 import { type TeamSpaceChannelFacts, TeamSpaceChannelOverview } from './team-space/channel-overview'
 import { ChannelSections, ChannelSidebarRow } from './team-space/channel-sections'
@@ -4027,7 +4028,8 @@ export function MatrixCompanyWorkspace({ accountKey, activeRoomId, activity: syn
         )}
         {activeCompanyTab === 'board' && selectedCompanyId && visibleSnapshot && (
           <div className="flex min-h-0 min-w-0 flex-1" id="company-page-board" role="tabpanel">
-            <CompanyBoard
+            <TeamSpaceBoard
+              agents={sharedChief?.enabled ? [{ agentId: sharedChief.agent.principal, name: boardCopy.chiefOfStaff }] : []}
               citationChannels={Object.fromEntries((channelViews ?? []).map(item => [item.id, item.displayName]))}
               citationContext={{
                 senderName: citation => citation.kind === 'channel'
