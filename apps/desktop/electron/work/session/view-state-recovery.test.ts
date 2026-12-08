@@ -91,4 +91,44 @@ describe('WorkViewStateRecovery & idempotent view-state-import.json marker', () 
     expect(existsSync(paths.viewStateImport)).toBe(false)
     expect(recovery.readPending(account, paths, fallbackOrigin)).toEqual({ version: 1, candidates: [] })
   })
+
+  it('refreshes snapshot with newly written LevelDB state when restarting onto a new port in the same process', () => {
+    const root = mkdtempSync(join(tmpdir(), 'work-vs-refresh-'))
+    dirs.push(root)
+    const account = { key: 'acct-refresh', generation: 1, root }
+    const paths = workSessionPaths(account)
+
+    let diskState: WorkViewStateCandidate[] = [
+      { origin: 'http://127.0.0.1:50001', lastModifiedMs: 1000, rightPanelState: '{"version":2,"tabs":["old"]}' }
+    ]
+
+    const recovery = new WorkViewStateRecovery({
+      userData: join(root, 'userData'),
+      readLevelDb: () => diskState
+    })
+
+    // Initial boot on port 51001.
+    recovery.capture(account)
+    expect(recovery.readPending(account, paths, 'http://127.0.0.1:51001').candidates).toEqual(diskState)
+
+    // User opens new tabs and navigates to slide 7 under 51001 (written to LevelDB on disk).
+    diskState = [
+      {
+        origin: 'http://127.0.0.1:51001',
+        lastModifiedMs: 2000,
+        rightPanelState: '{"version":2,"tabs":["deck.pptx","notes.md"]}',
+        presentationSlideState: '{"version":1,"slide":7}'
+      },
+      ...diskState
+    ]
+
+    // Same-process fallback/restart onto new port 51002 refreshes automatically and serves the fresh state!
+    const refreshed = recovery.readPending(account, paths, 'http://127.0.0.1:51002')
+    expect(refreshed.candidates[0]).toEqual({
+      origin: 'http://127.0.0.1:51001',
+      lastModifiedMs: 2000,
+      rightPanelState: '{"version":2,"tabs":["deck.pptx","notes.md"]}',
+      presentationSlideState: '{"version":1,"slide":7}'
+    })
+  })
 })

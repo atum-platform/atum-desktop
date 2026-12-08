@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { WORK_VIEW_STATE_KEYS, WORK_VIEW_STATE_MAX_CANDIDATE_BYTES } from '../sidecar/view-state-contract'
 
-import { decompressSnappy, readChromiumLoopbackViewState } from './leveldb-reader'
+import { crc32c, decompressSnappy, maskCrc32c, readChromiumLoopbackViewState } from './leveldb-reader'
 
 const dirs: string[] = []
 const CHROMIUM_WINDOWS_EPOCH_US = 11_644_473_600_000_000n
@@ -207,10 +207,12 @@ function buildLogFile(records: Buffer[]): Buffer {
       const last = offset + take >= record.length
       const type = first && last ? 1 : first ? 2 : last ? 4 : 3
       const header = Buffer.alloc(7)
-      header.writeUInt32LE(0, 0) // CRC ignored by offline reader
+      const slice = record.subarray(offset, offset + take)
+      const crc = maskCrc32c(crc32c(Buffer.concat([Buffer.from([type]), slice])))
+      header.writeUInt32LE(crc, 0)
       header.writeUInt16LE(take, 4)
       header[6] = type
-      chunks.push(header, record.subarray(offset, offset + take))
+      chunks.push(header, slice)
       offset += take
       blockRemaining -= 7 + take
       first = false
@@ -391,5 +393,81 @@ describe('offline Chromium Local Storage LevelDB copy reader', () => {
     writeFileSync(join(dir, '000001.ldb'), Buffer.from('not-an-sstable'))
     writeFileSync(join(dir, '000002.log'), Buffer.from([1, 2, 3]))
     expect(readChromiumLoopbackViewState(dir)).toEqual([])
+  })
+
+  it('rejects WAL frames with bad CRC32C checksums so corrupt tail tombstones never erase valid older state', () => {
+    const dir = makeDir()
+    const origin = 'http://127.0.0.1:52001'
+    const validPanel = JSON.stringify({ version: 2, state: { tabs: ['deck.pptx'] } })
+
+    const sstable = buildSstable([
+      { userKey: Buffer.from(`META:${origin}`), sequence: 1n, type: 1, value: encodeMetaValue(1_765_100_000_000) },
+      { userKey: encodeChromiumKey(origin, WORK_VIEW_STATE_KEYS.rightPanel), sequence: 2n, type: 1, value: encodeChromiumValue(validPanel) }
+    ], false)
+
+    // WAL contains a tombstone with a corrupted CRC32C header byte.
+    const corruptWal = buildLogFile([
+      buildWriteBatch(10n, [
+        { type: 0, key: encodeChromiumKey(origin, WORK_VIEW_STATE_KEYS.rightPanel) }
+      ])
+    ])
+    corruptWal[0] = (corruptWal[0]! ^ 0xff) & 0xff
+
+    writeFileSync(join(dir, 'CURRENT'), 'MANIFEST-000001\n')
+    writeFileSync(join(dir, 'MANIFEST-000001'), buildManifest([5], 4))
+    writeFileSync(join(dir, '000005.ldb'), sstable)
+    writeFileSync(join(dir, '000004.log'), corruptWal)
+
+    expect(readChromiumLoopbackViewState(dir)).toEqual([
+      {
+        origin,
+        lastModifiedMs: 1_765_100_000_000,
+        rightPanelState: validPanel
+      }
+    ])
+  })
+
+  it('validates entire WriteBatch atomically so a truncated batch starting with a tombstone cannot erase valid older state', () => {
+    const dir = makeDir()
+    const origin = 'http://127.0.0.1:52002'
+    const validPanel = JSON.stringify({ version: 2, state: { tabs: ['deck.pptx', 'notes.md'] } })
+
+    const sstable = buildSstable([
+      { userKey: Buffer.from(`META:${origin}`), sequence: 1n, type: 1, value: encodeMetaValue(1_765_150_000_000) },
+      { userKey: encodeChromiumKey(origin, WORK_VIEW_STATE_KEYS.rightPanel), sequence: 2n, type: 1, value: encodeChromiumValue(validPanel) }
+    ], false)
+
+    // Build a valid-CRC WAL record whose WriteBatch declares 2 ops:
+    // op 1 is a tombstone deleting our valid key, op 2 is truncated mid-value.
+    const keyBuf = encodeChromiumKey(origin, WORK_VIEW_STATE_KEYS.rightPanel)
+    const truncatedHeader = Buffer.allocUnsafe(12)
+    truncatedHeader.writeBigUInt64LE(20n, 0)
+    truncatedHeader.writeUInt32LE(2, 8) // declares 2 operations
+    const truncatedBatch = Buffer.concat([
+      truncatedHeader,
+      // Op 1: complete deletion tombstone for valid key
+      Buffer.from([0]),
+      encodeVarint32(keyBuf.length),
+      keyBuf,
+      // Op 2: put claiming a 100-byte key, but truncated after 3 bytes
+      Buffer.from([1]),
+      encodeVarint32(100),
+      Buffer.from('abc')
+    ])
+
+    const wal = buildLogFile([truncatedBatch])
+
+    writeFileSync(join(dir, 'CURRENT'), 'MANIFEST-000001\n')
+    writeFileSync(join(dir, 'MANIFEST-000001'), buildManifest([5], 4))
+    writeFileSync(join(dir, '000005.ldb'), sstable)
+    writeFileSync(join(dir, '000004.log'), wal)
+
+    expect(readChromiumLoopbackViewState(dir)).toEqual([
+      {
+        origin,
+        lastModifiedMs: 1_765_150_000_000,
+        rightPanelState: validPanel
+      }
+    ])
   })
 })

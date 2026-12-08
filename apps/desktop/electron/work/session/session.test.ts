@@ -502,10 +502,67 @@ describe('W1a view-state recovery ordering and scoped wipes', () => {
     await session.start()
     expect(order).toEqual(['prepare-recovery'])
 
-    // Explicit runtime update clears partition with 'credentials' scope AFTER recovery already captured.
+    // Explicit runtime update refreshes recovery capture and clears partition with 'credentials' scope.
     const outcome = await session.update({ version: '0.1.36', resources: '/p2' })
     expect(outcome.outcome).toBe('committed')
-    expect(order).toEqual(['prepare-recovery', 'clear:credentials'])
+    expect(order).toEqual(['prepare-recovery', 'prepare-recovery', 'clear:credentials'])
+  })
+
+  it('shipped-pin update (closeViews: false) runs recovery capture first and then wipes credentials before starting the new pin', async () => {
+    const { entry, events } = lab()
+    const { account, home, host } = entry('A')
+    const v2 = new FakeHost(home, events, '0.1.36')
+    let shipped = { version: '0.1.35', resources: '/p1' }
+    const order: string[] = []
+
+    v2.onStart = () => { order.push('v2-start') }
+
+    const session = new WorkSession({
+      account: () => account,
+      host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      prepareViewStateRecovery: () => { order.push('prepare-recovery') },
+      clearPartition: async (_partition, scope) => { order.push(`clear:${scope}`) },
+      homeRunning: () => home.running,
+      update: {
+        currentPin: () => shipped,
+        hostFor: pin => (pin.version === '0.1.36' ? v2 : host),
+        freeBytes: () => 1e12,
+        verifyPin: async () => undefined
+      }
+    })
+
+    // First launch adopts 0.1.35 baseline.
+    await session.start()
+    await host.stop()
+    order.length = 0
+
+    // App restarts with newly shipped 0.1.36 pin -> applyShippedPin runs with closeViews: false.
+    shipped = { version: '0.1.36', resources: '/p2' }
+    const incarnation = await session.start()
+    expect(incarnation.home).toBe(home.paths.home)
+    expect(order).toEqual(['prepare-recovery', 'clear:credentials', 'v2-start'])
+  })
+
+  it('refreshes prepareViewStateRecovery on same-process restart instead of latching stale initial capture', async () => {
+    const { entry } = lab()
+    const { account, home, host } = entry('A')
+    let captures = 0
+
+    const session = new WorkSession({
+      account: () => account,
+      host,
+      authTools: () => ({ cli: home.cli(), grants: home.grants() }),
+      prepareViewStateRecovery: () => { captures += 1 },
+      clearPartition: async () => undefined,
+      homeRunning: () => home.running
+    })
+
+    await session.start()
+    expect(captures).toBe(1)
+
+    await session.restart('pairing-failed')
+    expect(captures).toBe(2)
   })
 
   it('runs prepareViewStateRecovery before clearPartition even when update() is called before start(), and clears markers on retire()', async () => {

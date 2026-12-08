@@ -53,16 +53,24 @@ export interface WorkViewStateRecoveryOptions {
   readLevelDb?(levelDbDir: string): WorkViewStateCandidate[]
 }
 
+interface CapturedSnapshot {
+  candidates: WorkViewStateCandidate[]
+  /** Origin that last read this snapshot; if a later read comes from a different origin, re-capture fresh state. */
+  servedOrigin?: string
+}
+
 /**
  * Offline LevelDB copy-and-recovery coordinator for one Desktop instance.
  *
  * Captures candidate view-state records from a temporary copy of the account partition's
  * `Local Storage/leveldb` BEFORE any view is created and BEFORE any `clearPartition` runs.
+ * Refreshes automatically on every explicit `capture()` (start/restart/update) and whenever
+ * recovery is requested for a new origin in the same process.
  * Writes `work/view-state-import.json` only after the Work page confirms import, so a crash
  * before confirmation simply re-runs the idempotent import on the next launch.
  */
 export class WorkViewStateRecovery {
-  private readonly snapshots = new Map<string, WorkViewStateCandidate[]>()
+  private readonly snapshots = new Map<string, CapturedSnapshot>()
 
   constructor(private readonly options: WorkViewStateRecoveryOptions) {}
 
@@ -79,7 +87,7 @@ export class WorkViewStateRecovery {
       candidates = []
     }
 
-    this.snapshots.set(account.root, candidates)
+    this.snapshots.set(account.root, { candidates, servedOrigin: undefined })
 
     return candidates
   }
@@ -89,7 +97,20 @@ export class WorkViewStateRecovery {
       return { version: 1, candidates: [] }
     }
 
-    const captured = this.snapshots.get(account.root) ?? []
+    let snapshot = this.snapshots.get(account.root)
+
+    // Refresh from a fresh offline LevelDB copy whenever the live origin changed in the same
+    // Desktop process since the previous snapshot was served.
+    if (snapshot && snapshot.servedOrigin !== undefined && snapshot.servedOrigin !== currentOrigin) {
+      this.capture(account)
+      snapshot = this.snapshots.get(account.root)
+    }
+
+    if (snapshot) {
+      snapshot.servedOrigin = currentOrigin
+    }
+
+    const captured = snapshot?.candidates ?? []
     const marker = readViewStateImportMarker(paths.viewStateImport)
     const alreadyImported = marker && marker.targetOrigin === currentOrigin
       ? new Set(marker.importedOrigins)

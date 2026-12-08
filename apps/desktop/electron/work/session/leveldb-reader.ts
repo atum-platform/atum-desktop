@@ -145,7 +145,48 @@ export function decompressSnappy(input: Uint8Array, maxBytes: number = MAX_SNAPP
   return outPos === out.length ? out : undefined
 }
 
-/** Parse LevelDB 32 KiB framed log records (`.log` WAL and `MANIFEST-*`). */
+const CRC32C_TABLE = (() => {
+  const table = new Uint32Array(256)
+  for (let i = 0; i < 256; i++) {
+    let c = i
+    for (let j = 0; j < 8; j++) {
+      c = (c & 1) !== 0 ? 0x82f63b78 ^ (c >>> 1) : c >>> 1
+    }
+    table[i] = c >>> 0
+  }
+
+  return table
+})()
+
+const CRC_MASK_DELTA = 0xa282ead8
+
+/** Castagnoli CRC32C used by LevelDB log records and table blocks. */
+export function crc32c(data: Uint8Array): number {
+  let crc = 0xffffffff
+  for (let i = 0; i < data.length; i++) {
+    crc = CRC32C_TABLE[(crc ^ data[i]!) & 0xff]! ^ (crc >>> 8)
+  }
+
+  return (~crc) >>> 0
+}
+
+/** Standard LevelDB CRC mask (`crc32c::Mask`). */
+export function maskCrc32c(crc: number): number {
+  return ((((crc >>> 15) | (crc << 17)) + CRC_MASK_DELTA) >>> 0)
+}
+
+/** Standard LevelDB CRC unmask (`crc32c::Unmask`). */
+export function unmaskCrc32c(masked: number): number {
+  const rot = (masked - CRC_MASK_DELTA) >>> 0
+
+  return (((rot >>> 17) | (rot << 15)) >>> 0)
+}
+
+/**
+ * Parse LevelDB 32 KiB framed log records (`.log` WAL and `MANIFEST-*`).
+ * Verifies every frame's masked CRC32C checksum over `type || payload` and stops cleanly on any
+ * corrupted or truncated frame so torn tail writes never corrupt earlier state.
+ */
 export function readLevelDbLogRecords(data: Buffer): Buffer[] {
   const records: Buffer[] = []
   let blockStart = 0
@@ -156,42 +197,55 @@ export function readLevelDbLogRecords(data: Buffer): Buffer[] {
     let pos = blockStart
 
     while (pos + LEVELDB_LOG_HEADER_SIZE <= blockEnd) {
+      const storedMaskedCrc = data.readUInt32LE(pos)
       const length = data.readUInt16LE(pos + 4)
       const type = data[pos + 6]!
-      pos += LEVELDB_LOG_HEADER_SIZE
 
-      if (type === 0 && length === 0) {
+      if (type === 0 && length === 0 && storedMaskedCrc === 0) {
         break
       }
 
-      if (pos + length > blockEnd) {
-        fragments = undefined
-        break
+      const payloadStart = pos + LEVELDB_LOG_HEADER_SIZE
+      const payloadEnd = payloadStart + length
+
+      if (payloadEnd > blockEnd || type < 1 || type > 4) {
+        return records
       }
 
-      const payload = data.subarray(pos, pos + length)
-      pos += length
+      // LevelDB computes CRC32C over the 1-byte type field followed by the payload bytes.
+      const expectedCrc = crc32c(data.subarray(pos + 6, payloadEnd))
+      if (unmaskCrc32c(storedMaskedCrc) !== expectedCrc) {
+        return records
+      }
+
+      const payload = data.subarray(payloadStart, payloadEnd)
+      pos = payloadEnd
 
       if (type === 1) {
         // kFullType
-        fragments = undefined
+        if (fragments) {
+          return records
+        }
         records.push(payload)
       } else if (type === 2) {
         // kFirstType
+        if (fragments) {
+          return records
+        }
         fragments = [payload]
       } else if (type === 3) {
         // kMiddleType
-        if (fragments) {
-          fragments.push(payload)
+        if (!fragments) {
+          return records
         }
-      } else if (type === 4) {
-        // kLastType
-        if (fragments) {
-          fragments.push(payload)
-          records.push(Buffer.concat(fragments))
-          fragments = undefined
-        }
+        fragments.push(payload)
       } else {
+        // kLastType (type === 4)
+        if (!fragments) {
+          return records
+        }
+        fragments.push(payload)
+        records.push(Buffer.concat(fragments))
         fragments = undefined
       }
     }
@@ -436,17 +490,26 @@ function readWriteLogEntries(logData: Buffer, visit: EntryVisitor): void {
 
   for (const record of readLevelDbLogRecords(logData)) {
     if (record.length < 12) {
-      continue
+      break
     }
 
     const baseSeq = record.readBigUInt64LE(0)
     const count = record.readUInt32LE(8)
     let pos = 12
+    const staged: Array<{ key: Buffer; sequence: bigint; valueType: 0 | 1; value: Buffer }> = []
+    let valid = true
 
-    for (let i = 0; i < count && pos < record.length; i++) {
+    // Validate and stage the ENTIRE WriteBatch before applying ANY put or tombstone.
+    for (let i = 0; i < count; i++) {
+      if (pos >= record.length) {
+        valid = false
+        break
+      }
+
       const valueType = record[pos++]!
       const key = readLengthPrefixed(record, pos)
       if (!key) {
+        valid = false
         break
       }
       pos = key.next
@@ -454,15 +517,25 @@ function readWriteLogEntries(logData: Buffer, visit: EntryVisitor): void {
       if (valueType === 1) {
         const value = readLengthPrefixed(record, pos)
         if (!value) {
+          valid = false
           break
         }
         pos = value.next
-        visit(key.value, baseSeq + BigInt(i), 1, value.value)
+        staged.push({ key: key.value, sequence: baseSeq + BigInt(i), valueType: 1, value: value.value })
       } else if (valueType === 0) {
-        visit(key.value, baseSeq + BigInt(i), 0, empty)
+        staged.push({ key: key.value, sequence: baseSeq + BigInt(i), valueType: 0, value: empty })
       } else {
+        valid = false
         break
       }
+    }
+
+    if (!valid || staged.length !== count || pos !== record.length) {
+      break
+    }
+
+    for (const op of staged) {
+      visit(op.key, op.sequence, op.valueType, op.value)
     }
   }
 }

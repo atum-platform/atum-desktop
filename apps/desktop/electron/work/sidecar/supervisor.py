@@ -29,10 +29,11 @@ def processes():
 
 
 OWNER_VARIABLE = "ATUM_WORK_OWNER"
+ATTEMPT_VARIABLE = "ATUM_WORK_ATTEMPT"
 
 
-def tagged(token):
-    """Pids whose environment carries this supervisor's owner token.
+def tagged(token, variable=OWNER_VARIABLE):
+    """Pids whose environment carries this supervisor's owner (or attempt) token.
 
     A helper that detaches (setsid, a double fork) is reparented to launchd and leaves the leader's process tree, so a
     walk down from the leaders cannot find it. Every child is started with the token in its environment and a
@@ -40,7 +41,7 @@ def tagged(token):
     hidden from `ps`; none of the shipped helpers is one.)
     """
     output = subprocess.check_output(["/bin/ps", "-axwwE", "-o", "pid=,command="], text=True, timeout=3)
-    needle = f"{OWNER_VARIABLE}={token}"
+    needle = f"{variable}={token}"
     found = set()
     for line in output.splitlines():
         if needle in line:
@@ -98,6 +99,42 @@ class Children:
         self.seen = {pid: table[pid][2] for pid in owned if pid in table}
         self.rss = sum(table[pid][1] for pid in self.seen)
         return self.rss
+
+    def retire_leader(self, child, attempt_token=None):
+        """Retire a single failed leader and its entire process group (plus any detached helpers)."""
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=0.6)
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        if attempt_token:
+            try:
+                for pid in tagged(attempt_token, ATTEMPT_VARIABLE):
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+            except (OSError, subprocess.SubprocessError):
+                pass
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(child.pid, 0)
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                break
+            time.sleep(0.02)
+        try:
+            self.leaders.remove(child)
+        except ValueError:
+            pass
+        self.seen.pop(child.pid, None)
 
     def stop(self):
         try:
@@ -192,7 +229,8 @@ def run(spec, children, channel):
                 pass
 
     def spawn_sidecar(port):
-        attempt_env = env
+        attempt_token = secrets.token_hex(12)
+        attempt_env = {**env, ATTEMPT_VARIABLE: attempt_token}
         attempt_passed = list(inherited)
         ephemeral_fds = []
         try:
@@ -220,7 +258,7 @@ def run(spec, children, channel):
                 attempt_env = {**attempt_env, "ATUM_WORK_CONNECTOR_FD": str(read_fd)}
             return children.start(
                 args, attempt_env, spec["cwd"], subprocess.PIPE, tuple(attempt_passed),
-            )
+            ), attempt_token
         finally:
             for fd in ephemeral_fds:
                 try:
@@ -234,7 +272,7 @@ def run(spec, children, channel):
         else:
             chosen_port, used_preferred = None, False
 
-        sidecar = spawn_sidecar(chosen_port)
+        sidecar, attempt_token = spawn_sidecar(chosen_port)
         if not used_preferred:
             close_inherited()
         publish("spawned", pid=sidecar.pid)
@@ -252,17 +290,14 @@ def run(spec, children, channel):
             if sidecar.poll() is not None:
                 was_ready = pairing_seen or _sidecar_registered_pid(t3_home, sidecar.pid)
                 if used_preferred and not retried and not was_ready and sidecar.returncode != 0:
-                    try:
-                        children.leaders.remove(sidecar)
-                    except ValueError:
-                        pass
+                    children.retire_leader(sidecar, attempt_token)
                     try:
                         sidecar.stdout.close()
                     except OSError:
                         pass
                     retried = True
                     fallback_port, _ = choose_port(None)
-                    sidecar = spawn_sidecar(fallback_port)
+                    sidecar, attempt_token = spawn_sidecar(fallback_port)
                     close_inherited()
                     assert sidecar.stdout is not None
                     line_buffer = b""

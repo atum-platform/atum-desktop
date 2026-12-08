@@ -45,7 +45,6 @@ interface AccountState {
   driver?: UpdateDriver
   views: Map<OwnerViewPort, () => void>
   pairedIncarnation?: string
-  viewStatePrepared: boolean
 }
 
 export type OpenOwnerView =
@@ -95,9 +94,9 @@ export class WorkSession {
   }
 
   private async startAccount(state: AccountState): Promise<WorkIncarnation> {
-    // Capture a copy of `Local Storage/leveldb` BEFORE any view is created and BEFORE any `clearPartition`
-    // (including a pending runtime update wipe) can touch the partition.
-    await this.ensureViewStatePrepared(state)
+    // Capture a fresh offline copy of `Local Storage/leveldb` BEFORE any view is created and BEFORE any
+    // `clearPartition` (including a shipped-pin runtime update wipe) can touch the partition.
+    await this.captureViewStateRecovery(state)
     await state.driver?.recover()
     await state.coordinator.reconcile()
 
@@ -154,7 +153,7 @@ export class WorkSession {
       return undefined
     }
 
-    const outcome = await this.runUpdate(state, shipped, { closeViews: false }, planned)
+    const outcome = await this.runUpdate(state, shipped, { closeViews: false, captureRecovery: false }, planned)
 
     if (outcome.outcome === 'committed' && outcome.incarnation) {
       return outcome.incarnation
@@ -292,20 +291,31 @@ export class WorkSession {
       return refusal
     }
 
-    return this.runUpdate(state, target, { closeViews: true })
+    return this.runUpdate(state, target, { closeViews: true, captureRecovery: true })
   }
 
-  private async runUpdate(state: AccountState, target: PinRef, options: { closeViews: boolean }, planned?: WorkUpdateSelection): Promise<UpdateOutcome> {
+  private async runUpdate(
+    state: AccountState,
+    target: PinRef,
+    options: { closeViews: boolean; captureRecovery: boolean },
+    planned?: WorkUpdateSelection
+  ): Promise<UpdateOutcome> {
     const driver = state.driver as UpdateDriver
 
     this.updating.add(state.account.root)
 
     try {
-      if (options.closeViews) {
-        await this.ensureViewStatePrepared(state)
-        this.closeViews(state)
-        await this.options.clearPartition(partitionFor(state.account.key), 'credentials')
+      if (options.captureRecovery) {
+        await this.captureViewStateRecovery(state)
       }
+
+      if (options.closeViews) {
+        this.closeViews(state)
+      }
+
+      // Always wipe credentials on both shipped-pin (`closeViews: false`) and live (`closeViews: true`) updates,
+      // strictly AFTER recovery capture so `localStorage` view state is preserved while IndexedDB/cookies/cache are cleared.
+      await this.options.clearPartition(partitionFor(state.account.key), 'credentials')
 
       const outcome = await driver.update(target, planned)
 
@@ -382,7 +392,6 @@ export class WorkSession {
       paths,
       coordinator,
       views: new Map(),
-      viewStatePrepared: false,
       driver: this.options.update
         ? new UpdateDriver({
             ...this.options.update,
@@ -398,12 +407,7 @@ export class WorkSession {
     return state
   }
 
-  private async ensureViewStatePrepared(state: AccountState): Promise<void> {
-    if (state.viewStatePrepared) {
-      return
-    }
-
-    state.viewStatePrepared = true
+  private async captureViewStateRecovery(state: AccountState): Promise<void> {
     try {
       await this.options.prepareViewStateRecovery?.(state.account, state.paths)
     } catch {
