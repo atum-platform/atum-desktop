@@ -34,11 +34,19 @@ describe.skipIf(!python || process.platform === 'win32')('Work startup settings'
     const workRuntime = join(resources, 'work-runtime')
     const profiles = join(resources, 'runtime', 'hermes-agent', 'acp_adapter', 'profiles')
 
+    const grantsFile = join(paths.work, 'native-forward.json')
+    const macId = 'fixture-mac-id-1'
     const sidecar = new WorkSidecar({
       resources,
       account: { key: 'fixture', generation: 1, root },
       current: () => true,
-      gatewayEnvironment: () => ({ ATUM_MANAGED_MODEL_DEFAULT: 'old-default' }),
+      gatewayEnvironment: () => ({
+        ATUM_MANAGED_MODEL_DEFAULT: 'old-default',
+        ATUM_WORK_CONNECTOR_URL: 'http://127.0.0.1:43210/ask',
+        ATUM_WORK_CONNECTOR_TOKEN: 'fixture-connector-token',
+        ATUM_WORK_FORWARD_GRANTS_FILE: grantsFile,
+        ATUM_WORK_MAC_ID: macId
+      }),
       revokeCredentials: () => undefined
     })
 
@@ -83,6 +91,17 @@ def run(spec, children, channel):
         "gatewayAuthoringEnv": {k: env.get(k) for k in authoring_keys},
         "workThreadMcpOrigin": spec["environment"].get("T3CODE_THREAD_MCP_ORIGIN"),
         "gatewayThreadMcpOrigin": env.get("T3CODE_THREAD_MCP_ORIGIN"),
+        "workForwardGrantsEnv": {
+            "ATUM_WORK_FORWARD_GRANTS_FILE": spec["environment"].get("ATUM_WORK_FORWARD_GRANTS_FILE"),
+            "ATUM_WORK_MAC_ID": spec["environment"].get("ATUM_WORK_MAC_ID"),
+            "ATUM_WORK_CONNECTOR_URL": spec["environment"].get("ATUM_WORK_CONNECTOR_URL"),
+        },
+        "gatewayForwardGrantsEnv": {
+            "ATUM_WORK_FORWARD_GRANTS_FILE": env.get("ATUM_WORK_FORWARD_GRANTS_FILE"),
+            "ATUM_WORK_MAC_ID": env.get("ATUM_WORK_MAC_ID"),
+            "ATUM_WORK_CONNECTOR_URL": env.get("ATUM_WORK_CONNECTOR_URL"),
+            "ATUM_WORK_CONNECTOR_TOKEN": env.get("ATUM_WORK_CONNECTOR_TOKEN"),
+        },
     }))
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         origin = f"http://127.0.0.1:{server.server_port}"
@@ -121,7 +140,18 @@ actual.main()
         workAuthoringEnv: expectedAuthoring,
         gatewayAuthoringEnv: expectedAuthoring,
         workThreadMcpOrigin: 'https://modeb-ta.atumplatform.com',
-        gatewayThreadMcpOrigin: null
+        gatewayThreadMcpOrigin: null,
+        workForwardGrantsEnv: {
+          ATUM_WORK_FORWARD_GRANTS_FILE: grantsFile,
+          ATUM_WORK_MAC_ID: macId,
+          ATUM_WORK_CONNECTOR_URL: 'http://127.0.0.1:43210/ask'
+        },
+        gatewayForwardGrantsEnv: {
+          ATUM_WORK_FORWARD_GRANTS_FILE: null,
+          ATUM_WORK_MAC_ID: null,
+          ATUM_WORK_CONNECTOR_URL: null,
+          ATUM_WORK_CONNECTOR_TOKEN: null
+        }
       })
       expect(settings.providerInstances.codex).toEqual({ driver: 'codex', enabled: true, config: { setupMode: 'existing' } })
       expect(settings.providerInstances.claudeAgent).toEqual({ driver: 'claudeAgent', enabled: true })

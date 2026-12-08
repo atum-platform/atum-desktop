@@ -232,8 +232,14 @@ async function startProcess(options: WorkProcessOptions, { continuation, trial }
         ...(existsSync(designSkill) ? { ATUM_WORK_DESIGN_SKILL: designSkill } : {})
       } : {}),
       ...(credentials.ATUM_WORK_CONNECTOR_URL
-      ? { ATUM_WORK_CONNECTOR_URL: credentials.ATUM_WORK_CONNECTOR_URL }
-      : {}),
+        ? { ATUM_WORK_CONNECTOR_URL: credentials.ATUM_WORK_CONNECTOR_URL }
+        : {}),
+      ...(credentials.ATUM_WORK_FORWARD_GRANTS_FILE
+        ? { ATUM_WORK_FORWARD_GRANTS_FILE: credentials.ATUM_WORK_FORWARD_GRANTS_FILE }
+        : {}),
+      ...(credentials.ATUM_WORK_MAC_ID
+        ? { ATUM_WORK_MAC_ID: credentials.ATUM_WORK_MAC_ID }
+        : {})
 
     },
     cwd

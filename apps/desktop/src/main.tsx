@@ -11,8 +11,6 @@ import { installReporting } from '@/lib/atum-reporting'
 import { installAtumUpdates } from '@/store/atum-updates'
 
 import App from './app'
-import { AccountPreferencesSync } from './app/atum/account-preferences-sync'
-import { installAtumMessagingComposition } from './app/atum/messaging-composition'
 import { ErrorBoundary } from './components/error-boundary'
 import { HapticsProvider } from './components/haptics-provider'
 import { I18nProvider } from './i18n'
@@ -24,7 +22,6 @@ import { ThemeProvider } from './themes/context'
 installReporting()
 installAtumUpdates()
 installClipboardShim()
-installAtumMessagingComposition()
 
 // The perf probe ships in dev, and in a production build ONLY when explicitly
 // opted in (VITE_PERF_PROBE=1) — this lets the perf harness measure a real,
@@ -43,7 +40,6 @@ if (new URLSearchParams(window.location.search).get('win') === 'overlay') {
         <QueryClientProvider client={queryClient}>
           <I18nProvider configClient={hermesI18nConfigClient} initialLocale="vi">
             <ThemeProvider>
-              <AccountPreferencesSync />
               <HapticsProvider>
                 {/* useTransitions={false}: react-router v7's HashRouter wraps every
                     route state update in React.startTransition() by default. In

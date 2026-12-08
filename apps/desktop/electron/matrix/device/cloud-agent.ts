@@ -63,6 +63,7 @@ import { DeviceEpochs } from './epochs'
 import type { ApprovalKeyRef } from './grants-store'
 import type { NativeSshRequest } from './native-ssh'
 import { DeviceOrigin, type OriginReceiptBody } from './origin'
+import { parseAgentWorkspaceLabel } from './workspace'
 
 export type MatrixAnswering = 'local' | 'cloud'
 
@@ -271,9 +272,9 @@ export function workspaceLabelFor(value: unknown, agentPrincipal: string): strin
   if (Object.keys(grant).sort().join(',') !== 'agentPrincipal,createdAt,grantId,label'
     || grant.agentPrincipal !== agentPrincipal || typeof grant.grantId !== 'string' || !UUID.test(grant.grantId)
     || !Number.isSafeInteger(grant.createdAt) || (grant.createdAt as number) < 0
-    || typeof grant.label !== 'string' || !/^\/[!-~ ]{1,254}$/.test(grant.label)) {return null}
+    || !parseAgentWorkspaceLabel(grant.label)) {return null}
 
-  return grant.label
+  return grant.label as string
 }
 
 export function endpoint(base: string, route: string): string {

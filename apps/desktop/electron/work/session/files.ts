@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 function syncDirectory(path: string) {
@@ -19,15 +19,24 @@ function syncDirectory(path: string) {
 export function writeFileDurably(path: string, data: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
   const temporary = `${path}.next`
-  const fd = openSync(temporary, 'w', 0o600)
+  rmSync(temporary, { force: true })
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0)
+  const fd = openSync(temporary, flags, 0o600)
 
   try {
+    if (process.platform !== 'win32') {
+      fchmodSync(fd, 0o600)
+    }
+
     writeSync(fd, data)
     fsyncSync(fd)
-  } finally {
+  } catch (error) {
     closeSync(fd)
+    rmSync(temporary, { force: true })
+    throw error
   }
 
+  closeSync(fd)
   renameSync(temporary, path)
   syncDirectory(dirname(path))
 }
